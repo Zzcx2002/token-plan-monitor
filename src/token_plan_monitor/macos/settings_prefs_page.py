@@ -25,6 +25,7 @@ from ..core.export import build_redacted_diagnostics
 from ..core.models import QuotaWindow
 from ..core.presentation import QuotaReading
 from . import theme as T
+from .collapsible import CollapsibleSection, register_section
 from .controls import FocusButton, install_tracking_area
 from .metered_views import CopyPillButton
 from .quota_bar import QuotaBar
@@ -78,30 +79,57 @@ class _QuotaStyleCardButton(FocusButton):
 
 
 def build_alert_group(shell, body, y, field_width, width, enabled, threshold, reset):
-    """Build the notification preferences card group."""
-    y = group_title(body, "通知", y, field_width)
-    card_start = y
-    y += T.CARD_PAD
-    shell.alert_enabled_button, y = checkbox(
-        body, "启用系统通知", enabled, y, field_width,
-        subtitle="任一周期低于阈值时提醒一次，额度恢复或重置后可再次提醒")
-    y += T.ROW_GAP + 2
-    y, shell.fields["alert_threshold"], shell.field_wells["alert_threshold"] = kv_numeric_row(
-        body, "低额度提醒阈值（1–99）", threshold, y, field_width, unit="%")
-    y += T.ROW_GAP + 2
-    shell.alert_reset_button, y = checkbox(body, "窗口重置时提醒", reset, y, field_width)
-    y += T.ROW_GAP
+    """Build the collapsible notification preferences section."""
     text, color = shell.settings_ctrl._alert_status_copy()
+    notifier = getattr(shell, "notifier", None)
+    auth_status = notifier.authorization_status() if notifier is not None and hasattr(notifier, "authorization_status") else ""
+    legacy_dead = bool(getattr(notifier, "legacy_dead", False))
+    denied = auth_status == "denied" or legacy_dead
+    if denied:
+        summary, summary_tone = ("通知组件不可用" if legacy_dead else "通知权限被拒"), "warning"
+    elif enabled:
+        summary = f"阈值 {threshold}%" + (" · 重置提醒" if reset else "")
+        summary_tone = "info"
+    else:
+        summary, summary_tone = "已关闭", "default"
+    state_store = getattr(shell, "_section_expanded_state", None)
+    if denied and isinstance(state_store, dict):
+        state_store["prefs:alerts"] = True
+    sec = CollapsibleSection(
+        body, y, width, "低额度告警与重置提醒",
+        summary=summary, summary_tone=summary_tone, expanded=denied,
+        section_key="prefs:alerts",
+        state_store=state_store,
+        page="preferences", ctrl=shell.settings_ctrl,
+    )
+    sy = T.ROW_GAP
+    cw = sec.content_width
+    shell.alert_enabled_button, sy = checkbox(
+        sec.body_view, "启用系统通知", enabled, sy, cw,
+        subtitle="任一周期低于阈值时提醒一次，额度恢复或重置后可再次提醒")
+    sy += T.ROW_GAP + 2
+    sy, shell.fields["alert_threshold"], shell.field_wells["alert_threshold"] = kv_numeric_row(
+        sec.body_view, "低额度提醒阈值（1–99）", threshold, sy, cw, unit="%")
+    sy += T.ROW_GAP + 2
+    shell.alert_reset_button, sy = checkbox(sec.body_view, "窗口重置时提醒", reset, sy, cw)
+    sy += T.ROW_GAP
     shell.alert_status_box = _stretch(T.surface(
-        body, T.PAGE_INSET, y, field_width, 28,
-        fill="well-inset", corner=6, behind=False))
+        sec.body_view, T.PAGE_INSET, sy, cw, 28,
+        fill="warning-tint" if denied else "well-inset",
+        corner=6, behind=False,
+        border="warning" if denied else None,
+        border_width=1.0 if denied else 0.0))
     shell.alert_status_label = _stretch(text_label(
-        body, text, T.PAGE_INSET + 10, y + 6, max(1, field_width - 20), 12, color=color))
+        sec.body_view, text, T.PAGE_INSET + 10, sy + 6, max(1, cw - 20), 12, color=color))
     shell.alert_status_label.setAccessibilityLabel_("系统通知状态")
     box_h = max(28, shell.alert_status_label.frame().size.height + 10)
-    shell.alert_status_box.setFrameSize_(F.NSMakeSize(field_width, box_h))
-    y += box_h + T.ROW_GAP
-    return end_group(body, card_start, y, width)
+    shell.alert_status_box.setFrameSize_(F.NSMakeSize(cw, box_h))
+    sy += box_h + T.ROW_GAP
+    sec.key_views = [shell.alert_enabled_button, shell.fields["alert_threshold"], shell.alert_reset_button]
+    next_y = sec.finish_body(sy)
+    register_section(body, sec, ui=shell, fields=("alert_threshold",))
+    shell.prefs_alerts_section = sec
+    return next_y + T.ROW_GAP
 
 
 def build_preferences_page(shell, current):
@@ -230,18 +258,24 @@ def build_preferences_page(shell, current):
     alerts = current.alert
     y = build_alert_group(shell, body, y, field_width, width,
                           alerts.enabled, str(alerts.threshold_percent), alerts.notify_on_reset)
-    y = group_title(body, "关于与诊断", y, field_width)
-    start = y
-    y += T.CARD_PAD
-    _stretch(text_label(body, f"Token Plan Monitor v{__version__}", T.PAGE_INSET, y, field_width, role="body"))
-    y += 22 + T.ROW_GAP
+    about_sec = CollapsibleSection(
+        body, y, width, "关于与诊断",
+        summary=f"v{__version__}", summary_tone="default",
+        section_key="prefs:about",
+        state_store=getattr(shell, "_section_expanded_state", None),
+        page="preferences", ctrl=shell.settings_ctrl,
+    )
+    ay = T.ROW_GAP
+    acw = about_sec.content_width
+    _stretch(text_label(about_sec.body_view, f"Token Plan Monitor v{__version__}", T.PAGE_INSET, ay, acw, role="body"))
+    ay += 22 + T.ROW_GAP
     shell.open_logs_button = button(
-        body, "打开日志目录", T.PAGE_INSET, y, 112, shell.actions, "open-logs-dir", bezel="recessed",
+        about_sec.body_view, "打开日志目录", T.PAGE_INSET, ay, 112, shell.actions, "open-logs-dir", bezel="recessed",
     )
     shell.open_data_button = button(
-        body, "打开数据目录", T.PAGE_INSET + 120, y, 112, shell.actions, "open-data-dir", bezel="recessed",
+        about_sec.body_view, "打开数据目录", T.PAGE_INSET + 120, ay, 112, shell.actions, "open-data-dir", bezel="recessed",
     )
-    copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET + 240, y, 118, T.BUTTON_HEIGHT))
+    copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET + 240, ay, 118, T.BUTTON_HEIGHT))
     copy_btn.setBezelStyle_(A.NSBezelStyleRecessed)
     copy_btn.setButtonType_(A.NSButtonTypeMomentaryPushIn)
     copy_btn.setFont_(T.sized_font(12.0, "medium"))
@@ -256,16 +290,19 @@ def build_preferences_page(shell, current):
             getattr(shell, "agent_preferences", None),
         ),
     )
-    body.addSubview_(copy_btn)
+    about_sec.body_view.addSubview_(copy_btn)
     shell.copy_diagnostics_button = copy_btn
-    y = end_group(body, start, y + T.BUTTON_HEIGHT + T.ROW_GAP, width)
+    about_sec.key_views = [shell.open_logs_button, shell.open_data_button, shell.copy_diagnostics_button]
+    y = about_sec.finish_body(ay + T.BUTTON_HEIGHT + T.ROW_GAP) + T.GROUP_GAP
+    register_section(body, about_sec, ui=shell)
+    shell.prefs_about_section = about_sec
     body.setFrameSize_(F.NSMakeSize(width, y))
     shell.settings_key_order["preferences"] = [
         shell.quota_style_popup, *quota_card_buttons, shell.theme_segments,
         shell.card_plan_mode_segments, shell.card_metered_mode_segments,
-        shell.fields["interval"], shell.alert_enabled_button,
-        shell.fields["alert_threshold"], shell.alert_reset_button,
-        shell.open_logs_button, shell.open_data_button, shell.copy_diagnostics_button,
+        shell.fields["interval"],
+        shell.prefs_alerts_section.header_button,
+        about_sec.header_button,
     ]
 
 

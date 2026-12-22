@@ -24,6 +24,7 @@ from ..providers import get_provider
 from . import theme as T
 from .brand_icons import add_brand_icon, set_menu_item_brand_icon, set_segment_brand_icon
 from .details_quota import render_bar_row, render_ring_grid
+from .hookup_source_bar import apply_plan_to_hookup, toggle_mimo_reuse
 from .widgets import (
     SECONDARY,
     TITLE,
@@ -183,6 +184,18 @@ def render_all_plans_document(
             focus_btn.setFont_(T.sized_font(11.5, "medium"))
             focus_btn.setAccessibilityLabel_(f"聚焦查看 {title}")
             right_edge = focus_x - 6.0
+
+        if get_provider(item.provider).supports_claude_hookup:
+            hk_w = 82.0
+            hk_x = right_edge - hk_w
+            pt = getattr(item.snapshot, "plan_type", "") if item.snapshot is not None else ""
+            hk_btn = button(
+                content, "接入 Agent ▾", hk_x, y - 1, hk_w,
+                ctrl.actions, f"hookup-menu:{item.provider}:{item.account_id}:{pt}",
+                view_type=FocusButton, bezel="recessed", height=22,
+            )
+            hk_btn.setFont_(T.sized_font(11.0, "medium"))
+            right_edge = hk_x - 6.0
 
         pill = StatusPill.alloc().initWithFrame_(rect(right_edge - 80, y, 80, 20))
         pill_w = pill.set_status(status_text, status_role)
@@ -532,6 +545,8 @@ def dispatch_macos_command(ui, command: str) -> None:
         "claude-provider": lambda: ui.settings_ctrl.provider_changed("claude"),
         "codex-provider": lambda: ui.settings_ctrl.provider_changed("codex"),
         "hookup-target": lambda: ui.settings_ctrl.provider_changed("hookup-target"),
+        "hookup-source": lambda: ui.settings_ctrl.provider_changed("hookup-source"),
+        "hookup-mimo-reuse": lambda: toggle_mimo_reuse(ui),
         "hookup-provider": lambda: ui.settings_ctrl.provider_changed("hookup-provider"),
         "hookup-plan": ui.hookup_ctrl.select_plan,
         "hookup-api-mode": ui.hookup_ctrl.select_api_mode,
@@ -570,6 +585,12 @@ def dispatch_macos_command(ui, command: str) -> None:
     }
     if command.startswith("history-table:"):
         ui.history_ctrl.toggle_history_table(command.split(":", 1)[1])
+    elif command.startswith("hookup-menu:"):
+        _show_hookup_target_menu(ui, getattr(ui, "_last_action_sender", None), command.split(":", 1)[1])
+    elif command.startswith("push-hookup:"):
+        tid, prov, aid, pt = (command.split(":", 1)[1].split(":", 3) + ["", "", "", ""])[:4]
+        from types import SimpleNamespace
+        apply_plan_to_hookup(ui, SimpleNamespace(provider=prov, account_id=aid, plan_type=pt), tid)
     elif command.startswith("metered-expand:"):
         ui.toggle_metered_account_expand(command.split(":", 1)[1])
     elif command.startswith("quota-style-card:"):
@@ -584,7 +605,35 @@ def dispatch_macos_command(ui, command: str) -> None:
     elif command.startswith("island-open-token-model:"):
         ui.island_ctrl.toggle_agent_island_expanded(False)
         ui.token_stats_ctrl.show_token_stats(model_filter=command.split(":", 1)[1])
+    elif command.startswith("open-token-model:"):
+        model_id = command.split(":", 1)[1] or None
+        opener = getattr(ui, "open_token_stats", None)
+        if callable(opener):
+            opener(model_filter=model_id)
+        else:
+            ui.token_stats_ctrl.show_token_stats(model_filter=model_id)
     else:
         handler = handlers.get(command)
         if handler is not None:
             handler()
+
+
+def _show_hookup_target_menu(ui, sender, payload: str):
+    prov, aid, pt = (payload.split(":", 2) + ["", "", ""])[:3]
+    if not prov or not get_provider(prov).supports_claude_hookup:
+        return None
+    import Foundation as F
+
+    from ..core.hookup_targets import HOOKUP_TARGET_ORDER, HOOKUP_TARGETS
+    from .brand_icons import is_appearance_dark
+    menu = A.NSMenu.alloc().initWithTitle_("接入 Agent")
+    menu.setAutoenablesItems_(False)
+    dark = is_appearance_dark(sender)
+    for tid in HOOKUP_TARGET_ORDER:
+        item = menu.addItemWithTitle_action_keyEquivalent_(HOOKUP_TARGETS[tid].display_name, "menuAction:", "")
+        item.setTarget_(ui.actions)
+        item.setRepresentedObject_(f"push-hookup:{tid}:{prov}:{aid}:{pt}")
+        set_menu_item_brand_icon(item, HOOKUP_TARGETS[tid].brand_icon, size=14.0, dark=dark)
+    if sender is not None and hasattr(menu, "popUpMenuPositioningItem_atLocation_inView_"):
+        menu.popUpMenuPositioningItem_atLocation_inView_(None, F.NSMakePoint(0.0, sender.bounds().size.height + 4.0), sender)
+    return menu

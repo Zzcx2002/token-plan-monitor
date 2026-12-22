@@ -171,7 +171,7 @@ class ScrollableBody(tk.Frame):
                     if (
                         isinstance(child, (tk.Label, ttk.Label))
                         and getattr(child, "_wrap_to_parent", True)
-                        and float(child.cget("wraplength") or 0) > 0
+                        and float(str(child.cget("wraplength") or 0) or 0) > 0
                     ):
                         master = child.master
                         mid = id(master)
@@ -187,7 +187,7 @@ class ScrollableBody(tk.Frame):
                         grid_info = child.grid_info()
                         allocated = child.winfo_width()
                         sticky = str(grid_info.get("sticky", ""))
-                        cur_wrap = int(float(child.cget("wraplength") or 0))
+                        cur_wrap = int(float(str(child.cget("wraplength") or 0) or 0))
                         if (
                             child.winfo_manager() == "grid"
                             and "e" in sticky

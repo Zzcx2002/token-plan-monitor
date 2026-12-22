@@ -543,6 +543,19 @@ class DetailsWindowController(UiController):
                 return
         reason = self._ui.header_reason.stringValue()
         lowest = lowest_windows(self._ui.state)
+        if get_provider(self._ui.state.provider).supports_claude_hookup and getattr(self._ui, "actions", None) is not None:
+            pt = getattr(self._ui.state.snapshot, "plan_type", "") if self._ui.state.snapshot is not None else ""
+            aid = getattr(self._ui.state, "account_id", "") or ""
+            hk_btn = button(
+                content, "接入 Agent ▾", T.PAGE_INSET + T.GUTTER + width - 86.0, y, 86.0,
+                self._ui.actions, f"hookup-menu:{self._ui.state.provider}:{aid}:{pt}",
+                view_type=FocusButton, bezel="recessed", height=22,
+            )
+            hk_btn.setFont_(T.sized_font(11.0, "medium"))
+            self._ui.details_hookup_button = hk_btn
+            y += 28.0
+        else:
+            self._ui.details_hookup_button = None
         if self._ui.display.readings:
             start_y = y
             if self._ui.quota_style == "ring":

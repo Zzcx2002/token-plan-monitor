@@ -7,23 +7,12 @@ from typing import Any
 
 from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.codex_controller import CodexProviderPrefs
+from ..core.hookup_presets import PLAN_ENDPOINT_PRESETS as _PLAN_PRESETS
 from ..providers import get_provider
+from .tk_collapsible import CollapsibleSection
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
 from .tk_widgets import FeedbackBanner, HairlineSeam
-
-_PLAN_PRESETS = {
-    "volcengine": (
-        ("自定义或选择套餐…", ""),
-        ("Agent Plan（/api/plan/v3）", "agent_plan"),
-        ("Coding Plan（/api/coding/v3）", "coding_plan"),
-    ),
-    "bailian": (
-        ("Token Plan（responses）", "token_plan"),
-        ("Coding Plan（chat）", "coding_plan"),
-    ),
-}
-
 
 _CODEX_STATUS_STYLE = {
     "ok": "CardCaptionOk.TLabel",
@@ -36,7 +25,7 @@ _CODEX_STATUS_STYLE = {
 class CodexPanel:
     """Codex CLI connection & model configuration panel inside SettingsDialog."""
 
-    def __init__(self, dialog: Any, panel: ttk.Frame, seed: dict[str, str]) -> None:
+    def __init__(self, dialog: Any, panel: ttk.Frame, seed: dict[str, str], *, region: str = "") -> None:
         self.dialog = dialog
         self.app = dialog.app
         self.panel = panel
@@ -96,20 +85,9 @@ class CodexPanel:
         self.catalog_status_label.grid(row=row, column=0, sticky="w", pady=(px(4), px(6)))
         row += 1
 
-        dialog._entry(
-            panel,
-            "codex_custom_model",
-            "自定义模型 ID",
-            seed["codex_custom"],
-            row,
-            style="Mono.TEntry",
-            hint="填写后优先于上方选择",
-        )
-        row += 4
-
-        HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(12), px(8)))
+        HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(10), px(8)))
         row += 1
-        ttk.Label(panel, text="端点、认证与代理", style="CardSubhead.TLabel").grid(
+        ttk.Label(panel, text="端点与认证", style="CardSubhead.TLabel").grid(
             row=row, column=0, sticky="w", pady=(0, px(4)),
         )
         row += 1
@@ -117,6 +95,7 @@ class CodexPanel:
         self.plan_var: tk.StringVar | None = None
         self.plan_combo: FluentSelect | None = None
         presets = _PLAN_PRESETS.get(self.provider)
+        region_now = region or self.spec.default_region
         if presets:
             ttk.Label(panel, text="套餐端点预设", style="CardFieldLabel.TLabel").grid(
                 row=row, column=0, sticky="w", pady=(px(4), px(4)),
@@ -136,7 +115,6 @@ class CodexPanel:
             )
             cur_base = seed["codex_base_url"]
             matched_idx = 0
-            region_now = dialog.entries["codex_region"].get() if "codex_region" in dialog.entries else self.spec.default_region
             for idx, (_title, pkey) in enumerate(presets):
                 if pkey and cur_base and cur_base == self.spec.default_codex_base_url(region_now, pkey):
                     matched_idx = idx
@@ -149,62 +127,6 @@ class CodexPanel:
         dialog._entry(panel, "codex_base_url", "OpenAI / Responses Base URL", seed["codex_base_url"], row, style="Mono.TEntry")
         row += 3
 
-        meta_row = ttk.Frame(panel, style="Card.TFrame")
-        meta_row.columnconfigure(0, weight=1)
-        meta_row.columnconfigure(1, weight=1)
-        meta_row.grid(row=row, column=0, sticky="ew", pady=(px(6), px(8)))
-        ttk.Label(meta_row, text="Wire API 协议", style="CardFieldLabel.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(meta_row, text="推理强度", style="CardFieldLabel.TLabel").grid(
-            row=0, column=1, sticky="w", padx=(px(8), 0),
-        )
-        self.wire_var = tk.StringVar(dialog.window, seed["codex_wire_api"])
-        self.wire_combo = FluentSelect(
-            meta_row,
-            self.app.colors,
-            self.app.font_family,
-            textvariable=self.wire_var,
-            state="readonly",
-            values=["responses", "chat"],
-            bg_key="card",
-        )
-        self.wire_combo.grid(row=1, column=0, sticky="ew", pady=(px(4), 0))
-        self.effort_var = tk.StringVar(dialog.window, seed["codex_reasoning_effort"] or "默认")
-        self.effort_combo = FluentSelect(
-            meta_row,
-            self.app.colors,
-            self.app.font_family,
-            textvariable=self.effort_var,
-            state="readonly",
-            values=["默认", "low", "medium", "high"],
-            bg_key="card",
-        )
-        self.effort_combo.grid(row=1, column=1, sticky="ew", padx=(px(8), 0), pady=(px(4), 0))
-        row += 1
-
-        ttk.Label(panel, text="认证方式", style="CardFieldLabel.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(px(4), px(2)),
-        )
-        row += 1
-        ttk.Label(panel, text="不修改 ~/.codex/auth.json", style="CardCaption.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(0, px(4)),
-        )
-        row += 1
-        self.auth_style_var = tk.StringVar(dialog.window, seed["codex_auth_style"])
-        self.auth_seg = SegmentedBar(
-            panel,
-            self.app.colors,
-            self.app.font_family,
-            (("bearer", "直写 Token (0o600)"), ("env_key", "环境变量 env_key")),
-            selected_key=seed["codex_auth_style"],
-            on_select=lambda key: self._sync_auth_fields(key),
-            variant="compact",
-            bg_key="card",
-            variable=self.auth_style_var,
-            proportional=True,
-        )
-        self.auth_seg.grid(row=row, column=0, sticky="w", pady=(0, px(6)))
-        row += 1
-
         has_key = bool(self.app.codex_ctrl.stored_codex_inference_key(self.provider))
         key_hint = "已保存，留空保持不变" if has_key else f"必填{self.spec.inference_key_hint}"
         dialog._entry(
@@ -212,24 +134,102 @@ class CodexPanel:
             secret=True, style="Mono.TEntry", hint=key_hint,
         )
         row += 4
+
+        # --- L2 高级选项（默认折叠）-----------------------------------------
+        adv_tags: list[str] = []
+        if seed["codex_custom"]:
+            adv_tags.append("自定义模型")
+        if seed["codex_wire_api"] and seed["codex_wire_api"] != "responses":
+            adv_tags.append(seed["codex_wire_api"])
+        if seed["codex_reasoning_effort"]:
+            adv_tags.append(seed["codex_reasoning_effort"])
+        if seed["codex_auth_style"] == "env_key":
+            adv_tags.append("env_key")
+        adv_sec = CollapsibleSection(
+            panel, self.app.colors, self.app.font_family, "高级选项",
+            summary=" · ".join(adv_tags) if adv_tags else "默认",
+            summary_tone="info" if adv_tags else "default",
+            section_key="hookup:codex:advanced",
+            state_store=getattr(dialog, "_section_expanded_state", None),
+            scroll_body=getattr(dialog, "body", None),
+            bg_key="card", px=px,
+        )
+        adv_sec.grid(row=row, column=0, sticky="ew", pady=(px(6), 0))
+        self.advanced_section = adv_sec
+        adv = adv_sec.body
+        adv_r = 0
         dialog._entry(
-            panel, "codex_env_key", "环境变量名", seed["codex_env_key"], row,
+            adv, "codex_custom_model", "自定义模型 ID", seed["codex_custom"], adv_r,
+            style="Mono.TEntry", hint="填写后优先于上方选择",
+        )
+        adv_r += 4
+        dialog._entry(
+            adv, "codex_region", "地域覆盖", region_now, adv_r,
+            style="Mono.TEntry", hint="Region，例如 cn-beijing",
+        )
+        adv_r += 4
+
+        meta_row = ttk.Frame(adv, style="Card.TFrame")
+        meta_row.columnconfigure(0, weight=1)
+        meta_row.columnconfigure(1, weight=1)
+        meta_row.grid(row=adv_r, column=0, sticky="ew", pady=(px(6), px(8)))
+        ttk.Label(meta_row, text="Wire API 协议", style="CardFieldLabel.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(meta_row, text="推理强度", style="CardFieldLabel.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(px(8), 0),
+        )
+        self.wire_var = tk.StringVar(dialog.window, seed["codex_wire_api"])
+        self.wire_combo = FluentSelect(
+            meta_row, self.app.colors, self.app.font_family, textvariable=self.wire_var,
+            state="readonly", values=["responses", "chat"], bg_key="card",
+        )
+        self.wire_combo.grid(row=1, column=0, sticky="ew", pady=(px(4), 0))
+        self.effort_var = tk.StringVar(dialog.window, seed["codex_reasoning_effort"] or "默认")
+        self.effort_combo = FluentSelect(
+            meta_row, self.app.colors, self.app.font_family, textvariable=self.effort_var,
+            state="readonly", values=["默认", "low", "medium", "high"], bg_key="card",
+        )
+        self.effort_combo.grid(row=1, column=1, sticky="ew", padx=(px(8), 0), pady=(px(4), 0))
+        adv_r += 1
+
+        ttk.Label(adv, text="认证方式", style="CardFieldLabel.TLabel").grid(
+            row=adv_r, column=0, sticky="w", pady=(px(4), px(2)),
+        )
+        adv_r += 1
+        ttk.Label(adv, text="不修改 ~/.codex/auth.json", style="CardCaption.TLabel").grid(
+            row=adv_r, column=0, sticky="w", pady=(0, px(4)),
+        )
+        adv_r += 1
+        self.auth_style_var = tk.StringVar(dialog.window, seed["codex_auth_style"])
+        self.auth_seg = SegmentedBar(
+            adv, self.app.colors, self.app.font_family,
+            (("bearer", "直写 Token (0o600)"), ("env_key", "环境变量 env_key")),
+            selected_key=seed["codex_auth_style"],
+            on_select=lambda key: self._sync_auth_fields(key),
+            variant="compact", bg_key="card", variable=self.auth_style_var, proportional=True,
+        )
+        self.auth_seg.grid(row=adv_r, column=0, sticky="w", pady=(0, px(6)))
+        adv_r += 1
+        dialog._entry(
+            adv, "codex_env_key", "环境变量名", seed["codex_env_key"], adv_r,
             style="Mono.TEntry", hint="env_key，例如 OPENAI_API_KEY",
         )
-        row += 4
-
-        proxy_bar = ttk.Frame(panel, style="Card.TFrame")
-        proxy_bar.grid(row=row, column=0, sticky="ew", pady=(px(6), 0))
+        adv_r += 4
+        proxy_bar = ttk.Frame(adv, style="Card.TFrame")
+        proxy_bar.grid(row=adv_r, column=0, sticky="ew", pady=(px(6), 0))
         self.proxy_btn = ttk.Button(
-            proxy_bar,
-            text="通过本地计量代理路由",
-            style="CardSecondary.TButton",
+            proxy_bar, text="通过本地计量代理路由", style="CardSecondary.TButton",
             command=lambda: self.app.codex_ctrl.fill_codex_metered_proxy(self.provider),
         )
         self.proxy_btn.pack(side="left")
+        adv_r += 1
+        ttk.Label(
+            adv, text=f"目标路径：{self.app.codex_ctrl.resolve_codex_path()}",
+            style="CardCaption.TLabel", wraplength=px(420), justify="left",
+        ).grid(row=adv_r, column=0, sticky="w", pady=(px(6), 0))
+        adv_sec.register_fields(dialog, "codex_custom_model", "codex_region", "codex_env_key")
         row += 1
 
-        HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(12), px(8)))
+        HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(10), px(8)))
         row += 1
         ttk.Label(panel, text="写入与恢复操作", style="CardSubhead.TLabel").grid(
             row=row, column=0, sticky="w", pady=(0, px(6)),

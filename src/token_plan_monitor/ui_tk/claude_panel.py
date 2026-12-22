@@ -7,11 +7,13 @@ from tkinter import ttk
 
 from ..core import claude_code
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
+from ..core.hookup_presets import metered_source_infos_from_state, resolve_metered_proxy_fill
 from ..core.model_display import format_model_option_label
 from ..core.models import ClaudeProviderPrefs
 from ..core.settings_rules import SettingsDialogHost
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
+from .tk_collapsible import CollapsibleSection
 from .tk_select import FluentSelect
 from .tk_widgets import FeedbackBanner, HairlineSeam
 from .typography import make_font_bundle, role_font
@@ -70,10 +72,11 @@ class ClaudePanel:
     "unset/default" rows mean "do not touch that env key".
     """
 
-    def __init__(self, dialog: SettingsDialogHost, frame: ttk.Frame, seed: dict[str, str]):
+    def __init__(self, dialog: SettingsDialogHost, frame: ttk.Frame, seed: dict[str, str], *, region: str = ""):
         self.dialog = dialog
         self.app = dialog.app
         self.frame = frame
+        self._region_val = region
         # Mirrored into dialog.entries so the shared field-tagged validation
         # can focus a Claude entry exactly like a credential entry.
         self.entries: dict[str, ttk.Entry] = {}
@@ -122,7 +125,7 @@ class ClaudePanel:
         labels = [format_model_option_label(option.id, option.label) for option in self.options]
         model_icons = [model_brand_icon(oid) for oid in known]
 
-        # --- Main model -----------------------------------------------------
+        # --- Main model (L1) ------------------------------------------------
         ttk.Label(frame, text="模型", style="CardFieldLabel.TLabel").grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(px(8), px(4))
         )
@@ -137,87 +140,19 @@ class ClaudePanel:
         )
         self.model_combo.current(model_index)
         self.model_combo.grid(row=4, column=0, columnspan=2, sticky="ew")
-        self._entry(
-            5,
-            "claude_model",
-            "自定义模型 ID",
-            seed["claude_custom"],
-            hint="在此填写时优先于上方选择",
-        )
-
-        # --- Auto mode classifier (optional) --------------------------------
-        ttk.Label(
-            frame, text="Auto mode 分类模型", style="CardFieldLabel.TLabel",
-        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)))
-        ttk.Label(
-            frame,
-            text="可选；用该模型判断每条命令是否安全，建议选轻量模型以免判断超时。",
-            style="CardCaption.TLabel",
-            wraplength=px(440),
-        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
-        auto_values = [AUTO_UNSET] + labels + [CUSTOM_MARKER]
-        self.auto_combo = FluentSelect(
-            frame, self.app.colors, self.app.font_family, state="readonly", values=auto_values,
-            icons=[None] + model_icons + [None], bg_key="card",
-        )
-        if seed["claude_auto_custom"]:
-            auto_index = len(auto_values) - 1
-        elif seed["claude_auto_model"] in known:
-            auto_index = 1 + known.index(seed["claude_auto_model"])
-        else:
-            auto_index = 0
-        self.auto_combo.current(auto_index)
-        self.auto_combo.grid(row=11, column=0, columnspan=2, sticky="ew")
-        self._entry(
-            12,
-            "claude_auto_model",
-            "Auto mode 自定义模型 ID",
-            seed["claude_auto_custom"],
-            hint="优先于上方选择；留空且选「不设置」时不写入",
-        )
-
-        # --- Explicit subagent model (optional) -----------------------------
-        ttk.Label(
-            frame, text="Subagent 模型", style="CardFieldLabel.TLabel",
-        ).grid(row=16, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)))
-        ttk.Label(
-            frame,
-            text="可选；默认保持现有值，为空时填入主模型。",
-            style="CardCaption.TLabel",
-            wraplength=px(440),
-        ).grid(row=17, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
-        subagent_values = [SUBAGENT_DEFAULT] + labels + [CUSTOM_MARKER]
-        self.subagent_combo = FluentSelect(
-            frame, self.app.colors, self.app.font_family, state="readonly", values=subagent_values,
-            icons=[None] + model_icons + [None], bg_key="card",
-        )
-        if seed["claude_subagent_custom"]:
-            subagent_index = len(subagent_values) - 1
-        elif seed["claude_subagent_model"] in known:
-            subagent_index = 1 + known.index(seed["claude_subagent_model"])
-        else:
-            subagent_index = 0
-        self.subagent_combo.current(subagent_index)
-        self.subagent_combo.grid(row=18, column=0, columnspan=2, sticky="ew")
-        self._entry(
-            19,
-            "claude_subagent_model",
-            "Subagent 自定义模型 ID",
-            seed["claude_subagent_custom"],
-            hint="优先于上方选择；留空且选「默认」时沿用现有规则",
-        )
+        self._seed_model_meta = (known, labels, model_icons)
 
     def _build_endpoint_and_actions(
         self, frame: ttk.Frame, seed: dict[str, str], spec
     ) -> None:
         px = self.app.px
         HairlineSeam(frame, self.app.colors).grid(
-            row=23, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)),
+            row=5, column=0, columnspan=2, sticky="ew", pady=(px(10), px(8)),
         )
-        ttk.Label(frame, text="端点、认证与代理", style="CardSubhead.TLabel").grid(
-            row=24, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+        ttk.Label(frame, text="端点与认证", style="CardSubhead.TLabel").grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
         )
-        base_row = 25
+        base_row = 7
         if self.dialog.claude_provider == "volcengine":
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
             ttk.Label(frame, text="方舟套餐地址", style="CardFieldLabel.TLabel").grid(
@@ -260,49 +195,7 @@ class ClaudePanel:
         has_key = bool(self.app.claude_ctrl.stored_inference_key(self.dialog.claude_provider))
         key_hint = "已保存，留空保持不变" if has_key else f"必填{spec.inference_key_hint}"
         self._entry(base_row + 4, "api_key", "推理 API Key", "", secret=True, hint=key_hint)
-
         next_row = base_row + 8
-        metered_state = getattr(self.app, "_metered_state", None)
-        routed_accounts = (
-            [
-                a for a in metered_state.accounts
-                if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-            ]
-            if metered_state is not None
-            else []
-        )
-        self.proxy_account_select: FluentSelect | None = None
-        self._proxy_account_ids: list[str] = [a.config.account_id for a in routed_accounts]
-        if metered_state is not None and metered_state.proxy_running and routed_accounts:
-            if len(routed_accounts) > 1:
-                proxy_row = ttk.Frame(frame, style="Card.TFrame")
-                proxy_row.grid(row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
-                ttk.Button(
-                    proxy_row,
-                    text="通过本地计量代理路由",
-                    style="CardSecondary.TButton",
-                    command=self._fill_metered_proxy,
-                ).pack(side="left")
-                self.proxy_account_select = FluentSelect(
-                    proxy_row,
-                    self.app.colors,
-                    self.app.font_family,
-                    state="readonly",
-                    values=tuple(f"{a.config.label} ({a.config.provider})" for a in routed_accounts),
-                    icons=[metered_account_brand_icon(a.config.provider, a.config.account_id) for a in routed_accounts],
-                    bg_key="card",
-                )
-                default_idx = next((i for i, a in enumerate(routed_accounts) if a.config.enabled), 0)
-                self.proxy_account_select.current(default_idx)
-                self.proxy_account_select.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
-            else:
-                ttk.Button(
-                    frame,
-                    text="通过本地计量代理路由",
-                    style="CardSecondary.TButton",
-                    command=self._fill_metered_proxy,
-                ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
-            next_row += 1
 
         if not spec.claude_base_url_verified:
             _WarningBannerFrame(
@@ -313,8 +206,143 @@ class ClaudePanel:
             ).grid(row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(8), 0))
             next_row += 1
 
+        # --- L2 高级选项（默认折叠，与 macOS 对齐）-------------------------
+        known, labels, model_icons = self._seed_model_meta
+        adv_count = sum(
+            bool(v)
+            for v in (
+                seed["claude_custom"],
+                seed["claude_auto_model"],
+                seed["claude_auto_custom"],
+                seed["claude_subagent_model"],
+                seed["claude_subagent_custom"],
+            )
+        )
+        adv_summary = f"{adv_count} 项已覆盖" if adv_count else "默认"
+        adv_sec = CollapsibleSection(
+            frame,
+            self.app.colors,
+            self.app.font_family,
+            "高级选项",
+            summary=adv_summary,
+            summary_tone="info" if adv_count else "default",
+            section_key="hookup:claude:advanced",
+            state_store=getattr(self.dialog, "_section_expanded_state", None),
+            scroll_body=getattr(self.dialog, "body", None),
+            bg_key="card",
+            px=px,
+        )
+        adv_sec.grid(row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
+        self.advanced_section = adv_sec
+        adv = adv_sec.body
+        adv.columnconfigure(0, weight=1)
+
+        self._entry(
+            0, "claude_model", "自定义模型 ID", seed["claude_custom"],
+            hint="在此填写时优先于上方选择", parent=adv,
+        )
+        ttk.Label(adv, text="Auto mode 分类模型", style="CardFieldLabel.TLabel").grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)),
+        )
+        ttk.Label(
+            adv,
+            text="可选；用该模型判断每条命令是否安全，建议选轻量模型以免判断超时。",
+            style="CardCaption.TLabel", wraplength=px(420),
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
+        auto_values = [AUTO_UNSET] + labels + [CUSTOM_MARKER]
+        self.auto_combo = FluentSelect(
+            adv, self.app.colors, self.app.font_family, state="readonly", values=auto_values,
+            icons=[None] + model_icons + [None], bg_key="card",
+        )
+        if seed["claude_auto_custom"]:
+            auto_index = len(auto_values) - 1
+        elif seed["claude_auto_model"] in known:
+            auto_index = 1 + known.index(seed["claude_auto_model"])
+        else:
+            auto_index = 0
+        self.auto_combo.current(auto_index)
+        self.auto_combo.grid(row=6, column=0, columnspan=2, sticky="ew")
+        self._entry(
+            7, "claude_auto_model", "Auto mode 自定义模型 ID", seed["claude_auto_custom"],
+            hint="优先于上方选择；留空且选「不设置」时不写入", parent=adv,
+        )
+
+        ttk.Label(adv, text="Subagent 模型", style="CardFieldLabel.TLabel").grid(
+            row=11, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)),
+        )
+        ttk.Label(
+            adv, text="可选；默认保持现有值，为空时填入主模型。",
+            style="CardCaption.TLabel", wraplength=px(420),
+        ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
+        subagent_values = [SUBAGENT_DEFAULT] + labels + [CUSTOM_MARKER]
+        self.subagent_combo = FluentSelect(
+            adv, self.app.colors, self.app.font_family, state="readonly", values=subagent_values,
+            icons=[None] + model_icons + [None], bg_key="card",
+        )
+        if seed["claude_subagent_custom"]:
+            subagent_index = len(subagent_values) - 1
+        elif seed["claude_subagent_model"] in known:
+            subagent_index = 1 + known.index(seed["claude_subagent_model"])
+        else:
+            subagent_index = 0
+        self.subagent_combo.current(subagent_index)
+        self.subagent_combo.grid(row=13, column=0, columnspan=2, sticky="ew")
+        self._entry(
+            14, "claude_subagent_model", "Subagent 自定义模型 ID", seed["claude_subagent_custom"],
+            hint="优先于上方选择；留空且选「默认」时沿用现有规则", parent=adv,
+        )
+
+        self._entry(
+            18, "claude_region", "地域覆盖", self._region_val or spec.default_region,
+            hint="Region，例如 cn-beijing", parent=adv,
+        )
+        adv_row = 22
+
+        metered_state = getattr(self.app, "_metered_state", None)
+        routed_accounts = (
+            [a for a in metered_state.accounts if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
+            if metered_state is not None
+            else []
+        )
+        self.proxy_account_select: FluentSelect | None = None
+        self._proxy_account_ids: list[str] = [a.config.account_id for a in routed_accounts]
+        if metered_state is not None and metered_state.proxy_running and routed_accounts:
+            if len(routed_accounts) > 1:
+                proxy_row = ttk.Frame(adv, style="Card.TFrame")
+                proxy_row.grid(row=adv_row, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
+                ttk.Button(
+                    proxy_row, text="通过本地计量代理路由", style="CardSecondary.TButton",
+                    command=self._fill_metered_proxy,
+                ).pack(side="left")
+                self.proxy_account_select = FluentSelect(
+                    proxy_row, self.app.colors, self.app.font_family, state="readonly",
+                    values=tuple(f"{a.config.label} ({a.config.provider})" for a in routed_accounts),
+                    icons=[metered_account_brand_icon(a.config.provider, a.config.account_id) for a in routed_accounts],
+                    bg_key="card",
+                )
+                default_idx = next((i for i, a in enumerate(routed_accounts) if a.config.enabled), 0)
+                self.proxy_account_select.current(default_idx)
+                self.proxy_account_select.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+            else:
+                ttk.Button(
+                    adv, text="通过本地计量代理路由", style="CardSecondary.TButton",
+                    command=self._fill_metered_proxy,
+                ).grid(row=adv_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+            adv_row += 1
+
+        resolver = getattr(self.app.claude_ctrl, "resolve_claude_paths", None)
+        settings_path = resolver()[0] if callable(resolver) else "~/.claude/settings.json"
+        ttk.Label(
+            adv, text=f"目标路径：{settings_path}", style="CardCaption.TLabel",
+            wraplength=px(420), justify="left",
+        ).grid(row=adv_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+        adv_sec.register_fields(
+            self.dialog, "claude_model", "claude_auto_model", "claude_subagent_model", "claude_region",
+        )
+        next_row += 1
+
         HairlineSeam(frame, self.app.colors).grid(
-            row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)),
+            row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(10), px(8)),
         )
         ttk.Label(frame, text="写入与恢复操作", style="CardSubhead.TLabel").grid(
             row=next_row + 1, column=0, columnspan=2, sticky="w", pady=(0, px(6)),
@@ -335,97 +363,78 @@ class ClaudePanel:
         self.feedback_box.grid_remove()
         self.feedback = self.feedback_box.label
 
-    def _fill_metered_proxy(self) -> None:
+    def _fill_metered_proxy(self, *, preferred_account_id: str | None = None) -> None:
         state = getattr(self.app, "_metered_state", None)
-        if state is None or not state.accounts:
-            self.dialog._claude_feedback("请先在「按量」设置页添加按量账号", "error")
+        infos = metered_source_infos_from_state(state, excluded_ids=LOCAL_LOG_ACCOUNT_IDS)
+        if preferred_account_id is None and len(infos) > 1:
+            picker = getattr(self, "proxy_account_select", None)
+            picker_ids = getattr(self, "_proxy_account_ids", ())
+            if picker is not None and 0 <= picker.current() < len(picker_ids):
+                preferred_account_id = picker_ids[picker.current()]
+        tok = getattr(state, "proxy_token", None) or (
+            self.app.metered_monitor.get_proxy_token()
+            if hasattr(self.app, "metered_monitor") and self.app.metered_monitor is not None
+            else None
+        )
+        key_entry = self.entries.get("api_key")
+        has_key = bool(
+            (key_entry is not None and key_entry.get().strip())
+            or self.app.claude_ctrl.stored_inference_key(self.dialog.claude_provider)
+        )
+        preset = resolve_metered_proxy_fill(
+            "claude", self.dialog.claude_provider, infos,
+            proxy_running=bool(getattr(state, "proxy_running", False)),
+            proxy_port=getattr(state, "proxy_port", None),
+            proxy_token=str(tok or ""),
+            preferred_account_id=preferred_account_id,
+            has_existing_key=has_key,
+        )
+        if not preset.base_url:
+            self.dialog._claude_feedback(preset.feedback_message, preset.feedback_tone)
             return
-        candidates = [
-            a for a in state.accounts
-            if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-        ]
-        if not candidates:
-            self.dialog._claude_feedback("当前没有可用于代理路由的按量账号", "error")
-            return
-        if not state.proxy_running:
-            self.dialog._claude_feedback("请先在「按量」设置页开启本地计量代理", "error")
-            return
-        acct = None
-        picker = getattr(self, "proxy_account_select", None)
-        picker_ids = getattr(self, "_proxy_account_ids", ())
-        if len(candidates) > 1 and picker is not None:
-            idx = picker.current()
-            if 0 <= idx < len(picker_ids):
-                target_id = picker_ids[idx]
-                acct = next((a for a in candidates if a.config.account_id == target_id), None)
-        if acct is None:
-            acct = next((a for a in candidates if a.config.enabled), candidates[0])
-        url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
         url_entry = self.entries.get("base_url")
         if url_entry is not None:
             url_entry.delete(0, "end")
-            url_entry.insert(0, url)
-        msg = f"已填入按量代理路由：{acct.config.label}"
-        tone = "ok"
-        key_entry = self.entries.get("api_key")
-        has_entered_key = bool(key_entry is not None and key_entry.get().strip())
-        has_stored_key = bool(self.app.claude_ctrl.stored_inference_key(self.dialog.claude_provider))
-        if acct.config.proxy_inject_key:
-            token = getattr(getattr(self.app, "_metered_state", None), "proxy_token", None) or (
-                self.app.metered_monitor.get_proxy_token()
-                if hasattr(self.app, "metered_monitor") and self.app.metered_monitor is not None
-                else None
-            )
-            if token and key_entry is not None:
-                key_entry.delete(0, "end")
-                key_entry.insert(0, token)
-                msg += "（已填入本地代理令牌）"
-            elif not token:
-                msg = f"{msg}；本地代理令牌尚未就绪，直接请求可能返回 401"
-                tone = "warning"
-        elif acct.config.allow_unauthenticated_passthrough:
-            if not has_entered_key and not has_stored_key:
-                msg = f"{msg}；该账号已关闭密钥注入，请填写上游 API Key（否则将返回 401）"
-                tone = "warning"
-            else:
-                msg += "（透传模式）"
-        else:
-            msg = f"{msg}；该账号未开启密钥注入且未允许无鉴权透传，未携带有效密钥将返回 401"
-            tone = "warning"
-        self.dialog._claude_feedback(msg, tone)
+            url_entry.insert(0, preset.base_url)
+        if preset.api_key and key_entry is not None:
+            key_entry.delete(0, "end")
+            key_entry.insert(0, preset.api_key)
+        self.dialog._claude_feedback(preset.feedback_message, preset.feedback_tone)
 
     def _entry(
-        self, row: int, key: str, label: str, value: str, *, secret: bool = False, hint: str | None = None
+        self, row: int, key: str, label: str, value: str, *,
+        secret: bool = False, hint: str | None = None, parent: tk.Misc | None = None,
     ) -> ttk.Entry:
         px = self.app.px
-        ttk.Label(self.frame, text=label, style="CardFieldLabel.TLabel").grid(
+        host = parent if parent is not None else self.frame
+        ttk.Label(host, text=label, style="CardFieldLabel.TLabel").grid(
             row=row, column=0, columnspan=2, sticky="w", pady=(px(6), px(2 if hint else 5))
         )
         entry_row = row + 1
         if hint:
             ttk.Label(
-                self.frame,
+                host,
                 text=hint,
                 style="CardCaption.TLabel",
-                wraplength=px(440),
+                wraplength=px(420),
                 justify="left",
             ).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
             entry_row = row + 2
         scale = getattr(self.app, "_popup_scale", None)
-        s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(self.frame)
-        mono_font = role_font(self.frame, make_font_bundle(self.app, self.frame), "mono", s_val)
+        s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(host)
+        mono_font = role_font(host, make_font_bundle(self.app, host), "mono", s_val)
         field = ttk.Entry(
-            self.frame, width=28, show="•" if secret else "", style="Mono.TEntry", font=mono_font
+            host, width=28, show="•" if secret else "", style="Mono.TEntry", font=mono_font
         )
         field.insert(0, value)
         field.grid(row=entry_row, column=0, columnspan=2, sticky="ew")
         # The error label stays ungridded until the shared validator tags
         # this field; the row below each entry is reserved for it.
         error = ttk.Label(
-            self.frame,
+            host,
             text="",
             style="FieldError.TLabel",
-            wraplength=px(440),
+            wraplength=px(420),
         )
         self.entries[key] = field
         self.dialog.entries[key] = field

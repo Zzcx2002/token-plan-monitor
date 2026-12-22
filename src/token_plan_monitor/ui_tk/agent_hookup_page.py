@@ -11,6 +11,11 @@ from typing import Any
 from ..core import hermes_cli, openclaw_cli
 from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.hermes_cli import HermesApplyRequest, HermesConfigError
+from ..core.hookup_presets import PLAN_ENDPOINT_PRESETS as _PLAN_PRESETS
+from ..core.hookup_presets import (
+    resolve_account_region,
+    resolve_active_plan_type,
+)
 from ..core.hookup_targets import (
     GENERIC_HOOKUP_TARGET_IDS,
     HOOKUP_TARGET_ORDER,
@@ -23,36 +28,40 @@ from ..core.models import QueryError
 from ..core.openclaw_cli import OpenClawApplyRequest, OpenClawConfigError, OpenClawPaths
 from ..core.settings_rules import FieldValidationError, validate_generic_hookup_form
 from ..providers import HOOKUP_PROVIDERS, get_provider
-from .settings_account_state import load_inference_key_cached, set_inference_key_cached
+from .hookup_source_bar import active_hookup_account_id, plan_states_from_app, reset_hookup_source_state
+from .settings_account_state import (
+    load_inference_key_cached,
+    save_inference_key_scoped,
+    set_inference_key_cached,
+)
+from .tk_collapsible import CollapsibleSection
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
 from .tk_widgets import FeedbackBanner, HairlineSeam, StatusPill
 
-_PLAN_PRESETS: dict[str, tuple[tuple[str, str], ...]] = {
-    "volcengine": (("自定义或选择套餐…", ""), ("Agent Plan（/api/plan/v3）", "agent_plan"), ("Coding Plan（/api/coding/v3）", "coding_plan")),
-    "bailian": (("Token Plan（compatible-mode）", "token_plan"), ("Coding Plan（coding.dashscope）", "coding_plan")),
-}
 _STATUS_STYLE = {"ok": "CardCaptionOk.TLabel", "warning": "CardCaptionWarning.TLabel", "error": "CardCaptionError.TLabel", "neutral": "CardCaption.TLabel"}
 _FIELD_TO_ENTRY = {"region": "hookup_region", "base_url": "hookup_base_url", "api_key": "hookup_api_key", "env_key": "hookup_env_key", "model": "hookup_custom_model"}
 
 
 def build_hookup_target_switcher(dialog: Any, parent: tk.Misc, target: str, on_switch: Callable[[str], None]) -> tuple[FluentSelect, StatusPill]:
-    """Build 16px brand-icon FluentSelect + trailing StatusPill switcher (0=claude..3=openclaw)."""
+    """Build compact Row 1: equal-width '目标 CLI' label + 16px brand-icon FluentSelect + StatusPill."""
     app, px = dialog.app, dialog.app.px
     row = ttk.Frame(parent, style="Card.TFrame")
-    row.columnconfigure(0, weight=1)
-    row.grid(row=1, column=0, sticky="ew", pady=(0, px(2)))
+    row.columnconfigure(0, minsize=px(108))
+    row.columnconfigure(1, weight=1)
+    row.grid(row=0, column=0, sticky="ew", pady=(0, px(2)))
+    ttk.Label(row, text="目标 CLI", style="CardFieldLabel.TLabel").grid(row=0, column=0, sticky="w", padx=(0, px(8)))
     specs = [HOOKUP_TARGETS[tid] for tid in HOOKUP_TARGET_ORDER]
     titles, icons = [s.display_name for s in specs], [s.brand_icon for s in specs]
     idx = HOOKUP_TARGET_ORDER.index(target) if target in HOOKUP_TARGET_ORDER else 0
     select = FluentSelect(row, app.colors, app.font_family, values=titles, textvariable=tk.StringVar(dialog.window, titles[idx]), state="readonly", icons=icons, icon_size=16, bg_key="card")
     select.current(idx)
-    select.grid(row=0, column=0, sticky="ew")
+    select.grid(row=0, column=1, sticky="ew")
     select.bind("<<ComboboxSelected>>", lambda _e: on_switch(HOOKUP_TARGET_ORDER[select.current()]) if 0 <= select.current() < len(HOOKUP_TARGET_ORDER) else None)
     pill = StatusPill(row, app.colors, app.font_family, bg_key="card", height=22)
     ctrl = getattr(app, "hookup_ctrl", None)
     pill.set_status(*(ctrl.target_status_badge(target) if ctrl is not None and hasattr(ctrl, "target_status_badge") else (("热加载", "info") if target == "openclaw" else ("本地配置", "neutral"))))
-    pill.grid(row=0, column=1, sticky="e", padx=(px(10), 0))
+    pill.grid(row=0, column=2, sticky="e", padx=(px(10), 0))
     dialog.hookup_target_select, dialog.hookup_target_pill = select, pill
     return select, pill
 
@@ -60,7 +69,7 @@ def build_hookup_target_switcher(dialog: Any, parent: tk.Misc, target: str, on_s
 class GenericHookupPanel:
     """Declarative capability-driven form panel for Hermes and OpenClaw on Windows Tk."""
 
-    def __init__(self, dialog: Any, panel: ttk.Frame, target_id: str, provider: str, seed: dict[str, str]) -> None:
+    def __init__(self, dialog: Any, panel: ttk.Frame, target_id: str, provider: str, seed: dict[str, str], *, region: str = "") -> None:
         self.dialog, self.app, self.panel = dialog, dialog.app, panel
         self.target_id, self.target, self.provider, self.spec = target_id, get_hookup_target(target_id), provider, get_provider(provider)
         self.options = self.app.hookup_ctrl.effective_options(target_id, provider, base_url=seed.get("base_url", ""), api_mode=seed.get("api_mode", ""))
@@ -80,11 +89,10 @@ class GenericHookupPanel:
         st_text, st_tone = self.app.hookup_ctrl.catalog_status_for(self.target_id, self.provider, base_url=seed.get("base_url", ""), api_mode=seed.get("api_mode", ""))
         self.catalog_status_label = ttk.Label(panel, text=st_text, style=_STATUS_STYLE.get(st_tone, "CardCaption.TLabel"), wraplength=px(440), justify="left")
         self.catalog_status_label.grid(row=row + 1, column=0, sticky="w", pady=(px(4), px(6)))
-        dialog._entry(panel, "hookup_custom_model", "自定义模型 ID", seed["custom_model"], row + 2, style="Mono.TEntry", hint="填写后优先于上方选择")
-        row += 6
+        row += 2
 
         HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(10), px(8)))
-        ttk.Label(panel, text="协议、端点与认证", style="CardSubhead.TLabel").grid(row=row + 1, column=0, sticky="w", pady=(0, px(4)))
+        ttk.Label(panel, text="端点与认证", style="CardSubhead.TLabel").grid(row=row + 1, column=0, sticky="w", pady=(0, px(4)))
         row += 2
         self.plan_var, self.plan_combo = None, None
         if presets := _PLAN_PRESETS.get(self.provider):
@@ -92,18 +100,49 @@ class GenericHookupPanel:
             self.plan_var = tk.StringVar(dialog.window)
             picon = provider_brand_icon(self.provider)
             self.plan_combo = FluentSelect(panel, self.app.colors, self.app.font_family, textvariable=self.plan_var, state="readonly", values=[t for t, _ in presets], icons=[picon if k else None for _, k in presets], bg_key="card")
-            self.plan_combo.current(0)
+            sel_p = next((i for i, (_, pk) in enumerate(presets) if pk and seed["base_url"] and seed["base_url"] == self.spec.default_hookup_base_url(region or self.spec.default_region, api_mode=seed["api_mode"], plan_type=pk)), 0)
+            self.plan_combo.current(sel_p)
             self.plan_combo.bind("<<ComboboxSelected>>", self._on_plan_preset_change)
             self.plan_combo.grid(row=row + 1, column=0, sticky="ew", pady=(0, px(8)))
             row += 2
         dialog._entry(panel, "hookup_base_url", "接口 Base URL", seed["base_url"], row, style="Mono.TEntry")
         row += 3
+        key_hint = "已保存，留空保持不变" if self.app.hookup_ctrl.stored_inference_key(self.target_id, self.provider) else f"必填{self.spec.inference_key_hint}"
+        dialog._entry(panel, "hookup_api_key", "推理 API Key", "", row, secret=True, style="Mono.TEntry", hint=key_hint)
+        row += 4
 
-        meta = ttk.Frame(panel, style="Card.TFrame")
+        # --- L2 高级选项（默认折叠）-----------------------------------------
+        adv_tags: list[str] = []
+        if seed["custom_model"]:
+            adv_tags.append("自定义模型")
+        if seed["api_mode"] and seed["api_mode"] != self.target.default_api_mode:
+            adv_tags.append(seed["api_mode"])
+        if seed["reasoning_effort"]:
+            adv_tags.append(seed["reasoning_effort"])
+        if seed["auth_style"] != self.target.default_auth_style:
+            adv_tags.append(seed["auth_style"])
+        adv_sec = CollapsibleSection(
+            panel, self.app.colors, self.app.font_family, "高级选项",
+            summary=" · ".join(adv_tags) if adv_tags else "默认",
+            summary_tone="info" if adv_tags else "default",
+            section_key=f"hookup:{target_id}:advanced",
+            state_store=getattr(dialog, "_section_expanded_state", None),
+            scroll_body=getattr(dialog, "body", None),
+            bg_key="card", px=px,
+        )
+        adv_sec.grid(row=row, column=0, sticky="ew", pady=(px(6), 0))
+        self.advanced_section = adv_sec
+        adv = adv_sec.body
+        adv_r = 0
+        dialog._entry(adv, "hookup_custom_model", "自定义模型 ID", seed["custom_model"], adv_r, style="Mono.TEntry", hint="填写后优先于上方选择")
+        adv_r += 4
+        dialog._entry(adv, "hookup_region", "地域覆盖", region or self.spec.default_region, adv_r, style="Mono.TEntry", hint="Region，例如 cn-beijing")
+        adv_r += 4
+        meta = ttk.Frame(adv, style="Card.TFrame")
         meta.columnconfigure(0, weight=1)
         if self.target.supports_reasoning_effort:
             meta.columnconfigure(1, weight=1)
-        meta.grid(row=row, column=0, sticky="ew", pady=(px(6), px(8)))
+        meta.grid(row=adv_r, column=0, sticky="ew", pady=(px(6), px(8)))
         ttk.Label(meta, text="API 协议模式", style="CardFieldLabel.TLabel").grid(row=0, column=0, sticky="w")
         self._mode_label_to_id = {lbl: mid for mid, lbl in self.target.api_modes}
         self._mode_id_to_label = {mid: lbl for mid, lbl in self.target.api_modes}
@@ -119,31 +158,30 @@ class GenericHookupPanel:
             self.effort_var = tk.StringVar(dialog.window, seed["reasoning_effort"] or "默认")
             self.effort_combo = FluentSelect(meta, self.app.colors, self.app.font_family, textvariable=self.effort_var, state="readonly", values=["默认", "low", "medium", "high"], bg_key="card")
             self.effort_combo.grid(row=1, column=1, sticky="ew", padx=(px(8), 0), pady=(px(4), 0))
-        row += 1
-
-        ttk.Label(panel, text="认证方式", style="CardFieldLabel.TLabel").grid(row=row, column=0, sticky="w", pady=(px(4), px(2)))
+        adv_r += 1
+        ttk.Label(adv, text="认证方式", style="CardFieldLabel.TLabel").grid(row=adv_r, column=0, sticky="w", pady=(px(4), px(2)))
         self.auth_style_var = tk.StringVar(dialog.window, seed["auth_style"])
-        self.auth_seg = SegmentedBar(panel, self.app.colors, self.app.font_family, self.target.auth_styles, selected_key=seed["auth_style"], on_select=self._sync_auth_fields, variant="compact", bg_key="card", variable=self.auth_style_var, proportional=True)
-        self.auth_seg.grid(row=row + 1, column=0, sticky="w", pady=(0, px(6)))
-        key_hint = "已保存，留空保持不变" if self.app.hookup_ctrl.stored_inference_key(self.target_id, self.provider) else f"必填{self.spec.inference_key_hint}"
-        dialog._entry(panel, "hookup_api_key", "推理 API Key", "", row + 2, secret=True, style="Mono.TEntry", hint=key_hint)
-        dialog._entry(panel, "hookup_env_key", "环境变量名", seed["env_key"], row + 6, style="Mono.TEntry", hint="例如 ARK_API_KEY / DASHSCOPE_API_KEY")
-        row += 10
+        self.auth_seg = SegmentedBar(adv, self.app.colors, self.app.font_family, self.target.auth_styles, selected_key=seed["auth_style"], on_select=self._sync_auth_fields, variant="compact", bg_key="card", variable=self.auth_style_var, proportional=True)
+        self.auth_seg.grid(row=adv_r + 1, column=0, sticky="w", pady=(0, px(6)))
+        dialog._entry(adv, "hookup_env_key", "环境变量名", seed["env_key"], adv_r + 2, style="Mono.TEntry", hint="例如 ARK_API_KEY / DASHSCOPE_API_KEY")
+        adv_r += 6
         if self.target.supports_local_proxy:
-            pbar = ttk.Frame(panel, style="Card.TFrame")
-            pbar.grid(row=row, column=0, sticky="ew", pady=(px(6), 0))
+            pbar = ttk.Frame(adv, style="Card.TFrame")
+            pbar.grid(row=adv_r, column=0, sticky="ew", pady=(px(6), 0))
             self.proxy_btn = ttk.Button(pbar, text="通过本地计量代理路由", style="CardSecondary.TButton", command=lambda: self.app.hookup_ctrl.fill_metered_proxy(self.target_id, self.provider))
             self.proxy_btn.pack(side="left")
-            row += 1
+            adv_r += 1
+        self.path_preview_label = ttk.Label(adv, text=f"目标路径：{self.app.hookup_ctrl.display_path(self.target_id)}", style="CardCaption.TLabel", wraplength=px(420), justify="left")
+        self.path_preview_label.grid(row=adv_r, column=0, sticky="w", pady=(px(6), px(2)))
+        adv_r += 1
+        if self.target.reload_hint:
+            self.reload_hint_label = ttk.Label(adv, text=self.target.reload_hint, style="CardCaption.TLabel", wraplength=px(420), justify="left")
+            self.reload_hint_label.grid(row=adv_r, column=0, sticky="w", pady=(0, px(4)))
+        adv_sec.register_fields(dialog, "hookup_custom_model", "hookup_region", "hookup_env_key")
+        row += 1
 
         HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(10), px(8)))
-        self.path_preview_label = ttk.Label(panel, text=f"目标路径：{self.app.hookup_ctrl.display_path(self.target_id)}", style="CardCaption.TLabel", wraplength=px(440), justify="left")
-        self.path_preview_label.grid(row=row + 1, column=0, sticky="w", pady=(0, px(4)))
-        row += 2
-        if self.target.reload_hint:
-            self.reload_hint_label = ttk.Label(panel, text=self.target.reload_hint, style="CardCaption.TLabel", wraplength=px(440), justify="left")
-            self.reload_hint_label.grid(row=row, column=0, sticky="w", pady=(0, px(8)))
-            row += 1
+        row += 1
         bbar = ttk.Frame(panel, style="Card.TFrame")
         bbar.grid(row=row, column=0, sticky="ew", pady=(0, px(4)))
         self.apply_btn = ttk.Button(bbar, text=self.target.apply_button_title, style="CardPrimary.TButton", command=lambda: self.app.hookup_ctrl.apply_config(self.target_id, self.provider))
@@ -168,7 +206,16 @@ class GenericHookupPanel:
     def _on_api_mode_change(self, _event: Any = None) -> None:
         mode = self.selected_api_mode()
         reg = self.dialog.entries["hookup_region"].get() if "hookup_region" in self.dialog.entries else self.spec.default_region
-        self._set_url_and_refresh_opts(self.spec.default_hookup_base_url(reg, api_mode=mode), mode)
+        active_aid = active_hookup_account_id(self.dialog, self.provider)
+        pt = resolve_active_plan_type(
+            self.provider, plan_states_from_app(self.app), account_id=active_aid,
+            explicit_plan_type=getattr(self.dialog, "_active_hookup_plan_type", ""),
+        )
+        if not pt and (presets := _PLAN_PRESETS.get(self.provider)) and self.plan_combo is not None:
+            idx = self.plan_combo.current()
+            if 0 <= idx < len(presets):
+                pt = presets[idx][1]
+        self._set_url_and_refresh_opts(self.spec.default_hookup_base_url(reg, api_mode=mode, plan_type=pt), mode)
 
     def _on_plan_preset_change(self, _event: Any = None) -> None:
         presets = _PLAN_PRESETS.get(self.provider)
@@ -215,18 +262,27 @@ def build_hookup_section(dialog: Any, target_id: str, provider: str) -> None:
     spec = get_provider(provider)
     dialog.hookup_provider[target_id] = provider
     dialog.hookup_provider_var.set(spec.label)
+    active_aid = active_hookup_account_id(dialog, provider)
     try:
-        app.hookup_inference_key = load_inference_key_cached(dialog, app.storage, provider)
+        app.hookup_inference_key = load_inference_key_cached(dialog, app.storage, provider, account_id=active_aid)
     except QueryError as exc:
         app.hookup_inference_key, dialog.messages["claude"] = None, (exc.message, "error")
     panel = dialog._panel("claude", f"{target.display_name} 服务商", subtitle="支持火山方舟、百炼、小米 MiMo 与自定义 HTTPS / 本地代理")
     dialog._provider_selector(panel, dialog.hookup_provider_var, "hookup", providers=HOOKUP_PROVIDERS)
-    reg = dialog.settings.region if provider == dialog.settings.provider else spec.default_region
-    dialog._entry(panel, "hookup_region", "地域", dialog.hookup_regions.get((target_id, provider), reg), 2, style="Mono.TEntry", hint="Region，例如 cn-beijing")
+    reg = resolve_account_region(dialog.settings, provider, account_id=active_aid)
+    reg_val = dialog.hookup_regions.get((target_id, provider), reg)
     seed = app.hookup_ctrl.seed(target_id, provider)
     if not seed["base_url"]:
-        seed["base_url"] = spec.default_hookup_base_url(dialog.hookup_regions.get((target_id, provider), reg), api_mode=seed["api_mode"])
-    dialog.hookup_panel = GenericHookupPanel(dialog, dialog._panel("claude", f"{target.display_name} 接入", subtitle=target.subtitle), target_id, provider, seed)
+        pt = resolve_active_plan_type(
+            provider, plan_states_from_app(app), account_id=active_aid,
+            explicit_plan_type=getattr(dialog, "_active_hookup_plan_type", ""),
+        )
+        seed["base_url"] = spec.default_hookup_base_url(reg_val, api_mode=seed["api_mode"], plan_type=pt)
+    dialog.hookup_panel = GenericHookupPanel(dialog, dialog._panel("claude", f"{target.display_name} 接入", subtitle=target.subtitle), target_id, provider, seed, region=reg_val)
+    if (bar := getattr(dialog, "hookup_source_bar", None)) is not None and (url_e := dialog.entries.get("hookup_base_url")) is not None:
+        bar.sync_base_url(url_e.get().strip())
+        url_e.bind("<KeyRelease>", lambda _e, b=bar, ent=url_e: b.sync_base_url(ent.get()), add="+")
+        url_e.bind("<FocusOut>", lambda _e, b=bar, ent=url_e: b.sync_base_url(ent.get()), add="+")
 
 
 def handle_hookup_provider_change(dialog: Any) -> None:
@@ -239,6 +295,7 @@ def handle_hookup_provider_change(dialog: Any) -> None:
     dialog.app.hookup_ctrl.stash_draft(tid, cur)
     if "hookup_region" in dialog.entries:
         dialog.hookup_regions[(tid, cur)] = dialog.entries["hookup_region"].get()
+    reset_hookup_source_state(dialog)
     dialog.hookup_provider[tid] = prov
     dialog.messages.pop("claude", None)
     dialog._build_claude(prov)
@@ -287,8 +344,12 @@ def apply_hookup_config(dialog: Any, app: Any, target_id: str, provider: str) ->
         dialog._clear_errors(clear_keys)
     pm, cm, bu, am, auth, ak, ek, prefs = dialog.hookup_panel.form_values()
     reg = dialog.entries["hookup_region"].get() if "hookup_region" in dialog.entries else ""
+    active_aid = active_hookup_account_id(dialog, provider)
+    bar = getattr(dialog, "hookup_source_bar", None)
+    reused_key, reuse_line = (bar.resolve_mimo_reuse(bu, provider=provider) if (bar is not None and not ak.strip() and auth == "api_key") else (None, ""))
+    existing_key = reused_key or app.hookup_ctrl.stored_inference_key(target_id, provider)
     try:
-        req = validate_generic_hookup_form(target_id, provider, reg, pm, cm, bu, am, auth, ak, app.hookup_ctrl.stored_inference_key(target_id, provider), ek, prefs.reasoning_effort)
+        req = validate_generic_hookup_form(target_id, provider, reg, pm, cm, bu, am, auth, ak, existing_key, ek, prefs.reasoning_effort)
     except FieldValidationError as exc:
         ek_key = _FIELD_TO_ENTRY.get(exc.field)
         dialog._show_validation_error(exc.message, ek_key if ek_key in dialog.entries else None)
@@ -299,19 +360,19 @@ def apply_hookup_config(dialog: Any, app: Any, target_id: str, provider: str) ->
     app._applying_hookup = True
     try:
         label, digest, changes, _ = _plan_and_apply(target_id, resolved, req)
-        lines = [f"目标文件：{label}", *(["注意：当前 Base URL 为非官方 HTTPS 域名，请确认地址可信后再写入！"] if not req.base_url_verified and not own_proxy else []), *changes]
+        lines = [f"目标文件：{label}", *([reuse_line] if reuse_line else []), *(["注意：当前 Base URL 为非官方 HTTPS 域名，请确认地址可信后再写入！"] if not req.base_url_verified and not own_proxy else []), *changes]
         if not app.hookup_ctrl.confirm_write(lines, title=f"写入 {target.display_name} 配置？"):
             show_hookup_feedback(dialog, "已取消写入", "neutral")
             return
         if dialog.window is None or not dialog.window.winfo_exists():
             return
         _, _, _, backups = _plan_and_apply(target_id, resolved, req, execute=True, digest=digest)
-        is_ephemeral = bool(rtok and req.api_key == rtok and own_proxy)
+        is_ephemeral = bool(rtok and req.api_key == rtok and own_proxy) or bool(reused_key)
         try:
             if req.auth_style == "api_key" and req.api_key and not is_ephemeral:
-                if load_inference_key_cached(dialog, app.storage, provider) != req.api_key:
-                    app.storage.save_inference_key(req.api_key, provider)
-                set_inference_key_cached(dialog, provider, req.api_key)
+                if load_inference_key_cached(dialog, app.storage, provider, account_id=active_aid) != req.api_key:
+                    save_inference_key_scoped(app.storage, req.api_key, provider, account_id=active_aid)
+                set_inference_key_cached(dialog, provider, req.api_key, account_id=active_aid)
                 app.hookup_inference_key = req.api_key
             state.key_drafts.pop((target_id, provider), None)
             app.storage.save_hookup_prefs(replace(prefs, base_url=req.base_url), target_id, provider)

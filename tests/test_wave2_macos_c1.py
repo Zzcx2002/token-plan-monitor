@@ -62,28 +62,22 @@ def test_claude_settings_proxy_button_relayout_and_key_views(fake_cocoa, tmp_pat
 
     ui._build_claude_page("volcengine", Settings(provider="volcengine"))
     assert ui.claude_proxy_btn.isHidden() is True
-    assert ui.claude_proxy_btn not in ui.settings_key_order["claude"]
-    card_h_off = ui._claude_conn_card.frame().size.height
-    model_y_off = ui.model_popup.frame().origin.y
+    assert ui.claude_proxy_btn not in ui.claude_advanced_section.key_views
 
-    # Turn proxy on mid-session: card grows by 28, 主模型 shifts down by 28, button enters key_views.
+    # Turn proxy on mid-session: proxy button becomes visible inside L2 advanced section key_views.
     ui.metered_state = MeteredViewState(
         accounts=(MeteredAccountState(config=MeteredAccountConfig(account_id="ds", provider="deepseek", label="DS")),),
         proxy_running=True,
     )
     assert ui._refresh_claude_proxy_button() is True
     assert ui.claude_proxy_btn.isHidden() is False
-    assert ui.claude_proxy_btn in ui.settings_key_order["claude"]
-    assert ui._claude_conn_card.frame().size.height == card_h_off + 28
-    assert ui.model_popup.frame().origin.y == model_y_off + 28
+    assert ui.claude_proxy_btn in ui.claude_advanced_section.key_views
 
-    # Turn proxy off mid-session: reverts height, y, and key_views.
+    # Turn proxy off mid-session: reverts visibility and L2 key_views.
     ui.metered_state = MeteredViewState(accounts=(), proxy_running=False)
     assert ui._refresh_claude_proxy_button() is False
     assert ui.claude_proxy_btn.isHidden() is True
-    assert ui.claude_proxy_btn not in ui.settings_key_order["claude"]
-    assert ui._claude_conn_card.frame().size.height == card_h_off
-    assert ui.model_popup.frame().origin.y == model_y_off
+    assert ui.claude_proxy_btn not in ui.claude_advanced_section.key_views
 
 
 def test_agent_island_toggle_enables_and_common_modes_and_no_dup_geometry(fake_cocoa, tmp_path, monkeypatch):  # noqa: F811

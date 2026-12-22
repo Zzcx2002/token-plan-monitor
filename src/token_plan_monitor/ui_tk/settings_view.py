@@ -132,6 +132,11 @@ class SettingsDialog:
         self._metered_secret_cache: dict[tuple[str, str], str | None] = {}
         self._account_cred_cache: dict[tuple[str, Any], Any] = {}
         self._inference_key_cache: dict[str, str | None] = {}
+        self._field_sections: dict[str, Any] = {}
+        self._section_expanded_state: dict[str, bool] = {}
+        self._selected_hookup_source_id: str = "manual"
+        self._active_hookup_account_id: str | None = None
+        self._active_hookup_plan_type: str = ""
 
     def ensure_page(self, page: str) -> None:
         self._ensure_page_built(page)
@@ -216,6 +221,11 @@ class SettingsDialog:
         self.settings = app.storage.load_settings()
         self.original_mode = app.theme_mode
         self._appearance_committed = False
+        self._field_sections = {}
+        self._section_expanded_state = {}
+        self._selected_hookup_source_id = "manual"
+        self._active_hookup_account_id = None
+        self._active_hookup_plan_type = ""
         embedded = container is not None and host_window is not None
         self._embedded = embedded
         self.container = container if embedded else None
@@ -246,7 +256,7 @@ class SettingsDialog:
         self.tabs.pack(fill="x")
         self.page_var = tk.StringVar(window, page)
         pages = (
-            ("account", "账号"),
+            ("account", "套餐"),
             ("metered", "按量"),
             ("preferences", "偏好"),
             ("agents", "Agent 监控"),
@@ -393,18 +403,19 @@ class SettingsDialog:
         outer.pack(fill="x", pady=(0, app.px(SECTION_GAP)))
         frame = outer.content
         frame.columnconfigure(0, weight=1)
-        header = ttk.Frame(frame, style="Card.TFrame")
-        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, app.px(10)))
-        ttk.Label(header, text=title, style="Section.TLabel").pack(anchor="w")
-        if subtitle:
-            ttk.Label(
-                header,
-                text=subtitle,
-                style="CardCaption.TLabel",
-                wraplength=app.px(440),
-                justify="left",
-            ).pack(anchor="w", pady=(app.px(2), 0))
-        HairlineSeam(header, app.colors).pack(fill="x", pady=(app.px(8), 0))
+        if title:
+            header = ttk.Frame(frame, style="Card.TFrame")
+            header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, app.px(10)))
+            ttk.Label(header, text=title, style="Section.TLabel").pack(anchor="w")
+            if subtitle:
+                ttk.Label(
+                    header,
+                    text=subtitle,
+                    style="CardCaption.TLabel",
+                    wraplength=app.px(440),
+                    justify="left",
+                ).pack(anchor="w", pady=(app.px(2), 0))
+            HairlineSeam(header, app.colors).pack(fill="x", pady=(app.px(8), 0))
         return frame
 
     def _entry(

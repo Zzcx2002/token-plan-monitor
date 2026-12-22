@@ -16,8 +16,29 @@ from ..metered.presentation import build_metered_proxy_url
 from ..metered.providers import METERED_PROVIDERS, get_metered_provider
 from .brand_icons import cached_brand_photo, is_dark_colors, make_brand_icon_label, set_checkbutton_brand_icon
 from .metered_views import CopyPillButton
+from .tk_collapsible import CollapsibleSection
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
+
+
+def _budget_summary(prefs: MeteredPreferences, current: MeteredAccountConfig | None, currency: str) -> tuple[str, str]:
+    vals = (
+        ("日", getattr(current, "daily_budget", None) if current else None),
+        ("月", getattr(current, "monthly_budget", None) if current else None),
+        ("低余额", getattr(current, "balance_alert_threshold", None) if current else None),
+        ("突增", getattr(current, "spike_10m_threshold", None) if current else None),
+    )
+    set_items = [(lbl, decimal_to_str(v)) for lbl, v in vals if v is not None]
+    if not set_items and not prefs.alert_enabled:
+        return "已关闭", "default"
+    sym = "¥" if currency.upper() == "CNY" else ("$" if currency.upper() == "USD" else f"{currency} ")
+    parts: list[str] = []
+    if set_items:
+        parts.append(f"{len(set_items)} 项已配置")
+        parts.append(f"{set_items[0][0]} {sym}{set_items[0][1]}")
+    elif prefs.alert_enabled:
+        parts.append("告警通知已开启")
+    return " · ".join(parts), "info"
 
 
 def build_account_card(
@@ -122,25 +143,29 @@ def build_account_card(
         else (current.proxy_inject_key if current else False)
     )
 
+    panel._acct_meta = {
+        "acct_id_val": acct_id_val,
+        "acct_curr_val": acct_curr_val,
+        "acct_base_val": acct_base_val,
+        "acct_inject_val": acct_inject_val,
+        "acct_passthrough_val": current.allow_unauthenticated_passthrough if current else False,
+        "current": current,
+        "provider": provider,
+        "spec": spec,
+    }
+
     panel.enabled_var = tk.BooleanVar(panel.dialog.window, acct_enabled_val)
     ttk.Checkbutton(
         frame, text="启用此按量账号监控", variable=panel.enabled_var, style="Card.TCheckbutton",
     ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
     row += 1
 
-    id_field = panel._entry(
-        frame, "m_id", "账号标识", acct_id_val, row, style="Mono.TEntry", hint="仅小写字母 / 数字 / - / _",
-    )
-    if current is not None:
-        id_field.configure(state="disabled")
-    row += 4
-
     panel._entry(frame, "m_label", "显示名称", acct_label_val, row)
     row += 3
 
-    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(10), px(8)))
     row += 1
-    ttk.Label(frame, text="认证与上游", style="CardSubhead.TLabel").grid(
+    ttk.Label(frame, text="认证凭据", style="CardSubhead.TLabel").grid(
         row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
     )
     row += 1
@@ -180,20 +205,40 @@ def build_account_card(
         panel._entry(frame, "m_api_key", "API Key", "", row, secret=True, style="Mono.TEntry", hint=key_hint)
         row += 4
 
-    panel._entry(frame, "m_base_url", "上游 HTTPS Base URL", acct_base_val, row, style="Mono.TEntry")
-    row += 3
-    panel._entry(frame, "m_currency", "结算币种", acct_curr_val, row, style="Mono.TEntry", hint="如 CNY / USD")
-    row += 4
+    if provider == "openai_compatible":
+        panel._entry(
+            frame, "m_base_url", "上游 HTTPS Base URL", acct_base_val, row,
+            style="Mono.TEntry", hint="OpenAI 兼容服务商必填",
+        )
+        row += 4
 
-    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(10), px(6)))
     row += 1
-    ttk.Label(frame, text="预算上限", style="CardSubhead.TLabel").grid(
-        row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    panel.log_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.enabled)
+    ttk.Checkbutton(
+        frame,
+        text="开启免代理本机 Agent 日志被动计量",
+        variable=panel.log_enabled_var,
+        style="Card.TCheckbutton",
+    ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(2)))
+    row += 1
+
+    b_summary, b_tone = _budget_summary(prefs, current, acct_curr_val)
+    budget_sec = CollapsibleSection(
+        frame, panel.app.colors, panel.app.font_family, "预算与低余额告警",
+        summary=b_summary, summary_tone=b_tone,
+        section_key="metered:budget", state_store=getattr(panel.dialog, "_section_expanded_state", None),
+        scroll_body=getattr(panel.dialog, "body", None), bg_key="card", px=px,
     )
-    row += 1
+    budget_sec.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(4), 0))
+    panel.alert_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.alert_enabled)
+    ttk.Checkbutton(
+        budget_sec.body, text="启用按量余额 / 预算 / 突增系统通知",
+        variable=panel.alert_enabled_var, style="Card.TCheckbutton",
+    ).grid(row=0, column=0, sticky="w", pady=(px(2), px(6)))
 
-    budget_grid = ttk.Frame(frame, style="Card.TFrame")
-    budget_grid.grid(row=row, column=0, columnspan=2, sticky="ew")
+    budget_grid = ttk.Frame(budget_sec.body, style="Card.TFrame")
+    budget_grid.grid(row=1, column=0, sticky="ew")
     budget_grid.columnconfigure(0, weight=1, uniform="budget")
     budget_grid.columnconfigure(1, weight=1, uniform="budget")
     budget_specs = (
@@ -205,129 +250,146 @@ def build_account_card(
     for key, title, hint, attr, g_row, g_col in budget_specs:
         val = decimal_to_str(getattr(current, attr)) or "" if current else ""
         panel._grid_entry(budget_grid, key, title, val, g_row, g_col, style="Mono.TEntry", hint=hint)
-    row += 1
-
-    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
-    row += 1
-    ttk.Label(frame, text="代理路由", style="CardSubhead.TLabel").grid(
-        row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    budget_sec.register_fields(
+        panel.dialog, "m_daily_budget", "m_monthly_budget", "m_balance_thresh", "m_spike_thresh",
     )
-    row += 1
+    panel.budget_section = budget_sec
+
+
+def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
+    """Build the collapsible local proxy, advanced account fields, and 7+1 log-source section."""
+    px = panel.app.px
+    meta = getattr(panel, "_acct_meta", {})
+    acct_id_val = str(meta.get("acct_id_val", ""))
+    acct_curr_val = str(meta.get("acct_curr_val", "CNY"))
+    acct_base_val = str(meta.get("acct_base_val", ""))
+    acct_inject_val = bool(meta.get("acct_inject_val", False))
+    acct_passthrough_val = bool(meta.get("acct_passthrough_val", False))
+    current = meta.get("current")
+    provider = str(meta.get("provider", ""))
+    spec = meta.get("spec")
+
+    metered_state = getattr(panel.app, "_metered_state", None)
+    proxy_error = getattr(metered_state, "proxy_error", None) or ""
+    enabled_logs = sum(1 for src in LOG_SOURCES if bool(getattr(prefs.log_reader, src.config_flag, True)))
+    if proxy_error:
+        pipe_summary, pipe_tone = "代理启动失败", "warning"
+    elif prefs.proxy.enabled:
+        pipe_summary, pipe_tone = f"运行中 :{prefs.proxy.port}", "info"
+    elif enabled_logs < len(LOG_SOURCES):
+        pipe_summary, pipe_tone = f"{enabled_logs}/{len(LOG_SOURCES)} 日志源", "info"
+    else:
+        pipe_summary, pipe_tone = "代理已关闭", "default"
+
+    outer = panel._panel("进阶配置")
+    pipe_sec = CollapsibleSection(
+        outer, panel.app.colors, panel.app.font_family, "本地代理与 7+1 本机日志明细",
+        summary=pipe_summary, summary_tone=pipe_tone, expanded=bool(proxy_error),
+        section_key="metered:pipeline", state_store=getattr(panel.dialog, "_section_expanded_state", None),
+        scroll_body=getattr(panel.dialog, "body", None), bg_key="card", px=px,
+    )
+    pipe_sec.grid(row=1, column=0, columnspan=2, sticky="ew")
+    if proxy_error:
+        pipe_sec.expand()
+    panel.pipeline_section = pipe_sec
+    panel._advanced_host = outer
+    frame = pipe_sec.body
+    frame.columnconfigure(0, weight=1)
+
+    ttk.Label(frame, text="本地回环代理", style="CardSubhead.TLabel").grid(
+        row=0, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    )
+    panel.proxy_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.proxy.enabled)
+    ttk.Checkbutton(
+        frame, text="开启本地回环计量代理",
+        variable=panel.proxy_enabled_var, style="Card.TCheckbutton",
+    ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
+    ttk.Label(
+        frame, text="127.0.0.1 本地监听，零正文落盘",
+        style="CardCaption.TLabel", wraplength=px(420),
+    ).grid(row=2, column=0, columnspan=2, sticky="w", padx=(px(18), 0), pady=(0, px(4)))
+
+    panel._entry(
+        frame, "m_proxy_port", "代理监听端口", str(prefs.proxy.port), 3,
+        style="Mono.TEntry", hint="有效范围 1024–65535",
+    )
+    panel.stream_usage_var = tk.BooleanVar(panel.dialog.window, prefs.proxy.inject_stream_usage)
+    ttk.Checkbutton(
+        frame, text="流式请求自动附带 include_usage",
+        variable=panel.stream_usage_var, style="Card.TCheckbutton",
+    ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(px(4), px(2)))
+
+    panel.proxy_respect_env_var = tk.BooleanVar(panel.dialog.window, prefs.proxy_respect_env_proxy)
+    ttk.Checkbutton(
+        frame, text="遵守系统 HTTPS_PROXY（尊重环境变量代理）",
+        variable=panel.proxy_respect_env_var, style="Card.TCheckbutton",
+    ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
 
     panel.inject_key_var = tk.BooleanVar(panel.dialog.window, acct_inject_val)
     inject_chk = ttk.Checkbutton(
         frame, text="通过本地代理自动注入该账号 API Key",
         variable=panel.inject_key_var, style="Card.TCheckbutton",
     )
-    if spec.auth_kind == "ak_sk":
+    if spec is not None and spec.auth_kind == "ak_sk":
         panel.inject_key_var.set(False)
         inject_chk.configure(state="disabled")
-    inject_chk.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(6)))
-    row += 1
+    inject_chk.grid(row=9, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
 
-    acct_passthrough_val = current.allow_unauthenticated_passthrough if current else False
     panel.passthrough_var = tk.BooleanVar(panel.dialog.window, acct_passthrough_val)
     ttk.Checkbutton(
-        frame, text="允许本机免令牌透传",
+        frame, text="允许本机免令牌透传（兼容无法附带 X-TPM-Proxy-Token 的客户端）",
         variable=panel.passthrough_var, style="Card.TCheckbutton",
-    ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, px(2)))
-    row += 1
-    ttk.Label(
-        frame, text="兼容无法附带 X-TPM-Proxy-Token 的客户端",
-        style="CardCaption.TLabel", wraplength=px(440),
-    ).grid(row=row, column=0, columnspan=2, sticky="w", padx=(px(18), 0), pady=(0, px(8)))
-    row += 1
+    ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
 
-    proxy_url = build_metered_proxy_url(
-        prefs.proxy.port, SimpleNamespace(account_id=acct_id_val, base_url=acct_base_val),
-    )
-    CopyPillButton(frame, "复制本地代理地址", proxy_url, style="CardSecondary.TButton").grid(
-        row=row, column=0, sticky="w", pady=(px(2), px(2)),
-    )
-
-
-def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
-    """Build the local proxy and passive log-reader pipeline settings card."""
-    px = panel.app.px
-    frame = panel._panel("实时计量通道", subtitle="本地日志默认开启，代理默认关闭，均仅本机")
-    ttk.Label(frame, text="本地回环代理", style="CardSubhead.TLabel").grid(
-        row=1, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
-    )
-    panel.proxy_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.proxy.enabled)
-    ttk.Checkbutton(
-        frame,
-        text="开启本地回环计量代理",
-        variable=panel.proxy_enabled_var,
-        style="Card.TCheckbutton",
-    ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
-    ttk.Label(
-        frame,
-        text="127.0.0.1 本地监听，零正文落盘",
-        style="CardCaption.TLabel",
-        wraplength=px(440),
-    ).grid(row=3, column=0, columnspan=2, sticky="w", padx=(px(18), 0), pady=(0, px(4)))
-
-    panel._entry(
-        frame, "m_proxy_port", "代理监听端口", str(prefs.proxy.port), 4,
-        style="Mono.TEntry", hint="有效范围 1024–65535",
-    )
-
-    panel.stream_usage_var = tk.BooleanVar(panel.dialog.window, prefs.proxy.inject_stream_usage)
-    ttk.Checkbutton(
-        frame,
-        text="流式请求自动附带 include_usage",
-        variable=panel.stream_usage_var,
-        style="Card.TCheckbutton",
-    ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(px(4), px(2)))
-
-    panel.proxy_respect_env_var = tk.BooleanVar(
-        panel.dialog.window, prefs.proxy_respect_env_proxy,
-    )
-    ttk.Checkbutton(
-        frame,
-        text="遵守系统 HTTPS_PROXY（尊重环境变量代理）",
-        variable=panel.proxy_respect_env_var,
-        style="Card.TCheckbutton",
-    ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
-
-    proxy_token = getattr(getattr(panel.app, "_metered_state", None), "proxy_token", None)
+    proxy_token = getattr(metered_state, "proxy_token", None)
     if not proxy_token and hasattr(panel.app, "metered_monitor") and panel.app.metered_monitor is not None:
         try:
             proxy_token = panel.app.metered_monitor.get_proxy_token()
         except Exception:
             proxy_token = None
-    tok_row = ttk.Frame(frame, style="Card.TFrame")
-    tok_row.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(0, px(4)))
+    proxy_url = build_metered_proxy_url(
+        prefs.proxy.port, SimpleNamespace(account_id=acct_id_val, base_url=acct_base_val),
+    )
+    copy_row = ttk.Frame(frame, style="Card.TFrame")
+    copy_row.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
+    CopyPillButton(copy_row, "复制本地代理地址", proxy_url, style="CardSecondary.TButton").pack(
+        side="left", padx=(0, px(8)),
+    )
     tok_btn = CopyPillButton(
-        tok_row, "复制本地代理令牌", proxy_token or "", style="CardSecondary.TButton",
+        copy_row, "复制本地代理令牌", proxy_token or "", style="CardSecondary.TButton",
     )
     if not proxy_token:
         tok_btn.configure(state="disabled")
     tok_btn.pack(side="left")
-    ttk.Label(
-        tok_row,
-        text="启用 Key 注入时，客户端需携带此本地令牌" if proxy_token else "本地代理令牌暂不可用",
-        style="CardCaption.TLabel",
-        wraplength=px(240),
-    ).pack(side="left", padx=(px(8), 0))
 
-    HairlineSeam(frame, panel.app.colors).grid(
-        row=11, column=0, columnspan=2, sticky="ew", pady=(px(10), px(8)),
+    HairlineSeam(frame, panel.app.colors).grid(row=12, column=0, columnspan=2, sticky="ew", pady=(px(8), px(6)))
+    ttk.Label(frame, text="账号标识与上游地址", style="CardSubhead.TLabel").grid(
+        row=13, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
     )
-    ttk.Label(frame, text="本机日志被动读取", style="CardSubhead.TLabel").grid(
-        row=12, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    r = 14
+    id_field = panel._entry(
+        frame, "m_id", "账号标识", acct_id_val, r, style="Mono.TEntry", hint="仅小写字母 / 数字 / - / _",
     )
+    if current is not None:
+        id_field.configure(state="disabled")
+    r += 4
+    reg_fields = ["m_proxy_port", "m_id", "m_currency"]
+    if provider != "openai_compatible":
+        panel._entry(frame, "m_base_url", "上游 HTTPS Base URL", acct_base_val, r, style="Mono.TEntry")
+        r += 3
+        reg_fields.append("m_base_url")
+    panel._entry(frame, "m_currency", "结算币种", acct_curr_val, r, style="Mono.TEntry", hint="如 CNY / USD")
+    r += 4
+    pipe_sec.register_fields(panel.dialog, *reg_fields)
 
-    panel.log_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.enabled)
-    ttk.Checkbutton(
-        frame,
-        text="开启免代理本机 Agent 日志被动计量",
-        variable=panel.log_enabled_var,
-        style="Card.TCheckbutton",
-    ).grid(row=13, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
-
+    HairlineSeam(frame, panel.app.colors).grid(row=r, column=0, columnspan=2, sticky="ew", pady=(px(10), px(8)))
+    r += 1
+    ttk.Label(frame, text="本机日志数据源明细（7 + 1）", style="CardSubhead.TLabel").grid(
+        row=r, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    )
+    r += 1
     log_grid = ttk.Frame(frame, style="Card.TFrame")
-    log_grid.grid(row=14, column=0, columnspan=2, sticky="ew", padx=(px(12), 0))
+    log_grid.grid(row=r, column=0, columnspan=2, sticky="ew", padx=(px(4), 0))
     log_grid.columnconfigure(0, weight=1, uniform="log_col")
     log_grid.columnconfigure(1, weight=1, uniform="log_col")
     log_icon_sz = max(12, px(15))
@@ -348,30 +410,26 @@ def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
             cb, src.brand_icon, log_icon_sz, colors=panel.app.colors, bg_key="card", label=src.label,
         )
         cb.pack(anchor="w")
-        ttk.Label(
-            cell, text=src.short_source_hint, style="CardCaption.TLabel",
-        ).pack(anchor="w", padx=(px(20), 0))
+        ttk.Label(cell, text=src.short_source_hint, style="CardCaption.TLabel").pack(anchor="w", padx=(px(20), 0))
         log_checks.append((cb, src.brand_icon, src.label))
 
-    HairlineSeam(frame, panel.app.colors).grid(
-        row=15, column=0, columnspan=2, sticky="ew", pady=(px(8), px(6)),
-    )
+    HairlineSeam(frame, panel.app.colors).grid(row=r + 1, column=0, columnspan=2, sticky="ew", pady=(px(8), px(6)))
     panel.log_orca_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.orca_enabled)
     orca_label = "包含 Orca 调用会话（agy-sessions、托管账号与来源标记）"
     orca_cb = ttk.Checkbutton(frame, text=orca_label, variable=panel.log_orca_var, style="Card.TCheckbutton")
     set_checkbutton_brand_icon(
         orca_cb, "orca", log_icon_sz, colors=panel.app.colors, bg_key="card", label=orca_label,
     )
-    orca_cb.grid(row=16, column=0, columnspan=2, sticky="w", padx=(px(12), 0))
+    orca_cb.grid(row=r + 2, column=0, columnspan=2, sticky="w", padx=(px(4), 0))
     log_checks.append((orca_cb, "orca", orca_label))
 
     ttk.Label(
         frame,
         text="本地代理与本机日志同时开启时，自动按请求 ID 1:1 去重，不重复计费。",
         style="CardCaption.TLabel",
-        wraplength=px(440),
+        wraplength=px(420),
         justify="left",
-    ).grid(row=17, column=0, columnspan=2, sticky="w", padx=(px(12), 0), pady=(px(6), 0))
+    ).grid(row=r + 3, column=0, columnspan=2, sticky="w", padx=(px(4), 0), pady=(px(6), 0))
 
     def _retheme_log_icons(colors: Mapping[str, str], *, _checks=log_checks, _sz=log_icon_sz) -> None:
         for cb, icon_id, label_txt in _checks:
@@ -387,63 +445,72 @@ def build_fx_and_pricing_card(
     current: MeteredAccountConfig | None,
     spec: Any,
 ) -> None:
-    """Build the FX reference rate and custom model-pricing card."""
+    """Build the collapsible FX reference rate and custom model-pricing section."""
     px = panel.app.px
-    frame = panel._panel("多币种参考汇率与自定义单价")
-    ttk.Label(frame, text="通知与参考汇率", style="CardSubhead.TLabel").grid(
-        row=1, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    overrides = panel.app.storage.load_pricing_overrides()
+    fx_parts: list[str] = []
+    if prefs.fx.enabled:
+        fx_parts.append("汇率折算已开")
+    if overrides:
+        fx_parts.append(f"已保存 {len(overrides)} 条")
+    fx_summary = " · ".join(fx_parts) if fx_parts else "默认"
+    host = getattr(panel, "_advanced_host", None) or panel._panel("汇率与自定义单价")
+    fx_sec = CollapsibleSection(
+        host, panel.app.colors, panel.app.font_family, "汇率与自定义单价",
+        summary=fx_summary, summary_tone="info" if fx_parts else "default",
+        section_key="metered:fx", state_store=getattr(panel.dialog, "_section_expanded_state", None),
+        scroll_body=getattr(panel.dialog, "body", None), bg_key="card", px=px,
     )
-    panel.alert_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.alert_enabled)
-    ttk.Checkbutton(
-        frame, text="启用按量余额 / 预算 / 突增系统通知",
-        variable=panel.alert_enabled_var, style="Card.TCheckbutton",
-    ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
+    fx_sec.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(px(4), 0))
+    panel.fx_section = fx_sec
+    frame = fx_sec.body
+    frame.columnconfigure(0, weight=1)
 
     panel.fx_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.fx.enabled)
     ttk.Checkbutton(
         frame, text="开启参考汇率汇总折算（结果带 ≈ 前缀）",
         variable=panel.fx_enabled_var, style="Card.TCheckbutton",
-    ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
+    ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
 
     usd_rate = prefs.fx.rate_map().get("USD", parse_decimal("7.25"))
     panel._entry(
-        frame, "m_fx_usd", "1 USD 折算 CNY 参考汇率", decimal_to_str(usd_rate) or "7.25", 4,
+        frame, "m_fx_usd", "1 USD 折算 CNY 参考汇率", decimal_to_str(usd_rate) or "7.25", 1,
         style="Mono.TEntry",
     )
 
     HairlineSeam(frame, panel.app.colors).grid(
-        row=7, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)),
+        row=4, column=0, columnspan=2, sticky="ew", pady=(px(10), px(8)),
     )
     ttk.Label(frame, text="自定义模型单价", style="CardSubhead.TLabel").grid(
-        row=8, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+        row=5, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
     )
 
     curr_unit = current.currency if current is not None else spec.default_currency
     panel._entry(
-        frame, "m_price_prefix", "模型前缀", "", 9,
+        frame, "m_price_prefix", "模型前缀", "", 6,
         style="Mono.TEntry", hint="补充或覆盖单价，例如 deepseek-chat",
     )
     panel._entry(
-        frame, "m_price_in", "输入单价", "", 13,
+        frame, "m_price_in", "输入单价", "", 10,
         style="Mono.TEntry", hint=f"{curr_unit} / 百万 Token",
     )
     panel._entry(
-        frame, "m_price_out", "输出单价", "", 17,
+        frame, "m_price_out", "输出单价", "", 14,
         style="Mono.TEntry", hint=f"{curr_unit} / 百万 Token",
     )
+    fx_sec.register_fields(panel.dialog, "m_fx_usd", "m_price_prefix", "m_price_in", "m_price_out")
 
     price_row = ttk.Frame(frame, style="Card.TFrame")
-    price_row.grid(row=21, column=0, columnspan=2, sticky="ew", pady=(px(8), px(2)))
+    price_row.grid(row=18, column=0, columnspan=2, sticky="ew", pady=(px(8), px(2)))
     ttk.Button(price_row, text="保存单价覆盖", style="CardSecondary.TButton", command=panel._add_price).pack(
         side="left",
     )
-    overrides = panel.app.storage.load_pricing_overrides()
     panel._override_count_label = ttk.Label(
         price_row, text=f"已保存自定义单价：{len(overrides)} 条", style="CardCaption.TLabel",
     )
     panel._override_count_label.pack(side="left", padx=(px(10), 0))
     panel._overrides_frame = ttk.Frame(frame, style="Card.TFrame")
-    panel._overrides_frame.grid(row=22, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
+    panel._overrides_frame.grid(row=19, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
     render_pricing_overrides_list(panel, overrides)
 
 

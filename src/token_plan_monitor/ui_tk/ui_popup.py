@@ -130,6 +130,15 @@ class PopupController(UiController):
         self._ui.plan_label.pack(side="left", anchor="w")
         self._ui.header_status_pill = StatusPill(title_row, self._ui.colors, self._ui.font_family, bg_key="surface", height=22)
         self._ui.header_status_pill.pack(side="right", anchor="e")
+        from .hookup_source_bar import apply_plan_to_hookup, open_hookup_target_menu
+
+        self._ui.plan_hookup_button = ttk.Button(
+            title_row, text="接入 Agent ▾", style="Secondary.TButton",
+            command=lambda: open_hookup_target_menu(
+                self._ui, self._ui.plan_hookup_button,
+                lambda tid: apply_plan_to_hookup(self._ui, self._ui._state, tid, snapshot=self._ui._state.snapshot),
+            ),
+        )
         self._ui.popup_mode_pill = SegmentedPill(
             title_row, self._ui.colors, self._ui.font_family,
             labels=("套餐", "按量"), selected=0,

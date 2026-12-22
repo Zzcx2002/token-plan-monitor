@@ -4,10 +4,10 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Mapping
 from tkinter import ttk
-from typing import Any, Literal
+from typing import Any
 
 from ..core.appearance import POPUP_BAR_HEIGHT
-from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
+from ..core.brand_icons import metered_account_brand_icon
 from ..core.model_display import format_model_display_name
 from ..metered import presentation as metered_pres
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
@@ -18,12 +18,25 @@ from ..metered.presentation import (
 )
 from . import motion as motion_tk
 from .brand_icons import make_brand_icon_label, make_generic_network_icon_label
-from .metered_views import CopyPillButton, StackedBreakdownBar
-from .tk_surfaces import pill_photo
-from .tk_widgets import HairlineSeam, RoundedPanel, RoundedProgress, StatusPill
-from .typography import FontBundle, font_tuple, make_font_bundle, role_font
+from .metered_views import CopyPillButton
+from .popup_metered_rows import (
+    _breakdown_bar_mode,
+    _create_points_chip,
+    _PointsChip,
+    _render_account_breakdown,
+)
+from .tk_widgets import RoundedPanel, RoundedProgress, StatusPill
+from .typography import font_tuple, make_font_bundle
 from .win32_display import dpi_scale
 from .win32_effects import freeze_widget_redraw
+
+__all__ = [
+    "_PointsChip",
+    "_breakdown_bar_mode",
+    "_create_points_chip",
+    "_render_account_breakdown",
+    "render_popup_metered_inner",
+]
 
 
 def _popup_scale(app: Any, widget: tk.Misc | None = None) -> float:
@@ -37,82 +50,6 @@ def _popup_scale(app: Any, widget: tk.Misc | None = None) -> float:
         except (tk.TclError, AttributeError, TypeError, ValueError, RuntimeError):
             pass
     return 1.0
-
-
-class _PointsChip(tk.Canvas):
-    """Theme-aware rounded 3x supersampled pill chip for metered points."""
-
-    def __init__(
-        self,
-        master: tk.Misc,
-        text: str,
-        colors: Mapping[str, str],
-        font_family: str,
-        *,
-        bg_key: str = "card",
-        scale: float | None = None,
-        bundle: FontBundle | None = None,
-    ) -> None:
-        self._text = text
-        self._bg_key = bg_key
-        s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
-        resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
-        font = role_font(master, resolved_bundle, "micro_bold", s)
-        tw = font.measure(text) if text else 0
-        h = max(16, round(18 * s))
-        w = max(h, tw + round(14 * s))
-        self._w, self._h = w, h
-        self._font = font
-        bg = colors.get(bg_key, colors["card"])
-        super().__init__(master, width=w, height=h, bg=bg, highlightthickness=0, borderwidth=0)
-        self._bg_photo = pill_photo(
-            w, h, fill=colors["metered_points_tint"], background=bg, master=self,
-        )
-        self._img_item = self.create_image(0, 0, image=self._bg_photo, anchor="nw")
-        self._txt_item = self.create_text(
-            w / 2, h / 2, text=text, font=font, fill=colors["metered_points"], anchor="center",
-        )
-
-    def set_theme(self, colors: Mapping[str, str]) -> None:
-        if not self.winfo_exists():
-            return
-        bg = colors.get(self._bg_key, colors["card"])
-        self.configure(bg=bg)
-        self._bg_photo = pill_photo(
-            self._w, self._h, fill=colors["metered_points_tint"], background=bg, master=self,
-        )
-        self.itemconfigure(self._img_item, image=self._bg_photo)
-        self.itemconfigure(self._txt_item, fill=colors["metered_points"])
-
-
-def _create_points_chip(
-    master: tk.Misc,
-    text: str,
-    *,
-    fill: str,
-    fg: str,
-    bg: str,
-    font_family: str,
-    colors: Mapping[str, str] | None = None,
-    scale: float | None = None,
-    bundle: FontBundle | None = None,
-) -> tk.Canvas:
-    """Render a rounded 3x supersampled pill chip for metered points."""
-    if colors is not None:
-        return _PointsChip(master, text, colors, font_family, scale=scale, bundle=bundle)
-    s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
-    resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
-    font = role_font(master, resolved_bundle, "micro_bold", s)
-    tw = font.measure(text) if text else 0
-    h = max(16, round(18 * s))
-    w = max(h, tw + round(14 * s))
-    canvas = tk.Canvas(master, width=w, height=h, bg=bg, highlightthickness=0, borderwidth=0)
-    bg_photo = pill_photo(w, h, fill=fill, background=bg, master=canvas)
-    canvas._bg_photo = bg_photo
-    canvas._font = font
-    canvas.create_image(0, 0, image=bg_photo, anchor="nw")
-    canvas.create_text(w / 2, h / 2, text=text, font=font, fill=fg, anchor="center")
-    return canvas
 
 
 def _pick_proxy_banner_account(metered_state: Any) -> Any:
@@ -240,58 +177,6 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
                 copy_bar, "复制代理令牌", token, style="CompactCardSecondary.TButton",
             ).pack(side="left")
     return banner
-
-
-def _breakdown_bar_mode(model_rows: tuple[Any, ...]) -> Literal["cost", "tokens"]:
-    if all(float(r.cost or 0) <= 0 for r in model_rows) and any(r.usage.total_tokens > 0 for r in model_rows):
-        return "tokens"
-    return "cost"
-
-
-def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded: set[str]) -> dict[str, Any] | None:
-    if not acct.model_rows:
-        return None
-    HairlineSeam(acard.content, app.colors).pack(fill="x", pady=(app.px(6), app.px(4)))
-    is_open = acct.account_id in expanded
-    toggle_text = f"▾ 收起模型拆解 ({len(acct.model_rows)})" if is_open else f"▸ 按模型拆解 ({len(acct.model_rows)})"
-    btn = ttk.Button(
-        acard.content, text=toggle_text, style="CompactCardGhost.TButton", cursor="hand2",
-        command=lambda aid=acct.account_id: app.toggle_metered_account_expand(aid),
-    )
-    btn.pack(anchor="w")
-    if not is_open:
-        return {"btn": btn, "sbar": None, "rows": []}
-    well = RoundedPanel(
-        acard.content, radius=10,
-        fill=app.colors.get("well_inset", app.colors["surface"]),
-        outline=app.colors["border_subtle"],
-        background=app.colors["card"],
-        padding=(8, 6), fill_key="well_inset", bg_key="card", shadow=False,
-        outline_key="border_subtle",
-    )
-    well.pack(fill="x", pady=(app.px(4), 0))
-    sbar = StackedBreakdownBar(well.content, app.colors, app.font_family)
-    sbar.pack(fill="x", pady=(0, app.px(6)))
-    sbar.set_rows(acct.model_rows, value_mode=_breakdown_bar_mode(acct.model_rows))
-    row_lbls: list[tuple[ttk.Label, ttk.Label]] = []
-    icon_refs: list[Any] = []
-    for mrow in acct.model_rows:
-        m_row_f = ttk.Frame(well.content, style="Well.TFrame")
-        m_row_f.pack(fill="x", pady=app.px(1))
-        m_icon = make_brand_icon_label(
-            m_row_f, model_brand_icon(mrow.model), max(10, app.px(12)),
-            colors=app.colors, bg_key="well_inset",
-        )
-        if m_icon is not None:
-            m_icon[0].pack(side="left", padx=(0, app.px(4)))
-            icon_refs.append(m_icon[1])
-        name_lbl = ttk.Label(m_row_f, text=format_model_display_name(mrow.model), style="Well.TLabel")
-        name_lbl.pack(side="left")
-        m_right = format_metered_model_row_meta(mrow, precise=True)
-        val_lbl = ttk.Label(m_row_f, text=m_right, style="WellNumeric.TLabel")
-        val_lbl.pack(side="right")
-        row_lbls.append((name_lbl, val_lbl))
-    return {"btn": btn, "sbar": sbar, "rows": row_lbls, "icon_refs": icon_refs}
 
 
 def _account_card_shape(
@@ -508,9 +393,12 @@ def _update_account_card(
         if bd_refs["sbar"] is not None:
             bd_refs["btn"].configure(text=f"▾ 收起模型拆解 ({len(acct.model_rows)})")
             bd_refs["sbar"].set_rows(acct.model_rows, value_mode=_breakdown_bar_mode(acct.model_rows))
-            for (name_lbl, val_lbl), mrow in zip(bd_refs["rows"], acct.model_rows, strict=True):
+            for (name_lbl, val_lbl), row_f, mrow in zip(
+                bd_refs["rows"], bd_refs.get("row_frames", ()), acct.model_rows, strict=True,
+            ):
                 name_lbl.configure(text=format_model_display_name(mrow.model))
                 val_lbl.configure(text=format_metered_model_row_meta(mrow, precise=True))
+                row_f._model_name = mrow.model
         else:
             bd_refs["btn"].configure(text=f"▸ 按模型拆解 ({len(acct.model_rows)})")
 
@@ -562,6 +450,8 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
         err_panel.pack_forget()
     else:
         app.error_details.pack_forget()
+    if getattr(app, "plan_hookup_button", None) is not None:
+        app.plan_hookup_button.pack_forget()
     app.quota_frame.pack_forget()
     app.empty_frame.pack_forget()
     app.updated_label.configure(text="实时按量遥测" if vm.accounts else "尚未配置按量账号")

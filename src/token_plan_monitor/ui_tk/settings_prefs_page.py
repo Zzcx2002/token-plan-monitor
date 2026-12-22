@@ -26,6 +26,7 @@ from ..core.models import QueryError, Settings
 from ..core.paths import data_directory, log_directory
 from ..core.settings_rules import FieldValidationError, validate_preferences
 from .metered_views import CopyPillButton
+from .tk_collapsible import CollapsibleSection
 from .tk_containers import SegmentedBar
 from .tk_widgets import HairlineSeam, VerticalSeam
 
@@ -123,40 +124,62 @@ def build_preferences_page(dialog: Any) -> None:
         style="Mono.TEntry",
         hint="分钟，5–1440",
     )
-    alerts = dialog._panel("preferences", "低额度告警")
+    advanced_card = dialog._panel("preferences", "高级设置")
     dialog.alert_enabled = tk.BooleanVar(dialog.window, current.alert.enabled)
     dialog.alert_reset = tk.BooleanVar(dialog.window, current.alert.notify_on_reset)
+    if current.alert.enabled:
+        alert_summary = f"阈值 {current.alert.threshold_percent}%" + (
+            " · 重置提醒" if current.alert.notify_on_reset else ""
+        )
+        alert_tone = "info"
+    else:
+        alert_summary, alert_tone = "已关闭", "default"
+    alert_sec = CollapsibleSection(
+        advanced_card, app.colors, app.font_family, "低额度告警与重置提醒",
+        summary=alert_summary, summary_tone=alert_tone,
+        section_key="prefs:alerts", state_store=getattr(dialog, "_section_expanded_state", None),
+        scroll_body=getattr(dialog, "body", None), bg_key="card", px=app.px,
+    )
+    alert_sec.grid(row=1, column=0, sticky="ew")
     ttk.Checkbutton(
-        alerts,
+        alert_sec.body,
         text="启用系统通知（托盘提示）",
         variable=dialog.alert_enabled,
         style="Card.TCheckbutton",
-    ).grid(row=1, column=0, sticky="w", pady=(0, app.px(6)))
+    ).grid(row=0, column=0, sticky="w", pady=(0, app.px(6)))
     indent = (app.px(16), 0)
     dialog._entry(
-        alerts,
+        alert_sec.body,
         "alert_threshold",
         "低额度阈值",
         str(current.alert.threshold_percent),
-        2,
+        1,
         style="Mono.TEntry",
         hint="%，1–99",
         padx=indent,
     )
     ttk.Checkbutton(
-        alerts,
+        alert_sec.body,
         text="窗口重置时提醒",
         variable=dialog.alert_reset,
         style="Card.TCheckbutton",
-    ).grid(row=6, column=0, sticky="w", padx=indent, pady=(app.px(8), 0))
+    ).grid(row=5, column=0, sticky="w", padx=indent, pady=(app.px(8), 0))
+    alert_sec.register_fields(dialog, "alert_threshold")
+    dialog.prefs_alerts_section = alert_sec
 
-    about = dialog._panel("preferences", "关于与诊断")
+    about_sec = CollapsibleSection(
+        advanced_card, app.colors, app.font_family, "关于与诊断",
+        summary=f"v{__version__}", summary_tone="default",
+        section_key="prefs:about", state_store=getattr(dialog, "_section_expanded_state", None),
+        scroll_body=getattr(dialog, "body", None), bg_key="card", px=app.px,
+    )
+    about_sec.grid(row=2, column=0, sticky="ew", pady=(app.px(4), 0))
     ttk.Label(
-        about, text=f"Token Plan Monitor v{__version__}", style="CardSubhead.TLabel"
-    ).grid(row=1, column=0, sticky="w")
-    HairlineSeam(about, app.colors).grid(row=2, column=0, sticky="ew", pady=(app.px(8), app.px(8)))
-    about_btns = ttk.Frame(about, style="Card.TFrame")
-    about_btns.grid(row=3, column=0, sticky="w")
+        about_sec.body, text=f"Token Plan Monitor v{__version__}", style="CardSubhead.TLabel"
+    ).grid(row=0, column=0, sticky="w")
+    HairlineSeam(about_sec.body, app.colors).grid(row=1, column=0, sticky="ew", pady=(app.px(8), app.px(8)))
+    about_btns = ttk.Frame(about_sec.body, style="Card.TFrame")
+    about_btns.grid(row=2, column=0, sticky="w")
     ttk.Button(
         about_btns,
         text="打开日志目录",
@@ -177,6 +200,7 @@ def build_preferences_page(dialog: Any) -> None:
         style="CardSecondary.TButton",
         on_copied=lambda: dialog.show_form_message("已复制诊断摘要到剪贴板", "ok"),
     ).pack(side="left")
+    dialog.prefs_about_section = about_sec
 
 
 _PREF_FIELD_TO_ENTRY = {"interval": "refresh", "alert_threshold": "alert_threshold"}

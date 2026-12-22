@@ -23,6 +23,7 @@ from ..metered.settings_rules import (
     save_metered_settings_form,
     validate_metered_account_form,
 )
+from . import theme as T
 from .controller_base import UiController
 from .layout import FieldValidationError
 from .metered_settings_cards import (
@@ -36,6 +37,7 @@ from .metered_settings_cards import (
     read_log_reader_form_flags,
 )
 from .settings_cache import cached_cred_get, cached_cred_invalidate
+from .widgets import _stretch, text_label
 
 __all__ = ["MeteredSettingsController", "metered_account_popup_items"]
 
@@ -57,9 +59,12 @@ class MeteredSettingsController(UiController):
         override_provider: str | None = None,
         creating_new: bool = False,
     ):
+        field_secs = getattr(self._ui, "_field_sections", None)
         for stale_key in [k for k in self._ui.fields if k.startswith("m_")]:
             self._ui.fields.pop(stale_key, None)
             self._ui.field_wells.pop(stale_key, None)
+            if isinstance(field_secs, dict):
+                field_secs.pop(stale_key, None)
         prefs = self._ui.storage.load_metered_preferences()
         self._ui._metered_prefs_draft = prefs
         accounts = list(prefs.accounts)
@@ -73,11 +78,29 @@ class MeteredSettingsController(UiController):
 
         body, width, field_width = self._ui.settings_ctrl.settings_document("metered")
         key_views = []
+        proxy_error = getattr(getattr(self._ui, "metered_state", None), "proxy_error", None) or ""
+        top_y = T.GUTTER
+        self._ui.metered_proxy_error_banner = None
+        if proxy_error:
+            err_box = _stretch(T.surface(
+                body, T.PAGE_INSET, top_y, field_width, 32,
+                fill="error-tint", corner=8, behind=False, border="error", border_width=1.0,
+            ))
+            err_lbl = _stretch(text_label(
+                err_box, f"本地代理启动失败：{proxy_error}", 10, 7, max(1, field_width - 20),
+                role="detail", color=T.tone("error"),
+            ))
+            bh = max(32.0, float(err_lbl.frame().size.height) + 14.0)
+            err_box.setFrameSize_(F.NSMakeSize(field_width, bh))
+            self._ui.metered_proxy_error_banner = err_box
+            top_y += bh + T.ROW_GAP
 
         y, acct_curr_val = self._build_metered_account_card(
-            body, width, field_width, prefs, accounts, current_acct, provider, spec, key_views,
+            body, width, field_width, prefs, accounts, current_acct, provider, spec, key_views, top_y=top_y,
         )
-        y = build_metered_pipeline_card(self._ui, body, width, field_width, y, prefs, key_views)
+        y = build_metered_pipeline_card(
+            self._ui, body, width, field_width, y, prefs, key_views, proxy_error=proxy_error,
+        )
         y = build_metered_fx_and_pricing_card(
             self._ui, body, width, field_width, y, prefs, acct_curr_val, key_views,
         )
@@ -115,9 +138,12 @@ class MeteredSettingsController(UiController):
         provider: str,
         spec,
         key_views: list,
+        *,
+        top_y: float = T.GUTTER,
     ):
         return build_metered_account_card(
-            self, body, width, field_width, prefs, accounts, current_acct, provider, spec, key_views
+            self, body, width, field_width, prefs, accounts, current_acct, provider, spec, key_views,
+            top_y=top_y,
         )
 
     def _load_metered_secret_cached(self, account_id: str, key_name: str):

@@ -9,6 +9,7 @@ import Quartz
 from ..core.settings_rules import account_query_result
 from . import motion as M
 from . import theme as T
+from .collapsible import relayout_sections
 from .settings_account_page import refresh_plan_account_popup
 from .widgets import SETTINGS_FOOTER_HEIGHT, _stretch, rect, text_label
 
@@ -55,6 +56,9 @@ def clear_field_errors(ctrl, key: str | None = None, *, page: str | None = None)
                     v.setFrameSize_(F.NSMakeSize(f.size.width, max(1.0, f.size.height - delta)))
                 except (AttributeError, RuntimeError):
                     logger.debug("Failed to restore expanded view size for %s", target_key, exc_info=True)
+            body = getattr(ui, "settings_body", None)
+            if body is not None and getattr(body, "_collapsible_sections", None):
+                relayout_sections(body)
 
 
 def show_field_error(ctrl, key: str, message: str) -> None:
@@ -63,6 +67,9 @@ def show_field_error(ctrl, key: str, message: str) -> None:
     ctrl.clear_field_errors()
     if not message or not key:
         return
+    sec = getattr(ui, "_field_sections", {}).get(key)
+    if sec is not None and not sec.expanded:
+        sec.expand(animate=False)
     wells = getattr(ui, "field_wells", None) or {}
     well = wells.get(key)
     if well is None:
@@ -124,7 +131,9 @@ def show_field_error(ctrl, key: str, message: str) -> None:
         parent.setFrameSize_(F.NSMakeSize(pf.size.width, pf.size.height + delta))
         expanded.append(parent)
         body = getattr(ui, "settings_body", None)
-        if body is not None and body is not parent:
+        if body is not None and getattr(body, "_collapsible_sections", None):
+            relayout_sections(body)
+        elif body is not None and body is not parent:
             bf = body.frame()
             body.setFrameSize_(F.NSMakeSize(bf.size.width, bf.size.height + delta))
             expanded.append(body)

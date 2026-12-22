@@ -4,6 +4,7 @@ from __future__ import annotations
 import AppKit as A
 
 from ..core import claude_code
+from ..core.hookup_presets import resolve_active_plan_type
 from ..core.model_catalog import (
     catalog_cache_url_key,
     is_own_local_proxy_url,
@@ -53,24 +54,22 @@ class ClaudeCatalogMixin:
         )
 
     def _active_ark_plan_type(self, provider: str) -> str:
-        if provider != "volcengine":
-            return ""
-        popup = getattr(self._ui, "ark_plan_popup", None)
-        if (
-            popup is not None
-            and getattr(self._ui, "claude_provider", "") == provider
-            and "base_url" in getattr(self._ui, "fields", {})
-        ):
-            idx = int(popup.indexOfSelectedItem())
-            keys = ("", *claude_code.ARK_PLAN_URLS.keys())
-            if idx == 0:
-                return ""
-            if 0 < idx < len(keys):
-                return keys[idx]
+        if provider == "volcengine":
+            popup = getattr(self._ui, "ark_plan_popup", None)
+            if (
+                popup is not None
+                and getattr(self._ui, "claude_provider", "") == provider
+                and "base_url" in getattr(self._ui, "fields", {})
+            ):
+                idx = int(popup.indexOfSelectedItem())
+                keys = ("", *claude_code.ARK_PLAN_URLS.keys())
+                if idx == 0:
+                    return ""
+                if 0 < idx < len(keys):
+                    return keys[idx]
         multi = getattr(self._ui, "multi_state", None)
         candidates = (getattr(self._ui, "state", None), *(getattr(multi, "items", ()) or ()))
-        volc = next((it for it in candidates if it is not None and getattr(it, "provider", "") == provider and getattr(it, "snapshot", None)), None)
-        return getattr(volc.snapshot, "plan_type", "") if volc is not None else ""
+        return resolve_active_plan_type(provider, candidates, account_id=getattr(self._ui, "_active_hookup_account_id", None))
 
     def _sync_claude_refresh_button(self, provider: str | None = None) -> None:
         btn = getattr(self._ui, "model_refresh_button", None)
@@ -270,6 +269,8 @@ class ClaudeCatalogMixin:
         if codex_ctrl is not None and hasattr(codex_ctrl, "_codex_ctrl"):
             codex_ctrl._codex_ctrl().key_drafts.clear()
             codex_ctrl._codex_ctrl().pending_writes.clear()
+        from .hookup_source_bar import clear_hookup_source_secrets
+        clear_hookup_source_secrets(self._ui)
 
     def _apply_catalog_options(self, options):
         """Rebuild just the model popups in place, preserving the selection.

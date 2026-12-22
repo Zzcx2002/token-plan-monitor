@@ -48,3 +48,28 @@ def cached_cred_invalidate(ui: Any, *, prefix: tuple[Any, ...] | None = None, ke
         n = len(prefix)
         for k in [k for k in cache if isinstance(k, tuple) and len(k) >= n and k[:n] == prefix]:
             cache.pop(k, None)
+
+
+def load_inference_key_scoped_cached(ui: Any, provider: str, account_id: str | None = None) -> str | None:
+    def _load() -> str | None:
+        if account_id:
+            try:
+                return ui.storage.load_inference_key(provider, account_id=account_id)
+            except TypeError:
+                return ui.storage.load_inference_key(provider)
+        return ui.storage.load_inference_key(provider)
+
+    cache_key: tuple[Any, ...] = ("inference_key", provider, account_id) if account_id else ("inference_key", provider)
+    return cached_cred_get(ui, cache_key, _load)
+
+
+def save_inference_key_scoped(ui: Any, api_key: str, provider: str, account_id: str | None = None) -> None:
+    if account_id:
+        try:
+            ui.storage.save_inference_key(api_key, provider, account_id=account_id)
+        except TypeError:
+            ui.storage.save_inference_key(api_key, provider)
+        cached_cred_set(ui, ("inference_key", provider, account_id), api_key)
+    else:
+        ui.storage.save_inference_key(api_key, provider)
+        cached_cred_set(ui, ("inference_key", provider), api_key)

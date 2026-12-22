@@ -70,28 +70,53 @@ def invalidate_account_credentials_cache(
         cache.pop(k, None)
 
 
-def load_inference_key_cached(dialog: Any, storage: Any, provider: str) -> str | None:
-    if dialog is None:
+def load_inference_key_cached(
+    dialog: Any, storage: Any, provider: str, *, account_id: str | None = None
+) -> str | None:
+    def _load() -> str | None:
+        if account_id:
+            try:
+                return storage.load_inference_key(provider, account_id=account_id)
+            except TypeError:
+                return storage.load_inference_key(provider)
         return storage.load_inference_key(provider)
+
+    if dialog is None:
+        return _load()
     cache = getattr(dialog, "_inference_key_cache", None)
     if cache is None:
         cache = {}
         dialog._inference_key_cache = cache
-    if provider in cache:
-        return cache[provider]
-    val = storage.load_inference_key(provider)
-    cache[provider] = val
+    key = (provider, account_id)
+    if key in cache:
+        return cache[key]
+    val = _load()
+    cache[key] = val
     return val
 
 
-def set_inference_key_cached(dialog: Any, provider: str, value: str | None) -> None:
+def set_inference_key_cached(
+    dialog: Any, provider: str, value: str | None, *, account_id: str | None = None
+) -> None:
     if dialog is None:
         return
     cache = getattr(dialog, "_inference_key_cache", None)
     if cache is None:
         cache = {}
         dialog._inference_key_cache = cache
-    cache[provider] = value
+    cache[(provider, account_id)] = value
+
+
+def save_inference_key_scoped(
+    storage: Any, api_key: str, provider: str, *, account_id: str | None = None
+) -> None:
+    if account_id:
+        try:
+            storage.save_inference_key(api_key, provider, account_id=account_id)
+            return
+        except TypeError:
+            pass
+    storage.save_inference_key(api_key, provider)
 
 
 def _account_display_label(acct: PlanAccountConfig) -> str:

@@ -271,31 +271,48 @@ class CredentialVault:
                         continue
                     logger.warning("Failed to delete credential entry %s (%s)", username, type(exc).__name__)
 
-    def load_inference_key(self, provider: str = DEFAULT_PROVIDER) -> str | None:
+    def load_inference_key(
+        self, provider: str = DEFAULT_PROVIDER, *, account_id: str | None = None
+    ) -> str | None:
         """Read the vault entry holding the inference key, if any.
 
-        Kept separate from `load_credentials`: control-plane AK/SK cannot call
-        the model API, and an inference key must never be sent to the OpenAPI.
+        When ``account_id`` is provided, reads ``plan_inference:{account_id}`` first
+        and falls back read-only to the legacy ``{provider}_inference_api_key`` slot
+        only for ``account_id is None`` or ``default_account_id(provider)``.
         """
         username = get_provider(provider).inference_key_username
         if not username:
             raise ConfigurationError(f"{provider} 不支持推理 API Key")
+        safe_id = self._safe_plan_account_id(account_id) if account_id else None
         with self._vault_lock():
             try:
+                if safe_id is not None:
+                    scoped = self._keyring.get_password(KEYRING_SERVICE, f"plan_inference:{safe_id}")
+                    if isinstance(scoped, str) and scoped.strip():
+                        return scoped.strip()
+                    if safe_id != default_account_id(provider):
+                        return None
                 value = self._keyring.get_password(KEYRING_SERVICE, username)
             except Exception as exc:
                 raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
         return value.strip() if isinstance(value, str) and value.strip() else None
 
-    def save_inference_key(self, api_key: str, provider: str = DEFAULT_PROVIDER) -> None:
+    def save_inference_key(
+        self,
+        api_key: str,
+        provider: str = DEFAULT_PROVIDER,
+        *,
+        account_id: str | None = None,
+    ) -> None:
         username = get_provider(provider).inference_key_username
         if not username:
             raise ConfigurationError(f"{provider} 不支持推理 API Key")
         secret = api_key.strip()
         if not secret:
             raise ConfigurationError("推理 API Key 不能为空")
+        slot = f"plan_inference:{self._safe_plan_account_id(account_id)}" if account_id else username
         with self._vault_lock():
             try:
-                self._keyring.set_password(KEYRING_SERVICE, username, secret)
+                self._keyring.set_password(KEYRING_SERVICE, slot, secret)
             except Exception as exc:
                 raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc

@@ -336,12 +336,20 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
             include_scoped=include_scoped,
         )
 
-    def load_inference_key(self, provider: str = DEFAULT_PROVIDER) -> str | None:
+    def load_inference_key(
+        self, provider: str = DEFAULT_PROVIDER, *, account_id: str | None = None
+    ) -> str | None:
         """Read the vault entry holding the inference key, if any."""
-        return self._vault.load_inference_key(provider)
+        return self._vault.load_inference_key(provider, account_id=account_id)
 
-    def save_inference_key(self, api_key: str, provider: str = DEFAULT_PROVIDER) -> None:
-        self._vault.save_inference_key(api_key, provider)
+    def save_inference_key(
+        self,
+        api_key: str,
+        provider: str = DEFAULT_PROVIDER,
+        *,
+        account_id: str | None = None,
+    ) -> None:
+        self._vault.save_inference_key(api_key, provider, account_id=account_id)
 
     def load_claude_prefs(self, provider: str) -> ClaudeProviderPrefs:
         with self._lock_for("config"):
