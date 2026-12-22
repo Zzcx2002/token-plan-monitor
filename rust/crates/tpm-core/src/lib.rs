@@ -1,0 +1,17 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+//! Shared core library for TokenPlanMonitor (zero UI dependencies).
+//! All business modules enforce `#![forbid(unsafe_code)]`; Win32 FFI is strictly
+//! isolated inside [`sys_win`].
+
+pub mod atomic_io;
+pub mod decimal;
+pub mod error;
+pub mod hook;
+pub mod instance;
+pub mod ledger;
+pub mod paths;
+pub mod presentation;
+pub mod schema;
+pub mod sys_win;
+pub mod vault;
