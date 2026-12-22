@@ -20,6 +20,10 @@ mod collector;
 mod collector_agents;
 #[cfg(windows)]
 mod collector_live;
+#[cfg(all(test, windows))]
+mod collector_live_tests;
+#[cfg(windows)]
+mod collector_metered;
 #[cfg(windows)]
 mod main_window;
 #[cfg(windows)]

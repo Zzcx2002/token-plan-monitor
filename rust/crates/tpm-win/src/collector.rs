@@ -31,7 +31,8 @@ use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 use crate::alerts::{AlertEvaluator, AlertNotification};
 use crate::collector_agents::collect_agent_views;
-use crate::collector_live::{load_metered_aggregates, load_plan_history, poll_plan_account};
+use crate::collector_live::{load_plan_history, poll_plan_account};
+use crate::collector_metered::load_metered_aggregates;
 use crate::state::SharedStateHandle;
 use crate::state_load::load_live_view_state;
 use crate::state_m3::M3ViewData;

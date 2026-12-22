@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Live 14-Agent + Orca strictly read-only detection extracted from `collector_live.rs`
-//! so every module stays well under `600 LOC`.
+//! Live 14-Agent + Orca strictly read-only detection (`orchestration.db` priority fusion
+//! via `resolve_authoritative_orca_parent` + `merge_orca_sessions` + `group_agent_sessions`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -11,7 +11,8 @@ use tpm_core::agent::orca_discovery::load_domain_sessions;
 use tpm_core::agent::orca_orchestration::load_orchestration_db;
 use tpm_core::agent::{
     agent_display_label, group_agent_sessions, match_process, merge_orca_sessions,
-    AgentActivitySnapshot, AgentCatalogEntry, AgentSession, ProcessSample, AGENT_CATALOG,
+    resolve_authoritative_orca_parent, AgentActivitySnapshot, AgentCatalogEntry, AgentSession,
+    OrcaOrchestrationSnapshot, OrcaSessionInfo, ProcessSample, AGENT_CATALOG,
 };
 use tpm_core::schema::agents::AgentPreferences;
 use tpm_core::sys_win::process_spi::SpiProcessSampler;
@@ -102,60 +103,89 @@ pub fn collect_agent_views(
         let domain_db = data_dir.join("agent-session-domain.db");
         let orch_db = data_dir.join("orchestration.db");
         let empty_map = BTreeMap::new();
-        let mut orca_sessions = Vec::new();
-        if domain_db.is_file() {
-            for info in load_domain_sessions(&domain_db, &empty_map, &empty_map) {
-                let phase = if info.lease_slept_at_ms > 0 {
-                    "idle"
-                } else if info.lease_live {
-                    "running"
-                } else {
-                    "waiting"
-                };
-                let label = agent_display_label(&info.agent_id, false);
-                let detail = if phase == "waiting" {
-                    "等待中"
-                } else {
-                    "运行中"
-                };
-                let skey = format!("orca:{}", info.orca_session_id);
-                if let Ok(sess) = AgentSession::try_new(
-                    &info.agent_id,
-                    &label,
-                    phase,
-                    "orca",
-                    &skey,
-                    detail,
-                    Some(now),
-                    now,
-                    None,
-                    false,
-                    None,
-                    None,
-                    "",
-                    "",
-                    &info.workspace_label,
-                    Some(&info.orca_session_id),
-                    None,
-                ) {
-                    orca_sessions.push(sess);
-                }
-            }
-        }
-        if orch_db.is_file() {
-            let _orch = load_orchestration_db(&orch_db, now);
-        }
-        if !orca_sessions.is_empty() {
-            let prev = BTreeMap::new();
-            merge_orca_sessions(&orca_sessions, &prev, &mut merged);
-        }
+        let infos = if domain_db.is_file() {
+            load_domain_sessions(&domain_db, &empty_map, &empty_map)
+        } else {
+            Vec::new()
+        };
+        let orch = orch_db
+            .is_file()
+            .then(|| load_orchestration_db(&orch_db, now));
+        fuse_orca_infos_with_orchestration(&infos, orch.as_ref(), &mut merged, now);
     }
 
+    build_agent_views(merged, prefs.island_show_idle)
+}
+
+/// Fuse Orca `OrcaSessionInfo` records with authoritative `orchestration.db` parent/child links.
+pub(crate) fn fuse_orca_infos_with_orchestration(
+    infos: &[OrcaSessionInfo],
+    orch: Option<&OrcaOrchestrationSnapshot>,
+    merged: &mut BTreeMap<String, AgentSession>,
+    now: DateTime<Utc>,
+) {
+    let mut orca_sessions = Vec::with_capacity(infos.len());
+    for info in infos {
+        let phase = if info.lease_slept_at_ms > 0 {
+            "idle"
+        } else if info.lease_live {
+            "running"
+        } else {
+            "waiting"
+        };
+        let label = agent_display_label(&info.agent_id, false);
+        let detail = if phase == "waiting" {
+            "等待中"
+        } else {
+            "运行中"
+        };
+        let auth = resolve_authoritative_orca_parent(
+            Some(&info.orca_session_id),
+            &info.agent_id,
+            "",
+            None,
+            orch,
+        );
+        let parent_orca = auth.parent_orca_session_id.as_deref();
+        let is_sub = parent_orca.is_some();
+        let skey = format!("orca:{}", info.orca_session_id);
+        if let Ok(sess) = AgentSession::try_new(
+            &info.agent_id,
+            &label,
+            phase,
+            "orca_session",
+            &skey,
+            detail,
+            Some(now),
+            now,
+            None,
+            is_sub,
+            parent_orca,
+            is_sub.then_some(info.orca_session_id.as_str()),
+            &auth.role_hint,
+            "orca",
+            &info.workspace_label,
+            Some(&info.orca_session_id),
+            parent_orca,
+        ) {
+            orca_sessions.push(sess);
+        }
+    }
+    if !orca_sessions.is_empty() {
+        let prev = BTreeMap::new();
+        merge_orca_sessions(&orca_sessions, &prev, merged);
+    }
+}
+
+pub(crate) fn build_agent_views(
+    merged: BTreeMap<String, AgentSession>,
+    show_idle: bool,
+) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
     let snap = AgentActivitySnapshot {
         sessions: merged.into_values().collect(),
         ..AgentActivitySnapshot::default()
     };
-    let groups = group_agent_sessions(Some(&snap), prefs.island_show_idle);
+    let groups = group_agent_sessions(Some(&snap), show_idle);
     let mut flat = Vec::new();
     let mut view_groups = Vec::new();
     for (idx, g) in groups.into_iter().enumerate() {
@@ -209,5 +239,43 @@ fn str_to_phase(s: &str) -> AgentPhase {
         "completed" => AgentPhase::Completed,
         "error" => AgentPhase::Error,
         _ => AgentPhase::Idle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tpm_core::agent::OrcaDispatchRecord;
+
+    #[test]
+    fn orchestration_db_links_subagent_under_creator_parent() {
+        let now = Utc::now();
+        let parent = OrcaSessionInfo {
+            orca_session_id: "sess-parent".to_string(),
+            agent_id: "claude_code".to_string(),
+            lease_live: true,
+            ..OrcaSessionInfo::default()
+        };
+        let child = OrcaSessionInfo {
+            orca_session_id: "sess-child".to_string(),
+            agent_id: "codex".to_string(),
+            lease_live: true,
+            ..OrcaSessionInfo::default()
+        };
+        let dispatch = OrcaDispatchRecord {
+            task_id: "t1".to_string(),
+            dispatch_id: "d1".to_string(),
+            creator_orca_session_id: "sess-parent".to_string(),
+            assignee_orca_session_id: "sess-child".to_string(),
+            status: "dispatched".to_string(),
+            ..OrcaDispatchRecord::default()
+        };
+        let orch = OrcaOrchestrationSnapshot::from_records(vec![dispatch], vec![], vec![]);
+        let mut merged = BTreeMap::new();
+        fuse_orca_infos_with_orchestration(&[parent, child], Some(&orch), &mut merged, now);
+        let (_, groups) = build_agent_views(merged, true);
+        assert_eq!(groups.len(), 1, "child must fuse beneath parent group");
+        assert_eq!(groups[0].subagents.len(), 1);
+        assert_eq!(groups[0].subagents[0].brand_id, "codex");
     }
 }
