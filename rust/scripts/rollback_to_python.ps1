@@ -53,25 +53,74 @@ function Stop-ProcessAtExactPathBounded([string]$ExePath, [int]$GraceMs = 1500) 
     }
 }
 
+function Get-RelativeSubPath([string]$Child, [string]$Parent) {
+    if (-not $Child) {
+        return $null
+    }
+    $c = [System.IO.Path]::GetFullPath($Child).TrimEnd('\')
+    $p = [System.IO.Path]::GetFullPath($Parent).TrimEnd('\') + '\'
+    if ($c.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $c.Substring($p.Length)
+    }
+    return $null
+}
+
+$rbStamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff")
+
 # 1. Gracefully stop Rust exe at exact path (<= 1.5s bounded wait).
 Stop-ProcessAtExactPathBounded -ExePath $activeExe -GraceMs 1500
 
-# 2. Preserve portable data/ directory if present inside activeDir (O(1) same-volume rename).
-$activeData = Join-Path $activeDir "data"
-$pyData = Join-Path $pyBackupDir "data"
-if ((Test-Path -LiteralPath $activeData -PathType Container) -and (-not (Test-Path -LiteralPath $pyData -PathType Container))) {
+# 2. Preserve portable data directory inside activeDir (O(1) same-volume rename).
+#    If stale data already exists inside TokenPlanMonitor-py-0.4.0, park it safely first so
+#    live portable data is NEVER stranded or lost.
+$portableRel = Get-RelativeSubPath -Child $DataDir -Parent $activeDir
+if (-not $portableRel) {
+    $portableRel = "data"
+}
+$activeData = Join-Path $activeDir $portableRel
+$pyData = Join-Path $pyBackupDir $portableRel
+$parkedStalePyData = $null
+$movedPortableData = $false
+if (Test-Path -LiteralPath $activeData -PathType Container) {
+    if (Test-Path -LiteralPath $pyData -PathType Container) {
+        $pyDataParent = Split-Path -Parent $pyData
+        $pyDataLeaf = Split-Path -Leaf $pyData
+        $parkedStalePyData = Join-Path $pyDataParent ("$pyDataLeaf-stale-$rbStamp")
+        Move-Item -LiteralPath $pyData -Destination $parkedStalePyData
+    }
+    $pyDataParent = Split-Path -Parent $pyData
+    if (-not (Test-Path -LiteralPath $pyDataParent -PathType Container)) {
+        New-Item -ItemType Directory -Path $pyDataParent -Force | Out-Null
+    }
     Move-Item -LiteralPath $activeData -Destination $pyData
+    $movedPortableData = $true
 }
 
 # 3. Atomically park active dir at TokenPlanMonitor-rs and restore TokenPlanMonitor-py-0.4.0.
 if (Test-Path -LiteralPath $rsParkedDir) {
-    $staleParked = Join-Path $InstallRoot ("TokenPlanMonitor-rs-prev-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff"))
+    $staleParked = Join-Path $InstallRoot ("TokenPlanMonitor-rs-prev-" + $rbStamp)
     Move-Item -LiteralPath $rsParkedDir -Destination $staleParked
 }
-if (Test-Path -LiteralPath $activeDir -PathType Container) {
-    Move-Item -LiteralPath $activeDir -Destination $rsParkedDir
+$parkedActiveToRs = $false
+try {
+    if (Test-Path -LiteralPath $activeDir -PathType Container) {
+        Move-Item -LiteralPath $activeDir -Destination $rsParkedDir
+        $parkedActiveToRs = $true
+    }
+    Move-Item -LiteralPath $pyBackupDir -Destination $activeDir
 }
-Move-Item -LiteralPath $pyBackupDir -Destination $activeDir
+catch {
+    if ($parkedActiveToRs -and (Test-Path -LiteralPath $rsParkedDir) -and (-not (Test-Path -LiteralPath $activeDir))) {
+        Move-Item -LiteralPath $rsParkedDir -Destination $activeDir
+    }
+    if ($movedPortableData -and (Test-Path -LiteralPath $pyData) -and (-not (Test-Path -LiteralPath $activeData))) {
+        Move-Item -LiteralPath $pyData -Destination $activeData
+    }
+    if ($parkedStalePyData -and (Test-Path -LiteralPath $parkedStalePyData) -and (-not (Test-Path -LiteralPath $pyData))) {
+        Move-Item -LiteralPath $parkedStalePyData -Destination $pyData
+    }
+    throw
+}
 
 # 4. Relaunch restored Python executable (unless -NoLaunch) and confirm alive.
 $launchedPid = $null

@@ -251,9 +251,9 @@ fn run_one_cycle(
     // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
     reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
 
-    // 2. Open/migrate `ledger.sqlite3` honoring `jsonl_dual_write_compat` (never deletes JSONL).
+    // 2. Open/migrate `ledger.sqlite3` honoring `jsonl_dual_write_compat` (never deletes JSONL
+    //    and never overwrites an explicit `0` opt-out; new DBs default to `1` via INSERT OR IGNORE).
     if let Ok(mut ledger) = MeteredLedger::open_in_data_dir(data_dir) {
-        let _ = ledger.set_jsonl_dual_write_compat(true);
         let events_dir = data_dir.join("metered").join("events");
         if events_dir.is_dir() {
             let _ = ledger.migrate_jsonl_dir(&events_dir);
@@ -511,6 +511,41 @@ mod tests {
             }
             drop(bound);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collector_cycle_preserves_explicit_dual_write_opt_out() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-m4a-keep0-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(ledger) = MeteredLedger::open_in_data_dir(&dir) {
+            let _ = ledger.set_jsonl_dual_write_compat(false);
+        }
+        let mailbox = SharedStateHandle::new();
+        let alerts = AlertMailbox::default();
+        let mut ev = AlertEvaluator::new();
+        let mut spi = SpiProcessSampler::new();
+        let mut watcher = None;
+        let mut ph = None;
+        let mut err = None;
+        run_one_cycle(
+            &dir,
+            0,
+            &mailbox,
+            &alerts,
+            &mut ev,
+            &mut spi,
+            &mut watcher,
+            &mut ph,
+            &mut err,
+            true,
+            false,
+        );
+        let persisted = MeteredLedger::open_in_data_dir(&dir)
+            .and_then(|l| l.jsonl_dual_write_compat())
+            .ok();
+        assert_eq!(persisted, Some(false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

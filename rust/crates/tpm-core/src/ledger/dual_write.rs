@@ -8,13 +8,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::atomic_io::is_unsafe_path;
-use crate::decimal::optional_decimal_to_str;
 use crate::error::{CoreError, CoreResult};
 use crate::ledger::ddl::UPSERT_EVENT_SQL;
 use crate::ledger::{LedgerTotals, MeteredLedger};
@@ -72,14 +71,14 @@ pub fn snapshot_jsonl_hashes(events_dir: &Path) -> CoreResult<BTreeMap<PathBuf, 
     Ok(out)
 }
 
-/// Run idempotent JSONL -> SQLite migration with `jsonl_dual_write_compat = 1`
+/// Run idempotent JSONL -> SQLite migration honoring `jsonl_dual_write_compat`
+/// (defaults to `1` on new databases via `INSERT OR IGNORE`; preserves explicit `0`)
 /// and confirm every source `.jsonl` SHA-256 is byte-for-byte unchanged.
 pub fn migrate_with_integrity_check(
     ledger: &mut MeteredLedger,
     events_dir: &Path,
 ) -> CoreResult<VerifiedMigrationSummary> {
     let before = snapshot_jsonl_hashes(events_dir)?;
-    ledger.set_jsonl_dual_write_compat(true)?;
     let report = ledger.migrate_jsonl_dir(events_dir)?;
     let after = snapshot_jsonl_hashes(events_dir)?;
     if before != after {
@@ -99,15 +98,57 @@ pub fn migrate_with_integrity_check(
     })
 }
 
-/// Format a [`MeteredLedgerEvent`] as a single compact Python v0.4.0-compatible JSONL line.
-pub fn format_event_jsonl_line(event: &MeteredLedgerEvent) -> CoreResult<String> {
+struct NormalizedLedgerRow {
+    event: MeteredLedgerEvent,
+    ts_epoch_ms: i64,
+    utc_month: String,
+    reasoning_flag: Option<i64>,
+    source: &'static str,
+}
+
+fn normalize_event_for_ledger(event: &MeteredLedgerEvent) -> CoreResult<NormalizedLedgerRow> {
+    let dt = DateTime::parse_from_rfc3339(event.t.trim())
+        .map_err(|e| CoreError::Validation(format!("invalid event timestamp: {e}")))?
+        .with_timezone(&Utc);
     let mut normalized = event.clone();
+    normalized.id = normalized.id.trim().to_string();
+    normalized.t = dt.to_rfc3339_opts(SecondsFormat::AutoSi, true);
     normalized.normalize_in_place();
     let (est, saved) = normalized.normalized_costs()?;
     normalized.estimated_cost = est;
     normalized.cache_saved_cost = saved;
     normalized.currency = normalize_currency(Some(&normalized.currency), "CNY");
-    serde_json::to_string(&normalized)
+    let source = if normalized.source == "local_log" {
+        "local_log"
+    } else {
+        "local_proxy"
+    };
+    normalized.source = source.to_string();
+    normalized.usage.input_tokens = normalized.usage.input_tokens.max(0);
+    normalized.usage.output_tokens = normalized.usage.output_tokens.max(0);
+    normalized.usage.cache_read_tokens = normalized.usage.cache_read_tokens.max(0);
+    normalized.usage.cache_write_tokens = normalized.usage.cache_write_tokens.max(0);
+    normalized.usage.reasoning_tokens = normalized.usage.reasoning_tokens.max(0);
+    normalized.usage.requests = normalized.usage.requests.max(0);
+    normalized.latency_ms = normalized.latency_ms.max(0);
+    let reasoning_flag =
+        normalized
+            .usage
+            .reasoning_included_in_output
+            .map(|b| if b { 1i64 } else { 0i64 });
+    Ok(NormalizedLedgerRow {
+        event: normalized,
+        ts_epoch_ms: dt.timestamp_millis(),
+        utc_month: dt.format("%Y-%m").to_string(),
+        reasoning_flag,
+        source,
+    })
+}
+
+/// Format a [`MeteredLedgerEvent`] as a single compact Python v0.4.0-compatible JSONL line.
+pub fn format_event_jsonl_line(event: &MeteredLedgerEvent) -> CoreResult<String> {
+    let normalized = normalize_event_for_ledger(event)?;
+    serde_json::to_string(&normalized.event)
         .map_err(|e| CoreError::Validation(format!("serialize ledger event: {e}")))
 }
 
@@ -166,6 +207,7 @@ pub fn append_events_jsonl(events_dir: &Path, events: &[MeteredLedgerEvent]) -> 
 
 /// Upsert new events into `ledger.sqlite3` and dual-write them to `events/*.jsonl`
 /// when `jsonl_dual_write_compat` is enabled (preserving Python v0.4.0 rollback fidelity).
+/// Both SQLite and JSONL persist the exact same normalized fields and canonical UTC timestamp.
 pub fn upsert_events_dual_write(
     ledger: &mut MeteredLedger,
     events_dir: &Path,
@@ -174,62 +216,51 @@ pub fn upsert_events_dual_write(
     if events.is_empty() {
         return Ok(0);
     }
+    let normalized: Vec<NormalizedLedgerRow> = events
+        .iter()
+        .map(normalize_event_for_ledger)
+        .collect::<CoreResult<Vec<_>>>()?;
+
     let tx = ledger
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
     {
         let mut stmt = tx.prepare_cached(UPSERT_EVENT_SQL)?;
-        for event in events {
-            let dt = DateTime::parse_from_rfc3339(event.t.trim())
-                .map_err(|e| CoreError::Validation(format!("invalid event timestamp: {e}")))?
-                .with_timezone(&Utc);
-            let ts_utc = event.t.trim();
-            let ts_epoch_ms = dt.timestamp_millis();
-            let utc_month = dt.format("%Y-%m").to_string();
-            let est_str = optional_decimal_to_str(event.estimated_cost_decimal()?);
-            let saved_str = optional_decimal_to_str(event.cache_saved_cost_decimal()?);
-            let currency = normalize_currency(Some(&event.currency), "CNY");
-            let reasoning_flag =
-                event
-                    .usage
-                    .reasoning_included_in_output
-                    .map(|b| if b { 1i64 } else { 0i64 });
-            let source = if event.source == "local_log" {
-                "local_log"
-            } else {
-                "local_proxy"
-            };
+        for row in &normalized {
+            let ev = &row.event;
             stmt.execute(params![
-                event.id.trim(),
-                ts_utc,
-                ts_epoch_ms,
-                utc_month,
-                event.account_id,
-                event.provider,
-                event.model.trim(),
-                event.usage.input_tokens.max(0),
-                event.usage.output_tokens.max(0),
-                event.usage.cache_read_tokens.max(0),
-                event.usage.cache_write_tokens.max(0),
-                event.usage.reasoning_tokens.max(0),
-                event.usage.requests.max(0),
-                reasoning_flag,
-                est_str,
-                saved_str,
-                currency,
-                event.pricing_rule_id,
-                event.status_code,
-                event.latency_ms.max(0),
-                source,
-                event.rid,
-                event.host,
+                ev.id,
+                ev.t,
+                row.ts_epoch_ms,
+                row.utc_month,
+                ev.account_id,
+                ev.provider,
+                ev.model,
+                ev.usage.input_tokens,
+                ev.usage.output_tokens,
+                ev.usage.cache_read_tokens,
+                ev.usage.cache_write_tokens,
+                ev.usage.reasoning_tokens,
+                ev.usage.requests,
+                row.reasoning_flag,
+                ev.estimated_cost,
+                ev.cache_saved_cost,
+                ev.currency,
+                ev.pricing_rule_id,
+                ev.status_code,
+                ev.latency_ms,
+                row.source,
+                ev.rid,
+                ev.host,
             ])?;
         }
     }
     tx.commit()?;
 
     if ledger.jsonl_dual_write_compat()? {
-        append_events_jsonl(events_dir, events)?;
+        let normalized_events: Vec<MeteredLedgerEvent> =
+            normalized.into_iter().map(|r| r.event).collect();
+        append_events_jsonl(events_dir, &normalized_events)?;
     }
     Ok(events.len())
 }
@@ -334,6 +365,96 @@ mod tests {
         upsert_events_dual_write(&mut ledger, &events_dir, &[ev])?;
         assert_eq!(ledger.compute_totals()?.distinct_count, 1);
         assert!(!events_dir.join("ds_main.2026-12.jsonl").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_preserves_explicit_dual_write_opt_out() -> CoreResult<()> {
+        let tmp = std::env::temp_dir().join(format!(
+            "tpm-dual-write-keep0-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let events_dir = tmp.join("metered").join("events");
+        let db_path = tmp.join("metered").join("ledger.sqlite3");
+        let mut ledger = MeteredLedger::open(&db_path)?;
+        ledger.set_jsonl_dual_write_compat(false)?;
+        assert!(!ledger.jsonl_dual_write_compat()?);
+
+        let summary = migrate_with_integrity_check(&mut ledger, &events_dir)?;
+        assert!(summary.verified && summary.jsonl_intact);
+        assert!(!summary.jsonl_dual_write_compat);
+        assert!(!ledger.jsonl_dual_write_compat()?);
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn dual_write_sqlite_and_jsonl_field_for_field_parity() -> CoreResult<()> {
+        let tmp = std::env::temp_dir().join(format!(
+            "tpm-dual-write-parity-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let events_dir = tmp.join("metered").join("events");
+        let db_path = tmp.join("metered").join("ledger.sqlite3");
+        let mut ledger = MeteredLedger::open(&db_path)?;
+
+        let mut ev = sample_event("  ev-parity-1  ", "2026-12-15T16:30:00+08:00");
+        ev.model = "   deepseek-chat   ".to_string();
+        ev.rid = Some("   req-parity   ".to_string());
+        ev.host = Some("  API.DEEPSEEK.COM  ".to_string());
+        ev.currency = "rmb".to_string();
+        upsert_events_dual_write(&mut ledger, &events_dir, &[ev])?;
+
+        struct DbRow {
+            id: String,
+            t: String,
+            model: String,
+            rid: Option<String>,
+            host: Option<String>,
+            cur: String,
+            cost: Option<String>,
+            saved: Option<String>,
+        }
+        let db: DbRow = ledger.conn.query_row(
+            "SELECT event_id, ts_utc, model, request_id, host, currency, estimated_cost_dec, cache_saved_cost_dec FROM events",
+            [],
+            |r| {
+                Ok(DbRow {
+                    id: r.get(0)?,
+                    t: r.get(1)?,
+                    model: r.get(2)?,
+                    rid: r.get(3)?,
+                    host: r.get(4)?,
+                    cur: r.get(5)?,
+                    cost: r.get(6)?,
+                    saved: r.get(7)?,
+                })
+            },
+        )?;
+
+        let jsonl_path = events_dir.join("ds_main.2026-12.jsonl");
+        let parsed: serde_json::Value =
+            serde_json::from_str(fs::read_to_string(&jsonl_path)?.trim())?;
+        assert_eq!(db.id, "ev-parity-1");
+        assert_eq!(db.t, "2026-12-15T08:30:00Z");
+        assert_eq!(db.model, "deepseek-chat");
+        assert_eq!(db.rid.as_deref(), Some("req-parity"));
+        assert_eq!(db.host.as_deref(), Some("api.deepseek.com"));
+        assert_eq!(db.cur, "CNY");
+        assert_eq!(db.cost.as_deref(), Some("0.00125"));
+        assert_eq!(db.saved.as_deref(), Some("0.0001"));
+
+        assert_eq!(parsed["id"].as_str(), Some(db.id.as_str()));
+        assert_eq!(parsed["t"].as_str(), Some(db.t.as_str()));
+        assert_eq!(parsed["model"].as_str(), Some(db.model.as_str()));
+        assert_eq!(parsed["rid"].as_str(), db.rid.as_deref());
+        assert_eq!(parsed["host"].as_str(), db.host.as_deref());
+        assert_eq!(parsed["currency"].as_str(), Some(db.cur.as_str()));
+        assert_eq!(parsed["estimated_cost"].as_str(), db.cost.as_deref());
+        assert_eq!(parsed["cache_saved_cost"].as_str(), db.saved.as_deref());
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())

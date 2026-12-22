@@ -174,6 +174,88 @@ public static class StubProgram {
         }
     }
 
+    # 5. Adversarial portable data/ double-cycle + stale TokenPlanMonitor-py-0.4.0\data + stage guard.
+    $pRoot = Join-Path $sandboxRoot "portable\dist"
+    $pActiveDir = Join-Path $pRoot "TokenPlanMonitor"
+    $pActiveExe = Join-Path $pActiveDir "TokenPlanMonitor.exe"
+    $pDataDir = Join-Path $pActiveDir "custom_data"
+    $pEventsDir = Join-Path $pDataDir "metered\events"
+    $pPyBackupDir = Join-Path $pRoot "TokenPlanMonitor-py-0.4.0"
+    $pRsStageDir = Join-Path $pRoot "TokenPlanMonitor-rs"
+    New-Item -ItemType Directory -Path $pEventsDir -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $pActiveExe -Force
+    '{"schema_version":1,"settings":{"accounts":[],"alert":{"threshold_percent":10}}}' |
+        Set-Content -LiteralPath (Join-Path $pDataDir "config.json") -Encoding UTF8
+    'live-portable-marker' | Set-Content -LiteralPath (Join-Path $pDataDir "live_marker.txt") -Encoding UTF8
+    $pJsonl = Join-Path $pEventsDir "2026-12.jsonl"
+    [System.IO.File]::WriteAllText($pJsonl, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+    $pJsonlHash = (Get-FileHash -LiteralPath $pJsonl -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # Cycle #1: cutover -> Rust (portable custom_data subpath preserved).
+    $pCut1 = (& $cutoverScript -InstallRoot $pRoot -DataDir $pDataDir -StagedExe $stagedExe -SkipVault | Out-String) | ConvertFrom-Json
+    if (-not $pCut1.ok -or -not $pCut1.portable_data) {
+        throw "Portable cutover #1 failed"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $pDataDir "live_marker.txt") -PathType Leaf)) {
+        throw "Portable live_marker.txt missing after cutover #1"
+    }
+
+    # Plant stale TokenPlanMonitor-py-0.4.0\custom_data to simulate pre-existing stale backup data.
+    $stalePyData = Join-Path $pPyBackupDir "custom_data"
+    New-Item -ItemType Directory -Path $stalePyData -Force | Out-Null
+    'stale-backup-marker' | Set-Content -LiteralPath (Join-Path $stalePyData "stale.txt") -Encoding UTF8
+
+    # Rollback #1: stale backup data MUST be parked aside, live custom_data MUST stay active.
+    $pRb1 = (& $rollbackScript -InstallRoot $pRoot -DataDir $pDataDir | Out-String) | ConvertFrom-Json
+    if (-not $pRb1.ok -or -not $pRb1.under_5s) {
+        throw "Portable rollback #1 failed or exceeded 5s"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $pDataDir "live_marker.txt") -PathType Leaf)) {
+        throw "Live portable data stranded during rollback with stale pyData!"
+    }
+    if (Test-Path -LiteralPath (Join-Path $pDataDir "stale.txt")) {
+        throw "Stale backup data overwrote active portable data!"
+    }
+    $parkedStaleDirs = @(Get-ChildItem -LiteralPath $pActiveDir -Directory -Filter "custom_data-stale-*")
+    if ($parkedStaleDirs.Count -lt 1 -or -not (Test-Path -LiteralPath (Join-Path $parkedStaleDirs[0].FullName "stale.txt"))) {
+        throw "Stale pyData was not safely parked to custom_data-stale-*"
+    }
+    if ((Get-FileHash -LiteralPath $pJsonl -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pJsonlHash) {
+        throw "Portable JSONL SHA-256 changed after rollback #1!"
+    }
+
+    # Stage guard check: if TokenPlanMonitor-rs contains portable data, cutover MUST abort without deleting it.
+    $sentinelDir = Join-Path $pRsStageDir "custom_data"
+    New-Item -ItemType Directory -Path $sentinelDir -Force | Out-Null
+    $sentinelFile = Join-Path $sentinelDir "sentinel.txt"
+    'do-not-delete' | Set-Content -LiteralPath $sentinelFile -Encoding UTF8
+    $guardBlocked = $false
+    try {
+        $null = & $cutoverScript -InstallRoot $pRoot -DataDir $pDataDir -StagedExe $stagedExe -SkipVault -NoLaunch
+    }
+    catch {
+        if ($_.Exception.Message -match "Refusing to remove") {
+            $guardBlocked = $true
+        }
+        else {
+            throw
+        }
+    }
+    if (-not $guardBlocked -or -not (Test-Path -LiteralPath $sentinelFile -PathType Leaf)) {
+        throw "cutover_to_rust.ps1 did not protect portable data inside TokenPlanMonitor-rs!"
+    }
+    Remove-Item -LiteralPath $pRsStageDir -Recurse -Force
+
+    # Cycle #2: second cutover -> Rust succeeds cleanly with zero data loss.
+    $pCut2 = (& $cutoverScript -InstallRoot $pRoot -DataDir $pDataDir -StagedExe $stagedExe -SkipVault -NoLaunch | Out-String) | ConvertFrom-Json
+    if (-not $pCut2.ok -or -not (Test-Path -LiteralPath (Join-Path $pDataDir "live_marker.txt") -PathType Leaf)) {
+        throw "Portable cutover #2 failed or lost live_marker.txt"
+    }
+    if ((Get-FileHash -LiteralPath $pJsonl -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pJsonlHash) {
+        throw "Portable JSONL SHA-256 changed after cutover #2!"
+    }
+    Stop-SandboxExact -ExePath $pActiveExe
+
     # Verify production PID 40324 is untouched.
     $prodPidAfter = Get-Process -Id 40324 -ErrorAction SilentlyContinue
     $prodUntouched = ($null -eq $prodPidBefore) -or ($null -ne $prodPidAfter -and $prodPidAfter.StartTime -eq $prodPidBefore.StartTime)
@@ -182,25 +264,30 @@ public static class StubProgram {
     }
 
     [ordered]@{
-        ok                  = $true
-        sandbox_cleaned     = $true
-        release_bytes       = [int64]$buildJson.bytes
-        release_size_mb     = $buildJson.size_mb
-        agent_hook_ms       = $hookMs
-        cutover_ws_mb       = $cutJson.working_set_mb
-        cutover_gdi         = $cutJson.gdi_objects
-        cutover_gpu_dlls    = $cutJson.gpu_dlls
-        migrated_events     = $cutJson.migrated_events
-        dual_write_compat   = $cutJson.dual_write_compat
-        jsonl_intact        = $true
-        jsonl_sha256        = $jsonlHashBefore
-        rollback_elapsed_ms = $rbJson.elapsed_ms
-        rollback_under_5s   = $rbJson.under_5s
-        prod_pid_40324_ok   = $prodUntouched
+        ok                       = $true
+        sandbox_cleaned          = $true
+        release_bytes            = [int64]$buildJson.bytes
+        release_size_mb          = $buildJson.size_mb
+        agent_hook_ms            = $hookMs
+        cutover_ws_mb            = $cutJson.working_set_mb
+        cutover_gdi              = $cutJson.gdi_objects
+        cutover_gpu_dlls         = $cutJson.gpu_dlls
+        migrated_events          = $cutJson.migrated_events
+        dual_write_compat        = $cutJson.dual_write_compat
+        jsonl_intact             = $true
+        jsonl_sha256             = $jsonlHashBefore
+        rollback_elapsed_ms      = $rbJson.elapsed_ms
+        rollback_under_5s        = $rbJson.under_5s
+        portable_double_cycle_ok = $true
+        stale_pydata_parked_ok   = $true
+        stage_guard_blocked_ok   = $guardBlocked
+        portable_rb_elapsed_ms   = $pRb1.elapsed_ms
+        prod_pid_40324_ok        = $prodUntouched
     } | ConvertTo-Json -Depth 5
 }
 finally {
     Stop-SandboxExact -ExePath $activeExe
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "portable\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
     Start-Sleep -Milliseconds 150
     if (Test-Path -LiteralPath $sandboxRoot) {
         Remove-Item -LiteralPath $sandboxRoot -Recurse -Force -ErrorAction SilentlyContinue

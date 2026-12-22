@@ -171,10 +171,40 @@ function Copy-DirectoryExcludingBackups([string]$Source, [string]$Dest) {
     }
 }
 
-function Test-IsSubPath([string]$Child, [string]$Parent) {
-    $c = [System.IO.Path]::GetFullPath($Child).TrimEnd('\') + '\'
+function Get-RelativeSubPath([string]$Child, [string]$Parent) {
+    $c = [System.IO.Path]::GetFullPath($Child).TrimEnd('\')
     $p = [System.IO.Path]::GetFullPath($Parent).TrimEnd('\') + '\'
-    return $c.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase)
+    if ($c.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $c.Substring($p.Length)
+    }
+    return $null
+}
+
+function Test-StageContainsPortableData([string]$StageDir, [string]$PortableRel) {
+    if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) {
+        return $null
+    }
+    $checks = @((Join-Path $StageDir "data"))
+    if ($PortableRel) {
+        $relPath = Join-Path $StageDir $PortableRel
+        if ($checks -notcontains $relPath) {
+            $checks += $relPath
+        }
+    }
+    foreach ($cand in $checks) {
+        if (Test-Path -LiteralPath $cand -PathType Container) {
+            return $cand
+        }
+    }
+    $backups = @(Get-ChildItem -LiteralPath $StageDir -Directory -Filter ".pre-rust-backup-*" -Recurse -ErrorAction SilentlyContinue)
+    if ($backups.Count -gt 0) {
+        return $backups[0].FullName
+    }
+    $ledgers = @(Get-ChildItem -LiteralPath $StageDir -File -Filter "ledger.sqlite3" -Recurse -ErrorAction SilentlyContinue)
+    if ($ledgers.Count -gt 0) {
+        return $ledgers[0].FullName
+    }
+    return $null
 }
 
 # Step 1: Pre-flight validate staged exe.
@@ -233,8 +263,9 @@ if (-not (Test-Path -LiteralPath $activeDir -PathType Container)) {
     throw "Active install directory not found: $activeDir"
 }
 
-$isPortableData = Test-IsSubPath -Child $DataDir -Parent $activeDir
-$stamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss")
+$portableRel = Get-RelativeSubPath -Child $DataDir -Parent $activeDir
+$isPortableData = [bool]$portableRel
+$stamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff")
 $backupDir = Join-Path $DataDir ".pre-rust-backup-$stamp"
 
 # Step 2: Timestamped backup of DataDir (excluding prior .pre-rust-backup-* folders).
@@ -269,6 +300,10 @@ Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 1500
 
 # Step 5: Cold-backup active Python dir as TokenPlanMonitor-py-0.4.0, stage TokenPlanMonitor-rs, atomic swap.
 if (Test-Path -LiteralPath $rsStageDir) {
+    $foundData = Test-StageContainsPortableData -StageDir $rsStageDir -PortableRel $portableRel
+    if ($foundData) {
+        throw "Refusing to remove $rsStageDir because it contains portable data: $foundData"
+    }
     Remove-Item -LiteralPath $rsStageDir -Recurse -Force
 }
 New-Item -ItemType Directory -Path $rsStageDir -Force | Out-Null
@@ -279,10 +314,16 @@ if (Test-Path -LiteralPath $manifestCandidate -PathType Leaf) {
 }
 
 $movedPortableData = $false
+$srcData = $null
+$dstData = $null
 if ($isPortableData) {
-    $srcData = Join-Path $activeDir "data"
-    $dstData = Join-Path $rsStageDir "data"
+    $srcData = Join-Path $activeDir $portableRel
+    $dstData = Join-Path $rsStageDir $portableRel
     if (Test-Path -LiteralPath $srcData -PathType Container) {
+        $dstParent = Split-Path -Parent $dstData
+        if (-not (Test-Path -LiteralPath $dstParent -PathType Container)) {
+            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+        }
         Move-Item -LiteralPath $srcData -Destination $dstData
         $movedPortableData = $true
     }
@@ -306,8 +347,12 @@ catch {
     if ($parkedOldDir -and (Test-Path -LiteralPath $parkedOldDir) -and (-not (Test-Path -LiteralPath $activeDir))) {
         Move-Item -LiteralPath $parkedOldDir -Destination $activeDir
     }
-    if ($movedPortableData -and (Test-Path -LiteralPath (Join-Path $rsStageDir "data"))) {
-        Move-Item -LiteralPath (Join-Path $rsStageDir "data") -Destination (Join-Path $activeDir "data")
+    if ($movedPortableData -and $dstData -and $srcData -and (Test-Path -LiteralPath $dstData) -and (-not (Test-Path -LiteralPath $srcData))) {
+        $srcParent = Split-Path -Parent $srcData
+        if (-not (Test-Path -LiteralPath $srcParent -PathType Container)) {
+            New-Item -ItemType Directory -Path $srcParent -Force | Out-Null
+        }
+        Move-Item -LiteralPath $dstData -Destination $srcData
     }
     throw
 }
@@ -366,7 +411,14 @@ if (-not $NoLaunch) {
     catch {
         $errMsg = $_.Exception.Message
         Write-Warning "Cutover health check failed ($errMsg); triggering rollback_to_python.ps1"
-        & $rollbackScript -InstallRoot $InstallRoot
+        $rbParams = @{ InstallRoot = $InstallRoot }
+        if ($DataDir) {
+            $rbParams.DataDir = $DataDir
+        }
+        if ($NoLaunch) {
+            $rbParams.NoLaunch = $true
+        }
+        & $rollbackScript @rbParams
         throw "Cutover aborted and rolled back to Python: $errMsg"
     }
     finally {
