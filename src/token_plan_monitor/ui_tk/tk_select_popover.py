@@ -15,9 +15,8 @@ from .overlay_utils import focus_win32_window as _focus_win32_window
 from .popup_menu import FloatingMenu
 from .tk_scrollbar import FluentScrollbar
 from .tk_select_render import apply_popover_hover_pill, measure_popover_layout, render_popover_rows
-from .tk_surfaces import rounded_photo
 from .win32_display import hide_from_taskbar, native_handle
-from .win32_effects import apply_window_effects, install_window_effects, set_rounded_region
+from .win32_effects import DWMWCP_ROUNDSMALL, apply_window_effects, install_window_effects, is_win11, set_rounded_region
 
 _HOVER_STEPS = 6
 
@@ -122,18 +121,8 @@ class _SelectPopover:
 
         outer = tk.Canvas(win, width=width, height=height, bg=card_bg, highlightthickness=0, borderwidth=0)
         outer.pack(fill="both", expand=True)
-        bg_photo = rounded_photo(
-            width,
-            height,
-            radius=radius + 1,
-            fill=card_bg,
-            outline=c["border"],
-            background=c["border"],
-            shadow=False,
-            master=outer,
-        )
-        self._images.append(bg_photo)
-        outer.create_image(0, 0, image=bg_photo, anchor="nw")
+        if not is_win11():
+            outer.create_rectangle(0, 0, width - 1, height - 1, outline=c["border"], width=1)
 
         list_host = tk.Frame(win, bg=card_bg, borderwidth=0, highlightthickness=0)
         list_host.place(x=self._pad_x, y=self._pad_y, width=self._list_w, height=view_h)
@@ -179,8 +168,8 @@ class _SelectPopover:
         win.update_idletasks()
         with suppress(tk.TclError):
             win.attributes("-alpha", 0.0)
-        install_window_effects(win, card_bg, radius, glass=False)
-        apply_window_effects(win, card_bg, glass=False)
+        install_window_effects(win, card_bg, radius, glass=False, corner_preference=DWMWCP_ROUNDSMALL, border_color=c["border"])
+        apply_window_effects(win, card_bg, glass=False, corner_preference=DWMWCP_ROUNDSMALL, border_color=c["border"])
         set_rounded_region(win, radius, width=width, height=height)
 
         if self._needs_scroll and self._active_idx is not None:

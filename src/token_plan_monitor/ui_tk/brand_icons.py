@@ -296,18 +296,18 @@ def draw_card_header_brand_icon(
 @lru_cache(maxsize=64)
 def _generic_network_image(size: int, fg: str, background: str | None = None) -> Image.Image:
     s = max(8, int(size))
-    scale = 2
+    scale = 4
     hi = s * scale
     canvas = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
-    pad = max(2, round(hi * 0.12))
-    stroke = max(2, round(hi * 0.085))
+    pad = max(4, round(hi * 0.12))
+    stroke = max(4, round(hi * 0.085))
     mid = hi / 2.0
     draw.ellipse((pad, pad, hi - pad - 1, hi - pad - 1), outline=fg, width=stroke)
     meridian_inset = round(hi * 0.27)
-    draw.ellipse((pad + meridian_inset, pad, hi - pad - meridian_inset - 1, hi - pad - 1), outline=fg, width=max(1, stroke - 1))
-    draw.line((pad + 1, round(mid), hi - pad - 2, round(mid)), fill=fg, width=max(1, stroke - 1))
-    img = canvas.resize((s, s), Image.Resampling.LANCZOS)
+    draw.ellipse((pad + meridian_inset, pad, hi - pad - meridian_inset - 1, hi - pad - 1), outline=fg, width=max(2, stroke - 2))
+    draw.line((pad + 2, round(mid), hi - pad - 3, round(mid)), fill=fg, width=max(2, stroke - 2))
+    img = canvas.resize((s, s), Image.Resampling.BOX)
     if background is not None:
         backing = Image.new("RGBA", (s, s), background)
         backing.alpha_composite(img)

@@ -15,6 +15,7 @@ from typing import Any
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageTk
 
 from .tk_surfaces import fit_text
+from .win32_display import dpi_scale
 
 _MAX_AA_PHOTOS = 256
 _AA_PHOTO_CACHE: dict[Any, OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]] = {}
@@ -252,8 +253,8 @@ def _extract_font_spec(canvas: tk.Canvas, font: Any) -> tuple[str, int, str]:
         px = max(1, -raw_size)
     elif raw_size > 0:
         try:
-            scaling = float(canvas.tk.call("tk", "scaling"))
-        except (tk.TclError, ValueError, TypeError):
+            scaling = float(dpi_scale(canvas)) * (96.0 / 72.0)
+        except (tk.TclError, ValueError, TypeError, AttributeError, OSError):
             scaling = 96.0 / 72.0
         px = max(1, round(raw_size * scaling))
     else:

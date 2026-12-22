@@ -19,6 +19,7 @@ from .brand_icons import (
 )
 from .tk_icons import dot_image, menu_icon_image, radio_indicator_image, to_photo, toggle_switch_image
 from .tk_surfaces import fit_text, mix_color, pill_photo, progress_bar_image, rounded_photo
+from .win32_effects import is_win11
 
 _QUOTA_TONES = {
     "neutral": "text", "ok": "success", "success": "success",
@@ -130,14 +131,10 @@ def render_menu_canvas(menu: Any, width: int, height: int, radius: int, has_icon
     menu._hover_anim = motion_tk.ValueAnimator(
         canvas, menu._on_hover_frame, duration_ms=motion_tk.DUR_HOVER, easing=motion_tk.ease_enter, initial=0.0,
     )
-    menu._put_img(
-        canvas, 0, 0,
-        rounded_photo(
-            width, height, radius=radius, fill=c["card_top"], end_fill=c["card_bottom"],
-            outline=c["border"], background=c["surface"], master=canvas,
-        ),
-        tag="bg_layer",
-    )
+    if is_win11():
+        canvas.create_rectangle(0, 0, width, height, fill=c["card"], outline="", tags=("bg_layer",))
+    else:
+        canvas.create_rectangle(0, 0, width - 1, height - 1, fill=c["card"], outline=c["border"], width=1, tags=("bg_layer",))
     items = getattr(menu, "_visible_items", menu._items)
     pad_x, y = round(6 * s), round(6 * s)
     sep_inset = round(12 * s)
@@ -437,7 +434,7 @@ def apply_hover_tint(menu: Any, t: float, *, pressed: bool = False) -> None:
                 if menu._hover_item is not None:
                     canvas.itemconfigure(menu._hover_item, state="hidden")
                 return
-            base_bg = mix_color(menu.colors["card_top"], menu.colors["card_bottom"], 0.5)
+            base_bg = menu.colors["card"]
             fill = mix_color(base_bg, hover_fill, q)
             if pressed:
                 if row.item.danger:

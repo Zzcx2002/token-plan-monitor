@@ -4,7 +4,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import tkinter as tk
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 try:
@@ -17,21 +17,80 @@ from typing import Any
 from .win32_display import dpi_scale, load_win32_dll, native_handle
 from .win32_display import hide_from_taskbar as hide_from_taskbar
 
+DWMWCP_DONOTROUND = 1
+DWMWCP_ROUND = 2
+DWMWCP_ROUNDSMALL = 3
+DWMNCRP_ENABLED = 2
+_DWMWA_NCRENDERING_POLICY = 2
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWA_BORDER_COLOR = 34
+_LIGHT_DWM_BORDER = "#D8DCE3"
+_DARK_DWM_BORDER = "#313540"
+_WS_EX_LAYERED = 0x00080000
+
 
 class _MARGINS(ctypes.Structure):
     _fields_ = [(name, ctypes.c_int) for name in ("left", "right", "top", "bottom")]
 
 
-class _ACCENT_POLICY(ctypes.Structure):
-    _fields_ = [(name, ctypes.c_uint32) for name in ("state", "flags", "colour", "animation")]
+def _win_build_number() -> int:
+    if sys.platform != "win32":
+        return 0
+    try:
+        return int(sys.getwindowsversion().build)
+    except (AttributeError, OSError):
+        return 0
 
 
-class _WINCOMPATTRDATA(ctypes.Structure):
-    _fields_ = [
-        ("attribute", ctypes.c_int),
-        ("data", ctypes.c_void_p),
-        ("size", ctypes.c_size_t),
-    ]
+def is_win11() -> bool:
+    """Return True on Windows 11 (build >= 22000) where native DWM rounding is available."""
+    return _win_build_number() >= 22000
+
+
+def _colorref_from_hex(color: str) -> int | None:
+    if not isinstance(color, str) or not color.startswith("#") or len(color) != 7:
+        return None
+    try:
+        red, green, blue = bytes.fromhex(color[1:])
+    except ValueError:
+        return None
+    return (blue << 16) | (green << 8) | red
+
+
+def _is_dark_hex(color: str) -> bool:
+    if not isinstance(color, str) or not color.startswith("#") or len(color) != 7:
+        return False
+    try:
+        return sum(bytes.fromhex(color[1:])) < 384
+    except ValueError:
+        return False
+
+
+def clear_layered_style(window: tk.Misc) -> bool:
+    """Strip WS_EX_LAYERED after a fade-in finishes so DWM composites natively."""
+    if sys.platform != "win32":
+        return False
+    try:
+        hwnd = native_handle(window)
+        if not hwnd:
+            return False
+        user32 = load_win32_dll("user32")
+        if user32 is None:
+            return False
+        get_long = getattr(user32, "GetWindowLongPtrW", None)
+        set_long = getattr(user32, "SetWindowLongPtrW", None)
+        if get_long is None or set_long is None:
+            return False
+        exstyle = int(get_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE))
+        if not (exstyle & _WS_EX_LAYERED):
+            return False
+        set_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE, exstyle & ~_WS_EX_LAYERED)
+        with suppress(AttributeError, OSError):
+            user32.SetWindowPos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, 0x0037)
+        return True
+    except (AttributeError, OSError, tk.TclError, TypeError, ValueError):
+        return False
 
 
 def set_rounded_region(
@@ -42,47 +101,44 @@ def set_rounded_region(
     height: int | None = None,
     redraw: bool = True,
 ) -> None:
-    """Clip a borderless window to a native rounded region without color-key halos."""
+    """No-op compatibility entry point: Win11 uses native DWM rounding; Win10 uses square 1px borders.
+
+    Never mixes SetWindowRgn with DWMWCP_ROUND and never applies jagged 1-bit CreateRoundRectRgn.
+    """
+    _ = redraw
     try:
         w = int(window.winfo_width() if width is None else width)
         h = int(window.winfo_height() if height is None else height)
         if w <= 1 or h <= 1:
             return
         hwnd_val = native_handle(window)
-        rad = int(radius)
-        region_key = (hwnd_val, w, h, rad)
-        if getattr(window, "_rounded_region_key", None) == region_key:
-            return
-        gdi32 = load_win32_dll("gdi32")
-        user32 = load_win32_dll("user32")
-        if gdi32 is None or user32 is None:
-            return
-        region = gdi32.CreateRoundRectRgn(
-            0, 0, w + 1, h + 1, rad * 2, rad * 2
-        )
-        if region:
-            result = user32.SetWindowRgn(
-                ctypes.c_void_p(hwnd_val), region, 1 if redraw else 0
-            )
-            if result:
-                window._rounded_region_key = region_key
-            else:
-                gdi32.DeleteObject(region)
+        window._rounded_region_key = (hwnd_val, w, h, int(radius))
     except (AttributeError, OSError, tk.TclError):
         return
 
 
-def enable_rounded_corners(window: tk.Toplevel | tk.Tk) -> bool:
-    """Request native Windows 11 rounded corners; older versions simply ignore it."""
+def enable_rounded_corners(
+    window: tk.Toplevel | tk.Tk,
+    *,
+    corner_preference: int = DWMWCP_ROUND,
+) -> bool:
+    """Request native Windows 11 rounded corners; Windows 10 falls back cleanly."""
+    if not is_win11():
+        return False
     try:
         window.update_idletasks()
         dwmapi = load_win32_dll("dwmapi")
         if dwmapi is None:
             return False
         function: Any = dwmapi.DwmSetWindowAttribute
-        preference = ctypes.c_uint32(2)  # DWMWCP_ROUND
+        preference = ctypes.c_uint32(int(corner_preference))
         hwnd = ctypes.c_void_p(native_handle(window))
-        return function(hwnd, 33, ctypes.byref(preference), ctypes.sizeof(preference)) == 0
+        return function(
+            hwnd,
+            _DWMWA_WINDOW_CORNER_PREFERENCE,
+            ctypes.byref(preference),
+            ctypes.sizeof(preference),
+        ) == 0
     except (AttributeError, OSError, tk.TclError):
         return False
 
@@ -155,35 +211,59 @@ def transparency_enabled() -> bool:
     return result
 
 
-def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = True) -> WindowEffects:
-    """Keep foreground opaque, exposing acrylic only through the surface colour.
+def apply_window_effects(
+    window: tk.Toplevel,
+    surface: str,
+    *,
+    glass: bool = False,
+    corner_preference: int | None = None,
+    border_color: str | None = None,
+) -> WindowEffects:
+    """Apply native Windows 11 DWM rounding, shadow, and theme-matched 1px border.
 
-    Failed/disabled composition leaves the ordinary solid Tk background intact.
-    No global alpha or extra shadow window is used.
+    Legacy acrylic composition is retired: ``glass`` is accepted for backward
+    compatibility but always resolves to opaque native composition (``glass=False``).
+    On Windows 10, DWM rounding/border attributes are skipped cleanly.
     """
+    _ = glass
+    pref = int(
+        corner_preference
+        if corner_preference is not None
+        else getattr(window, "_dwm_corner_preference", DWMWCP_ROUND)
+    )
+    is_dark = _is_dark_hex(surface)
+    resolved_border = (
+        border_color
+        or getattr(window, "_dwm_border_color", None)
+        or (_DARK_DWM_BORDER if is_dark else _LIGHT_DWM_BORDER)
+    )
+    if border_color is None and getattr(window, "_dwm_border_color", None) is not None:
+        resolved_border = _DARK_DWM_BORDER if is_dark else _LIGHT_DWM_BORDER
     window._material_surface = surface
-    window._material_glass = glass
-    trans = transparency_enabled() if glass else False
+    window._material_glass = False
+    window._dwm_corner_preference = pref
+    window._dwm_border_color = resolved_border
+    win11 = is_win11()
     try:
         hwnd_val = native_handle(window)
     except (AttributeError, OSError, tk.TclError):
         hwnd_val = 0
-    key = (hwnd_val, surface, glass, trans)
+    key = (hwnd_val, surface, pref, resolved_border, win11)
     if hwnd_val and getattr(window, "_applied_effects_key", None) == key and hasattr(window, "_window_effects"):
         _preserve_toolwindow_style(window, hwnd_val)
         return window._window_effects
-    rounded = enable_rounded_corners(window)
+    rounded = enable_rounded_corners(window, corner_preference=pref)
     try:
         hwnd_val = native_handle(window)
     except (AttributeError, OSError, tk.TclError):
         hwnd_val = 0
-    key = (hwnd_val, surface, glass, trans)
+    key = (hwnd_val, surface, pref, resolved_border, win11)
     try:
-        glass_applied = shadow = False
+        shadow = False
         try:
             window.attributes("-transparentcolor", "")
         except tk.TclError:
-            result = WindowEffects(rounded)
+            result = WindowEffects(rounded, False, False)
             if hwnd_val:
                 window._applied_effects_key = key
                 window._window_effects = result
@@ -198,46 +278,27 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
                     window._applied_effects_key = key
                     window._window_effects = result
                 return result
-            dark = ctypes.c_uint32(int(sum(bytes.fromhex(surface[1:])) < 384))
-            dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
-            border = ctypes.c_uint32(0xFFFFFFFE)  # DWMWA_COLOR_NONE (Windows 11)
-            dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), ctypes.sizeof(border))
-            # Suppress compositor and class drop shadows; never create a shadow HWND.
-            policy = ctypes.c_int(1)  # DWMNCRP_DISABLED
-            dwm.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(policy), ctypes.sizeof(policy))
-            dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(_MARGINS(0, 0, 0, 0)))
-            get_style, set_style = user32.GetClassLongPtrW, user32.SetClassLongPtrW
-            set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
-            if not trans:
-                prev_effects = getattr(window, "_window_effects", None)
-                if getattr(prev_effects, "glass", False):
-                    compose = getattr(user32, "SetWindowCompositionAttribute", None)
-                    if compose is not None:
-                        accent = _ACCENT_POLICY(0, 0, 0, 0)  # ACCENT_DISABLED
-                        data = _WINCOMPATTRDATA(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
-                        compose(hwnd, ctypes.byref(data))
-                result = WindowEffects(rounded, False, shadow)
-                if hwnd_val:
-                    window._applied_effects_key = key
-                    window._window_effects = result
-                return result
-
-            # Acrylic tint in AABBGGRR; keep enough translucency to reveal the desktop.
-            red, green, blue = bytes.fromhex(surface[1:])
-            tint = (0xC8 << 24) | (blue << 16) | (green << 8) | red
-            accent = _ACCENT_POLICY(4, 0, tint, 0)
-            data = _WINCOMPATTRDATA(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
-            compose = user32.SetWindowCompositionAttribute
-            if compose(hwnd, ctypes.byref(data)):
-                try:
-                    window.attributes("-transparentcolor", surface)
-                    glass_applied = True
-                except tk.TclError:
-                    accent.state = 0
-                    compose(hwnd, ctypes.byref(data))
+            dark = ctypes.c_uint32(int(is_dark))
+            dwm.DwmSetWindowAttribute(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dark), ctypes.sizeof(dark))
+            with suppress(AttributeError, OSError):
+                get_style, set_style = user32.GetClassLongPtrW, user32.SetClassLongPtrW
+                set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
+            if win11:
+                border_ref = _colorref_from_hex(resolved_border)
+                if border_ref is not None:
+                    border_val = ctypes.c_uint32(border_ref)
+                    dwm.DwmSetWindowAttribute(
+                        hwnd, _DWMWA_BORDER_COLOR, ctypes.byref(border_val), ctypes.sizeof(border_val)
+                    )
+                policy = ctypes.c_int(DWMNCRP_ENABLED)
+                dwm.DwmSetWindowAttribute(
+                    hwnd, _DWMWA_NCRENDERING_POLICY, ctypes.byref(policy), ctypes.sizeof(policy)
+                )
+                ext_rc = dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(_MARGINS(0, 0, 1, 0)))
+                shadow = ext_rc == 0
         except (AttributeError, OSError, tk.TclError):
             pass
-        result = WindowEffects(rounded, glass_applied, shadow)
+        result = WindowEffects(rounded, False, shadow)
         if hwnd_val:
             window._applied_effects_key = key
             window._window_effects = result
@@ -246,10 +307,24 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
         _preserve_toolwindow_style(window, hwnd_val)
 
 
-def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None = None, *, glass: bool = True) -> None:
-    """Reapply after Tk has finished mapping/rebuilding the outer HWND."""
+def install_window_effects(
+    window: tk.Toplevel,
+    surface: str,
+    radius: int | None = None,
+    *,
+    glass: bool = False,
+    corner_preference: int | None = None,
+    border_color: str | None = None,
+) -> None:
+    """Reapply native DWM effects after Tk maps or rebuilds the outer HWND."""
+    _ = glass
     pending: str | None = None
-    window._material_glass = glass
+    window._material_surface = surface
+    window._material_glass = False
+    if corner_preference is not None:
+        window._dwm_corner_preference = int(corner_preference)
+    if border_color is not None:
+        window._dwm_border_color = border_color
 
     def apply() -> None:
         nonlocal pending
@@ -259,15 +334,20 @@ def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None
                 return
         except tk.TclError:
             return
+        cur_surface = getattr(window, "_material_surface", surface)
+        cur_pref = getattr(window, "_dwm_corner_preference", corner_preference)
         window._window_effects = apply_window_effects(
             window,
-            getattr(window, "_material_surface", surface),
-            glass=getattr(window, "_material_glass", glass),
+            cur_surface,
+            glass=False,
+            corner_preference=cur_pref,
+            border_color=border_color,
         )
-        target_radius = getattr(window, "_rounded_radius", radius)
-        if target_radius is not None:
-            window._rounded_region_key = None
-            set_rounded_region(window, target_radius)
+        if not is_win11():
+            target_radius = getattr(window, "_rounded_radius", radius)
+            if target_radius is not None:
+                window._rounded_region_key = None
+                set_rounded_region(window, target_radius)
 
     def mapped(event: tk.Event) -> None:
         nonlocal pending
@@ -277,14 +357,11 @@ def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None
             hwnd_val = native_handle(window)
         except (AttributeError, OSError, tk.TclError):
             hwnd_val = 0
-        expected_glass = getattr(window, "_material_glass", glass)
-        expected_key = (
-            hwnd_val,
-            getattr(window, "_material_surface", surface),
-            expected_glass,
-            transparency_enabled() if expected_glass else False,
-        )
-        if hwnd_val and getattr(window, "_applied_effects_key", None) == expected_key and getattr(window, "_rounded_radius", radius) is None:
+        cur_surface = getattr(window, "_material_surface", surface)
+        cur_pref = int(getattr(window, "_dwm_corner_preference", corner_preference or DWMWCP_ROUND))
+        cur_border = border_color or (_DARK_DWM_BORDER if _is_dark_hex(cur_surface) else _LIGHT_DWM_BORDER)
+        expected_key = (hwnd_val, cur_surface, cur_pref, cur_border, is_win11())
+        if hwnd_val and getattr(window, "_applied_effects_key", None) == expected_key:
             return
         pending = window.after_idle(apply)
 

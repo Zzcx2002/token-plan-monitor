@@ -509,7 +509,8 @@ class ThemeController(UiController):
                     apply_window_effects(
                         window,
                         self._ui.colors["surface"],
-                        glass=getattr(window, "_material_glass", True),
+                        glass=False,
+                        border_color=self._ui.colors["border"],
                     )
                     window._chrome.set_theme(self._ui.colors)
             if self._ui.desktop_widget is not None:

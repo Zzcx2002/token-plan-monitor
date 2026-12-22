@@ -68,6 +68,7 @@ class WindowChrome:
         self._bg_brush: int = 0
         self._subclass_cb = SUBCLASSPROC(self._subclass_proc)  # Retain until HWND is destroyed.
         self._dpi = 0
+        self._compact_controls = False
         scale = dpi_scale(window)
         self.font_family = font_family
         self._font_bundle = make_font_bundle(font_family, window)
@@ -82,18 +83,18 @@ class WindowChrome:
                               font=font_tuple(self._font_bundle, "subhead", scale), borderwidth=0)
         self.title.pack(side="left", padx=(pad_x + round(4 * scale), 0), pady=(pad_top, pad_bottom))
         self.controls = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
-        self.controls.pack(side="right", padx=(0, pad_x), pady=(pad_top, pad_bottom))
+        self.controls.pack(side="right", padx=0, pady=0, anchor="ne")
         self.buttons = {}
         for name, command in (("minimize", self.minimize), ("maximize", self.toggle_maximize),
                               ("close", on_close)):
             button = ChromeButton(self.controls, name, command, colors)
-            button.pack(side="left", padx=round(2*scale))
+            button.pack(side="left", padx=0, pady=0)
             self.buttons[name] = button
         self._actions_seam_pad = (round(6 * scale), round(6 * scale))
-        self._actions_seam_pady = (pad_top + round(5 * scale), pad_bottom + round(5 * scale))
+        self._actions_seam_pady = (pad_top + round(2 * scale), pad_bottom + round(2 * scale))
         self.actions_seam = VerticalSeam(self.header, colors, height=14)
         self.actions = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
-        self.actions.pack(side="right", padx=(0, round(2 * scale)), pady=(pad_top, pad_bottom))
+        self.actions.pack(side="right", padx=(0, round(4 * scale)), pady=(round(3 * scale), round(3 * scale)))
         self.actions.bind("<Configure>", lambda _e: self._sync_actions_seam(), add=True)
         for widget in (self.header, self.title, self.actions, self.controls):
             widget.bind("<ButtonPress-1>", self._drag)
@@ -430,7 +431,20 @@ class WindowChrome:
 
     def _configure(self, event: tk.Event) -> None:
         if event.widget == self.window:
+            self._sync_compact_controls(getattr(event, "width", 0))
             self._schedule()
+
+    def _sync_compact_controls(self, width_px: int) -> None:
+        if width_px <= 1:
+            return
+        scale = (self._dpi / 96.0) if self._dpi > 0 else dpi_scale(self.window)
+        compact = (width_px / max(0.5, scale)) < 420.0
+        if compact == getattr(self, "_compact_controls", False):
+            return
+        self._compact_controls = compact
+        for button in self.buttons.values():
+            if hasattr(button, "set_compact"):
+                button.set_compact(compact)
 
     def _schedule(self) -> None:
         if self.pending is None:
@@ -506,8 +520,16 @@ class WindowChrome:
         self.window.title(title)
 
     def rescale(self, scale: float) -> None:
-        """Update title font size for a new DPI scale."""
+        """Update title font, caption buttons, and action icons for a new DPI scale."""
         self.title.configure(font=font_tuple(self._font_bundle, "subhead", scale))
+        for button in self.buttons.values():
+            if hasattr(button, "rescale"):
+                button.rescale(scale)
+        for child in self.actions.winfo_children():
+            if hasattr(child, "rescale"):
+                child.rescale(scale)
+        with suppress(tk.TclError):
+            self._sync_compact_controls(self.window.winfo_width())
 
     def _sync_actions_seam(self) -> None:
         if not self.actions.winfo_exists():
@@ -532,6 +554,13 @@ class WindowChrome:
         self.actions_seam.set_theme(colors)
         for button in self.buttons.values():
             button.set_theme(colors)
+        if self.hwnd and getattr(self, "_use_dwm_round", False):
+            dwm = load_win32_dll("dwmapi")
+            border_ref = _colorref_from_hex(colors.get("border", ""))
+            if dwm is not None and border_ref is not None:
+                with suppress(AttributeError, OSError):
+                    bval = ctypes.c_uint32(border_ref)
+                    dwm.DwmSetWindowAttribute(ctypes.c_void_p(self.hwnd), 34, ctypes.byref(bval), ctypes.sizeof(bval))
 
     def _destroy(self, event: tk.Event) -> None:
         if event.widget != self.window:

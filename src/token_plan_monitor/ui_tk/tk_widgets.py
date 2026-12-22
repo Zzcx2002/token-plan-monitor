@@ -10,6 +10,7 @@ from PIL import ImageTk
 
 from ..core.appearance import DARK, LIGHT, installed_numeric_font
 from . import motion as motion_tk
+from .aa_text import clear_aa_text_meta, draw_canvas_text, measure_canvas_text, update_canvas_text
 from .tk_icons import dot_image, phase_icon_image
 from .tk_surfaces import (
     cached_font_families,
@@ -59,6 +60,7 @@ class QuotaRing(tk.Canvas):
         self._fit_unit_font: tkfont.Font | None = None
         self._value_item: int | None = None
         self._unit_item: int | None = None
+        self._aa_photos: list[Any] = []
         self._has_value = False
         self._render_args: tuple[Any, ...] | None = None
         self._animator = motion_tk.ValueAnimator(
@@ -109,11 +111,18 @@ class QuotaRing(tk.Canvas):
         self._paint_value_text()
 
     def _paint_value_text(self) -> None:
+        meta = getattr(self, "_aa_text_meta", None)
+        photos = getattr(self, "_aa_text_photos", None)
         for item in (self._value_item, self._unit_item):
             if item is not None:
                 self.delete(item)
+                if isinstance(meta, dict):
+                    meta.pop(item, None)
+                if isinstance(photos, dict):
+                    photos.pop(item, None)
         self._value_item = None
         self._unit_item = None
+        self._aa_photos = []
         if not self._value_text or not self._value_color:
             return
         base_num_font, base_unit_font = self._ensure_value_fonts()
@@ -121,55 +130,31 @@ class QuotaRing(tk.Canvas):
         number, unit = (text[:-1], "%") if text.endswith("%") else (text, "")
         budget = max(16.0, self.diameter - 2 * (self.stroke + max(4.0, self.diameter * 0.08)))
         num_font, unit_font = base_num_font, base_unit_font
-        if base_num_font.measure(number) + base_unit_font.measure(unit) > budget:
+        if measure_canvas_text(self, number, base_num_font) + measure_canvas_text(self, unit, base_unit_font) > budget:
             if self._fit_value_font is None or self._fit_unit_font is None:
-                self._fit_value_font = tkfont.Font(
-                    root=self,
-                    family=base_num_font.actual("family"),
-                    size=base_num_font.cget("size"),
-                    weight="bold",
-                )
-                self._fit_unit_font = tkfont.Font(
-                    root=self,
-                    family=base_unit_font.actual("family"),
-                    size=base_unit_font.cget("size"),
-                    weight="normal",
-                )
+                self._fit_value_font = tkfont.Font(root=self, family=base_num_font.actual("family"), size=base_num_font.cget("size"), weight="bold")
+                self._fit_unit_font = tkfont.Font(root=self, family=base_unit_font.actual("family"), size=base_unit_font.cget("size"), weight="normal")
             else:
                 self._fit_value_font.configure(size=base_num_font.cget("size"))
                 self._fit_unit_font.configure(size=base_unit_font.cget("size"))
             num_font, unit_font = self._fit_value_font, self._fit_unit_font
-            while num_font.measure(number) + unit_font.measure(unit) > budget and num_font.cget("size") < -7:
+            while measure_canvas_text(self, number, num_font) + measure_canvas_text(self, unit, unit_font) > budget and num_font.cget("size") < -7:
                 num_font.configure(size=num_font.cget("size") + 1)
                 if unit_font.cget("size") < -6:
                     unit_font.configure(size=unit_font.cget("size") + 1)
-        cx = self.diameter / 2.0
-        cy = self.diameter / 2.0
+        cx = cy = self.diameter / 2.0
         baseline = cy + num_font.metrics("ascent") - num_font.metrics("linespace") / 2.0
-        num_w = num_font.measure(number)
-        unit_w = unit_font.measure(unit)
+        num_w, unit_w = measure_canvas_text(self, number, num_font), measure_canvas_text(self, unit, unit_font)
         left = cx - (num_w + unit_w) / 2.0
-        self._value_item = self.create_text(
-            left,
-            baseline - num_font.metrics("ascent"),
-            text=number,
-            font=num_font,
-            fill=self._value_color,
-            anchor="nw",
+        self._value_item = draw_canvas_text(
+            self, self._aa_photos, left, baseline - num_font.metrics("ascent"),
+            text=number, font=num_font, fill=self._value_color, anchor="nw",
         )
         if unit:
-            fallback_unit = (
-                self.colors.get("text_tertiary", self.colors["muted"])
-                if self.colors is not None
-                else self._value_color
-            )
-            self._unit_item = self.create_text(
-                left + num_w,
-                baseline - unit_font.metrics("ascent"),
-                text=unit,
-                font=unit_font,
-                fill=self._unit_color or fallback_unit,
-                anchor="nw",
+            fallback_unit = self.colors.get("text_tertiary", self.colors["muted"]) if self.colors is not None else self._value_color
+            self._unit_item = draw_canvas_text(
+                self, self._aa_photos, left + num_w, baseline - unit_font.metrics("ascent"),
+                text=unit, font=unit_font, fill=self._unit_color or fallback_unit, anchor="nw",
             )
 
     def _on_anim_frame(self, val: float) -> None:
@@ -224,7 +209,11 @@ class QuotaRing(tk.Canvas):
         if getattr(self, "_explicit_unit_color", None) is None and self._unit_item is not None:
             fallback_unit = colors.get("text_tertiary", colors["muted"])
             self._unit_color = fallback_unit
-            self.itemconfigure(self._unit_item, fill=fallback_unit)
+            update_canvas_text(self, self._aa_photos, self._unit_item, fill=fallback_unit)
+
+
+def _is_dark_color(hex_color: str) -> bool:
+    return bool(hex_color.startswith("#") and len(hex_color) == 7 and sum(bytes.fromhex(hex_color[1:])) < 384)
 
 
 class RoundedPanel(tk.Frame):
@@ -234,11 +223,15 @@ class RoundedPanel(tk.Frame):
                  outline_key: str | None = None):
         super().__init__(master, background=background, borderwidth=0, highlightthickness=0)
         scale = dpi_scale(master)
+        self._scale = scale
+        self._logical_radius = radius
+        self._logical_padding = padding
         self.radius = round(radius * scale)
         self.fill = fill
         self._fill_key = fill_key
         self._bg_key = bg_key
-        self._shadow = (fill_key != "well_inset") if shadow is None else shadow
+        self._shadow_pref = shadow
+        self._shadow = self._resolve_shadow(fill, fill_key, shadow)
         self._explicit_outline = outline
         if outline_key is not None:
             self._outline_key: str | None = outline_key
@@ -255,10 +248,27 @@ class RoundedPanel(tk.Frame):
         self._background = tk.Label(self, background=background, borderwidth=0, highlightthickness=0)
         self._background.place(x=0,y=0,relwidth=1,relheight=1)
         self.content = tk.Frame(self,background=fill,borderwidth=0,highlightthickness=0)
+        outer_x, outer_top, outer_bot = self._compute_content_padding(scale)
+        self._content_pad_x = outer_x
+        self._content_pad_y = (outer_top, outer_bot)
+        self.content.pack(fill="both", expand=True, padx=outer_x, pady=(outer_top, outer_bot))
+        self.bind("<Configure>", self._schedule_redraw)
+        self.bind("<Map>", self._schedule_redraw)
+        self.bind("<Destroy>", self._on_destroy)
+
+    @staticmethod
+    def _resolve_shadow(fill: str, fill_key: str, shadow_pref: bool | None) -> bool:
+        if shadow_pref is not None:
+            return bool(shadow_pref)
+        if fill_key == "well_inset" or _is_dark_color(fill):
+            return False
+        return True
+
+    def _compute_content_padding(self, scale: float) -> tuple[int, int, int]:
+        padding = getattr(self, "_logical_padding", (16, 14))
         pad_x_raw, pad_y_raw = padding if isinstance(padding, tuple) else (padding, padding)
         pad_x = max(0, round(pad_x_raw * scale))
         pad_y = max(0, round(pad_y_raw * scale))
-        # Physical shadow margins in tk_surfaces._render_rounded_direct: 7px sides/top, 9px bottom.
         sh_x = 7 if self._shadow else 0
         sh_top = 7 if self._shadow else 0
         sh_bot = 9 if self._shadow else 0
@@ -266,12 +276,34 @@ class RoundedPanel(tk.Frame):
         outer_x = sh_x + max(pad_x, min_edge if pad_x == 0 else pad_x)
         outer_top = sh_top + max(pad_y, min_edge if pad_y == 0 else pad_y)
         outer_bot = sh_bot + max(pad_y, min_edge if pad_y == 0 else pad_y)
-        self._content_pad_x = outer_x
-        self._content_pad_y = (outer_top, outer_bot)
-        self.content.pack(fill="both", expand=True, padx=outer_x, pady=(outer_top, outer_bot))
-        self.bind("<Configure>", self._schedule_redraw)
-        self.bind("<Map>", self._schedule_redraw)
-        self.bind("<Destroy>", self._on_destroy)
+        return outer_x, outer_top, outer_bot
+
+    def _sync_content_padding(self) -> None:
+        scale = float(getattr(self, "_scale", 1.0))
+        outer_x, outer_top, outer_bot = self._compute_content_padding(scale)
+        if (outer_x, (outer_top, outer_bot)) != (getattr(self, "_content_pad_x", None), getattr(self, "_content_pad_y", None)):
+            self._content_pad_x = outer_x
+            self._content_pad_y = (outer_top, outer_bot)
+            if hasattr(self, "content") and self.content.winfo_manager() == "pack":
+                self.content.pack_configure(padx=outer_x, pady=(outer_top, outer_bot))
+
+    def rescale(self, new_scale: float) -> None:
+        """Update corner radius, padding, and cached 9-slice image on DPI change."""
+        if not self.winfo_exists():
+            return
+        scale = max(0.5, float(new_scale))
+        if abs(scale - float(getattr(self, "_scale", 1.0))) < 1e-3:
+            return
+        self._cancel_redraw()
+        self._scale = scale
+        self.radius = round(int(getattr(self, "_logical_radius", 14)) * scale)
+        self._sync_content_padding()
+        self._image_size = (0, 0)
+        if self.winfo_viewable() and min(self.winfo_width(), self.winfo_height()) > 1:
+            self._redraw()
+        else:
+            self._background.configure(image="")
+            self._image = None
 
     def _cancel_redraw(self) -> None:
         if self._redraw_after is not None:
@@ -304,17 +336,19 @@ class RoundedPanel(tk.Frame):
         if size == self._image_size or min(size)<=1:
             return
         self._image_size = size
-        is_dark = sum(bytes.fromhex(self.fill[1:])) < 384 if self.fill.startswith("#") and len(self.fill) == 7 else False
+        is_dark = _is_dark_color(self.fill)
         fill_key = getattr(self, "_fill_key", "card")
         outline_key = getattr(self, "_outline_key", "border" if fill_key == "card" else None)
         if self.outline:
             edge: str | None = self.outline
         elif outline_key == "border":
-            edge = DARK.colors["border"] if is_dark else LIGHT.colors["border"]
+            edge = DARK.colors["border_subtle"] if is_dark else LIGHT.colors["border"]
+        elif outline_key == "border_subtle":
+            edge = DARK.colors["border_subtle"] if is_dark else LIGHT.colors["border_subtle"]
         else:
             edge = None
         self._image = rounded_photo(*size,radius=self.radius,fill=self.fill,outline=edge,
-                                    shadow=getattr(self, "_shadow", True),
+                                    shadow=getattr(self, "_shadow", not is_dark),
                                     background=str(self.cget("background")),
                                     master=self)
         self._background.configure(image=self._image)
@@ -329,13 +363,17 @@ class RoundedPanel(tk.Frame):
         bg_key = getattr(self, "_bg_key", "surface")
         self.fill = colors.get(fill_key, colors["card"])
         bg = colors.get(bg_key, colors["surface"])
+        self._shadow = self._resolve_shadow(self.fill, fill_key, getattr(self, "_shadow_pref", None))
         outline_key = getattr(self, "_outline_key", None)
-        if outline_key:
+        if outline_key == "border" and getattr(self, "_explicit_outline", None) is None and _is_dark_color(self.fill):
+            self.outline = colors.get("border_subtle", colors["border"])
+        elif outline_key:
             self.outline = colors.get(outline_key, colors.get("border_subtle", colors["border"]))
         elif getattr(self, "_explicit_outline", None) is not None:
             self.outline = colors.get("border_subtle", colors["border"])
         else:
             self.outline = None
+        self._sync_content_padding()
         self.configure(background=bg)
         self._background.configure(background=bg)
         self.content.configure(background=self.fill)
@@ -588,17 +626,20 @@ class StatusPill(tk.Canvas):
     def _draw(self) -> None:
         s, c = self.scale, self.colors
         h = round(self._logical_height * s)
-        tw = self._font.measure(self._text) if self._text else 0
+        tw = measure_canvas_text(self, self._text, self._font) if self._text else 0.0
         w = max(round(36 * s), round(8 * s + 6 * s + 5 * s + tw + 9 * s))
         tint, _dot, fg = self._tone_palette(self._tone)
         bg = c.get(self._bg_key, c["surface"])
         self.configure(width=w, height=h, bg=bg)
         self._bg_photo = pill_photo(w, h, fill=tint, background=bg, master=self)
         self._dot_key = self._dot_item = None
+        self._aa_photos = []
         self.delete("all")
+        clear_aa_text_meta(self)
         self.create_image(0, 0, image=self._bg_photo, anchor="nw")
         self._draw_dot()
-        self.create_text(round(19 * s), h / 2, text=self._text, font=self._font, fill=fg, anchor="w")
+        if self._text:
+            draw_canvas_text(self, self._aa_photos, round(19 * s), h / 2, text=self._text, font=self._font, fill=fg, anchor="w")
 
 
 class FeedbackBanner(tk.Frame):

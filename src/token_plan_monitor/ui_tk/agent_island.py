@@ -30,7 +30,13 @@ from .agent_island_tokens import collapsed_token_render_unchanged
 from .popup_menu import FloatingMenu
 from .typography import make_font_bundle, px_size
 from .win32_display import dpi_scale, native_handle, window_work_area, work_area_for_point
-from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
+from .win32_effects import (
+    DWMWCP_ROUND,
+    apply_window_effects,
+    hide_from_taskbar,
+    install_window_effects,
+    set_rounded_region,
+)
 
 ISLAND_MAX_ROWS = _r.ISLAND_MAX_ROWS
 ISLAND_COMPACT_MIN_W = _r.ISLAND_COMPACT_MIN_W
@@ -111,7 +117,7 @@ class AgentIslandWindow:
         self._snap_indicator_strength = 0.0
         self._snap_indicator_dirty = False
         self._pulse_dots: list[tuple[Any, ...]] = []
-        self._wave_bars: list[tuple[int, float, float, float, int]] = []
+        self._wave_bars: list[tuple[Any, ...]] = []
         self._elapsed_items: list[tuple[int, datetime | None, str]] = []
         self._last_subagent_count = 0
 
@@ -122,14 +128,12 @@ class AgentIslandWindow:
         self.window.resizable(False, False)
         self.window.pack_propagate(False)
         self.window.attributes("-topmost", True)
-        self.window.configure(background=colors["surface"])
+        island_bg, island_border = colors.get("island_surface", colors["card"]), colors.get("island_border", colors["border"])
+        self.window.configure(background=island_bg)
         self.window._rounded_radius = init_rad
-
-        self.canvas = tk.Canvas(
-            self.window, width=init_w, height=init_h, bg=colors["surface"], highlightthickness=0, borderwidth=0,
-        )
+        self.canvas = tk.Canvas(self.window, width=init_w, height=init_h, bg=island_bg, highlightthickness=0, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
-        install_window_effects(self.window, colors["surface"], init_rad, glass=False)
+        install_window_effects(self.window, colors["surface"], init_rad, glass=False, corner_preference=DWMWCP_ROUND, border_color=island_border)
         self.window.bind("<Configure>", self._on_configure, add=True)
         for seq, cb in (
             ("<Enter>", self._on_enter), ("<Leave>", self._on_leave), ("<Motion>", self._on_motion),
@@ -167,22 +171,19 @@ class AgentIslandWindow:
         if self._closed or not self.window.winfo_exists():
             return
         self.colors = colors
-        self.window.configure(background=colors["surface"])
+        island_bg, island_border = colors.get("island_surface", colors["card"]), colors.get("island_border", colors["border"])
+        self.window.configure(background=island_bg)
         self.window._material_surface = colors["surface"]
         self.window._rounded_region_key = None
         self._last_state_sig = None
-        if hasattr(self, "_hover_step_photos"):
-            self._hover_step_photos.clear()
-        if hasattr(self, "_pulse_photo_cache"):
-            self._pulse_photo_cache.clear()
-        self._reset_footer_driver(
-            1.0 if self._hover_action else 0.0,
-            1.0 if getattr(self, "_press_action", None) else 0.0,
-        )
+        for attr in ("_hover_step_photos", "_pulse_photo_cache"):
+            if hasattr(self, attr):
+                getattr(self, attr).clear()
+        self._reset_footer_driver(1.0 if self._hover_action else 0.0, 1.0 if getattr(self, "_press_action", None) else 0.0)
         if self._visible:
             self._redraw()
             radius = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
-            apply_window_effects(self.window, colors["surface"], glass=False)
+            apply_window_effects(self.window, colors["surface"], glass=False, corner_preference=DWMWCP_ROUND, border_color=island_border)
             set_rounded_region(self.window, radius, width=self._current_size[0], height=self._current_size[1])
 
     def needs_token_clock_tick(self, now: datetime | None = None) -> bool:

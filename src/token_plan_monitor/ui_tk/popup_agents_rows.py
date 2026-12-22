@@ -12,8 +12,9 @@ from PIL import Image, ImageTk
 from ..agent.presentation import format_session_meta, subagent_display_role
 from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
 from . import motion as motion_tk
+from .aa_text import draw_canvas_text, measure_canvas_text
 from .brand_icons import is_dark_colors, make_brand_icon_label
-from .tk_icons import chevron_image, phase_icon_image, subagent_branch_image
+from .tk_icons import branch_rail_image, chevron_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo
 from .tk_widgets import RoundedPanel
 from .typography import FontBundle, font_tuple, make_font_bundle, role_font
@@ -257,43 +258,45 @@ def _create_pill_chip(
     scale: float | None = None,
     bundle: FontBundle | None = None,
 ) -> tk.Canvas:
-    """Create a 3x supersampled rounded pill chip canvas matching StatusPill."""
+    """Create a 3x supersampled rounded pill chip canvas with FreeType AA text."""
     s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
     resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
     font = role_font(master, resolved_bundle, "micro_bold", s)
-    tw = font.measure(text) if text else 0
     h = max(16, round(18 * s))
     pad_l = round(6 * s) if icon_img is not None else round(7 * s)
     pad_r = round(7 * s)
     gap = round(3 * s) if icon_img is not None else 0
     icon_w = icon_img.width if icon_img is not None else 0
-    w = max(h, pad_l + icon_w + gap + tw + pad_r)
     canvas = tk.Canvas(
         master,
-        width=w,
+        width=h,
         height=h,
         bg=bg,
         highlightthickness=0,
         borderwidth=0,
     )
+    tw = round(measure_canvas_text(canvas, text, font)) if text else 0
+    w = max(h, pad_l + icon_w + gap + tw + pad_r)
+    canvas.configure(width=w, height=h)
     bg_photo = pill_photo(w, h, fill=fill, background=bg, master=canvas)
     canvas._bg_photo = bg_photo
     canvas._font = font
+    canvas._aa_photos = []
     canvas.create_image(0, 0, image=bg_photo, anchor="nw")
     if icon_img is not None:
         icon_photo = ImageTk.PhotoImage(icon_img, master=canvas)
         canvas._icon_photo = icon_photo
         canvas.create_image(pad_l + icon_w / 2, h / 2, image=icon_photo, anchor="center")
-        canvas.create_text(
-            pad_l + icon_w + gap, h / 2, text=text, font=font, fill=fg, anchor="w"
+        draw_canvas_text(
+            canvas, canvas._aa_photos, pad_l + icon_w + gap, h / 2, text=text, font=font, fill=fg, anchor="w"
         )
     else:
-        canvas.create_text(w / 2, h / 2, text=text, font=font, fill=fg, anchor="center")
+        draw_canvas_text(canvas, canvas._aa_photos, w / 2, h / 2, text=text, font=font, fill=fg, anchor="center")
     return canvas
 
 
 class _BranchRailCanvas(tk.Canvas):
-    """Per-row L-shaped subagent branch connector matching the floating island."""
+    """Per-row 4x+BOX AA L-shaped subagent branch connector matching the floating island."""
 
     def __init__(
         self,
@@ -316,25 +319,27 @@ class _BranchRailCanvas(tk.Canvas):
         self._color = color
         self._has_next = has_next
         self._scale = scale
+        self._rail_photo: ImageTk.PhotoImage | None = None
+        self._rail_key: tuple[int, int, str, bool] | None = None
         self.bind("<Configure>", lambda _e: self._draw(), add=True)
 
     def _draw(self) -> None:
         if not self.winfo_exists():
             return
-        self.delete("all")
         w = max(14, self.winfo_width())
         h = max(20, self.winfo_height())
+        key = (w, h, self._color, self._has_next)
+        if key == self._rail_key and self._rail_photo is not None:
+            return
+        self._rail_key = key
+        self.delete("all")
         s = self._scale
         rx = round(w * 0.36)
-        cy = h / 2.0
-        elbow = min(5.0 * s, max(2.0, cy - 1.0))
+        elbow = max(2, round(min(5.0 * s, max(2.0, h / 2.0 - 1.0))))
         rw = max(1, round(1.5 * s))
-        self.create_line(
-            rx, 0, rx, cy - elbow, rx, cy, rx + elbow, cy, w, cy,
-            fill=self._color, width=rw, smooth=True, capstyle="round",
-        )
-        if self._has_next:
-            self.create_line(rx, cy - elbow, rx, h, fill=self._color, width=rw, capstyle="round")
+        img = branch_rail_image(w, h, self._color, has_next=self._has_next, rail_x=rx, stroke=rw, elbow=elbow)
+        self._rail_photo = ImageTk.PhotoImage(img, master=self)
+        self.create_image(0, 0, image=self._rail_photo, anchor="nw")
 
 
 def _bind_self_wrap(label: tk.Label | ttk.Label, min_w: int, pad: int) -> None:

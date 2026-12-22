@@ -458,15 +458,19 @@ def _pump_tk(root: tk.Tk, ms: int = 40) -> None:
 def _assert_win32_region_matches_rect(widget: DesktopWidget) -> None:
     if sys.platform != "win32":
         return
+    from token_plan_monitor.ui_tk.win32_effects import is_win11
+
     hwnd = native_handle(widget.window)
     win_rect = RECT()
     rgn_rect = RECT()
     assert ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(win_rect))
-    rgn_type = ctypes.windll.user32.GetWindowRgnBox(ctypes.c_void_p(hwnd), ctypes.byref(rgn_rect))
-    assert rgn_type != 0
     rect_wh = (win_rect.right - win_rect.left, win_rect.bottom - win_rect.top)
-    rgn_wh = (rgn_rect.right - rgn_rect.left, rgn_rect.bottom - rgn_rect.top)
-    assert rgn_wh == rect_wh
+    rgn_type = ctypes.windll.user32.GetWindowRgnBox(ctypes.c_void_p(hwnd), ctypes.byref(rgn_rect))
+    if is_win11():
+        assert rgn_type == 0  # Native Win11 DWMWCP_ROUND must never mix SetWindowRgn
+    elif rgn_type != 0:
+        rgn_wh = (rgn_rect.right - rgn_rect.left, rgn_rect.bottom - rgn_rect.top)
+        assert rgn_wh == rect_wh
     assert (widget.card.winfo_width(), widget.card.winfo_height()) == rect_wh
 
 
