@@ -1,0 +1,225 @@
+#![forbid(unsafe_code)]
+
+//! Non-blocking background operations for Settings:
+//! - Async `/models` catalog fetch (`WinHttpTransport` -> `WM_APP_WAKE`)
+//! - 60s cached async local agent probe (`SpiProcessSampler` + config markers -> `WM_APP_WAKE`
+//!   with monotonic generation guard).
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use serde_json::Value;
+use tpm_core::agent::AGENT_CATALOG;
+use tpm_core::http::{HttpRequest, HttpTransport};
+use tpm_core::sys_win::process_spi::SpiProcessSampler;
+use tpm_core::sys_win::winhttp::WinHttpTransport;
+
+use crate::main_window::settings::AgentProbeEntry;
+use crate::win32_sys::tray_sys::post_wake_key;
+
+/// Thread-safe result mailbox drained by the UI thread on `WM_APP_WAKE`.
+#[derive(Default)]
+pub struct SettingsAsyncMailbox {
+    probe: Mutex<Option<(u64, HashMap<String, AgentProbeEntry>)>>,
+    models: Mutex<Option<Result<Vec<String>, String>>>,
+}
+
+impl SettingsAsyncMailbox {
+    pub fn push_probe(&self, gen: u64, map: HashMap<String, AgentProbeEntry>) {
+        if let Ok(mut g) = self.probe.lock() {
+            *g = Some((gen, map));
+        }
+    }
+
+    pub fn take_probe(&self) -> Option<(u64, HashMap<String, AgentProbeEntry>)> {
+        self.probe.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn push_models(&self, res: Result<Vec<String>, String>) {
+        if let Ok(mut g) = self.models.lock() {
+            *g = Some(res);
+        }
+    }
+
+    pub fn take_models(&self) -> Option<Result<Vec<String>, String>> {
+        self.models.lock().ok().and_then(|mut g| g.take())
+    }
+}
+
+/// Build `{base_url}/models` URL cleanly without duplicating `/models`.
+pub fn build_models_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/models") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/models")
+    }
+}
+
+/// Fetch and parse model IDs via any [`HttpTransport`] (pure & unit-testable with MockTransport).
+pub fn fetch_models_via_transport<T: HttpTransport>(
+    base_url: &str,
+    api_key: &str,
+    transport: &T,
+) -> Result<Vec<String>, String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return Err("Base URL 不能为空".to_string());
+    }
+    let url = build_models_url(trimmed);
+    let mut req = HttpRequest::get(url)
+        .with_header("Accept", "application/json")
+        .with_timeouts(5_000, 8_000)
+        .with_max_response_bytes(2 * 1024 * 1024);
+    let key = api_key.trim();
+    if !key.is_empty() {
+        req = req
+            .with_header("Authorization", format!("Bearer {key}"))
+            .with_header("x-api-key", key.to_string());
+    }
+    let resp = transport
+        .send(&req)
+        .map_err(|e| format!("拉取模型列表失败：{e}"))?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("模型接口返回 HTTP {}", resp.status));
+    }
+    let body: Value =
+        serde_json::from_slice(&resp.body).map_err(|e| format!("模型响应 JSON 无效：{e}"))?;
+    let mut ids = Vec::new();
+    for key_name in ["data", "models"] {
+        if let Some(arr) = body.get(key_name).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(id) = item
+                    .get("id")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !ids.iter().any(|x| x == id) {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(ids)
+}
+
+pub fn spawn_fetch_models_async(
+    base_url: String,
+    api_key: String,
+    wake_hwnd_key: usize,
+    mailbox: Arc<SettingsAsyncMailbox>,
+) {
+    let _ = thread::Builder::new()
+        .name("tpm-fetch-models".to_string())
+        .spawn(move || {
+            let transport = WinHttpTransport::new();
+            let res = fetch_models_via_transport(&base_url, &api_key, &transport);
+            mailbox.push_models(res);
+            let _ = post_wake_key(wake_hwnd_key);
+        });
+}
+
+/// Probe locally running processes & known CLI marker files for all 14 catalog agents.
+pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
+    let mut out = HashMap::new();
+    let mut spi = SpiProcessSampler::new();
+    let mut targets = HashSet::new();
+    for entry in AGENT_CATALOG {
+        for &n in entry.process_names {
+            let low = n.to_ascii_lowercase();
+            targets.insert(low.clone());
+            if !low.ends_with(".exe") {
+                targets.insert(format!("{low}.exe"));
+            }
+        }
+    }
+    let running: HashSet<String> = spi
+        .poll(&targets, Some(std::process::id()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.image_name.to_ascii_lowercase())
+        .collect();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    for entry in AGENT_CATALOG {
+        let proc_hit = entry.process_names.iter().any(|n| {
+            let low = n.to_ascii_lowercase();
+            running.contains(&low) || running.contains(&format!("{low}.exe"))
+        });
+        let (file_hit, channel) = match (entry.agent_id, home.as_ref()) {
+            ("claude_code", Some(h)) => (h.join(".claude").join("settings.json").is_file(), "Hook"),
+            ("codex", Some(h)) => (h.join(".codex").join("config.toml").is_file(), "JSONL"),
+            ("antigravity", _) => (proc_hit, "Hook"),
+            ("opencode", Some(h)) => (h.join(".opencode").exists(), "SQLite"),
+            ("hermes", Some(h)) => (h.join(".hermes").exists(), "SQLite"),
+            ("openclaw", Some(h)) => (h.join(".openclaw").exists(), "JSONL"),
+            _ => (false, "进程"),
+        };
+        out.insert(
+            entry.agent_id.to_string(),
+            AgentProbeEntry {
+                detected: proc_hit || file_hit,
+                channel: channel.to_string(),
+            },
+        );
+    }
+    out
+}
+
+pub fn spawn_agent_probe_async(gen: u64, wake_hwnd_key: usize, mailbox: Arc<SettingsAsyncMailbox>) {
+    let _ = thread::Builder::new()
+        .name("tpm-agent-probe".to_string())
+        .spawn(move || {
+            let map = probe_local_agents_snapshot();
+            mailbox.push_probe(gen, map);
+            let _ = post_wake_key(wake_hwnd_key);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tpm_core::http::{HttpError, HttpResponse};
+
+    struct MockModelsTransport {
+        status: u16,
+        body: Vec<u8>,
+    }
+
+    impl HttpTransport for MockModelsTransport {
+        fn send(&self, _req: &HttpRequest) -> Result<HttpResponse, HttpError> {
+            Ok(HttpResponse {
+                status: self.status,
+                headers: Vec::new(),
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn fetch_models_parses_openai_and_errors_cleanly() -> Result<(), String> {
+        let ok = MockModelsTransport {
+            status: 200,
+            body: br#"{"data":[{"id":"gpt-5"},{"id":"claude-sonnet-4-6"},{"id":"gpt-5"}]}"#
+                .to_vec(),
+        };
+        let ids = fetch_models_via_transport("https://api.openai.com/v1", "sk-test", &ok)?;
+        assert_eq!(
+            ids,
+            vec!["gpt-5".to_string(), "claude-sonnet-4-6".to_string()]
+        );
+
+        let err = MockModelsTransport {
+            status: 401,
+            body: b"{}".to_vec(),
+        };
+        assert!(fetch_models_via_transport("https://api.openai.com/v1", "bad", &err).is_err());
+        Ok(())
+    }
+}

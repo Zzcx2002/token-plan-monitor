@@ -1,0 +1,537 @@
+#![forbid(unsafe_code)]
+
+//! Reusable `tiny-skia` form primitives for the 5-tab hybrid Settings Center:
+//! - `CollapsibleSection` (`HairlineSeam` + `>=32dp` header + `2dp` left `border_subtle` guide)
+//! - Native borderless `EDIT` field frame (`7dp` `1px` `field_outline`/`focus`/`error` + eye toggle)
+//! - `ToggleSwitch`, `Checkbox`, `BadgePill`, `FeedbackBanner`, `WellBlock`
+
+use tiny_skia::{Color, PixmapMut};
+use tpm_core::presentation::SemanticPalette;
+
+use crate::main_window::controls::{
+    draw_seam, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+};
+use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, stroke_rounded_rect};
+use crate::render::icons::stroke_line;
+use crate::win32_sys::dwrite::TextRole;
+use crate::win32_sys::edit_host::EditFieldSpec;
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeTone {
+    Info,
+    Warning,
+    Error,
+    Success,
+    Muted,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_badge_pill(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    x: f32,
+    y: f32,
+    label: &str,
+    tone: BadgeTone,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let (bg, border, fg) = match tone {
+        BadgeTone::Info => (palette.well_inset, palette.accent, palette.accent),
+        BadgeTone::Warning => (palette.warning_surface, palette.warning, palette.warning),
+        BadgeTone::Error => (
+            palette.danger_bg,
+            palette.danger_border,
+            palette.danger_text,
+        ),
+        BadgeTone::Success => (palette.well_inset, palette.success, palette.success),
+        BadgeTone::Muted => (palette.well_inset, palette.border_subtle, palette.muted),
+    };
+    let w = (label.chars().count() as f32 * 9.5 + 16.0).clamp(44.0, 148.0);
+    let h = 20.0;
+    fill_rounded_rect(
+        pm,
+        x * scale,
+        y * scale,
+        w * scale,
+        h * scale,
+        10.0 * scale,
+        hex_color(bg, 255),
+    );
+    stroke_rounded_rect(
+        pm,
+        x * scale,
+        y * scale,
+        w * scale,
+        h * scale,
+        10.0 * scale,
+        1.0,
+        hex_color(border, 255),
+    );
+    push_text(
+        texts,
+        fit_dp(label, w - 10.0, 10.5),
+        x + 7.0,
+        y + 3.0,
+        w - 14.0,
+        14.0,
+        TextRole::BodyBold,
+        10.5,
+        fg,
+    );
+    w
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_feedback_banner(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    x: f32,
+    y: f32,
+    w: f32,
+    message: &str,
+    is_error: bool,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let (bg, border, fg) = if is_error {
+        (
+            palette.danger_bg,
+            palette.danger_border,
+            palette.danger_text,
+        )
+    } else {
+        (palette.well_inset, palette.accent, palette.accent)
+    };
+    let h = 36.0;
+    draw_card(
+        pm,
+        x * scale,
+        y * scale,
+        w * scale,
+        h * scale,
+        8.0 * scale,
+        hex_color(bg, 255),
+        hex_color(border, 255),
+    );
+    push_text(
+        texts,
+        fit_dp(message, w - 24.0, 11.5),
+        x + 12.0,
+        y + 10.0,
+        w - 24.0,
+        16.0,
+        TextRole::BodyBold,
+        11.5,
+        fg,
+    );
+    h
+}
+
+/// Draw a `CollapsibleSection` header (`HairlineSeam` + `>=32dp` clickable row + badge).
+/// Returns `(content_start_y, guide_x)`. Call [`draw_collapsible_guide`] after drawing body.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_collapsible_header(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    section_key: &'static str,
+    x: f32,
+    y: f32,
+    w: f32,
+    title: &str,
+    summary: Option<&str>,
+    badge: Option<(&str, BadgeTone)>,
+    expanded: bool,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    draw_seam(pm, x, y, w, scale, palette);
+    let hy = y + 2.0;
+    let hh = 34.0;
+    if expanded {
+        fill_rounded_rect(
+            pm,
+            x * scale,
+            hy * scale,
+            w * scale,
+            hh * scale,
+            6.0 * scale,
+            hex_color(palette.well_inset, 110),
+        );
+    }
+    let arrow = if expanded { "▾" } else { "▸" };
+    push_text(
+        texts,
+        arrow,
+        x + 8.0,
+        hy + 8.0,
+        16.0,
+        18.0,
+        TextRole::BodyBold,
+        12.0,
+        palette.muted,
+    );
+    push_text(
+        texts,
+        title,
+        x + 26.0,
+        hy + 8.0,
+        w * 0.55,
+        18.0,
+        TextRole::BodyBold,
+        12.5,
+        palette.text,
+    );
+    let mut right_edge = x + w - 8.0;
+    if let Some((b_label, b_tone)) = badge {
+        let est_w = (b_label.chars().count() as f32 * 9.5 + 16.0).clamp(44.0, 148.0);
+        let bx = right_edge - est_w;
+        draw_badge_pill(pm, texts, bx, hy + 7.0, b_label, b_tone, scale, palette);
+        right_edge = bx - 8.0;
+    }
+    if let Some(sum) = summary.filter(|s| !s.is_empty()) {
+        let sw = (right_edge - (x + w * 0.45)).max(40.0);
+        push_text(
+            texts,
+            fit_dp(sum, sw, 11.0),
+            right_edge - sw,
+            hy + 10.0,
+            sw,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+    }
+    hits.push(HitRegion {
+        x,
+        y: hy,
+        w,
+        h: hh,
+        action: HitAction::SettingsToggleSection(section_key.to_string()),
+        tooltip: None,
+    });
+    hy + hh + 6.0
+}
+
+/// Draw the `2dp` left `border_subtle` vertical guide line alongside an expanded section body.
+pub fn draw_collapsible_guide(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y_top: f32,
+    y_bottom: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    if y_bottom <= y_top + 2.0 {
+        return;
+    }
+    let gx = (x + 12.0) * scale;
+    stroke_line(
+        pm,
+        &[(gx, y_top * scale), (gx, y_bottom * scale)],
+        2.0 * scale,
+        hex_color(palette.border_subtle, 255),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_toggle_switch(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    checked: bool,
+    action: HitAction,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let h = 28.0;
+    push_text(
+        texts,
+        fit_dp(label, w - 50.0, 12.0),
+        x,
+        y + 5.0,
+        (w - 50.0).max(40.0),
+        18.0,
+        TextRole::Body,
+        12.0,
+        palette.text,
+    );
+    let sw = 38.0;
+    let sh = 20.0;
+    let sx = x + w - sw;
+    let sy = y + 4.0;
+    let track = if checked {
+        palette.accent
+    } else {
+        palette.field_outline
+    };
+    fill_rounded_rect(
+        pm,
+        sx * scale,
+        sy * scale,
+        sw * scale,
+        sh * scale,
+        10.0 * scale,
+        hex_color(track, 255),
+    );
+    let knob_x = if checked { sx + sw - 17.0 } else { sx + 3.0 };
+    fill_rounded_rect(
+        pm,
+        knob_x * scale,
+        (sy + 3.0) * scale,
+        14.0 * scale,
+        14.0 * scale,
+        7.0 * scale,
+        Color::from_rgba8(255, 255, 255, 255),
+    );
+    hits.push(HitRegion {
+        x,
+        y,
+        w,
+        h,
+        action,
+        tooltip: None,
+    });
+    h
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_checkbox(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    checked: bool,
+    action: HitAction,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let h = 24.0;
+    let bx = x;
+    let by = y + 4.0;
+    let bs = 15.0;
+    let fill = if checked {
+        palette.accent
+    } else {
+        palette.field
+    };
+    let border = if checked {
+        palette.accent
+    } else {
+        palette.field_outline
+    };
+    fill_rounded_rect(
+        pm,
+        bx * scale,
+        by * scale,
+        bs * scale,
+        bs * scale,
+        4.0 * scale,
+        hex_color(fill, 255),
+    );
+    stroke_rounded_rect(
+        pm,
+        bx * scale,
+        by * scale,
+        bs * scale,
+        bs * scale,
+        4.0 * scale,
+        1.0,
+        hex_color(border, 255),
+    );
+    if checked {
+        let pts = [
+            ((bx + 3.5) * scale, (by + 7.5) * scale),
+            ((bx + 6.5) * scale, (by + 10.8) * scale),
+            ((bx + 11.6) * scale, (by + 4.5) * scale),
+        ];
+        stroke_line(pm, &pts, 1.8 * scale, Color::from_rgba8(255, 255, 255, 255));
+    }
+    push_text(
+        texts,
+        fit_dp(label, w - 24.0, 11.5),
+        x + 22.0,
+        y + 4.0,
+        (w - 24.0).max(24.0),
+        16.0,
+        TextRole::Body,
+        11.5,
+        palette.text,
+    );
+    hits.push(HitRegion {
+        x,
+        y,
+        w,
+        h,
+        action,
+        tooltip: None,
+    });
+    h
+}
+
+/// Draw a `7dp` `1px` `field_outline`/`focus`/`error` rounded frame for a native borderless `EDIT`
+/// control, optional password eye toggle (narrowing `EDIT` right edge), and `FieldError` label.
+/// Returns total row height consumed (in `dp`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_edit_field(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    edits: &mut Vec<EditFieldSpec>,
+    id: u16,
+    label: &str,
+    value: &str,
+    placeholder: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    password: bool,
+    revealed: bool,
+    error_msg: Option<&str>,
+    shake_dx_dp: f32,
+    viewport_top_dp: f32,
+    viewport_bot_dp: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let sx = x + shake_dx_dp;
+    push_text(
+        texts,
+        label,
+        sx,
+        y,
+        w,
+        16.0,
+        TextRole::Body,
+        11.5,
+        palette.muted,
+    );
+    let fy = y + 18.0;
+    let fh = 29.0;
+    let border_hex = if error_msg.is_some() {
+        palette.danger_border
+    } else {
+        palette.field_outline
+    };
+    fill_rounded_rect(
+        pm,
+        sx * scale,
+        fy * scale,
+        w * scale,
+        fh * scale,
+        7.0 * scale,
+        hex_color(palette.field, 255),
+    );
+    stroke_rounded_rect(
+        pm,
+        sx * scale,
+        fy * scale,
+        w * scale,
+        fh * scale,
+        7.0 * scale,
+        1.0,
+        hex_color(border_hex, 255),
+    );
+
+    let eye_reserve = if password {
+        let ex = sx + w - 28.0;
+        let ey = fy + 5.0;
+        push_text(
+            texts,
+            if revealed { "隐藏" } else { "显示" },
+            ex - 4.0,
+            ey + 2.0,
+            28.0,
+            15.0,
+            TextRole::Body,
+            10.0,
+            palette.accent,
+        );
+        hits.push(HitRegion {
+            x: ex - 4.0,
+            y: fy,
+            w: 30.0,
+            h: fh,
+            action: HitAction::SettingsToggleReveal(id),
+            tooltip: None,
+        });
+        30.0
+    } else {
+        0.0
+    };
+
+    let visible = fy >= viewport_top_dp && fy + fh <= viewport_bot_dp;
+    let edit_x = ((sx + 8.0) * scale).round() as i32;
+    let edit_y = ((fy + 5.0) * scale).round() as i32;
+    let edit_w = ((w - 14.0 - eye_reserve).max(20.0) * scale).round() as i32;
+    let edit_h = ((fh - 10.0).max(14.0) * scale).round() as i32;
+    edits.push(EditFieldSpec {
+        id,
+        x_px: edit_x,
+        y_px: edit_y,
+        w_px: edit_w,
+        h_px: edit_h,
+        value: value.to_string(),
+        placeholder: placeholder.to_string(),
+        password,
+        revealed,
+        visible,
+    });
+
+    if let Some(err) = error_msg {
+        push_text(
+            texts,
+            fit_dp(err, w, 10.5),
+            sx + 2.0,
+            fy + fh + 3.0,
+            w,
+            14.0,
+            TextRole::Body,
+            10.5,
+            palette.danger_text,
+        );
+        fh + 18.0 + 18.0
+    } else {
+        fh + 18.0 + 6.0
+    }
+}
+
+pub fn draw_well_block(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    fill_rounded_rect(
+        pm,
+        x * scale,
+        y * scale,
+        w * scale,
+        h * scale,
+        10.0 * scale,
+        hex_color(palette.well_inset, 255),
+    );
+    stroke_rounded_rect(
+        pm,
+        x * scale,
+        y * scale,
+        w * scale,
+        h * scale,
+        10.0 * scale,
+        1.0,
+        hex_color(palette.border_subtle, 255),
+    );
+}

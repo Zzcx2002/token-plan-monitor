@@ -1,0 +1,274 @@
+#![forbid(unsafe_code)]
+
+//! Strict URL scheme + parsed host validation for hookup confirmation guards (MEDIUM-1)
+//! and atomic Claude Code `settings.json` Hook install/remove helpers (HIGH-2).
+
+use std::path::Path;
+
+use serde_json::{json, Map, Value};
+use tpm_core::atomic_io::atomic_write_bytes;
+use tpm_core::schema::read_json_value;
+
+const OFFICIAL_DOMAINS: &[&str] = &[
+    "volces.com",
+    "aliyuncs.com",
+    "xiaomimimo.com",
+    "anthropic.com",
+    "openai.com",
+];
+
+/// Extract `(scheme_lower, host_lower, port_opt)` safely without accepting userinfo spoofing.
+pub fn parse_url_parts(raw: &str) -> Option<(String, String, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        return None;
+    }
+    let sep = trimmed.find("://")?;
+    let scheme = trimmed[..sep].to_ascii_lowercase();
+    if scheme.is_empty() {
+        return None;
+    }
+    let after_scheme = &trimmed[sep + 3..];
+    let auth_end = after_scheme
+        .find(['/', '?', '#', '\\'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..auth_end];
+    if authority.is_empty() {
+        return None;
+    }
+    // Strip userinfo by taking everything strictly after the LAST `@` (blocks `volces.com@evil.com`).
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => hp,
+        None => authority,
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let h = &rest[..end];
+        let tail = &rest[end + 1..];
+        let p = tail.strip_prefix(':').map(ToString::to_string);
+        (format!("[{}]", h.to_ascii_lowercase()), p)
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+            (h.to_ascii_lowercase(), Some(p.to_string()))
+        } else {
+            (host_port.to_ascii_lowercase(), None)
+        }
+    } else {
+        (host_port.to_ascii_lowercase(), None)
+    };
+    let clean_host = host.trim_end_matches('.').to_string();
+    if clean_host.is_empty() {
+        return None;
+    }
+    Some((scheme, clean_host, port))
+}
+
+/// Strictly check whether `raw` is a non-official HTTPS endpoint (dot-boundary host match).
+/// Returns `true` for unparseable/spoofed HTTPS URLs (fail-closed toward warning!).
+pub fn is_non_official_https(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        return false;
+    }
+    let Some((scheme, host, _)) = parse_url_parts(trimmed) else {
+        return true;
+    };
+    if scheme != "https" {
+        return false;
+    }
+    !OFFICIAL_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Return safe canonical `scheme://host[:port]` origin (strips userinfo, path, query, fragment).
+pub fn safe_url_origin(raw: &str) -> String {
+    match parse_url_parts(raw) {
+        Some((scheme, host, Some(port))) => format!("{scheme}://{host}:{port}"),
+        Some((scheme, host, None)) => format!("{scheme}://{host}"),
+        None => raw.trim().to_string(),
+    }
+}
+
+const CLAUDE_HOOK_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "Notification"];
+
+fn is_tpm_hook_entry(entry: &Value) -> bool {
+    let Some(hooks) = entry.get("hooks").and_then(Value::as_array) else {
+        return false;
+    };
+    hooks.iter().any(|h| {
+        h.get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|cmd| cmd.contains("agent-hook") && cmd.contains("claude_code"))
+    })
+}
+
+/// Merge Token Plan Monitor Claude Code hook entries into `doc` preserving all other keys & hooks.
+pub fn merge_claude_hook_install(doc: &mut Map<String, Value>, command: &str) {
+    let hooks_obj = doc
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !hooks_obj.is_object() {
+        *hooks_obj = Value::Object(Map::new());
+    }
+    let Some(hooks_map) = hooks_obj.as_object_mut() else {
+        return;
+    };
+    let tpm_entry = json!({
+        "matcher": "",
+        "hooks": [{ "type": "command", "command": command }]
+    });
+    for &ev in CLAUDE_HOOK_EVENTS {
+        let arr_val = hooks_map
+            .entry(ev.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if !arr_val.is_array() {
+            *arr_val = Value::Array(Vec::new());
+        }
+        if let Some(arr) = arr_val.as_array_mut() {
+            arr.retain(|e| !is_tpm_hook_entry(e));
+            arr.push(tpm_entry.clone());
+        }
+    }
+}
+
+/// Remove only Token Plan Monitor's Claude Code hook entries, preserving all user keys & hooks.
+pub fn merge_claude_hook_remove(doc: &mut Map<String, Value>) -> usize {
+    let mut removed = 0usize;
+    let Some(hooks_map) = doc.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return 0;
+    };
+    for &ev in CLAUDE_HOOK_EVENTS {
+        if let Some(arr) = hooks_map.get_mut(ev).and_then(Value::as_array_mut) {
+            let before = arr.len();
+            arr.retain(|e| !is_tpm_hook_entry(e));
+            removed += before.saturating_sub(arr.len());
+        }
+    }
+    removed
+}
+
+pub fn install_claude_hook_file(settings_path: &Path, command: &str) -> Result<(), String> {
+    let mut doc = read_json_value(settings_path)
+        .map_err(|e| format!("读取 settings.json 失败：{e}"))?
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    merge_claude_hook_install(&mut doc, command);
+    if let Some(parent) = settings_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let bytes = serde_json::to_vec_pretty(&Value::Object(doc))
+        .map_err(|e| format!("序列化 settings.json 失败：{e}"))?;
+    let mut with_nl = bytes;
+    with_nl.push(b'\n');
+    atomic_write_bytes(settings_path, &with_nl, true)
+        .map_err(|e| format!("写入 settings.json 失败：{e}"))
+}
+
+pub fn remove_claude_hook_file(settings_path: &Path) -> Result<usize, String> {
+    if !settings_path.is_file() {
+        return Ok(0);
+    }
+    let mut doc = read_json_value(settings_path)
+        .map_err(|e| format!("读取 settings.json 失败：{e}"))?
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let removed = merge_claude_hook_remove(&mut doc);
+    if removed > 0 {
+        let bytes = serde_json::to_vec_pretty(&Value::Object(doc))
+            .map_err(|e| format!("序列化 settings.json 失败：{e}"))?;
+        let mut with_nl = bytes;
+        with_nl.push(b'\n');
+        atomic_write_bytes(settings_path, &with_nl, true)
+            .map_err(|e| format!("写入 settings.json 失败：{e}"))?;
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_official_https_blocks_substring_subdomain_and_userinfo_bypasses() {
+        // Adversarial bypass attempts must ALL be flagged non-official.
+        assert!(is_non_official_https("https://evil.com/?volces.com"));
+        assert!(is_non_official_https(
+            "https://api.xiaomimimo.com.evil.com/v1"
+        ));
+        assert!(is_non_official_https("https://volces.com@evil.com/v1"));
+        assert!(is_non_official_https("https://evil.com/anthropic.com"));
+        assert!(is_non_official_https("https://notopenai.com/v1"));
+        assert_eq!(
+            safe_url_origin("https://volces.com@evil.com:8443/v1?x=1"),
+            "https://evil.com:8443"
+        );
+
+        // Exact official domains & genuine subdomains pass.
+        assert!(!is_non_official_https(
+            "https://ark.cn-beijing.volces.com/api/plan"
+        ));
+        assert!(!is_non_official_https("https://api.openai.com/v1"));
+        assert!(!is_non_official_https("https://xiaomimimo.com/anthropic"));
+        assert!(!is_non_official_https("http://localhost:18789/v1"));
+    }
+
+    #[test]
+    fn claude_hook_install_and_remove_preserve_user_keys_and_hooks() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-claude-hook-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let initial = json!({
+            "theme": "dark",
+            "hooks": {
+                "UserPromptSubmit": [
+                    { "matcher": "custom", "hooks": [{ "type": "command", "command": "echo user" }] }
+                ]
+            }
+        });
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&initial).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let cmd = "\"TokenPlanMonitor.exe\" agent-hook --agent claude_code";
+        install_claude_hook_file(&path, cmd)?;
+        // Idempotent reinstall must not duplicate TPM entry.
+        install_claude_hook_file(&path, cmd)?;
+        let installed = read_json_value(&path)
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(installed["theme"], "dark");
+        let arr = installed["hooks"]["UserPromptSubmit"]
+            .as_array()
+            .ok_or("missing UserPromptSubmit array")?;
+        assert_eq!(arr.len(), 2, "must keep user hook + exactly one TPM hook");
+
+        let removed = remove_claude_hook_file(&path)?;
+        assert_eq!(removed, 3);
+        let after = read_json_value(&path)
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(after["theme"], "dark");
+        assert_eq!(
+            after["hooks"]["UserPromptSubmit"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            after["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+            "echo user"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

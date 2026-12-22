@@ -1,0 +1,444 @@
+#![forbid(unsafe_code)]
+
+//! Safe action dispatch for Settings pages 1–4 (`WinVaultKeyring` + atomic JSON persistence).
+//! 4-CLI hookup apply/restore lives in `apply_hookup.rs` (re-exported here).
+//!
+//! Security invariants:
+//! - Credentials strictly saved to `WinVaultKeyring` (ZERO plaintext fallback).
+//! - Vault and atomic JSON write errors are ALWAYS surfaced in `st.status_feedback`.
+
+use std::path::Path;
+
+use tpm_core::hookup::claude_code::resolve_settings_path;
+use tpm_core::schema::agents::{AgentsFile, CustomAgentSpec};
+use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
+use tpm_core::schema::metered::MeteredPreferences;
+use tpm_core::schema::{read_json_value, write_schema_json};
+use tpm_core::vault::slots::Credentials as VaultCredentials;
+use tpm_core::vault::{CredentialVault, WinVaultKeyring};
+
+pub use crate::main_window::settings::apply_hookup::{apply_hookup_action, restore_hookup_action};
+use crate::main_window::settings::page_metered::LOG_SOURCES;
+use crate::main_window::settings::security::{
+    install_claude_hook_file, is_non_official_https, remove_claude_hook_file, safe_url_origin,
+};
+use crate::main_window::settings::{AgentProbeEntry, SettingsState};
+use crate::win32_sys::clipboard::set_clipboard_text;
+use crate::win32_sys::confirm_dialog::{
+    confirm_modal, spec_confirm_claude_hook_install, spec_confirm_fetch_models,
+};
+use crate::win32_sys::dynload::Hwnd;
+use crate::win32_sys::startup::set_launch_at_startup;
+
+fn user_home() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+pub fn save_plan_account_action(st: &mut SettingsState, data_dir: &Path) {
+    save_plan_account_with(st, data_dir, |prov, ak, sk, id| {
+        let vault = CredentialVault::new(WinVaultKeyring::production());
+        let creds = VaultCredentials::new(ak, sk).map_err(|e| e.to_string())?;
+        vault
+            .save_plan_credentials(prov, &creds, Some(id))
+            .map_err(|e| e.to_string())
+    });
+}
+
+pub fn save_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, save_cred: F)
+where
+    F: FnOnce(&str, &str, &str, &str) -> Result<(), String>,
+{
+    if !st.validate_account() {
+        return;
+    }
+    let mut cfg = read_json_value(&data_dir.join("config.json"))
+        .ok()
+        .flatten()
+        .map(|v| ConfigFile::from_json_tolerant(&v))
+        .unwrap_or_default();
+    if let Ok(th) = st.acc_alert_threshold.trim().parse::<u8>() {
+        cfg.settings.alert.threshold_percent = th.min(100);
+    }
+    let acc_id = if let Some(existing) = st.plan_accounts.get(st.selected_plan_idx) {
+        existing.account_id.clone()
+    } else {
+        format!("default_{}", st.acc_provider)
+    };
+    let entry = PlanAccountConfig {
+        account_id: acc_id.clone(),
+        provider: st.acc_provider.clone(),
+        region: "cn-beijing".to_string(),
+        label: st.acc_remark.trim().to_string(),
+        enabled: true,
+        plan_scope: "all".to_string(),
+        extra: Default::default(),
+    };
+    if let Some(pos) = cfg
+        .settings
+        .accounts
+        .iter()
+        .position(|a| a.account_id == acc_id)
+    {
+        cfg.settings.accounts[pos] = entry;
+    } else {
+        cfg.settings.accounts.push(entry);
+    }
+    if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
+        st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
+        return;
+    }
+    st.plan_accounts = cfg.settings.accounts;
+
+    // Secrets strictly go to WinVaultKeyring (zero plaintext fallback).
+    if !st.acc_key.trim().is_empty() && !matches!(st.acc_provider.as_str(), "antigravity" | "codex")
+    {
+        let sk = if matches!(st.acc_provider.as_str(), "volcengine" | "bailian") {
+            st.acc_sk.trim()
+        } else {
+            st.acc_key.trim()
+        };
+        let ak = if matches!(st.acc_provider.as_str(), "volcengine" | "bailian") {
+            st.acc_key.trim()
+        } else {
+            ""
+        };
+        if let Err(e) = save_cred(&st.acc_provider, ak, sk, &acc_id) {
+            st.status_feedback = Some((format!("保存凭据至 Windows 凭据管理器失败：{e}"), true));
+            return;
+        }
+    }
+    st.status_feedback = Some(("账号配置与凭据已安全保存。".to_string(), false));
+}
+
+pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path) {
+    delete_plan_account_with(st, data_dir, |prov, id| {
+        let vault = CredentialVault::new(WinVaultKeyring::production());
+        let include_legacy = id == format!("default_{prov}");
+        vault
+            .delete_plan_credentials(prov, id, include_legacy)
+            .map_err(|e| e.to_string())
+    });
+}
+
+pub fn delete_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, delete_cred: F)
+where
+    F: FnOnce(&str, &str) -> Result<(), String>,
+{
+    let Some(target) = st.plan_accounts.get(st.selected_plan_idx).cloned() else {
+        st.status_feedback = Some(("未选中可删除的套餐账号。".to_string(), true));
+        return;
+    };
+    let mut cfg = read_json_value(&data_dir.join("config.json"))
+        .ok()
+        .flatten()
+        .map(|v| ConfigFile::from_json_tolerant(&v))
+        .unwrap_or_default();
+    cfg.settings
+        .accounts
+        .retain(|a| a.account_id != target.account_id);
+    if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
+        st.status_feedback = Some((format!("删除账号更新 config.json 失败：{e}"), true));
+        return;
+    }
+    st.plan_accounts = cfg.settings.accounts;
+    st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
+    if let Err(e) = delete_cred(&target.provider, &target.account_id) {
+        st.status_feedback = Some((format!("账号已移除，但清理凭据失败：{e}"), true));
+        return;
+    }
+    st.status_feedback = Some(("已删除套餐账号并清理凭据。".to_string(), false));
+}
+
+pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) {
+    if !st.validate_metered() {
+        return;
+    }
+    let mut prefs = read_json_value(&data_dir.join("metered.json"))
+        .ok()
+        .flatten()
+        .map(|v| MeteredPreferences::from_json_tolerant(&v))
+        .unwrap_or_default();
+    prefs.proxy.enabled = st.met_proxy_enabled;
+    if let Ok(p) = st.met_proxy_port.trim().parse::<u16>() {
+        prefs.proxy.port = p;
+    }
+    prefs.alert_enabled = st.met_alert_enabled;
+    for (i, (id, _)) in LOG_SOURCES.iter().enumerate() {
+        let on = st.met_log_sources.get(i).copied().unwrap_or(false);
+        prefs
+            .log_reader
+            .extra
+            .insert((*id).to_string(), serde_json::Value::Bool(on));
+    }
+    match write_schema_json(&data_dir.join("metered.json"), &prefs, true) {
+        Ok(()) => st.status_feedback = Some(("按量配置已保存。".to_string(), false)),
+        Err(e) => st.status_feedback = Some((format!("保存 metered.json 失败：{e}"), true)),
+    }
+}
+
+/// Atomically persist `appearance.json`, `widget.json`, and `config.json` (preserving unknown keys).
+pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) {
+    let mut app_obj = read_json_value(&data_dir.join("appearance.json"))
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    app_obj.insert(
+        "retention_days".to_string(),
+        serde_json::json!(st.prefs_retention_days.trim().parse::<u32>().unwrap_or(90)),
+    );
+    if let Err(e) = write_schema_json(
+        &data_dir.join("appearance.json"),
+        &serde_json::Value::Object(app_obj),
+        true,
+    ) {
+        st.status_feedback = Some((format!("保存 appearance.json 失败：{e}"), true));
+        return;
+    }
+    let mut widget_obj = read_json_value(&data_dir.join("widget.json"))
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let w_entry = widget_obj
+        .entry("widget".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(wm) = w_entry.as_object_mut() {
+        wm.insert(
+            "visible".to_string(),
+            serde_json::Value::Bool(st.default_show_card),
+        );
+    }
+    if let Err(e) = write_schema_json(
+        &data_dir.join("widget.json"),
+        &serde_json::Value::Object(widget_obj),
+        true,
+    ) {
+        st.status_feedback = Some((format!("保存 widget.json 失败：{e}"), true));
+        return;
+    }
+    let cfg = read_json_value(&data_dir.join("config.json"))
+        .ok()
+        .flatten()
+        .map(|v| ConfigFile::from_json_tolerant(&v))
+        .unwrap_or_default();
+    if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
+        st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
+        return;
+    }
+    st.status_feedback = Some(("偏好设置已保存。".to_string(), false));
+}
+
+pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) {
+    if !st.validate_agents() {
+        return;
+    }
+    let mut af = read_json_value(&data_dir.join("agents.json"))
+        .ok()
+        .flatten()
+        .map(|v| AgentsFile::from_json_with_migration(&v).0)
+        .unwrap_or_default();
+    af.agents.enabled = st.agent_enabled;
+    af.agents.show_floating_island = st.agent_show_island;
+    af.agents.show_on_card = st.agent_show_on_card;
+    af.agents.notify_on_complete = st.agent_notify_complete;
+    af.agents.notify_on_subagent_complete = st.agent_notify_subagent;
+    af.agents.island_show_idle = st.agent_island_show_idle;
+    af.agents.monitor_orca_sessions = st.agent_monitor_orca;
+    if let Ok(cd) = st.agent_cooldown_secs.trim().parse::<u32>() {
+        af.agents.notify_cooldown_seconds = cd.clamp(5, 600);
+    }
+    af.agents.enabled_agents = st.enabled_agents.iter().cloned().collect();
+    af.agents.enabled_agents.sort();
+    af.agents.custom_agents = st
+        .agent_custom_keywords
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .enumerate()
+        .map(|(i, pat)| CustomAgentSpec {
+            agent_id: format!("custom_{i}"),
+            label: pat.to_string(),
+            pattern: pat.to_string(),
+            extra: Default::default(),
+        })
+        .collect();
+    match write_schema_json(&data_dir.join("agents.json"), &af, true) {
+        Ok(()) => st.status_feedback = Some(("Agent 监控设置已保存。".to_string(), false)),
+        Err(e) => st.status_feedback = Some((format!("保存 agents.json 失败：{e}"), true)),
+    }
+}
+
+pub fn toggle_startup_action(st: &mut SettingsState) {
+    let next = !st.launch_at_startup;
+    match set_launch_at_startup(next) {
+        Ok(()) => {
+            st.launch_at_startup = next;
+            st.status_feedback = Some((
+                if next {
+                    "已开启开机自启动。"
+                } else {
+                    "已关闭开机自启动。"
+                }
+                .to_string(),
+                false,
+            ));
+        }
+        Err(e) => st.status_feedback = Some((format!("更新开机自启动失败：{e}"), true)),
+    }
+}
+
+pub fn copy_proxy_token_action(hwnd: Hwnd) {
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    if let Ok(Some(tok)) = vault.load_metered_proxy_token() {
+        let _ = set_clipboard_text(hwnd, &tok);
+    }
+}
+
+pub fn copy_hook_command_action(hwnd: Hwnd, agent: &str) {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "TokenPlanMonitor.exe".to_string());
+    let cmd = format!("\"{exe}\" agent-hook --agent {agent}");
+    let _ = set_clipboard_text(hwnd, &cmd);
+}
+
+/// Confirm dialog #7 — genuinely install Claude Code Hook into `settings.json` (atomic merge).
+pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
+    let home = user_home();
+    let path = resolve_settings_path(None, &home);
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "TokenPlanMonitor.exe".to_string());
+    let cmd = format!("\"{exe}\" agent-hook --agent claude_code");
+    let spec = spec_confirm_claude_hook_install(
+        &path.display().to_string(),
+        &[format!("hooks.UserPromptSubmit/Stop/Notification -> {cmd}")],
+    );
+    if !confirm_modal(owner, &spec) {
+        st.status_feedback = Some(("已取消安装".to_string(), false));
+        return;
+    }
+    match install_claude_hook_file(&path, &cmd) {
+        Ok(()) => {
+            st.claude_hook_installed = true;
+            st.agent_probe_cache.insert(
+                "claude_code".to_string(),
+                AgentProbeEntry {
+                    detected: true,
+                    channel: "Hook".to_string(),
+                },
+            );
+            st.status_feedback = Some(("已写入 Claude Code Hook 配置。".to_string(), false));
+        }
+        Err(e) => st.status_feedback = Some((e, true)),
+    }
+}
+
+/// Genuinely remove TPM Claude Code Hook entries from `settings.json` (atomic merge).
+pub fn remove_claude_hook_action(st: &mut SettingsState) {
+    let home = user_home();
+    let path = resolve_settings_path(None, &home);
+    match remove_claude_hook_file(&path) {
+        Ok(_) => {
+            st.claude_hook_installed = false;
+            if let Some(entry) = st.agent_probe_cache.get_mut("claude_code") {
+                entry.channel = "进程".to_string();
+            }
+            st.status_feedback = Some(("已移除 Claude Code Hook 配置。".to_string(), false));
+        }
+        Err(e) => st.status_feedback = Some((e, true)),
+    }
+}
+
+/// Confirm dialog #6 (on non-official origin) -> returns `true` when caller should launch async fetch.
+pub fn confirm_fetch_models_action(st: &mut SettingsState, owner: Hwnd) -> bool {
+    let origin = safe_url_origin(&st.hookup_base_url);
+    if origin.is_empty() {
+        st.hookup_feedback = Some(("请先填写 Base URL".to_string(), true));
+        return false;
+    }
+    if is_non_official_https(&st.hookup_base_url) {
+        let spec = spec_confirm_fetch_models(&st.hookup_cli, &st.hookup_provider, &origin);
+        if !confirm_modal(owner, &spec) {
+            st.hookup_feedback = Some(("已取消拉取模型".to_string(), false));
+            return false;
+        }
+    }
+    st.hookup_feedback = Some((format!("正在拉取模型列表：{origin}…"), false));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn vault_failure_surfaces_error_and_never_writes_plaintext() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-settings-vault-err-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut st = SettingsState {
+            acc_provider: "xiaomi_mimo".to_string(),
+            acc_remark: "Test".to_string(),
+            acc_key: "tp-secret-should-not-hit-disk".to_string(),
+            ..SettingsState::default()
+        };
+        save_plan_account_with(&mut st, &dir, |_p, _a, _s, _i| {
+            Err("vault locked".to_string())
+        });
+        assert!(st
+            .status_feedback
+            .as_ref()
+            .is_some_and(|(m, err)| *err && m.contains("vault locked")));
+        let cfg_text =
+            std::fs::read_to_string(dir.join("config.json")).map_err(|e| e.to_string())?;
+        assert!(!cfg_text.contains("tp-secret-should-not-hit-disk"));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn delete_plan_account_and_save_prefs_preserve_unknown_keys() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-settings-save-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(
+            dir.join("appearance.json"),
+            json!({ "future_key": "keep" }).to_string(),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut st = SettingsState {
+            default_show_card: false,
+            prefs_retention_days: "120".to_string(),
+            ..SettingsState::default()
+        };
+        save_prefs_action(&mut st, &dir);
+        let app = read_json_value(&dir.join("appearance.json"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(app["future_key"], "keep");
+        assert_eq!(app["retention_days"], 120);
+
+        st.acc_provider = "volcengine".to_string();
+        save_plan_account_with(&mut st, &dir, |_p, _a, _s, _i| Ok(()));
+        assert_eq!(st.plan_accounts.len(), 1);
+        let mut deleted_id = String::new();
+        delete_plan_account_with(&mut st, &dir, |_p, id| {
+            deleted_id = id.to_string();
+            Ok(())
+        });
+        assert!(st.plan_accounts.is_empty());
+        assert_eq!(deleted_id, "default_volcengine");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

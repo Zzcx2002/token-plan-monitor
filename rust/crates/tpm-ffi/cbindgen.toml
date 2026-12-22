@@ -1,0 +1,16 @@
+# cbindgen configuration for Token Plan Monitor flat C ABI (`tpm-ffi`).
+language = "C"
+include_guard = "TPM_FFI_H"
+header = "/* Generated contract header matching rust/crates/tpm-ffi/src/lib.rs (ABI v1). */"
+cpp_compat = true
+tab_width = 4
+style = "both"
+
+[export]
+include = [
+    "TPM_FFI_ABI_VERSION",
+    "TpmEventKind",
+    "TpmOwnedStr",
+    "TpmEventCallback",
+    "TpmRuntime",
+]

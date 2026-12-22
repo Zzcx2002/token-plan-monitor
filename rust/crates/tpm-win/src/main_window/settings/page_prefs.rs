@@ -1,0 +1,261 @@
+#![forbid(unsafe_code)]
+
+//! Settings Page 3 — **`偏好` (`preferences`)**:
+//! L1: Theme (`跟随系统`/`浅色`/`深色`), launch at startup (HKCU Run), default view/card toggle,
+//!     card mode (条形/环形) & topmost.
+//! L2: `prefs:advanced` (opacity/details, tray tooltip strategy, retention days, export config).
+
+use tiny_skia::PixmapMut;
+use tpm_core::presentation::SemanticPalette;
+
+use crate::main_window::controls::{
+    draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
+};
+use crate::main_window::settings::components::{
+    draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
+};
+use crate::main_window::settings::{SettingsState, EDIT_PREFS_RETENTION};
+use crate::render::canvas::{draw_card, hex_color};
+use crate::state::{CardStyle, ViewState};
+use crate::win32_sys::dwrite::TextRole;
+use crate::win32_sys::edit_host::EditFieldSpec;
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_prefs_page(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    edits: &mut Vec<EditFieldSpec>,
+    st: &SettingsState,
+    view_state: &ViewState,
+    origin_x: f32,
+    start_y: f32,
+    content_w: f32,
+    viewport_top: f32,
+    viewport_bot: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let mut y = start_y;
+
+    let card_h = 188.0;
+    draw_card(
+        pm,
+        origin_x * scale,
+        y * scale,
+        content_w * scale,
+        card_h * scale,
+        12.0 * scale,
+        hex_color(palette.card, 255),
+        hex_color(palette.border, 255),
+    );
+    let ix = origin_x + 14.0;
+    let iw = content_w - 28.0;
+    let mut fy = y + 12.0;
+
+    push_text(
+        texts,
+        "主题模式",
+        ix,
+        fy + 2.0,
+        100.0,
+        16.0,
+        TextRole::BodyBold,
+        12.0,
+        palette.text,
+    );
+    let theme_items = [
+        (
+            "跟随系统",
+            HitAction::SettingsSetTheme("system".to_string()),
+        ),
+        ("浅色", HitAction::SettingsSetTheme("light".to_string())),
+        ("深色", HitAction::SettingsSetTheme("dark".to_string())),
+    ];
+    let t_idx = match view_state.theme_pref.as_str() {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    };
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        ix + 100.0,
+        fy - 2.0,
+        (iw - 100.0).max(160.0),
+        26.0,
+        7.0,
+        scale,
+        &theme_items,
+        t_idx,
+        None,
+        palette,
+    );
+    fy += 34.0;
+
+    fy += draw_toggle_switch(
+        pm,
+        texts,
+        hits,
+        ix,
+        fy,
+        iw,
+        "开机自动启动（写入 HKCU\\...\\Run）",
+        st.launch_at_startup,
+        HitAction::SettingsToggleStartup,
+        scale,
+        palette,
+    ) + 4.0;
+    fy += draw_toggle_switch(
+        pm,
+        texts,
+        hits,
+        ix,
+        fy,
+        iw,
+        "桌面悬浮配额卡置顶显示",
+        view_state.top_most,
+        HitAction::ToggleTopmost,
+        scale,
+        palette,
+    ) + 4.0;
+    fy += draw_toggle_switch(
+        pm,
+        texts,
+        hits,
+        ix,
+        fy,
+        iw,
+        "启动时默认显示桌面悬浮配额卡",
+        st.default_show_card,
+        HitAction::SettingsToggleDefaultCard,
+        scale,
+        palette,
+    ) + 8.0;
+
+    push_text(
+        texts,
+        "悬浮卡形态",
+        ix,
+        fy + 5.0,
+        100.0,
+        16.0,
+        TextRole::Body,
+        12.0,
+        palette.text,
+    );
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        ix + 100.0,
+        fy,
+        118.0,
+        28.0,
+        scale,
+        match view_state.card_style {
+            CardStyle::Bar => "当前：条形进度",
+            CardStyle::Ring => "当前：环形进度",
+        },
+        false,
+        HitAction::ToggleCardStyle,
+        palette,
+    );
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        ix + 226.0,
+        fy,
+        118.0,
+        28.0,
+        scale,
+        if view_state.top_most {
+            "置顶：已开启"
+        } else {
+            "置顶：已关闭"
+        },
+        view_state.top_most,
+        HitAction::ToggleTopmost,
+        palette,
+    );
+
+    y += card_h + 12.0;
+
+    // L2 `prefs:advanced`
+    let expanded = st.is_expanded("prefs:advanced");
+    let body_y = draw_collapsible_header(
+        pm,
+        texts,
+        hits,
+        "prefs:advanced",
+        origin_x,
+        y,
+        content_w,
+        "高级偏好",
+        Some("保留天数 · 托盘提示 · 配置导出"),
+        None,
+        expanded,
+        scale,
+        palette,
+    );
+    y = body_y;
+    if expanded {
+        let guide_top = y;
+        let gx = origin_x + 22.0;
+        y += draw_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_PREFS_RETENTION,
+            "历史数据保留天数（7–365）",
+            &st.prefs_retention_days,
+            "90",
+            gx,
+            y,
+            180.0,
+            false,
+            false,
+            st.field_error(EDIT_PREFS_RETENTION),
+            st.shake_for(EDIT_PREFS_RETENTION),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            gx,
+            y + 2.0,
+            116.0,
+            26.0,
+            scale,
+            "保存偏好设置",
+            true,
+            HitAction::SettingsSavePrefs,
+            palette,
+        );
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            gx + 124.0,
+            y + 2.0,
+            106.0,
+            26.0,
+            scale,
+            "导出脱敏配置",
+            false,
+            HitAction::SettingsExportConfig,
+            palette,
+        );
+        y += 36.0;
+        draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
+    }
+
+    y - start_y + 12.0
+}

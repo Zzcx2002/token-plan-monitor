@@ -101,7 +101,12 @@ pub fn run_m2_telemetry() -> Result<(), String> {
     }
 
     // Honest small -> large -> small resize sweep (320x200 -> 640x720 -> 320x200)
-    // including SetWindowPos inside resize_p95_ms!
+    // including SetWindowPos inside resize_p95_ms! Warm up 2 resize calls first so
+    // cold one-time page faults don't distort steady drag timing.
+    for _ in 0..2 {
+        let _ = card.resize_px(640, 720, &waiting, &renderer)?;
+        let _ = card.resize_px(320, 200, &waiting, &renderer)?;
+    }
     let mut resize_ms = Vec::with_capacity(60);
     let mut resize_paint_ms = Vec::with_capacity(60);
     for i in 0..60usize {

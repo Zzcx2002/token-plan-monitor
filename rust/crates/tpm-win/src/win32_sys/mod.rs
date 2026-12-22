@@ -8,6 +8,10 @@
 //! the process address space and never trigger static PE imports.
 
 #[cfg(windows)]
+pub mod clipboard;
+#[cfg(windows)]
+pub mod confirm_dialog;
+#[cfg(windows)]
 pub mod dib;
 #[cfg(windows)]
 mod dib_fallback;
@@ -26,9 +30,13 @@ pub mod dynload;
 #[cfg(windows)]
 pub mod dynload_ui;
 #[cfg(windows)]
+pub mod edit_host;
+#[cfg(windows)]
 pub mod events;
 #[cfg(windows)]
 pub mod metrics;
+#[cfg(windows)]
+pub mod startup;
 #[cfg(windows)]
 pub mod tray_sys;
 #[cfg(windows)]

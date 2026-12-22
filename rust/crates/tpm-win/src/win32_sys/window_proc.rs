@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 use tpm_core::presentation::resize_hit_metrics;
 
 use super::dynload::{gdi32, user32, Hdc, Hwnd, Lparam, Lresult, Rect, Wparam};
+use super::edit_host::{
+    edit_gdi32_set_bk_color, EN_CHANGE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+};
 use super::events::{push_window_event, WindowEvent};
 use super::tray_sys::{register_taskbar_created_msg, WM_APP_TRAY};
 use super::window::{WindowState, GWLP_USERDATA, WM_APP_WAKE};
@@ -14,7 +17,17 @@ const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 
 pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_ACTIVATE: u32 = 0x0006;
+
+#[repr(C)]
+struct MinMaxInfo {
+    pt_reserved: (i32, i32),
+    pt_max_size: (i32, i32),
+    pt_max_position: (i32, i32),
+    pt_min_track_size: (i32, i32),
+    pt_max_track_size: (i32, i32),
+}
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_MOVE: u32 = 0x0003;
 pub const WM_CLOSE: u32 = 0x0010;
@@ -63,6 +76,22 @@ pub(crate) unsafe extern "system" fn wnd_proc(
     }
 
     match msg {
+        WM_GETMINMAXINFO if !state_ptr.is_null() && lparam != 0 => {
+            // SAFETY: `lparam` points to a mutable Win32 `MINMAXINFO` struct for this message.
+            unsafe {
+                let state = &*state_ptr;
+                if state.min_w_px > 0 || state.min_h_px > 0 {
+                    let mmi = &mut *(lparam as *mut MinMaxInfo);
+                    if state.min_w_px > 0 {
+                        mmi.pt_min_track_size.0 = state.min_w_px;
+                    }
+                    if state.min_h_px > 0 {
+                        mmi.pt_min_track_size.1 = state.min_h_px;
+                    }
+                    return 0;
+                }
+            }
+        }
         WM_ERASEBKGND if !state_ptr.is_null() => {
             if let Some(gdi) = gdi32() {
                 // SAFETY: Fills client rect with theme `surface` color to prevent white flash.
@@ -290,6 +319,28 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 },
             );
             return 0;
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC if !state_ptr.is_null() => {
+            if let Some(gdi) = gdi32() {
+                // SAFETY: Sets `field` bg/text colors and returns the RAII-owned `edit_bg_brush`.
+                unsafe {
+                    let state = &*state_ptr;
+                    if !state.edit_bg_brush.is_null() {
+                        let hdc = wparam as Hdc;
+                        edit_gdi32_set_bk_color(hdc, state.edit_bg_colorref);
+                        let _ = (gdi.set_text_color)(hdc, state.edit_fg_colorref);
+                        return state.edit_bg_brush as Lresult;
+                    }
+                }
+            }
+        }
+        WM_COMMAND => {
+            let code = ((wparam >> 16) & 0xFFFF) as u16;
+            if code == EN_CHANGE {
+                let id = (wparam & 0xFFFF) as u16;
+                push_window_event(hwnd as usize, WindowEvent::EditChanged { id });
+                return 0;
+            }
         }
         WM_CLOSE => {
             push_window_event(hwnd as usize, WindowEvent::Close);

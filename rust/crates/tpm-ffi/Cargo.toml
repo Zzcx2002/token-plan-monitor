@@ -12,4 +12,5 @@ workspace = true
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
+serde_json.workspace = true
 tpm-core = { path = "../tpm-core" }

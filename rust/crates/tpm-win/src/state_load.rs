@@ -132,6 +132,7 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
         card_metered_mode,
         card_tab_mode: CardTabMode::Plans,
         top_most: widget.widget.topmost,
+        m3: None,
     })
 }
 

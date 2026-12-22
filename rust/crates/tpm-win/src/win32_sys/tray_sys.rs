@@ -351,6 +351,14 @@ pub fn post_wake(hwnd: Hwnd) -> bool {
     unsafe { (u.post_message_w)(hwnd, WM_APP_WAKE, 0, 0) != 0 }
 }
 
+/// Thread-safe `usize` HWND key wrapper for `#![forbid(unsafe_code)]` background workers.
+pub fn post_wake_key(hwnd_key: usize) -> bool {
+    if hwnd_key == 0 {
+        return false;
+    }
+    post_wake(hwnd_key as Hwnd)
+}
+
 pub fn register_taskbar_created_msg() -> u32 {
     let Some(u) = user32_ui() else {
         return 0;

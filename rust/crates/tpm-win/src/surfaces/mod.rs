@@ -97,8 +97,8 @@ impl SurfaceBacking {
         } else if let Some((dib, pm)) = self.buf.as_mut() {
             let (cur_w, cur_h) = dib.capacity();
             if w > cur_w || h > cur_h {
-                let gw = w.max(cur_w).saturating_add(127) & !127;
-                let gh = h.max(cur_h).saturating_add(127) & !127;
+                let gw = w.max(cur_w).saturating_add(255) & !255;
+                let gh = h.max(cur_h).saturating_add(255) & !255;
                 dib.resize(gw, gh)?;
                 if gw > pm.width() || gh > pm.height() {
                     *pm = Pixmap::new(gw.max(pm.width()), gh.max(pm.height()))

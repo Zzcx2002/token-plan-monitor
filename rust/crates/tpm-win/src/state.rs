@@ -133,6 +133,7 @@ pub struct ViewState {
     pub card_metered_mode: CardMeteredMode,
     pub card_tab_mode: CardTabMode,
     pub top_most: bool,
+    pub m3: Option<Arc<crate::state_m3::M3ViewData>>,
 }
 
 impl ViewState {
@@ -215,6 +216,8 @@ pub struct AppPersistence {
     pub widget: WidgetFile,
     pub appearance: AppearancePreferences,
     pub geometry: WindowGeometry,
+    /// Raw JSON map preserving ALL arbitrary unknown keys (objects, bools, strings, numbers).
+    geometry_raw: serde_json::Map<String, serde_json::Value>,
     dirty_since: Option<Instant>,
 }
 
@@ -232,16 +235,22 @@ impl AppPersistence {
             .flatten()
             .map(|v| AppearancePreferences::from_json_tolerant(&v))
             .unwrap_or_default();
-        let geometry = read_json_value(&data_dir.join("window_geometry.json"))
+        let geometry_val = read_json_value(&data_dir.join("window_geometry.json"))
             .ok()
-            .flatten()
-            .map(|v| parse_window_geometry(&v))
+            .flatten();
+        let geometry = geometry_val
+            .as_ref()
+            .map(parse_window_geometry)
+            .unwrap_or_default();
+        let geometry_raw = geometry_val
+            .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
         Self {
             data_dir: data_dir.to_path_buf(),
             widget,
             appearance,
             geometry,
+            geometry_raw,
             dirty_since: None,
         }
     }
@@ -269,9 +278,13 @@ impl AppPersistence {
             &self.appearance,
             true,
         )?;
+        let mut merged_geom = self.geometry_raw.clone();
+        for (k, [w, h]) in &self.geometry {
+            merged_geom.insert(k.clone(), serde_json::json!([w, h]));
+        }
         write_schema_json(
             &self.data_dir.join("window_geometry.json"),
-            &self.geometry,
+            &serde_json::Value::Object(merged_geom),
             true,
         )?;
         self.dirty_since = None;
@@ -408,7 +421,15 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
         card_metered_mode: CardMeteredMode::Stacked,
         card_tab_mode: CardTabMode::Plans,
         top_most: true,
+        m3: None,
     })
+}
+
+/// Offline M3-A fixture `ViewState` for `--m3-telemetry` (zero network/WinCred/`%LOCALAPPDATA%`).
+pub fn fixture_m3_view_state(system_is_dark: bool) -> Arc<ViewState> {
+    let mut base = (*fixture_view_state(system_is_dark, false)).clone();
+    base.m3 = Some(crate::state_m3_fixture::fixture_m3_view_data());
+    Arc::new(base)
 }
 
 #[cfg(test)]
@@ -450,6 +471,35 @@ mod tests {
         assert_eq!(raw["future_top_key"], "keep-me");
         assert_eq!(raw["widget"]["future_nested_key"], 42);
         assert_eq!(raw["widget"]["x"], 300);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn window_geometry_preserves_arbitrary_unknown_keys() -> CoreResult<()> {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-m3a-geom-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("window_geometry.json"),
+            serde_json::to_string_pretty(&json!({
+                "main": [600.0, 500.0],
+                "future_bool": true,
+                "future_str": "keep",
+                "future_num": 1.25,
+                "future_obj": { "split": 0.42 }
+            }))?,
+        )?;
+        let mut p = AppPersistence::load(&dir);
+        p.geometry.insert("main".to_string(), [740.0, 580.0]);
+        p.save_all()?;
+
+        let raw = read_json_value(&dir.join("window_geometry.json"))?.unwrap_or_default();
+        assert_eq!(raw["main"], json!([740.0, 580.0]));
+        assert_eq!(raw["future_bool"], true);
+        assert_eq!(raw["future_str"], "keep");
+        assert_eq!(raw["future_num"], 1.25);
+        assert_eq!(raw["future_obj"]["split"], 0.42);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
