@@ -1,0 +1,15 @@
+{
+  "id": "06_volcengine_agent_plan_full_three_windows",
+  "op": "volcengine_parse_agent",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "body": {
+      "Result": {
+        "PlanType": "pro",
+        "AFPFiveHour": { "Quota": 1000, "Used": 250, "ResetTime": 1781539200 },
+        "AFPWeekly": { "Quota": 5000, "Used": 1250.5, "ResetTime": 1781913600000 },
+        "AFPMonthly": { "Quota": 20000, "Used": 4000, "ResetTime": "2026-07-01T00:00:00Z" }
+      }
+    }
+  }
+}

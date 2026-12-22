@@ -1,0 +1,8 @@
+{
+  "id": "02_claude_normalize_mimo_v1_rewrite",
+  "op": "claude_normalize_url",
+  "input": {
+    "raw": "https://token-plan-cn.xiaomimimo.com/v1",
+    "provider": "xiaomi_mimo"
+  }
+}

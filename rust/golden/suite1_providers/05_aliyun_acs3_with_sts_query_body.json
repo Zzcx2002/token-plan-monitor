@@ -1,0 +1,18 @@
+{
+  "id": "05_aliyun_acs3_with_sts_query_body",
+  "op": "sign_aliyun_acs3",
+  "input": {
+    "access_key_id": "STS-DEMO-SYNTHETIC-0002",
+    "secret_access_key": "synthetic-aliyun-secret-0002",
+    "host": "business.aliyuncs.com",
+    "path": "/",
+    "action": "QueryAccountBalance",
+    "version": "2017-12-14",
+    "now": "2026-06-15T11:22:33Z",
+    "nonce": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "body": "{\"BillingCycle\":\"2026-06\"}",
+    "query": "BillingCycle=2026-06&PageNum=1",
+    "method": "POST",
+    "security_token": "CAIS-DEMO-SYNTHETIC-STS-TOKEN"
+  }
+}

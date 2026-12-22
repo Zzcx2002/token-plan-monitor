@@ -1,0 +1,17 @@
+{
+  "id": "04_aliyun_acs3_token_mint",
+  "op": "sign_aliyun_acs3",
+  "input": {
+    "access_key_id": "LTAI-DEMO-SYNTHETIC-0001",
+    "secret_access_key": "synthetic-aliyun-secret-0001",
+    "host": "modelstudio.cn-beijing.aliyuncs.com",
+    "path": "/modelstudio/cli/generateAccessToken",
+    "action": "GenerateCLIAccessToken",
+    "version": "2026-02-10",
+    "now": "2026-06-15T10:00:00Z",
+    "nonce": "11111111-2222-4333-8444-555555555555",
+    "body": "",
+    "query": "",
+    "method": "POST"
+  }
+}

@@ -2,6 +2,9 @@
 
 //! Black-box JSON Oracle CLI for cross-language Python <-> Rust verification.
 
+mod suite1;
+mod suite5;
+
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -56,8 +59,10 @@ fn dispatch(args: &[String]) -> CoreResult<Value> {
         "ledger-migrate" => cmd_ledger_migrate(rest),
         "wincred-roundtrip" => cmd_wincred_roundtrip(rest),
         "instance-interop" => cmd_instance_interop(rest),
+        "suite1-provider" => cmd_suite1_provider(rest),
+        "suite5-hookup" => cmd_suite5_hookup(rest),
         _ => Err(CoreError::Validation(
-            "usage: tpm-oracle <scope-hash|decimal|schema-roundtrip|ledger-migrate|wincred-roundtrip|instance-interop> ..."
+            "usage: tpm-oracle <scope-hash|decimal|schema-roundtrip|ledger-migrate|wincred-roundtrip|instance-interop|suite1-provider|suite5-hookup> ..."
                 .to_string(),
         )),
     }
@@ -361,6 +366,30 @@ fn cmd_instance_interop(args: &[String]) -> CoreResult<Value> {
             "unknown instance-interop action: {other}"
         ))),
     }
+}
+
+fn read_fixture_json(args: &[String]) -> CoreResult<Value> {
+    let text = match flag_value(args, "--file")
+        .or_else(|| args.first().filter(|a| !a.starts_with('-')).cloned())
+    {
+        Some(path) => fs::read_to_string(path)?,
+        None => {
+            let mut buf = String::new();
+            io::stdin().read_to_string(&mut buf)?;
+            buf
+        }
+    };
+    Ok(serde_json::from_str(&text)?)
+}
+
+fn cmd_suite1_provider(args: &[String]) -> CoreResult<Value> {
+    let fixture = read_fixture_json(args)?;
+    suite1::run_suite1_fixture(&fixture)
+}
+
+fn cmd_suite5_hookup(args: &[String]) -> CoreResult<Value> {
+    let fixture = read_fixture_json(args)?;
+    suite5::run_suite5_fixture(&fixture)
 }
 
 #[cfg(test)]

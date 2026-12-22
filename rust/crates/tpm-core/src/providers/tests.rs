@@ -1,0 +1,203 @@
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+
+use crate::http::{HttpError, HttpResponse, MockTransport};
+use crate::providers::antigravity::{
+    AntigravityClient, LocalServerEndpoint, StaticServerDiscovery, RPC_GET_MODEL_CONFIGS,
+    RPC_GET_USER_STATUS, RPC_RETRIEVE_QUOTA_SUMMARY,
+};
+use crate::providers::bailian_client::BailianClient;
+use crate::providers::codex::{CodexClient, CodexRpcSource};
+use crate::providers::mimo::XiaomiMiMoClient;
+use crate::providers::models::{
+    api_key_credentials, Credentials, ErrorCategory, ProviderErrorDetail, ProviderResult,
+};
+use crate::providers::volcengine::VolcengineClient;
+
+fn fixed_now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-06-15T12:00:00Z")
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+#[test]
+fn volcengine_client_queries_both_plans_symmetrically() -> ProviderResult<()> {
+    let mock = MockTransport::from_responses(vec![
+        Ok(HttpResponse::json(
+            200,
+            r#"{"Result":{"PlanType":"pro","AFPFiveHour":{"Quota":100,"Used":25,"ResetTime":1781542800}}}"#,
+        )),
+        Ok(HttpResponse::json(
+            200,
+            r#"{"Result":{"QuotaUsage":[{"Level":"5h","Percent":40,"ResetTimestamp":1781542800}]}}"#,
+        )),
+    ]);
+    let creds = Credentials::new("ak-demo", "sk-demo")?;
+    let mut client = VolcengineClient::new("cn-beijing", creds, mock.clone());
+    let snaps = client.query_all("all", false, fixed_now())?;
+    assert_eq!(snaps.len(), 2);
+    assert_eq!(snaps[0].plan_type, "agent_plan");
+    assert_eq!(snaps[0].plan_name.as_deref(), Some("Agent Plan Pro"));
+    assert_eq!(snaps[1].plan_type, "coding_plan");
+    assert_eq!(mock.recorded_requests().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn bailian_client_mints_token_and_retries_once_on_not_logined() -> ProviderResult<()> {
+    let mock = MockTransport::from_responses(vec![
+        // 1. Token mint #1
+        Ok(HttpResponse::json(200, r#"{"cliAccessToken":"tok-v1"}"#)),
+        // 2. Gateway returns Console.NotLogined -> triggers single re-mint
+        Ok(HttpResponse::json(
+            200,
+            r#"{"data":{"success":false,"errorCode":"Console.NotLogined","errorMsg":"expired"}}"#,
+        )),
+        // 3. Token mint #2
+        Ok(HttpResponse::json(200, r#"{"cliAccessToken":"tok-v2"}"#)),
+        // 4. Token plan usage succeeds
+        Ok(HttpResponse::json(
+            200,
+            r#"{"data":{"DataV2":{"data":{"data":{"per5HourPercentage":0.25,"per5HourResetTime":1781542800000}}}}}"#,
+        )),
+        // 5. Subscription suffix succeeds
+        Ok(HttpResponse::json(
+            200,
+            r#"{"data":{"DataV2":{"data":{"specCode":"pro"}}}}"#,
+        )),
+    ]);
+    let creds = Credentials::new("ltai-demo", "sk-demo")?;
+    let client = BailianClient::new("cn-beijing", creds, mock.clone());
+    let snap = client.query(fixed_now())?;
+    assert_eq!(snap.plan_type, "token_plan");
+    assert_eq!(snap.plan_name.as_deref(), Some("Token Plan 个人版 Pro"));
+    assert_eq!(snap.windows.len(), 1);
+    assert!((snap.windows[0].used_percent - 25.0).abs() < 1e-9);
+    assert_eq!(mock.recorded_requests().len(), 5);
+    Ok(())
+}
+
+#[test]
+fn mimo_client_queries_official_region_endpoint_and_rejects_redirect() -> ProviderResult<()> {
+    let mock = MockTransport::from_responses(vec![
+        Ok(HttpResponse::json(
+            200,
+            r#"{"code":0,"data":{"plan_code":"lite","quota":{"total_credits":500,"used_credits":125}}}"#,
+        )),
+        Ok(HttpResponse {
+            status: 302,
+            headers: vec![("Location".into(), "https://evil.invalid/".into())],
+            body: Vec::new(),
+        }),
+    ]);
+    let creds = api_key_credentials("tp-demo-synthetic-key")?;
+    let client = XiaomiMiMoClient::new("sgp", Some(creds), mock.clone());
+    let snap = client.query(fixed_now())?;
+    assert_eq!(snap.plan_name.as_deref(), Some("Token Plan Lite"));
+    assert_eq!(
+        mock.recorded_requests()[0].url,
+        "https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan"
+    );
+
+    let err = client.query(fixed_now());
+    assert!(matches!(
+        err,
+        Err(ref e) if e.category == ErrorCategory::Provider
+    ));
+    Ok(())
+}
+
+#[test]
+fn antigravity_client_falls_back_through_tiers_and_sets_loopback_flags() -> ProviderResult<()> {
+    let ep = LocalServerEndpoint::new(100, "127.0.0.1", 55443, "csrf-demo", "https")?;
+    let mock = MockTransport::with_handler(|req| {
+        assert!(req.allow_localhost_insecure);
+        assert!(req.bypass_proxy);
+        if req.url.ends_with(RPC_RETRIEVE_QUOTA_SUMMARY) {
+            return Ok(HttpResponse::json(404, "{}"));
+        }
+        if req.url.ends_with(RPC_GET_USER_STATUS) {
+            return Ok(HttpResponse::json(500, "{}"));
+        }
+        if req.url.ends_with(RPC_GET_MODEL_CONFIGS) {
+            return Ok(HttpResponse::json(
+                200,
+                r#"{"clientModelConfigs":[{"label":"Gemini 2.5 Pro","quotaInfo":{"remainingFraction":0.6,"resetTime":"2026-06-15T16:00:00Z"}}]}"#,
+            ));
+        }
+        Err(HttpError::Transport("unexpected".to_string()))
+    });
+    let mut client = AntigravityClient::new(
+        mock.clone(),
+        StaticServerDiscovery {
+            endpoints: vec![ep],
+        },
+    );
+    let snap = client.query(fixed_now())?;
+    assert_eq!(snap.plan_type, "antigravity_plan");
+    assert_eq!(snap.windows.len(), 1);
+    assert!((snap.windows[0].used_percent - 40.0).abs() < 1e-9);
+    assert_eq!(mock.recorded_requests().len(), 3);
+    Ok(())
+}
+
+struct StubCodexRpc(Result<Value, ProviderErrorDetail>);
+
+impl CodexRpcSource for StubCodexRpc {
+    fn read_rate_limits(&self) -> ProviderResult<Value> {
+        self.0.clone()
+    }
+}
+
+#[test]
+fn codex_client_falls_back_to_sessions_jsonl_without_touching_auth_json() -> ProviderResult<()> {
+    let tmp = std::env::temp_dir().join(format!(
+        "tpm-codex-fallback-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let sessions = tmp.join("sessions").join("2026").join("06").join("15");
+    let _ = fs::create_dir_all(&sessions);
+    let log_file = sessions.join("rollout-001.jsonl");
+    let line = json!({
+        "timestamp": "2026-06-15T11:50:00Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "limit_id": "codex",
+                "plan_type": "plus",
+                "primary": { "used_percent": 33.0, "window_minutes": 300, "resets_at": "2026-06-15T15:00:00Z" }
+            }
+        }
+    });
+    let _ = fs::write(&log_file, format!("{line}\n"));
+
+    let mut client = CodexClient::new(
+        StubCodexRpc(Err(ProviderErrorDetail::network("codex not installed"))),
+        Some(PathBuf::from(&tmp).join("sessions")),
+    );
+    let snap = client.query(fixed_now())?;
+    assert_eq!(snap.plan_type, "codex_plan");
+    assert_eq!(snap.plan_name.as_deref(), Some("Codex Plus"));
+    assert_eq!(snap.windows.len(), 1);
+    assert!((snap.windows[0].used_percent - 33.0).abs() < 1e-9);
+
+    // Auth error from Tier 1 must NOT silently fall back to Tier 2.
+    let mut auth_client = CodexClient::new(
+        StubCodexRpc(Err(ProviderErrorDetail::authentication("not logged in"))),
+        Some(PathBuf::from(&tmp).join("sessions")),
+    );
+    let auth_res = auth_client.query(fixed_now());
+    assert!(matches!(
+        auth_res,
+        Err(ref e) if e.category == ErrorCategory::Authentication
+    ));
+
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}

@@ -1,0 +1,12 @@
+{
+  "id": "28_codex_session_jsonl_reverse_scan_codex_priority",
+  "op": "codex_parse_jsonl",
+  "input": {
+    "now": "2026-06-15T12:00:00Z",
+    "lines": [
+      "{\"timestamp\":\"2026-06-15T10:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"limit_id\":\"codex\",\"plan_type\":\"plus\",\"primary\":{\"used_percent\":12,\"window_minutes\":300,\"resets_at\":1781540000}}}}",
+      "not json at all rate_limits",
+      "{\"timestamp\":\"2026-06-15T11:30:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"limit_id\":\"codex_spark\",\"plan_type\":\"plus\",\"primary\":{\"used_percent\":88,\"window_minutes\":45,\"resets_at\":1781541000}}}}"
+    ]
+  }
+}

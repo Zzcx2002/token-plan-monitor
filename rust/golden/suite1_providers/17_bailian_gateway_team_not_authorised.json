@@ -1,0 +1,10 @@
+{
+  "id": "17_bailian_gateway_team_not_authorised",
+  "op": "bailian_gateway_classify",
+  "input": {
+    "status": 200,
+    "headers": {},
+    "body_text": "{\"success\":false,\"code\":\"Team.NotAuthorised\",\"message\":\"no team access\"}",
+    "now": "2026-06-15T12:00:00Z"
+  }
+}

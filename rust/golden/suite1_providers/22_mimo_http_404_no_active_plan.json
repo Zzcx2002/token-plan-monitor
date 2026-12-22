@@ -1,0 +1,10 @@
+{
+  "id": "22_mimo_http_404_no_active_plan",
+  "op": "mimo_http_classify",
+  "input": {
+    "status": 404,
+    "headers": {},
+    "body_text": "{\"error\":{\"code\":\"token_plan_not_found\",\"message\":\"no subscription\"}}",
+    "now": "2026-06-15T12:00:00Z"
+  }
+}

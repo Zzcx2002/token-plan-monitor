@@ -1,0 +1,37 @@
+{
+  "id": "22_openclaw_apply_env_key_cleans_auth_profile_without_creating_models",
+  "op": "openclaw_apply",
+  "input": {
+    "initial_config": {
+      "models": { "mode": "merge", "providers": {} },
+      "auth": {
+        "profiles": {
+          "openai-codex:default": { "provider": "openai-codex", "mode": "oauth" },
+          "tpm-volcengine:default": { "provider": "tpm-volcengine", "mode": "api_key" }
+        }
+      }
+    },
+    "initial_auth": {
+      "version": 1,
+      "profiles": {
+        "openai-codex:default": { "type": "oauth", "provider": "openai-codex", "accessToken": "keep-oauth" },
+        "tpm-volcengine:default": { "type": "api_key", "provider": "tpm-volcengine", "key": "old-key" }
+      }
+    },
+    "initial_models": {
+      "providers": {
+        "other-vendor": { "baseUrl": "https://other.invalid/v1" }
+      }
+    },
+    "request": {
+      "provider": "volcengine",
+      "provider_id": "tpm-volcengine",
+      "provider_name": "火山方舟",
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "model": "doubao-seed-2.0-code",
+      "api": "openai-responses",
+      "auth_style": "env_key",
+      "env_key": "ARK_API_KEY"
+    }
+  }
+}

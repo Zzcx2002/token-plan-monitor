@@ -1,0 +1,11 @@
+{
+  "id": "30_codex_rpc_error_no_plan",
+  "op": "codex_rpc_error_classify",
+  "input": {
+    "resp": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "error": { "code": "no_plan", "message": "api_key mode has no rate limit plan" }
+    }
+  }
+}

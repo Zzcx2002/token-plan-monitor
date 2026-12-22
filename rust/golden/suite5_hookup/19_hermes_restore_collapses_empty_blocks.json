@@ -1,0 +1,8 @@
+{
+  "id": "19_hermes_restore_collapses_empty_blocks",
+  "op": "hermes_restore",
+  "input": {
+    "initial_yaml": "providers:\n  tpm-mimo:\n    name: \"小米 MiMo\"\n    base_url: \"https://token-plan-cn.xiaomimimo.com/v1\"\n\nmodel:\n  provider: \"tpm-mimo\"\n",
+    "env_sentinel": "A=1\n"
+  }
+}

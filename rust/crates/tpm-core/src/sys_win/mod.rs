@@ -5,6 +5,8 @@
 pub mod instance;
 #[cfg(windows)]
 pub mod wincred;
+#[cfg(windows)]
+pub mod winhttp;
 
 #[cfg(windows)]
 pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {

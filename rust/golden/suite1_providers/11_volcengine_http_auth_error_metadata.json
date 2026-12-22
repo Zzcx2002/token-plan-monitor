@@ -1,0 +1,10 @@
+{
+  "id": "11_volcengine_http_auth_error_metadata",
+  "op": "volcengine_http_classify",
+  "input": {
+    "status": 400,
+    "headers": {},
+    "body_text": "{\"ResponseMetadata\":{\"Error\":{\"Code\":\"SignatureDoesNotMatch\",\"Message\":\"bad sig\"}}}",
+    "now": "2026-06-15T12:00:00Z"
+  }
+}

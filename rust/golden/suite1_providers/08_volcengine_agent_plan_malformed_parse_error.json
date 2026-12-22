@@ -1,0 +1,12 @@
+{
+  "id": "08_volcengine_agent_plan_malformed_parse_error",
+  "op": "volcengine_parse_agent",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "body": {
+      "Result": {
+        "AFPFiveHour": { "Quota": "not-a-number", "Used": 10 }
+      }
+    }
+  }
+}

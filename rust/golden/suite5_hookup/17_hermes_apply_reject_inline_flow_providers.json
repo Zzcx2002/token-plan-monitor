@@ -1,0 +1,17 @@
+{
+  "id": "17_hermes_apply_reject_inline_flow_providers",
+  "op": "hermes_apply",
+  "input": {
+    "initial_yaml": "providers: { inline_one: { base_url: \"https://x.invalid\" } }\n",
+    "request": {
+      "provider": "bailian",
+      "slug": "tpm-bailian",
+      "provider_name": "阿里云百炼",
+      "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen3.8-max",
+      "api_mode": "chat_completions",
+      "auth_style": "api_key",
+      "api_key": "sk-sp-demo-0001"
+    }
+  }
+}

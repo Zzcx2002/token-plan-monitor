@@ -1,0 +1,33 @@
+{
+  "id": "14_bailian_token_plan_datav2_and_spec",
+  "op": "bailian_parse_token_plan",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "envelope": {
+      "data": {
+        "DataV2": {
+          "data": {
+            "data": {
+              "per1MonthPercentage": 0.45,
+              "per1MonthResetTime": 1782864000000,
+              "per5HourPercentage": 0.125,
+              "per5HourResetTime": 1781542800000,
+              "per1WeekPercentage": 0.30,
+              "per1WeekResetTime": 1781913600000,
+              "per2DayPercentage": 0.99
+            }
+          }
+        }
+      }
+    },
+    "subscription_envelope": {
+      "data": {
+        "DataV2": {
+          "data": {
+            "specCode": "standard"
+          }
+        }
+      }
+    }
+  }
+}

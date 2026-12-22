@@ -1,0 +1,10 @@
+{
+  "id": "13_volcengine_http_200_non_json_parse_error",
+  "op": "volcengine_http_classify",
+  "input": {
+    "status": 200,
+    "headers": {},
+    "body_text": "<html>gateway ok but not json</html>",
+    "now": "2026-06-15T12:00:00Z"
+  }
+}

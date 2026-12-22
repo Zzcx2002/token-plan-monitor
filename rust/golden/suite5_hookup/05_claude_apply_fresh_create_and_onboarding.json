@@ -1,0 +1,16 @@
+{
+  "id": "05_claude_apply_fresh_create_and_onboarding",
+  "op": "claude_apply",
+  "input": {
+    "mark_onboarding": true,
+    "initial_claude_json_text": "{\"projects\":{\"C:/demo/proj\":{\"lastCost\":0.01}}}\n",
+    "request": {
+      "provider": "bailian",
+      "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+      "model": "qwen3.8-max",
+      "api_key": "sk-sp-demo-synthetic-0001",
+      "auto_mode_model": "qwen3.8-flash",
+      "subagent_model": "qwen3.6-flash"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "11_codex_apply_preserve_comments_notify_mcp_servers",
+  "op": "codex_apply",
+  "input": {
+    "initial_toml": "# Top-level user comment\nmodel_provider = \"volcengine\"\nmodel = \"old-model\"\nmodel_reasoning_effort = \"low\"\nnotify = [\n  \"python\",\n  \"-m\",\n  \"hook\"\n]\n\n# Keep MCP server block intact\n[mcp_servers.demo]\ncommand = \"node\"\nargs = [\"server.js\"]\n\n[model_providers.bailian]\nname = \"Old Bailian\"\nbase_url = \"https://old.example.invalid\"\nwire_api = \"chat\"\nexperimental_bearer_token = \"old-tok\"\n# Custom provider comment\ncustom_flag = true\n",
+    "auth_json_sentinel": "{\"auth_mode\":\"chatgpt\"}",
+    "request": {
+      "provider": "bailian",
+      "provider_id": "bailian",
+      "provider_name": "阿里云百炼",
+      "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen3.8-max",
+      "wire_api": "responses",
+      "auth_style": "env_key",
+      "env_key": "DASHSCOPE_API_KEY",
+      "reasoning_effort": ""
+    }
+  }
+}

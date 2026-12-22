@@ -1,0 +1,38 @@
+{
+  "id": "25_antigravity_tier3_model_configs_proto3_zero_default",
+  "op": "antigravity_client_query",
+  "input": {
+    "now": "2026-06-15T12:00:00Z",
+    "endpoints": [
+      { "pid": 4244, "host": "127.0.0.1", "port": 51236, "csrf_token": "demo-csrf-3", "scheme": "http" }
+    ],
+    "responses": [
+      {
+        "method_path": "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+        "status": 200,
+        "body": {}
+      },
+      {
+        "method_path": "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+        "status": 500,
+        "body": {}
+      },
+      {
+        "method_path": "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs",
+        "status": 200,
+        "body": {
+          "clientModelConfigs": [
+            {
+              "label": "Gemini 2.5 Pro",
+              "quotaInfo": { "resetTime": "2026-06-15T18:00:00Z" }
+            },
+            {
+              "label": "Gemini 2.5 Flash Lite",
+              "quotaInfo": { "remainingFraction": 0.625, "resetTime": "2026-06-15T19:00:00Z" }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

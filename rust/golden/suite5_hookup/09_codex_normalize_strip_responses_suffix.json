@@ -1,0 +1,8 @@
+{
+  "id": "09_codex_normalize_strip_responses_suffix",
+  "op": "codex_normalize_url",
+  "input": {
+    "raw": "https://ark.cn-beijing.volces.com/api/coding/v3/responses",
+    "provider": "volcengine"
+  }
+}

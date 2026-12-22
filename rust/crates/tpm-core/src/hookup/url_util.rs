@@ -1,0 +1,251 @@
+#![forbid(unsafe_code)]
+
+//! URL splitting/validation helpers with exact parity to Python `urllib.parse.urlsplit`
+//! and `core/claude_code.py` / `core/codex_cli.py` host recognition.
+
+use crate::error::{CoreError, CoreResult};
+use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
+
+pub const MIMO_TOKEN_PLAN_HOSTS: &[&str] = &[
+    "token-plan-cn.xiaomimimo.com",
+    "token-plan-sgp.xiaomimimo.com",
+    "token-plan-ams.xiaomimimo.com",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrlParts {
+    pub scheme: String,
+    pub netloc: String,
+    pub hostname: Option<String>,
+    pub port: Option<u16>,
+    pub has_userinfo: bool,
+    pub path: String,
+    pub query: String,
+    pub fragment: String,
+}
+
+/// Split a URL mirroring Python's `urllib.parse.urlsplit` (including validating port).
+pub fn split_url(raw: &str) -> Result<UrlParts, String> {
+    let (scheme, rest) = match raw.find("://") {
+        Some(idx) => {
+            let s = &raw[..idx];
+            if s.is_empty()
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            {
+                return Err("invalid URL scheme".to_string());
+            }
+            (s.to_ascii_lowercase(), &raw[idx + 3..])
+        }
+        None => return Err("URL missing scheme".to_string()),
+    };
+
+    let (before_frag, fragment) = match rest.find('#') {
+        Some(idx) => (&rest[..idx], rest[idx + 1..].to_string()),
+        None => (rest, String::new()),
+    };
+    let (before_query, query) = match before_frag.find('?') {
+        Some(idx) => (&before_frag[..idx], before_frag[idx + 1..].to_string()),
+        None => (before_frag, String::new()),
+    };
+    let (netloc, path) = match before_query.find('/') {
+        Some(idx) => (&before_query[..idx], before_query[idx..].to_string()),
+        None => (before_query, String::new()),
+    };
+
+    let has_userinfo = netloc.contains('@');
+    let hostport = match netloc.rsplit_once('@') {
+        Some((_, hp)) => hp,
+        None => netloc,
+    };
+
+    let (hostname, port) = if hostport.is_empty() {
+        (None, None)
+    } else if let Some(after_open) = hostport.strip_prefix('[') {
+        let Some(close_idx) = after_open.find(']') else {
+            return Err("unclosed IPv6 literal".to_string());
+        };
+        let host = after_open[..close_idx].to_ascii_lowercase();
+        let tail = &after_open[close_idx + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p_str) = tail.strip_prefix(':') {
+            if p_str.is_empty() {
+                None
+            } else {
+                Some(parse_u16_port(p_str)?)
+            }
+        } else {
+            return Err("invalid IPv6 port".to_string());
+        };
+        (if host.is_empty() { None } else { Some(host) }, port)
+    } else if let Some((h, p_str)) = hostport.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("invalid unbracketed IPv6".to_string());
+        }
+        let port = if p_str.is_empty() {
+            None
+        } else {
+            Some(parse_u16_port(p_str)?)
+        };
+        let host = h.to_ascii_lowercase();
+        (if host.is_empty() { None } else { Some(host) }, port)
+    } else {
+        (Some(hostport.to_ascii_lowercase()), None)
+    };
+
+    Ok(UrlParts {
+        scheme,
+        netloc: netloc.to_string(),
+        hostname,
+        port,
+        has_userinfo,
+        path,
+        query,
+        fragment,
+    })
+}
+
+fn parse_u16_port(raw: &str) -> Result<u16, String> {
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid port: {raw}"));
+    }
+    raw.parse::<u16>()
+        .map_err(|_| format!("port out of range: {raw}"))
+}
+
+pub fn unsplit_url(scheme: &str, netloc: &str, path: &str, query: &str, fragment: &str) -> String {
+    let mut out = format!("{scheme}://{netloc}{path}");
+    if !query.is_empty() {
+        out.push('?');
+        out.push_str(query);
+    }
+    if !fragment.is_empty() {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
+/// Transport checks matching `core/claude_code.py::url_transport_error`.
+pub fn url_transport_error(parsed: &UrlParts) -> Option<&'static str> {
+    let host = parsed.hostname.as_deref().unwrap_or("");
+    let is_local_http =
+        parsed.scheme == "http" && matches!(host, "localhost" | "127.0.0.1" | "::1");
+    if parsed.scheme != "https" && !is_local_http {
+        return Some("Base URL 必须使用 https（本机调试可用 http://localhost）");
+    }
+    if parsed.has_userinfo {
+        return Some("Base URL 不能包含用户名或密码（形如 https://user:pass@host）");
+    }
+    None
+}
+
+/// Validate and split an HTTPS (or localhost HTTP) Base URL
+/// (exact parity with `core/claude_code.py::parse_validated_base_url`).
+pub fn parse_validated_base_url(raw: &str) -> CoreResult<(String, UrlParts)> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation("Base URL 不能为空".to_string()));
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_whitespace() || (ch as u32) < 32 || (ch as u32) == 127)
+    {
+        return Err(CoreError::Validation(
+            "Base URL 不能包含空格或控制字符".to_string(),
+        ));
+    }
+    let parsed = split_url(trimmed)
+        .map_err(|_| CoreError::Validation("Base URL 格式或端口无效".to_string()))?;
+    if let Some(err) = url_transport_error(&parsed) {
+        return Err(CoreError::Validation(err.to_string()));
+    }
+    if !parsed.query.is_empty()
+        || !parsed.fragment.is_empty()
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return Err(CoreError::Validation(
+            "Base URL 不能包含查询参数或锚点".to_string(),
+        ));
+    }
+    if parsed.hostname.as_deref().unwrap_or("").is_empty() {
+        return Err(CoreError::Validation("Base URL 缺少主机名".to_string()));
+    }
+    Ok((trimmed.to_string(), parsed))
+}
+
+pub fn provider_for_base_url(base_url: &str) -> Option<&'static str> {
+    let parsed = split_url(base_url).ok()?;
+    let host = parsed.hostname.as_deref()?;
+    if host.is_empty() {
+        return None;
+    }
+    if host.ends_with(".volces.com")
+        && (host.starts_with("ark.") || host == "ark.cn-beijing.volces.com")
+    {
+        return Some(PROVIDER_VOLCENGINE);
+    }
+    if (host.ends_with(".aliyuncs.com") || host.ends_with(".qianwenaiapi.com"))
+        && (host.starts_with("token-plan.")
+            || host.starts_with("dashscope.")
+            || host.starts_with("dashscope-")
+            || host.starts_with("coding.")
+            || host.starts_with("coding-")
+            || host.contains(".dashscope.")
+            || host.contains(".maas."))
+    {
+        return Some(PROVIDER_BAILIAN);
+    }
+    if MIMO_TOKEN_PLAN_HOSTS.contains(&host) {
+        return Some(PROVIDER_XIAOMI_MIMO);
+    }
+    None
+}
+
+pub fn codex_provider_for_base_url(base_url: &str) -> Option<&'static str> {
+    if let Some(p) = provider_for_base_url(base_url) {
+        return Some(p);
+    }
+    let parsed = split_url(base_url).ok()?;
+    if parsed.hostname.as_deref() == Some("api.xiaomimimo.com") {
+        return Some(PROVIDER_XIAOMI_MIMO);
+    }
+    None
+}
+
+pub fn metered_proxy_anthropic_url(port: u16, account_id: &str) -> CoreResult<String> {
+    if port < 1024 {
+        return Err(CoreError::Validation("本地代理端口无效".to_string()));
+    }
+    let clean = account_id.trim();
+    if clean.is_empty() {
+        return Err(CoreError::Validation("按量账号 ID 不能为空".to_string()));
+    }
+    Ok(format!("http://127.0.0.1:{port}/p/{clean}/anthropic"))
+}
+
+pub fn metered_proxy_openai_url(port: u16, account_id: &str) -> CoreResult<String> {
+    if port < 1024 {
+        return Err(CoreError::Validation("本地代理端口无效".to_string()));
+    }
+    let clean = account_id.trim();
+    if clean.is_empty() {
+        return Err(CoreError::Validation("按量账号 ID 不能为空".to_string()));
+    }
+    Ok(format!("http://127.0.0.1:{port}/p/{clean}/v1"))
+}
+
+pub fn is_valid_env_key(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let first_ok = bytes[0].is_ascii_alphabetic() || bytes[0] == b'_';
+    let rest_ok = bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    first_ok && rest_ok
+}

@@ -1,0 +1,14 @@
+{
+  "id": "07_claude_onboarding_skips_corrupt_claude_json",
+  "op": "claude_apply",
+  "input": {
+    "mark_onboarding": true,
+    "initial_claude_json_text": "{not valid json",
+    "request": {
+      "provider": "xiaomi_mimo",
+      "base_url": "https://token-plan-cn.xiaomimimo.com/anthropic",
+      "model": "mimo-v2.6-pro",
+      "api_key": "tp-demo-synthetic-0003"
+    }
+  }
+}

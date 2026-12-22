@@ -1,0 +1,27 @@
+{
+  "id": "24_mimo_official_domain_and_key_guards",
+  "op": "mimo_guards",
+  "input": {
+    "urls": [
+      "https://token-plan-cn.xiaomimimo.com/v1",
+      "https://token-plan-sgp.xiaomimimo.com/anthropic",
+      "https://token-plan-ams.xiaomimimo.com/v1",
+      "http://token-plan-cn.xiaomimimo.com/v1",
+      "https://token-plan-cn.xiaomimimo.com:443/v1",
+      "https://token-plan-cn.xiaomimimo.com/v1?x=1",
+      "https://token-plan-cn.xiaomimimo.com/v1#frag",
+      "https://user@token-plan-cn.xiaomimimo.com/v1",
+      "https://token-plan-cn.xiaomimimo.com.evil.invalid/v1",
+      "https://api.xiaomimimo.com/v1",
+      ""
+    ],
+    "keys": [
+      "tp-demo-personal-0001",
+      "ttp-demo-team-0002",
+      "sk-payg-key-0003",
+      "SK-UPPER-PAYG-0004",
+      "   ",
+      null
+    ]
+  }
+}

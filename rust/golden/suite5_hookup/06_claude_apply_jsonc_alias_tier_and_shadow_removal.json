@@ -1,0 +1,15 @@
+{
+  "id": "06_claude_apply_jsonc_alias_tier_and_shadow_removal",
+  "op": "claude_apply",
+  "input": {
+    "initial_settings_text": "{\n  // User hand-tuned Claude settings\n  \"model\": \"opus\",\n  \"permissions\": { \"allow\": [\"Read\"] },\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"sk-ant-legacy-shadow\",\n    \"ANTHROPIC_DEFAULT_OPUS_MODEL\": \"old-opus\",\n    \"ANTHROPIC_DEFAULT_HAIKU_MODEL\": \"custom-haiku\",\n    \"CUSTOM_USER_VAR\": \"keep-me\",\n  },\n}\n",
+    "request": {
+      "provider": "volcengine",
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan",
+      "model": "doubao-seed-2.0-code",
+      "api_key": "ark-demo-synthetic-0002",
+      "auto_mode_model": "",
+      "subagent_model": ""
+    }
+  }
+}

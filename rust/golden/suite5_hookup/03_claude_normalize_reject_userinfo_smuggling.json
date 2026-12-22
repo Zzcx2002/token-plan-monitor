@@ -1,0 +1,8 @@
+{
+  "id": "03_claude_normalize_reject_userinfo_smuggling",
+  "op": "claude_normalize_url",
+  "input": {
+    "raw": "https://token-plan.cn-beijing@evil.example.invalid/apps/anthropic",
+    "provider": "bailian"
+  }
+}

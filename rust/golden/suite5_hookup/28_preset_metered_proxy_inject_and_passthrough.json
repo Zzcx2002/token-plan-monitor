@@ -1,0 +1,27 @@
+{
+  "id": "28_preset_metered_proxy_inject_and_passthrough",
+  "op": "derive_preset",
+  "input": {
+    "target_id": "openclaw",
+    "api_mode": "openai-completions",
+    "proxy_running": true,
+    "proxy_port": 18765,
+    "proxy_token": "tpm-proxy-demo-token",
+    "option": {
+      "source_id": "proxy:acct-m1",
+      "kind": "metered_proxy",
+      "label": "代理 · 按量账号",
+      "provider": "bailian",
+      "account_id": "acct-m1",
+      "account_label": "按量百炼",
+      "metered_info": {
+        "account_id": "acct-m1",
+        "provider": "bailian_metered",
+        "label": "按量百炼",
+        "enabled": true,
+        "proxy_inject_key": true,
+        "allow_unauthenticated_passthrough": false
+      }
+    }
+  }
+}

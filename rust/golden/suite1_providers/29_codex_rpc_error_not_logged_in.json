@@ -1,0 +1,11 @@
+{
+  "id": "29_codex_rpc_error_not_logged_in",
+  "op": "codex_rpc_error_classify",
+  "input": {
+    "resp": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "error": { "code": -32001, "message": "User is not authenticated; please run codex login" }
+    }
+  }
+}

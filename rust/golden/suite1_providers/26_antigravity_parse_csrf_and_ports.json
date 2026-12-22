@@ -1,0 +1,7 @@
+{
+  "id": "26_antigravity_parse_csrf_and_ports",
+  "op": "antigravity_parse_args",
+  "input": {
+    "args": "language_server_windows_x64.exe --csrf_token=tok_abc_123 --https_server_port=55111 --http_server_port 55112 --extension_server_port=55111"
+  }
+}

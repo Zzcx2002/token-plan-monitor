@@ -1,0 +1,21 @@
+{
+  "id": "19_mimo_credits_long_cycle_and_remaining",
+  "op": "mimo_parse_snapshot",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "body": {
+      "code": 0,
+      "data": {
+        "plan_code": "pro",
+        "quota": {
+          "total_credits": 1000,
+          "remaining_credits": 725
+        },
+        "period": {
+          "start_at": "2026-01-01T00:00:00Z",
+          "end_at": "2026-12-31T23:59:59Z"
+        }
+      }
+    }
+  }
+}
