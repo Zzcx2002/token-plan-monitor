@@ -216,6 +216,16 @@ pub fn dispatch_settings_hit(
         HitAction::SettingsSelectHookupCli(cli) => {
             st.hookup_cli = cli.clone();
             st.hookup_feedback = None;
+            let caps = crate::main_window::settings::page_hookup::cli_capabilities(cli);
+            if !caps.api_modes.is_empty() && !caps.api_modes.contains(&st.hookup_api_mode.as_str())
+            {
+                st.hookup_api_mode = caps.api_modes[0].to_string();
+            }
+            if !caps.auth_styles.is_empty()
+                && !caps.auth_styles.contains(&st.hookup_auth_style.as_str())
+            {
+                st.hookup_auth_style = caps.auth_styles[0].to_string();
+            }
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupProvider(p) => {

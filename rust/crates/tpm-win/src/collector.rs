@@ -249,10 +249,11 @@ fn run_one_cycle(
         .unwrap_or_default();
 
     // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
-    reconcile_lazy_proxy(&metered_prefs, proxy_handle, last_proxy_error);
+    reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
 
     // 2. Open/migrate `ledger.sqlite3` honoring `jsonl_dual_write_compat` (never deletes JSONL).
     if let Ok(mut ledger) = MeteredLedger::open_in_data_dir(data_dir) {
+        let _ = ledger.set_jsonl_dual_write_compat(true);
         let events_dir = data_dir.join("metered").join("events");
         if events_dir.is_dir() {
             let _ = ledger.migrate_jsonl_dir(&events_dir);
@@ -343,6 +344,7 @@ fn run_one_cycle(
 }
 
 fn reconcile_lazy_proxy(
+    data_dir: &Path,
     prefs: &MeteredPreferences,
     handle: &mut Option<LazyProxyHandle>,
     last_error: &mut Option<String>,
@@ -374,6 +376,20 @@ fn reconcile_lazy_proxy(
     };
     let mut opts = ProxyOptions::default();
     opts.inject_stream_usage = prefs.proxy.inject_stream_usage;
+    let sink_dir = data_dir.to_path_buf();
+    let events_dir = sink_dir.join("metered").join("events");
+    opts.spool_dir = Some(sink_dir.join("metered").join("spool"));
+    opts.event_sink = Some(Arc::new(move |batch| {
+        MeteredLedger::open_in_data_dir(&sink_dir)
+            .and_then(|mut ledger| {
+                tpm_core::ledger::dual_write::upsert_events_dual_write(
+                    &mut ledger,
+                    &events_dir,
+                    batch,
+                )
+            })
+            .is_ok()
+    }));
     match rt.block_on(MeteredLocalProxy::start(want_port, opts)) {
         Ok(proxy) => {
             let bound = proxy.port();

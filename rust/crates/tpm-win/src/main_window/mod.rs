@@ -1,13 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Unified 4-Tab opaque Win32 Main Window shell:
-//! - Initial size `600×500dp`, exact `MAIN_VIEW_MINIMUMS` via `WM_GETMINMAXINFO`
-//! - Manual resize width lock (`user_locked_width`, never shrinks on tab switch)
-//! - `window_geometry.json` atomic persistence (`"main"` key)
-//! - Win11 titlebar (`46×32dp` / `<420dp` `38×30dp`, `#C42B1C`/`#B22417` close, `2px` `HTTOPRIGHT` lip,
-//!   `28×26dp` `ThemeIconButton`, `2dp` focus bar `30%–70%`)
-//! - `SegmentedBar` nav (`32dp` height, `10dp` radius, `概览` / `Token 统计` / `用量历史` / `设置`)
-//! - Releases backing `DibSurface`/`Pixmap` IMMEDIATELY on `hide()`.
+//! Unified 4-Tab opaque Win32 Main Window shell (`600×500dp`, `MAIN_VIEW_MINIMUMS`,
+//! manual width lock, `window_geometry.json`, Win11 titlebar, `SegmentedBar` nav,
+//! releases backing `DibSurface`/`Pixmap` immediately on `hide()`).
 
 pub mod actions;
 pub mod controls;
@@ -425,6 +420,15 @@ impl MainWindowSurface {
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
+        self.render_inner(state, renderer, true)
+    }
+
+    fn render_inner(
+        &mut self,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+        allow_refocus: bool,
+    ) -> Result<(), String> {
         let scale = self.win.dpi_scale().max(0.5) as f32;
         let is_dark = state.effective_is_dark();
         let palette = resolve_palette(is_dark);
@@ -574,22 +578,21 @@ impl MainWindowSurface {
         }
         let res = self.backing.present_opaque(&self.win);
         if self.active_tab == MainTab::Settings && self.visible {
-            self.sync_settings_edits_and_shake(body_y, scale);
+            if let Some(fid) = self.sync_settings_edits_and_shake(body_y, scale) {
+                if allow_refocus {
+                    self.render_inner(state, renderer, false)?;
+                    let _ = self.edit_host.focus_field(fid);
+                }
+            }
         }
         res
     }
-
     fn viewport_h(&self) -> f32 {
         let cm = chrome_button_size(self.width_dp);
         (self.height_dp as f32 - (cm.height_dp as f32 + 48.0) - 8.0).max(40.0)
     }
 }
-
-/// Pure width-lock policy: switching tabs never shrinks a manually locked width.
 pub fn compute_tab_width_dp(cur_w: f64, user_locked_w: Option<f64>, target: MainTab) -> f64 {
     let (min_w, _) = target.min_size_dp();
-    match user_locked_w {
-        Some(locked) => locked.max(min_w),
-        None => cur_w.max(min_w),
-    }
+    user_locked_w.map_or_else(|| cur_w.max(min_w), |l| l.max(min_w))
 }

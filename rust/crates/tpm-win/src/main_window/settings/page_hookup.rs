@@ -270,7 +270,7 @@ pub fn render_hookup_page(
             ix + 64.0,
             y + 74.0,
             iw - 64.0,
-            "复用监控 API Key（严格校检 tp- / ttp- 前缀，拒绝 sk-）",
+            "复用监控 API Key（严格校验 tp- / ttp- 前缀，拒绝 sk-）",
             st.hookup_reuse_mimo_key,
             HitAction::SettingsToggleMimoReuse,
             scale,

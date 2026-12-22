@@ -29,6 +29,8 @@ use crate::win32_sys::confirm_dialog::{
 };
 use crate::win32_sys::dynload::Hwnd;
 
+const OPENCLAW_DEFAULT_AGENT_ID: &str = "main";
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -179,13 +181,14 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             }
         }
         "openclaw" => {
-            let paths = match resolve_openclaw_paths(None, None, None, &home, "main") {
-                Ok(p) => p,
-                Err(e) => {
-                    st.hookup_feedback = Some((e.to_string(), true));
-                    return;
-                }
-            };
+            let paths =
+                match resolve_openclaw_paths(None, None, None, &home, OPENCLAW_DEFAULT_AGENT_ID) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        st.hookup_feedback = Some((e.to_string(), true));
+                        return;
+                    }
+                };
             let pid = openclaw_provider_id(&st.hookup_provider);
             let changes = vec![
                 format!("provider={pid}"),
@@ -219,7 +222,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 },
                 api_key: st.hookup_api_key.clone(),
                 env_key: st.hookup_env_key.clone(),
-                agent_id: "default".to_string(),
+                agent_id: OPENCLAW_DEFAULT_AGENT_ID.to_string(),
                 rewritten_from: None,
                 base_url_verified: true,
             };
@@ -276,13 +279,14 @@ pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwn
             }
         }
         "openclaw" => {
-            let paths = match resolve_openclaw_paths(None, None, None, &home, "main") {
-                Ok(p) => p,
-                Err(e) => {
-                    st.hookup_feedback = Some((e.to_string(), true));
-                    return;
-                }
-            };
+            let paths =
+                match resolve_openclaw_paths(None, None, None, &home, OPENCLAW_DEFAULT_AGENT_ID) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        st.hookup_feedback = Some((e.to_string(), true));
+                        return;
+                    }
+                };
             if !confirm_modal(
                 owner,
                 &spec_confirm_hookup_restore("OpenClaw", &paths.config_path.display().to_string()),
