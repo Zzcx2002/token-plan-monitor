@@ -10,6 +10,8 @@
 #[cfg(windows)]
 pub mod dib;
 #[cfg(windows)]
+mod dib_fallback;
+#[cfg(windows)]
 pub mod dwm;
 #[cfg(windows)]
 pub mod dwrite;
@@ -22,9 +24,17 @@ mod dwrite_tests;
 #[cfg(windows)]
 pub mod dynload;
 #[cfg(windows)]
+pub mod dynload_ui;
+#[cfg(windows)]
+pub mod events;
+#[cfg(windows)]
 pub mod metrics;
 #[cfg(windows)]
+pub mod tray_sys;
+#[cfg(windows)]
 pub mod window;
+#[cfg(windows)]
+mod window_proc;
 
 #[cfg(windows)]
 pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {

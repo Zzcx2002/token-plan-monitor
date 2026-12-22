@@ -1225,6 +1225,7 @@ version = "0.1.0"
 dependencies = [
  "png",
  "rusqlite",
+ "rust_decimal",
  "serde_json",
  "taffy",
  "tiny-skia",

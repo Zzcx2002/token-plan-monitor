@@ -7,22 +7,16 @@
 use std::ptr;
 use std::sync::OnceLock;
 
-use tpm_core::presentation::resize_hit_metrics;
-
 use super::dwm::{apply_window_chrome, dpi_scale_for_window, enable_per_monitor_v2_dpi};
-use super::dynload::{
-    gdi32, user32, GetModuleHandleW, Hdc, Hwnd, Lparam, Lresult, Msg, Rect, WndClassExW, Wparam,
-};
+use super::dynload::{user32, GetModuleHandleW, Hdc, Hwnd, Msg, Rect, WndClassExW};
+use super::dynload_ui::user32_ui;
+use super::window_proc::wnd_proc;
 use super::{rgb_to_colorref, to_wide_nul};
 
-pub const WM_ERASEBKGND: u32 = 0x0014;
-pub const WM_NCHITTEST: u32 = 0x0084;
-pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_APP_WAKE: u32 = 0x8000 + 0x41;
+pub(crate) const GWLP_USERDATA: i32 = -21;
 
-const GWLP_USERDATA: i32 = -21;
 const PM_REMOVE: u32 = 0x0001;
-#[allow(dead_code)]
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOZORDER: u32 = 0x0004;
@@ -35,24 +29,17 @@ const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 
-const HTCLIENT: Lresult = 1;
-const HTLEFT: Lresult = 10;
-const HTRIGHT: Lresult = 11;
-const HTTOP: Lresult = 12;
-const HTTOPLEFT: Lresult = 13;
-const HTTOPRIGHT: Lresult = 14;
-const HTBOTTOM: Lresult = 15;
-const HTBOTTOMLEFT: Lresult = 16;
-const HTBOTTOMRIGHT: Lresult = 17;
+const HWND_TOPMOST: Hwnd = -1isize as Hwnd;
+const HWND_NOTOPMOST: Hwnd = -2isize as Hwnd;
 
 const CLASS_NAME: &str = "TokenPlanMonitorNativeWindow";
 static CLASS_REGISTERED: OnceLock<bool> = OnceLock::new();
 
 #[derive(Clone, Copy)]
-struct WindowState {
-    surface_colorref: u32,
-    resizable: bool,
-    dpi_scale: f64,
+pub(crate) struct WindowState {
+    pub(crate) surface_colorref: u32,
+    pub(crate) resizable: bool,
+    pub(crate) dpi_scale: f64,
 }
 
 /// Configuration for creating a Win32 host window.
@@ -75,7 +62,6 @@ pub struct WindowSpec<'a> {
 pub struct Win32Window {
     hwnd: Hwnd,
     state_ptr: *mut WindowState,
-    #[allow(dead_code)]
     layered: bool,
 }
 
@@ -102,25 +88,18 @@ impl Win32Window {
             ex_style |= WS_EX_LAYERED;
         }
 
-        // SAFETY: Window class is registered; strings are NUL-terminated UTF-16.
-        let hwnd = unsafe {
-            (u.create_window_ex_w)(
-                ex_style,
-                class_w.as_ptr(),
-                title_w.as_ptr(),
-                style,
-                spec.x,
-                spec.y,
-                spec.width.max(1),
-                spec.height.max(1),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                hinst,
-                ptr::null_mut(),
-            )
-        };
+        let mut hwnd = create_raw_hwnd(ex_style, &class_w, &title_w, style, spec, hinst);
+        if hwnd.is_null()
+            && std::io::Error::last_os_error().raw_os_error() == Some(1407)
+            && register_window_class()
+        {
+            hwnd = create_raw_hwnd(ex_style, &class_w, &title_w, style, spec, hinst);
+        }
         if hwnd.is_null() {
-            return Err("CreateWindowExW failed".to_string());
+            return Err(format!(
+                "CreateWindowExW failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
 
         let state = Box::new(WindowState {
@@ -162,6 +141,10 @@ impl Win32Window {
         self.hwnd
     }
 
+    pub fn hwnd_key(&self) -> usize {
+        self.hwnd as usize
+    }
+
     #[allow(dead_code)]
     pub const fn is_layered(&self) -> bool {
         self.layered
@@ -176,7 +159,6 @@ impl Win32Window {
         }
     }
 
-    #[allow(dead_code)]
     pub fn hide(&self) {
         if let Some(u) = user32() {
             // SAFETY: Valid `hwnd` owned by `self`.
@@ -203,6 +185,94 @@ impl Win32Window {
         }
     }
 
+    pub fn set_position(&self, x: i32, y: i32, width: i32, height: i32) {
+        if let Some(u) = user32() {
+            // SAFETY: Repositions and resizes valid `hwnd` without changing z-order or focus.
+            unsafe {
+                (u.set_window_pos)(
+                    self.hwnd,
+                    ptr::null_mut(),
+                    x,
+                    y,
+                    width.max(1),
+                    height.max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    pub fn set_topmost(&self, topmost: bool) {
+        if let Some(u) = user32() {
+            let z = if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            };
+            // SAFETY: Updates window z-order band without moving, resizing, or activating.
+            unsafe {
+                (u.set_window_pos)(self.hwnd, z, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    pub fn get_rect(&self) -> (i32, i32, i32, i32) {
+        let mut rc = Rect::default();
+        if let Some(u) = user32() {
+            // SAFETY: Queries window rect for valid `hwnd`.
+            unsafe {
+                let _ = (u.get_window_rect)(self.hwnd, &mut rc);
+            }
+        }
+        (rc.left, rc.top, rc.right, rc.bottom)
+    }
+
+    #[allow(dead_code)]
+    pub fn is_visible(&self) -> bool {
+        if let Some(u) = user32_ui() {
+            // SAFETY: Valid `hwnd` owned by `self`.
+            return unsafe { (u.is_window_visible)(self.hwnd) != 0 };
+        }
+        false
+    }
+
+    pub fn set_timer(&self, id: usize, interval_ms: u32) {
+        if let Some(u) = user32_ui() {
+            // SAFETY: Installs a WM_TIMER tied to `self.hwnd`.
+            unsafe {
+                let _ = (u.set_timer)(self.hwnd, id, interval_ms.max(16), None);
+            }
+        }
+    }
+
+    pub fn kill_timer(&self, id: usize) {
+        if let Some(u) = user32_ui() {
+            // SAFETY: Removes timer `id` from `self.hwnd`.
+            unsafe {
+                let _ = (u.kill_timer)(self.hwnd, id);
+            }
+        }
+    }
+
+    pub fn update_chrome(&self, is_dark: bool, border_rgb: (u8, u8, u8), small_round: bool) {
+        if !self.layered {
+            apply_window_chrome(self.hwnd, is_dark, border_rgb, small_round);
+        }
+    }
+
+    pub fn focus(&self) {
+        if let Some(u) = user32_ui() {
+            // SAFETY: Requests foreground activation for valid `hwnd`.
+            unsafe {
+                let _ = (u.set_foreground_window)(self.hwnd);
+            }
+        }
+    }
+
+    pub fn dpi_scale(&self) -> f64 {
+        dpi_scale_for_window(self.hwnd)
+    }
+
     pub fn get_dc(&self) -> Option<Hdc> {
         let u = user32()?;
         // SAFETY: Valid `hwnd`; caller must pair with `release_dc`.
@@ -223,7 +293,6 @@ impl Win32Window {
         }
     }
 
-    #[allow(dead_code)]
     pub fn set_surface_rgb(&self, rgb: (u8, u8, u8)) {
         if !self.state_ptr.is_null() {
             // SAFETY: `self.state_ptr` is uniquely owned by `self` on the UI thread.
@@ -278,32 +347,38 @@ pub fn pump_messages() {
     }
 }
 
+fn create_raw_hwnd(
+    ex_style: u32,
+    class_w: &[u16],
+    title_w: &[u16],
+    style: u32,
+    spec: &WindowSpec<'_>,
+    hinst: *mut std::ffi::c_void,
+) -> Hwnd {
+    let Some(u) = user32() else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Caller ensures window class is registered and UTF-16 slices are NUL-terminated.
+    unsafe {
+        (u.create_window_ex_w)(
+            ex_style,
+            class_w.as_ptr(),
+            title_w.as_ptr(),
+            style,
+            spec.x,
+            spec.y,
+            spec.width.max(1),
+            spec.height.max(1),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            hinst,
+            ptr::null_mut(),
+        )
+    }
+}
+
 fn ensure_class_registered() -> Result<(), String> {
-    let ok = *CLASS_REGISTERED.get_or_init(|| {
-        let Some(u) = user32() else {
-            return false;
-        };
-        let class_w = to_wide_nul(CLASS_NAME);
-        // SAFETY: Retrieves current executable module handle.
-        let hinst = unsafe { GetModuleHandleW(ptr::null()) };
-        let wc = WndClassExW {
-            cb_size: std::mem::size_of::<WndClassExW>() as u32,
-            style: 0,
-            lpfn_wnd_proc: Some(wnd_proc),
-            cb_cls_extra: 0,
-            cb_wnd_extra: 0,
-            h_instance: hinst,
-            h_icon: ptr::null_mut(),
-            h_cursor: ptr::null_mut(),
-            hbr_background: ptr::null_mut(),
-            lpsz_menu_name: ptr::null(),
-            lpsz_class_name: class_w.as_ptr(),
-            h_icon_sm: ptr::null_mut(),
-        };
-        // SAFETY: `wc` and `class_w` remain valid across `RegisterClassExW`.
-        let atom = unsafe { (u.register_class_ex_w)(&wc) };
-        atom != 0
-    });
+    let ok = *CLASS_REGISTERED.get_or_init(register_window_class);
     if ok {
         Ok(())
     } else {
@@ -311,110 +386,27 @@ fn ensure_class_registered() -> Result<(), String> {
     }
 }
 
-unsafe extern "system" fn wnd_proc(
-    hwnd: Hwnd,
-    msg: u32,
-    wparam: Wparam,
-    lparam: Lparam,
-) -> Lresult {
+fn register_window_class() -> bool {
     let Some(u) = user32() else {
-        return 0;
+        return false;
     };
-    // SAFETY: Queries per-window `WindowState` pointer stored in `GWLP_USERDATA`.
-    let state_ptr = unsafe { (u.get_window_long_ptr_w)(hwnd, GWLP_USERDATA) as *mut WindowState };
-
-    match msg {
-        WM_ERASEBKGND if !state_ptr.is_null() => {
-            if let Some(gdi) = gdi32() {
-                // SAFETY: Fills client rect with theme `surface` color to prevent white flash.
-                unsafe {
-                    let hdc = wparam as Hdc;
-                    let mut rc = Rect::default();
-                    if (u.get_client_rect)(hwnd, &mut rc) != 0 {
-                        let brush = (gdi.create_solid_brush)((*state_ptr).surface_colorref);
-                        if !brush.is_null() {
-                            (u.fill_rect)(hdc, &rc, brush);
-                            (gdi.delete_object)(brush);
-                        }
-                    }
-                    return 1;
-                }
-            }
-        }
-        WM_DPICHANGED if lparam != 0 => {
-            // SAFETY: `lparam` points to Windows' suggested `RECT` for the new monitor DPI.
-            unsafe {
-                let suggested = &*(lparam as *const Rect);
-                if !state_ptr.is_null() {
-                    let dpi = ((wparam >> 16) & 0xFFFF) as f64;
-                    if dpi >= 48.0 {
-                        (*state_ptr).dpi_scale = (dpi / 96.0).max(0.75);
-                    }
-                }
-                (u.set_window_pos)(
-                    hwnd,
-                    ptr::null_mut(),
-                    suggested.left,
-                    suggested.top,
-                    suggested.right - suggested.left,
-                    suggested.bottom - suggested.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                return 0;
-            }
-        }
-        WM_NCHITTEST if !state_ptr.is_null() => {
-            // SAFETY: Performs 8-way border hit-test using current DPI metrics.
-            unsafe {
-                let state = &*state_ptr;
-                if state.resizable {
-                    let mut rc = Rect::default();
-                    if (u.get_window_rect)(hwnd, &mut rc) != 0 {
-                        let px = (lparam & 0xFFFF) as i16 as i32;
-                        let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                        let m = resize_hit_metrics(state.dpi_scale);
-                        let near_left = px < rc.left + m.edge_px;
-                        let near_right = px >= rc.right - m.edge_px;
-                        let near_top = py < rc.top + m.edge_px;
-                        let near_bottom = py >= rc.bottom - m.edge_px;
-                        let c_left = px < rc.left + m.corner_px;
-                        let c_right = px >= rc.right - m.corner_px;
-                        let c_top = py < rc.top + m.corner_px;
-                        let c_bottom = py >= rc.bottom - m.corner_px;
-
-                        if (near_top && c_left) || (near_left && c_top) {
-                            return HTTOPLEFT;
-                        }
-                        if (near_top && c_right) || (near_right && c_top) {
-                            return HTTOPRIGHT;
-                        }
-                        if (near_bottom && c_left) || (near_left && c_bottom) {
-                            return HTBOTTOMLEFT;
-                        }
-                        if (near_bottom && c_right) || (near_right && c_bottom) {
-                            return HTBOTTOMRIGHT;
-                        }
-                        if near_left {
-                            return HTLEFT;
-                        }
-                        if near_right {
-                            return HTRIGHT;
-                        }
-                        if near_top {
-                            return HTTOP;
-                        }
-                        if near_bottom {
-                            return HTBOTTOM;
-                        }
-                        return HTCLIENT;
-                    }
-                }
-            }
-        }
-        WM_APP_WAKE => return 0,
-        _ => {}
-    }
-
-    // SAFETY: Delegates unhandled messages to `DefWindowProcW`.
-    unsafe { (u.def_window_proc_w)(hwnd, msg, wparam, lparam) }
+    let class_w = to_wide_nul(CLASS_NAME);
+    // SAFETY: Retrieves current executable module handle.
+    let hinst = unsafe { GetModuleHandleW(ptr::null()) };
+    let wc = WndClassExW {
+        cb_size: std::mem::size_of::<WndClassExW>() as u32,
+        style: 0,
+        lpfn_wnd_proc: Some(wnd_proc),
+        cb_cls_extra: 0,
+        cb_wnd_extra: 0,
+        h_instance: hinst,
+        h_icon: ptr::null_mut(),
+        h_cursor: ptr::null_mut(),
+        hbr_background: ptr::null_mut(),
+        lpsz_menu_name: ptr::null(),
+        lpsz_class_name: class_w.as_ptr(),
+        h_icon_sm: ptr::null_mut(),
+    };
+    // SAFETY: `wc` and `class_w` remain valid across `RegisterClassExW`.
+    unsafe { (u.register_class_ex_w)(&wc) != 0 }
 }

@@ -36,7 +36,7 @@ pub enum PhaseIconKind {
     Error,
 }
 
-pub(super) fn stroke_line(
+pub(crate) fn stroke_line(
     pixmap: &mut PixmapMut<'_>,
     pts: &[(f32, f32)],
     width: f32,

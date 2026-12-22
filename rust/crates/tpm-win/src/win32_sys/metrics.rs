@@ -115,55 +115,63 @@ struct SystemProcessInformationPrefix {
 }
 
 /// Query exact `WorkingSetPrivateSize` for the current PID from `NtQuerySystemInformation(5)`.
+/// Reuses a thread-local buffer so consecutive `pre`/`post` calls don't trigger ±512 KB heap oscillation.
 fn self_private_ws_bytes() -> Option<u64> {
-    let target_pid = std::process::id() as usize;
-    let mut cap_words = (512 * 1024usize).div_ceil(size_of::<u64>());
-    for _ in 0..6 {
-        let mut buf = vec![0u64; cap_words];
-        let mut ret_len: u32 = 0;
-        let byte_len = (buf.len() * size_of::<u64>()).min(u32::MAX as usize) as u32;
-        // SAFETY: `buf` is 8-byte aligned writable storage of `byte_len` bytes.
-        let status = unsafe {
-            NtQuerySystemInformation(
-                SYSTEM_PROCESS_INFORMATION,
-                buf.as_mut_ptr().cast::<c_void>(),
-                byte_len,
-                &mut ret_len,
-            )
-        };
-        if status < 0 {
-            cap_words = cap_words.saturating_mul(2).min(4 * 1024 * 1024);
-            continue;
-        }
-        let total_bytes = if ret_len > 0 {
-            (ret_len as usize).min(buf.len() * size_of::<u64>())
-        } else {
-            buf.len() * size_of::<u64>()
-        };
-        let base = buf.as_ptr().cast::<u8>();
-        let mut offset = 0usize;
-        let prefix_size = size_of::<SystemProcessInformationPrefix>();
-        while offset.saturating_add(prefix_size) <= total_bytes {
-            // SAFETY: `offset + size_of::<SystemProcessInformationPrefix>() <= total_bytes`
-            // and `read_unaligned` safely reads the `#[repr(C)]` prefix.
-            let info = unsafe {
-                ptr::read_unaligned(base.add(offset).cast::<SystemProcessInformationPrefix>())
-            };
-            if info.unique_process_id == target_pid {
-                return Some(info.working_set_private_size.max(0) as u64);
-            }
-            if info.next_entry_offset == 0 {
-                break;
-            }
-            let next_off = offset.saturating_add(info.next_entry_offset as usize);
-            if next_off <= offset {
-                break;
-            }
-            offset = next_off;
-        }
-        return None;
+    thread_local! {
+        static SPI_BUF: std::cell::RefCell<Vec<u64>> = std::cell::RefCell::new(
+            vec![0u64; (512 * 1024usize).div_ceil(size_of::<u64>())]
+        );
     }
-    None
+    let target_pid = std::process::id() as usize;
+    SPI_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        for _ in 0..6 {
+            let mut ret_len: u32 = 0;
+            let byte_len = (buf.len() * size_of::<u64>()).min(u32::MAX as usize) as u32;
+            // SAFETY: `buf` is 8-byte aligned writable storage of `byte_len` bytes.
+            let status = unsafe {
+                NtQuerySystemInformation(
+                    SYSTEM_PROCESS_INFORMATION,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    byte_len,
+                    &mut ret_len,
+                )
+            };
+            if status < 0 {
+                let next_words = buf.len().saturating_mul(2).min(4 * 1024 * 1024);
+                buf.resize(next_words, 0);
+                continue;
+            }
+            let total_bytes = if ret_len > 0 {
+                (ret_len as usize).min(buf.len() * size_of::<u64>())
+            } else {
+                buf.len() * size_of::<u64>()
+            };
+            let base = buf.as_ptr().cast::<u8>();
+            let mut offset = 0usize;
+            let prefix_size = size_of::<SystemProcessInformationPrefix>();
+            while offset.saturating_add(prefix_size) <= total_bytes {
+                // SAFETY: `offset + size_of::<SystemProcessInformationPrefix>() <= total_bytes`
+                // and `read_unaligned` safely reads the `#[repr(C)]` prefix.
+                let info = unsafe {
+                    ptr::read_unaligned(base.add(offset).cast::<SystemProcessInformationPrefix>())
+                };
+                if info.unique_process_id == target_pid {
+                    return Some(info.working_set_private_size.max(0) as u64);
+                }
+                if info.next_entry_offset == 0 {
+                    break;
+                }
+                let next_off = offset.saturating_add(info.next_entry_offset as usize);
+                if next_off <= offset {
+                    break;
+                }
+                offset = next_off;
+            }
+            return None;
+        }
+        None
+    })
 }
 
 /// Returns `(gdi_objects, user_objects)` without loading `user32.dll` if absent.
@@ -215,6 +223,10 @@ pub fn loaded_module_names() -> Vec<String> {
     }
     names
 }
+
+/// Shared test mutex so process-wide `GetGuiResources` delta checks don't race parallel tests.
+#[cfg(test)]
+pub(crate) static GUI_METRICS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {

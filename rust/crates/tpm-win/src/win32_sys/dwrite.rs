@@ -79,28 +79,7 @@ pub(super) fn quantize_dpi(pixels_per_dip: f32) -> u32 {
     (pixels_per_dip.max(0.5) * 96.0).round() as u32
 }
 
-/// Return contiguous UTF-16 `(start, length)` ranges for code points `< 0x2100`
-/// (Latin, digits, punctuation, `·`, `…`) where UI spec v1.1 applies `tnum`.
-pub fn latin_tnum_ranges(text: &str) -> Vec<(u32, u32)> {
-    let mut ranges = Vec::new();
-    let mut utf16_pos = 0u32;
-    let mut run_start: Option<u32> = None;
-    for ch in text.chars() {
-        let len = ch.len_utf16() as u32;
-        if (ch as u32) < 0x2100 {
-            if run_start.is_none() {
-                run_start = Some(utf16_pos);
-            }
-        } else if let Some(start) = run_start.take() {
-            ranges.push((start, utf16_pos - start));
-        }
-        utf16_pos = utf16_pos.saturating_add(len);
-    }
-    if let Some(start) = run_start {
-        ranges.push((start, utf16_pos - start));
-    }
-    ranges
-}
+pub use super::dwrite_renderer::latin_tnum_ranges;
 
 /// Shared DirectWrite renderer (zero `d2d1`/`d3d11`/`dxgi` dependency).
 pub struct DWriteEngine {
@@ -366,7 +345,9 @@ impl DWriteEngine {
             .as_ref()
             .is_none_or(|(_, w, h)| *w < width || *h < height);
         if need_new {
-            let (tw, th) = (width.max(420), height.max(600));
+            // Bucket to 128px increments to limit reallocations while keeping Private WS low.
+            let tw = width.max(256).saturating_add(127) & !127;
+            let th = height.max(48).saturating_add(63) & !63;
             let mut raw_rt: *mut c_void = ptr::null_mut();
             // SAFETY: Slot 7 matches `IDWriteGdiInterop::CreateBitmapRenderTarget`.
             let hr = unsafe {
@@ -437,57 +418,39 @@ impl DWriteEngine {
             return Ok(());
         }
         let (bw, bh) = (max_x - min_x, max_y - min_y);
+        // Tall windows use tight per-item strips so `bitmap_rt` stays small and L2-resident.
+        if bh > 128 {
+            for item in items {
+                if !item.text.is_empty() {
+                    let ix = ((item.x * ppd).floor() as i32).max(0);
+                    let iy = ((item.y * ppd).floor() as i32).max(0);
+                    let ix2 = (((item.x + item.max_w) * ppd).ceil() as i32).min(dw);
+                    let iy2 = (((item.y + item.max_h) * ppd).ceil() as i32).min(dh);
+                    if ix2 > ix && iy2 > iy {
+                        let (iw, ih) = (ix2 - ix, iy2 - iy);
+                        let rt_dc = self.ensure_bitmap_rt(dib.hdc(), iw as u32, ih as u32, ppd)?;
+                        // SAFETY: Copies only this item's tight bounding strip into the cached RT.
+                        unsafe {
+                            (gdi.bit_blt)(rt_dc, 0, 0, iw, ih, dib.hdc(), ix, iy, SRCCOPY);
+                        }
+                        self.draw_one_cleartype(item, ix as f32 / ppd, iy as f32 / ppd, ppd);
+                        // SAFETY: Blits only this item's tight strip back to `dib`.
+                        unsafe {
+                            (gdi.bit_blt)(dib.hdc(), ix, iy, iw, ih, rt_dc, 0, 0, SRCCOPY);
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         let rt_dc = self.ensure_bitmap_rt(dib.hdc(), bw as u32, bh as u32, ppd)?;
         // SAFETY: Single tight-rect background copy covering all text items.
         unsafe {
             (gdi.bit_blt)(rt_dc, 0, 0, bw, bh, dib.hdc(), min_x, min_y, SRCCOPY);
         }
-        let rt_ptr = self
-            .bitmap_rt
-            .borrow()
-            .as_ref()
-            .map_or(ptr::null_mut(), |(rt, _, _)| rt.as_ptr());
-
         for item in items {
-            if item.text.is_empty() {
-                continue;
-            }
-            let Ok(layout) = self.create_layout(
-                item.text,
-                item.role,
-                item.font_px,
-                item.max_w,
-                item.max_h,
-                ppd,
-            ) else {
-                continue;
-            };
-            let mut ctx = ClearTypeCtx {
-                rt_ptr,
-                rendering_params: self.rendering_params.as_ptr(),
-                colorref: rgb_to_colorref(item.rgb),
-            };
-            let mut renderer = TextRendererObj {
-                vtbl: &CLEARTYPE_RENDERER_VTBL,
-                ctx: (&mut ctx as *mut ClearTypeCtx).cast::<c_void>(),
-                pixels_per_dip: ppd,
-            };
-            // SAFETY: Slot 58 matches `IDWriteTextLayout::Draw`; `renderer` lives across the call.
-            unsafe {
-                let f: unsafe extern "system" fn(
-                    *mut c_void,
-                    *mut c_void,
-                    *mut c_void,
-                    f32,
-                    f32,
-                ) -> Hresult = layout.method(58);
-                let _ = f(
-                    layout.as_ptr(),
-                    ptr::null_mut(),
-                    (&mut renderer as *mut TextRendererObj).cast::<c_void>(),
-                    item.x - (min_x as f32 / ppd),
-                    item.y - (min_y as f32 / ppd),
-                );
+            if !item.text.is_empty() {
+                self.draw_one_cleartype(item, min_x as f32 / ppd, min_y as f32 / ppd, ppd);
             }
         }
         // SAFETY: Single tight-rect blit back into `dib` (opaque HWND ignores alpha byte).
@@ -495,6 +458,51 @@ impl DWriteEngine {
             (gdi.bit_blt)(dib.hdc(), min_x, min_y, bw, bh, rt_dc, 0, 0, SRCCOPY);
         }
         Ok(())
+    }
+
+    fn draw_one_cleartype(&self, item: &TextDrawItem<'_>, ox: f32, oy: f32, ppd: f32) {
+        let rt_ptr = self
+            .bitmap_rt
+            .borrow()
+            .as_ref()
+            .map_or(ptr::null_mut(), |(rt, _, _)| rt.as_ptr());
+        let Ok(layout) = self.create_layout(
+            item.text,
+            item.role,
+            item.font_px,
+            item.max_w,
+            item.max_h,
+            ppd,
+        ) else {
+            return;
+        };
+        let mut ctx = ClearTypeCtx {
+            rt_ptr,
+            rendering_params: self.rendering_params.as_ptr(),
+            colorref: rgb_to_colorref(item.rgb),
+        };
+        let mut renderer = TextRendererObj {
+            vtbl: &CLEARTYPE_RENDERER_VTBL,
+            ctx: (&mut ctx as *mut ClearTypeCtx).cast::<c_void>(),
+            pixels_per_dip: ppd,
+        };
+        // SAFETY: Slot 58 matches `IDWriteTextLayout::Draw`; `renderer` lives across the call.
+        unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                f32,
+                f32,
+            ) -> Hresult = layout.method(58);
+            let _ = f(
+                layout.as_ptr(),
+                ptr::null_mut(),
+                (&mut renderer as *mut TextRendererObj).cast::<c_void>(),
+                item.x - ox,
+                item.y - oy,
+            );
+        }
     }
 
     /// Draw Grayscale premultiplied-alpha text into a `tiny-skia` RGBA buffer (`pixels_per_dip = 1.0`).

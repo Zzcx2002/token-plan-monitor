@@ -456,3 +456,26 @@ pub(super) fn create_tnum_typography(factory: &ComPtr) -> Result<ComPtr, String>
     }
     Ok(typo)
 }
+
+/// Return contiguous UTF-16 `(start, length)` ranges for code points `< 0x2100`
+/// (Latin, digits, punctuation, `·`, `…`) where UI spec v1.1 applies `tnum`.
+pub fn latin_tnum_ranges(text: &str) -> Vec<(u32, u32)> {
+    let mut ranges = Vec::new();
+    let mut utf16_pos = 0u32;
+    let mut run_start: Option<u32> = None;
+    for ch in text.chars() {
+        let len = ch.len_utf16() as u32;
+        if (ch as u32) < 0x2100 {
+            if run_start.is_none() {
+                run_start = Some(utf16_pos);
+            }
+        } else if let Some(start) = run_start.take() {
+            ranges.push((start, utf16_pos - start));
+        }
+        utf16_pos = utf16_pos.saturating_add(len);
+    }
+    if let Some(start) = run_start {
+        ranges.push((start, utf16_pos - start));
+    }
+    ranges
+}

@@ -143,6 +143,20 @@ impl SingleInstance {
         }
     }
 
+    /// Return the raw auto-reset Raise Event handle value (`usize`) for Win32 `MsgWaitForMultipleObjectsEx`.
+    pub fn raise_event_raw_handle(&self) -> Option<usize> {
+        #[cfg(windows)]
+        {
+            self.inner
+                .as_ref()
+                .and_then(crate::sys_win::instance::WinSingleInstance::raise_event_raw_handle)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
     /// Release the held handles immediately.
     pub fn release(&mut self) {
         #[cfg(windows)]

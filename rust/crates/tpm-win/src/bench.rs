@@ -48,12 +48,17 @@ impl SurfaceSlot {
 
     fn resize(&mut self, w: u32, h: u32) -> Result<(), String> {
         self.win.resize(w as i32, h as i32);
-        self.dib.resize(w, h)?;
-        if w > self.pm.width() || h > self.pm.height() {
-            let cw = align_up_64(w).max(self.pm.width());
-            let ch = align_up_64(h).max(self.pm.height());
-            self.pm = Pixmap::new(cw, ch).ok_or_else(|| "Pixmap resize failed".to_string())?;
+        let (cw, ch) = self.dib.capacity();
+        if w > cw || h > ch {
+            let gw = w.max(cw).saturating_add(127) & !127;
+            let gh = h.max(ch).saturating_add(127) & !127;
+            self.dib.resize(gw, gh)?;
+            if gw > self.pm.width() || gh > self.pm.height() {
+                self.pm = Pixmap::new(gw.max(self.pm.width()), gh.max(self.pm.height()))
+                    .ok_or_else(|| "Pixmap resize failed".to_string())?;
+            }
         }
+        self.dib.resize(w, h)?;
         self.active_w = w;
         self.active_h = h;
         Ok(())
@@ -127,10 +132,7 @@ pub fn run_render_bench() -> Result<(), String> {
     pump_messages();
 
     let dw = dwrite.as_ref();
-    // Pre-size main backing buffers once across the resize sweep range so steady-state warmup
-    // stabilizes all font/DWM/DIB allocations before drift measurement.
-    main.resize(540, 640)?;
-    main.resize(420, 600)?;
+    // Warm up steady-state frame rendering at initial size without pre-sizing across resize sweep.
     for i in 0..120usize {
         render_all(&mut main, &mut card, &mut island, dw, icons, i)?;
         if i.is_multiple_of(30) {
@@ -149,12 +151,19 @@ pub fn run_render_bench() -> Result<(), String> {
         steady_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Full live resize benchmark: keeps `SetWindowPos` inside the strict `resize_p95_lt_5ms` gate.
+    // Honest live resize sweep: starts small (320x200), grows to 640x720, shrinks back to 320x200.
+    // Keeps `SetWindowPos` inside the strict `resize_p95_lt_5ms` gate.
     let mut resize_ms = Vec::with_capacity(60);
     let mut resize_paint_ms = Vec::with_capacity(60);
     for i in 0..60usize {
-        let w = 380 + ((i * 7) % 160) as u32;
-        let h = 520 + ((i * 5) % 120) as u32;
+        let half = 30usize;
+        let t = if i < half {
+            i as f64 / (half - 1) as f64
+        } else {
+            (59 - i) as f64 / (half - 1) as f64
+        };
+        let w = (320.0 + (640.0 - 320.0) * t).round() as u32;
+        let h = (200.0 + (720.0 - 200.0) * t).round() as u32;
         let t0 = Instant::now();
         main.resize(w, h)?;
         let t_paint = Instant::now();

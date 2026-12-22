@@ -5,11 +5,19 @@
 //! DirectWrite / GDI / icon initialization.
 
 #[cfg(windows)]
+mod app;
+#[cfg(windows)]
 mod bench;
 #[cfg(windows)]
 mod bench_scenes;
 #[cfg(windows)]
 mod render;
+#[cfg(windows)]
+mod state;
+#[cfg(windows)]
+mod surfaces;
+#[cfg(windows)]
+mod telemetry;
 #[cfg(windows)]
 mod win32_sys;
 
@@ -55,8 +63,31 @@ fn main() -> ExitCode {
             }
         };
     }
-    println!("tpm-win M2-A renderer ready (pass --render-bench for 3-window benchmark)");
-    ExitCode::SUCCESS
+    #[cfg(windows)]
+    if args.iter().skip(1).any(|a| a == "--m2-telemetry") {
+        return match telemetry::run_m2_telemetry() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("m2-telemetry failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        ExitCode::SUCCESS
+    }
+    #[cfg(windows)]
+    {
+        let data_dir = data_directory();
+        match app::run_resident_app(&data_dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("tpm-win failed: {err}");
+                ExitCode::FAILURE
+            }
+        }
+    }
 }
 
 fn write_self_check_report(report_path: &Path, lines: &[String]) -> CoreResult<()> {

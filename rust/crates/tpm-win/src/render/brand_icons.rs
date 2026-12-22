@@ -165,11 +165,66 @@ const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
     },
 ];
 
+/// Explicit memory budget for `BrandIconPool::scaled_cache`.
+pub const SCALED_CACHE_MAX_BYTES: usize = 256 * 1024;
+/// Maximum icon dimension eligible for caching in `scaled_cache`.
+pub const SCALED_CACHE_MAX_DIM: u32 = 96;
+
+#[derive(Default)]
+struct ScaledCache {
+    entries: HashMap<(String, bool, u32), Pixmap>,
+    order: Vec<(String, bool, u32)>,
+    total_bytes: usize,
+}
+
+impl ScaledCache {
+    fn get(&self, key: &(String, bool, u32)) -> Option<&Pixmap> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: (String, bool, u32), pixmap: Pixmap) {
+        let bytes = pixmap.data().len();
+        if bytes > SCALED_CACHE_MAX_BYTES {
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.data().len());
+            self.order.retain(|k| k != &key);
+        }
+        while self.total_bytes.saturating_add(bytes) > SCALED_CACHE_MAX_BYTES
+            || self.entries.len() >= 128
+        {
+            if let Some(oldest) = self.order.first().cloned() {
+                self.order.remove(0);
+                if let Some(evicted) = self.entries.remove(&oldest) {
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted.data().len());
+                }
+            } else {
+                break;
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.order.push(key.clone());
+        self.entries.insert(key, pixmap);
+    }
+
+    #[cfg(test)]
+    fn byte_len(&self) -> usize {
+        self.total_bytes
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
 /// Decoded RGBA premultiplied `tiny_skia::Pixmap` pool (zero GDI handles).
 pub struct BrandIconPool {
     keys: Vec<&'static str>,
     pixmaps: Vec<Pixmap>,
-    scaled_cache: Mutex<HashMap<(String, bool, u32), Pixmap>>,
+    scaled_cache: Mutex<ScaledCache>,
 }
 
 static POOL: OnceLock<BrandIconPool> = OnceLock::new();
@@ -192,7 +247,21 @@ impl BrandIconPool {
         Self {
             keys,
             pixmaps,
-            scaled_cache: Mutex::new(HashMap::new()),
+            scaled_cache: Mutex::new(ScaledCache::default()),
+        }
+    }
+
+    /// Return current byte usage of the scaled icon cache (`<= 256 KB`).
+    #[cfg(test)]
+    pub fn scaled_cache_bytes(&self) -> usize {
+        self.scaled_cache.lock().map(|c| c.byte_len()).unwrap_or(0)
+    }
+
+    /// Release all cached scaled bitmaps (e.g. after theme change or memory trim).
+    #[allow(dead_code)]
+    pub fn clear_scaled_cache(&self) {
+        if let Ok(mut c) = self.scaled_cache.lock() {
+            c.clear();
         }
     }
 
@@ -242,92 +311,93 @@ impl BrandIconPool {
             quality: FilterQuality::Bilinear,
         };
         let target_px = (size.round() as u32).clamp(1, 256);
+        let cacheable = target_px <= SCALED_CACHE_MAX_DIM;
         let cache_key = (brand_id.to_string(), is_dark, target_px);
-        if let Ok(mut cache) = self.scaled_cache.lock() {
-            if let Some(cached) = cache.get(&cache_key) {
-                let blit_paint = PixmapPaint {
-                    opacity: 1.0,
-                    blend_mode: tiny_skia::BlendMode::SourceOver,
-                    quality: FilterQuality::Nearest,
-                };
-                dst.draw_pixmap(
-                    x.round() as i32,
-                    y.round() as i32,
-                    cached.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    None,
-                );
-                return true;
-            }
-            if let Some(mut rendered) = Pixmap::new(target_px, target_px) {
-                let mut rv = rendered.as_mut();
-                let sx = target_px as f32 / src.width() as f32;
-                let sy = target_px as f32 / src.height() as f32;
-                if brand_id == "openclaw" && is_dark {
-                    let s = target_px as f32;
-                    let pad = 0.5;
-                    let radius = (s * 0.28).round();
-                    fill_rounded_rect(
-                        &mut rv,
-                        pad,
-                        pad,
-                        s - pad * 2.0,
-                        s - pad * 2.0,
-                        radius,
-                        Color::from_rgba8(255, 255, 255, 36),
-                    );
-                    stroke_rounded_rect(
-                        &mut rv,
-                        pad,
-                        pad,
-                        s - pad * 2.0,
-                        s - pad * 2.0,
-                        radius,
-                        1.0,
-                        Color::from_rgba8(255, 255, 255, 46),
-                    );
-                    let inner = s * 0.80;
-                    let off = (s - inner) * 0.5;
-                    rv.draw_pixmap(
-                        0,
-                        0,
-                        src.as_ref(),
-                        &paint,
-                        Transform::from_scale(
-                            inner / src.width() as f32,
-                            inner / src.height() as f32,
-                        )
-                        .post_translate(off, off),
+        if cacheable {
+            if let Ok(mut cache) = self.scaled_cache.lock() {
+                if let Some(cached) = cache.get(&cache_key) {
+                    let blit_paint = PixmapPaint {
+                        opacity: 1.0,
+                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        quality: FilterQuality::Nearest,
+                    };
+                    dst.draw_pixmap(
+                        x.round() as i32,
+                        y.round() as i32,
+                        cached.as_ref(),
+                        &blit_paint,
+                        Transform::identity(),
                         None,
                     );
-                } else {
-                    rv.draw_pixmap(
-                        0,
-                        0,
-                        src.as_ref(),
-                        &paint,
-                        Transform::from_scale(sx, sy),
-                        None,
-                    );
+                    return true;
                 }
-                let blit_paint = PixmapPaint {
-                    opacity: 1.0,
-                    blend_mode: tiny_skia::BlendMode::SourceOver,
-                    quality: FilterQuality::Nearest,
-                };
-                dst.draw_pixmap(
-                    x.round() as i32,
-                    y.round() as i32,
-                    rendered.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    None,
-                );
-                if cache.len() < 128 {
+                if let Some(mut rendered) = Pixmap::new(target_px, target_px) {
+                    let mut rv = rendered.as_mut();
+                    let sx = target_px as f32 / src.width() as f32;
+                    let sy = target_px as f32 / src.height() as f32;
+                    if brand_id == "openclaw" && is_dark {
+                        let s = target_px as f32;
+                        let pad = 0.5;
+                        let radius = (s * 0.28).round();
+                        fill_rounded_rect(
+                            &mut rv,
+                            pad,
+                            pad,
+                            s - pad * 2.0,
+                            s - pad * 2.0,
+                            radius,
+                            Color::from_rgba8(255, 255, 255, 36),
+                        );
+                        stroke_rounded_rect(
+                            &mut rv,
+                            pad,
+                            pad,
+                            s - pad * 2.0,
+                            s - pad * 2.0,
+                            radius,
+                            1.0,
+                            Color::from_rgba8(255, 255, 255, 46),
+                        );
+                        let inner = s * 0.80;
+                        let off = (s - inner) * 0.5;
+                        rv.draw_pixmap(
+                            0,
+                            0,
+                            src.as_ref(),
+                            &paint,
+                            Transform::from_scale(
+                                inner / src.width() as f32,
+                                inner / src.height() as f32,
+                            )
+                            .post_translate(off, off),
+                            None,
+                        );
+                    } else {
+                        rv.draw_pixmap(
+                            0,
+                            0,
+                            src.as_ref(),
+                            &paint,
+                            Transform::from_scale(sx, sy),
+                            None,
+                        );
+                    }
+                    let blit_paint = PixmapPaint {
+                        opacity: 1.0,
+                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        quality: FilterQuality::Nearest,
+                    };
+                    dst.draw_pixmap(
+                        x.round() as i32,
+                        y.round() as i32,
+                        rendered.as_ref(),
+                        &blit_paint,
+                        Transform::identity(),
+                        None,
+                    );
                     cache.insert(cache_key, rendered);
+                    return true;
                 }
-                return true;
             }
         }
         let sx = size / src.width() as f32;
@@ -437,5 +507,24 @@ mod tests {
         // Corner region just inside the rounded badge radius should have non-zero alpha.
         let non_empty = pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0);
         assert!(non_empty);
+    }
+
+    #[test]
+    fn scaled_cache_enforces_256kb_and_96px_cap() {
+        let pool = BrandIconPool::decode_all();
+        let Some(mut pm) = Pixmap::new(160, 160) else {
+            return;
+        };
+        let mut view = pm.as_mut();
+        // >96px must never enter scaled_cache.
+        assert!(pool.draw_into(&mut view, "claude", false, 0.0, 0.0, 128.0));
+        assert_eq!(pool.scaled_cache_bytes(), 0);
+        // Flood with many 64px icons (16 KB each): must stay <= 256 KB.
+        for entry in EMBEDDED_ICONS {
+            assert!(pool.draw_into(&mut view, entry.key, false, 0.0, 0.0, 64.0));
+            assert!(pool.scaled_cache_bytes() <= SCALED_CACHE_MAX_BYTES);
+        }
+        assert!(pool.scaled_cache_bytes() > 0);
+        assert!(pool.scaled_cache_bytes() <= SCALED_CACHE_MAX_BYTES);
     }
 }
