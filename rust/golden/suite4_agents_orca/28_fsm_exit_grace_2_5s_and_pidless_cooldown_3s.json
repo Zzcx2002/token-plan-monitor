@@ -1,0 +1,127 @@
+{
+  "op": "merge_agent_signals",
+  "input": {
+    "completed_dwell_seconds": 8.0,
+    "exit_grace_seconds": 2.5,
+    "ticks": [
+      {
+        "now": "2026-12-22T10:00:00Z",
+        "hooks": [
+          {
+            "agent_id": "claude_code",
+            "label": "claude_code",
+            "phase": "running",
+            "source": "hook",
+            "session_key": "hook:claude_code:s2",
+            "detail": "思考中",
+            "started_at": "2026-12-22T09:59:55Z",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:02Z",
+        "hooks": []
+      },
+      {
+        "now": "2026-12-22T10:00:03Z",
+        "hooks": [
+          {
+            "agent_id": "claude_code",
+            "label": "claude_code",
+            "phase": "completed",
+            "source": "hook",
+            "session_key": "hook:claude_code:s2",
+            "detail": "回合已完成",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:03Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ],
+        "processes": [
+          {
+            "agent_id": "claude_code",
+            "label": "claude_code",
+            "phase": "running",
+            "source": "process_active",
+            "session_key": "proc:claude_code:900",
+            "detail": "进程活跃",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:03Z",
+            "pid": 900,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:07Z",
+        "hooks": [
+          {
+            "agent_id": "claude_code",
+            "label": "claude_code",
+            "phase": "completed",
+            "source": "hook",
+            "session_key": "hook:claude_code:s2",
+            "detail": "回合已完成",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:03Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ],
+        "processes": [
+          {
+            "agent_id": "claude_code",
+            "label": "claude_code",
+            "phase": "running",
+            "source": "process_active",
+            "session_key": "proc:claude_code:900",
+            "detail": "进程活跃",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:07Z",
+            "pid": 900,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      }
+    ]
+  }
+}

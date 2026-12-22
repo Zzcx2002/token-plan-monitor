@@ -1,0 +1,89 @@
+{
+  "op": "process_tracker",
+  "input": {
+    "prefs": {
+      "enabled_agents": [
+        "claude_code",
+        "cursor"
+      ]
+    },
+    "ticks": [
+      {
+        "now": "2026-12-22T10:00:00Z",
+        "samples": [
+          {
+            "pid": 100,
+            "ppid": 1,
+            "cpu_percent": 4.5,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 101,
+            "ppid": 1,
+            "cpu_percent": 8.0,
+            "comm": "Cursor.exe",
+            "args": "Cursor.exe"
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:01Z",
+        "samples": [
+          {
+            "pid": 100,
+            "ppid": 1,
+            "cpu_percent": 4.5,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 101,
+            "ppid": 1,
+            "cpu_percent": 8.0,
+            "comm": "Cursor.exe",
+            "args": "Cursor.exe"
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:02Z",
+        "samples": [
+          {
+            "pid": 100,
+            "ppid": 1,
+            "cpu_percent": 4.5,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 101,
+            "ppid": 1,
+            "cpu_percent": 15.0,
+            "comm": "Cursor.exe",
+            "args": "Cursor.exe"
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:03Z",
+        "samples": [
+          {
+            "pid": 100,
+            "ppid": 1,
+            "cpu_percent": 4.5,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 101,
+            "ppid": 1,
+            "cpu_percent": 15.0,
+            "comm": "Cursor.exe",
+            "args": "Cursor.exe"
+          }
+        ]
+      }
+    ]
+  }
+}

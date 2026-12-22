@@ -1,0 +1,64 @@
+{
+  "op": "process_tracker",
+  "input": {
+    "prefs": {
+      "enabled_agents": [
+        "claude_code"
+      ]
+    },
+    "ticks": [
+      {
+        "now": "2026-12-22T10:00:00Z",
+        "samples": [
+          {
+            "pid": 200,
+            "ppid": 1,
+            "cpu_percent": 1.0,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 201,
+            "ppid": 200,
+            "cpu_percent": 2.0,
+            "comm": "cargo.exe",
+            "args": "cargo test"
+          },
+          {
+            "pid": 202,
+            "ppid": 201,
+            "cpu_percent": 3.0,
+            "comm": "rustc.exe",
+            "args": "rustc"
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:01Z",
+        "samples": [
+          {
+            "pid": 200,
+            "ppid": 1,
+            "cpu_percent": 1.0,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 201,
+            "ppid": 200,
+            "cpu_percent": 2.0,
+            "comm": "cargo.exe",
+            "args": "cargo test"
+          },
+          {
+            "pid": 202,
+            "ppid": 201,
+            "cpu_percent": 3.0,
+            "comm": "rustc.exe",
+            "args": "rustc"
+          }
+        ]
+      }
+    ]
+  }
+}

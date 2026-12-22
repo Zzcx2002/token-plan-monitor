@@ -1,0 +1,45 @@
+{
+  "op": "match_process",
+  "input": {
+    "enabled_agents": [
+      "claude_code"
+    ],
+    "custom_agents": [
+      {
+        "agent_id": "custom:acme-bot",
+        "label": "Acme Bot",
+        "pattern": "acmebot"
+      }
+    ],
+    "samples": [
+      {
+        "pid": 60,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "acmebot.exe",
+        "args": "acmebot"
+      },
+      {
+        "pid": 61,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "acmebot-worker.exe",
+        "args": "acmebot-worker"
+      },
+      {
+        "pid": 62,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "node.exe",
+        "args": "node /opt/tools/acmebot.js"
+      },
+      {
+        "pid": 63,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "codex.exe",
+        "args": "codex"
+      }
+    ]
+  }
+}

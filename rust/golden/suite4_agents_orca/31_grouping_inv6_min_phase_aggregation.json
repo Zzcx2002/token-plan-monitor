@@ -1,0 +1,66 @@
+{
+  "op": "grouping",
+  "input": {
+    "now": "2026-12-22T10:02:05Z",
+    "elapsed_started_at": "2026-12-22T10:00:41Z",
+    "sessions": [
+      {
+        "agent_id": "claude_code",
+        "label": "Claude Code",
+        "phase": "waiting",
+        "source": "orca_session",
+        "session_key": "orca:claude_code:p1",
+        "detail": "等待子任务",
+        "started_at": null,
+        "updated_at": "2026-12-22T10:02:00Z",
+        "pid": null,
+        "is_subagent": false,
+        "parent_session_id": null,
+        "subagent_id": null,
+        "subagent_type": "",
+        "host_app": "orca",
+        "workspace_label": "diatom",
+        "orca_session_id": "o-p1",
+        "parent_orca_session_id": null
+      },
+      {
+        "agent_id": "codex",
+        "label": "Codex",
+        "phase": "waiting_approval",
+        "source": "orca_session",
+        "session_key": "orca:codex:c1",
+        "detail": "等待审批 · git push",
+        "started_at": "2026-12-22T10:01:00Z",
+        "updated_at": "2026-12-22T10:02:05Z",
+        "pid": null,
+        "is_subagent": true,
+        "parent_session_id": "o-p1",
+        "subagent_id": "c1",
+        "subagent_type": "Verifier",
+        "host_app": "orca",
+        "workspace_label": "diatom",
+        "orca_session_id": "o-c1",
+        "parent_orca_session_id": "o-p1"
+      },
+      {
+        "agent_id": "hermes",
+        "label": "Hermes",
+        "phase": "running",
+        "source": "orca_session",
+        "session_key": "orca:hermes:c2",
+        "detail": "执行 rg",
+        "started_at": "2026-12-22T10:01:10Z",
+        "updated_at": "2026-12-22T10:02:05Z",
+        "pid": null,
+        "is_subagent": true,
+        "parent_session_id": "o-p1",
+        "subagent_id": "c2",
+        "subagent_type": "",
+        "host_app": "orca",
+        "workspace_label": "diatom",
+        "orca_session_id": "o-c2",
+        "parent_orca_session_id": "o-p1"
+      }
+    ]
+  }
+}

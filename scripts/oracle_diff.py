@@ -1703,6 +1703,575 @@ def _py_suite6(fixture: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Suite 4: 14 Agents, Orca Read-Only SQLite/Fusion, FSM, Grouping, Notices
+# ---------------------------------------------------------------------------
+
+
+def _s4_dt_to_iso_z(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    utc = dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    if utc.microsecond == 0:
+        return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
+
+
+def _s4_parse_opt_dt(raw: Any) -> datetime | None:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    return _parse_iso_utc(str(raw))
+
+
+def _s4_parse_session(raw: dict[str, Any]) -> Any:
+    from token_plan_monitor.agent.models import AgentSession
+
+    upd = _s4_parse_opt_dt(raw.get("updated_at")) or datetime.fromtimestamp(0, tz=UTC)
+    return AgentSession(
+        agent_id=str(raw.get("agent_id", "")),
+        label=str(raw.get("label", "")),
+        phase=str(raw.get("phase", "")),
+        source=str(raw.get("source", "")),
+        session_key=str(raw.get("session_key", "")),
+        detail=str(raw.get("detail", "")),
+        started_at=_s4_parse_opt_dt(raw.get("started_at")),
+        updated_at=upd,
+        pid=int(raw["pid"]) if raw.get("pid") is not None else None,
+        is_subagent=bool(raw.get("is_subagent", False)),
+        parent_session_id=raw.get("parent_session_id") or None,
+        subagent_id=raw.get("subagent_id") or None,
+        subagent_type=str(raw.get("subagent_type", "")),
+        host_app=str(raw.get("host_app", "")),
+        workspace_label=str(raw.get("workspace_label", "")),
+        orca_session_id=raw.get("orca_session_id") or None,
+        parent_orca_session_id=raw.get("parent_orca_session_id") or None,
+    )
+
+
+def _s4_session_to_json(s: Any) -> dict[str, Any]:
+    return {
+        "agent_id": s.agent_id,
+        "label": s.label,
+        "phase": s.phase,
+        "source": s.source,
+        "session_key": s.session_key,
+        "detail": s.detail,
+        "started_at": _s4_dt_to_iso_z(s.started_at),
+        "updated_at": _s4_dt_to_iso_z(s.updated_at),
+        "pid": s.pid,
+        "is_subagent": s.is_subagent,
+        "parent_session_id": s.parent_session_id,
+        "subagent_id": s.subagent_id,
+        "subagent_type": s.subagent_type,
+        "host_app": s.host_app,
+        "workspace_label": s.workspace_label,
+        "orca_session_id": s.orca_session_id,
+        "parent_orca_session_id": s.parent_orca_session_id,
+    }
+
+
+def _py_suite4(fixture: dict[str, Any]) -> dict[str, Any]:
+    import sqlite3
+    import uuid
+
+    from token_plan_monitor.agent.activity import merge_agent_signals
+    from token_plan_monitor.agent.detector import ProcessActivityTracker, match_process
+    from token_plan_monitor.agent.grouping import (
+        format_elapsed,
+        group_agent_sessions,
+        session_status_text,
+        subagent_display_role,
+        visible_hud_sessions,
+    )
+    from token_plan_monitor.agent.models import (
+        AGENT_CATALOG,
+        AGENT_CATALOG_BY_ID,
+        AGENT_CATALOG_VERSION,
+        DEFAULT_ENABLED_AGENTS,
+        V2_AUTO_ENABLED_AGENTS,
+        AgentActivitySnapshot,
+        AgentPreferences,
+        CustomAgentSpec,
+        agent_brand_icon_id,
+        agent_display_label,
+        agent_sf_symbol,
+        format_custom_patterns,
+        parse_custom_patterns,
+    )
+    from token_plan_monitor.agent.notifications import evaluate_agent_notifications, id_matches
+    from token_plan_monitor.agent.orca_fusion import (
+        merge_orca_sessions,
+        resolve_authoritative_orca_parent,
+    )
+    from token_plan_monitor.core.agent_prefs import migrate_agent_preferences_dict
+    from token_plan_monitor.core.orca_discovery import OrcaDiscoveryCache
+    from token_plan_monitor.core.orca_orchestration import OrcaOrchestrationCache
+    from token_plan_monitor.core.orca_sqlite import extract_lease_meta
+    from token_plan_monitor.core.process_utils import ProcessSample
+
+    op = fixture["op"]
+    inp = fixture.get("input") or {}
+
+    if op == "catalog_info":
+        entries = [
+            {
+                "agent_id": e.agent_id,
+                "label": e.label,
+                "short_label": e.short_label,
+                "sf_symbol": e.sf_symbol,
+                "default_enabled": e.default_enabled,
+                "supports_claude_hook": e.supports_claude_hook,
+                "process_names": list(e.process_names),
+                "arg_markers": list(e.arg_markers),
+                "cpu_active_threshold": e.cpu_active_threshold,
+                "is_ide_host": e.is_ide_host,
+                "brand_icon": e.brand_icon,
+            }
+            for e in AGENT_CATALOG
+        ]
+        lookup_id = str(inp.get("lookup_id") or "")
+        custom_raw = str(inp.get("custom_patterns") or "")
+        try:
+            specs = parse_custom_patterns(custom_raw)
+            custom_json: dict[str, Any] = {
+                "ok": True,
+                "formatted": format_custom_patterns(specs),
+                "specs": [s.to_dict() for s in specs],
+            }
+        except ValueError:
+            custom_json = {"ok": False}
+        raw_prefs = inp.get("prefs_raw")
+        if isinstance(raw_prefs, dict):
+            migrated_dict, migrated = migrate_agent_preferences_dict(raw_prefs)
+            enabled_agents = list(AgentPreferences.from_dict(migrated_dict).enabled_agents)
+        else:
+            migrated = False
+            enabled_agents = list(AgentPreferences().enabled_agents)
+        return {
+            "catalog_version": AGENT_CATALOG_VERSION,
+            "count": len(AGENT_CATALOG),
+            "default_enabled_agents": list(DEFAULT_ENABLED_AGENTS),
+            "v2_auto_enabled_agents": list(V2_AUTO_ENABLED_AGENTS),
+            "entries": entries,
+            "lookup": None
+            if not lookup_id
+            else {
+                "display_label": agent_display_label(lookup_id, short=False),
+                "short_label": agent_display_label(lookup_id, short=True),
+                "sf_symbol": agent_sf_symbol(lookup_id),
+                "brand_icon": agent_brand_icon_id(lookup_id),
+            },
+            "custom": custom_json,
+            "migrated": migrated,
+            "enabled_agents": enabled_agents,
+        }
+
+    if op == "match_process":
+        enabled_ids = inp.get("enabled_agents")
+        if enabled_ids is None:
+            enabled_entries = list(AGENT_CATALOG)
+        else:
+            enabled_entries = [AGENT_CATALOG_BY_ID[a] for a in enabled_ids if a in AGENT_CATALOG_BY_ID]
+        custom_specs = [
+            s
+            for item in (inp.get("custom_agents") or [])
+            if (s := CustomAgentSpec.from_dict(item)) is not None
+        ]
+        results = []
+        for raw in inp.get("samples") or []:
+            sample = ProcessSample(
+                pid=int(raw["pid"]),
+                ppid=int(raw["ppid"]),
+                cpu_percent=float(raw["cpu_percent"]),
+                comm=str(raw["comm"]),
+                args=str(raw.get("args", "")),
+            )
+            matched = match_process(sample, enabled_entries, custom_specs)
+            if matched is None:
+                results.append({"pid": sample.pid, "matched": False})
+            else:
+                aid, label, thresh, is_ide = matched
+                results.append(
+                    {
+                        "pid": sample.pid,
+                        "matched": True,
+                        "agent_id": aid,
+                        "label": label,
+                        "cpu_threshold": thresh,
+                        "is_ide_host": is_ide,
+                    }
+                )
+        return {"results": results}
+
+    if op == "process_tracker":
+        raw_prefs = inp.get("prefs")
+        if isinstance(raw_prefs, dict):
+            migrated_dict, _ = migrate_agent_preferences_dict(raw_prefs)
+            prefs = AgentPreferences.from_dict(migrated_dict)
+        else:
+            prefs = AgentPreferences()
+        tracker = ProcessActivityTracker()
+        out_ticks = []
+        for tick in inp["ticks"]:
+            now = _parse_iso_utc(tick["now"])
+            samples = [
+                ProcessSample(
+                    pid=int(raw["pid"]),
+                    ppid=int(raw["ppid"]),
+                    cpu_percent=float(raw["cpu_percent"]),
+                    comm=str(raw["comm"]),
+                    args=str(raw.get("args", "")),
+                )
+                for raw in (tick.get("samples") or [])
+            ]
+            sessions, _ = tracker.evaluate(samples, prefs, now)
+            sessions.sort(key=lambda s: s.session_key)
+            out_ticks.append({"sessions": [_s4_session_to_json(s) for s in sessions]})
+        return {"ticks": out_ticks}
+
+    if op == "extract_lease_meta":
+        claim, live, pid, slept = extract_lease_meta(inp)
+        return {
+            "claim_status": claim,
+            "lease_live": live,
+            "owner_pid": pid,
+            "slept_at_ms": slept,
+        }
+
+    if op == "orca_sqlite_discovery":
+        now_utc = _parse_iso_utc(inp["now"])
+        unicode_path = bool(inp.get("unicode_path", False))
+        folder = (
+            f"tpm-orca-中文测试-{uuid.uuid4().hex}"
+            if unicode_path
+            else f"tpm-orca-oracle-{uuid.uuid4().hex}"
+        )
+        tmpdir = Path(tempfile.gettempdir()) / folder
+        tmpdir.mkdir(parents=True, exist_ok=True)
+        try:
+            domain_db = tmpdir / "agent-session-domain.db"
+            conn = sqlite3.connect(str(domain_db))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT);
+                    CREATE TABLE journal_items (
+                        session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER,
+                        turn_completed_at TEXT, payload_json TEXT, hidden INTEGER NOT NULL DEFAULT 0,
+                        subagent_row TEXT, subagent_group_key TEXT, producer_parent_ref TEXT, producer_agent_id TEXT
+                    );
+                    CREATE TABLE journal_item_subagent_names (
+                        session_id TEXT, subagent_id TEXT, hidden INTEGER NOT NULL DEFAULT 0
+                    );
+                    """
+                )
+                for row in inp.get("domain_sessions") or []:
+                    conn.execute(
+                        "INSERT INTO agent_session_records VALUES (?, ?, ?)",
+                        (
+                            row.get("session_id", ""),
+                            row.get("adopted_native_id"),
+                            json.dumps(row.get("record"), ensure_ascii=False),
+                        ),
+                    )
+                for row in inp.get("journal_items") or []:
+                    conn.execute(
+                        "INSERT INTO journal_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            row.get("session_id", ""),
+                            row.get("kind", ""),
+                            row.get("lifecycle_state", ""),
+                            int(row.get("ordinal", 0)),
+                            row.get("turn_completed_at"),
+                            json.dumps(row.get("payload") or {}, ensure_ascii=False),
+                            int(row.get("hidden", 0)),
+                            row.get("subagent_row"),
+                            row.get("subagent_group_key"),
+                            row.get("producer_parent_ref"),
+                            row.get("producer_agent_id"),
+                        ),
+                    )
+                for row in inp.get("subagent_names") or []:
+                    conn.execute(
+                        "INSERT INTO journal_item_subagent_names VALUES (?, ?, ?)",
+                        (row.get("session_id", ""), row.get("subagent_id", ""), int(row.get("hidden", 0))),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            dispatches = inp.get("dispatches") or []
+            if dispatches:
+                orch_db = tmpdir / "orchestration.db"
+                conn = sqlite3.connect(str(orch_db))
+                try:
+                    conn.executescript(
+                        """
+                        CREATE TABLE dispatch_contexts (
+                            id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, assignee_orca_session_id TEXT,
+                            creator_orca_session_id TEXT, creator_dispatch_id TEXT, status TEXT, depth INTEGER,
+                            dispatched_at TEXT, completed_at TEXT, last_heartbeat_at TEXT
+                        );
+                        CREATE TABLE worker_dispatches (dispatch_id TEXT PRIMARY KEY, state TEXT, stage TEXT, worktree_id TEXT, start_options TEXT);
+                        CREATE TABLE worker_presence (dispatch_id TEXT PRIMARY KEY, presence TEXT);
+                        """
+                    )
+                    for d in dispatches:
+                        conn.execute(
+                            "INSERT INTO dispatch_contexts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                d.get("id", ""),
+                                d.get("run_id", ""),
+                                d.get("task_id", ""),
+                                d.get("assignee", ""),
+                                d.get("creator", ""),
+                                d.get("creator_dispatch_id", ""),
+                                d.get("status", ""),
+                                int(d.get("depth", 0)),
+                                d.get("dispatched_at"),
+                                d.get("completed_at"),
+                                d.get("last_heartbeat_at"),
+                            ),
+                        )
+                        if "start_options" in d and d["start_options"] is not None:
+                            conn.execute(
+                                "INSERT INTO worker_dispatches VALUES (?, ?, ?, ?, ?)",
+                                (
+                                    d.get("id", ""),
+                                    d.get("worker_state", ""),
+                                    d.get("worker_stage", ""),
+                                    d.get("worktree_id", ""),
+                                    json.dumps(d["start_options"], ensure_ascii=False),
+                                ),
+                            )
+                        if d.get("presence") is not None:
+                            conn.execute(
+                                "INSERT INTO worker_presence VALUES (?, ?)",
+                                (d.get("id", ""), d["presence"]),
+                            )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+            lookback = float(inp.get("lookback_seconds", 180.0))
+            comp_ttl = float(inp.get("completed_ttl_seconds", 15.0))
+            disc = OrcaDiscoveryCache(user_data_dir=tmpdir, min_refresh_cooldown_seconds=0.0)
+            acts = disc.poll_live_activities(
+                now_utc, lookback_seconds=lookback, completed_ttl_seconds=comp_ttl
+            )
+            acts.sort(key=lambda a: a.orca_session_id)
+            orch_cache = OrcaOrchestrationCache(
+                user_data_dir=tmpdir, min_refresh_cooldown_seconds=0.0
+            )
+            orch = orch_cache.snapshot(now_utc=now_utc)
+            _, index = disc.refresh_index()
+            resolutions = []
+            for q in inp.get("resolve_parents") or []:
+                o_sid, p_orca, p_nat, role = resolve_authoritative_orca_parent(
+                    orca_session_id=q.get("orca_session_id"),
+                    agent_id=str(q.get("agent_id", "")),
+                    native_session_id=str(q.get("native_session_id", "")),
+                    orca_index=index,
+                    orchestration=orch,
+                )
+                resolutions.append(
+                    {
+                        "orca_session_id": o_sid,
+                        "parent_orca_session_id": p_orca,
+                        "parent_native_session_id": p_nat,
+                        "role_hint": role,
+                    }
+                )
+            side_effects = [
+                name
+                for name in (
+                    "agent-session-domain.db-wal",
+                    "agent-session-domain.db-shm",
+                    "orchestration.db-wal",
+                    "orchestration.db-shm",
+                )
+                if (tmpdir / name).exists()
+            ]
+            return {
+                "activities": [
+                    {
+                        "orca_session_id": a.orca_session_id,
+                        "agent_id": a.agent_id,
+                        "native_session_id": a.native_session_id,
+                        "phase": a.phase,
+                        "detail": a.detail,
+                        "workspace_label": a.workspace_label,
+                        "owner_pid": a.owner_pid,
+                        "parent_orca_session_id": a.parent_orca_session_id,
+                        "subagent_group_key": a.subagent_group_key,
+                    }
+                    for a in acts
+                ],
+                "parent_resolutions": resolutions,
+                "wal_shm_side_effects": side_effects,
+            }
+        finally:
+            import shutil
+
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    if op == "orca_fusion":
+        merged = {s.session_key: s for s in (_s4_parse_session(x) for x in (inp.get("merged") or []))}
+        prev_by_key = {s.session_key: s for s in (_s4_parse_session(x) for x in (inp.get("prev") or []))}
+        orca_sessions = [_s4_parse_session(x) for x in (inp.get("orca_sessions") or [])]
+        merge_orca_sessions(orca_sessions, prev_by_key, merged)
+        return {"merged": [_s4_session_to_json(merged[k]) for k in sorted(merged)]}
+
+    if op == "merge_agent_signals":
+        raw_prefs = inp.get("prefs")
+        if isinstance(raw_prefs, dict):
+            migrated_dict, _ = migrate_agent_preferences_dict(raw_prefs)
+            prefs = AgentPreferences.from_dict(migrated_dict)
+        else:
+            prefs = AgentPreferences()
+        dwell = float(inp.get("completed_dwell_seconds", 8.0))
+        grace = float(inp.get("exit_grace_seconds", 2.5))
+        prev = None
+        out_ticks = []
+        for tick in inp["ticks"]:
+            now = _parse_iso_utc(tick["now"])
+            hooks = [_s4_parse_session(x) for x in (tick.get("hooks") or [])]
+            procs = [_s4_parse_session(x) for x in (tick.get("processes") or [])]
+            logs = [_s4_parse_session(x) for x in (tick.get("logs") or [])]
+            snap = merge_agent_signals(
+                hooks,
+                procs,
+                prefs,
+                prev,
+                now,
+                log_sessions=logs,
+                completed_dwell_seconds=dwell,
+                exit_grace_seconds=grace,
+            )
+            out_ticks.append(
+                {
+                    "has_live_activity": snap.has_live_activity,
+                    "primary_phase": snap.primary_phase,
+                    "tray_activity": snap.tray_activity,
+                    "sessions": [_s4_session_to_json(s) for s in snap.sessions],
+                }
+            )
+            prev = snap
+        return {"ticks": out_ticks}
+
+    if op == "grouping":
+        sessions = tuple(_s4_parse_session(x) for x in (inp.get("sessions") or []))
+        include_idle = bool(inp.get("include_idle", False))
+        compact = bool(inp.get("compact", False))
+        now_opt = _s4_parse_opt_dt(inp.get("now"))
+        snap = AgentActivitySnapshot(sessions=sessions, observed_at=now_opt)
+        visible = visible_hud_sessions(snap, include_idle=include_idle)
+        groups = group_agent_sessions(snap, include_idle=include_idle)
+        elapsed_out = (
+            format_elapsed(_s4_parse_opt_dt(inp["elapsed_started_at"]), now=now_opt)
+            if ("elapsed_started_at" in inp and now_opt is not None)
+            else ""
+        )
+        return {
+            "visible_keys": [s.session_key for s in visible],
+            "elapsed": elapsed_out,
+            "groups": [
+                {
+                    "group_key": g.group_key,
+                    "agent_id": g.agent_id,
+                    "effective_phase": g.effective_phase,
+                    "display_phase_expanded": g.display_phase(collapsed=False),
+                    "display_phase_collapsed": g.display_phase(collapsed=True),
+                    "has_waiting_subagent": g.has_waiting_subagent,
+                    "parent_title": g.parent_title(short=False),
+                    "parent_title_short": g.parent_title(short=True),
+                    "conversation_id": g.conversation_id,
+                    "conversation_tag": g.conversation_tag,
+                    "parent_waiting_subagents": g.parent_waiting_subagents,
+                    "host_app": g.host_app,
+                    "workspace_label": g.workspace_label,
+                    "parent_status": None
+                    if g.parent is None
+                    else session_status_text(
+                        g.parent, compact=compact, waiting_for_subagents=g.parent_waiting_subagents
+                    ),
+                    "subagents": [
+                        {
+                            "session_key": sub.session_key,
+                            "phase": sub.phase,
+                            "role": subagent_display_role(sub),
+                            "status": session_status_text(sub, compact=compact, waiting_for_subagents=False),
+                        }
+                        for sub in g.subagents
+                    ],
+                }
+                for g in groups
+            ],
+        }
+
+    if op == "notifications":
+        raw_prefs = inp.get("prefs")
+        if isinstance(raw_prefs, dict):
+            migrated_dict, _ = migrate_agent_preferences_dict(raw_prefs)
+            prefs = AgentPreferences.from_dict(migrated_dict)
+        else:
+            prefs = AgentPreferences()
+        id_checks = [id_matches(str(a), str(b)) for a, b in (inp.get("id_pairs") or [])]
+        prev = None
+        cooldowns: dict[tuple[str, ...], datetime] = {}
+        out_ticks = []
+        for tick in inp.get("ticks") or []:
+            now = _parse_iso_utc(tick["now"])
+            cur = AgentActivitySnapshot(
+                sessions=tuple(_s4_parse_session(x) for x in (tick.get("sessions") or [])),
+                observed_at=now,
+            )
+            events, next_cd = evaluate_agent_notifications(prev, cur, prefs, cooldowns, now)
+            out_ticks.append(
+                {
+                    "events": [
+                        {
+                            "category": e.category,
+                            "agent_id": e.agent_id,
+                            "label": e.label,
+                            "session_key": e.session_key,
+                            "detail": e.detail,
+                            "is_subagent": e.is_subagent,
+                            "subagent_type": e.subagent_type,
+                            "host_app": e.host_app,
+                            "workspace_label": e.workspace_label,
+                        }
+                        for e in events
+                    ],
+                    "cooldown_count": len(next_cd),
+                }
+            )
+            cooldowns = next_cd
+            prev = cur
+        return {"id_checks": id_checks, "ticks": out_ticks}
+
+    if op == "snapshot_props":
+        sessions = tuple(_s4_parse_session(x) for x in (inp.get("sessions") or []))
+        snap = AgentActivitySnapshot(
+            sessions=sessions, observed_at=_s4_parse_opt_dt(inp.get("observed_at"))
+        )
+        return {
+            "has_live_activity": snap.has_live_activity,
+            "primary_phase": snap.primary_phase,
+            "tray_activity": snap.tray_activity,
+            "main_count": len(snap.main_sessions),
+            "subagent_count": len(snap.subagent_sessions),
+            "active_count": len(snap.active_sessions),
+            "waiting_count": len(snap.waiting_sessions),
+            "running_count": len(snap.running_sessions),
+            "standby_count": len(snap.standby_sessions),
+            "idle_count": len(snap.idle_sessions),
+            "structural_key": [list(t) for t in snap.structural_key()],
+        }
+
+    raise ValueError(f"Unsupported suite4 op: {op}")
+
+
+# ---------------------------------------------------------------------------
 # Suite Registry & Exact Diff Engine
 # ---------------------------------------------------------------------------
 
@@ -1710,6 +2279,7 @@ SUITES: dict[str, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     "suite1_providers": ("suite1-provider", _py_suite1),
     "suite2_metered_readers": ("suite2-metered-readers", _py_suite2),
     "suite3_reconciler_stats": ("suite3-reconciler-stats", _py_suite3),
+    "suite4_agents_orca": ("suite4-agents-orca", _py_suite4),
     "suite5_hookup": ("suite5-hookup", _py_suite5),
     "suite6_proxy": ("suite6-proxy", _py_suite6),
 }

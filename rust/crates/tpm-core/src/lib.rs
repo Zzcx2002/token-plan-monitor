@@ -4,6 +4,7 @@
 //! All business modules enforce `#![forbid(unsafe_code)]`; Win32 FFI is strictly
 //! isolated inside [`sys_win`].
 
+pub mod agent;
 pub mod atomic_io;
 pub mod decimal;
 pub mod error;

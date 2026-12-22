@@ -1,0 +1,174 @@
+{
+  "op": "notifications",
+  "input": {
+    "prefs": {
+      "notify_on_complete": true,
+      "notify_on_approval": true,
+      "notify_cooldown_seconds": 30
+    },
+    "id_pairs": [
+      [
+        "abcd1234",
+        "abcd1234-5678-90ef"
+      ],
+      [
+        "short1",
+        "short123"
+      ],
+      [
+        "abcdef123456",
+        "abcdef123456xyz"
+      ],
+      [
+        "abcd1234",
+        "abcd1234z"
+      ]
+    ],
+    "ticks": [
+      {
+        "now": "2026-12-22T10:00:00Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "label": "Claude Code",
+            "phase": "waiting_approval",
+            "source": "hook",
+            "session_key": "hook:claude_code:abcd1234-5678",
+            "detail": "等待审批",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:00Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:10Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "label": "Claude Code",
+            "phase": "waiting_approval",
+            "source": "hook",
+            "session_key": "hook:claude_code:abcd1234-5678",
+            "detail": "等待审批",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:10Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:15Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "label": "Claude Code",
+            "phase": "completed",
+            "source": "hook",
+            "session_key": "hook:claude_code:abcd1234-5678",
+            "detail": "已完成",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:15Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:20Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "label": "Claude Code",
+            "phase": "running",
+            "source": "hook",
+            "session_key": "hook:claude_code:abcd1234",
+            "detail": "",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:20Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:25Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "label": "Claude Code",
+            "phase": "completed",
+            "source": "hook",
+            "session_key": "hook:claude_code:abcd1234",
+            "detail": "已完成",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:25Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:50Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "label": "Claude Code",
+            "phase": "completed",
+            "source": "hook",
+            "session_key": "hook:claude_code:abcd1234",
+            "detail": "已完成",
+            "started_at": null,
+            "updated_at": "2026-12-22T10:00:50Z",
+            "pid": null,
+            "is_subagent": false,
+            "parent_session_id": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "host_app": "",
+            "workspace_label": "",
+            "orca_session_id": null,
+            "parent_orca_session_id": null
+          }
+        ]
+      }
+    ]
+  }
+}

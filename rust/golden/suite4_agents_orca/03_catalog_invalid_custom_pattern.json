@@ -1,0 +1,14 @@
+{
+  "op": "catalog_info",
+  "input": {
+    "lookup_id": "qwen_code",
+    "custom_patterns": "bad$pattern!",
+    "prefs_raw": {
+      "enabled_agents": [
+        "claude_code",
+        "codex",
+        "antigravity"
+      ]
+    }
+  }
+}

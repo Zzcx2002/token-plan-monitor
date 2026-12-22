@@ -1,0 +1,47 @@
+{
+  "op": "grouping",
+  "input": {
+    "now": "2026-12-22T10:00:00Z",
+    "include_idle": true,
+    "sessions": [
+      {
+        "agent_id": "claude_code",
+        "label": "Claude Code",
+        "phase": "waiting",
+        "source": "hook",
+        "session_key": "hook:claude_code:w1",
+        "detail": "等待输入",
+        "started_at": null,
+        "updated_at": "2026-12-22T10:00:00Z",
+        "pid": null,
+        "is_subagent": false,
+        "parent_session_id": null,
+        "subagent_id": null,
+        "subagent_type": "",
+        "host_app": "",
+        "workspace_label": "",
+        "orca_session_id": null,
+        "parent_orca_session_id": null
+      },
+      {
+        "agent_id": "codex",
+        "label": "Codex",
+        "phase": "idle",
+        "source": "process",
+        "session_key": "proc:codex:1",
+        "detail": "进程待机",
+        "started_at": null,
+        "updated_at": "2026-12-22T09:59:00Z",
+        "pid": null,
+        "is_subagent": false,
+        "parent_session_id": null,
+        "subagent_id": null,
+        "subagent_type": "",
+        "host_app": "",
+        "workspace_label": "",
+        "orca_session_id": null,
+        "parent_orca_session_id": null
+      }
+    ]
+  }
+}

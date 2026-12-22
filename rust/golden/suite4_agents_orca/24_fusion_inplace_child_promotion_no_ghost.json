@@ -1,0 +1,47 @@
+{
+  "op": "orca_fusion",
+  "input": {
+    "merged": [
+      {
+        "agent_id": "codex",
+        "label": "codex",
+        "phase": "running",
+        "source": "session_log",
+        "session_key": "log:codex:worker-1234",
+        "detail": "",
+        "started_at": "2026-12-22T09:59:50Z",
+        "updated_at": "2026-12-22T09:59:58Z",
+        "pid": null,
+        "is_subagent": false,
+        "parent_session_id": null,
+        "subagent_id": null,
+        "subagent_type": "",
+        "host_app": "",
+        "workspace_label": "",
+        "orca_session_id": null,
+        "parent_orca_session_id": null
+      }
+    ],
+    "orca_sessions": [
+      {
+        "agent_id": "codex",
+        "label": "codex",
+        "phase": "waiting_approval",
+        "source": "orca_session",
+        "session_key": "orca:codex:worker-1234",
+        "detail": "等待审批 · cargo",
+        "started_at": null,
+        "updated_at": "2026-12-22T10:00:00Z",
+        "pid": null,
+        "is_subagent": true,
+        "parent_session_id": "parent-claude-99",
+        "subagent_id": "worker-1234",
+        "subagent_type": "Verifier",
+        "host_app": "orca",
+        "workspace_label": "diatom",
+        "orca_session_id": "o-child",
+        "parent_orca_session_id": "o-parent"
+      }
+    ]
+  }
+}

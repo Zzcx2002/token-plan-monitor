@@ -1,0 +1,56 @@
+{
+  "op": "match_process",
+  "input": {
+    "samples": [
+      {
+        "pid": 30,
+        "ppid": 1,
+        "cpu_percent": 15.0,
+        "comm": "Antigravity.exe",
+        "args": "Antigravity.exe"
+      },
+      {
+        "pid": 31,
+        "ppid": 30,
+        "cpu_percent": 6.0,
+        "comm": "language_server_windows_x64.exe",
+        "args": "language_server_windows_x64.exe --app antigravity"
+      },
+      {
+        "pid": 32,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "agy.exe",
+        "args": "agy acp"
+      },
+      {
+        "pid": 33,
+        "ppid": 1,
+        "cpu_percent": 14.0,
+        "comm": "Cursor.exe",
+        "args": "Cursor.exe"
+      },
+      {
+        "pid": 34,
+        "ppid": 1,
+        "cpu_percent": 14.0,
+        "comm": "Cursor.exe",
+        "args": "Cursor.exe --type=gpu-process"
+      },
+      {
+        "pid": 35,
+        "ppid": 1,
+        "cpu_percent": 6.0,
+        "comm": "Windsurf.exe",
+        "args": "Windsurf.exe --type=extensionHost"
+      },
+      {
+        "pid": 36,
+        "ppid": 1,
+        "cpu_percent": 6.0,
+        "comm": "language_server_windows_x64.exe",
+        "args": "language_server_windows_x64.exe --windsurf"
+      }
+    ]
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "op": "match_process",
+  "input": {
+    "samples": [
+      {
+        "pid": 20,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "cmd.exe",
+        "args": "cmd.exe /c hermes.cmd acp"
+      },
+      {
+        "pid": 21,
+        "ppid": 20,
+        "cpu_percent": 5.0,
+        "comm": "python.exe",
+        "args": "python.exe -I -c \"import hermes_cli\" acp"
+      },
+      {
+        "pid": 22,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "hermes-acp.exe",
+        "args": "hermes-acp"
+      },
+      {
+        "pid": 23,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "hermes.exe",
+        "args": "hermes gateway"
+      },
+      {
+        "pid": 24,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "openclaw.exe",
+        "args": "openclaw gateway"
+      }
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "op": "match_process",
+  "input": {
+    "samples": [
+      {
+        "pid": 40,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "traex.exe",
+        "args": "traex"
+      },
+      {
+        "pid": 41,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "qodercli-win.exe",
+        "args": "qodercli-win"
+      },
+      {
+        "pid": 42,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "kiro-cli.exe",
+        "args": "kiro-cli"
+      },
+      {
+        "pid": 43,
+        "ppid": 1,
+        "cpu_percent": 13.0,
+        "comm": "Trae.exe",
+        "args": "Trae.exe"
+      },
+      {
+        "pid": 44,
+        "ppid": 1,
+        "cpu_percent": 13.0,
+        "comm": "Qoder.exe",
+        "args": "Qoder.exe"
+      },
+      {
+        "pid": 45,
+        "ppid": 1,
+        "cpu_percent": 13.0,
+        "comm": "Kiro.exe",
+        "args": "Kiro.exe"
+      }
+    ]
+  }
+}
