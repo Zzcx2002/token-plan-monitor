@@ -42,7 +42,7 @@ if (-not (Test-Path -LiteralPath $releaseExe -PathType Leaf)) {
 
 $fileInfo = Get-Item -LiteralPath $releaseExe
 if ($fileInfo.Length -gt $maxBytes) {
-    throw "Release binary exceeds 6.0 MB limit: $($fileInfo.Length) bytes"
+    throw "Release binary exceeds 6.0 MiB limit ($maxBytes bytes): $($fileInfo.Length) bytes"
 }
 
 # Locate dumpbin.exe

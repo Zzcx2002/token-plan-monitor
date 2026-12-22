@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::decimal::{decimal_to_str, parse_decimal_str};
 use crate::error::{CoreError, CoreResult};
-use ddl::{parse_jsonl_event_fast, SCHEMA_SQL, UPSERT_EVENT_SQL};
+use ddl::{
+    bump_mutation_seq_tx, parse_jsonl_event_fast, read_mutation_seq, SCHEMA_SQL, UPSERT_EVENT_SQL,
+};
 
 /// Exact verification summary used to assert zero-error JSONL -> SQLite migration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +123,14 @@ impl MeteredLedger {
         }
     }
 
+    /// Borrow the underlying SQLite connection.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+    /// Monotonic write sequence persisted in `schema_meta['mutation_seq']`.
+    pub fn mutation_seq(&self) -> i64 {
+        read_mutation_seq(&self.conn)
+    }
     pub fn set_meta(&self, key: &str, value: &str) -> CoreResult<()> {
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
@@ -134,18 +144,14 @@ impl MeteredLedger {
     pub fn imported_jsonl_fingerprint(&self) -> CoreResult<Option<String>> {
         self.get_meta("imported_jsonl_fingerprint")
     }
-
     pub fn set_imported_jsonl_fingerprint(&self, fingerprint: &str) -> CoreResult<()> {
         self.set_meta("imported_jsonl_fingerprint", fingerprint)
     }
-
     pub fn jsonl_dual_write_compat(&self) -> CoreResult<bool> {
         Ok(self.get_meta("jsonl_dual_write_compat")?.as_deref() != Some("0"))
     }
-
     pub fn set_jsonl_dual_write_compat(&self, enabled: bool) -> CoreResult<()> {
-        let val = if enabled { "1" } else { "0" };
-        self.set_meta("jsonl_dual_write_compat", val)
+        self.set_meta("jsonl_dual_write_compat", if enabled { "1" } else { "0" })
     }
 
     /// Query exact `(distinct_count, sum_total_tokens, per_currency_cost_decimal)` from SQLite.
@@ -304,6 +310,7 @@ impl MeteredLedger {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params!["imported_jsonl_fingerprint", fingerprint, &now],
         )?;
+        bump_mutation_seq_tx(&tx, &now)?;
 
         tx.commit()?;
 
@@ -467,6 +474,7 @@ mod tests {
         let r2 = ledger.migrate_jsonl_dir(&events_dir)?;
         assert_eq!(r2.totals, r1.totals);
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
@@ -514,6 +522,7 @@ mod tests {
         };
         assert_eq!(months, vec!["2026-12", "2026-12", "2026-12"]);
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
@@ -580,6 +589,7 @@ mod tests {
         let err = ledger.migrate_jsonl_dir(&events_dir);
         assert!(matches!(err, Err(CoreError::LedgerVerification(_))));
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }

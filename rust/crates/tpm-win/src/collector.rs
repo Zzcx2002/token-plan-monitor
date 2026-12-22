@@ -258,17 +258,25 @@ fn run_one_cycle(
     // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
     reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
 
-    // 2. Open/migrate `ledger.sqlite3` (skip full JSONL rescan when dir fingerprint matches)
-    //    and incrementally poll all 7 passive local agent token-log readers.
+    // 2. Open/migrate `ledger.sqlite3` strictly verifying persisted DB fingerprint
+    //    (never bypassed by in-memory state if DB was externally wiped/rebuilt),
+    //    then incrementally poll all 7 passive local agent token-log readers.
     if let Ok(mut ledger) = MeteredLedger::open_in_data_dir(data_dir) {
         let events_dir = data_dir.join("metered").join("events");
         if events_dir.is_dir() {
             let cur_fp = compute_events_dir_fingerprint(&events_dir).ok();
-            let unchanged = cur_fp.is_some()
-                && (cur_fp == cycle_state.last_jsonl_fp
-                    || cur_fp == ledger.imported_jsonl_fingerprint().ok().flatten());
-            if unchanged || ledger.migrate_jsonl_dir(&events_dir).is_ok() {
+            let db_fp = ledger.imported_jsonl_fingerprint().ok().flatten();
+            let unchanged = cur_fp.is_some() && cur_fp == db_fp;
+            if unchanged {
                 cycle_state.last_jsonl_fp = cur_fp;
+            } else {
+                match ledger.migrate_jsonl_dir(&events_dir) {
+                    Ok(_) => cycle_state.last_jsonl_fp = cur_fp,
+                    Err(err) => {
+                        eprintln!("[tpm-win] migrate_jsonl_dir failed: {err}");
+                        cycle_state.last_jsonl_fp = None;
+                    }
+                }
             }
         }
         if allow_live_credentials {
@@ -546,6 +554,7 @@ mod tests {
                     "busy port must surface proxy_error without wiping m3"
                 );
             }
+            drop(cs);
             drop(bound);
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -585,6 +594,7 @@ mod tests {
             .and_then(|l| l.jsonl_dual_write_compat())
             .ok();
         assert_eq!(persisted, Some(false));
+        drop(cs);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,16 +3,22 @@
 //! Live 5-provider quota polling (`HttpTransport` + atomic snapshot/history persistence)
 //! and plan history cycle loader. Metered exact-`Decimal` aggregation lives in `collector_metered.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use crate::collector_history_io::{
+    append_jsonl_line_repair_tail, row_matches_account, should_append_history_row,
+};
+pub(crate) use crate::collector_history_io::{
+    nested_history_path, nested_snapshot_path, quota_account_hash,
+};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tpm_core::atomic_io::atomic_write_bytes;
 use tpm_core::http::HttpTransport;
-use tpm_core::paths::sha256_prefix12;
 use tpm_core::providers::antigravity::{
     parse_csrf_and_ports_from_args, AntigravityClient, LocalServerEndpoint, ServerDiscovery,
 };
@@ -168,37 +174,6 @@ fn query_codex_local(now: DateTime<Utc>) -> Option<UsageSnapshot> {
         .ok()
 }
 
-/// Match Python `core/history.py::QuotaSource.for_credentials` 12-hex account fingerprint.
-pub(crate) fn quota_account_hash(provider: &str, creds: Option<&Credentials>) -> Option<String> {
-    if let Some(c) = creds {
-        return Some(sha256_prefix12(c.access_key_id.as_bytes()));
-    }
-    match provider {
-        "antigravity" => Some(sha256_prefix12(b"antigravity:local")),
-        "codex" => Some(sha256_prefix12(b"codex:local")),
-        _ => None,
-    }
-}
-
-pub(crate) fn nested_snapshot_path(
-    data_dir: &Path,
-    provider: &str,
-    region: &str,
-    account_hash: &str,
-) -> PathBuf {
-    data_dir
-        .join("snapshots")
-        .join(provider)
-        .join(region)
-        .join(format!("{account_hash}.json"))
-}
-
-pub(crate) fn nested_history_path(data_dir: &Path, provider: &str, region: &str) -> PathBuf {
-    data_dir
-        .join("history")
-        .join(format!("{provider}.{region}.jsonl"))
-}
-
 pub(crate) fn persist_snapshot_and_history(
     data_dir: &Path,
     acc: &PlanAccountConfig,
@@ -245,27 +220,20 @@ pub(crate) fn persist_snapshot_and_history(
         }
 
         let hist_path = nested_history_path(data_dir, &acc.provider, &acc.region);
-        if let Some(parent) = hist_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let mut windows_map = serde_json::Map::new();
         for w in &snap.windows {
             windows_map.insert(w.kind.clone(), w.to_json_value());
         }
-        let hist_row = serde_json::json!({
-            "v": 1,
-            "t": datetime_to_iso(snap.queried_at),
-            "account": hash,
-            "plan_type": snap.plan_type,
-            "windows": Value::Object(windows_map),
-        });
-        if let Ok(line) = serde_json::to_string(&hist_row) {
-            if let Ok(mut f) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&hist_path)
-            {
-                let _ = writeln!(f, "{line}");
+        if should_append_history_row(&hist_path, hash, snap, &windows_map) {
+            let hist_row = serde_json::json!({
+                "v": 1,
+                "t": datetime_to_iso(snap.queried_at),
+                "account": hash,
+                "plan_type": snap.plan_type,
+                "windows": Value::Object(windows_map),
+            });
+            if let Ok(line) = serde_json::to_string(&hist_row) {
+                let _ = append_jsonl_line_repair_tail(&hist_path, &line);
             }
         }
         return;
@@ -476,33 +444,71 @@ fn parse_history_line(v: &Value) -> Option<(String, f64, String, String)> {
     ))
 }
 
+fn infer_single_snapshot_hash(data_dir: &Path, acc: &PlanAccountConfig) -> Option<String> {
+    if let Some(h) = quota_account_hash(&acc.provider, None) {
+        return Some(h);
+    }
+    let dir = data_dir
+        .join("snapshots")
+        .join(&acc.provider)
+        .join(&acc.region);
+    let entries = fs::read_dir(&dir).ok()?;
+    let stems: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json") && p.is_file())
+        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+        .collect();
+    (stems.len() == 1).then(|| stems[0].clone())
+}
+
 pub fn load_plan_history(data_dir: &Path, cfg: &ConfigFile) -> HistoryViewData {
-    let mut seen_paths = HashSet::new();
+    load_plan_history_filtered(data_dir, cfg, &HashMap::new())
+}
+
+pub fn load_plan_history_filtered(
+    data_dir: &Path,
+    cfg: &ConfigFile,
+    account_hashes: &HashMap<String, String>,
+) -> HistoryViewData {
+    let mut seen_keys: HashSet<(PathBuf, Option<String>)> = HashSet::new();
     let mut all_samples: Vec<(String, f64, String, String)> = Vec::new();
     for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
         let nested = nested_history_path(data_dir, &acc.provider, &acc.region);
         let flat = data_dir
             .join("history")
             .join(format!("{}.jsonl", acc.account_id));
-        let candidate = if nested.is_file() {
-            nested
+        let (candidate, acct_filter) = if nested.is_file() {
+            let filter = account_hashes
+                .get(&acc.account_id)
+                .cloned()
+                .or_else(|| infer_single_snapshot_hash(data_dir, acc));
+            (nested, filter)
         } else if flat.is_file() {
-            flat
+            (flat, None)
         } else {
             continue;
         };
-        if !seen_paths.insert(candidate.clone()) {
+        if !seen_keys.insert((candidate.clone(), acct_filter.clone())) {
             continue;
         }
         let Ok(text) = fs::read_to_string(&candidate) else {
             continue;
         };
-        for line in text.lines().rev().take(64) {
+        let mut matched_for_acc = 0usize;
+        for line in text.lines().rev() {
+            if matched_for_acc >= 64 {
+                break;
+            }
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            if !row_matches_account(&v, acct_filter.as_deref()) {
+                continue;
+            }
             if let Some(sample) = parse_history_line(&v) {
                 all_samples.push(sample);
+                matched_for_acc += 1;
             }
         }
     }

@@ -475,7 +475,7 @@ pub struct JsonlCursorEntry {
     #[serde(default)]
     pub last_model: Option<String>,
     #[serde(default)]
-    pub last_total_tokens: Option<u64>,
+    pub last_total_tokens: Option<i64>,
     #[serde(default)]
     pub inode: Option<u64>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]

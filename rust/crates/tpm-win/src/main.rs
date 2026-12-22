@@ -20,6 +20,8 @@ mod collector;
 #[cfg(windows)]
 mod collector_agents;
 #[cfg(windows)]
+mod collector_history_io;
+#[cfg(windows)]
 mod collector_live;
 #[cfg(all(test, windows))]
 mod collector_live_tests;

@@ -160,6 +160,229 @@ fn readers_wire_incremental_cursors_preserve_existing_and_dual_write_updates_fp(
     let after_bytes = fs::read(events_dir.join("local_antigravity_log.2026-12.jsonl"))?.len();
     assert_eq!(before_bytes, after_bytes, "compat=0 must not append JSONL");
 
+    drop(ledger);
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn python_569_cursors_with_minus_one_roundtrip_zero_loss() -> TestRes {
+    let root = temp_dir("blocker1-569-cursors");
+    let data_dir = root.join("data");
+    let metered_dir = data_dir.join("metered");
+    fs::create_dir_all(&metered_dir)?;
+
+    let mut cursors = serde_json::Map::new();
+    for i in 0..569usize {
+        let last_total: i64 = if i < 500 { -1 } else { 1000 + i as i64 };
+        cursors.insert(
+            format!("C:\\logs\\session_{i:04}.jsonl"),
+            serde_json::json!({
+                "mtime_ns": 1700000000000000000i64 + i as i64,
+                "offset": 100 + i as u64,
+                "last_model": if i < 500 { "" } else { "gpt-5" },
+                "last_total_tokens": last_total,
+                "inode": 42 + i as u64
+            }),
+        );
+    }
+    let payload = serde_json::json!({
+        "v": 1,
+        "cursors": cursors,
+        "sqlite_cursors": {},
+        "hermes_cursors": {}
+    });
+    let cursor_path = metered_dir.join("log_cursors.json");
+    fs::write(&cursor_path, payload.to_string())?;
+
+    let agy_root = root.join("agy_brain");
+    let agy_log = agy_root
+        .join("conv-new")
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&agy_log)?;
+    fs::write(
+        agy_log.join("transcript.jsonl"),
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"step_index\":1,\"model\":\"gemini-2.5-pro\",\"created_at\":\"2026-12-20T10:00:00Z\",\"input_tokens\":100,\"output_tokens\":20,\"cache_read_tokens\":0}\n",
+    )?;
+
+    let roots = LocalLogRoots {
+        antigravity_roots: vec![(agy_root, false)],
+        ..LocalLogRoots::default()
+    };
+    let mut ledger = MeteredLedger::open_in_data_dir(&data_dir)?;
+    let mut state = LocalLogReaderState::new(&data_dir);
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 20, 12, 0, 0)
+        .single()
+        .ok_or("bad date")?;
+    let out = state.poll_with_roots(
+        &data_dir,
+        &MeteredLogReaderConfig::default(),
+        &roots,
+        &mut ledger,
+        &[],
+        now,
+    );
+    assert!(out.cursors_saved);
+
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&cursor_path)?)?;
+    let saved_map = saved["cursors"].as_object().ok_or("missing cursors map")?;
+    assert_eq!(saved_map.len(), 570);
+    for i in 0..569usize {
+        let key = format!("C:\\logs\\session_{i:04}.jsonl");
+        let entry = saved_map.get(&key).ok_or("lost cursor entry")?;
+        let expected_total: i64 = if i < 500 { -1 } else { 1000 + i as i64 };
+        assert_eq!(entry["last_total_tokens"].as_i64(), Some(expected_total));
+        assert_eq!(entry["inode"].as_u64(), Some(42 + i as u64));
+    }
+
+    drop(ledger);
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn ensure_loaded_retries_after_transient_io_and_save_failure_rolls_back() -> TestRes {
+    let root = temp_dir("high3-retry-rollback");
+    let data_dir = root.join("data");
+    let metered_dir = data_dir.join("metered");
+    fs::create_dir_all(&metered_dir)?;
+    let cursor_path = metered_dir.join("log_cursors.json");
+
+    fs::create_dir(&cursor_path)?;
+    let mut state = LocalLogReaderState::new(&data_dir);
+    state.ensure_loaded();
+
+    fs::remove_dir(&cursor_path)?;
+    fs::write(
+        &cursor_path,
+        r#"{"v":1,"cursors":{"C:\\retry\\ok.jsonl":{"mtime_ns":1700000000000000001,"offset":88,"last_model":"","last_total_tokens":-1,"inode":9}}}"#,
+    )?;
+    state.ensure_loaded();
+
+    fs::remove_file(&cursor_path)?;
+    fs::create_dir(&cursor_path)?;
+    let agy_root = root.join("agy_brain");
+    let agy_log = agy_root
+        .join("conv-rb")
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&agy_log)?;
+    fs::write(
+        agy_log.join("transcript.jsonl"),
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"step_index\":1,\"model\":\"gemini-2.5-pro\",\"created_at\":\"2026-12-20T10:00:00Z\",\"input_tokens\":100,\"output_tokens\":20,\"cache_read_tokens\":0}\n",
+    )?;
+    let roots = LocalLogRoots {
+        antigravity_roots: vec![(agy_root, false)],
+        ..LocalLogRoots::default()
+    };
+    let mut ledger = MeteredLedger::open_in_data_dir(&data_dir)?;
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 20, 12, 0, 0)
+        .single()
+        .ok_or("bad date")?;
+    let out1 = state.poll_with_roots(
+        &data_dir,
+        &MeteredLogReaderConfig::default(),
+        &roots,
+        &mut ledger,
+        &[],
+        now,
+    );
+    assert!(!out1.cursors_saved, "directory path must fail cursor save");
+
+    fs::remove_dir(&cursor_path)?;
+    let out2 = state.poll_with_roots(
+        &data_dir,
+        &MeteredLogReaderConfig::default(),
+        &roots,
+        &mut ledger,
+        &[],
+        now,
+    );
+    assert!(out2.cursors_saved);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&cursor_path)?)?;
+    let map = saved["cursors"].as_object().ok_or("missing cursors")?;
+    assert!(map.contains_key("C:\\retry\\ok.jsonl"));
+    assert_eq!(map.len(), 2);
+
+    drop(ledger);
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn rollup_cache_invalidates_on_inplace_update_and_prefs_change() -> TestRes {
+    let root = temp_dir("high1-cache-inval");
+    let data_dir = root.join("data");
+    fs::create_dir_all(data_dir.join("metered"))?;
+    let db_path = data_dir.join("metered").join("ledger.sqlite3");
+    let mut ledger = MeteredLedger::open(&db_path)?;
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 23, 8, 0, 0)
+        .single()
+        .ok_or("bad date")?;
+    let ev = tpm_core::schema::metered_ledger::MeteredLedgerEvent {
+        v: 1,
+        id: "ev-inplace-1".to_string(),
+        t: "2026-12-23T07:00:00Z".to_string(),
+        account_id: "m1".to_string(),
+        provider: "deepseek".to_string(),
+        model: "deepseek-chat".to_string(),
+        usage: tpm_core::schema::metered_ledger::TokenUsageBreakdown {
+            input_tokens: 100,
+            output_tokens: 50,
+            requests: 1,
+            ..Default::default()
+        },
+        estimated_cost: Some("1.25".to_string()),
+        cache_saved_cost: None,
+        currency: "USD".to_string(),
+        pricing_rule_id: None,
+        status_code: 200,
+        latency_ms: 10,
+        source: "local_log".to_string(),
+        rid: None,
+        host: None,
+        extra: Default::default(),
+    };
+    let events_dir = data_dir.join("metered").join("events");
+    tpm_core::ledger::dual_write::upsert_events_dual_write(&mut ledger, &events_dir, &[ev])?;
+
+    let mut prefs = MeteredPreferences::default();
+    prefs.fx.target_currency = "CNY".to_string();
+    prefs.fx.enabled = true;
+    prefs.fx.rates.insert("USD".to_string(), "7.00".to_string());
+    let empty_bal = std::collections::HashMap::new();
+    let mut cache = MeteredAggCache::new();
+
+    let a1 = load_metered_aggregates_with_tz(&data_dir, &prefs, &empty_bal, now, 0, &mut cache)
+        .ok_or("a1")?;
+    assert_eq!(cache.scan_count, 1);
+    assert_eq!(a1.summary.today_cost, Decimal::from_str("8.75")?);
+
+    let _ = load_metered_aggregates_with_tz(&data_dir, &prefs, &empty_bal, now, 0, &mut cache)
+        .ok_or("a1-hit")?;
+    assert_eq!(cache.scan_count, 1);
+
+    ledger.conn().execute(
+        "UPDATE events SET estimated_cost_dec = '2.00' WHERE event_id = 'ev-inplace-1'",
+        [],
+    )?;
+    let a2 = load_metered_aggregates_with_tz(&data_dir, &prefs, &empty_bal, now, 0, &mut cache)
+        .ok_or("a2")?;
+    assert_eq!(cache.scan_count, 2);
+    assert_eq!(a2.summary.today_cost, Decimal::from_str("14.00")?);
+
+    prefs.fx.rates.insert("USD".to_string(), "8.00".to_string());
+    let a3 = load_metered_aggregates_with_tz(&data_dir, &prefs, &empty_bal, now, 0, &mut cache)
+        .ok_or("a3")?;
+    assert_eq!(cache.scan_count, 3);
+    assert_eq!(a3.summary.today_cost, Decimal::from_str("16.00")?);
+
+    drop(cache);
+    drop(ledger);
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
@@ -260,6 +483,8 @@ fn synthetic_20mb_streaming_exact_decimal_cache_skip_and_memory() -> TestRes {
         "[20MB-STREAM] bytes={total_bytes} events={total_events} migrate_ms={mig_ms} fp_check_ms={fp_ms:.3} stream_scan_ms={scan_ms} cache_hit_ms={hit_ms:.3} today_cost={expected_today_cost} total_cost={expected_total_cost} test_proc_priv_ws_mb={priv_mb:.2}"
     );
 
+    drop(cache);
+    drop(ledger);
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }

@@ -11,15 +11,16 @@ use tpm_core::schema::metered::{MeteredAccountConfig, MeteredPreferences};
 
 use crate::alerts::AlertEvaluator;
 use crate::collector_live::{
-    load_cached_snapshot, load_plan_history, nested_history_path, nested_snapshot_path,
-    persist_snapshot_and_history, quota_account_hash,
+    load_cached_snapshot, load_plan_history, load_plan_history_filtered, nested_history_path,
+    nested_snapshot_path, persist_snapshot_and_history, quota_account_hash,
 };
 use crate::collector_metered::{
     compute_pure_output, ingest_into_rollup, materialize_agg, CompactRollup, MeteredLedgerAgg,
     TzContext,
 };
+use crate::collector_metered_balance::add_currency_amount;
 use crate::state_m3::TokenDims;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use tpm_core::providers::models::{Credentials, QuotaWindow, UsageSnapshot};
 use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
 
@@ -49,7 +50,7 @@ fn aggregate_ledger_rows(
     let now_ms = now.timestamp_millis();
     let mut tz_ctx = TzContext::new(prefs, now, local_tz_offset_sec);
     let mut rollup = CompactRollup::default();
-    let mut spend_10m: HashMap<String, Decimal> = HashMap::new();
+    let mut spend_10m: HashMap<String, BTreeMap<String, Decimal>> = HashMap::new();
     for r in rows {
         let pure_output = compute_pure_output(
             r.output_tokens,
@@ -75,15 +76,18 @@ fn aggregate_ledger_rows(
             r.requests,
             r.ts_epoch_ms,
             r.estimated_cost,
+            "CNY",
             ev_day,
             today_ymd,
             now_ym,
         );
         let age_ms = now_ms.saturating_sub(r.ts_epoch_ms);
         if (0..=600_000).contains(&age_ms) {
-            *spend_10m
-                .entry(r.account_id.clone())
-                .or_insert(Decimal::ZERO) += r.estimated_cost;
+            add_currency_amount(
+                spend_10m.entry(r.account_id.clone()).or_default(),
+                "CNY",
+                r.estimated_cost,
+            );
         }
     }
     materialize_agg(
@@ -363,5 +367,166 @@ fn snapshot_and_history_python_envelope_roundtrip_and_legacy_fallback(
     assert_eq!(total_samples, 3);
 
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn history_append_throttles_unchanged_repairs_torn_tail_and_filters_by_account(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "tpm-med1-history-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 12, 23, 1, 0, 0)
+        .single()
+        .ok_or("bad date")?;
+    let acc_a = PlanAccountConfig {
+        account_id: "volc_a".to_string(),
+        provider: "volcengine".to_string(),
+        label: "A".to_string(),
+        enabled: true,
+        region: "cn-beijing".to_string(),
+        plan_scope: "all".to_string(),
+        extra: Default::default(),
+    };
+    let hash_a = "aaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbb";
+    let make_snap = |ts, pct| -> Result<UsageSnapshot, Box<dyn std::error::Error>> {
+        let w = QuotaWindow {
+            kind: "five_hour".to_string(),
+            used_percent: pct,
+            reset_at: None,
+            quota: Some(100.0),
+            used: Some(pct),
+            label: Some("5h".to_string()),
+        };
+        Ok(UsageSnapshot::new(
+            "agent_plan",
+            Some("A".to_string()),
+            ts,
+            vec![w],
+        )?)
+    };
+
+    let hp = nested_history_path(&dir, "volcengine", "cn-beijing");
+    std::fs::create_dir_all(hp.parent().ok_or("missing parent")?)?;
+    // Seed a torn tail line missing trailing '\n' to verify repair on append.
+    std::fs::write(
+        &hp,
+        r#"{"v":1,"t":"2026-12-23T00:00:00Z","account":"bbbbbbbbbbbb","plan_type":"agent_plan","windows":{"five_hour":{"kind":"five_hour","used_percent":99.0}}}"#,
+    )?;
+
+    persist_snapshot_and_history(&dir, &acc_a, Some(hash_a), &make_snap(t0, 20.0)?);
+    // Same value 5 minutes later (< 15 min) must be throttled.
+    persist_snapshot_and_history(
+        &dir,
+        &acc_a,
+        Some(hash_a),
+        &make_snap(t0 + chrono::Duration::minutes(5), 20.0)?,
+    );
+    // Changed value 6 minutes later MUST append immediately.
+    persist_snapshot_and_history(
+        &dir,
+        &acc_a,
+        Some(hash_a),
+        &make_snap(t0 + chrono::Duration::minutes(6), 25.0)?,
+    );
+    // Same value 16 minutes later (>= 15 min) MUST append.
+    persist_snapshot_and_history(
+        &dir,
+        &acc_a,
+        Some(hash_a),
+        &make_snap(t0 + chrono::Duration::minutes(22), 25.0)?,
+    );
+    persist_snapshot_and_history(
+        &dir,
+        &acc_a,
+        Some(hash_b),
+        &make_snap(t0 + chrono::Duration::minutes(3), 88.0)?,
+    );
+
+    let text = std::fs::read_to_string(&hp)?;
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 5);
+    for l in &lines {
+        let _: serde_json::Value = serde_json::from_str(l)?;
+    }
+
+    let mut cfg = ConfigFile::default();
+    cfg.settings.accounts = vec![acc_a];
+    let mut hashes = HashMap::new();
+    hashes.insert("volc_a".to_string(), hash_a.to_string());
+    let hist = load_plan_history_filtered(&dir, &cfg, &hashes);
+    let samples: Vec<f64> = hist
+        .cycles
+        .iter()
+        .flat_map(|c| c.samples.iter().map(|s| s.used_pct))
+        .collect();
+    assert_eq!(samples, vec![20.0, 25.0, 25.0]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn mixed_currency_fx_conversion_and_isolation() -> Result<(), Box<dyn std::error::Error>> {
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 23, 6, 0, 0)
+        .single()
+        .ok_or("bad date")?;
+    let mut prefs = make_prefs("m1", "deepseek");
+    prefs.fx.target_currency = "CNY".to_string();
+    prefs.fx.enabled = false;
+    prefs.fx.rates.insert("USD".to_string(), "7.25".to_string());
+
+    let mut rollup = CompactRollup::default();
+    let d = TokenDims {
+        input: 100,
+        ..TokenDims::default()
+    };
+    let day = (2026, 12, 23);
+    ingest_into_rollup(
+        &mut rollup,
+        "m-cny".to_string(),
+        "m1".to_string(),
+        "deepseek".to_string(),
+        "local_log".to_string(),
+        d,
+        1,
+        now.timestamp_millis(),
+        Decimal::from_str("10.00")?,
+        "CNY",
+        day,
+        day,
+        (2026, 12),
+    );
+    ingest_into_rollup(
+        &mut rollup,
+        "m-usd".to_string(),
+        "m1".to_string(),
+        "openai_compatible".to_string(),
+        "local_log".to_string(),
+        d,
+        1,
+        now.timestamp_millis(),
+        Decimal::from_str("2.00")?,
+        "USD",
+        day,
+        day,
+        (2026, 12),
+    );
+
+    let no_fx = materialize_agg(&rollup, &HashMap::new(), &prefs, &HashMap::new(), now, 0);
+    assert_eq!(no_fx.summary.today_cost, Decimal::from_str("10.00")?);
+
+    prefs.fx.enabled = true;
+    let with_fx = materialize_agg(&rollup, &HashMap::new(), &prefs, &HashMap::new(), now, 0);
+    assert_eq!(with_fx.summary.today_cost, Decimal::from_str("24.50")?);
+    assert_eq!(
+        with_fx.budget_inputs[0].daily_spend,
+        Decimal::from_str("24.50")?
+    );
     Ok(())
 }

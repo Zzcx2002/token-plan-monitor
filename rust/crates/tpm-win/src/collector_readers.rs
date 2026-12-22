@@ -89,13 +89,22 @@ impl LocalLogReaderState {
         if self.loaded {
             return;
         }
-        self.loaded = true;
         if is_unsafe_path(&self.cursor_path) {
+            self.loaded = true;
             return;
         }
-        let Ok(bytes) = fs::read(&self.cursor_path) else {
-            return;
+        let bytes = match fs::read(&self.cursor_path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.loaded = true;
+                return;
+            }
+            Err(_) => {
+                // Transient IO/lock error: keep `loaded = false` so next cycle retries.
+                return;
+            }
         };
+        self.loaded = true;
         let Ok(raw_val) = serde_json::from_slice::<Value>(&bytes) else {
             return;
         };
@@ -304,8 +313,15 @@ impl LocalLogReaderState {
             }
         }
 
-        let _cursors_saved = if dirty {
-            self.save_cursors_merged()
+        let _saved = if dirty {
+            let ok = self.save_cursors_merged();
+            if !ok {
+                // Roll back in-memory cursors so failed persistence never loses progress.
+                self.jsonl = snap_jsonl;
+                self.sqlite = snap_sqlite;
+                self.hermes = snap_hermes;
+            }
+            ok
         } else {
             false
         };
@@ -314,7 +330,7 @@ impl LocalLogReaderState {
             #[cfg(test)]
             events_written,
             #[cfg(test)]
-            cursors_saved: _cursors_saved,
+            cursors_saved: _saved,
             new_events_fingerprint,
         }
     }

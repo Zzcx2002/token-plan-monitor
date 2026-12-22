@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::atomic_io::is_unsafe_path;
 use crate::error::{CoreError, CoreResult};
-use crate::ledger::ddl::UPSERT_EVENT_SQL;
+use crate::ledger::ddl::{bump_mutation_seq_tx, UPSERT_EVENT_SQL};
 use crate::ledger::{LedgerTotals, MeteredLedger};
 use crate::schema::metered::normalize_currency;
 use crate::schema::metered_ledger::MeteredLedgerEvent;
@@ -299,6 +299,8 @@ pub fn upsert_events_dual_write(
             ])?;
         }
     }
+    let now = Utc::now().to_rfc3339();
+    bump_mutation_seq_tx(&tx, &now)?;
     tx.commit()?;
 
     if ledger.jsonl_dual_write_compat()? {
@@ -392,6 +394,7 @@ mod tests {
         assert!(summary.verified && summary.jsonl_intact && summary.jsonl_dual_write_compat);
         assert_eq!(summary.totals, totals);
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
@@ -412,6 +415,7 @@ mod tests {
         assert_eq!(ledger.compute_totals()?.distinct_count, 1);
         assert!(!events_dir.join("ds_main.2026-12.jsonl").exists());
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
@@ -433,6 +437,7 @@ mod tests {
         assert!(!summary.jsonl_dual_write_compat);
         assert!(!ledger.jsonl_dual_write_compat()?);
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
@@ -502,6 +507,7 @@ mod tests {
         assert_eq!(parsed["estimated_cost"].as_str(), db.cost.as_deref());
         assert_eq!(parsed["cache_saved_cost"].as_str(), db.saved.as_deref());
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }

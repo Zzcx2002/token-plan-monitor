@@ -321,6 +321,76 @@ public static class StubProgram {
     }
     Stop-SandboxExact -ExePath $rActiveExe
 
+    # 5c. HIGH-2 regression tests: $wasRunning semantics & Step 5 stage-guard relaunch.
+    # Case 1: running + --migrate-only failure (corrupt ledger.sqlite3) -> MUST relaunch original exe.
+    $c1Root = Join-Path $sandboxRoot "case1\dist"
+    $c1Dir = Join-Path $c1Root "TokenPlanMonitor"
+    $c1Exe = Join-Path $c1Dir "TokenPlanMonitor.exe"
+    $c1Data = Join-Path $c1Root "data"
+    New-Item -ItemType Directory -Path $c1Dir -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $c1Data "metered") -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $c1Exe -Force
+    'NOT-A-VALID-SQLITE-DB' | Set-Content -LiteralPath (Join-Path $c1Data "metered\ledger.sqlite3") -Encoding ASCII
+    $c1Old = Start-Process -FilePath $c1Exe -WorkingDirectory $c1Dir -PassThru
+    Start-Sleep -Milliseconds 150
+    $c1Failed = $false
+    try {
+        $null = & $cutoverScript -InstallRoot $c1Root -DataDir $c1Data -StagedExe $stagedExe -SkipVault
+    }
+    catch { $c1Failed = $true }
+    Start-Sleep -Milliseconds 200
+    $c1After = @(Get-Process -Name "TokenPlanMonitor" -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path) -ieq [System.IO.Path]::GetFullPath($c1Exe)) })
+    if (-not $c1Failed -or -not $c1Old.HasExited -or $c1After.Count -lt 1) {
+        throw "HIGH-2 Case1 failed: failed=$c1Failed oldExited=$($c1Old.HasExited) relaunched=$($c1After.Count)"
+    }
+    Stop-SandboxExact -ExePath $c1Exe
+
+    # Case 2: NOT running + --migrate-only failure -> MUST NOT launch original exe.
+    $c2Root = Join-Path $sandboxRoot "case2\dist"
+    $c2Dir = Join-Path $c2Root "TokenPlanMonitor"
+    $c2Exe = Join-Path $c2Dir "TokenPlanMonitor.exe"
+    $c2Data = Join-Path $c2Root "data"
+    New-Item -ItemType Directory -Path $c2Dir -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $c2Data "metered") -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $c2Exe -Force
+    'NOT-A-VALID-SQLITE-DB' | Set-Content -LiteralPath (Join-Path $c2Data "metered\ledger.sqlite3") -Encoding ASCII
+    $c2Failed = $false
+    try {
+        $null = & $cutoverScript -InstallRoot $c2Root -DataDir $c2Data -StagedExe $stagedExe -SkipVault
+    }
+    catch { $c2Failed = $true }
+    Start-Sleep -Milliseconds 200
+    $c2After = @(Get-Process -Name "TokenPlanMonitor" -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path) -ieq [System.IO.Path]::GetFullPath($c2Exe)) })
+    if (-not $c2Failed -or $c2After.Count -ne 0) {
+        throw "HIGH-2 Case2 failed: failed=$c2Failed unexpectedLaunch=$($c2After.Count)"
+    }
+
+    # Case 3: running + Step 5 stage-guard abort (NO -NoLaunch) -> MUST block deletion AND relaunch original exe.
+    $c3Root = Join-Path $sandboxRoot "case3\dist"
+    $c3Dir = Join-Path $c3Root "TokenPlanMonitor"
+    $c3Exe = Join-Path $c3Dir "TokenPlanMonitor.exe"
+    $c3Data = Join-Path $c3Dir "data"
+    $c3StageSentinel = Join-Path $c3Root "TokenPlanMonitor-rs\data\sentinel.txt"
+    New-Item -ItemType Directory -Path (Join-Path $c3Data "metered\events") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Split-Path -Parent $c3StageSentinel) -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $c3Exe -Force
+    'keep-me' | Set-Content -LiteralPath $c3StageSentinel -Encoding UTF8
+    $c3Old = Start-Process -FilePath $c3Exe -WorkingDirectory $c3Dir -PassThru
+    Start-Sleep -Milliseconds 150
+    $c3Blocked = $false
+    try {
+        $null = & $cutoverScript -InstallRoot $c3Root -DataDir $c3Data -StagedExe $stagedExe -SkipVault
+    }
+    catch {
+        if ($_.Exception.Message -match "Refusing to remove") { $c3Blocked = $true } else { throw }
+    }
+    Start-Sleep -Milliseconds 200
+    $c3After = @(Get-Process -Name "TokenPlanMonitor" -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path) -ieq [System.IO.Path]::GetFullPath($c3Exe)) })
+    if (-not $c3Blocked -or -not (Test-Path -LiteralPath $c3StageSentinel -PathType Leaf) -or $c3After.Count -lt 1) {
+        throw "HIGH-2 Case3 failed: blocked=$c3Blocked sentinel=$(Test-Path -LiteralPath $c3StageSentinel) relaunched=$($c3After.Count)"
+    }
+    Stop-SandboxExact -ExePath $c3Exe
+
     # Verify production PID 40324 is untouched.
     $prodPidAfter = Get-Process -Id 40324 -ErrorAction SilentlyContinue
     $prodUntouched = ($null -eq $prodPidBefore) -or ($null -ne $prodPidAfter -and $prodPidAfter.StartTime -eq $prodPidBefore.StartTime)
@@ -350,6 +420,9 @@ public static class StubProgram {
         live_append_race_ok      = $true
         live_append_migrated     = [int64]$rCut.migrated_events
         live_append_jsonl_lines  = [int64]$rNonEmptyLines.Count
+        high2_running_mig_fail_ok   = $true
+        high2_stopped_mig_fail_ok   = $true
+        high2_running_guard_fail_ok = $true
         prod_pid_40324_ok        = $prodUntouched
     } | ConvertTo-Json -Depth 5
 }
@@ -359,6 +432,10 @@ finally {
     }
     Stop-SandboxExact -ExePath $activeExe
     Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "portable\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "race\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "case1\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "case2\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "case3\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
     Start-Sleep -Milliseconds 150
     if (Test-Path -LiteralPath $sandboxRoot) {
         Remove-Item -LiteralPath $sandboxRoot -Recurse -Force -ErrorAction SilentlyContinue

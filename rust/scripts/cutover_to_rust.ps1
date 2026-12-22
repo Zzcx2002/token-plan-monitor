@@ -268,17 +268,46 @@ $isPortableData = [bool]$portableRel
 $stamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff")
 $backupDir = Join-Path $DataDir ".pre-rust-backup-$stamp"
 
-# Step 2: Gracefully stop active TokenPlanMonitor.exe FIRST so .jsonl files are quiescent.
-Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 2000
-$stopWaitUntil = [DateTime]::UtcNow.AddMilliseconds(500)
-while (([DateTime]::UtcNow -lt $stopWaitUntil) -and (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)) {
-    Start-Sleep -Milliseconds 50
+function Restore-OriginalExeIfWasRunning([bool]$WasRunning, [bool]$SkipLaunch, [string]$ExePath, [string]$WorkDir, [string]$EnvDataDir) {
+    if ($SkipLaunch -or (-not $WasRunning) -or (-not (Test-Path -LiteralPath $ExePath -PathType Leaf))) {
+        return
+    }
+    $prev = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+    try {
+        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $EnvDataDir
+        $null = Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir
+    }
+    catch {
+        Write-Warning "Failed to relaunch original executable after cutover abort: $($_.Exception.Message)"
+    }
+    finally {
+        if ($null -eq $prev) {
+            Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prev
+        }
+    }
 }
 
-# Steps 3-4: Consistent backup snapshot + --migrate-only while active process is stopped.
-# On any pre-swap failure, immediately relaunch the original executable (unless -NoLaunch).
+# Step 2: Record whether active exe was running, then stop it FIRST so .jsonl files are quiescent.
+$wasRunning = (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)
+if ($wasRunning) {
+    Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 2000
+    $stopWaitUntil = [DateTime]::UtcNow.AddMilliseconds(500)
+    while (([DateTime]::UtcNow -lt $stopWaitUntil) -and (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)) {
+        Start-Sleep -Milliseconds 50
+    }
+}
+
+# Steps 3-5: Backup snapshot, --migrate-only, stage guard, portable data move, and atomic swap.
+# On any pre-cutover failure, recover directories and relaunch original exe ONLY if it was running.
 $migJson = $null
 $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+$movedPortableData = $false
+$srcData = $null
+$dstData = $null
+$parkedOldDir = $null
 try {
     New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
     Copy-DirectoryExcludingBackups -Source $DataDir -Dest $backupDir
@@ -293,62 +322,35 @@ try {
     if (-not $migJson.ok -or -not $migJson.jsonl_intact) {
         throw "--migrate-only reported unsafe state: $migOut"
     }
-}
-catch {
-    $preSwapErr = $_.Exception.Message
-    if ((-not $NoLaunch) -and (Test-Path -LiteralPath $activeExe -PathType Leaf)) {
-        try {
-            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $DataDir
-            $null = Start-Process -FilePath $activeExe -WorkingDirectory $activeDir
-        }
-        catch {
-            Write-Warning "Failed to relaunch original executable after pre-swap error: $($_.Exception.Message)"
-        }
-    }
-    throw "Pre-swap backup/migration failed (original app relaunch attempted): $preSwapErr"
-}
-finally {
-    if ($null -eq $prevDataEnv) {
-        Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
-    }
-    else {
-        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv
-    }
-}
 
-# Step 5: Cold-backup active Python dir as TokenPlanMonitor-py-0.4.0, stage TokenPlanMonitor-rs, atomic swap.
-if (Test-Path -LiteralPath $rsStageDir) {
-    $foundData = Test-StageContainsPortableData -StageDir $rsStageDir -PortableRel $portableRel
-    if ($foundData) {
-        throw "Refusing to remove $rsStageDir because it contains portable data: $foundData"
-    }
-    Remove-Item -LiteralPath $rsStageDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $rsStageDir -Force | Out-Null
-Copy-Item -LiteralPath $StagedExe -Destination (Join-Path $rsStageDir "TokenPlanMonitor.exe") -Force
-$manifestCandidate = Join-Path (Split-Path -Parent $StagedExe) "release_manifest.json"
-if (Test-Path -LiteralPath $manifestCandidate -PathType Leaf) {
-    Copy-Item -LiteralPath $manifestCandidate -Destination (Join-Path $rsStageDir "release_manifest.json") -Force
-}
-
-$movedPortableData = $false
-$srcData = $null
-$dstData = $null
-if ($isPortableData) {
-    $srcData = Join-Path $activeDir $portableRel
-    $dstData = Join-Path $rsStageDir $portableRel
-    if (Test-Path -LiteralPath $srcData -PathType Container) {
-        $dstParent = Split-Path -Parent $dstData
-        if (-not (Test-Path -LiteralPath $dstParent -PathType Container)) {
-            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+    # Step 5: Cold-backup active Python dir as TokenPlanMonitor-py-0.4.0, stage TokenPlanMonitor-rs, atomic swap.
+    if (Test-Path -LiteralPath $rsStageDir) {
+        $foundData = Test-StageContainsPortableData -StageDir $rsStageDir -PortableRel $portableRel
+        if ($foundData) {
+            throw "Refusing to remove $rsStageDir because it contains portable data: $foundData"
         }
-        Move-Item -LiteralPath $srcData -Destination $dstData
-        $movedPortableData = $true
+        Remove-Item -LiteralPath $rsStageDir -Recurse -Force
     }
-}
+    New-Item -ItemType Directory -Path $rsStageDir -Force | Out-Null
+    Copy-Item -LiteralPath $StagedExe -Destination (Join-Path $rsStageDir "TokenPlanMonitor.exe") -Force
+    $manifestCandidate = Join-Path (Split-Path -Parent $StagedExe) "release_manifest.json"
+    if (Test-Path -LiteralPath $manifestCandidate -PathType Leaf) {
+        Copy-Item -LiteralPath $manifestCandidate -Destination (Join-Path $rsStageDir "release_manifest.json") -Force
+    }
 
-$parkedOldDir = $null
-try {
+    if ($isPortableData) {
+        $srcData = Join-Path $activeDir $portableRel
+        $dstData = Join-Path $rsStageDir $portableRel
+        if (Test-Path -LiteralPath $srcData -PathType Container) {
+            $dstParent = Split-Path -Parent $dstData
+            if (-not (Test-Path -LiteralPath $dstParent -PathType Container)) {
+                New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+            }
+            Move-Item -LiteralPath $srcData -Destination $dstData
+            $movedPortableData = $true
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $pyBackupDir)) {
         Move-Item -LiteralPath $activeDir -Destination $pyBackupDir
         $parkedOldDir = $pyBackupDir
@@ -361,7 +363,8 @@ try {
     Move-Item -LiteralPath $rsStageDir -Destination $activeDir
 }
 catch {
-    # Immediate swap recovery if rename fails mid-flight.
+    $preCutoverErr = $_.Exception.Message
+    # Immediate swap recovery if rename or portable move failed mid-flight.
     if ($parkedOldDir -and (Test-Path -LiteralPath $parkedOldDir) -and (-not (Test-Path -LiteralPath $activeDir))) {
         Move-Item -LiteralPath $parkedOldDir -Destination $activeDir
     }
@@ -372,7 +375,16 @@ catch {
         }
         Move-Item -LiteralPath $dstData -Destination $srcData
     }
-    throw
+    Restore-OriginalExeIfWasRunning -WasRunning $wasRunning -SkipLaunch ([bool]$NoLaunch) -ExePath $activeExe -WorkDir $activeDir -EnvDataDir $DataDir
+    throw "Pre-cutover failed (wasRunning=$wasRunning): $preCutoverErr"
+}
+finally {
+    if ($null -eq $prevDataEnv) {
+        Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv
+    }
 }
 
 # Step 6: Launch and verify steady-state health (>= 3.0s settle, 8.0s deadline); auto-rollback on failure.

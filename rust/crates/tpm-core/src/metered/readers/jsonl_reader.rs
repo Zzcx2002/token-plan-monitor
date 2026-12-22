@@ -47,11 +47,11 @@ impl JsonlFileCursor {
             mtime_ns: self.mtime_ns,
             offset: self.offset,
             last_model: Some(self.last_model.clone()),
-            last_total_tokens: if self.last_total_tokens >= 0 {
-                Some(self.last_total_tokens as u64)
+            last_total_tokens: Some(if self.last_total_tokens >= 0 {
+                self.last_total_tokens
             } else {
-                None
-            },
+                -1
+            }),
             inode: Some(self.inode),
             extra: BTreeMap::new(),
         }
@@ -61,10 +61,7 @@ impl JsonlFileCursor {
         if entry.mtime_ns < 0 {
             return None;
         }
-        let last_total = match entry.last_total_tokens {
-            Some(v) => i64::try_from(v).unwrap_or(-1),
-            None => -1,
-        };
+        let last_total = entry.last_total_tokens.filter(|&v| v >= -1).unwrap_or(-1);
         Some(Self {
             mtime_ns: entry.mtime_ns,
             offset: entry.offset,
@@ -194,11 +191,14 @@ impl JsonlLogReader {
                 return (Vec::new(), false);
             }
         }
-        let (mut start_offset, mut last_model, mut last_total) = match prev {
-            Some(ref cur) if cur.offset <= file_size => {
-                (cur.offset, cur.last_model.clone(), cur.last_total_tokens)
-            }
-            _ => (0, String::new(), -1),
+        let (mut start_offset, mut last_model, mut last_total, prev_inode) = match prev {
+            Some(ref cur) if cur.offset <= file_size => (
+                cur.offset,
+                cur.last_model.clone(),
+                cur.last_total_tokens,
+                cur.inode,
+            ),
+            _ => (0, String::new(), -1, 0),
         };
 
         let Ok(mut handle) = File::open(path) else {
@@ -224,7 +224,7 @@ impl JsonlLogReader {
                         offset: start_offset,
                         last_model,
                         last_total_tokens: last_total,
-                        inode: 0,
+                        inode: prev_inode,
                     },
                 );
                 return (Vec::new(), true);
@@ -252,7 +252,7 @@ impl JsonlLogReader {
                     offset: skipped_to,
                     last_model,
                     last_total_tokens: last_total,
-                    inode: 0,
+                    inode: prev_inode,
                 },
             );
             return (Vec::new(), true);
@@ -320,7 +320,7 @@ impl JsonlLogReader {
                 offset: start_offset,
                 last_model,
                 last_total_tokens: last_total,
-                inode: 0,
+                inode: prev_inode,
             },
         );
         (events, true)

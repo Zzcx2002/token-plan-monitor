@@ -9,12 +9,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, Local, Utc};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
+use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::reconciler_dedup::{billing_tz_offset_for_provider, fixed_offset_from_sec};
 use tpm_core::schema::metered::MeteredPreferences;
 
 pub use crate::collector_metered_balance::fetch_metered_balances;
+use crate::collector_metered_balance::{
+    add_currency_amount, compute_prefs_digest, convert_currency_map,
+};
 
 use crate::alerts::MeteredBudgetInput;
 use crate::collector_live::provider_brand;
@@ -53,18 +57,24 @@ pub struct MeteredLedgerAgg {
     pub budget_inputs: Vec<MeteredBudgetInput>,
 }
 
-/// Cache key and compact rollup buckets eliminating repeated full-table scans.
+/// Cache key and compact rollup buckets eliminating repeated full-table scans while
+/// invalidating on in-place updates (`mutation_seq`, `PRAGMA data_version`), config edits,
+/// and per-provider billing-timezone midnight rollovers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RollupCacheKey {
     db_path: PathBuf,
     row_count: i64,
     max_rowid: i64,
-    billing_today_ymd: (i32, u32, u32),
-    local_tz_offset_sec: i32,
+    mutation_seq: i64,
+    data_version: i64,
+    billing_days_key: Vec<(i32, DayKey)>,
+    prefs_digest: String,
 }
 
 #[derive(Default)]
 pub struct MeteredAggCache {
+    ledger_path: Option<PathBuf>,
+    ledger: Option<MeteredLedger>,
     key: Option<RollupCacheKey>,
     rollup: Option<CompactRollup>,
     #[cfg(test)]
@@ -79,8 +89,8 @@ impl MeteredAggCache {
 
 #[derive(Default, Clone)]
 struct AccWindow {
-    daily_spend: Decimal,
-    monthly_spend: Decimal,
+    daily_spend: BTreeMap<String, Decimal>,
+    monthly_spend: BTreeMap<String, Decimal>,
     today_tokens: u64,
 }
 
@@ -93,7 +103,7 @@ struct GroupAgg {
     dims: TokenDims,
     requests: u64,
     max_ep_ms: i64,
-    cost: Decimal,
+    cost: BTreeMap<String, Decimal>,
 }
 
 impl Default for GroupAgg {
@@ -103,7 +113,7 @@ impl Default for GroupAgg {
             dims: TokenDims::default(),
             requests: 0,
             max_ep_ms: i64::MIN,
-            cost: Decimal::ZERO,
+            cost: BTreeMap::new(),
         }
     }
 }
@@ -113,22 +123,37 @@ impl Default for GroupAgg {
 pub(crate) struct CompactRollup {
     by_group: BTreeMap<GroupKey, GroupAgg>,
     by_acc: HashMap<String, AccWindow>,
-    by_day: BTreeMap<DayKey, (Decimal, TokenDims)>,
-    total_today_cost: Decimal,
+    by_day: BTreeMap<DayKey, (BTreeMap<String, Decimal>, TokenDims)>,
+    total_today_cost: BTreeMap<String, Decimal>,
     total_today_tokens: u64,
     total_tokens: u64,
 }
 
-fn open_ledger_readonly_bounded(db_path: &Path) -> Option<Connection> {
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    conn.execute_batch(
-        "PRAGMA query_only = ON;
-         PRAGMA busy_timeout = 3000;
-         PRAGMA cache_size = -1024;
-         PRAGMA mmap_size = 0;",
-    )
-    .ok()?;
-    Some(conn)
+fn billing_days_key(
+    prefs: &MeteredPreferences,
+    now: DateTime<Utc>,
+    local_tz_offset_sec: i32,
+) -> Vec<(i32, DayKey)> {
+    let mut offsets = vec![local_tz_offset_sec];
+    for acc in prefs.accounts.iter().filter(|a| a.enabled) {
+        let off = billing_tz_offset_for_provider(&acc.provider).unwrap_or(local_tz_offset_sec);
+        if !offsets.contains(&off) {
+            offsets.push(off);
+        }
+    }
+    offsets.sort();
+    offsets
+        .into_iter()
+        .map(|off| {
+            let nl = now.with_timezone(&fixed_offset_from_sec(off));
+            (off, (nl.year(), nl.month(), nl.day()))
+        })
+        .collect()
+}
+
+fn read_data_version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA data_version", [], |r| r.get(0))
+        .unwrap_or(0)
 }
 
 /// Read-only exact `Decimal` streaming scan over `ledger.sqlite3` without caching.
@@ -166,9 +191,21 @@ pub(crate) fn load_metered_aggregates_with_tz(
 ) -> Option<MeteredLedgerAgg> {
     let db_path = data_dir.join("metered").join("ledger.sqlite3");
     if !db_path.is_file() {
+        cache.ledger = None;
+        cache.ledger_path = None;
+        cache.key = None;
+        cache.rollup = None;
         return None;
     }
-    let conn = open_ledger_readonly_bounded(&db_path)?;
+    if cache.ledger_path.as_ref() != Some(&db_path) || cache.ledger.is_none() {
+        let opened = MeteredLedger::open_readonly(&db_path).ok()?;
+        cache.ledger_path = Some(db_path.clone());
+        cache.ledger = Some(opened);
+        cache.key = None;
+        cache.rollup = None;
+    }
+    let ledger = cache.ledger.as_ref()?;
+    let conn = ledger.conn();
     let (row_count, max_rowid): (i64, i64) = conn
         .query_row(
             "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM events",
@@ -176,21 +213,18 @@ pub(crate) fn load_metered_aggregates_with_tz(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok()?;
-    let now_local_dt = now.with_timezone(&fixed_offset_from_sec(local_tz_offset_sec));
     let key = RollupCacheKey {
         db_path,
         row_count,
         max_rowid,
-        billing_today_ymd: (
-            now_local_dt.year(),
-            now_local_dt.month(),
-            now_local_dt.day(),
-        ),
-        local_tz_offset_sec,
+        mutation_seq: ledger.mutation_seq(),
+        data_version: read_data_version(conn),
+        billing_days_key: billing_days_key(prefs, now, local_tz_offset_sec),
+        prefs_digest: compute_prefs_digest(prefs),
     };
 
     if cache.key.as_ref() != Some(&key) || cache.rollup.is_none() {
-        let rollup = stream_rollup_from_conn(&conn, prefs, now, local_tz_offset_sec)?;
+        let rollup = stream_rollup_from_conn(conn, prefs, now, local_tz_offset_sec)?;
         #[cfg(test)]
         {
             cache.scan_count += 1;
@@ -200,7 +234,7 @@ pub(crate) fn load_metered_aggregates_with_tz(
     }
 
     // Recompute rolling 10m spend via indexed `idx_events_ts` (tiny result set).
-    let spend_10m_by_acc = query_recent_10m_spend(&conn, now.timestamp_millis());
+    let spend_10m_by_acc = query_recent_10m_spend(conn, now.timestamp_millis());
     let rollup = cache.rollup.as_ref()?;
     Some(materialize_agg(
         rollup,
@@ -212,11 +246,14 @@ pub(crate) fn load_metered_aggregates_with_tz(
     ))
 }
 
-fn query_recent_10m_spend(conn: &Connection, now_ms: i64) -> HashMap<String, Decimal> {
+fn query_recent_10m_spend(
+    conn: &Connection,
+    now_ms: i64,
+) -> HashMap<String, BTreeMap<String, Decimal>> {
     let cutoff = now_ms.saturating_sub(ROLLING_10M_MS);
-    let mut out: HashMap<String, Decimal> = HashMap::new();
+    let mut out: HashMap<String, BTreeMap<String, Decimal>> = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
-        "SELECT account_id, COALESCE(estimated_cost_dec, '0') \
+        "SELECT account_id, COALESCE(estimated_cost_dec, '0'), COALESCE(currency, 'CNY') \
          FROM events WHERE ts_epoch_ms >= ?1 AND ts_epoch_ms <= ?2",
     ) else {
         return out;
@@ -225,14 +262,15 @@ fn query_recent_10m_spend(conn: &Connection, now_ms: i64) -> HashMap<String, Dec
         return out;
     };
     while let Ok(Some(r)) = rows.next() {
-        let Ok(acc_id) = r.get::<_, String>(0) else {
-            continue;
-        };
-        let Ok(cost_s) = r.get::<_, String>(1) else {
+        let (Ok(acc_id), Ok(cost_s), Ok(cur)) = (
+            r.get::<_, String>(0),
+            r.get::<_, String>(1),
+            r.get::<_, String>(2),
+        ) else {
             continue;
         };
         let dec = cost_s.trim().parse::<Decimal>().unwrap_or(Decimal::ZERO);
-        *out.entry(acc_id).or_insert(Decimal::ZERO) += dec;
+        add_currency_amount(out.entry(acc_id).or_default(), &cur, dec);
     }
     out
 }
@@ -248,7 +286,7 @@ fn stream_rollup_from_conn(
             "SELECT model, account_id, provider, source, input_tokens, output_tokens, \
              cache_read_tokens, cache_write_tokens, reasoning_tokens, \
              reasoning_included_in_output, requests, ts_epoch_ms, \
-             COALESCE(estimated_cost_dec, '0') FROM events",
+             COALESCE(estimated_cost_dec, '0'), COALESCE(currency, 'CNY') FROM events",
         )
         .ok()?;
     let mut tz_ctx = TzContext::new(prefs, now, local_tz_offset_sec);
@@ -273,6 +311,7 @@ fn stream_rollup_from_conn(
         let requests = r.get::<_, i64>(10).unwrap_or(0).max(0) as u64;
         let ts_epoch_ms = r.get::<_, i64>(11).unwrap_or(0);
         let cost_s = r.get::<_, String>(12).unwrap_or_default();
+        let currency = r.get::<_, String>(13).unwrap_or_else(|_| "CNY".to_string());
         let estimated_cost = cost_s.trim().parse::<Decimal>().unwrap_or(Decimal::ZERO);
 
         let pure_output = compute_pure_output(output_tokens, reasoning_tokens, ri);
@@ -294,6 +333,7 @@ fn stream_rollup_from_conn(
             requests,
             ts_epoch_ms,
             estimated_cost,
+            &currency,
             ev_day,
             today_ymd,
             now_ym,
@@ -373,6 +413,7 @@ pub(crate) fn ingest_into_rollup(
     requests: u64,
     ts_epoch_ms: i64,
     estimated_cost: Decimal,
+    currency: &str,
     ev_day: DayKey,
     today_ymd: DayKey,
     now_ym: (i32, u32),
@@ -388,36 +429,36 @@ pub(crate) fn ingest_into_rollup(
     add_dims(&mut grp.dims, d);
     grp.requests = grp.requests.saturating_add(requests);
     grp.max_ep_ms = grp.max_ep_ms.max(ts_epoch_ms);
-    grp.cost += estimated_cost;
+    add_currency_amount(&mut grp.cost, currency, estimated_cost);
 
     let aw = rollup.by_acc.entry(account_id).or_default();
     if ev_day == today_ymd {
-        aw.daily_spend += estimated_cost;
+        add_currency_amount(&mut aw.daily_spend, currency, estimated_cost);
         aw.today_tokens = aw.today_tokens.saturating_add(dt_tok);
-        rollup.total_today_cost += estimated_cost;
+        add_currency_amount(&mut rollup.total_today_cost, currency, estimated_cost);
         rollup.total_today_tokens = rollup.total_today_tokens.saturating_add(dt_tok);
     }
     if (ev_day.0, ev_day.1) == now_ym {
-        aw.monthly_spend += estimated_cost;
+        add_currency_amount(&mut aw.monthly_spend, currency, estimated_cost);
     }
 
     let bd = rollup
         .by_day
         .entry(ev_day)
-        .or_insert_with(|| (Decimal::ZERO, TokenDims::default()));
-    bd.0 += estimated_cost;
+        .or_insert_with(|| (BTreeMap::new(), TokenDims::default()));
+    add_currency_amount(&mut bd.0, currency, estimated_cost);
     add_dims(&mut bd.1, d);
 }
 
 pub(crate) fn materialize_agg(
     rollup: &CompactRollup,
-    spend_10m_by_acc: &HashMap<String, Decimal>,
+    spend_10m_by_acc: &HashMap<String, BTreeMap<String, Decimal>>,
     prefs: &MeteredPreferences,
     balances: &HashMap<String, Decimal>,
     now: DateTime<Utc>,
     local_tz_offset_sec: i32,
 ) -> MeteredLedgerAgg {
-    let currency_symbol = if prefs.fx.target_currency == "USD" {
+    let currency_symbol = if prefs.fx.target_currency.eq_ignore_ascii_case("USD") {
         "$"
     } else {
         "¥"
@@ -432,7 +473,7 @@ pub(crate) fn materialize_agg(
             model_key: model.clone(),
             display_name: model.clone(),
             brand_id: brand_id.clone(),
-            cost: grp.cost,
+            cost: convert_currency_map(&grp.cost, &prefs.fx),
             tokens: tok,
             share_pct: if rollup.total_tokens == 0 {
                 0.0
@@ -462,11 +503,17 @@ pub(crate) fn materialize_agg(
     for acc in prefs.accounts.iter().filter(|a| a.enabled) {
         let aw = rollup.by_acc.get(&acc.account_id);
         let (daily, monthly, ttok) = aw
-            .map(|a| (a.daily_spend, a.monthly_spend, a.today_tokens))
+            .map(|a| {
+                (
+                    convert_currency_map(&a.daily_spend, &prefs.fx),
+                    convert_currency_map(&a.monthly_spend, &prefs.fx),
+                    a.today_tokens,
+                )
+            })
             .unwrap_or((Decimal::ZERO, Decimal::ZERO, 0));
         let s10m = spend_10m_by_acc
             .get(&acc.account_id)
-            .copied()
+            .map(|m| convert_currency_map(m, &prefs.fx))
             .unwrap_or(Decimal::ZERO);
         let off = billing_tz_offset_for_provider(&acc.provider).unwrap_or(local_tz_offset_sec);
         let nl = now.with_timezone(&fixed_offset_from_sec(off));
@@ -508,20 +555,23 @@ pub(crate) fn materialize_agg(
     let metered_points = rollup
         .by_day
         .iter()
-        .map(|(&(y, m, d), &(cost_dec, dims))| MeteredHistoryPoint {
-            bucket: format!("{y:04}-{m:02}-{d:02}"),
-            is_official: false,
-            cost: cost_dec.to_string().parse::<f64>().unwrap_or(0.0),
-            cost_dec,
-            dims,
-            cache_rate_pct: dims.cache_hit_rate(),
+        .map(|(&(y, m, d), (cost_map, dims))| {
+            let cost_dec = convert_currency_map(cost_map, &prefs.fx);
+            MeteredHistoryPoint {
+                bucket: format!("{y:04}-{m:02}-{d:02}"),
+                is_official: false,
+                cost: cost_dec.to_string().parse::<f64>().unwrap_or(0.0),
+                cost_dec,
+                dims: *dims,
+                cache_rate_pct: dims.cache_hit_rate(),
+            }
         })
         .collect();
 
     MeteredLedgerAgg {
         summary: MeteredSummaryView {
             enabled: !accounts.is_empty() || rollup.total_tokens > 0,
-            today_cost: rollup.total_today_cost,
+            today_cost: convert_currency_map(&rollup.total_today_cost, &prefs.fx),
             currency_symbol: currency_symbol.to_string(),
             today_tokens: rollup.total_today_tokens,
             live_tok_s: 0.0,
