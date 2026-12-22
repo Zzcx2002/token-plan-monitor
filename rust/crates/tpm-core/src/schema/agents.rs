@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::schema::collect_extra_fields;
 use crate::schema::config::{sanitize_single_line, SCHEMA_VERSION};
 
 pub const AGENT_CATALOG_VERSION: u32 = 2;
@@ -39,11 +40,13 @@ pub const DEFAULT_ENABLED_AGENTS: &[&str] = &[
 
 pub const V2_AUTO_ENABLED_AGENTS: &[&str] = &["hermes", "trae", "qoder", "openclaw"];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomAgentSpec {
     pub agent_id: String,
     pub label: String,
     pub pattern: String,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl CustomAgentSpec {
@@ -59,15 +62,17 @@ impl CustomAgentSpec {
         if label.is_empty() || pattern.is_empty() || !is_safe_pattern(&pattern) {
             return None;
         }
+        let extra = collect_extra_fields(obj, &["agent_id", "label", "pattern"]);
         Some(Self {
             agent_id: agent_id.to_string(),
             label,
             pattern,
+            extra,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentPreferences {
     pub enabled: bool,
     pub show_on_card: bool,
@@ -86,6 +91,8 @@ pub struct AgentPreferences {
     pub enabled_agents: Vec<String>,
     pub custom_agents: Vec<CustomAgentSpec>,
     pub catalog_version: u32,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for AgentPreferences {
@@ -111,6 +118,7 @@ impl Default for AgentPreferences {
                 .collect(),
             custom_agents: Vec::new(),
             catalog_version: AGENT_CATALOG_VERSION,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -124,9 +132,14 @@ impl AgentPreferences {
         };
         let mut changed = false;
 
-        let (stored_ver, valid_ver) = match obj.get("catalog_version").and_then(Value::as_i64) {
-            Some(v) if v >= 1 => (v as u32, true),
-            _ => (1, false),
+        let (stored_ver, valid_ver) = match obj
+            .get("catalog_version")
+            .and_then(Value::as_i64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&x| x >= 1)
+        {
+            Some(v) => (v, true),
+            None => (1, false),
         };
 
         let mut enabled_agents = match obj.get("enabled_agents").and_then(Value::as_array) {
@@ -204,6 +217,29 @@ impl AgentPreferences {
             })
             .unwrap_or_default();
 
+        let extra = collect_extra_fields(
+            obj,
+            &[
+                "enabled",
+                "show_on_card",
+                "show_floating_island",
+                "island_show_idle",
+                "island_display",
+                "island_follow_active_space",
+                "island_hide_in_fullscreen",
+                "island_x",
+                "island_y",
+                "notify_on_complete",
+                "notify_on_subagent_complete",
+                "notify_on_approval",
+                "notify_cooldown_seconds",
+                "monitor_orca_sessions",
+                "enabled_agents",
+                "custom_agents",
+                "catalog_version",
+            ],
+        );
+
         (
             Self {
                 enabled: flag("enabled", true),
@@ -223,16 +259,19 @@ impl AgentPreferences {
                 enabled_agents,
                 custom_agents,
                 catalog_version: target_ver,
+                extra,
             },
             changed,
         )
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentsFile {
     pub schema_version: u32,
     pub agents: AgentPreferences,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for AgentsFile {
@@ -240,6 +279,7 @@ impl Default for AgentsFile {
         Self {
             schema_version: SCHEMA_VERSION,
             agents: AgentPreferences::default(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -257,6 +297,7 @@ impl AgentsFile {
             Self {
                 schema_version: SCHEMA_VERSION,
                 agents,
+                extra: collect_extra_fields(obj, &["schema_version", "agents"]),
             },
             migrated,
         )
@@ -294,13 +335,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn agents_v1_migrates_to_v2_and_adds_new_agents() {
+    fn agents_v1_migrates_to_v2_and_preserves_future_fields() -> Result<(), serde_json::Error> {
         let v1 = json!({
             "schema_version": 1,
+            "future_agents_root": true,
             "agents": {
                 "enabled": true,
                 "enabled_agents": ["claude_code", "codex", "antigravity"],
-                "catalog_version": 1
+                "catalog_version": 1,
+                "future_island_mode": "compact"
             }
         });
         let (parsed, migrated) = AgentsFile::from_json_with_migration(&v1);
@@ -310,5 +353,24 @@ mod tests {
         for expected in ["mimo_code", "hermes", "trae", "qoder", "openclaw"] {
             assert!(parsed.agents.enabled_agents.iter().any(|a| a == expected));
         }
+        let out = serde_json::to_value(parsed)?;
+        assert_eq!(out["future_agents_root"], true);
+        assert_eq!(out["agents"]["future_island_mode"], "compact");
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_version_u32_overflow_does_not_truncate_to_zero() {
+        let raw = json!({
+            "schema_version": 1,
+            "agents": {
+                "enabled": true,
+                "catalog_version": 4294967296_i64,
+                "monitor_orca_sessions": true
+            }
+        });
+        let (parsed, migrated) = AgentsFile::from_json_with_migration(&raw);
+        assert!(migrated);
+        assert_eq!(parsed.agents.catalog_version, AGENT_CATALOG_VERSION);
     }
 }

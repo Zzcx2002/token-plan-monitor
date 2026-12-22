@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::decimal::{optional_decimal_to_str, parse_decimal_str};
 use crate::error::CoreResult;
 
 pub const METERED_LEDGER_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TokenUsageBreakdown {
     #[serde(default)]
     pub input_tokens: i64,
@@ -24,6 +27,8 @@ pub struct TokenUsageBreakdown {
     pub requests: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_included_in_output: Option<bool>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl TokenUsageBreakdown {
@@ -48,7 +53,7 @@ impl TokenUsageBreakdown {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeteredLedgerEvent {
     pub v: u32,
     pub id: String,
@@ -77,6 +82,8 @@ pub struct MeteredLedgerEvent {
     pub rid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 fn default_model_name() -> String {
@@ -135,7 +142,7 @@ impl MeteredLedgerEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PointsBalance {
     pub label: String,
     pub remaining: String,
@@ -145,13 +152,15 @@ pub struct PointsBalance {
     pub unit: String,
     #[serde(default)]
     pub expires_at: Option<String>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 fn default_points_unit() -> String {
     "积分".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeteredBalance {
     pub currency: String,
     #[serde(default)]
@@ -170,9 +179,11 @@ pub struct MeteredBalance {
     pub queried_at: Option<String>,
     #[serde(default)]
     pub is_available: Option<bool>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OfficialDailyBill {
     pub date: String,
     pub account_id: String,
@@ -190,13 +201,15 @@ pub struct OfficialDailyBill {
     pub grant_offset: Option<String>,
     #[serde(default = "default_bill_source")]
     pub source: String,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 fn default_bill_source() -> String {
     "official_bill".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OfficialBillsFile {
     pub schema_version: u32,
     pub account_id: String,
@@ -204,6 +217,8 @@ pub struct OfficialBillsFile {
     pub bills: Vec<OfficialDailyBill>,
     #[serde(default)]
     pub balance: Option<MeteredBalance>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[cfg(test)]

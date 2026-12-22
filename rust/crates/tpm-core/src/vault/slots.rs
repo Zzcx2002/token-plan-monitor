@@ -166,6 +166,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         provider: &str,
         account_id: Option<&str>,
     ) -> CoreResult<Option<Credentials>> {
+        let provider = provider.trim();
         let Some((legacy_ak, legacy_sk)) = legacy_plan_credential_slots(provider)? else {
             return Ok(None);
         };
@@ -198,6 +199,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         credentials: &Credentials,
         account_id: Option<&str>,
     ) -> CoreResult<()> {
+        let provider = provider.trim();
         let Some((legacy_ak, legacy_sk)) = legacy_plan_credential_slots(provider)? else {
             return Ok(());
         };
@@ -227,6 +229,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         account_id: &str,
         include_legacy: bool,
     ) -> CoreResult<()> {
+        let provider = provider.trim();
         let slots = legacy_plan_credential_slots(provider)?;
         let safe_id = validate_plan_account_id(account_id)?;
         let _ = self
@@ -253,6 +256,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         provider: &str,
         account_id: Option<&str>,
     ) -> CoreResult<Option<String>> {
+        let provider = provider.trim();
         let Some(legacy_slot) = legacy_inference_key_slot(provider)? else {
             return Err(CoreError::Validation(format!(
                 "provider {provider} does not support inference API keys"
@@ -286,6 +290,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         api_key: &str,
         account_id: Option<&str>,
     ) -> CoreResult<()> {
+        let provider = provider.trim();
         let Some(legacy_slot) = legacy_inference_key_slot(provider)? else {
             return Err(CoreError::Validation(format!(
                 "provider {provider} does not support inference API keys"
@@ -327,6 +332,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         value: &str,
         provider: Option<&str>,
     ) -> CoreResult<()> {
+        let provider = provider.map(str::trim);
         let safe_id = validate_metered_account_id(account_id)?;
         validate_metered_secret_kind(kind)?;
         let secret = value.trim();
@@ -465,6 +471,20 @@ mod tests {
 
         assert!(vault
             .save_metered_secret("mimo_acct", "api_key", "tp-wrong", Some("xiaomi_mimo"))
+            .is_err());
+        // Leading/trailing whitespace around provider must NOT bypass MiMo key guards.
+        assert!(vault
+            .save_plan_credentials(" xiaomi_mimo ", &bad_plan, Some("default_xiaomi_mimo"))
+            .is_err());
+        assert!(vault
+            .save_inference_key(
+                " xiaomi_mimo ",
+                "sk-metered-inf",
+                Some("default_xiaomi_mimo")
+            )
+            .is_err());
+        assert!(vault
+            .save_metered_secret("mimo_acct", "api_key", "tp-wrong", Some(" xiaomi_mimo "))
             .is_err());
         vault.save_metered_secret("mimo_acct", "api_key", "sk-right", Some("xiaomi_mimo"))?;
         assert_eq!(

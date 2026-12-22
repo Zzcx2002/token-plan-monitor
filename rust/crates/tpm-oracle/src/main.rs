@@ -198,16 +198,53 @@ fn cmd_ledger_migrate(args: &[String]) -> CoreResult<Value> {
     Ok(serde_json::to_value(report)?)
 }
 
-fn cmd_wincred_roundtrip(args: &[String]) -> CoreResult<Value> {
-    let service = flag_value(args, "--service").ok_or_else(|| {
-        CoreError::Validation("wincred-roundtrip requires --service <isolated-service>".to_string())
-    })?;
-    if service.trim().is_empty() || service.trim().eq_ignore_ascii_case(KEYRING_SERVICE) {
+const ALLOWED_ORACLE_WINCRED_PREFIXES: &[&str] = &[
+    "TokenPlanMonitor.M0Interop.",
+    "TokenPlanMonitor.M0Audit.",
+    "TokenPlanMonitor.Test.",
+    "TokenPlanMonitor.Oracle.",
+];
+
+/// Enforce strict whitelist isolation for `wincred-roundtrip` so real production
+/// credentials (including compound `<slot>@TokenPlanMonitor` targets) can never be touched.
+fn validate_isolated_oracle_service(raw: &str) -> CoreResult<&str> {
+    let service = raw.trim();
+    if service.is_empty() {
         return Err(CoreError::Validation(
-            "refusing to run wincred-roundtrip against production service TokenPlanMonitor"
+            "wincred-roundtrip --service cannot be empty".to_string(),
+        ));
+    }
+    if service.contains('@') {
+        return Err(CoreError::Validation(
+            "refusing wincred-roundtrip service containing '@' (compound target bypass blocked)"
                 .to_string(),
         ));
     }
+    if service
+        .to_ascii_lowercase()
+        .ends_with(&KEYRING_SERVICE.to_ascii_lowercase())
+    {
+        return Err(CoreError::Validation(
+            "refusing wincred-roundtrip service ending with TokenPlanMonitor".to_string(),
+        ));
+    }
+    let matched_prefix = ALLOWED_ORACLE_WINCRED_PREFIXES
+        .iter()
+        .find(|&&prefix| service.starts_with(prefix) && service.len() > prefix.len());
+    if matched_prefix.is_none() {
+        return Err(CoreError::Validation(format!(
+            "wincred-roundtrip --service must start with an allowed isolated prefix ({})",
+            ALLOWED_ORACLE_WINCRED_PREFIXES.join(", ")
+        )));
+    }
+    Ok(service)
+}
+
+fn cmd_wincred_roundtrip(args: &[String]) -> CoreResult<Value> {
+    let raw_service = flag_value(args, "--service").ok_or_else(|| {
+        CoreError::Validation("wincred-roundtrip requires --service <isolated-service>".to_string())
+    })?;
+    let service = validate_isolated_oracle_service(&raw_service)?.to_string();
 
     #[cfg(not(windows))]
     {
@@ -323,5 +360,44 @@ fn cmd_instance_interop(args: &[String]) -> CoreResult<Value> {
         other => Err(CoreError::Validation(format!(
             "unknown instance-interop action: {other}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wincred_oracle_service_whitelist_blocks_production_and_compound_bypass() {
+        // Allowed isolated prefixes with non-empty suffix.
+        assert!(validate_isolated_oracle_service("TokenPlanMonitor.M0Interop.abc123").is_ok());
+        assert!(validate_isolated_oracle_service("TokenPlanMonitor.M0Audit.run1").is_ok());
+        assert!(validate_isolated_oracle_service("TokenPlanMonitor.Test.case1").is_ok());
+        assert!(validate_isolated_oracle_service("TokenPlanMonitor.Oracle.probe").is_ok());
+
+        // Production bare name & case variants blocked.
+        assert!(validate_isolated_oracle_service("TokenPlanMonitor").is_err());
+        assert!(validate_isolated_oracle_service("tokenplanmonitor").is_err());
+        assert!(validate_isolated_oracle_service(" TokenPlanMonitor ").is_err());
+
+        // Compound target bypasses blocked.
+        assert!(
+            validate_isolated_oracle_service("plan:default:credentials@TokenPlanMonitor").is_err()
+        );
+        assert!(
+            validate_isolated_oracle_service("volcengine_access_key_id@TokenPlanMonitor").is_err()
+        );
+        assert!(
+            validate_isolated_oracle_service("TokenPlanMonitor.Test.x@TokenPlanMonitor").is_err()
+        );
+        assert!(validate_isolated_oracle_service("TokenPlanMonitor.Test.a@b").is_err());
+
+        // Suffix ending in TokenPlanMonitor or empty suffix or arbitrary name blocked.
+        assert!(
+            validate_isolated_oracle_service("TokenPlanMonitor.Test.TokenPlanMonitor").is_err()
+        );
+        assert!(validate_isolated_oracle_service("TokenPlanMonitor.Test.").is_err());
+        assert!(validate_isolated_oracle_service("ArbitraryService").is_err());
+        assert!(validate_isolated_oracle_service("").is_err());
     }
 }

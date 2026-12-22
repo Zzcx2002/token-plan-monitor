@@ -5,7 +5,7 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tpm_core::error::CoreResult;
@@ -23,21 +23,30 @@ fn main() -> ExitCode {
         return ExitCode::from((code & 0xFF) as u8);
     }
     if args.iter().skip(1).any(|a| a == "--self-check") {
-        return match run_self_check() {
+        let report_path = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(SELF_CHECK_REPORT)))
+            .unwrap_or_else(|| PathBuf::from(SELF_CHECK_REPORT));
+        return match run_self_check_to(&report_path) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
+            Err(err) => {
+                eprintln!("self-check failed: {err}");
+                ExitCode::FAILURE
+            }
         };
     }
     println!("tpm-win M0 scaffold (GUI runtime arrives in M2)");
     ExitCode::SUCCESS
 }
 
-fn run_self_check() -> CoreResult<()> {
+fn write_self_check_report(report_path: &Path, lines: &[String]) -> CoreResult<()> {
+    let payload = lines.join("\n") + "\n";
+    fs::write(report_path, payload)?;
+    Ok(())
+}
+
+fn run_self_check_to(report_path: &Path) -> CoreResult<()> {
     let mut lines: Vec<String> = Vec::new();
-    let report_path = env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(SELF_CHECK_REPORT)))
-        .unwrap_or_else(|| PathBuf::from(SELF_CHECK_REPORT));
 
     let outcome = (|| -> CoreResult<()> {
         let data_dir = data_directory();
@@ -88,14 +97,38 @@ fn run_self_check() -> CoreResult<()> {
     match outcome {
         Ok(()) => {
             lines.push("SELF-CHECK OK".to_string());
-            let _ = fs::write(&report_path, lines.join("\n") + "\n");
+            write_self_check_report(report_path, &lines)?;
             Ok(())
         }
         Err(err) => {
             lines.push("SELF-CHECK FAILED".to_string());
             lines.push(err.to_string());
-            let _ = fs::write(&report_path, lines.join("\n") + "\n");
+            if let Err(write_err) = write_self_check_report(report_path, &lines) {
+                eprintln!(
+                    "failed to write self-check report to {}: {write_err}",
+                    report_path.display()
+                );
+            }
             Err(err)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_check_propagates_report_write_failure() -> CoreResult<()> {
+        // Point report path at an existing directory so `fs::write` must fail and propagate.
+        let dir = env::temp_dir().join(format!(
+            "tpm-self-check-dir-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir)?;
+        let res = write_self_check_report(&dir, &["SELF-CHECK OK".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err());
+        Ok(())
     }
 }

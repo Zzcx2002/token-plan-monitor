@@ -114,8 +114,10 @@ impl MeteredLedger {
 
     /// Single-transaction, idempotent, strictly read-only JSONL -> `ledger.sqlite3` migrator.
     ///
-    /// Never modifies or deletes any source `.jsonl` file. Writes `imported_jsonl_watermark`
-    /// only after exact zero-error verification of `(distinct_count, sum_total_tokens, per_currency_cost_decimal)`.
+    /// Preloads existing rows from `events` inside the `Immediate` transaction, merges scanned
+    /// JSONL rows using the exact `ON CONFLICT` rank rules, and unconditionally verifies
+    /// `db_totals == expected_totals` before writing `imported_jsonl_watermark`. Never modifies
+    /// or deletes any source `.jsonl` file.
     pub fn migrate_jsonl_dir(&mut self, events_dir: &Path) -> CoreResult<MigrationReport> {
         let started = Instant::now();
         let mut files: Vec<PathBuf> = Vec::new();
@@ -133,10 +135,7 @@ impl MeteredLedger {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let pre_existing_count: i64 =
-            tx.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
-
-        let mut expected_by_id: HashMap<String, ExpectedEventRow> = HashMap::new();
+        let mut expected_by_id = preload_existing_events(&tx)?;
         let mut lines_read = 0usize;
         let mut lines_skipped = 0usize;
         let mut total_bytes = 0u64;
@@ -209,6 +208,13 @@ impl MeteredLedger {
                                 existing.total_tokens = parsed.total_tokens;
                                 existing.currency = parsed.currency;
                                 existing.estimated_cost = parsed.estimated_cost_dec;
+                                existing.from_db_only = false;
+                            } else if new_rank == existing.rank && existing.from_db_only {
+                                // At equal rank against a preloaded DB row, require the DB row's
+                                // currency/cost to match the source JSONL (catches DB tampering).
+                                existing.currency = parsed.currency;
+                                existing.estimated_cost = parsed.estimated_cost_dec;
+                                existing.from_db_only = false;
                             }
                         }
                         None => {
@@ -219,6 +225,7 @@ impl MeteredLedger {
                                     total_tokens: parsed.total_tokens,
                                     currency: parsed.currency,
                                     estimated_cost: parsed.estimated_cost_dec,
+                                    from_db_only: false,
                                 },
                             );
                         }
@@ -230,9 +237,7 @@ impl MeteredLedger {
         let expected_totals = summarize_expected(&expected_by_id);
         let db_totals = compute_totals_on_conn(&tx)?;
 
-        if (pre_existing_count == 0 || db_totals.distinct_count == expected_totals.distinct_count)
-            && db_totals != expected_totals
-        {
+        if db_totals != expected_totals {
             return Err(CoreError::LedgerVerification(format!(
                 "expected {expected_totals:?}, got {db_totals:?}"
             )));
@@ -273,6 +278,38 @@ struct ExpectedEventRow {
     total_tokens: i64,
     currency: String,
     estimated_cost: Option<Decimal>,
+    from_db_only: bool,
+}
+
+fn preload_existing_events(conn: &Connection) -> CoreResult<HashMap<String, ExpectedEventRow>> {
+    let mut map = HashMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT event_id, source_rank, output_tokens, total_tokens, currency, estimated_cost_dec FROM events",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let event_id: String = row.get(0)?;
+        let source_rank: i64 = row.get(1)?;
+        let output_tokens: i64 = row.get(2)?;
+        let total_tokens: i64 = row.get(3)?;
+        let currency: String = row.get(4)?;
+        let raw_cost: Option<String> = row.get(5)?;
+        let estimated_cost = match raw_cost.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(s) => Some(parse_decimal_str(s, "estimated_cost_dec")?),
+        };
+        map.insert(
+            event_id,
+            ExpectedEventRow {
+                rank: (source_rank, output_tokens, total_tokens),
+                total_tokens,
+                currency,
+                estimated_cost,
+                from_db_only: true,
+            },
+        );
+    }
+    Ok(map)
 }
 
 fn summarize_expected(map: &HashMap<String, ExpectedEventRow>) -> LedgerTotals {
@@ -382,6 +419,119 @@ mod tests {
 
         let r2 = ledger.migrate_jsonl_dir(&events_dir)?;
         assert_eq!(r2.totals, r1.totals);
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_handles_unicode_ws_ascii_ws_and_escaped_timestamps() -> CoreResult<()> {
+        let tmp =
+            std::env::temp_dir().join(format!("tpm-ledger-ts-{}", uuid::Uuid::new_v4().simple()));
+        let events_dir = tmp.join("events");
+        fs::create_dir_all(&events_dir)?;
+
+        let jsonl = events_dir.join("local_claude_log.2026-12.jsonl");
+        {
+            let mut f = File::create(&jsonl)?;
+            // Leading full-width Unicode whitespace U+3000 (3 bytes each in UTF-8).
+            writeln!(
+                f,
+                "{{\"v\":1,\"id\":\"ev-u3000\",\"t\":\"\u{3000}\u{3000}\u{3000}2026-12-01T00:00:01Z\",\"account_id\":\"ds_1\",\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":5,\"requests\":1}},\"estimated_cost\":\"0.01\",\"currency\":\"CNY\",\"source\":\"local_log\"}}"
+            )?;
+            // Leading ASCII whitespace.
+            writeln!(
+                f,
+                r#"{{"v":1,"id":"ev-ascii-ws","t":"  2026-12-02T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":20,"output_tokens":5,"requests":1}},"estimated_cost":"0.02","currency":"CNY","source":"local_log"}}"#
+            )?;
+            // Valid JSON-escaped timestamp (`\u005a` == 'Z').
+            writeln!(
+                f,
+                r#"{{"v":1,"id":"ev-escaped","t":"2026-12-03T00:00:01\u005a","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":30,"output_tokens":5,"requests":1}},"estimated_cost":"0.03","currency":"CNY","source":"local_log"}}"#
+            )?;
+        }
+
+        let db_path = tmp.join("ledger.sqlite3");
+        let mut ledger = MeteredLedger::open(&db_path)?;
+        let report = ledger.migrate_jsonl_dir(&events_dir)?;
+        assert_eq!(report.lines_skipped, 0);
+        assert_eq!(report.totals.distinct_count, 3);
+        assert_eq!(report.totals.sum_total_tokens, 75);
+
+        let months: Vec<String> = {
+            let mut stmt = ledger
+                .conn
+                .prepare("SELECT utc_month FROM events ORDER BY event_id")?;
+            let mapped = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        assert_eq!(months, vec!["2026-12", "2026-12", "2026-12"]);
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_preserves_higher_rank_and_catches_tampered_db_with_extra_rows() -> CoreResult<()> {
+        let tmp = std::env::temp_dir().join(format!(
+            "tpm-ledger-high1-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let events_dir = tmp.join("events");
+        fs::create_dir_all(&events_dir)?;
+        let db_path = tmp.join("ledger.sqlite3");
+
+        let jsonl = events_dir.join("local_claude_log.2026-12.jsonl");
+        {
+            let mut f = File::create(&jsonl)?;
+            writeln!(
+                f,
+                r#"{{"v":1,"id":"ev-1","t":"2026-12-01T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":50,"requests":1}},"estimated_cost":"0.1","currency":"CNY","source":"local_log"}}"#
+            )?;
+        }
+
+        let mut ledger = MeteredLedger::open(&db_path)?;
+        // Seed DB with a strictly higher-rank local_proxy row for ev-1.
+        ledger.conn.execute(
+            "INSERT INTO events (event_id, ts_utc, ts_epoch_ms, utc_month, account_id, provider, model, input_tokens, output_tokens, requests, estimated_cost_dec, currency, source)
+             VALUES ('ev-1', '2026-12-01T00:00:01Z', 1796083201000, '2026-12', 'ds_1', 'deepseek', 'deepseek-chat', 100, 60, 1, '0.125', 'CNY', 'local_proxy')",
+            [],
+        )?;
+
+        // Case 1: Re-running lower-rank JSONL must NOT fail and must keep higher-rank DB row.
+        let r1 = ledger.migrate_jsonl_dir(&events_dir)?;
+        assert!(r1.verified);
+        assert_eq!(r1.totals.sum_total_tokens, 160);
+        assert_eq!(
+            r1.totals
+                .per_currency_cost_decimal
+                .get("CNY")
+                .map(String::as_str),
+            Some("0.125")
+        );
+
+        // Case 2: Insert an extra DB-only row + tamper an equal-rank row's cost -> MUST fail & rollback.
+        {
+            let mut f = File::create(&jsonl)?;
+            writeln!(
+                f,
+                r#"{{"v":1,"id":"ev-jsonl","t":"2026-12-01T00:00:02Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":50,"requests":1}},"estimated_cost":"0.1","currency":"CNY","source":"local_log"}}"#
+            )?;
+        }
+        let r2 = ledger.migrate_jsonl_dir(&events_dir)?;
+        assert!(r2.verified);
+        ledger.conn.execute(
+            "INSERT INTO events (event_id, ts_utc, ts_epoch_ms, utc_month, account_id, provider, model, input_tokens, output_tokens, requests, estimated_cost_dec, currency, source)
+             VALUES ('ev-extra', '2026-12-01T00:00:03Z', 1796083203000, '2026-12', 'ds_1', 'deepseek', 'deepseek-chat', 10, 5, 1, '0.5', 'CNY', 'local_proxy')",
+            [],
+        )?;
+        ledger.conn.execute(
+            "UPDATE events SET estimated_cost_dec = '999.99' WHERE event_id = 'ev-jsonl'",
+            [],
+        )?;
+
+        let err = ledger.migrate_jsonl_dir(&events_dir);
+        assert!(matches!(err, Err(CoreError::LedgerVerification(_))));
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())

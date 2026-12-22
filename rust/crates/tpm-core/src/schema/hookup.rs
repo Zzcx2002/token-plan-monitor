@@ -11,11 +11,13 @@ use crate::schema::config::SCHEMA_VERSION;
 // snapshots/{provider}/{region}/{account}.json & history/{provider}.{region}.jsonl
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuotaSource {
     pub provider: String,
     pub region: String,
     pub account: String,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +32,8 @@ pub struct QuotaWindow {
     pub used: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +43,8 @@ pub struct UsageSnapshot {
     pub plan_name: Option<String>,
     pub queried_at: String,
     pub windows: Vec<QuotaWindow>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +55,8 @@ pub struct SnapshotFile {
     pub snapshot: Option<UsageSnapshot>,
     #[serde(default)]
     pub snapshots: BTreeMap<String, UsageSnapshot>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,13 +66,15 @@ pub struct HistoryRow {
     pub account: String,
     pub plan_type: String,
     pub windows: BTreeMap<String, QuotaWindow>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 // ---------------------------------------------------------------------------
 // claude.json / codex.json / hookup_prefs.json / models.json
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClaudeProviderPrefs {
     #[serde(default)]
     pub model: String,
@@ -80,13 +90,17 @@ pub struct ClaudeProviderPrefs {
     pub subagent_model: String,
     #[serde(default)]
     pub subagent_custom_model: String,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClaudePrefsFile {
     pub schema_version: u32,
     #[serde(default)]
     pub providers: BTreeMap<String, ClaudeProviderPrefs>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for ClaudePrefsFile {
@@ -94,11 +108,12 @@ impl Default for ClaudePrefsFile {
         Self {
             schema_version: SCHEMA_VERSION,
             providers: BTreeMap::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CodexProviderPrefs {
     #[serde(default)]
     pub model: String,
@@ -114,6 +129,8 @@ pub struct CodexProviderPrefs {
     pub env_key: String,
     #[serde(default)]
     pub reasoning_effort: String,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 fn default_codex_auth_style() -> String {
@@ -130,15 +147,18 @@ impl Default for CodexProviderPrefs {
             auth_style: default_codex_auth_style(),
             env_key: String::new(),
             reasoning_effort: String::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CodexPrefsFile {
     pub schema_version: u32,
     #[serde(default)]
     pub providers: BTreeMap<String, CodexProviderPrefs>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for CodexPrefsFile {
@@ -146,11 +166,12 @@ impl Default for CodexPrefsFile {
         Self {
             schema_version: SCHEMA_VERSION,
             providers: BTreeMap::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenericHookupPrefs {
     #[serde(default)]
     pub model: String,
@@ -166,6 +187,8 @@ pub struct GenericHookupPrefs {
     pub env_key: String,
     #[serde(default)]
     pub reasoning_effort: String,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 fn default_generic_auth_style() -> String {
@@ -182,15 +205,18 @@ impl Default for GenericHookupPrefs {
             auth_style: default_generic_auth_style(),
             env_key: String::new(),
             reasoning_effort: String::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookupPrefsFile {
     pub schema_version: u32,
     #[serde(default)]
     pub targets: BTreeMap<String, BTreeMap<String, GenericHookupPrefs>>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for HookupPrefsFile {
@@ -198,6 +224,7 @@ impl Default for HookupPrefsFile {
         Self {
             schema_version: SCHEMA_VERSION,
             targets: BTreeMap::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -208,6 +235,8 @@ pub struct ModelCatalogUrlBucket {
     pub ids: Vec<String>,
     #[serde(default)]
     pub fetched_at: Option<f64>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -220,6 +249,8 @@ pub struct ModelCatalogEntry {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub by_url: BTreeMap<String, ModelCatalogUrlBucket>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,7 +260,7 @@ pub struct ModelsCacheFile {
     pub providers: BTreeMap<String, ModelCatalogEntry>,
     #[serde(default)]
     pub codex_providers: BTreeMap<String, ModelCatalogEntry>,
-    #[serde(flatten)]
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -241,5 +272,43 @@ impl Default for ModelsCacheFile {
             codex_providers: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hookup_configs_preserve_future_unknown_keys() -> Result<(), serde_json::Error> {
+        let claude: ClaudePrefsFile = serde_json::from_value(json!({
+            "schema_version": 1,
+            "future_claude_root": "x",
+            "providers": {
+                "volcengine": { "model": "doubao", "future_model_flag": true }
+            }
+        }))?;
+        let claude_out = serde_json::to_value(claude)?;
+        assert_eq!(claude_out["future_claude_root"], "x");
+        assert_eq!(
+            claude_out["providers"]["volcengine"]["future_model_flag"],
+            true
+        );
+
+        let hookup: HookupPrefsFile = serde_json::from_value(json!({
+            "schema_version": 1,
+            "targets": {
+                "hermes": {
+                    "bailian": { "model": "qwen", "future_hermes_opt": 9 }
+                }
+            }
+        }))?;
+        let hookup_out = serde_json::to_value(hookup)?;
+        assert_eq!(
+            hookup_out["targets"]["hermes"]["bailian"]["future_hermes_opt"],
+            9
+        );
+        Ok(())
     }
 }

@@ -1,24 +1,28 @@
 #![forbid(unsafe_code)]
 
+pub mod compact;
 pub mod parsers;
 
 use std::fs;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::atomic_io::{atomic_write_bytes, is_unsafe_path};
+use crate::atomic_io::{atomic_write_bytes, is_unsafe_path, with_external_config_lock};
 use crate::error::CoreResult;
 use crate::paths::{data_directory, sha256_prefix12};
 
+pub use compact::{compact_or_bound_str, read_bounded_stdin_from, MAX_HOOK_STDIN_BYTES};
 pub use parsers::{parse_antigravity_hook, parse_claude_hook, parse_codex_hook, ParsedHookEvent};
 
 pub const HOOK_SCHEMA_VERSION: u32 = 1;
-pub const MAX_HOOK_STDIN_BYTES: usize = 256 * 1024;
 pub const MAX_STATE_FILE_BYTES: u64 = 4096;
+const HOOK_LOCK_TIMEOUT: Duration = Duration::from_millis(2500);
+const HOOK_ALIVE_PID_MAX_TTL_SECS: u64 = 7200;
 
 #[derive(Serialize)]
 struct HookStateDoc<'a> {
@@ -155,12 +159,12 @@ fn run_hook_cli_inner(
         PathBuf::from(data_dir_override.trim())
     };
 
-    let raw_stdin = match stdin_override {
-        Some(s) => s.to_string(),
+    let (raw_stdin, stream_truncated) = match stdin_override {
+        Some(s) => compact_or_bound_str(s),
         None if phase_override.trim().is_empty() && !(agent_id == "codex" && !extra.is_empty()) => {
             read_bounded_stdin()
         }
-        None => String::new(),
+        None => (String::new(), false),
     };
 
     let mut phase = phase_override.trim().to_string();
@@ -185,6 +189,7 @@ fn run_hook_cli_inner(
         None
     };
 
+    let mut sid_missing_from_truncation = stream_truncated;
     if phase.is_empty() {
         let ev_override = if event_override.trim().is_empty() {
             None
@@ -200,6 +205,7 @@ fn run_hook_cli_inner(
             parse_claude_hook(&raw_stdin, ev_override)
         };
         phase = parsed.phase;
+        sid_missing_from_truncation = sid_missing_from_truncation || parsed.session_id_missing;
         if detail.is_empty() {
             detail = parsed.detail;
         }
@@ -219,6 +225,11 @@ fn run_hook_cli_inner(
             }
         }
     } else if !is_supported_phase(&phase) {
+        return Ok(());
+    }
+
+    if sid_missing_from_truncation && session_override.trim().is_empty() && session_id == "default"
+    {
         return Ok(());
     }
 
@@ -244,7 +255,8 @@ fn run_hook_cli_inner(
     Ok(())
 }
 
-/// Write or remove `<data_dir>/agent-state/{agent}__{sid}__{hash12}.json` atomically.
+/// Write or remove `<data_dir>/agent-state/{agent}__{sid}__{hash12}.json` atomically,
+/// serialized with `locks/hook-{safe_agent}.lock` and cleaning up child subagent files on `remove`.
 #[allow(clippy::too_many_arguments)]
 pub fn write_hook_state_file(
     data_dir: &Path,
@@ -285,7 +297,7 @@ pub fn write_hook_state_file(
     let clean_sub = subagent_id
         .map(|s| parsers::sanitize_id(s, 64))
         .filter(|s| !s.is_empty());
-    let clean_sub_type = parsers::sanitize_detail(subagent_type, 28);
+    let mut clean_sub_type = parsers::sanitize_detail(subagent_type, 28);
 
     let file_session_key = if is_subagent {
         format!(
@@ -302,54 +314,127 @@ pub fn write_hook_state_file(
         return Ok(None);
     }
 
-    if phase == "remove" {
-        let _ = fs::remove_file(&target);
-        return Ok(None);
-    }
+    let lock_target = data_dir
+        .join("locks")
+        .join(format!("hook-{safe_agent}.lock"));
+    with_external_config_lock(data_dir, &lock_target, HOOK_LOCK_TIMEOUT, |_| {
+        if phase == "remove" {
+            let _ = fs::remove_file(&target);
+            if !is_subagent {
+                cleanup_child_subagent_files(&state_dir, &logical_agent, &safe_agent, &clean_sid);
+            }
+            return Ok(None);
+        }
 
-    let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    let mut started_at: Option<String> = None;
-    if let Ok(meta) = fs::metadata(&target) {
-        if meta.len() <= MAX_STATE_FILE_BYTES {
-            if let Ok(text) = fs::read_to_string(&target) {
-                if let Ok(existing) = serde_json::from_str::<Value>(&text) {
-                    if let Some(obj) = existing.as_object() {
-                        let prev_phase = obj.get("phase").and_then(Value::as_str);
-                        if matches!(prev_phase, Some("running" | "waiting_approval")) {
-                            started_at = obj
-                                .get("started_at")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
+        let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let mut started_at: Option<String> = None;
+        if let Ok(meta) = fs::metadata(&target) {
+            if meta.len() <= MAX_STATE_FILE_BYTES {
+                if let Ok(text) = fs::read_to_string(&target) {
+                    if let Ok(existing) = serde_json::from_str::<Value>(&text) {
+                        if let Some(obj) = existing.as_object() {
+                            let prev_phase = obj.get("phase").and_then(Value::as_str);
+                            if matches!(prev_phase, Some("running" | "waiting_approval")) {
+                                started_at = obj
+                                    .get("started_at")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string);
+                            }
+                            if is_subagent && clean_sub_type.is_empty() {
+                                if let Some(prev_type) =
+                                    obj.get("subagent_type").and_then(Value::as_str)
+                                {
+                                    clean_sub_type = parsers::sanitize_detail(prev_type, 28);
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    if started_at.is_none() && matches!(phase, "running" | "waiting_approval") {
-        started_at = Some(now_iso.clone());
-    }
+        if started_at.is_none() && matches!(phase, "running" | "waiting_approval") {
+            started_at = Some(now_iso.clone());
+        }
 
-    let clean_detail = parsers::sanitize_detail(detail, 60);
-    let doc = HookStateDoc {
-        schema_version: HOOK_SCHEMA_VERSION,
-        agent_id: &logical_agent,
-        session_id: &clean_sid,
-        phase,
-        source,
-        detail: &clean_detail,
-        pid,
-        started_at,
-        updated_at: now_iso,
-        is_subagent,
-        parent_session_id: clean_parent.as_deref(),
-        subagent_id: clean_sub.as_deref(),
-        subagent_type: &clean_sub_type,
+        let clean_detail = parsers::sanitize_detail(detail, 60);
+        let doc = HookStateDoc {
+            schema_version: HOOK_SCHEMA_VERSION,
+            agent_id: &logical_agent,
+            session_id: &clean_sid,
+            phase,
+            source,
+            detail: &clean_detail,
+            pid,
+            started_at,
+            updated_at: now_iso,
+            is_subagent,
+            parent_session_id: clean_parent.as_deref(),
+            subagent_id: clean_sub.as_deref(),
+            subagent_type: &clean_sub_type,
+        };
+        let mut bytes = serde_json::to_vec(&doc)?;
+        bytes.push(b'\n');
+        atomic_write_bytes(&target, &bytes, false)?;
+        Ok(Some(target))
+    })
+}
+
+fn cleanup_child_subagent_files(
+    state_dir: &Path,
+    logical_agent: &str,
+    safe_agent: &str,
+    clean_sid: &str,
+) {
+    let prefix = format!("{safe_agent}__");
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let Ok(entries) = fs::read_dir(state_dir) else {
+        return;
     };
-    let mut bytes = serde_json::to_vec(&doc)?;
-    bytes.push(b'\n');
-    atomic_write_bytes(&target, &bytes, false)?;
-    Ok(Some(target))
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(&prefix)
+            || !name.ends_with(".json")
+            || name.starts_with('.')
+            || is_unsafe_path(&path)
+        {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if let Ok(modified) = meta.modified() {
+            if let Ok(mod_secs) = modified.duration_since(UNIX_EPOCH) {
+                if now_secs.saturating_sub(mod_secs.as_secs()) > HOOK_ALIVE_PID_MAX_TTL_SECS {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+            }
+        }
+        if meta.len() > MAX_STATE_FILE_BYTES {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let matches_agent = doc
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a == logical_agent || a == safe_agent);
+        let is_sub = doc.get("is_subagent").and_then(Value::as_bool) == Some(true);
+        let same_parent = doc.get("parent_session_id").and_then(Value::as_str) == Some(clean_sid);
+        if matches_agent && is_sub && same_parent {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 pub fn state_filename(agent_id: &str, session_key: &str) -> String {
@@ -367,17 +452,12 @@ pub fn state_filename(agent_id: &str, session_key: &str) -> String {
     format!("{safe_agent}__{safe_sess}__{digest}.json")
 }
 
-fn read_bounded_stdin() -> String {
+fn read_bounded_stdin() -> (String, bool) {
     let stdin = io::stdin();
     if stdin.is_terminal() {
-        return String::new();
+        return (String::new(), false);
     }
-    let mut buf = Vec::new();
-    let _ = stdin
-        .lock()
-        .take(MAX_HOOK_STDIN_BYTES as u64)
-        .read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).into_owned()
+    read_bounded_stdin_from(stdin.lock())
 }
 
 fn argv_is_antigravity(args: &[String]) -> bool {
@@ -423,39 +503,4 @@ fn safe_filename_part(value: &str, fallback: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hook_cli_persists_claude_and_antigravity_state_files() -> CoreResult<()> {
-        let tmp =
-            std::env::temp_dir().join(format!("tpm-hook-test-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(&tmp)?;
-
-        let args = vec![
-            "--agent".to_string(),
-            "claude_code".to_string(),
-            "--data-dir".to_string(),
-            tmp.to_string_lossy().to_string(),
-            "--marker".to_string(),
-            "token-plan-monitor".to_string(),
-        ];
-        let code = run_hook_cli(
-            &args,
-            Some(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":"sess-1"}"#),
-        );
-        assert_eq!(code, 0);
-
-        let expected = tmp
-            .join("agent-state")
-            .join(state_filename("claude_code", "sess-1"));
-        assert!(expected.is_file());
-        let doc: Value = serde_json::from_str(&fs::read_to_string(&expected)?)?;
-        assert_eq!(doc["agent_id"], "claude_code");
-        assert_eq!(doc["phase"], "running");
-        assert_eq!(doc["detail"], "执行 Bash");
-
-        let _ = fs::remove_dir_all(&tmp);
-        Ok(())
-    }
-}
+mod tests;

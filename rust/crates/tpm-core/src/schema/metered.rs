@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::decimal::{decimal_to_str, optional_decimal, parse_decimal};
 use crate::error::{CoreError, CoreResult};
+use crate::schema::collect_extra_fields;
 use crate::vault::validate_metered_account_id;
 
 pub use crate::schema::metered_ledger::{
@@ -45,7 +46,7 @@ pub fn normalize_currency(raw: Option<&str>, default: &str) -> String {
 // metered.json
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeteredAccountConfig {
     pub account_id: String,
     pub provider: String,
@@ -62,6 +63,8 @@ pub struct MeteredAccountConfig {
     pub proxy_inject_key: bool,
     pub refresh_minutes: u32,
     pub allow_unauthenticated_passthrough: bool,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl MeteredAccountConfig {
@@ -115,6 +118,27 @@ impl MeteredAccountConfig {
             }
         };
 
+        let extra = collect_extra_fields(
+            obj,
+            &[
+                "account_id",
+                "provider",
+                "label",
+                "enabled",
+                "region",
+                "base_url",
+                "reuse_plan_credentials",
+                "currency",
+                "daily_budget",
+                "monthly_budget",
+                "balance_alert_threshold",
+                "spike_10m_threshold",
+                "proxy_inject_key",
+                "refresh_minutes",
+                "allow_unauthenticated_passthrough",
+            ],
+        );
+
         Ok(Self {
             account_id,
             provider,
@@ -144,15 +168,18 @@ impl MeteredAccountConfig {
             proxy_inject_key,
             refresh_minutes,
             allow_unauthenticated_passthrough,
+            extra,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeteredProxyConfig {
     pub enabled: bool,
     pub port: u16,
     pub inject_stream_usage: bool,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for MeteredProxyConfig {
@@ -161,6 +188,7 @@ impl Default for MeteredProxyConfig {
             enabled: false,
             port: DEFAULT_PROXY_PORT,
             inject_stream_usage: true,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -181,15 +209,17 @@ impl MeteredProxyConfig {
             .get("inject_stream_usage")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let extra = collect_extra_fields(obj, &["enabled", "port", "inject_stream_usage"]);
         Self {
             enabled,
             port,
             inject_stream_usage,
+            extra,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeteredLogReaderConfig {
     pub enabled: bool,
     pub claude_enabled: bool,
@@ -200,6 +230,8 @@ pub struct MeteredLogReaderConfig {
     pub hermes_enabled: bool,
     pub openclaw_enabled: bool,
     pub orca_enabled: bool,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for MeteredLogReaderConfig {
@@ -214,6 +246,7 @@ impl Default for MeteredLogReaderConfig {
             hermes_enabled: true,
             openclaw_enabled: true,
             orca_enabled: true,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -224,6 +257,20 @@ impl MeteredLogReaderConfig {
             return Self::default();
         };
         let b = |k: &str| obj.get(k).and_then(Value::as_bool).unwrap_or(true);
+        let extra = collect_extra_fields(
+            obj,
+            &[
+                "enabled",
+                "claude_enabled",
+                "codex_enabled",
+                "antigravity_enabled",
+                "mimocode_enabled",
+                "opencode_enabled",
+                "hermes_enabled",
+                "openclaw_enabled",
+                "orca_enabled",
+            ],
+        );
         Self {
             enabled: b("enabled"),
             claude_enabled: b("claude_enabled"),
@@ -234,15 +281,18 @@ impl MeteredLogReaderConfig {
             hermes_enabled: b("hermes_enabled"),
             openclaw_enabled: b("openclaw_enabled"),
             orca_enabled: b("orca_enabled"),
+            extra,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FxConversionConfig {
     pub enabled: bool,
     pub target_currency: String,
     pub rates: BTreeMap<String, String>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for FxConversionConfig {
@@ -253,6 +303,7 @@ impl Default for FxConversionConfig {
             enabled: false,
             target_currency: "CNY".to_string(),
             rates,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -283,15 +334,17 @@ impl FxConversionConfig {
         } else {
             rates.insert("USD".to_string(), "7.25".to_string());
         }
+        let extra = collect_extra_fields(obj, &["enabled", "target_currency", "rates"]);
         Self {
             enabled,
             target_currency,
             rates,
+            extra,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeteredPreferences {
     pub schema_version: u32,
     pub accounts: Vec<MeteredAccountConfig>,
@@ -300,6 +353,8 @@ pub struct MeteredPreferences {
     pub fx: FxConversionConfig,
     pub alert_enabled: bool,
     pub proxy_respect_env_proxy: bool,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for MeteredPreferences {
@@ -312,6 +367,7 @@ impl Default for MeteredPreferences {
             fx: FxConversionConfig::default(),
             alert_enabled: true,
             proxy_respect_env_proxy: true,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -338,6 +394,18 @@ impl MeteredPreferences {
                     .collect()
             })
             .unwrap_or_default();
+        let extra = collect_extra_fields(
+            obj,
+            &[
+                "schema_version",
+                "accounts",
+                "proxy",
+                "log_reader",
+                "fx",
+                "alert_enabled",
+                "proxy_respect_env_proxy",
+            ],
+        );
         Self {
             schema_version: METERED_SCHEMA_VERSION,
             accounts,
@@ -352,6 +420,7 @@ impl MeteredPreferences {
                 .get("proxy_respect_env_proxy")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            extra,
         }
     }
 }
@@ -360,7 +429,7 @@ impl MeteredPreferences {
 // metered_pricing.json & metered/log_cursors.json
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelPriceRule {
     pub rule_id: String,
     pub provider: String,
@@ -374,13 +443,17 @@ pub struct ModelPriceRule {
     pub off_peak_multiplier: Option<String>,
     pub off_peak_fn: Option<String>,
     pub catalog_date: String,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeteredPricingFile {
     pub schema_version: u32,
     #[serde(default)]
     pub rules: Vec<ModelPriceRule>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for MeteredPricingFile {
@@ -388,6 +461,7 @@ impl Default for MeteredPricingFile {
         Self {
             schema_version: METERED_SCHEMA_VERSION,
             rules: Vec::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -404,7 +478,7 @@ pub struct JsonlCursorEntry {
     pub last_total_tokens: Option<u64>,
     #[serde(default)]
     pub inode: Option<u64>,
-    #[serde(flatten)]
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -429,6 +503,8 @@ pub struct LogCursorsFile {
     pub sqlite_cursors: Option<BTreeMap<String, SqliteCursorEntry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hermes_cursors: Option<BTreeMap<String, HermesCursorEntry>>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for LogCursorsFile {
@@ -438,6 +514,7 @@ impl Default for LogCursorsFile {
             cursors: BTreeMap::new(),
             sqlite_cursors: None,
             hermes_cursors: None,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -448,15 +525,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn metered_legacy_missing_passthrough_derives_from_inject_key() {
+    fn metered_legacy_passthrough_and_future_fields_roundtrip() -> Result<(), serde_json::Error> {
         let raw = json!({
             "schema_version": 1,
+            "future_metered_flag": "enabled",
+            "proxy": { "enabled": false, "port": 18765, "future_proxy_opt": 7 },
             "accounts": [
                 {
                     "account_id": "ds_main",
                     "provider": "deepseek",
                     "label": "DeepSeek",
-                    "proxy_inject_key": false
+                    "proxy_inject_key": false,
+                    "future_acct_tag": "prod"
                 },
                 {
                     "account_id": "ds_inject",
@@ -470,5 +550,35 @@ mod tests {
         assert_eq!(prefs.accounts.len(), 2);
         assert!(prefs.accounts[0].allow_unauthenticated_passthrough);
         assert!(!prefs.accounts[1].allow_unauthenticated_passthrough);
+
+        let out = serde_json::to_value(prefs)?;
+        assert_eq!(out["future_metered_flag"], "enabled");
+        assert_eq!(out["proxy"]["future_proxy_opt"], 7);
+        assert_eq!(out["accounts"][0]["future_acct_tag"], "prod");
+
+        let pricing_raw = json!({
+            "schema_version": 1,
+            "future_pricing_note": "v2",
+            "rules": [{
+                "rule_id": "r1",
+                "provider": "deepseek",
+                "model_prefix": "deepseek-chat",
+                "currency": "CNY",
+                "input_per_m": "2",
+                "output_per_m": "8",
+                "cache_read_per_m": null,
+                "cache_write_per_m": null,
+                "reasoning_per_m": null,
+                "off_peak_multiplier": null,
+                "off_peak_fn": null,
+                "catalog_date": "2026-12-01",
+                "future_rule_tier": "gold"
+            }]
+        });
+        let pricing: MeteredPricingFile = serde_json::from_value(pricing_raw)?;
+        let pricing_out = serde_json::to_value(pricing)?;
+        assert_eq!(pricing_out["future_pricing_note"], "v2");
+        assert_eq!(pricing_out["rules"][0]["future_rule_tier"], "gold");
+        Ok(())
     }
 }

@@ -123,10 +123,10 @@ WHERE (excluded.source_rank, excluded.output_tokens, excluded.total_tokens)
 "#;
 
 #[derive(Deserialize)]
-struct RawEventLine<'a> {
+struct RawEventLine {
     v: u32,
     id: String,
-    t: &'a str,
+    t: String,
     account_id: String,
     provider: String,
     #[serde(default)]
@@ -178,7 +178,7 @@ pub(crate) struct ParsedEventRow {
 }
 
 pub(crate) fn parse_jsonl_event_fast(line: &str) -> Option<ParsedEventRow> {
-    let raw: RawEventLine<'_> = serde_json::from_str(line).ok()?;
+    let raw: RawEventLine = serde_json::from_str(line).ok()?;
     if raw.v != METERED_LEDGER_VERSION {
         return None;
     }
@@ -186,15 +186,11 @@ pub(crate) fn parse_jsonl_event_fast(line: &str) -> Option<ParsedEventRow> {
     if event_id.is_empty() {
         return None;
     }
-    let dt = DateTime::parse_from_rfc3339(raw.t.trim()).ok()?;
+    let ts_utc = raw.t.trim().to_string();
+    let dt = DateTime::parse_from_rfc3339(&ts_utc).ok()?;
     let dt_utc = dt.with_timezone(&Utc);
     let ts_epoch_ms = dt_utc.timestamp_millis();
-    let ts_utc = raw.t.trim().to_string();
-    let utc_month = if raw.t.len() >= 7 && raw.t.ends_with('Z') {
-        raw.t[..7].to_string()
-    } else {
-        dt_utc.format("%Y-%m").to_string()
-    };
+    let utc_month = dt_utc.format("%Y-%m").to_string();
 
     let source = raw.source.unwrap_or_else(|| "local_proxy".to_string());
     if source != "local_proxy" && source != "local_log" {
@@ -219,6 +215,7 @@ pub(crate) fn parse_jsonl_event_fast(line: &str) -> Option<ParsedEventRow> {
         reasoning_tokens: raw.usage.reasoning_tokens.max(0),
         requests: raw.usage.requests.max(0),
         reasoning_included_in_output: raw.usage.reasoning_included_in_output,
+        extra: raw.usage.extra,
     };
     let total_tokens = usage.total_tokens();
     let reasoning_flag_sql = usage

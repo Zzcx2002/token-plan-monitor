@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHookEvent {
@@ -11,13 +11,23 @@ pub struct ParsedHookEvent {
     pub parent_session_id: Option<String>,
     pub subagent_id: Option<String>,
     pub subagent_type: String,
+    pub session_id_missing: bool,
+}
+
+fn parse_hook_json_object(raw_stdin: &str) -> (Map<String, Value>, bool) {
+    let trimmed = raw_stdin.trim();
+    if trimmed.is_empty() {
+        return (Map::new(), false);
+    }
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(Value::Object(map)) => (map, false),
+        Ok(_) => (Map::new(), false),
+        Err(_) => (Map::new(), true),
+    }
 }
 
 pub fn parse_claude_hook(raw_stdin: &str, event_override: Option<&str>) -> ParsedHookEvent {
-    let obj = serde_json::from_str::<Value>(raw_stdin)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let (obj, had_parse_error) = parse_hook_json_object(raw_stdin);
     let event = first_str(&[
         event_override,
         obj.get("hook_event_name").and_then(Value::as_str),
@@ -26,16 +36,15 @@ pub fn parse_claude_hook(raw_stdin: &str, event_override: Option<&str>) -> Parse
         obj.get("tool_name").and_then(Value::as_str).unwrap_or(""),
         28,
     );
-    let session_id = {
-        let s = sanitize_id(
-            obj.get("session_id").and_then(Value::as_str).unwrap_or(""),
-            64,
-        );
-        if s.is_empty() {
-            "default".to_string()
-        } else {
-            s
-        }
+    let clean_sid = sanitize_id(
+        obj.get("session_id").and_then(Value::as_str).unwrap_or(""),
+        64,
+    );
+    let session_id_missing = had_parse_error && clean_sid.is_empty();
+    let session_id = if clean_sid.is_empty() {
+        "default".to_string()
+    } else {
+        clean_sid
     };
     let sub_id = sanitize_id(
         obj.get("agent_id").and_then(Value::as_str).unwrap_or(""),
@@ -80,6 +89,7 @@ pub fn parse_claude_hook(raw_stdin: &str, event_override: Option<&str>) -> Parse
             is_subagent: true,
             subagent_id: Some(fallback_sub),
             subagent_type: sub_type,
+            session_id_missing,
         };
     }
 
@@ -146,14 +156,12 @@ pub fn parse_claude_hook(raw_stdin: &str, event_override: Option<&str>) -> Parse
         is_subagent: is_sub,
         subagent_id: if is_sub { Some(sub_id) } else { None },
         subagent_type: sub_type,
+        session_id_missing,
     }
 }
 
 pub fn parse_antigravity_hook(raw_stdin: &str, event_override: Option<&str>) -> ParsedHookEvent {
-    let obj = serde_json::from_str::<Value>(raw_stdin)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let (obj, had_parse_error) = parse_hook_json_object(raw_stdin);
     let event = first_str(&[
         event_override,
         obj.get("hookEventName").and_then(Value::as_str),
@@ -164,13 +172,12 @@ pub fn parse_antigravity_hook(raw_stdin: &str, event_override: Option<&str>) -> 
         obj.get("session_id").and_then(Value::as_str),
         obj.get("sessionId").and_then(Value::as_str),
     ]);
-    let session_id = {
-        let s = sanitize_id(&raw_sid, 64);
-        if s.is_empty() {
-            "default".to_string()
-        } else {
-            s
-        }
+    let clean_sid = sanitize_id(&raw_sid, 64);
+    let session_id_missing = had_parse_error && clean_sid.is_empty();
+    let session_id = if clean_sid.is_empty() {
+        "default".to_string()
+    } else {
+        clean_sid
     };
     let raw_tool = obj
         .get("toolCall")
@@ -247,26 +254,22 @@ pub fn parse_antigravity_hook(raw_stdin: &str, event_override: Option<&str>) -> 
         parent_session_id: parent_sid,
         subagent_id: sub_id,
         subagent_type: sub_type,
+        session_id_missing,
     }
 }
 
 pub fn parse_codex_hook(raw_arg: &str, event_override: Option<&str>) -> ParsedHookEvent {
-    let obj = serde_json::from_str::<Value>(raw_arg)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let (obj, had_parse_error) = parse_hook_json_object(raw_arg);
     let event = first_str(&[event_override, obj.get("type").and_then(Value::as_str)]);
     let raw_sid = first_str(&[
         obj.get("thread-id").and_then(Value::as_str),
         obj.get("session_id").and_then(Value::as_str),
     ]);
-    let session_id = {
-        let s = sanitize_id(&raw_sid, 64);
-        if s.is_empty() {
-            "codex".to_string()
-        } else {
-            s
-        }
+    let clean_sid = sanitize_id(&raw_sid, 64);
+    let session_id = if clean_sid.is_empty() {
+        "codex".to_string()
+    } else {
+        clean_sid
     };
     let (phase, detail) = if event == "agent-turn-complete" {
         ("completed", "回合已完成")
@@ -281,6 +284,7 @@ pub fn parse_codex_hook(raw_arg: &str, event_override: Option<&str>) -> ParsedHo
         parent_session_id: None,
         subagent_id: None,
         subagent_type: String::new(),
+        session_id_missing: had_parse_error && raw_sid.is_empty(),
     }
 }
 

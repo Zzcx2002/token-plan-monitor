@@ -4,15 +4,69 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{CoreError, CoreResult};
 use crate::paths::{normalize_scope_path_str, sha256_prefix16};
 
-fn thread_lock_registry() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+type ThreadLockState = Arc<(Mutex<bool>, Condvar)>;
+
+fn thread_lock_registry() -> &'static Mutex<HashMap<PathBuf, ThreadLockState>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, ThreadLockState>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct OwnedThreadLock {
+    state: ThreadLockState,
+}
+
+impl Drop for OwnedThreadLock {
+    fn drop(&mut self) {
+        if let Ok(mut held) = self.state.0.lock() {
+            *held = false;
+            self.state.1.notify_one();
+        }
+    }
+}
+
+fn acquire_owned_thread_lock(
+    key: PathBuf,
+    deadline: Instant,
+    label: &Path,
+) -> CoreResult<OwnedThreadLock> {
+    let state = {
+        let mut reg = thread_lock_registry()
+            .lock()
+            .map_err(|_| CoreError::LockTimeout("lock registry poisoned".to_string()))?;
+        Arc::clone(
+            reg.entry(key)
+                .or_insert_with(|| Arc::new((Mutex::new(false), Condvar::new()))),
+        )
+    };
+
+    let mut held = state
+        .0
+        .lock()
+        .map_err(|_| CoreError::LockTimeout("thread lock poisoned".to_string()))?;
+    while *held {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(CoreError::LockTimeout(format!(
+                "timed out waiting for thread lock {}",
+                label.display()
+            )));
+        }
+        let rem = deadline.saturating_duration_since(now);
+        let (guard, _) = state
+            .1
+            .wait_timeout(held, rem)
+            .map_err(|_| CoreError::LockTimeout("thread lock poisoned".to_string()))?;
+        held = guard;
+    }
+    *held = true;
+    drop(held);
+    Ok(OwnedThreadLock { state })
 }
 
 /// Return `true` when `path` is a symlink, Windows NTFS junction/mount point,
@@ -76,12 +130,13 @@ pub fn external_lock_file_path(data_dir: &Path, target: &Path) -> CoreResult<Pat
         .join(format!(".{name}.{digest}.lock")))
 }
 
-/// RAII exclusive advisory lock (cross-thread + cross-process via `File::try_lock`).
+/// RAII exclusive advisory lock (holds both in-process thread lock and cross-process OS file lock
+/// continuously until `Drop`).
 pub struct ExclusiveFileLock {
     lock_file: PathBuf,
+    // Field order matters: OS file handle unlocks/closes before `_thread_lock` releases.
     file: Option<File>,
-    _thread_guard: Option<std::sync::MutexGuard<'static, ()>>,
-    _thread_arc: Arc<Mutex<()>>,
+    _thread_lock: OwnedThreadLock,
 }
 
 impl ExclusiveFileLock {
@@ -95,7 +150,6 @@ impl Drop for ExclusiveFileLock {
         if let Some(file) = self.file.take() {
             let _ = file.unlock();
         }
-        self._thread_guard = None;
     }
 }
 
@@ -117,44 +171,12 @@ pub fn acquire_lock_on_path(
     lock_path: PathBuf,
     timeout: Duration,
 ) -> CoreResult<ExclusiveFileLock> {
-    let key = absolute_lexical_path(&lock_path)?;
-    let arc = {
-        let mut reg = thread_lock_registry()
-            .lock()
-            .map_err(|_| CoreError::LockTimeout("lock registry poisoned".to_string()))?;
-        Arc::clone(reg.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-    };
-
+    let key = PathBuf::from(normalize_scope_path_str(
+        &absolute_lexical_path(&lock_path)?.to_string_lossy(),
+    ));
     let deadline = Instant::now() + timeout;
-    let mut delay = Duration::from_millis(5);
-    loop {
-        match arc.try_lock() {
-            Ok(_guard) => {
-                // SAFETY-FREE design: store leak-free guard only after acquiring OS lock below.
-                // Release temporary guard and re-acquire once we own the OS file lock? No: hold
-                // thread lock while acquiring OS lock so sibling threads block cleanly.
-                drop(_guard);
-                break;
-            }
-            Err(std::sync::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(CoreError::LockTimeout(format!(
-                        "timed out waiting for thread lock {}",
-                        lock_path.display()
-                    )));
-                }
-                let rem = deadline.saturating_duration_since(Instant::now());
-                std::thread::sleep(delay.min(rem));
-                delay = (delay * 3 / 2).min(Duration::from_millis(50));
-            }
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err(CoreError::LockTimeout("thread lock poisoned".to_string()));
-            }
-        }
-    }
+    let thread_lock = acquire_owned_thread_lock(key, deadline, &lock_path)?;
 
-    // Hold per-path thread lock via RAII helper scoped inside `with_external_config_lock`
-    // or acquire OS file lock directly here.
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -172,8 +194,7 @@ pub fn acquire_lock_on_path(
                 return Ok(ExclusiveFileLock {
                     lock_file: lock_path,
                     file: Some(file),
-                    _thread_guard: None,
-                    _thread_arc: arc,
+                    _thread_lock: thread_lock,
                 });
             }
             Err(std::fs::TryLockError::WouldBlock) => {
@@ -192,7 +213,7 @@ pub fn acquire_lock_on_path(
     }
 }
 
-/// Run `f` while holding both an in-process thread mutex and cross-process file lock
+/// Run `f` while holding both an in-process thread lock and cross-process file lock
 /// for `target` under `<data_dir>/locks/.{filename}.{sha256(lower(abs_path))[:16]}.lock`.
 pub fn with_external_config_lock<T, F>(
     data_dir: &Path,
@@ -203,69 +224,8 @@ pub fn with_external_config_lock<T, F>(
 where
     F: FnOnce(&Path) -> CoreResult<T>,
 {
-    guard_safe_config_path(target)?;
-    let lock_path = external_lock_file_path(data_dir, target)?;
-    let key = absolute_lexical_path(&lock_path)?;
-    let arc = {
-        let mut reg = thread_lock_registry()
-            .lock()
-            .map_err(|_| CoreError::LockTimeout("lock registry poisoned".to_string()))?;
-        Arc::clone(reg.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-    };
-    let deadline = Instant::now() + timeout;
-    let mut delay = Duration::from_millis(5);
-    let _thread_guard = loop {
-        match arc.try_lock() {
-            Ok(g) => break g,
-            Err(std::sync::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(CoreError::LockTimeout(format!(
-                        "timed out waiting for thread lock {}",
-                        lock_path.display()
-                    )));
-                }
-                let rem = deadline.saturating_duration_since(Instant::now());
-                std::thread::sleep(delay.min(rem));
-                delay = (delay * 3 / 2).min(Duration::from_millis(50));
-            }
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err(CoreError::LockTimeout("thread lock poisoned".to_string()));
-            }
-        }
-    };
-
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)?;
-
-    let mut proc_delay = Duration::from_millis(5);
-    loop {
-        match file.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(CoreError::LockTimeout(format!(
-                        "timed out waiting for advisory lock {}",
-                        lock_path.display()
-                    )));
-                }
-                let rem = deadline.saturating_duration_since(Instant::now());
-                std::thread::sleep(proc_delay.min(rem));
-                proc_delay = (proc_delay * 3 / 2).min(Duration::from_millis(50));
-            }
-            Err(std::fs::TryLockError::Error(err)) => return Err(CoreError::Io(err)),
-        }
-    }
-
-    let result = f(&lock_path);
-    let _ = file.unlock();
-    result
+    let lock = acquire_external_config_lock(data_dir, target, timeout)?;
+    f(lock.lock_file())
 }
 
 /// Atomically replace `dst` with `src`, retrying transient Windows sharing violations.
@@ -362,6 +322,8 @@ fn absolute_lexical_path(path: &Path) -> CoreResult<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -386,6 +348,56 @@ mod tests {
 
         let content = fs::read_to_string(&target)?;
         assert_eq!(content, "{\"ok\":true}\n");
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn exclusive_file_lock_enforces_in_process_thread_mutual_exclusion() -> CoreResult<()> {
+        let tmp =
+            std::env::temp_dir().join(format!("tpm-lock-mt-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&tmp)?;
+        let target = tmp.join("settings.json");
+
+        // While main thread holds ExclusiveFileLock, sibling thread with short timeout must time out.
+        let held = acquire_external_config_lock(&tmp, &target, Duration::from_secs(2))?;
+        let tmp_clone = tmp.clone();
+        let target_clone = target.clone();
+        let contender = std::thread::spawn(move || {
+            acquire_external_config_lock(&tmp_clone, &target_clone, Duration::from_millis(40))
+        });
+        let contender_res = contender
+            .join()
+            .map_err(|_| CoreError::Validation("thread panicked".to_string()))?;
+        assert!(matches!(contender_res, Err(CoreError::LockTimeout(_))));
+        drop(held);
+
+        // Concurrent threads serialize cleanly with max 1 active holder.
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let d = tmp.clone();
+            let t = target.clone();
+            let a = Arc::clone(&active);
+            let m = Arc::clone(&max_active);
+            handles.push(std::thread::spawn(move || -> CoreResult<()> {
+                let _guard = acquire_external_config_lock(&d, &t, Duration::from_secs(5))?;
+                let cur = a.fetch_add(1, Ordering::SeqCst) + 1;
+                m.fetch_max(cur, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(15));
+                a.fetch_sub(1, Ordering::SeqCst);
+                Ok(())
+            }));
+        }
+        for h in handles {
+            let res = h
+                .join()
+                .map_err(|_| CoreError::Validation("worker thread panicked".to_string()))?;
+            res?;
+        }
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
