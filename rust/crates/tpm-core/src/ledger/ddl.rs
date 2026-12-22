@@ -7,6 +7,37 @@ use serde::Deserialize;
 use crate::decimal::{decimal_to_str, parse_decimal_str};
 use crate::schema::metered::{normalize_currency, TokenUsageBreakdown, METERED_LEDGER_VERSION};
 
+use rusqlite::{params, Connection, Transaction};
+
+pub(crate) fn bump_mutation_seq_tx(
+    tx: &Transaction<'_>,
+    now_rfc3339: &str,
+) -> crate::error::CoreResult<()> {
+    let cur: i64 = tx
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key = 'mutation_seq'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let next = (cur + 1).to_string();
+    tx.execute(
+        "INSERT INTO schema_meta (key, value, updated_at) VALUES ('mutation_seq', ?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![next, now_rfc3339],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn read_mutation_seq(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key = 'mutation_seq'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,

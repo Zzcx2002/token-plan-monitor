@@ -3,6 +3,8 @@
 mod ddl;
 pub mod dual_write;
 
+pub use dual_write::compute_events_dir_fingerprint;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -16,7 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::decimal::{decimal_to_str, parse_decimal_str};
 use crate::error::{CoreError, CoreResult};
-use ddl::{parse_jsonl_event_fast, SCHEMA_SQL, UPSERT_EVENT_SQL};
+use ddl::{
+    bump_mutation_seq_tx, parse_jsonl_event_fast, read_mutation_seq, SCHEMA_SQL, UPSERT_EVENT_SQL,
+};
 
 /// Exact verification summary used to assert zero-error JSONL -> SQLite migration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +68,21 @@ impl MeteredLedger {
         Self::configure_and_init(conn)
     }
 
+    /// Open an existing SQLite ledger strictly read-only with bounded page cache (<= 1 MB).
+    pub fn open_readonly(db_path: &Path) -> CoreResult<Self> {
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.execute_batch(
+            "PRAGMA query_only = ON;
+             PRAGMA busy_timeout = 3000;
+             PRAGMA cache_size = -1024;
+             PRAGMA mmap_size = 0;",
+        )?;
+        Ok(Self { conn })
+    }
+
     /// Open an in-memory ledger (for fast unit tests).
     pub fn open_in_memory() -> CoreResult<Self> {
         let conn = Connection::open_in_memory()?;
@@ -76,7 +95,7 @@ impl MeteredLedger {
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 3000;
-             PRAGMA cache_size = -2048;
+             PRAGMA cache_size = -1024;
              PRAGMA mmap_size = 0;",
         )?;
         conn.execute_batch(SCHEMA_SQL)?;
@@ -104,19 +123,35 @@ impl MeteredLedger {
         }
     }
 
-    pub fn jsonl_dual_write_compat(&self) -> CoreResult<bool> {
-        Ok(self.get_meta("jsonl_dual_write_compat")?.as_deref() != Some("0"))
+    /// Borrow the underlying SQLite connection.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
     }
-
-    pub fn set_jsonl_dual_write_compat(&self, enabled: bool) -> CoreResult<()> {
+    /// Monotonic write sequence persisted in `schema_meta['mutation_seq']`.
+    pub fn mutation_seq(&self) -> i64 {
+        read_mutation_seq(&self.conn)
+    }
+    pub fn set_meta(&self, key: &str, value: &str) -> CoreResult<()> {
         let now = Utc::now().to_rfc3339();
-        let val = if enabled { "1" } else { "0" };
         self.conn.execute(
             "INSERT INTO schema_meta (key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            params!["jsonl_dual_write_compat", val, &now],
+            params![key, value, &now],
         )?;
         Ok(())
+    }
+
+    pub fn imported_jsonl_fingerprint(&self) -> CoreResult<Option<String>> {
+        self.get_meta("imported_jsonl_fingerprint")
+    }
+    pub fn set_imported_jsonl_fingerprint(&self, fingerprint: &str) -> CoreResult<()> {
+        self.set_meta("imported_jsonl_fingerprint", fingerprint)
+    }
+    pub fn jsonl_dual_write_compat(&self) -> CoreResult<bool> {
+        Ok(self.get_meta("jsonl_dual_write_compat")?.as_deref() != Some("0"))
+    }
+    pub fn set_jsonl_dual_write_compat(&self, enabled: bool) -> CoreResult<()> {
+        self.set_meta("jsonl_dual_write_compat", if enabled { "1" } else { "0" })
     }
 
     /// Query exact `(distinct_count, sum_total_tokens, per_currency_cost_decimal)` from SQLite.
@@ -132,6 +167,7 @@ impl MeteredLedger {
     /// or deletes any source `.jsonl` file.
     pub fn migrate_jsonl_dir(&mut self, events_dir: &Path) -> CoreResult<MigrationReport> {
         let started = Instant::now();
+        let fingerprint = compute_events_dir_fingerprint(events_dir)?;
         let mut files: Vec<PathBuf> = Vec::new();
         if events_dir.is_dir() {
             for entry in fs::read_dir(events_dir)? {
@@ -269,6 +305,12 @@ impl MeteredLedger {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params!["imported_jsonl_watermark", watermark, &now],
         )?;
+        tx.execute(
+            "INSERT INTO schema_meta (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params!["imported_jsonl_fingerprint", fingerprint, &now],
+        )?;
+        bump_mutation_seq_tx(&tx, &now)?;
 
         tx.commit()?;
 
@@ -432,6 +474,7 @@ mod tests {
         let r2 = ledger.migrate_jsonl_dir(&events_dir)?;
         assert_eq!(r2.totals, r1.totals);
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
@@ -479,6 +522,7 @@ mod tests {
         };
         assert_eq!(months, vec!["2026-12", "2026-12", "2026-12"]);
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
@@ -545,6 +589,7 @@ mod tests {
         let err = ledger.migrate_jsonl_dir(&events_dir);
         assert!(matches!(err, Err(CoreError::LedgerVerification(_))));
 
+        drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }

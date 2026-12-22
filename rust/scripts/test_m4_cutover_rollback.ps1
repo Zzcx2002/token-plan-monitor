@@ -36,16 +36,50 @@ function Stop-SandboxExact([string]$ExePath) {
 }
 
 $prodPidBefore = Get-Process -Id 40324 -ErrorAction SilentlyContinue
+$emptyHome = Join-Path $sandboxRoot "empty_home"
+$isoEnvNames = @(
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_BRAIN_DIR", "OPENCLAW_HOME",
+    "XDG_DATA_HOME", "MIMOCODE_DATA_DIR", "OPENCODE_DATA_DIR", "HERMES_HOME",
+    "ORCA_USER_DATA_DIR"
+)
+$savedEnv = @{}
+foreach ($k in $isoEnvNames) {
+    $savedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, "Process")
+}
 try {
     New-Item -ItemType Directory -Path $activeDir -Force | Out-Null
     New-Item -ItemType Directory -Path $eventsDir -Force | Out-Null
     New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $emptyHome -Force | Out-Null
+    # Isolate sandbox from host user agent logs (preventing real logs from entering %TEMP%).
+    foreach ($k in $isoEnvNames) {
+        [System.Environment]::SetEnvironmentVariable($k, (Join-Path $emptyHome $k), "Process")
+    }
 
-    # Seed sandbox Python v0.4.0 stub executable (native compiled tiny console/winexe via Add-Type).
+    # Seed sandbox Python v0.4.0 stub executable that optionally appends valid JSONL lines
+    # continuously every 40ms until terminated (proves stop-before-migrate race immunity).
     Add-Type -OutputAssembly $activeExe -OutputType WindowsApplication -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
 using System.Threading;
 public static class StubProgram {
-    public static void Main() {
+    public static void Main(string[] args) {
+        if (args.Length >= 1 && !string.IsNullOrEmpty(args[0])) {
+            string path = args[0];
+            int seq = 0;
+            using (var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) {
+                while (true) {
+                    seq++;
+                    string ts = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+                    string line = "{\"v\":1,\"id\":\"ev-live-" + seq + "\",\"t\":\"" + ts + "\",\"account_id\":\"ds_sb\",\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"cache_read_tokens\":0,\"cache_write_tokens\":0,\"reasoning_tokens\":0,\"requests\":1},\"estimated_cost\":\"0.000100\",\"cache_saved_cost\":null,\"currency\":\"CNY\",\"source\":\"local_log\"}\n";
+                    byte[] bytes = Encoding.UTF8.GetBytes(line);
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush();
+                    Thread.Sleep(40);
+                }
+            }
+        }
         Thread.Sleep(60000);
     }
 }
@@ -256,6 +290,107 @@ public static class StubProgram {
     }
     Stop-SandboxExact -ExePath $pActiveExe
 
+    # 5b. Continuous JSONL-append race scenario: stub writes events every 40ms until stopped.
+    $rRoot = Join-Path $sandboxRoot "race\dist"
+    $rActiveDir = Join-Path $rRoot "TokenPlanMonitor"
+    $rActiveExe = Join-Path $rActiveDir "TokenPlanMonitor.exe"
+    $rDataDir = Join-Path $rRoot "data"
+    $rEventsDir = Join-Path $rDataDir "metered\events"
+    New-Item -ItemType Directory -Path $rActiveDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $rEventsDir -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $rActiveExe -Force
+    '{"schema_version":1,"settings":{"accounts":[],"alert":{"threshold_percent":10}}}' |
+        Set-Content -LiteralPath (Join-Path $rDataDir "config.json") -Encoding UTF8
+    $rJsonl = Join-Path $rEventsDir "stub_race.2026-12.jsonl"
+    [System.IO.File]::WriteAllText($rJsonl, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+    $rProc = Start-Process -FilePath $rActiveExe -ArgumentList @($rJsonl) -WorkingDirectory $rActiveDir -PassThru
+    Start-Sleep -Milliseconds 300
+    if ($rProc.HasExited) {
+        throw "Race stub exited prematurely"
+    }
+    $rCut = (& $cutoverScript -InstallRoot $rRoot -DataDir $rDataDir -StagedExe $stagedExe -SkipVault | Out-String) | ConvertFrom-Json
+    if (-not $rCut.ok -or -not $rCut.jsonl_intact) {
+        throw "Continuous JSONL-append cutover failed"
+    }
+    $rNonEmptyLines = @([System.IO.File]::ReadAllLines($rJsonl) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ([int64]$rCut.migrated_events -ne [int64]$rNonEmptyLines.Count) {
+        throw "Tail gap detected! migrated_events=$($rCut.migrated_events) vs jsonl_lines=$($rNonEmptyLines.Count)"
+    }
+    if ($rNonEmptyLines.Count -le 2) {
+        throw "Race stub did not append any live events before cutover"
+    }
+    Stop-SandboxExact -ExePath $rActiveExe
+
+    # 5c. HIGH-2 regression tests: $wasRunning semantics & Step 5 stage-guard relaunch.
+    # Case 1: running + --migrate-only failure (corrupt ledger.sqlite3) -> MUST relaunch original exe.
+    $c1Root = Join-Path $sandboxRoot "case1\dist"
+    $c1Dir = Join-Path $c1Root "TokenPlanMonitor"
+    $c1Exe = Join-Path $c1Dir "TokenPlanMonitor.exe"
+    $c1Data = Join-Path $c1Root "data"
+    New-Item -ItemType Directory -Path $c1Dir -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $c1Data "metered") -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $c1Exe -Force
+    'NOT-A-VALID-SQLITE-DB' | Set-Content -LiteralPath (Join-Path $c1Data "metered\ledger.sqlite3") -Encoding ASCII
+    $c1Old = Start-Process -FilePath $c1Exe -WorkingDirectory $c1Dir -PassThru
+    Start-Sleep -Milliseconds 150
+    $c1Failed = $false
+    try {
+        $null = & $cutoverScript -InstallRoot $c1Root -DataDir $c1Data -StagedExe $stagedExe -SkipVault
+    }
+    catch { $c1Failed = $true }
+    Start-Sleep -Milliseconds 200
+    $c1After = @(Get-Process -Name "TokenPlanMonitor" -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path) -ieq [System.IO.Path]::GetFullPath($c1Exe)) })
+    if (-not $c1Failed -or -not $c1Old.HasExited -or $c1After.Count -lt 1) {
+        throw "HIGH-2 Case1 failed: failed=$c1Failed oldExited=$($c1Old.HasExited) relaunched=$($c1After.Count)"
+    }
+    Stop-SandboxExact -ExePath $c1Exe
+
+    # Case 2: NOT running + --migrate-only failure -> MUST NOT launch original exe.
+    $c2Root = Join-Path $sandboxRoot "case2\dist"
+    $c2Dir = Join-Path $c2Root "TokenPlanMonitor"
+    $c2Exe = Join-Path $c2Dir "TokenPlanMonitor.exe"
+    $c2Data = Join-Path $c2Root "data"
+    New-Item -ItemType Directory -Path $c2Dir -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $c2Data "metered") -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $c2Exe -Force
+    'NOT-A-VALID-SQLITE-DB' | Set-Content -LiteralPath (Join-Path $c2Data "metered\ledger.sqlite3") -Encoding ASCII
+    $c2Failed = $false
+    try {
+        $null = & $cutoverScript -InstallRoot $c2Root -DataDir $c2Data -StagedExe $stagedExe -SkipVault
+    }
+    catch { $c2Failed = $true }
+    Start-Sleep -Milliseconds 200
+    $c2After = @(Get-Process -Name "TokenPlanMonitor" -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path) -ieq [System.IO.Path]::GetFullPath($c2Exe)) })
+    if (-not $c2Failed -or $c2After.Count -ne 0) {
+        throw "HIGH-2 Case2 failed: failed=$c2Failed unexpectedLaunch=$($c2After.Count)"
+    }
+
+    # Case 3: running + Step 5 stage-guard abort (NO -NoLaunch) -> MUST block deletion AND relaunch original exe.
+    $c3Root = Join-Path $sandboxRoot "case3\dist"
+    $c3Dir = Join-Path $c3Root "TokenPlanMonitor"
+    $c3Exe = Join-Path $c3Dir "TokenPlanMonitor.exe"
+    $c3Data = Join-Path $c3Dir "data"
+    $c3StageSentinel = Join-Path $c3Root "TokenPlanMonitor-rs\data\sentinel.txt"
+    New-Item -ItemType Directory -Path (Join-Path $c3Data "metered\events") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Split-Path -Parent $c3StageSentinel) -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $c3Exe -Force
+    'keep-me' | Set-Content -LiteralPath $c3StageSentinel -Encoding UTF8
+    $c3Old = Start-Process -FilePath $c3Exe -WorkingDirectory $c3Dir -PassThru
+    Start-Sleep -Milliseconds 150
+    $c3Blocked = $false
+    try {
+        $null = & $cutoverScript -InstallRoot $c3Root -DataDir $c3Data -StagedExe $stagedExe -SkipVault
+    }
+    catch {
+        if ($_.Exception.Message -match "Refusing to remove") { $c3Blocked = $true } else { throw }
+    }
+    Start-Sleep -Milliseconds 200
+    $c3After = @(Get-Process -Name "TokenPlanMonitor" -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path) -ieq [System.IO.Path]::GetFullPath($c3Exe)) })
+    if (-not $c3Blocked -or -not (Test-Path -LiteralPath $c3StageSentinel -PathType Leaf) -or $c3After.Count -lt 1) {
+        throw "HIGH-2 Case3 failed: blocked=$c3Blocked sentinel=$(Test-Path -LiteralPath $c3StageSentinel) relaunched=$($c3After.Count)"
+    }
+    Stop-SandboxExact -ExePath $c3Exe
+
     # Verify production PID 40324 is untouched.
     $prodPidAfter = Get-Process -Id 40324 -ErrorAction SilentlyContinue
     $prodUntouched = ($null -eq $prodPidBefore) -or ($null -ne $prodPidAfter -and $prodPidAfter.StartTime -eq $prodPidBefore.StartTime)
@@ -282,12 +417,25 @@ public static class StubProgram {
         stale_pydata_parked_ok   = $true
         stage_guard_blocked_ok   = $guardBlocked
         portable_rb_elapsed_ms   = $pRb1.elapsed_ms
+        live_append_race_ok      = $true
+        live_append_migrated     = [int64]$rCut.migrated_events
+        live_append_jsonl_lines  = [int64]$rNonEmptyLines.Count
+        high2_running_mig_fail_ok   = $true
+        high2_stopped_mig_fail_ok   = $true
+        high2_running_guard_fail_ok = $true
         prod_pid_40324_ok        = $prodUntouched
     } | ConvertTo-Json -Depth 5
 }
 finally {
+    foreach ($k in $isoEnvNames) {
+        [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process")
+    }
     Stop-SandboxExact -ExePath $activeExe
     Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "portable\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "race\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "case1\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "case2\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "case3\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
     Start-Sleep -Milliseconds 150
     if (Test-Path -LiteralPath $sandboxRoot) {
         Remove-Item -LiteralPath $sandboxRoot -Recurse -Force -ErrorAction SilentlyContinue

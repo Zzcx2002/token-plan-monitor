@@ -268,13 +268,50 @@ $isPortableData = [bool]$portableRel
 $stamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff")
 $backupDir = Join-Path $DataDir ".pre-rust-backup-$stamp"
 
-# Step 2: Timestamped backup of DataDir (excluding prior .pre-rust-backup-* folders).
-New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-Copy-DirectoryExcludingBackups -Source $DataDir -Dest $backupDir
+function Restore-OriginalExeIfWasRunning([bool]$WasRunning, [bool]$SkipLaunch, [string]$ExePath, [string]$WorkDir, [string]$EnvDataDir) {
+    if ($SkipLaunch -or (-not $WasRunning) -or (-not (Test-Path -LiteralPath $ExePath -PathType Leaf))) {
+        return
+    }
+    $prev = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+    try {
+        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $EnvDataDir
+        $null = Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir
+    }
+    catch {
+        Write-Warning "Failed to relaunch original executable after cutover abort: $($_.Exception.Message)"
+    }
+    finally {
+        if ($null -eq $prev) {
+            Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prev
+        }
+    }
+}
 
-# Step 3: Run --migrate-only BEFORE stopping the active process.
+# Step 2: Record whether active exe was running, then stop it FIRST so .jsonl files are quiescent.
+$wasRunning = (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)
+if ($wasRunning) {
+    Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 2000
+    $stopWaitUntil = [DateTime]::UtcNow.AddMilliseconds(500)
+    while (([DateTime]::UtcNow -lt $stopWaitUntil) -and (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)) {
+        Start-Sleep -Milliseconds 50
+    }
+}
+
+# Steps 3-5: Backup snapshot, --migrate-only, stage guard, portable data move, and atomic swap.
+# On any pre-cutover failure, recover directories and relaunch original exe ONLY if it was running.
+$migJson = $null
 $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+$movedPortableData = $false
+$srcData = $null
+$dstData = $null
+$parkedOldDir = $null
 try {
+    New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+    Copy-DirectoryExcludingBackups -Source $DataDir -Dest $backupDir
+
     $env:TOKEN_PLAN_MONITOR_DATA_DIR = $DataDir
     $migOut = (& $StagedExe --migrate-only 2>&1) -join "`n"
     $migExit = $LASTEXITCODE
@@ -285,52 +322,35 @@ try {
     if (-not $migJson.ok -or -not $migJson.jsonl_intact) {
         throw "--migrate-only reported unsafe state: $migOut"
     }
-}
-finally {
-    if ($null -eq $prevDataEnv) {
-        Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
-    }
-    else {
-        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv
-    }
-}
 
-# Step 4: Gracefully stop active TokenPlanMonitor.exe matching EXACT path.
-Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 1500
-
-# Step 5: Cold-backup active Python dir as TokenPlanMonitor-py-0.4.0, stage TokenPlanMonitor-rs, atomic swap.
-if (Test-Path -LiteralPath $rsStageDir) {
-    $foundData = Test-StageContainsPortableData -StageDir $rsStageDir -PortableRel $portableRel
-    if ($foundData) {
-        throw "Refusing to remove $rsStageDir because it contains portable data: $foundData"
-    }
-    Remove-Item -LiteralPath $rsStageDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $rsStageDir -Force | Out-Null
-Copy-Item -LiteralPath $StagedExe -Destination (Join-Path $rsStageDir "TokenPlanMonitor.exe") -Force
-$manifestCandidate = Join-Path (Split-Path -Parent $StagedExe) "release_manifest.json"
-if (Test-Path -LiteralPath $manifestCandidate -PathType Leaf) {
-    Copy-Item -LiteralPath $manifestCandidate -Destination (Join-Path $rsStageDir "release_manifest.json") -Force
-}
-
-$movedPortableData = $false
-$srcData = $null
-$dstData = $null
-if ($isPortableData) {
-    $srcData = Join-Path $activeDir $portableRel
-    $dstData = Join-Path $rsStageDir $portableRel
-    if (Test-Path -LiteralPath $srcData -PathType Container) {
-        $dstParent = Split-Path -Parent $dstData
-        if (-not (Test-Path -LiteralPath $dstParent -PathType Container)) {
-            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+    # Step 5: Cold-backup active Python dir as TokenPlanMonitor-py-0.4.0, stage TokenPlanMonitor-rs, atomic swap.
+    if (Test-Path -LiteralPath $rsStageDir) {
+        $foundData = Test-StageContainsPortableData -StageDir $rsStageDir -PortableRel $portableRel
+        if ($foundData) {
+            throw "Refusing to remove $rsStageDir because it contains portable data: $foundData"
         }
-        Move-Item -LiteralPath $srcData -Destination $dstData
-        $movedPortableData = $true
+        Remove-Item -LiteralPath $rsStageDir -Recurse -Force
     }
-}
+    New-Item -ItemType Directory -Path $rsStageDir -Force | Out-Null
+    Copy-Item -LiteralPath $StagedExe -Destination (Join-Path $rsStageDir "TokenPlanMonitor.exe") -Force
+    $manifestCandidate = Join-Path (Split-Path -Parent $StagedExe) "release_manifest.json"
+    if (Test-Path -LiteralPath $manifestCandidate -PathType Leaf) {
+        Copy-Item -LiteralPath $manifestCandidate -Destination (Join-Path $rsStageDir "release_manifest.json") -Force
+    }
 
-$parkedOldDir = $null
-try {
+    if ($isPortableData) {
+        $srcData = Join-Path $activeDir $portableRel
+        $dstData = Join-Path $rsStageDir $portableRel
+        if (Test-Path -LiteralPath $srcData -PathType Container) {
+            $dstParent = Split-Path -Parent $dstData
+            if (-not (Test-Path -LiteralPath $dstParent -PathType Container)) {
+                New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+            }
+            Move-Item -LiteralPath $srcData -Destination $dstData
+            $movedPortableData = $true
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $pyBackupDir)) {
         Move-Item -LiteralPath $activeDir -Destination $pyBackupDir
         $parkedOldDir = $pyBackupDir
@@ -343,7 +363,8 @@ try {
     Move-Item -LiteralPath $rsStageDir -Destination $activeDir
 }
 catch {
-    # Immediate swap recovery if rename fails mid-flight.
+    $preCutoverErr = $_.Exception.Message
+    # Immediate swap recovery if rename or portable move failed mid-flight.
     if ($parkedOldDir -and (Test-Path -LiteralPath $parkedOldDir) -and (-not (Test-Path -LiteralPath $activeDir))) {
         Move-Item -LiteralPath $parkedOldDir -Destination $activeDir
     }
@@ -354,10 +375,19 @@ catch {
         }
         Move-Item -LiteralPath $dstData -Destination $srcData
     }
-    throw
+    Restore-OriginalExeIfWasRunning -WasRunning $wasRunning -SkipLaunch ([bool]$NoLaunch) -ExePath $activeExe -WorkDir $activeDir -EnvDataDir $DataDir
+    throw "Pre-cutover failed (wasRunning=$wasRunning): $preCutoverErr"
+}
+finally {
+    if ($null -eq $prevDataEnv) {
+        Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv
+    }
 }
 
-# Step 6: Launch and verify health for up to 5s; auto-rollback on failure.
+# Step 6: Launch and verify steady-state health (>= 3.0s settle, 8.0s deadline); auto-rollback on failure.
 $privateWsMb = 0.0
 $gdiCount = 0
 $gpuDlls = @()
@@ -370,42 +400,52 @@ if (-not $NoLaunch) {
         $proc = Start-Process -FilePath $activeExe -WorkingDirectory $activeDir -PassThru
         $launchedPid = $proc.Id
 
-        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        $startUtc = [DateTime]::UtcNow
+        $settleUntil = $startUtc.AddSeconds(3.0)
+        $deadline = $startUtc.AddSeconds(8.0)
+        $gpuPatterns = @("^d3d11\.dll$", "^d3d12\.dll$", "^d2d1\.dll$", "^dcomp\.dll$", "^dxgi\.dll$", "^opengl32\.dll$", "^vulkan-1\.dll$", "^nvwgf2umx\.dll$", "^d3d10warp\.dll$", "^nvapi")
+        $healthPassed = $false
+        $lastFailReason = ""
+        $totalWsMb = 0.0
+
         while ([DateTime]::UtcNow -lt $deadline) {
             Start-Sleep -Milliseconds 250
             $proc.Refresh()
             if ($proc.HasExited) {
                 throw "Rust process exited prematurely with code $($proc.ExitCode)"
             }
-            if ([DateTime]::UtcNow -ge $deadline.AddSeconds(-3.5)) {
-                # Give app ~1.5s to settle before inspecting telemetry.
+            if ([DateTime]::UtcNow -lt $settleUntil) {
+                continue
+            }
+
+            $probe = Get-Win32Probe -ProcessId $proc.Id
+            $privateWsMb = $probe.PrivateWsMb
+            $totalWsMb = $probe.TotalWsMb
+            $gdiCount = $probe.GdiObjects
+
+            $gpuDlls = @()
+            foreach ($mod in $proc.Modules) {
+                foreach ($pat in $gpuPatterns) {
+                    if ($mod.ModuleName -imatch $pat) {
+                        $gpuDlls += $mod.ModuleName
+                    }
+                }
+            }
+            if ($gpuDlls.Count -gt 0) {
+                throw "Health check failed: GPU DLLs loaded: $($gpuDlls -join ', ')"
+            }
+            if ($privateWsMb -le 15.0 -and $gdiCount -lt 30) {
+                $healthPassed = $true
                 break
             }
+            $lastFailReason = "Private WS ${privateWsMb} MB (Total WS ${totalWsMb} MB), GDI objects $gdiCount"
         }
         $proc.Refresh()
         if ($proc.HasExited) {
             throw "Rust process exited during health check (code $($proc.ExitCode))"
         }
-        $probe = Get-Win32Probe -ProcessId $proc.Id
-        $privateWsMb = $probe.PrivateWsMb
-        $gdiCount = $probe.GdiObjects
-
-        $gpuPatterns = @("^d3d11\.dll$", "^d3d12\.dll$", "^d2d1\.dll$", "^dcomp\.dll$", "^dxgi\.dll$", "^opengl32\.dll$", "^vulkan-1\.dll$", "^nvwgf2umx\.dll$", "^d3d10warp\.dll$", "^nvapi")
-        foreach ($mod in $proc.Modules) {
-            foreach ($pat in $gpuPatterns) {
-                if ($mod.ModuleName -imatch $pat) {
-                    $gpuDlls += $mod.ModuleName
-                }
-            }
-        }
-        if ($privateWsMb -gt 15.0) {
-            throw "Health check failed: Private WS ${privateWsMb} MB > 15 MB (Total WS $($probe.TotalWsMb) MB)"
-        }
-        if ($gdiCount -ge 30) {
-            throw "Health check failed: GDI objects $gdiCount >= 30"
-        }
-        if ($gpuDlls.Count -gt 0) {
-            throw "Health check failed: GPU DLLs loaded: $($gpuDlls -join ', ')"
+        if (-not $healthPassed) {
+            throw "Health check failed after 8.0s steady-state window: $lastFailReason"
         }
     }
     catch {

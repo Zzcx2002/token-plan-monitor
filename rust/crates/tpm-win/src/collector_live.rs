@@ -3,10 +3,17 @@
 //! Live 5-provider quota polling (`HttpTransport` + atomic snapshot/history persistence)
 //! and plan history cycle loader. Metered exact-`Decimal` aggregation lives in `collector_metered.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use crate::collector_history_io::{
+    append_jsonl_line_repair_tail, row_matches_account, should_append_history_row,
+};
+pub(crate) use crate::collector_history_io::{
+    nested_history_path, nested_snapshot_path, quota_account_hash,
+};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -19,7 +26,7 @@ use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
 use tpm_core::providers::mimo::XiaomiMiMoClient;
 use tpm_core::providers::models::{
-    Credentials, ProviderErrorDetail, ProviderResult, UsageSnapshot,
+    datetime_to_iso, Credentials, ProviderErrorDetail, ProviderResult, UsageSnapshot,
 };
 use tpm_core::providers::volcengine::VolcengineClient;
 use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
@@ -47,19 +54,30 @@ where
         acc.provider.clone()
     };
     let brand_id = provider_brand(&acc.provider).to_string();
+    let mut account_hash = quota_account_hash(&acc.provider, None);
     let snap_opt = match acc.provider.as_str() {
         "antigravity" => query_antigravity_local(transport, now),
         "codex" => query_codex_local(now),
-        _ => load_cred(&acc.provider, &acc.account_id)
-            .and_then(|creds| query_provider(&acc.provider, &acc.region, creds, transport, now)),
+        _ => match load_cred(&acc.provider, &acc.account_id) {
+            Some(creds) => {
+                account_hash = quota_account_hash(&acc.provider, Some(&creds));
+                query_provider(&acc.provider, &acc.region, creds, transport, now)
+            }
+            None => None,
+        },
     };
     if let Some(snap) = snap_opt {
-        persist_snapshot_and_history(data_dir, &acc.account_id, &snap);
+        persist_snapshot_and_history(data_dir, acc, account_hash.as_deref(), &snap);
         return snapshot_to_view(&acc.account_id, &name, &brand_id, &snap, threshold_pct, now);
     }
-    if let Some(cached) =
-        load_cached_snapshot(data_dir, &acc.account_id, &name, &brand_id, threshold_pct)
-    {
+    if let Some(cached) = load_cached_snapshot(
+        data_dir,
+        acc,
+        account_hash.as_deref(),
+        &name,
+        &brand_id,
+        threshold_pct,
+    ) {
         return cached;
     }
     PlanAccountView {
@@ -156,41 +174,160 @@ fn query_codex_local(now: DateTime<Utc>) -> Option<UsageSnapshot> {
         .ok()
 }
 
-fn persist_snapshot_and_history(data_dir: &Path, account_id: &str, snap: &UsageSnapshot) {
+pub(crate) fn persist_snapshot_and_history(
+    data_dir: &Path,
+    acc: &PlanAccountConfig,
+    account_hash: Option<&str>,
+    snap: &UsageSnapshot,
+) {
+    let snap_val = snap.to_json_value();
+    if let Some(hash) = account_hash {
+        let snap_path = nested_snapshot_path(data_dir, &acc.provider, &acc.region, hash);
+        if let Some(parent) = snap_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut snapshots_map = serde_json::Map::new();
+        if let Ok(Some(existing)) = read_json_value(&snap_path) {
+            let src_ok = existing
+                .get("source")
+                .and_then(Value::as_object)
+                .is_some_and(|s| {
+                    s.get("provider").and_then(Value::as_str) == Some(acc.provider.as_str())
+                        && s.get("region").and_then(Value::as_str) == Some(acc.region.as_str())
+                        && s.get("account").and_then(Value::as_str) == Some(hash)
+                });
+            if src_ok {
+                if let Some(prev_map) = existing.get("snapshots").and_then(Value::as_object) {
+                    for (k, v) in prev_map {
+                        snapshots_map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        snapshots_map.insert(snap.plan_type.clone(), snap_val.clone());
+        let envelope = serde_json::json!({
+            "schema_version": 1,
+            "source": {
+                "provider": acc.provider,
+                "region": acc.region,
+                "account": hash,
+            },
+            "snapshot": snap_val,
+            "snapshots": Value::Object(snapshots_map),
+        });
+        if let Ok(bytes) = serde_json::to_vec_pretty(&envelope) {
+            let _ = atomic_write_bytes(&snap_path, &bytes, true);
+        }
+
+        let hist_path = nested_history_path(data_dir, &acc.provider, &acc.region);
+        let mut windows_map = serde_json::Map::new();
+        for w in &snap.windows {
+            windows_map.insert(w.kind.clone(), w.to_json_value());
+        }
+        if should_append_history_row(&hist_path, hash, snap, &windows_map) {
+            let hist_row = serde_json::json!({
+                "v": 1,
+                "t": datetime_to_iso(snap.queried_at),
+                "account": hash,
+                "plan_type": snap.plan_type,
+                "windows": Value::Object(windows_map),
+            });
+            if let Ok(line) = serde_json::to_string(&hist_row) {
+                let _ = append_jsonl_line_repair_tail(&hist_path, &line);
+            }
+        }
+        return;
+    }
+
+    // Legacy fallback when no account hash can be derived.
     let snap_dir = data_dir.join("snapshots");
     let hist_dir = data_dir.join("history");
     let _ = fs::create_dir_all(&snap_dir);
     let _ = fs::create_dir_all(&hist_dir);
-    let val = snap.to_json_value();
-    if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
-        let _ = atomic_write_bytes(&snap_dir.join(format!("{account_id}.json")), &bytes, true);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&snap_val) {
+        let _ = atomic_write_bytes(
+            &snap_dir.join(format!("{}.json", acc.account_id)),
+            &bytes,
+            true,
+        );
     }
-    if let Ok(line) = serde_json::to_string(&val) {
+    if let Ok(line) = serde_json::to_string(&snap_val) {
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(hist_dir.join(format!("{account_id}.jsonl")))
+            .open(hist_dir.join(format!("{}.jsonl", acc.account_id)))
         {
             let _ = writeln!(f, "{line}");
         }
     }
 }
 
-fn load_cached_snapshot(
+fn resolve_cached_snapshot_json(
     data_dir: &Path,
-    account_id: &str,
+    acc: &PlanAccountConfig,
+    account_hash: Option<&str>,
+) -> Option<Value> {
+    if let Some(hash) = account_hash {
+        let nested = nested_snapshot_path(data_dir, &acc.provider, &acc.region, hash);
+        if let Ok(Some(v)) = read_json_value(&nested) {
+            return Some(v);
+        }
+    } else {
+        let dir = data_dir
+            .join("snapshots")
+            .join(&acc.provider)
+            .join(&acc.region);
+        if dir.is_dir() {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                let json_files: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.extension().and_then(|e| e.to_str()) == Some("json") && p.is_file()
+                    })
+                    .collect();
+                if json_files.len() == 1 {
+                    if let Ok(Some(v)) = read_json_value(&json_files[0]) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    let flat = data_dir
+        .join("snapshots")
+        .join(format!("{}.json", acc.account_id));
+    read_json_value(&flat).ok().flatten()
+}
+
+fn extract_snapshot_windows(raw: &Value) -> Option<&Vec<Value>> {
+    if let Some(arr) = raw
+        .get("snapshot")
+        .and_then(|s| s.get("windows"))
+        .and_then(Value::as_array)
+    {
+        return Some(arr);
+    }
+    if let Some(map) = raw.get("snapshots").and_then(Value::as_object) {
+        for v in map.values() {
+            if let Some(arr) = v.get("windows").and_then(Value::as_array) {
+                return Some(arr);
+            }
+        }
+    }
+    raw.get("windows").and_then(Value::as_array)
+}
+
+pub(crate) fn load_cached_snapshot(
+    data_dir: &Path,
+    acc: &PlanAccountConfig,
+    account_hash: Option<&str>,
     name: &str,
     brand_id: &str,
     threshold_pct: f64,
 ) -> Option<PlanAccountView> {
-    let raw = read_json_value(
-        &data_dir
-            .join("snapshots")
-            .join(format!("{account_id}.json")),
-    )
-    .ok()
-    .flatten()?;
-    let windows_arr = raw.get("windows")?.as_array()?;
+    let raw = resolve_cached_snapshot_json(data_dir, acc, account_hash)?;
+    let windows_arr = extract_snapshot_windows(&raw)?;
     let mut windows = Vec::with_capacity(windows_arr.len());
     let mut worst = "ok";
     for w in windows_arr {
@@ -217,7 +354,7 @@ fn load_cached_snapshot(
         });
     }
     Some(PlanAccountView {
-        id: account_id.to_string(),
+        id: acc.account_id.clone(),
         name: name.to_string(),
         brand_id: brand_id.to_string(),
         tone: worst.to_string(),
@@ -276,52 +413,117 @@ fn classify_tone(rem: f64, threshold_pct: f64, worst: &mut &str) -> &'static str
     }
 }
 
+fn parse_history_line(v: &Value) -> Option<(String, f64, String, String)> {
+    // Support both Python `HistoryEntry` (map `windows`, `t`) and legacy flat (array `windows`, `queried_at`).
+    let w = if let Some(w_map) = v.get("windows").and_then(Value::as_object) {
+        ["five_hour", "weekly", "monthly"]
+            .iter()
+            .find_map(|k| w_map.get(*k))
+            .or_else(|| w_map.values().next())?
+    } else {
+        v.get("windows")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())?
+    };
+    let used = w.get("used_percent").and_then(Value::as_f64).unwrap_or(0.0);
+    let raw_ts = v
+        .get("t")
+        .or_else(|| v.get("queried_at"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let rst = w
+        .get("reset_at")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some((
+        raw_ts.to_string(),
+        used,
+        raw_ts.chars().take(16).collect(),
+        rst,
+    ))
+}
+
+fn infer_single_snapshot_hash(data_dir: &Path, acc: &PlanAccountConfig) -> Option<String> {
+    if let Some(h) = quota_account_hash(&acc.provider, None) {
+        return Some(h);
+    }
+    let dir = data_dir
+        .join("snapshots")
+        .join(&acc.provider)
+        .join(&acc.region);
+    let entries = fs::read_dir(&dir).ok()?;
+    let stems: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json") && p.is_file())
+        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+        .collect();
+    (stems.len() == 1).then(|| stems[0].clone())
+}
+
 pub fn load_plan_history(data_dir: &Path, cfg: &ConfigFile) -> HistoryViewData {
-    let Some(acc) = cfg.settings.accounts.iter().find(|a| a.enabled) else {
-        return HistoryViewData::default();
-    };
-    let path = data_dir
-        .join("history")
-        .join(format!("{}.jsonl", acc.account_id));
-    let Ok(text) = fs::read_to_string(&path) else {
-        return HistoryViewData::default();
-    };
-    let mut samples = Vec::new();
-    for line in text
-        .lines()
-        .rev()
-        .take(64)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-    {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+    load_plan_history_filtered(data_dir, cfg, &HashMap::new())
+}
+
+pub fn load_plan_history_filtered(
+    data_dir: &Path,
+    cfg: &ConfigFile,
+    account_hashes: &HashMap<String, String>,
+) -> HistoryViewData {
+    let mut seen_keys: HashSet<(PathBuf, Option<String>)> = HashSet::new();
+    let mut all_samples: Vec<(String, f64, String, String)> = Vec::new();
+    for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+        let nested = nested_history_path(data_dir, &acc.provider, &acc.region);
+        let flat = data_dir
+            .join("history")
+            .join(format!("{}.jsonl", acc.account_id));
+        let (candidate, acct_filter) = if nested.is_file() {
+            let filter = account_hashes
+                .get(&acc.account_id)
+                .cloned()
+                .or_else(|| infer_single_snapshot_hash(data_dir, acc));
+            (nested, filter)
+        } else if flat.is_file() {
+            (flat, None)
+        } else {
             continue;
         };
-        if let Some(w) = v
-            .get("windows")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-        {
-            let used = w.get("used_percent").and_then(Value::as_f64).unwrap_or(0.0);
-            let ts: String = v
-                .get("queried_at")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .chars()
-                .take(16)
-                .collect();
-            let rst = w
-                .get("reset_at")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            samples.push((used, ts, rst));
+        if !seen_keys.insert((candidate.clone(), acct_filter.clone())) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&candidate) else {
+            continue;
+        };
+        let mut matched_for_acc = 0usize;
+        for line in text.lines().rev() {
+            if matched_for_acc >= 64 {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if !row_matches_account(&v, acct_filter.as_deref()) {
+                continue;
+            }
+            if let Some(sample) = parse_history_line(&v) {
+                all_samples.push(sample);
+                matched_for_acc += 1;
+            }
         }
     }
-    if samples.is_empty() {
+    if all_samples.is_empty() {
         return HistoryViewData::default();
     }
+    all_samples.sort_by(|a, b| a.0.cmp(&b.0));
+    if all_samples.len() > 64 {
+        let drop_n = all_samples.len() - 64;
+        all_samples.drain(0..drop_n);
+    }
+    let samples: Vec<(f64, String, String)> = all_samples
+        .into_iter()
+        .map(|(_, used, ts, rst)| (used, ts, rst))
+        .collect();
     let n = samples.len().max(2) - 1;
     let mut cycles = Vec::new();
     let mut cur = Vec::new();
