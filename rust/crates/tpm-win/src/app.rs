@@ -3,17 +3,20 @@
 //! Live M2-B runtime coordinator:
 //! - `SingleInstance` (secondary signals Raise Event & exits `0` without GUI init),
 //! - zero-polling `MsgWaitForMultipleObjectsEx` event loop on the Raise Event handle,
+//! - honest live `tpm-core` `data_dir` loading (ZERO fixture data in live mode),
 //! - `Arc<ViewState>` wake delivery via `PostMessageW(wake_hwnd, WM_APP_WAKE, 0, 0)`,
+//! - `WM_QUIT` propagation from `PostQuitMessage(0)`,
 //! - `AppsUseLightTheme` + `WM_SETTINGCHANGE("ImmersiveColorSet")` & `WM_DPICHANGED`,
 //! - debounced atomic `data_dir` persistence (`widget.json`, `appearance.json`, `window_geometry.json`).
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tpm_core::instance::SingleInstance;
 
-use crate::state::{fixture_view_state, AppPersistence, CardTabMode, SharedStateHandle, ViewState};
+use crate::state::{AppPersistence, CardStyle, CardTabMode, SharedStateHandle, ViewState};
+use crate::state_load::load_live_view_state;
 use crate::surfaces::card::{CardHitAction, DesktopCardSurface};
 use crate::surfaces::hover_preview::HoverPreviewSurface;
 use crate::surfaces::island::{IslandSurface, ISLAND_PULSE_TIMER_ID};
@@ -23,14 +26,15 @@ use crate::surfaces::SharedRenderer;
 use crate::win32_sys::dwm::client_area_animations_enabled;
 use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
-    cursor_pos, monitor_work_area_for_point, monitor_work_area_for_window,
+    cursor_pos, monitor_work_area_for_point, monitor_work_area_for_window, post_wake,
     read_system_apps_use_light_theme, wait_for_messages_or_event, WaitOutcome,
 };
-use crate::win32_sys::window::pump_messages;
+use crate::win32_sys::window::{post_quit_message, pump_messages};
 
-const WM_RBUTTONUP_MSG: u32 = 0x0205;
-const WM_LBUTTONUP_MSG: u32 = 0x0202;
 const WM_MOUSEMOVE_MSG: u32 = 0x0200;
+const WM_LBUTTONUP_MSG: u32 = 0x0202;
+const WM_LBUTTONDBLCLK_MSG: u32 = 0x0203;
+const WM_RBUTTONUP_MSG: u32 = 0x0205;
 const TRAY_UID: u32 = 1;
 const PERSIST_WAIT_INFINITE: u32 = u32::MAX;
 
@@ -53,10 +57,8 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let renderer = SharedRenderer::new();
     let mailbox = SharedStateHandle::new();
 
-    let mut initial = (*fixture_view_state(system_is_dark, true)).clone();
-    initial.theme_pref = persistence.appearance.theme.clone();
-    initial.top_most = persistence.widget.widget.topmost;
-    let mut state: Arc<ViewState> = Arc::new(initial);
+    // Live mode strictly loads from `tpm-core` `data_dir` — never `fixture_view_state`.
+    let mut state: Arc<ViewState> = load_live_view_state(data_dir, system_is_dark);
 
     let card_x = persistence.widget.widget.x.unwrap_or(120);
     let card_y = persistence.widget.widget.y.unwrap_or(120);
@@ -72,20 +74,24 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let mut menu = FluentMenuSurface::new(state.effective_is_dark())?;
     let mut hover = HoverPreviewSurface::new(state.effective_is_dark())?;
     let mut tray = TraySurface::new(card.window(), TRAY_UID);
+    let mut hover_anchor: Option<(i32, i32, i32, i32)> = None;
 
     if persistence.widget.widget.visible {
         card.show(&state, &renderer)?;
     }
-    island.show(&state, &renderer)?;
+    if !state.agents.is_empty() {
+        island.show(&state, &renderer)?;
+    }
     let _ = tray.sync(&state, "Token Plan Monitor", true);
 
     let start = Instant::now();
     let mut events = Vec::with_capacity(64);
     let mut pending_save = false;
     let raise_handle = single.raise_event_raw_handle();
-    let mut running = true;
+    let wake_hwnd = card.window().hwnd();
+    let data_dir_buf = data_dir.to_path_buf();
 
-    while running {
+    loop {
         let wait_ms = if pending_save {
             260
         } else {
@@ -93,7 +99,6 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         };
         match wait_for_messages_or_event(raise_handle, wait_ms) {
             WaitOutcome::EventSignaled => {
-                // Raise requested by secondary launch: show & focus desktop card.
                 let _ = card.show(&state, &renderer);
                 card.window().focus();
             }
@@ -101,7 +106,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
             WaitOutcome::Failed => break,
         }
 
-        pump_messages();
+        if pump_messages() {
+            break;
+        }
         events.clear();
         drain_window_events(&mut events);
 
@@ -113,8 +120,15 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 WindowEvent::Wake => {
                     if let Some(next) = mailbox.take_latest() {
                         state = next;
-                        let _ = card.render(&state, &renderer);
-                        let _ = island.render(&state, &renderer);
+                        if card.is_visible() {
+                            let _ = card.render(&state, &renderer);
+                        }
+                        if island.is_visible() {
+                            let _ = island.render(&state, &renderer);
+                        }
+                        if hover.is_visible() {
+                            let _ = hover.render(&state, &renderer);
+                        }
                         let _ = tray.sync(&state, "Token Plan Monitor", false);
                     }
                 }
@@ -167,6 +181,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         let pt = cursor_pos();
                         let work = monitor_work_area_for_point(pt.0, pt.1);
                         hover.hide();
+                        hover_anchor = None;
                         let _ = menu.show_at(
                             pt,
                             work,
@@ -177,7 +192,18 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             true,
                         );
                     }
+                    WM_LBUTTONDBLCLK_MSG => {
+                        hover.hide();
+                        hover_anchor = None;
+                        let _ = card.show(&state, &renderer);
+                        card.window().focus();
+                        persistence.widget.widget.visible = true;
+                        persistence.mark_dirty(now);
+                        pending_save = true;
+                    }
                     WM_LBUTTONUP_MSG => {
+                        hover.hide();
+                        hover_anchor = None;
                         if card.is_visible() {
                             card.hide();
                             persistence.widget.widget.visible = false;
@@ -189,29 +215,40 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         persistence.mark_dirty(now);
                         pending_save = true;
                     }
-                    WM_MOUSEMOVE_MSG if !menu.is_visible() && !hover.is_visible() => {
+                    WM_MOUSEMOVE_MSG if !menu.is_visible() => {
                         let pt = cursor_pos();
-                        let work = monitor_work_area_for_point(pt.0, pt.1);
-                        let _ = hover.show_for_anchor(
-                            (pt.0 - 16, pt.1 - 16, pt.0 + 16, pt.1 + 16),
-                            work,
-                            &state,
-                            &renderer,
-                        );
+                        if hover.is_visible() {
+                            if let Some(anc) = hover_anchor {
+                                if hover.should_auto_dismiss(pt, anc) {
+                                    hover.hide();
+                                    hover_anchor = None;
+                                }
+                            }
+                        } else {
+                            let anc = (pt.0 - 16, pt.1 - 16, pt.0 + 16, pt.1 + 16);
+                            let work = monitor_work_area_for_point(pt.0, pt.1);
+                            hover_anchor = Some(anc);
+                            let _ = hover.show_for_anchor(anc, work, &state, &renderer);
+                        }
                     }
                     _ => {}
                 },
                 WindowEvent::KeyDown { vk } if hwnd_key == menu.hwnd_key() => {
                     if let Some(action) = menu.on_key(vk, &state, &renderer) {
-                        running = dispatch_menu_action(
+                        if !dispatch_menu_action(
                             action,
                             &mut state,
                             &mut card,
                             &mut island,
                             &mut persistence,
                             &renderer,
+                            &mailbox,
+                            wake_hwnd,
+                            &data_dir_buf,
                             now,
-                        );
+                        ) {
+                            post_quit_message(0);
+                        }
                         pending_save = true;
                     }
                 }
@@ -220,32 +257,48 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         menu.on_mouse_move(x, y, &state, &renderer);
                     } else if hwnd_key == card.hwnd_key() && card.set_hover(x, y) {
                         let _ = card.render(&state, &renderer);
+                    } else if hwnd_key == hover.hwnd_key() {
+                        if let Some(anc) = hover_anchor {
+                            if hover.should_auto_dismiss(cursor_pos(), anc) {
+                                hover.hide();
+                                hover_anchor = None;
+                            }
+                        }
                     }
                 }
                 WindowEvent::MouseLeave if hwnd_key == hover.hwnd_key() => {
                     hover.hide();
+                    hover_anchor = None;
                 }
                 WindowEvent::Activate { active: false } => {
                     if hwnd_key == menu.hwnd_key() {
                         menu.on_deactivate();
                     } else if hwnd_key == hover.hwnd_key() {
                         hover.hide();
+                        hover_anchor = None;
                     }
                 }
                 WindowEvent::LButtonUp { x, y } => {
                     if hwnd_key == menu.hwnd_key() {
                         if let Some(action) = menu.on_click(x, y) {
-                            running = dispatch_menu_action(
+                            if !dispatch_menu_action(
                                 action,
                                 &mut state,
                                 &mut card,
                                 &mut island,
                                 &mut persistence,
                                 &renderer,
+                                &mailbox,
+                                wake_hwnd,
+                                &data_dir_buf,
                                 now,
-                            );
+                            ) {
+                                post_quit_message(0);
+                            }
                             pending_save = true;
                         }
+                    } else if hwnd_key == island.hwnd_key() {
+                        let _ = island.set_expanded(!island.is_expanded(), &state, &renderer);
                     } else if hwnd_key == card.hwnd_key() {
                         match card.hit_test(x, y) {
                             CardHitAction::Close => {
@@ -255,7 +308,8 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                                 pending_save = true;
                             }
                             CardHitAction::ThemeToggle => {
-                                cycle_theme(
+                                apply_theme(
+                                    next_theme(&state.theme_pref),
                                     &mut state,
                                     &mut persistence,
                                     &mut card,
@@ -277,7 +331,32 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                                 state = Arc::new(next);
                                 let _ = card.render(&state, &renderer);
                             }
-                            _ => {}
+                            CardHitAction::ToggleStyle => {
+                                let mut next = (*state).clone();
+                                next.card_style = match next.card_style {
+                                    CardStyle::Bar => CardStyle::Ring,
+                                    CardStyle::Ring => CardStyle::Bar,
+                                };
+                                state = Arc::new(next);
+                                persistence.appearance.quota_style =
+                                    if state.card_style == CardStyle::Ring {
+                                        "ring"
+                                    } else {
+                                        "default"
+                                    }
+                                    .to_string();
+                                persistence.mark_dirty(now);
+                                pending_save = true;
+                                let _ = card.render(&state, &renderer);
+                            }
+                            CardHitAction::AgentFooter => {
+                                if island.is_visible() {
+                                    island.hide();
+                                } else {
+                                    let _ = island.show(&state, &renderer);
+                                }
+                            }
+                            CardHitAction::None => {}
                         }
                     }
                 }
@@ -294,7 +373,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         true,
                     );
                 }
-                WindowEvent::Close => running = false,
+                WindowEvent::Close => post_quit_message(0),
                 _ => {}
             }
         }
@@ -302,7 +381,6 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         if pending_save && persistence.flush_if_due(now).unwrap_or(false) {
             pending_save = false;
         }
-        let _ = Duration::from_millis(0);
     }
 
     let _ = persistence.save_all();
@@ -315,6 +393,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_menu_action(
     action: MenuAction,
     state: &mut Arc<ViewState>,
@@ -322,10 +401,20 @@ fn dispatch_menu_action(
     island: &mut IslandSurface,
     persistence: &mut AppPersistence,
     renderer: &SharedRenderer,
+    mailbox: &SharedStateHandle,
+    wake_hwnd: crate::win32_sys::dynload::Hwnd,
+    data_dir: &Path,
     now: Instant,
 ) -> bool {
     match action {
         MenuAction::Exit => false,
+        MenuAction::Refresh => {
+            // Reload live persisted config/state snapshot and wake the UI mailbox via PostMessageW.
+            let fresh = load_live_view_state(data_dir, state.system_is_dark);
+            mailbox.publish(fresh);
+            let _ = post_wake(wake_hwnd);
+            true
+        }
         MenuAction::ToggleCard => {
             if card.is_visible() {
                 card.hide();
@@ -354,20 +443,36 @@ fn dispatch_menu_action(
             persistence.mark_dirty(now);
             true
         }
-        MenuAction::CycleTheme => {
-            cycle_theme(state, persistence, card, island, renderer, now);
+        MenuAction::SetThemeSystem => {
+            apply_theme("system", state, persistence, card, island, renderer, now);
             true
         }
-        // Clean M3 callback seams (Refresh / Details / Metered / History / Settings).
-        MenuAction::Refresh
-        | MenuAction::OpenDetails
+        MenuAction::SetThemeLight => {
+            apply_theme("light", state, persistence, card, island, renderer, now);
+            true
+        }
+        MenuAction::SetThemeDark => {
+            apply_theme("dark", state, persistence, card, island, renderer, now);
+            true
+        }
+        // Clean M3 callback seams (Details / Metered / History / Settings).
+        MenuAction::OpenDetails
         | MenuAction::OpenMetered
         | MenuAction::OpenHistory
         | MenuAction::OpenSettings => true,
     }
 }
 
-fn cycle_theme(
+fn next_theme(cur: &str) -> &'static str {
+    match cur {
+        "system" => "light",
+        "light" => "dark",
+        _ => "system",
+    }
+}
+
+fn apply_theme(
+    pref: &str,
     state: &mut Arc<ViewState>,
     persistence: &mut AppPersistence,
     card: &mut DesktopCardSurface,
@@ -375,15 +480,10 @@ fn cycle_theme(
     renderer: &SharedRenderer,
     now: Instant,
 ) {
-    let next_pref = match state.theme_pref.as_str() {
-        "system" => "light",
-        "light" => "dark",
-        _ => "system",
-    };
     let mut next = (**state).clone();
-    next.theme_pref = next_pref.to_string();
+    next.theme_pref = pref.to_string();
     *state = Arc::new(next);
-    persistence.appearance.theme = next_pref.to_string();
+    persistence.appearance.theme = pref.to_string();
     persistence.mark_dirty(now);
     let _ = card.render(state, renderer);
     let _ = island.render(state, renderer);
@@ -393,7 +493,6 @@ fn cycle_theme(
 mod tests {
     use super::*;
     use crate::win32_sys::events::drain_window_events;
-    use crate::win32_sys::tray_sys::post_wake;
     use crate::win32_sys::window::{Win32Window, WindowSpec};
 
     #[test]
@@ -428,7 +527,7 @@ mod tests {
             small_round: false,
         })?;
         assert!(post_wake(win.hwnd()));
-        pump_messages();
+        assert!(!pump_messages());
         let mut evs = Vec::new();
         drain_window_events(&mut evs);
         assert!(evs

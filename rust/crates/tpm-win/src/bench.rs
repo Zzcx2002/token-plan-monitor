@@ -129,22 +129,22 @@ pub fn run_render_bench() -> Result<(), String> {
         border_rgb: dark_bd,
         small_round: false,
     })?;
-    pump_messages();
+    let _ = pump_messages();
 
     let dw = dwrite.as_ref();
     // Warm up steady-state frame rendering at initial size without pre-sizing across resize sweep.
     for i in 0..120usize {
         render_all(&mut main, &mut card, &mut island, dw, icons, i)?;
         if i.is_multiple_of(30) {
-            pump_messages();
+            let _ = pump_messages();
         }
     }
-    pump_messages();
+    let _ = pump_messages();
 
     let mut steady_ms = Vec::with_capacity(100);
     for i in 0..100usize {
         if i.is_multiple_of(20) {
-            pump_messages();
+            let _ = pump_messages();
         }
         let t0 = Instant::now();
         render_all(&mut main, &mut card, &mut island, dw, icons, i)?;
@@ -177,13 +177,13 @@ pub fn run_render_bench() -> Result<(), String> {
     for i in 0..20usize {
         render_all(&mut main, &mut card, &mut island, dw, icons, i)?;
     }
-    pump_messages();
+    let _ = pump_messages();
 
     let pre = collect_process_metrics();
     for i in 0..500usize {
         render_all(&mut main, &mut card, &mut island, dw, icons, i)?;
         if i.is_multiple_of(50) {
-            pump_messages();
+            let _ = pump_messages();
         }
     }
     let post = collect_process_metrics();

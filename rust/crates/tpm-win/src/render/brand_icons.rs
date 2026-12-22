@@ -178,7 +178,12 @@ struct ScaledCache {
 }
 
 impl ScaledCache {
-    fn get(&self, key: &(String, bool, u32)) -> Option<&Pixmap> {
+    /// Look up `key` and promote it to most-recently-used on cache hit (true LRU).
+    fn get_lru(&mut self, key: &(String, bool, u32)) -> Option<&Pixmap> {
+        if self.entries.contains_key(key) {
+            self.order.retain(|k| k != key);
+            self.order.push(key.clone());
+        }
         self.entries.get(key)
     }
 
@@ -315,7 +320,7 @@ impl BrandIconPool {
         let cache_key = (brand_id.to_string(), is_dark, target_px);
         if cacheable {
             if let Ok(mut cache) = self.scaled_cache.lock() {
-                if let Some(cached) = cache.get(&cache_key) {
+                if let Some(cached) = cache.get_lru(&cache_key) {
                     let blit_paint = PixmapPaint {
                         opacity: 1.0,
                         blend_mode: tiny_skia::BlendMode::SourceOver,
@@ -526,5 +531,29 @@ mod tests {
         }
         assert!(pool.scaled_cache_bytes() > 0);
         assert!(pool.scaled_cache_bytes() <= SCALED_CACHE_MAX_BYTES);
+    }
+
+    #[test]
+    fn scaled_cache_evicts_least_recently_used() {
+        let mut cache = ScaledCache::default();
+        // 16 icons of 64x64 RGBA = 256 KB exact capacity.
+        let mk = |id: &str| (id.to_string(), false, 64u32);
+        for i in 0..16 {
+            if let Some(pm) = Pixmap::new(64, 64) {
+                cache.insert(mk(&format!("k{i}")), pm);
+            }
+        }
+        assert_eq!(cache.byte_len(), SCALED_CACHE_MAX_BYTES);
+        // Touch k0 so k1 becomes the LRU victim.
+        assert!(cache.get_lru(&mk("k0")).is_some());
+        if let Some(pm) = Pixmap::new(64, 64) {
+            cache.insert(mk("k16"), pm);
+        }
+        assert!(cache.get_lru(&mk("k0")).is_some(), "touched k0 must stay");
+        assert!(
+            cache.get_lru(&mk("k1")).is_none(),
+            "untouched k1 must be evicted"
+        );
+        assert!(cache.get_lru(&mk("k16")).is_some());
     }
 }

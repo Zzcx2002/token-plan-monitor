@@ -158,9 +158,22 @@ impl Win32TrayHandle {
         copy_utf16_truncated(&mut data.sz_tip, tip);
         let msg = if self.added { NIM_MODIFY } else { NIM_ADD };
         // SAFETY: `data` has exact `cb_size`, valid `hwnd`, and valid `h_icon` alive across call.
-        let ok = unsafe { (sh.shell_notify_icon_w)(msg, &data) };
-        if ok == 0 && !self.added {
-            return Err("Shell_NotifyIconW(NIM_ADD) failed".to_string());
+        let mut ok = unsafe { (sh.shell_notify_icon_w)(msg, &data) };
+        if ok == 0 && self.added {
+            // Taskbar may have been recreated without delivering TaskbarCreated yet: retry NIM_ADD once.
+            // SAFETY: Same valid `NotifyIconDataW` payload retried with `NIM_ADD`.
+            ok = unsafe { (sh.shell_notify_icon_w)(NIM_ADD, &data) };
+            if ok == 0 {
+                return Err(format!(
+                    "Shell_NotifyIconW(NIM_MODIFY + NIM_ADD recovery) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        } else if ok == 0 {
+            return Err(format!(
+                "Shell_NotifyIconW(NIM_ADD) failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         // Replacing `self.current_icon` automatically calls `DestroyIcon` on the previous HICON.
         self.current_icon = Some(icon);
@@ -169,7 +182,7 @@ impl Win32TrayHandle {
     }
 
     #[allow(dead_code)]
-    pub fn show_balloon(&self, title: &str, body: &str, warning: bool) -> Result<(), String> {
+    pub fn show_balloon(&mut self, title: &str, body: &str, warning: bool) -> Result<(), String> {
         if !self.added {
             return Ok(());
         }
@@ -184,7 +197,36 @@ impl Win32TrayHandle {
         copy_utf16_truncated(&mut data.sz_info_title, title);
         copy_utf16_truncated(&mut data.sz_info, body);
         // SAFETY: `data` is initialized with valid `hwnd` and NUL-terminated UTF-16 buffers.
-        let _ = unsafe { (sh.shell_notify_icon_w)(NIM_MODIFY, &data) };
+        let ok = unsafe { (sh.shell_notify_icon_w)(NIM_MODIFY, &data) };
+        if ok == 0 {
+            if let Some(icon) = self.current_icon.as_ref() {
+                let mut readd = NotifyIconDataW {
+                    hwnd: self.hwnd,
+                    u_id: self.uid,
+                    u_flags: NIF_MESSAGE | NIF_ICON | NIF_INFO,
+                    u_callback_message: WM_APP_TRAY,
+                    h_icon: icon.raw(),
+                    dw_info_flags: if warning { NIIF_WARNING } else { NIIF_INFO },
+                    ..NotifyIconDataW::default()
+                };
+                copy_utf16_truncated(&mut readd.sz_info_title, title);
+                copy_utf16_truncated(&mut readd.sz_info, body);
+                // SAFETY: Re-registers icon with balloon after taskbar loss.
+                let ok2 = unsafe { (sh.shell_notify_icon_w)(NIM_ADD, &readd) };
+                if ok2 == 0 {
+                    self.added = false;
+                    return Err(format!(
+                        "Shell_NotifyIconW(NIM_INFO modify + NIM_ADD recovery) failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                return Ok(());
+            }
+            return Err(format!(
+                "Shell_NotifyIconW(NIM_INFO modify) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
         Ok(())
     }
 

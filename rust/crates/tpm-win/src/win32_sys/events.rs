@@ -60,16 +60,35 @@ pub enum WindowEvent {
     Close,
 }
 
+pub const MAX_EVENT_QUEUE: usize = 256;
+
 thread_local! {
     static EVENT_QUEUE: RefCell<VecDeque<(usize, WindowEvent)>> = const { RefCell::new(VecDeque::new()) };
 }
 
+/// Push a Win32 event into the bounded queue.
+/// Duplicate `Wake` events for the same `hwnd_key` are coalesced to avoid burst flooding.
 pub fn push_window_event(hwnd_key: usize, event: WindowEvent) {
     EVENT_QUEUE.with(|q| {
         let mut q = q.borrow_mut();
-        if q.len() < 1024 {
-            q.push_back((hwnd_key, event));
+        if matches!(event, WindowEvent::Wake)
+            && q.iter()
+                .any(|(k, e)| *k == hwnd_key && matches!(e, WindowEvent::Wake))
+        {
+            return;
         }
+        if q.len() >= MAX_EVENT_QUEUE {
+            // Prefer evicting an older coalescible high-frequency MouseMove before dropping control events.
+            if let Some(pos) = q
+                .iter()
+                .position(|(_, e)| matches!(e, WindowEvent::MouseMove { .. }))
+            {
+                q.remove(pos);
+            } else {
+                q.pop_front();
+            }
+        }
+        q.push_back((hwnd_key, event));
     });
 }
 
@@ -78,4 +97,29 @@ pub fn drain_window_events(out: &mut Vec<(usize, WindowEvent)>) {
         let mut q = q.borrow_mut();
         out.extend(q.drain(..));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_queue_coalesces_wake_and_enforces_bound() {
+        let mut buf = Vec::new();
+        drain_window_events(&mut buf);
+        for _ in 0..50 {
+            push_window_event(1, WindowEvent::Wake);
+        }
+        buf.clear();
+        drain_window_events(&mut buf);
+        assert_eq!(buf.len(), 1);
+        assert_eq!(buf[0], (1, WindowEvent::Wake));
+
+        for i in 0..(MAX_EVENT_QUEUE + 80) {
+            push_window_event(2, WindowEvent::MouseMove { x: i as i32, y: 0 });
+        }
+        buf.clear();
+        drain_window_events(&mut buf);
+        assert_eq!(buf.len(), MAX_EVENT_QUEUE);
+    }
 }

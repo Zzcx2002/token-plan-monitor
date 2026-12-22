@@ -5,7 +5,6 @@
 //! - `WM_APP_WAKE` zero-polling wakeups.
 
 use std::ptr;
-use std::sync::OnceLock;
 
 use super::dwm::{apply_window_chrome, dpi_scale_for_window, enable_per_monitor_v2_dpi};
 use super::dynload::{user32, GetModuleHandleW, Hdc, Hwnd, Msg, Rect, WndClassExW};
@@ -13,8 +12,11 @@ use super::dynload_ui::user32_ui;
 use super::window_proc::wnd_proc;
 use super::{rgb_to_colorref, to_wide_nul};
 
+pub const WM_QUIT: u32 = 0x0012;
 pub const WM_APP_WAKE: u32 = 0x8000 + 0x41;
 pub(crate) const GWLP_USERDATA: i32 = -21;
+
+const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
 
 const PM_REMOVE: u32 = 0x0001;
 const SW_HIDE: i32 = 0;
@@ -33,7 +35,6 @@ const HWND_TOPMOST: Hwnd = -1isize as Hwnd;
 const HWND_NOTOPMOST: Hwnd = -2isize as Hwnd;
 
 const CLASS_NAME: &str = "TokenPlanMonitorNativeWindow";
-static CLASS_REGISTERED: OnceLock<bool> = OnceLock::new();
 
 #[derive(Clone, Copy)]
 pub(crate) struct WindowState {
@@ -69,7 +70,7 @@ impl Win32Window {
     pub fn create(spec: &WindowSpec<'_>) -> Result<Self, String> {
         enable_per_monitor_v2_dpi();
         let u = user32().ok_or_else(|| "failed to load user32.dll".to_string())?;
-        ensure_class_registered()?;
+        ensure_class_registered(CLASS_NAME)?;
 
         let class_w = to_wide_nul(CLASS_NAME);
         let title_w = to_wide_nul(spec.title);
@@ -88,13 +89,7 @@ impl Win32Window {
             ex_style |= WS_EX_LAYERED;
         }
 
-        let mut hwnd = create_raw_hwnd(ex_style, &class_w, &title_w, style, spec, hinst);
-        if hwnd.is_null()
-            && std::io::Error::last_os_error().raw_os_error() == Some(1407)
-            && register_window_class()
-        {
-            hwnd = create_raw_hwnd(ex_style, &class_w, &title_w, style, spec, hinst);
-        }
+        let hwnd = create_raw_hwnd(ex_style, &class_w, &title_w, style, spec, hinst);
         if hwnd.is_null() {
             return Err(format!(
                 "CreateWindowExW failed: {}",
@@ -326,9 +321,10 @@ impl Drop for Win32Window {
 }
 
 /// Drain pending Win32 messages without blocking.
-pub fn pump_messages() {
+/// Returns `true` when `WM_QUIT` was received so the caller exits cleanly.
+pub fn pump_messages() -> bool {
     let Some(u) = user32() else {
-        return;
+        return false;
     };
     let mut msg = Msg {
         hwnd: ptr::null_mut(),
@@ -338,11 +334,25 @@ pub fn pump_messages() {
         time: 0,
         pt: Default::default(),
     };
-    // SAFETY: Standard non-blocking Win32 message pump.
+    // SAFETY: Standard non-blocking Win32 message pump checking `WM_QUIT`.
     unsafe {
         while (u.peek_message_w)(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                return true;
+            }
             (u.translate_message)(&msg);
             (u.dispatch_message_w)(&msg);
+        }
+    }
+    false
+}
+
+/// Post `WM_QUIT` with `exit_code` to exit the main event loop cleanly.
+pub fn post_quit_message(exit_code: i32) {
+    if let Some(u) = user32_ui() {
+        // SAFETY: Standard Win32 `PostQuitMessage` on the UI thread.
+        unsafe {
+            (u.post_quit_message)(exit_code);
         }
     }
 }
@@ -377,20 +387,16 @@ fn create_raw_hwnd(
     }
 }
 
-fn ensure_class_registered() -> Result<(), String> {
-    let ok = *CLASS_REGISTERED.get_or_init(register_window_class);
-    if ok {
-        Ok(())
-    } else {
-        Err("RegisterClassExW failed".to_string())
-    }
-}
-
-fn register_window_class() -> bool {
+/// Idempotently register `class_name` for the current module instance,
+/// treating `ERROR_CLASS_ALREADY_EXISTS (1410)` as success.
+/// Calling `RegisterClassExW` directly (instead of a stale `OnceLock<bool>`)
+/// avoids `ERROR_CANNOT_FIND_WND_CLASS` when `libtest` tears down per-test threads
+/// on Windows, without masking real registration errors via a blind retry.
+fn ensure_class_registered(class_name: &str) -> Result<(), String> {
     let Some(u) = user32() else {
-        return false;
+        return Err("user32.dll unavailable".to_string());
     };
-    let class_w = to_wide_nul(CLASS_NAME);
+    let class_w = to_wide_nul(class_name);
     // SAFETY: Retrieves current executable module handle.
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     let wc = WndClassExW {
@@ -408,5 +414,30 @@ fn register_window_class() -> bool {
         h_icon_sm: ptr::null_mut(),
     };
     // SAFETY: `wc` and `class_w` remain valid across `RegisterClassExW`.
-    unsafe { (u.register_class_ex_w)(&wc) != 0 }
+    let atom = unsafe { (u.register_class_ex_w)(&wc) };
+    if atom != 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(ERROR_CLASS_ALREADY_EXISTS) {
+        return Ok(());
+    }
+    Err(format!("RegisterClassExW failed for {class_name}: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_quit_message_propagates_through_pump_messages() {
+        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Drain any stale queued messages first.
+        let _ = pump_messages();
+        post_quit_message(0);
+        assert!(pump_messages(), "pump_messages must report WM_QUIT");
+        assert!(!pump_messages(), "WM_QUIT must not repeat once consumed");
+    }
 }

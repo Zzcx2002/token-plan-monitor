@@ -25,6 +25,52 @@ pub enum CardHitAction {
     ThemeToggle,
     ModePlans,
     ModeMetered,
+    ToggleStyle,
+    AgentFooter,
+}
+
+/// Single shared header/pill/footer geometry source used by both `hit_test` and `render_inner`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CardChromeLayout {
+    pub pill_x: f64,
+    pub pill_y: f64,
+    pub pill_w: f64,
+    pub pill_h: f64,
+    pub style_x: f64,
+    pub style_w: f64,
+    pub theme_left: f64,
+    pub theme_right: f64,
+    pub close_left: f64,
+    pub close_right: f64,
+    pub close_top: f64,
+    pub close_bottom: f64,
+    pub footer_top: f64,
+}
+
+pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, scale: f64) -> CardChromeLayout {
+    let m = chrome_button_size(w_dp);
+    let btn_w = m.width_dp as f64;
+    let btn_h = m.height_dp as f64;
+    let lip = m.edge_lip_px as f64 / scale.max(0.5);
+    let pill_w = if w_dp <= 336.0 { 64.0 } else { 74.0 };
+    let pill_x = 28.0;
+    let style_x = pill_x + pill_w + 6.0;
+    let theme_right = w_dp - btn_w * 3.0;
+    CardChromeLayout {
+        pill_x,
+        pill_y: 6.0,
+        pill_w,
+        pill_h: 20.0,
+        style_x,
+        style_w: 24.0,
+        theme_left: theme_right - 30.0,
+        theme_right,
+        close_left: w_dp - btn_w,
+        close_right: w_dp - lip,
+        close_top: lip,
+        close_bottom: btn_h,
+        footer_top: (h_dp - 24.0).max(34.0),
+    }
 }
 
 pub struct DesktopCardSurface {
@@ -175,25 +221,31 @@ impl DesktopCardSurface {
 
     pub fn hit_test(&self, x_px: i32, y_px: i32) -> CardHitAction {
         let s = self.scale;
-        let w_dp = self.width_dp;
         let x_dp = x_px as f64 / s;
         let y_dp = y_px as f64 / s;
-        let m = chrome_button_size(w_dp);
-        let btn_w = m.width_dp as f64;
-        let btn_h = m.height_dp as f64;
-        let lip = m.edge_lip_px as f64 / s;
-        if y_dp >= lip && y_dp <= btn_h && x_dp >= w_dp - btn_w && x_dp <= w_dp - lip {
+        let g = card_chrome_layout(self.width_dp, self.height_dp, s);
+        if (g.close_top..=g.close_bottom).contains(&y_dp)
+            && (g.close_left..=g.close_right).contains(&x_dp)
+        {
             return CardHitAction::Close;
         }
-        let theme_right = w_dp - btn_w * 3.0;
-        if (2.0..=28.0).contains(&y_dp) && x_dp >= theme_right - 30.0 && x_dp < theme_right {
+        if (2.0..=28.0).contains(&y_dp) && x_dp >= g.theme_left && x_dp < g.theme_right {
             return CardHitAction::ThemeToggle;
         }
-        if (6.0..=26.0).contains(&y_dp) && (28.0..64.0).contains(&x_dp) {
-            return CardHitAction::ModePlans;
+        if (g.pill_y..=g.pill_y + g.pill_h).contains(&y_dp) {
+            let mid = g.pill_x + g.pill_w * 0.5;
+            if x_dp >= g.pill_x && x_dp < mid {
+                return CardHitAction::ModePlans;
+            }
+            if x_dp >= mid && x_dp < g.pill_x + g.pill_w {
+                return CardHitAction::ModeMetered;
+            }
+            if x_dp >= g.style_x && x_dp < g.style_x + g.style_w {
+                return CardHitAction::ToggleStyle;
+            }
         }
-        if (6.0..=26.0).contains(&y_dp) && (64.0..102.0).contains(&x_dp) {
-            return CardHitAction::ModeMetered;
+        if y_dp >= g.footer_top {
+            return CardHitAction::AgentFooter;
         }
         CardHitAction::None
     }
@@ -265,14 +317,17 @@ impl DesktopCardSurface {
             hex_rgba(status_hex, 255),
         );
 
-        let pill_w = if w_dp <= 336.0 { 64.0 } else { 74.0 };
-        let pill_x = 28.0;
+        let g = card_chrome_layout(w_dp, h_dp, self.scale);
+        let pill_w = g.pill_w as f32;
+        let pill_x = g.pill_x as f32;
+        let pill_y = g.pill_y as f32;
+        let pill_h = g.pill_h as f32;
         fill_rounded_rect(
             &mut view,
             pill_x * s,
-            6.0 * s,
+            pill_y * s,
             pill_w * s,
-            20.0 * s,
+            pill_h * s,
             10.0 * s,
             hex_rgba(pal.seg_track, 255),
         );
@@ -284,28 +339,52 @@ impl DesktopCardSurface {
         fill_rounded_rect(
             &mut view,
             thumb_x * s,
-            8.0 * s,
+            (pill_y + 2.0) * s,
             (pill_w * 0.5 - 2.0) * s,
-            16.0 * s,
+            (pill_h - 4.0) * s,
             8.0 * s,
             hex_rgba(pal.seg_thumb, 255),
         );
         text_items.push((
             "套餐".to_string(),
-            pill_x + 6.0,
-            9.0,
-            32.0,
+            pill_x + 5.0,
+            pill_y + 3.0,
+            pill_w * 0.5 - 4.0,
             TextRole::Body,
             11.0,
             text_rgb,
         ));
         text_items.push((
             "按量".to_string(),
-            pill_x + pill_w * 0.5 + 4.0,
-            9.0,
-            32.0,
+            pill_x + pill_w * 0.5 + 3.0,
+            pill_y + 3.0,
+            pill_w * 0.5 - 4.0,
             TextRole::Body,
             11.0,
+            text_rgb,
+        ));
+        // Compact Bar/Ring style toggle chip sharing `g.style_x`/`g.style_w`.
+        fill_rounded_rect(
+            &mut view,
+            g.style_x as f32 * s,
+            pill_y * s,
+            g.style_w as f32 * s,
+            pill_h * s,
+            6.0 * s,
+            hex_rgba(pal.seg_track, 255),
+        );
+        let style_glyph = if state.card_style == crate::state::CardStyle::Ring {
+            "环"
+        } else {
+            "条"
+        };
+        text_items.push((
+            style_glyph.to_string(),
+            g.style_x as f32 + 6.0,
+            pill_y + 3.0,
+            g.style_w as f32 - 6.0,
+            TextRole::Body,
+            10.5,
             text_rgb,
         ));
 
@@ -400,6 +479,19 @@ mod tests {
         card.hide();
         assert!(!card.is_visible());
         assert!(!card.backing_allocated());
+        // Verify shared chrome geometry at both narrow (<=336dp) and standard (>336dp) widths.
+        let narrow = card_chrome_layout(320.0, 140.0, 1.0);
+        assert!((narrow.pill_w - 64.0).abs() < f64::EPSILON);
+        let wide = card_chrome_layout(400.0, 168.0, 1.0);
+        assert!((wide.pill_w - 74.0).abs() < f64::EPSILON);
+        let actual = card_chrome_layout(card.width_dp, card.height_dp, card.scale);
+        assert_eq!(
+            card.hit_test(
+                ((actual.style_x + 4.0) * card.scale).round() as i32,
+                (14.0 * card.scale).round() as i32
+            ),
+            CardHitAction::ToggleStyle
+        );
         Ok(())
     }
 }

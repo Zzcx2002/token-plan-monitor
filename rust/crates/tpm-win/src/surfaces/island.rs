@@ -20,6 +20,8 @@ use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const ISLAND_PULSE_TIMER_ID: usize = 0x501;
+/// Track 2 frozen UI spec v1.1 §1: per-pixel transparent overlay outer radius is strictly `8dp`.
+pub const ISLAND_OUTER_RADIUS_DP: f64 = 8.0;
 
 pub struct IslandSurface {
     win: Win32Window,
@@ -77,7 +79,6 @@ impl IslandSurface {
         self.visible
     }
 
-    #[cfg(test)]
     pub const fn is_expanded(&self) -> bool {
         self.expanded
     }
@@ -236,7 +237,7 @@ impl IslandSurface {
         clear_active_rect(pm, w, h);
 
         let mut view = pm.as_mut();
-        let radius = if self.expanded { 14.0 * s } else { 16.0 * s };
+        let radius = (ISLAND_OUTER_RADIUS_DP as f32) * s;
         let border_col = if self.snapped {
             hex_rgba(pal.accent, 255)
         } else {
@@ -532,6 +533,7 @@ mod tests {
         assert!(island.is_snapped());
         island.move_with_snap(100, 500, (0, 0, 1920, 1040), true);
         assert!(!island.is_snapped());
+        assert!((ISLAND_OUTER_RADIUS_DP - 8.0).abs() < f64::EPSILON);
         Ok(())
     }
 }

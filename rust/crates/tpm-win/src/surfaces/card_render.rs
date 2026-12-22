@@ -16,6 +16,26 @@ use crate::win32_sys::dwrite::TextRole;
 
 pub(super) type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
 
+/// Return the index of the most constrained / lowest-headroom window slot.
+pub(crate) fn lowest_headroom_index(windows: &[crate::state::WindowQuotaView]) -> usize {
+    let mut best_idx = 0usize;
+    let mut best_key = (2u8, f64::INFINITY);
+    for (i, w) in windows.iter().enumerate() {
+        let tone_rank = match w.tone.as_str() {
+            "error" => 0u8,
+            "warning" => 1u8,
+            _ => 2u8,
+        };
+        let rem = display_remaining(w.used_percent);
+        let key = (tone_rank, rem);
+        if key < best_key {
+            best_key = key;
+            best_idx = i;
+        }
+    }
+    best_idx
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_card_body(
     view: &mut PixmapMut<'_>,
@@ -39,10 +59,11 @@ pub(super) fn draw_card_body(
     match state.card_tab_mode {
         CardTabMode::Plans => {
             if state.card_plan_mode == CardPlanMode::Stacked && state.accounts.len() > 1 {
-                let _min_h =
+                let min_h =
                     stacked_card_min_height(state.accounts.len(), 4, 34, 6, 34, 22, 16, 124);
+                let eff_body_h = body_h_dp.max((min_h as f32 - 34.0 - footer_dp as f32).max(40.0));
                 let count = state.accounts.len().min(4);
-                let row_h_dp = ((body_h_dp - 6.0) / count as f32).max(26.0);
+                let row_h_dp = ((eff_body_h - 6.0) / count as f32).clamp(26.0, 40.0);
                 for (i, acc) in state.accounts.iter().take(4).enumerate() {
                     let ry_dp = body_top_dp + i as f32 * row_h_dp;
                     draw_card(
@@ -152,9 +173,10 @@ pub(super) fn draw_card_body(
                     let gutter_dp = 8.0;
                     let slot_w_dp =
                         (w_dp as f32 - pad_dp * 2.0 - gutter_dp * (n as f32 - 1.0)) / n as f32;
+                    let active_slot = lowest_headroom_index(&acc.windows);
                     for (i, wq) in acc.windows.iter().take(2).enumerate() {
                         let sx_dp = pad_dp + i as f32 * (slot_w_dp + gutter_dp);
-                        let bg = if i == 0 {
+                        let bg = if i == active_slot {
                             pal.hud_slot_active
                         } else {
                             pal.hud_slot
@@ -325,5 +347,34 @@ pub(super) fn draw_card_body(
             11.0,
             muted_rgb,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::WindowQuotaView;
+
+    #[test]
+    fn lowest_headroom_index_selects_most_constrained_slot() {
+        let windows = vec![
+            WindowQuotaView {
+                label: "5h".to_string(),
+                used_percent: 25.0,
+                tone: "ok".to_string(),
+                risk: String::new(),
+                threshold_percent: 10.0,
+                reset_label: "3h".to_string(),
+            },
+            WindowQuotaView {
+                label: "7d".to_string(),
+                used_percent: 82.0,
+                tone: "warning".to_string(),
+                risk: String::new(),
+                threshold_percent: 10.0,
+                reset_label: "1d".to_string(),
+            },
+        ];
+        assert_eq!(lowest_headroom_index(&windows), 1);
     }
 }

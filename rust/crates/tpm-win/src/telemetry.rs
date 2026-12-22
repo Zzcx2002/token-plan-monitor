@@ -19,8 +19,11 @@ use crate::surfaces::island::IslandSurface;
 use crate::surfaces::menu::FluentMenuSurface;
 use crate::surfaces::tray::render_tray_icon_pixmap;
 use crate::surfaces::SharedRenderer;
+use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::metrics::{collect_process_metrics, find_gpu_dlls};
-use crate::win32_sys::tray_sys::{create_hicon_from_rgba, process_cpu_time_100ns};
+use crate::win32_sys::tray_sys::{
+    create_hicon_from_rgba, process_cpu_time_100ns, wait_for_messages_or_event, WaitOutcome,
+};
 use crate::win32_sys::window::pump_messages;
 
 pub fn run_m2_telemetry() -> Result<(), String> {
@@ -126,15 +129,46 @@ pub fn run_m2_telemetry() -> Result<(), String> {
     let waiting_timer_armed = island.timer_armed();
     let pulse_autostop_ok = active_timer_armed && !waiting_timer_armed;
 
-    // >= 5s steady idle CPU window with pulse stopped (via GetProcessTimes).
-    pump_messages();
+    // Genuine MsgWaitForMultipleObjectsEx idle loop >= 10.0s with pulse stopped (KillTimer)
+    // and zero polling timers, avoiding 15.625ms GetProcessTimes quantization false positives.
+    let _ = pump_messages();
+    let mut idle_events = Vec::with_capacity(16);
+    drain_window_events(&mut idle_events);
+    idle_events.clear();
+    let idle_target = Duration::from_secs(10);
+    let mut spurious_wakeups = 0usize;
     let cpu_t0 = process_cpu_time_100ns().unwrap_or(0);
     let wall_t0 = Instant::now();
-    std::thread::sleep(Duration::from_millis(5100));
-    pump_messages();
+    loop {
+        let elapsed = wall_t0.elapsed();
+        if elapsed >= idle_target {
+            break;
+        }
+        let remain_ms = idle_target
+            .saturating_sub(elapsed)
+            .as_millis()
+            .min(u32::MAX as u128) as u32;
+        match wait_for_messages_or_event(None, remain_ms.max(1)) {
+            WaitOutcome::EventSignaled => spurious_wakeups += 1,
+            WaitOutcome::MessagesReady => {
+                if pump_messages() {
+                    break;
+                }
+                idle_events.clear();
+                drain_window_events(&mut idle_events);
+                for (_, ev) in &idle_events {
+                    if matches!(ev, WindowEvent::Timer { .. } | WindowEvent::Wake) {
+                        spurious_wakeups += 1;
+                    }
+                }
+            }
+            WaitOutcome::Timeout | WaitOutcome::Failed => break,
+        }
+    }
     let wall_s = wall_t0.elapsed().as_secs_f64().max(0.001);
     let cpu_t1 = process_cpu_time_100ns().unwrap_or(cpu_t0);
     let idle_cpu_pct = ((cpu_t1.saturating_sub(cpu_t0) as f64) / 10_000_000.0) / wall_s * 100.0;
+    let idle_timer_armed = island.timer_armed();
 
     // 2,000-frame stability check (Commit/WS drift < 512 KB, GDI delta == 0).
     // Stabilize working-set pages right after the idle sleep before sampling `pre`.
@@ -174,7 +208,7 @@ pub fn run_m2_telemetry() -> Result<(), String> {
     let pass_user = tray_user_delta == 0 && drift_user_delta == 0;
     let pass_zero_gpu = gpu_dlls.is_empty();
     let pass_resize_p95 = resize_p95 < 5.0;
-    let pass_idle_cpu = idle_cpu_pct < 0.2;
+    let pass_idle_cpu = idle_cpu_pct < 0.2 && spurious_wakeups == 0 && !idle_timer_armed;
     let pass_drift_mem = drift_commit_kb < 512.0 && drift_ws_kb < 512.0;
     let all_pass = pass_private_ws
         && pass_gdi
@@ -205,6 +239,8 @@ pub fn run_m2_telemetry() -> Result<(), String> {
             "resize_paint_p95_ms": round3(resize_paint_p95),
             "idle_window_s": round3(wall_s),
             "idle_cpu_pct": round3(idle_cpu_pct),
+            "idle_spurious_wakeups": spurious_wakeups,
+            "idle_timer_armed": idle_timer_armed,
             "pulse_autostop_ok": pulse_autostop_ok,
             "drift_2000_commit_kb": round3(drift_commit_kb),
             "drift_2000_ws_kb": round3(drift_ws_kb),

@@ -15,6 +15,8 @@ mod render;
 #[cfg(windows)]
 mod state;
 #[cfg(windows)]
+mod state_load;
+#[cfg(windows)]
 mod surfaces;
 #[cfg(windows)]
 mod telemetry;

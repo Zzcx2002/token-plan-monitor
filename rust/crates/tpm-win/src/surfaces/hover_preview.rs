@@ -114,6 +114,18 @@ impl HoverPreviewSurface {
         self.backing.release();
     }
 
+    /// True when screen `cursor` left both the preview bounds and its tray/card `anchor` (with 4px grace).
+    pub fn should_auto_dismiss(&self, cursor: (i32, i32), anchor: (i32, i32, i32, i32)) -> bool {
+        if !self.visible {
+            return false;
+        }
+        let (cx, cy) = cursor;
+        let in_rect = |r: (i32, i32, i32, i32), pad: i32| {
+            cx >= r.0 - pad && cx <= r.2 + pad && cy >= r.1 - pad && cy <= r.3 + pad
+        };
+        !in_rect(self.win.get_rect(), 4) && !in_rect(anchor, 4)
+    }
+
     fn height_dp(&self, state: &ViewState) -> f64 {
         let acc_rows = state.accounts.len().clamp(1, 4);
         let metered_h = if state.metered.enabled { 28.0 } else { 0.0 };

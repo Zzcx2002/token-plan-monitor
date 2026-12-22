@@ -23,9 +23,10 @@ pub const VK_ESCAPE: u16 = 0x1B;
 pub const VK_UP: u16 = 0x26;
 pub const VK_DOWN: u16 = 0x28;
 
-const MENU_WIDTH_DP: f64 = 248.0;
+const MENU_WIDTH_DP: f64 = 252.0;
 const MENU_PAD_DP: f64 = 6.0;
-const ROW_H_DP: f64 = 32.0;
+const SUMMARY_H_DP: f64 = 44.0;
+const ROW_H_DP: f64 = 30.0;
 const SEP_H_DP: f64 = 9.0;
 const OUTER_RADIUS_DP: f64 = 8.0;
 const HOVER_RADIUS_DP: f64 = 6.0;
@@ -39,7 +40,9 @@ pub enum MenuAction {
     ToggleCard,
     ToggleIsland,
     ToggleTopmost,
-    CycleTheme,
+    SetThemeSystem,
+    SetThemeLight,
+    SetThemeDark,
     OpenSettings,
     Exit,
 }
@@ -112,16 +115,6 @@ impl FluentMenuSurface {
     }
 
     fn rebuild_entries(&mut self, state: &ViewState, card_visible: bool, island_visible: bool) {
-        let theme_icon = match state.theme_pref.as_str() {
-            "light" => ThemeIconKind::Light,
-            "dark" => ThemeIconKind::Dark,
-            _ => ThemeIconKind::System,
-        };
-        let theme_label = match state.theme_pref.as_str() {
-            "light" => "主题：浅色（切换）",
-            "dark" => "主题：深色（切换）",
-            _ => "主题：跟随系统（切换）",
-        };
         self.items = vec![
             MenuEntry::Item {
                 action: MenuAction::Refresh,
@@ -178,12 +171,27 @@ impl FluentMenuSurface {
                 checked: state.top_most,
                 theme_icon: None,
             },
+            MenuEntry::Separator,
             MenuEntry::Item {
-                action: MenuAction::CycleTheme,
+                action: MenuAction::SetThemeSystem,
                 icon: MenuIconKind::Tune,
-                label: theme_label,
-                checked: false,
-                theme_icon: Some(theme_icon),
+                label: "主题：跟随系统",
+                checked: state.theme_pref == "system",
+                theme_icon: Some(ThemeIconKind::System),
+            },
+            MenuEntry::Item {
+                action: MenuAction::SetThemeLight,
+                icon: MenuIconKind::Tune,
+                label: "主题：浅色",
+                checked: state.theme_pref == "light",
+                theme_icon: Some(ThemeIconKind::Light),
+            },
+            MenuEntry::Item {
+                action: MenuAction::SetThemeDark,
+                icon: MenuIconKind::Tune,
+                label: "主题：深色",
+                checked: state.theme_pref == "dark",
+                theme_icon: Some(ThemeIconKind::Dark),
             },
             MenuEntry::Item {
                 action: MenuAction::OpenSettings,
@@ -287,6 +295,11 @@ impl FluentMenuSurface {
         if !self.visible {
             return None;
         }
+        let sum_bottom = (MENU_PAD_DP + SUMMARY_H_DP) * self.scale;
+        if (y as f64) >= MENU_PAD_DP * self.scale && (y as f64) <= sum_bottom {
+            self.hide();
+            return Some(MenuAction::OpenDetails);
+        }
         let idx = self.hit_test_row(y)?;
         let action = match self.items.get(idx)? {
             MenuEntry::Item { action, .. } => *action,
@@ -337,12 +350,12 @@ impl FluentMenuSurface {
                 MenuEntry::Separator => SEP_H_DP,
             })
             .sum();
-        body + MENU_PAD_DP * 2.0
+        SUMMARY_H_DP + 6.0 + body + MENU_PAD_DP * 2.0
     }
 
     fn hit_test_row(&self, y_px: i32) -> Option<usize> {
         let s = self.scale;
-        let mut cy = MENU_PAD_DP * s;
+        let mut cy = (MENU_PAD_DP + SUMMARY_H_DP + 6.0) * s;
         for (i, entry) in self.items.iter().enumerate() {
             let h = match entry {
                 MenuEntry::Item { .. } => ROW_H_DP * s,
@@ -398,6 +411,50 @@ impl FluentMenuSurface {
 
         type MenuTextRow = (String, f32, f32, f32, (u8, u8, u8), bool);
         let mut text_items: Vec<MenuTextRow> = Vec::new();
+        // Top status summary card matching `win32_ui_parity_spec.md` §3.1.
+        let sum_h = (SUMMARY_H_DP as f32) * s;
+        fill_rounded_rect(
+            &mut view,
+            pad,
+            cy,
+            w as f32 - pad * 2.0,
+            sum_h,
+            6.0 * s,
+            hex_rgba(pal.hud_slot, 255),
+        );
+        let sum_title = format!(
+            "Token Plan Monitor · {}",
+            match state.worst_quota_tone() {
+                "error" => "危急",
+                "warning" => "偏低",
+                "ok" => "正常",
+                _ => "未配置",
+            }
+        );
+        let sum_sub = format!(
+            "套餐 {} · Agent {} · {}",
+            state.accounts.len(),
+            state.agents.len() + state.agent_overflow,
+            state.updated_label
+        );
+        text_items.push((
+            sum_title,
+            pad + 10.0 * s,
+            cy + 6.0 * s,
+            w as f32 - pad * 2.0 - 20.0 * s,
+            super::hex_rgb(pal.text),
+            true,
+        ));
+        text_items.push((
+            sum_sub,
+            pad + 10.0 * s,
+            cy + 23.0 * s,
+            w as f32 - pad * 2.0 - 20.0 * s,
+            super::hex_rgb(pal.muted),
+            false,
+        ));
+        cy += sum_h + 6.0 * s;
+
         for (i, entry) in self.items.iter().enumerate() {
             match entry {
                 MenuEntry::Separator => {
