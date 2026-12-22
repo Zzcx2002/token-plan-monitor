@@ -32,6 +32,7 @@ from .settings_account_state import (
 )
 from .settings_account_state import _selected_plan_scope as _selected_plan_scope
 from .settings_account_state import update_account_query as update_account_query
+from .tk_collapsible import CollapsibleSection
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
 from .win32_effects import flush_view_layout, freeze_widget_redraw
@@ -62,9 +63,10 @@ def _schedule_select_account(dialog: Any, chosen_id: str) -> None:
 
 def _add_help_toggle(
     card: tk.Misc, app: Any, note: str, help_text: str, open_text: str, close_text: str,
+    *, start_row: int = 1,
 ) -> None:
     ttk.Label(card, text=note, style="CardCaption.TLabel", wraplength=app.px(440), justify="left").grid(
-        row=1, column=0, sticky="w",
+        row=start_row, column=0, sticky="w", pady=(app.px(6), 0) if start_row > 1 else 0,
     )
     callout = RoundedPanel(
         card,
@@ -91,11 +93,11 @@ def _add_help_toggle(
             callout.grid_remove()
             btn.configure(text=open_text)
         else:
-            callout.grid(row=3, column=0, sticky="ew", pady=(app.px(6), 0))
+            callout.grid(row=start_row + 2, column=0, sticky="ew", pady=(app.px(6), 0))
             btn.configure(text=close_text)
 
     btn = ttk.Button(card, text=open_text, style="CompactCardGhost.TButton", command=toggle)
-    btn.grid(row=2, column=0, sticky="w", pady=(app.px(6), 0))
+    btn.grid(row=start_row + 1, column=0, sticky="w", pady=(app.px(6), 0))
 
 
 def build_account_page(
@@ -233,25 +235,9 @@ def _build_account_page_inner(
     dialog.account_enabled_check.grid(row=row, column=0, sticky="w", pady=(app.px(6), 0))
     row += 1
 
-    if resolved_provider in _SCOPE_PROVIDERS:
-        scopes = provider_plan_scopes(resolved_provider)
-        cur_scope = (
-            current.plan_scope
-            if (current is not None and current.provider == resolved_provider and current.plan_scope in scopes)
-            else "all"
-        )
-        ttk.Label(panel, text="监控套餐范围", style="CardFieldLabel.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(8), app.px(4)))
-        dialog.plan_scope_var = tk.StringVar(dialog.window, PLAN_SCOPE_LABELS.get(cur_scope, cur_scope))
-        scope_combo = FluentSelect(
-            panel, app.colors, app.font_family, textvariable=dialog.plan_scope_var, state="readonly",
-            values=[PLAN_SCOPE_LABELS.get(s, s) for s in scopes], bg_key="card",
-        )
-        scope_combo.current(scopes.index(cur_scope))
-        scope_combo.grid(row=row + 1, column=0, sticky="ew")
-        dialog.plan_scope_combo = scope_combo
-    else:
-        dialog.plan_scope_combo = None
-        dialog.plan_scope_var = tk.StringVar(dialog.window, PLAN_SCOPE_LABELS["all"])
+    dialog.plan_scope_combo = None
+    dialog.plan_scope_var = tk.StringVar(dialog.window, PLAN_SCOPE_LABELS["all"])
+    dialog.account_advanced_section = None
 
     if is_keyless_auth_mode(spec.auth_mode):
         for k in ("access_key", "secret_key", "region"):
@@ -262,12 +248,6 @@ def _build_account_page_inner(
         return
 
     credentials = dialog._panel("account", "账号凭据")
-    _add_help_toggle(
-        credentials, app, spec.credential_note.format(store=app.storage.credential_store_name),
-        spec.help_text,
-        "如何获取 AK/SK" if spec.auth_mode == "ak_sk" else "如何获取凭据",
-        "收起获取说明",
-    )
     ak = dialog.existing.access_key_id if dialog.existing else ""
     if current is not None and current.provider == resolved_provider:
         region = current.region
@@ -285,23 +265,80 @@ def _build_account_page_inner(
             secret = ""
         hint = "留空沿用已保存 Key" if dialog.existing else "必填"
         dialog._entry(
-            credentials, "secret_key", spec.secret_key_label, secret, 4,
+            credentials, "secret_key", spec.secret_key_label, secret, 1,
             secret=True, style="Mono.TEntry", hint=hint,
         )
         region_hint = "Region：cn / sgp / ams" if resolved_provider == "xiaomi_mimo" else "Region"
-        dialog._entry(credentials, "region", "地域", region, 8, style="Mono.TEntry", hint=region_hint)
-        return
-    if not creating_new:
-        ak, secret, region = dialog.account_drafts.get(resolved_provider, (ak, "", region))
+        dialog._entry(credentials, "region", "地域", region, 5, style="Mono.TEntry", hint=region_hint)
+        cred_next_row = 9
     else:
-        secret = ""
-    dialog._entry(credentials, "access_key", spec.access_key_label, ak, 4, style="Mono.TEntry")
-    hint = "沿用原 AK 时可留空" if dialog.existing else "必填"
-    dialog._entry(
-        credentials, "secret_key", spec.secret_key_label, secret, 7,
-        secret=True, style="Mono.TEntry", hint=hint,
+        if not creating_new:
+            ak, secret, region = dialog.account_drafts.get(resolved_provider, (ak, "", region))
+        else:
+            secret = ""
+        dialog._entry(credentials, "access_key", spec.access_key_label, ak, 1, style="Mono.TEntry")
+        hint = "沿用原 AK 时可留空" if dialog.existing else "必填"
+        dialog._entry(
+            credentials, "secret_key", spec.secret_key_label, secret, 4,
+            secret=True, style="Mono.TEntry", hint=hint,
+        )
+        dialog._entry(credentials, "region", "地域", region, 8, style="Mono.TEntry", hint="Region")
+        cred_next_row = 12
+
+    if resolved_provider in _SCOPE_PROVIDERS:
+        scopes = provider_plan_scopes(resolved_provider)
+        cur_scope = (
+            current.plan_scope
+            if (current is not None and current.provider == resolved_provider and current.plan_scope in scopes)
+            else "all"
+        )
+        summary_text = "默认" if cur_scope == "all" else PLAN_SCOPE_LABELS.get(cur_scope, cur_scope)
+        summary_tone = "default" if cur_scope == "all" else "info"
+        adv_sec = CollapsibleSection(
+            credentials,
+            app.colors,
+            app.font_family,
+            "高级设置",
+            summary=summary_text,
+            summary_tone=summary_tone,
+            section_key="account:advanced",
+            state_store=getattr(dialog, "_section_expanded_state", None),
+            scroll_body=getattr(dialog, "body", None),
+            bg_key="card",
+            px=app.px,
+        )
+        adv_sec.grid(row=cred_next_row, column=0, sticky="ew", pady=(app.px(6), 0))
+        ttk.Label(adv_sec.body, text="监控套餐范围", style="CardFieldLabel.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(app.px(2), app.px(4)),
+        )
+        dialog.plan_scope_var = tk.StringVar(dialog.window, PLAN_SCOPE_LABELS.get(cur_scope, cur_scope))
+        scope_combo = FluentSelect(
+            adv_sec.body, app.colors, app.font_family, textvariable=dialog.plan_scope_var, state="readonly",
+            values=[PLAN_SCOPE_LABELS.get(s, s) for s in scopes], bg_key="card",
+        )
+        scope_combo.current(scopes.index(cur_scope))
+        scope_combo.grid(row=1, column=0, sticky="ew")
+
+        def _on_scope_change(_event: tk.Event[Any] | None = None, _sec=adv_sec, _combo=scope_combo, _scopes=scopes) -> None:
+            idx = _combo.current()
+            chosen = _scopes[idx] if 0 <= idx < len(_scopes) else "all"
+            if chosen == "all":
+                _sec.set_summary("默认", tone="default")
+            else:
+                _sec.set_summary(PLAN_SCOPE_LABELS.get(chosen, chosen), tone="info")
+
+        scope_combo.bind("<<ComboboxSelected>>", _on_scope_change)
+        dialog.plan_scope_combo = scope_combo
+        dialog.account_advanced_section = adv_sec
+        cred_next_row += 1
+
+    _add_help_toggle(
+        credentials, app, spec.credential_note.format(store=app.storage.credential_store_name),
+        spec.help_text,
+        "如何获取 AK/SK" if spec.auth_mode == "ak_sk" else "如何获取凭据",
+        "收起获取说明",
+        start_row=cred_next_row,
     )
-    dialog._entry(credentials, "region", "地域", region, 11, style="Mono.TEntry", hint="Region")
 
 
 def _start_new_account(dialog: Any) -> None:

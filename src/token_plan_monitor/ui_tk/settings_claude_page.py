@@ -53,6 +53,8 @@ def build_claude_page(dialog: Any, provider: str) -> None:
     ):
         dialog.entries.pop(stale_key, None)
         dialog.errors.pop(stale_key, None)
+        if isinstance(getattr(dialog, "_field_sections", None), dict):
+            dialog._field_sections.pop(stale_key, None)
 
     switcher_wrap = dialog._panel("claude", "目标 CLI")
     target = getattr(dialog, "hookup_target", "claude")
@@ -121,15 +123,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
     panel = dialog._panel("claude", "Claude Code 服务商")
     dialog._provider_selector(panel, dialog.claude_provider_var, "claude", providers=CLAUDE_PROVIDERS)
     region = dialog.settings.region if provider == dialog.settings.provider else spec.default_region
-    dialog._entry(
-        panel,
-        "claude_region",
-        "地域",
-        dialog.claude_regions.get(provider, region),
-        2,
-        style="Mono.TEntry",
-        hint="Region，例如 cn-beijing",
-    )
+    region_val = dialog.claude_regions.get(provider, region)
     seed = app.claude_ctrl.claude_seed(provider)
     if provider == "volcengine" and not seed["claude_base_url"]:
         multi = getattr(app, "_multi_state", None)
@@ -144,6 +138,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
         dialog,
         dialog._panel("claude", "Claude Code 接入", subtitle="选择模型后写入 Claude Code 本地配置"),
         seed,
+        region=region_val,
     )
 
 

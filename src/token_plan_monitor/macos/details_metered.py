@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import AppKit as A
 import Foundation as F
+import objc
 
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
 from ..core.model_display import format_model_display_name
@@ -17,8 +18,37 @@ from . import theme as T
 from .agent_widgets import measure_label_size
 from .brand_icons import add_brand_icon
 from .controller_base import resolve_running_proxy_token
+from .controls import install_tracking_area
 from .metered_views import CopyPillButton, StackedBreakdownBar
 from .widgets import SECONDARY, TEXT, FocusButton, StatusPill, button, card_surface, label, rect, text_label
+
+_objc_super = getattr(objc, "super", super)
+
+
+class _ModelRowHoverButton(FocusButton):
+    """Transparent row overlay that tints its parent SurfaceView on hover."""
+
+    def initWithFrame_(self, frame):
+        self = _objc_super(_ModelRowHoverButton, self).initWithFrame_(frame)
+        if self is not None:
+            self._tracking_area = None
+        return self
+
+    def updateTrackingAreas(self):
+        install_tracking_area(self)
+        _objc_super(_ModelRowHoverButton, self).updateTrackingAreas()
+
+    def mouseEntered_(self, _event):
+        row = self.superview()
+        if row is not None and hasattr(row, "fill"):
+            row.fill = "card-hover"
+            row.setNeedsDisplay_(True)
+
+    def mouseExited_(self, _event):
+        row = self.superview()
+        if row is not None and hasattr(row, "fill"):
+            row.fill = "clear"
+            row.setNeedsDisplay_(True)
 
 
 def render_metered_details_document(
@@ -245,21 +275,39 @@ def render_metered_details_document(
                 bar.set_rows(acct.model_rows, value_mode="cost")
                 box_y += 14
                 for m_row in acct.model_rows:
-                    m_icon = add_brand_icon(detail_box, model_brand_icon(m_row.model), 10, box_y + 2, 12)
-                    row_x = 26 if m_icon is not None else 10
+                    row_bg = T.surface(
+                        detail_box, 4, box_y - 1, max(1, width - 8), 20,
+                        fill="clear", corner=5, behind=False,
+                    )
+                    m_icon = add_brand_icon(row_bg, model_brand_icon(m_row.model), 6, 4, 12)
+                    row_x = 22 if m_icon is not None else 6
                     row_lbl = text_label(
-                        detail_box, format_model_display_name(m_row.model), row_x, box_y, max(1, width - 150 - row_x),
+                        row_bg, format_model_display_name(m_row.model), row_x, 2, max(1, width - 166 - row_x),
                         role="caption", color=TEXT,
                     )
                     row_lbl.setMaximumNumberOfLines_(1)
                     row_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
                     val_lbl = text_label(
-                        detail_box, format_metered_model_row_meta(m_row, precise=True),
-                        max(10, width - 150), box_y, 140,
+                        row_bg, format_metered_model_row_meta(m_row, precise=True),
+                        max(10, width - 166), 2, 138,
                         role="caption", color=SECONDARY, numeric=True,
                     )
                     val_lbl.setAlignment_(A.NSTextAlignmentRight)
-                    box_y += 18
+                    chev_lbl = text_label(
+                        row_bg, "›", max(10, width - 24), 1, 12,
+                        role="caption", color=SECONDARY,
+                    )
+                    chev_lbl.setAlignment_(A.NSTextAlignmentRight)
+                    hit = _ModelRowHoverButton.alloc().initWithFrame_(rect(0, 0, max(1, width - 8), 20))
+                    hit.setTitle_("")
+                    hit.setBordered_(False)
+                    hit.setTransparent_(True)
+                    hit.setTarget_(ctrl.actions)
+                    hit.setAction_("menuAction:")
+                    hit.setIdentifier_(f"open-token-model:{m_row.model}")
+                    hit.setAccessibilityLabel_(f"查看 {format_model_display_name(m_row.model)} Token 统计")
+                    row_bg.addSubview_(hit)
+                    box_y += 20
                 box_y += 4
                 detail_box.setFrameSize_(F.NSMakeSize(width, box_y))
                 if just_expanded == acct.account_id and is_visible:

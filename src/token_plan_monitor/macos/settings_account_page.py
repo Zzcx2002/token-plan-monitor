@@ -21,6 +21,7 @@ from ..core.presentation import PLAN_LABELS
 from ..core.settings_rules import validate_plan_account_form
 from ..providers import get_provider
 from . import theme as T
+from .collapsible import CollapsibleSection, register_section
 from .layout import FieldValidationError, validate_configuration
 from .settings_cache import cached_cred_get, cached_cred_invalidate, cached_cred_set
 from .widgets import (
@@ -274,15 +275,8 @@ def build_account_page(
         if (same_acct_provider and not creating_new and current_acct.plan_scope in scopes)
         else scopes[0]
     )
-    if len(scopes) > 1:
-        y, shell.plan_scope_popup = popup_kv_row(
-            body, "监控套餐范围", y, field_width,
-            [PLAN_SCOPE_LABELS[s] for s in scopes], scopes.index(cur_scope), popup_width=190,
-        )
-        shell.plan_scope_popup.setAccessibilityLabel_("监控套餐范围")
-        key_views.append(shell.plan_scope_popup)
-        y += T.ROW_GAP
-    else:
+    shell.account_advanced_section = None
+    if len(scopes) <= 1:
         hidden_scope = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(rect(0, 0, 10, 10), False)
         set_popup_titles(hidden_scope, [PLAN_SCOPE_LABELS[s] for s in scopes])
         if scopes:
@@ -345,6 +339,25 @@ def build_account_page(
             shell.fields[key].setFont_(T.mono_font(12.0))
         key_views.append(shell.fields[key])
         y += T.ROW_GAP
+    if len(scopes) > 1:
+        scope_summary = "默认" if cur_scope == "all" else PLAN_SCOPE_LABELS.get(cur_scope, cur_scope)
+        adv_sec = CollapsibleSection(
+            body, y, width, "高级设置",
+            summary=scope_summary, summary_tone="default" if cur_scope == "all" else "info",
+            section_key="account:advanced",
+            state_store=getattr(shell, "_section_expanded_state", None),
+            page="account", ctrl=shell.settings_ctrl,
+        )
+        adv_y, shell.plan_scope_popup = popup_kv_row(
+            adv_sec.body_view, "监控套餐范围", T.ROW_GAP, adv_sec.content_width,
+            [PLAN_SCOPE_LABELS[s] for s in scopes], scopes.index(cur_scope), popup_width=190,
+        )
+        shell.plan_scope_popup.setAccessibilityLabel_("监控套餐范围")
+        adv_sec.key_views = [shell.plan_scope_popup]
+        y = adv_sec.finish_body(adv_y + T.ROW_GAP) + T.ROW_GAP
+        register_section(body, adv_sec, ui=shell)
+        shell.account_advanced_section = adv_sec
+        key_views.append(adv_sec.header_button)
     y += stretch_label(body, spec.credential_note.format(store=shell.storage.credential_store_name),
                        y, field_width, role="detail", color=SECONDARY) + 2
     shell.help_expanded = False
@@ -362,6 +375,7 @@ def build_account_page(
     shell.help_text.setHidden_(True)
     shell.credential_card = _stretch(card_surface(
         body, card_start, width - 2 * T.CARD_INSET, y - card_start + T.CARD_PAD))
+    body._relayout_hook = shell.settings_ctrl._layout_credential_help
     body.setFrameSize_(F.NSMakeSize(width, y + T.CARD_PAD + T.GROUP_GAP))
     key_views.append(shell.help_button)
     shell.settings_key_order["account"] = key_views

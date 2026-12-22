@@ -132,6 +132,8 @@ class SettingsDialog:
         self._metered_secret_cache: dict[tuple[str, str], str | None] = {}
         self._account_cred_cache: dict[tuple[str, Any], Any] = {}
         self._inference_key_cache: dict[str, str | None] = {}
+        self._field_sections: dict[str, Any] = {}
+        self._section_expanded_state: dict[str, bool] = {}
 
     def ensure_page(self, page: str) -> None:
         self._ensure_page_built(page)
@@ -216,6 +218,8 @@ class SettingsDialog:
         self.settings = app.storage.load_settings()
         self.original_mode = app.theme_mode
         self._appearance_committed = False
+        self._field_sections = {}
+        self._section_expanded_state = {}
         embedded = container is not None and host_window is not None
         self._embedded = embedded
         self.container = container if embedded else None
@@ -246,7 +250,7 @@ class SettingsDialog:
         self.tabs.pack(fill="x")
         self.page_var = tk.StringVar(window, page)
         pages = (
-            ("account", "账号"),
+            ("account", "套餐"),
             ("metered", "按量"),
             ("preferences", "偏好"),
             ("agents", "Agent 监控"),

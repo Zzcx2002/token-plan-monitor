@@ -272,12 +272,14 @@ class SettingsWindowController(UiController):
         self._ui.hookup_provider = {}
         self._ui.hookup_regions = {}
         self._ui.claude_advanced_expanded = False
+        self._ui._field_sections = {}
+        self._ui._section_expanded_state = {}
         self._ui.fields, self._ui.field_wells = {}, {}
 
-        tabs = KeyboardSegments.alloc().initWithFrame_(rect(round((width - 414) / 2), 10, 414, 32))
+        tabs = KeyboardSegments.alloc().initWithFrame_(rect(round((width - 404) / 2), 10, 404, 32))
         tabs.setAutoresizingMask_(A.NSViewMinXMargin | A.NSViewMaxXMargin)
         tabs.setSegmentCount_(len(SETTINGS_PAGES))
-        for index, (title, seg_w) in enumerate((("套餐", 68), ("按量", 68), ("偏好", 68), ("Agent", 86), ("Agent接入", 112))):
+        for index, (title, seg_w) in enumerate((("套餐", 64), ("按量", 64), ("偏好", 64), ("Agent 监控", 106), ("Agent 接入", 106))):
             tabs.setLabel_forSegment_(title, index)
             tabs.setWidth_forSegment_(seg_w, index)
         tabs.setAccessibilityLabel_("设置页面")
@@ -454,9 +456,23 @@ class SettingsWindowController(UiController):
                 self._ui.hookup_ctrl.maybe_auto_fetch(tid, getattr(self._ui, "hookup_provider", {}).get(tid, ""))
 
     def update_settings_key_order(self):
-        order = [self._ui.settings_tabs, *self._ui.settings_key_order[self._ui.settings_page]]
+        if self._ui.settings_page not in self._ui.settings_key_order:
+            return
+        base_order = list(self._ui.settings_key_order[self._ui.settings_page])
+        body = getattr(self._ui, "settings_body", None)
+        sec_by_btn = {
+            sec.header_button: sec
+            for sec in getattr(body, "_collapsible_sections", ())
+        }
+        expanded_order = []
+        for view in base_order:
+            expanded_order.append(view)
+            sec = sec_by_btn.get(view)
+            if sec is not None and sec.expanded and sec.key_views:
+                expanded_order.extend(sec.key_views)
+        order = [self._ui.settings_tabs, *expanded_order]
         if self._ui.settings_page == "claude" and getattr(self._ui, "hookup_target", "claude") == "claude":
-            if self._ui.claude_advanced_expanded:
+            if self._ui.claude_advanced_expanded and getattr(self._ui, "auto_popup", None) not in order:
                 order.extend((self._ui.auto_popup, self._ui.fields["auto_model"],
                               self._ui.subagent_popup, self._ui.fields["subagent_model"]))
             if self._ui.claude_feedback.stringValue():
@@ -492,7 +508,10 @@ class SettingsWindowController(UiController):
         _show_field_error(self, key, message)
 
     def focus_settings_field(self, key, *, shake=False, error_message: str | None = None):
-        if (self._ui.settings_page == "claude" and not self._ui.claude_advanced_expanded
+        sec = getattr(self._ui, "_field_sections", {}).get(key)
+        if sec is not None and not sec.expanded:
+            sec.expand(animate=False)
+        elif (self._ui.settings_page == "claude" and not self._ui.claude_advanced_expanded
                 and key in ("auto_model", "subagent_model")):
             self._ui.claude_advanced_expanded = True
             self._ui.claude_ctrl._layout_claude_advanced()

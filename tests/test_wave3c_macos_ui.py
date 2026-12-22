@@ -286,7 +286,11 @@ def test_settings_focus_dedup_theme_preview_and_notifier_close(fake_cocoa, tmp_p
     assert len(calls) == 1
 
     ui.show_settings_page("metered")
-    assert len(ui.settings_key_order["metered"]) >= 24
+    # L1 controls + 3 collapsible section headers when collapsed; expanding all yields >= 24 key views
+    total_metered_keys = len(ui.settings_key_order["metered"]) + sum(
+        len(sec.key_views) for sec in getattr(ui.settings_body, "_collapsible_sections", ())
+    )
+    assert total_metered_keys >= 24
 
     clicks = []
     notifier = MacNotifier(on_click=lambda: clicks.append(True))

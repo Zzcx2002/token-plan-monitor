@@ -31,6 +31,7 @@ from ..core.brand_icons import agent_brand_icon
 from ..core.models import QueryError
 from . import theme as T
 from .brand_icons import add_brand_icon
+from .collapsible import CollapsibleSection, register_section
 from .controller_base import UiController
 from .metered_views import CopyPillButton
 from .widgets import (
@@ -78,37 +79,63 @@ class AgentSettingsController(UiController):
         self._ui.agent_island_btn, y = checkbox(
             body, "在屏幕顶部显示灵动岛（有活跃 Agent 时从刘海展开，闲时悬停可唤醒）",
             prefs.show_floating_island, y, field_width)
-        y += T.ROW_GAP
-        self._ui.agent_island_idle_btn, y = checkbox(
-            body, "待机时也保持显示紧凑灵动岛", prefs.island_show_idle, y, field_width)
-        y += T.ROW_GAP
-        self._ui.agent_island_follow_space_btn, y = checkbox(
-            body, "切换桌面空间时跟随显示灵动岛",
-            prefs.island_follow_active_space, y, field_width)
-        y += T.ROW_GAP
-        self._ui.agent_island_fullscreen_btn, y = checkbox(
-            body, "全屏应用或全屏视频时自动隐藏灵动岛",
-            prefs.island_hide_in_fullscreen, y, field_width)
         y = end_group(body, start, y + T.ROW_GAP, width)
 
-        y = group_title(body, "任务状态通知", y, field_width)
-        start = y
-        self._ui.agent_notify_complete_btn, y = checkbox(
-            body, "Agent 完成任务或结束长运行后发送通知",
-            prefs.notify_on_complete, y + T.CARD_PAD, field_width)
-        y += T.ROW_GAP
-        self._ui.agent_notify_subagent_complete_btn, y = checkbox(
-            body, "子代理完成任务时也发送通知",
-            prefs.notify_on_subagent_complete, y, field_width)
-        y += T.ROW_GAP
-        self._ui.agent_notify_approval_btn, y = checkbox(
-            body, "Agent 等待权限确认/审批时提醒",
-            prefs.notify_on_approval, y, field_width)
-        y += T.ROW_GAP
-        y, self._ui.fields["agent_cooldown"], self._ui.field_wells["agent_cooldown"] = kv_numeric_row(
-            body, "同类通知冷却时间（5–600）", str(prefs.notify_cooldown_seconds),
-            y, field_width, unit="秒")
-        y = end_group(body, start, y + T.ROW_GAP, width)
+        notif_count = sum(
+            bool(v)
+            for v in (
+                prefs.notify_on_complete,
+                prefs.notify_on_subagent_complete,
+                prefs.notify_on_approval,
+                prefs.island_show_idle,
+                prefs.island_follow_active_space,
+                prefs.island_hide_in_fullscreen,
+            )
+        )
+        notif_summary = f"{notif_count} 项已开启 · 冷却 {prefs.notify_cooldown_seconds}s" if notif_count else "已关闭"
+        notif_sec = CollapsibleSection(
+            body, y, width, "任务通知与载体进阶",
+            summary=notif_summary, summary_tone="info" if notif_count else "default",
+            section_key="agents:notif",
+            state_store=getattr(self._ui, "_section_expanded_state", None),
+            page="agents", ctrl=self._ui.settings_ctrl,
+        )
+        ny, ncw = T.ROW_GAP, notif_sec.content_width
+        self._ui.agent_notify_complete_btn, ny = checkbox(
+            notif_sec.body_view, "Agent 完成任务或结束长运行后发送通知",
+            prefs.notify_on_complete, ny, ncw)
+        ny += T.ROW_GAP
+        self._ui.agent_notify_subagent_complete_btn, ny = checkbox(
+            notif_sec.body_view, "子代理完成任务时也发送通知",
+            prefs.notify_on_subagent_complete, ny, ncw)
+        ny += T.ROW_GAP
+        self._ui.agent_notify_approval_btn, ny = checkbox(
+            notif_sec.body_view, "Agent 等待权限确认/审批时提醒",
+            prefs.notify_on_approval, ny, ncw)
+        ny += T.ROW_GAP
+        ny, self._ui.fields["agent_cooldown"], self._ui.field_wells["agent_cooldown"] = kv_numeric_row(
+            notif_sec.body_view, "同类通知冷却时间（5–600）", str(prefs.notify_cooldown_seconds),
+            ny, ncw, unit="秒")
+        ny += T.ROW_GAP
+        self._ui.agent_island_idle_btn, ny = checkbox(
+            notif_sec.body_view, "待机时也保持显示紧凑灵动岛", prefs.island_show_idle, ny, ncw)
+        ny += T.ROW_GAP
+        self._ui.agent_island_follow_space_btn, ny = checkbox(
+            notif_sec.body_view, "切换桌面空间时跟随显示灵动岛",
+            prefs.island_follow_active_space, ny, ncw)
+        ny += T.ROW_GAP
+        self._ui.agent_island_fullscreen_btn, ny = checkbox(
+            notif_sec.body_view, "全屏应用或全屏视频时自动隐藏灵动岛",
+            prefs.island_hide_in_fullscreen, ny, ncw)
+        notif_sec.key_views = [
+            self._ui.agent_notify_complete_btn, self._ui.agent_notify_subagent_complete_btn,
+            self._ui.agent_notify_approval_btn, self._ui.fields["agent_cooldown"],
+            self._ui.agent_island_idle_btn, self._ui.agent_island_follow_space_btn,
+            self._ui.agent_island_fullscreen_btn,
+        ]
+        y = notif_sec.finish_body(ny + T.ROW_GAP) + T.ROW_GAP
+        register_section(body, notif_sec, ui=self._ui, fields=("agent_cooldown",))
+        self._ui.agents_notif_section = notif_sec
 
         y = group_title(body, "监控的 Agent", y, field_width)
         start = y
@@ -132,59 +159,120 @@ class AgentSettingsController(UiController):
         self._ui._agent_probe_cache = probe_map
 
         self._ui.agent_catalog_buttons = {}
-        order = []
-        col_gap = 16
-        col_w = max(216, (field_width - col_gap) // 2)
-        for row_start in range(0, len(AGENT_CATALOG), 2):
-            row_y = y
-            row_bottom = row_y
-            for col_idx in range(2):
-                item_idx = row_start + col_idx
-                if item_idx >= len(AGENT_CATALOG):
-                    break
-                entry = AGENT_CATALOG[item_idx]
-                status = probe_map.get(entry.agent_id, AgentProbeStatus(False, "进程", "未发现"))
-                col_x = T.PAGE_INSET + col_idx * (col_w + col_gap)
-                T.surface(
-                    body, col_x, row_y + 7, 6, 6,
-                    fill="ok-dot" if status.detected else "muted-dot",
-                    corner="pill", behind=False,
-                )
-                b_icon = add_brand_icon(body, agent_brand_icon(entry.agent_id), col_x + 10, row_y + 2, 16)
-                if b_icon is not None and hasattr(b_icon, "setAutoresizingMask_"):
-                    b_icon.setAutoresizingMask_(A.NSViewMaxXMargin)
-                btn, next_y = checkbox(
-                    body, entry.label, entry.agent_id in prefs.enabled_agents, row_y, 126,
-                    x=col_x + 30, stretch=False,
-                )
-                pill = T.surface(
-                    body, col_x + 160, row_y + 2, 54, 16,
-                    fill="well-inset", corner="pill", behind=False,
-                    border="hairline", border_width=0.5,
-                )
-                badge_lbl = text_label(
-                    pill, status.badge, 0, 1.5, 54, 9.5,
-                    color=T.tone("ok") if status.detected else SECONDARY,
-                )
-                if hasattr(badge_lbl, "setAlignment_"):
-                    badge_lbl.setAlignment_(A.NSTextAlignmentCenter)
-                self._ui.agent_catalog_buttons[entry.agent_id] = btn
-                order.append(btn)
-                row_bottom = max(row_bottom, next_y)
-            y = row_bottom + T.ROW_GAP
-        orca_icon = add_brand_icon(body, "orca", T.PAGE_INSET, y + 2, 16)
-        orca_x = T.PAGE_INSET + 22 if orca_icon is not None else T.PAGE_INSET
-        orca_w = field_width - 22 if orca_icon is not None else field_width
-        self._ui.agent_orca_btn, y = checkbox(
-            body, "监控 Orca 托管会话（工作区/Bot 识别与审批提醒）",
-            prefs.monitor_orca_sessions, y, orca_w, x=orca_x,
-        )
-        order.append(self._ui.agent_orca_btn)
-        y += T.ROW_GAP + 4
-        y, self._ui.fields["agent_custom"], self._ui.field_wells["agent_custom"] = form_row(
-            body, "自定义进程关键字（逗号分隔，例如 aider, goose）",
-            format_custom_patterns(prefs.custom_agents), False, y, field_width)
+        l1_order: list = []
+        l2_order: list = []
+
+        def _render_agent_grid(host, items, start_y: float, avail_w: float, out_order: list) -> float:
+            col_gap = 12
+            col_w = max(190, (avail_w - col_gap) // 2)
+            cur_y = start_y
+            for row_start in range(0, len(items), 2):
+                row_y = cur_y
+                row_bottom = row_y
+                for col_idx in range(2):
+                    item_idx = row_start + col_idx
+                    if item_idx >= len(items):
+                        break
+                    entry = items[item_idx]
+                    status = probe_map.get(entry.agent_id, AgentProbeStatus(False, "进程", "未发现"))
+                    col_x = T.PAGE_INSET + col_idx * (col_w + col_gap)
+                    T.surface(
+                        host, col_x, row_y + 7, 6, 6,
+                        fill="ok-dot" if status.detected else "muted-dot",
+                        corner="pill", behind=False,
+                    )
+                    b_icon = add_brand_icon(host, agent_brand_icon(entry.agent_id), col_x + 10, row_y + 2, 16)
+                    if b_icon is not None and hasattr(b_icon, "setAutoresizingMask_"):
+                        b_icon.setAutoresizingMask_(A.NSViewMaxXMargin)
+                    cb_w = max(90, col_w - 88)
+                    btn, next_y = checkbox(
+                        host, entry.label, entry.agent_id in prefs.enabled_agents, row_y, cb_w,
+                        x=col_x + 30, stretch=False,
+                    )
+                    pill = T.surface(
+                        host, col_x + col_w - 54, row_y + 2, 54, 16,
+                        fill="well-inset", corner="pill", behind=False,
+                        border="hairline", border_width=0.5,
+                    )
+                    badge_lbl = text_label(
+                        pill, status.badge, 0, 1.5, 54, 9.5,
+                        color=T.tone("ok") if status.detected else SECONDARY,
+                    )
+                    if hasattr(badge_lbl, "setAlignment_"):
+                        badge_lbl.setAlignment_(A.NSTextAlignmentCenter)
+                    self._ui.agent_catalog_buttons[entry.agent_id] = btn
+                    out_order.append(btn)
+                    row_bottom = max(row_bottom, next_y)
+                cur_y = row_bottom + T.ROW_GAP
+            return cur_y
+
+        l1_entries = [
+            e for e in AGENT_CATALOG
+            if e.agent_id in prefs.enabled_agents
+            or probe_map.get(e.agent_id, AgentProbeStatus(False, "进程", "未发现")).detected
+        ]
+        l1_ids = {e.agent_id for e in l1_entries}
+        l2_entries = [e for e in AGENT_CATALOG if e.agent_id not in l1_ids]
+
+        if l1_entries:
+            y = _render_agent_grid(body, l1_entries, y, field_width, l1_order)
+        else:
+            y += stretch_label(
+                body, "暂未启用或探测到本机 Agent，可展开下方扩展列表选择。",
+                y, field_width, role="caption", color=SECONDARY,
+            ) + T.ROW_GAP
         y = end_group(body, start, y + T.ROW_GAP, width)
+
+        ext_parts: list[str] = []
+        if prefs.custom_agents:
+            ext_parts.append(f"自定义 {len(prefs.custom_agents)} 项")
+        if prefs.monitor_orca_sessions:
+            ext_parts.append("Orca 已开启")
+        ext_summary = " · ".join(ext_parts) if ext_parts else (f"其余 {len(l2_entries)} 项未启用" if l2_entries else "默认")
+        ext_sec = CollapsibleSection(
+            body, y, width, "扩展 Agent、自定义进程与通用 Hook",
+            summary=ext_summary, summary_tone="info" if ext_parts else "default",
+            section_key="agents:extended",
+            state_store=getattr(self._ui, "_section_expanded_state", None),
+            page="agents", ctrl=self._ui.settings_ctrl,
+        )
+        ey, ecw = T.ROW_GAP, ext_sec.content_width
+        if l2_entries:
+            ey = _render_agent_grid(ext_sec.body_view, l2_entries, ey, ecw, l2_order)
+            _stretch(T.surface(ext_sec.body_view, T.PAGE_INSET, ey, ecw, T.SEAM_HEIGHT, fill="seam"))
+            ey += T.SEAM_HEIGHT + T.ROW_GAP
+        orca_icon = add_brand_icon(ext_sec.body_view, "orca", T.PAGE_INSET, ey + 2, 16)
+        orca_x = T.PAGE_INSET + 22 if orca_icon is not None else T.PAGE_INSET
+        orca_w = ecw - 22 if orca_icon is not None else ecw
+        self._ui.agent_orca_btn, ey = checkbox(
+            ext_sec.body_view, "监控 Orca 托管会话（工作区/Bot 识别与审批提醒）",
+            prefs.monitor_orca_sessions, ey, orca_w, x=orca_x,
+        )
+        l2_order.append(self._ui.agent_orca_btn)
+        ey += T.ROW_GAP + 4
+        ey, self._ui.fields["agent_custom"], self._ui.field_wells["agent_custom"] = form_row(
+            ext_sec.body_view, "自定义进程关键字（逗号分隔，例如 aider, goose）",
+            format_custom_patterns(prefs.custom_agents), False, ey, ecw)
+        ey += T.ROW_GAP
+        agent_mon = getattr(self._ui, "agent_monitor", None)
+        state_dir = getattr(agent_mon, "state_dir", None)
+        hook_snippet = codex_hook_snippet() + "\n\n# 通用 CLI 接入指南:\n" + generic_hook_guide(state_dir)
+        copy_btn = _CopySnippetButton.alloc().initWithFrame_(rect(T.PAGE_INSET, ey, 216, 26))
+        copy_btn.setBezelStyle_(A.NSBezelStyleRecessed)
+        copy_btn.setFont_(T.sized_font(12, "medium"))
+        copy_btn.configure("复制 Codex / 通用接入命令", hook_snippet)
+        copy_btn.set_on_copied(
+            lambda: self._ui.settings_ctrl.show_form_message("已复制 Codex / 通用 Hook 接入命令", "ok")
+        )
+        copy_btn.setAccessibilityLabel_("复制 Codex 或通用 Hook 接入命令")
+        ext_sec.body_view.addSubview_(copy_btn)
+        self._ui.agent_copy_hook_btn = copy_btn
+        ey += T.BUTTON_HEIGHT + T.ROW_GAP
+        ey += stretch_label(ext_sec.body_view, generic_hook_guide(state_dir), ey, ecw, role="caption", color=SECONDARY)
+        ext_sec.key_views = [*l2_order, self._ui.fields["agent_custom"], self._ui.agent_copy_hook_btn]
+        y = ext_sec.finish_body(ey + T.ROW_GAP) + T.ROW_GAP
+        register_section(body, ext_sec, ui=self._ui, fields=("agent_custom",))
+        self._ui.agents_extended_section = ext_sec
 
         y = group_title(body, "Hook 精确状态接入（可选）", y, field_width)
         start = y
@@ -224,26 +312,6 @@ class AgentSettingsController(UiController):
         )
         self._ui.agent_remove_hook_btn.setEnabled_(installed)
         y += T.BUTTON_HEIGHT + T.ROW_GAP
-        agent_mon = getattr(self._ui, "agent_monitor", None)
-        state_dir = getattr(agent_mon, "state_dir", None)
-        hook_snippet = codex_hook_snippet() + "\n\n# 通用 CLI 接入指南:\n" + generic_hook_guide(state_dir)
-        copy_btn = _CopySnippetButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 216, 26))
-        copy_btn.setBezelStyle_(A.NSBezelStyleRecessed)
-        copy_btn.setFont_(T.sized_font(12, "medium"))
-        copy_btn.configure("复制 Codex / 通用接入命令", hook_snippet)
-        copy_btn.set_on_copied(
-            lambda: self._ui.settings_ctrl.show_form_message("已复制 Codex / 通用 Hook 接入命令", "ok")
-        )
-        copy_btn.setAccessibilityLabel_("复制 Codex 或通用 Hook 接入命令")
-        body.addSubview_(copy_btn)
-        self._ui.agent_copy_hook_btn = copy_btn
-        y += T.BUTTON_HEIGHT + T.ROW_GAP
-        y += stretch_label(
-            body,
-            generic_hook_guide(state_dir),
-            y, field_width, role="caption", color=SECONDARY,
-        )
-        y += T.ROW_GAP
         a_icon = add_brand_icon(body, agent_brand_icon("antigravity"), T.PAGE_INSET, y + 1, 16)
         a_x = T.PAGE_INSET + 22 if a_icon is not None else T.PAGE_INSET
         a_w = field_width - 22 if a_icon is not None else field_width
@@ -274,13 +342,11 @@ class AgentSettingsController(UiController):
         body.setFrameSize_(F.NSMakeSize(width, y))
         self._ui.settings_key_order["agents"] = [
             self._ui.agent_enabled_btn, self._ui.agent_card_btn,
-            self._ui.agent_island_btn, self._ui.agent_island_idle_btn,
-            self._ui.agent_island_follow_space_btn,
-            self._ui.agent_island_fullscreen_btn,
-            self._ui.agent_notify_complete_btn, self._ui.agent_notify_subagent_complete_btn,
-            self._ui.agent_notify_approval_btn, self._ui.fields["agent_cooldown"],
-            *order, self._ui.fields["agent_custom"],
-            self._ui.agent_install_hook_btn, self._ui.agent_remove_hook_btn, self._ui.agent_copy_hook_btn,
+            self._ui.agent_island_btn,
+            notif_sec.header_button,
+            *l1_order,
+            ext_sec.header_button,
+            self._ui.agent_install_hook_btn, self._ui.agent_remove_hook_btn,
             self._ui.agy_install_hook_btn, self._ui.agy_remove_hook_btn,
         ]
 

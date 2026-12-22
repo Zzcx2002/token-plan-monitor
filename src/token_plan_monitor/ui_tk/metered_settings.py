@@ -32,7 +32,7 @@ from .metered_settings_cards import (
     render_pricing_overrides_list,
 )
 from .tk_select import FluentSelect
-from .tk_widgets import HairlineSeam, RoundedPanel
+from .tk_widgets import FeedbackBanner, HairlineSeam, RoundedPanel
 from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 from .win32_effects import flush_view_layout, freeze_widget_redraw
@@ -128,6 +128,10 @@ class MeteredSettingsPanel:
             for key in list(self.dialog.errors):
                 if key.startswith("m_"):
                     self.dialog.errors.pop(key, None)
+            field_secs = getattr(self.dialog, "_field_sections", None)
+            if isinstance(field_secs, dict):
+                for key in [k for k in field_secs if k.startswith("m_")]:
+                    field_secs.pop(key, None)
 
             prefs = self.app.storage.load_metered_preferences()
             accounts = list(prefs.accounts)
@@ -137,6 +141,22 @@ class MeteredSettingsPanel:
             )
             self._form_provider = provider
             spec = get_metered_provider(provider)
+            metered_state = getattr(self.app, "_metered_state", None)
+            proxy_error = getattr(metered_state, "proxy_error", None) or ""
+            self._proxy_error_banner = None
+            if proxy_error:
+                banner = FeedbackBanner(
+                    self.page_frame,
+                    self.app.colors,
+                    self.app.font_family,
+                    self.app.px(420),
+                    self.app.px(10),
+                    self.app.px(6),
+                    tone="error",
+                )
+                banner.label.configure(text=f"本地代理启动失败：{proxy_error}")
+                banner.pack(fill="x", pady=(0, self.app.px(10)))
+                self._proxy_error_banner = banner
 
             self._build_account_card(prefs, accounts, current, provider, spec)
             self._build_pipeline_card(prefs)

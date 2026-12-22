@@ -33,7 +33,8 @@ from ..core.claude_code import ClaudeConfigError
 from ..core.models import CacheError, QueryError
 from .brand_icons import cached_brand_photo, is_dark_colors, make_brand_icon_label
 from .metered_views import CopyPillButton
-from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill, VerticalSeam
+from .tk_collapsible import CollapsibleSection
+from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
 
 
 def build_agents_page(dialog: Any) -> None:
@@ -49,7 +50,6 @@ def build_agents_page(dialog: Any) -> None:
         ("启用本机 AI Agent 运行状态提示", dialog._agent_enabled_var),
         ("在桌面额度卡片内显示紧凑 Agent 状态条", dialog._agent_card_var),
         ("显示独立悬浮胶囊（有活跃 Agent 时浮现）", dialog._agent_island_var),
-        ("待机时也保持显示悬浮胶囊", dialog._agent_island_idle_var),
     ), start=1):
         ttk.Checkbutton(carriers, text=text, variable=var, style="Card.TCheckbutton").grid(
             row=row_idx,
@@ -59,31 +59,53 @@ def build_agents_page(dialog: Any) -> None:
             pady=(app.px(2), app.px(2)),
         )
 
-    notif = dialog._panel("agents", "任务状态通知")
     dialog._agent_notify_complete_var = tk.BooleanVar(dialog.window, prefs.notify_on_complete)
     dialog._agent_notify_subagent_complete_var = tk.BooleanVar(
         dialog.window, prefs.notify_on_subagent_complete
     )
     dialog._agent_notify_approval_var = tk.BooleanVar(dialog.window, prefs.notify_on_approval)
+    notif_count = sum(
+        bool(v)
+        for v in (
+            prefs.notify_on_complete,
+            prefs.notify_on_subagent_complete,
+            prefs.notify_on_approval,
+            prefs.island_show_idle,
+        )
+    )
+    notif_summary = f"{notif_count} 项已开启 · 冷却 {prefs.notify_cooldown_seconds}s" if notif_count else "已关闭"
+    notif_sec = CollapsibleSection(
+        carriers, app.colors, app.font_family, "任务通知与载体进阶",
+        summary=notif_summary, summary_tone="info" if notif_count else "default",
+        section_key="agents:notif", state_store=getattr(dialog, "_section_expanded_state", None),
+        scroll_body=getattr(dialog, "body", None), bg_key="card", px=app.px,
+    )
+    notif_sec.grid(row=4, column=0, sticky="ew", pady=(app.px(4), 0))
     ttk.Checkbutton(
-        notif, text="Agent 完成任务或结束长运行后发送通知",
+        notif_sec.body, text="Agent 完成任务或结束长运行后发送通知",
         variable=dialog._agent_notify_complete_var, style="Card.TCheckbutton",
+    ).grid(row=0, column=0, sticky="w", pady=(app.px(2), app.px(2)))
+    ttk.Checkbutton(
+        notif_sec.body, text="子代理完成任务时也发送通知",
+        variable=dialog._agent_notify_subagent_complete_var, style="Card.TCheckbutton",
     ).grid(row=1, column=0, sticky="w", pady=(app.px(2), app.px(2)))
     ttk.Checkbutton(
-        notif, text="子代理完成任务时也发送通知",
-        variable=dialog._agent_notify_subagent_complete_var, style="Card.TCheckbutton",
+        notif_sec.body, text="Agent 等待权限确认/审批时提醒",
+        variable=dialog._agent_notify_approval_var, style="Card.TCheckbutton",
     ).grid(row=2, column=0, sticky="w", pady=(app.px(2), app.px(2)))
     ttk.Checkbutton(
-        notif, text="Agent 等待权限确认/审批时提醒",
-        variable=dialog._agent_notify_approval_var, style="Card.TCheckbutton",
+        notif_sec.body, text="待机时也保持显示悬浮胶囊",
+        variable=dialog._agent_island_idle_var, style="Card.TCheckbutton",
     ).grid(row=3, column=0, sticky="w", pady=(app.px(2), app.px(2)))
-    HairlineSeam(notif, app.colors).grid(row=4, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
+    HairlineSeam(notif_sec.body, app.colors).grid(row=4, column=0, sticky="ew", pady=(app.px(6), app.px(4)))
     dialog._entry(
-        notif, "agent_cooldown", "同类通知冷却时间",
+        notif_sec.body, "agent_cooldown", "同类通知冷却时间",
         str(prefs.notify_cooldown_seconds), 5,
         style="Mono.TEntry",
         hint="秒，5–600",
     )
+    notif_sec.register_fields(dialog, "agent_cooldown")
+    dialog.agents_notif_section = notif_sec
 
     monitored = dialog._panel("agents", "监控的 Agent")
     grid_frame = ttk.Frame(monitored, style="Card.TFrame")
@@ -127,83 +149,141 @@ def build_agents_page(dialog: Any) -> None:
     pill_ok_fg = str(app.colors.get("status_ok_text") or app.colors.get("success") or "#15803d")
     pill_muted_fg = str(app.colors.get("muted") or "#64748b")
 
-    for idx, entry in enumerate(AGENT_CATALOG):
-        var = tk.BooleanVar(dialog.window, entry.agent_id in prefs.enabled_agents)
-        dialog._agent_catalog_vars[entry.agent_id] = var
-        status = probe_map.get(entry.agent_id, AgentProbeStatus(False, "进程", "未发现"))
-        cell = ttk.Frame(grid_frame, style="Card.TFrame")
-        cell.grid(
-            row=idx // 2,
-            column=idx % 2,
-            sticky="ew",
-            padx=(0, app.px(12)) if idx % 2 == 0 else (0, 0),
-            pady=app.px(2),
-        )
-        dot = tk.Canvas(
-            cell, width=dot_sz, height=dot_sz, bg=card_bg,
-            highlightthickness=0, borderwidth=0,
-        )
-        oval_id = dot.create_oval(
-            0, 0, dot_sz - 1, dot_sz - 1,
-            fill=ok_dot_color if status.detected else muted_dot_color,
-            outline="",
-        )
-        dot.pack(side="left", padx=(0, app.px(5)))
-        dot_widgets.append((dot, oval_id, status.detected))
+    def _populate_agent_grid(host: ttk.Frame, items: list[Any]) -> None:
+        for idx, entry in enumerate(items):
+            var = tk.BooleanVar(dialog.window, entry.agent_id in prefs.enabled_agents)
+            dialog._agent_catalog_vars[entry.agent_id] = var
+            status = probe_map.get(entry.agent_id, AgentProbeStatus(False, "进程", "未发现"))
+            cell = ttk.Frame(host, style="Card.TFrame")
+            cell.grid(
+                row=idx // 2,
+                column=idx % 2,
+                sticky="ew",
+                padx=(0, app.px(12)) if idx % 2 == 0 else (0, 0),
+                pady=app.px(2),
+            )
+            dot = tk.Canvas(
+                cell, width=dot_sz, height=dot_sz, bg=card_bg,
+                highlightthickness=0, borderwidth=0,
+            )
+            oval_id = dot.create_oval(
+                0, 0, dot_sz - 1, dot_sz - 1,
+                fill=ok_dot_color if status.detected else muted_dot_color,
+                outline="",
+            )
+            dot.pack(side="left", padx=(0, app.px(5)))
+            dot_widgets.append((dot, oval_id, status.detected))
 
-        icon_id = agent_brand_icon(entry.agent_id)
-        photo = cached_brand_photo(
-            grid_frame, icon_id, icon_sz, dark=is_dark, background=card_bg,
-        )
-        cb_kwargs: dict[str, Any] = {"image": photo, "compound": "left"} if photo is not None else {}
-        cb = ttk.Checkbutton(
-            cell,
-            text=f" {entry.label}" if photo is not None else entry.label,
-            variable=var,
-            style="Card.TCheckbutton",
-            **cb_kwargs,
-        )
-        cb.pack(side="left")
-        if photo is not None and icon_id is not None:
-            dialog._agent_brand_photos.append(photo)
-            brand_widgets.append((cb, icon_id, "card"))
+            icon_id = agent_brand_icon(entry.agent_id)
+            photo = cached_brand_photo(
+                host, icon_id, icon_sz, dark=is_dark, background=card_bg,
+            )
+            cb_kwargs: dict[str, Any] = {"image": photo, "compound": "left"} if photo is not None else {}
+            cb = ttk.Checkbutton(
+                cell,
+                text=f" {entry.label}" if photo is not None else entry.label,
+                variable=var,
+                style="Card.TCheckbutton",
+                **cb_kwargs,
+            )
+            cb.pack(side="left")
+            if photo is not None and icon_id is not None:
+                dialog._agent_brand_photos.append(photo)
+                brand_widgets.append((cb, icon_id, "card"))
 
-        badge_lbl = tk.Label(
-            cell,
-            text=status.badge,
-            bg=pill_bg,
-            fg=pill_ok_fg if status.detected else pill_muted_fg,
-            font=(app.font_family, 8),
-            padx=app.px(5),
-            pady=app.px(1),
-            borderwidth=0,
-            highlightthickness=0,
-        )
-        badge_lbl.pack(side="right", padx=(app.px(4), 0))
-        badge_widgets.append((badge_lbl, status.detected))
+            badge_lbl = tk.Label(
+                cell,
+                text=status.badge,
+                bg=pill_bg,
+                fg=pill_ok_fg if status.detected else pill_muted_fg,
+                font=(app.font_family, 8),
+                padx=app.px(5),
+                pady=app.px(1),
+                borderwidth=0,
+                highlightthickness=0,
+            )
+            badge_lbl.pack(side="right", padx=(app.px(4), 0))
+            badge_widgets.append((badge_lbl, status.detected))
+
+    # Build-time one-shot partition: active/enabled or locally detected agents stay in L1;
+    # remaining agents go into L2-2 so checkboxes never jump across sections while editing.
+    l1_entries = [
+        e for e in AGENT_CATALOG
+        if e.agent_id in prefs.enabled_agents
+        or probe_map.get(e.agent_id, AgentProbeStatus(False, "进程", "未发现")).detected
+    ]
+    l1_ids = {e.agent_id for e in l1_entries}
+    l2_entries = [e for e in AGENT_CATALOG if e.agent_id not in l1_ids]
+
+    if l1_entries:
+        _populate_agent_grid(grid_frame, l1_entries)
+    else:
+        ttk.Label(
+            grid_frame,
+            text="暂未启用或探测到本机 Agent，可展开下方扩展列表选择。",
+            style="CardCaption.TLabel",
+            wraplength=app.px(420),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(app.px(2), app.px(4)))
+
+    ext_parts: list[str] = []
+    if prefs.custom_agents:
+        ext_parts.append(f"自定义 {len(prefs.custom_agents)} 项")
+    if prefs.monitor_orca_sessions:
+        ext_parts.append("Orca 已开启")
+    ext_summary = " · ".join(ext_parts) if ext_parts else (f"其余 {len(l2_entries)} 项未启用" if l2_entries else "默认")
+    ext_sec = CollapsibleSection(
+        monitored, app.colors, app.font_family, "扩展 Agent、自定义进程与通用 Hook",
+        summary=ext_summary, summary_tone="info" if ext_parts else "default",
+        section_key="agents:extended", state_store=getattr(dialog, "_section_expanded_state", None),
+        scroll_body=getattr(dialog, "body", None), bg_key="card", px=app.px,
+    )
+    ext_sec.grid(row=2, column=0, sticky="ew", pady=(app.px(6), 0))
+    ext_row = 0
+    if l2_entries:
+        l2_grid = ttk.Frame(ext_sec.body, style="Card.TFrame")
+        l2_grid.grid(row=ext_row, column=0, sticky="ew")
+        l2_grid.columnconfigure(0, weight=1, uniform="agent_l2_col")
+        l2_grid.columnconfigure(1, weight=1, uniform="agent_l2_col")
+        _populate_agent_grid(l2_grid, l2_entries)
+        ext_row += 1
+        HairlineSeam(ext_sec.body, app.colors).grid(row=ext_row, column=0, sticky="ew", pady=(app.px(6), app.px(4)))
+        ext_row += 1
+
     dialog._agent_orca_var = tk.BooleanVar(dialog.window, prefs.monitor_orca_sessions)
     orca_photo = cached_brand_photo(
-        monitored, "orca", icon_sz, dark=is_dark, background=app.colors["card"],
+        ext_sec.body, "orca", icon_sz, dark=is_dark, background=app.colors["card"],
     )
     orca_kw: dict[str, Any] = {"image": orca_photo, "compound": "left"} if orca_photo is not None else {}
     orca_cb = ttk.Checkbutton(
-        monitored,
+        ext_sec.body,
         text=" 监控 Orca 托管会话（工作区/Bot 识别与审批提醒）" if orca_photo is not None else "监控 Orca 托管会话（工作区/Bot 识别与审批提醒）",
         variable=dialog._agent_orca_var,
         style="Card.TCheckbutton",
         **orca_kw,
     )
-    orca_cb.grid(row=2, column=0, sticky="w", pady=(app.px(6), 0))
+    orca_cb.grid(row=ext_row, column=0, sticky="w", pady=(app.px(4), 0))
     if orca_photo is not None:
         dialog._agent_brand_photos.append(orca_photo)
         brand_widgets.append((orca_cb, "orca", "card"))
-    HairlineSeam(monitored, app.colors).grid(row=3, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
+    ext_row += 1
+    HairlineSeam(ext_sec.body, app.colors).grid(row=ext_row, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
+    ext_row += 1
     dialog._entry(
-        monitored, "agent_custom", "自定义进程关键字",
-        format_custom_patterns(prefs.custom_agents), 4,
+        ext_sec.body, "agent_custom", "自定义进程关键字",
+        format_custom_patterns(prefs.custom_agents), ext_row,
         style="Mono.TEntry",
         hint="逗号分隔，例如 aider, goose",
     )
+    ext_row += 4
+    CopyPillButton(
+        ext_sec.body,
+        "复制 Codex / 通用 Hook 命令",
+        _agent_hook_snippet(app),
+        style="CompactCardSecondary.TButton",
+        on_copied=lambda: dialog.show_form_message("已复制 Codex / 通用 Hook 命令到剪贴板", "ok"),
+    ).grid(row=ext_row, column=0, sticky="w", pady=(app.px(8), 0))
+    ext_sec.register_fields(dialog, "agent_custom")
+    dialog.agents_extended_section = ext_sec
 
     hooks = dialog._panel(
         "agents",
@@ -247,14 +327,6 @@ def build_agents_page(dialog: Any) -> None:
         btn_row, text="移除 Hook", style="CardDanger.TButton", command=lambda: remove_claude_hook(dialog)
     )
     dialog._agent_remove_hook_btn.pack(side="left")
-    VerticalSeam(btn_row, app.colors).pack(side="left", padx=app.px(8))
-    CopyPillButton(
-        btn_row,
-        "复制 Codex / 通用命令",
-        _agent_hook_snippet(app),
-        style="CompactCardSecondary.TButton",
-        on_copied=lambda: dialog.show_form_message("已复制 Codex / 通用 Hook 命令到剪贴板", "ok"),
-    ).pack(side="left")
 
     HairlineSeam(hooks, app.colors).grid(row=3, column=0, sticky="ew", pady=(app.px(10), app.px(10)))
 

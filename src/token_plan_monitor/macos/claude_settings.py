@@ -16,11 +16,11 @@ from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import ClaudeProviderPrefs, QueryError
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CLAUDE_PROVIDERS, HOOKUP_PROVIDERS, get_provider
-from . import motion as M
 from . import theme as T
 from .agent_hookup_page import build_hookup_target_switcher, confirm_hookup_alert
 from .brand_icons import is_appearance_dark, set_popup_brand_icons
 from .claude_catalog import ClaudeCatalogMixin
+from .collapsible import CollapsibleSection, register_section, relayout_sections
 from .controller_base import UiController, resolve_running_proxy_token
 from .layout import (
     FieldValidationError,
@@ -33,12 +33,10 @@ from .widgets import (
     SECONDARY,
     SETTINGS_FEEDBACK_MAX_HEIGHT,
     SUBAGENT_MODEL_PLACEHOLDER,
-    FlippedView,
     ModelPopup,
     _stretch,
     button,
     disambiguate_titles,
-    disclosure_image,
     end_group,
     form_row,
     group_title,
@@ -121,20 +119,16 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         if new_url:
             self._maybe_auto_fetch(provider)
 
-    def _build_claude_connection(self, body, width, field_width, provider, spec, region, base_url, top_y=T.GUTTER):
+    def _build_claude_connection(self, body, width, field_width, provider, spec, base_url, top_y=T.GUTTER):
         card_start = group_title(body, "连接", top_y, field_width)
         row_top = card_start + T.CARD_PAD
-        region_width = 132
         y, self._ui.claude_provider_popup = self._ui.settings_ctrl.settings_provider_popup(
-            body, field_width - region_width - T.GUTTER, provider, "服务商", "claude-provider", row_top,
+            body, field_width, provider, "服务商", "claude-provider", row_top,
             providers=CLAUDE_PROVIDERS)
-        region_bottom, self._ui.fields["claude_region"], self._ui.field_wells["claude_region"] = form_row(
-            body, "地域（Region）", region, False, row_top, region_width,
-            x=width - T.PAGE_INSET - region_width, autoresize=A.NSViewMinXMargin)
-        y = max(y, region_bottom) + T.ROW_GAP
+        y += T.ROW_GAP
         _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
         y += T.SEAM_HEIGHT + T.ROW_GAP
-        key_views = [self._ui.claude_provider_popup, self._ui.fields["claude_region"]]
+        key_views = [self._ui.claude_provider_popup]
         if provider == "volcengine":
             if not base_url:
                 multi = getattr(self._ui, "multi_state", None)
@@ -170,33 +164,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             y += T.ROW_GAP
         if not spec.claude_base_url_verified:
             y += stretch_label(body, "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。", y, field_width, 12, color=T.tone("warning")) + T.ROW_GAP
-        self._ui._claude_proxy_visible = None
-        self._ui._claude_proxy_popup_visible = None
-        self._ui._claude_proxy_account_ids = []
-        self._ui.claude_proxy_btn = button(
-            body, "通过本地计量代理路由", T.PAGE_INSET, y, 168,
-            self._ui.actions, "use-metered-proxy-claude", bezel="recessed", height=24,
-        )
-        self._ui.claude_proxy_btn.setFont_(T.sized_font(11.5, "medium"))
-        self._ui.claude_proxy_account_popup = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            rect(T.PAGE_INSET + 176, y, max(120, field_width - 176), 24), False,
-        )
-        self._ui.claude_proxy_account_popup.setFont_(T.sized_font(11.5, "regular"))
-        self._ui.claude_proxy_account_popup.setHidden_(True)
-        body.addSubview_(self._ui.claude_proxy_account_popup)
-        self._ui._claude_conn_key_views = list(key_views)
-        visible = self._refresh_claude_proxy_button()
-        self._ui._claude_proxy_visible = visible
-        self._ui._claude_proxy_popup_visible = bool(visible and not self._ui.claude_proxy_account_popup.isHidden())
-        if visible:
-            key_views.append(self._ui.claude_proxy_btn)
-            if not self._ui.claude_proxy_account_popup.isHidden():
-                key_views.append(self._ui.claude_proxy_account_popup)
-            y += 28
-        before = set(body.subviews())
-        next_y = end_group(body, card_start, y, width)
-        self._ui._claude_conn_card = next((v for v in body.subviews() if v not in before), None)
-        return next_y, key_views
+        return end_group(body, card_start, y, width), key_views
 
     def _refresh_claude_proxy_button(self) -> bool:
         btn = getattr(self._ui, "claude_proxy_btn", None)
@@ -204,10 +172,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             return False
         metered_state = getattr(self._ui, "metered_state", None)
         real_accounts = (
-            [
-                a for a in metered_state.accounts
-                if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-            ]
+            [a for a in metered_state.accounts if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
             if metered_state is not None
             else []
         )
@@ -226,10 +191,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 set_popup_titles(popup, titles, default_idx)
                 set_popup_brand_icons(
                     popup,
-                    [
-                        metered_account_brand_icon(a.config.provider, a.config.account_id)
-                        for a in real_accounts
-                    ],
+                    [metered_account_brand_icon(a.config.provider, a.config.account_id) for a in real_accounts],
                     size=14.0,
                     dark=is_appearance_dark(popup),
                     fallback_symbols="network",
@@ -238,38 +200,18 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 popup_visible = True
             else:
                 popup.setHidden_(True)
-        prev = getattr(self._ui, "_claude_proxy_visible", None)
-        prev_popup = getattr(self._ui, "_claude_proxy_popup_visible", None)
-        layout_changed = prev is not None and prev != visible
-        popup_changed = prev_popup is not None and prev_popup != popup_visible
-        if layout_changed:
-            delta = 28 if visible else -28
-            card = getattr(self._ui, "_claude_conn_card", None)
-            if card is not None:
-                f = card.frame()
-                card.setFrame_(rect(f.origin.x, f.origin.y, f.size.width, f.size.height + delta))
-            for v in getattr(self._ui, "_claude_post_conn_views", ()):
-                f = v.frame()
-                v.setFrameOrigin_(F.NSMakePoint(f.origin.x, f.origin.y + delta))
         self._ui._claude_proxy_visible = visible
         self._ui._claude_proxy_popup_visible = popup_visible
-        if layout_changed or popup_changed:
-            if hasattr(self._ui, "_claude_conn_key_views") and hasattr(self._ui, "_claude_tail_key_views"):
-                extra = [btn] if visible else []
+        adv_sec = getattr(self._ui, "claude_advanced_section", None)
+        if adv_sec is not None:
+            base_adv = list(getattr(self._ui, "_claude_adv_base_key_views", ()))
+            if visible:
+                base_adv.append(btn)
                 if popup_visible and popup is not None:
-                    extra.append(popup)
-                switcher = getattr(self._ui, "hookup_target_segments", None)
-                prefix = [switcher] if switcher is not None else []
-                self._ui.settings_key_order["claude"] = [
-                    *prefix,
-                    *self._ui._claude_conn_key_views,
-                    *extra,
-                    *self._ui._claude_tail_key_views,
-                ]
-                if hasattr(self._ui, "settings_ctrl"):
-                    self._ui.settings_ctrl.update_settings_key_order()
-            if layout_changed and hasattr(self, "_layout_claude_advanced"):
-                self._layout_claude_advanced()
+                    base_adv.append(popup)
+            adv_sec.key_views = base_adv
+            if hasattr(self._ui, "settings_ctrl"):
+                self._ui.settings_ctrl.update_settings_key_order()
         return visible
 
     def fill_claude_metered_proxy(self):
@@ -342,9 +284,15 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
 
     def _build_main_model(self, body, y, width, field_width, provider, seed):
         card_start = group_title(body, "主模型", y, field_width)
-        y, self._ui.model_popup = self._build_model_rows(
-            body, card_start + T.GUTTER, field_width, "model", "模型",
-            "自定义模型 ID（填写后优先）", seed["claude_model"], seed["claude_custom"])
+        options = self._ui._claude_options
+        known = [option.id for option in options]
+        index = model_popup_index(known, seed["claude_model"], "", 0, empty_index=len(known))
+        y, self._ui.model_popup = popup_row(
+            body, "模型", card_start + T.CARD_PAD, field_width,
+            ModelPopup.titles(options, ""), index, icon_ids=ModelPopup.icon_ids(options, ""),
+        )
+        self._ui._model_popups["model"] = ModelPopup(self._ui.model_popup, "model", 0, "")
+        y += T.ROW_GAP
         self._ui.model_refresh_button = button(
             body, "刷新模型列表", T.PAGE_INSET, y, 106,
             self._ui.actions, "refresh-models", bezel="recessed")
@@ -361,36 +309,86 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         self._ui.model_status_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         self._ui.model_status_label.setToolTip_(status_text)
         self._ui.model_status_label.setAccessibilityLabel_("模型列表状态")
-        return end_group(body, card_start, y + T.BUTTON_HEIGHT + T.ROW_GAP, width)
+        y += T.BUTTON_HEIGHT + T.ROW_GAP
+        y += stretch_label(
+            body, "选择主模型并可刷新在线目录；自定义模型 ID、Auto mode 与 Subagent 可在下方高级选项中覆盖。",
+            y, field_width, role="caption", color=SECONDARY,
+        ) + T.ROW_GAP
+        return end_group(body, card_start, y, width)
 
-    def _build_claude_advanced(self, body, y, width, field_width, seed):
-        self._ui.claude_advanced_button = button(
-            body, "高级选项", T.PAGE_INSET, y, 98, self._ui.actions, "claude-advanced", bezel="recessed")
-        self._ui.claude_advanced_button.setImagePosition_(A.NSImageLeft)
-        self._ui.claude_advanced_button.setButtonType_(A.NSButtonTypeOnOff)
-        text_label(body, "Auto mode 和 Subagent", T.PAGE_INSET + 106, y + 6,
-                   field_width - 106, role="detail", color=SECONDARY)
-        y += T.BUTTON_HEIGHT + T.LABEL_GAP
-        advanced = _stretch(FlippedView.alloc().initWithFrame_(rect(0, y, width, 1)))
-        body.addSubview_(advanced)
-        self._ui.claude_advanced_body = advanced
+    def _build_claude_advanced(self, body, y, width, field_width, seed, region):
+        adv_count = sum(
+            bool(v)
+            for v in (
+                seed["claude_custom"], seed["claude_auto_model"], seed["claude_auto_custom"],
+                seed["claude_subagent_model"], seed["claude_subagent_custom"],
+            )
+        )
+        adv_sec = CollapsibleSection(
+            body, y, width, "高级选项",
+            summary=f"{adv_count} 项已覆盖" if adv_count else "默认",
+            summary_tone="info" if adv_count else "default",
+            expanded=bool(self._ui.claude_advanced_expanded),
+            section_key="hookup:claude:advanced",
+            state_store=getattr(self._ui, "_section_expanded_state", None),
+            page="claude", ctrl=self._ui.settings_ctrl,
+            on_toggle=lambda exp: setattr(self._ui, "claude_advanced_expanded", exp),
+        )
+        self._ui.claude_advanced_section = adv_sec
+        self._ui.claude_advanced_button = adv_sec.header_button
+        self._ui.claude_advanced_body = adv_sec.body_view
+        cw = adv_sec.content_width
         bottom, self._ui.auto_popup = self._build_model_rows(
-            advanced, T.GUTTER, field_width, "auto_model", "Auto mode 分类模型",
+            adv_sec.body_view, T.ROW_GAP, cw, "auto_model", "Auto mode 分类模型",
             "Auto mode 自定义模型 ID（填写后优先）", seed["claude_auto_model"],
             seed["claude_auto_custom"], AUTO_MODEL_PLACEHOLDER)
         bottom += stretch_label(
-            advanced, "分类模型用于判断工具调用是否安全。选择轻量模型可减少判断超时。",
-            bottom, field_width, role="detail", color=SECONDARY) + T.ROW_GAP
+            adv_sec.body_view, "分类模型用于判断工具调用是否安全。选择轻量模型可减少判断超时。",
+            bottom, cw, role="detail", color=SECONDARY) + T.ROW_GAP
         bottom, self._ui.subagent_popup = self._build_model_rows(
-            advanced, bottom, field_width, "subagent_model", "Subagent 模型",
+            adv_sec.body_view, bottom, cw, "subagent_model", "Subagent 模型",
             "Subagent 自定义模型 ID（填写后优先）", seed["claude_subagent_model"],
             seed["claude_subagent_custom"], SUBAGENT_MODEL_PLACEHOLDER)
-        # end_group includes the following section gap. This is the last group.
-        end = end_group(advanced, 0, bottom, width) - T.GROUP_GAP
-        advanced.setFrameSize_(F.NSMakeSize(width, end))
+        bottom, self._ui.fields["model"], self._ui.field_wells["model"] = form_row(
+            adv_sec.body_view, "自定义模型 ID（填写后优先）", seed["claude_custom"], False, bottom, cw)
+        if hasattr(self._ui.fields["model"], "setFont_"):
+            self._ui.fields["model"].setFont_(T.mono_font(12.0))
+        bottom += T.ROW_GAP
+        bottom, self._ui.fields["claude_region"], self._ui.field_wells["claude_region"] = form_row(
+            adv_sec.body_view, "地域覆盖（Region）", region, False, bottom, cw)
+        bottom += T.ROW_GAP
+        self._ui.claude_proxy_btn = button(
+            adv_sec.body_view, "通过本地计量代理路由", T.PAGE_INSET, bottom, 168,
+            self._ui.actions, "use-metered-proxy-claude", bezel="recessed", height=24,
+        )
+        self._ui.claude_proxy_btn.setFont_(T.sized_font(11.5, "medium"))
+        self._ui.claude_proxy_account_popup = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            rect(T.PAGE_INSET + 176, bottom, max(120, cw - 176), 24), False,
+        )
+        self._ui.claude_proxy_account_popup.setFont_(T.sized_font(11.5, "regular"))
+        self._ui.claude_proxy_account_popup.setHidden_(True)
+        adv_sec.body_view.addSubview_(self._ui.claude_proxy_account_popup)
+        bottom += 28 + T.ROW_GAP
+        settings_path, _ = self.resolve_claude_paths()
+        bottom += stretch_label(
+            adv_sec.body_view, f"目标路径：{settings_path}", bottom, cw, role="caption", color=SECONDARY,
+        ) + T.ROW_GAP
+        self._ui._claude_adv_base_key_views = [
+            self._ui.auto_popup, self._ui.fields["auto_model"],
+            self._ui.subagent_popup, self._ui.fields["subagent_model"],
+            self._ui.fields["model"], self._ui.fields["claude_region"],
+        ]
+        adv_sec.key_views = list(self._ui._claude_adv_base_key_views)
+        end_y = adv_sec.finish_body(bottom)
+        register_section(
+            body, adv_sec, ui=self._ui,
+            fields=("auto_model", "subagent_model", "model", "claude_region"),
+        )
+        return end_y
 
     def _build_claude_page(self, provider, current):
         body, width, field_width = self._ui.settings_ctrl.settings_document("claude")
+        field_secs = getattr(self._ui, "_field_sections", None)
         for stale in (
             "claude_region", "base_url", "api_key", "model", "auto_model", "subagent_model",
             "codex_region", "codex_base_url", "codex_api_key", "codex_env_key", "codex_model",
@@ -398,6 +396,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         ):
             self._ui.fields.pop(stale, None)
             self._ui.field_wells.pop(stale, None)
+            if isinstance(field_secs, dict):
+                field_secs.pop(stale, None)
         if getattr(self._ui, "claude_feedback", None) is not None:
             self._ui.claude_feedback.setStringValue_("")
         target = getattr(self._ui, "hookup_target", "claude")
@@ -441,43 +441,31 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 seed["claude_base_url"] = spec.default_claude_base_url("", plan_type)
         self._ui._claude_options = self._effective_claude_options(provider, base_url=seed["claude_base_url"])
         y, connection_views = self._build_claude_connection(
-            body, width, field_width, provider, spec, region, seed["claude_base_url"], top_y=48)
-        conn_views_set = set(body.subviews())
+            body, width, field_width, provider, spec, seed["claude_base_url"], top_y=48)
         y = self._build_main_model(body, y, width, field_width, provider, seed)
-        self._build_claude_advanced(body, y, width, field_width, seed)
-        self._ui._claude_post_conn_views = [v for v in body.subviews() if v not in conn_views_set]
-        self._ui._claude_tail_key_views = [
-            self._ui.model_popup, self._ui.fields["model"],
-            self._ui.model_refresh_button, self._ui.claude_advanced_button,
+        self._build_claude_advanced(body, y, width, field_width, seed, region)
+        body._bottom_pad = T.GROUP_GAP + 12
+        relayout_sections(body)
+        self._ui.settings_key_order["claude"] = [
+            switcher, *connection_views,
+            self._ui.model_popup, self._ui.model_refresh_button, self._ui.claude_advanced_button,
         ]
-        self._ui.settings_key_order["claude"] = [switcher, *connection_views, *self._ui._claude_tail_key_views]
+        self._refresh_claude_proxy_button()
         self._ui.claude_feedback.setStringValue_("")
-        self._layout_claude_advanced()
 
     def _layout_claude_advanced(self):
-        expanded = self._ui.claude_advanced_expanded
-        advanced_button = self._ui.claude_advanced_button
-        advanced = self._ui.claude_advanced_body
-        advanced_button.setState_(A.NSControlStateValueOn if expanded else A.NSControlStateValueOff)
-        advanced_button.setImage_(disclosure_image(expanded))
-        advanced_button.setAccessibilityExpanded_(expanded)
-        advanced_button.setAccessibilityLabel_("收起高级选项" if expanded else "展开高级选项")
-        advanced.setHidden_(not expanded)
-        body = advanced.superview()
-        bottom = F.NSMaxY((advanced if expanded else advanced_button).frame())
-        body.setFrameSize_(F.NSMakeSize(body.frame().size.width, bottom + T.GROUP_GAP))
+        adv_sec = getattr(self._ui, "claude_advanced_section", None)
+        if adv_sec is not None:
+            adv_sec.set_expanded(bool(self._ui.claude_advanced_expanded), animate=False)
+            relayout_sections(adv_sec.parent)
 
     def toggle_claude_advanced(self):
         self._ui.settings.makeFirstResponder_(self._ui.claude_advanced_button)
-        self._ui.claude_advanced_expanded = not self._ui.claude_advanced_expanded
-        self._layout_claude_advanced()
-        self._ui.settings_ctrl.update_settings_key_order()
-        if self._ui.claude_advanced_expanded:
-            self._ui.settings_ctrl.reveal_setting(self._ui.auto_popup)
-            if self._ui.settings is not None and self._ui.settings.isVisible():
-                M.animate_entrance(M.ensure_layer(self._ui.claude_advanced_body), dy=-6.0,
-                                   fade=True, duration=M.DUR_STANDARD,
-                                   key="motion.claude-advanced")
+        adv_sec = getattr(self._ui, "claude_advanced_section", None)
+        if adv_sec is not None:
+            adv_sec.toggle()
+            if adv_sec.expanded:
+                self._ui.settings_ctrl.reveal_setting(self._ui.auto_popup)
         self._ui.settings_ctrl.refresh_field_focus()
 
     def _layout_claude_feedback(self, width):

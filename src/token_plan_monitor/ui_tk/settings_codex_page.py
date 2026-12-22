@@ -38,15 +38,7 @@ def build_codex_section(dialog: Any, provider: str) -> None:
     panel = dialog._panel("claude", "Codex CLI 服务商", subtitle="支持官方兼容端点与国内编码套餐（不含 Gemini）")
     dialog._provider_selector(panel, dialog.codex_provider_var, "codex", providers=CODEX_PROVIDERS)
     region = dialog.settings.region if provider == dialog.settings.provider else spec.default_region
-    dialog._entry(
-        panel,
-        "codex_region",
-        "地域",
-        dialog.codex_regions.get(provider, region),
-        2,
-        style="Mono.TEntry",
-        hint="Region，例如 cn-beijing",
-    )
+    region_val = dialog.codex_regions.get(provider, region)
     seed = app.codex_ctrl.codex_seed(provider)
     if provider == "volcengine" and not seed["codex_base_url"]:
         multi = getattr(app, "_multi_state", None)
@@ -58,11 +50,12 @@ def build_codex_section(dialog: Any, provider: str) -> None:
         if volc_state is not None:
             seed["codex_base_url"] = spec.default_codex_base_url(region, volc_state.snapshot.plan_type)
     elif not seed["codex_base_url"]:
-        seed["codex_base_url"] = spec.default_codex_base_url(dialog.codex_regions.get(provider, region))
+        seed["codex_base_url"] = spec.default_codex_base_url(region_val)
     dialog.codex_panel = CodexPanel(
         dialog,
         dialog._panel("claude", "Codex CLI 接入", subtitle="写入 config.toml，不修改 ~/.codex/auth.json"),
         seed,
+        region=region_val,
     )
 
 

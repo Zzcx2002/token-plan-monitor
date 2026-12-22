@@ -90,6 +90,7 @@ files = [
     "src/token_plan_monitor/ui_tk/settings_agents_page.py",
     "src/token_plan_monitor/ui_tk/settings_claude_page.py",
     "src/token_plan_monitor/ui_tk/settings_codex_page.py",
+    "src/token_plan_monitor/ui_tk/tk_collapsible.py",
     "src/token_plan_monitor/ui_tk/tk_icons.py",
     "src/token_plan_monitor/ui_tk/tk_select_popover.py",
     "src/token_plan_monitor/ui_tk/tk_select_render.py",

@@ -17,6 +17,7 @@ from ..providers import CODEX_PROVIDERS, get_provider
 from . import theme as T
 from .codex_catalog import _CODEX_PLAN_PRESETS as _PLAN_PRESETS
 from .codex_catalog import CodexCatalogMixin
+from .collapsible import CollapsibleSection, register_section
 from .controller_base import UiController, resolve_running_proxy_token
 from .settings_cache import cached_cred_get, cached_cred_set
 from .widgets import (
@@ -163,28 +164,11 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         self._ui._codex_options = options
 
         card_start = group_title(body, "Codex CLI 接入（不含 Gemini）", y, field_width)
-        row_top = card_start + T.CARD_PAD
-        region_width = 132
+        y = card_start + T.CARD_PAD
         y, self._ui.codex_provider_popup = self._ui.settings_ctrl.settings_provider_popup(
-            body,
-            field_width - region_width - T.GUTTER,
-            provider,
-            "服务商",
-            "codex-provider",
-            row_top,
-            providers=CODEX_PROVIDERS,
+            body, field_width, provider, "服务商", "codex-provider", y, providers=CODEX_PROVIDERS,
         )
-        region_bottom, self._ui.fields["codex_region"], self._ui.field_wells["codex_region"] = form_row(
-            body,
-            "地域",
-            region,
-            False,
-            row_top,
-            region_width,
-            x=width - T.PAGE_INSET - region_width,
-            autoresize=A.NSViewMinXMargin,
-        )
-        y = max(y, region_bottom) + T.ROW_GAP
+        y += T.ROW_GAP
 
         presets = _PLAN_PRESETS.get(provider)
         if presets:
@@ -204,73 +188,6 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             y += T.ROW_GAP
         else:
             self._ui.codex_plan_popup = None
-
-        y, self._ui.fields["codex_base_url"], self._ui.field_wells["codex_base_url"] = form_row(
-            body, "OpenAI / Responses Base URL", seed["codex_base_url"], False, y, field_width,
-        )
-        if hasattr(self._ui.fields["codex_base_url"], "setFont_"):
-            self._ui.fields["codex_base_url"].setFont_(T.mono_font(12.0))
-        y += T.ROW_GAP
-
-        wire_idx = _WIRE_APIS.index(seed["codex_wire_api"]) if seed["codex_wire_api"] in _WIRE_APIS else 0
-        y, self._ui.codex_wire_popup = popup_kv_row(
-            body, "Wire API 协议", y, field_width, list(_WIRE_APIS), wire_idx, popup_width=140,
-        )
-        y += T.ROW_GAP
-
-        eff_idx = _EFFORTS.index(seed["codex_reasoning_effort"]) if seed["codex_reasoning_effort"] in _EFFORTS else 0
-        y, self._ui.codex_effort_popup = popup_kv_row(
-            body, "推理强度（可选）", y, field_width, list(_EFFORT_LABELS), eff_idx, popup_width=140,
-        )
-        y += T.ROW_GAP
-
-        auth_seg = KeyboardSegments.alloc().initWithFrame_(F.NSMakeRect(T.PAGE_INSET, y, field_width, 26))
-        auth_seg.setSegmentCount_(2)
-        seg_w = round(field_width / 2)
-        auth_seg.setLabel_forSegment_("直写 Token (0o600)", 0)
-        auth_seg.setWidth_forSegment_(seg_w, 0)
-        auth_seg.setLabel_forSegment_("环境变量 env_key", 1)
-        auth_seg.setWidth_forSegment_(field_width - seg_w, 1)
-        auth_seg.setSelectedSegment_(1 if seed["codex_auth_style"] == "env_key" else 0)
-        auth_seg.setTarget_(self._ui.actions)
-        auth_seg.setAction_("menuAction:")
-        auth_seg.setIdentifier_("codex-auth-style")
-        _stretch(auth_seg)
-        body.addSubview_(auth_seg)
-        self._ui.codex_auth_segments = auth_seg
-        y += 32
-
-        has_key = bool(self.stored_codex_inference_key(provider))
-        key_title = "推理 API Key（已保存，留空保持不变）" if has_key else f"推理 API Key（必填{spec.inference_key_hint}）"
-        y, self._ui.fields["codex_api_key"], self._ui.field_wells["codex_api_key"] = form_row(
-            body, key_title, "", True, y, field_width,
-        )
-        if hasattr(self._ui.fields["codex_api_key"], "setFont_"):
-            self._ui.fields["codex_api_key"].setFont_(T.mono_font(12.0))
-        self._ui.codex_api_key_label = next(
-            (
-                v for v in reversed(list(body.subviews()))
-                if isinstance(v, A.NSTextField)
-                and v is not self._ui.fields["codex_api_key"]
-                and str(v.stringValue()) == key_title
-            ),
-            None,
-        )
-        y += T.ROW_GAP
-        y, self._ui.fields["codex_env_key"], self._ui.field_wells["codex_env_key"] = form_row(
-            body, "环境变量名（env_key）", seed["codex_env_key"], False, y, field_width,
-        )
-        if hasattr(self._ui.fields["codex_env_key"], "setFont_"):
-            self._ui.fields["codex_env_key"].setFont_(T.mono_font(12.0))
-        y += T.ROW_GAP
-
-        self._ui.codex_proxy_btn = button(
-            body, "通过本地计量代理路由", T.PAGE_INSET, y, 168, self._ui.actions, "use-metered-proxy-codex", bezel="recessed",
-        )
-        self._ui.codex_restore_btn = button(
-            body, "恢复 OpenAI 默认", T.PAGE_INSET + 178, y, 136, self._ui.actions, "restore-codex-default", bezel="recessed",
-        )
-        y += T.BUTTON_HEIGHT + T.ROW_GAP
 
         model_names = [o.id for o in options]
         model_labels = [format_model_option_label(o.id, o.label) for o in options]
@@ -293,50 +210,136 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         self._sync_codex_refresh_button(provider)
         y += T.BUTTON_HEIGHT + T.ROW_GAP
 
-        y, self._ui.fields["codex_model"], self._ui.field_wells["codex_model"] = form_row(
-            body, "自定义模型 ID（填写后优先）", seed["codex_custom"], False, y, field_width,
-        )
-        if hasattr(self._ui.fields["codex_model"], "setFont_"):
-            self._ui.fields["codex_model"].setFont_(T.mono_font(12.0))
-        y += T.ROW_GAP
         status_text, status_tone = ctrl.catalog_status_for(provider, base_url=seed["codex_base_url"])
         status_color = SECONDARY if status_tone == "neutral" else T.tone(status_tone)
         self._ui.codex_status_label = _stretch(
             text_label(body, status_text, T.PAGE_INSET, y, field_width, role="detail", color=status_color)
         )
-        self._ui.codex_status_label.setFrameSize_(F.NSMakeSize(field_width, 32))
+        self._ui.codex_status_label.setFrameSize_(F.NSMakeSize(field_width, 28))
         self._ui.codex_status_label.setMaximumNumberOfLines_(2)
         self._ui.codex_status_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         self._ui.codex_status_label.setToolTip_(status_text)
-        y += 34
-        _stretch(
-            text_label(body, "不修改 ~/.codex/auth.json", T.PAGE_INSET, y, field_width, role="detail", color=SECONDARY)
+        y += 30
+
+        y, self._ui.fields["codex_base_url"], self._ui.field_wells["codex_base_url"] = form_row(
+            body, "OpenAI / Responses Base URL", seed["codex_base_url"], False, y, field_width,
         )
-        y += 18
-        end = end_group(body, card_start, y, width)
+        if hasattr(self._ui.fields["codex_base_url"], "setFont_"):
+            self._ui.fields["codex_base_url"].setFont_(T.mono_font(12.0))
+        y += T.ROW_GAP
+
+        has_key = bool(self.stored_codex_inference_key(provider))
+        key_title = "推理 API Key（已保存，留空保持不变）" if has_key else f"推理 API Key（必填{spec.inference_key_hint}）"
+        y, self._ui.fields["codex_api_key"], self._ui.field_wells["codex_api_key"] = form_row(
+            body, key_title, "", True, y, field_width,
+        )
+        if hasattr(self._ui.fields["codex_api_key"], "setFont_"):
+            self._ui.fields["codex_api_key"].setFont_(T.mono_font(12.0))
+        self._ui.codex_api_key_label = next(
+            (
+                v for v in reversed(list(body.subviews()))
+                if isinstance(v, A.NSTextField)
+                and v is not self._ui.fields["codex_api_key"]
+                and str(v.stringValue()) == key_title
+            ),
+            None,
+        )
+        y += T.ROW_GAP
+
+        self._ui.codex_restore_btn = button(
+            body, "恢复 OpenAI 默认", T.PAGE_INSET, y, 136, self._ui.actions, "restore-codex-default", bezel="recessed",
+        )
+        y += T.BUTTON_HEIGHT + T.ROW_GAP
+        y = end_group(body, card_start, y, width)
+
+        adv_tags: list[str] = []
+        if seed["codex_custom"]:
+            adv_tags.append("自定义模型")
+        if seed["codex_wire_api"] and seed["codex_wire_api"] != "responses":
+            adv_tags.append(seed["codex_wire_api"])
+        if seed["codex_reasoning_effort"]:
+            adv_tags.append(seed["codex_reasoning_effort"])
+        if seed["codex_auth_style"] == "env_key":
+            adv_tags.append("env_key")
+        adv_sec = CollapsibleSection(
+            body, y, width, "高级选项",
+            summary=" · ".join(adv_tags) if adv_tags else "默认",
+            summary_tone="info" if adv_tags else "default",
+            section_key="hookup:codex:advanced",
+            state_store=getattr(self._ui, "_section_expanded_state", None),
+            page="claude", ctrl=self._ui.settings_ctrl,
+        )
+        ab, cw, ay = adv_sec.body_view, adv_sec.content_width, T.ROW_GAP
+        ay, self._ui.fields["codex_model"], self._ui.field_wells["codex_model"] = form_row(
+            ab, "自定义模型 ID（填写后优先）", seed["codex_custom"], False, ay, cw,
+        )
+        if hasattr(self._ui.fields["codex_model"], "setFont_"):
+            self._ui.fields["codex_model"].setFont_(T.mono_font(12.0))
+        ay += T.ROW_GAP
+        ay, self._ui.fields["codex_region"], self._ui.field_wells["codex_region"] = form_row(
+            ab, "地域覆盖（Region）", region, False, ay, cw,
+        )
+        ay += T.ROW_GAP
+        wire_idx = _WIRE_APIS.index(seed["codex_wire_api"]) if seed["codex_wire_api"] in _WIRE_APIS else 0
+        ay, self._ui.codex_wire_popup = popup_kv_row(
+            ab, "Wire API 协议", ay, cw, list(_WIRE_APIS), wire_idx, popup_width=140,
+        )
+        ay += T.ROW_GAP
+        eff_idx = _EFFORTS.index(seed["codex_reasoning_effort"]) if seed["codex_reasoning_effort"] in _EFFORTS else 0
+        ay, self._ui.codex_effort_popup = popup_kv_row(
+            ab, "推理强度（可选）", ay, cw, list(_EFFORT_LABELS), eff_idx, popup_width=140,
+        )
+        ay += T.ROW_GAP
+        auth_seg = KeyboardSegments.alloc().initWithFrame_(F.NSMakeRect(T.PAGE_INSET, ay, cw, 26))
+        auth_seg.setSegmentCount_(2)
+        seg_w = round(cw / 2)
+        auth_seg.setLabel_forSegment_("直写 Token (0o600)", 0)
+        auth_seg.setWidth_forSegment_(seg_w, 0)
+        auth_seg.setLabel_forSegment_("环境变量 env_key", 1)
+        auth_seg.setWidth_forSegment_(cw - seg_w, 1)
+        auth_seg.setSelectedSegment_(1 if seed["codex_auth_style"] == "env_key" else 0)
+        auth_seg.setTarget_(self._ui.actions)
+        auth_seg.setAction_("menuAction:")
+        auth_seg.setIdentifier_("codex-auth-style")
+        _stretch(auth_seg)
+        ab.addSubview_(auth_seg)
+        self._ui.codex_auth_segments = auth_seg
+        ay += 32
+        ay, self._ui.fields["codex_env_key"], self._ui.field_wells["codex_env_key"] = form_row(
+            ab, "环境变量名（env_key）", seed["codex_env_key"], False, ay, cw,
+        )
+        if hasattr(self._ui.fields["codex_env_key"], "setFont_"):
+            self._ui.fields["codex_env_key"].setFont_(T.mono_font(12.0))
+        ay += T.ROW_GAP
+        self._ui.codex_proxy_btn = button(
+            ab, "通过本地计量代理路由", T.PAGE_INSET, ay, 168, self._ui.actions, "use-metered-proxy-codex", bezel="recessed",
+        )
+        ay += T.BUTTON_HEIGHT + T.ROW_GAP
+        _stretch(text_label(ab, f"目标路径：{ctrl.resolve_codex_path()}（不修改 ~/.codex/auth.json）", T.PAGE_INSET, ay, cw, role="caption", color=SECONDARY))
+        ay += 20
+        adv_sec.key_views = [
+            self._ui.fields["codex_model"], self._ui.fields["codex_region"],
+            self._ui.codex_wire_popup, self._ui.codex_effort_popup,
+            self._ui.codex_auth_segments, self._ui.fields["codex_env_key"], self._ui.codex_proxy_btn,
+        ]
+        end = adv_sec.finish_body(ay) + T.GROUP_GAP
+        register_section(body, adv_sec, ui=self._ui, fields=("codex_model", "codex_region", "codex_env_key"))
+        self._ui.codex_advanced_section = adv_sec
         body.setFrameSize_(F.NSMakeSize(width, end))
         key_order = []
         switcher = getattr(self._ui, "hookup_target_segments", None)
         if switcher is not None:
             key_order.append(switcher)
-        key_order.extend([
-            self._ui.codex_provider_popup,
-            self._ui.fields["codex_region"],
-        ])
+        key_order.append(self._ui.codex_provider_popup)
         if self._ui.codex_plan_popup is not None:
             key_order.append(self._ui.codex_plan_popup)
         key_order.extend([
-            self._ui.fields["codex_base_url"],
-            self._ui.codex_wire_popup,
-            self._ui.codex_effort_popup,
-            self._ui.codex_auth_segments,
-            self._ui.fields["codex_api_key"],
-            self._ui.fields["codex_env_key"],
-            self._ui.codex_proxy_btn,
-            self._ui.codex_restore_btn,
             self._ui.codex_model_popup,
             self._ui.codex_refresh_btn,
-            self._ui.fields["codex_model"],
+            self._ui.fields["codex_base_url"],
+            self._ui.fields["codex_api_key"],
+            self._ui.codex_restore_btn,
+            adv_sec.header_button,
         ])
         self._ui.settings_key_order["claude"] = key_order
         self.sync_codex_auth_style()

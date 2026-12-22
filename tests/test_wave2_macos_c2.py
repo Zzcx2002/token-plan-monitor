@@ -124,15 +124,15 @@ def test_agent_settings_checkbox_spacing_and_end_group():
     tree = _parse("agent_settings.py")
     fn = _find_func(tree, "_build_agents_page")
     fn_src = ast.get_source_segment(src, fn) or ""
-    # All 4 end_group calls in _build_agents_page must include + T.ROW_GAP
+    # All L1 end_group calls in _build_agents_page must include + T.ROW_GAP
     end_group_calls = [
         line.strip()
         for line in fn_src.splitlines()
         if "end_group(" in line
     ]
-    assert len(end_group_calls) == 4
+    assert len(end_group_calls) == 3
     assert all("y + T.ROW_GAP" in call for call in end_group_calls)
-    # Stacked checkboxes have y += T.ROW_GAP between them
+    # Stacked checkboxes have y += T.ROW_GAP (or ny += T.ROW_GAP) between them
     assert fn_src.count("y += T.ROW_GAP") >= 8
 
 

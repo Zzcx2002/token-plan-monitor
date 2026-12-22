@@ -68,11 +68,25 @@ def fit_settings_window(dialog: Any) -> None:
     window._geometry.fit((width, height + fixed))
 
 
+def _expand_enclosing_sections(dialog: Any, field: str, widget: tk.Misc) -> None:
+    sections = getattr(dialog, "_field_sections", None)
+    if isinstance(sections, dict) and field in sections:
+        sec = sections[field]
+        if sec is not None and hasattr(sec, "expand"):
+            sec.expand()
+    cur: Any = getattr(widget, "master", None)
+    while cur is not None:
+        if hasattr(cur, "expand") and hasattr(cur, "expanded") and hasattr(cur, "body"):
+            cur.expand()
+        cur = getattr(cur, "master", None)
+
+
 def show_settings_validation_error(dialog: Any, message: str, field: str | None = None) -> None:
     if field is None or field not in dialog.entries:
         dialog.show_form_message(message)
     else:
         widget = dialog.entries[field]
+        _expand_enclosing_sections(dialog, field, widget)
         widget.state(["invalid"])
         label = dialog.errors[field]
         label.configure(text=message)
