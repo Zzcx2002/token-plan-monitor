@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import gc
 import inspect
 import json
 import sys
@@ -15,10 +16,11 @@ import pytest
 from token_plan_monitor.agent.activity import AGENT_CATALOG
 from token_plan_monitor.core.agent_discovery_probe import AgentProbeStatus
 from token_plan_monitor.core.appearance import DARK, LIGHT
+from token_plan_monitor.core.brand_icons import agent_brand_icon
 from token_plan_monitor.core.models import Credentials, Settings
 from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk import popup_dpi, tk_icons
 from token_plan_monitor.ui_tk import settings_agents_page as agents_page
-from token_plan_monitor.ui_tk import tk_icons
 from token_plan_monitor.ui_tk.tk_collapsible import CollapsibleSection
 from token_plan_monitor.ui_tk.ui import MonitorUI
 
@@ -262,23 +264,126 @@ def test_badge_font_uses_pixel_scaled_role_font_and_tracks_dpi(
 ) -> None:
     app = _make_app(tmp_path, monkeypatch, tk_root, scale=1.0)
     try:
-        dlg = _open_standalone_agents_dialog(app)
+        # Open embedded Agents page inside popup so apply_popup_dpi_change rescales it live
+        app._create_popup()
+        app.open_settings("agents")
+        dlg = app._settings_dialog
+        assert dlg is not None and dlg._embedded is True
+        assert app.theme.name == "light"
+        tk_root.update()
+
         sizes_1x: set[int] = set()
-        for _agent_id, (_dot_lbl, badge_lbl) in dlg._agent_probe_widgets.items():
+        dot_widths_1x: set[int] = set()
+        for _agent_id, (dot_lbl, badge_lbl) in dlg._agent_probe_widgets.items():
             f = _resolve_label_font(badge_lbl)
             sz = int(f.cget("size"))
             assert sz < 0, f"Badge font size must be negative pixel size, got {sz}"
             sizes_1x.add(sz)
+            dot_widths_1x.add(dot_lbl._dot_photo.width())
         assert sizes_1x == {-11}
+        assert dot_widths_1x == {6}
+        assert dlg._agent_brand_photos
+        assert all(p.width() == 16 for p in dlg._agent_brand_photos)
 
-        # Rescaling app._popup_scale to 1.5 and retheming updates badge font size proportionally
-        app._popup_scale = 1.5
-        app.theme_ctrl._set_theme("dark")
-        dlg.window.update()
-        sample_badge = next(iter(dlg._agent_probe_widgets.values()))[1]
-        sz_15x = int(_resolve_label_font(sample_badge).cget("size"))
-        assert sz_15x < -11
-        assert sz_15x == -16
+        # Live DPI change via apply_popup_dpi_change WITHOUT switching theme
+        theme_calls: list[str] = []
+        orig_set_theme = app.theme_ctrl._set_theme
+
+        def _spy_set_theme(mode: str, *, persist: bool = False) -> None:
+            theme_calls.append(mode)
+            orig_set_theme(mode, persist=persist)
+
+        monkeypatch.setattr(app.theme_ctrl, "_set_theme", _spy_set_theme)
+
+        popup_dpi.apply_popup_dpi_change(app, 144)  # 150% DPI -> scale 1.5
+        tk_root.update()
+
+        assert theme_calls == [], "DPI rescale must not require a theme switch"
+        assert app.theme.name == "light"
+
+        sample_dot, sample_badge = next(iter(dlg._agent_probe_widgets.values()))
+        assert int(_resolve_label_font(sample_badge).cget("size")) == -16
+        assert sample_dot._dot_photo.width() == 9
+        assert sample_dot._dot_photo.height() == 9
+        assert dlg._agent_brand_photos
+        assert all(p.width() == 24 and p.height() == 24 for p in dlg._agent_brand_photos)
+    finally:
+        app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 5. Destroy cleanup releases dot/brand refs and Tcl PhotoImages without leaks
+# ---------------------------------------------------------------------------
+
+
+def test_destroy_clears_probe_dot_and_brand_photo_refs_without_tcl_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk
+) -> None:
+    app = _make_app(tmp_path, monkeypatch, tk_root, scale=1.0)
+    try:
+        dlg = _open_standalone_agents_dialog(app)
+        dot_cache = dlg._agent_dot_photos
+        probe_widgets = dlg._agent_probe_widgets
+        brand_widgets = dlg._agent_brand_widgets
+        assert len(dot_cache) >= 1
+        assert len(probe_widgets) == len(AGENT_CATALOG)
+        assert len(brand_widgets) >= 2
+
+        captured_dots = [dot_lbl for dot_lbl, _badge in probe_widgets.values()]
+        dot_tcl_names = {str(photo) for photo in dot_cache.values()}
+        assert dot_tcl_names.issubset(set(tk_root.tk.call("image", "names")))
+
+        # Destroying only grid_frame must clear surviving sibling dot labels (e.g. L2) cleanly
+        grid_frame = next(iter(probe_widgets.values()))[0].master.master
+        grid_frame.destroy()
+        tk_root.update()
+        gc.collect()
+
+        assert dot_cache == {}
+        assert probe_widgets == {}
+        assert brand_widgets == []
+        assert dlg._agent_brand_photos == []
+        for dot_lbl in captured_dots:
+            assert not hasattr(dot_lbl, "_dot_photo")
+            if dot_lbl.winfo_exists():
+                assert str(dot_lbl.cget("image")) == ""
+
+        live_images = set(tk_root.tk.call("image", "names"))
+        assert dot_tcl_names.isdisjoint(live_images)
+    finally:
+        app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 6. brand_widgets records resolved agent_brand_icon(agent_id), not raw agent_id
+# ---------------------------------------------------------------------------
+
+
+def test_brand_widgets_record_resolved_agent_brand_icon_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk
+) -> None:
+    def _aliased_brand_icon(agent_id: str | None) -> str | None:
+        if agent_id == "claude_code":
+            return "claude"
+        return agent_brand_icon(agent_id)
+
+    monkeypatch.setattr(agents_page, "agent_brand_icon", _aliased_brand_icon)
+
+    app = _make_app(tmp_path, monkeypatch, tk_root, scale=1.0)
+    try:
+        dlg = _open_standalone_agents_dialog(app)
+        well_entries = [
+            icon_id for _w, icon_id, bg_key in dlg._agent_brand_widgets if bg_key == "well_inset"
+        ]
+        assert "claude" in well_entries
+        assert "claude_code" not in well_entries
+        assert agent_brand_icon("antigravity") in well_entries
+
+        card_entries = {
+            icon_id for _w, icon_id, bg_key in dlg._agent_brand_widgets if bg_key == "card"
+        }
+        assert "xiaomi_mimo" in card_entries and "mimo_code" not in card_entries
+        assert "qwen" in card_entries and "qwen_code" not in card_entries
     finally:
         app.shutdown()
 

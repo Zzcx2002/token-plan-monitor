@@ -129,27 +129,17 @@ def build_agents_page(dialog: Any) -> None:
         ("显示独立悬浮胶囊（有活跃 Agent 时浮现）", dialog._agent_island_var),
     ), start=1):
         ttk.Checkbutton(carriers, text=text, variable=var, style="Card.TCheckbutton").grid(
-            row=row_idx,
-            column=0,
-            sticky="w",
-            padx=0 if row_idx == 1 else (app.px(16), 0),
-            pady=(app.px(2), app.px(2)),
+            row=row_idx, column=0, sticky="w",
+            padx=0 if row_idx == 1 else (app.px(16), 0), pady=app.px(2),
         )
 
     dialog._agent_notify_complete_var = tk.BooleanVar(dialog.window, prefs.notify_on_complete)
-    dialog._agent_notify_subagent_complete_var = tk.BooleanVar(
-        dialog.window, prefs.notify_on_subagent_complete
-    )
+    dialog._agent_notify_subagent_complete_var = tk.BooleanVar(dialog.window, prefs.notify_on_subagent_complete)
     dialog._agent_notify_approval_var = tk.BooleanVar(dialog.window, prefs.notify_on_approval)
-    notif_count = sum(
-        bool(v)
-        for v in (
-            prefs.notify_on_complete,
-            prefs.notify_on_subagent_complete,
-            prefs.notify_on_approval,
-            prefs.island_show_idle,
-        )
-    )
+    notif_count = sum(map(bool, (
+        prefs.notify_on_complete, prefs.notify_on_subagent_complete,
+        prefs.notify_on_approval, prefs.island_show_idle,
+    )))
     notif_summary = f"{notif_count} 项已开启 · 冷却 {prefs.notify_cooldown_seconds}s" if notif_count else "已关闭"
     notif_sec = CollapsibleSection(
         carriers, app.colors, app.font_family, "任务通知与载体进阶",
@@ -170,9 +160,7 @@ def build_agents_page(dialog: Any) -> None:
     HairlineSeam(notif_sec.body, app.colors).grid(row=4, column=0, sticky="ew", pady=(app.px(6), app.px(4)))
     dialog._entry(
         notif_sec.body, "agent_cooldown", "同类通知冷却时间",
-        str(prefs.notify_cooldown_seconds), 5,
-        style="Mono.TEntry",
-        hint="秒，5–600",
+        str(prefs.notify_cooldown_seconds), 5, style="Mono.TEntry", hint="秒，5–600",
     )
     notif_sec.register_fields(dialog, "agent_cooldown")
     dialog.agents_notif_section = notif_sec
@@ -189,6 +177,7 @@ def build_agents_page(dialog: Any) -> None:
     dot_photo_cache: dict[tuple[int, str, str], Any] = {}
     dialog._agent_dot_photos = dot_photo_cache
     brand_widgets: list[tuple[Any, str, str]] = []
+    dialog._agent_brand_widgets = brand_widgets
     probe_widgets: dict[str, tuple[tk.Label, tk.Label]] = {}
     dialog._agent_probe_widgets = probe_widgets
     is_dark = is_dark_colors(app.colors)
@@ -212,8 +201,22 @@ def build_agents_page(dialog: Any) -> None:
         return photo
 
     def _clear_dot_cache(event: Any) -> None:
-        if getattr(event, "widget", None) is grid_frame:
-            dot_photo_cache.clear()
+        if getattr(event, "widget", None) is not grid_frame:
+            return
+        for dot_lbl, _badge_lbl in list(probe_widgets.values()):
+            with suppress(tk.TclError):
+                if dot_lbl.winfo_exists():
+                    dot_lbl.configure(image="")
+            with suppress(AttributeError):
+                delattr(dot_lbl, "_dot_photo")
+        for widget, _icon_id, _bg_key in list(brand_widgets):
+            with suppress(tk.TclError):
+                if widget.winfo_exists():
+                    widget.configure(image="")
+        dot_photo_cache.clear()
+        probe_widgets.clear()
+        brand_widgets.clear()
+        dialog._agent_brand_photos = []
 
     with suppress(tk.TclError):
         grid_frame.bind("<Destroy>", _clear_dot_cache, add=True)
@@ -364,19 +367,16 @@ def build_agents_page(dialog: Any) -> None:
         hdr.columnconfigure(0, weight=0)
         hdr.columnconfigure(1, weight=1)
         hdr.columnconfigure(2, weight=0)
-        icon = make_brand_icon_label(
-            hdr, agent_brand_icon(agent_id), icon_sz, colors=app.colors, bg_key="well_inset",
-        )
-        if icon is not None:
+        icon_id = agent_brand_icon(agent_id)
+        icon = make_brand_icon_label(hdr, icon_id, icon_sz, colors=app.colors, bg_key="well_inset")
+        if icon is not None and icon_id is not None:
             icon[0].grid(row=0, column=0, sticky="w", padx=(0, app.px(6)))
             dialog._agent_brand_photos.append(icon[1])
-            brand_widgets.append((icon[0], agent_id, "well_inset"))
+            brand_widgets.append((icon[0], icon_id, "well_inset"))
         ttk.Label(hdr, text=title, style="WellSubhead.TLabel").grid(row=0, column=1, sticky="w")
         pill = StatusPill(hdr, app.colors, app.font_family, bg_key="well_inset")
         pill.grid(row=0, column=2, sticky="e", padx=(app.px(8), 0))
-        status_lbl = ttk.Label(
-            well.content, text="", style="WellMono.TLabel", wraplength=app.px(400), justify="left",
-        )
+        status_lbl = ttk.Label(well.content, text="", style="WellMono.TLabel", wraplength=app.px(400), justify="left")
         status_lbl.pack(fill="x", anchor="w", pady=(app.px(6), 0))
         action_row = ttk.Frame(hooks, style="Card.TFrame")
         action_row.grid(row=well_row + 1, column=0, sticky="ew")
@@ -385,24 +385,14 @@ def build_agents_page(dialog: Any) -> None:
         reflow = _bind_responsive_hook_row(action_row, inst_btn, rem_btn, gap=app.px(8), vgap=app.px(6))
         return pill, status_lbl, inst_btn, rem_btn, reflow
 
-    (
-        dialog._agent_hook_pill,
-        dialog._agent_hook_status,
-        dialog._agent_install_hook_btn,
-        dialog._agent_remove_hook_btn,
-        claude_reflow,
-    ) = _build_hook_block(
+    (dialog._agent_hook_pill, dialog._agent_hook_status, dialog._agent_install_hook_btn,
+     dialog._agent_remove_hook_btn, claude_reflow) = _build_hook_block(
         1, "claude_code", "Claude Code", "移除 Hook",
         lambda: install_claude_hook(dialog), lambda: remove_claude_hook(dialog),
     )
     HairlineSeam(hooks, app.colors).grid(row=3, column=0, sticky="ew", pady=(app.px(10), app.px(10)))
-    (
-        dialog.agy_hook_pill,
-        dialog.agy_hook_status,
-        dialog.agy_install_hook_btn,
-        dialog.agy_remove_hook_btn,
-        agy_reflow,
-    ) = _build_hook_block(
+    (dialog.agy_hook_pill, dialog.agy_hook_status, dialog.agy_install_hook_btn,
+     dialog.agy_remove_hook_btn, agy_reflow) = _build_hook_block(
         4, "antigravity", "Antigravity", "移除 Antigravity Hook",
         lambda: install_antigravity_hook(dialog), lambda: remove_antigravity_hook(dialog),
     )
@@ -415,28 +405,31 @@ def build_agents_page(dialog: Any) -> None:
         justify="left",
     ).grid(row=6, column=0, sticky="ew", pady=(app.px(8), 0))
 
+    def _scaled_px(value: int, scale: float | None = None) -> int:
+        return round(value * float(scale)) if isinstance(scale, (int, float)) and scale > 0 else app.px(value)
+
     def _apply_probe_visuals(
         colors: Mapping[str, str],
         probes: Mapping[str, AgentProbeStatus],
+        *,
+        scale: float | None = None,
     ) -> None:
-        cur_dot_sz = max(6, app.px(6))
+        s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else _resolve_scale(app, grid_frame)
+        cur_dot_sz = max(6, _scaled_px(6, scale))
         next_card_bg, next_ok_dot, next_muted_dot, next_pill_bg, next_ok_fg, next_muted_fg = _probe_palette(colors)
-        next_badge_font = role_font(
-            grid_frame, make_font_bundle(app, grid_frame), "micro", _resolve_scale(app, grid_frame)
-        )
+        next_badge_font = role_font(grid_frame, make_font_bundle(app, grid_frame), "micro", s_val)
+        badge_px, badge_py = _scaled_px(5, scale), _scaled_px(1, scale)
         for agent_id, (dot_lbl, badge_lbl) in probe_widgets.items():
             status = probes.get(agent_id, AgentProbeStatus(False, "进程", "未发现"))
             if dot_lbl.winfo_exists():
-                dot_color = next_ok_dot if status.detected else next_muted_dot
-                photo = _get_dot_photo(cur_dot_sz, dot_color, next_card_bg)
+                photo = _get_dot_photo(cur_dot_sz, next_ok_dot if status.detected else next_muted_dot, next_card_bg)
                 dot_lbl.configure(image=photo, bg=next_card_bg)
                 dot_lbl._dot_photo = photo  # type: ignore[attr-defined]
             if badge_lbl.winfo_exists():
                 badge_lbl.configure(
-                    text=status.badge,
-                    bg=next_pill_bg,
+                    text=status.badge, bg=next_pill_bg,
                     fg=next_ok_fg if status.detected else next_muted_fg,
-                    font=next_badge_font,
+                    font=next_badge_font, padx=badge_px, pady=badge_py,
                 )
 
     active_colors: Mapping[str, str] = app.colors
@@ -450,17 +443,18 @@ def build_agents_page(dialog: Any) -> None:
             _apply_probe_visuals(active_colors, next_probes)
         return next_probes
 
-    def _retheme_agent_icons(colors: Mapping[str, str]) -> None:
+    def _retheme_agent_icons(colors: Mapping[str, str], *, scale: float | None = None) -> None:
         nonlocal active_colors
         active_colors = colors
         dark_now = is_dark_colors(colors)
-        _apply_probe_visuals(colors, getattr(dialog, "_agent_probe_cache", probe_map))
+        cur_icon_sz = max(13, _scaled_px(16, scale))
+        _apply_probe_visuals(colors, getattr(dialog, "_agent_probe_cache", probe_map), scale=scale)
         next_photos: list[Any] = []
         for widget, icon_id, bg_key in brand_widgets:
             if not widget.winfo_exists():
                 continue
             bg = str(colors.get(bg_key) or colors.get("card") or colors.get("surface") or "#ffffff")
-            next_photo = cached_brand_photo(widget, icon_id, icon_sz, dark=dark_now, background=bg)
+            next_photo = cached_brand_photo(widget, icon_id, cur_icon_sz, dark=dark_now, background=bg)
             if next_photo is None:
                 continue
             next_photos.append(next_photo)
@@ -470,8 +464,18 @@ def build_agents_page(dialog: Any) -> None:
                 widget.configure(image=next_photo)
         dialog._agent_brand_photos = next_photos
 
+    def _rescale_agent_icons(new_scale: float) -> None:
+        if not grid_frame.winfo_exists():
+            return
+        _retheme_agent_icons(active_colors, scale=max(0.5, float(new_scale)))
+        for reflow in getattr(dialog, "_hook_row_reflows", ()):
+            if callable(reflow):
+                reflow()
+
     dialog._refresh_agent_probes = _refresh_agent_probes
+    dialog._rescale_agent_icons = _rescale_agent_icons
     grid_frame.set_theme = _retheme_agent_icons  # type: ignore[attr-defined]
+    grid_frame._rescale_dpi = _rescale_agent_icons  # type: ignore[attr-defined]
     refresh_agent_hook_status(dialog)
 
 
