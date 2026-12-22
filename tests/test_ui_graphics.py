@@ -76,19 +76,22 @@ def native(monkeypatch, *, composition=1):
 
 def test_uses_outer_hwnd_and_never_fades_foreground(monkeypatch):
     user, dwm = native(monkeypatch)
+    monkeypatch.setattr(win32_effects, "_win_build_number", lambda: 22621)
     monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window()
-    result = graphics.apply_window_effects(window, "#F2F3F6")
-    assert result.glass and result.rounded
+    result = graphics.apply_window_effects(window, "#F3F4F6")
+    assert result.rounded and not result.glass and result.shadow
     assert dwm.DwmSetWindowAttribute.calls[0][0].value == 456
-    assert window.options == {"-transparentcolor": "#F2F3F6", "-alpha": 1.0}
+    assert not user.SetWindowCompositionAttribute.calls
+    assert window.options == {"-transparentcolor": "", "-alpha": 1.0}
 
 
 def test_disabled_transparency_restores_solid_background(monkeypatch):
     user, _ = native(monkeypatch)
+    monkeypatch.setattr(win32_effects, "_win_build_number", lambda: 22621)
     monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: False)
     window = Window()
-    assert not graphics.apply_window_effects(window, "#F2F3F6").glass
+    assert not graphics.apply_window_effects(window, "#F3F4F6").glass
     assert window.options["-transparentcolor"] == ""
     assert not user.SetWindowCompositionAttribute.calls
 
@@ -96,46 +99,53 @@ def test_disabled_transparency_restores_solid_background(monkeypatch):
 def test_native_effects_disable_outer_shadow(monkeypatch):
     user, dwm = native(monkeypatch)
     user.GetClassLongPtrW.result = 0x00020000
+    monkeypatch.setattr(win32_effects, "_win_build_number", lambda: 22621)
     monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: False)
-    result = graphics.apply_window_effects(Window(), "#18191D")
-    assert not result.shadow
+    result = graphics.apply_window_effects(Window(), "#1C1E24")
+    assert result.rounded and result.shadow and not result.glass
     assert user.SetClassLongPtrW.calls[-1][2] & 0x00020000 == 0
     policy_call = next(call for call in dwm.DwmSetWindowAttribute.calls if call[1] == 2)
-    assert policy_call[2]._obj.value == 1
+    assert policy_call[2]._obj.value == 2  # DWMNCRP_ENABLED
+    border_call = next(call for call in dwm.DwmSetWindowAttribute.calls if call[1] == 34)
+    assert border_call[2]._obj.value == 0x00403531  # #313540 in 0x00BBGGRR
     margins = dwm.DwmExtendFrameIntoClientArea.calls[0][1]._obj
-    assert (margins.left, margins.right, margins.top, margins.bottom) == (0, 0, 0, 0)
+    assert (margins.left, margins.right, margins.top, margins.bottom) == (0, 0, 1, 0)
 
 
 def test_rejected_composition_keeps_solid_background(monkeypatch):
-    native(monkeypatch, composition=0)
+    user, _ = native(monkeypatch, composition=0)
+    monkeypatch.setattr(win32_effects, "_win_build_number", lambda: 22621)
     monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window()
-    assert not graphics.apply_window_effects(window, "#F2F3F6").glass
+    assert not graphics.apply_window_effects(window, "#F3F4F6", glass=True).glass
+    assert not user.SetWindowCompositionAttribute.calls
     assert window.options["-transparentcolor"] == ""
 
 
 def test_colour_key_failure_disables_composition(monkeypatch):
     user, _ = native(monkeypatch)
+    monkeypatch.setattr(win32_effects, "_win_build_number", lambda: 22621)
     monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window(reject_colour=True)
-    assert not graphics.apply_window_effects(window, "#F2F3F6").glass
-    assert len(user.SetWindowCompositionAttribute.calls) == 2
+    assert not graphics.apply_window_effects(window, "#F3F4F6", glass=True).glass
+    assert not user.SetWindowCompositionAttribute.calls
     assert window.options["-transparentcolor"] == ""
 
 
 def test_unavailable_native_api_keeps_solid_background(monkeypatch):
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace())
     window = Window()
-    assert graphics.apply_window_effects(window, "#F2F3F6") == graphics.WindowEffects()
+    assert graphics.apply_window_effects(window, "#F3F4F6") == graphics.WindowEffects()
     assert window.options["-transparentcolor"] == ""
 
 
 def test_glass_false_keeps_rounded_corners_without_colorkey_composition(monkeypatch):
     user, _ = native(monkeypatch)
+    monkeypatch.setattr(win32_effects, "_win_build_number", lambda: 22621)
     monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window()
-    result = graphics.apply_window_effects(window, "#F2F3F6", glass=False)
-    assert result == graphics.WindowEffects(rounded=True, glass=False, shadow=False)
+    result = graphics.apply_window_effects(window, "#F3F4F6", glass=False)
+    assert result == graphics.WindowEffects(rounded=True, glass=False, shadow=True)
     assert window._material_glass is False
     assert not user.SetWindowCompositionAttribute.calls
     assert window.options["-transparentcolor"] == ""
@@ -412,7 +422,7 @@ def test_tk_icons_render_exact_sizes_and_transparency():
         tk_icons.subagent_branch_image(11, "#6129A8"),
         tk_icons.chevron_image("right", 11, "#646975"),
         tk_icons.chevron_image("down", 11, "#646975"),
-        tk_icons.chrome_glyph_image("close", 28, "#FFFFFF", hover_fill="#C92A39"),
+        tk_icons.chrome_glyph_image("close", 28, "#191B20"),
         tk_icons.chrome_glyph_image("minimize", 28, "#191B20"),
         tk_icons.chrome_glyph_image("maximize", 28, "#191B20"),
         tk_icons.chrome_glyph_image("restore", 28, "#191B20"),
@@ -424,6 +434,10 @@ def test_tk_icons_render_exact_sizes_and_transparency():
         assert img.mode == "RGBA"
         assert img.getbbox() is not None
         assert img.getpixel((0, 0))[3] == 0
+    close_hover = tk_icons.chrome_glyph_image("close", 28, "#FFFFFF", hover_fill="#C42B1C", width=46, height=32, corner_radius=0)
+    assert close_hover.size == (46, 32)
+    assert close_hover.mode == "RGBA"
+    assert close_hover.getpixel((0, 0)) == (0xC4, 0x2B, 0x1C, 255)
 
 
 def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place(tk_root: tk.Tk):

@@ -11,6 +11,7 @@ from ..core.orca_discovery import OrcaSessionIndex
 from .extra_db_watchers import (
     _COMPLETED_TTL_SECONDS,
     _LOOKBACK_SECONDS,
+    _PARENT_SUBAGENT_GRACE_SECONDS,
     _RUNNING_TTL_SECONDS,
     _TOOL_TTL_SECONDS,
     EnrichFn,
@@ -102,6 +103,54 @@ def _classify_openclaw_session(records: list[dict[str, Any]]) -> _ExtraTailState
     return _classify_openclaw_records(records, is_trajectory=False)
 
 
+def _append_extra_waiting_parents(
+    watcher: Any,
+    by_key: dict[str, AgentSession],
+    agent_id: str,
+    now_utc: datetime,
+    orca_index: OrcaSessionIndex | None,
+    enrich: EnrichFn | None,
+    orchestration: Any = None,
+) -> None:
+    """Keep parent sessions alive in ``waiting`` beyond 180s while child tasks run + 30s grace."""
+    parent_grace: dict[tuple[str, str], datetime] = getattr(watcher, "_extra_parent_grace", {})
+    if not hasattr(watcher, "_extra_parent_grace"):
+        watcher._extra_parent_grace = parent_grace
+    active_p: set[str] = set()
+    for sess in list(by_key.values()):
+        if sess.is_subagent and sess.parent_session_id and not sess.parent_orca_session_id and sess.phase in ("running", "waiting_approval"):
+            active_p.add(sess.parent_session_id)
+            parent_grace[(agent_id, sess.parent_session_id)] = now_utc
+    if orchestration is not None and orca_index is not None:
+        for creator_sid in (orchestration.children_by_creator_session or ()):
+            c_info = orca_index.lookup_by_orca_session_id(creator_sid)
+            if c_info is not None and c_info.agent_id == agent_id and orchestration.has_active_or_grace_children(
+                creator_sid, now_utc, grace_seconds=_PARENT_SUBAGENT_GRACE_SECONDS
+            ):
+                nid = c_info.native_session_ids[0] if c_info.native_session_ids else c_info.orca_session_id
+                clean = sanitize_id(nid, max_length=64) or nid
+                active_p.add(clean)
+                parent_grace[(agent_id, clean)] = now_utc
+    for (aid, psid), last_seen in list(parent_grace.items()):
+        if aid != agent_id:
+            continue
+        age_g = (now_utc - last_seen).total_seconds()
+        if psid not in active_p and (age_g < 0.0 or age_g > _PARENT_SUBAGENT_GRACE_SECONDS):
+            del parent_grace[(aid, psid)]
+            continue
+        pkey = f"log:{agent_id}:{psid}"
+        if pkey in by_key:
+            continue
+        by_key[pkey] = _maybe_enrich(
+            AgentSession(
+                agent_id=agent_id, label=agent_display_label(agent_id), phase="waiting",
+                source="session_log", session_key=pkey, detail="等待子任务",
+                started_at=None, updated_at=now_utc, pid=None,
+            ),
+            orca_index, enrich,
+        )
+
+
 def poll_qoder(
     watcher: Any,
     now_utc: datetime,
@@ -110,6 +159,7 @@ def poll_qoder(
     enrich: EnrichFn | None,
     *,
     is_unsafe: IsUnsafeFn = is_unsafe_path,
+    orchestration: Any = None,
 ) -> list[AgentSession]:
     roots = dedup_paths(list(watcher._qoder_log_roots), is_unsafe=is_unsafe)
     if not roots:
@@ -173,6 +223,7 @@ def poll_qoder(
             prev = by_key.get(session_key)
             if prev is None or sess.updated_at > prev.updated_at:
                 by_key[session_key] = sess
+    _append_extra_waiting_parents(watcher, by_key, "qoder", now_utc, orca_index, enrich, orchestration)
     return list(by_key.values())
 
 
@@ -184,6 +235,7 @@ def poll_openclaw(
     enrich: EnrichFn | None,
     *,
     is_unsafe: IsUnsafeFn = is_unsafe_path,
+    orchestration: Any = None,
 ) -> list[AgentSession]:
     roots = dedup_paths(list(watcher._openclaw_roots), is_unsafe=is_unsafe)
     if not roots:
@@ -248,4 +300,5 @@ def poll_openclaw(
             prev = by_key.get(session_key)
             if prev is None or sess.updated_at > prev.updated_at:
                 by_key[session_key] = sess
+    _append_extra_waiting_parents(watcher, by_key, "openclaw", now_utc, orca_index, enrich, orchestration)
     return list(by_key.values())

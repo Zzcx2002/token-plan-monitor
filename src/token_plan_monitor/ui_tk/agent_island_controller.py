@@ -196,7 +196,7 @@ def on_release(island: Any, event: tk.Event) -> None:
             return
         island._pinned = False
         island._set_expanded(False)
-        if action == "details":
+        if action in ("details", "overflow_details"):
             defer_action(island, island.on_open)()
         elif action == "settings" and island.on_open_settings is not None:
             defer_action(island, island.on_open_settings)()

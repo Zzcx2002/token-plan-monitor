@@ -262,7 +262,8 @@ def render_agents(ui, snapshot) -> None:
             snapshot,
             ui.collapsed_agent_groups,
             enabled=bool(ui.agent_preferences.enabled),
-            expanded_all=bool(getattr(ui.agent_details_ctrl, "_agent_groups_expanded_all", False)),
+            expanded_all=bool(getattr(ui, "_agent_groups_expanded_all", False)),
+            expanded_subagent_groups=getattr(ui, "_expanded_subagent_groups", ()),
         )
         if sig != getattr(ui, "_last_agent_details_sig", None):
             ui._last_agent_details_sig = sig

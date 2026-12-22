@@ -10,6 +10,7 @@ import logging
 import sys
 import threading
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,8 @@ from .detector import (
 )
 from .hooks import (
     HOOK_ALIVE_PID_MAX_TTL_SECONDS,
+    HOOK_COMPLETED_TTL_SECONDS,
+    HOOK_STANDBY_WAITING_TTL_SECONDS,
     agent_state_dir,
     clear_hook_parse_cache,
     hook_ttl_for_phase,
@@ -69,13 +72,27 @@ def _filter_live_hook_sessions(
             and pid > 0
             and pid in alive_pids
         )
+        age = (now_utc - sess.updated_at).total_seconds()
+        if age < -5.0:
+            continue
+        if sess.phase == "completed" and is_pid_alive:
+            if age <= HOOK_COMPLETED_TTL_SECONDS:
+                live.append(sess)
+            elif age <= HOOK_STANDBY_WAITING_TTL_SECONDS:
+                live.append(replace(sess, phase="waiting", detail="等待输入", started_at=None))
+            continue
+        if sess.phase == "waiting":
+            if alive_pids is not None and isinstance(pid, int) and pid > 0 and pid not in alive_pids:
+                continue
+            if age <= HOOK_STANDBY_WAITING_TTL_SECONDS:
+                live.append(sess)
+            continue
         ttl = (
             HOOK_ALIVE_PID_MAX_TTL_SECONDS
             if is_pid_alive and sess.phase in ("running", "waiting_approval")
             else hook_ttl_for_phase(sess.phase)
         )
-        age = (now_utc - sess.updated_at).total_seconds()
-        if -5.0 <= age <= ttl:
+        if age <= ttl:
             live.append(sess)
     return live
 
@@ -340,7 +357,10 @@ class AgentActivityMonitor:
             and _elapsed_seconds_safe(last_log_at, now) >= log_interval
         )
         if need_log and self.log_watcher is not None:
-            log_sessions = self.log_watcher.poll(prefs, now)
+            try:
+                log_sessions = self.log_watcher.poll(prefs, now, alive_pids=alive_pids)
+            except TypeError:
+                log_sessions = self.log_watcher.poll(prefs, now)
             with self._lock:
                 self._last_log_sessions = list(log_sessions)
                 self._last_log_at = now

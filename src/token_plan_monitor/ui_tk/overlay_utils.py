@@ -12,7 +12,7 @@ from typing import Any
 
 from . import motion as motion_tk
 from .win32_display import load_win32_dll, work_area_for_point
-from .win32_effects import apply_window_effects, hide_from_taskbar, set_rounded_region
+from .win32_effects import DWMWCP_ROUNDSMALL, apply_window_effects, hide_from_taskbar, is_win11, set_rounded_region
 
 _VK_LBUTTON, _VK_RBUTTON, _VK_MBUTTON = 0x01, 0x02, 0x04
 DISMISS_POLL_MS = 25
@@ -203,6 +203,7 @@ class HoverTooltip:
             self.hide()
             return None
         border = colors.get("border_subtle", colors["border"])
+        win10_border = 0 if is_win11() else 1
         created = not self.is_visible()
         if created:
             tip = tk.Toplevel(self._master)
@@ -216,7 +217,7 @@ class HoverTooltip:
                 bg=colors["card"],
                 padx=holder_padx,
                 pady=holder_pady,
-                highlightthickness=1,
+                highlightthickness=win10_border,
                 highlightbackground=border,
                 highlightcolor=border,
                 borderwidth=0,
@@ -231,7 +232,7 @@ class HoverTooltip:
         if tip is None or holder is None:
             return None
         tip.configure(background=colors["card"])
-        holder.configure(bg=colors["card"], highlightbackground=border, highlightcolor=border)
+        holder.configure(bg=colors["card"], highlightthickness=win10_border, highlightbackground=border, highlightcolor=border)
         secondary_font = header_font if detail_font is None else detail_font
         while len(self.labels) < len(lines):
             idx = len(self.labels)
@@ -289,7 +290,13 @@ class HoverTooltip:
             tip.geometry(f"+{ix}+{iy if reduced else iy + slide_offset_y}")
             tip.deiconify()
             if use_effects:
-                apply_window_effects(tip, colors["surface"], glass=False)
+                apply_window_effects(
+                    tip,
+                    colors["card"],
+                    glass=False,
+                    corner_preference=DWMWCP_ROUNDSMALL,
+                    border_color=border,
+                )
             if rounded_radius is not None:
                 set_rounded_region(tip, round(rounded_radius * scale), width=tw, height=th)
             if slide_offset_y:
@@ -305,6 +312,14 @@ class HoverTooltip:
         else:
             tip.geometry(f"+{ix}+{iy}")
             tip.deiconify()
+            if use_effects:
+                apply_window_effects(
+                    tip,
+                    colors["card"],
+                    glass=False,
+                    corner_preference=DWMWCP_ROUNDSMALL,
+                    border_color=border,
+                )
             if rounded_radius is not None:
                 set_rounded_region(tip, round(rounded_radius * scale), width=tw, height=th)
         return tip

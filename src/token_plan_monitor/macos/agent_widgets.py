@@ -14,6 +14,7 @@ from objc import python_method, super
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import (
     PHASE_TONE_ROLES,
+    adaptive_card_chip_limit,
     agent_accessibility_summary,
     agent_chips,
     format_agent_chip_meta,
@@ -168,7 +169,8 @@ class PhaseIndicatorView(A.NSView):
         Quartz.CATransaction.setDisableActions_(True)
         try:
             self._idle_ring.setFillColor_(T.CLEAR.CGColor())
-            self._idle_ring.setStrokeColor_(SECONDARY.CGColor())
+            stroke = T.tone_dot("waiting") if self._phase == "waiting" else SECONDARY
+            self._idle_ring.setStrokeColor_(stroke.CGColor())
         finally:
             Quartz.CATransaction.commit()
 
@@ -202,7 +204,7 @@ class PhaseIndicatorView(A.NSView):
         is_running = phase == "running"
         is_waiting = phase == "waiting_approval"
         is_completed = phase == "completed"
-        is_idle = phase == "idle"
+        is_ring = phase in ("waiting", "idle")
         sym_pt = 9.5 if min(self.bounds().size.width, self.bounds().size.height) <= 12.5 else 11.0
 
         self._wave.setHidden_(not is_running)
@@ -231,10 +233,10 @@ class PhaseIndicatorView(A.NSView):
         Quartz.CATransaction.begin()
         Quartz.CATransaction.setDisableActions_(True)
         try:
-            self._idle_ring.setHidden_(not is_idle)
+            self._idle_ring.setHidden_(not is_ring)
         finally:
             Quartz.CATransaction.commit()
-        if is_idle:
+        if is_ring:
             self.setNeedsDisplay_(True)
 
 
@@ -544,7 +546,7 @@ class AgentChipView(T.SurfaceView):
             return float(getattr(self, "_last_chip_width", self.frame().size.width))
         self._last_chip_key = chip_key
         self._tone = tone_role
-        self.fill = f"{tone_role}-tint" if tone_role in ("ok", "warning", "info", "subagent") else "well-inset"
+        self.fill = f"{tone_role}-tint" if tone_role in ("ok", "warning", "info", "waiting", "subagent") else "well-inset"
         fg = SECONDARY if tone_role == "muted" else T.tone(tone_role)
         self._label.setTextColor_(fg)
         self._label.setStringValue_(text)
@@ -580,7 +582,7 @@ class AgentStripView(A.NSView):
         self.setWantsLayer_(True)
         self._on_click = None
         init_drag_state(self)
-        self._chips = [AgentChipView.alloc().initWithFrame_(rect(0, 0, 90, 22)) for _ in range(2)]
+        self._chips = [AgentChipView.alloc().initWithFrame_(rect(0, 0, 90, 22)) for _ in range(6)]
         for chip in self._chips:
             chip.setHidden_(True)
             self.addSubview_(chip)
@@ -632,7 +634,9 @@ class AgentStripView(A.NSView):
     def update(self, snapshot: AgentActivitySnapshot | None, *, visible: bool = True,
                include_idle: bool = False, animate: bool = False, on_click=None) -> bool:
         self._on_click = on_click
-        chips, overflow = agent_chips(snapshot, max_visible=2, include_idle=include_idle)
+        max_w = max(120.0, self.bounds().size.width)
+        max_vis = adaptive_card_chip_limit(max_w)
+        chips, overflow = agent_chips(snapshot, max_visible=max_vis, include_idle=include_idle)
         if not chips:
             self.set_animations_active(False)
             for view in (*self._chips, self._overflow):
@@ -642,7 +646,6 @@ class AgentStripView(A.NSView):
 
         self.setHidden_(False)
         self.setAccessibilityLabel_(agent_accessibility_summary(snapshot))
-        max_w = max(120.0, self.bounds().size.width)
         x = 0.0
         gap = 6.0
         hidden_count = overflow

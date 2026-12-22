@@ -7,11 +7,12 @@ from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import OUTER_PADDING
+from .chrome_buttons import ChromeButton, ThemeIconButton
 from .metered_views import SegmentedPill
 from .popup_quota import layout_ring_grid
 from .tk_controls import SegmentedBar
 from .tk_select import FluentSelect
-from .tk_widgets import StatusPill
+from .tk_widgets import RoundedPanel, StatusPill
 from .typography import make_font_bundle, role_font
 from .ui_lifecycle import MAIN_VIEW_MINIMUMS
 
@@ -24,7 +25,10 @@ def _rescale_custom_controls(widget: tk.Misc, scale: float, *, bundle: Any = Non
     except tk.TclError:
         return
     for child in children:
-        if isinstance(child, (SegmentedBar, FluentSelect, StatusPill, SegmentedPill)):
+        if isinstance(
+            child,
+            (SegmentedBar, FluentSelect, StatusPill, SegmentedPill, RoundedPanel, ChromeButton, ThemeIconButton),
+        ):
             with suppress(tk.TclError):
                 child.rescale(scale)
         elif isinstance(child, ttk.Entry):

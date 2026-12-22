@@ -43,6 +43,7 @@ MAX_HOOK_STDIN_BYTES = 256 * 1024
 HOOK_RUNNING_TTL_SECONDS = 120.0
 HOOK_COMPLETED_TTL_SECONDS = 12.0
 HOOK_WAITING_TTL_SECONDS = 600.0
+HOOK_STANDBY_WAITING_TTL_SECONDS = 300.0
 HOOK_ALIVE_PID_MAX_TTL_SECONDS = 7200.0
 CORRUPT_FILE_UNLINK_AGE_SECONDS = 60.0
 CLAUDE_HOOK_MARKER = "token-plan-monitor-agent-hook"
@@ -322,6 +323,8 @@ def hook_ttl_for_phase(phase: str) -> float:
         return HOOK_COMPLETED_TTL_SECONDS
     if phase == "waiting_approval":
         return HOOK_WAITING_TTL_SECONDS
+    if phase == "waiting":
+        return HOOK_STANDBY_WAITING_TTL_SECONDS
     return HOOK_RUNNING_TTL_SECONDS
 
 
@@ -489,12 +492,6 @@ def read_hook_sessions(
             and valid_pid is not None
             and valid_pid in alive_pids
         )
-        ttl = (
-            HOOK_ALIVE_PID_MAX_TTL_SECONDS
-            if is_pid_alive and phase in ("running", "waiting_approval")
-            else hook_ttl_for_phase(phase)
-        )
-        expired = age > ttl
         dead_pid = (
             alive_pids is not None
             and valid_pid is not None
@@ -502,6 +499,30 @@ def read_hook_sessions(
             and updated_at < sampled_utc
             and (phase != "completed" or age > HOOK_COMPLETED_TTL_SECONDS)
         )
+        eff_phase = phase
+        eff_detail = detail
+        eff_started = started_at
+        if phase == "completed" and is_pid_alive:
+            if age > HOOK_STANDBY_WAITING_TTL_SECONDS:
+                expired = True
+            elif age > HOOK_COMPLETED_TTL_SECONDS:
+                eff_phase = "waiting"
+                eff_detail = "等待输入"
+                eff_started = None
+                expired = False
+            else:
+                expired = False
+        elif phase == "waiting":
+            expired = age > HOOK_STANDBY_WAITING_TTL_SECONDS
+            if alive_pids is not None and valid_pid is not None and valid_pid not in alive_pids:
+                dead_pid = True
+        else:
+            ttl = (
+                HOOK_ALIVE_PID_MAX_TTL_SECONDS
+                if is_pid_alive and phase in ("running", "waiting_approval")
+                else hook_ttl_for_phase(phase)
+            )
+            expired = age > ttl
         if expired or dead_pid:
             if _locked_unlink_if_unchanged(path, stat, agent_id):
                 with _HOOK_PARSE_CACHE_LOCK:
@@ -512,11 +533,11 @@ def read_hook_sessions(
             AgentSession(
                 agent_id=agent_id,
                 label=agent_display_label(agent_id),
-                phase=phase,
+                phase=eff_phase,
                 source=source,
                 session_key=session_key,
-                detail=detail,
-                started_at=started_at,
+                detail=eff_detail,
+                started_at=eff_started,
                 updated_at=updated_at,
                 pid=valid_pid,
                 is_subagent=is_sub,

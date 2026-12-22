@@ -6,7 +6,7 @@ from typing import Any
 
 from PIL import ImageTk
 
-from ..agent.presentation import AgentChip, agent_chips
+from ..agent.presentation import AgentChip, adaptive_card_chip_limit, agent_chips
 from ..core.brand_icons import agent_brand_icon
 from .aa_text import draw_canvas_text
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
@@ -20,6 +20,8 @@ def _chip_colors(chip: AgentChip, c: dict[str, str] | Any) -> tuple[str, str]:
         return c["warning"], c["warning_surface"]
     if chip.tone_role == "ok" or chip.phase == "completed":
         return c["success"], c.get("status_ok_tint", c["info_surface"])
+    if chip.tone_role == "waiting" or chip.phase == "waiting":
+        return c.get("status_waiting_dot", c["muted"]), c.get("status_waiting_tint", c["trough"])
     if chip.is_subagent or chip.lead_is_subagent:
         return c["subagent"], c["subagent_surface"]
     if chip.tone_role == "info":
@@ -37,7 +39,8 @@ def draw_agent_strip(
 ) -> None:
     """Draw the compact single-row active agent strip along the bottom of QuotaCard."""
     s, c = card.scale, card.colors
-    chips, overflow = agent_chips(card.agent_snapshot, max_visible=2, include_idle=False)
+    max_vis = adaptive_card_chip_limit((width - 2.0 * inset) / max(0.5, float(s)))
+    chips, overflow = agent_chips(card.agent_snapshot, max_visible=max_vis, include_idle=False)
     if not chips:
         return
     cy = height - (32 * s if show_updated else 16 * s)
@@ -99,7 +102,7 @@ def draw_agent_strip(
         card._pill_images.append(pill_img)
         card.create_image(x, cy - pill_h / 2.0, image=pill_img, anchor="nw")
 
-        if chip.phase in ("waiting_approval", "completed"):
+        if chip.phase in ("waiting_approval", "completed", "waiting"):
             ind_sz = max(9, round(10 * s))
             ind_img = card.cached_photo(
                 "phase-icon", ind_sz, ind_sz, (chip.phase, dot_c),
@@ -131,7 +134,8 @@ def draw_agent_strip(
             card.create_image(tx + icon_sz / 2.0, cy, image=b_img, anchor="center")
             tx += icon_sz + 4 * s
 
-        draw_canvas_text(card, card._pill_images, tx, cy, text=text, font=font, fill=c["text"], anchor="w")
+        chip_fg = c.get("status_waiting_text", c["text"]) if chip.phase == "waiting" else c["text"]
+        draw_canvas_text(card, card._pill_images, tx, cy, text=text, font=font, fill=chip_fg, anchor="w")
 
         if trailing_sub:
             sub_col = c["warning"] if chip.subagent_waiting_count > 0 else c["subagent"]

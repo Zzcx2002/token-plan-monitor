@@ -180,17 +180,17 @@ def theme_icon_image(mode: str, size: int, color: str, *, background: str | None
 
 @lru_cache(maxsize=256)
 def phase_icon_image(phase: str, size: int, color: str, *, background: str | None = None) -> Image.Image:
-    """Render a 3x supersampled phase indicator icon (waiting_approval, completed, idle)."""
+    """Render a supersampled phase indicator icon (waiting_approval, completed, waiting 4x hollow ring, idle)."""
     s = max(8, size)
-    ss = 3
+    ss = 4 if phase == "waiting" else 3
     dim = s * ss
     img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     cx = cy = (dim - 1) / 2.0
 
-    if phase == "idle":
-        r = dim * 0.31
-        stroke = max(3.0, dim * 0.13)
+    if phase in ("waiting", "idle"):
+        r = dim * (0.33 if phase == "waiting" else 0.31)
+        stroke = max(float(ss), dim * (0.14 if phase == "waiting" else 0.13))
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=round(stroke))
     elif phase in ("completed", "waiting_approval"):
         r = dim * 0.42
@@ -302,41 +302,128 @@ def chrome_glyph_image(
     hover_fill: str | None = None,
     background: str | None = None,
     y_offset: float = 0.0,
+    width: int | None = None,
+    height: int | None = None,
+    corner_radius: int = 0,
 ) -> Image.Image:
-    """Render a 3x supersampled window chrome button (minimize/maximize/restore/close)."""
-    s = max(16, size)
-    ss = 3
-    dim = s * ss
-    img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
+    """Render a 4x+BOX Fluent rectangular window chrome button (minimize/maximize/restore/close)."""
+    w = max(16, int(size if width is None else width))
+    h = max(16, int(size if height is None else height))
+    ss = 4
+    dw, dh = w * ss, h * ss
+    img = Image.new("RGBA", (dw, dh), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     if hover_fill:
-        pad = 2 * ss
-        draw.ellipse((pad, pad, dim - 1 - pad, dim - 1 - pad), fill=hover_fill)
-    stroke = max(2.8, dim * 0.055)
-    u = dim / 28.0
+        if corner_radius > 0:
+            draw.rounded_rectangle((0, 0, dw - 1, dh - 1), radius=corner_radius * ss, fill=hover_fill)
+        else:
+            draw.rectangle((0, 0, dw - 1, dh - 1), fill=hover_fill)
+    scale_ref = max(1.0, min(w, h) / 32.0)
+    glyph_span = max(8.0, min(w, h) * (10.0 / 32.0))
+    sw = max(ss, round(scale_ref * ss))
     dy = round(y_offset * 2.0) / 2.0 * ss
+    cx = dw / 2.0
+    cy = dh / 2.0 + dy
+    half = (glyph_span * ss) / 2.0
+    x0, y0 = round(cx - half), round(cy - half)
+    x1, y1 = round(cx + half), round(cy + half)
     if kind == "close":
-        _round_line(draw, ((10.2 * u, 10.2 * u + dy), (17.8 * u, 17.8 * u + dy)), color, stroke)
-        _round_line(draw, ((17.8 * u, 10.2 * u + dy), (10.2 * u, 17.8 * u + dy)), color, stroke)
+        draw.line([(x0, y0), (x1, y1)], fill=color, width=sw)
+        draw.line([(x1, y0), (x0, y1)], fill=color, width=sw)
     elif kind == "minimize":
-        _round_line(draw, ((9.2 * u, 14.0 * u + dy), (18.8 * u, 14.0 * u + dy)), color, stroke)
+        my = round(cy - sw / 2.0)
+        draw.rectangle((x0, my, x1, my + sw - 1), fill=color)
     elif kind == "restore":
-        _round_line(draw, ((11.8 * u, 9.2 * u + dy), (18.6 * u, 9.2 * u + dy), (18.6 * u, 16.0 * u + dy)), color, stroke)
-        draw.rounded_rectangle(
-            (9.2 * u, 11.4 * u + dy, 16.4 * u, 18.6 * u + dy),
-            radius=round(1.6 * u),
-            outline=color,
-            width=max(2, round(stroke)),
-        )
+        off = max(ss * 2, round(glyph_span * 0.22 * ss))
+        # Front square
+        draw.rectangle((x0, y0 + off, x1 - off, y1), outline=color, width=sw)
+        # Back top and right edges peeking behind the front square
+        draw.rectangle((x0 + off, y0, x1, y0 + sw - 1), fill=color)
+        draw.rectangle((x1 - sw + 1, y0, x1, y1 - off), fill=color)
     else:
-        draw.rounded_rectangle(
-            (9.4 * u, 9.4 * u + dy, 18.6 * u, 18.6 * u + dy),
-            radius=round(1.8 * u),
-            outline=color,
-            width=max(2, round(stroke)),
-        )
+        draw.rectangle((x0, y0, x1, y1), outline=color, width=sw)
     img = _composite_bg(img, background)
-    return img.resize((s, s), Image.Resampling.LANCZOS)
+    return img.resize((w, h), Image.Resampling.BOX)
+
+
+@lru_cache(maxsize=256)
+def wave_bar_image(
+    width: int,
+    height: int,
+    color: str,
+    *,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 4x+BOX anti-aliased vertical rounded wave bar for the floating island."""
+    w = max(2, int(width))
+    h = max(3, int(height))
+    ss = 4
+    dw, dh = w * ss, h * ss
+    img = Image.new("RGBA", (dw, dh), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle((0, 0, dw - 1, dh - 1), radius=dw // 2, fill=color)
+    img = _composite_bg(img, background)
+    return img.resize((w, h), Image.Resampling.BOX)
+
+
+@lru_cache(maxsize=128)
+def snap_indicator_image(
+    width: int,
+    height: int,
+    color: str,
+    *,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 4x+BOX anti-aliased horizontal pill for the top snap indicator."""
+    w = max(6, int(width))
+    h = max(2, int(height))
+    ss = 4
+    dw, dh = w * ss, h * ss
+    img = Image.new("RGBA", (dw, dh), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle((0, 0, dw - 1, dh - 1), radius=dh // 2, fill=color)
+    img = _composite_bg(img, background)
+    return img.resize((w, h), Image.Resampling.BOX)
+
+
+@lru_cache(maxsize=128)
+def branch_rail_image(
+    width: int,
+    height: int,
+    color: str,
+    *,
+    has_next: bool,
+    rail_x: int,
+    stroke: int = 2,
+    elbow: int = 5,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 4x+BOX anti-aliased L-shaped subagent branch connector."""
+    w = max(8, int(width))
+    h = max(12, int(height))
+    ss = 4
+    dw, dh = w * ss, h * ss
+    rx = max(ss, min(dw - 2 * ss, int(rail_x) * ss))
+    cy = dh / 2.0
+    sw = max(ss, int(stroke) * ss)
+    el = max(ss, min(int(elbow) * ss, int(cy) - ss, dw - rx - ss))
+    half_sw = sw / 2.0
+    img = Image.new("RGBA", (dw, dh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # Upper vertical stem down to curve start
+    draw.rectangle((round(rx - half_sw), 0, round(rx + half_sw) - 1, round(cy - el)), fill=color)
+    # Curved 90-degree bottom-left elbow
+    arc_box = (
+        round(rx - half_sw),
+        round(cy - 2 * el - half_sw),
+        round(rx + 2 * el + half_sw),
+        round(cy + half_sw),
+    )
+    draw.arc(arc_box, 90, 180, fill=color, width=sw)
+    # Horizontal branch arm to right edge
+    draw.rectangle((round(rx + el), round(cy - half_sw), dw - 1, round(cy + half_sw) - 1), fill=color)
+    if has_next:
+        draw.rectangle((round(rx - half_sw), round(cy - el), round(rx + half_sw) - 1, dh - 1), fill=color)
+    img = _composite_bg(img, background)
+    return img.resize((w, h), Image.Resampling.BOX)
 
 
 @lru_cache(maxsize=256)

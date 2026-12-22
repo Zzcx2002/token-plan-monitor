@@ -14,7 +14,7 @@ from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
 from .aa_text import draw_canvas_text, fit_canvas_text, measure_canvas_text, update_canvas_text
 from .agent_island_tokens import update_token_row_hover
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
-from .tk_icons import phase_icon_image, ring_halo_image, subagent_branch_image
+from .tk_icons import branch_rail_image, phase_icon_image, ring_halo_image, subagent_branch_image, wave_bar_image
 from .tk_surfaces import mix_color, pill_photo, rounded_photo
 
 
@@ -25,6 +25,7 @@ def phase_color(colors: Mapping[str, str], phase: str, *, is_subagent: bool = Fa
         "waiting_approval": colors["warning"],
         "running": colors["accent"],
         "completed": colors["success"],
+        "waiting": colors.get("status_waiting_dot", colors["muted"]),
     }.get(phase, colors["muted"])
 
 
@@ -43,12 +44,30 @@ def draw_phase_indicator(
         max_half_h = max(8.0, 10.5 * s) / 2.0
         start_x = cx - (3 * bar_w + 2 * gap) / 2.0 + bar_w / 2.0
         phase_now = float(getattr(win, "_pulse_phase", 0.0))
+        is_tk_canvas = isinstance(win.canvas, tk.Canvas)
+        cache = getattr(win, "_pulse_photo_cache", None)
+        if is_tk_canvas and cache is None:
+            cache = {}
+            win._pulse_photo_cache = cache
         for idx in range(3):
             bx = start_x + idx * (bar_w + gap)
             amp = 0.36 + 0.64 * (0.5 + 0.5 * sin(2.0 * pi * phase_now + idx * 2.094))
             hh = max(1.5, max_half_h * amp)
-            bar_id = win.canvas.create_line(bx, cy - hh, bx, cy + hh, fill=dot_color, width=bar_w, capstyle="round")
-            win._wave_bars.append((bar_id, bx, cy, max_half_h, idx))
+            if is_tk_canvas and cache is not None:
+                bar_h = max(3, round(2.0 * hh))
+                key = ("wave", bar_w, bar_h, dot_color)
+                photo = cache.get(key)
+                if photo is None:
+                    if len(cache) >= 64:
+                        cache.clear()
+                    photo = ImageTk.PhotoImage(wave_bar_image(bar_w, bar_h, dot_color), master=win.canvas)
+                    cache[key] = photo
+                win._icon_images.append(photo)
+                bar_id = win.canvas.create_image(bx, cy, image=photo, anchor="center")
+                win._wave_bars.append((bar_id, bx, cy, max_half_h, idx, bar_w, dot_color))
+            else:
+                bar_id = win.canvas.create_line(bx, cy - hh, bx, cy + hh, fill=dot_color, width=bar_w, capstyle="round")
+                win._wave_bars.append((bar_id, bx, cy, max_half_h, idx))
         return
     icon_sz = max(9, round(size * s))
     if phase == "waiting_approval":
@@ -187,24 +206,44 @@ def _draw_subagent_row(
     cy = ry + rh / 2.0
     rail_color = c.get("subagent_rail", c["subagent"])
     rail_x, rail_w, elbow_r = ox + pad_x + 8 * s, max(1, round(1.5 * s)), 5.0 * s
-    win.canvas.create_line(
-        rail_x, ry - 2 * s, rail_x, cy - elbow_r, rail_x, cy, rail_x + elbow_r, cy, rail_x + 11 * s, cy,
-        fill=rail_color, width=rail_w, smooth=True, capstyle="round",
-    )
-    if has_next:
-        win.canvas.create_line(rail_x, cy - elbow_r, rail_x, ry + rh, fill=rail_color, width=rail_w, capstyle="round")
+    if isinstance(win.canvas, tk.Canvas):
+        rail_img_w = max(12, round(21 * s))
+        rail_img_h = max(14, round(rh + 2 * s))
+        rail_img = branch_rail_image(
+            rail_img_w, rail_img_h, rail_color,
+            has_next=has_next, rail_x=round(8 * s), stroke=rail_w, elbow=max(2, round(elbow_r)),
+        )
+        rail_photo = ImageTk.PhotoImage(rail_img, master=win.canvas)
+        win._icon_images.append(rail_photo)
+        win.canvas.create_image(ox + pad_x, ry - 2 * s, image=rail_photo, anchor="nw")
+    else:
+        win.canvas.create_line(
+            rail_x, ry - 2 * s, rail_x, cy - elbow_r, rail_x, cy, rail_x + elbow_r, cy, rail_x + 11 * s, cy,
+            fill=rail_color, width=rail_w, smooth=True, capstyle="round",
+        )
+        if has_next:
+            win.canvas.create_line(rail_x, cy - elbow_r, rail_x, ry + rh, fill=rail_color, width=rail_w, capstyle="round")
     sub_x, sub_w, sub_h = ox + pad_x + 21 * s, max(40, round(target_w - 2 * pad_x - 21 * s)), max(18, round(rh - 2 * s))
     is_wait = session.phase == "waiting_approval"
-    sub_fill = mix_color(c["warning"], surface, 0.84) if is_wait else c["subagent_surface"]
+    is_standby = session.phase == "waiting"
+    sub_fill = (
+        mix_color(c["warning"], surface, 0.84) if is_wait
+        else (c.get("status_waiting_tint", c["subagent_surface"]) if is_standby else c["subagent_surface"])
+    )
     sub_card = rounded_photo(sub_w, sub_h, radius=round(7 * s), fill=sub_fill, outline=None, background=surface, master=win.canvas)
     win._pill_images.append(sub_card)
     win.canvas.create_image(sub_x, ry + 1 * s, image=sub_card, anchor="nw")
     draw_phase_indicator(win, sub_x + 11 * s, cy, session.phase, is_subagent=True, size=10.5, surface=sub_fill)
     bx1 = sub_x + 20 * s
+    bx1 += draw_canvas_brand_icon(
+        win.canvas, _brand_refs(win), bx1, cy, agent_brand_icon(session.agent_id),
+        max(10, round(12 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+    )
+    role_fg = c["warning"] if is_wait else (c.get("status_waiting_text", c["muted"]) if is_standby else c["subagent"])
     bw = draw_pill_badge(
         win, bx1, cy, subagent_display_role(session),
         fill=c["card"] if is_wait else surface, outline=None,
-        text_color=c["warning"] if is_wait else c["subagent"],
+        text_color=role_fg,
         background=sub_fill, height=max(16, round(18 * s)), min_w=24, pad_x=8.0, max_w=88 * s,
     )
     sub_right = sub_x + sub_w - 8 * s
@@ -213,8 +252,9 @@ def _draw_subagent_row(
         sub_right -= elapsed_w
     detail_x = bx1 + bw + 6 * s
     shown = fit_canvas_text(win.canvas, row_status_text(session), win._meta_font, sub_right - detail_x)
+    text_fg = c["warning"] if is_wait else (c.get("status_waiting_text", c["text"]) if is_standby else c["text"])
     draw_canvas_text(
-        win.canvas, win._pill_images, detail_x, cy, text=shown, font=win._meta_font, fill=c["warning"] if is_wait else c["text"], anchor="w",
+        win.canvas, win._pill_images, detail_x, cy, text=shown, font=win._meta_font, fill=text_fg, anchor="w",
     )
 
 
@@ -225,7 +265,11 @@ def _draw_orphan_row(
     s, c = win.scale, win.colors
     cy = ry + rh / 2.0
     is_wait = session.phase == "waiting_approval"
-    card_fill = mix_color(c["warning"], surface, 0.84) if is_wait else c["subagent_surface"]
+    is_standby = session.phase == "waiting"
+    card_fill = (
+        mix_color(c["warning"], surface, 0.84) if is_wait
+        else (c.get("status_waiting_tint", c["subagent_surface"]) if is_standby else c["subagent_surface"])
+    )
     card_img = rounded_photo(card_w, max(20, round(rh - 3 * s)), radius=round(8 * s), fill=card_fill, outline=None, background=surface, master=win.canvas)
     win._pill_images.append(card_img)
     win.canvas.create_image(ox + pad_x, ry + 1 * s, image=card_img, anchor="nw")
@@ -235,7 +279,7 @@ def _draw_orphan_row(
         win.canvas, _brand_refs(win), bx1, cy, agent_brand_icon(session.agent_id),
         max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
     )
-    branch_col = c["warning"] if is_wait else c["subagent"]
+    branch_col = c["warning"] if is_wait else (c.get("status_waiting_text", c["muted"]) if is_standby else c["subagent"])
     bw = draw_pill_badge(
         win, bx1, cy, subagent_display_role(session),
         fill=c["card"] if is_wait else surface, outline=None, text_color=branch_col,

@@ -41,9 +41,10 @@ from .quota_card_plans import (
 )
 from .quota_card_render import draw_card_bars, draw_card_metered, draw_card_rings
 from .tk_icons import dot_image, refresh_icon_image, spinner_frame_image
-from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
+from .tk_surfaces import fit_text, mix_color, pill_photo
 from .typography import apply_quota_card_fonts
 from .win32_display import dpi_scale
+from .win32_effects import is_win11
 
 BAR_CARD_MIN_HEIGHT = 124
 
@@ -58,7 +59,7 @@ class QuotaCard(tk.Canvas):
         apply_quota_card_fonts(self, master, font_family, self.scale)
         self._fit_ring_value_font()
         width=max(round(304*self.scale),self.value_font.measure("100.0%")*3+round(52*self.scale))
-        super().__init__(master,width=width,height=round(BAR_CARD_MIN_HEIGHT*self.scale),bg=colors["surface"],
+        super().__init__(master,width=width,height=round(BAR_CARD_MIN_HEIGHT*self.scale),bg=colors["card"],
                          highlightthickness=0,borderwidth=0)
         self.state=MonitorViewState(status="unconfigured")
         self.display=quota_display(self.state)
@@ -501,7 +502,7 @@ class QuotaCard(tk.Canvas):
         disc_t = _q(max(q_hover, q_press, 0.55 if card_is_refreshing(self) else 0.0) * q_reveal)
         if disc_t > 0.02:
             target_bg = mix_color(c["hover"], c["pressed"], q_press) if q_press > 0.01 else c["hover"]
-            bg = mix_color(c["card_top"], target_bg, disc_t)
+            bg = mix_color(c["card"], target_bg, disc_t)
             img = self.cached_photo(
                 "refresh-disc", size, size, bg,
                 lambda: pill_photo(size, size, fill=bg, outline=None, background=None, master=self),
@@ -519,7 +520,7 @@ class QuotaCard(tk.Canvas):
             )
         else:
             base_col = mix_color(c["muted"], c["text"], max(q_hover, q_press))
-            icon_col = mix_color(c["card_top"], base_col, q_reveal)
+            icon_col = mix_color(c["card"], base_col, q_reveal)
             y_off = round(q_press * 1.0 * 2.0) / 2.0
             self._refresh_photo = self.cached_photo(
                 "refresh-icon", icon_sz, icon_sz, (icon_col, y_off),
@@ -576,20 +577,9 @@ class QuotaCard(tk.Canvas):
         height = self.winfo_height() if self.winfo_height() > 1 else self.winfo_reqheight()
         if min(width, height) <= 1:
             return
-        self.configure(background=c["surface"])
-        edge_color = c.get("border_subtle", c["border"])
-        rad = round(16 * s)
-        key = width, height, c["surface"], c["card_top"], c["card_bottom"], edge_color, round(s, 3)
-        if key != self._surface_key:
-            self._surface = self.cached_photo(
-                "card-bg", width, height, (c["surface"], c["card_top"], c["card_bottom"], edge_color, rad),
-                lambda: rounded_photo(
-                    width, height, radius=rad, fill=c["card_top"],
-                    end_fill=c["card_bottom"], outline=edge_color,
-                    background=c["surface"], master=self,
-                ),
-            )
-            self._surface_key = key
+        self.configure(background=c["card"])
+        self._surface = None
+        self._surface_key = (width, height, c["card"], c["border"], round(s, 3))
         self._slot_images = []
         self._pill_images = []
         self._progress_images = []
@@ -599,7 +589,8 @@ class QuotaCard(tk.Canvas):
         self._metered_row_rects = []
         self.delete("all")
         clear_aa_text_meta(self)
-        self.create_image(0,0,image=self._surface,anchor="nw")
+        if not is_win11():
+            self.create_rectangle(0, 0, width - 1, height - 1, outline=c["border"], width=1)
         extra=max(0,height-BAR_CARD_MIN_HEIGHT*s)
         state=self.state
         display=self.display

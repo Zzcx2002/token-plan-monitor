@@ -32,10 +32,10 @@ from .brand_icons import draw_canvas_brand_icon, draw_canvas_generic_network_ico
 from .card_hover_summary import build_menu_summary_header as build_menu_summary_header
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import fit_text as _fit_text
-from .tk_surfaces import mix_color, pill_photo, progress_bar_image, rounded_photo
+from .tk_surfaces import mix_color, pill_photo, progress_bar_image
 from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale, hide_from_taskbar
-from .win32_effects import apply_window_effects, install_window_effects, set_rounded_region
+from .win32_effects import DWMWCP_ROUND, apply_window_effects, install_window_effects, is_win11, set_rounded_region
 
 __all__ = ["CardHoverPreview", "build_menu_summary_header", "compute_hover_geometry"]
 
@@ -165,7 +165,7 @@ class CardHoverPreview:
         win = self.window
         if win is not None and self._canvas is not None and self._canvas.winfo_exists():
             return win, self._canvas
-        surface, radius = self.colors["surface"], round(HOVER_CARD_RADIUS * self.scale)
+        card_bg, radius = self.colors["card"], round(HOVER_CARD_RADIUS * self.scale)
         win = tk.Toplevel(self.root)
         win.withdraw()
         win.title(HOVER_WINDOW_TITLE)
@@ -173,10 +173,10 @@ class CardHoverPreview:
         hide_from_taskbar(win)
         win.attributes("-topmost", True)
         win.resizable(False, False)
-        win.configure(background=surface)
-        install_window_effects(win, surface, radius, glass=False)
+        win.configure(background=card_bg)
+        install_window_effects(win, card_bg, radius, glass=False, corner_preference=DWMWCP_ROUND, border_color=self.colors["border"])
         win.bind("<Configure>", lambda e: self._sync_dpi_scale() if e.widget == win else None, add=True)
-        canvas = tk.Canvas(win, background=surface, highlightthickness=0, borderwidth=0)
+        canvas = tk.Canvas(win, background=card_bg, highlightthickness=0, borderwidth=0)
         canvas.pack(fill="both", expand=True)
         self._win, self._canvas, self._surface, self._surface_key = win, canvas, None, None
         return win, canvas
@@ -241,7 +241,7 @@ class CardHoverPreview:
                         win.attributes("-alpha", 1.0)
             win.geometry(f"{w}x{h}+{x}+{y}")
             win.update_idletasks()
-            apply_window_effects(win, self.colors["surface"], glass=False)
+            apply_window_effects(win, self.colors["card"], glass=False, corner_preference=DWMWCP_ROUND, border_color=self.colors["border"])
             set_rounded_region(win, round(HOVER_CARD_RADIUS * self.scale), width=w, height=h)
             win.deiconify()
             win.lift()
@@ -282,11 +282,11 @@ class CardHoverPreview:
         self._rendered_sig = None
         if (win := self.window) is not None:
             try:
-                win.configure(background=colors["surface"])
-                win._material_surface = colors["surface"]
+                win.configure(background=colors["card"])
+                win._material_surface, win._dwm_border_color = colors["card"], colors.get("border")
                 win._rounded_region_key = None
                 if self._canvas is not None and self._canvas.winfo_exists():
-                    self._canvas.configure(background=colors["surface"])
+                    self._canvas.configure(background=colors["card"])
             except tk.TclError:
                 return
         if self.visible and self._last_payload is not None:
@@ -353,16 +353,14 @@ class CardHoverPreview:
             + gap + footer_h + pad_bottom
         )
 
-        canvas.configure(width=w, height=h, background=c["surface"])
+        canvas.configure(width=w, height=h, background=c["card"])
         canvas.delete("all")
         clear_aa_text_meta(canvas)
         self._images = []
-        radius, outline = round(HOVER_CARD_RADIUS * s), c["border"]
-        surface_key = (w, h, radius, c["card_top"], c["card_bottom"], outline, c["surface"])
-        if surface_key != self._surface_key or self._surface is None:
-            self._surface = rounded_photo(w, h, radius=radius, fill=c["card_top"], end_fill=c["card_bottom"], outline=outline, background=c["surface"], master=canvas)
-            self._surface_key = surface_key
-        self._place_img(canvas, self._surface, 0, 0)
+        self._surface = None
+        self._surface_key = (w, h, 0, c["card"], c["card"], c["border"], c["card"])
+        if not is_win11():
+            canvas.create_rectangle(0, 0, w - 1, h - 1, outline=c["border"], width=1)
 
         y = float(pad_top)
         title = m_vm.title if m_vm is not None else card_title(payload.state)

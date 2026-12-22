@@ -17,6 +17,7 @@ PHASE_LABELS: dict[str, str] = {
     "waiting_approval": "等待审批",
     "running": "执行中",
     "completed": "已完成",
+    "waiting": "等待中",
     "idle": "等待中",
 }
 
@@ -24,6 +25,7 @@ PHASE_TONE_ROLES: dict[str, str] = {
     "waiting_approval": "warning",
     "running": "info",
     "completed": "ok",
+    "waiting": "waiting",
     "idle": "muted",
 }
 
@@ -64,6 +66,21 @@ def session_status_text(
     waiting_for_subagents: bool = False,
 ) -> str:
     """Return concise status text without redundant phase prefixes."""
+    if session.phase == "waiting":
+        if compact:
+            return "等待"
+        if waiting_for_subagents:
+            return "等待子任务"
+        raw = (session.detail or "").strip()
+        if raw == "等待子任务":
+            return "等待子任务"
+        for prefix in ("等待中 · ", "待机中 · "):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix):].strip()
+                break
+        if not raw or raw in _GENERIC_IDLE_DETAILS:
+            return "等待输入"
+        return f"等待中 · {raw}"
     if waiting_for_subagents and session.phase in ("completed", "idle"):
         return "等待中"
     raw = (session.detail or "").strip()
@@ -219,6 +236,7 @@ def group_agent_sessions(
 
     children_by_main_key: dict[str, list[AgentSession]] = {m.session_key: [] for m in mains}
     mains_by_agent: dict[str, list[AgentSession]] = {}
+    mains_by_orca_id: dict[str, AgentSession] = {}
     exact_lookup: dict[tuple[str, str], AgentSession] = {}
     root_ids_by_main: dict[str, str] = {}
 
@@ -229,13 +247,23 @@ def group_agent_sessions(
         exact_lookup[(m.agent_id, root_id)] = m
         if m.pid is not None:
             exact_lookup[(m.agent_id, f"pid:{m.pid}")] = m
+        if m.orca_session_id:
+            mains_by_orca_id[m.orca_session_id] = m
+        elif m.source == "orca_session" and root_id:
+            mains_by_orca_id.setdefault(root_id, m)
 
     unmatched_subs: list[AgentSession] = []
     unmatched_parent_ids_by_agent: dict[str, set[str]] = {}
     for sub in subs:
         matched: AgentSession | None = None
+        # Priority 1: cross-agent_id mounting by authoritative parent_orca_session_id.
+        parent_orca = (sub.parent_orca_session_id or "").strip()
+        if parent_orca:
+            matched = mains_by_orca_id.get(parent_orca)
         parent_sid = (sub.parent_session_id or "").strip()
-        if parent_sid:
+        if matched is None and parent_sid:
+            matched = mains_by_orca_id.get(parent_sid)
+        if matched is None and parent_sid:
             matched = exact_lookup.get((sub.agent_id, parent_sid))
             if matched is None and len(parent_sid) >= 8:
                 for cand in mains_by_agent.get(sub.agent_id, ()):
@@ -288,7 +316,7 @@ def group_agent_sessions(
         else:
             time_key = -max(s.updated_at.timestamp() for s in all_in_group)
         waiting_subs = (
-            m.phase in ("completed", "idle")
+            m.phase in ("completed", "waiting", "idle")
             and any(s.phase in ("running", "waiting_approval") for s in child_list)
         )
         root_id = root_ids_by_main[m.session_key]
@@ -428,15 +456,22 @@ def visible_hud_sessions(
     if include_idle:
         return snapshot.sessions
     active_sub_parents: dict[str, set[str]] = {}
+    active_sub_parent_orca_ids: set[str] = set()
     for s in snapshot.sessions:
-        if s.is_subagent and s.phase in ACTIVE_PHASES and s.parent_session_id:
-            active_sub_parents.setdefault(s.agent_id, set()).add(s.parent_session_id.strip())
+        if s.is_subagent and s.phase in ACTIVE_PHASES:
+            if s.parent_session_id:
+                active_sub_parents.setdefault(s.agent_id, set()).add(s.parent_session_id.strip())
+            if s.parent_orca_session_id:
+                active_sub_parent_orca_ids.add(s.parent_orca_session_id.strip())
     kept: list[AgentSession] = []
     for s in snapshot.sessions:
         if s.phase in ACTIVE_PHASES:
             kept.append(s)
             continue
         if not s.is_subagent and s.source not in ("process", "process_active"):
+            if s.orca_session_id and s.orca_session_id in active_sub_parent_orca_ids:
+                kept.append(s)
+                continue
             sub_pids = active_sub_parents.get(s.agent_id)
             if sub_pids:
                 root_id = _main_session_root_id(s)

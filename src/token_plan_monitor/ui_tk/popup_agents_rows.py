@@ -12,8 +12,9 @@ from PIL import Image, ImageTk
 from ..agent.presentation import format_session_meta, subagent_display_role
 from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
 from . import motion as motion_tk
+from .aa_text import draw_canvas_text, measure_canvas_text
 from .brand_icons import is_dark_colors, make_brand_icon_label
-from .tk_icons import chevron_image, phase_icon_image, subagent_branch_image
+from .tk_icons import branch_rail_image, chevron_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo
 from .tk_widgets import RoundedPanel
 from .typography import FontBundle, font_tuple, make_font_bundle, role_font
@@ -257,43 +258,45 @@ def _create_pill_chip(
     scale: float | None = None,
     bundle: FontBundle | None = None,
 ) -> tk.Canvas:
-    """Create a 3x supersampled rounded pill chip canvas matching StatusPill."""
+    """Create a 3x supersampled rounded pill chip canvas with FreeType AA text."""
     s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
     resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
     font = role_font(master, resolved_bundle, "micro_bold", s)
-    tw = font.measure(text) if text else 0
     h = max(16, round(18 * s))
     pad_l = round(6 * s) if icon_img is not None else round(7 * s)
     pad_r = round(7 * s)
     gap = round(3 * s) if icon_img is not None else 0
     icon_w = icon_img.width if icon_img is not None else 0
-    w = max(h, pad_l + icon_w + gap + tw + pad_r)
     canvas = tk.Canvas(
         master,
-        width=w,
+        width=h,
         height=h,
         bg=bg,
         highlightthickness=0,
         borderwidth=0,
     )
+    tw = round(measure_canvas_text(canvas, text, font)) if text else 0
+    w = max(h, pad_l + icon_w + gap + tw + pad_r)
+    canvas.configure(width=w, height=h)
     bg_photo = pill_photo(w, h, fill=fill, background=bg, master=canvas)
     canvas._bg_photo = bg_photo
     canvas._font = font
+    canvas._aa_photos = []
     canvas.create_image(0, 0, image=bg_photo, anchor="nw")
     if icon_img is not None:
         icon_photo = ImageTk.PhotoImage(icon_img, master=canvas)
         canvas._icon_photo = icon_photo
         canvas.create_image(pad_l + icon_w / 2, h / 2, image=icon_photo, anchor="center")
-        canvas.create_text(
-            pad_l + icon_w + gap, h / 2, text=text, font=font, fill=fg, anchor="w"
+        draw_canvas_text(
+            canvas, canvas._aa_photos, pad_l + icon_w + gap, h / 2, text=text, font=font, fill=fg, anchor="w"
         )
     else:
-        canvas.create_text(w / 2, h / 2, text=text, font=font, fill=fg, anchor="center")
+        draw_canvas_text(canvas, canvas._aa_photos, w / 2, h / 2, text=text, font=font, fill=fg, anchor="center")
     return canvas
 
 
 class _BranchRailCanvas(tk.Canvas):
-    """Per-row L-shaped subagent branch connector matching the floating island."""
+    """Per-row 4x+BOX AA L-shaped subagent branch connector matching the floating island."""
 
     def __init__(
         self,
@@ -316,25 +319,27 @@ class _BranchRailCanvas(tk.Canvas):
         self._color = color
         self._has_next = has_next
         self._scale = scale
+        self._rail_photo: ImageTk.PhotoImage | None = None
+        self._rail_key: tuple[int, int, str, bool] | None = None
         self.bind("<Configure>", lambda _e: self._draw(), add=True)
 
     def _draw(self) -> None:
         if not self.winfo_exists():
             return
-        self.delete("all")
         w = max(14, self.winfo_width())
         h = max(20, self.winfo_height())
+        key = (w, h, self._color, self._has_next)
+        if key == self._rail_key and self._rail_photo is not None:
+            return
+        self._rail_key = key
+        self.delete("all")
         s = self._scale
         rx = round(w * 0.36)
-        cy = h / 2.0
-        elbow = min(5.0 * s, max(2.0, cy - 1.0))
+        elbow = max(2, round(min(5.0 * s, max(2.0, h / 2.0 - 1.0))))
         rw = max(1, round(1.5 * s))
-        self.create_line(
-            rx, 0, rx, cy - elbow, rx, cy, rx + elbow, cy, w, cy,
-            fill=self._color, width=rw, smooth=True, capstyle="round",
-        )
-        if self._has_next:
-            self.create_line(rx, cy - elbow, rx, h, fill=self._color, width=rw, capstyle="round")
+        img = branch_rail_image(w, h, self._color, has_next=self._has_next, rail_x=rx, stroke=rw, elbow=elbow)
+        self._rail_photo = ImageTk.PhotoImage(img, master=self)
+        self.create_image(0, 0, image=self._rail_photo, anchor="nw")
 
 
 def _bind_self_wrap(label: tk.Label | ttk.Label, min_w: int, pad: int) -> None:
@@ -391,11 +396,41 @@ def _phase_color(phase: str, colors: Mapping[str, str], *, subagent: bool = Fals
         "waiting_approval": colors["warning"],
         "running": colors["subagent"] if subagent else colors["accent"],
         "completed": colors["success"],
+        "waiting": colors.get("status_waiting_dot", colors["muted"]),
     }.get(phase, colors["muted"])
 
 
 def _cap_title(text: str, limit: int = 24) -> str:
     return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def fit_label_text(text: str, max_px: float, font: Any | None) -> str:
+    """Fit ``text`` into ``max_px`` pixels using binary search with ``…`` ellipsis."""
+    if not text or max_px <= 0 or font is None or not hasattr(font, "measure"):
+        return text
+    try:
+        if font.measure(text) <= max_px:
+            return text
+        ell = "…"
+        ell_w = font.measure(ell)
+        if ell_w >= max_px:
+            return ell
+        lo, hi = 1, len(text)
+        best = text[0]
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = text[:mid].rstrip()
+            if not cand:
+                lo = mid + 1
+                continue
+            if font.measure(cand + ell) <= max_px:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best + ell
+    except (tk.TclError, AttributeError, TypeError, ValueError):
+        return text
 
 
 def _render_subagent_card(
@@ -412,13 +447,18 @@ def _render_subagent_card(
     orphan_title: str = "",
     scale: float | None = None,
     bundle: FontBundle | None = None,
+    title_bindings: list[tuple[Any, ...]] | None = None,
+    avail_width: int | None = None,
 ) -> RoundedPanel:
     s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else _popup_scale(app, parent_frame)
     resolved_bundle = bundle if bundle is not None else make_font_bundle(app, parent_frame)
-    is_wait = session.phase == "waiting_approval"
-    fill_key = "warning_surface" if is_wait else "subagent_surface"
-    outline_key = "border_subtle" if is_wait else "subagent_rail"
-    row_fill = app.colors[fill_key]
+    is_wait_app = session.phase == "waiting_approval"
+    is_standby = session.phase == "waiting"
+    fill_key = (
+        "warning_surface" if is_wait_app else ("status_waiting_tint" if is_standby else "subagent_surface")
+    )
+    outline_key = "border_subtle" if (is_wait_app or is_standby) else "subagent_rail"
+    row_fill = app.colors.get(fill_key, app.colors["subagent_surface"])
     card = RoundedPanel(
         parent_frame,
         radius=8,
@@ -432,37 +472,53 @@ def _render_subagent_card(
         outline_key=outline_key,
     )
     inner = card.content
+    head_row = tk.Frame(inner, bg=row_fill, borderwidth=0, highlightthickness=0)
+    head_row.pack(fill="x")
     sub_color = _phase_color(session.phase, app.colors, subagent=True)
-    p_photo = cached_phase_photo(inner.winfo_toplevel(), session.phase, dot_sz, sub_color, row_fill)
+    p_photo = cached_phase_photo(head_row.winfo_toplevel(), session.phase, dot_sz, sub_color, row_fill)
     icon_refs.append(p_photo)
-    icon_lbl = tk.Label(inner, image=p_photo, bg=row_fill, borderwidth=0)
+    icon_lbl = tk.Label(head_row, image=p_photo, bg=row_fill, borderwidth=0)
     icon_lbl.pack(side="left", padx=(0, app.px(5)))
     if session.phase in ("running", "waiting_approval"):
         pulse_drivers.append(_attach_phase_pulse(icon_lbl, session.phase, dot_sz, sub_color, row_fill))
 
-    role_fg = app.colors["warning"] if is_wait else app.colors["subagent"]
+    role_fg = (
+        app.colors["warning"] if is_wait_app
+        else (app.colors.get("status_waiting_text", app.colors["muted"]) if is_standby else app.colors["subagent"])
+    )
+    brand_res = make_brand_icon_label(
+        head_row, agent_brand_icon(session.agent_id), max(12, app.px(14)),
+        colors=app.colors, bg_key=fill_key,
+    )
+    if brand_res is not None:
+        brand_res[0].pack(side="left", padx=(0, app.px(4)))
+        icon_refs.append(brand_res[1])
+
+    row_px = avail_width or max(app.px(260), getattr(app, "_popup_wrap_width", app.px(400)) - app.px(64))
+    narrow = row_px < app.px(360)
+
     if orphan:
-        brand_res = make_brand_icon_label(
-            inner, agent_brand_icon(session.agent_id), max(12, app.px(14)),
-            colors=app.colors, bg_key=fill_key,
+        full_otitle = orphan_title or session.label
+        title_font = role_font(head_row, resolved_bundle, "subhead", s)
+        reserve_px = app.px(136 if getattr(session, "host_app", "") == "orca" else 108)
+        title_budget = max(app.px(64), row_px - reserve_px if narrow else int(row_px * 0.44))
+        otitle = fit_label_text(full_otitle, title_budget, title_font)
+        otitle_lbl = tk.Label(
+            head_row, text=otitle, bg=row_fill, fg=app.colors["text"],
+            font=title_font, borderwidth=0,
         )
-        if brand_res is not None:
-            brand_res[0].pack(side="left", padx=(0, app.px(4)))
-            icon_refs.append(brand_res[1])
-        otitle = _cap_title(orphan_title or session.label, 20 if getattr(session, "host_app", "") == "orca" else 26)
-        tk.Label(
-            inner, text=otitle, bg=row_fill, fg=app.colors["text"],
-            font=font_tuple(resolved_bundle, "subhead", s), borderwidth=0,
-        ).pack(side="left")
+        otitle_lbl.pack(side="left")
+        if title_bindings is not None:
+            title_bindings.append((otitle_lbl, full_otitle, title_font, reserve_px, narrow))
         b_photo = ImageTk.PhotoImage(
-            subagent_branch_image(branch_sz, role_fg, background=row_fill), master=inner,
+            subagent_branch_image(branch_sz, role_fg, background=row_fill), master=head_row,
         )
         icon_refs.append(b_photo)
-        tk.Label(inner, image=b_photo, bg=row_fill, borderwidth=0).pack(
+        tk.Label(head_row, image=b_photo, bg=row_fill, borderwidth=0).pack(
             side="left", padx=(app.px(4), app.px(3)),
         )
     _create_pill_chip(
-        inner,
+        head_row,
         subagent_display_role(session),
         fill=app.colors["card"],
         fg=role_fg,
@@ -474,7 +530,7 @@ def _render_subagent_card(
     if orphan and getattr(session, "host_app", "") == "orca":
         orca_img = load_brand_icon_image("orca", max(9, app.px(10)), dark=is_dark_colors(app.colors))
         _create_pill_chip(
-            inner,
+            head_row,
             "Orca",
             fill=app.colors["card"],
             fg=app.colors["muted"],
@@ -486,19 +542,27 @@ def _render_subagent_card(
         ).pack(side="left", padx=(0, app.px(6)))
 
     meta_txt = format_session_meta(session, include_source=True)
+    meta_fg = (
+        app.colors["warning"] if is_wait_app
+        else (app.colors.get("status_waiting_text", app.colors["muted"]) if is_standby else app.colors["muted"])
+    )
+    meta_parent = inner if narrow else head_row
     meta_lbl = tk.Label(
-        inner,
+        meta_parent,
         text=meta_txt,
         bg=row_fill,
-        fg=app.colors["warning"] if is_wait else app.colors["muted"],
+        fg=meta_fg,
         font=font_tuple(resolved_bundle, "caption_num", s),
         justify="left",
         anchor="w",
-        wraplength=app.px(180),
+        wraplength=max(app.px(140), row_px - app.px(28)),
         borderwidth=0,
     )
-    _bind_self_wrap(meta_lbl, app.px(72), app.px(4))
-    meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
+    _bind_self_wrap(meta_lbl, app.px(120), app.px(4))
+    if narrow:
+        meta_lbl.pack(fill="x", anchor="w", padx=(app.px(18), 0), pady=(app.px(2), 0))
+    else:
+        meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
     card._meta_lbl = meta_lbl
     if session.phase in ("running", "waiting_approval") and session.started_at is not None:
         elapsed_bindings.append((meta_lbl, session, "", meta_txt, False))

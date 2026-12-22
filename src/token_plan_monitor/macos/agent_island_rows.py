@@ -147,29 +147,38 @@ class AgentIslandRowsMixin:
         rail.configure(has_more_siblings=has_more_siblings, elbow_y=13.0)
         row_wrap.addSubview_(rail)
 
+        sub_fill = (
+            "warning-tint" if session.phase == "waiting_approval"
+            else ("waiting-tint" if session.phase == "waiting" else "subagent-tint")
+        )
         sub_card = T.surface(
             row_wrap, 22.0, 2.0, row_w - 22.0, 22.0,
-            fill="subagent-tint" if session.phase != "waiting_approval" else "warning-tint",
-            corner=6, behind=False,
+            fill=sub_fill, corner=6, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6, 5, 12, 12))
         ind.set_phase(session.phase, visible=visible, animate=False, is_subagent=True)
         sub_card.addSubview_(ind)
         self._ui._island_row_indicators.append(ind)
 
-        role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(21, 2.5, 80, 17))
-        rw = role_badge.set_role(subagent_display_role(session), max_width=104.0)
-        role_badge.setFrame_(rect(21.0, 2.5, rw, 17.0))
+        b_icon = add_brand_icon(sub_card, agent_brand_icon(session.agent_id), 21.0, 5.0, 12.0, force_dark=True)
+        role_x = 36.0 if b_icon is not None else 21.0
+        role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(role_x, 2.5, 80, 17))
+        rw = role_badge.set_role(
+            subagent_display_role(session), max_width=104.0, warning=(session.phase == "waiting_approval"),
+        )
+        role_badge.setFrame_(rect(role_x, 2.5, rw, 17.0))
         sub_card.addSubview_(role_badge)
 
         detail_part = phase_text
         right_txt = f"{detail_part} · {right_lbl_text}" if right_lbl_text else detail_part
-        mx = 21.0 + rw + 6.0
+        mx = role_x + rw + 6.0
+        meta_fg = (
+            T.tone("warning") if session.phase == "waiting_approval"
+            else (T.tone("waiting") if session.phase == "waiting" else SECONDARY)
+        )
         meta_lbl = text_label(
             sub_card, right_txt, mx, 3.5, max(36.0, sub_card.frame().size.width - mx - 6.0),
-            size=10.0,
-            color=T.tone("warning") if session.phase == "waiting_approval" else SECONDARY,
-            numeric=True,
+            size=10.0, color=meta_fg, numeric=True,
         )
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
@@ -184,9 +193,13 @@ class AgentIslandRowsMixin:
 
     def _render_island_orphan_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
         phase_text, right_lbl_text, fg = self._island_row_meta(session)
+        row_fill = (
+            "warning-tint" if session.phase == "waiting_approval"
+            else ("waiting-tint" if session.phase == "waiting" else "subagent-tint")
+        )
         row_card = T.surface(
             self._ui.island_rows_container, 0, ry, row_w, 28.0,
-            fill="subagent-tint" if session.phase != "waiting_approval" else "warning-tint",
+            fill=row_fill,
             corner=8, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))

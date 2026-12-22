@@ -54,6 +54,7 @@ from .quota_card_plans import (
 )
 from .win32_display import RECT, dpi_scale, load_win32_dll, work_area_for_point
 from .win32_effects import (
+    DWMWCP_ROUND,
     apply_window_effects,
     hide_from_taskbar,
     install_window_effects,
@@ -173,9 +174,9 @@ class DesktopWidget:
         self.window.overrideredirect(True)
         hide_from_taskbar(self.window)
         self.window.resizable(False, False)
-        self.window.configure(background=colors["surface"])
+        self.window.configure(background=colors.get("card", colors["surface"]))
         self.window.attributes("-topmost", self._preferences.topmost)
-        install_window_effects(self.window, self.colors["surface"], round(16 * dpi_scale(self.window)), glass=False)
+        install_window_effects(self.window, self.colors["surface"], round(16 * dpi_scale(self.window)), glass=False, corner_preference=DWMWCP_ROUND, border_color=self.colors.get("border"))
         self.geometry = WindowGeometry(self.window, storage, "widget", (
             CARD_MIN_WIDTH, RING_CARD_MIN_HEIGHT if quota_style == "ring" else BAR_CARD_MIN_HEIGHT))
         self._glide_anim = motion_tk.ValueAnimator(
@@ -259,7 +260,9 @@ class DesktopWidget:
         if self._closed or not self.window.winfo_exists():
             return
         self.colors=colors
-        self.window.configure(background=colors["surface"])
+        self.window.configure(background=colors.get("card", colors["surface"]))
+        self.window._material_surface = colors["surface"]
+        self.window._dwm_border_color = colors.get("border")
         self.window._shadow_opacity=shadow_opacity
         self.card.colors=colors
         self.card._surface_key=None
@@ -267,7 +270,7 @@ class DesktopWidget:
             self.card.snap_motion_states()
         if self.visible:
             self.card.draw()
-            apply_window_effects(self.window, colors["surface"], glass=False)
+            apply_window_effects(self.window, colors["surface"], glass=False, corner_preference=DWMWCP_ROUND, border_color=colors.get("border"))
             self.window._rounded_region_key = None
             if min(self._size) > 1:
                 self._sync_rounded_region(self._size[0], self._size[1])
@@ -396,7 +399,7 @@ class DesktopWidget:
         self.window.update_idletasks()
         self.window.attributes("-topmost", self._preferences.topmost)
         self.window.deiconify()
-        apply_window_effects(self.window, self.colors["surface"], glass=False)
+        apply_window_effects(self.window, self.colors["surface"], glass=False, corner_preference=DWMWCP_ROUND, border_color=self.colors.get("border"))
         self._sync_rounded_region(width, height)
         if card_is_refreshing(self) and self._spinner_after is None:
             self._spin()

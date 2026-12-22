@@ -9,6 +9,7 @@ from typing import Any
 
 from ..core.agent_log_common import same_inode
 from ..core.orca_discovery import OrcaSessionIndex
+from ..core.orca_orchestration import OrcaOrchestrationSnapshot
 from .log_parsers import (
     _LogTailState,
     _SessionLineage,
@@ -24,6 +25,7 @@ from .log_scanner import (
     read_tail_incremental_bytes,
 )
 from .models import AgentSession
+from .orca_fusion import resolve_authoritative_orca_parent
 
 
 def _read_antigravity_tail_cached(
@@ -102,6 +104,7 @@ def _poll_antigravity(
     seen_agy_convs: set[str],
     agy_roots: tuple[Path, ...] | None = None,
     orca_index: OrcaSessionIndex | None = None,
+    orchestration: OrcaOrchestrationSnapshot | None = None,
 ) -> list[AgentSession]:
     agy_entries = watcher._iter_recent_antigravity(now_utc, agy_roots)
     agy_items: list[tuple[Any, ...]] = []
@@ -167,7 +170,15 @@ def _poll_antigravity(
     sessions: list[AgentSession] = []
     expired_parents: list[tuple[str, os.stat_result, Path, bool]] = []
     for conv_id, _path, st, age, state, lineage, _inv, _exp, _mentions, root_orca in agy_items:
-        if lineage.has_explicit_user:
+        _, auth_parent_orca, auth_parent_native, auth_role = resolve_authoritative_orca_parent(
+            agent_id="antigravity",
+            native_session_id=conv_id,
+            orca_index=orca_index,
+            orchestration=orchestration,
+        )
+        if auth_parent_orca is not None:
+            link: tuple[str, str] | None = (auth_parent_native or auth_parent_orca, auth_role)
+        elif lineage.has_explicit_user:
             watcher._agy_subagent_links.pop(conv_id, None)
             watcher._agy_link_seen_at.pop(conv_id, None)
             link = None
@@ -203,9 +214,14 @@ def _poll_antigravity(
             if sess.phase == "running":
                 active_conv_ids.add(conv_id)
             sessions.append(
-                watcher._orca_watcher.enrich_session(sess, orca_index, force_orca=root_orca, source_path=_path)
+                watcher._orca_watcher.enrich_session(
+                    sess, orca_index, force_orca=root_orca, source_path=_path, orchestration=orchestration,
+                )
             )
         elif not lineage.is_subagent and state is not None:
             expired_parents.append((conv_id, st, _path, root_orca))
-    watcher._append_waiting_parents(sessions, expired_parents, "antigravity", orca_index)
+    watcher._append_waiting_parents(
+        sessions, expired_parents, "antigravity", orca_index, now_utc=now_utc,
+        agy_roots=agy_roots or (watcher.antigravity_root,), orchestration=orchestration,
+    )
     return sessions

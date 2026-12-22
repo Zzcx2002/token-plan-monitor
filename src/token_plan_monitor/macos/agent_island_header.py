@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import AppKit as A
 
-from ..agent.presentation import group_agent_sessions, island_headline_info
+from ..agent.presentation import compute_island_max_rows, group_agent_sessions, island_headline_info
 from ..agent.presentation import plan_island_rows as _plan_island_rows
 from . import agent_island_tokens as IT
 from . import motion as M
 from . import theme as T
 from .agent_widgets import measure_label_size
 from .brand_icons import layout_island_brand_icon
-from .widgets import SECONDARY, rect, text_label
+from .widgets import button, rect
 
 _FOOTER_HEIGHT = 34.0
 _WHITE_TEXT = A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.94)
@@ -340,8 +340,9 @@ def _layout_island_contents(ctrl, width: float, height: float, sessions, *, visi
 
     if has_sessions:
         groups = group_agent_sessions(snap, include_idle=include_idle)
-        rows, omitted = _plan_island_rows(groups)
-        total_rows_h = sum(32.0 if r[0] in ("parent", "orphan") else 26.0 for r in rows) + (18.0 if omitted > 0 else 0.0)
+        metrics = ctrl._current_island_screen_metrics()
+        rows, omitted = _plan_island_rows(groups, compute_island_max_rows(metrics.visible_frame[3]))
+        total_rows_h = sum(32.0 if r[0] in ("parent", "orphan") else 26.0 for r in rows) + (22.0 if omitted > 0 else 0.0)
         ui.island_rows_container.setFrame_(rect(bx + 12.0, rows_y, row_w, max(28.0, total_rows_h)))
         ui.island_rows_container.setHidden_(False)
 
@@ -373,11 +374,16 @@ def _layout_island_contents(ctrl, width: float, height: float, sessions, *, visi
         ui._island_known_sub_keys = next_known_subs
 
         if omitted > 0:
-            more_lbl = text_label(
-                ui.island_rows_container, f"另有 {omitted} 个会话未展开",
-                2.0, ry + 1.0, row_w - 4.0, size=10.0, color=SECONDARY,
+            cv = getattr(ui, "island_content_view", None) or ui.island_rows_container.superview() or ui.island_rows_container
+            more_btn = button(
+                cv,
+                f"另有 {omitted} 个会话 · 查看全部 →",
+                bx + 12.0, rows_y + ry + 1.0, row_w,
+                ui.actions, "island-open-details",
+                bezel="recessed", height=20.0,
             )
-            ui._island_rows_views.append(more_lbl)
+            more_btn.setFont_(T.sized_font(10.5, "medium"))
+            ui._island_rows_views.append(more_btn)
     else:
         ui.island_rows_container.setFrame_(rect(bx + 12.0, rows_y, row_w, 32.0))
         ui.island_rows_container.setHidden_(False)

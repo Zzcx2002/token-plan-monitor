@@ -240,7 +240,11 @@ def fade_in_window(
     def _set_alpha(val: float) -> None:
         try:
             if window.winfo_exists():
-                window.attributes("-alpha", max(0.0, min(1.0, float(val))))
+                clamped = max(0.0, min(1.0, float(val)))
+                window.attributes("-alpha", clamped)
+                if clamped >= 1.0:
+                    from .win32_effects import clear_layered_style
+                    clear_layered_style(window)
         except tk.TclError:
             pass
 
@@ -407,9 +411,11 @@ def fade_in_overlay(
                     window.geometry(f"+{target_x}+{cur_y}")
             if t <= 0.0 or t >= 1.0:
                 try:
+                    from .win32_effects import _preserve_toolwindow_style, clear_layered_style
+                    if t >= 1.0:
+                        clear_layered_style(window)
                     override = getattr(window, "overrideredirect", None)
                     if callable(override) and override():
-                        from .win32_effects import _preserve_toolwindow_style
                         _preserve_toolwindow_style(window, 0)  # type: ignore[arg-type]
                 except Exception:
                     # Animation teardown best-effort on destroyed/non-Win32 toplevel.

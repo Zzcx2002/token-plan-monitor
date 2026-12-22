@@ -36,6 +36,9 @@ from .widgets import (
     text_label,
 )
 
+DETAILS_MAX_DEFAULT_GROUPS = 24
+DETAILS_MAX_DEFAULT_SUBAGENTS = 12
+
 
 def _phase_color(phase: str):
     tone_role = PHASE_TONE_ROLES.get(phase, "muted")
@@ -62,7 +65,7 @@ def _add_meta_label(parent, text: str, x: float, y: float, width: float, fg):
 
 
 class _AgentGroupsToggleTarget(F.NSObject):
-    """Objective-C action target toggling expanded state for >6 agent session groups."""
+    """Objective-C action target toggling expanded state for >24 groups or >12 subagents."""
 
     def initWithController_(self, ctrl):
         self = self.init()
@@ -75,6 +78,12 @@ class _AgentGroupsToggleTarget(F.NSObject):
         if self._ctrl is not None:
             self._ctrl.toggle_all_agent_groups()
 
+    def toggleSubagentGroup_(self, sender):
+        if self._ctrl is not None and sender is not None and hasattr(sender, "identifier"):
+            ident = str(sender.identifier() or "")
+            if ident.startswith("toggle-subagents:"):
+                self._ctrl.toggle_subagent_group_expand(ident[len("toggle-subagents:"):])
+
 
 class AgentDetailsController(UiController):
     @staticmethod
@@ -84,6 +93,7 @@ class AgentDetailsController(UiController):
         *,
         enabled: bool = True,
         expanded_all: bool = False,
+        expanded_subagent_groups=(),
     ):
         if snapshot is None:
             return None
@@ -107,11 +117,10 @@ class AgentDetailsController(UiController):
             ),
             tuple(sorted(collapsed_groups)),
             bool(expanded_all),
+            tuple(sorted(expanded_subagent_groups)),
         )
 
-    def toggle_all_agent_groups(self) -> None:
-        current = bool(getattr(self._ui, "_agent_groups_expanded_all", False))
-        self._ui._agent_groups_expanded_all = not current
+    def _rerender_preserving_scroll(self, focus: str) -> None:
         scroll = getattr(self._ui, "details_scroll", None)
         saved_origin = None
         if scroll is not None and hasattr(scroll, "contentView"):
@@ -120,7 +129,7 @@ class AgentDetailsController(UiController):
                 orig = clip.bounds().origin
                 saved_origin = (float(orig.x), float(orig.y))
         if hasattr(self._ui, "details_ctrl"):
-            self._ui.details_ctrl.render_details_document(focus="toggle-agent-groups")
+            self._ui.details_ctrl.render_details_document(focus=focus)
         if saved_origin is not None and scroll is not None and hasattr(scroll, "contentView"):
             clip = scroll.contentView()
             doc = scroll.documentView()
@@ -128,6 +137,22 @@ class AgentDetailsController(UiController):
                 max_y = max(0.0, float(doc.frame().size.height) - float(clip.bounds().size.height))
                 clip.scrollToPoint_(F.NSMakePoint(saved_origin[0], min(saved_origin[1], max_y)))
                 scroll.reflectScrolledClipView_(clip)
+
+    def toggle_all_agent_groups(self) -> None:
+        current = bool(getattr(self._ui, "_agent_groups_expanded_all", False))
+        self._ui._agent_groups_expanded_all = not current
+        self._rerender_preserving_scroll("toggle-agent-groups")
+
+    def toggle_subagent_group_expand(self, group_key: str) -> None:
+        exp = getattr(self._ui, "_expanded_subagent_groups", None)
+        if not isinstance(exp, set):
+            exp = set()
+            self._ui._expanded_subagent_groups = exp
+        if group_key in exp:
+            exp.remove(group_key)
+        else:
+            exp.add(group_key)
+        self._rerender_preserving_scroll(f"toggle-subagents:{group_key}")
 
     def stop_details_agent_animations(self):
         for ind in getattr(self._ui, "_details_agent_indicators", ()):
@@ -211,22 +236,25 @@ class AgentDetailsController(UiController):
             ) + T.GUTTER
         else:
             expanded_all = bool(getattr(self._ui, "_agent_groups_expanded_all", False))
-            visible_groups = groups if expanded_all else groups[:6]
+            expanded_subs = getattr(self._ui, "_expanded_subagent_groups", set())
+            visible_groups = groups if expanded_all else groups[:DETAILS_MAX_DEFAULT_GROUPS]
             for index, group in enumerate(visible_groups):
                 if index:
                     T.surface(content, x, y, width, T.SEAM_HEIGHT, fill="seam")
                     y += T.SEAM_HEIGHT + 6
 
                 if group.parent is None:
-                    for sub in group.subagents[:6]:
+                    subs_exp = group.group_key in expanded_subs
+                    shown_orphans = group.subagents if subs_exp else group.subagents[:DETAILS_MAX_DEFAULT_SUBAGENTS]
+                    for sub in shown_orphans:
                         y = self._render_agent_orphan_row(
                             content, x, y, width, group, sub, visible=is_visible,
                         )
-                    if len(group.subagents) > 6:
-                        y += label(
-                            content, f"另有 {len(group.subagents) - 6} 个子代理未展开",
-                            x + 20, y, max(1, width - 20), role="caption", color=SECONDARY,
-                        ) + 4
+                    if len(group.subagents) > DETAILS_MAX_DEFAULT_SUBAGENTS:
+                        y = self._add_subagent_expand_button(
+                            content, x + 20.0, y, group.group_key,
+                            len(group.subagents) - DETAILS_MAX_DEFAULT_SUBAGENTS, subs_exp,
+                        )
                     continue
 
                 y = self._render_agent_parent_row(
@@ -240,12 +268,9 @@ class AgentDetailsController(UiController):
                 else:
                     y += 2
 
-            if len(groups) > 6:
-                toggle_target = getattr(self._ui, "_agent_groups_toggle_target", None)
-                if toggle_target is None:
-                    toggle_target = _AgentGroupsToggleTarget.alloc().initWithController_(self)
-                    self._ui._agent_groups_toggle_target = toggle_target
-                toggle_title = "收起" if expanded_all else f"展开全部 (+{len(groups) - 6})"
+            if len(groups) > DETAILS_MAX_DEFAULT_GROUPS:
+                toggle_target = self._ensure_toggle_target()
+                toggle_title = "收起" if expanded_all else f"展开全部 (+{len(groups) - DETAILS_MAX_DEFAULT_GROUPS})"
                 toggle_w = 72.0 if expanded_all else 128.0
                 toggle_btn = FocusButton.alloc().initWithFrame_(rect(x, y + 2, toggle_w, 24))
                 toggle_btn.setTitle_(toggle_title)
@@ -397,56 +422,84 @@ class AgentDetailsController(UiController):
             self._ui._details_agent_waiting_labels.add(id(meta_lbl))
         return y + max(22, meta_lbl.frame().size.height) + 4
 
+    def _ensure_toggle_target(self):
+        toggle_target = getattr(self._ui, "_agent_groups_toggle_target", None)
+        if toggle_target is None:
+            toggle_target = _AgentGroupsToggleTarget.alloc().initWithController_(self)
+            self._ui._agent_groups_toggle_target = toggle_target
+        return toggle_target
+
+    def _add_subagent_expand_button(
+        self, parent, x: float, y: float, group_key: str, remaining: int, expanded: bool,
+    ) -> float:
+        title = "收起子代理 ▴" if expanded else f"展开其余 {remaining} 个子代理 ▾"
+        btn_w = 104.0 if expanded else 172.0
+        btn = FocusButton.alloc().initWithFrame_(rect(x, y + 2.0, btn_w, 22.0))
+        btn.setTitle_(title)
+        btn.setFont_(T.sized_font(11.0, "medium"))
+        btn.setBezelStyle_(A.NSBezelStyleRecessed)
+        btn.setTarget_(self._ensure_toggle_target())
+        btn.setAction_("toggleSubagentGroup:")
+        btn.setIdentifier_(f"toggle-subagents:{group_key}")
+        btn.setAccessibilityLabel_(title)
+        parent.addSubview_(btn)
+        return y + 26.0
+
     def _render_agent_sub_rows(
         self, content, x: float, y: float, width: float, group,
         is_live_details: bool, just_toggled, *, visible: bool = True,
     ) -> float:
-        shown_subs = group.subagents[:6]
-        row_h = 24.0
-        extra_sub_h = 18.0 if len(group.subagents) > 6 else 0.0
-        sub_wrap_h = len(shown_subs) * row_h + extra_sub_h
-        sub_wrap = FlippedView.alloc().initWithFrame_(rect(x, y, width, sub_wrap_h))
+        expanded_subs = getattr(self._ui, "_expanded_subagent_groups", set())
+        subs_exp = group.group_key in expanded_subs
+        shown_subs = group.subagents if subs_exp else group.subagents[:DETAILS_MAX_DEFAULT_SUBAGENTS]
+        sub_wrap = FlippedView.alloc().initWithFrame_(rect(x, y, width, 24.0))
         sub_wrap.setWantsLayer_(True)
         content.addSubview_(sub_wrap)
 
         sub_y = 0.0
+        bg_w = max(1.0, width - 22.0)
         for sub_idx, sub in enumerate(shown_subs):
-            rail = SubagentBranchRailView.alloc().initWithFrame_(rect(6.0, sub_y, 16.0, row_h))
-            rail.configure(has_more_siblings=(sub_idx < len(shown_subs) - 1), elbow_y=row_h * 0.5)
-            sub_wrap.addSubview_(rail)
-
-            row_bg = T.surface(
-                sub_wrap, 22.0, sub_y + 1.0, max(1, width - 22.0), row_h - 2.0,
-                fill="subagent-tint" if sub.phase != "waiting_approval" else "warning-tint",
-                corner=6, behind=False,
+            fill_role = (
+                "warning-tint" if sub.phase == "waiting_approval"
+                else ("waiting-tint" if sub.phase == "waiting" else "subagent-tint")
             )
+            row_bg = T.surface(sub_wrap, 22.0, sub_y + 1.0, bg_w, 22.0, fill=fill_role, corner=6, behind=False)
             sub_ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6.0, 5.0, 12.0, 12.0))
             sub_ind.set_phase(sub.phase, visible=visible, animate=False, is_subagent=True)
             row_bg.addSubview_(sub_ind)
             self._ui._details_agent_indicators.append(sub_ind)
 
-            role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(22.0, 2.5, 84.0, 17.0))
+            b_icon = add_brand_icon(row_bg, agent_brand_icon(sub.agent_id), 21.0, 4.5, 12.0)
+            role_x = 36.0 if b_icon is not None else 22.0
+            role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(role_x, 2.5, 84.0, 17.0))
             rw = role_badge.set_role(
                 subagent_display_role(sub),
                 max_width=108.0,
                 warning=(sub.phase == "waiting_approval"),
             )
-            role_badge.setFrame_(rect(22.0, 2.5, rw, 17.0))
+            role_badge.setFrame_(rect(role_x, 2.5, rw, 17.0))
             row_bg.addSubview_(role_badge)
 
-            sub_mx = 22.0 + rw + 8.0
+            sub_mx = role_x + rw + 8.0
             meta_lbl = _add_meta_label(
                 row_bg, format_session_meta(sub, include_source=True),
-                sub_mx, 3.0, row_bg.frame().size.width - sub_mx - 8.0, _phase_color(sub.phase),
+                sub_mx, 3.0, max(44.0, bg_w - sub_mx - 8.0), _phase_color(sub.phase),
             )
+            # Dynamic row height from wrapped meta text height (fixes 24.0pt vertical clipping).
+            row_h = max(24.0, float(meta_lbl.frame().size.height) + 8.0)
+            row_bg.setFrame_(rect(22.0, sub_y + 1.0, bg_w, row_h - 2.0))
+            rail = SubagentBranchRailView.alloc().initWithFrame_(rect(6.0, sub_y, 16.0, row_h))
+            rail.configure(has_more_siblings=(sub_idx < len(shown_subs) - 1), elbow_y=min(12.0, row_h * 0.5))
+            sub_wrap.addSubview_(rail)
             self._ui._details_agent_meta_bindings.append((meta_lbl, sub))
             sub_y += row_h
 
-        if len(group.subagents) > 6:
-            text_label(
-                sub_wrap, f"另有 {len(group.subagents) - 6} 个子代理未展开",
-                24.0, sub_y + 1.0, max(1, width - 24.0), role="caption", color=SECONDARY,
+        if len(group.subagents) > DETAILS_MAX_DEFAULT_SUBAGENTS:
+            sub_y = self._add_subagent_expand_button(
+                sub_wrap, 24.0, sub_y, group.group_key,
+                len(group.subagents) - DETAILS_MAX_DEFAULT_SUBAGENTS, subs_exp,
             )
+        sub_wrap.setFrame_(rect(x, y, width, max(24.0, sub_y)))
         if is_live_details and just_toggled == (group.group_key, True):
             M.animate_disclosure_reveal(sub_wrap.layer(), opening=True)
-        return y + sub_wrap_h + 4
+        return y + max(24.0, sub_y) + 4

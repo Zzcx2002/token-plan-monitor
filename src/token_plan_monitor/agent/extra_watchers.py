@@ -127,11 +127,13 @@ class ExtraAgentWatchers:
         self._hermes_cache: dict[Path, tuple[tuple[int, int, int, int], _HermesDbSnapshot]] = {}
         self._trae_cache: dict[Path, tuple[tuple[int, int, int, int], _TraeDbSnapshot]] = {}
         self._jsonl_cache: dict[Path, tuple[int, int, int, int, _ExtraTailState | None]] = {}
+        self._extra_parent_grace: dict[tuple[str, str], datetime] = {}
 
     def clear(self) -> None:
         self._hermes_cache.clear()
         self._trae_cache.clear()
         self._jsonl_cache.clear()
+        self._extra_parent_grace.clear()
 
     def _get_hermes_snapshot(self, db_path: Path) -> _HermesDbSnapshot | None:
         if is_unsafe_path(db_path):
@@ -202,8 +204,12 @@ class ExtraAgentWatchers:
         seen_paths: set[Path],
         orca_index: OrcaSessionIndex | None,
         enrich: EnrichFn | None,
+        orchestration: Any = None,
     ) -> list[AgentSession]:
-        return poll_qoder(self, now_utc, seen_paths, orca_index, enrich, is_unsafe=is_unsafe_path)
+        return poll_qoder(
+            self, now_utc, seen_paths, orca_index, enrich,
+            is_unsafe=is_unsafe_path, orchestration=orchestration,
+        )
 
     def _poll_openclaw(
         self,
@@ -211,8 +217,12 @@ class ExtraAgentWatchers:
         seen_paths: set[Path],
         orca_index: OrcaSessionIndex | None,
         enrich: EnrichFn | None,
+        orchestration: Any = None,
     ) -> list[AgentSession]:
-        return poll_openclaw(self, now_utc, seen_paths, orca_index, enrich, is_unsafe=is_unsafe_path)
+        return poll_openclaw(
+            self, now_utc, seen_paths, orca_index, enrich,
+            is_unsafe=is_unsafe_path, orchestration=orchestration,
+        )
 
     def poll(
         self,
@@ -222,6 +232,7 @@ class ExtraAgentWatchers:
         orca_roots: OrcaDiscoveredRoots | None = None,
         orca_index: OrcaSessionIndex | None = None,
         enrich: EnrichFn | None = None,
+        orchestration: Any = None,
     ) -> list[AgentSession]:
         if not prefs.enabled:
             self.clear()
@@ -236,9 +247,9 @@ class ExtraAgentWatchers:
         if "trae" in enabled:
             sessions.extend(self._poll_trae(now_utc, orca_index, enrich))
         if "qoder" in enabled:
-            sessions.extend(self._poll_qoder(now_utc, seen_paths, orca_index, enrich))
+            sessions.extend(self._poll_qoder(now_utc, seen_paths, orca_index, enrich, orchestration))
         if "openclaw" in enabled:
-            sessions.extend(self._poll_openclaw(now_utc, seen_paths, orca_index, enrich))
+            sessions.extend(self._poll_openclaw(now_utc, seen_paths, orca_index, enrich, orchestration))
 
         for stale_path in list(self._jsonl_cache):
             if stale_path not in seen_paths:

@@ -16,11 +16,14 @@ from ..core.orca_discovery import (
     open_sqlite_readonly,
     sqlite_mtime_signature,
 )
-from ..core.orca_sqlite import norm_path_key, timestamp_from_raw
+from ..core.orca_orchestration import OrcaOrchestrationCache, OrcaOrchestrationSnapshot
+from ..core.orca_sqlite import norm_path_key, table_columns, timestamp_from_raw
 from .models import AGENT_PHASES, AgentPreferences, AgentSession, agent_display_label, sanitize_id
+from .orca_fusion import resolve_authoritative_orca_parent
 
 _LOOKBACK_MS = 180_000
 _SQLITE_COMPLETED_TTL_SECONDS = 15.0
+_SQLITE_PARENT_GRACE_SECONDS = 30.0
 _SQLITE_COMPLETED_FINISHES = frozenset(("stop", "end_turn", "length"))
 
 # (sess_id, sess_updated_ms, directory, msg_created_ms, msg_updated_ms, role, finish, created_raw, completed_raw)
@@ -62,14 +65,28 @@ class OrcaActivityWatcher:
         opencode_db_paths: tuple[Path, ...] | None = None,
     ) -> None:
         self._orca_discovery = orca_discovery
+        self._orca_orchestration: OrcaOrchestrationCache | None = (
+            OrcaOrchestrationCache(user_data_dir=orca_discovery.user_data_dir)
+            if orca_discovery is not None
+            else None
+        )
         self._mimocode_db_paths: tuple[Path, ...] = tuple(mimocode_db_paths or ())
         self._opencode_db_paths: tuple[Path, ...] = tuple(opencode_db_paths or ())
         self._sqlite_cache: dict[
-            tuple[str, Path], tuple[tuple[int, int, int, int], int, list[_SqliteRawRow]]
+            tuple[str, Path], tuple[tuple[int, int, int, int], int, list[_SqliteRawRow], dict[str, str]]
         ] = {}
+        self._sqlite_parent_last_active: dict[tuple[str, str], datetime] = {}
 
     def clear(self) -> None:
         self._sqlite_cache.clear()
+        self._sqlite_parent_last_active.clear()
+        if self._orca_orchestration is not None:
+            self._orca_orchestration.clear()
+
+    def get_orchestration(self, prefs: AgentPreferences) -> OrcaOrchestrationSnapshot | None:
+        if prefs.monitor_orca_sessions and self._orca_orchestration is not None:
+            return self._orca_orchestration.snapshot()
+        return None
 
     def get_index_and_roots(
         self, prefs: AgentPreferences
@@ -97,23 +114,39 @@ class OrcaActivityWatcher:
         *,
         force_orca: bool = False,
         source_path: Path | None = None,
+        orchestration: OrcaOrchestrationSnapshot | None = None,
     ) -> AgentSession:
         if index is None:
             return replace(session, host_app="orca") if force_orca and session.host_app != "orca" else session
 
         sid = session.session_key.rsplit(":", 1)[-1]
-        info = (
+        own_info = index.lookup_by_native_id(session.agent_id, sid) if (sid and sid != "default") else None
+        parent_info = (
             index.lookup_by_native_id(session.agent_id, session.parent_session_id)
             if session.is_subagent and session.parent_session_id
             else None
         )
-        if info is None and sid and sid != "default":
-            info = index.lookup_by_native_id(session.agent_id, sid)
+        info = own_info or parent_info
+        orca_sid = own_info.orca_session_id if own_info is not None else session.orca_session_id
+        orch = orchestration if orchestration is not None else (
+            self._orca_orchestration.snapshot() if self._orca_orchestration is not None else None
+        )
+        resolved_orca, parent_orca, parent_native, role_hint = resolve_authoritative_orca_parent(
+            orca_session_id=orca_sid,
+            agent_id=session.agent_id,
+            native_session_id=sid if sid != "default" else "",
+            orca_index=index,
+            orchestration=orch,
+        )
+        if parent_orca is None and parent_info is not None and session.is_subagent:
+            parent_orca = parent_info.orca_session_id
 
         is_orca = (
             force_orca
             or session.host_app == "orca"
             or info is not None
+            or resolved_orca is not None
+            or parent_orca is not None
             or (source_path is not None and index.is_orca_managed_path(source_path))
         )
         ws_label = session.workspace_label
@@ -123,20 +156,74 @@ class OrcaActivityWatcher:
             ws_label = index.workspace_label_for_path(source_path)
 
         host_app = "orca" if is_orca else session.host_app
-        if host_app == session.host_app and ws_label == session.workspace_label:
+        is_sub = session.is_subagent or bool(parent_orca)
+        new_parent_sid = (
+            parent_native or session.parent_session_id or parent_orca
+            if parent_orca
+            else session.parent_session_id
+        )
+        new_sub_id = session.subagent_id or (sid if is_sub and sid != "default" else None)
+        new_sub_type = session.subagent_type or (role_hint if is_sub else "")
+        if (
+            host_app == session.host_app
+            and ws_label == session.workspace_label
+            and resolved_orca == session.orca_session_id
+            and parent_orca == session.parent_orca_session_id
+            and is_sub == session.is_subagent
+            and new_parent_sid == session.parent_session_id
+            and new_sub_id == session.subagent_id
+            and new_sub_type == session.subagent_type
+        ):
             return session
-        return replace(session, host_app=host_app, workspace_label=ws_label)
+        return replace(
+            session,
+            host_app=host_app,
+            workspace_label=ws_label,
+            orca_session_id=resolved_orca,
+            parent_orca_session_id=parent_orca,
+            is_subagent=is_sub,
+            parent_session_id=new_parent_sid,
+            subagent_id=new_sub_id,
+            subagent_type=new_sub_type,
+        )
 
-    def poll_orca_sessions(self, prefs: AgentPreferences, now_utc: datetime) -> list[AgentSession]:
+    def poll_orca_sessions(
+        self,
+        prefs: AgentPreferences,
+        now_utc: datetime,
+        *,
+        alive_pids: set[int] | None = None,
+    ) -> list[AgentSession]:
         if not prefs.enabled or not prefs.monitor_orca_sessions or self._orca_discovery is None:
             return []
         enabled = set(prefs.enabled_agents)
+        _, index = self._orca_discovery.refresh_index()
+        orch = self.get_orchestration(prefs)
         sessions: list[AgentSession] = []
-        for act in self._orca_discovery.poll_live_activities(now_utc):
+        emitted_orca_ids: set[str] = set()
+        active_child_creators: set[str] = set()
+
+        for act in self._orca_discovery.poll_live_activities(now_utc, alive_pids=alive_pids):
             if act.agent_id not in enabled or act.phase not in AGENT_PHASES:
                 continue
             raw_id = act.native_session_id or act.orca_session_id
             clean_id = sanitize_id(raw_id, max_length=64) or sanitize_id(act.orca_session_id, max_length=64) or raw_id
+            _res_orca, parent_orca, parent_native, role_hint = resolve_authoritative_orca_parent(
+                orca_session_id=act.orca_session_id,
+                agent_id=act.agent_id,
+                native_session_id=act.native_session_id,
+                orca_index=index,
+                orchestration=orch,
+            )
+            if parent_orca is None and act.parent_orca_session_id:
+                parent_orca = act.parent_orca_session_id
+                role_hint = role_hint or act.subagent_group_key or "Subagent"
+            is_sub = bool(parent_orca)
+            if is_sub and parent_orca and act.phase in ("running", "waiting_approval"):
+                active_child_creators.add(parent_orca)
+            detail = act.detail
+            if act.phase == "waiting" and not is_sub and orch is not None and orch.has_active_or_grace_children(act.orca_session_id, now_utc):
+                detail = "等待子任务"
             sessions.append(
                 AgentSession(
                     agent_id=act.agent_id,
@@ -144,40 +231,100 @@ class OrcaActivityWatcher:
                     phase=act.phase,
                     source="orca_session",
                     session_key=f"orca:{act.agent_id}:{clean_id}",
-                    detail=act.detail,
+                    detail=detail,
                     started_at=act.started_at,
                     updated_at=act.updated_at,
-                    pid=None,
+                    pid=act.owner_pid,
+                    is_subagent=is_sub,
+                    parent_session_id=(parent_native or parent_orca) if is_sub else None,
+                    subagent_id=clean_id if is_sub else None,
+                    subagent_type=role_hint if is_sub else "",
                     host_app="orca",
                     workspace_label=act.workspace_label,
+                    orca_session_id=act.orca_session_id,
+                    parent_orca_session_id=parent_orca,
                 )
             )
+            emitted_orca_ids.add(act.orca_session_id)
+
+        # Keep parent coordinators alive in `waiting` while active/grace children exist (no 180s cap).
+        if orch is not None:
+            for creator_sid in set(orch.children_by_creator_session or ()) | active_child_creators:
+                if creator_sid in emitted_orca_ids:
+                    continue
+                if creator_sid not in active_child_creators and not orch.has_active_or_grace_children(creator_sid, now_utc):
+                    continue
+                c_info = index.lookup_by_orca_session_id(creator_sid)
+                if c_info is None or c_info.agent_id not in enabled:
+                    continue
+                raw_id = c_info.native_session_ids[0] if c_info.native_session_ids else c_info.orca_session_id
+                clean_id = sanitize_id(raw_id, max_length=64) or sanitize_id(creator_sid, max_length=64) or raw_id
+                sessions.append(
+                    AgentSession(
+                        agent_id=c_info.agent_id,
+                        label=agent_display_label(c_info.agent_id),
+                        phase="waiting",
+                        source="orca_session",
+                        session_key=f"orca:{c_info.agent_id}:{clean_id}",
+                        detail="等待子任务",
+                        started_at=None,
+                        updated_at=timestamp_from_raw(c_info.updated_at_ms) or now_utc,
+                        pid=c_info.owner_pid,
+                        host_app="orca",
+                        workspace_label=c_info.workspace_label,
+                        orca_session_id=c_info.orca_session_id,
+                    )
+                )
+                emitted_orca_ids.add(creator_sid)
         return sessions
 
     def _read_sqlite_rows(
         self, agent_id: str, db_path: Path, cutoff_ms: int, now_ms: int
-    ) -> list[_SqliteRawRow]:
+    ) -> tuple[list[_SqliteRawRow], dict[str, str]]:
         if is_unsafe_path(db_path):
-            return []
+            return [], {}
         sig = sqlite_mtime_signature(db_path)
         if sig[0] == 0 and sig[1] == 0:
-            return []
+            return [], {}
         cache_key = (agent_id, db_path)
         cached = self._sqlite_cache.get(cache_key)
         if cached is not None and cached[0] == sig and now_ms >= cached[1]:
-            return cached[2]
+            return cached[2], cached[3]
 
         conn = open_sqlite_readonly(db_path)
         if conn is None:
-            return []
+            return [], {}
         rows: list[_SqliteRawRow] = []
+        parent_map: dict[str, str] = {}
         try:
+            sess_cols = table_columns(conn, "session")
+            p_col = "parent_id" if "parent_id" in sess_cols else ("parentID" if "parentID" in sess_cols else None)
+            sel_parent = f", {p_col}" if p_col else ", NULL"
             sess_rows = conn.execute(
-                "SELECT s.id, COALESCE(s.time_updated, 0), s.directory FROM session s "
+                f"SELECT s.id, COALESCE(s.time_updated, 0), s.directory{sel_parent} FROM session s "
                 "WHERE COALESCE(s.time_updated, 0) >= ? ORDER BY s.time_updated DESC LIMIT 32",
                 (cutoff_ms,),
             ).fetchall()
-            for s_id, s_upd, s_dir in sess_rows:
+            seen_sids: set[str] = set()
+            needed_parents: set[str] = set()
+            for s_id, _s_upd, _s_dir, s_parent in sess_rows:
+                sid_s = str(s_id)
+                seen_sids.add(sid_s)
+                if isinstance(s_parent, str) and s_parent.strip():
+                    parent_map[sid_s] = s_parent.strip()
+                    needed_parents.add(s_parent.strip())
+            # Also fetch parent sessions older than 180s if they have active child sessions.
+            missing_parents = [p for p in needed_parents if p not in seen_sids]
+            if missing_parents:
+                ph = ",".join("?" for _ in missing_parents)
+                sess_rows.extend(
+                    conn.execute(
+                        f"SELECT s.id, COALESCE(s.time_updated, 0), s.directory{sel_parent} FROM session s "
+                        f"WHERE s.id IN ({ph})",
+                        missing_parents,
+                    ).fetchall()
+                )
+            for s_id, s_upd, s_dir, _s_parent in sess_rows:
                 msg = conn.execute(
                     "SELECT COALESCE(m.time_created, 0), COALESCE(m.time_updated, 0), m.data "
                     "FROM message m WHERE m.session_id = ? "
@@ -194,22 +341,18 @@ class OrcaActivityWatcher:
                     raw_time = data.get("time")
                     time_obj: dict[str, Any] = raw_time if isinstance(raw_time, dict) else {}
                     rows.append((
-                        str(s_id),
-                        int(s_upd or 0),
-                        str(s_dir) if isinstance(s_dir, str) and s_dir else "",
-                        int(msg[0] or 0),
-                        int(msg[1] or 0),
+                        str(s_id), int(s_upd or 0), str(s_dir) if isinstance(s_dir, str) and s_dir else "",
+                        int(msg[0] or 0), int(msg[1] or 0),
                         str(data.get("role") or "").strip().lower(),
                         str(data.get("finish") or "").strip().lower(),
-                        time_obj.get("created"),
-                        time_obj.get("completed"),
+                        time_obj.get("created"), time_obj.get("completed"),
                     ))
         except sqlite3.Error:
-            return []
+            return [], {}
         finally:
             conn.close()
-        self._sqlite_cache[cache_key] = (sig, now_ms, rows)
-        return rows
+        self._sqlite_cache[cache_key] = (sig, now_ms, rows, parent_map)
+        return rows, parent_map
 
     def poll_sqlite_sessions(
         self, prefs: AgentPreferences, now_utc: datetime, index: OrcaSessionIndex | None
@@ -238,10 +381,13 @@ class OrcaActivityWatcher:
         now_ms = int(now_ts * 1000.0)
         cutoff_ms = now_ms - _LOOKBACK_MS
         by_key: dict[str, AgentSession] = {}
+        active_parents_now: set[tuple[str, str]] = set()
+        parent_row_meta: dict[tuple[str, str], tuple[int, str, Path]] = {}
+
         for agent_id, db_path in targets:
-            for sess_id, sess_upd_ms, directory, msg_created_ms, msg_updated_ms, role, finish, t_created, completed_raw in self._read_sqlite_rows(
-                agent_id, db_path, cutoff_ms, now_ms
-            ):
+            raw_rows, parent_map = self._read_sqlite_rows(agent_id, db_path, cutoff_ms, now_ms)
+            for sess_id, sess_upd_ms, directory, msg_created_ms, msg_updated_ms, role, finish, t_created, completed_raw in raw_rows:
+                parent_row_meta[(agent_id, sess_id)] = (sess_upd_ms, directory, db_path)
                 if sess_upd_ms < cutoff_ms:
                     continue
                 created_raw = t_created or msg_created_ms
@@ -265,7 +411,13 @@ class OrcaActivityWatcher:
                     continue
 
                 clean_sid = sanitize_id(sess_id, max_length=64) or sess_id
-                session_key = f"log:{agent_id}:{clean_sid}"
+                raw_parent = parent_map.get(sess_id, "")
+                clean_parent = sanitize_id(raw_parent, max_length=64) if raw_parent else ""
+                is_sub = bool(clean_parent)
+                if is_sub and phase == "running":
+                    active_parents_now.add((agent_id, raw_parent))
+                    self._sqlite_parent_last_active[(agent_id, raw_parent)] = now_utc
+                session_key = f"log:{agent_id}:{clean_parent}:sub:{clean_sid}" if is_sub else f"log:{agent_id}:{clean_sid}"
                 dir_path = Path(directory) if directory else None
                 force_orca = index is not None and (
                     index.is_orca_managed_path(db_path)
@@ -273,21 +425,46 @@ class OrcaActivityWatcher:
                 )
                 sess = self.enrich_session(
                     AgentSession(
-                        agent_id=agent_id,
-                        label=agent_display_label(agent_id),
-                        phase=phase,
-                        source="session_log",
-                        session_key=session_key,
-                        detail=detail,
-                        started_at=started_at,
-                        updated_at=updated_at,
-                        pid=None,
+                        agent_id=agent_id, label=agent_display_label(agent_id), phase=phase,
+                        source="session_log", session_key=session_key, detail=detail,
+                        started_at=started_at, updated_at=updated_at, pid=None,
+                        is_subagent=is_sub, parent_session_id=clean_parent or None,
+                        subagent_id=clean_sid if is_sub else None, subagent_type="Subagent" if is_sub else "",
                     ),
-                    index,
-                    force_orca=force_orca,
-                    source_path=dir_path,
+                    index, force_orca=force_orca, source_path=dir_path,
                 )
                 prev = by_key.get(session_key)
                 if prev is None or sess.updated_at > prev.updated_at or (sess.host_app == "orca" and prev.host_app != "orca"):
                     by_key[session_key] = sess
+
+        # Keep SQLite parent sessions alive beyond 180s while subagents run + 30s grace.
+        for key_pair, last_seen in list(self._sqlite_parent_last_active.items()):
+            aid, raw_pid = key_pair
+            if aid not in enabled:
+                del self._sqlite_parent_last_active[key_pair]
+                continue
+            age_grace = (now_utc - last_seen).total_seconds()
+            if key_pair not in active_parents_now and (age_grace < 0 or age_grace > _SQLITE_PARENT_GRACE_SECONDS):
+                del self._sqlite_parent_last_active[key_pair]
+                continue
+            clean_pid = sanitize_id(raw_pid, max_length=64) or raw_pid
+            pkey = f"log:{aid}:{clean_pid}"
+            if pkey in by_key:
+                continue
+            meta = parent_row_meta.get(key_pair)
+            p_upd = timestamp_from_raw(meta[0]) if meta else None
+            p_dir = Path(meta[1]) if (meta and meta[1]) else None
+            p_db = meta[2] if meta else None
+            force_orca = index is not None and (
+                (p_db is not None and index.is_orca_managed_path(p_db))
+                or (p_dir is not None and index.is_orca_managed_path(p_dir))
+            )
+            by_key[pkey] = self.enrich_session(
+                AgentSession(
+                    agent_id=aid, label=agent_display_label(aid), phase="waiting",
+                    source="session_log", session_key=pkey, detail="等待子任务",
+                    started_at=None, updated_at=p_upd or now_utc, pid=None,
+                ),
+                index, force_orca=force_orca, source_path=p_dir,
+            )
         return list(by_key.values())

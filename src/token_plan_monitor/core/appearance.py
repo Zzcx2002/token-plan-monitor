@@ -76,26 +76,27 @@ class Theme:
 
 
 LIGHT = Theme("light", MappingProxyType({
-    "surface": "#EEF1F6", "card": "#FFFFFF", "card_elevated": "#FFFFFF",
-    "border": "#D6DCE6", "border_subtle": "#E3E7EF",
-    "seam": "#DFE4ED", "field": "#F8FAFC", "field_outline": "#CBD2DF",
-    "well_inset": "#E6EAF1", "hud_slot": "#EDF1F7", "hud_slot_active": "#E4EEFF",
-    "island_surface": "#F9FAFC", "island_border": "#DCE2EC",
+    "surface": "#F3F4F6", "card": "#FFFFFF", "card_elevated": "#FFFFFF",
+    "border": "#D8DCE3", "border_subtle": "#E5E7EB",
+    "seam": "#E2E5EC", "field": "#F8FAFC", "field_outline": "#CBD2DF",
+    "well_inset": "#EAECEF", "hud_slot": "#F3F4F6", "hud_slot_active": "#E6F0FF",
+    "island_surface": "#FFFFFF", "island_border": "#D8DCE3",
     "text": "#14171F", "text_secondary": "#3D4452", "muted": "#5E6675",
     "text_tertiary": "#737C8C", "accent": "#007AFF",
     "accent_active": "#0062CC", "accent_start": "#55B2FF",
+    "chrome_close_hover": "#C42B1C", "chrome_close_pressed": "#B22417", "chrome_close_fg": "#FFFFFF",
     "button_top": "#0073E6", "button_hover": "#006BDA", "button_bottom": "#0067D6",
     "button_pressed": "#0062CC", "button_disabled": "#B6CBE5",
     "button_text": "#FFFFFF",
     "sec_btn_bg": "#FFFFFF", "sec_btn_hover": "#F3F6FA", "sec_btn_pressed": "#E5EBF4",
     "sec_btn_border": "#CFD6E3", "card_sec_btn_bg": "#F6F8FB", "card_sec_btn_hover": "#EBF0F7",
-    "card_sec_btn_pressed": "#DCE4F0", "sec_btn_disabled_bg": "#EEF1F6",
+    "card_sec_btn_pressed": "#DCE4F0", "sec_btn_disabled_bg": "#F3F4F6",
     "card_sec_btn_disabled_bg": "#F3F5F9", "sec_btn_disabled_fg": "#949CAB",
     "danger_bg": "#FDF2F2", "danger_hover": "#FCE4E5", "danger_pressed": "#F8D0D2",
     "danger_border": "#E8A8AE", "danger_text": "#B91C2C",
     "ghost_hover": "#E5EBF4", "ghost_pressed": "#D8E1EE",
-    "seg_track": "#E2E7F0", "seg_track_border": "#D3DAE6",
-    "seg_thumb": "#FFFFFF", "seg_thumb_border": "#CFD6E3", "seg_hover": "#EBEFF7",
+    "seg_track": "#E5E7EB", "seg_track_border": "#D8DCE3",
+    "seg_thumb": "#FFFFFF", "seg_thumb_border": "#CFD6E3", "seg_hover": "#ECEFF4",
     "success": "#248A3D",
     "warning": "#B85A00", "warning_start": "#F6B34E", "warning_surface": "#FFF3E2",
     "error": "#C92A39", "info_surface": "#E7F1FF", "trough": "#E2E7F0",
@@ -104,6 +105,7 @@ LIGHT = Theme("light", MappingProxyType({
     "status_warning_tint": "#FFF3E2", "status_warning_dot": "#D97706", "status_warning_text": "#964A00",
     "status_error_tint": "#FDECEC", "status_error_dot": "#DC2626", "status_error_text": "#B3202D",
     "status_info_tint": "#E7F1FF", "status_info_dot": "#007AFF", "status_info_text": "#0056B3",
+    "status_waiting_tint": "#ECF2F8", "status_waiting_dot": "#5B7FA6", "status_waiting_text": "#3E5C7A",
     "status_muted_tint": "#ECEFF4", "status_muted_dot": "#646975", "status_muted_text": "#4E535F",
     "chart_grid": "#E8EBF0", "chart_area": "#EAF3FF",
     "headroom_abundant_start": "#16A34A", "headroom_abundant": "#34C759",
@@ -112,8 +114,8 @@ LIGHT = Theme("light", MappingProxyType({
     "headroom_critical_start": "#DC2626", "headroom_critical": "#F97316",
     "headroom_tick": "#C4C9D4", "headroom_threshold": "#C2600A",
     "depleted_trough": "#FDE8E8",
-    "card_top": "#FFFFFF", "card_bottom": "#F0F3F8", "highlight": "#FFFFFF",
-    "hover": "#E2E8F2", "pressed": "#D4DCE9", "focus": "#007AFF",
+    "card_top": "#FFFFFF", "card_bottom": "#FFFFFF", "highlight": "#FFFFFF",
+    "hover": "#E5E7EB", "pressed": "#D8DCE3", "focus": "#007AFF",
     "metered_official": "#004DA1", "metered_official_tint": "#E7F1FF",
     "metered_estimate": "#854500", "metered_estimate_tint": "#FFF3E2",
     "metered_cache": "#0D6133", "metered_cache_tint": "#E6F5EC",
@@ -122,26 +124,27 @@ LIGHT = Theme("light", MappingProxyType({
 }), 0.14)
 
 DARK = Theme("dark", MappingProxyType({
-    "surface": "#13151A", "card": "#20232B", "card_elevated": "#292D38",
-    "border": "#363B48", "border_subtle": "#2E3340",
-    "seam": "#2B303C", "field": "#15171D", "field_outline": "#454C5E",
-    "well_inset": "#181A20", "hud_slot": "#262A34", "hud_slot_active": "#243247",
-    "island_surface": "#1B1E25", "island_border": "#333845",
+    "surface": "#1C1E24", "card": "#252830", "card_elevated": "#2C303A",
+    "border": "#313540", "border_subtle": "#2D313B",
+    "seam": "#2D313B", "field": "#1F2229", "field_outline": "#424857",
+    "well_inset": "#1F2229", "hud_slot": "#292D36", "hud_slot_active": "#243247",
+    "island_surface": "#252830", "island_border": "#313540",
     "text": "#F5F7FA", "text_secondary": "#BCC4D2", "muted": "#939BA9",
     "text_tertiary": "#737B8C", "accent": "#409CFF",
     "accent_active": "#2584E6", "accent_start": "#70BEFF",
+    "chrome_close_hover": "#C42B1C", "chrome_close_pressed": "#B22417", "chrome_close_fg": "#FFFFFF",
     "button_top": "#006CE0", "button_hover": "#0062CC", "button_bottom": "#005EC4",
     "button_pressed": "#0052AD", "button_disabled": "#243F5E",
     "button_text": "#FFFFFF",
-    "sec_btn_bg": "#232732", "sec_btn_hover": "#2E3340", "sec_btn_pressed": "#373D4C",
-    "sec_btn_border": "#3E4454", "card_sec_btn_bg": "#2A2F3B", "card_sec_btn_hover": "#333947",
-    "card_sec_btn_pressed": "#3D4454", "sec_btn_disabled_bg": "#1B1E25",
-    "card_sec_btn_disabled_bg": "#23262F", "sec_btn_disabled_fg": "#666D7D",
+    "sec_btn_bg": "#252830", "sec_btn_hover": "#2F333E", "sec_btn_pressed": "#383D4A",
+    "sec_btn_border": "#3D4250", "card_sec_btn_bg": "#2C303A", "card_sec_btn_hover": "#343946",
+    "card_sec_btn_pressed": "#3E4453", "sec_btn_disabled_bg": "#1F2229",
+    "card_sec_btn_disabled_bg": "#242730", "sec_btn_disabled_fg": "#666D7D",
     "danger_bg": "#341F24", "danger_hover": "#44252C", "danger_pressed": "#542B34",
     "danger_border": "#7A3842", "danger_text": "#FF949E",
-    "ghost_hover": "#2A2F3B", "ghost_pressed": "#353B49",
-    "seg_track": "#181B22", "seg_track_border": "#2C313D",
-    "seg_thumb": "#2E3340", "seg_thumb_border": "#454C5E", "seg_hover": "#232732",
+    "ghost_hover": "#2C303A", "ghost_pressed": "#363B48",
+    "seg_track": "#1F2229", "seg_track_border": "#2D313B",
+    "seg_thumb": "#2C303A", "seg_thumb_border": "#424857", "seg_hover": "#252830",
     "success": "#68D391",
     "warning": "#FFB75E", "warning_start": "#FFD28C", "warning_surface": "#382C20",
     "error": "#FF8791", "info_surface": "#203249", "trough": "#333845",
@@ -150,6 +153,7 @@ DARK = Theme("dark", MappingProxyType({
     "status_warning_tint": "#382C20", "status_warning_dot": "#FBBF24", "status_warning_text": "#FFB75E",
     "status_error_tint": "#3C2226", "status_error_dot": "#F87171", "status_error_text": "#FF8791",
     "status_info_tint": "#1E314A", "status_info_dot": "#60A5FA", "status_info_text": "#85C2FF",
+    "status_waiting_tint": "#222C38", "status_waiting_dot": "#7BA3CC", "status_waiting_text": "#9EC0E2",
     "status_muted_tint": "#2C3038", "status_muted_dot": "#ADB2BD", "status_muted_text": "#ADB2BD",
     "chart_grid": "#30343D", "chart_area": "#1E2E42",
     "headroom_abundant_start": "#22C55E", "headroom_abundant": "#4ADE80",
@@ -158,8 +162,8 @@ DARK = Theme("dark", MappingProxyType({
     "headroom_critical_start": "#EF4444", "headroom_critical": "#FB923C",
     "headroom_tick": "#525866", "headroom_threshold": "#FFB75E",
     "depleted_trough": "#4A262A",
-    "card_top": "#2B2E35", "card_bottom": "#22252B", "highlight": "#454A55",
-    "hover": "#2E3340", "pressed": "#383E4D", "focus": "#70BEFF",
+    "card_top": "#252830", "card_bottom": "#252830", "highlight": "#3D4250",
+    "hover": "#2F333E", "pressed": "#383D4A", "focus": "#70BEFF",
     "metered_official": "#85C2FF", "metered_official_tint": "#1D3048",
     "metered_estimate": "#FFBD52", "metered_estimate_tint": "#3B2E1B",
     "metered_cache": "#61D98F", "metered_cache_tint": "#1B3527",
@@ -207,6 +211,15 @@ RING_CARD_VALUE_WIDTH = CARD_RING_SIZE - 2 * (1 + CARD_RING_STROKE + 4)
 RING_ACTION_HEIGHT = 32
 RING_GAP = 8
 RING_DETAIL_MAX_HEIGHT = 420
+RING_DETAIL_DYNAMIC_CAP = 780
+
+
+def dynamic_ring_detail_max_height(work_h: float, scale: float = 1.0) -> int:
+    """Return adaptive ring-mode main window height ceiling ``min(780, work_h - 120)`` in pixels."""
+    s = max(0.5, float(scale))
+    work_dp = float(work_h) / s
+    cap_dp = min(float(RING_DETAIL_DYNAMIC_CAP), max(float(RING_DETAIL_MAX_HEIGHT), work_dp - 120.0))
+    return round(cap_dp * s)
 
 
 @dataclass(frozen=True)

@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 
 ISLAND_WINDOW_LEVEL_OFFSET = 3  # Above NSMainMenuWindowLevel (24) & NSStatusWindowLevel (25)
 ISLAND_COMPACT_HEIGHT = 32.0
-ISLAND_EXPANDED_MIN_WIDTH = 380.0
-ISLAND_EXPANDED_MAX_WIDTH = 460.0
+ISLAND_EXPANDED_MIN_WIDTH = 360.0
+ISLAND_EXPANDED_MAX_WIDTH = 480.0
 
 CANVAS_PAD_X = 36.0
 CANVAS_PAD_BOTTOM = 36.0
@@ -432,6 +432,7 @@ def compute_notch_layout(
     right_wing_need: float,
     compact_single_need: float,
     expanded_content_h: float,
+    expanded_w_need: float | None = None,
     canvas_min_w: float = 0.0,
     canvas_min_h: float = CANVAS_MIN_HEIGHT,
     floating_pos: tuple[int | None, int | None] | None = None,
@@ -462,19 +463,19 @@ def compute_notch_layout(
         compact_h = max(metrics.notch_height, ISLAND_COMPACT_HEIGHT)
 
     if metrics.has_notch:
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 16.0)
-        max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(max(ISLAND_EXPANDED_MAX_WIDTH, exp_min), fw - 48.0))
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 16.0, float(expanded_w_need or 0.0))
+        max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(max(ISLAND_EXPANDED_MAX_WIDTH, compact_w + 16.0), fw - 48.0))
         top_offset = 0.0
     elif state in ("hidden", "dormant"):
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0)
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0, float(expanded_w_need or 0.0))
         max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
         top_offset = FLOATING_CANVAS_PAD_TOP if has_floating_coords else (metrics.menu_bar_height + DOCKED_NO_NOTCH_TOP_GAP)
     elif is_floating:
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0)
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0, float(expanded_w_need or 0.0))
         max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
         top_offset = FLOATING_CANVAS_PAD_TOP
     else:
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0)
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0, float(expanded_w_need or 0.0))
         max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
         top_offset = metrics.menu_bar_height + DOCKED_NO_NOTCH_TOP_GAP
 

@@ -42,7 +42,13 @@ from .popup_menu_render import (
 from .tk_icons import menu_icon_image, to_photo
 from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale, native_handle, work_area_for_point
-from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
+from .win32_effects import (
+    DWMWCP_ROUND,
+    apply_window_effects,
+    hide_from_taskbar,
+    install_window_effects,
+    set_rounded_region,
+)
 
 __all__ = [
     "FloatingMenu", "MenuAction", "MenuEntry", "MenuSeparator",
@@ -184,10 +190,10 @@ class FloatingMenu:
             hide_from_taskbar(win)
             win.attributes("-topmost", True)
             win.resizable(False, False)
-            win.configure(background=c["surface"])
+            win.configure(background=c["card"])
             radius = round(12 * s)
             win._rounded_radius = radius
-            canvas = tk.Canvas(win, width=width, height=height, bg=c["surface"], highlightthickness=0, borderwidth=0)
+            canvas = tk.Canvas(win, width=width, height=height, bg=c["card"], highlightthickness=0, borderwidth=0)
             canvas.pack(fill="both", expand=True)
             self._window, self._canvas, self._bounds = win, canvas, (x, y, x + width, y + height)
             self._render(width, height, radius, has_icons)
@@ -197,8 +203,8 @@ class FloatingMenu:
             win.update_idletasks()
             with suppress(tk.TclError):
                 win.attributes("-alpha", 0.0)
-            install_window_effects(win, c["surface"], radius, glass=False)
-            apply_window_effects(win, c["surface"], glass=False)
+            install_window_effects(win, c["card"], radius, glass=False, corner_preference=DWMWCP_ROUND, border_color=c["border"])
+            apply_window_effects(win, c["card"], glass=False, corner_preference=DWMWCP_ROUND, border_color=c["border"])
             set_rounded_region(win, radius, width=width, height=height)
             win.deiconify()
             win.lift()
