@@ -12,7 +12,7 @@
 | :--- | :--- |
 | **产品名称** | Token Plan 用量监控（英文：Token Plan Quota Monitor；包名：`token-plan-monitor`） |
 | **应用版本** | `0.4.0`（单一真源：`src/token_plan_monitor/__init__.py::__version__`；macOS `CFBundleVersion="8"`；Windows 清单 `0.4.0.0`） |
-| **代码基线** | `main @ 6ffca67`（Python `>=3.11`，MIT 许可） |
+| **代码基线** | `main @ 0f421be`（Python `>=3.11`，MIT 许可） |
 | **官网部署** | `https://zzcx2002.github.io/token-plan-monitor/`（`/` 中文，`/en/` 英文，Astro 静态站） |
 | **文档路径** | `docs/PRD.md`（与 `docs/development.md` 平级） |
 | **维护与审校角色** | 主编：产品经理（PM）；联合审校：架构师（Architect-Designer）、核心研发（Coder）、双端 UI/官网设计（UI Designer）；最终裁定：项目主人（Owner） |
@@ -24,9 +24,9 @@
 
 | 状态标签 | 精确定义 |
 | :--- | :--- |
-| `Implemented (main)` | 已合入当前代码基线 `main @ 6ffca67` 并可运行验证的能力。 |
-| `In-Flight (Batch 1)` | 实施契约已冻结，当前在独立分支 `hermes-openclaw-batch1` 实施中，尚未验收合入 `main`。 |
-| `Contract Frozen (Batch 2)` | 架构与 UI 契约已冻结并排队，待 Batch 1 验收合入后启动开发。 |
+| `Implemented (main)` | 已合入当前代码基线 `main @ 0f421be` 并可运行验证的能力。 |
+| `In-Flight` | 实施契约已冻结，当前在独立分支实施中，尚未验收合入 `main`。 |
+| `Contract Frozen` | 架构与 UI/UX 契约已获拍板冻结并排队，待按契约启动开发实施（可附工作流标签，如 `Contract Frozen (IA 收口)`）。 |
 | `Planned` | 明确进入路线图的方向性能力，尚未冻结实施契约。 |
 | `[待确认]` | 涉及产品策略、发版节奏或商业边界的开放假设，待项目主人拍板确认。 |
 
@@ -36,6 +36,7 @@
 | :--- | :--- | :--- | :--- |
 | `v1.0` | `2026-12-21` | 首版主 PRD 与官网单一信息源落盘：完整整合全仓只读盘点、架构分层与 SLA、双端运行态基线、UI/UX 与官网 8 组信息源字段，以及 Hermes / OpenClaw 三态冻结契约；校准既有文档/代码漂移（含 `pyproject.toml` 实测 `ui_tk/` 24 模块 + `macos/` 5 模块、凭据键与卸载说明偏差）。 | `main @ 6ffca67` · 全角色输入对齐 |
 | `v1.1` | `2026-12-22` | 写入主人三项拍板决策（`D-09` / `D-10` / `D-11`），收口 `A-01` / `A-02` / `A-03` / `A-05` 开放假设，并 fast-forward 合入本地 `main`。 | Owner 拍板（Item 45） |
+| `v1.2` | `2026-12-22` | 基线同步至 `main @ 0f421be`（Hermes/OpenClaw 批次 1+2 全量转 `Implemented (main)`，校准 `mypy` 154 源、`7` 本机日志源、`11` 来源筛选、`4-CLI` 切源与 `HOOKUP_PROVIDERS` 现状，收口 `A-04`）；合并 Architect-Designer 终版冻结实施契约（`Batch A → Batch B` 严格分批 + 独立只读盲审 + 3 项架构护栏），补录窗口 IA 收口、套餐直连 Agent 接入与标准分层折叠规范（§4.1、§5.4.3、§5.5、§6.4、§8.1、`D-12`/`D-13`）。 | `main @ 0f421be` · Owner 拍板（Item 56）& 终版实施契约 |
 
 ---
 
@@ -96,7 +97,7 @@
 3. **旅程 3：Token 统计归因与官方账单对账**
    - 用户打开「Token 统计」（Win 顶栏 Tab / macOS `⌘T`），无需启动代理即可通过只读本机日志看到分模型输入、纯输出、思考、缓存读/写与缓存命中率圆环；开启可选 `127.0.0.1` 代理后精确计量中转与按量请求并自动去重；云端官方日账单同步后自动覆盖同日估算并标记 `official` / `reconciled`，支持按时间/来源/模型筛选并导出防公式注入 CSV/JSON。
 4. **旅程 4：CLI 一键切源与安全备份恢复**
-   - 用户进入「设置 → Agent 接入」，选择目标 CLI（现网 Claude Code / Codex CLI；Batch 2 扩至 Hermes / OpenClaw）与预设服务商，点击拉取在线模型目录并选定主模型/子代理/分类模型或推理强度 → 点击应用后先审查**逐项变更确认清单**（含解析后的绝对路径与明文风险提示）→ 确认后自动带时间戳 `.bak.*` 备份并以 `0600` 原子合并写入；支持一键恢复默认（Codex 已上线；Hermes / OpenClaw 见 Batch 2）。
+   - 用户进入「设置 → Agent 接入」，选择目标 CLI（Claude Code / Codex / Hermes / OpenClaw）与预设服务商，点击拉取在线模型目录并选定主模型/子代理/分类模型或推理强度 → 点击应用后先审查**逐项变更确认清单**（含解析后的绝对路径与明文风险提示）→ 确认后自动带时间戳 `.bak.*` 备份并以 `0600` 原子合并写入；支持一键恢复默认（Codex / Hermes / OpenClaw 均已支持；IA 收口阶段将补齐从套餐卡/账号页直达带入）。
 
 ---
 
@@ -108,12 +109,15 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **1. 套餐配额监控（Plans）** | 火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0、Codex 多账号轮询、趋势与低额度告警、在线模型目录 | `Implemented (main)` | 官方 HTTPS OpenAPI / 控制台网关 + 本机 `127.0.0.1` RPC / `codex app-server` + 只读会话日志 | 核心 100% 对等；macOS 历史窗多旧版地域归属迁移 |
 | **2. 本机 Agent 监控（Agent Island）** | 14 内置 Agent + 自定义进程关键字 + Orca 宿主联动、4 阶段状态机、5 项子代理追踪、灵动岛/悬浮胶囊、Hook 装卸 | `Implemented (main)` | 2 Hook + 4 只读 SQLite + 3 只读 JSONL + 5 进程探测 | 核心状态机对等；macOS 独有刘海融合/全屏隐藏/多屏/Space 跟随 |
-| **2+. Agent 设置页发现探测与微标** | `core/agent_discovery_probe.py` 单次只读探测、2×7 绿/灰发现点与来源微标胶囊、免 Hook 说明、暗底 `openclaw` 微底托 | `In-Flight (Batch 1)` | 纯 stdlib 只读路径探测 + `shutil.which` + Hook 状态入参（仅开设置页 1 次） | 双端同步落地（Win Tk 245–260px 列宽 / macOS 214pt<=216pt） |
-| **3. 按量 API 与 Token 统计（Metered）** | 5 类按量服务商、可选 `127.0.0.1` 代理、5 项本机被动日志 + Orca、双轨账单对账、68 条参考单价与 FX、Token Stats & 导出 | `Implemented (main)` | 官方余额/日账单 HTTPS + 本地代理 + 5 项只读日志（3 JSONL + 2 SQLite） | 双端对等（Win 内嵌 Tab / macOS 独立窗） |
-| **3+. Hermes / OpenClaw Token 日志** | 7 源单一声明表 `metered/log_sources.py`、`hermes_sqlite_reader.py`、OpenClaw 非 trajectory 解析、`OPENCLAW_HOME`、2×4 设置网格 | `In-Flight (Batch 1)` | Hermes `state.db`（`session_model_usage`）+ OpenClaw `agents/<id>/sessions/*.jsonl`（硬滤 `*.trajectory.jsonl`） | 双端同步落地；来源过滤由 9 类扩至 11 类 |
+| **2+. Agent 设置页发现探测与微标** | `core/agent_discovery_probe.py` 单次只读探测、2×7 绿/灰发现点与来源微标胶囊、免 Hook 说明、暗底 `openclaw` 微底托 | `Implemented (main)` | 纯 stdlib 只读路径探测 + `shutil.which` + Hook 状态入参（仅开设置页 1 次） | 双端已同步落地（Win Tk 245–260px 列宽 / macOS 214pt<=216pt） |
+| **3. 按量 API 与 Token 统计（Metered）** | 5 类按量服务商、可选 `127.0.0.1` 代理、7 项本机被动日志 + Orca、双轨账单对账、68 条参考单价与 FX、Token Stats（11 类来源过滤）& 导出 | `Implemented (main)` | 官方余额/日账单 HTTPS + 本地代理 + 7 项只读日志（4 JSONL + 3 SQLite） | 双端对等（Win 内嵌 Tab / macOS 独立窗） |
+| **3+. Hermes / OpenClaw Token 日志** | 7 源单一声明表 `metered/log_sources.py`、`hermes_sqlite_reader.py`、OpenClaw 非 trajectory 解析、`OPENCLAW_HOME`、2×4 设置网格 | `Implemented (main)` | Hermes `state.db`（`session_model_usage`）+ OpenClaw `agents/<id>/sessions/*.jsonl`（硬滤 `*.trajectory.jsonl`） | 双端已同步落地；来源过滤已扩至 11 类 |
 | **4. CLI 一键切源（CLI Hookup）** | Claude Code（`settings.json` + `~/.claude.json`）、Codex CLI（`config.toml`，绝不碰 `auth.json`） | `Implemented (main)` | 本地配置合并 + 外部锁 + 时间戳备份 + `0600` 原子替换 | 双端逻辑、确认清单与写入规则完全一致 |
-| **4+. 4-CLI 统一声明式切源** | `HookupTargetSpec` / `AgentHookupState` / `hookup_prefs.json` + Hermes（零 PyYAML Rung 3）+ OpenClaw（三文件合并）+ 4 段动态面板 | `Contract Frozen (Batch 2)` | 声明式引擎 + 协议级模型目录复用 + 双端下拉切换面板 | 双端同步规划（新建独立 `agent_hookup_page.py`） |
+| **4+. 4-CLI 统一声明式切源** | `HookupTargetSpec` / `AgentHookupState` / `hookup_prefs.json` + Hermes（零 PyYAML Rung 3）+ OpenClaw（三文件合并）+ 4 段动态面板 | `Implemented (main)` | 声明式引擎 + 协议级模型目录复用 + 双端下拉切换面板（`agent_hookup_page.py`） | 双端已同步落地（Win `ui_hookup.py` / macOS `hookup_settings.py`） |
 | **5. 桌面载体、设置与运维** | 悬浮卡/悬停预览、托盘/菜单栏、5 页签设置、三态主题、单实例锁、`agent-hook` / `--self-check` / 脱敏诊断 | `Implemented (main)` | 本地 JSON/JSONL + OS 凭据库 + 原生系统 API | 细节差异见 4.2 节完整对照表 |
+| **5+. 双端统一折叠原语与 5 页签标准分层** | `ui_tk/tk_collapsible.py`（`<=130 LOC`）/ `macos/collapsible.py`（`<=160 LOC`）预构建仅切显隐、动态摘要胶囊、校验与 `proxy_error` 自动展开、5 页签 L1/L2 标准分层与 3 项架构护栏 | `Contract Frozen / In-Flight（IA 收口 Batch A）` | 纯 UI 原语 + 表单字段映射，零额外 GDI 句柄与零布局抖动 | 双端同步冻结（按量 `-71%` / Agent 监控 `-58%` / Agent 接入 `-53%` 首屏高度；统一 5 页签命名） |
+| **5++. 套餐/本地代理直连 Agent 接入与缺陷修复** | `core/hookup_presets.py`（`<=220 LOC`）+ 双端 `hookup_source_bar.py`（各 `<=130 LOC`）（正向「接入 Agent ▾ / 应用到 CLI ▾」+ 反向双行紧凑头部）、`plan_inference:{account_id}` 与 MiMo 官方域名显式复用 `tp-`、3 处接入缺陷修复 | `Contract Frozen / In-Flight（IA 收口 Batch B）` | 纯 `core` 预设推导（零 `core -> metered/agent`）+ 双端共享来源选择条 | 双端同步冻结；聚焦 3 云端可接入套餐 + 全量已启用按量代理账号 |
+| **5+++. 按量概览模型拆解直跳 Token 统计** | 按量概览模型拆解行可点击（悬停底色 + 右箭头 `›`），直跳 `open_token_stats(model_filter=mrow.model)` | `Contract Frozen / In-Flight（IA 收口 Batch A）` | 复用既有 `open_token_stats(model_filter=...)` 视图入口 | 双端同步冻结（Win `popup_metered.py` 轻封装防破 `700 LOC` / macOS `details_metered.py`） |
 
 ### 4.2 Windows vs macOS 双端差异对照表
 
@@ -121,13 +125,13 @@
 | :--- | :--- | :--- | :--- |
 | **主窗口形态** | 统一 4-Tab 主窗（默认 `600×500`，顶栏：`概览` / `Token 统计` / `用量历史` / `设置`，切页自动扩缩） | 独立多窗体系：菜单栏左键开**用量详情**（`480×520`），**Token 统计**（`580×600`，`⌘T`）、**用量历史**（`600×500`）、**设置**（宽 `500pt`）均为独立原生窗 | 遵循各 OS 交互范式，功能对等 |
 | **桌面悬浮卡交互** | **单击打开主窗口**（拖动防误触）；八方向缩放、置顶开关；实色渐变 Canvas + GDI 圆角（Win11 `DWMWCP_ROUND` / Win10 回退 HRGN） | **单击不打开窗口**；`Esc` 隐藏、右下角独立刷新钮；`NSVisualEffectMaterialPopover` 原生材质；独有**「显示模式：悬浮卡片 / 桌面组件」**（桌面组件落桌面层、全屏不显示、禁用置顶） | 平台特性差异，文档与官网均如实说明 |
-| **灵动岛 / 悬浮胶囊** | 独立顶置可自由拖动胶囊（高 `32dp`、顶部居中磁吸、浅/深随主题）；右键菜单：打开详细用量 / 吸附到顶部中央 / Agent 监控设置… / 隐藏悬浮胶囊 | 硬件刘海凹耳双翼融合（强制纯黑 `#000000`、`CAShapeLayer` 弹簧形变、休眠悬停 180ms 唤醒）；独有「切换桌面空间跟随」「全屏自动隐藏」「显示屏幕选择」 | 文档保持「macOS 灵动岛 / Windows 悬浮胶囊」客观标注，Batch 2 统一设置页签空格（见 `D-10`） |
+| **灵动岛 / 悬浮胶囊** | 独立顶置可自由拖动胶囊（高 `32dp`、顶部居中磁吸、浅/深随主题）；右键菜单：打开详细用量 / 吸附到顶部中央 / Agent 监控设置… / 隐藏悬浮胶囊 | 硬件刘海凹耳双翼融合（强制纯黑 `#000000`、`CAShapeLayer` 弹簧形变、休眠悬停 180ms 唤醒）；独有「切换桌面空间跟随」「全屏自动隐藏」「显示屏幕选择」 | 文档保持「macOS 灵动岛 / Windows 悬浮胶囊」客观标注；页签空格统一未随 Batch 2 落地，已顺延至 IA 收口迭代（见 `D-10`/`D-12`） |
 | **系统通知通道** | `pystray` 托盘气泡（8 条去重）；受 `pystray 0.19.5` 限制，**点击气泡无法唤起应用** | `UNUserNotificationCenter`（低额度 `timeSensitive` 穿透专注模式、8 条未授权缓冲、**点击直达详情**；被拒降级 legacy API 并实报授权状态） | Windows 气泡无点击回调为上游库固有限制 |
-| **设置页签命名** | `账号` / `按量` / `偏好` / `Agent 监控` / `Agent 接入`（带空格） | `套餐` / `按量` / `偏好` / `Agent` / `Agent接入`（无空格） | 语义 1:1 对应；偏好页 macOS 额外提供条形/圆环卡片预览 |
+| **设置页签命名** | `账号` / `按量` / `偏好` / `Agent 监控` / `Agent 接入`（带空格） | `套餐` / `按量` / `偏好` / `Agent` / `Agent接入`（无空格） | 语义 1:1 对应，IA 收口迭代统一空格；偏好页 macOS 额外提供条形/圆环卡片预览 |
 | **外观与 DPI / 缩放** | 每 2s 轮询注册表跟随系统主题；`PerMonitorV2` DPI + FreeType 2D AA 混排；系统关透明时退回实心背景 | 原生动态 `NSColor`（`TokenPlanMonitor.<name>`）与系统强调色、遵循「降低透明度」与「减弱动态效果」 | 视觉语言原生适配 |
 | **历史窗特有功能** | 24h/7d/30d/90d、套餐/按量双视图、重置断点、数据列表、导出 CSV/JSON | 全部同左，**额外支持**为当前账号旧版无地域历史记录一次性指派地域 | macOS 历史兼容功能 |
 | **单实例锁与唤起** | Windows 命名互斥锁 `Local\TokenPlanMonitor.SingleInstance.<hash>` + `Raise` 事件（失败弹 `MessageBoxW`） | 非阻塞 `fcntl.flock`（`instance-<hash>.lock`，退出不 unlink）+ `NSDistributedNotificationCenter` | 均按 `data_dir` SHA-256 前 16 位隔离 |
-| **公开 Release 状态** | `site/src/data/release.json` 当前公开便携 zip 仍为 **`v0.3.0`**（2026-11-17，未签名）；源码与清单已升至 `0.4.0` | 公开 DMG 为 **`v0.4.0`**（2026-12-02，arm64-only，ad-hoc 签名）；`6ffca67` 合入后待真机重打与回归 | 已拍板：待 Batch 1 合入与 macOS 真机收尾后双端同步发版并刷新 `release.json`（见 `D-10`） |
+| **公开 Release 状态** | `site/src/data/release.json` 当前公开便携 zip 仍为 **`v0.3.0`**（2026-11-17，未签名）；源码与清单已升至 `0.4.0` | 公开 DMG 为 **`v0.4.0`**（2026-12-02，arm64-only，ad-hoc 签名）；`0f421be` 合入后待真机重打与回归 | 已拍板：待 IA 收口与 macOS 真机收尾后双端同步发版并刷新 `release.json`（见 `D-10`） |
 | **工程收尾债** | `ui_tk/ui.py` 已清零 `__getattr__` | `macos/ui.py` 暂留 `__getattr__` 兼容垫片（仅服务于 Windows CI 跳过的约 24 项 macOS-only 测试，源码零依赖） | 待 macOS 真机环境迁移测试后删除垫片并重跑 `macos_preview --smoke-test` 与 `build_macos.py` |
 
 ---
@@ -142,9 +146,9 @@
 
 | # | Provider ID | 显示名 | 分类与认证方式 | 地域与 `plan_scope` | 采集配额维度、周期与展示口径 | 刷新与容错机制 | CLI 接入 |
 | :-: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | `volcengine` | 火山方舟 | 云端套餐 · `ak_sk`（火山 V4 签名 `open.volcengineapi.com`） | 默认 `cn-beijing`（接受合法地域格式）；`all` / `agent_plan` / `coding_plan` | **Agent Plan**（`GetAFPUsage`）：5h/周/月剩余% + 绝对 AFP + 重置时间 + 档位；**Coding Plan**（`GetCodingPlanUsage`）：5h/周/月剩余% + 重置时间 | `UsageMonitor` 后台并发轮询、单 flight 合并、缺套餐 TTL 负缓存（手动刷新清缓存）、失败保留快照标过期 | Claude ✅ / Codex ✅ |
-| 2 | `bailian` | 阿里云百炼 | 云端套餐 · `ak_sk`（ACS3-HMAC-SHA256 换取内存态 Console Token，TTL `1800s`，调控制台网关） | 严格限定 `cn-beijing`；`all` / `token_plan` / `coding_plan` | **Token Plan 个人版**：5h/周/月比例 + 重置时间 + `specCode` 档位（缓存 `3600s`，绝不虚构绝对值）；**Coding Plan（旧版）**：5h/周/账单月比例与绝对额度 | 同上；Token 仅驻留内存，401 自动重新签发一次；不含新人免费额度与团队版 | Claude ✅ / Codex ✅ |
-| 3 | `xiaomi_mimo` | 小米 MiMo | 云端套餐 · `api_key`（专属 `tp-…` / `ttp-…`，区分按量 `sk-…`，GET `token-plan-{region}.xiaomimimo.com/v1/platform/token_plan`） | `cn` / `sgp` / `ams`（默认 `cn`）；`all` / `token_plan` | 单周期 Credits 总量、已用、剩余%与周期重置（周期 `>45` 天标「当前周期」）；档位 Lite / Pro / Max / Ultra | 同上；keepalive 自动重试 | Claude ✅ / Codex ✅ |
+| 1 | `volcengine` | 火山方舟 | 云端套餐 · `ak_sk`（火山 V4 签名 `open.volcengineapi.com`） | 默认 `cn-beijing`（接受合法地域格式）；`all` / `agent_plan` / `coding_plan` | **Agent Plan**（`GetAFPUsage`）：5h/周/月剩余% + 绝对 AFP + 重置时间 + 档位；**Coding Plan**（`GetCodingPlanUsage`）：5h/周/月剩余% + 重置时间 | `UsageMonitor` 后台并发轮询、单 flight 合并、缺套餐 TTL 负缓存（手动刷新清缓存）、失败保留快照标过期 | 4-CLI ✅ |
+| 2 | `bailian` | 阿里云百炼 | 云端套餐 · `ak_sk`（ACS3-HMAC-SHA256 换取内存态 Console Token，TTL `1800s`，调控制台网关） | 严格限定 `cn-beijing`；`all` / `token_plan` / `coding_plan` | **Token Plan 个人版**：5h/周/月比例 + 重置时间 + `specCode` 档位（缓存 `3600s`，绝不虚构绝对值）；**Coding Plan（旧版）**：5h/周/账单月比例与绝对额度 | 同上；Token 仅驻留内存，401 自动重新签发一次；不含新人免费额度与团队版 | 4-CLI ✅ |
+| 3 | `xiaomi_mimo` | 小米 MiMo | 云端套餐 · `api_key`（专属 `tp-…` / `ttp-…`，区分按量 `sk-…`，GET `token-plan-{region}.xiaomimimo.com/v1/platform/token_plan`） | `cn` / `sgp` / `ams`（默认 `cn`）；`all` / `token_plan` | 单周期 Credits 总量、已用、剩余%与周期重置（周期 `>45` 天标「当前周期」）；档位 Lite / Pro / Max / Ultra | 同上；keepalive 自动重试 | 4-CLI ✅ |
 | 4 | `antigravity` | Antigravity | 本机无密钥 · `local_ls`（发现本机 `antigravity`/`agy`/`language_server` 进程与 `127.0.0.1` 回环 Connect-RPC） | 固定 `local`；`all` / `antigravity_plan` | 按 `RetrieveUserQuotaSummary → GetUserStatus → GetCommandModelConfigs` 解析 5h / Gemini 主模型、每周 / Claude·GPT 及可用 Credits（排除 Google One）与重置时间 | 进程未运行时保留上次成功快照并标过期；绝不读 Google OAuth | ❌ |
 | 5 | `codex` | Codex | 本机无密钥 · `local_cli`（Tier 1 `codex app-server` JSON-RPC `account/rateLimits/read`；Tier 2 离线回退只读 `~/.codex/sessions/`） | 固定 `local`；`all` / `codex_plan` | Primary（5 小时）与 Secondary（每周）订阅剩余%与重置时间；不编造绝对额度 | 结合 `OrcaDiscoveryCache` 与 `MtimeDirCache`；绝不读 `~/.codex/auth.json` | ❌ |
 
@@ -167,7 +171,7 @@
 
 #### 5.2.1 14 个内置 Agent 完整分类表（`core/agent_prefs.py::AGENT_CATALOG`，`AGENT_CATALOG_VERSION = 2`）
 
-| # | `agent_id` | 规范显示名 | 简称 | V2 默认启用 | 活跃探测主通道（`main`） | 子代理追踪（`main`） | 本机 Token 统计状态 | Batch 1 设置页单次只读探测规则 |
+| # | `agent_id` | 规范显示名 | 简称 | V2 默认启用 | 活跃探测主通道（`main`） | 子代理追踪（`main`） | 本机 Token 统计状态 | 设置页单次只读探测规则（`Implemented (main)`） |
 | :-: | :--- | :--- | :--- | :-: | :--- | :--- | :--- | :--- |
 | 1 | `claude_code` | Claude Code | Claude | ✅ | **Hook** + 只读 JSONL + 进程 | ✅ Hook + JSONL | `Implemented (main)` | `~/.claude/projects` 存在或 `inspect_claude_hooks()` |
 | 2 | `codex` | Codex | Codex | ✅ | **只读 JSONL** + 进程 | ✅ JSONL + 通用 Hook | `Implemented (main)` | `~/.codex/sessions` 存在 |
@@ -176,30 +180,30 @@
 | 5 | `cursor` | Cursor | Cursor | ❌ | **进程探测**（IDE 宿主，CPU 12%） | ❌ | 经本地代理 | 活跃快照或 `shutil.which("cursor")` |
 | 6 | `opencode` | OpenCode | OpenCode | ❌ | **只读 SQLite**（`opencode.db`）+ 进程 | 仅进程兜底 | `Implemented (main)` | `opencode.db` 存在 |
 | 7 | `gemini_cli` | Gemini CLI | Gemini | ❌ | **进程探测** | 仅通用 Hook/进程 | 经本地代理 | 活跃快照、`shutil.which("gemini")` 或 `~/.gemini` |
-| 8 | `hermes` | Hermes | Hermes | ✅ (V2) | **只读 SQLite**（`state.db`）+ 进程 | ✅ `parent_session_id` + `async_delegations` | `In-Flight (Batch 1)` | `default_hermes_db_paths()` 任一文件存在 |
+| 8 | `hermes` | Hermes | Hermes | ✅ (V2) | **只读 SQLite**（`state.db`）+ 进程 | ✅ `parent_session_id` + `async_delegations` | `Implemented (main)` | `default_hermes_db_paths()` 任一文件存在 |
 | 9 | `trae` | Trae | Trae | ✅ (V2) | **只读 SQLite**（`state_5.sqlite`）+ 进程 | ✅ `threads.parent_thread_id` | 经本地代理 | `default_trae_db_paths()` 任一文件存在 |
 | 10 | `qoder` | Qoder | Qoder | ✅ (V2) | **只读 JSONL**（`logs/sessions`）+ 进程 | ❌ | 经本地代理 | `default_qoder_log_roots()` 任一目录存在 |
-| 11 | `openclaw` | OpenClaw | OpenClaw | ✅ (V2) | **只读 JSONL**（`agents/*/sessions/*.jsonl`）+ 进程 | ❌ | `In-Flight (Batch 1)` | `default_openclaw_roots()` 任一目录存在 |
+| 11 | `openclaw` | OpenClaw | OpenClaw | ✅ (V2) | **只读 JSONL**（`agents/*/sessions/*.jsonl`）+ 进程 | ❌ | `Implemented (main)` | `default_openclaw_roots()` 任一目录存在 |
 | 12 | `windsurf` | Windsurf | Windsurf | ❌ | **进程探测**（IDE 宿主，CPU 12%） | ❌ | 经本地代理 | 活跃快照或 `shutil.which("windsurf")` |
 | 13 | `kiro` | Kiro | Kiro | ❌ | **进程探测**（IDE 宿主，CPU 12%） | ❌ | 经本地代理 | 活跃快照或 `shutil.which("kiro-cli"/"kiro")` |
 | 14 | `qwen_code` | Qwen Code | Qwen | ❌ | **进程探测** | ❌ | 经本地代理 | 活跃快照或 `shutil.which("qwen")` |
 
-- **汇总口径**：2 个 Hook（支持设置页一键装卸）+ 4 个免 Hook 只读 SQLite + 3 个免 Hook 只读 JSONL + 5 个进程探测 = **14 个内置 Agent**；外加支持逗号/换行分隔的**自定义进程关键字**（`CustomAgentSpec`，单条 `<=40` 字符）与 **Orca 宿主会话识别**（工作区标签与托管目录自动发现，如 `HERMES_HOME`；Batch 1 补齐 `OPENCLAW_HOME`）。
+- **汇总口径**：2 个 Hook（支持设置页一键装卸）+ 4 个免 Hook 只读 SQLite + 3 个免 Hook 只读 JSONL + 5 个进程探测 = **14 个内置 Agent**；外加支持逗号/换行分隔的**自定义进程关键字**（`CustomAgentSpec`，单条 `<=40` 字符）与 **Orca 宿主会话识别**（工作区标签与托管目录自动发现，含 `HERMES_HOME` 与 `OPENCLAW_HOME`）。
 
-#### 5.2.2 状态机、通知与 Batch 1 设置页升级
+#### 5.2.2 状态机、通知与设置页发现探测
 
 - **4 阶段优先级状态机**：`waiting_approval`(0) > `running`(1) > `completed`(2) > `idle`(3)；托盘角标状态简化为 `waiting_approval` > `running` > `none`。
 - **6 类信号源融合**：`hook`、`state_file`、`session_log`、`orca_session`、`process_active`、`process`，支持 Hook 子代理提升与日志去重；进程扫描严格按 `enabled_agents` 裁剪。
 - **任务通知与冷却**：独立开关「Agent 完成任务（默认开）」「子代理完成（默认关）」「等待审批（默认开）」，同类通知冷却 `5–600s`（默认 `30s`）。
-- **Batch 1 增强（`In-Flight (Batch 1)`）**：
-  - 新增纯只读单次探测模块 `core/agent_discovery_probe.py`（`<=180 LOC`，严禁导入 `agent/`，Hook 检测结果由设置页经 `extra_detected_ids` 传入，全部路径走 `is_unsafe_path()`）；**仅在打开/构建设置页时执行 1 次并缓存于表单周期，严禁接入后台主循环**。
-  - 双端「监控的 Agent」2×7 网格升级为 `[6px 绿/灰发现状态点] + [16px 品牌图标 + Checkbox] + [右对齐来源微标胶囊 Hook/SQLite/JSONL/进程]`，并在 Hook 区下方追加免 Hook 说明文案。
+- **设置页发现探测与来源微标（`Implemented (main)`）**：
+  - 纯只读单次探测模块 `core/agent_discovery_probe.py`（`152 LOC`，严禁导入 `agent/`，Hook 检测结果由设置页经 `extra_detected_ids` 传入，全部路径走 `is_unsafe_path()`）；**仅在打开/构建设置页时执行 1 次并缓存于表单周期，严禁接入后台主循环**。
+  - 双端「监控的 Agent」2×7 网格呈现 `[6px 绿/灰发现状态点] + [16px 品牌图标 + Checkbox] + [右对齐来源微标胶囊 Hook/SQLite/JSONL/进程]`，并在 Hook 区下方附免 Hook 说明文案。
 
 #### 5.2.3 可测验收标准
 
 - [ ] `waiting_approval` 会话始终排在灵动岛首行并触发审批提醒；关闭某 Agent 后进程探测不再匹配其进程。
 - [ ] Hermes（`state.db`）与 Trae（`state_5.sqlite`）均能以纯只读方式识别主/子代理树且不锁写数据库。
-- [ ] `[Batch 1]` `core/agent_discovery_probe.py` 零导入 `agent/`、通过 `test_core_never_imports_agent`，双端 2×7 网格无截断（macOS 列宽严格 `<= 216pt`）。
+- [ ] `core/agent_discovery_probe.py` 零导入 `agent/`、通过 `test_core_never_imports_agent`，双端 2×7 网格无截断（macOS 列宽严格 `<= 216pt`）。
 
 ---
 
@@ -217,7 +221,7 @@
 
 - **SSRF 防护**：所有上游地址经 `validate_upstream_url` + `validate_resolved_host` 校验——强制 `https://`、拒绝 userinfo/query/fragment、阻断 loopback/私网/链路本地/保留 IP 与 DNS rebinding（显式企业代理 `HTTPS_PROXY`/`ALL_PROXY` 环境变量可按设置透传）。
 
-#### 5.3.2 本机被动只读日志源（`main` 5 源 → `Batch 1` 7 源）
+#### 5.3.2 本机被动只读日志源（`Implemented (main)`，7 源）
 
 | # | 账号标识（`LOCAL_LOG_ACCOUNT_IDS`） | 日志源名称 | 扫描路径与读取方式 | 状态 | 去重与防双算要点 |
 | :-: | :--- | :--- | :--- | :--- | :--- |
@@ -226,31 +230,31 @@
 | 3 | `local_antigravity_log` | Antigravity | `~/.gemini/antigravity/brain`（仅解析 `PLANNER_RESPONSE` 计数） | `Implemented (main)` | 同上；零正文读取 |
 | 4 | `local_mimocode_log` | MiMo Code | `mimocode.db`（只读 SQLite） | `Implemented (main)` | mtime/`-wal` 签名跳过 + 游标节流 |
 | 5 | `local_opencode_log` | OpenCode | `opencode.db`（只读 SQLite） | `Implemented (main)` | 同上 |
-| 6 | `local_hermes_log` | Hermes（副标 `state.db`） | `metered/hermes_sqlite_reader.py`（`<=250 LOC`），主源 `session_model_usage`（复合 PK `(session_id, model, billing_provider, billing_base_url, billing_mode, task)` 高水位 delta 游标，回退重置基线防负，冷启动按留存天数过滤，缺表回退 `sessions`） | `In-Flight (Batch 1)` | **严禁读 `messages.token_count`（实测全 NULL）或消息正文**；设 `reasoning_included_in_output=True`；`urlparse(billing_base_url)` 命中本机代理端口时跳过该行防双算；`open_sqlite_readonly` + `is_unsafe_path()` |
-| 7 | `local_openclaw_log` | OpenClaw（副标 `sessions/*.jsonl`） | `default_openclaw_roots()` + Orca 发现的 `OPENCLAW_HOME` 下 `agents/<id>/sessions/*.jsonl` | `In-Flight (Batch 1)` | **硬过滤跳过 `*.trajectory.jsonl`**（防 2× 重复计数）；仅解析 `type=="message"` 且 `role=="assistant"` 的 `usage`；映射 `message.responseId -> request_id` 走 1:1 代理去重；费用统一走 `estimate_cost()`（不直接信任日志 `usage.cost`） |
+| 6 | `local_hermes_log` | Hermes（副标 `state.db`） | `metered/hermes_sqlite_reader.py`（`217 LOC`），主源 `session_model_usage`（复合 PK `(session_id, model, billing_provider, billing_base_url, billing_mode, task)` 高水位 delta 游标，回退重置基线防负，冷启动按留存天数过滤，缺表回退 `sessions`） | `Implemented (main)` | **严禁读 `messages.token_count`（实测全 NULL）或消息正文**；设 `reasoning_included_in_output=True`；`urlparse(billing_base_url)` 命中本机代理端口时跳过该行防双算；`open_sqlite_readonly` + `is_unsafe_path()` |
+| 7 | `local_openclaw_log` | OpenClaw（副标 `sessions/*.jsonl`） | `default_openclaw_roots()` + Orca 发现的 `OPENCLAW_HOME` 下 `agents/<id>/sessions/*.jsonl` | `Implemented (main)` | **硬过滤跳过 `*.trajectory.jsonl`**（防 2× 重复计数）；仅解析 `type=="message"` 且 `role=="assistant"` 的 `usage`；映射 `message.responseId -> request_id` 走 1:1 代理去重；费用统一走 `estimate_cost()`（不直接信任日志 `usage.cost`） |
 
-- **Batch 1 结构统一**：新增单一声明表 `metered/log_sources.py`（`<=180 LOC`）统一驱动 `token_sources.py`、`state_builder.py` 及双端设置页 2×4 平铺网格（分割线下方放独立 Orca 开关，底部放单条代理去重提示）。
+- **7 源单一声明表（`Implemented (main)`）**：`metered/log_sources.py`（`108 LOC`）统一驱动 `token_sources.py`、`state_builder.py` 及双端设置页 2×4 平铺网格（分割线下方放独立 Orca 开关，底部放单条代理去重提示）。
 
 #### 5.3.3 本地计量代理、双轨对账、定价、告警与留存
 
-- **本地 HTTP 代理（`metered/proxy.py`）**：默认**关闭**，严格绑定 `127.0.0.1`，默认端口 `18765`（可配 `1024–65535`）；路由 `/p/<account_id>/v1` 与 `/p/<account_id>/anthropic`；支持 `inject_stream_usage=True` 自动注入流式 usage、`X-TPM-Proxy-Token` 鉴权、可选密钥注入或透传；最大请求体 `32MB`、客户端超时 `60s`、事件队列 `4096`（溢出写入 `events.log` `10MB` 轮转并在下次启动回放）；**端口冲突时不崩溃、不自动换端口**，写 `MeteredViewState.proxy_error` 并在按量页顶部告警。
+- **本地 HTTP 代理（`metered/proxy.py`）**：默认**关闭**，严格绑定 `127.0.0.1`，默认端口 `18765`（可配 `1024–65535`）；路由 `/p/<account_id>/v1` 与 `/p/<account_id>/anthropic`；支持 `inject_stream_usage=True` 自动注入流式 usage、`X-TPM-Proxy-Token` 鉴权、可选密钥注入或透传；最大请求体 `32MB`、客户端超时 `60s`、事件队列 `4096`（溢出写入 `events.log` `10MB` 轮转并在下次启动回放）；**端口冲突时不崩溃、不自动换端口**，写 `MeteredViewState.proxy_error` 并在概览/历史页告警（`Contract Frozen / In-Flight（IA 收口 Batch A）`：同步在按量设置页顶部补齐 `proxy_error` 告警横幅并自动展开代理参数区）。
 - **双轨对账（`metered/reconciler.py`）**：Track A（官方余额与日账单）与 Track B（本地代理 + 本机只读日志）按 `request_id` 与时间窗口去重；同日存在官方日账单时自动以官方实付覆盖估算（桶状态：`official` / `reconciled` / `estimated`）；国内厂商统一按 `UTC+8` 账单日切分；`LOCAL_LOG_ACCOUNT_IDS` 与真实付费账本严格分离。
 - **费用估算与 FX（`metered/pricing.py`）**：内置 **68 条**模型参考单价（DeepSeek 4、MiMo 3、火山 8、百炼 11、通用国产/开源 11、Claude 12、OpenAI 12、Gemini 7），支持 `metered_pricing.json` 用户自定义覆盖；内置 DeepSeek UTC 峰谷 5 折与缓存节省额计算；未命中规则返回 `estimated_cost=None`；可选手动参考汇率（`FxConversionConfig`）跨币种汇总，强制前置 `≈` 标记。
 - **按量告警与留存**：支持 6 类告警（余额低于阈值、日预算 80%/100%、月预算 80%/100%、10 分钟消费突增带 30 分钟冷却）；明细留存 `METERED_RETENTION_DAYS = 90` 天，单月事件文件上限 `50,000` 条；套餐历史 `HISTORY_MAX_AGE_DAYS = 90` 天，单文件上限 `10,000` 行，数值无变化 `15` 分钟去重。
-- **Token Stats 与导出**：拆分输入、纯输出、思考（按 `reasoning_included_in_output` 守恒不双算）、缓存读、缓存写与缓存命中率圆环；支持 5 档时间（`本次会话` 可重置 / `今日` / `7 天` / `30 天` / `90 天`）、来源筛选（`main` 9 类 → Batch 1 11 类）、按模型筛选与 5 种排序；导出提供 UTF-8-SIG 且经 `sanitize_csv_cell` 防公式注入的 CSV 与格式化 JSON。
+- **Token Stats 与导出**：拆分输入、纯输出、思考（按 `reasoning_included_in_output` 守恒不双算）、缓存读、缓存写与缓存命中率圆环；支持 5 档时间（`本次会话` 可重置 / `今日` / `7 天` / `30 天` / `90 天`）、来源筛选（**11 类**，`metered/token_sources.py`）、按模型筛选与 5 种排序；导出提供 UTF-8-SIG 且经 `sanitize_csv_cell` 防公式注入的 CSV 与格式化 JSON。
 
 #### 5.3.4 可测验收标准
 
 - [ ] 同一请求既经本机代理又落本机日志时，按 `request_id` / `responseId` / `billing_base_url` 严格去重，Token 与费用不双算。
 - [ ] 同日官方账单到达后自动覆盖本地估算，且未匹配单价的模型诚实显示无估算价而非 `0` 或编造价。
 - [ ] 本地代理端口被占用时界面出现明确告警且主进程保持稳定，绝不静默漂移端口。
-- [ ] `[Batch 1]` Hermes 复合 PK 游标回退不产负数、不触碰 `messages` 表；OpenClaw `*.trajectory.jsonl` 被 100% 跳过。
+- [ ] Hermes 复合 PK 游标回退不产负数、不触碰 `messages` 表；OpenClaw `*.trajectory.jsonl` 被 100% 跳过。
 
 ---
 
 ### 5.4 多 CLI 套餐/模型一键切源配置（CLI Hookup）
 
-#### 5.4.1 已上线 2 个 CLI 对比（`Implemented (main)`）
+#### 5.4.1 Claude Code 与 Codex CLI 切源实现（`Implemented (main)`）
 
 | 维度 | Claude Code（`core/claude_code.py`） | Codex CLI（`core/codex_cli.py`） |
 | :--- | :--- | :--- |
@@ -260,12 +264,10 @@
 | **备份与安全** | 逐项确认弹窗、外部文件锁、防符号链接、时间戳 `.bak.*`（最多留 **5 份**，`BACKUP_KEEP_COUNT = 5`）并收紧 `0600`（含历史备份）；JSONC 解析，坏文件直接中止 | 同左，写入前经 `tomllib.loads` 校验；保留用户注释及 `notify` / `[mcp_servers.*]` 无关段落；**绝不读取或修改 `~/.codex/auth.json`** |
 | **一键恢复默认** | **无**（通过时间戳备份手工恢复） | **支持**（一键恢复 OpenAI 默认，不碰 `auth.json`） |
 
-#### 5.4.2 Batch 2 统一声明式 4-CLI 切源契约（`Contract Frozen (Batch 2)`）
+#### 5.4.2 统一声明式 4-CLI 切源实现（Hermes / OpenClaw，已合入 `Implemented (main)`）
 
-> **边界约束**：严禁混入 Batch 1，待 Batch 1 验收合入后再独立立项实施。
-
-- **统一声明式架构**：新增 `core/hookup_targets.py`（`HookupTargetSpec`）、`core/hookup_state.py`（`AgentHookupState`）与统一偏好文件 `hookup_prefs.json`（保留现有 `claude.json` / `codex.json` 不破坏兼容）；协议级复用 `openai` / `anthropic` 在线模型目录。
-- **预设 Provider 范围**：火山方舟、阿里云百炼、小米 MiMo + 自定义 HTTPS 兼容端点 + 本地计量代理（排除免密探测的 Antigravity / Codex）。
+- **统一声明式架构**：已落地 `core/hookup_targets.py`（`HookupTargetSpec`）、`core/hookup_state.py`（`AgentHookupState`）与统一偏好文件 `hookup_prefs.json`（保留现有 `claude.json` / `codex.json` 不破坏兼容）；协议级复用 `openai` / `anthropic` 在线模型目录。
+- **预设 Provider 范围（实测校准）**：`core/hookup_targets.py:16-20` 与 `providers/registry.py:362` 中 `HOOKUP_PROVIDERS` 当前包含 **3 个预设服务商**（火山方舟、阿里云百炼、小米 MiMo，排除免密探测的 Antigravity / Codex）+ 本地计量代理路由；自定义 HTTPS 兼容端点当前通过手动编辑 `Base URL` 支持（非官方域名写入前强制二次警示），尚无独立「自定义」预设下拉项。
 - **Hermes 写入器（`core/hermes_cli.py`）**：
   - **零新依赖**（不引入 PyYAML），定向补丁写入保留原有 YAML 注释。
   - 写入 Rung 3 具名 `providers.<slug>`（`tpm-volcengine` / `tpm-bailian` / `tpm-mimo` / `tpm-custom`）+ `model.{provider, default}`（彻底规避裸 `custom` 忽略 `codex_responses` 与 401 劫持陷阱）。
@@ -273,13 +275,32 @@
 - **OpenClaw 写入器（`core/openclaw_cli.py`）**：
   - **三文件安全合并**：① `openclaw.json`（强制保持 `models.mode="merge"` 并保留 `fallbacks`）；② `auth-profiles.json`（仅维护 `<pid>:default`，**严禁碰 OAuth 等无关 profile**）；③ 仅当既有 `models.json` 已存在且包含托管 `<pid>` 时同步更新以破除 merge 旧值遮蔽（不存在则不创建）。
   - 支持 Gateway 热加载（`kind: "hot"`）与一键恢复默认。
-- **双端 UI 面板**：独立新建 `ui_tk/agent_hookup_page.py` 与 `macos/agent_hookup_page.py`（禁止堆叠 `macos/claude_settings.py`）；顶部采用「带 16px 品牌图标下拉选择器（保持 `0=claude, 1=codex, 2=hermes, 3=openclaw` 兼容索引）+ 右侧状态胶囊（`已切源` / `原生默认` / `未检测到`）」，固定 4 段动态骨架（顶部工具条 → 核心区 → 按能力位显隐的高级参数区 → 底部路径/备份与恢复/应用按钮）。
+- **双端 UI 面板**：已落地 `ui_tk/agent_hookup_page.py` / `ui_tk/ui_hookup.py` 与 `macos/agent_hookup_page.py` / `macos/hookup_settings.py`；顶部采用「带 16px 品牌图标下拉选择器（保持 `0=claude, 1=codex, 2=hermes, 3=openclaw` 兼容索引）+ 右侧状态胶囊」，固定 4 段动态骨架。
 
-#### 5.4.3 可测验收标准
+#### 5.4.3 双向套餐 / 本地代理直连 Agent 接入与现网断点修复（`Contract Frozen / In-Flight（IA 收口 Batch B）`）
+
+- **纯逻辑桥接与双端来源条**：新增纯推导模块 `core/hookup_presets.py`（`<= 220 LOC`，零循环依赖、零 `core -> metered/agent` 逆向导入，一次性抽干 14 处重复逻辑——4 处 `_PLAN_PRESETS`、4 处火山 `plan_type` 推导与 6 处本地代理回填，**净减 ~180–240 LOC**）及双端共享组件 `ui_tk/hookup_source_bar.py`、`macos/hookup_source_bar.py`（各 `<= 130 LOC`，防止撑爆既有近 700 LOC 文件）。
+- **范围边界锁定**：来源列表严格锁定为「**3 云端可接入套餐**（火山方舟 / 阿里云百炼 / 小米 MiMo，单账号多套餐展开为独立预设；**严格排除 `antigravity` / `codex`**）+ **全量已启用按量代理账号**」；本轮**不扩展 `HOOKUP_PROVIDERS`** 做 DeepSeek / MiMo `sk-` 无代理直连，Codex 面板本轮先复用 `core/hookup_presets.py` 去重，**不强行合并进 `GenericHookupPanel`**。
+- **入口 A（正向推送）**：在多套餐概览卡片（`ui_tk/popup_plans_overview.py`、`macos/details_plans.py`）、单卡详情与账号设置页（非新建且 `supports_claude_hookup=True`）展示轻量下拉按钮「接入 Agent ▾」（账号页标「应用到 CLI ▾」），Antigravity / Codex 严格隐藏；点击弹出带 `14px` 品牌图标的 4-CLI 选择菜单（`Claude Code` / `Codex` / `Hermes` / `OpenClaw`），选中后一步直达 `claude` 页签锁定目标 CLI 并带入服务商、地域、套餐端点与协议模式。
+- **入口 B（反向拉取 · 双行紧凑头部）**：适配 Win `600px` / macOS `500pt`，顶部收口为两行等宽对齐结构：
+  1. 第 1 行（目标行）：左对齐标签「目标 CLI」（Win `~108px` / macOS `~104pt`）+ 带 `16px` 品牌图标 4-CLI 下拉（保持 `0=claude, 1=codex, 2=hermes, 3=openclaw` 索引兼容）+ 右侧状态胶囊（`已切源` / `原生默认` / `未检测到`）。
+  2. 第 2 行（来源行，`hookup_source_bar.py`）：等宽标签「配置来源」+ 统一下拉（`手动配置` / 已记录套餐列表 / 本地计量代理）；既无可用套餐且代理未启用时自动隐藏第 2 行。
+- **凭据安全红线与多账号隔离**：
+  - **多账号推理 Key 独立槽位**：`core/credential_vault.py` 与 `core/storage.py` 扩展 `load_inference_key` / `save_inference_key` 支持 `plan_inference:{account_id}` 独立槽位，读取兼容只读回退旧 `{provider}_inference_api_key` 单槽，防同厂多账号串号且 100% 向后兼容。
+  - **火山方舟 / 阿里云百炼**：控制面 AK/SK 与推理 API Key 严格独立绝不可自动转换复用；选中套餐来源后在来源行下显示内联提示「监控 AK/SK 与推理 Key 独立，请确认下方 API Key」并聚焦输入框。
+  - **小米 MiMo**：监控凭据本身即 `tp-…` / `ttp-…` Token Plan Key，仅当 `base_url` 严格匹配官方域名（`https://token-plan-{region}.xiaomimimo.com/...`）时提供显式复选框「复用已保存的 Token Plan 监控 Key（`tp-…`，仅限官方域名）」——**受限内存态候选、关窗 `clear_secrets()` 清零、零明文回显至输入框或落盘草稿、改自定义域名自动取消勾选、严禁混用按量 `sk-` Key**，写入前逐项确认弹窗显式标明复用来源账号别名与官方域名。
+  - **本地计量代理**：推导本机代理 URL 与运行时临时 `proxy_token`（保持内存临时态，绝不入钥匙串或覆盖服务商密钥）。
+- **同步修补 3 处现网接入缺陷**（按量设置页顶部 `proxy_error` 横幅同步归属 Batch A）：
+  1. 双端 Codex `fill_codex_metered_proxy` 漏用 `HOOKUP_TO_METERED_PROVIDER` 映射（`ui_tk/ui_codex.py:303-308`、`macos/codex_settings.py:384-389`），并修补 `macos/codex_settings.py:410,456-458` 误读 `proxy.allow_unauthenticated_passthrough` 与 `_stored_codex_key` 笔误；
+  2. 火山方舟 `Hermes`/`OpenClaw` 传空 `plan_type`（`ui_tk/agent_hookup_page.py:224,241-243`、`macos/agent_hookup_page.py:158-161`）及阿里云百炼全 4-CLI 漏读 `plan_type`（Coding Plan 自动填 Coding 端点并切 Codex `wire_api="chat"`）；
+  3. 全 4-CLI 统一从 `settings.effective_accounts()` 读取多账号 `PlanAccountConfig.region`（不再仅读遗留 `settings.region`）。
+
+#### 5.4.4 可测验收标准
 
 - [ ] 任何外部配置写入前必先弹出逐条变更清单（显示解析后绝对路径与明文风险），取消则零磁盘写入。
 - [ ] Codex 写入与恢复全过程对 `~/.codex/auth.json` 的读取/修改次数均为 0。
-- [ ] `[Batch 2]` Hermes 写入不依赖 PyYAML 且零修改 `.env`；OpenClaw 写入保持 `models.mode="merge"` 且 OAuth profile 字节级无损。
+- [ ] Hermes 写入不依赖 PyYAML 且零修改 `.env`；OpenClaw 写入保持 `models.mode="merge"` 且 OAuth profile 字节级无损。
+- [ ] `[IA 收口]` 火山/百炼套餐直连不将 AK/SK 填入推理 Key；小米 MiMo 切换非官方域名后自动取消监控 Key 复用勾选；Antigravity / Codex 套餐卡不出现「接入 Agent ▾」按钮；4-CLI 正确带入多账号 `region` 与活跃 `plan_type`。
 
 ---
 
@@ -292,10 +313,11 @@
   3. `--self-check`（仅 Windows frozen exe，输出 `self-check-result.txt`，共 **9 项探针**）：① frozen/`win32` 环境；② 核心模块与 `sqlite3` `SELECT 1`；③ `WinVaultKeyring` 后端；④ 便携 `data/` 与 `logs/` 邻接 exe；⑤ 打包图标与 CA 证书包；⑥ `logs/app.log` 创建；⑦ 临时目录 `config.json` 与 `history/*.jsonl` 往返；⑧ Windows 凭据管理器真实读写删往返（`TokenPlanMonitor.SelfCheck`）；⑨ 子进程实跑 frozen `agent-hook`。
   4. `--notify-probe`（仅 macOS 调试）：经 LaunchServices 校验通知授权与点击回环。
 - **数据与日志目录（`core/paths.py`）**：支持 `TOKEN_PLAN_MONITOR_DATA_DIR` 覆盖。Windows 便携版写 `<exe>/data/` 与 `<exe>/logs/`（不可写回退 `%LOCALAPPDATA%\TokenPlanMonitor`）；macOS 固定 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`。
-  - 核心 JSON：`config.json`、`claude.json`、`codex.json`、`models.json`、`agents.json`、`metered.json`、`metered_pricing.json`、`widget.json`、`window_geometry.json`、`appearance.json`（Batch 2 增 `hookup_prefs.json`）。
+  - 核心 JSON：`config.json`、`claude.json`、`codex.json`、`hookup_prefs.json`、`models.json`、`agents.json`、`metered.json`、`metered_pricing.json`、`widget.json`、`window_geometry.json`、`appearance.json`。
   - 子目录：`snapshots/<provider>/<region>/<account>.json`、`history/<provider>.<region>.jsonl`、`metered/bills/*.json`、`metered/events/*.jsonl`、`agent-state/*.json`、`locks/`（macOS 含 `instance-<hash>.lock`）。
   - 日志：`app.log`（`512 KB × 2` 轮转）、`fatal.log` / `fatal.log.1`（`512 KB` 轮转 + `faulthandler` + frozen stderr 重定向）。
 - **脱敏诊断（`core/export.py::build_redacted_diagnostics`）**：「偏好 → 关于与诊断」提供版本号、打开数据/日志目录及「复制诊断摘要」，仅含版本/OS/Python/计数/端口与路径，严格零密钥；历史与日志仅存 AK SHA-256 前 12 位单向指纹。
+- **跨视图快捷打通（`Contract Frozen / In-Flight（IA 收口 Batch A）`）**：按量概览中的模型拆解行（`ui_tk/popup_metered.py:274` 须轻量化抽 helper 守住 `<=700 LOC`、`macos/details_metered.py:249`）升级为可点击项（悬停底色 + 弱化右箭头 `›`），点击直接调用 `open_token_stats(model_filter=mrow.model)` 聚焦至该模型的 Token 统计视图。
 
 ---
 
@@ -323,10 +345,41 @@
 ### 6.3 品牌命名铁律、对比度修复与 GDI 零泄漏约束
 
 1. **命名铁律**：全端（Token 统计、灵动岛、悬浮卡、托盘菜单、设置页、官网与文档）统一使用 **`Hermes`** 与 **`OpenClaw`**（保留驼峰大小写），**严禁使用两字母缩写指代 OpenClaw**，避免与 `OpenCode` 混淆。
-2. **图标暗底对比度硬标准（`In-Flight (Batch 1)`）**：
+2. **图标暗底对比度硬标准（`Implemented (main)`）**：
    - `hermes` 单色自适应图标在 macOS 纯黑灵动岛强制传 `force_dark=True`；Windows 随主题重建。
-   - `openclaw.png` 浅底对比度 `4.68:1` 达标，但深底实测低于 WCAG 非文本 `3:1` 基准（`#1B1E25` 为 `2.49:1`、`#20232B` 为 `2.37:1`、纯黑刘海 12–16px 为 `2.92:1`）。冻结方案：在 `core/brand_icons.py` 的 Pillow 缩放缓存层为 `icon_id == "openclaw" and dark` 一次性合成 `rgba(255,255,255,0.14)` 轻量圆角微底托 + `1px rgba(255,255,255,0.18)` 柔边，使深底对比度 `>= 3:1` 且 **0 额外 GDI 句柄**。
+   - `openclaw.png` 浅底对比度 `4.68:1` 达标，但深底实测低于 WCAG 非文本 `3:1` 基准（`#1B1E25` 为 `2.49:1`、`#20232B` 为 `2.37:1`、纯黑刘海 12–16px 为 `2.92:1`）。已在 `core/brand_icons.py` 的 Pillow 缩放缓存层为 `icon_id == "openclaw" and dark` 一次性合成 `rgba(255,255,255,0.14)` 轻量圆角微底托 + `1px rgba(255,255,255,0.18)` 柔边，使深底对比度 `>= 3:1` 且 **0 额外 GDI 句柄**。
 3. **Windows Tk GDI 守卫**：所有新增图标与 AA 文本位必须经 `cached_brand_photo` / `set_checkbutton_brand_icon` / `aa_text`（每 Toplevel 上限 `256` 项 LRU + `<Destroy>` 自动释放）并接入 `set_theme` 重建，严禁在高频重绘路径直接创建 `ImageTk.PhotoImage`。
+
+### 6.4 窗口信息架构收口与标准分层折叠规范（`Contract Frozen / In-Flight（IA 收口 Batch A / Batch B）`）
+
+> 本节整合 Owner Item 56 拍板与 Architect-Designer 终版冻结实施契约（见 `D-12` / `D-13`）：**严格按 Batch A → Batch B 分两批实施（每批合入前必经独立只读盲审）**；保留 5 个页签键名（`account` / `metered` / `preferences` / `agents` / `claude`，保 `SETTINGS_PAGES` 与 `segmentCount()==5`），双端统一显示名为 **`套餐` / `按量` / `偏好` / `Agent 监控` / `Agent 接入`**。
+
+#### 6.4.1 双端统一折叠原语与 3 项架构硬护栏（Batch A）
+
+- **独立新建模块**：Windows `src/token_plan_monitor/ui_tk/tk_collapsible.py`（`<= 130 LOC`）；macOS `src/token_plan_monitor/macos/collapsible.py`（`<= 160 LOC`，从 `claude_settings.py` 抽离并复用 `disclosure_image` + `animate_disclosure_reveal` + `relayout_sections(body, sections)`）。
+- **硬性技术约束**：
+  1. **预构建控件树 + 仅切可见性**：全部 L2 子控件在页面构建期一次性实例化并保持挂载至原 `entries` / `fields` / 属性字典，仅经 `grid_remove()`/`grid()`（Win）与 `setHidden_()`（macOS）切换显隐；**严禁折叠时懒创建或销毁**。
+  2. **Windows 侧零抖动与 GDI 守卫**：包裹 `freeze_widget_redraw(dialog.body)`，`toggle()` / `expand()` **严禁**调用 `update_idletasks()` 或 `dialog._fit()`；展开时设 `ScrollableBody._wrap_dirty = True` 并触发 `_content_changed()` / `_schedule_bind_children()` 保障折行与滚轮，接入 `set_theme` 且零额外 GDI 句柄增长。
+  3. **macOS 侧布局与焦点链**：纯 `FlippedView` 帧堆叠（无 `NSStackView` 混排，严守 `500pt` 宽）；折叠切换前必先调用 `clear_field_errors(page=...)`；同步修补 `macos/settings_validation.py:114-127` 使 `show_field_error` / `clear_field_errors` 高度变化时正确下移下游兄弟区块；泛化 `focus_settings_field` 按 `_field_sections` 自动展开并更新 `update_settings_key_order()`。
+  4. **报错强穿透与记忆规则**：表单校验失败命中收起字段或存在活跃运行态报错（如 `MeteredViewState.proxy_error`）时，强制自动展开对应折叠区并滚动聚焦；同一设置窗会话内记忆展开态，关闭重开默认恢复收起（依靠动态摘要胶囊保障可发现性）。
+  5. **3 项架构硬护栏**：
+     - **护栏 ①（`metered` 必填 URL 可见性）**：当 `provider == "openai_compatible"` 时 `m_base_url` 必填，必须保持 L1 可见或自动展开，严禁隐藏在未展开的 L2 折叠区内；
+     - **护栏 ②（`agents` 静态一次分区）**：`agents` 页 L1（已启用或本机已探测到）与 L2（其余未启用且未探测）在页面构建时一次性静态分区、不随勾选实时跳移；若全 14 项已在 L1，则不渲染多余子网格；
+     - **护栏 ③（macOS `ak`/`sk` 挂载层级）**：`account` 页 `ak`/`sk` 控件**严禁**移入嵌套子 `FlippedView`，必须直挂 `settings_body` 以守住 `tests/macos_preview/assertions.py:92`（`well.superview() == ui.settings_body`）。
+- **头部与展开视觉规范**：
+  - 整行 `32px/pt` 可点击热区（圆角 `8px/pt`、顶 `1px seam` 分割线，支持键盘 `Space`/`Enter` 与 macOS `nextKeyView` 焦点链），左至右三段排版：`[11px 披露箭头 ▸/▾]` + `[12.5px 半粗标题]` + `[弹性留白]` + `[右对齐动态摘要]`。
+  - **动态摘要规则**：**仅收起态显示，展开后隐藏**。含非默认自定义值或运行态时用浅蓝/琥珀柔底胶囊（如 `运行中 :18765`、`2 项已配置 · 日 ¥50`、`已保存 3 条`、`Hook 已安装`）；纯默认/全关闭态用次要灰无底微字（`已关闭` / `默认`）。
+  - **展开态层级**：内容左缩进 `12px/pt` 并配左侧 `2px` 引导竖线（`border_subtle`）。
+
+#### 6.4.2 5 页签标准分层精确映射与首屏减负目标
+
+| 页签 Key（双端统一显示名） | L1 高频核心（默认首屏直出） | L2「高级设置 ▸」折叠区（预构建仅隐藏） | 预期首屏高度压降 |
+| :--- | :--- | :--- | :-: |
+| `account`（**套餐**） | 已配置账号切换、新增/测试/删除、**「应用到 CLI ▾」**（Batch B，非新建且 `supports_claude_hookup=True`）、监控服务商、启用开关、凭据输入（`ak`/`sk` **直挂 `settings_body`**）、小米 `cn/sgp/ams` 地域 | 账号别名（可选）、`plan_scope`（默认 `all`）、火山/百炼地域；凭据获取说明保留既有折叠 | 精简首屏直达凭据保存 |
+| `metered`（**按量**） | 顶部 `MeteredViewState.proxy_error` 告警横幅（出错时自动展开 `L2-2`）；已配置按量账号切换、新增/测试/删除、服务商、启用开关、显示名、复用套餐 AK/SK、凭据、本机日志被动计量总开关；**硬护栏：`provider == "openai_compatible"` 时 `m_base_url` 必填，保持 L1 可见或自动展开** | **L2-1 预算与低余额告警**：**迁回原错放于汇率卡首行的 `prefs.alert_enabled`** + `daily_budget`、`monthly_budget`、`balance_alert_threshold`、`spike_10m_threshold`<br>**L2-2 本地代理与 7+1 本机日志明细**：代理开关/端口/`include_usage`/`HTTPS_PROXY`/Key 注入/免令牌透传/复制地址与令牌 + `account_id`/`base_url`（非 `openai_compatible`）/`currency` + 2×4 `LOG_SOURCES` 7 项 + 分割线下 `orca_enabled` + 去重提示<br>**L2-3 汇率与自定义单价**：`fx.enabled`、`m_fx_usd`、自定义模型单价列表 | **`-71%`**（`~2000px → ~580px`） |
+| `preferences`（**偏好**） | 主题模式（跟随/浅/深）、额度图形（圆环/条形，macOS 含预览卡）、桌面卡多套餐/按量模式、**`refresh_minutes` 常驻**（保安全直观与 `checks_settings.py:103`） | **L2-1 低额度告警与重置提醒**：`alert.enabled`、`threshold_percent`、`notify_on_reset`、macOS 通知权限盒（权限被拒时自动展开高亮）<br>**L2-2 关于与诊断**：版本号、打开日志/数据目录、复制脱敏诊断摘要 | 首屏一屏呈现 |
+| `agents`（**Agent 监控**） | 运行提示总开关、桌面卡状态条、悬浮胶囊/灵动岛开关、**构建期静态分区的已启用/已探测 Agent 列表**（不随勾选实时跳移）、Claude Code / Antigravity Hook 一键装卸 | **L2-1 任务通知与载体进阶**：完成/子代理/审批提醒、冷却 `5–600s`、待机显示、macOS 跨空间跟随/全屏自动隐藏<br>**L2-2 扩展 Agent、自定义进程与通用 Hook**：构建期未启用且未探测的其余 Agent（预构建保 14 项字典完整；全 14 项在 L1 时不渲染多余子网格）、`monitor_orca_sessions`、`custom_agents`、Codex/通用 Hook 片段 | **`-58%`**（`~1250px → ~520px`） |
+| `claude`（**Agent 接入**） | 双行紧凑头部（目标 CLI + 状态胶囊 / Batch B 配置来源下拉）、服务商、套餐端点预设、主模型下拉/刷新、**`base_url` 常驻**（保端点安全核对与 `checks_claude.py:24`）、推理 API Key、写入/恢复操作按钮 | **高级选项 ▸**（**Win Claude 对齐 macOS 默认折叠**，统一覆盖全部 4-CLI）：Auto mode 分类模型/Subagent 模型/自定义模型 ID、地域覆盖、`wire_api`/`api_mode`、`reasoning_effort`、`auth_mode`/`env_key`、通过本地代理路由按钮、目标文件路径预览（严保 `checks_claude.py:21-48` 初始隐藏与 `nextKeyView` 焦点链） | **`-53%`**（`~1100px → ~520px`） |
 
 ---
 
@@ -340,16 +393,16 @@
 | `providers/` | 5 个套餐/配额来源客户端与注册表 | 仅下行依赖 `core/` |
 | `metered/` | 本地日志只读计量、本地 HTTP 代理、对账、定价与 Token 统计 | **严禁与 `agent/` 互引** |
 | `agent/` | 进程检测、Hook CLI/安装器、SQLite/JSONL/Orca 活跃监控 | **严禁与 `metered/` 互引** |
-| `ui_tk/` | Windows Tkinter + Win32 + `pystray` 原生外壳 | 组合模式（零 `MonitorUI.__getattr__`）；24 个模块纳入 `mypy` 门禁 |
+| `ui_tk/` | Windows Tkinter + Win32 + `pystray` 原生外壳 | 组合模式（零 `MonitorUI.__getattr__`）；26 个模块纳入 `mypy` 门禁 |
 | `macos/` | macOS AppKit + CoreAnimation 原生外壳 | 源码零依赖 `__getattr__`（`macos/ui.py` 暂留垫片待真机清理）；5 个模块纳入 `mypy` 门禁 |
 
 - **自动化架构与静态门禁**：
   - `tests/test_architecture.py` **12/12 硬守卫**：0 循环依赖（含 `TYPE_CHECKING`）、严格分层边界、`core -> metered` 唯一白名单、0 `core -> agent`、底层 `core` 纯 stdlib、**全仓单文件 `<= 700 LOC`**、禁止跨子包私有导入、symtable 无未定义全局、`MonitorUI` 组合而非 mixin、UI 控制器委托语义、内部导入解析、UI 源码零 `__getattr__` 依赖。
-  - `mypy` 覆盖 **145 个源文件**（`core/` + `providers/` + `agent/` + `metered/` + `runtime.py` + `__main__.py` + **24 个 `ui_tk/`** + **5 个 `macos/`**，验证自 `pyproject.toml:61-103`）0 errors；`ruff` 与 `compileall` 0 errors。
+  - `mypy` 覆盖 **154 个源文件**（`core/` + `providers/` + `agent/` + `metered/` + `runtime.py` + `__main__.py` + **26 个 `ui_tk/`** + **5 个 `macos/`**，验证自 `pyproject.toml:61-106`）0 errors；`ruff` 与 `compileall` 0 errors（IA 收口 Batch A/B 落地时同步纳入 `ui_tk/tk_collapsible.py` 与 `ui_tk/hookup_source_bar.py`，`core/hookup_presets.py` 随 `core/` 自动覆盖）。
 
 ### 7.2 性能与资源实机 SLA（Windows 11 基准）
 
-| 指标项 | 目标 SLA | 实测基线（`main @ 6ffca67`） |
+| 指标项 | 目标 SLA | 实测基线（`main @ 0f421be`，延续 `6ffca67` 实机压测） |
 | :--- | :--- | :--- |
 | 空载平均 CPU 占用 | `< 1.0%` 单核 | **`~0.52%`** 单核 |
 | 3 活跃 Agent 场景 CPU | `< 15%` 单核 | **`~9%`**（早期 56% 优化后） |
@@ -375,26 +428,28 @@
 
 | 阶段 / 版本 | 状态 | 核心交付范围 | 验收门禁 / 退出条件 |
 | :--- | :--- | :--- | :--- |
-| **`v0.4.0`（当前代码基线 `6ffca67`）** | `Implemented (main)` | 5 套餐/配额源、14 内置 Agent 活跃监控、5 项本机只读 Token 日志 + Orca、5 类按量 API + 本地代理、Claude/Codex 一键切源、Phase 1–3b 架构重构与性能达标 | `test_architecture` 12/12、`mypy` 145 源 0 errors、Win 全量 `pytest` 全绿 |
-| **Hermes / OpenClaw 批次 1** | `In-Flight (Batch 1)` | 7 源声明表 `log_sources.py` + `hermes_sqlite_reader.py` + OpenClaw 非 trajectory 解析 + `OPENCLAW_HOME`；`openclaw` 暗底微底托；`agent_discovery_probe.py` 2×7 发现点与微标；2×4 本机日志设置网格；官网 `AgentsWallSection.astro` 14 Agent 墙与双语 README `6 → 14` 纠偏 | 12/12 架构守卫、新增全覆盖单测、全量 `pytest`/`mypy`/`ruff`/`compileall`、`site/` `check` + `build` + Playwright/axe 全绿、README 零残留旧数字 `6` |
-| **Hermes / OpenClaw 批次 2** | `Contract Frozen (Batch 2)` | 统一声明式 4-CLI 切源（`HookupTargetSpec`/`AgentHookupState`/`hookup_prefs.json`）、零 PyYAML `hermes_cli.py`（Rung 3 具名 `providers.tpm-*` 禁改 `.env`）、三文件合并 `openclaw_cli.py`（`models.mode="merge"` 禁碰 OAuth profile）、双端 4 段动态切源面板 | Batch 1 验收合入后启动；全量单测 + 双端 UI/隐私边界验收 + 官网写配置例外同步 |
+| **`v0.4.0` + Hermes / OpenClaw 批次 1+2（`main @ 0f421be`）** | `Implemented (main)` | 5 套餐/配额源、14 内置 Agent 活跃监控 + `agent_discovery_probe.py` 2×7 发现点与微标 + `openclaw` 暗底微底托、7 项本机只读 Token 日志（`log_sources.py` + Hermes `state.db` + OpenClaw 非 trajectory + `OPENCLAW_HOME` + 11 类来源过滤）、5 类按量 API + 本地代理、4-CLI 统一声明式切源（Claude/Codex/Hermes/OpenClaw + `hookup_prefs.json`）、官网 14 Agent 墙与 README `6 → 14` 纠偏 | `test_architecture` 12/12、`mypy` 154 源（26 `ui_tk/` + 5 `macos/`）0 errors、`ruff` / `compileall` / Win 全量 `pytest` 全绿 |
+| **窗口 IA 收口 · Batch A（折叠原语、标准分层与跨视图直跳）** | `Contract Frozen / In-Flight（IA 收口 Batch A）` | 双端 5 页签统一显示名（`套餐`/`按量`/`偏好`/`Agent 监控`/`Agent 接入`）；新建 `ui_tk/tk_collapsible.py`（`<=130 LOC`）与 `macos/collapsible.py`（`<=160 LOC`）；5 页签标准分层（按量 `-71%` / Agent 监控 `-58%` / Agent 接入 `-53%`，`prefs.alert_enabled` 迁回预算告警区，按量页顶补齐 `proxy_error` 横幅，严守 3 项架构硬护栏）；按量概览模型拆解直跳 `open_token_stats(model_filter=...)` | `tests/test_architecture.py` 12/12（全仓 `<=700 LOC`、`core` 零逆向导入）、`checks_features.py:294`（`segmentCount()==5`）、`checks_settings.py:103,201`、`checks_claude.py:21-48`、`assertions.py:92`、`mypy`（新增 `ui_tk/tk_collapsible.py`）、零 `update_idletasks` 抖动与零额外 GDI 句柄增长、**独立只读盲审通过后方可合入 `main`** |
+| **窗口 IA 收口 · Batch B（套餐直连 Agent 接入与 3 处缺陷修复）** | `Contract Frozen / In-Flight（IA 收口 Batch B）` | 新建 `core/hookup_presets.py`（`<=220 LOC`，抽干 14 处重复逻辑净减 ~180–240 LOC）+ 双端 `hookup_source_bar.py`（各 `<=130 LOC`）；正向「接入 Agent ▾ / 应用到 CLI ▾」+ 反向双行紧凑头部（聚焦 3 云端可接入套餐 + 已启用按量代理账号）；`plan_inference:{account_id}` 隔离与小米 MiMo 官方域名显式勾选复用（受限内存态/零明文回显/`clear_secrets()`）；修复 3 处现网接入缺陷（含 `macos/codex_settings.py:410,456-458` 笔误）；Codex 面板本轮不强行合并 | `tests/test_architecture.py` 12/12、Batch B 全覆盖单测、`mypy`（新增 `ui_tk/hookup_source_bar.py`，`core/hookup_presets.py` 自动覆盖）、Win 全量 `pytest` + GUI 烟测 + 隔离 `build_windows.py` 9/9 `--self-check` + 12s 托盘探针、**独立只读盲审通过后方可合入 `main`**，随后刷新 `docs/PRD.md` 状态 |
 | **macOS 真机收尾** | `Planned` | 迁移 Windows CI 跳过的约 24 项 macOS-only 测试（335 处调用）→ 删除 `macos/ui.py::__getattr__` 兼容垫片；真机跑全量 `pytest`、`python -m tests.macos_preview --smoke-test`、`verify_macos_notifications.py` 与 `scripts/build_macos.py` | macOS 14+ Apple Silicon 真机全绿，产出最新 DMG 并同步 `release.json` |
-| **Windows 公开包追平与视觉刷新** | `Planned` | 已拍板（见 `D-10`）：待 Batch 1 合入与 macOS 真机收尾后双端同步发版，刷新 `release.json` 与全量截图（补全 Token 统计、按量多余额、灵动岛、14 Agent 设置页双主题预览图），并在 Batch 2 统一设置页签空格 | Batch 1 合入 + macOS 真机收尾完成后双端同步发布并完成截图替换 |
+| **Windows 公开包追平与视觉刷新** | `Planned` | 已拍板（见 `D-10`）：待 IA 收口与 macOS 真机收尾后双端同步发版，刷新 `release.json` 与全量截图（补全 Token 统计、按量多余额、灵动岛、14 Agent 设置页、标准分层设置页双主题预览图），并同步更新官网 4-CLI 文案 | IA 收口 + macOS 真机收尾完成后双端同步发布并完成截图与官网 4-CLI 刷新 |
 | **远期方向（多语言 / 开机自启 / 代码签名）** | `Planned` | 已拍板（见 `D-11`）：英文界面与开机自启列为远期候选规划；商业代码签名与 Apple 公证视社区规模与成本再定 | 独立立项前需评估维护成本与社区需求 |
 
-### 8.2 既有文档与官网漂移纠偏清单（相对 `main @ 6ffca67`）
+### 8.2 既有文档与官网漂移纠偏清单（相对 `main @ 0f421be`）
 
-| # | 漂移来源与精确位置 | 当前漂移内容 | `main @ 6ffca67` 已核实代码事实 | 严重度 | 计划消化批次 |
+| # | 漂移来源与精确位置 | 当前漂移内容 | `main @ 0f421be` 已核实代码事实 | 严重度 | 状态 / 计划消化批次 |
 | :-: | :--- | :--- | :--- | :-: | :--- |
-| 1 | `README.md:23,32,65,238,239` & `README.en.md:23,34,68,241,242`（10 处） | 仍写「6 个内置 Agent」并仅列旧 6 项 | 已上线 **14 个**内置 Agent（`AGENT_CATALOG_VERSION = 2`） | 高 | `In-Flight (Batch 1)` |
-| 2 | `site/src/layouts/LandingPage.astro` & `content/{zh,en}.ts:76-85,204-209` | 14 Agent 折叠于 `Antigravity 2.0` 二级纯文本表；Hero 浮岛仅 3 项标 `Hook + 进程`；`brandIcons.ts` 10 个 Agent 图标 0 渲染 | 14 Agent 图标已全部就绪；4 类探测通道与 5 项子代理已上线 | 中 | `In-Flight (Batch 1)` |
-| 3 | `README*.md`、`site/src/content/{zh,en}.ts` 隐私与按量节 | 仅列 Antigravity `brain` 与 `~/.codex/sessions/`，未列出 5 项本机只读日志源与 Orca 发现，亦未预告 Hermes/OpenClaw 只读路径 | `main` 已上线 5 项本机只读日志源 + Orca；Batch 1 扩至 7 项 | 中 | `In-Flight (Batch 1)` |
-| 4 | `README.md:381` / `README.en.md:384` | Windows 凭据表仅列 `plan:<account_id>:ak` / `sk` | `core/credential_vault.py:137-143` 已双端优先原子写 `plan:<id>:credentials` JSON 对，旧键仅 Win 只读兼容 | 中 | Batch 1 / 下次 README 修订 |
-| 5 | `README.md:354,387` & 英文对应行 | 彻底清除步骤漏提移除 `~/.claude/settings.json` 中的 **Claude Code Hook** | `agent/hook_install.py` 支持写入与移除 Claude Code Hook | 中 | Batch 1 / 下次 README 修订 |
-| 6 | `README*.md` & `site/` | 未提及历史/按量/Token 统计 CSV/JSON 导出与「偏好 → 复制诊断摘要」 | `core/export.py` 与双端窗口均已实装 | 中 | Batch 1 / 官网迭代 |
-| 7 | `docs/development.md:23-29` | 架构清单漏列 `extra_*watchers.py`、`orca_*`、`credential_vault.py`、`sqlite_log_reader.py`、`token_sources.py` 等；第 29 行仍称 `ui_tk/`、`macos/` 未入 `mypy` | `pyproject.toml:75-103` 已纳入 **24 个 `ui_tk/` + 5 个 `macos/`**（全量 145 源文件） | 低 | `In-Flight (Batch 1)` |
-| 8 | `README.md:196,238` vs `macos/details_plans.py:361` & `ui_tk/settings_view.py:242` | macOS 菜单文案写旧名「Agent 悬浮胶囊」；Win 环形卡片能力漏述；页签空格不统一 | macOS 代码为「Agent 灵动岛」+「灵动岛选项」；双端共享 `adaptive_ring_card_layout` | 低 | 随术语收敛统一更新 |
+| 1 | `README.md:32,65,238,239` & `README.en.md` | 曾写「6 个内置 Agent」并仅列旧 6 项 | 已上线 **14 个**内置 Agent（`AGENT_CATALOG_VERSION = 2`），Batch 1 已于 `0f421be` 完成双语 README 纠偏 | 高 | **已消化（`0f421be`）** |
+| 2 | `site/src/layouts/LandingPage.astro` & `content/{zh,en}.ts` | 曾折叠 14 Agent 于二级纯文本表、10 枚 Agent 图标 0 渲染 | 已上线 `AgentsWallSection.astro` 14 Agent 墙与 Hero 多通道浮岛脚本 | 中 | **已消化（`0f421be`）** |
+| 3 | `README*.md`、`site/src/content/{zh,en}.ts` 隐私与按量节 | 曾仅列 Antigravity `brain` 与 `~/.codex/sessions/` | 已更新 7 项本机只读日志源（含 Hermes `state.db` 与 OpenClaw `sessions/*.jsonl`） | 中 | **已消化（`0f421be`）** |
+| 4 | `README.md:381` / `README.en.md:384` | Windows 凭据表仅列 `plan:<account_id>:ak` / `sk` | `core/credential_vault.py:137-143` 已双端优先原子写 `plan:<id>:credentials` JSON 对，旧键仅 Win 只读兼容 | 中 | 下次 README 修订 |
+| 5 | `README.md:354,387` & 英文对应行 | 彻底清除步骤漏提移除 `~/.claude/settings.json` 中的 **Claude Code Hook** | `agent/hook_install.py` 支持写入与移除 Claude Code Hook | 中 | 下次 README 修订 |
+| 6 | `README*.md` & `site/` | 未提及历史/按量/Token 统计 CSV/JSON 导出与「偏好 → 复制诊断摘要」 | `core/export.py` 与双端窗口均已实装 | 中 | 下轮官网/文档迭代 |
+| 7 | `docs/development.md:23-29` | 第 29 行仍误称 `ui_tk/`、`macos/` 未入 `mypy`；且漏列 Batch 2 新增文件（`hermes_cli.py`、`openclaw_cli.py`、`hookup_targets.py`、`hookup_state.py`、`agent_hookup_page.py`、`ui_hookup.py`、`hookup_settings.py`） | `pyproject.toml:61-106` 已纳入 **26 个 `ui_tk/` + 5 个 `macos/`**（全量 **154** 源文件）；Batch 2 模块均已合入 `0f421be` | 中 | 下次文档修订 |
+| 8 | `README.md:196,238` vs `macos/details_plans.py:361` & `ui_tk/settings_view.py:242` | macOS 菜单文案写旧名「Agent 悬浮胶囊」；Win 环形卡片能力漏述 | macOS 代码为「Agent 灵动岛」+「灵动岛选项」；双端共享 `adaptive_ring_card_layout` | 低 | 随术语收敛统一更新 |
 | 9 | `site/src/data/release.json` & `docs/images/*.png` | 公开 Windows zip 滞后于 macOS（`v0.3.0` vs `v0.4.0`）；5 张静态截图缺新功能画面 | 源码与 Win 清单已 `0.4.0`，待双端同步发版并重拍截图 | 提示 | 下次双端发版 |
+| 10 | `README.md:238` & `site/src/content/{zh,en}.ts:14,141,167,200` | 仍写「Claude Code 与 Codex CLI」一键配置（2-CLI），未同步 Batch 2 已合入的 Hermes / OpenClaw 切源与写配置例外 | `main @ 0f421be` 已上线 **4-CLI**（Claude Code / Codex / Hermes / OpenClaw）统一声明式切源 | 中 | 下轮官网与 README 同步 |
+| 11 | `macos/settings_window.py:249` vs `ui_tk/settings_view.py:242` | `D-10` 规划的设置页签空格统一未随 Batch 2 落地，macOS 仍为 `"Agent"` 与 `"Agent接入"`（无空格） | 顺延至 `Contract Frozen / In-Flight（IA 收口 Batch A）` 迭代一次性统一双端 5 页签显示名（`套餐`/`按量`/`偏好`/`Agent 监控`/`Agent 接入`） | 低 | `Contract Frozen / In-Flight（IA 收口 Batch A）` |
 
 ---
 
@@ -425,19 +480,19 @@ brand_positioning:
 
 ### 9.2 `authoritative_metrics`（权威统计数字双列口径）
 
-> 核实日期：`2026-12-21` · 官网对外展示必须与目标发布分支保持一致，严禁在 Batch 1 合入前对外宣称「7 本机日志源」。
+> 核实日期：`2026-12-22` · `main @ 0f421be` 已合入 Hermes/OpenClaw 批次 1+2；`site/` 已同步 **14** 个内置 Agent 与 **7** 项本机日志源，**4-CLI** 切源文案待下轮官网更新同步。
 
-| 指标键 | 指标名称 | 现网 `main @ 6ffca67` 值 | `Batch 1` 合入后目标值 | `Batch 2` 合入后目标值 | 代码依据 |
-| :--- | :--- | :-: | :-: | :-: | :--- |
-| `quota_sources` | 套餐 / 配额来源总数（云端 + 本机无密钥） | **5**（3 云端 + 2 本机） | **5**（3 云端 + 2 本机） | **5**（不增虚构配额卡） | `providers/registry.py` |
-| `metered_providers` | 按量计费 API 服务商类目 | **5** | **5** | **5** | `metered/providers.py` |
-| `builtin_agents` | 内置本机监控 Agent 数 | **14**（+ 自定义关键字） | **14**（+ 2×7 发现点与微标） | **14** | `core/agent_prefs.py` |
-| `subagent_tracked_agents` | 支持子代理追踪的 Agent 数 | **5**（Claude/Codex/Antigravity/Hermes/Trae） | **5** | **5** | `agent/*watchers.py` |
-| `local_token_log_sources` | 免代理本机只读 Token 日志源数 | **5**（+ Orca 宿主归属） | **7**（+ Hermes / OpenClaw + Orca） | **7**（+ Orca） | `metered/types.py` → `log_sources.py` |
-| `token_stats_source_filters` | Token 统计来源筛选选项数 | **9** | **11** | **11** | `metered/token_sources.py` |
-| `cli_hookup_targets` | 支持一键切源的目标 CLI 数 | **2**（Claude Code / Codex CLI） | **2** | **4**（+ Hermes / OpenClaw） | `core/claude_code.py`, `codex_cli.py` |
-| `builtin_price_rules` | 内置模型参考单价条目 | **68**（+ 自定义覆盖） | **68**（+ 自定义覆盖） | **68+** | `metered/pricing.py` |
-| `telemetry_uploads` | 遥测与第三方用量上传 | **0** | **0** | **0** | 隐私架构红线 |
+| 指标键 | 指标名称 | 现网 `main @ 0f421be` 值 | 官网 `site/` 当前口径 | 代码依据 |
+| :--- | :--- | :-: | :-: | :--- |
+| `quota_sources` | 套餐 / 配额来源总数（云端 + 本机无密钥） | **5**（3 云端 + 2 本机） | **5**（3 云端 + 2 本机） | `providers/registry.py` |
+| `metered_providers` | 按量计费 API 服务商类目 | **5** | **5** | `metered/providers.py` |
+| `builtin_agents` | 内置本机监控 Agent 数 | **14**（+ 2×7 发现点与微标 + 自定义关键字） | **14**（`AgentsWallSection.astro`） | `core/agent_prefs.py` |
+| `subagent_tracked_agents` | 支持子代理追踪的 Agent 数 | **5**（Claude/Codex/Antigravity/Hermes/Trae） | **5** | `agent/*watchers.py` |
+| `local_token_log_sources` | 免代理本机只读 Token 日志源数 | **7**（+ Orca 宿主归属） | **7**（+ Orca） | `metered/log_sources.py` |
+| `token_stats_source_filters` | Token 统计来源筛选选项数 | **11** | **11** | `metered/token_sources.py` |
+| `cli_hookup_targets` | 支持一键切源的目标 CLI 数 | **4**（Claude Code / Codex / Hermes / OpenClaw） | **2**（待下轮官网同步至 4-CLI） | `core/hookup_targets.py` |
+| `builtin_price_rules` | 内置模型参考单价条目 | **68**（+ 自定义覆盖） | **68**（+ 自定义覆盖） | `metered/pricing.py` |
+| `telemetry_uploads` | 遥测与第三方用量上传 | **0** | **0** | 隐私架构红线 |
 
 ### 9.3 `capability_matrix`（官网消费版全量能力矩阵与图标资产）
 
@@ -452,8 +507,8 @@ brand_positioning:
 | 3 | Antigravity | `antigravity` | `false` | `Hook` | `Implemented (main)` | ✅ | ❌ |
 | 4 | MiMo Code | `xiaomi_mimo` | `true` | `SQLite` | `Implemented (main)` | ❌ | ❌ |
 | 5 | OpenCode | `opencode` | `true` | `SQLite` | `Implemented (main)` | ❌ | ❌ |
-| 6 | Hermes | `hermes` | `true` | `SQLite` | `In-Flight (Batch 1)` | ✅ | `Contract Frozen (Batch 2)` |
-| 7 | OpenClaw | `openclaw` | `false`（暗底需护底托） | `JSONL` | `In-Flight (Batch 1)` | ❌ | `Contract Frozen (Batch 2)` |
+| 6 | Hermes | `hermes` | `true` | `SQLite` | `Implemented (main)` | ✅ | `Implemented (main)` |
+| 7 | OpenClaw | `openclaw` | `false`（暗底需护底托） | `JSONL` | `Implemented (main)` | ❌ | `Implemented (main)` |
 | 8 | Trae | `trae` | `false` | `SQLite` | 经代理 | ✅ | ❌ |
 | 9 | Qoder | `qoder` | `false` | `JSONL` | 经代理 | ❌ | ❌ |
 | 10 | Cursor | `cursor` | `true` | `进程` | 经代理 | ❌ | ❌ |
@@ -463,8 +518,8 @@ brand_positioning:
 | 14 | Qwen Code | `qwen` | `false` | `进程` | 经代理 | ❌ | ❌ |
 
 - **`site/src/data/brandIcons.ts` 资产盘点**（共 **24 枚** SVG，对比桌面端 `core/brand_icons.py` 25 枚少 1 枚桌面专用 `orca`）：
-  - **现网已渲染（8 枚）**：`volcengine`、`bailian`、`antigravity`、`xiaomi_mimo`、`codex`、`deepseek`、`claude_code`、`claude`。
-  - **现网未渲染（16 枚）**：10 枚 Agent 图标（`cursor`、`opencode`、`gemini_cli`、`qwen`、`hermes`、`trae`、`qoder`、`openclaw`、`windsurf`、`kiro` — Batch 1 经 `AgentsWallSection.astro` 全部点亮，其中 `.agent-badge-icon` 加 `--surface-subtle` + `--border` 保障 `openclaw` 深色对比度）+ 6 枚模型品牌图标（`openai`、`gemini`、`doubao`、`kimi`、`glm`、`minimax`）。
+  - **现网已渲染（18 枚）**：基础 8 枚（`volcengine`、`bailian`、`antigravity`、`xiaomi_mimo`、`codex`、`deepseek`、`claude_code`、`claude`）+ `AgentsWallSection.astro` 点亮的 10 枚 Agent 图标（`cursor`、`opencode`、`gemini_cli`、`qwen`、`hermes`、`trae`、`qoder`、`openclaw`、`windsurf`、`kiro`，其中 `.agent-badge-icon` 加 `--surface-subtle` + `--border` 保障 `openclaw` 深色对比度）。
+  - **现网未渲染（6 枚）**：模型品牌图标（`openai`、`gemini`、`doubao`、`kimi`、`glm`、`minimax`）。
 
 ### 9.4 `hero_showcase_scripts`（Hero 4-Tab 脱敏演示脚本）
 
@@ -488,14 +543,12 @@ hero_showcase_scripts:
       - { brand: "xiaomi_mimo", balance: "¥64.20", today: "¥4.15", tone: "accent" }
       - { brand: "volcengine", balance: "¥318.00", today: "¥5.82", tone: "accent" }
       - { brand: "claude", balance: "$11.40", today: "$0.32", tone: "warning" }
-  island: # Agent 浮岛（Batch 1 升级脚本：展示多通道 + Hermes 子代理 + OpenClaw）
-    main_baseline: "3 活跃会话（Claude Code ×2 子代理 / Codex 待审批 / Antigravity 已完成）· Hook + 进程"
-    batch1_target:
-      updated: "Hook · SQLite · JSONL"
-      sessions:
-        - { brand: "claude_code", state: "running", subagents: "Subagent ×2", tone: "accent" }
-        - { brand: "hermes", state: "running", subagents: "子代理 ×2 / Subagent ×2", tone: "accent" }
-        - { brand: "openclaw", state: "waiting_approval", tone: "warning" }
+  island: # Agent 浮岛（已随 0f421be 上线多通道 + Hermes 子代理 + OpenClaw）
+    updated: "Hook · SQLite · JSONL"
+    sessions:
+      - { brand: "claude_code", state: "running", subagents: "Subagent ×2", tone: "accent" }
+      - { brand: "hermes", state: "running", subagents: "子代理 ×2 / Subagent ×2", tone: "accent" }
+      - { brand: "openclaw", state: "waiting_approval", tone: "warning" }
   tokens: # 分模型 Token 统计
     total: "1.84M"
     cache_hit_rate: 76.4
@@ -509,12 +562,10 @@ hero_showcase_scripts:
 ### 9.5 `privacy_and_write_boundaries`（隐私、只读扫描与主动写入白名单）
 
 - **只读扫描路径（绝不写原库/原日志、绝不读对话正文）**：
-  - `Implemented (main)`：`~/.claude/projects/**/*.jsonl`、`~/.codex/sessions/**/*.jsonl`、`~/.gemini/antigravity/brain`（仅 `PLANNER_RESPONSE` 计数）、`mimocode.db`（只读 SQLite）、`opencode.db`（只读 SQLite）、`~/.trae*/cli/state_5.sqlite`（只读 SQLite）、`~/.qoder*/logs/sessions/`（活动监控）、`~/.hermes/state.db`（活动监控）、`~/.openclaw/agents/*/sessions/*.jsonl`（活动监控）。
-  - `In-Flight (Batch 1)`：新增只读计量 `~/.hermes/state.db`（仅 `session_model_usage` / `sessions`，禁读 `messages` 表）与 `~/.openclaw/agents/*/sessions/*.jsonl`（硬滤 `*.trajectory.jsonl`）。
+  - `Implemented (main)`：`~/.claude/projects/**/*.jsonl`、`~/.codex/sessions/**/*.jsonl`、`~/.gemini/antigravity/brain`（仅 `PLANNER_RESPONSE` 计数）、`mimocode.db`（只读 SQLite）、`opencode.db`（只读 SQLite）、`~/.trae*/cli/state_5.sqlite`（只读 SQLite）、`~/.qoder*/logs/sessions/`（活动监控）、`~/.hermes/state.db`（活动监控 + 只读计量 `session_model_usage` / `sessions`，禁读 `messages` 表）、`~/.openclaw/agents/*/sessions/*.jsonl`（活动监控 + 只读计量，硬滤 `*.trajectory.jsonl`）。
 - **凭据存储**：仅 macOS 登录钥匙串 / Windows 凭据管理器（service `TokenPlanMonitor`），拒绝时绝不降级明文。
 - **主动写入外部配置白名单（全部需逐项确认 + 时间戳 `.bak.*` 备份 + `0600` 权限收紧）**：
-  - `Implemented (main)`：`~/.claude/settings.json`（含明文推理 Key 或 Hook）、`~/.claude.json`（`hasCompletedOnboarding`）、`$CODEX_HOME/config.toml`（bearer 模式含明文 token，`env_key` 模式不写 token；**绝不触碰 `auth.json`**）、`~/.gemini/config/hooks.json`（Antigravity Hook）。
-  - `Contract Frozen (Batch 2 预告)`：Hermes 配置文件（仅具名 `providers.tpm-*` + `model`，**绝不碰 `.env`**）、OpenClaw `openclaw.json`（保持 `models.mode="merge"`）+ `auth-profiles.json`（**绝不碰 OAuth profile**）+ 既有 `models.json`（仅含托管 `<pid>` 时）。
+  - `Implemented (main)`：`~/.claude/settings.json`（含明文推理 Key 或 Hook）、`~/.claude.json`（`hasCompletedOnboarding`）、`$CODEX_HOME/config.toml`（bearer 模式含明文 token，`env_key` 模式不写 token；**绝不触碰 `auth.json`**）、`~/.gemini/config/hooks.json`（Antigravity Hook）、Hermes 配置文件（仅具名 `providers.tpm-*` + `model`，**绝不碰 `.env`**）、OpenClaw `openclaw.json`（保持 `models.mode="merge"`）+ `auth-profiles.json`（**绝不碰 OAuth profile**）+ 既有 `models.json`（仅含托管 `<pid>` 时）。
 - **代理去重与数据留存**：可选本地代理仅绑 `127.0.0.1`、零正文日志，自动按 `request_id` / `responseId` / 本机代理端口去重；套餐历史与按量事件均默认本地留存 **90 天**。
 
 ### 9.6 `release_and_install_meta`（发布元数据与安装指引）
@@ -543,10 +594,10 @@ hero_showcase_scripts:
 | `details_light` | `docs/images/details-ark.png` | 浅 | 已有（`tests.macos_preview --smoke-test`） |
 | `history_light` / `history_dark` | `docs/images/history-ark.png`、`site/src/assets/screenshots/history{,-dark}.png` | 浅 / 深（`<picture>`） | 已有（官网输出 480/768/1200 WebP） |
 | `settings_hookup` | `docs/images/settings-claude-code.png` | 浅 | 已有（旧版，缺 Codex / 4-CLI 画面） |
-| `island_preview` | **待补** | 浅 / 深 + 纯黑刘海 | 待 Batch 1 合并后补拍（含 Hermes 子代理 + OpenClaw 暗底微底托） |
+| `island_preview` | **待补** | 浅 / 深 + 纯黑刘海 | 待下轮双端发版同步补拍（含 Hermes 子代理 + OpenClaw 暗底微底托） |
 | `token_stats_preview` | **待补** | 浅 / 深 | 待补拍（含缓存命中率圆环 + 7 日志源筛选） |
 | `metered_stacked_preview` | **待补** | 浅 / 深 | 待补拍（多余额堆叠卡） |
-| `agents_settings_preview` | **待补** | 浅 / 深 | 待 Batch 1 合并后补拍（2×7 发现点与微标） |
+| `agents_settings_preview` | **待补** | 浅 / 深 | 待 IA 收口合入后同步补拍（2×7 发现点与微标 + 标准分层折叠） |
 
 ### 9.9 官网三大自动化发布门禁
 
@@ -574,11 +625,13 @@ hero_showcase_scripts:
 | **D-09** | `2026-12-22` | 确立 `docs/PRD.md` 直接合入 `main` 并纳入后续每次发版与官网更新的必检活文档。 | 将产品规格与官网单一信息源固化在主分支，消除跨分支与跨文档口径漂移。 | Owner 拍板（Item 45） |
 | **D-10** | `2026-12-22` | 待 Batch 1 合入与 macOS 真机收尾后双端同步发版、刷新 `release.json` 与全量截图，并在 Batch 2 统一设置页签空格；文档保持「macOS 灵动岛 / Windows 悬浮胶囊」客观标注。 | 避免零散补发导致双端版本持续错位，兼顾双端原生载体差异与页签排版一致性。 | Owner 拍板（Item 45） |
 | **D-11** | `2026-12-22` | 英文界面与开机自启定位为远期候选规划，商业代码签名与 Apple 公证视社区规模与成本再定。 | 明确当前版本聚焦本地核心能力与零成本开源可持续性，同时为后续演进留出清晰轨道。 | Owner 拍板（Item 45） |
+| **D-12** | `2026-12-22` | 窗口 IA 收口采用**保留 5 页签（`account`/`metered`/`preferences`/`agents`/`claude`）+ 页内统一折叠 + 套餐直达 Agent 接入双入口 + 跨视图模型拆解直跳**（顺手统一双端页签命名空格）。 | 零破坏 `segmentCount()==5` 与既有路由/preview 测试，避免 5→4 合并击穿 `700 LOC` 门禁，同时彻底消除重复填表与首屏过长痛点。 | Owner 拍板（Item 56） |
+| **D-13** | `2026-12-22` | 5 页签统一采用**标准分层**折叠粒度：默认折叠低预算/低额度告警、通知冷却、代理进阶、7+1 本机日志明细、汇率单价、自定义进程关键词与 4-CLI 高级项；保留 `refresh_minutes` 与 `base_url` 常驻展开；`prefs.alert_enabled` 迁回预算告警折叠区；小米 MiMo 仅官方域名显式勾选复用 `tp-` 监控 Key。 | 兼顾首屏大幅减负（`-53%` 至 `-71%`）、端点安全核对与既有 `checks_settings`/`checks_claude` 断言，同时守住 AK/SK 与 `tp-`/`sk-` 凭据安全边界。 | Owner 拍板（Item 56） |
 
 ### 10.2 待确认假设清单（Open Assumptions）
 
-> `A-01`（主 PRD 路径与必检机制，已固化为 `D-09`）、`A-02`（双端术语与页签空格，已固化为 `D-10`）、`A-03`（Windows 追平发版与截图刷新，已固化为 `D-10`）与 `A-05`（英文界面 / 开机自启 / 商业签名定位，已固化为 `D-11`）均已获主人拍板收口。当前仅保留以下待确认项：
+> `A-01`（主 PRD 路径与必检机制，已固化为 `D-09`）、`A-02`（双端术语与页签空格，已固化为 `D-10`/`D-12`）、`A-03`（Windows 追平发版与截图刷新，已固化为 `D-10`）、`A-04`（Batch 1+2 合入顺序与上线口径，二者均已合入 `main @ 0f421be`，**已收口**）与 `A-05`（英文界面 / 开机自启 / 商业签名定位，已固化为 `D-11`）均已收口。当前无未决 `[待确认]` 开放假设。
 
-| ID | 状态 | 待主人拍板事项 | 建议选项 |
+| ID | 状态 | 事项与收口说明 | 归档依据 |
 | :-: | :--- | :--- | :--- |
-| **A-04** | `[待确认]` | **Batch 2 启动时机与上线口径**：Batch 1 已在隔离分支 `Zzcx2002/hermes-openclaw-batch1` 完成提交等待合入验收；是否严格在 Batch 1 合入 `main` 并通过验收后立即启动 Batch 2，且官网第 9 章在 Batch 2 合入前不对外宣称「4 CLI 一键切源」？ | 建议严格按 Batch 1 验收合入 → 启动 Batch 2 → 合入后刷新官网数字执行。 |
+| **A-04** | **已收口** | **Batch 1+2 启动时机与上线口径**：Hermes / OpenClaw Batch 1 与 Batch 2 均已验收合入 `main @ 0f421be`；官网第 9 章已同步 14 Agent 与 7 日志源，4-CLI 切源文案待下轮官网更新同步（见 §8.2 #10）。 | `main @ 0f421be` |
