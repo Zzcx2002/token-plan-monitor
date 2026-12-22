@@ -80,6 +80,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         persistence.geometry.get("main").copied(),
         state.effective_is_dark(),
     )?;
+    main_win.set_data_dir(data_dir.to_path_buf());
     let mut island = IslandSurface::new(400, 10, state.effective_is_dark(), reduce_motion)?;
     let mut menu = FluentMenuSurface::new(state.effective_is_dark())?;
     let mut hover = HoverPreviewSurface::new(state.effective_is_dark())?;
@@ -277,6 +278,12 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     }
                     _ => {}
                 },
+                WindowEvent::KeyDown { vk } if hwnd_key == main_win.hwnd_key() => {
+                    let _ = main_win.on_key_down(vk);
+                }
+                WindowEvent::EditChanged { id } if hwnd_key == main_win.hwnd_key() => {
+                    main_win.on_edit_changed(id);
+                }
                 WindowEvent::KeyDown { vk } if hwnd_key == menu.hwnd_key() => {
                     if let Some(action) = menu.on_key(vk, &state, &renderer) {
                         if !dispatch_menu_action(
@@ -360,6 +367,22 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                                     now,
                                 );
                                 pending_save = true;
+                            }
+                            MainWindowAction::SetTheme(pref) => {
+                                apply_theme(
+                                    &pref,
+                                    &mut state,
+                                    &mut persistence,
+                                    &mut main_win,
+                                    &mut card,
+                                    &mut island,
+                                    &renderer,
+                                    now,
+                                );
+                                pending_save = true;
+                            }
+                            MainWindowAction::RefreshNow => {
+                                collector.trigger_refresh();
                             }
                             MainWindowAction::ToggleCardStyle => {
                                 let mut next = (*state).clone();

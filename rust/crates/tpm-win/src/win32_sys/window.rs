@@ -7,7 +7,9 @@
 use std::ptr;
 
 use super::dwm::{apply_window_chrome, dpi_scale_for_window, enable_per_monitor_v2_dpi};
-use super::dynload::{user32, GetModuleHandleW, Hdc, Hwnd, Msg, Rect, WndClassExW};
+use super::dynload::{
+    gdi32, user32, GetModuleHandleW, Hbrush, Hdc, Hgdiobj, Hwnd, Msg, Rect, WndClassExW,
+};
 use super::dynload_ui::user32_ui;
 use super::window_proc::wnd_proc;
 use super::{rgb_to_colorref, to_wide_nul};
@@ -43,6 +45,9 @@ const CLASS_NAME: &str = "TokenPlanMonitorNativeWindow";
 #[derive(Clone, Copy)]
 pub(crate) struct WindowState {
     pub(crate) surface_colorref: u32,
+    pub(crate) edit_bg_colorref: u32,
+    pub(crate) edit_fg_colorref: u32,
+    pub(crate) edit_bg_brush: Hbrush,
     pub(crate) resizable: bool,
     pub(crate) dpi_scale: f64,
     pub(crate) min_w_px: i32,
@@ -103,8 +108,21 @@ impl Win32Window {
             ));
         }
 
+        let (edit_bg_rgb, edit_fg_rgb) = if spec.is_dark {
+            ((0x1F, 0x22, 0x29), (0xF5, 0xF7, 0xFA))
+        } else {
+            ((0xF8, 0xFA, 0xFC), (0x14, 0x17, 0x1F))
+        };
+        let edit_bg_colorref = rgb_to_colorref(edit_bg_rgb);
+        let edit_fg_colorref = rgb_to_colorref(edit_fg_rgb);
+        // Allocate `edit_bg_brush` lazily only on windows that host child `EDIT` controls (`set_edit_colors`).
+        let edit_bg_brush = ptr::null_mut();
+
         let state = Box::new(WindowState {
             surface_colorref: rgb_to_colorref(spec.surface_rgb),
+            edit_bg_colorref,
+            edit_fg_colorref,
+            edit_bg_brush,
             resizable: spec.resizable && !spec.layered,
             dpi_scale: dpi_scale_for_window(hwnd),
             min_w_px: 0,
@@ -358,6 +376,28 @@ impl Win32Window {
             }
         }
     }
+
+    pub fn set_edit_colors(&self, bg_rgb: (u8, u8, u8), fg_rgb: (u8, u8, u8)) {
+        if self.state_ptr.is_null() {
+            return;
+        }
+        let bg_cr = rgb_to_colorref(bg_rgb);
+        let fg_cr = rgb_to_colorref(fg_rgb);
+        // SAFETY: `self.state_ptr` is uniquely owned by `self` on the UI thread.
+        unsafe {
+            let state = &mut *self.state_ptr;
+            if state.edit_bg_colorref != bg_cr || state.edit_bg_brush.is_null() {
+                if let Some(g) = gdi32() {
+                    if !state.edit_bg_brush.is_null() {
+                        let _ = (g.delete_object)(state.edit_bg_brush as Hgdiobj);
+                    }
+                    state.edit_bg_brush = (g.create_solid_brush)(bg_cr);
+                }
+            }
+            state.edit_bg_colorref = bg_cr;
+            state.edit_fg_colorref = fg_cr;
+        }
+    }
 }
 
 impl Drop for Win32Window {
@@ -373,9 +413,16 @@ impl Drop for Win32Window {
             }
         }
         if !self.state_ptr.is_null() {
-            // SAFETY: Reclaims the `Box<WindowState>` allocated in `create`.
+            // SAFETY: Reclaims owned `edit_bg_brush` and `Box<WindowState>` created in `create`.
             unsafe {
-                drop(Box::from_raw(self.state_ptr));
+                let mut state = Box::from_raw(self.state_ptr);
+                if !state.edit_bg_brush.is_null() {
+                    if let Some(g) = gdi32() {
+                        let _ = (g.delete_object)(state.edit_bg_brush as Hgdiobj);
+                    }
+                    state.edit_bg_brush = ptr::null_mut();
+                }
+                drop(state);
             }
             self.state_ptr = ptr::null_mut();
         }

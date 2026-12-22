@@ -64,4 +64,4 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.tpm-win]
-opt-level = 3
+opt-level = "s"

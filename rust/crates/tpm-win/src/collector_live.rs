@@ -3,20 +3,28 @@
 //! Live 5-provider quota polling (`HttpTransport` + atomic snapshot/history persistence)
 //! and plan history cycle loader. Metered exact-`Decimal` aggregation lives in `collector_metered.rs`.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tpm_core::atomic_io::atomic_write_bytes;
 use tpm_core::http::HttpTransport;
+use tpm_core::providers::antigravity::{
+    parse_csrf_and_ports_from_args, AntigravityClient, LocalServerEndpoint, ServerDiscovery,
+};
 use tpm_core::providers::bailian_client::BailianClient;
+use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
 use tpm_core::providers::mimo::XiaomiMiMoClient;
-use tpm_core::providers::models::{Credentials, UsageSnapshot};
+use tpm_core::providers::models::{
+    Credentials, ProviderErrorDetail, ProviderResult, UsageSnapshot,
+};
 use tpm_core::providers::volcengine::VolcengineClient;
 use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
 use tpm_core::schema::read_json_value;
+use tpm_core::sys_win::process_spi::SpiProcessSampler;
 
 use crate::state::{PlanAccountView, WindowQuotaView};
 use crate::state_m3::{HistoryCycle, HistorySample, HistoryViewData};
@@ -39,8 +47,12 @@ where
         acc.provider.clone()
     };
     let brand_id = provider_brand(&acc.provider).to_string();
-    let snap_opt = load_cred(&acc.provider, &acc.account_id)
-        .and_then(|creds| query_provider(&acc.provider, &acc.region, creds, transport, now));
+    let snap_opt = match acc.provider.as_str() {
+        "antigravity" => query_antigravity_local(transport, now),
+        "codex" => query_codex_local(now),
+        _ => load_cred(&acc.provider, &acc.account_id)
+            .and_then(|creds| query_provider(&acc.provider, &acc.region, creds, transport, now)),
+    };
     if let Some(snap) = snap_opt {
         persist_snapshot_and_history(data_dir, &acc.account_id, &snap);
         return snapshot_to_view(&acc.account_id, &name, &brand_id, &snap, threshold_pct, now);
@@ -76,6 +88,72 @@ fn query_provider<T: HttpTransport>(
             .ok(),
         _ => None,
     }
+}
+
+struct SpiAntigravityDiscovery;
+
+impl ServerDiscovery for SpiAntigravityDiscovery {
+    fn discover(&self) -> Vec<LocalServerEndpoint> {
+        let mut spi = SpiProcessSampler::new();
+        let mut targets = HashSet::new();
+        for name in [
+            "language_server.exe",
+            "language_server_windows_x64.exe",
+            "antigravity.exe",
+        ] {
+            targets.insert(name.to_string());
+        }
+        let Ok(rows) = spi.poll(&targets, Some(std::process::id())) else {
+            return Vec::new();
+        };
+        let mut endpoints = Vec::new();
+        for row in rows {
+            let (csrf_opt, ports) = parse_csrf_and_ports_from_args(&row.args);
+            let Some(csrf) = csrf_opt else {
+                continue;
+            };
+            for port in ports {
+                if let Ok(ep) =
+                    LocalServerEndpoint::new(row.pid, "127.0.0.1", port, csrf.clone(), "http")
+                {
+                    endpoints.push(ep);
+                }
+            }
+        }
+        endpoints
+    }
+}
+
+/// Poll local Antigravity language server via Connect loopback RPC (never reads `auth.json`).
+fn query_antigravity_local<T: HttpTransport>(
+    transport: T,
+    now: DateTime<Utc>,
+) -> Option<UsageSnapshot> {
+    AntigravityClient::new(transport, SpiAntigravityDiscovery)
+        .query(now)
+        .ok()
+}
+
+struct CodexSessionOnlyRpc;
+
+impl CodexRpcSource for CodexSessionOnlyRpc {
+    fn read_rate_limits(&self) -> ProviderResult<Value> {
+        Err(ProviderErrorDetail::transient(
+            "codex app-server rpc disabled in passive poll",
+            None,
+        ))
+    }
+}
+
+/// Poll local Codex rate limits from session JSONL fallback (NEVER reads `~/.codex/auth.json`).
+fn query_codex_local(now: DateTime<Utc>) -> Option<UsageSnapshot> {
+    let sessions_root = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".codex")))
+        .map(|base| base.join("sessions"));
+    CodexClient::new(CodexSessionOnlyRpc, sessions_root)
+        .query(now)
+        .ok()
 }
 
 fn persist_snapshot_and_history(data_dir: &Path, account_id: &str, snap: &UsageSnapshot) {

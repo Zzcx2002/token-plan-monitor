@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 use tpm_core::presentation::resize_hit_metrics;
 
 use super::dynload::{gdi32, user32, Hdc, Hwnd, Lparam, Lresult, Rect, Wparam};
+use super::edit_host::{
+    edit_gdi32_set_bk_color, EN_CHANGE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+};
 use super::events::{push_window_event, WindowEvent};
 use super::tray_sys::{register_taskbar_created_msg, WM_APP_TRAY};
 use super::window::{WindowState, GWLP_USERDATA, WM_APP_WAKE};
@@ -316,6 +319,28 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 },
             );
             return 0;
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC if !state_ptr.is_null() => {
+            if let Some(gdi) = gdi32() {
+                // SAFETY: Sets `field` bg/text colors and returns the RAII-owned `edit_bg_brush`.
+                unsafe {
+                    let state = &*state_ptr;
+                    if !state.edit_bg_brush.is_null() {
+                        let hdc = wparam as Hdc;
+                        edit_gdi32_set_bk_color(hdc, state.edit_bg_colorref);
+                        let _ = (gdi.set_text_color)(hdc, state.edit_fg_colorref);
+                        return state.edit_bg_brush as Lresult;
+                    }
+                }
+            }
+        }
+        WM_COMMAND => {
+            let code = ((wparam >> 16) & 0xFFFF) as u16;
+            if code == EN_CHANGE {
+                let id = (wparam & 0xFFFF) as u16;
+                push_window_event(hwnd as usize, WindowEvent::EditChanged { id });
+                return 0;
+            }
         }
         WM_CLOSE => {
             push_window_event(hwnd as usize, WindowEvent::Close);

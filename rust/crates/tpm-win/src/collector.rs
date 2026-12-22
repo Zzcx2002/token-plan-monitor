@@ -32,7 +32,7 @@ use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 use crate::alerts::{AlertEvaluator, AlertNotification};
 use crate::collector_agents::collect_agent_views;
 use crate::collector_live::{load_plan_history, poll_plan_account};
-use crate::collector_metered::load_metered_aggregates;
+use crate::collector_metered::{fetch_metered_balances, load_metered_aggregates};
 use crate::state::SharedStateHandle;
 use crate::state_load::load_live_view_state;
 use crate::state_m3::M3ViewData;
@@ -305,7 +305,13 @@ fn run_one_cycle(
         ..M3ViewData::default()
     };
     let mut metered_alerts = Vec::new();
-    if let Some(agg) = load_metered_aggregates(data_dir, &metered_prefs, now) {
+    let metered_balances = if allow_live_credentials && !metered_prefs.accounts.is_empty() {
+        let transport = WinHttpTransport::new();
+        fetch_metered_balances(&metered_prefs, &transport, now)
+    } else {
+        std::collections::HashMap::new()
+    };
+    if let Some(agg) = load_metered_aggregates(data_dir, &metered_prefs, &metered_balances, now) {
         base.metered = agg.summary;
         m3.metered_models = agg.models;
         m3.token_stats = agg.token_stats;

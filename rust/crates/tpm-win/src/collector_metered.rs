@@ -10,8 +10,14 @@ use std::path::Path;
 use chrono::{DateTime, Local, Utc};
 use rusqlite::{Connection, OpenFlags};
 use rust_decimal::Decimal;
+use tpm_core::http::HttpTransport;
+use tpm_core::metered::clients::{
+    bailian::BailianMeteredClient, deepseek::DeepSeekMeteredClient, mimo::XiaomiMiMoMeteredClient,
+    openai_compat::OpenAiCompatMeteredClient, volcengine::VolcengineMeteredClient,
+};
 use tpm_core::metered::reconciler_dedup::{billing_tz_offset_for_provider, fixed_offset_from_sec};
-use tpm_core::schema::metered::MeteredPreferences;
+use tpm_core::schema::metered::{MeteredAccountConfig, MeteredPreferences};
+use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 use crate::alerts::MeteredBudgetInput;
 use crate::collector_live::provider_brand;
@@ -68,10 +74,106 @@ pub struct MeteredLedgerAgg {
     pub budget_inputs: Vec<MeteredBudgetInput>,
 }
 
+/// Fetch live metered account balances via `tpm_core::metered::clients` + `WinVaultKeyring`.
+pub fn fetch_metered_balances<T: HttpTransport>(
+    prefs: &MeteredPreferences,
+    transport: &T,
+    now: DateTime<Utc>,
+) -> HashMap<String, Decimal> {
+    let mut out = HashMap::new();
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    for acc in prefs.accounts.iter().filter(|a| a.enabled) {
+        if let Some(bal) = fetch_one_balance(acc, &vault, transport, now) {
+            out.insert(acc.account_id.clone(), bal);
+        }
+    }
+    out
+}
+
+fn fetch_one_balance<T: HttpTransport>(
+    acc: &MeteredAccountConfig,
+    vault: &CredentialVault<WinVaultKeyring<tpm_core::vault::Win32RawStore>>,
+    transport: &T,
+    now: DateTime<Utc>,
+) -> Option<Decimal> {
+    let parse_bal = |b: tpm_core::schema::metered_ledger::MeteredBalance| {
+        b.total_available
+            .or(b.cash_balance)
+            .or(b.credit_balance)
+            .and_then(|s| s.parse::<Decimal>().ok())
+    };
+    match acc.provider.as_str() {
+        "deepseek" => {
+            let key = vault
+                .load_metered_secret(&acc.account_id, "api_key")
+                .ok()
+                .flatten()?;
+            DeepSeekMeteredClient::new(acc, &key, transport)
+                .ok()?
+                .fetch_balance(now)
+                .ok()
+                .and_then(parse_bal)
+        }
+        "xiaomi_mimo" => {
+            let key = vault
+                .load_metered_secret(&acc.account_id, "api_key")
+                .ok()
+                .flatten()?;
+            XiaomiMiMoMeteredClient::new(acc, &key, transport)
+                .ok()?
+                .fetch_balance(now)
+                .ok()
+                .and_then(parse_bal)
+        }
+        "bailian" => {
+            let ak = vault
+                .load_metered_secret(&acc.account_id, "access_key_id")
+                .ok()
+                .flatten()?;
+            let sk = vault
+                .load_metered_secret(&acc.account_id, "secret_access_key")
+                .ok()
+                .flatten()?;
+            BailianMeteredClient::new(acc, ak, sk, transport)
+                .fetch_balance(now)
+                .ok()
+                .and_then(parse_bal)
+        }
+        "volcengine" => {
+            let ak = vault
+                .load_metered_secret(&acc.account_id, "access_key_id")
+                .ok()
+                .flatten()?;
+            let sk = vault
+                .load_metered_secret(&acc.account_id, "secret_access_key")
+                .ok()
+                .flatten()?;
+            VolcengineMeteredClient::new(acc, ak, sk, transport)
+                .fetch_balance(now)
+                .ok()
+                .and_then(parse_bal)
+        }
+        "openai_compatible" => {
+            let key = vault
+                .load_metered_secret(&acc.account_id, "api_key")
+                .ok()
+                .flatten()?;
+            OpenAiCompatMeteredClient::new(acc, &key, transport)
+                .ok()?
+                .fetch_balance(now)
+                .ok()
+                .flatten()
+                .and_then(parse_bal)
+        }
+        _ => None,
+    }
+}
+
 /// Read-only exact `Decimal` row-level scan over `ledger.sqlite3` (no SQL `GROUP BY` bare cols).
 pub fn load_metered_aggregates(
     data_dir: &Path,
     prefs: &MeteredPreferences,
+    balances: &HashMap<String, Decimal>,
     now: DateTime<Utc>,
 ) -> Option<MeteredLedgerAgg> {
     let db_path = data_dir.join("metered").join("ledger.sqlite3");
@@ -111,7 +213,9 @@ pub fn load_metered_aggregates(
         rows.extend(iter.flatten());
     }
     let local_off = Local::now().offset().local_minus_utc();
-    Some(aggregate_ledger_rows(&rows, prefs, now, local_off))
+    Some(aggregate_ledger_rows_with_balances(
+        &rows, prefs, balances, now, local_off,
+    ))
 }
 
 #[derive(Default)]
@@ -125,6 +229,7 @@ struct AccWindow {
 type GroupKey = (String, String, String);
 
 struct GroupAgg {
+    provider: String,
     dims: TokenDims,
     requests: u64,
     max_ep_ms: i64,
@@ -134,6 +239,7 @@ struct GroupAgg {
 impl Default for GroupAgg {
     fn default() -> Self {
         Self {
+            provider: String::new(),
             dims: TokenDims::default(),
             requests: 0,
             max_ep_ms: i64::MIN,
@@ -143,9 +249,21 @@ impl Default for GroupAgg {
 }
 
 /// Pure exact-`Decimal`, timezone-scoped aggregation over raw event rows.
+#[allow(dead_code)]
 pub(crate) fn aggregate_ledger_rows(
     rows: &[RawLedgerRow],
     prefs: &MeteredPreferences,
+    now: DateTime<Utc>,
+    local_tz_offset_sec: i32,
+) -> MeteredLedgerAgg {
+    aggregate_ledger_rows_with_balances(rows, prefs, &HashMap::new(), now, local_tz_offset_sec)
+}
+
+/// Pure exact-`Decimal`, timezone-scoped aggregation attaching live balances when present.
+pub(crate) fn aggregate_ledger_rows_with_balances(
+    rows: &[RawLedgerRow],
+    prefs: &MeteredPreferences,
+    balances: &HashMap<String, Decimal>,
     now: DateTime<Utc>,
     local_tz_offset_sec: i32,
 ) -> MeteredLedgerAgg {
@@ -205,6 +323,9 @@ pub(crate) fn aggregate_ledger_rows(
         let grp = by_group
             .entry((r.model.clone(), r.account_id.clone(), r.source.clone()))
             .or_default();
+        if grp.provider.is_empty() {
+            grp.provider = r.provider.clone();
+        }
         add_dims(&mut grp.dims, d);
         grp.requests = grp.requests.saturating_add(r.requests);
         grp.max_ep_ms = grp.max_ep_ms.max(r.ts_epoch_ms);
@@ -236,10 +357,11 @@ pub(crate) fn aggregate_ledger_rows(
     let mut models = Vec::new();
     for ((model, _acc_id, src), grp) in by_group {
         let tok = grp.dims.total();
+        let brand_id = provider_brand(&grp.provider).to_string();
         models.push(MeteredModelRowView {
             model_key: model.clone(),
             display_name: model.clone(),
-            brand_id: "openai".to_string(),
+            brand_id: brand_id.clone(),
             cost: grp.cost,
             tokens: tok,
             share_pct: if total_tokens == 0 {
@@ -251,7 +373,7 @@ pub(crate) fn aggregate_ledger_rows(
         token_models.push(TokenModelRow {
             model_key: model.clone(),
             display_name: model,
-            brand_id: "openai".to_string(),
+            brand_id,
             source_id: src.clone(),
             source_label: src,
             requests: grp.requests,
@@ -293,7 +415,7 @@ pub(crate) fn aggregate_ledger_rows(
             account_id: acc.account_id.clone(),
             label: lbl,
             currency_symbol: currency_symbol.to_string(),
-            balance: None,
+            balance: balances.get(&acc.account_id).copied(),
             balance_threshold: acc
                 .balance_alert_threshold
                 .as_deref()

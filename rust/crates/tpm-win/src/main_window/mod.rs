@@ -14,14 +14,15 @@ pub mod controls;
 mod history_metered;
 mod history_table;
 mod overview_agents;
+pub mod settings;
 pub mod tab_history;
 pub mod tab_overview;
-pub mod tab_settings_seam;
 pub mod tab_tokens;
 mod tokens_charts;
 mod tokens_kpi;
 pub mod widgets;
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use tpm_core::presentation::{chrome_button_size, resolve_palette};
@@ -30,15 +31,16 @@ use crate::main_window::actions::{apply_hit_action, draw_titlebar_and_nav, updat
 use crate::main_window::controls::{
     draw_fluent_scrollbar, draw_hover_tooltip, HitAction, HitRegion, TextBufItem,
 };
+use crate::main_window::settings::{render_settings_tab, SettingsState};
 use crate::main_window::tab_history::{render_history_tab, HistoryTabState};
 use crate::main_window::tab_overview::{render_overview_tab, OverviewTabState};
-use crate::main_window::tab_settings_seam::render_settings_seam;
 use crate::main_window::tab_tokens::{render_tokens_tab, TokensTabState};
 use crate::render::canvas::ControlState;
 use crate::state::ViewState;
 use crate::state_m3::{MainTab, MAIN_INITIAL_HEIGHT_DP, MAIN_INITIAL_WIDTH_DP};
 use crate::surfaces::{fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking};
 use crate::win32_sys::dwrite::TextDrawItem;
+use crate::win32_sys::edit_host::{EditFieldSpec, EditHost};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const MAIN_COPY_TIMER_ID: usize = 0x3041;
@@ -48,8 +50,10 @@ pub enum MainWindowAction {
     None,
     Hide,
     ToggleTheme,
+    SetTheme(String),
     ToggleCardStyle,
     ToggleTopmost,
+    RefreshNow,
     HookupMenu(usize),
     ExportReady { kind: String, contents: String },
 }
@@ -75,7 +79,10 @@ pub struct MainWindowSurface {
     overview: OverviewTabState,
     tokens: TokensTabState,
     history: HistoryTabState,
-    settings_subtab: usize,
+    pub settings: SettingsState,
+    edit_host: EditHost,
+    edits_buf: Vec<EditFieldSpec>,
+    data_dir: Option<PathBuf>,
     hits: Vec<HitRegion>,
     texts: Vec<TextBufItem>,
 }
@@ -112,6 +119,7 @@ impl MainWindowSurface {
         let scale = win.dpi_scale();
         let (mw, mh) = MainTab::Overview.min_size_dp();
         win.set_min_track_size((mw * scale).round() as i32, (mh * scale).round() as i32);
+        win.set_edit_colors(hex_rgb(palette.field), hex_rgb(palette.text));
         win.resize(
             (init_w * scale).round() as i32,
             (init_h * scale).round() as i32,
@@ -138,7 +146,10 @@ impl MainWindowSurface {
             overview: OverviewTabState::default(),
             tokens: TokensTabState::default(),
             history: HistoryTabState::default(),
-            settings_subtab: 0,
+            settings: SettingsState::default(),
+            edit_host: EditHost::new(),
+            edits_buf: Vec::with_capacity(16),
+            data_dir: None,
             hits: Vec::with_capacity(64),
             texts: Vec::with_capacity(128),
         })
@@ -195,6 +206,9 @@ impl MainWindowSurface {
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
         self.active_tab = tab;
+        if tab != MainTab::Settings {
+            self.edit_host.hide_all();
+        }
         self.scroll_y = 0.0;
         self.overview.plan_dropdown_open = false;
         self.tokens.source_dropdown_open = false;
@@ -224,14 +238,16 @@ impl MainWindowSurface {
         Ok(())
     }
 
-    /// Hide Main Window and IMMEDIATELY release backing `DibSurface`/`Pixmap` memory.
+    /// Hide Main Window and IMMEDIATELY release backing `DibSurface`/`Pixmap` and ALL child `EDIT` HWNDs.
     pub fn hide(&mut self) {
         self.visible = false;
         self.scroll_dragging = false;
+        self.edit_host.destroy_all();
         self.win.hide();
         self.backing.release();
         self.hits.clear();
         self.texts.clear();
+        self.edits_buf.clear();
     }
 
     pub fn on_user_resize_exit(&mut self) {
@@ -417,6 +433,8 @@ impl MainWindowSurface {
         if self.last_chrome_dark != Some(is_dark) {
             self.win.set_surface_rgb(hex_rgb(palette.surface));
             self.win
+                .set_edit_colors(hex_rgb(palette.field), hex_rgb(palette.text));
+            self.win
                 .update_chrome(is_dark, hex_rgb(palette.border), false);
             self.last_chrome_dark = Some(is_dark);
         }
@@ -426,6 +444,7 @@ impl MainWindowSurface {
 
         self.hits.clear();
         self.texts.clear();
+        self.edits_buf.clear();
         let now = Instant::now();
         let mut pmut = pm.as_mut();
 
@@ -488,15 +507,19 @@ impl MainWindowSurface {
                 scale,
                 palette,
             ),
-            MainTab::Settings => render_settings_seam(
+            MainTab::Settings => render_settings_tab(
                 &mut pmut,
                 &mut self.texts,
                 &mut self.hits,
+                &mut self.edits_buf,
                 state,
-                self.settings_subtab,
+                &self.settings,
+                Some(renderer.icons),
                 16.0,
                 body_y,
                 content_w,
+                self.scroll_y,
+                (h_dp - body_y - 8.0).max(40.0),
                 scale,
                 palette,
             ),
@@ -546,7 +569,15 @@ impl MainWindowSurface {
                 self.texts.iter().map(TextBufItem::as_draw_item).collect();
             let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_items, scale);
         }
-        self.backing.present_opaque(&self.win)
+        let res = self.backing.present_opaque(&self.win);
+        if self.active_tab == MainTab::Settings && self.visible {
+            self.edit_host
+                .sync_fields(self.win.hwnd(), &self.edits_buf, scale);
+            if let Some(fid) = self.settings.pending_focus_field.take() {
+                let _ = self.edit_host.focus_field(fid);
+            }
+        }
+        res
     }
 
     fn viewport_h(&self) -> f32 {

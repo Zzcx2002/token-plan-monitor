@@ -54,6 +54,9 @@ pub enum WindowEvent {
     KeyDown {
         vk: u16,
     },
+    EditChanged {
+        id: u16,
+    },
     Activate {
         active: bool,
     },

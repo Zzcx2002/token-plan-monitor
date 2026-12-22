@@ -4,17 +4,37 @@
 //! Every `extern "C"` entrypoint wraps its body in `std::panic::catch_unwind`
 //! so panics never unwind across FFI.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// Frozen C-ABI contract version.
 pub const TPM_FFI_ABI_VERSION: u32 = 1;
 
+/// Event kinds delivered to [`TpmEventCallback`].
+pub const TPM_EVENT_SNAPSHOT_UPDATED: u32 = 1;
+pub const TPM_EVENT_REFRESH_FAILED: u32 = 2;
+
+static ACTIVE_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Callback invoked on revision changes: `on_event(ctx, kind, revision)`.
+pub type TpmEventCallback =
+    Option<unsafe extern "C" fn(ctx: *mut c_void, kind: u32, revision: u64)>;
+
+#[derive(Clone, Copy)]
+struct CallbackSlot {
+    func: TpmEventCallback,
+    ctx: usize,
+}
+
 /// Opaque runtime handle owned by foreign callers and freed via [`tpm_runtime_free`].
 pub struct TpmRuntime {
     data_dir: PathBuf,
+    revision: AtomicU64,
+    callback: Mutex<CallbackSlot>,
 }
 
 /// Heap-allocated NUL-terminated UTF-8 string returned across FFI; free via [`tpm_str_free`].
@@ -36,10 +56,13 @@ impl TpmOwnedStr {
     fn from_string(value: String) -> Self {
         let len = value.len();
         match CString::new(value) {
-            Ok(cstr) => Self {
-                ptr: cstr.into_raw(),
-                len,
-            },
+            Ok(cstr) => {
+                ACTIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+                Self {
+                    ptr: cstr.into_raw(),
+                    len,
+                }
+            }
             Err(_) => Self::empty(),
         }
     }
@@ -79,7 +102,12 @@ pub unsafe extern "C" fn tpm_runtime_new(data_dir_utf8: *const c_char) -> *mut T
                 _ => return ptr::null_mut(),
             }
         };
-        Box::into_raw(Box::new(TpmRuntime { data_dir }))
+        ACTIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        Box::into_raw(Box::new(TpmRuntime {
+            data_dir,
+            revision: AtomicU64::new(1),
+            callback: Mutex::new(CallbackSlot { func: None, ctx: 0 }),
+        }))
     })
 }
 
@@ -95,6 +123,7 @@ pub unsafe extern "C" fn tpm_runtime_free(runtime: *mut TpmRuntime) {
             unsafe {
                 drop(Box::from_raw(runtime));
             }
+            ACTIVE_ALLOCATIONS.fetch_sub(1, Ordering::Relaxed);
         }
     });
 }
@@ -119,6 +148,87 @@ pub unsafe extern "C" fn tpm_runtime_scope_hash(runtime: *const TpmRuntime) -> T
     })
 }
 
+/// Serialize an immutable JSON snapshot of `runtime` state. Free with [`tpm_str_free`].
+///
+/// # Safety
+/// `runtime` must be null or a valid live pointer from [`tpm_runtime_new`].
+#[no_mangle]
+pub unsafe extern "C" fn tpm_runtime_snapshot_json(runtime: *const TpmRuntime) -> TpmOwnedStr {
+    ffi_catch_unwind(TpmOwnedStr::empty(), || {
+        if runtime.is_null() {
+            return TpmOwnedStr::empty();
+        }
+        // SAFETY: Caller guarantees `runtime` is a live `TpmRuntime` pointer for this call.
+        let rt = unsafe { &*runtime };
+        let scope = tpm_core::paths::scope_hash(&rt.data_dir).unwrap_or_default();
+        let rev = rt.revision.load(Ordering::Acquire);
+        let payload = serde_json::json!({
+            "abi_version": TPM_FFI_ABI_VERSION,
+            "revision": rev,
+            "scope_hash": scope,
+            "data_dir": rt.data_dir.display().to_string(),
+        });
+        TpmOwnedStr::from_string(payload.to_string())
+    })
+}
+
+/// Register or clear (`callback = None`) the event notification callback.
+///
+/// # Safety
+/// `runtime` must be null or a valid live pointer from [`tpm_runtime_new`].
+#[no_mangle]
+pub unsafe extern "C" fn tpm_runtime_register_callback(
+    runtime: *mut TpmRuntime,
+    callback: TpmEventCallback,
+    ctx: *mut c_void,
+) -> i32 {
+    ffi_catch_unwind(-1, || {
+        if runtime.is_null() {
+            return -1;
+        }
+        // SAFETY: Caller guarantees `runtime` is a live `TpmRuntime` pointer.
+        let rt = unsafe { &*runtime };
+        match rt.callback.lock() {
+            Ok(mut slot) => {
+                slot.func = callback;
+                slot.ctx = ctx as usize;
+                0
+            }
+            Err(_) => -1,
+        }
+    })
+}
+
+/// Trigger a synchronous state refresh, bump revision, and notify registered callback.
+///
+/// # Safety
+/// `runtime` must be null or a valid live pointer from [`tpm_runtime_new`].
+#[no_mangle]
+pub unsafe extern "C" fn tpm_runtime_refresh(runtime: *mut TpmRuntime) -> i32 {
+    ffi_catch_unwind(-1, || {
+        if runtime.is_null() {
+            return -1;
+        }
+        // SAFETY: Caller guarantees `runtime` is a live `TpmRuntime` pointer.
+        let rt = unsafe { &*runtime };
+        let next_rev = rt.revision.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        let slot = rt.callback.lock().ok().map(|g| *g);
+        if let Some(cb_slot) = slot {
+            if let Some(cb) = cb_slot.func {
+                // SAFETY: Caller registered a valid callback function pointer and opaque context.
+                unsafe {
+                    cb(
+                        cb_slot.ctx as *mut c_void,
+                        TPM_EVENT_SNAPSHOT_UPDATED,
+                        next_rev,
+                    );
+                }
+            }
+        }
+        0
+    })
+}
+
 /// Release a [`TpmOwnedStr`] returned by `tpm-ffi`. Null `ptr` is a safe no-op.
 ///
 /// # Safety
@@ -131,6 +241,7 @@ pub unsafe extern "C" fn tpm_str_free(owned: TpmOwnedStr) {
             unsafe {
                 drop(CString::from_raw(owned.ptr));
             }
+            ACTIVE_ALLOCATIONS.fetch_sub(1, Ordering::Relaxed);
         }
     });
 }
@@ -146,9 +257,84 @@ pub extern "C" fn tpm_ffi_catch_unwind_probe(should_panic: bool) -> i32 {
     })
 }
 
+/// Panic-injection stress helper: optionally panics inside runtime boundary, returns `-1` if caught.
+///
+/// # Safety
+/// `runtime` must be null or a valid live pointer from [`tpm_runtime_new`].
+#[no_mangle]
+pub unsafe extern "C" fn tpm_runtime_inject_panic(
+    runtime: *mut TpmRuntime,
+    should_panic: bool,
+) -> i32 {
+    ffi_catch_unwind(-1, || {
+        if runtime.is_null() {
+            return -1;
+        }
+        if should_panic {
+            panic!("intentional tpm_runtime panic injection");
+        }
+        // SAFETY: Caller guarantees `runtime` is live when non-null.
+        let rt = unsafe { &*runtime };
+        let _ = rt.revision.load(Ordering::Acquire);
+        0
+    })
+}
+
+/// Return active (unfreed) allocations tracked by `tpm-ffi` (`TpmRuntime` + `TpmOwnedStr`).
+#[no_mangle]
+pub extern "C" fn tpm_ffi_active_allocations() -> u64 {
+    ffi_catch_unwind(u64::MAX, || ACTIVE_ALLOCATIONS.load(Ordering::Acquire))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    unsafe extern "C" fn test_on_event(ctx: *mut c_void, kind: u32, revision: u64) {
+        if !ctx.is_null() && kind == TPM_EVENT_SNAPSHOT_UPDATED && revision >= 2 {
+            // SAFETY: `ctx` points to a live `AtomicUsize` passed by the test below.
+            let counter = unsafe { &*(ctx as *const AtomicUsize) };
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn header_symbol_and_abi_version_parity() -> Result<(), Box<dyn std::error::Error>> {
+        let header = include_str!("../include/tpm_ffi.h");
+        assert!(
+            header.contains(&format!(
+                "#define TPM_FFI_ABI_VERSION {TPM_FFI_ABI_VERSION}u"
+            )),
+            "include/tpm_ffi.h ABI version must match TPM_FFI_ABI_VERSION"
+        );
+        let expected_symbols = [
+            "tpm_ffi_abi_version(",
+            "tpm_runtime_new(",
+            "tpm_runtime_free(",
+            "tpm_runtime_scope_hash(",
+            "tpm_runtime_snapshot_json(",
+            "tpm_runtime_register_callback(",
+            "tpm_runtime_refresh(",
+            "tpm_str_free(",
+            "tpm_ffi_catch_unwind_probe(",
+            "tpm_runtime_inject_panic(",
+            "tpm_ffi_active_allocations(",
+        ];
+        let src = include_str!("lib.rs");
+        for sym in expected_symbols {
+            let fn_name = sym.trim_end_matches('(');
+            assert!(
+                header.contains(sym),
+                "missing symbol `{fn_name}` in include/tpm_ffi.h"
+            );
+            assert!(
+                src.contains(&format!("fn {fn_name}(")),
+                "missing export `{fn_name}` in src/lib.rs"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn abi_version_and_panic_containment() {
@@ -158,27 +344,47 @@ mod tests {
     }
 
     #[test]
-    fn runtime_lifecycle_and_owned_str_free() -> Result<(), Box<dyn std::error::Error>> {
+    fn runtime_lifecycle_snapshot_callback_and_owned_str_free(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("tpm-ffi-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let c_dir = CString::new(dir.to_string_lossy().as_ref())?;
+        let hits = AtomicUsize::new(0);
 
         // SAFETY: `c_dir` is a valid NUL-terminated UTF-8 string.
         let rt = unsafe { tpm_runtime_new(c_dir.as_ptr()) };
         assert!(!rt.is_null());
 
         // SAFETY: `rt` is a valid live handle returned by `tpm_runtime_new`.
-        let owned = unsafe { tpm_runtime_scope_hash(rt) };
-        assert!(!owned.ptr.is_null());
-        assert_eq!(owned.len, 16);
+        unsafe {
+            assert_eq!(
+                tpm_runtime_register_callback(
+                    rt,
+                    Some(test_on_event),
+                    (&hits as *const AtomicUsize).cast_mut().cast::<c_void>()
+                ),
+                0
+            );
+            assert_eq!(tpm_runtime_refresh(rt), 0);
+            assert_eq!(tpm_runtime_inject_panic(rt, true), -1);
+            assert_eq!(tpm_runtime_inject_panic(rt, false), 0);
+        }
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
 
-        // SAFETY: `owned.ptr` is a valid NUL-terminated UTF-8 C string from `tpm_runtime_scope_hash`.
-        let hash_str = unsafe { CStr::from_ptr(owned.ptr) }.to_str()?.to_string();
-        assert_eq!(hash_str.len(), 16);
+        // SAFETY: `rt` is live; returned strings are freed exactly once.
+        let owned = unsafe { tpm_runtime_scope_hash(rt) };
+        let snap = unsafe { tpm_runtime_snapshot_json(rt) };
+        assert!(!owned.ptr.is_null() && owned.len == 16);
+        assert!(!snap.ptr.is_null() && snap.len > 10);
+
+        // SAFETY: `snap.ptr` is a valid NUL-terminated UTF-8 JSON string.
+        let snap_s = unsafe { CStr::from_ptr(snap.ptr) }.to_str()?.to_string();
+        assert!(snap_s.contains("\"abi_version\":1") && snap_s.contains("\"revision\":2"));
 
         // SAFETY: Each handle/string is freed exactly once; null frees are also verified.
         unsafe {
             tpm_str_free(owned);
+            tpm_str_free(snap);
             tpm_str_free(TpmOwnedStr::empty());
             tpm_runtime_free(rt);
             tpm_runtime_free(ptr::null_mut());

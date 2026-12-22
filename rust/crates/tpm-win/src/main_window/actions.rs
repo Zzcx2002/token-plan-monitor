@@ -5,11 +5,54 @@
 use std::time::{Duration, Instant};
 
 use crate::main_window::controls::HitAction;
+use crate::main_window::settings::dispatch::{dispatch_settings_hit, SettingsEffect};
 use crate::main_window::{MainWindowAction, MainWindowSurface};
 use crate::state::ViewState;
 use crate::state_m3::{HistoryMode, MainTab};
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::clipboard::set_clipboard_text;
+use crate::win32_sys::edit_host::{is_shift_down, EditHostStats};
+
+impl MainWindowSurface {
+    pub fn set_data_dir(&mut self, dir: std::path::PathBuf) {
+        self.settings.hydrate_from_data_dir(&dir);
+        self.data_dir = Some(dir);
+    }
+
+    pub fn edit_host_stats(&self) -> EditHostStats {
+        self.edit_host.stats()
+    }
+
+    pub fn select_settings_subtab(
+        &mut self,
+        idx: usize,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> Result<(), String> {
+        self.settings.active_subtab = idx.min(4);
+        self.scroll_y = 0.0;
+        if self.visible {
+            self.render(state, renderer)?;
+        }
+        Ok(())
+    }
+
+    pub fn on_edit_changed(&mut self, id: u16) {
+        if self.edit_host.is_suppressing_change() {
+            return;
+        }
+        if let Some(val) = self.edit_host.read_text(id) {
+            self.settings.update_edit_value(id, val);
+        }
+    }
+
+    pub fn on_key_down(&mut self, vk: u16) -> bool {
+        if vk == 0x09 && self.active_tab == MainTab::Settings {
+            return self.edit_host.cycle_focus(is_shift_down());
+        }
+        false
+    }
+}
 
 pub(super) fn apply_hit_action(
     mw: &mut MainWindowSurface,
@@ -46,7 +89,12 @@ pub(super) fn apply_hit_action(
             mw.overview.plan_dropdown_open = !mw.overview.plan_dropdown_open;
             MainWindowAction::None
         }
-        HitAction::HookupMenu(idx) => MainWindowAction::HookupMenu(idx),
+        HitAction::HookupMenu(idx) => {
+            if let Some(acc) = state.accounts.get(idx) {
+                mw.settings.apply_plan_to_hookup(&acc.brand_id, None);
+            }
+            MainWindowAction::HookupMenu(idx)
+        }
         HitAction::ToggleMeteredBreakdown => {
             mw.overview.metered_expanded = !mw.overview.metered_expanded;
             MainWindowAction::None
@@ -167,10 +215,6 @@ pub(super) fn apply_hit_action(
             kind: "history.json".to_string(),
             contents: mw.history.export_json(state),
         },
-        HitAction::SelectSettingsSubtab(i) => {
-            mw.settings_subtab = i.min(4);
-            MainWindowAction::None
-        }
         HitAction::ToggleCardStyle => MainWindowAction::ToggleCardStyle,
         HitAction::ToggleTopmost => MainWindowAction::ToggleTopmost,
         HitAction::ScrollbarTrack => {
@@ -179,9 +223,35 @@ pub(super) fn apply_hit_action(
             mw.scroll_drag_start_y = mw.scroll_y;
             MainWindowAction::None
         }
-        HitAction::None => {
-            let _ = HistoryMode::Plans;
-            MainWindowAction::None
+        other => {
+            if let Some(eff) = dispatch_settings_hit(
+                &mut mw.settings,
+                &other,
+                mw.data_dir.as_deref(),
+                mw.win.hwnd(),
+            ) {
+                match eff {
+                    SettingsEffect::ResetScroll => {
+                        mw.scroll_y = 0.0;
+                        MainWindowAction::None
+                    }
+                    SettingsEffect::SetTheme(pref) => MainWindowAction::SetTheme(pref),
+                    SettingsEffect::RefreshNow => MainWindowAction::RefreshNow,
+                    SettingsEffect::ExportConfig => MainWindowAction::ExportReady {
+                        kind: "config_snapshot.json".to_string(),
+                        contents: serde_json::json!({
+                            "plan_accounts": mw.settings.plan_accounts.len(),
+                            "metered_accounts": mw.settings.metered_accounts.len(),
+                            "agent_enabled": mw.settings.agent_enabled,
+                        })
+                        .to_string(),
+                    },
+                    SettingsEffect::None => MainWindowAction::None,
+                }
+            } else {
+                let _ = HistoryMode::Plans;
+                MainWindowAction::None
+            }
         }
     }
 }
