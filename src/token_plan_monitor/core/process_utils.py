@@ -31,8 +31,10 @@ class ProcessSample:
 
 
 def normalize_exe_name(comm: str) -> str:
-    raw = (comm or "").strip().strip("\"'").strip().replace("\\", "/")
-    base = Path(raw).name.lower() if raw else ""
+    raw = (comm or "").strip().strip("\"'").strip().replace("\\", "/").rstrip("/")
+    if not raw or (len(raw) == 2 and raw[1] == ":"):
+        return ""
+    base = raw.rsplit("/", 1)[-1].lower()
     return base[:-4] if base.endswith(".exe") else base
 
 
@@ -175,7 +177,8 @@ _WIN_CMDLINE_LOCK = threading.Lock()
 _WIN_CMDLINE_CACHE: dict[int, tuple[int, str]] = {}
 _MAX_WIN_CMDLINE_CACHE = 512
 _WIN_NON_AGENT_CACHE: dict[tuple[int, int], None] = {}
-_WIN_SKIPPED_PIDS: dict[int, tuple[int, str, float]] = {}
+_WIN_NON_AGENT_MARKERS: frozenset[str] | None = None
+_WIN_SKIPPED_PIDS: dict[int, tuple[int, str, float, bool]] = {}
 _WIN_SKIPPED_TTL_SECONDS = 20.0
 _MAX_WIN_NON_AGENT_CACHE = 1024
 _WIN32_API_LOCK = threading.Lock()
@@ -233,22 +236,13 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
         if sys.platform != "win32" or win_dll is None:
             raise RuntimeError("WinDLL is only available on Windows")
         kernel32 = win_dll("kernel32", use_last_error=True)
-        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
-        kernel32.Process32FirstW.restype = wintypes.BOOL
-        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
-        kernel32.Process32NextW.restype = wintypes.BOOL
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.GetProcessTimes.argtypes = [
-            wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
-            ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
-        ]
-        kernel32.GetProcessTimes.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
+        kernel32.CreateToolhelp32Snapshot.argtypes, kernel32.CreateToolhelp32Snapshot.restype = [wintypes.DWORD, wintypes.DWORD], wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes, kernel32.Process32FirstW.restype = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)], wintypes.BOOL
+        kernel32.Process32NextW.argtypes, kernel32.Process32NextW.restype = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)], wintypes.BOOL
+        kernel32.OpenProcess.argtypes, kernel32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+        ft_ptr = ctypes.POINTER(wintypes.FILETIME)
+        kernel32.GetProcessTimes.argtypes, kernel32.GetProcessTimes.restype = [wintypes.HANDLE, ft_ptr, ft_ptr, ft_ptr, ft_ptr], wintypes.BOOL
+        kernel32.CloseHandle.argtypes, kernel32.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
         try:
             ntdll = win_dll("ntdll", use_last_error=True)
         except OSError:
@@ -313,14 +307,9 @@ def _matches_cmdline_markers(norm_exe: str, cmdline: str | None, markers: frozen
 
 
 def _read_windows_process_details(
-    kernel32: Any,
-    ntdll: Any,
-    pid: int,
-    *,
-    fetch_cmdline: bool,
-    now_mono: float,
-    sample_cpu: bool = True,
-    skip_non_agent: bool = False,
+    kernel32: Any, ntdll: Any, pid: int, *, fetch_cmdline: bool, now_mono: float,
+    sample_cpu: bool = True, skip_non_agent: bool = False,
+    norm_exe: str = "", non_agent_markers: frozenset[str] | None = None,
 ) -> tuple[float, str | None, bool]:
     """Query Windows CPU% and optional command line for one process handle."""
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -335,13 +324,8 @@ def _read_windows_process_details(
     creation_time_100ns = 0
     try:
         if sample_cpu or fetch_cmdline:
-            ct = wintypes.FILETIME()
-            et = wintypes.FILETIME()
-            kt = wintypes.FILETIME()
-            ut = wintypes.FILETIME()
-            if kernel32.GetProcessTimes(
-                handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
-            ):
+            ct, et, kt, ut = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+            if kernel32.GetProcessTimes(handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
                 creation_time_100ns = (ct.dwHighDateTime << 32) | ct.dwLowDateTime
                 if skip_non_agent and creation_time_100ns != 0:
                     with _WIN_CMDLINE_LOCK:
@@ -351,10 +335,7 @@ def _read_windows_process_details(
                     k_100ns = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
                     u_100ns = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
                     cpu_pct = _WINDOWS_CPU_ESTIMATOR.update(
-                        pid,
-                        k_100ns + u_100ns,
-                        now_mono,
-                        creation_time_100ns=creation_time_100ns,
+                        pid, k_100ns + u_100ns, now_mono, creation_time_100ns=creation_time_100ns,
                     )
 
         if fetch_cmdline and creation_time_100ns != 0:
@@ -367,31 +348,40 @@ def _read_windows_process_details(
 
         if fetch_cmdline and cmdline is None and ntdll is not None:
             needed = wintypes.ULONG(0)
-            ntdll.NtQueryInformationProcess(
-                handle, PROCESS_CMDLINE_INFO_CLASS, None, 0, ctypes.byref(needed)
-            )
+            ntdll.NtQueryInformationProcess(handle, PROCESS_CMDLINE_INFO_CLASS, None, 0, ctypes.byref(needed))
             buf_len = int(needed.value)
             if 0 < buf_len <= MAX_CMDLINE_BYTES:
                 buf = ctypes.create_string_buffer(buf_len)
-                status = ntdll.NtQueryInformationProcess(
-                    handle, PROCESS_CMDLINE_INFO_CLASS, buf, buf_len, ctypes.byref(needed)
-                )
+                status = ntdll.NtQueryInformationProcess(handle, PROCESS_CMDLINE_INFO_CLASS, buf, buf_len, ctypes.byref(needed))
                 if status == 0:
                     cmdline = _decode_unicode_string_buffer(buf, buf_len)
                     if cmdline is not None and creation_time_100ns != 0:
-                        if skip_non_agent and _is_electron_helper_cmdline(cmdline):
-                            with _WIN_CMDLINE_LOCK:
-                                if len(_WIN_NON_AGENT_CACHE) >= _MAX_WIN_NON_AGENT_CACHE:
-                                    _WIN_NON_AGENT_CACHE.pop(next(iter(_WIN_NON_AGENT_CACHE)), None)
-                                _WIN_NON_AGENT_CACHE[(pid, creation_time_100ns)] = None
-                            return 0.0, cmdline, True
                         with _WIN_CMDLINE_LOCK:
                             if pid in _WIN_CMDLINE_CACHE:
                                 _WIN_CMDLINE_CACHE.pop(pid, None)
                             elif len(_WIN_CMDLINE_CACHE) >= _MAX_WIN_CMDLINE_CACHE:
-                                oldest_pid = next(iter(_WIN_CMDLINE_CACHE))
-                                _WIN_CMDLINE_CACHE.pop(oldest_pid, None)
+                                _WIN_CMDLINE_CACHE.pop(next(iter(_WIN_CMDLINE_CACHE)), None)
                             _WIN_CMDLINE_CACHE[pid] = (creation_time_100ns, cmdline)
+
+        if skip_non_agent and fetch_cmdline and cmdline is not None and creation_time_100ns != 0:
+            cmd_lower = cmdline.lower()
+            is_python_acp = norm_exe in ("python", "python3") and "acp" in cmd_lower
+            is_non_agent = (
+                _is_electron_helper_cmdline(cmdline)
+                or (
+                    non_agent_markers is not None
+                    and norm_exe in _INTERPRETER_NAMES
+                    and not is_python_acp
+                    and not _matches_cmdline_markers(norm_exe, cmdline, non_agent_markers)
+                )
+                or (non_agent_markers is not None and norm_exe == "cmd" and "hermes" not in cmd_lower)
+            )
+            if is_non_agent:
+                with _WIN_CMDLINE_LOCK:
+                    if len(_WIN_NON_AGENT_CACHE) >= _MAX_WIN_NON_AGENT_CACHE:
+                        _WIN_NON_AGENT_CACHE.pop(next(iter(_WIN_NON_AGENT_CACHE)), None)
+                    _WIN_NON_AGENT_CACHE[(pid, creation_time_100ns)] = None
+                return 0.0, cmdline, True
     except Exception as exc:
         logger.debug("Windows process detail query failed for pid=%d: %s", pid, exc)
     finally:
@@ -406,8 +396,14 @@ def sample_processes_windows(
     cmdline_markers: frozenset[str] | None = None,
 ) -> list[ProcessSample] | None:
     """Sample local processes on Windows via Win32 Toolhelp32 snapshot."""
+    global _WIN_NON_AGENT_MARKERS
     if sys.platform != "win32":
         return []
+    with _WIN_CMDLINE_LOCK:
+        if cmdline_markers != _WIN_NON_AGENT_MARKERS:
+            _WIN_NON_AGENT_CACHE.clear()
+            _WIN_SKIPPED_PIDS.clear()
+            _WIN_NON_AGENT_MARKERS = cmdline_markers
 
     TH32CS_SNAPPROCESS = 0x00000002
     INVALID_HANDLE = wintypes.HANDLE(-1).value
@@ -418,8 +414,7 @@ def sample_processes_windows(
         logger.debug("CreateToolhelp32Snapshot failed (last_error=%d)", ctypes.get_last_error())
         return None
 
-    own_pid = os.getpid()
-    now_mono = time.monotonic()
+    own_pid, now_mono = os.getpid(), time.monotonic()
     alive_pids: set[int] = set()
     samples: list[ProcessSample] = []
     candidate_pids: set[int] = set()
@@ -436,12 +431,10 @@ def sample_processes_windows(
             pid = int(entry.th32ProcessID)
             if pid > 0 and pid != own_pid:
                 alive_pids.add(pid)
-                ppid = int(entry.th32ParentProcessID)
-                exe = str(entry.szExeFile)
+                ppid, exe = int(entry.th32ParentProcessID), str(entry.szExeFile)
                 norm = normalize_exe_name(exe)
                 norm_by_pid[pid] = norm
-                cpu_pct = 0.0
-                args = exe
+                cpu_pct, args = 0.0, exe
                 is_candidate = (
                     candidate_exes is None
                     or norm in candidate_exes
@@ -458,20 +451,24 @@ def sample_processes_windows(
                             and (now_mono - skipped_entry[2]) < _WIN_SKIPPED_TTL_SECONDS
                         )
                     if already_skipped:
-                        skipped_pids.add(pid)
-                        args = f"{exe} --type=helper"
+                        assert skipped_entry is not None
+                        if skipped_entry[3]:
+                            skipped_pids.add(pid)
+                            args = f"{exe} --type=helper"
                     else:
                         cpu_pct, cmdline, skipped_non_agent = _read_windows_process_details(
-                            kernel32, ntdll, pid, fetch_cmdline=True,
-                            now_mono=now_mono, sample_cpu=sample_cpu, skip_non_agent=True,
+                            kernel32, ntdll, pid, fetch_cmdline=True, now_mono=now_mono,
+                            sample_cpu=sample_cpu, skip_non_agent=True, norm_exe=norm, non_agent_markers=cmdline_markers,
                         )
                         if skipped_non_agent:
-                            skipped_pids.add(pid)
-                            args = cmdline if cmdline else f"{exe} --type=helper"
-                            with _WIN_CMDLINE_LOCK:
-                                if len(_WIN_SKIPPED_PIDS) >= _MAX_WIN_NON_AGENT_CACHE and pid not in _WIN_SKIPPED_PIDS:
-                                    _WIN_SKIPPED_PIDS.pop(next(iter(_WIN_SKIPPED_PIDS)), None)
-                                _WIN_SKIPPED_PIDS[pid] = (ppid, norm, now_mono)
+                            is_helper = _is_electron_helper_cmdline(cmdline) or norm in _WIN_IDE_HOST_EXES
+                            if is_helper:
+                                skipped_pids.add(pid)
+                                args = cmdline if cmdline else f"{exe} --type=helper"
+                                with _WIN_CMDLINE_LOCK:
+                                    if len(_WIN_SKIPPED_PIDS) >= _MAX_WIN_NON_AGENT_CACHE and pid not in _WIN_SKIPPED_PIDS:
+                                        _WIN_SKIPPED_PIDS.pop(next(iter(_WIN_SKIPPED_PIDS)), None)
+                                    _WIN_SKIPPED_PIDS[pid] = (ppid, norm, now_mono, True)
                         else:
                             if cmdline:
                                 args = cmdline
@@ -492,10 +489,8 @@ def sample_processes_windows(
             candidate_pids.discard(pid)
             skipped_pids.add(pid)
 
-    # Targeted 2nd-pass GetProcessTimes on descendants of matched candidate PIDs
-    # so _subtree_cpu works accurately on Windows without querying all OS processes.
     with _WIN_CMDLINE_LOCK:
-        skipped_pids.update(_WIN_SKIPPED_PIDS)
+        skipped_pids.update(pid for pid, ent in _WIN_SKIPPED_PIDS.items() if ent[3])
     bfs_roots = [
         pid for pid in candidate_pids
         if norm_by_pid.get(pid, "") not in _WIN_IDE_HOST_EXES
@@ -552,7 +547,10 @@ def windows_process_parent_map() -> dict[int, tuple[int, str]] | None:
         while ok:
             pid = int(entry.th32ProcessID)
             if pid > 0:
-                parent_map[pid] = (int(entry.th32ParentProcessID), Path(str(entry.szExeFile)).name.lower())
+                parent_map[pid] = (
+                    int(entry.th32ParentProcessID),
+                    str(entry.szExeFile).replace("\\", "/").rsplit("/", 1)[-1].lower(),
+                )
             ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
     except (AttributeError, OSError) as exc:
         logger.debug("windows_process_parent_map iteration failed: %s", exc)

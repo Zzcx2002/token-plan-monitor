@@ -176,6 +176,24 @@ def _update_events_by_account(
     next_map = dict(prev_by_account)
     if not affected:
         return next_map
+    if not dropped and base and live_pending and base[0].timestamp >= retention_cutoff:
+        mid_end = len(merged) - (len(live_base) - hi)
+        mid_by_aid: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in affected}
+        for ev in merged[lo:mid_end]:
+            bucket = mid_by_aid.get(ev.account_id)
+            if bucket is not None:
+                bucket.append(ev)
+        win_lo, win_hi = min_ts - window, max_ts + window
+        for aid, mid_list in mid_by_aid.items():
+            prev_tup = prev_by_account.get(aid, ())
+            p_lo = bisect_left(prev_tup, win_lo, key=lambda e: e.timestamp)
+            p_hi = bisect_right(prev_tup, win_hi, key=lambda e: e.timestamp)
+            new_tup = prev_tup[:p_lo] + tuple(mid_list) + prev_tup[p_hi:]
+            if not new_tup:
+                next_map.pop(aid, None)
+            else:
+                next_map[aid] = prev_tup if (prev_tup == new_tup) else new_tup
+        return next_map
     rebuilt: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in affected}
     for ev in merged:
         bucket = rebuilt.get(ev.account_id)
@@ -458,39 +476,26 @@ def compute_rebuilt_state(
                     )
                 )
 
+    enabled_aids = {a.config.account_id for a in account_states if a.config.enabled}
+    disabled_aids = {a.config.account_id for a in account_states if not a.config.enabled}
+    allowed_ev_aids = enabled_aids | ((LOCAL_LOG_ACCOUNT_IDS - disabled_aids) if prefs.log_reader.enabled else set())
+    all_events_enabled = not disabled_aids and set(by_account).issubset(allowed_ev_aids)
     new_state = build_view_state(
-        account_states,
-        events=deduped,
-        bills=all_bills,
-        fx_config=prefs.fx,
-        proxy_running=proxy_running,
-        proxy_port=proxy_port,
-        proxy_error=proxy_error,
-        proxy_token=proxy_token,
-        log_reader_active=prefs.log_reader.enabled,
-        is_refreshing=is_refreshing,
-        revision=revision,
-        already_deduped=True,
-        now=now_dt,
+        account_states, events=deduped, bills=all_bills, fx_config=prefs.fx,
+        proxy_running=proxy_running, proxy_port=proxy_port, proxy_error=proxy_error,
+        proxy_token=proxy_token, log_reader_active=prefs.log_reader.enabled,
+        is_refreshing=is_refreshing, revision=revision, already_deduped=True,
+        all_events_enabled=all_events_enabled, reconciled_from_inputs=True, now=now_dt,
     )
     new_state = replace(
         new_state,
-        island_summary=build_token_island_summary(
-            new_state,
-            now=now_dt,
-            session_started_at=session_started_at,
-        ),
+        island_summary=build_token_island_summary(new_state, now=now_dt, session_started_at=session_started_at),
     )
 
     if not evaluate_alerts:
         return deduped, new_state, [], dict(armed_alerts), dict(spike_cooldowns)
     alerts, next_armed, next_cd = evaluate_metered_alerts(
-        account_states,
-        deduped,
-        armed_alerts,
-        spike_cooldowns,
-        now=now_dt,
-        enabled=prefs.alert_enabled,
+        account_states, deduped, armed_alerts, spike_cooldowns, now=now_dt, enabled=prefs.alert_enabled,
     )
     return deduped, new_state, alerts, next_armed, next_cd
 

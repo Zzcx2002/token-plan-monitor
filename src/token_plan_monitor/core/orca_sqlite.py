@@ -111,13 +111,33 @@ def sqlite_cache_key(db_path: Path) -> tuple[str, int, int, int, int]:
     return (str(db_path), m_ns, size, wal_m_ns, wal_size)
 
 
-def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    """Return column names for ``table`` via ``PRAGMA table_info``, or empty set if missing."""
+def _table_column_meta(conn: sqlite3.Connection, table: str) -> dict[str, tuple[str, bool]]:
+    """Return ``{col_name: (type_upper, is_notnull)}`` via ``PRAGMA table_xinfo``."""
     try:
-        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        rows = conn.execute(f"PRAGMA table_xinfo({table})").fetchall()
+    except sqlite3.Error:
+        try:
+            rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        except sqlite3.Error:
+            return {}
+    return {str(r[1]): (str(r[2] or "").upper(), bool(r[3])) for r in rows if len(r) > 3 and r[1]}
+
+
+def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Return column names for ``table`` via ``PRAGMA table_xinfo`` (includes generated cols)."""
+    return set(_table_column_meta(conn, table))
+
+
+def table_indexes(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Return index names registered on ``table`` in ``sqlite_master``."""
+    try:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?",
+            (table,),
+        ).fetchall()
     except sqlite3.Error:
         return set()
-    return {str(row[1]) for row in rows if len(row) > 1 and row[1]}
+    return {str(row[0]) for row in rows if row and row[0]}
 
 
 def is_pid_alive(pid: int) -> bool:
@@ -510,36 +530,35 @@ def read_journal_subagent_links(
             lst.append(ss)
 
     placeholders = ",".join("?" for _ in session_ids)
-    sn_cols = table_columns(conn, "journal_item_subagent_names")
+    sn_meta = _table_column_meta(conn, "journal_item_subagent_names")
+    sn_cols = set(sn_meta)
     if {"session_id", "subagent_id"}.issubset(sn_cols):
-        hid_filter = " AND COALESCE(hidden, 0) = 0" if "hidden" in sn_cols else ""
+        sn_hid_nn = sn_meta.get("hidden", ("", False))[1]
+        hid_filter = (" AND hidden = 0" if sn_hid_nn else " AND COALESCE(hidden, 0) = 0") if "hidden" in sn_cols else ""
         try:
             for row in conn.execute(
-                f"SELECT session_id, subagent_id FROM journal_item_subagent_names "
-                f"WHERE session_id IN ({placeholders}){hid_filter}",
+                f"SELECT session_id, subagent_id FROM journal_item_subagent_names WHERE session_id IN ({placeholders}){hid_filter}",
                 session_ids,
             ):
                 _record(str(row[0] or ""), str(row[1] or ""))
         except sqlite3.Error:
             pass
 
-    ji_cols = table_columns(conn, "journal_items")
-    if "session_id" in ji_cols and any(
-        c in ji_cols for c in ("subagent_row", "subagent_group_key", "producer_parent_ref")
-    ):
+    ji_meta = _table_column_meta(conn, "journal_items")
+    ji_cols = set(ji_meta)
+    if "session_id" in ji_cols and any(c in ji_cols for c in ("subagent_row", "subagent_group_key", "producer_parent_ref")):
         sr_col = "subagent_row" if "subagent_row" in ji_cols else "NULL"
         gk_col = "subagent_group_key" if "subagent_group_key" in ji_cols else "NULL"
         pr_col = "producer_parent_ref" if "producer_parent_ref" in ji_cols else "NULL"
         pa_col = "producer_agent_id" if "producer_agent_id" in ji_cols else "NULL"
-        hid_filter = " AND COALESCE(hidden, 0) = 0" if "hidden" in ji_cols else ""
-        try:
-            for row in conn.execute(
-                f"SELECT session_id, {sr_col}, {gk_col}, {pr_col}, {pa_col} FROM journal_items "
-                f"WHERE session_id IN ({placeholders}){hid_filter} "
-                f"AND (LOWER(COALESCE(CAST({sr_col} AS TEXT), '')) NOT IN ('', '0', 'false') "
-                f"OR COALESCE(CAST({gk_col} AS TEXT), '') != '' OR COALESCE(CAST({pr_col} AS TEXT), '') != '')",
-                session_ids,
-            ):
+        has_hidden = "hidden" in ji_cols
+        hid_nn = ji_meta.get("hidden", ("", False))[1]
+        sr_is_int = "INT" in ji_meta.get("subagent_row", ("", False))[0]
+        hid_filter = (" AND hidden = 0" if hid_nn else " AND COALESCE(hidden, 0) = 0") if has_hidden else ""
+        ji_idxs = table_indexes(conn, "journal_items")
+
+        def _consume_subagent_rows(rows_iter: Any) -> None:
+            for row in rows_iter:
                 sid = str(row[0] or "").strip()
                 sub_row = str(row[1] or "").strip()
                 grp_key = sanitize_label(row[2], max_length=32) if isinstance(row[2], str) else ""
@@ -552,8 +571,35 @@ def read_journal_subagent_links(
                     _record(sid, sub_row, grp_key)
                 if parent_ref and sid and parent_ref != sid:
                     _record(parent_ref, sid, grp_key)
-        except sqlite3.Error:
-            pass
+
+        used_partial = False
+        # Orca schema enforces hidden NOT NULL DEFAULT 0 & integer subagent_row (0/1 only).
+        if (
+            has_hidden and hid_nn and sr_is_int and "producer_parent_ref" in ji_cols and "producer_agent_id" in ji_cols
+            and {"journal_items_producer_parent", "journal_items_producer_ordinal"}.issubset(ji_idxs)
+        ):
+            try:
+                base_sel = f"SELECT session_id, {sr_col}, {gk_col}, {pr_col}, {pa_col} FROM journal_items WHERE session_id IN ({placeholders}) AND hidden = 0"
+                _consume_subagent_rows(conn.execute(f"{base_sel} AND producer_parent_ref IS NOT NULL", session_ids))
+                pa_extra = " AND (subagent_row != 0 OR subagent_group_key IS NOT NULL)" if {"subagent_row", "subagent_group_key"}.issubset(ji_cols) else ""
+                _consume_subagent_rows(conn.execute(f"{base_sel} AND producer_agent_id IS NOT NULL{pa_extra}", session_ids))
+                used_partial = True
+            except sqlite3.Error:
+                used_partial = False
+
+        if not used_partial:
+            try:
+                _consume_subagent_rows(
+                    conn.execute(
+                        f"SELECT session_id, {sr_col}, {gk_col}, {pr_col}, {pa_col} FROM journal_items "
+                        f"WHERE session_id IN ({placeholders}){hid_filter} "
+                        f"AND (({sr_col} IS NOT NULL AND {sr_col} NOT IN ('', '0', 0, 'false', 'FALSE')) "
+                        f"OR ({gk_col} IS NOT NULL AND {gk_col} != '') OR ({pr_col} IS NOT NULL AND {pr_col} != ''))",
+                        session_ids,
+                    )
+                )
+            except sqlite3.Error:
+                pass
 
     return parent_by_sub, {k: tuple(v) for k, v in subs_by_parent.items()}
 
@@ -566,20 +612,83 @@ def query_journal_activity_rows(
     if not session_ids:
         return items_by_sid
     placeholders = ",".join("?" for _ in session_ids)
+    ji_meta = _table_column_meta(conn, "journal_items")
+    ji_cols = set(ji_meta)
+    has_hidden = "hidden" in ji_cols
+    hid_nn = ji_meta.get("hidden", ("", False))[1]
+    hid_filter = (" AND hidden = 0" if hid_nn else " AND COALESCE(hidden, 0) = 0") if has_hidden else ""
+    ji_idxs = table_indexes(conn, "journal_items")
+    outer_select = (
+        "SELECT session_id, kind, ls, ordinal, turn_completed_at, "
+        "COALESCE(json_extract(payload_json, '$.body.name'), '') AS body_name, "
+        "COALESCE(json_extract(payload_json, '$.body.displayName'), '') AS body_display, "
+        "json_extract(payload_json, '$.body.startedAt') AS started_at, "
+        "json_extract(payload_json, '$.body.completedAt') AS completed_at "
+    )
+
+    if has_hidden and hid_nn and {"journal_items_unsettled", "journal_items_status_pending"}.issubset(ji_idxs):
+        try:
+            raw_by_sid: dict[str, dict[tuple[str, str, int], tuple[str, str, int, Any, str, str, Any, Any]]] = {}
+
+            def _ingest(sql_q: str) -> None:
+                for r in conn.execute(sql_q, session_ids):
+                    sid = str(r[0])
+                    tup = (str(r[1]), str(r[2]), int(r[3] or 0), r[4], str(r[5] or ""), str(r[6] or ""), r[7], r[8])
+                    raw_by_sid.setdefault(sid, {})[(tup[0], tup[1], tup[2])] = tup
+
+            _ingest(
+                outer_select
+                + "FROM (SELECT session_id, kind, lifecycle_state AS ls, ordinal, turn_completed_at, payload_json, "
+                "ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ordinal DESC) AS rn "
+                "FROM journal_items INDEXED BY journal_items_status_pending "
+                f"WHERE session_id IN ({placeholders}) AND hidden = 0 "
+                "AND kind IN ('approval', 'question') AND lifecycle_state = 'pending') "
+                "WHERE rn <= 16 ORDER BY ordinal DESC"
+            )
+            unsettled_pred = (
+                "(lifecycle_state IN ('running', 'pending') OR live_work = 1) AND ("
+                "(kind IN ('approval', 'question') AND lifecycle_state IN ('pending', 'open', 'requested', 'waiting', 'in_progress')) "
+                "OR (kind IN ('tool-call', 'turn') AND lifecycle_state IN ('running', 'in_progress', 'pending', 'streaming', 'open')))"
+                if "live_work" in ji_cols
+                else "lifecycle_state IN ('running', 'pending') AND kind IN ('tool-call', 'turn')"
+            )
+            _ingest(
+                outer_select
+                + "FROM (SELECT session_id, kind, COALESCE(lifecycle_state, '') AS ls, ordinal, turn_completed_at, payload_json, "
+                "ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ordinal DESC) AS rn "
+                "FROM journal_items INDEXED BY journal_items_unsettled "
+                f"WHERE session_id IN ({placeholders}) AND hidden = 0 AND {unsettled_pred}) "
+                "WHERE rn <= 16 ORDER BY ordinal DESC"
+            )
+            if "turn_id" in ji_cols and "journal_items_status_turn" in ji_idxs:
+                turn_from, turn_pred = "FROM journal_items INDEXED BY journal_items_status_turn ", "AND turn_id IS NOT NULL AND kind = 'turn' AND lifecycle_state = 'completed'"
+            elif "turn_marker" in ji_cols and "journal_items_turn_marker" in ji_idxs:
+                turn_from, turn_pred = "FROM journal_items INDEXED BY journal_items_turn_marker ", "AND turn_marker = 1 AND kind = 'turn' AND lifecycle_state = 'completed'"
+            else:
+                turn_from, turn_pred = "FROM journal_items ", "AND kind = 'turn' AND lifecycle_state = 'completed'"
+            _ingest(
+                outer_select
+                + "FROM (SELECT session_id, kind, lifecycle_state AS ls, ordinal, turn_completed_at, payload_json, "
+                "ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ordinal DESC) AS rn "
+                f"{turn_from}WHERE session_id IN ({placeholders}) AND hidden = 0 {turn_pred}) "
+                "WHERE rn <= 16 ORDER BY ordinal DESC"
+            )
+            for sid, dedup_map in raw_by_sid.items():
+                items_by_sid[sid] = sorted(dedup_map.values(), key=lambda x: x[2], reverse=True)[:16]
+            return items_by_sid
+        except sqlite3.OperationalError:
+            items_by_sid.clear()
+
     sql = (
-        "SELECT session_id, kind, ls, ordinal, turn_completed_at, body_name, body_display, started_at, completed_at "
-        "FROM ("
-        "  SELECT session_id, kind, COALESCE(lifecycle_state, '') AS ls, ordinal, turn_completed_at, "
-        "  COALESCE(json_extract(payload_json, '$.body.name'), '') AS body_name, "
-        "  COALESCE(json_extract(payload_json, '$.body.displayName'), '') AS body_display, "
-        "  json_extract(payload_json, '$.body.startedAt') AS started_at, "
-        "  json_extract(payload_json, '$.body.completedAt') AS completed_at, "
+        outer_select
+        + "FROM ("
+        "  SELECT session_id, kind, COALESCE(lifecycle_state, '') AS ls, ordinal, turn_completed_at, payload_json, "
         "  ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ordinal DESC) AS rn "
-        f"  FROM journal_items WHERE session_id IN ({placeholders}) "
+        f"  FROM journal_items WHERE session_id IN ({placeholders}){hid_filter} "
         "  AND ("
-        "    (kind IN ('approval', 'question') AND COALESCE(lifecycle_state, '') IN ('pending', 'open', 'requested', 'waiting', 'in_progress'))"
-        "    OR (kind IN ('tool-call', 'turn') AND COALESCE(lifecycle_state, '') IN ('running', 'in_progress', 'pending', 'streaming', 'open'))"
-        "    OR (kind = 'turn' AND COALESCE(lifecycle_state, '') = 'completed')"
+        "    (kind IN ('approval', 'question') AND lifecycle_state IN ('pending', 'open', 'requested', 'waiting', 'in_progress'))"
+        "    OR (kind IN ('tool-call', 'turn') AND lifecycle_state IN ('running', 'in_progress', 'pending', 'streaming', 'open'))"
+        "    OR (kind = 'turn' AND lifecycle_state = 'completed')"
         "  )"
         ") WHERE rn <= 16 ORDER BY ordinal DESC"
     )

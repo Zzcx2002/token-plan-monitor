@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -454,9 +455,11 @@ class AntigravityDirCache:
         max_lookback_seconds: float,
     ) -> list[tuple[str, Path, os.stat_result, float]]:
         try:
-            if not root.is_dir() or is_unsafe_path(root):
+            root_st = root.stat(follow_symlinks=False)
+            if not stat.S_ISDIR(root_st.st_mode) or is_unsafe_path(root):
                 return []
-            root_st = root.stat()
+        except FileNotFoundError:
+            return []
         except OSError as exc:
             _record_scanner_error(
                 "os_error", "Failed to stat Antigravity root", root, exc, warn=True, state=self._state

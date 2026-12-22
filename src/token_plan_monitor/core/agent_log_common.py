@@ -6,7 +6,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -432,3 +432,90 @@ class MtimeDirCache:
 
         _walk(root, root_st, 0, ())
         return results
+
+
+class AgyRootTierTracker:
+    """Hot/cold directory tiering for Orca ``agy-sessions/*/brain`` roots.
+
+    Hot roots (live-lease hints + dirs modified within ``hot_age_seconds``) are
+    returned every poll; cold roots are skipped until ``parent_dir`` mtime changes
+    or ``cold_sweep_seconds`` elapses.
+    """
+
+    HOT_AGE_SECONDS = 86400.0
+    COLD_SWEEP_SECONDS = 60.0
+
+    def __init__(
+        self,
+        *,
+        hot_age_seconds: float = HOT_AGE_SECONDS,
+        cold_sweep_seconds: float = COLD_SWEEP_SECONDS,
+    ) -> None:
+        self._hot_age_seconds = float(hot_age_seconds)
+        self._cold_sweep_seconds = float(cold_sweep_seconds)
+        self._lock = threading.Lock()
+        self._parent_mtime_ns: int = -1
+        self._last_cold_sweep_mono: float = -1e9
+        self._root_mtime_ns: dict[str, int] = {}
+
+    @staticmethod
+    def _key(path: Path) -> str:
+        return os.path.normcase(os.path.normpath(str(path)))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._parent_mtime_ns = -1
+            self._last_cold_sweep_mono = -1e9
+            self._root_mtime_ns.clear()
+
+    def record_root_mtime(self, root: Path, mtime_ns: int) -> None:
+        key = self._key(root)
+        with self._lock:
+            self._root_mtime_ns[key] = max(0, int(mtime_ns))
+
+    def select_due_roots(
+        self,
+        roots: Sequence[Path],
+        *,
+        hot_roots: Collection[Path] = (),
+        parent_dir: Path | None = None,
+        now_mono: float | None = None,
+        now_wall: float | None = None,
+    ) -> list[Path]:
+        if not roots:
+            return []
+        mono = time.monotonic() if now_mono is None else now_mono
+        wall = time.time() if now_wall is None else now_wall
+        parent_mtime = -1
+        if parent_dir is not None and not is_unsafe_path(parent_dir):
+            try:
+                parent_mtime = parent_dir.stat(follow_symlinks=False).st_mtime_ns
+            except OSError:
+                parent_mtime = -1
+        hot_keys = {self._key(p) for p in hot_roots}
+        with self._lock:
+            parent_changed = parent_dir is not None and parent_mtime != self._parent_mtime_ns
+            cold_due = (
+                self._last_cold_sweep_mono < 0.0
+                or not (0.0 <= (mono - self._last_cold_sweep_mono) < self._cold_sweep_seconds)
+            )
+            do_cold = parent_changed or cold_due
+            active_keys: set[str] = set()
+            due: list[Path] = []
+            for root in roots:
+                key = self._key(root)
+                active_keys.add(key)
+                last_m = self._root_mtime_ns.get(key)
+                if (
+                    do_cold
+                    or key in hot_keys
+                    or last_m is None
+                    or (wall - (last_m / 1_000_000_000.0)) <= self._hot_age_seconds
+                ):
+                    due.append(root)
+            if do_cold:
+                self._parent_mtime_ns = parent_mtime
+                self._last_cold_sweep_mono = mono
+            for stale_key in [k for k in self._root_mtime_ns if k not in active_keys]:
+                self._root_mtime_ns.pop(stale_key, None)
+        return due

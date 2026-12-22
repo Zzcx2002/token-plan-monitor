@@ -134,13 +134,15 @@ def _has_self_tag(token: str) -> bool:
     return any(tag in token for tag in _SELF_PROCESS_NAMES)
 
 
-def _is_self_process(exe: str, args_lower: str) -> bool:
+def _is_self_process(exe: str, args_lower: str, tokens: list[str] | None = None) -> bool:
     if _has_self_tag(exe):
         return True
-    tokens = _split_cmdline_tokens(args_lower)
-    if not tokens:
+    if "token" not in args_lower:
         return False
-    first_tok, rest_tokens = tokens[0], tokens[1:]
+    toks = _split_cmdline_tokens(args_lower) if tokens is None else tokens
+    if not toks:
+        return False
+    first_tok, rest_tokens = toks[0], toks[1:]
     if exe in _INTERPRETER_NAMES and _normalize_exe_name(first_tok) != exe:
         for idx, tok in enumerate(rest_tokens):
             if _has_self_tag(tok) or _has_self_tag(_normalize_exe_name(tok)):
@@ -186,16 +188,19 @@ def _strip_script_ext(name: str) -> str:
     return name
 
 
-def _is_daemon_subcommand(args_lower: str, subcommands: frozenset[str], value_flags: frozenset[str] = frozenset()) -> bool:
-    tokens = _split_cmdline_tokens(args_lower)
-    if not tokens:
+def _is_daemon_subcommand(
+    args_lower: str, subcommands: frozenset[str],
+    value_flags: frozenset[str] = frozenset(), tokens: list[str] | None = None,
+) -> bool:
+    toks = _split_cmdline_tokens(args_lower) if tokens is None else tokens
+    if not toks:
         return False
     i = 1
-    first_exe = _normalize_exe_name(tokens[0])
+    first_exe = _normalize_exe_name(toks[0])
     if first_exe in _INTERPRETER_NAMES:
         consumed_entry = False
-        while i < len(tokens) and tokens[i].startswith("-"):
-            if tokens[i] in ("-c", "-m"):
+        while i < len(toks) and toks[i].startswith("-"):
+            if toks[i] in ("-c", "-m"):
                 i += 2
                 consumed_entry = True
                 break
@@ -203,11 +208,11 @@ def _is_daemon_subcommand(args_lower: str, subcommands: frozenset[str], value_fl
         if not consumed_entry:
             i += 1
     elif first_exe == "cmd":
-        while i < len(tokens) and tokens[i].startswith("/"):
+        while i < len(toks) and toks[i].startswith("/"):
             i += 1
         i += 1
-    while i < len(tokens):
-        tok = tokens[i]
+    while i < len(toks):
+        tok = toks[i]
         if tok in value_flags:
             i += 2
             continue
@@ -218,29 +223,31 @@ def _is_daemon_subcommand(args_lower: str, subcommands: frozenset[str], value_fl
     return False
 
 
-def _is_codex_daemon(args_lower: str) -> bool:
-    return _is_daemon_subcommand(args_lower, _CODEX_DAEMON_SUBCOMMANDS, _CODEX_VALUE_FLAGS)
+def _is_codex_daemon(args_lower: str, tokens: list[str] | None = None) -> bool:
+    return _is_daemon_subcommand(args_lower, _CODEX_DAEMON_SUBCOMMANDS, _CODEX_VALUE_FLAGS, tokens=tokens)
 
 
-def _is_gateway_daemon(args_lower: str) -> bool:
-    return _is_daemon_subcommand(args_lower, frozenset(("gateway",)))
+def _is_gateway_daemon(args_lower: str, tokens: list[str] | None = None) -> bool:
+    return _is_daemon_subcommand(args_lower, frozenset(("gateway",)), tokens=tokens)
 
 
-def _is_hermes_acp_wrapper(exe: str, args_lower: str) -> bool:
+def _is_hermes_acp_wrapper(exe: str, args_lower: str, tokens: list[str] | None = None) -> bool:
     """Match ``cmd.exe /c hermes.cmd acp`` and ``python.exe -I -c ... acp`` for Hermes."""
-    if _is_gateway_daemon(args_lower):
+    if exe not in ("cmd", "python", "python3"):
         return False
-    tokens = _split_cmdline_tokens(args_lower)
+    if "hermes" not in args_lower:
+        return False
+    toks = _split_cmdline_tokens(args_lower) if tokens is None else tokens
+    if _is_gateway_daemon(args_lower, tokens=toks):
+        return False
     if exe == "cmd":
         return any(
             _normalize_exe_name(t).removesuffix(".cmd").removesuffix(".bat") in ("hermes", "hermes-acp", "hermes-agent")
-            for t in tokens[1:]
-        ) and any(t == "acp" for t in tokens[1:])
-    if exe in ("python", "python3"):
-        has_acp = any(t == "acp" for t in tokens[1:])
-        has_hermes = "hermes_cli" in args_lower or "hermes_acp" in args_lower or "hermes-acp" in args_lower
-        return has_hermes or (has_acp and "hermes" in args_lower)
-    return False
+            for t in toks[1:]
+        ) and any(t == "acp" for t in toks[1:])
+    has_acp = any(t == "acp" for t in toks[1:])
+    has_hermes = "hermes_cli" in args_lower or "hermes_acp" in args_lower or "hermes-acp" in args_lower
+    return has_hermes or has_acp
 
 
 def _is_language_server(exe: str) -> bool:
@@ -309,39 +316,25 @@ def _is_qoder_cli_name(name: str) -> bool:
     return name in _QODER_CLI_NAMES or name.startswith(_QODER_CLI_PREFIXES)
 
 
-def _is_ide_cli_variant(agent_id: str, exe: str, args_lower: str) -> bool:
+def _is_ide_cli_variant(
+    agent_id: str, exe: str, args_lower: str,
+    interp_tokens: tuple[tuple[str, str, str], ...] | None = None,
+) -> bool:
     """Return True when a hybrid IDE/CLI agent is running as a standalone CLI binary."""
-    if agent_id == "trae":
-        if exe in _TRAE_CLI_NAMES:
-            return True
-        if exe in _INTERPRETER_NAMES:
-            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
-            for token in tokens:
-                base = _strip_script_ext(_normalize_exe_name(token.replace("\\", "/")))
-                if base in _TRAE_CLI_NAMES:
-                    return True
+    if agent_id not in ("trae", "qoder", "kiro"):
         return False
-    if agent_id == "qoder":
-        if _is_qoder_cli_name(exe):
-            return True
-        if exe in _INTERPRETER_NAMES:
-            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
-            for token in tokens:
-                tok_norm = token.replace("\\", "/")
-                base = _strip_script_ext(_normalize_exe_name(tok_norm))
-                if _is_qoder_cli_name(base) or "@qoder/" in tok_norm:
-                    return True
+    if (agent_id == "trae" and exe in _TRAE_CLI_NAMES) or (agent_id == "qoder" and _is_qoder_cli_name(exe)) or (
+        agent_id == "kiro" and exe in _KIRO_CLI_NAMES
+    ):
+        return True
+    if exe not in _INTERPRETER_NAMES:
         return False
-    if agent_id == "kiro":
-        if exe in _KIRO_CLI_NAMES:
+    parsed = interp_tokens if interp_tokens is not None else _parse_interp_tokens(_split_cmdline_tokens(args_lower))
+    for tok_norm, _base, stripped in parsed:
+        if (agent_id == "trae" and stripped in _TRAE_CLI_NAMES) or (
+            agent_id == "qoder" and (_is_qoder_cli_name(stripped) or "@qoder/" in tok_norm)
+        ) or (agent_id == "kiro" and stripped in _KIRO_CLI_NAMES):
             return True
-        if exe in _INTERPRETER_NAMES:
-            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
-            for token in tokens:
-                base = _strip_script_ext(_normalize_exe_name(token.replace("\\", "/")))
-                if base in _KIRO_CLI_NAMES:
-                    return True
-        return False
     return False
 
 
@@ -393,11 +386,39 @@ def _is_explicit_subagent_cli(agent_id: str, args_lower: str) -> bool:
     return False
 
 
+def _parse_interp_tokens(tokens: list[str]) -> tuple[tuple[str, str, str], ...]:
+    out: list[tuple[str, str, str]] = []
+    for tok in tokens[1:]:
+        if tok.startswith("-"):
+            continue
+        tok_norm = tok.replace("\\", "/")
+        tok_base = _normalize_exe_name(tok_norm)
+        out.append((tok_norm, tok_base, _strip_script_ext(tok_base)))
+        if len(out) >= 5:
+            break
+    return tuple(out)
+
+
+def _match_candidates_for(
+    enabled_entries: Iterable[AgentCatalogEntry], custom_specs: Iterable[CustomAgentSpec],
+) -> tuple[frozenset[str], tuple[str, ...]]:
+    exes: set[str] = set(_INTERPRETER_NAMES) | {"cmd"} | _TRAE_CLI_NAMES | _QODER_CLI_NAMES | _KIRO_CLI_NAMES
+    for entry in enabled_entries:
+        exes.update(entry.process_names)
+        exes.add(entry.agent_id)
+    custom_prefixes: list[str] = []
+    for spec in custom_specs:
+        pat = (spec.pattern or "").strip().strip("\"'").lower().replace("\\", "/").removesuffix(".exe")
+        if pat:
+            exes.add(pat)
+            custom_prefixes.append(pat + "-")
+    return frozenset(exes), tuple(custom_prefixes)
+
+
 def _match_entry(
-    sample: ProcessSample,
-    exe: str,
-    args_lower: str,
-    entry: AgentCatalogEntry,
+    sample: ProcessSample, exe: str, args_lower: str, entry: AgentCatalogEntry, *,
+    tokens: list[str] | None = None, interp_tokens: tuple[tuple[str, str, str], ...] | None = None,
+    is_gateway: bool | None = None, is_codex_d: bool | None = None,
 ) -> bool:
     if entry.agent_id in _IDE_WORKER_SPECS and _is_ide_worker(entry.agent_id, exe, args_lower):
         return True
@@ -411,101 +432,90 @@ def _match_entry(
         return False
     if entry.agent_id == "qoder" and _is_qoder_cli_name(exe):
         return True
-    if entry.agent_id == "hermes" and _is_hermes_acp_wrapper(exe, args_lower):
+    if entry.agent_id == "hermes" and _is_hermes_acp_wrapper(exe, args_lower, tokens=tokens):
         return True
     if exe in entry.process_names:
-        if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
+        if entry.agent_id == "codex" and (is_codex_d if is_codex_d is not None else _is_codex_daemon(args_lower, tokens=tokens)):
             return False
-        if entry.agent_id in ("hermes", "openclaw") and _is_gateway_daemon(args_lower):
+        if entry.agent_id in ("hermes", "openclaw") and (is_gateway if is_gateway is not None else _is_gateway_daemon(args_lower, tokens=tokens)):
             return False
-        if (
-            entry.is_ide_host
-            and not _is_ide_cli_variant(entry.agent_id, exe, args_lower)
-            and "--type=" in args_lower
-        ):
+        if entry.is_ide_host and not _is_ide_cli_variant(entry.agent_id, exe, args_lower, interp_tokens=interp_tokens) and "--type=" in args_lower:
             return False
         return True
     if exe in _INTERPRETER_NAMES:
-        if entry.agent_id in ("hermes", "openclaw") and _is_gateway_daemon(args_lower):
+        if entry.agent_id in ("hermes", "openclaw") and (is_gateway if is_gateway is not None else _is_gateway_daemon(args_lower, tokens=tokens)):
             return False
-        tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
-        for token in tokens:
-            tok_norm = token.replace("\\", "/")
-            token_base = _normalize_exe_name(tok_norm)
-            stripped_base = _strip_script_ext(token_base)
-            if (
-                token_base in entry.process_names
-                or stripped_base in entry.process_names
-                or (entry.agent_id == "qoder" and _is_qoder_cli_name(stripped_base))
+        parsed = interp_tokens if interp_tokens is not None else _parse_interp_tokens(_split_cmdline_tokens(args_lower) if tokens is None else tokens)
+        for tok_norm, token_base, stripped_base in parsed:
+            if token_base in entry.process_names or stripped_base in entry.process_names or (
+                entry.agent_id == "qoder" and _is_qoder_cli_name(stripped_base)
             ):
-                if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
-                    return False
-                return True
+                return not (entry.agent_id == "codex" and (is_codex_d if is_codex_d is not None else _is_codex_daemon(args_lower, tokens=tokens)))
             for marker in entry.arg_markers:
                 m_norm = marker.replace("\\", "/")
-                matched_marker = (
-                    tok_norm == m_norm
-                    or tok_norm.endswith(m_norm)
-                    or (m_norm in tok_norm if m_norm.endswith("/") else f"{m_norm}/" in tok_norm)
-                )
-                if matched_marker:
-                    if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
-                        return False
-                    return True
-    if entry.is_ide_host and "--type=" not in args_lower and any(
-        marker.replace("\\", "/") in args_lower.replace("\\", "/")
-        for marker in entry.arg_markers if ".app" in marker
-    ):
-        if exe == entry.agent_id or exe in entry.process_names:
+                if tok_norm == m_norm or tok_norm.endswith(m_norm) or (m_norm in tok_norm if m_norm.endswith("/") else f"{m_norm}/" in tok_norm):
+                    return not (entry.agent_id == "codex" and (is_codex_d if is_codex_d is not None else _is_codex_daemon(args_lower, tokens=tokens)))
+    if entry.is_ide_host and "--type=" not in args_lower and (exe == entry.agent_id or exe in entry.process_names):
+        if any(marker.replace("\\", "/") in args_lower.replace("\\", "/") for marker in entry.arg_markers if ".app" in marker):
             return True
     return False
 
 
 def match_process(
-    sample: ProcessSample,
-    enabled_entries: Iterable[AgentCatalogEntry],
-    custom_specs: Iterable[CustomAgentSpec],
+    sample: ProcessSample, enabled_entries: Iterable[AgentCatalogEntry], custom_specs: Iterable[CustomAgentSpec], *,
+    _cand_exes: frozenset[str] | None = None, _custom_prefixes: tuple[str, ...] | None = None,
 ) -> tuple[str, str, float, bool] | None:
     """Return ``(agent_id, label, cpu_threshold, is_ide_host)`` or None."""
     exe = _normalize_exe_name(sample.comm)
     if not exe or exe in _IGNORED_BINARIES:
         return None
-    args_lower = (sample.args or sample.comm).lower()
-    if _is_self_process(exe, args_lower):
+    entries_list = enabled_entries if isinstance(enabled_entries, (list, tuple)) else list(enabled_entries)
+    specs_list = custom_specs if isinstance(custom_specs, (list, tuple)) else list(custom_specs)
+    if _cand_exes is None or _custom_prefixes is None:
+        _cand_exes, _custom_prefixes = _match_candidates_for(entries_list, specs_list)
+    if (
+        exe not in _cand_exes
+        and not exe.startswith("language_server_")
+        and not exe.startswith(_QODER_CLI_PREFIXES)
+        and not ("helper" in exe and "(plugin)" in exe)
+        and not (_custom_prefixes and "-" in exe and any(exe.startswith(p) for p in _custom_prefixes))
+    ):
         return None
 
-    for entry in enabled_entries:
-        if _match_entry(sample, exe, args_lower, entry):
+    args_lower = (sample.args or sample.comm).lower()
+    is_interp = exe in _INTERPRETER_NAMES
+    tokens: list[str] | None = _split_cmdline_tokens(args_lower) if (is_interp or exe == "cmd") else None
+    if _is_self_process(exe, args_lower, tokens=tokens):
+        return None
+    interp_tokens = _parse_interp_tokens(tokens) if (is_interp and tokens is not None) else None
+    is_gateway: bool | None = _is_gateway_daemon(args_lower, tokens=tokens) if (is_interp and "gateway" in args_lower) else (False if is_interp else None)
+    is_codex_d: bool | None = _is_codex_daemon(args_lower, tokens=tokens) if (is_interp and any(s in args_lower for s in _CODEX_DAEMON_SUBCOMMANDS)) else (False if is_interp else None)
+
+    for entry in entries_list:
+        if _match_entry(
+            sample, exe, args_lower, entry,
+            tokens=tokens, interp_tokens=interp_tokens, is_gateway=is_gateway, is_codex_d=is_codex_d,
+        ):
             if entry.agent_id == "antigravity" and _is_antigravity_acp(exe, args_lower):
                 return entry.agent_id, entry.label, 3.5, False
-            if _is_ide_cli_variant(entry.agent_id, exe, args_lower):
+            if _is_ide_cli_variant(entry.agent_id, exe, args_lower, interp_tokens=interp_tokens):
                 return entry.agent_id, entry.label, 3.5, False
-            threshold = (
-                4.0
-                if (
-                    (entry.agent_id in ("antigravity", "windsurf") and _is_language_server(exe))
-                    or (entry.agent_id in _IDE_WORKER_SPECS and _is_ide_worker(entry.agent_id, exe, args_lower))
-                )
-                else entry.cpu_active_threshold
-            )
+            threshold = 4.0 if (
+                (entry.agent_id in ("antigravity", "windsurf") and _is_language_server(exe))
+                or (entry.agent_id in _IDE_WORKER_SPECS and _is_ide_worker(entry.agent_id, exe, args_lower))
+            ) else entry.cpu_active_threshold
             return entry.agent_id, entry.label, threshold, entry.is_ide_host
 
-    for spec in custom_specs:
+    for spec in specs_list:
         pat = (spec.pattern or "").strip().strip("\"'").lower().replace("\\", "/").removesuffix(".exe")
         if not pat:
             continue
         if exe == pat or exe.startswith(pat + "-"):
             return spec.agent_id, spec.label, 3.5, False
-        if exe in _INTERPRETER_NAMES:
-            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
-            for token in tokens:
-                tok_norm = token.replace("\\", "/")
-                token_base = _normalize_exe_name(tok_norm)
-                if (
-                    token_base == pat
-                    or _strip_script_ext(token_base) == pat
-                    or token_base.startswith(pat + "-")
-                    or ("/" in pat and (tok_norm == pat or tok_norm.endswith(f"/{pat}") or f"/{pat}/" in tok_norm))
+        if is_interp and interp_tokens:
+            for tok_norm, token_base, stripped_base in interp_tokens:
+                if token_base == pat or stripped_base == pat or token_base.startswith(pat + "-") or (
+                    "/" in pat and (tok_norm == pat or tok_norm.endswith(f"/{pat}") or f"/{pat}/" in tok_norm)
                 ):
                     return spec.agent_id, spec.label, 3.5, False
     return None
@@ -547,9 +557,13 @@ class ProcessActivityTracker:
         sample_by_pid = {s.pid: s for s in sample_list}
         children_by_ppid: dict[int, list[ProcessSample]] = {}
         matched_by_pid: dict[int, tuple[ProcessSample, str, str, float, bool]] = {}
+        cand_exes, custom_prefixes = _match_candidates_for(enabled_entries, prefs.custom_agents)
         for sample in sample_list:
             children_by_ppid.setdefault(sample.ppid, []).append(sample)
-            matched = match_process(sample, enabled_entries, prefs.custom_agents)
+            matched = match_process(
+                sample, enabled_entries, prefs.custom_agents,
+                _cand_exes=cand_exes, _custom_prefixes=custom_prefixes,
+            )
             if matched is not None:
                 matched_by_pid[sample.pid] = (sample, *matched)
 

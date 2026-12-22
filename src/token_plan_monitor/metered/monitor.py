@@ -296,26 +296,31 @@ class MeteredMonitor:
                 return
             if now_mono < self._next_decay_at:
                 return
-            now_dt = self.clock()
-            live_now, _ = compute_live_rate_and_decay_wait(
-                self._events, now_dt, self.LIVE_RATE_DECAY_SECONDS
-            )
-            if live_now == self._state.live_tokens_per_min:
+            base_state = self._state
+            base_rev = self._revision
+            events_snap = self._events
+            sess_start = self._session_started_at
+        now_dt = self.clock()
+        live_now, _ = compute_live_rate_and_decay_wait(
+            events_snap, now_dt, self.LIVE_RATE_DECAY_SECONDS
+        )
+        if live_now == base_state.live_tokens_per_min:
+            return
+        updated_state = replace(
+            base_state,
+            revision=base_rev + 1,
+            live_tokens_per_min=live_now,
+        )
+        island = build_token_island_summary(
+            updated_state,
+            now=now_dt,
+            session_started_at=sess_start,
+        )
+        with self._lock:
+            if self._revision != base_rev or self._dirty_reconcile or self._state is not base_state:
                 return
-            self._revision += 1
-            updated_state = replace(
-                self._state,
-                revision=self._revision,
-                live_tokens_per_min=live_now,
-            )
-            self._state = replace(
-                updated_state,
-                island_summary=build_token_island_summary(
-                    updated_state,
-                    now=now_dt,
-                    session_started_at=self._session_started_at,
-                ),
-            )
+            self._revision = base_rev + 1
+            self._state = replace(updated_state, revision=self._revision, island_summary=island)
             self._next_decay_at = now_mono + 1.0 if live_now > 0 else 0.0
         self._publish()
 
@@ -363,6 +368,7 @@ class MeteredMonitor:
             removed_ids = old_ids - new_ids
             if removed_ids:
                 self._hydrated_invalidated.update(removed_ids)
+                self._reconcile_cache.drop_accounts(removed_ids)
                 prune_removed_accounts_from_stores(
                     removed_ids,
                     stores=(
