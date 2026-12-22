@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, FixedOffset, Local, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Local, Offset, Utc};
 use rust_decimal::Decimal;
 
 use crate::decimal::{parse_decimal_str, quantize_fx_2dp};
@@ -40,10 +40,7 @@ pub fn billing_tz_offset_for_provider(provider: &str) -> Option<i32> {
 }
 
 pub fn fixed_offset_from_sec(offset_sec: i32) -> FixedOffset {
-    FixedOffset::east_opt(offset_sec).unwrap_or_else(|| {
-        // 0 is always a valid UTC offset.
-        FixedOffset::east_opt(0).unwrap_or_else(|| unreachable!())
-    })
+    FixedOffset::east_opt(offset_sec).unwrap_or_else(|| Utc.fix())
 }
 
 pub(crate) fn format_date_in_offset(ts: DateTime<Utc>, offset_sec: i32) -> String {
@@ -109,15 +106,16 @@ fn closest_candidate(
     consumed: &HashSet<usize>,
     window_seconds: f64,
 ) -> Option<usize> {
+    let window = Duration::microseconds((window_seconds * 1_000_000.0).round() as i64);
     let mut best_idx = None;
-    let mut best_diff = window_seconds + 1.0;
+    let mut best_diff: Option<Duration> = None;
     for &(stamp, idx) in candidates {
         if consumed.contains(&idx) {
             continue;
         }
-        let diff = (ts - stamp).num_milliseconds().abs() as f64 / 1000.0;
-        if diff <= window_seconds && diff < best_diff {
-            best_diff = diff;
+        let diff = if ts >= stamp { ts - stamp } else { stamp - ts };
+        if diff <= window && best_diff.is_none_or(|b| diff < b) {
+            best_diff = Some(diff);
             best_idx = Some(idx);
         }
     }

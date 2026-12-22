@@ -1,0 +1,123 @@
+{
+  "op": "token_island_summary",
+  "input": {
+    "now": "2026-12-22T10:00:05Z",
+    "tz_offset_sec": 0,
+    "verify_incremental": true,
+    "push_raw_for_incremental": true,
+    "accounts": [
+      {
+        "account_id": "local_claude_log",
+        "provider": "openai_compatible",
+        "label": "local_claude_log",
+        "enabled": true,
+        "region": "cn-beijing",
+        "base_url": "",
+        "reuse_plan_credentials": false,
+        "currency": "USD",
+        "proxy_inject_key": false,
+        "refresh_minutes": 15,
+        "allow_unauthenticated_passthrough": true
+      }
+    ],
+    "events": [
+      {
+        "v": 1,
+        "id": "u1",
+        "t": "2026-12-22T10:00:00Z",
+        "account_id": "local_claude_log",
+        "provider": "openai_compatible",
+        "model": "claude-sonnet-4-6",
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 50,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      },
+      {
+        "v": 1,
+        "id": "u2",
+        "t": "2026-12-22T10:00:00Z",
+        "account_id": "local_claude_log",
+        "provider": "openai_compatible",
+        "model": "gpt-5",
+        "usage": {
+          "input_tokens": 200,
+          "output_tokens": 60,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      },
+      {
+        "v": 1,
+        "id": "u1",
+        "t": "2026-12-22T10:00:00Z",
+        "account_id": "local_claude_log",
+        "provider": "openai_compatible",
+        "model": "claude-sonnet-4-6",
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 80,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_proxy",
+        "rid": null
+      },
+      {
+        "v": 1,
+        "id": "u3",
+        "t": "2026-12-22T09:59:58Z",
+        "account_id": "local_claude_log",
+        "provider": "openai_compatible",
+        "model": "gemini-3-pro",
+        "usage": {
+          "input_tokens": 300,
+          "output_tokens": 40,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      }
+    ],
+    "bills": []
+  }
+}

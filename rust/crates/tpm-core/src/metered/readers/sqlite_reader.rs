@@ -439,14 +439,15 @@ impl SqliteSessionTokenReader {
 
             let time_obj = data.get("time").and_then(Value::as_object);
             let completed_raw = time_obj.and_then(|t| t.get("completed"));
-            let has_finish = match data.get("finish") {
+            let is_truthy_json = |val: Option<&Value>| match val {
                 None | Some(Value::Null) | Some(Value::Bool(false)) => false,
                 Some(Value::String(s)) => !s.is_empty(),
-                Some(Value::Number(n)) => n.as_i64() != Some(0),
+                Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
                 Some(Value::Bool(true)) => true,
                 Some(Value::Array(a)) => !a.is_empty(),
                 Some(Value::Object(o)) => !o.is_empty(),
             };
+            let has_finish = is_truthy_json(data.get("finish"));
             let has_completed = completed_raw
                 .and_then(Value::as_f64)
                 .is_some_and(|v| v > 0.0);
@@ -470,7 +471,7 @@ impl SqliteSessionTokenReader {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(kind.default_model());
 
-            let ts_val = if has_completed {
+            let ts_val = if is_truthy_json(completed_raw) {
                 completed_raw.cloned()
             } else if row.time_updated > 0 {
                 Some(json!(row.time_updated))

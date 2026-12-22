@@ -87,6 +87,24 @@ impl TokenDimensionCounts {
             requests: self.requests + other.requests,
         }
     }
+
+    pub const fn sub(self, other: Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_sub(other.input_tokens),
+            pure_output_tokens: self
+                .pure_output_tokens
+                .saturating_sub(other.pure_output_tokens),
+            reasoning_tokens: self.reasoning_tokens.saturating_sub(other.reasoning_tokens),
+            output_tokens: self.output_tokens.saturating_sub(other.output_tokens),
+            cache_read_tokens: self
+                .cache_read_tokens
+                .saturating_sub(other.cache_read_tokens),
+            cache_write_tokens: self
+                .cache_write_tokens
+                .saturating_sub(other.cache_write_tokens),
+            requests: self.requests.saturating_sub(other.requests),
+        }
+    }
 }
 
 /// Normalize a [`TokenUsageBreakdown`] into non-overlapping [`TokenDimensionCounts`].
@@ -227,4 +245,17 @@ pub(crate) fn pick_preferred_display(prev: Option<&String>, candidate: &str) -> 
             clen > plen || (clen == plen && candidate < p.as_str())
         }
     }
+}
+
+/// Return the first entry with the maximum timestamp (parity with Python `max()`).
+pub(crate) fn latest_entry_first_max<'a>(
+    entries: &[&'a NormalizedEntry],
+) -> Option<&'a NormalizedEntry> {
+    let mut best: Option<&'a NormalizedEntry> = None;
+    for &entry in entries {
+        if best.is_none_or(|prev| entry.timestamp > prev.timestamp) {
+            best = Some(entry);
+        }
+    }
+    best
 }

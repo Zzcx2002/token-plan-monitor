@@ -23,6 +23,8 @@ pub mod token_types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_audit;
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 

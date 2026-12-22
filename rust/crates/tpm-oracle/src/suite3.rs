@@ -502,7 +502,16 @@ fn run_token_island_summary(input: &Map<String, Value>) -> CoreResult<Value> {
         .unwrap_or(false)
     {
         let mut acc = TodayTokenAccumulator::new(now, session_started_at, tz_offset_sec);
-        for ev in &view.events {
+        let inc_events = if input
+            .get("push_raw_for_incremental")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            parse_events(input.get("events"))?
+        } else {
+            view.events.clone()
+        };
+        for ev in &inc_events {
             acc.push_event(ev);
         }
         let inc = acc.summary(now);

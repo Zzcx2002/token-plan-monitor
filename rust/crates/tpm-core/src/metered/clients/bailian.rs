@@ -396,7 +396,7 @@ fn extract_kv_model(raw: &str) -> Option<String> {
             continue;
         }
         if let Some((k, v)) = segment.split_once(':').or_else(|| segment.split_once('=')) {
-            let kl = k.trim().to_lowercase();
+            let kl = k.trim().to_ascii_lowercase();
             if matches!(kl.as_str(), "model" | "modelname" | "模型") {
                 let vt = v.trim();
                 if !vt.is_empty() {
@@ -407,7 +407,7 @@ fn extract_kv_model(raw: &str) -> Option<String> {
     }
     // Also handle spaces around ':' or '=' like "model = qwen-max"
     let chars: Vec<char> = raw.chars().collect();
-    let lower_chars: Vec<char> = raw.to_lowercase().chars().collect();
+    let lower_chars: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
     let keys: [&[char]; 3] = [
         &['m', 'o', 'd', 'e', 'l', 'n', 'a', 'm', 'e'],
         &['m', 'o', 'd', 'e', 'l'],

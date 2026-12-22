@@ -550,7 +550,7 @@ pub fn build_token_stats(state: &MeteredViewState, opts: &TokenStatsOptions) -> 
         .filter(|e| e.timestamp >= recent_cutoff)
         .map(|e| e.usage.total_tokens())
         .sum();
-    let latest_live = live_entries.iter().copied().max_by_key(|e| e.timestamp);
+    let latest_live = crate::metered::token_types::latest_entry_first_max(&live_entries);
     let live_active = latest_live.is_some_and(|e| e.timestamp >= active_cutoff);
     let active_model = if live_active {
         latest_live.map(|e| e.model.clone())

@@ -403,13 +403,13 @@ pub fn sqlite_readonly_uri(db_path: &Path) -> Option<String> {
     } else {
         encoded.push_str("file:///");
     }
-    for byte in forward.as_bytes() {
-        match *byte {
-            b'%' => encoded.push_str("%25"),
-            b'?' => encoded.push_str("%3F"),
-            b'#' => encoded.push_str("%23"),
-            b' ' => encoded.push_str("%20"),
-            _ => encoded.push(*byte as char),
+    for ch in forward.chars() {
+        match ch {
+            '%' => encoded.push_str("%25"),
+            '?' => encoded.push_str("%3F"),
+            '#' => encoded.push_str("%23"),
+            ' ' => encoded.push_str("%20"),
+            other => encoded.push(other),
         }
     }
     encoded.push_str("?mode=ro");

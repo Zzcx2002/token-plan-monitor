@@ -3,7 +3,7 @@
 //! `TokenIslandSummary` builder and O(1) incremental today accumulator
 //! (`TodayTokenAccumulator`) eliminating Python's per-tick full-history rescan.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 
@@ -14,6 +14,7 @@ use crate::metered::token_stats::{
     pick_preferred_display, short_model_label, NormalizedEntry, TokenDimensionCounts,
     LIVE_ACTIVE_WINDOW_SECONDS, LIVE_RATE_WINDOW_SECONDS,
 };
+use crate::metered::token_types::latest_entry_first_max;
 use crate::schema::metered_ledger::MeteredLedgerEvent;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +89,7 @@ pub fn build_token_island_summary(
         .filter(|e| e.timestamp >= recent_cutoff)
         .map(|e| e.usage.total_tokens())
         .sum();
-    let latest_live = live_entries.iter().copied().max_by_key(|e| e.timestamp);
+    let latest_live = latest_entry_first_max(&live_entries);
     let is_live = latest_live.is_some_and(|e| e.timestamp >= active_cutoff);
     let active_model = if is_live {
         latest_live.map(|e| e.model.clone())
@@ -142,12 +143,37 @@ struct TodayModelAcc {
     display_model: String,
     usage: TokenDimensionCounts,
     last_live_ts: Option<DateTime<Utc>>,
+    event_count: usize,
 }
 
-/// O(1) per-event incremental accumulator for today's [`TokenIslandSummary`].
+#[derive(Debug, Clone)]
+struct StoredLiveEvent {
+    seq: u64,
+    ts: DateTime<Utc>,
+    local_date: NaiveDate,
+    source: String,
+    model_key: String,
+    display_model: String,
+    usage: TokenDimensionCounts,
+    total_tokens: i64,
+    raw_output_tokens: i64,
+    raw_total_tokens: i64,
+}
+
+#[derive(Debug, Clone)]
+struct RecentWindowEntry {
+    seq: u64,
+    ts: DateTime<Utc>,
+    local_date: NaiveDate,
+    model_key: String,
+    total_tokens: i64,
+}
+
+/// O(1) amortized incremental accumulator for today's [`TokenIslandSummary`].
 ///
-/// Eliminates Python's per-tick full-history rescan while producing field-for-field
-/// identical output to [`build_token_island_summary`].
+/// Mirrors [`build_token_island_summary`] semantics including Pass-1 `event_id`
+/// dedup/upgrade, midnight rollover, cross-midnight `recent_by_model` filtering,
+/// out-of-order window retention, and strict-`>` first-max tie breaking.
 #[derive(Debug, Clone)]
 pub struct TodayTokenAccumulator {
     local_today: NaiveDate,
@@ -156,8 +182,10 @@ pub struct TodayTokenAccumulator {
     today_totals: TokenDimensionCounts,
     session_total: i64,
     by_model: HashMap<String, TodayModelAcc>,
-    recent_window: VecDeque<(DateTime<Utc>, String, i64)>,
-    latest_live: Option<(DateTime<Utc>, String)>,
+    seen: HashMap<String, StoredLiveEvent>,
+    recent_window: Vec<RecentWindowEntry>,
+    latest_live: Option<(DateTime<Utc>, u64, String)>,
+    next_seq: u64,
 }
 
 impl TodayTokenAccumulator {
@@ -176,8 +204,10 @@ impl TodayTokenAccumulator {
             today_totals: TokenDimensionCounts::default(),
             session_total: 0,
             by_model: HashMap::new(),
-            recent_window: VecDeque::new(),
+            seen: HashMap::new(),
+            recent_window: Vec::new(),
             latest_live: None,
+            next_seq: 0,
         }
     }
 
@@ -185,84 +215,229 @@ impl TodayTokenAccumulator {
         self.local_today
     }
 
-    /// Ingest one live [`MeteredLedgerEvent`] in O(1) time.
+    fn local_date_of(&self, ts: DateTime<Utc>) -> NaiveDate {
+        ts.with_timezone(&fixed_offset_from_sec(self.tz_offset_sec))
+            .date_naive()
+    }
+
+    fn rollover_to(&mut self, new_today: NaiveDate) {
+        self.local_today = new_today;
+        self.today_totals = TokenDimensionCounts::default();
+        self.by_model.clear();
+        for ev in self.seen.values() {
+            if ev.local_date == new_today {
+                Self::apply_today_add(&mut self.today_totals, &mut self.by_model, ev);
+            }
+        }
+    }
+
+    fn apply_today_add(
+        today_totals: &mut TokenDimensionCounts,
+        by_model: &mut HashMap<String, TodayModelAcc>,
+        ev: &StoredLiveEvent,
+    ) {
+        *today_totals = today_totals.add(ev.usage);
+        let acc = by_model
+            .entry(ev.model_key.clone())
+            .or_insert_with(|| TodayModelAcc {
+                display_model: ev.display_model.clone(),
+                usage: TokenDimensionCounts::default(),
+                last_live_ts: None,
+                event_count: 0,
+            });
+        acc.usage = acc.usage.add(ev.usage);
+        acc.event_count += 1;
+        if pick_preferred_display(Some(&acc.display_model), &ev.display_model) {
+            acc.display_model = ev.display_model.clone();
+        }
+        if acc.last_live_ts.is_none_or(|prev| ev.ts > prev) {
+            acc.last_live_ts = Some(ev.ts);
+        }
+    }
+
+    fn recompute_model_meta(&mut self, mkey: &str) {
+        let Some(acc) = self.by_model.get_mut(mkey) else {
+            return;
+        };
+        let mut display: Option<String> = None;
+        let mut last_ts: Option<DateTime<Utc>> = None;
+        for ev in self.seen.values() {
+            if ev.local_date == self.local_today && ev.model_key == mkey {
+                if pick_preferred_display(display.as_ref(), &ev.display_model) {
+                    display = Some(ev.display_model.clone());
+                }
+                if last_ts.is_none_or(|prev| ev.ts > prev) {
+                    last_ts = Some(ev.ts);
+                }
+            }
+        }
+        if let Some(d) = display {
+            acc.display_model = d;
+        }
+        acc.last_live_ts = last_ts;
+    }
+
+    fn recompute_latest_live(&mut self) {
+        let mut best: Option<(DateTime<Utc>, u64, String)> = None;
+        for ev in self.seen.values() {
+            let take = match &best {
+                None => true,
+                Some((prev_ts, prev_seq, _)) => {
+                    ev.ts > *prev_ts || (ev.ts == *prev_ts && ev.seq < *prev_seq)
+                }
+            };
+            if take {
+                best = Some((ev.ts, ev.seq, ev.display_model.clone()));
+            }
+        }
+        self.latest_live = best;
+    }
+
+    /// Ingest one live [`MeteredLedgerEvent`] with Pass-1 `event_id` dedup/upgrade.
     pub fn push_event(&mut self, ev: &MeteredLedgerEvent) {
         let ts = datetime_from_iso(&ev.t).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
         let usage = normalize_breakdown(&ev.usage);
         let total_tok = usage.total_tokens();
         let mkey = canonical_model_key(&ev.model);
-        let local_d = ts
-            .with_timezone(&fixed_offset_from_sec(self.tz_offset_sec))
-            .date_naive();
+        let local_d = self.local_date_of(ts);
+        let raw_out = ev.usage.output_tokens;
+        let raw_total = ev.usage.total_tokens();
 
-        if let Some(sess) = self.session_started_at {
-            if ts >= sess {
-                self.session_total += total_tok;
+        if local_d > self.local_today {
+            self.rollover_to(local_d);
+        }
+
+        let mut old_meta: Option<(String, String, DateTime<Utc>, NaiveDate)> = None;
+        let seq = match self.seen.get(&ev.id) {
+            Some(existing) => {
+                let replace = (existing.source != "local_proxy" && ev.source == "local_proxy")
+                    || (existing.source == ev.source
+                        && (raw_out, raw_total)
+                            > (existing.raw_output_tokens, existing.raw_total_tokens));
+                if !replace {
+                    return;
+                }
+                let prev = existing.clone();
+                if self.session_started_at.is_some_and(|sess| prev.ts >= sess) {
+                    self.session_total = self.session_total.saturating_sub(prev.total_tokens);
+                }
+                if prev.local_date == self.local_today {
+                    self.today_totals = self.today_totals.sub(prev.usage);
+                    let mut remove_model = false;
+                    if let Some(acc) = self.by_model.get_mut(&prev.model_key) {
+                        acc.usage = acc.usage.sub(prev.usage);
+                        acc.event_count = acc.event_count.saturating_sub(1);
+                        remove_model = acc.event_count == 0;
+                    }
+                    if remove_model {
+                        self.by_model.remove(&prev.model_key);
+                    }
+                }
+                self.recent_window.retain(|entry| entry.seq != prev.seq);
+                old_meta = Some((prev.model_key, prev.display_model, prev.ts, prev.local_date));
+                prev.seq
             }
+            None => {
+                let s = self.next_seq;
+                self.next_seq = self.next_seq.wrapping_add(1);
+                s
+            }
+        };
+
+        let stored = StoredLiveEvent {
+            seq,
+            ts,
+            local_date: local_d,
+            source: ev.source.clone(),
+            model_key: mkey.clone(),
+            display_model: ev.model.clone(),
+            usage,
+            total_tokens: total_tok,
+            raw_output_tokens: raw_out,
+            raw_total_tokens: raw_total,
+        };
+
+        if self.session_started_at.is_some_and(|sess| ts >= sess) {
+            self.session_total += total_tok;
         }
         if local_d == self.local_today {
-            self.today_totals = self.today_totals.add(usage);
-            let acc = self
-                .by_model
-                .entry(mkey.clone())
-                .or_insert_with(|| TodayModelAcc {
-                    display_model: ev.model.clone(),
-                    usage: TokenDimensionCounts::default(),
-                    last_live_ts: None,
-                });
-            acc.usage = acc.usage.add(usage);
-            if pick_preferred_display(Some(&acc.display_model), &ev.model) {
-                acc.display_model = ev.model.clone();
-            }
-            if acc.last_live_ts.is_none_or(|prev| ts > prev) {
-                acc.last_live_ts = Some(ts);
-            }
+            Self::apply_today_add(&mut self.today_totals, &mut self.by_model, &stored);
         }
 
-        let replace_latest = match &self.latest_live {
-            None => true,
-            Some((prev_ts, _)) => ts > *prev_ts,
-        };
-        if replace_latest {
-            self.latest_live = Some((ts, ev.model.clone()));
-        }
+        let upgraded_meta_changed = old_meta.as_ref().is_some_and(|(omk, odisp, ots, od)| {
+            *omk != mkey || *odisp != ev.model || *ots != ts || *od != local_d
+        });
+        self.seen.insert(ev.id.clone(), stored);
+        self.recent_window.push(RecentWindowEntry {
+            seq,
+            ts,
+            local_date: local_d,
+            model_key: mkey.clone(),
+            total_tokens: total_tok,
+        });
 
-        self.recent_window.push_back((ts, mkey, total_tok));
+        if let Some((old_mkey, _, _, _)) = old_meta {
+            if upgraded_meta_changed {
+                if old_mkey != mkey {
+                    self.recompute_model_meta(&old_mkey);
+                }
+                self.recompute_model_meta(&mkey);
+                self.recompute_latest_live();
+            }
+        } else {
+            let replace_latest = match &self.latest_live {
+                None => true,
+                Some((prev_ts, prev_seq, _)) => {
+                    ts > *prev_ts || (ts == *prev_ts && seq < *prev_seq)
+                }
+            };
+            if replace_latest {
+                self.latest_live = Some((ts, seq, ev.model.clone()));
+            }
+        }
     }
 
     /// Snapshot the current [`TokenIslandSummary`] at `now`.
     pub fn summary(&mut self, now: DateTime<Utc>) -> TokenIslandSummary {
+        let now_local_date = self.local_date_of(now);
+        if now_local_date != self.local_today {
+            self.rollover_to(now_local_date);
+        }
+
         let one_min_ago = now - Duration::seconds(LIVE_RATE_WINDOW_SECONDS);
         let active_cutoff = now - Duration::seconds(LIVE_ACTIVE_WINDOW_SECONDS);
         let recent_cutoff = now - Duration::seconds(15);
 
-        while let Some((ts, _, _)) = self.recent_window.front() {
-            if *ts < one_min_ago {
-                self.recent_window.pop_front();
-            } else {
-                break;
-            }
-        }
+        self.recent_window.retain(|e| e.ts >= one_min_ago);
+        let min_keep_ts = match self.session_started_at {
+            Some(sess) if sess < one_min_ago => sess,
+            _ => one_min_ago,
+        };
+        self.seen
+            .retain(|_, e| e.local_date == self.local_today || e.ts >= min_keep_ts);
 
         let mut live_tpm: i64 = 0;
         let mut recent_delta: i64 = 0;
         let mut recent_by_model: HashMap<&str, i64> = HashMap::new();
-        for (ts, mkey, tok) in &self.recent_window {
-            if *ts >= one_min_ago {
-                live_tpm += *tok;
+        for entry in &self.recent_window {
+            if entry.ts >= one_min_ago {
+                live_tpm += entry.total_tokens;
             }
-            if *ts >= recent_cutoff {
-                recent_delta += *tok;
-                *recent_by_model.entry(mkey.as_str()).or_insert(0) += *tok;
+            if entry.ts >= recent_cutoff {
+                recent_delta += entry.total_tokens;
+                if entry.local_date == self.local_today {
+                    *recent_by_model.entry(entry.model_key.as_str()).or_insert(0) +=
+                        entry.total_tokens;
+                }
             }
         }
 
         let is_live = self
             .latest_live
             .as_ref()
-            .is_some_and(|(ts, _)| *ts >= active_cutoff);
+            .is_some_and(|(ts, _, _)| *ts >= active_cutoff);
         let active_model = if is_live {
-            self.latest_live.as_ref().map(|(_, m)| m.clone())
+            self.latest_live.as_ref().map(|(_, _, m)| m.clone())
         } else {
             None
         };

@@ -70,7 +70,19 @@ pub fn value_to_error_str(val: Option<&Value>) -> String {
 }
 
 pub fn map_http_err(err: HttpError, service_name: &str) -> ProviderErrorDetail {
-    ProviderErrorDetail::network(format!("无法连接{service_name}，请检查网络或代理（{err}）"))
+    match err {
+        HttpError::InvalidHeader(_)
+        | HttpError::InvalidUrl(_)
+        | HttpError::InsecureNonLoopback(_) => {
+            ProviderErrorDetail::configuration(format!("{service_name}配置无效（{err}）"))
+        }
+        HttpError::ResponseTooLarge { .. } => {
+            ProviderErrorDetail::parse(format!("{service_name}响应体超出安全上限（{err}）"))
+        }
+        _ => ProviderErrorDetail::network(format!(
+            "无法连接{service_name}，请检查网络或代理（{err}）"
+        )),
+    }
 }
 
 pub fn classify_metered_json_response(
