@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, NTSTATUS};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -27,6 +28,7 @@ const MAX_SPI_RETRIES: usize = 8;
 const INITIAL_CMDLINE_BYTES: usize = 4096;
 const MAX_CMDLINE_BYTES: usize = 64 * 1024;
 const MAX_CMDLINE_CHARS: usize = 4096;
+const MAX_CMDLINE_CACHE_ENTRIES: usize = 1024;
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -121,7 +123,7 @@ pub struct SpiPollStats {
 pub struct SpiProcessSampler {
     cmdline_cache: HashMap<(u32, i64), String>,
     prev_cpu: HashMap<(u32, i64), (i64, u64)>,
-    prev_wall_100ns: Option<i64>,
+    prev_instant: Option<Instant>,
     last_stats: SpiPollStats,
 }
 
@@ -136,7 +138,7 @@ impl SpiProcessSampler {
         Self {
             cmdline_cache: HashMap::new(),
             prev_cpu: HashMap::new(),
-            prev_wall_100ns: None,
+            prev_instant: None,
             last_stats: SpiPollStats::default(),
         }
     }
@@ -148,7 +150,7 @@ impl SpiProcessSampler {
     pub fn clear_cache(&mut self) {
         self.cmdline_cache.clear();
         self.prev_cpu.clear();
-        self.prev_wall_100ns = None;
+        self.prev_instant = None;
     }
 
     /// Enumerate all processes via a single `NtQuerySystemInformation(5)` call.
@@ -162,11 +164,8 @@ impl SpiProcessSampler {
         exclude_pid: Option<u32>,
     ) -> CoreResult<Vec<SpiProcessRow>> {
         let (buffer, retries) = query_system_process_buffer()?;
-        let now_100ns = current_wall_100ns();
-        let wall_delta = self
-            .prev_wall_100ns
-            .map(|prev| (now_100ns - prev).max(0))
-            .unwrap_or(0);
+        let now = Instant::now();
+        let wall_delta = monotonic_delta_100ns(self.prev_instant, now);
         let parsed = parse_spi_buffer(&buffer)?;
 
         let mut alive_keys: HashSet<(u32, i64)> = HashSet::with_capacity(parsed.len());
@@ -203,7 +202,7 @@ impl SpiProcessSampler {
                 } else {
                     open_calls += 1;
                     let cmd = query_process_command_line(raw.pid).unwrap_or_default();
-                    self.cmdline_cache.insert(key, cmd.clone());
+                    insert_cmdline_bounded(&mut self.cmdline_cache, key, cmd.clone());
                     cmd
                 }
             } else {
@@ -227,7 +226,7 @@ impl SpiProcessSampler {
 
         self.cmdline_cache.retain(|k, _| alive_keys.contains(k));
         self.prev_cpu = next_cpu;
-        self.prev_wall_100ns = Some(now_100ns);
+        self.prev_instant = Some(now);
         self.last_stats = SpiPollStats {
             total_processes: rows.len(),
             open_process_calls: open_calls,
@@ -250,12 +249,25 @@ struct RawSpiEntry {
     session_id: u32,
 }
 
-fn current_wall_100ns() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| (d.as_nanos() / 100) as i64)
-        .unwrap_or(0)
+fn monotonic_delta_100ns(prev: Option<Instant>, now: Instant) -> i64 {
+    prev.map(|p| {
+        let nanos = now.saturating_duration_since(p).as_nanos();
+        (nanos / 100).min(i64::MAX as u128) as i64
+    })
+    .unwrap_or(0)
+}
+
+fn insert_cmdline_bounded(cache: &mut HashMap<(u32, i64), String>, key: (u32, i64), value: String) {
+    if !cache.contains_key(&key) {
+        while cache.len() >= MAX_CMDLINE_CACHE_ENTRIES {
+            if let Some(evict) = cache.keys().next().copied() {
+                cache.remove(&evict);
+            } else {
+                break;
+            }
+        }
+    }
+    cache.insert(key, value);
 }
 
 fn normalize_win_exe(raw: &str) -> String {
@@ -482,5 +494,31 @@ mod tests {
         assert!(!rows.is_empty());
         assert_eq!(sampler.last_stats().open_process_calls, 0);
         Ok(())
+    }
+
+    #[test]
+    fn cmdline_cache_enforces_1024_hard_cap() {
+        let mut cache = HashMap::new();
+        for i in 0..1500_u32 {
+            insert_cmdline_bounded(&mut cache, (i, 1), format!("cmd-{i}"));
+        }
+        assert_eq!(cache.len(), MAX_CMDLINE_CACHE_ENTRIES);
+        assert_eq!(MAX_CMDLINE_CACHE_ENTRIES, 1024);
+        // Updating an existing key must not evict other entries unnecessarily.
+        if let Some(existing) = cache.keys().next().copied() {
+            insert_cmdline_bounded(&mut cache, existing, "updated".to_string());
+            assert_eq!(cache.len(), MAX_CMDLINE_CACHE_ENTRIES);
+            assert_eq!(cache.get(&existing).map(String::as_str), Some("updated"));
+        }
+    }
+
+    #[test]
+    fn monotonic_delta_is_non_negative_and_tracks_elapsed() {
+        let t0 = Instant::now();
+        assert_eq!(monotonic_delta_100ns(None, t0), 0);
+        let t1 = t0 + std::time::Duration::from_millis(250);
+        assert_eq!(monotonic_delta_100ns(Some(t0), t1), 2_500_000);
+        // Reversed timestamps clamp to 0 via saturating_duration_since.
+        assert_eq!(monotonic_delta_100ns(Some(t1), t0), 0);
     }
 }

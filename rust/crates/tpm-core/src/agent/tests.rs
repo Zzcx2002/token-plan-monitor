@@ -263,3 +263,41 @@ fn notifications_cooldown_and_correlation() -> TestResult {
     assert!(ev2.is_empty(), "cooldown must suppress duplicate notice");
     Ok(())
 }
+
+#[test]
+fn query_journal_activity_rows_ignores_malformed_json_payloads() -> TestResult {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE journal_items (
+            session_id TEXT,
+            kind TEXT,
+            lifecycle_state TEXT,
+            ordinal INTEGER,
+            turn_completed_at INTEGER,
+            payload_json TEXT,
+            hidden INTEGER NOT NULL DEFAULT 0
+        );",
+    )?;
+    conn.execute(
+        "INSERT INTO journal_items VALUES ('s1', 'tool-call', 'running', 1, NULL, '{not valid json', 0)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO journal_items VALUES ('s1', 'tool-call', 'running', 2, NULL, ?1, 0)",
+        [r#"{"body":{"name":"bash","displayName":"Run","startedAt":1734800000000}}"#],
+    )?;
+
+    let sids = vec!["s1".to_string()];
+    let rows = crate::agent::orca_sqlite::query_journal_activity_rows(&conn, &sids);
+    let list = rows.get("s1").ok_or("missing session s1")?;
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].ordinal, 2);
+    assert_eq!(list[0].body_name, "bash");
+    assert_eq!(list[0].body_display, "Run");
+    assert_eq!(list[1].ordinal, 1);
+    assert_eq!(list[1].body_name, "");
+    assert_eq!(list[1].body_display, "");
+    assert_eq!(list[1].started_at, rusqlite::types::Value::Null);
+    assert_eq!(list[1].completed_at, rusqlite::types::Value::Null);
+    Ok(())
+}

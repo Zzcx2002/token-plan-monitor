@@ -27,6 +27,7 @@ use super::to_wide_nul;
 use crate::error::{CoreError, CoreResult};
 
 const WATCH_BUFFER_BYTES: usize = 16 * 1024;
+const WATCH_BUFFER_WORDS: usize = WATCH_BUFFER_BYTES / std::mem::size_of::<u32>();
 const WATCH_NOTIFY_FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME
     | FILE_NOTIFY_CHANGE_DIR_NAME
     | FILE_NOTIFY_CHANGE_SIZE
@@ -40,8 +41,8 @@ pub struct WinDirWatcher {
     debounce: Duration,
     dir_handle: HANDLE,
     event_handle: HANDLE,
-    // Heap-pinned boxed slice and OVERLAPPED keep stable addresses while I/O is pending.
-    buffer: Box<[u8]>,
+    // Heap-pinned DWORD-aligned boxed slice and OVERLAPPED keep stable addresses while I/O is pending.
+    buffer: Box<[u32]>,
     overlapped: Box<OVERLAPPED>,
     pending: bool,
     dirty_since: Option<Instant>,
@@ -94,7 +95,7 @@ impl WinDirWatcher {
             debounce,
             dir_handle,
             event_handle,
-            buffer: vec![0u8; WATCH_BUFFER_BYTES].into_boxed_slice(),
+            buffer: vec![0u32; WATCH_BUFFER_WORDS].into_boxed_slice(),
             overlapped,
             pending: false,
             dirty_since: None,
@@ -133,7 +134,7 @@ impl WinDirWatcher {
             ReadDirectoryChangesW(
                 self.dir_handle,
                 self.buffer.as_mut_ptr().cast::<c_void>(),
-                self.buffer.len() as u32,
+                std::mem::size_of_val(&*self.buffer) as u32,
                 i32::from(self.recursive),
                 WATCH_NOTIFY_FILTER,
                 &mut bytes_returned,
@@ -221,7 +222,7 @@ impl WinDirWatcher {
                     wait_dur = rem_debounce;
                 }
             }
-            let wait_ms = wait_dur.as_millis().min(u32::MAX as u128 - 1) as u32;
+            let wait_ms = duration_to_wait_ms(wait_dur);
             // SAFETY: `self.event_handle` is a valid event handle owned by `self`.
             let res = unsafe { WaitForSingleObject(self.event_handle, wait_ms) };
             if res == WAIT_OBJECT_0 {
@@ -229,6 +230,18 @@ impl WinDirWatcher {
             }
         }
     }
+}
+
+fn duration_to_wait_ms(wait_dur: Duration) -> u32 {
+    if wait_dur.is_zero() {
+        return 0;
+    }
+    let millis = wait_dur.as_millis();
+    let subsec_extra = u128::from(!wait_dur.subsec_nanos().is_multiple_of(1_000_000));
+    millis
+        .saturating_add(subsec_extra)
+        .max(1)
+        .min(u32::MAX as u128 - 1) as u32
 }
 
 impl Drop for WinDirWatcher {
@@ -316,8 +329,19 @@ mod tests {
         ));
         fs::create_dir_all(&root)?;
         let watcher = WinDirWatcher::watch(&root, false, Duration::from_millis(10))?;
+        assert_eq!((watcher.buffer.as_ptr() as usize) % 4, 0);
         drop(watcher);
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn wait_ms_rounds_sub_millisecond_nonzero_up_to_at_least_1ms() {
+        assert_eq!(duration_to_wait_ms(Duration::ZERO), 0);
+        assert_eq!(duration_to_wait_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(duration_to_wait_ms(Duration::from_micros(450)), 1);
+        assert_eq!(duration_to_wait_ms(Duration::from_millis(1)), 1);
+        assert_eq!(duration_to_wait_ms(Duration::from_micros(1200)), 2);
+        assert_eq!(duration_to_wait_ms(Duration::from_millis(25)), 25);
     }
 }

@@ -1,7 +1,15 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
-//! Minimal zero-GUI entrypoint scaffold for `tpm-win` (M0).
-//! Line 1 of `main()` intercepts `agent-hook` and `--self-check` with zero GUI init.
+//! Zero-GUI fast-dispatch entrypoint for `tpm-win`.
+//! Line 1 of `main()` intercepts `agent-hook` and `--self-check` with zero
+//! DirectWrite / GDI / icon initialization.
+
+#[cfg(windows)]
+mod bench;
+#[cfg(windows)]
+mod render;
+#[cfg(windows)]
+mod win32_sys;
 
 use std::env;
 use std::fs;
@@ -35,7 +43,17 @@ fn main() -> ExitCode {
             }
         };
     }
-    println!("tpm-win M0 scaffold (GUI runtime arrives in M2)");
+    #[cfg(windows)]
+    if args.iter().skip(1).any(|a| a == "--render-bench") {
+        return match bench::run_render_bench() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("render-bench failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    println!("tpm-win M2-A renderer ready (pass --render-bench for 3-window benchmark)");
     ExitCode::SUCCESS
 }
 
