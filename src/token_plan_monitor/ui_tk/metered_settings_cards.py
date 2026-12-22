@@ -182,10 +182,24 @@ def build_account_card(
     if spec.auth_kind == "ak_sk":
         existing_ak = ""
         if current is not None:
-            try:
-                existing_ak = panel._load_metered_secret_cached(current.account_id, "access_key_id") or ""
-            except QueryError:
-                existing_ak = ""
+            def _fill_ak(val: str | None) -> None:
+                if val and "m_ak" in panel.entries:
+                    entry = panel.entries["m_ak"]
+                    try:
+                        if entry.winfo_exists() and not entry.get():
+                            entry.insert(0, val)
+                    except tk.TclError:
+                        pass
+
+            loader = getattr(panel, "_load_metered_secret_async", None)
+            if callable(loader):
+                ready, loaded = loader(current.account_id, "access_key_id", _fill_ak)
+                existing_ak = (loaded or "") if ready else ""
+            else:
+                try:
+                    existing_ak = panel._load_metered_secret_cached(current.account_id, "access_key_id") or ""
+                except QueryError:
+                    existing_ak = ""
         panel._entry(frame, "m_ak", "AccessKey ID", existing_ak, row, style="Mono.TEntry")
         row += 3
         panel._entry(
@@ -196,12 +210,19 @@ def build_account_card(
         panel._on_reuse_toggled()
     else:
         has_key = False
+        pending_key = False
         if current is not None:
-            try:
-                has_key = bool(panel._load_metered_secret_cached(current.account_id, "api_key"))
-            except QueryError:
-                has_key = False
-        key_hint = "已保存，留空保持不变" if has_key else spec.key_hint
+            loader = getattr(panel, "_load_metered_secret_async", None)
+            if callable(loader):
+                ready, loaded = loader(current.account_id, "api_key", lambda _v: None)
+                has_key = bool(loaded) if ready else False
+                pending_key = not ready
+            else:
+                try:
+                    has_key = bool(panel._load_metered_secret_cached(current.account_id, "api_key"))
+                except QueryError:
+                    has_key = False
+        key_hint = "读取凭据中…" if pending_key else ("已保存，留空保持不变" if has_key else spec.key_hint)
         panel._entry(frame, "m_api_key", "API Key", "", row, secret=True, style="Mono.TEntry", hint=key_hint)
         row += 4
 

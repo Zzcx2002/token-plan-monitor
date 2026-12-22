@@ -41,6 +41,7 @@ from .popup_plans import (
     primary_quota_menu_action,
     wrap_multi_state,
 )
+from .resize_coordinator import WM_APP_WAKE
 
 logger = logging.getLogger(__name__)
 _WM_RBUTTONUP = 0x0205
@@ -61,6 +62,8 @@ def _tray_user32() -> Any:
         dll.SetForegroundWindow.restype = wintypes.BOOL
         dll.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
         dll.GetCursorPos.restype = wintypes.BOOL
+        dll.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        dll.PostMessageW.restype = wintypes.BOOL
         _TRAY_USER32 = dll
     except (AttributeError, OSError):
         return None
@@ -160,8 +163,23 @@ class TrayController(UiController):
             on_right_click=self._on_tray_right_click,
         )
 
+    def _wake_main_thread(self) -> None:
+        """Wake the Tk event pump from the pystray thread via Win32 PostMessageW (never event_generate)."""
+        popup = getattr(self._ui, "popup", None)
+        chrome = getattr(popup, "_chrome", None) if popup is not None else None
+        hwnd = int(getattr(chrome, "hwnd", 0) or 0)
+        if not hwnd:
+            return
+        user32 = _tray_user32()
+        if user32 is not None:
+            try:
+                user32.PostMessageW(hwnd, WM_APP_WAKE, 0, 0)
+            except (AttributeError, OSError):
+                pass
+
     def _on_tray_right_click(self, anchor: tuple[int, int] | None) -> None:
         self._ui._events.put(("tray_menu", anchor))
+        self._wake_main_thread()
 
     def _show_tray_menu(self, anchor: tuple[int, int] | None = None) -> None:
         if getattr(self._ui, "_closing", False):
@@ -296,6 +314,9 @@ class TrayController(UiController):
         )
         if key != getattr(self._ui, "_menu_key", None):
             self._ui._menu_key = key
+            if self._use_async_shell(self._ui.icon):
+                self._enqueue_shell_update(self._ui.icon, update_menu=True)
+                return
             update_menu = getattr(self._ui.icon, "update_menu", None)
             if callable(update_menu):
                 try:
@@ -306,8 +327,98 @@ class TrayController(UiController):
     def _tray_command(self, command: str) -> Any:
         def callback(icon: Any = None, item: Any = None) -> None:
             self._ui._events.put((command, None))
+            self._wake_main_thread()
 
         return callback
+
+    def _use_async_shell(self, icon: Any) -> bool:
+        override = getattr(self._ui, "_tray_async_shell", None)
+        if override is not None:
+            return bool(override)
+        return pystray is not None and isinstance(icon, pystray.Icon)
+
+    def _ensure_shell_worker(self) -> None:
+        lock = getattr(self, "_shell_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._shell_lock = lock
+            self._shell_cond = threading.Condition(lock)
+            self._shell_stop = False
+            self._shell_pending: dict[str, Any] = {}
+            self._shell_alerts: list[tuple[Any, Any]] = []
+            self._shell_thread: threading.Thread | None = None
+        with lock:
+            self._shell_stop = False
+            if self._shell_thread is None or not self._shell_thread.is_alive():
+                self._shell_thread = threading.Thread(
+                    target=self._shell_worker_loop, name="tray-shell-rpc", daemon=True
+                )
+                self._shell_thread.start()
+
+    def _stop_shell_worker(self) -> None:
+        lock = getattr(self, "_shell_lock", None)
+        if lock is None:
+            return
+        with lock:
+            self._shell_stop = True
+            self._shell_pending.clear()
+            self._shell_alerts.clear()
+            self._shell_cond.notify_all()
+            thread = self._shell_thread
+        if thread is not None and thread is not threading.current_thread():
+            try:
+                thread.join(timeout=0.5)
+            except Exception:
+                pass
+
+    def _enqueue_shell_update(self, target_icon: Any, /, **updates: Any) -> None:
+        self._ensure_shell_worker()
+        with self._shell_lock:
+            self._shell_pending["__icon__"] = target_icon
+            self._shell_pending.update(updates)
+            self._shell_cond.notify()
+
+    def _enqueue_shell_alerts(self, icon: Any, events: list[Any]) -> None:
+        self._ensure_shell_worker()
+        with self._shell_lock:
+            for ev in events:
+                self._shell_alerts.append((icon, ev))
+            if len(self._shell_alerts) > 16:
+                self._shell_alerts = self._shell_alerts[-16:]
+            self._shell_cond.notify()
+
+    def _shell_worker_loop(self) -> None:
+        while True:
+            with self._shell_lock:
+                while not self._shell_stop and not self._shell_pending and not self._shell_alerts:
+                    self._shell_cond.wait(timeout=1.0)
+                if self._shell_stop:
+                    return
+                batch = dict(self._shell_pending)
+                self._shell_pending.clear()
+                alerts = list(self._shell_alerts)
+                self._shell_alerts.clear()
+            icon = batch.pop("__icon__", None)
+            if icon is not None:
+                if "icon" in batch:
+                    try:
+                        icon.icon = batch["icon"]
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        logger.warning("Failed to update tray icon: %s", exc)
+                if "title" in batch:
+                    try:
+                        icon.title = batch["title"]
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        logger.warning("Failed to update tray title: %s", exc)
+                if batch.get("update_menu"):
+                    update_menu = getattr(icon, "update_menu", None)
+                    if callable(update_menu):
+                        try:
+                            update_menu()
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            logger.warning("Failed to update tray menu: %s", exc)
+            for alert_icon, ev in alerts:
+                self._deliver_alert(alert_icon, ev)
 
     def _start_tray_icon(self, icon: Any) -> None:
         thread = threading.Thread(
@@ -331,8 +442,10 @@ class TrayController(UiController):
             return
         icon.visible = True
         self._ui._events.put(("tray_ready", None))
+        self._wake_main_thread()
 
     def _stop_tray_icon(self) -> None:
+        self._stop_shell_worker()
         FloatingMenu.close_active()
         self._ui._tray_popup_menu = None
         with self._ui._alert_lock:
@@ -373,26 +486,39 @@ class TrayController(UiController):
             icon._menu = None
 
     def _update_tray_icon(self) -> None:
-        if self._ui.icon is None or not getattr(self._ui, "_tray_ready", True):
+        icon = self._ui.icon
+        if icon is None or not getattr(self._ui, "_tray_ready", True):
             return
         agent_snap = self._active_agent_snapshot()
         multi_state = self._current_multi_state()
         activity = agent_snap.tray_activity if agent_snap is not None else "none"
         tone = aggregate_tray_tone(multi_state) if (multi_state is not None and multi_state.has_multiple) else self._ui._display.tone
         key = (tone, activity)
+        pending_shell: dict[str, Any] = {}
         if key != getattr(self._ui, "_icon_key", None):
-            try:
-                self._ui.icon.icon = self._tray_icon_for(tone, activity)
+            new_img = self._tray_icon_for(tone, activity)
+            if self._use_async_shell(icon):
+                pending_shell["icon"] = new_img
                 self._ui._icon_key = key
-            except (OSError, RuntimeError, ValueError) as exc:
-                logger.warning("Failed to update tray icon: %s", exc)
+            else:
+                try:
+                    icon.icon = new_img
+                    self._ui._icon_key = key
+                except (OSError, RuntimeError, ValueError) as exc:
+                    logger.warning("Failed to update tray icon: %s", exc)
         new_title = self._tray_tooltip_text(multi_state, agent_snap)
         if new_title != getattr(self._ui, "_tray_title_cache", None):
-            try:
-                self._ui.icon.title = new_title
+            if self._use_async_shell(icon):
+                pending_shell["title"] = new_title
                 self._ui._tray_title_cache = new_title
-            except (OSError, RuntimeError, ValueError) as exc:
-                logger.warning("Failed to update tray title: %s", exc)
+            else:
+                try:
+                    icon.title = new_title
+                    self._ui._tray_title_cache = new_title
+                except (OSError, RuntimeError, ValueError) as exc:
+                    logger.warning("Failed to update tray title: %s", exc)
+        if pending_shell:
+            self._enqueue_shell_update(icon, **pending_shell)
         self._update_tray_menu()
 
     def _notify_agent(self, event: AgentNotificationEvent) -> None:
@@ -421,6 +547,7 @@ class TrayController(UiController):
             if len(self._ui._pending_alerts) > 8:
                 self._ui._pending_alerts = self._ui._pending_alerts[-8:]
         self._ui._events.put(("notify", None))
+        self._wake_main_thread()
 
     def _deliver_alert(self, icon: Any, event: Any) -> None:
         if isinstance(event, AgentNotificationEvent):
@@ -443,5 +570,8 @@ class TrayController(UiController):
                 return
             pending = self._ui._pending_alerts
             self._ui._pending_alerts = []
+        if self._use_async_shell(icon):
+            self._enqueue_shell_alerts(icon, pending)
+            return
         for event in pending:
             self._deliver_alert(icon, event)

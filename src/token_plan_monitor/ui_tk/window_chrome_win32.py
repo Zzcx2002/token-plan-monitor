@@ -139,22 +139,67 @@ def dispatch_chrome_wndproc(
         if message == 0x86:  # WM_NCACTIVATE: no classic frame painting
             return 1
         if message == 0x84:  # WM_NCHITTEST
-            rect = wt.RECT()
-            chrome.user.GetWindowRect(hwnd, ctypes.byref(rect))
-            x, y = ctypes.c_short(lparam & 0xffff).value, ctypes.c_short((lparam >> 16) & 0xffff).value
-            if chrome.user.IsZoomed(hwnd):
+            cached_zoomed = getattr(chrome, "_cached_zoomed", None)
+            if cached_zoomed is not None:
+                if cached_zoomed:
+                    return 1
+            elif chrome.user.IsZoomed(hwnd):
                 return 1
+            cached_rect = getattr(chrome, "_cached_rect", None)
+            if cached_rect is not None:
+                left, top, right, bottom = cached_rect
+            else:
+                rect = wt.RECT()
+                chrome.user.GetWindowRect(hwnd, ctypes.byref(rect))
+                left, top, right, bottom = rect.left, rect.top, rect.right, rect.bottom
+            x, y = ctypes.c_short(lparam & 0xffff).value, ctypes.c_short((lparam >> 16) & 0xffff).value
             in_controls = getattr(chrome, "_in_controls_rect", None)
-            if callable(in_controls) and in_controls(x, y, (rect.left, rect.top, rect.right, rect.bottom)):
+            if callable(in_controls) and in_controls(x, y, (left, top, right, bottom)):
                 return 1
             return resize_hit(
-                x - rect.left,
-                y - rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
+                x - left,
+                y - top,
+                right - left,
+                bottom - top,
                 chrome._resize_edge,
                 corner=getattr(chrome, "_corner_hit", None),
             )
+        if message == 0x0231:  # WM_ENTERSIZEMOVE
+            enter_cb = getattr(chrome, "_on_enter_sizemove", None)
+            if callable(enter_cb):
+                enter_cb()
+            forwarded = True
+            return chrome._previous(hwnd, message, wparam, lparam)
+        if message == 0x0232:  # WM_EXITSIZEMOVE
+            result = chrome._previous(hwnd, message, wparam, lparam)
+            forwarded = True
+            if chrome.user is not None:
+                rect = wt.RECT()
+                if chrome.user.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    chrome._cached_rect = (rect.left, rect.top, rect.right, rect.bottom)
+                chrome._cached_zoomed = bool(chrome.user.IsZoomed(hwnd) or chrome.user.IsIconic(hwnd))
+            exit_cb = getattr(chrome, "_on_exit_sizemove", None)
+            if callable(exit_cb):
+                exit_cb()
+            return result
+        if message == 0x001A:  # WM_SETTINGCHANGE
+            if lparam:
+                setting_name = ""
+                try:
+                    setting_name = ctypes.wstring_at(lparam)
+                except (OSError, ValueError, TypeError):
+                    setting_name = ""
+                if setting_name == "ImmersiveColorSet":
+                    sc_cb = getattr(chrome, "_on_setting_change", None)
+                    if callable(sc_cb):
+                        sc_cb()
+            forwarded = True
+            return chrome._previous(hwnd, message, wparam, lparam)
+        if message == 0x8001:  # WM_APP + 1: cross-thread wake for Tk event pump
+            wake_cb = getattr(chrome, "_on_app_wake", None)
+            if callable(wake_cb):
+                wake_cb()
+            return 0
         if message == 0x02E0:  # WM_DPICHANGED
             new_dpi = (wparam & 0xFFFF) or ((wparam >> 16) & 0xFFFF)
             if new_dpi > 0:

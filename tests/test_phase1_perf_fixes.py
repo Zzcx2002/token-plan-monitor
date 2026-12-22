@@ -299,7 +299,11 @@ def test_t4_island_summary_precomputed_and_reused_without_import_cycles(
     assert build_calls == []
     assert received == [state.island_summary]
 
+    # v1.1 S2(a): tick=True reuses precomputed within same-day/decay window,
+    # and recomputes on cross-day rollover.
     ui_lifecycle.sync_token_views(app, now=now, tick=True)
+    assert len(build_calls) == 0
+    ui_lifecycle.sync_token_views(app, now=now + timedelta(days=1), tick=True)
     assert len(build_calls) == 1
 
 

@@ -14,6 +14,7 @@ from typing import Any
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageTk
 
+from .resize_coordinator import is_live_resizing
 from .tk_surfaces import fit_text
 from .win32_display import dpi_scale
 
@@ -394,9 +395,10 @@ def _cached_aa_text_photo(
         photo = ImageTk.PhotoImage(img, master=canvas)
     except (tk.TclError, AttributeError, RuntimeError):
         return None
-    cache[key] = photo
-    while len(cache) > _MAX_AA_PHOTOS:
-        cache.popitem(last=False)
+    if not is_live_resizing(canvas):
+        cache[key] = photo
+        while len(cache) > _MAX_AA_PHOTOS:
+            cache.popitem(last=False)
     return photo
 
 

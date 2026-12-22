@@ -6,6 +6,7 @@ import weakref
 from collections.abc import Mapping
 from tkinter import ttk
 
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_controls import SegmentedBar, Tooltip
 from .tk_scrollbar import FluentScrollbar
 from .tk_select import FluentSelect
@@ -42,6 +43,11 @@ class ScrollableBody(tk.Frame):
         self.content.bind("<Configure>", self._content_changed)
         self._wrap_pending = None
         self._bind_pending: str | None = None
+        self._resize_batch_after: str | None = None
+        self._scroll_sync_after: str | None = None
+        self._pending_resize_width: int | None = None
+        self._stage_a_anchor_y: float | None = None
+        self._in_resize = False
         self._wrapping = False
         self._last_wrap_width = 0
         self._last_wrap_child_count = -1
@@ -69,7 +75,7 @@ class ScrollableBody(tk.Frame):
 
     def _cancel_wrap(self, event: tk.Event) -> None:
         if event.widget == self:
-            for attr in ("_wrap_pending", "_bind_pending"):
+            for attr in ("_wrap_pending", "_bind_pending", "_resize_batch_after", "_scroll_sync_after"):
                 token = getattr(self, attr, None)
                 if token is not None:
                     try:
@@ -101,7 +107,7 @@ class ScrollableBody(tk.Frame):
         self._bind_children()
 
     def _wrap_labels(self, event: tk.Event) -> None:
-        if self._wrapping:
+        if self._wrapping or is_live_resizing(self):
             return
         if self._wrap_pending is not None:
             try:
@@ -110,9 +116,33 @@ class ScrollableBody(tk.Frame):
                 pass
         self._wrap_pending = self.after(50, self._apply_wrap)
 
+    def _schedule_scrollregion_sync(self) -> None:
+        if getattr(self, "_scroll_sync_after", None) is not None or not self.winfo_exists():
+            return
+        after_idle = getattr(self, "after_idle", None)
+        if not callable(after_idle):
+            return
+        try:
+            self._scroll_sync_after = after_idle(self._flush_scrollregion_sync)
+        except (tk.TclError, AttributeError):
+            self._scroll_sync_after = None
+
+    def _flush_scrollregion_sync(self) -> None:
+        self._scroll_sync_after = None
+        if not self.winfo_exists():
+            return
+        try:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._update_scrollbar()
+        except tk.TclError:
+            pass
+
     def _apply_wrap(self, *, force: bool = False) -> None:
         self._wrap_pending = None
         if self._wrapping or not self.winfo_exists():
+            return
+        resizing = is_live_resizing(self)
+        if resizing and not force:
             return
         cur_w = self.content.winfo_width()
         if cur_w <= 1:
@@ -128,11 +158,11 @@ class ScrollableBody(tk.Frame):
             return
         self._wrapping = True
         try:
-            did_idle = False
             if cur_w <= 1:
+                if resizing:
+                    return
                 try:
                     self.update_idletasks()
-                    did_idle = True
                 except tk.TclError:
                     return
                 if not self.winfo_exists():
@@ -238,20 +268,93 @@ class ScrollableBody(tk.Frame):
             visit(self.content)
             self._wrap_dirty = skipped_narrow
             if changed and self.winfo_exists():
-                try:
-                    if not did_idle:
-                        self.update_idletasks()
-                    self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-                    self._update_scrollbar()
-                except tk.TclError:
-                    pass
+                if force:
+                    try:
+                        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+                        self._update_scrollbar()
+                    except tk.TclError:
+                        pass
+                else:
+                    self._schedule_scrollregion_sync()
         finally:
             self._wrapping = False
 
+    def _apply_canvas_width(self, width: int) -> None:
+        if width <= 1 or not self.winfo_exists():
+            return
+        self._in_resize = True
+        try:
+            self.canvas.itemconfigure(self.item, width=width)
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._update_scrollbar()
+        except tk.TclError:
+            pass
+        finally:
+            self._in_resize = False
+
+    def _flush_stage_a_resize(self) -> None:
+        self._resize_batch_after = None
+        width = self._pending_resize_width
+        self._pending_resize_width = None
+        if width is not None:
+            self._apply_canvas_width(width)
+
+    def _stage_b_settle(self) -> None:
+        if self._resize_batch_after is not None:
+            try:
+                self.after_cancel(self._resize_batch_after)
+            except tk.TclError:
+                pass
+            self._resize_batch_after = None
+        self._pending_resize_width = None
+        anchor_y = self._stage_a_anchor_y
+        self._stage_a_anchor_y = None
+        if not self.winfo_exists():
+            return
+        exact_w = self.canvas.winfo_width()
+        if exact_w > 1:
+            self._apply_canvas_width(exact_w)
+        self._apply_wrap(force=True)
+        try:
+            bbox = self.canvas.bbox("all")
+            self.canvas.configure(scrollregion=bbox)
+            if anchor_y is not None and anchor_y > 0.0 and bbox is not None:
+                total_h = max(1.0, float(bbox[3] - bbox[1]))
+                ch = max(1.0, float(self.canvas.winfo_height()))
+                if total_h > ch:
+                    max_first = max(0.0, 1.0 - ch / total_h)
+                    self.canvas.yview_moveto(min(max_first, max(0.0, anchor_y / total_h)))
+            self._update_scrollbar()
+        except tk.TclError:
+            pass
+
     def _resize(self, event: tk.Event) -> None:
-        self.canvas.itemconfigure(self.item, width=event.width)
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        self._update_scrollbar()
+        width = int(getattr(event, "width", 0) or 0)
+        if width <= 1:
+            return
+        if is_live_resizing(self):
+            if self._stage_a_anchor_y is None:
+                try:
+                    self._stage_a_anchor_y = float(self.canvas.canvasy(0))
+                except tk.TclError:
+                    self._stage_a_anchor_y = 0.0
+            if self._wrap_pending is not None:
+                try:
+                    self.after_cancel(self._wrap_pending)
+                except tk.TclError:
+                    pass
+                self._wrap_pending = None
+            self._pending_resize_width = width
+            if self._resize_batch_after is None:
+                try:
+                    self._resize_batch_after = self.after(24, self._flush_stage_a_resize)
+                except tk.TclError:
+                    self._resize_batch_after = None
+            coord = get_resize_coordinator(self, create=False)
+            if coord is not None:
+                coord.schedule_stage_b(("scrollbody", id(self)), self._stage_b_settle)
+            return
+        self._apply_canvas_width(width)
         self._wrap_labels(event)
 
     def _show_overlay_bar(self) -> None:
@@ -339,8 +442,9 @@ class ScrollableBody(tk.Frame):
         if not self._wrapping and cur_h != getattr(self, "_last_content_height", 0):
             self._last_content_height = cur_h
             self._wrap_dirty = True
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        self._update_scrollbar()
+        if not getattr(self, "_in_resize", False):
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._update_scrollbar()
         self._schedule_bind_children()
 
     def _reveal_focus(self, event: tk.Event) -> None:

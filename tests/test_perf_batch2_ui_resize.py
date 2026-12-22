@@ -1,0 +1,1231 @@
+"""Perf Batch 2 (pure UI) regression suite: LiveResizeCoordinator, SharedPulseClock,
+two-stage resize, Win32 chrome hooks, DesktopWidget/QuotaCard, and main-thread de-blocking.
+"""
+from __future__ import annotations
+
+import ctypes
+import sys
+import threading
+import time
+import tkinter as tk
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tkinter import font as tkfont
+from tkinter import ttk
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from token_plan_monitor.agent.models import AgentActivitySnapshot, AgentSession
+from token_plan_monitor.core.agent_discovery_probe import AgentProbeStatus
+from token_plan_monitor.core.agent_prefs import AgentPreferences
+from token_plan_monitor.core.appearance import LIGHT
+from token_plan_monitor.core.models import (
+    Credentials,
+    MonitorViewState,
+    Settings,
+)
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.metered.models import MeteredViewState, TokenIslandSummary
+from token_plan_monitor.metered.token_stats import (
+    TokenActivityBucket,
+    TokenDimensionCounts,
+    TokenStatsSnapshot,
+    build_token_island_summary,
+)
+from token_plan_monitor.ui_tk import (
+    aa_text,
+    agent_island_renderer,
+    agent_island_tokens,
+    desktop_widget,
+    desktop_widget_input,
+    motion,
+    popup_agents,
+    quota_card,
+    resize_coordinator,
+    settings_account_state,
+    settings_agents_page,
+    tk_containers,
+    tk_controls,
+    tk_widgets,
+    token_stats_sparkline,
+    ui_events,
+    ui_lifecycle,
+    ui_popup,
+    ui_theme,
+    ui_tray,
+    window_chrome,
+)
+
+
+def theme_colors(_mode: str = "light") -> dict[str, str]:
+    return dict(LIGHT.colors)
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk unavailable: {exc}")
+    root.withdraw()
+    yield root
+    resize_coordinator.shared_pulse_clock().stop()
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def _pump(root: tk.Misc, ms: int = 40) -> None:
+    root.update()
+    deadline = time.monotonic() + ms / 1000.0
+    while time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.005)
+
+
+def _sample_sparkline_snapshot() -> TokenStatsSnapshot:
+    now = datetime.now(UTC)
+    buckets = tuple(
+        TokenActivityBucket(
+            label=f"04-{i + 1:02d}",
+            start_at=now - timedelta(days=30 - i),
+            end_at=now - timedelta(days=29 - i),
+            usage=TokenDimensionCounts(
+                input_tokens=1000 * (i + 1),
+                pure_output_tokens=500 * (i + 1),
+                output_tokens=500 * (i + 1),
+                cache_read_tokens=200 * (i + 1),
+                cache_write_tokens=100 * (i + 1),
+                requests=5,
+            ),
+            by_model=(
+                (
+                    "claude-sonnet-4-6",
+                    TokenDimensionCounts(
+                        input_tokens=1000 * (i + 1),
+                        pure_output_tokens=500 * (i + 1),
+                        output_tokens=500 * (i + 1),
+                        cache_read_tokens=200 * (i + 1),
+                        cache_write_tokens=100 * (i + 1),
+                        requests=5,
+                    ),
+                ),
+            ),
+            is_current=(i == 29),
+        )
+        for i in range(30)
+    )
+    totals = TokenDimensionCounts(
+        input_tokens=sum(b.usage.input_tokens for b in buckets),
+        pure_output_tokens=sum(b.usage.pure_output_tokens for b in buckets),
+        output_tokens=sum(b.usage.output_tokens for b in buckets),
+        cache_read_tokens=sum(b.usage.cache_read_tokens for b in buckets),
+        cache_write_tokens=sum(b.usage.cache_write_tokens for b in buckets),
+        requests=sum(b.usage.requests for b in buckets),
+    )
+    return TokenStatsSnapshot(
+        range_key="30d",
+        source_filter="all",
+        model_filter=None,
+        sort_key="total",
+        generated_at=now,
+        session_started_at=now - timedelta(hours=1),
+        totals=totals,
+        all_totals=totals,
+        models=(),
+        all_models=(),
+        buckets=buckets,
+        live_tokens_per_min=120,
+        live_active=True,
+        active_model="claude-sonnet-4-6",
+        recent_delta_tokens=400,
+        available_sources=("all",),
+        available_models=("claude-sonnet-4-6",),
+        has_any_data=True,
+        log_reader_active=True,
+        proxy_running=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. 60x <Configure> storm: Stage-A 0 update_idletasks, 0 Font(), coalesced
+#    redraws <= 30, Stage-B restores ScrollableBody anchor_y & scrollregion,
+#    ScrollableBody Stage-A width batching, coordinator <Destroy> cleanup.
+# ---------------------------------------------------------------------------
+
+
+def test_configure_storm_60x_two_stage_and_scrollable_body_restore(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("460x360+40+40")
+    body = tk_containers.ScrollableBody(top, colors)
+    body.pack(fill="both", expand=True)
+
+    panel = tk_widgets.RoundedPanel(
+        body.content, fill=colors["card"], outline=colors["border"], background=colors["surface"]
+    )
+    panel.pack(fill="x", padx=8, pady=6)
+    prog = tk_widgets.RoundedProgress(
+        panel.content, background=colors["card"], trough=colors["well_inset"], height=8
+    )
+    prog.pack(fill="x", padx=8, pady=4)
+    prog.set(65.0, colors["accent"])
+    seg = tk_controls.SegmentedBar(
+        panel.content, colors, "Segoe UI", [("a", "A"), ("b", "B")], selected_key="a"
+    )
+    seg.pack(fill="x", padx=8, pady=4)
+    spark = token_stats_sparkline.LiveTokenSparkline(panel.content, colors, "Segoe UI", height=90)
+    spark.pack(fill="x", padx=8, pady=4)
+    spark.set_snapshot(_sample_sparkline_snapshot())
+    for i in range(18):
+        ttk.Label(body.content, text=f"Row {i} " + ("long wrapped description " * 5)).pack(
+            fill="x", padx=8, pady=4
+        )
+    _pump(tk_root, 50)
+
+    # Scroll down to establish a non-zero anchor_y before Stage-A resize
+    body.canvas.configure(scrollregion=body.canvas.bbox("all"))
+    body.canvas.yview_moveto(0.35)
+    _pump(tk_root, 20)
+    anchor_before = float(body.canvas.canvasy(0))
+    assert anchor_before > 10.0
+
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+
+    idletasks_calls = 0
+    font_creations = 0
+    item_width_calls = 0
+    panel_redraws = 0
+
+    orig_idletasks = tk.Misc.update_idletasks
+    orig_font_init = tkfont.Font.__init__
+    orig_itemconfigure = body.canvas.itemconfigure
+    orig_panel_draw = panel._redraw
+
+    def _spy_idletasks(self: tk.Misc) -> None:
+        nonlocal idletasks_calls
+        idletasks_calls += 1
+        orig_idletasks(self)
+
+    def _spy_font_init(self: tkfont.Font, *args: Any, **kwargs: Any) -> None:
+        nonlocal font_creations
+        font_creations += 1
+        orig_font_init(self, *args, **kwargs)
+
+    def _spy_itemconfigure(tag_or_id: Any, cnf: Any = None, **kw: Any) -> Any:
+        nonlocal item_width_calls
+        if tag_or_id == body.item and "width" in kw:
+            item_width_calls += 1
+        return orig_itemconfigure(tag_or_id, cnf, **kw)
+
+    def _spy_panel_draw(*args: Any, **kwargs: Any) -> Any:
+        nonlocal panel_redraws
+        panel_redraws += 1
+        return orig_panel_draw(*args, **kwargs)
+
+    monkeypatch.setattr(tk.Misc, "update_idletasks", _spy_idletasks)
+    monkeypatch.setattr(tkfont.Font, "__init__", _spy_font_init)
+    monkeypatch.setattr(body.canvas, "itemconfigure", _spy_itemconfigure)
+    monkeypatch.setattr(panel, "_redraw", _spy_panel_draw)
+
+    coord.begin_resize(from_win32=True)
+    assert coord.in_live_resize is True
+
+    for i in range(60):
+        w = 460 + (i % 30) * 8
+        h = 360 + (i % 15) * 4
+        ev = SimpleNamespace(width=w, height=h)
+        body._resize(ev)  # type: ignore[arg-type]
+        panel._schedule_redraw(ev)  # type: ignore[arg-type]
+        prog._schedule_configure_redraw(ev)  # type: ignore[arg-type]
+        seg._on_configure(ev)  # type: ignore[arg-type]
+        spark._on_configure(ev)  # type: ignore[arg-type]
+
+    assert idletasks_calls == 0
+    assert font_creations == 0
+    assert item_width_calls <= 30
+    assert panel_redraws <= 30
+
+    # Stage-B atomic settle restores exact width, scrollregion and anchor_y
+    top.geometry("620x400+40+40")
+    _pump(tk_root, 40)
+    coord.end_resize()
+    _pump(tk_root, 40)
+    assert coord.in_live_resize is False
+    assert item_width_calls >= 1
+    assert body.canvas.cget("scrollregion")
+    anchor_after = float(body.canvas.canvasy(0))
+    assert abs(anchor_after - anchor_before) <= 120.0
+
+    # Destroy cleans up coordinator cleanly
+    top.destroy()
+    _pump(tk_root, 20)
+    assert coord._destroyed is True
+    assert top not in resize_coordinator._COORDINATORS
+
+
+# ---------------------------------------------------------------------------
+# 2. Win11 WindowChrome skips after_idle(_region) + Win32 WNDPROC messages
+# ---------------------------------------------------------------------------
+
+
+def test_win11_chrome_skips_region_and_handles_win32_messages(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("480x360+40+40")
+    _pump(tk_root, 20)
+
+    setting_hits: list[str] = []
+    wake_hits: list[int] = []
+    chrome = window_chrome.WindowChrome(
+        top,
+        "Test",
+        colors,
+        "Segoe UI",
+        lambda: None,
+        on_setting_change=lambda: setting_hits.append("changed"),
+        on_app_wake=lambda: wake_hits.append(1),
+    )
+    chrome._use_dwm_round = True
+    chrome.pending = None
+    region_calls: list[int] = []
+    after_idle_calls: list[Any] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(chrome, "_region", lambda: region_calls.append(1))
+        mp.setattr(top, "after_idle", lambda cb, *a: after_idle_calls.append(cb) or "aid")
+        chrome._schedule()
+        chrome._configure(SimpleNamespace(widget=top, width=500, height=380))
+    assert chrome.pending is None
+    assert after_idle_calls == []
+    assert region_calls == []
+
+    # Win32 message dispatch: WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE / WM_SETTINGCHANGE / WM_APP_WAKE
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    stage_b_fired: list[int] = []
+    coord.register_stage_b("test_hook", lambda: stage_b_fired.append(1), persistent=False)
+
+    # Use a scoped monkeypatch context so real DefSubclassProc/user32 are intact during top.destroy()
+    get_rect_calls = 0
+    is_zoomed_calls = 0
+
+    class _FakeUser:
+        def GetWindowRect(self, *_a: Any) -> int:
+            nonlocal get_rect_calls
+            get_rect_calls += 1
+            return 1
+
+        def IsZoomed(self, *_a: Any) -> int:
+            nonlocal is_zoomed_calls
+            is_zoomed_calls += 1
+            return 0
+
+        def IsIconic(self, *_a: Any) -> int:
+            return 0
+
+    with monkeypatch.context() as mp:
+        mp.setattr(chrome, "_previous", lambda h, m, w, lp: 0)
+        mp.setattr(chrome, "user", _FakeUser())
+        chrome._wndproc(100, 0x0231, 0, 0)  # WM_ENTERSIZEMOVE
+        assert coord.in_live_resize is True
+
+        chrome._wndproc(100, 0x0232, 0, 0)  # WM_EXITSIZEMOVE (pure Python, queues Stage-B)
+        assert coord.in_live_resize is False
+        assert stage_b_fired == []  # never re-enters _tkinter inside WNDPROC
+
+        # WM_SETTINGCHANGE with "ImmersiveColorSet"
+        buf = ctypes.create_unicode_buffer("ImmersiveColorSet")
+        chrome._wndproc(100, 0x001A, 0, ctypes.addressof(buf))
+        assert len(setting_hits) == 1
+
+        # WM_APP_WAKE (WM_APP + 1 = 0x8001)
+        prev_wakes = len(wake_hits)
+        chrome._wndproc(100, resize_coordinator.WM_APP_WAKE, 0, 0)
+        assert len(wake_hits) == prev_wakes + 1
+
+        # WM_NCHITTEST reuses _cached_rect & _cached_zoomed without calling Win32 GetWindowRect/IsZoomed
+        get_rect_calls = 0
+        is_zoomed_calls = 0
+        chrome._cached_rect = (100, 100, 500, 400)
+        chrome._cached_zoomed = False
+        lparam = (102 << 16) | 102  # top-left corner inside resize border
+        hit = chrome._wndproc(100, 0x84, 0, lparam)
+        assert hit == 13  # HTTOPLEFT
+        assert get_rect_calls == 0
+        assert is_zoomed_calls == 0
+    # Tk-thread drain flushes the queued WM_EXITSIZEMOVE Stage-B settle cleanly
+    assert resize_coordinator.drain_pending_stage_b() == 1
+    assert stage_b_fired == [1]
+    assert "0x02000000" in Path(window_chrome.__file__).read_text(encoding="utf-8")
+    top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 3. 200 consecutive resizes GDI handle leak guard (Win32 GetGuiResources)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 GetGuiResources only")
+def test_200_consecutive_resizes_gdi_handle_budget(tk_root: tk.Tk) -> None:
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    user32.GetGuiResources.restype = wintypes.DWORD
+    proc = kernel32.GetCurrentProcess()
+    GR_GDIOBJECTS = 0
+
+    def gdi_count() -> int:
+        return int(user32.GetGuiResources(proc, GR_GDIOBJECTS))
+
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("360x260+40+40")
+    panel = tk_widgets.RoundedPanel(
+        top, fill=colors["card"], outline=colors["border"], background=colors["surface"]
+    )
+    panel.pack(fill="both", expand=True, padx=6, pady=6)
+    prog = tk_widgets.RoundedProgress(
+        panel.content, background=colors["card"], trough=colors["well_inset"], height=8
+    )
+    prog.pack(fill="x", padx=8, pady=6)
+    prog.set(50.0, colors["accent"])
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    _pump(tk_root, 30)
+
+    # Warm up caches before baseline measurement
+    for i in range(10):
+        top.geometry(f"{360 + (i % 5) * 16}x{260 + (i % 4) * 10}+40+40")
+        tk_root.update()
+    _pump(tk_root, 30)
+    baseline = gdi_count()
+    assert baseline > 0, "GetGuiResources must return real GDI object count"
+
+    quarter_samples: list[int] = []
+    for i in range(200):
+        if i % 25 == 0:
+            coord.begin_resize(from_win32=True)
+        w = 340 + (i % 20) * 12
+        h = 240 + (i % 15) * 8
+        top.geometry(f"{w}x{h}+40+40")
+        ev = SimpleNamespace(width=w, height=h)
+        panel._schedule_redraw(ev)  # type: ignore[arg-type]
+        prog._schedule_configure_redraw(ev)  # type: ignore[arg-type]
+        if i % 25 == 24:
+            coord.end_resize()
+            tk_root.update()
+        if (i + 1) % 50 == 0:
+            _pump(tk_root, 20)
+            quarter_samples.append(gdi_count())
+
+    _pump(tk_root, 40)
+    after = gdi_count()
+    delta = after - baseline
+    top.destroy()
+    _pump(tk_root, 20)
+
+    assert delta <= 5, f"GDI objects grew by {delta} (baseline={baseline}, after={after}, quarters={quarter_samples})"
+    # Must not grow monotonically across all 4 quarters
+    assert not (
+        quarter_samples[0] < quarter_samples[1] < quarter_samples[2] < quarter_samples[3]
+        and (quarter_samples[3] - quarter_samples[0]) > 5
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4. SharedPulseClock auto-stops on 0 subscribers, hidden windows, or resize
+# ---------------------------------------------------------------------------
+
+
+def test_shared_pulse_clock_auto_stops_on_idle_hidden_and_resize(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = resize_coordinator.shared_pulse_clock()
+    clock.stop()
+    monkeypatch.setattr(resize_coordinator, "prefers_reduced_motion", lambda: False)
+    monkeypatch.setattr(resize_coordinator, "is_transitions_suppressed", lambda: False)
+
+    top = tk.Toplevel(tk_root)
+    top.geometry("200x120+60+60")
+    lbl1 = tk.Label(top, text="a")
+    lbl2 = tk.Label(top, text="b")
+    lbl1.pack()
+    lbl2.pack()
+    _pump(tk_root, 30)
+
+    phases_1: list[float] = []
+    phases_2: list[float] = []
+    d1 = motion.PulseDriver(lbl1, phases_1.append, period_ms=1000)
+    d2 = motion.PulseDriver(lbl2, phases_2.append, period_ms=1200)
+    d1.set_active(True)
+    d2.set_active(True)
+
+    assert clock.subscriber_count == 2
+    assert clock.is_running is True
+
+    # Entering live resize pauses the clock immediately (0 idle timers)
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    coord.begin_resize(from_win32=True)
+    assert clock.is_running is False
+
+    # Exiting live resize wakes the clock
+    coord.end_resize()
+    assert clock.is_running is True
+
+    # Hiding the window stops the clock on the next tick
+    top.withdraw()
+    _pump(tk_root, 90)
+    assert clock.is_running is False
+
+    # Unsubscribing all cleans up
+    d1.set_active(False)
+    d2.set_active(False)
+    assert clock.subscriber_count == 0
+    assert clock.is_running is False
+    top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 5. ui_tray coalescing daemon queue (non-blocking) + PostMessageW wake
+# ---------------------------------------------------------------------------
+
+
+def test_ui_tray_coalescing_queue_non_blocking_and_post_message_wake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, Any]] = []
+    done = threading.Event()
+
+    class _SlowIcon:
+        def __init__(self) -> None:
+            self._title = ""
+            self._icon: Any = None
+            self.visible = True
+
+        @property
+        def title(self) -> str:
+            return self._title
+
+        @title.setter
+        def title(self, value: str) -> None:
+            time.sleep(0.03)
+            self._title = value
+            calls.append(("title", value))
+
+        @property
+        def icon(self) -> Any:
+            return self._icon
+
+        @icon.setter
+        def icon(self, value: Any) -> None:
+            self._icon = value
+            calls.append(("icon", value))
+
+        def update_menu(self) -> None:
+            time.sleep(0.03)
+            calls.append(("menu", self._title))
+            if self._title == "t-14":
+                done.set()
+
+    fake_icon = _SlowIcon()
+    event_gen_calls: list[Any] = []
+    posted_msgs: list[tuple[int, int, int, int]] = []
+
+    class _FakeUser32:
+        def PostMessageW(self, hwnd: int, msg: int, wp: int, lp: int) -> int:
+            posted_msgs.append((hwnd, msg, wp, lp))
+            return 1
+
+    monkeypatch.setattr(ui_tray, "_tray_user32", lambda: _FakeUser32())
+    monkeypatch.setattr(ui_tray, "sys", SimpleNamespace(platform="win32"))
+
+    ui = SimpleNamespace(
+        icon=fake_icon,
+        _tray_async_shell=True,
+        _wake_hwnd=0x1234,
+        root=SimpleNamespace(event_generate=lambda *a, **kw: event_gen_calls.append(a)),
+        _commands=SimpleNamespace(put=lambda _c: None),
+    )
+    ctrl = ui_tray.TrayController(ui)
+    t0 = time.perf_counter()
+    for i in range(15):
+        ctrl._enqueue_shell_update(fake_icon, icon=f"img-{i}", title=f"t-{i}", update_menu=True)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.08, f"Enqueue blocked caller for {elapsed:.3f}s"
+
+    assert done.wait(timeout=2.0)
+    ctrl._stop_shell_worker()
+    # Latest title must win and redundant intermediates must be coalesced
+    title_calls = [v for k, v in calls if k == "title"]
+    assert title_calls[-1] == "t-14"
+    assert len(title_calls) < 15
+
+    # Cross-thread wake uses PostMessageW(hwnd, WM_APP_WAKE, 0, 0), NEVER event_generate
+    ui.popup = SimpleNamespace(_chrome=SimpleNamespace(hwnd=0x1234))
+    ctrl._wake_main_thread()
+    assert posted_msgs == [(0x1234, resize_coordinator.WM_APP_WAKE, 0, 0)]
+    assert event_gen_calls == []
+
+
+# ---------------------------------------------------------------------------
+# 6. ui_events 8-10ms frame budget + live-resize deferral + WM_APP+1 wake
+# ---------------------------------------------------------------------------
+
+
+def test_ui_events_frame_budget_and_live_resize_deferral(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduled: list[tuple[int, Any]] = []
+    handled_states: list[Any] = []
+
+    class _FakeRoot:
+        def after(self, ms: int, cb: Any) -> str:
+            scheduled.append((ms, cb))
+            return f"aid-{len(scheduled)}"
+
+        def after_cancel(self, _aid: str) -> None:
+            pass
+
+    app = SimpleNamespace(
+        root=_FakeRoot(),
+        _closing=False,
+        _events=ui_events.queue.Queue(),
+        _event_poll_after=None,
+        _settings_dialog=None,
+        _display_second=int(time.time()),
+        _state=MonitorViewState(provider="claude", status="ok"),
+        _display=None,
+        _multi_state=None,
+        _last_rendered_multi_sig=None,
+        _catalog_results=None,
+        _render_state=lambda st, **_kw: (time.sleep(0.012), handled_states.append(("state", st))),
+        _render_agents=lambda st: handled_states.append(("agent", st)),
+        _render_metered=lambda st: handled_states.append(("metered", st)),
+        _popup_overview_visible=lambda: False,
+    )
+    pump = ui_events.EventsController(app)
+
+    # Frame budget: after 12ms _render_state (> 9ms budget), agent & metered defer to next 16ms tick
+    monkeypatch.setattr(ui_events, "any_live_resizing", lambda: False)
+    app._events.put(("state", "snap-1"))
+    app._events.put(("agent", "agent-1"))
+    app._events.put(("metered", "metered-1"))
+    pump._process_events()
+    assert handled_states == [("state", "snap-1")]
+    assert pump._has_deferred_snapshots() is True
+    assert scheduled[-1][0] == 16
+
+    # Next tick finishes deferred agent + metered snapshots
+    pump._process_events()
+    assert ("agent", "agent-1") in handled_states
+    assert ("metered", "metered-1") in handled_states
+
+    # During live resize, non-urgent background snapshots remain deferred
+    handled_states.clear()
+    app._events.put(("state", "snap-2"))
+    app._events.put(("agent", "agent-2"))
+    app._events.put(("metered", "metered-2"))
+    monkeypatch.setattr(ui_events, "any_live_resizing", lambda: True)
+    pump._process_events()
+    assert handled_states == []
+    assert pump._has_deferred_snapshots() is True
+
+    # Once resize ends, queued snapshots drain cleanly
+    monkeypatch.setattr(ui_events, "any_live_resizing", lambda: False)
+    pump._process_events()
+    if pump._has_deferred_snapshots():
+        pump._process_events()
+    assert len(handled_states) == 3
+
+
+# ---------------------------------------------------------------------------
+# 7. probe_local_agents async placeholder, 60s cache, and destroy guard
+# ---------------------------------------------------------------------------
+
+
+def test_probe_local_agents_async_placeholder_cache_and_destroy_guard(
+    tmp_path: Path, tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from token_plan_monitor.ui_tk.ui import MonitorUI
+
+    gate = threading.Event()
+    probe_calls: list[int] = []
+
+    def _slow_probe(active_ids: Any, *, extra_detected_ids: Any = None) -> dict[str, AgentProbeStatus]:
+        probe_calls.append(1)
+        gate.wait(timeout=2.0)
+        return {
+            "claude_code": AgentProbeStatus(
+                detected=True,
+                badge="已安装",
+                detail="~/.claude detected",
+            )
+        }
+
+    monkeypatch.setattr(settings_agents_page, "probe_local_agents", _slow_probe)
+    monkeypatch.setattr("token_plan_monitor.ui_tk.ui.tk.Tk", lambda: tk_root)
+    monkeypatch.setattr(tk_root, "destroy", lambda: None)
+
+    class _MemKeyring:
+        def __init__(self) -> None:
+            self.v: dict[tuple[str, str], str] = {}
+
+        def get_password(self, s: str, u: str) -> str | None:
+            return self.v.get((s, u))
+
+        def set_password(self, s: str, u: str, val: str) -> None:
+            self.v[(s, u)] = val
+
+        def delete_password(self, s: str, u: str) -> None:
+            self.v.pop((s, u), None)
+
+    class _FakeMon:
+        def update_preferences(self, _s: Settings) -> None:
+            return None
+
+        def update_configuration(self, _s: Any, _c: Any, *, query: bool = False) -> tuple[int, int]:
+            return (1, 1)
+
+        def stop(self, timeout: float = 0.0) -> None:
+            return None
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_settings(Settings(provider="volcengine", region="cn-beijing"))
+    storage.save_credentials(Credentials("ak-b2", "sk-b2"), "volcengine")
+    app = MonitorUI(_FakeMon(), storage)
+    try:
+        t0 = time.perf_counter()
+        app.open_settings("agents")
+        elapsed = time.perf_counter() - t0
+        # Must return promptly with placeholders while slow probe is still blocked
+        assert elapsed < 0.8
+        dlg = app._settings_dialog
+        assert dlg is not None and dlg.window is not None
+
+        gate.set()
+        _pump(tk_root, 150)
+        assert len(probe_calls) == 1
+        assert dlg._agent_probe_cache.get("claude_code") is not None
+
+        # Close and reopen within 60s TTL -> hits cache (no extra probe)
+        dlg.close()
+        _pump(tk_root, 30)
+        app.open_settings("agents")
+        _pump(tk_root, 80)
+        assert len(probe_calls) == 1
+        assert app._settings_dialog is not None
+        app._settings_dialog.close()
+        _pump(tk_root, 30)
+
+        # Invalidate cache and destroy dialog mid-probe -> 0 TclError when background finishes
+        app._agent_probe_ttl_cache = None
+        gate.clear()
+        app.open_settings("agents")
+        assert app._settings_dialog is not None
+        app._settings_dialog.close()
+        gate.set()
+        _pump(tk_root, 120)
+    finally:
+        if getattr(app, "_settings_dialog", None) is not None:
+            app._settings_dialog.close()
+        app._closing = True
+
+
+# ---------------------------------------------------------------------------
+# 8. Cold CredentialVault async read with destroy/generation guard
+# ---------------------------------------------------------------------------
+
+
+def test_cold_vault_async_read_and_destroy_guard(tk_root: tk.Tk) -> None:
+    gate = threading.Event()
+    callbacks: list[Any] = []
+
+    class _SlowStorage:
+        def load_credentials(self, _provider: str, *, account_id: str | None = None) -> Credentials:
+            gate.wait(timeout=2.0)
+            return Credentials(access_key_id="AK-123", secret_access_key="SK-123")
+
+    top = tk.Toplevel(tk_root)
+    dialog = SimpleNamespace(window=top, storage=_SlowStorage(), _account_cred_gen=0)
+    t0 = time.perf_counter()
+    ready, _val, _err = settings_account_state.load_account_credentials_async(
+        dialog,
+        dialog.storage,
+        "claude",
+        "acc-1",
+        lambda val, err: callbacks.append((val.access_key_id if val else None, err)),
+    )
+    assert ready is False
+    assert (time.perf_counter() - t0) < 0.1
+    gate.set()
+    _pump(tk_root, 120)
+    assert callbacks == [("AK-123", None)]
+
+    # Destroy before vault returns -> callback suppressed, no TclError
+    callbacks.clear()
+    gate.clear()
+    top2 = tk.Toplevel(tk_root)
+    dialog2 = SimpleNamespace(window=top2, storage=_SlowStorage(), _account_cred_gen=0)
+    settings_account_state.load_account_credentials_async(
+        dialog2,
+        dialog2.storage,
+        "claude",
+        "acc-2",
+        lambda val, err: callbacks.append((val.token if val else None, err)),
+    )
+    top2.destroy()
+    gate.set()
+    _pump(tk_root, 120)
+    assert callbacks == []
+    top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 9. popup_agents S3: same-order skips pack_forget/HairlineSeam, after_idle,
+#    and defers when overview hidden or in_live_resize
+# ---------------------------------------------------------------------------
+
+
+def test_popup_agents_s3_same_order_skip_rebuild_and_defer(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("460x400+40+40")
+    body = tk_containers.ScrollableBody(top, colors)
+    body.pack(fill="both", expand=True)
+    agent_panel = ttk.Frame(body.content)
+    rows_frame = ttk.Frame(agent_panel)
+    rows_frame.pack(fill="both", expand=True)
+
+    now = datetime.now(UTC)
+    s1 = AgentSession(
+        agent_id="claude_code",
+        label="Claude Code",
+        phase="running",
+        source="session_log",
+        session_key="s1",
+        detail="Task Alpha",
+        started_at=now - timedelta(minutes=2),
+        updated_at=now,
+    )
+    s2 = AgentSession(
+        agent_id="codex",
+        label="Codex",
+        phase="waiting",
+        source="session_log",
+        session_key="s2",
+        detail="Task Beta",
+        started_at=now - timedelta(minutes=1),
+        updated_at=now,
+    )
+    snap1 = AgentActivitySnapshot(sessions=(s1, s2), observed_at=now)
+    app = SimpleNamespace(
+        popup=top,
+        popup_body=body,
+        agent_panel=agent_panel,
+        agent_rows_frame=rows_frame,
+        agent_status_pill=None,
+        agent_header_summary=None,
+        agent_preferences=AgentPreferences(enabled=True),
+        _agent_snapshot=snap1,
+        _active_view="overview",
+        colors=colors,
+        px=lambda n: n,
+        collapsed_agent_groups=set(),
+        _expanded_subagent_groups=set(),
+        _agent_groups_expanded_all=False,
+        _popup_dirty=False,
+    )
+
+    popup_agents.render_popup_agents(app)
+    _pump(tk_root, 30)
+    assert len(getattr(app, "_agent_group_widgets", {})) == 2
+
+    # Spy on pack_forget, HairlineSeam, and update_idletasks during same-order re-render
+    pack_forgets: list[Any] = []
+    seam_builds: list[int] = []
+    idletasks_calls: list[int] = []
+    orig_pack_forget = tk.Widget.pack_forget
+    orig_seam_init = popup_agents.HairlineSeam.__init__
+    orig_idletasks = body.update_idletasks
+
+    monkeypatch.setattr(
+        tk.Widget,
+        "pack_forget",
+        lambda self: (pack_forgets.append(self), orig_pack_forget(self))[1],
+    )
+    monkeypatch.setattr(
+        popup_agents.HairlineSeam,
+        "__init__",
+        lambda self, *a, **kw: (seam_builds.append(1), orig_seam_init(self, *a, **kw))[1],
+    )
+    monkeypatch.setattr(
+        body,
+        "update_idletasks",
+        lambda: (idletasks_calls.append(1), orig_idletasks())[1],
+    )
+
+    # Same group keys & order, invalidate sig to force render path
+    app._agents_render_sig = None
+    popup_agents.render_popup_agents(app)
+    assert pack_forgets == []
+    assert seam_builds == []
+    assert idletasks_calls == []
+    assert getattr(app, "_agent_scroll_sync_after", None) is not None
+    _pump(tk_root, 30)
+
+    # Inactive tab defers refresh
+    app._active_view = "token_stats"
+    app._agents_render_sig = None
+    app._popup_dirty = False
+    popup_agents.render_popup_agents(app)
+    assert app._popup_dirty is True
+    assert app._agents_render_sig is None
+
+    # Live resize defers refresh and registers Stage-B callback
+    app._active_view = "overview"
+    app._popup_dirty = False
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    coord.begin_resize(from_win32=True)
+    popup_agents.render_popup_agents(app)
+    assert app._popup_dirty is True
+    assert "popup_agents_render" in coord._stage_b
+    coord.end_resize()
+    _pump(tk_root, 30)
+    top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 10. DesktopWidget pure move / _on_size short-circuit + QuotaCard fixed
+#     16ms throttle and Bento slot background=c["card"] 9-slice fast path
+# ---------------------------------------------------------------------------
+
+
+def test_desktop_widget_move_and_quota_card_throttle_and_bento_9slice(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("320x220+80+80")
+    _pump(tk_root, 20)
+
+    # QuotaCard fixed 16ms throttle does NOT cancel/starve pending handle
+    card = quota_card.QuotaCard(top, colors, "Segoe UI")
+    card.pack(fill="both", expand=True)
+    _pump(tk_root, 20)
+    cancel_calls: list[str] = []
+    orig_cancel = card.after_cancel
+    monkeypatch.setattr(card, "after_cancel", lambda aid: (cancel_calls.append(aid), orig_cancel(aid))[1])
+    card._configure_after = None
+    card._schedule_configure_draw(None)
+    first_id = card._configure_after
+    assert first_id is not None
+    for _ in range(10):
+        card._schedule_configure_draw(None)
+    assert card._configure_after == first_id
+    assert cancel_calls == []
+
+    # Bento slot uses background=c["card"] matching panel fill (9-slice fast path)
+    draw_kwargs: list[dict[str, Any]] = []
+    orig_pill = quota_card.pill_photo
+
+    def _spy_pill(*args: Any, **kwargs: Any) -> Any:
+        draw_kwargs.append(dict(kwargs))
+        return orig_pill(*args, **kwargs)
+
+    monkeypatch.setattr(quota_card, "pill_photo", _spy_pill)
+    card._draw_bento_slot(10, 10, 150, 70, active=False)
+    assert any(k.get("background") == colors["card"] for k in draw_kwargs)
+
+    # Also verify Stage-A Bento slot uses lightweight vector rectangle (0 PIL pill_photo)
+    draw_kwargs.clear()
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    coord.begin_resize(from_win32=True)
+    card._draw_bento_slot(10, 10, 150, 70, active=False)
+    assert draw_kwargs == []
+    coord.end_resize()
+
+    # DesktopWidget._on_size short-circuits when (w, h) unchanged (same DPI) & skips region on Win11
+    region_scheduled: list[int] = []
+    dw = desktop_widget.DesktopWidget.__new__(desktop_widget.DesktopWidget)
+    dw.window = top
+    dw._size = (320, 220)
+    dw._dpi_scale = 1.0
+    dw._use_dwm_round = True
+    dw._sync_dpi_scale = lambda: False  # type: ignore[method-assign]
+    dw._schedule_size_region = lambda: region_scheduled.append(1)  # type: ignore[method-assign]
+    dw.card = SimpleNamespace(configure=lambda **_kw: (_ for _ in ()).throw(AssertionError("should short-circuit")))
+    dw._on_size(SimpleNamespace(widget=top, width=320, height=220))
+    assert region_scheduled == []
+
+    # Pure move uses SetWindowPos(SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)
+    swp_calls: list[tuple[Any, ...]] = []
+
+    class _FakeU32:
+        def SetWindowPos(self, *args: Any) -> int:
+            swp_calls.append(args)
+            return 1
+
+    monkeypatch.setattr(desktop_widget_input, "load_win32_dll", lambda _n: _FakeU32())
+    monkeypatch.setattr(desktop_widget_input, "native_handle", lambda _w: 0x999)
+    monkeypatch.setattr(desktop_widget_input, "sys", SimpleNamespace(platform="win32"))
+    desktop_widget_input._apply_move_pos(SimpleNamespace(window=top), 150, 200)
+    assert swp_calls and swp_calls[0][0] == 0x999 and swp_calls[0][6] == desktop_widget_input._SWP_MOVE_FLAGS
+    top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 11. LiveTokenSparkline caches role_font & two-stage resize
+# ---------------------------------------------------------------------------
+
+
+def test_token_stats_sparkline_caches_role_font_and_two_stage(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("500x160+40+40")
+    spark = token_stats_sparkline.LiveTokenSparkline(top, colors, "Segoe UI", height=110)
+    spark.pack(fill="both", expand=True)
+    spark.set_snapshot(_sample_sparkline_snapshot())
+    _pump(tk_root, 30)
+
+    font_inits = 0
+    orig_font = tkfont.Font.__init__
+    monkeypatch.setattr(
+        tkfont.Font,
+        "__init__",
+        lambda self, *a, **kw: (globals(), orig_font(self, *a, **kw))[1],
+    )
+
+    def _count_font(self: tkfont.Font, *a: Any, **kw: Any) -> None:
+        nonlocal font_inits
+        font_inits += 1
+        orig_font(self, *a, **kw)
+
+    monkeypatch.setattr(tkfont.Font, "__init__", _count_font)
+    for _ in range(10):
+        spark._draw()
+    assert font_inits == 0
+
+    rebuilds = 0
+    orig_rebuild = spark._rebuild_and_draw
+    monkeypatch.setattr(
+        spark,
+        "_rebuild_and_draw",
+        lambda *, animate: (rebuilds.__class__, orig_rebuild(animate=animate))[1],
+    )
+
+    def _spy_rebuild(*, animate: bool) -> None:
+        nonlocal rebuilds
+        rebuilds += 1
+        orig_rebuild(animate=animate)
+
+    monkeypatch.setattr(spark, "_rebuild_and_draw", _spy_rebuild)
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    coord.begin_resize(from_win32=True)
+    for w in range(480, 620, 10):
+        spark._on_configure(SimpleNamespace(width=w, height=110))  # type: ignore[arg-type]
+    assert rebuilds == 0
+    coord.end_resize()
+    assert rebuilds == 1
+    top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 12. S2(a): ui_lifecycle.sync_token_views tick=True reuses precomputed
+#     within same-day/decay window, recomputes on cross-day & decay boundaries
+# ---------------------------------------------------------------------------
+
+
+def test_ui_lifecycle_s2a_tick_reuses_precomputed_and_decay_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 6, 15, 14, 0, 0, tzinfo=UTC)
+    summary = TokenIslandSummary(
+        today_total=5000,
+        session_total=2000,
+        live_tokens_per_min=120,
+        recent_delta=300,
+        active_model="claude-sonnet-4-6",
+        active_model_short="Sonnet 4.6",
+        cache_hit_ratio=0.5,
+        is_live=True,
+        has_data=True,
+    )
+    state = MeteredViewState(island_summary=summary, updated_at=now - timedelta(seconds=5))
+
+    build_calls: list[datetime | None] = []
+    monkeypatch.setattr(
+        ui_lifecycle,
+        "build_token_island_summary",
+        lambda st, **kw: (
+            build_calls.append(kw.get("now")),
+            build_token_island_summary(st, **kw),
+        )[1],
+    )
+
+    received: list[Any] = []
+    app = SimpleNamespace(
+        token_stats_view=None,
+        agent_island=SimpleNamespace(
+            _visible=True,
+            update_token_summary=lambda s: received.append(s),
+            needs_token_clock_tick=lambda _now=None: True,
+        ),
+        agent_preferences=AgentPreferences(enabled=True, show_floating_island=True),
+        _metered_state=state,
+        runtime=SimpleNamespace(session_started_at=now - timedelta(hours=1)),
+    )
+
+    # Within 15s decay window and same day -> reuses precomputed (0 rebuilds)
+    ui_lifecycle.sync_token_views(app, now=now, tick=True)
+    assert build_calls == []
+    assert received[-1] is summary
+
+    # Past 15s recent_delta decay boundary -> recomputes
+    ui_lifecycle.sync_token_views(app, now=now + timedelta(seconds=20), tick=True)
+    assert len(build_calls) == 1
+
+    # Zero recent_delta but live_tokens_per_min > 0: stays cached at +30s, recomputes past +60s
+    summary_lpm = TokenIslandSummary(
+        today_total=5000,
+        session_total=2000,
+        live_tokens_per_min=80,
+        recent_delta=0,
+        active_model="claude-sonnet-4-6",
+        active_model_short="Sonnet 4.6",
+        cache_hit_ratio=0.5,
+        is_live=True,
+        has_data=True,
+    )
+    app._metered_state = MeteredViewState(island_summary=summary_lpm, updated_at=now)
+    build_calls.clear()
+    ui_lifecycle.sync_token_views(app, now=now + timedelta(seconds=30), tick=True)
+    assert build_calls == []
+    ui_lifecycle.sync_token_views(app, now=now + timedelta(seconds=65), tick=True)
+    assert len(build_calls) == 1
+
+    # Idle summary: stays cached same day, recomputes on cross-day rollover
+    summary_idle = TokenIslandSummary(
+        today_total=5000,
+        session_total=2000,
+        live_tokens_per_min=0,
+        recent_delta=0,
+        active_model="claude-sonnet-4-6",
+        active_model_short="Sonnet 4.6",
+        cache_hit_ratio=0.5,
+        is_live=False,
+        has_data=True,
+    )
+    app._metered_state = MeteredViewState(island_summary=summary_idle, updated_at=now)
+    build_calls.clear()
+    ui_lifecycle.sync_token_views(app, now=now + timedelta(minutes=30), tick=True)
+    assert build_calls == []
+    ui_lifecycle.sync_token_views(app, now=now + timedelta(days=1), tick=True)
+    assert len(build_calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# 13. aa_text Stage-A skips cache pollution + T-06 popup width lock + T-04
+#     AgentIsland row photo cache & direct DWM border update + ui_theme 30s poll
+# ---------------------------------------------------------------------------
+
+
+def test_aa_text_stage_a_cache_guard_t06_width_lock_and_t04_helpers(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("420x200+40+40")
+    canvas = tk.Canvas(top, width=200, height=40, bg=colors["card"])
+    canvas.pack()
+    _pump(tk_root, 20)
+
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    coord.begin_resize(from_win32=True)
+    aa_text._AA_PHOTO_CACHE.clear()
+    refs: list[Any] = []
+    aa_text.draw_canvas_text(
+        canvas,
+        refs,
+        4,
+        12,
+        text="Transient Resizing String…",
+        font=("Segoe UI", 10),
+        fill=colors["text"],
+    )
+    assert sum(len(c) for c in aa_text._AA_PHOTO_CACHE.values()) == 0
+    coord.end_resize()
+
+    # T-04: cached_row_card_photo hits cache on repeated identical requests
+    fake_win = SimpleNamespace(colors=colors, scale=1.0, canvas=canvas)
+    p1 = agent_island_tokens.cached_row_card_photo(
+        fake_win, 220, 44, radius=8, fill=colors["card"], outline=colors["border"], background=colors["surface"]
+    )
+    p2 = agent_island_tokens.cached_row_card_photo(
+        fake_win, 220, 44, radius=8, fill=colors["card"], outline=colors["border"], background=colors["surface"]
+    )
+    assert p1 is p2
+
+    # T-04: _set_dwm_border_color_fast calls DwmSetWindowAttribute directly
+    dwm_calls: list[tuple[Any, ...]] = []
+
+    class _FakeDwm:
+        def DwmSetWindowAttribute(self, *args: Any) -> int:
+            dwm_calls.append(args)
+            return 0
+
+    monkeypatch.setattr(agent_island_renderer, "load_win32_dll", lambda _n: _FakeDwm())
+    monkeypatch.setattr(agent_island_renderer, "native_handle", lambda _w: 0x777)
+    agent_island_renderer._set_dwm_border_color_fast(top, "#4F46E5")
+    assert dwm_calls and dwm_calls[0][1] == 34
+
+    # T-06: user-locked width prevents tab switch from shrinking window back
+    popup_win = tk.Toplevel(tk_root)
+    popup_win.geometry("680x520+40+40")
+    _pump(tk_root, 20)
+    geoms: list[str] = []
+    orig_geom = popup_win.geometry
+    monkeypatch.setattr(popup_win, "geometry", lambda s=None: (geoms.append(s), orig_geom(s))[1] if s else orig_geom())
+
+    fake_ui = SimpleNamespace(
+        popup=popup_win,
+        _active_view="overview",
+        _overview_saved_size=(460, 520),
+        _auto_expanded_size=None,
+        _user_locked_width=680,
+        _popup_positioned=True,
+        popup_geometry=SimpleNamespace(
+            initialized=True,
+            suspend_save=False,
+            pixel_size=(680, 520),
+            set_minimum=lambda _m: None,
+        ),
+    )
+    pc = ui_popup.PopupController(fake_ui)
+    pc._apply_view_size("overview")
+    # Must NOT shrink below user-locked width 680
+    assert geoms == []
+
+    # ThemeController fallback poll is 30_000ms (event-driven via WM_SETTINGCHANGE)
+    assert ui_theme._THEME_FALLBACK_POLL_MS == 30_000
+    popup_win.destroy()
+    top.destroy()

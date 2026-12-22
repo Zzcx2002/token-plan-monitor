@@ -81,6 +81,66 @@ class MeteredSettingsPanel:
         cache[key] = val
         return val
 
+    def _load_metered_secret_async(
+        self,
+        account_id: str,
+        field: str,
+        on_loaded: Callable[[str | None], None],
+        *,
+        fast_wait_s: float = 0.004,
+    ) -> tuple[bool, str | None]:
+        cache = self._secret_cache()
+        key = (account_id, field)
+        if key in cache:
+            return True, cache[key]
+        gen = int(getattr(self, "_metered_secret_gen", 0)) + 1
+        self._metered_secret_gen = gen
+        done = threading.Event()
+        result_q: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+
+        def _worker() -> None:
+            try:
+                val = self.app.storage.load_metered_secret(account_id, field)
+            except Exception:
+                val = None
+            result_q.put(val)
+            done.set()
+
+        threading.Thread(target=_worker, name="metered-secret-load", daemon=True).start()
+        if fast_wait_s > 0 and done.wait(timeout=fast_wait_s):
+            try:
+                val = result_q.get_nowait()
+                cache[key] = val
+                return True, val
+            except queue.Empty:
+                pass
+        win = self.dialog.window
+        if win is not None and hasattr(win, "after"):
+            def _poll() -> None:
+                if getattr(self, "_metered_secret_gen", 0) != gen:
+                    return
+                try:
+                    if not win.winfo_exists() or not self.page_frame.winfo_exists():
+                        return
+                except tk.TclError:
+                    return
+                try:
+                    val = result_q.get_nowait()
+                except queue.Empty:
+                    try:
+                        win.after(25, _poll)
+                    except tk.TclError:
+                        pass
+                    return
+                cache[key] = val
+                on_loaded(val)
+
+            try:
+                win.after(25, _poll)
+            except tk.TclError:
+                pass
+        return False, None
+
     def _invalidate_metered_secret_cache(self, account_id: str | None = None) -> None:
         owner = self.dialog if self.dialog is not None else self
         cache = getattr(owner, "_metered_secret_cache", None)

@@ -2,12 +2,19 @@
 from __future__ import annotations
 
 import inspect
+import sys
+import time
 import tkinter as tk
+from contextlib import suppress
 from dataclasses import replace
 from typing import Any
 
 from ..agent.presentation import agent_chips
-from .win32_display import dpi_scale
+from .resize_coordinator import get_resize_coordinator
+from .win32_display import dpi_scale, load_win32_dll, native_handle
+
+_SWP_MOVE_FLAGS = 0x0001 | 0x0004 | 0x0010  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+_MOTION_BATCH_MS = 16
 
 
 def apply_widget_agent_activity(widget: Any, snapshot: Any, *, show_on_card: bool) -> None:
@@ -188,9 +195,66 @@ def handle_widget_press(widget: Any, event: tk.Event) -> None:
         widget._resize_press = (
             edge, event.x_root, event.y_root, x, y, w, h, scale, work_area,
         )
+        coord = get_resize_coordinator(widget.window)
+        if coord is not None:
+            coord.begin_resize(from_win32=False)
         return
     widget._press = (event.x_root, event.y_root, widget.window.winfo_x(), widget.window.winfo_y())
     widget._dragged = False
+
+
+def _cancel_motion_batch(widget: Any) -> None:
+    token = getattr(widget, "_motion_batch_after", None)
+    if token is not None:
+        with suppress(tk.TclError, AttributeError):
+            widget.window.after_cancel(token)
+        widget._motion_batch_after = None
+
+
+def _apply_move_pos(widget: Any, nx: int, ny: int) -> None:
+    if sys.platform == "win32" and isinstance(widget.window, tk.Misc):
+        user32 = load_win32_dll("user32")
+        if user32 is not None:
+            try:
+                hwnd = native_handle(widget.window)
+                if hwnd and user32.SetWindowPos(hwnd, None, int(nx), int(ny), 0, 0, _SWP_MOVE_FLAGS):
+                    return
+            except (AttributeError, OSError, tk.TclError):
+                pass
+    widget.window.geometry(f"+{nx}+{ny}")
+
+
+def _commit_pending_motion(widget: Any) -> None:
+    widget._motion_batch_after = None
+    widget._last_motion_commit_ts = time.monotonic()
+    pending_resize = getattr(widget, "_pending_resize_geom", None)
+    if pending_resize is not None:
+        widget._pending_resize_geom = None
+        nw, nh, nx, ny = pending_resize
+        widget.window.geometry(f"{nw}x{nh}+{nx}+{ny}")
+        return
+    pending_move = getattr(widget, "_pending_move_pos", None)
+    if pending_move is not None:
+        widget._pending_move_pos = None
+        _apply_move_pos(widget, pending_move[0], pending_move[1])
+
+
+def _schedule_motion_commit(widget: Any) -> None:
+    now = time.monotonic()
+    last_ts = float(getattr(widget, "_last_motion_commit_ts", 0.0) or 0.0)
+    if (now - last_ts) >= (_MOTION_BATCH_MS / 1000.0):
+        _cancel_motion_batch(widget)
+        _commit_pending_motion(widget)
+        return
+    if getattr(widget, "_motion_batch_after", None) is None:
+        after_fn = getattr(widget.window, "after", None)
+        if callable(after_fn):
+            try:
+                widget._motion_batch_after = after_fn(_MOTION_BATCH_MS, lambda: _commit_pending_motion(widget))
+                return
+            except tk.TclError:
+                pass
+        _commit_pending_motion(widget)
 
 
 def handle_widget_drag(widget: Any, event: tk.Event) -> None:
@@ -235,7 +299,9 @@ def handle_widget_drag(widget: Any, event: tk.Event) -> None:
         ny = y + h - nh if "n" in edge else y
         max_x, max_y = max(left, right - nw), max(top, bottom - nh)
         nx, ny = min(max(nx, left), max_x), min(max(ny, top), max_y)
-        widget.window.geometry(f"{nw}x{nh}+{nx}+{ny}")
+        widget._pending_resize_geom = (nw, nh, nx, ny)
+        widget._pending_move_pos = None
+        _schedule_motion_commit(widget)
         return
     if widget._press is None:
         return
@@ -244,7 +310,9 @@ def handle_widget_drag(widget: Any, event: tk.Event) -> None:
     if not widget._dragged and max(abs(dx), abs(dy)) < widget.DRAG_THRESHOLD:
         return
     widget._dragged = True
-    widget.window.geometry(f"+{window_x + dx}+{window_y + dy}")
+    widget._pending_move_pos = (window_x + dx, window_y + dy)
+    widget._pending_resize_geom = None
+    _schedule_motion_commit(widget)
 
 
 def handle_widget_release(widget: Any, event: tk.Event) -> None:
@@ -285,15 +353,32 @@ def handle_widget_release(widget: Any, event: tk.Event) -> None:
             widget.on_cycle_plan(nav)
         return
     if widget._resize_press is not None:
+        _cancel_motion_batch(widget)
+        if getattr(widget, "_pending_resize_geom", None) is not None:
+            _commit_pending_motion(widget)
         widget._resize_press = None
-        widget.geometry.flush()
+        coord = get_resize_coordinator(widget.window, create=False)
+        if coord is not None:
+            coord.end_resize()
+        try:
+            widget.geometry.flush(async_write=True)
+        except TypeError:
+            widget.geometry.flush()
         sync_region = getattr(widget, "_sync_rounded_region", None)
         if callable(sync_region):
             sync_region(widget.window.winfo_width(), widget.window.winfo_height(), redraw=True, defer=False)
-        widget._save_preferences(replace(widget._preferences, x=widget.window.winfo_x(), y=widget.window.winfo_y()))
+        save_async = getattr(widget, "_save_preferences_async", None)
+        next_prefs = replace(widget._preferences, x=widget.window.winfo_x(), y=widget.window.winfo_y())
+        if callable(save_async):
+            save_async(next_prefs)
+        else:
+            widget._save_preferences(next_prefs)
         return
     if widget._press is None:
         return
+    _cancel_motion_batch(widget)
+    if getattr(widget, "_pending_move_pos", None) is not None:
+        _commit_pending_motion(widget)
     dragged = widget._dragged
     row_press = getattr(widget, "_plan_row_press", None)
     m_row_press = getattr(widget, "_metered_row_press", None)
@@ -305,7 +390,12 @@ def handle_widget_release(widget: Any, event: tk.Event) -> None:
         cur_x, cur_y = widget.window.winfo_x(), widget.window.winfo_y()
         x, y = widget._clamp_position(cur_x, cur_y, widget.window.winfo_width(), widget.window.winfo_height())
         widget._glide_to(cur_x, cur_y, x, y)
-        widget._save_preferences(replace(widget._preferences, x=x, y=y))
+        save_async = getattr(widget, "_save_preferences_async", None)
+        next_prefs = replace(widget._preferences, x=x, y=y)
+        if callable(save_async):
+            save_async(next_prefs)
+        else:
+            widget._save_preferences(next_prefs)
     elif (
         row_press is not None
         and getattr(event, "widget", None) is widget.card

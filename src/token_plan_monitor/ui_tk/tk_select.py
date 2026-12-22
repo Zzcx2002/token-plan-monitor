@@ -12,6 +12,7 @@ from PIL import ImageTk
 
 from . import motion as motion_tk
 from .brand_icons import cached_brand_photo, is_dark_colors
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import chevron_image, to_photo
 from .tk_select_popover import _SelectPopover
 from .tk_surfaces import fit_text, mix_color, rounded_photo
@@ -98,6 +99,8 @@ class FluentSelect(tk.Canvas):
         self._icon_item: int | None = None
         self._text_item: int | None = None
         self._chev_item: int | None = None
+        self._cfg_after: str | None = None
+        self._stage_a_vector = False
 
         req_w = self._compute_req_width()
         req_h = max(20, round(self._logical_height * self.scale))
@@ -459,6 +462,10 @@ class FluentSelect(tk.Canvas):
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
+            if self._cfg_after is not None:
+                with suppress(tk.TclError):
+                    self.after_cancel(self._cfg_after)
+                self._cfg_after = None
             if self._popover is not None:
                 self._popover.close(animate=False, restore_focus=False)
             self._chev_anim.stop()
@@ -480,6 +487,28 @@ class FluentSelect(tk.Canvas):
         h = max(1, int(getattr(event, "height", 1)))
         if w != self._cur_w or h != self._cur_h:
             self._cur_w, self._cur_h = w, h
+            if is_live_resizing(self):
+                if (coord := get_resize_coordinator(self, create=False)) is not None:
+                    coord.schedule_stage_b(("fselect", id(self)), self._stage_b_draw)
+            if self._cfg_after is None:
+                try:
+                    self._cfg_after = self.after(16, self._flush_configure)
+                except tk.TclError:
+                    self._draw()
+
+    def _flush_configure(self) -> None:
+        self._cfg_after = None
+        if self.winfo_exists():
+            self._draw()
+
+    def _stage_b_draw(self) -> None:
+        if self._cfg_after is not None:
+            with suppress(tk.TclError):
+                self.after_cancel(self._cfg_after)
+            self._cfg_after = None
+        if self.winfo_exists():
+            self._stage_a_vector = False
+            self._bg_item = self._icon_item = self._text_item = self._chev_item = None
             self._draw()
 
     def _on_enter(self, _event: tk.Event) -> None:
@@ -563,6 +592,16 @@ class FluentSelect(tk.Canvas):
             text_col = c["text"]
             chev_col = c["text"] if (self.is_open or self._hover_level > 0.2) else c["muted"]
 
+        if is_live_resizing(self):
+            self._stage_a_vector = True
+            self._bg_item = self._icon_item = self._text_item = self._chev_item = None
+            self.delete("all")
+            self.create_rectangle(0, 0, max(1, w - 1), max(1, h - 1), fill=fill, outline=outline)
+            self.create_text(round(10 * s), h / 2.0, text=self.get(), font=self._font, fill=text_col, anchor="w")
+            return
+        if getattr(self, "_stage_a_vector", False):
+            self._stage_a_vector = False
+            self._bg_item = self._icon_item = self._text_item = self._chev_item = None
         bg_key = (w, h, radius, fill, outline, bg)
         bg_photo = self._bg_cache.get(bg_key)
         if bg_photo is None:

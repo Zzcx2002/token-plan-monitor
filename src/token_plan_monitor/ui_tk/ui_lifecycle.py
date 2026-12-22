@@ -376,7 +376,43 @@ def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = Fals
             return
         app._island_tokens_dirty = False
         precomputed = getattr(app._metered_state, "island_summary", None)
-        if not tick and precomputed is not None:
+        need_recalc = precomputed is None
+        if not need_recalc and tick and precomputed is not None:
+            from datetime import UTC as _UTC
+
+            cur_now = now or datetime.now(_UTC)
+            cur_date = cur_now.astimezone().date()
+            seen = getattr(app, "_island_precomputed_seen", None)
+            if not isinstance(seen, tuple) or len(seen) != 2 or seen[0] != id(precomputed):
+                ref_ts = getattr(app._metered_state, "updated_at", None) or cur_now
+                app._island_precomputed_seen = (id(precomputed), ref_ts)
+                app._island_decay_recalc_at = ref_ts
+                app._island_summary_date = ref_ts.astimezone().date()
+            prev_date = getattr(app, "_island_summary_date", None)
+            if prev_date is not None and prev_date != cur_date:
+                need_recalc = True
+                app._island_summary_date = cur_date
+                app._island_decay_recalc_at = cur_now
+            else:
+                cur_summary = getattr(island, "_token_summary", None) or precomputed
+                last_ref = getattr(app, "_island_decay_recalc_at", None) or app._island_precomputed_seen[1]
+                elapsed_s = (cur_now - last_ref).total_seconds()
+                boundary_s = (
+                    15.0 if getattr(cur_summary, "recent_delta", 0) > 0
+                    else (60.0 if getattr(cur_summary, "live_tokens_per_min", 0) > 0 else (120.0 if getattr(cur_summary, "is_live", False) else None))
+                )
+                if boundary_s is not None and elapsed_s >= boundary_s:
+                    need_recalc = True
+                    app._island_decay_recalc_at = cur_now
+        elif not tick and precomputed is not None:
+            from datetime import UTC as _UTC
+
+            cur_now = now or datetime.now(_UTC)
+            ref_ts = getattr(app._metered_state, "updated_at", None) or cur_now
+            app._island_precomputed_seen = (id(precomputed), ref_ts)
+            app._island_decay_recalc_at = ref_ts
+            app._island_summary_date = ref_ts.astimezone().date()
+        if not need_recalc and precomputed is not None:
             summary = precomputed
         else:
             sess_at = getattr(getattr(app, "runtime", None), "session_started_at", None)
@@ -491,6 +527,8 @@ def dispatch_ui_command(app: Any, command: str, payload: Any) -> None:
         app.lifecycle_ctrl._toggle_agent_island()
     elif command == "display_change":
         app.theme_ctrl._reclamp_visible_windows()
+    elif command == "theme_change":
+        app.theme_ctrl._on_system_theme_change()
     elif command == "notify":
         if app.icon is not None and getattr(app, "_tray_ready", True):
             app.tray_ctrl._flush_pending_alerts()

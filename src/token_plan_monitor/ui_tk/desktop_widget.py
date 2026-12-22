@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import logging
+import threading
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -58,6 +59,7 @@ from .win32_effects import (
     apply_window_effects,
     hide_from_taskbar,
     install_window_effects,
+    is_win11,
     set_rounded_region,
     sync_rounded_region_deferred,
 )
@@ -429,6 +431,28 @@ class DesktopWidget:
             logger.warning("Could not save desktop widget preferences: %s", exc.message)
         self.on_preferences_changed()
 
+    def _save_preferences_async(self, preferences: WidgetPreferences) -> None:
+        self._preferences = preferences
+        lock = getattr(self, "_prefs_save_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._prefs_save_lock = lock
+        self._prefs_save_latest = preferences
+
+        def _worker() -> None:
+            with lock:
+                latest = getattr(self, "_prefs_save_latest", None)
+                if latest is None:
+                    return
+                self._prefs_save_latest = None
+                try:
+                    self.storage.save_widget_preferences(latest)
+                except CacheError as exc:
+                    logger.warning("Could not save desktop widget preferences: %s", exc.message)
+
+        threading.Thread(target=_worker, name="widget-prefs-writer", daemon=True).start()
+        self.on_preferences_changed()
+
     def _on_enter(self, event: tk.Event) -> None:
         handle_widget_enter(self, floating_menu_cls=FloatingMenu)
 
@@ -505,10 +529,14 @@ class DesktopWidget:
         # Mapping can deliver a 1×1 placeholder event before the restored size.
         if event.widget != self.window or min(event.width, event.height) <= 1:
             return
-        self._size = (event.width, event.height)
         if self._sync_dpi_scale():
             return
-        self._schedule_size_region(event.width, event.height)
+        new_size = (event.width, event.height)
+        if new_size == self._size:
+            return
+        self._size = new_size
+        if not is_win11():
+            self._schedule_size_region(event.width, event.height)
 
     def _edge(self, event: tk.Event) -> str:
         width, height = self.window.winfo_width(), self.window.winfo_height()

@@ -1,7 +1,9 @@
 """Decomposed Canvas renderers for collapsed and expanded AgentIslandWindow."""
 from __future__ import annotations
 
+import ctypes
 import tkinter as tk
+from contextlib import suppress
 from datetime import datetime
 from math import pi, sin
 from typing import Any
@@ -43,8 +45,8 @@ from .agent_island_tokens import (
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import dot_image, ring_halo_image, snap_indicator_image, subagent_branch_image, wave_bar_image
 from .tk_surfaces import mix_color
-from .win32_display import window_work_area
-from .win32_effects import DWMWCP_ROUND, apply_window_effects, is_win11
+from .win32_display import load_win32_dll, native_handle, window_work_area
+from .win32_effects import _colorref_from_hex, is_win11
 
 ISLAND_MAX_ROWS = 6
 ISLAND_COMPACT_MIN_W = 168
@@ -113,6 +115,22 @@ def _draw_snap_indicator(win: Any, w: int) -> None:
         win.canvas.create_line(x1, y, x1 + bar_w, y, fill=bar_color, width=bar_h, capstyle="round")
 
 
+def _set_dwm_border_color_fast(window: Any, border: str) -> None:
+    """Update Win11 DWM border color directly without calling update_idletasks()."""
+    window._dwm_border_color = border
+    border_ref = _colorref_from_hex(border)
+    if border_ref is None:
+        return
+    dwm = load_win32_dll("dwmapi")
+    if dwm is None:
+        return
+    with suppress(AttributeError, OSError, tk.TclError):
+        hwnd = native_handle(window)
+        if hwnd:
+            bval = ctypes.c_uint32(border_ref)
+            dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 34, ctypes.byref(bval), ctypes.sizeof(bval))
+
+
 def _reset_canvas_frame(win: Any, w: int, h: int, radius: int, surface: str, border: str) -> None:
     _ = radius
     win.canvas.configure(width=w, height=h, background=surface)
@@ -132,9 +150,7 @@ def _reset_canvas_frame(win: Any, w: int, h: int, radius: int, surface: str, bor
             and getattr(win, "_visible", False)
             and getattr(win.window, "_dwm_border_color", None) != border
         ):
-            apply_window_effects(
-                win.window, surface, glass=False, corner_preference=DWMWCP_ROUND, border_color=border
-            )
+            _set_dwm_border_color_fast(win.window, border)
     else:
         win.canvas.create_rectangle(0, 0, max(1, w - 1), max(1, h - 1), outline=border, width=1)
     _draw_snap_indicator(win, w)
@@ -250,7 +266,14 @@ def draw_collapsed_island(win: Any) -> None:
     branch_sz = max(9, round(10 * s))
     elapsed_w = (measure_canvas_text(win.canvas, info.elapsed, num_font) + 10 * s) if info.elapsed else 0.0
     pill_w = max(round(28 * s), round(measure_canvas_text(win.canvas, sub_tag, win._badge_font) + branch_sz + 14 * s)) if sub_tag else 0
-    target_w, target_h = measure_collapsed_size(win, info)
+    morph_running = bool(getattr(getattr(win, "_morph_anim", None), "is_running", False))
+    cache_key = (id(win._last_snapshot), win._show_idle, id(getattr(win, "_token_summary", None)), round(s, 3))
+    cached = getattr(win, "_morph_collapsed_cache", None) if morph_running else None
+    if cached is not None and cached[0] == cache_key:
+        target_w, target_h = cached[1]
+    else:
+        target_w, target_h = measure_collapsed_size(win, info)
+        win._morph_collapsed_cache = (cache_key, (target_w, target_h)) if morph_running else None
     win._last_compact_size = (target_w, target_h)
     w, h, radius = win._interpolate_morph(target_w, target_h, round(ISLAND_COMPACT_RADIUS * s))
     ox = (w - target_w) / 2.0
@@ -451,16 +474,28 @@ def draw_expanded_island(win: Any) -> None:
     win._token_row_hover_photos = []
     win._footer_pill_photos = []
     win._hover_pill_photo = None
-    groups = group_agent_sessions(win._last_snapshot, include_idle=win._show_idle)
-    if not groups:
-        win._expanded = False
-        win._morph_from_size = win._morph_target_size = None
-        win._anchor_cx = win._anchor_top = None
-        win._redraw_collapsed()
-        return
-    rows, overflow = plan_island_rows(groups, dynamic_island_max_rows(win))
-    info = island_headline_info(win._last_snapshot, include_idle=win._show_idle)
-    target_w, target_h, row_heights = measure_expanded_size(win, rows, overflow)
+    morph_running = bool(getattr(getattr(win, "_morph_anim", None), "is_running", False))
+    cache_key = (id(win._last_snapshot), win._show_idle, id(getattr(win, "_token_summary", None)), round(s, 3))
+    cached = getattr(win, "_morph_expanded_cache", None) if morph_running else None
+    if cached is not None and cached[0] == cache_key:
+        rows, overflow, info, target_w, target_h, row_heights = cached[1]
+    else:
+        groups = group_agent_sessions(win._last_snapshot, include_idle=win._show_idle)
+        if not groups:
+            win._expanded = False
+            win._morph_from_size = win._morph_target_size = None
+            win._morph_expanded_cache = None
+            win._anchor_cx = win._anchor_top = None
+            win._redraw_collapsed()
+            return
+        rows, overflow = plan_island_rows(groups, dynamic_island_max_rows(win))
+        info = island_headline_info(win._last_snapshot, include_idle=win._show_idle)
+        target_w, target_h, row_heights = measure_expanded_size(win, rows, overflow)
+        win._morph_expanded_cache = (
+            (cache_key, (rows, overflow, info, target_w, target_h, row_heights))
+            if morph_running
+            else None
+        )
     pad_x, header_h, top_gap = 12 * s, round(ISLAND_COMPACT_H * s), round(6 * s)
     overflow_h, footer_h = (round(22 * s) if overflow > 0 else 0), round(28 * s)
 

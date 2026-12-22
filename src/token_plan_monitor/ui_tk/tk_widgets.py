@@ -11,6 +11,7 @@ from PIL import ImageTk
 from ..core.appearance import DARK, LIGHT, installed_numeric_font
 from . import motion as motion_tk
 from .aa_text import clear_aa_text_meta, draw_canvas_text, measure_canvas_text, update_canvas_text
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import dot_image, phase_icon_image
 from .tk_surfaces import (
     cached_font_families,
@@ -38,31 +39,14 @@ class QuotaRing(tk.Canvas):
         colors: Mapping[str, str] | None = None,
     ):
         super().__init__(
-            master,
-            width=diameter,
-            height=diameter,
-            background=background,
-            borderwidth=0,
-            highlightthickness=0,
+            master, width=diameter, height=diameter, background=background, borderwidth=0, highlightthickness=0,
         )
-        self.diameter, self.stroke = diameter, stroke
-        self._bg_key = bg_key
-        self.colors: Mapping[str, str] | None = colors
-        self._ring_image = None
-        self._photo = None
-        self._ring_item: int | None = None
-        self._value_text: str | None = None
-        self._value_color: str | None = None
-        self._unit_color: str | None = None
-        self._value_font = value_font
-        self._unit_font = unit_font
-        self._fit_value_font: tkfont.Font | None = None
-        self._fit_unit_font: tkfont.Font | None = None
-        self._value_item: int | None = None
-        self._unit_item: int | None = None
+        self.diameter, self.stroke, self._bg_key, self.colors = diameter, stroke, bg_key, colors
+        self._ring_image = self._photo = self._ring_item = self._value_text = self._value_color = self._unit_color = None
+        self._value_font, self._unit_font = value_font, unit_font
+        self._fit_value_font = self._fit_unit_font = self._value_item = self._unit_item = self._render_args = None
         self._aa_photos: list[Any] = []
         self._has_value = False
-        self._render_args: tuple[Any, ...] | None = None
         self._animator = motion_tk.ValueAnimator(
             self, self._on_anim_frame, duration_ms=motion_tk.DUR_DATA, easing=motion_tk.ease_enter
         )
@@ -223,28 +207,13 @@ class RoundedPanel(tk.Frame):
                  outline_key: str | None = None):
         super().__init__(master, background=background, borderwidth=0, highlightthickness=0)
         scale = dpi_scale(master)
-        self._scale = scale
-        self._logical_radius = radius
-        self._logical_padding = padding
-        self.radius = round(radius * scale)
-        self.fill = fill
-        self._fill_key = fill_key
-        self._bg_key = bg_key
+        self._scale, self._logical_radius, self._logical_padding = scale, radius, padding
+        self.radius, self.fill, self._fill_key, self._bg_key = round(radius * scale), fill, fill_key, bg_key
         self._shadow_pref = shadow
         self._shadow = self._resolve_shadow(fill, fill_key, shadow)
         self._explicit_outline = outline
-        if outline_key is not None:
-            self._outline_key: str | None = outline_key
-        elif fill_key == "card":
-            self._outline_key = "border"
-        elif outline is not None:
-            self._outline_key = "border_subtle"
-        else:
-            self._outline_key = None
-        self.outline = outline if outline is not None else None
-        self._image = None
-        self._image_size = (0,0)
-        self._redraw_after: str | None = None
+        self._outline_key: str | None = outline_key if outline_key is not None else ("border" if fill_key == "card" else ("border_subtle" if outline is not None else None))
+        self.outline, self._image, self._image_size, self._redraw_after = outline, None, (0, 0), None
         self._background = tk.Label(self, background=background, borderwidth=0, highlightthickness=0)
         self._background.place(x=0,y=0,relwidth=1,relheight=1)
         self.content = tk.Frame(self,background=fill,borderwidth=0,highlightthickness=0)
@@ -318,39 +287,56 @@ class RoundedPanel(tk.Frame):
             self._cancel_redraw()
             self._image = None
 
+    def _resolve_edge(self) -> str | None:
+        is_dark = _is_dark_color(self.fill)
+        fill_key = getattr(self, "_fill_key", "card")
+        outline_key = getattr(self, "_outline_key", "border" if fill_key == "card" else None)
+        if self.outline:
+            return self.outline
+        if outline_key == "border":
+            return DARK.colors["border_subtle"] if is_dark else LIGHT.colors["border"]
+        if outline_key == "border_subtle":
+            return DARK.colors["border_subtle"] if is_dark else LIGHT.colors["border_subtle"]
+        return None
+
     def _schedule_redraw(self, event: tk.Event | None = None) -> None:
         size = self.winfo_width(), self.winfo_height()
         if size == self._image_size or min(size) <= 1:
             return
+        if is_live_resizing(self):
+            self._cancel_redraw()
+            edge = self._resolve_edge()
+            if not getattr(self, "_stage_a_flat", False):
+                self._stage_a_flat = True
+                self._background.configure(
+                    image="", background=self.fill, highlightthickness=1 if edge else 0, highlightbackground=edge or self.fill,
+                )
+            if (coord := get_resize_coordinator(self, create=False)) is not None:
+                coord.schedule_stage_b(("rpanel", id(self)), self.flush_redraw)
+            return
         if self._image is None:
             self._redraw()
             return
-        self._cancel_redraw()
-        self._redraw_after = self.after(50, self._redraw)
+        if self._redraw_after is None:
+            self._redraw_after = self.after(16, self._redraw)
 
     def _redraw(self, event: tk.Event | None = None) -> None:
         self._redraw_after = None
         if not self.winfo_exists():
             return
+        if getattr(self, "_stage_a_flat", False):
+            self._stage_a_flat = False
+            self._background.configure(background=str(self.cget("background")), highlightthickness=0)
+            self._image_size = (0, 0)
         size = self.winfo_width(), self.winfo_height()
-        if size == self._image_size or min(size)<=1:
+        if size == self._image_size or min(size) <= 1:
             return
         self._image_size = size
-        is_dark = _is_dark_color(self.fill)
-        fill_key = getattr(self, "_fill_key", "card")
-        outline_key = getattr(self, "_outline_key", "border" if fill_key == "card" else None)
-        if self.outline:
-            edge: str | None = self.outline
-        elif outline_key == "border":
-            edge = DARK.colors["border_subtle"] if is_dark else LIGHT.colors["border"]
-        elif outline_key == "border_subtle":
-            edge = DARK.colors["border_subtle"] if is_dark else LIGHT.colors["border_subtle"]
-        else:
-            edge = None
-        self._image = rounded_photo(*size,radius=self.radius,fill=self.fill,outline=edge,
-                                    shadow=getattr(self, "_shadow", not is_dark),
-                                    background=str(self.cget("background")),
-                                    master=self)
+        self._image = rounded_photo(
+            *size, radius=self.radius, fill=self.fill, outline=self._resolve_edge(),
+            shadow=getattr(self, "_shadow", not _is_dark_color(self.fill)),
+            background=str(self.cget("background")), master=self,
+        )
         self._background.configure(image=self._image)
 
     def flush_redraw(self) -> None:
@@ -416,12 +402,12 @@ class RoundedProgress(tk.Canvas):
             self._configure_after = None
 
     def _schedule_configure_redraw(self, _event: tk.Event) -> None:
-        if self._configure_after is not None:
-            try:
-                self.after_cancel(self._configure_after)
-            except tk.TclError:
-                pass
-        self._configure_after = self.after(16, self._flush_configure_redraw)
+        if self._configure_after is None:
+            self._configure_after = self.after(16, self._flush_configure_redraw)
+
+    def _stage_b_redraw(self) -> None:
+        self._key = None
+        self._redraw()
 
     def _flush_configure_redraw(self) -> None:
         self._configure_after = None
@@ -467,9 +453,19 @@ class RoundedProgress(tk.Canvas):
         key = (width, height, self._display_value, self.color, self.start_color, self.trough,
                self.threshold, self.show_ticks, self.show_tip, self.depleted_trough,
                self.tick_color, self.threshold_color)
-        if min(width,height)<=1 or key==self._key:
+        if min(width, height) <= 1 or key == self._key:
             return
         self._key = key
+        if is_live_resizing(self):
+            self.delete("all")
+            self._image_item = None
+            self.create_rectangle(0, 0, width, height, fill=self.trough, outline="")
+            fill_w = round(width * (self._display_value / 100.0))
+            if fill_w > 0:
+                self.create_rectangle(0, 0, fill_w, height, fill=self.color, outline="")
+            if (coord := get_resize_coordinator(self, create=False)) is not None:
+                coord.schedule_stage_b(("rprog", id(self)), self._stage_b_redraw)
+            return
         image = progress_bar_image(
             width, height, self._display_value, self.trough, self.start_color, self.color,
             threshold=self.threshold, show_ticks=self.show_ticks, show_tip=self.show_tip,

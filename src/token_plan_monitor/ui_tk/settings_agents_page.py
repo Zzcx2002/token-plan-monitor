@@ -1,6 +1,9 @@
 """Agents settings tab builder and hook-installation handlers for SettingsDialog."""
 from __future__ import annotations
 
+import queue
+import threading
+import time
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -40,6 +43,8 @@ from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
 from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 
+_PROBE_CACHE_TTL_SEC = 60.0
+
 
 def _resolve_scale(app: Any, widget: tk.Misc) -> float:
     raw = getattr(app, "_popup_scale", None)
@@ -48,45 +53,56 @@ def _resolve_scale(app: Any, widget: tk.Misc) -> float:
     return dpi_scale(widget)
 
 
-def _probe_local_status(app: Any) -> dict[str, AgentProbeStatus]:
+def _active_agent_ids(app: Any) -> set[str]:
     snap = getattr(app, "_agent_snapshot", None)
-    active_ids = {
-        s.agent_id
-        for s in getattr(snap, "sessions", ())
-        if getattr(s, "phase", "") in ("running", "waiting_approval")
+    return {s.agent_id for s in getattr(snap, "sessions", ()) if getattr(s, "phase", "") in ("running", "waiting_approval")}
+
+
+def _get_cached_probe(app: Any) -> dict[str, AgentProbeStatus] | None:
+    cached = getattr(app, "_agent_probe_ttl_cache", None)
+    if isinstance(cached, tuple) and len(cached) == 2 and (time.monotonic() - float(cached[0])) < _PROBE_CACHE_TTL_SEC and isinstance(cached[1], dict):
+        return dict(cached[1])
+    return None
+
+
+def _set_cached_probe(app: Any, probe_map: Mapping[str, AgentProbeStatus]) -> None:
+    with suppress(AttributeError):
+        app._agent_probe_ttl_cache = (time.monotonic(), dict(probe_map))
+
+
+def _placeholder_probe_map(app: Any) -> dict[str, AgentProbeStatus]:
+    active_ids = _active_agent_ids(app)
+    return {
+        e.agent_id: (AgentProbeStatus(True, "运行中", "运行中") if e.agent_id in active_ids else AgentProbeStatus(False, "进程", "探测中…"))
+        for e in AGENT_CATALOG
     }
-    extra_detected: set[str] = set()
-    try:
+
+
+def _probe_local_status(app: Any) -> dict[str, AgentProbeStatus]:
+    active_ids, extra_detected = _active_agent_ids(app), set()
+    with suppress(Exception):
         c_settings_path, _ = app.claude_ctrl.resolve_claude_paths()
         if inspect_claude_hooks(c_settings_path):
             extra_detected.add("claude_code")
-    except Exception:
-        pass
-    try:
+    with suppress(Exception):
         if inspect_antigravity_hooks(antigravity_hooks_path()):
             extra_detected.add("antigravity")
-    except Exception:
-        pass
     return probe_local_agents(active_ids, extra_detected_ids=extra_detected)
 
 
 def _probe_palette(colors: Mapping[str, str]) -> tuple[str, str, str, str, str, str]:
-    card_bg = str(colors.get("card") or colors.get("surface") or "#ffffff")
-    ok_dot = str(colors.get("status_ok_dot") or colors.get("success") or "#16a34a")
-    muted_dot = str(colors.get("muted") or "#94a3b8")
-    pill_bg = str(colors.get("well_inset") or colors.get("surface") or "#f1f5f9")
-    ok_fg = str(colors.get("status_ok_text") or colors.get("success") or "#15803d")
-    muted_fg = str(colors.get("muted") or "#64748b")
-    return card_bg, ok_dot, muted_dot, pill_bg, ok_fg, muted_fg
+    return (
+        str(colors.get("card") or colors.get("surface") or "#ffffff"),
+        str(colors.get("status_ok_dot") or colors.get("success") or "#16a34a"),
+        str(colors.get("muted") or "#94a3b8"),
+        str(colors.get("well_inset") or colors.get("surface") or "#f1f5f9"),
+        str(colors.get("status_ok_text") or colors.get("success") or "#15803d"),
+        str(colors.get("muted") or "#64748b"),
+    )
 
 
 def _bind_responsive_hook_row(
-    row_frame: ttk.Frame,
-    primary_btn: ttk.Button,
-    secondary_btn: ttk.Button,
-    *,
-    gap: int,
-    vgap: int,
+    row_frame: ttk.Frame, primary_btn: ttk.Button, secondary_btn: ttk.Button, *, gap: int, vgap: int,
 ) -> Callable[[], None]:
     """Grid-place two hook action buttons horizontally, wrapping to 2 rows if narrower."""
     row_frame.columnconfigure(0, weight=0)
@@ -97,8 +113,7 @@ def _bind_responsive_hook_row(
         if not row_frame.winfo_exists():
             return
         avail = row_frame.winfo_width()
-        needed = primary_btn.winfo_reqwidth() + gap + secondary_btn.winfo_reqwidth()
-        wrapped = avail > 1 and needed > avail
+        wrapped = avail > 1 and (primary_btn.winfo_reqwidth() + gap + secondary_btn.winfo_reqwidth()) > avail
         if wrapped == state["wrapped"]:
             return
         state["wrapped"] = wrapped
@@ -182,8 +197,12 @@ def build_agents_page(dialog: Any) -> None:
     dialog._agent_probe_widgets = probe_widgets
     is_dark = is_dark_colors(app.colors)
 
-    probe_map = _probe_local_status(app)
+    cached_probe = _get_cached_probe(app)
+    probe_is_async = cached_probe is None
+    probe_map = cached_probe if cached_probe is not None else _placeholder_probe_map(app)
     dialog._agent_probe_cache = probe_map
+    dialog._agent_probe_gen = int(getattr(dialog, "_agent_probe_gen", 0)) + 1
+    dialog._agent_probe_after = None
 
     card_bg, ok_dot_color, muted_dot_color, pill_bg, pill_ok_fg, pill_muted_fg = _probe_palette(app.colors)
     badge_font = role_font(
@@ -203,6 +222,12 @@ def build_agents_page(dialog: Any) -> None:
     def _clear_dot_cache(event: Any) -> None:
         if getattr(event, "widget", None) is not grid_frame:
             return
+        dialog._agent_probe_gen = int(getattr(dialog, "_agent_probe_gen", 0)) + 1
+        token = getattr(dialog, "_agent_probe_after", None)
+        if token is not None:
+            with suppress(tk.TclError):
+                grid_frame.after_cancel(token)
+            dialog._agent_probe_after = None
         for dot_lbl, _badge_lbl in list(probe_widgets.values()):
             with suppress(tk.TclError):
                 if dot_lbl.winfo_exists():
@@ -437,11 +462,42 @@ def build_agents_page(dialog: Any) -> None:
     def _refresh_agent_probes(
         probe_override: Mapping[str, AgentProbeStatus] | None = None,
     ) -> dict[str, AgentProbeStatus]:
+        dialog._agent_probe_gen = int(getattr(dialog, "_agent_probe_gen", 0)) + 1
         next_probes = dict(probe_override) if probe_override is not None else _probe_local_status(app)
+        _set_cached_probe(app, next_probes)
         dialog._agent_probe_cache = next_probes
         if grid_frame.winfo_exists():
             _apply_probe_visuals(active_colors, next_probes)
         return next_probes
+
+    if probe_is_async:
+        probe_gen = dialog._agent_probe_gen
+        result_q: queue.SimpleQueue[dict[str, AgentProbeStatus]] = queue.SimpleQueue()
+
+        def _worker() -> None:
+            try:
+                res = _probe_local_status(app)
+            except Exception:
+                res = {e.agent_id: AgentProbeStatus(False, "进程", "未发现") for e in AGENT_CATALOG}
+            result_q.put(res)
+
+        def _poll_probe() -> None:
+            dialog._agent_probe_after = None
+            if getattr(dialog, "_agent_probe_gen", 0) != probe_gen or not grid_frame.winfo_exists():
+                return
+            try:
+                res = result_q.get_nowait()
+            except queue.Empty:
+                with suppress(tk.TclError):
+                    dialog._agent_probe_after = grid_frame.after(25, _poll_probe)
+                return
+            _set_cached_probe(app, res)
+            dialog._agent_probe_cache = res
+            _apply_probe_visuals(active_colors, res)
+
+        threading.Thread(target=_worker, name="agent-probe-bg", daemon=True).start()
+        with suppress(tk.TclError):
+            dialog._agent_probe_after = grid_frame.after(25, _poll_probe)
 
     def _retheme_agent_icons(colors: Mapping[str, str], *, scale: float | None = None) -> None:
         nonlocal active_colors
@@ -513,11 +569,7 @@ def install_claude_hook(dialog: Any) -> None:
     command = default_hook_command("claude_code")
     if not dialog.app.claude_ctrl.confirm_claude_write(plan_claude_hook_install(settings_path, command)):
         return
-    _run_hook_op(
-        dialog,
-        lambda: apply_claude_hook_install(settings_path, command),
-        "已安装 Claude Code 状态 Hook（主代理 + Subagent 追踪）",
-    )
+    _run_hook_op(dialog, lambda: apply_claude_hook_install(settings_path, command), "已安装 Claude Code 状态 Hook（主代理 + Subagent 追踪）")
 
 
 def remove_claude_hook(dialog: Any) -> None:
@@ -616,23 +668,15 @@ def save_agents_page(dialog: Any) -> None:
         )
         current = getattr(app, "agent_preferences", None) or app.storage.load_agent_preferences()
         prefs = AgentPreferences(
-            enabled=dialog.agent_enabled_var.get(),
-            show_on_card=dialog.agent_card_var.get(),
-            show_floating_island=dialog.agent_island_var.get(),
-            island_show_idle=dialog.agent_island_idle_var.get(),
-            island_x=current.island_x,
-            island_y=current.island_y,
+            enabled=dialog.agent_enabled_var.get(), show_on_card=dialog.agent_card_var.get(),
+            show_floating_island=dialog.agent_island_var.get(), island_show_idle=dialog.agent_island_idle_var.get(),
+            island_x=current.island_x, island_y=current.island_y,
             notify_on_complete=dialog.agent_notify_complete_var.get(),
             notify_on_subagent_complete=dialog.agent_notify_subagent_complete_var.get(),
             notify_on_approval=dialog.agent_notify_approval_var.get(),
             notify_cooldown_seconds=current.notify_cooldown_seconds if cooldown is None else cooldown,
-            enabled_agents=enabled_agents,
-            custom_agents=custom_specs,
-            monitor_orca_sessions=(
-                bool(dialog.agent_orca_var.get())
-                if getattr(dialog, "agent_orca_var", None) is not None
-                else current.monitor_orca_sessions
-            ),
+            enabled_agents=enabled_agents, custom_agents=custom_specs,
+            monitor_orca_sessions=(bool(dialog.agent_orca_var.get()) if getattr(dialog, "agent_orca_var", None) is not None else current.monitor_orca_sessions),
         )
         app.storage.save_agent_preferences(prefs)
         app.agent_preferences = prefs

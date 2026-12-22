@@ -20,6 +20,7 @@ from ..metered.presentation import metered_card_view_model
 from .aa_text import draw_canvas_text
 from .brand_icons import draw_canvas_generic_network_icon, draw_card_header_brand_icon
 from .quota_card_metered import draw_stacked_metered, is_stacked_metered_mode
+from .resize_coordinator import is_live_resizing
 from .tk_icons import dot_image
 from .tk_surfaces import progress_bar_image, quota_ring_image
 
@@ -169,15 +170,21 @@ def draw_card_metered(
             raw_pct = max(0.0, min(100.0, col.progress_ratio * 100.0))
             pct = card._metered_anim_values.get(key, raw_pct)
             q_pct = round(pct, 1)
-            image = card.cached_photo(
-                "metered-bar", bar_w, bar_h, (q_pct, c["trough"], c["metered_official"], c["accent"]),
-                lambda bar_w=bar_w, q_pct=q_pct: ImageTk.PhotoImage(
-                    progress_bar_image(bar_w, bar_h, q_pct, c["trough"], c["metered_official"], c["accent"]),
-                    master=card,
-                ),
-            )
-            card._progress_images.append(image)
-            card.create_image(inner_x, bar_y, image=image, anchor="nw")
+            if is_live_resizing(card):
+                card.create_rectangle(inner_x, bar_y, inner_x + bar_w, bar_y + bar_h, fill=c["trough"], outline="")
+                fw = round(bar_w * (q_pct / 100.0))
+                if fw > 0:
+                    card.create_rectangle(inner_x, bar_y, inner_x + fw, bar_y + bar_h, fill=c["accent"], outline="")
+            else:
+                image = card.cached_photo(
+                    "metered-bar", bar_w, bar_h, (q_pct, c["trough"], c["metered_official"], c["accent"]),
+                    lambda bar_w=bar_w, q_pct=q_pct: ImageTk.PhotoImage(
+                        progress_bar_image(bar_w, bar_h, q_pct, c["trough"], c["metered_official"], c["accent"]),
+                        master=card,
+                    ),
+                )
+                card._progress_images.append(image)
+                card.create_image(inner_x, bar_y, image=image, anchor="nw")
             if col_sub:
                 shown_sub = card._fit_title(col_sub, inner_w, sub_font)
                 draw_canvas_text(
@@ -281,21 +288,27 @@ def draw_card_bars(card: Any, width: float, height: float, *, show_updated: bool
         depleted_trough = c.get("depleted_trough")
         tick_color = c.get("headroom_tick")
         thresh_pct = float(state.alert_threshold_percent)
-        image = card.cached_photo(
-            "bar", bar_width, bar_height,
-            (q_rem, c["trough"], start, end, thresh_pct, depleted_trough, tick_color, thresh_color),
-            lambda q_rem=q_rem, start=start, end=end, tp=thresh_pct, dt=depleted_trough, tick=tick_color, tc=thresh_color: ImageTk.PhotoImage(
-                progress_bar_image(
-                    bar_width, bar_height, q_rem, c["trough"], start, end,
-                    threshold=tp, show_ticks=True, show_tip=True,
-                    depleted_trough=dt, tick_color=tick,
-                    threshold_color=tc,
+        if is_live_resizing(card):
+            card.create_rectangle(inner_x, bar_y, inner_x + bar_width, bar_y + bar_height, fill=c["trough"], outline="")
+            fw = round(bar_width * (max(0.0, min(100.0, q_rem)) / 100.0))
+            if fw > 0:
+                card.create_rectangle(inner_x, bar_y, inner_x + fw, bar_y + bar_height, fill=end, outline="")
+        else:
+            image = card.cached_photo(
+                "bar", bar_width, bar_height,
+                (q_rem, c["trough"], start, end, thresh_pct, depleted_trough, tick_color, thresh_color),
+                lambda q_rem=q_rem, start=start, end=end, tp=thresh_pct, dt=depleted_trough, tick=tick_color, tc=thresh_color: ImageTk.PhotoImage(
+                    progress_bar_image(
+                        bar_width, bar_height, q_rem, c["trough"], start, end,
+                        threshold=tp, show_ticks=True, show_tip=True,
+                        depleted_trough=dt, tick_color=tick,
+                        threshold_color=tc,
+                    ),
+                    master=card,
                 ),
-                master=card,
-            ),
-        )
-        card._progress_images.append(image)
-        card.create_image(inner_x, bar_y, image=image, anchor="nw")
+            )
+            card._progress_images.append(image)
+            card.create_image(inner_x, bar_y, image=image, anchor="nw")
 
 
 def draw_card_rings(

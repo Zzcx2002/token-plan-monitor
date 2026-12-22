@@ -189,7 +189,7 @@ class MonitorUI:
         self.agent_island: AgentIslandWindow | None = None
         self.agent_panel: Any = None
         self.icon: Any = None
-        self._theme_poll_after = self.root.after(2000, self.theme_ctrl._poll_theme)
+        self._theme_poll_after = self.root.after(30_000, self.theme_ctrl._poll_theme)
 
     def run(self) -> None:
         self.lifecycle_ctrl.run()

@@ -18,6 +18,7 @@ from ..metered.token_presentation import (
 from . import motion as motion_tk
 from .brand_icons import attach_legend_brand_icon
 from .overlay_utils import HoverTooltip
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color
 from .token_stats_sparkline import LiveTokenSparkline as LiveTokenSparkline
@@ -157,6 +158,7 @@ class FourSegmentTokenBar(tk.Canvas):
         self._bar_photo: ImageTk.PhotoImage | None = None
         self._rects: list[tuple[float, float, TokenSegmentSpec]] = []
         self._hover_idx: int | None = None
+        self._cfg_after: str | None = None
         self._tip = HoverTooltip(self)
 
         self._anim = motion_tk.ValueAnimator(
@@ -166,14 +168,45 @@ class FourSegmentTokenBar(tk.Canvas):
             easing=motion_tk.ease_enter,
             initial=1.0,
         )
-        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", lambda _e: self._hide_tooltip())
         self.bind("<Unmap>", lambda _e: self._hide_tooltip())
         self.bind("<Destroy>", self._on_destroy)
 
+    def _on_configure(self, _event: tk.Event) -> None:
+        if is_live_resizing(self):
+            if (coord := get_resize_coordinator(self, create=False)) is not None:
+                coord.schedule_stage_b(("seg4", id(self)), self._stage_b_redraw)
+        if self._cfg_after is None:
+            try:
+                self._cfg_after = self.after(33, self._flush_configure)
+            except tk.TclError:
+                self._redraw()
+
+    def _flush_configure(self) -> None:
+        self._cfg_after = None
+        if self.winfo_exists():
+            self._redraw()
+
+    def _stage_b_redraw(self) -> None:
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+            self._cfg_after = None
+        if self.winfo_exists():
+            self._redraw()
+
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
+            if self._cfg_after is not None:
+                try:
+                    self.after_cancel(self._cfg_after)
+                except tk.TclError:
+                    pass
+                self._cfg_after = None
             self._hide_tooltip()
 
     def _hide_tooltip(self) -> None:
@@ -239,7 +272,7 @@ class FourSegmentTokenBar(tk.Canvas):
                     self._rects.append((x, x1, seg))
                     x = x1
 
-        if not hasattr(self, "tk"):
+        if not hasattr(self, "tk") or is_live_resizing(self):
             _draw_native_pill_segments(self, w, h, trough, draw_segs)
             return
         bg = self.colors.get(self._bg_key, self.colors["card"])
@@ -301,8 +334,9 @@ class ModelShareBar(tk.Frame):
             borderwidth=0,
             cursor="hand2",
         )
+        self._bar_cfg_after: str | None = None
         self.bar.pack(fill="x")
-        self.bar.bind("<Configure>", lambda _e: self._redraw_bar())
+        self.bar.bind("<Configure>", self._on_bar_configure)
         self.bar.bind("<Motion>", self._on_motion)
         self.bar.bind("<Leave>", lambda _e: self._hide_tooltip())
         self.bar.bind("<Unmap>", lambda _e: self._hide_tooltip())
@@ -321,8 +355,39 @@ class ModelShareBar(tk.Frame):
         self.bind("<Unmap>", lambda _e: self._hide_tooltip())
         self.bind("<Destroy>", self._on_destroy)
 
+    def _on_bar_configure(self, _event: tk.Event) -> None:
+        if is_live_resizing(self):
+            if (coord := get_resize_coordinator(self, create=False)) is not None:
+                coord.schedule_stage_b(("mshare", id(self)), self._stage_b_bar)
+        if self._bar_cfg_after is None:
+            try:
+                self._bar_cfg_after = self.after(33, self._flush_bar_configure)
+            except tk.TclError:
+                self._redraw_bar()
+
+    def _flush_bar_configure(self) -> None:
+        self._bar_cfg_after = None
+        if self.winfo_exists():
+            self._redraw_bar()
+
+    def _stage_b_bar(self) -> None:
+        if self._bar_cfg_after is not None:
+            try:
+                self.after_cancel(self._bar_cfg_after)
+            except tk.TclError:
+                pass
+            self._bar_cfg_after = None
+        if self.winfo_exists():
+            self._redraw_bar()
+
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
+            if self._bar_cfg_after is not None:
+                try:
+                    self.after_cancel(self._bar_cfg_after)
+                except tk.TclError:
+                    pass
+                self._bar_cfg_after = None
             self._hide_tooltip()
 
     def _hide_tooltip(self) -> None:
@@ -387,6 +452,9 @@ class ModelShareBar(tk.Frame):
                 self._rects.append((x, x1, seg))
                 x = x1
 
+        if is_live_resizing(self):
+            _draw_native_pill_segments(self.bar, w, h, trough, draw_segs)
+            return
         self._pill_img = render_pill_segments_photo(self.bar, w, h, trough, bg, draw_segs)
         self.bar.create_image(0, 0, image=self._pill_img, anchor="nw")
 

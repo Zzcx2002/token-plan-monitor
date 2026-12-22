@@ -27,6 +27,7 @@ from .popup_plan_render import (
 )
 from .popup_plans import clear_all_plans_overview, render_all_plans_overview, render_plan_switcher
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_containers import ScrollableBody, SegmentedBar, Tooltip
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
 from .ui_lifecycle import (
@@ -80,10 +81,13 @@ class PopupController(UiController):
             self._hide_main_window,
             on_display_change=lambda: self._ui._events.put(("display_change", None)),
             on_dpi_change=lambda dpi: self._ui._events.put(("dpi_change", dpi)),
+            on_setting_change=lambda: self._ui._events.put(("theme_change", None)),
+            on_app_wake=self._ui.events_ctrl.mark_wake_requested,
         )
         self._ui._active_view = "overview"
         self._ui._overview_saved_size: tuple[int, int] | None = None
         self._ui._auto_expanded_size: tuple[int, int] | None = None
+        self._ui._user_locked_width: int | None = None
         self._ui._popup_wrap_width = 0
         popup.bind("<Configure>", self._on_popup_configure, add=True)
         self._ui._nav_var = tk.StringVar(popup, "overview")
@@ -111,6 +115,10 @@ class PopupController(UiController):
 
         self._ui._view_stack = ttk.Frame(popup)
         self._ui._view_stack.pack(fill="both", expand=True)
+        coord = get_resize_coordinator(popup)
+        if coord is not None:
+            coord.freeze_target = self._ui._view_stack
+            coord.add_exit_hook(self._on_popup_resize_exit)
         self._ui._view_stack.grid_rowconfigure(0, weight=1, minsize=2)
         self._ui._view_stack.grid_columnconfigure(0, weight=1, minsize=2)
         self._ui._overview_frame = ttk.Frame(self._ui._view_stack)
@@ -249,6 +257,23 @@ class PopupController(UiController):
         else:
             self._show_main_view("overview", show_window=False, activate=False)
 
+    def _on_popup_resize_exit(self) -> None:
+        popup = getattr(self._ui, "popup", None)
+        if popup is not None and popup.winfo_exists():
+            chrome = getattr(popup, "_chrome", None)
+            if chrome is None or chrome.normal:
+                try:
+                    cur_w = int(popup.winfo_width())
+                except tk.TclError:
+                    cur_w = 0
+                if cur_w > 1:
+                    self._ui._user_locked_width = cur_w
+                    self._ui._overview_saved_size = None
+                    self._ui._auto_expanded_size = None
+        events_ctrl = getattr(self._ui, "events_ctrl", None)
+        if events_ctrl is not None and hasattr(events_ctrl, "wake_now"):
+            events_ctrl.wake_now()
+
     def _on_popup_configure(self, event: tk.Event) -> None:
         popup = getattr(self._ui, "popup", None)
         if popup is None or event.widget is not popup:
@@ -269,6 +294,24 @@ class PopupController(UiController):
         if abs(new_w - last_w) < 4:
             return
         self._ui._popup_wrap_width = new_w
+        if is_live_resizing(popup):
+            pending = getattr(self._ui, "_agent_width_after", None)
+            cancel_fn = getattr(popup, "after_cancel", None)
+            if pending is not None and callable(cancel_fn):
+                try:
+                    cancel_fn(pending)
+                except tk.TclError:
+                    pass
+                self._ui._agent_width_after = None
+            coord = get_resize_coordinator(popup, create=False)
+            if coord is not None:
+                def _stage_b_wrap() -> None:
+                    if popup.winfo_exists():
+                        w_now = int(popup.winfo_width() or self._ui._popup_wrap_width)
+                        self._sync_popup_wraplengths(w_now)
+                        self._flush_agent_title_widths(w_now)
+                coord.schedule_stage_b("popup_wrap", _stage_b_wrap)
+            return
         self._sync_popup_wraplengths(new_w)
         pending = getattr(self._ui, "_agent_width_after", None)
         popup_obj = self._ui.popup
@@ -331,10 +374,13 @@ class PopupController(UiController):
         scale = dpi_scale(self._ui.popup)
         left, top, right, bottom = window_work_area(self._ui.popup)
         if view == "overview":
+            locked_w = getattr(self._ui, "_user_locked_width", None)
             saved = getattr(self._ui, "_overview_saved_size", None)
             auto_size = getattr(self._ui, "_auto_expanded_size", None)
             self._ui._overview_saved_size = None
             self._ui._auto_expanded_size = None
+            if locked_w is not None:
+                return
             if saved is None:
                 return
             if auto_size is not None and (
@@ -352,9 +398,11 @@ class PopupController(UiController):
                 self._ui._overview_saved_size = None
                 self._ui._auto_expanded_size = None
             target_w, target_h = (round(n * scale) for n in min_size)
-            new_w = min(max(cur_w, target_w), right - left - 20)
+            locked_w = getattr(self._ui, "_user_locked_width", None)
+            eff_cur_w = max(cur_w, int(locked_w)) if locked_w is not None else cur_w
+            new_w = min(max(eff_cur_w, target_w), right - left - 20)
             new_h = min(max(cur_h, target_h), bottom - top - 60)
-            if getattr(self._ui, "_overview_saved_size", None) is not None:
+            if getattr(self._ui, "_overview_saved_size", None) is not None and locked_w is None:
                 self._ui._auto_expanded_size = (new_w, new_h)
         if (new_w, new_h) != (cur_w, cur_h):
             if self._ui._popup_positioned:

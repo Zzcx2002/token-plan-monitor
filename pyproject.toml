@@ -87,6 +87,7 @@ files = [
     "src/token_plan_monitor/ui_tk/quota_card_metered.py",
     "src/token_plan_monitor/ui_tk/quota_card_plans.py",
     "src/token_plan_monitor/ui_tk/quota_card_render.py",
+    "src/token_plan_monitor/ui_tk/resize_coordinator.py",
     "src/token_plan_monitor/ui_tk/settings_account_state.py",
     "src/token_plan_monitor/ui_tk/settings_agents_page.py",
     "src/token_plan_monitor/ui_tk/settings_claude_page.py",

@@ -10,6 +10,7 @@ from ctypes import wintypes as wt
 from typing import Any
 
 from .chrome_buttons import ChromeButton, ThemeIconButton
+from .resize_coordinator import get_resize_coordinator
 from .tk_widgets import VerticalSeam
 from .typography import font_tuple, make_font_bundle
 from .win32_display import (
@@ -52,10 +53,15 @@ class WindowChrome:
     def __init__(self, window: tk.Toplevel, title: str, colors: Mapping[str, str],
                  font_family: str, on_close: Callable[[], None],
                  *, on_display_change: Callable[[], None] | None = None,
-                 on_dpi_change: Callable[[int], None] | None = None):
+                 on_dpi_change: Callable[[int], None] | None = None,
+                 on_setting_change: Callable[[], None] | None = None,
+                 on_app_wake: Callable[[], None] | None = None):
         self.window, self.colors, self.on_close = window, colors, on_close
         self._on_display_change = on_display_change
         self._on_dpi_change = on_dpi_change
+        self._on_setting_change = on_setting_change
+        self._on_app_wake = on_app_wake
+        self._resize_coord = get_resize_coordinator(window)
         self.hwnd = 0
         self.old_proc = 0
         self._subclassed_hwnd = 0
@@ -218,7 +224,7 @@ class WindowChrome:
         self._cached_zoomed = None
         self._use_dwm_round = self._probe_dwm_round(hwnd)
         style = self.user.GetWindowLongPtrW(hwnd, -16)
-        self.user.SetWindowLongPtrW(hwnd, -16, style & ~0x00C00000)  # WS_CAPTION
+        self.user.SetWindowLongPtrW(hwnd, -16, (style & ~0x00C00000) | 0x02000000)  # strip WS_CAPTION, add WS_CLIPCHILDREN
         # FRAMECHANGED causes NCCALCSIZE to replace the non-client area now.
         self.user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)
         self._attach_resize_subtree(self.window)
@@ -260,10 +266,29 @@ class WindowChrome:
             value.max_position = wt.POINT(info.rcWork.left - info.rcMonitor.left, info.rcWork.top - info.rcMonitor.top)
             value.max_size = wt.POINT(info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top)
 
-    def _flush_size(self) -> None:
+    def _on_enter_sizemove(self) -> None:
+        coord = getattr(self, "_resize_coord", None)
+        if coord is not None:
+            coord.set_win32_resize(True)
+
+    def _on_exit_sizemove(self) -> None:
+        coord = getattr(self, "_resize_coord", None)
+        if coord is not None:
+            coord.set_win32_resize(False)
+        controller = getattr(self.window, "_geometry", None)
+        if controller is not None and hasattr(controller, "flush_from_win32"):
+            controller.flush_from_win32()
+        wake_cb = getattr(self, "_on_app_wake", None)
+        if callable(wake_cb):
+            wake_cb()
+
+    def _flush_size(self, *, async_write: bool = False) -> None:
         controller = getattr(self.window, "_geometry", None)
         if controller:
-            controller.flush()
+            try:
+                controller.flush(async_write=async_write)
+            except TypeError:
+                controller.flush()
 
     def close(self) -> str:
         self.on_close()
@@ -463,9 +488,29 @@ class WindowChrome:
         elif event.widget is not None:
             self._attach_resize_tag(event.widget)
 
+    def _sync_maximize_icon(self) -> None:
+        max_btn = self.buttons.get("maximize")
+        if max_btn is None:
+            return
+        zoomed = bool(self._cached_zoomed) if self._cached_zoomed is not None else (
+            bool(self.user.IsZoomed(self.hwnd)) if (self.user is not None and self.hwnd) else False
+        )
+        target_icon = "restore" if zoomed else "maximize"
+        if max_btn.icon != target_icon:
+            max_btn.icon = target_icon
+            max_btn.draw()
+
     def _configure(self, event: tk.Event) -> None:
         if event.widget == self.window:
-            self._sync_compact_controls(getattr(event, "width", 0))
+            w = int(getattr(event, "width", 0) or 0)
+            h = int(getattr(event, "height", 0) or 0)
+            coord = getattr(self, "_resize_coord", None)
+            if coord is not None:
+                coord.note_configure(w, h)
+            self._sync_compact_controls(w)
+            if getattr(self, "_use_dwm_round", False):
+                self._sync_maximize_icon()
+                return
             self._schedule()
 
     def _sync_compact_controls(self, width_px: int) -> None:
@@ -481,6 +526,9 @@ class WindowChrome:
                 button.set_compact(compact)
 
     def _schedule(self) -> None:
+        if getattr(self, "_use_dwm_round", False):
+            self._sync_maximize_icon()
+            return
         if self.pending is None:
             with suppress(tk.TclError):
                 self.pending = self.window.after_idle(self._region)

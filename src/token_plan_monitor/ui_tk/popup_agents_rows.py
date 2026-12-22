@@ -14,6 +14,7 @@ from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
 from . import motion as motion_tk
 from .aa_text import draw_canvas_text, measure_canvas_text
 from .brand_icons import is_dark_colors, make_brand_icon_label
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import branch_rail_image, chevron_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo
 from .tk_widgets import RoundedPanel
@@ -321,13 +322,55 @@ class _BranchRailCanvas(tk.Canvas):
         self._scale = scale
         self._rail_photo: ImageTk.PhotoImage | None = None
         self._rail_key: tuple[int, int, str, bool] | None = None
-        self.bind("<Configure>", lambda _e: self._draw(), add=True)
+        self._cfg_after: str | None = None
+        self.bind("<Configure>", self._schedule_draw, add=True)
+        self.bind("<Destroy>", self._on_rail_destroy, add=True)
+
+    def _on_rail_destroy(self, event: tk.Event) -> None:
+        if event.widget is self and self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+            self._cfg_after = None
+
+    def _schedule_draw(self, _event: tk.Event) -> None:
+        if is_live_resizing(self):
+            if (coord := get_resize_coordinator(self, create=False)) is not None:
+                coord.schedule_stage_b(("brail", id(self)), self._stage_b_draw)
+        if self._cfg_after is None:
+            try:
+                self._cfg_after = self.after(33, self._flush_draw)
+            except tk.TclError:
+                self._draw()
+
+    def _flush_draw(self) -> None:
+        self._cfg_after = None
+        self._draw()
+
+    def _stage_b_draw(self) -> None:
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+            self._cfg_after = None
+        self._rail_key = None
+        self._draw()
 
     def _draw(self) -> None:
         if not self.winfo_exists():
             return
         w = max(14, self.winfo_width())
         h = max(20, self.winfo_height())
+        if is_live_resizing(self):
+            self._rail_key = None
+            self.delete("all")
+            rx, cy = round(w * 0.36), h / 2.0
+            rw = max(1, round(1.5 * self._scale))
+            self.create_line(rx, 0, rx, h if self._has_next else cy, fill=self._color, width=rw)
+            self.create_line(rx, cy, w, cy, fill=self._color, width=rw)
+            return
         key = (w, h, self._color, self._has_next)
         if key == self._rail_key and self._rail_photo is not None:
             return
