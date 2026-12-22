@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod ddl;
+pub mod dual_write;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
@@ -39,7 +40,7 @@ pub struct MigrationReport {
 
 /// SQLite WAL ledger (`data/metered/ledger.sqlite3`) with STRICT tables and exact Decimal text.
 pub struct MeteredLedger {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl MeteredLedger {
@@ -105,6 +106,17 @@ impl MeteredLedger {
 
     pub fn jsonl_dual_write_compat(&self) -> CoreResult<bool> {
         Ok(self.get_meta("jsonl_dual_write_compat")?.as_deref() != Some("0"))
+    }
+
+    pub fn set_jsonl_dual_write_compat(&self, enabled: bool) -> CoreResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let val = if enabled { "1" } else { "0" };
+        self.conn.execute(
+            "INSERT INTO schema_meta (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params!["jsonl_dual_write_compat", val, &now],
+        )?;
+        Ok(())
     }
 
     /// Query exact `(distinct_count, sum_total_tokens, per_currency_cost_decimal)` from SQLite.

@@ -59,7 +59,18 @@ pub fn run_m3_telemetry() -> Result<(), String> {
     let edit_after_tab_switch = main_win.edit_host_stats();
     main_win.hide();
     let edit_after_hide = main_win.edit_host_stats();
+    pump_messages();
     main_win.open_tab(MainTab::Overview, None, &state, &renderer)?;
+    pump_messages();
+    // Second full warmup hide/open + double pump settles Win32 child EDIT destroy USER objects.
+    for tab in MainTab::ALL {
+        main_win.switch_tab(tab, &state, &renderer)?;
+    }
+    main_win.hide();
+    pump_messages();
+    main_win.open_tab(MainTab::Overview, None, &state, &renderer)?;
+    pump_messages();
+    std::thread::yield_now();
     pump_messages();
 
     // Measure tab-switch + 5-subtab Settings + open/hide cycle GDI/USER handle leaks.

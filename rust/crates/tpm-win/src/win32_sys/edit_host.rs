@@ -210,11 +210,9 @@ impl EditHost {
         let target_font_px = (12.5 * scale.max(0.75)).round().max(11.0) as i32;
         self.ensure_font(target_font_px);
 
-        let mut seen = Vec::with_capacity(specs.len());
         self.tab_order.clear();
 
         for spec in specs {
-            seen.push(spec.id);
             if spec.visible {
                 self.tab_order.push(spec.id);
             }

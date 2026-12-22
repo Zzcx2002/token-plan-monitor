@@ -51,10 +51,11 @@ impl MainWindowSurface {
         }
     }
 
-    pub fn scroll_edit_into_view(&mut self, field_id: u16, body_y: f32, scale: f32) {
+    pub fn scroll_edit_into_view(&mut self, field_id: u16, body_y: f32, scale: f32) -> bool {
         let Some(spec) = self.edits_buf.iter().find(|s| s.id == field_id) else {
-            return;
+            return false;
         };
+        let prev = self.scroll_y;
         let fy_dp = spec.y_px as f32 / scale.max(0.5);
         let vh = self.viewport_h();
         let vp_bot = body_y + vh;
@@ -64,14 +65,19 @@ impl MainWindowSurface {
         } else if fy_dp + 44.0 > vp_bot {
             self.scroll_y = (self.scroll_y + (fy_dp + 44.0 - vp_bot)).clamp(0.0, max_scroll);
         }
+        (self.scroll_y - prev).abs() > 0.5
     }
 
-    pub fn sync_settings_edits_and_shake(&mut self, body_y: f32, scale: f32) {
+    pub fn sync_settings_edits_and_shake(&mut self, body_y: f32, scale: f32) -> Option<u16> {
         self.edit_host
             .sync_fields(self.win.hwnd(), &self.edits_buf, scale);
+        let mut focus_after_rerender = None;
         if let Some(fid) = self.settings.pending_focus_field.take() {
-            self.scroll_edit_into_view(fid, body_y, scale);
-            let _ = self.edit_host.focus_field(fid);
+            if self.scroll_edit_into_view(fid, body_y, scale) {
+                focus_after_rerender = Some(fid);
+            } else {
+                let _ = self.edit_host.focus_field(fid);
+            }
         }
         if self.settings.is_shake_active() {
             self.win
@@ -79,6 +85,7 @@ impl MainWindowSurface {
         } else {
             self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
         }
+        focus_after_rerender
     }
 
     pub fn ensure_agent_probe_fresh(&mut self) -> Option<u64> {

@@ -249,9 +249,10 @@ fn run_one_cycle(
         .unwrap_or_default();
 
     // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
-    reconcile_lazy_proxy(&metered_prefs, proxy_handle, last_proxy_error);
+    reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
 
-    // 2. Open/migrate `ledger.sqlite3` honoring `jsonl_dual_write_compat` (never deletes JSONL).
+    // 2. Open/migrate `ledger.sqlite3` honoring `jsonl_dual_write_compat` (never deletes JSONL
+    //    and never overwrites an explicit `0` opt-out; new DBs default to `1` via INSERT OR IGNORE).
     if let Ok(mut ledger) = MeteredLedger::open_in_data_dir(data_dir) {
         let events_dir = data_dir.join("metered").join("events");
         if events_dir.is_dir() {
@@ -343,6 +344,7 @@ fn run_one_cycle(
 }
 
 fn reconcile_lazy_proxy(
+    data_dir: &Path,
     prefs: &MeteredPreferences,
     handle: &mut Option<LazyProxyHandle>,
     last_error: &mut Option<String>,
@@ -374,6 +376,20 @@ fn reconcile_lazy_proxy(
     };
     let mut opts = ProxyOptions::default();
     opts.inject_stream_usage = prefs.proxy.inject_stream_usage;
+    let sink_dir = data_dir.to_path_buf();
+    let events_dir = sink_dir.join("metered").join("events");
+    opts.spool_dir = Some(sink_dir.join("metered").join("spool"));
+    opts.event_sink = Some(Arc::new(move |batch| {
+        MeteredLedger::open_in_data_dir(&sink_dir)
+            .and_then(|mut ledger| {
+                tpm_core::ledger::dual_write::upsert_events_dual_write(
+                    &mut ledger,
+                    &events_dir,
+                    batch,
+                )
+            })
+            .is_ok()
+    }));
     match rt.block_on(MeteredLocalProxy::start(want_port, opts)) {
         Ok(proxy) => {
             let bound = proxy.port();
@@ -495,6 +511,41 @@ mod tests {
             }
             drop(bound);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collector_cycle_preserves_explicit_dual_write_opt_out() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-m4a-keep0-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(ledger) = MeteredLedger::open_in_data_dir(&dir) {
+            let _ = ledger.set_jsonl_dual_write_compat(false);
+        }
+        let mailbox = SharedStateHandle::new();
+        let alerts = AlertMailbox::default();
+        let mut ev = AlertEvaluator::new();
+        let mut spi = SpiProcessSampler::new();
+        let mut watcher = None;
+        let mut ph = None;
+        let mut err = None;
+        run_one_cycle(
+            &dir,
+            0,
+            &mailbox,
+            &alerts,
+            &mut ev,
+            &mut spi,
+            &mut watcher,
+            &mut ph,
+            &mut err,
+            true,
+            false,
+        );
+        let persisted = MeteredLedger::open_in_data_dir(&dir)
+            .and_then(|l| l.jsonl_dual_write_compat())
+            .ok();
+        assert_eq!(persisted, Some(false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
