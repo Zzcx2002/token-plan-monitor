@@ -17,7 +17,7 @@ use tpm_core::instance::SingleInstance;
 
 use crate::app_dispatch::{apply_theme, dispatch_menu_action, next_theme};
 use crate::collector::BackgroundCollector;
-use crate::main_window::{MainWindowAction, MainWindowSurface};
+use crate::main_window::{MainWindowAction, MainWindowSurface, MAIN_COPY_TIMER_ID};
 use crate::state::{AppPersistence, CardStyle, CardTabMode, SharedStateHandle, ViewState};
 use crate::state_load::load_live_view_state;
 use crate::state_m3::MainTab;
@@ -31,7 +31,7 @@ use crate::win32_sys::dwm::client_area_animations_enabled;
 use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
     cursor_pos, monitor_work_area_for_point, monitor_work_area_for_window,
-    read_system_apps_use_light_theme, wait_for_messages_or_event, WaitOutcome,
+    read_system_apps_use_light_theme, track_mouse_leave, wait_for_messages_or_event, WaitOutcome,
 };
 use crate::win32_sys::window::{post_quit_message, pump_messages};
 
@@ -192,6 +192,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 WindowEvent::Timer { id } if id == ISLAND_PULSE_TIMER_ID => {
                     let _ = island.on_timer_tick(now_ms, &state, &renderer);
                 }
+                WindowEvent::Timer { id } if id == MAIN_COPY_TIMER_ID => {
+                    main_win.on_copy_timer(&state, &renderer);
+                }
                 WindowEvent::EnterSizeMove if hwnd_key == card.hwnd_key() => {
                     island.set_resizing(true, &state);
                 }
@@ -296,6 +299,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     if hwnd_key == menu.hwnd_key() {
                         menu.on_mouse_move(x, y, &state, &renderer);
                     } else if hwnd_key == main_win.hwnd_key() {
+                        track_mouse_leave(main_win.window().hwnd());
                         main_win.on_mouse_move(x, y, &state, &renderer);
                     } else if hwnd_key == card.hwnd_key() && card.set_hover(x, y) {
                         let _ = card.render(&state, &renderer);
@@ -307,6 +311,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             }
                         }
                     }
+                }
+                WindowEvent::MouseLeave if hwnd_key == main_win.hwnd_key() => {
+                    main_win.on_mouse_leave(&state, &renderer);
                 }
                 WindowEvent::MouseLeave if hwnd_key == hover.hwnd_key() => {
                     hover.hide();

@@ -128,3 +128,34 @@ pub(super) fn render_token_kpis(
     }
     4usize.div_ceil(cols) as f32 * (kh + gap) + 2.0
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::main_window::tab_tokens::TokensTabState;
+    use crate::state::fixture_m3_view_state;
+    use crate::state_m3::{TokenRange, TokenSort};
+
+    #[test]
+    fn tokens_filter_sort_session_reset_and_csv_export_work() {
+        let state = fixture_m3_view_state(true);
+        let mut ts = TokensTabState::default();
+        let all = state
+            .m3
+            .as_ref()
+            .map(|m| m.token_stats.models.as_slice())
+            .unwrap_or(&[]);
+        assert_eq!(ts.filtered_models(all).len(), 4);
+        ts.source_id = "proxy".to_string();
+        assert_eq!(ts.filtered_models(all).len(), 1);
+        ts.source_id = "all".to_string();
+        ts.sort = TokenSort::CacheRead;
+        let sorted = ts.filtered_models(all);
+        assert!(sorted[0].dims.cache_read >= sorted[1].dims.cache_read);
+        ts.range = TokenRange::Session;
+        ts.session_baseline = all.iter().map(|m| (m.model_key.clone(), m.dims)).collect();
+        assert!(ts.summary_text(&state).contains("总计 0"));
+        let csv = ts.export_csv(&state);
+        assert!(csv.starts_with('\u{FEFF}'));
+        assert!(csv.contains("claude-opus-4-6"));
+    }
+}

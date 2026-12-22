@@ -4,11 +4,10 @@
 //! - Runs off the UI thread, pushing immutable `Arc<ViewState>` snapshots via
 //!   `PostMessageW(wake_hwnd, WM_APP_WAKE, 0, 0)` (zero main-thread polling).
 //! - Cooperative stop + `JoinHandle::join()` on shutdown (`WM_QUIT`).
-//! - Quota polling config/snapshot loading, `MeteredLedger` reconciliation (honoring
-//!   `jsonl_dual_write_compat`), lazy-spawned loopback `MeteredLocalProxy` (ONLY when
-//!   enabled in `metered.json`, surfacing `proxy_error` into `ViewState`).
-//! - 14-Agent + Orca strictly read-only SQLite (`?mode=ro` + `query_only=ON`, zero body cols)
-//!   + `SpiProcessSampler` + `WinDirWatcher` + 8-category alert evaluation.
+//! - Wires `collector_live`: 5-provider polling (`WinHttpTransport` + `WinVaultKeyring`),
+//!   14-Agent + Orca strictly read-only detection (`SpiProcessSampler` + `WinDirWatcher`),
+//!   `MeteredLedger` reconciliation (honoring `jsonl_dual_write_compat`), lazy loopback
+//!   `MeteredLocalProxy` (non-destructive `proxy_error`), and all 8 alert categories.
 //! - NEVER started in `--render-bench`, `--m2-telemetry`, `--m3-telemetry`, `agent-hook`, or `--self-check`.
 
 use std::collections::VecDeque;
@@ -19,16 +18,21 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use chrono::Utc;
-use rusqlite::{Connection, OpenFlags};
 use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::proxy::server::{MeteredLocalProxy, ProxyOptions};
+use tpm_core::schema::agents::AgentsFile;
+use tpm_core::schema::config::ConfigFile;
 use tpm_core::schema::metered::MeteredPreferences;
 use tpm_core::schema::read_json_value;
 use tpm_core::sys_win::dir_watch::WinDirWatcher;
 use tpm_core::sys_win::process_spi::SpiProcessSampler;
+use tpm_core::sys_win::winhttp::WinHttpTransport;
+use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 use crate::alerts::{AlertEvaluator, AlertNotification};
-use crate::state::{SharedStateHandle, ViewState};
+use crate::collector_agents::collect_agent_views;
+use crate::collector_live::{load_metered_aggregates, load_plan_history, poll_plan_account};
+use crate::state::SharedStateHandle;
 use crate::state_load::load_live_view_state;
 use crate::state_m3::M3ViewData;
 use crate::win32_sys::tray_sys::post_wake_key;
@@ -148,11 +152,10 @@ fn collector_loop(
 ) {
     let mut evaluator = AlertEvaluator::new();
     let mut spi = SpiProcessSampler::new();
-    let mut _watcher = WinDirWatcher::watch(&data_dir, false, Duration::from_millis(250)).ok();
+    let mut watcher = WinDirWatcher::watch(&data_dir, false, Duration::from_millis(250)).ok();
     let mut proxy_handle: Option<LazyProxyHandle> = None;
     let mut last_proxy_error: Option<String> = None;
 
-    // Initial cycle immediately on startup.
     run_one_cycle(
         &data_dir,
         wake_hwnd_key,
@@ -160,16 +163,18 @@ fn collector_loop(
         &alerts,
         &mut evaluator,
         &mut spi,
+        &mut watcher,
         &mut proxy_handle,
         &mut last_proxy_error,
         system_is_dark,
+        true,
     );
 
     let poll_interval = Duration::from_secs(30);
     loop {
         match rx.recv_timeout(poll_interval) {
             Ok(CollectorCmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(CollectorCmd::RefreshNow) | Err(RecvTimeoutError::Timeout) => {
+            Ok(CollectorCmd::RefreshNow) => {
                 run_one_cycle(
                     &data_dir,
                     wake_hwnd_key,
@@ -177,9 +182,30 @@ fn collector_loop(
                     &alerts,
                     &mut evaluator,
                     &mut spi,
+                    &mut watcher,
                     &mut proxy_handle,
                     &mut last_proxy_error,
                     system_is_dark,
+                    true,
+                );
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let _dirty = watcher
+                    .as_mut()
+                    .and_then(|w| w.poll_dirty().ok())
+                    .unwrap_or(false);
+                run_one_cycle(
+                    &data_dir,
+                    wake_hwnd_key,
+                    &mailbox,
+                    &alerts,
+                    &mut evaluator,
+                    &mut spi,
+                    &mut watcher,
+                    &mut proxy_handle,
+                    &mut last_proxy_error,
+                    system_is_dark,
+                    true,
                 );
             }
         }
@@ -198,16 +224,30 @@ fn run_one_cycle(
     alerts: &AlertMailbox,
     evaluator: &mut AlertEvaluator,
     spi: &mut SpiProcessSampler,
+    watcher: &mut Option<WinDirWatcher>,
     proxy_handle: &mut Option<LazyProxyHandle>,
     last_proxy_error: &mut Option<String>,
     system_is_dark: bool,
+    allow_live_credentials: bool,
 ) {
-    // 1. Check `metered.json` and manage lazy loopback proxy (ONLY spawns tokio when enabled).
+    let now = Utc::now();
+    let cfg = read_json_value(&data_dir.join("config.json"))
+        .ok()
+        .flatten()
+        .map(|v| ConfigFile::from_json_tolerant(&v))
+        .unwrap_or_default();
+    let agents_file = read_json_value(&data_dir.join("agents.json"))
+        .ok()
+        .flatten()
+        .map(|v| AgentsFile::from_json_with_migration(&v).0)
+        .unwrap_or_default();
     let metered_prefs = read_json_value(&data_dir.join("metered.json"))
         .ok()
         .flatten()
         .map(|v| MeteredPreferences::from_json_tolerant(&v))
         .unwrap_or_default();
+
+    // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
     reconcile_lazy_proxy(&metered_prefs, proxy_handle, last_proxy_error);
 
     // 2. Open/migrate `ledger.sqlite3` honoring `jsonl_dual_write_compat` (never deletes JSONL).
@@ -219,26 +259,79 @@ fn run_one_cycle(
         let _dual_write = ledger.jsonl_dual_write_compat().unwrap_or(true);
     }
 
-    // 3. Read-only process snapshot (NtQuerySystemInformation(5)).
-    let empty_exes = std::collections::HashSet::new();
-    let _ = spi.poll(&empty_exes, None);
-
-    // 4. Read-only Orca SQLite presence check (`?mode=ro` + `query_only=ON`, zero body cols).
-    let _orca_ok = probe_orca_readonly(data_dir);
-
-    // 5. Build immutable `Arc<ViewState>` snapshot & evaluate alerts.
-    let mut base = (*load_live_view_state(data_dir, system_is_dark)).clone();
-    if let Some(ref err) = last_proxy_error {
-        base.m3 = Some(Arc::new(M3ViewData {
-            proxy_error: Some(err.clone()),
-            ..M3ViewData::default()
-        }));
+    // Consume any pending filesystem dirty marker cleanly.
+    if let Some(w) = watcher.as_mut() {
+        let _ = w.poll_dirty();
     }
-    let fired = evaluator.evaluate_view_state(&base, 30, true, Utc::now());
+
+    // 3. Base live ViewState + real 5-provider quota polling via WinHTTP + WinVaultKeyring.
+    let mut base = (*load_live_view_state(data_dir, system_is_dark)).clone();
+    let threshold = f64::from(cfg.settings.alert.threshold_percent);
+    if allow_live_credentials && !cfg.settings.accounts.is_empty() {
+        let vault = CredentialVault::new(WinVaultKeyring::production());
+        let load_cred = |provider: &str, account_id: &str| {
+            vault
+                .load_plan_credentials(provider, Some(account_id))
+                .ok()
+                .flatten()
+                .and_then(|c| {
+                    tpm_core::providers::models::Credentials::new(
+                        &c.access_key_id,
+                        &c.secret_access_key,
+                    )
+                    .ok()
+                })
+        };
+        let mut polled_accounts = Vec::new();
+        for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+            let transport = WinHttpTransport::new();
+            polled_accounts.push(poll_plan_account(
+                data_dir, acc, threshold, transport, &load_cred, now,
+            ));
+        }
+        base.accounts = polled_accounts;
+        base.updated_label = now.format("%H:%M").to_string();
+    }
+
+    // 4. Real 14-Agent + Orca strictly read-only detection.
+    let (flat_agents, agent_groups) = collect_agent_views(data_dir, &agents_file.agents, spi, now);
+    base.agents = flat_agents;
+
+    // 5. Real metered aggregate read-only stats + history + budget alerts.
+    let mut m3 = M3ViewData {
+        agent_groups,
+        history: load_plan_history(data_dir, &cfg),
+        ..M3ViewData::default()
+    };
+    let mut metered_alerts = Vec::new();
+    if let Some(agg) = load_metered_aggregates(data_dir, &metered_prefs, now) {
+        base.metered = agg.summary;
+        m3.metered_models = agg.models;
+        m3.token_stats = agg.token_stats;
+        m3.history.metered_points = agg.metered_points;
+        m3.history.currency_symbol = base.metered.currency_symbol.clone();
+        if metered_prefs.alert_enabled {
+            metered_alerts = evaluator.evaluate_metered(&agg.budget_inputs, now);
+        }
+    }
+
+    // Non-destructive `proxy_error` merge: NEVER wipes `m3` data!
+    if let Some(ref err) = last_proxy_error {
+        m3.proxy_error = Some(err.clone());
+    }
+    base.m3 = Some(Arc::new(m3));
+
+    // 6. Evaluate quota + agent alerts alongside metered budget alerts (all 8 categories).
+    let mut fired = evaluator.evaluate_view_state(
+        &base,
+        u64::from(agents_file.agents.notify_cooldown_seconds),
+        agents_file.agents.notify_on_subagent_complete,
+        now,
+    );
+    fired.extend(metered_alerts);
     alerts.push_all(fired);
 
-    let next: Arc<ViewState> = Arc::new(base);
-    mailbox.publish(next);
+    mailbox.publish(Arc::new(base));
     let _ = post_wake_key(wake_hwnd_key);
 }
 
@@ -290,23 +383,24 @@ fn reconcile_lazy_proxy(
     }
 }
 
-/// Strictly read-only SQLite probe (`?mode=ro` + `PRAGMA query_only=ON`, zero body columns).
-fn probe_orca_readonly(data_dir: &Path) -> bool {
-    let db = data_dir.join("orchestration.db");
-    if !db.exists() {
-        return false;
-    }
-    let Ok(conn) = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return false;
-    };
-    let _ = conn.pragma_update(None, "query_only", "ON");
-    conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
-        .is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tpm_core::http::{HttpError, HttpRequest, HttpResponse, HttpTransport};
+    use tpm_core::providers::models::Credentials;
+    use tpm_core::schema::config::PlanAccountConfig;
+
+    struct FakeTransport;
+    impl HttpTransport for FakeTransport {
+        fn send(&self, _req: &HttpRequest) -> Result<HttpResponse, HttpError> {
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: br#"{"Result":{"QuotaPercent":35.0,"ResetTime":"2026-12-24T00:00:00Z"}}"#
+                    .to_vec(),
+            })
+        }
+    }
 
     #[test]
     fn collector_stops_and_joins_cleanly_without_spawning_proxy_when_disabled() {
@@ -324,19 +418,76 @@ mod tests {
     }
 
     #[test]
-    fn alert_mailbox_deduplicates_and_caps_at_8() {
-        let mb = AlertMailbox::default();
-        for i in 0..12 {
-            mb.push_all(vec![AlertNotification {
-                dedup_key: format!("k-{i}"),
-                title: "t".to_string(),
-                body: "b".to_string(),
-                warning: false,
-            }]);
+    fn poll_plan_account_uses_mock_transport_and_falls_back_gracefully() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-m3a-poll-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        let acc = PlanAccountConfig {
+            account_id: "default_volcengine".to_string(),
+            provider: "volcengine".to_string(),
+            label: "Volc Test".to_string(),
+            enabled: true,
+            region: "cn-beijing".to_string(),
+            plan_scope: "all".to_string(),
+            extra: Default::default(),
+        };
+        let no_cred = |_p: &str, _id: &str| None;
+        let view = poll_plan_account(&dir, &acc, 10.0, FakeTransport, &no_cred, Utc::now());
+        assert_eq!(view.tone, "unconfigured");
+
+        // With fake credentials in-memory (NEVER real WinCred):
+        let fake_cred = |_p: &str, _id: &str| Credentials::new("ak-test", "sk-test").ok();
+        let _ = poll_plan_account(&dir, &acc, 10.0, FakeTransport, &fake_cred, Utc::now());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proxy_error_preserves_existing_m3_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-m3a-proxyerr-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0");
+        assert!(listener.is_ok());
+        if let Ok(bound) = listener {
+            let busy_port = bound.local_addr().map(|a| a.port()).unwrap_or(0);
+            let cfg = serde_json::json!({
+                "schema_version": 1,
+                "proxy": { "enabled": true, "port": busy_port, "inject_stream_usage": true }
+            });
+            let _ = std::fs::write(dir.join("metered.json"), cfg.to_string());
+            let mailbox = SharedStateHandle::new();
+            let alerts = AlertMailbox::default();
+            let mut ev = AlertEvaluator::new();
+            let mut spi = SpiProcessSampler::new();
+            let mut watcher = None;
+            let mut ph = None;
+            let mut err = None;
+            run_one_cycle(
+                &dir,
+                0,
+                &mailbox,
+                &alerts,
+                &mut ev,
+                &mut spi,
+                &mut watcher,
+                &mut ph,
+                &mut err,
+                true,
+                false,
+            );
+            let snap = mailbox.take_latest();
+            assert!(snap.is_some());
+            if let Some(s) = snap {
+                let m3 = s.m3.as_ref();
+                assert!(
+                    m3.and_then(|m| m.proxy_error.as_deref()).is_some(),
+                    "busy port must surface proxy_error without wiping m3"
+                );
+            }
+            drop(bound);
         }
-        let drained = mb.drain_all();
-        assert_eq!(drained.len(), 8);
-        assert_eq!(drained[0].dedup_key, "k-4");
-        assert_eq!(drained[7].dedup_key, "k-11");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

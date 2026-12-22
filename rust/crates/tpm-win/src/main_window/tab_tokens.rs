@@ -36,6 +36,7 @@ pub struct TokensTabState {
     pub model_dropdown_open: bool,
     pub copied_until: Option<Instant>,
     pub hover_x_dp: Option<f32>,
+    pub session_baseline: std::collections::BTreeMap<String, TokenDims>,
 }
 
 impl Default for TokensTabState {
@@ -50,6 +51,7 @@ impl Default for TokensTabState {
             model_dropdown_open: false,
             copied_until: None,
             hover_x_dp: None,
+            session_baseline: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -126,7 +128,7 @@ impl TokensTabState {
             .as_ref()
             .map(|m| m.token_stats.models.as_slice())
             .unwrap_or(empty);
-        let sum = sum_dims(&self.filtered_models(all));
+        let sum = subtract_baseline(&self.filtered_models(all), self);
         format!(
             "Token 统计 ({}) — 总计 {} | 输入 {} | 输出 {} (推理 {}) | 缓存读 {} (命中 {:.1}%) | 缓存写 {}",
             self.range.label(), format_tokens_compact(sum.total()), format_tokens_compact(sum.input),
@@ -137,15 +139,41 @@ impl TokensTabState {
 }
 
 fn sum_dims(rows: &[&TokenModelRow]) -> TokenDims {
-    let mut out = TokenDims::default();
-    for r in rows {
-        out.input = out.input.saturating_add(r.dims.input);
-        out.cache_read = out.cache_read.saturating_add(r.dims.cache_read);
-        out.cache_write = out.cache_write.saturating_add(r.dims.cache_write);
-        out.pure_output = out.pure_output.saturating_add(r.dims.pure_output);
-        out.reasoning = out.reasoning.saturating_add(r.dims.reasoning);
+    rows.iter().fold(TokenDims::default(), |mut o, r| {
+        o.input = o.input.saturating_add(r.dims.input);
+        o.cache_read = o.cache_read.saturating_add(r.dims.cache_read);
+        o.cache_write = o.cache_write.saturating_add(r.dims.cache_write);
+        o.pure_output = o.pure_output.saturating_add(r.dims.pure_output);
+        o.reasoning = o.reasoning.saturating_add(r.dims.reasoning);
+        o
+    })
+}
+fn subtract_baseline(rows: &[&TokenModelRow], ts: &TokensTabState) -> TokenDims {
+    let raw = sum_dims(rows);
+    if ts.range != TokenRange::Session || ts.session_baseline.is_empty() {
+        return raw;
     }
-    out
+    rows.iter().fold(TokenDims::default(), |mut o, r| {
+        let b = ts
+            .session_baseline
+            .get(&r.model_key)
+            .copied()
+            .unwrap_or_default();
+        o.input = o.input.saturating_add(r.dims.input.saturating_sub(b.input));
+        o.cache_read = o
+            .cache_read
+            .saturating_add(r.dims.cache_read.saturating_sub(b.cache_read));
+        o.cache_write = o
+            .cache_write
+            .saturating_add(r.dims.cache_write.saturating_sub(b.cache_write));
+        o.pure_output = o
+            .pure_output
+            .saturating_add(r.dims.pure_output.saturating_sub(b.pure_output));
+        o.reasoning = o
+            .reasoning
+            .saturating_add(r.dims.reasoning.saturating_sub(b.reasoning));
+        o
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -173,7 +201,7 @@ pub fn render_tokens_tab(
         .map(|m| m.token_stats.models.as_slice())
         .unwrap_or(empty_models);
     let filtered = ts.filtered_models(all_models);
-    let sum = sum_dims(&filtered);
+    let sum = subtract_baseline(&filtered, ts);
     let dim_cols = dim_palette(palette);
 
     let range_items: Vec<(&str, HitAction)> = TokenRange::ALL
@@ -556,31 +584,4 @@ pub fn render_tokens_tab(
     }
 
     (y + scroll_y) - start_y
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::fixture_m3_view_state;
-
-    #[test]
-    fn tokens_filter_sort_and_csv_export_work() {
-        let state = fixture_m3_view_state(true);
-        let mut ts = TokensTabState::default();
-        let all = state
-            .m3
-            .as_ref()
-            .map(|m| m.token_stats.models.as_slice())
-            .unwrap_or(&[]);
-        assert_eq!(ts.filtered_models(all).len(), 4);
-        ts.source_id = "proxy".to_string();
-        assert_eq!(ts.filtered_models(all).len(), 1);
-        ts.source_id = "all".to_string();
-        ts.sort = TokenSort::CacheRead;
-        let sorted = ts.filtered_models(all);
-        assert!(sorted[0].dims.cache_read >= sorted[1].dims.cache_read);
-        let csv = ts.export_csv(&state);
-        assert!(csv.starts_with('\u{FEFF}'));
-        assert!(csv.contains("claude-opus-4-6"));
-    }
 }

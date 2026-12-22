@@ -93,7 +93,20 @@ pub(super) fn apply_hit_action(
             mw.tokens.sort = s;
             MainWindowAction::None
         }
-        HitAction::ResetTokenSession | HitAction::ClearTokenModelFilter => {
+        HitAction::ResetTokenSession => {
+            if let Some(m3) = state.m3.as_ref() {
+                mw.tokens.session_baseline = m3
+                    .token_stats
+                    .models
+                    .iter()
+                    .map(|m| (m.model_key.clone(), m.dims))
+                    .collect();
+            }
+            mw.tokens.model_filter = None;
+            mw.tokens.source_id = "all".to_string();
+            MainWindowAction::None
+        }
+        HitAction::ClearTokenModelFilter => {
             mw.tokens.model_filter = None;
             mw.tokens.source_id = "all".to_string();
             MainWindowAction::None
@@ -102,6 +115,8 @@ pub(super) fn apply_hit_action(
             let text = mw.tokens.summary_text(state);
             let _ = set_clipboard_text(mw.win.hwnd(), &text);
             mw.tokens.copied_until = Some(Instant::now() + Duration::from_millis(1500));
+            mw.win
+                .set_timer(crate::main_window::MAIN_COPY_TIMER_ID, 1550);
             MainWindowAction::None
         }
         HitAction::ExportTokenCsv => MainWindowAction::ExportReady {
@@ -294,4 +309,90 @@ pub(super) fn draw_titlebar_and_nav(
         palette,
     );
     (nav_y + 42.0, (w_dp - 36.0).max(180.0))
+}
+
+/// Update tooltip & chart crosshair hover state; returns `true` when repaint is needed.
+pub(super) fn update_hover_state(
+    mw: &mut MainWindowSurface,
+    x: f32,
+    y: f32,
+    prev_pos: Option<(f32, f32)>,
+) -> bool {
+    let prev_tip = prev_pos.and_then(|(px, py)| {
+        mw.hits
+            .iter()
+            .rev()
+            .find(|r| r.contains(px, py) && r.tooltip.is_some())
+            .and_then(|r| r.tooltip.clone())
+    });
+    let next_tip = mw
+        .hits
+        .iter()
+        .rev()
+        .find(|r| r.contains(x, y) && r.tooltip.is_some())
+        .and_then(|r| r.tooltip.clone());
+    let chart_dirty = match mw.active_tab {
+        MainTab::Tokens => {
+            let prev = mw.tokens.hover_x_dp;
+            mw.tokens.hover_x_dp = next_tip.as_ref().map(|_| x);
+            prev != mw.tokens.hover_x_dp
+        }
+        MainTab::History => {
+            let prev = mw.history.hover_x_dp;
+            mw.history.hover_x_dp = next_tip.as_ref().map(|_| x);
+            prev != mw.history.hover_x_dp
+        }
+        _ => false,
+    };
+    chart_dirty || prev_tip != next_tip
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::main_window::compute_tab_width_dp;
+    use crate::surfaces::SharedRenderer;
+
+    #[test]
+    fn width_lock_preserves_manual_width_across_tab_switches() {
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
+            720.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
+            520.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
+            600.0
+        );
+        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
+    }
+
+    #[test]
+    fn hover_move_sets_crosshair_and_leave_clears_it() -> Result<(), String> {
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (r, st) = (
+            SharedRenderer::new(),
+            crate::state::fixture_m3_view_state(true),
+        );
+        let mut mw = MainWindowSurface::new(40, 40, None, true)?;
+        mw.open_tab(MainTab::History, None, &st, &r)?;
+        let (tx, ty) = mw
+            .hits
+            .iter()
+            .find(|h| h.tooltip.is_some())
+            .map(|h| (h.x + h.w * 0.5, h.y + h.h * 0.5))
+            .ok_or("missing tooltip")?;
+        let s = mw.win.dpi_scale() as f32;
+        mw.on_mouse_move((tx * s) as i32, (ty * s) as i32, &st, &r);
+        assert!(mw.history.hover_x_dp.is_some());
+        mw.on_mouse_leave(&st, &r);
+        assert!(mw.history.hover_x_dp.is_none() && mw.hover_pos.is_none());
+        mw.hide();
+        Ok(())
+    }
 }

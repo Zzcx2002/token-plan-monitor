@@ -161,43 +161,43 @@ pub(super) fn render_history_table(
     }
 
     let mut rows: Vec<Vec<String>> = match ht.mode {
-        HistoryMode::Plans => history
-            .cycles
-            .iter()
-            .flat_map(|c| c.samples.iter())
-            .map(|s| {
-                vec![
-                    s.timestamp_label.clone(),
-                    format!("{:.1}%", s.remaining_pct),
-                    format!("{:.1}%", s.used_pct),
-                    s.absolute_label.clone().unwrap_or_else(|| "—".to_string()),
-                ]
-            })
-            .collect(),
-        HistoryMode::Metered => history
-            .metered_points
-            .iter()
-            .map(|p| {
-                vec![
-                    p.bucket.clone(),
-                    if p.is_official { "官方" } else { "估算" }.to_string(),
-                    format!("{}{}", history.currency_symbol, p.cost_dec),
-                    format_tokens_compact(p.dims.total()),
-                    format!("{:.1}%", p.cache_rate_pct),
-                ]
-            })
-            .collect(),
-    };
-    let col_idx = ht.sort_col;
-    rows.sort_by(|a, b| {
-        let av = a.get(col_idx).map(String::as_str).unwrap_or("");
-        let bv = b.get(col_idx).map(String::as_str).unwrap_or("");
-        if ht.sort_asc {
-            av.cmp(bv)
-        } else {
-            bv.cmp(av)
+        HistoryMode::Plans => {
+            let mut list: Vec<(usize, &crate::state_m3::HistorySample)> = history
+                .cycles
+                .iter()
+                .flat_map(|c| c.samples.iter())
+                .enumerate()
+                .collect();
+            sort_plan_rows(&mut list, ht.sort_col, ht.sort_asc);
+            list.into_iter()
+                .map(|(_, s)| {
+                    vec![
+                        s.timestamp_label.clone(),
+                        format!("{:.1}%", s.remaining_pct),
+                        format!("{:.1}%", s.used_pct),
+                        s.absolute_label.clone().unwrap_or_else(|| "—".to_string()),
+                    ]
+                })
+                .collect()
         }
-    });
+        HistoryMode::Metered => {
+            let mut list: Vec<&crate::state_m3::MeteredHistoryPoint> =
+                history.metered_points.iter().collect();
+            sort_metered_rows(&mut list, ht.sort_col, ht.sort_asc);
+            list.into_iter()
+                .map(|p| {
+                    vec![
+                        p.bucket.clone(),
+                        if p.is_official { "官方" } else { "估算" }.to_string(),
+                        format!("{}{}", history.currency_symbol, p.cost_dec),
+                        format_tokens_compact(p.dims.total()),
+                        format!("{:.1}%", p.cache_rate_pct),
+                    ]
+                })
+                .collect()
+        }
+    };
+    let _ = &mut rows;
     let headers: &[&str] = match ht.mode {
         HistoryMode::Plans => &["时间", "剩余 %", "已用 %", "绝对值"],
         HistoryMode::Metered => &["时间", "口径", "花费", "Tokens", "缓存命中"],
@@ -276,4 +276,105 @@ pub(super) fn render_history_table(
         }
     }
     y + th + 10.0 - start_y
+}
+
+fn sort_plan_rows(list: &mut [(usize, &crate::state_m3::HistorySample)], col: usize, asc: bool) {
+    list.sort_by(|a, b| {
+        let ord = match col {
+            1 => a.1.remaining_pct.total_cmp(&b.1.remaining_pct),
+            2 => a.1.used_pct.total_cmp(&b.1.used_pct),
+            3 => {
+                a.1.absolute_label
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.1.absolute_label.as_deref().unwrap_or(""))
+            }
+            _ => {
+                a.1.timestamp_label
+                    .cmp(&b.1.timestamp_label)
+                    .then(a.0.cmp(&b.0))
+            }
+        };
+        if asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
+fn sort_metered_rows(list: &mut [&crate::state_m3::MeteredHistoryPoint], col: usize, asc: bool) {
+    list.sort_by(|a, b| {
+        let ord = match col {
+            1 => a.is_official.cmp(&b.is_official),
+            2 => a.cost_dec.cmp(&b.cost_dec),
+            3 => a.dims.total().cmp(&b.dims.total()),
+            4 => a.cache_rate_pct.total_cmp(&b.cache_rate_pct),
+            _ => a.bucket.cmp(&b.bucket),
+        };
+        if asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state_m3::{HistorySample, MeteredHistoryPoint, TokenDims};
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn typed_sorting_orders_percentages_and_costs_numerically() {
+        let s1 = HistorySample {
+            timestamp_label: "a".into(),
+            x_norm: 0.0,
+            remaining_pct: 5.0,
+            used_pct: 95.0,
+            absolute_label: None,
+        };
+        let s2 = HistorySample {
+            timestamp_label: "b".into(),
+            x_norm: 0.5,
+            remaining_pct: 100.0,
+            used_pct: 0.0,
+            absolute_label: None,
+        };
+        let s3 = HistorySample {
+            timestamp_label: "c".into(),
+            x_norm: 1.0,
+            remaining_pct: 20.0,
+            used_pct: 80.0,
+            absolute_label: None,
+        };
+        let mut plans = vec![(0, &s1), (1, &s2), (2, &s3)];
+        sort_plan_rows(&mut plans, 1, false);
+        assert_eq!(
+            plans.iter().map(|p| p.1.remaining_pct).collect::<Vec<_>>(),
+            vec![100.0, 20.0, 5.0]
+        );
+
+        let p1 = MeteredHistoryPoint {
+            bucket: "1".into(),
+            is_official: true,
+            cost: 2.5,
+            cost_dec: Decimal::from_i128_with_scale(250, 2),
+            dims: TokenDims::default(),
+            cache_rate_pct: 10.0,
+        };
+        let p2 = MeteredHistoryPoint {
+            bucket: "2".into(),
+            is_official: false,
+            cost: 12.0,
+            cost_dec: Decimal::from_i128_with_scale(1200, 2),
+            dims: TokenDims::default(),
+            cache_rate_pct: 90.0,
+        };
+        let mut met = vec![&p1, &p2];
+        sort_metered_rows(&mut met, 2, false);
+        assert_eq!(met[0].cost_dec, Decimal::from_i128_with_scale(1200, 2));
+        assert_eq!(met[1].cost_dec, Decimal::from_i128_with_scale(250, 2));
+    }
 }

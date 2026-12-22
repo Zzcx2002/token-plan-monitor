@@ -25,7 +25,6 @@ pub struct AlertNotification {
     pub warning: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeteredBudgetInput {
     pub account_id: String,
@@ -47,13 +46,9 @@ pub struct MeteredBudgetInput {
 pub struct AlertEvaluator {
     quota_armed: BTreeMap<(String, String), bool>,
     prev_window_used: BTreeMap<(String, String), (f64, String)>,
-    #[allow(dead_code)]
     balance_armed: BTreeMap<String, bool>,
-    #[allow(dead_code)]
     daily_fired: BTreeSet<(String, String, u8)>,
-    #[allow(dead_code)]
     monthly_fired: BTreeSet<(String, String, u8)>,
-    #[allow(dead_code)]
     spike_cooldown: BTreeMap<String, DateTime<Utc>>,
     agent_cooldown: BTreeMap<(String, String), DateTime<Utc>>,
     prev_agent_phases: BTreeMap<String, AgentPhase>,
@@ -171,7 +166,6 @@ impl AlertEvaluator {
     }
 
     /// Evaluate metered alerts (categories 5–8): `low_balance`, `daily_budget_*`, `monthly_budget_*`, `spend_spike`.
-    #[allow(dead_code)]
     pub fn evaluate_metered(
         &mut self,
         accounts: &[MeteredBudgetInput],

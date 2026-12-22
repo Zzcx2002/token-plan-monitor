@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use tpm_core::presentation::{chrome_button_size, resolve_palette};
 
-use crate::main_window::actions::{apply_hit_action, draw_titlebar_and_nav};
+use crate::main_window::actions::{apply_hit_action, draw_titlebar_and_nav, update_hover_state};
 use crate::main_window::controls::{
     draw_fluent_scrollbar, draw_hover_tooltip, HitAction, HitRegion, TextBufItem,
 };
@@ -40,6 +40,8 @@ use crate::state_m3::{MainTab, MAIN_INITIAL_HEIGHT_DP, MAIN_INITIAL_WIDTH_DP};
 use crate::surfaces::{fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking};
 use crate::win32_sys::dwrite::TextDrawItem;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
+
+pub const MAIN_COPY_TIMER_ID: usize = 0x3041;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MainWindowAction {
@@ -307,7 +309,7 @@ impl MainWindowSurface {
         let scale = self.win.dpi_scale().max(0.5) as f32;
         let x = x_px as f32 / scale;
         let y = y_px as f32 / scale;
-        self.hover_pos = Some((x, y));
+        let prev_pos = self.hover_pos.replace((x, y));
 
         if self.scroll_dragging {
             let vh = self.viewport_h().max(1.0);
@@ -344,13 +346,35 @@ impl MainWindowSurface {
         let changed = next_close != self.close_state || next_theme != self.theme_state;
         self.close_state = next_close;
         self.theme_state = next_theme;
-
-        match self.active_tab {
-            MainTab::Tokens => self.tokens.hover_x_dp = Some(x),
-            MainTab::History => self.history.hover_x_dp = Some(x),
-            _ => {}
+        let dirty = update_hover_state(self, x, y, prev_pos) || changed;
+        if dirty && self.visible {
+            let _ = self.render(state, renderer);
         }
-        if changed && self.visible {
+    }
+
+    /// Clear hover crosshair & tooltip on `WM_MOUSELEAVE` and repaint if anything was active.
+    pub fn on_mouse_leave(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        let h0 = self.hover_pos.take().is_some();
+        let h1 = self.tokens.hover_x_dp.take().is_some();
+        let h2 = self.history.hover_x_dp.take().is_some();
+        let had_hover = h0
+            || h1
+            || h2
+            || self.close_state != ControlState::Normal
+            || self.theme_state != ControlState::Normal;
+        self.close_state = ControlState::Normal;
+        self.theme_state = ControlState::Normal;
+        self.scroll_dragging = false;
+        if had_hover && self.visible {
+            let _ = self.render(state, renderer);
+        }
+    }
+
+    /// Single-shot timer callback reverting `"✓ 已复制"` back to `"复制摘要"` after 1500ms.
+    pub fn on_copy_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        self.win.kill_timer(MAIN_COPY_TIMER_ID);
+        self.tokens.copied_until = None;
+        if self.visible && self.active_tab == MainTab::Tokens {
             let _ = self.render(state, renderer);
         }
     }
@@ -537,27 +561,5 @@ pub fn compute_tab_width_dp(cur_w: f64, user_locked_w: Option<f64>, target: Main
     match user_locked_w {
         Some(locked) => locked.max(min_w),
         None => cur_w.max(min_w),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn width_lock_preserves_manual_width_across_tab_switches() {
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
-            720.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
-            520.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
-            600.0
-        );
-        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
     }
 }

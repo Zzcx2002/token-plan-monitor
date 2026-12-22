@@ -190,9 +190,9 @@ impl DesktopCardSurface {
     ) -> Result<f64, String> {
         let w = w_px.max(1);
         let h = h_px.max(1);
-        self.scale = self.win.dpi_scale();
-        self.width_dp = w as f64 / self.scale;
-        self.height_dp = h as f64 / self.scale;
+        let scale = self.scale.max(0.5);
+        self.width_dp = w as f64 / scale;
+        self.height_dp = h as f64 / scale;
         self.win.resize(w as i32, h as i32);
         let tp0 = std::time::Instant::now();
         if self.visible {

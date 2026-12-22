@@ -17,6 +17,10 @@ mod bench_scenes;
 #[cfg(windows)]
 mod collector;
 #[cfg(windows)]
+mod collector_agents;
+#[cfg(windows)]
+mod collector_live;
+#[cfg(windows)]
 mod main_window;
 #[cfg(windows)]
 mod render;
