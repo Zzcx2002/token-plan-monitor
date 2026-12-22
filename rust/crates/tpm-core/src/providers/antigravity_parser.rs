@@ -207,6 +207,25 @@ fn has_google_one_credits(user_tier: Option<&Map<String, Value>>) -> bool {
     })
 }
 
+fn push_pct_window(
+    windows: &mut Vec<QuotaWindow>,
+    kind: &str,
+    used_percent: f64,
+    reset_at: Option<DateTime<Utc>>,
+    label: &str,
+) {
+    if let Ok(w) = QuotaWindow::new(
+        kind,
+        used_percent,
+        reset_at,
+        None,
+        None,
+        Some(label.to_string()),
+    ) {
+        windows.push(w);
+    }
+}
+
 fn build_windows_from_payload(
     configs: &[Value],
     plan_status: Option<&Map<String, Value>>,
@@ -221,54 +240,30 @@ fn build_windows_from_payload(
 
     if let Some(exp_5h) = explicit_five_hour {
         if let Some((frac, reset_at)) = extract_quota_fraction(exp_5h) {
-            if let Ok(w) = QuotaWindow::new(
+            push_pct_window(
+                &mut windows,
                 "five_hour",
                 round_half_even_2dp((1.0 - frac) * 100.0),
                 reset_at,
-                None,
-                None,
-                Some("5 小时".to_string()),
-            ) {
-                windows.push(w);
-            }
+                "5 小时",
+            );
         }
     } else if let Some(&(used_p, reset_at)) = buckets.get("gemini_pro") {
-        if let Ok(w) = QuotaWindow::new(
-            "five_hour",
-            used_p,
-            reset_at,
-            None,
-            None,
-            Some("Gemini 主模型".to_string()),
-        ) {
-            windows.push(w);
-        }
+        push_pct_window(&mut windows, "five_hour", used_p, reset_at, "Gemini 主模型");
     }
 
     if let Some(exp_wk) = explicit_weekly {
         if let Some((frac, reset_at)) = extract_quota_fraction(exp_wk) {
-            if let Ok(w) = QuotaWindow::new(
+            push_pct_window(
+                &mut windows,
                 "weekly",
                 round_half_even_2dp((1.0 - frac) * 100.0),
                 reset_at,
-                None,
-                None,
-                Some("每周".to_string()),
-            ) {
-                windows.push(w);
-            }
+                "每周",
+            );
         }
     } else if let Some(&(used_p, reset_at)) = buckets.get("claude_gpt") {
-        if let Ok(w) = QuotaWindow::new(
-            "weekly",
-            used_p,
-            reset_at,
-            None,
-            None,
-            Some("Claude · GPT".to_string()),
-        ) {
-            windows.push(w);
-        }
+        push_pct_window(&mut windows, "weekly", used_p, reset_at, "Claude · GPT");
     }
 
     let mut credits_added = false;
@@ -304,16 +299,7 @@ fn build_windows_from_payload(
 
     if !credits_added {
         if let Some(&(used_p, reset_at)) = buckets.get("gemini_flash") {
-            if let Ok(w) = QuotaWindow::new(
-                "monthly",
-                used_p,
-                reset_at,
-                None,
-                None,
-                Some("Gemini Flash".to_string()),
-            ) {
-                windows.push(w);
-            }
+            push_pct_window(&mut windows, "monthly", used_p, reset_at, "Gemini Flash");
         }
     }
 
@@ -467,11 +453,7 @@ fn parse_quota_summary_groups(
             } else {
                 "5 小时"
             };
-            if let Ok(w) =
-                QuotaWindow::new("five_hour", pct, reset, None, None, Some(label.to_string()))
-            {
-                windows.push(w);
-            }
+            push_pct_window(&mut windows, "five_hour", pct, reset, label);
         }
         if let Some((pct, reset)) = primary_weekly {
             let label = if has_third_party {
@@ -479,39 +461,17 @@ fn parse_quota_summary_groups(
             } else {
                 "每周"
             };
-            if let Ok(w) =
-                QuotaWindow::new("weekly", pct, reset, None, None, Some(label.to_string()))
-            {
-                windows.push(w);
-            }
+            push_pct_window(&mut windows, "weekly", pct, reset, label);
         }
         if let Some(w) = tightest_3p() {
             windows.push(w);
         }
     } else if !third_party_buckets.is_empty() {
         if let Some((pct, reset)) = tp_5h {
-            if let Ok(w) = QuotaWindow::new(
-                "five_hour",
-                pct,
-                reset,
-                None,
-                None,
-                Some("Claude · GPT 5 小时".to_string()),
-            ) {
-                windows.push(w);
-            }
+            push_pct_window(&mut windows, "five_hour", pct, reset, "Claude · GPT 5 小时");
         }
         if let Some((pct, reset)) = tp_weekly {
-            if let Ok(w) = QuotaWindow::new(
-                "weekly",
-                pct,
-                reset,
-                None,
-                None,
-                Some("Claude · GPT 每周".to_string()),
-            ) {
-                windows.push(w);
-            }
+            push_pct_window(&mut windows, "weekly", pct, reset, "Claude · GPT 每周");
         }
         if windows.is_empty() {
             if let Some(w) = tightest_3p() {

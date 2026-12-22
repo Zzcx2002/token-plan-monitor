@@ -9,8 +9,8 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use crate::atomic_io::{
-    atomic_write_bytes, backup_file, guard_safe_config_path, with_external_config_lock,
-    BACKUP_KEEP_COUNT,
+    atomic_write_bytes, backup_file, guard_safe_config_path, read_file_bounded,
+    with_external_config_lock, BACKUP_KEEP_COUNT, MAX_CONFIG_FILE_BYTES,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::openclaw_cli::{
@@ -28,7 +28,7 @@ fn read_json_file(path: &Path, label: &str) -> CoreResult<ReadJsonFileResult> {
     if !path.exists() {
         return Ok((None, Vec::new(), String::new()));
     }
-    let raw = fs::read(path)?;
+    let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
     let text = std::str::from_utf8(&raw).map_err(|e| {
         CoreError::Validation(format!(
             "OpenClaw {label} JSON 语法损坏或不可读，已拒绝写入：{e}"
@@ -76,19 +76,51 @@ fn commit_openclaw_writes(
             Ok(())
         })();
         if let Err(err) = step {
+            let written_count = written.len();
+            let mut rollback_failed: Vec<String> = Vec::new();
             for (prev_path, prev_raw) in written.into_iter().rev() {
-                match prev_raw {
-                    None => {
-                        let _ = fs::remove_file(prev_path);
-                    }
-                    Some(bytes) => {
-                        let _ = atomic_write_bytes(prev_path, bytes, true);
-                    }
+                let rb_res: CoreResult<()> = match prev_raw {
+                    None => match fs::remove_file(prev_path) {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(e) => Err(CoreError::Io(e)),
+                    },
+                    Some(bytes) => atomic_write_bytes(prev_path, bytes, true),
+                };
+                if let Err(rb_err) = rb_res {
+                    let name = prev_path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| prev_path.display().to_string());
+                    rollback_failed.push(format!("{name}({rb_err})"));
                 }
             }
+            let rb_msg = if written_count == 0 {
+                "此前无已落盘文件".to_string()
+            } else if !rollback_failed.is_empty() {
+                format!(
+                    "已尝试逆序回滚 {written_count} 个文件，以下文件回滚失败：{}",
+                    rollback_failed.join(", ")
+                )
+            } else {
+                format!("已逆序回滚此前写入的 {written_count} 个文件")
+            };
+            let bp_msg = if backups.is_empty() {
+                String::new()
+            } else {
+                let joined = backups
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("；备份文件：{joined}")
+            };
+            let target_name = tp
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| tp.display().to_string());
             return Err(CoreError::Validation(format!(
-                "{action_label}失败（{}）：{err}",
-                tp.display()
+                "{action_label}失败（{target_name}）：{err}；{rb_msg}{bp_msg}"
             )));
         }
         written.push((tp, old_raw.as_ref()));

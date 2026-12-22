@@ -4,7 +4,7 @@
 //! Retry-After parsing, and deterministic `MockTransport`.
 
 use std::collections::VecDeque;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -188,16 +188,26 @@ pub struct ParsedHttpUrl {
 }
 
 /// Return `true` when `host` is a strict local loopback address (`localhost`, `127.0.0.1`, `::1`,
-/// or any loopback IPv4/IPv6 literal).
+/// `[::1]`, or any loopback IPv4/IPv6 literal). Rejects nested brackets (e.g. `[[::1]]`) and
+/// bracketed IPv4 (e.g. `[127.0.0.1]`).
 pub fn is_loopback_host(host: &str) -> bool {
-    let cleaned = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if cleaned.is_empty() {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
         return false;
     }
-    if cleaned.eq_ignore_ascii_case("localhost") {
+    if trimmed.starts_with('[') || trimmed.ends_with(']') {
+        let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return false;
+        };
+        return inner
+            .parse::<Ipv6Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    }
+    if trimmed.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    cleaned
+    trimmed
         .parse::<IpAddr>()
         .map(|ip| ip.is_loopback())
         .unwrap_or(false)
@@ -219,10 +229,15 @@ pub fn parse_and_validate_http_url(
         ));
     }
 
-    let (is_https, after_scheme) = if let Some(rest) = trimmed.strip_prefix("https://") {
-        (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        (false, rest)
+    let Some((scheme, after_scheme)) = trimmed.split_once("://") else {
+        return Err(HttpError::InvalidUrl(
+            "URL scheme must be http or https".to_string(),
+        ));
+    };
+    let is_https = if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else if scheme.eq_ignore_ascii_case("http") {
+        false
     } else {
         return Err(HttpError::InvalidUrl(
             "URL scheme must be http or https".to_string(),
@@ -257,6 +272,11 @@ pub fn parse_and_validate_http_url(
             return Err(HttpError::InvalidUrl("unclosed IPv6 literal".to_string()));
         };
         let host_str = &rest[..end];
+        if host_str.parse::<Ipv6Addr>().is_err() {
+            return Err(HttpError::InvalidUrl(
+                "bracketed host must be a valid IPv6 literal".to_string(),
+            ));
+        }
         let after_bracket = &rest[end + 1..];
         let port = if after_bracket.is_empty() {
             default_port
@@ -268,10 +288,22 @@ pub fn parse_and_validate_http_url(
             ));
         };
         (host_str.to_string(), port)
-    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
-        (h.to_string(), parse_port(p_str)?)
     } else {
-        (authority.to_string(), default_port)
+        if authority.contains(['[', ']', '\\']) {
+            return Err(HttpError::InvalidUrl(
+                "URL host contains invalid bracket or backslash".to_string(),
+            ));
+        }
+        if let Some((h, p_str)) = authority.rsplit_once(':') {
+            if h.contains(':') {
+                return Err(HttpError::InvalidUrl(
+                    "unbracketed host cannot contain multiple colons".to_string(),
+                ));
+            }
+            (h.to_string(), parse_port(p_str)?)
+        } else {
+            (authority.to_string(), default_port)
+        }
     };
 
     if host.is_empty() {
@@ -472,10 +504,46 @@ mod tests {
         assert!(is_loopback_host("LOCALHOST"));
         assert!(is_loopback_host("::1"));
         assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("[[::1]]"));
+        assert!(!is_loopback_host("[127.0.0.1]"));
+        assert!(!is_loopback_host("[::1"));
         assert!(!is_loopback_host("example.com"));
         assert!(!is_loopback_host("127.0.0.1.evil.com"));
         assert!(!is_loopback_host("192.168.1.1"));
         assert!(!is_loopback_host(""));
+    }
+
+    #[test]
+    fn url_parser_enforces_case_insensitive_scheme_and_strict_host_grammar() {
+        // Case-insensitive scheme accepted.
+        let upper = parse_and_validate_http_url("HTTPS://127.0.0.1:8443/rpc", true);
+        assert!(
+            matches!(upper, Ok(ref p) if p.is_https && p.host == "127.0.0.1" && p.port == 8443)
+        );
+
+        // Bracketed non-IPv6 literal rejected.
+        assert!(matches!(
+            parse_and_validate_http_url("https://[127.0.0.1]:8443/rpc", true),
+            Err(HttpError::InvalidUrl(_))
+        ));
+
+        // Unbracketed multi-colon host rejected.
+        assert!(matches!(
+            parse_and_validate_http_url("https://a:b:80/rpc", false),
+            Err(HttpError::InvalidUrl(_))
+        ));
+
+        // Backslash in host rejected.
+        assert!(matches!(
+            parse_and_validate_http_url("https://evil.com\\foo", false),
+            Err(HttpError::InvalidUrl(_))
+        ));
+
+        // Stray brackets in non-IPv6 host rejected.
+        assert!(matches!(
+            parse_and_validate_http_url("https://evil.com]/rpc", false),
+            Err(HttpError::InvalidUrl(_))
+        ));
     }
 
     #[test]

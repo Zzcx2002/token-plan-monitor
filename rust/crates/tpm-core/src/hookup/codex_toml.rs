@@ -54,7 +54,7 @@ pub fn advance_toml_scan_state(
     while i < n {
         let ch = bytes[i];
         if let Some(tq) = triple_quote {
-            if line[i..].starts_with(tq.delimiter()) {
+            if bytes[i..].starts_with(tq.delimiter().as_bytes()) {
                 let q = tq.quote_char() as u8;
                 i += 3;
                 let mut extra = 0;
@@ -86,12 +86,12 @@ pub fn advance_toml_scan_state(
         if ch == b'#' {
             break;
         }
-        if line[i..].starts_with("\"\"\"") {
+        if bytes[i..].starts_with(b"\"\"\"") {
             triple_quote = Some(TripleQuote::Double);
             i += 3;
             continue;
         }
-        if line[i..].starts_with("'''") {
+        if bytes[i..].starts_with(b"'''") {
             triple_quote = Some(TripleQuote::Single);
             i += 3;
             continue;

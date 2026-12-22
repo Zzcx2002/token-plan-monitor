@@ -333,8 +333,9 @@ impl<T: HttpTransport> VolcengineClient<T> {
     }
 
     fn call(&self, action: &str, now: DateTime<Utc>) -> ProviderResult<Value> {
+        let mut build_err: Option<ProviderErrorDetail> = None;
         let resp = send_with_keepalive_retry(&self.transport, 2, || {
-            let signed = sign_volcengine_request(
+            let signed = match sign_volcengine_request(
                 &self.credentials.access_key_id,
                 &self.credentials.secret_access_key,
                 action,
@@ -344,23 +345,32 @@ impl<T: HttpTransport> VolcengineClient<T> {
                 VOLCENGINE_API_VERSION,
                 b"",
                 None,
-            )
-            .map_err(|e| HttpError::InvalidUrl(e.message))?;
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    build_err = Some(e);
+                    return Err(HttpError::InvalidUrl("signing failed".to_string()));
+                }
+            };
             if !signed
                 .url
                 .starts_with(&format!("https://{VOLCENGINE_OPENAPI_HOST}/"))
             {
-                return Err(HttpError::InvalidUrl(
-                    "拒绝访问非官方 OpenAPI 地址".to_string(),
-                ));
+                build_err = Some(ProviderErrorDetail::provider("拒绝访问非官方 OpenAPI 地址"));
+                return Err(HttpError::InvalidUrl("unofficial host".to_string()));
             }
             Ok(HttpRequest::post(signed.url, signed.body).with_headers(signed.headers))
         })
-        .map_err(|err| match err {
-            HttpError::InvalidHeader(_) => {
-                ProviderErrorDetail::configuration("凭据或请求头包含无效字符，请检查配置后重试")
+        .map_err(|err| {
+            if let Some(preserved) = build_err.take() {
+                return preserved;
             }
-            _ => ProviderErrorDetail::network("无法连接火山方舟 OpenAPI，请检查网络或代理"),
+            match err {
+                HttpError::InvalidHeader(_) => {
+                    ProviderErrorDetail::configuration("凭据或请求头包含无效字符，请检查配置后重试")
+                }
+                _ => ProviderErrorDetail::network("无法连接火山方舟 OpenAPI，请检查网络或代理"),
+            }
         })?;
         classify_volcengine_http_response(&resp, now)
     }

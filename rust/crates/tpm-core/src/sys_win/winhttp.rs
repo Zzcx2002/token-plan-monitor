@@ -35,7 +35,28 @@ use crate::sys_win::to_wide_nul;
 
 const DEFAULT_USER_AGENT: &str = "TokenPlanMonitor/1.0 (WinHTTP)";
 const READ_CHUNK_SIZE: usize = 16 * 1024;
+const MAX_RESPONSE_HEADER_BYTES: usize = 256 * 1024;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+fn resolve_access_type(req: &HttpRequest) -> u32 {
+    if req.bypass_proxy || req.allow_localhost_insecure {
+        WINHTTP_ACCESS_TYPE_NO_PROXY
+    } else {
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+    }
+}
+
+fn clamp_winhttp_timeout_ms(timeout_ms: u32) -> i32 {
+    timeout_ms.clamp(1, i32::MAX as u32) as i32
+}
+
+fn format_connect_host(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
 
 /// RAII wrapper around a WinHTTP `HINTERNET` handle.
 struct HInternet(*mut c_void);
@@ -99,11 +120,7 @@ impl HttpTransport for WinHttpTransport {
         validate_request_headers(&req.headers)?;
 
         let ua_wide = to_wide_nul(&self.user_agent);
-        let access_type = if req.bypass_proxy {
-            WINHTTP_ACCESS_TYPE_NO_PROXY
-        } else {
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-        };
+        let access_type = resolve_access_type(req);
         // SAFETY: `ua_wide` is a NUL-terminated UTF-16 string; proxy pointers are null when using
         // AUTOMATIC_PROXY or NO_PROXY.
         let session = HInternet::new(
@@ -111,8 +128,8 @@ impl HttpTransport for WinHttpTransport {
             "WinHttpOpen",
         )?;
 
-        let connect_ms = req.connect_timeout_ms.min(i32::MAX as u32) as i32;
-        let read_ms = req.read_timeout_ms.min(i32::MAX as u32) as i32;
+        let connect_ms = clamp_winhttp_timeout_ms(req.connect_timeout_ms);
+        let read_ms = clamp_winhttp_timeout_ms(req.read_timeout_ms);
         // SAFETY: `session.raw()` is a valid WinHTTP session handle.
         let timeout_ok =
             unsafe { WinHttpSetTimeouts(session.raw(), connect_ms, connect_ms, read_ms, read_ms) };
@@ -122,7 +139,8 @@ impl HttpTransport for WinHttpTransport {
             return Err(map_winhttp_error(code, "WinHttpSetTimeouts"));
         }
 
-        let host_wide = to_wide_nul(&parsed.host);
+        let connect_host = format_connect_host(&parsed.host);
+        let host_wide = to_wide_nul(&connect_host);
         // SAFETY: `session.raw()` is valid and `host_wide` is NUL-terminated UTF-16.
         let connect = HInternet::new(
             unsafe { WinHttpConnect(session.raw(), host_wide.as_ptr(), parsed.port, 0) },
@@ -205,7 +223,8 @@ impl HttpTransport for WinHttpTransport {
             }
             let line = format!("{name}: {value}\r\n");
             let wide = to_wide_nul(&line);
-            let len_chars = (wide.len().saturating_sub(1)) as u32;
+            let len_chars = u32::try_from(wide.len().saturating_sub(1))
+                .map_err(|_| HttpError::InvalidHeader(name.clone()))?;
             // SAFETY: `request.raw()` is valid and `wide` has at least `len_chars` UTF-16 code units.
             let added = unsafe {
                 WinHttpAddRequestHeaders(
@@ -303,9 +322,18 @@ fn query_response_headers(request: *mut c_void) -> Result<Vec<(String, String)>,
             return Ok(Vec::new());
         }
     }
-    let u16_len = (byte_len as usize).div_ceil(2);
+    let raw_bytes = byte_len as usize;
+    if raw_bytes > MAX_RESPONSE_HEADER_BYTES {
+        return Err(HttpError::ResponseTooLarge {
+            limit: MAX_RESPONSE_HEADER_BYTES,
+        });
+    }
+    let u16_len = raw_bytes.div_ceil(2);
     let mut buf = vec![0u16; u16_len];
-    let mut actual_bytes = (buf.len() * 2) as u32;
+    let mut actual_bytes =
+        u32::try_from(buf.len().saturating_mul(2)).map_err(|_| HttpError::ResponseTooLarge {
+            limit: MAX_RESPONSE_HEADER_BYTES,
+        })?;
     // SAFETY: `buf` has capacity `actual_bytes` writable bytes for UTF-16 header text.
     let ok = unsafe {
         WinHttpQueryHeaders(
@@ -479,5 +507,57 @@ mod tests {
 
         let _ = handle.join();
         Ok(())
+    }
+
+    #[test]
+    fn winhttp_roundtrips_ipv6_loopback_server() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("[::1]:0")?;
+        let addr = listener.local_addr()?;
+
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"ipv6":"ok"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let transport = WinHttpTransport::new();
+        let url = format!("http://[::1]:{}/v6", addr.port());
+        let resp = transport.send(&HttpRequest::get(&url).with_bypass_proxy(true))?;
+        assert_eq!(resp.status, 200);
+        assert_eq!(std::str::from_utf8(&resp.body)?, r#"{"ipv6":"ok"}"#);
+
+        let _ = handle.join();
+        Ok(())
+    }
+
+    #[test]
+    fn winhttp_policy_forces_no_proxy_for_insecure_localhost_and_clamps_zero_timeout() {
+        let normal = HttpRequest::get("https://open.volcengineapi.com/");
+        assert_eq!(
+            resolve_access_type(&normal),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+        );
+
+        let insecure_only =
+            HttpRequest::get("https://127.0.0.1:54321/rpc").with_localhost_insecure(true);
+        assert!(!insecure_only.bypass_proxy);
+        assert_eq!(
+            resolve_access_type(&insecure_only),
+            WINHTTP_ACCESS_TYPE_NO_PROXY
+        );
+
+        assert_eq!(clamp_winhttp_timeout_ms(0), 1);
+        assert_eq!(clamp_winhttp_timeout_ms(5000), 5000);
+        assert_eq!(format_connect_host("::1"), "[::1]");
+        assert_eq!(format_connect_host("[::1]"), "[::1]");
+        assert_eq!(format_connect_host("127.0.0.1"), "127.0.0.1");
     }
 }

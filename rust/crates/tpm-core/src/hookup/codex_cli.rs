@@ -6,13 +6,12 @@
 //! Security invariant: NEVER reads or writes `~/.codex/auth.json`.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::atomic_io::{
-    atomic_write_bytes, backup_file, guard_safe_config_path, with_external_config_lock,
-    BACKUP_KEEP_COUNT,
+    atomic_write_bytes, backup_file, guard_safe_config_path, read_file_bounded,
+    with_external_config_lock, BACKUP_KEEP_COUNT, MAX_CONFIG_FILE_BYTES,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::codex_toml::{filter_or_replace_keys, split_toml_sections, toml_quote};
@@ -349,7 +348,7 @@ fn read_codex_bytes(path: &Path) -> CoreResult<(toml::Table, String, Vec<u8>, St
     if !path.exists() {
         return Ok((toml::Table::new(), String::new(), Vec::new(), String::new()));
     }
-    let raw = fs::read(path)?;
+    let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
     let raw_str = std::str::from_utf8(&raw)
         .map_err(|_| CoreError::Validation("Codex 配置文件不是有效的 UTF-8 文本".to_string()))?;
     let text = raw_str.strip_prefix('\u{feff}').unwrap_or(raw_str);

@@ -105,9 +105,10 @@ impl<T: HttpTransport> BailianClient<T> {
 
     fn fetch_token(&self, now: DateTime<Utc>) -> ProviderResult<String> {
         let host = model_studio_host(&self.region)?;
+        let mut build_err: Option<ProviderErrorDetail> = None;
         let resp = send_with_keepalive_retry(&self.transport, 2, || {
             let nonce = uuid::Uuid::new_v4().to_string();
-            let signed = sign_aliyun_acs3_request(
+            let signed = match sign_aliyun_acs3_request(
                 &self.credentials.access_key_id,
                 &self.credentials.secret_access_key,
                 host,
@@ -120,15 +121,33 @@ impl<T: HttpTransport> BailianClient<T> {
                 None,
                 now,
                 &nonce,
-            )
-            .map_err(|e| HttpError::InvalidUrl(e.message))?;
-            reject_unofficial_host(&signed.url).map_err(|e| HttpError::InvalidUrl(e.message))?;
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    build_err = Some(e);
+                    return Err(HttpError::InvalidUrl("signing failed".to_string()));
+                }
+            };
+            if let Err(e) = reject_unofficial_host(&signed.url) {
+                build_err = Some(e);
+                return Err(HttpError::InvalidUrl("unofficial host".to_string()));
+            }
             let mut req = HttpRequest::post(signed.url, signed.body).with_headers(signed.headers);
             req.headers
                 .push(("Accept".to_string(), "application/json".to_string()));
             Ok(req)
         })
-        .map_err(|_| ProviderErrorDetail::network("无法连接阿里云百炼，请检查网络或代理"))?;
+        .map_err(|err| {
+            if let Some(preserved) = build_err.take() {
+                return preserved;
+            }
+            match err {
+                HttpError::InvalidHeader(_) => {
+                    ProviderErrorDetail::configuration("凭据或请求头包含无效字符，请检查配置后重试")
+                }
+                _ => ProviderErrorDetail::network("无法连接阿里云百炼，请检查网络或代理"),
+            }
+        })?;
         let body = classify_bailian_pop_response(&resp, now)?;
         let tok = body
             .as_object()

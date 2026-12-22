@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -304,6 +304,34 @@ pub fn atomic_write_json<T: serde::Serialize>(
 /// Number of rotating `.bak.<ts>` backup files retained per config target.
 pub const BACKUP_KEEP_COUNT: usize = 5;
 
+/// Upper bound (16 MiB) for reading external CLI configuration files to guard
+/// against unexpectedly huge files causing memory spikes.
+pub const MAX_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a file safely with a hard byte-size limit (`max_bytes`).
+pub fn read_file_bounded(path: &Path, max_bytes: u64) -> CoreResult<Vec<u8>> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > max_bytes {
+        return Err(CoreError::Validation(format!(
+            "file {} exceeds maximum allowed size of {} bytes",
+            path.display(),
+            max_bytes
+        )));
+    }
+    let file = File::open(path)?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(CoreError::Validation(format!(
+            "file {} exceeds maximum allowed size of {} bytes",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok(buf)
+}
+
 fn backup_sort_key(base_name: &str, candidate: &Path) -> Option<(u64, u64)> {
     let name = candidate.file_name()?.to_str()?;
     let prefix = format!("{base_name}.bak.");
@@ -357,7 +385,7 @@ pub fn backup_file(
             if !path.exists() {
                 return Ok(None);
             }
-            owned_payload = fs::read(path)?;
+            owned_payload = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
             &owned_payload
         }
     };

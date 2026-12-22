@@ -443,7 +443,8 @@ pub fn plan_openclaw_restore(
                                     None
                                 }
                             })
-                        });
+                        })
+                        .filter(|s| !s.is_empty());
                     if let Some(fallback) = fb {
                         mc.insert("primary".to_string(), Value::String(fallback));
                     } else {

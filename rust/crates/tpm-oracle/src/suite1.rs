@@ -293,9 +293,9 @@ fn run_antigravity_client(input: &Map<String, Value>) -> CoreResult<Value> {
             let port = obj.get("port").and_then(Value::as_u64).unwrap_or(44300) as u16;
             let csrf = opt_str(obj, "csrf_token").unwrap_or("tok");
             let scheme = opt_str(obj, "scheme").unwrap_or("https");
-            if let Ok(ep) = LocalServerEndpoint::new(pid, host, port, csrf, scheme) {
-                endpoints.push(ep);
-            }
+            let ep = LocalServerEndpoint::new(pid, host, port, csrf, scheme)
+                .map_err(|e| CoreError::Validation(e.message))?;
+            endpoints.push(ep);
         }
     }
 

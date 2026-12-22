@@ -4,15 +4,14 @@
 //! (parity with `src/token_plan_monitor/core/claude_code.py`).
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
 use crate::atomic_io::{
-    atomic_write_bytes, backup_file, guard_safe_config_path, with_external_config_lock,
-    BACKUP_KEEP_COUNT,
+    atomic_write_bytes, backup_file, guard_safe_config_path, read_file_bounded,
+    with_external_config_lock, BACKUP_KEEP_COUNT, MAX_CONFIG_FILE_BYTES,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::url_util::{
@@ -438,7 +437,7 @@ fn read_document_bytes(path: &Path) -> CoreResult<ReadDocBytes> {
     if !path.exists() {
         return Ok((None, false, String::new(), None));
     }
-    let raw = fs::read(path)?;
+    let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
     let raw_str = std::str::from_utf8(&raw)
         .map_err(|_| CoreError::Validation(format!("无法读取 {}", path.display())))?;
     let text = raw_str.strip_prefix('\u{feff}').unwrap_or(raw_str);
@@ -527,7 +526,7 @@ fn read_onboarding_doc(path: &Path) -> Option<OnboardingDoc> {
     if !path.exists() {
         return Some((Map::new(), None));
     }
-    let raw = fs::read(path).ok()?;
+    let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES).ok()?;
     let text = std::str::from_utf8(&raw).ok()?;
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Value::Object(map) = serde_json::from_str::<Value>(trimmed).ok()? else {

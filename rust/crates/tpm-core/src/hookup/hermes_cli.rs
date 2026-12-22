@@ -6,15 +6,14 @@
 //! Security invariant: preserves comments and nested indentation, strips legacy
 //! `model.{base_url,api_key,api_mode}`, and NEVER reads or writes `.env`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::atomic_io::{
-    atomic_write_bytes, backup_file, guard_safe_config_path, with_external_config_lock,
-    BACKUP_KEEP_COUNT,
+    atomic_write_bytes, backup_file, guard_safe_config_path, read_file_bounded,
+    with_external_config_lock, BACKUP_KEEP_COUNT, MAX_CONFIG_FILE_BYTES,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::claude_code::ANTHROPIC_PATH;
@@ -413,7 +412,7 @@ fn read_hermes_bytes(path: &Path) -> CoreResult<(String, Vec<u8>, String)> {
     if !path.exists() {
         return Ok((String::new(), Vec::new(), String::new()));
     }
-    let raw = fs::read(path)?;
+    let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
     let text = std::str::from_utf8(&raw).map_err(|_| {
         CoreError::Validation("无法读取 Hermes 配置文件或 UTF-8 解码失败".to_string())
     })?;

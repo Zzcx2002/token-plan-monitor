@@ -142,7 +142,11 @@ pub fn parse_csrf_and_ports_from_args(args: &str) -> (Option<String>, Vec<u16>) 
         "--extension_server_port",
     ] {
         for val in extract_all_flag_values(args, flag) {
-            if let Ok(p) = val.parse::<u16>() {
+            let digits_end = val.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits_end == 0 {
+                continue;
+            }
+            if let Ok(p) = val[..digits_end].parse::<u16>() {
                 if p > 0 && !ports.contains(&p) {
                     ports.push(p);
                 }

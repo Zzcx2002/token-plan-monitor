@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 
 use crate::http::{HttpError, HttpResponse, MockTransport};
 use crate::providers::antigravity::{
-    AntigravityClient, LocalServerEndpoint, StaticServerDiscovery, RPC_GET_MODEL_CONFIGS,
-    RPC_GET_USER_STATUS, RPC_RETRIEVE_QUOTA_SUMMARY,
+    parse_csrf_and_ports_from_args, AntigravityClient, LocalServerEndpoint, StaticServerDiscovery,
+    RPC_GET_MODEL_CONFIGS, RPC_GET_USER_STATUS, RPC_RETRIEVE_QUOTA_SUMMARY,
 };
 use crate::providers::bailian_client::BailianClient;
 use crate::providers::codex::{CodexClient, CodexRpcSource};
@@ -200,4 +200,38 @@ fn codex_client_falls_back_to_sessions_jsonl_without_touching_auth_json() -> Pro
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
+}
+
+#[test]
+fn volcengine_and_bailian_preserve_configuration_error_on_invalid_region_or_creds() {
+    let valid_creds = Credentials {
+        access_key_id: "ak-demo".to_string(),
+        secret_access_key: "sk-demo".to_string(),
+    };
+    let volc = VolcengineClient::new("", valid_creds, MockTransport::new());
+    let volc_err = volc.query(fixed_now());
+    assert!(matches!(
+        volc_err,
+        Err(ref e) if e.category == ErrorCategory::Configuration
+    ));
+
+    let empty_creds = Credentials {
+        access_key_id: "   ".to_string(),
+        secret_access_key: "".to_string(),
+    };
+    let bailian = BailianClient::new("cn-beijing", empty_creds, MockTransport::new());
+    let bailian_err = bailian.query(fixed_now());
+    assert!(matches!(
+        bailian_err,
+        Err(ref e) if e.category == ErrorCategory::Configuration
+    ));
+}
+
+#[test]
+fn antigravity_parse_ports_extracts_leading_digits() {
+    let (tok, ports) = parse_csrf_and_ports_from_args(
+        "language_server.exe --csrf_token=tok123 --https_server_port=8443,extra --http_server_port 9000;tail",
+    );
+    assert_eq!(tok.as_deref(), Some("tok123"));
+    assert_eq!(ports, vec![8443, 9000]);
 }
