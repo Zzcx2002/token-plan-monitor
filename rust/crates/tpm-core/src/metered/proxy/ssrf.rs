@@ -11,7 +11,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::metered::clients::is_forbidden_host as base_is_forbidden_host;
+use crate::metered::clients::{
+    is_forbidden_host as base_is_forbidden_host, is_reserved_or_transitional_ipv6,
+};
 
 pub const DNS_CACHE_TTL: Duration = Duration::from_secs(45);
 pub const DNS_CACHE_MAX_ENTRIES: usize = 256;
@@ -82,16 +84,7 @@ fn is_forbidden_ipv6(v6: Ipv6Addr) -> bool {
             && segs[3] == 0
             && segs[4] == 0
             && segs[5] == 0xffff);
-    let is_ula = (segs[0] & 0xfe00) == 0xfc00;
-    let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-    let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
-    is_v4_mapped
-        || v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
-        || is_ula
-        || is_link_local
-        || is_doc
+    is_v4_mapped || is_reserved_or_transitional_ipv6(v6)
 }
 
 /// Strict host guard reusing `metered::clients::is_forbidden_host` and
@@ -300,4 +293,37 @@ pub async fn resolve_and_pin_target(
             .map(|ip| SocketAddr::new(ip, port))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metered::clients::validate_upstream_url;
+
+    #[test]
+    fn blocks_all_transitional_and_reserved_ipv6_urls() {
+        let blocked_urls = [
+            "https://[2002:7f00:0001::]/v1",
+            "https://[2002:a9fe:a9fe::]/v1",
+            "https://[64:ff9b::127.0.0.1]/v1",
+            "https://[64:ff9b::169.254.169.254]/v1",
+            "https://[64:ff9b:1::127.0.0.1]/v1",
+            "https://[::127.0.0.1]/v1",
+            "https://[::ffff:0:127.0.0.1]/v1",
+            "https://[2001::1]/v1",
+            "https://[fec0::1]/v1",
+            "https://[100::1]/v1",
+            "https://[2001:2::1]/v1",
+        ];
+        for url in blocked_urls {
+            assert!(
+                validate_upstream_url(url).is_err(),
+                "validate_upstream_url must block {url}"
+            );
+            let host = url.trim_start_matches("https://").trim_end_matches("/v1");
+            assert!(is_forbidden_host(host), "ssrf must block {host}");
+        }
+        assert!(validate_upstream_url("https://[2606:4700:4700::1111]/v1").is_ok());
+        assert!(!is_forbidden_host("[2606:4700:4700::1111]"));
+    }
 }

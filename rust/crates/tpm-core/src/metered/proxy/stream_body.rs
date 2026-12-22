@@ -4,17 +4,19 @@
 //! incremental SSE or bounded non-streaming JSON usage extraction without
 //! buffering entire responses or logging any payload content.
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Frame};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit};
+use tokio::time::Sleep;
 
 use crate::metered::proxy::parser::{
     extract_usage_from_payload, extract_usage_from_tail, MAX_NON_STREAM_CAPTURE_BYTES,
@@ -26,30 +28,58 @@ use crate::schema::metered_ledger::TokenUsageBreakdown;
 
 pub type ProxyBoxBody = UnsyncBoxBody<Bytes, std::io::Error>;
 
-/// RAII guard tracking active in-flight streams and requests for leak-free
-/// accounting and graceful shutdown draining.
-pub struct ActiveStreamGuard {
-    diag: Arc<ProxyDiagnostics>,
+/// RAII guard tracking an in-flight request across its full lifecycle
+/// (header validation, body read, DNS/SSRF, upstream headers, and body relay).
+pub struct InFlightGuard {
     in_flight: Arc<AtomicU64>,
     drain_notify: Arc<Notify>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl InFlightGuard {
+    pub fn new(
+        in_flight: Arc<AtomicU64>,
+        drain_notify: Arc<Notify>,
+        permit: OwnedSemaphorePermit,
+    ) -> Self {
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        Self {
+            in_flight,
+            drain_notify,
+            _permit: permit,
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let prev = self.in_flight.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 {
+            self.drain_notify.notify_waiters();
+        }
+    }
+}
+
+/// RAII guard tracking active in-flight streams and owning the request's
+/// [`InFlightGuard`] so both counters stay accurate until EOF, error, or drop.
+pub struct ActiveStreamGuard {
+    diag: Arc<ProxyDiagnostics>,
+    _in_flight: InFlightGuard,
     counted_stream: bool,
 }
 
 impl ActiveStreamGuard {
     pub fn new(
         diag: Arc<ProxyDiagnostics>,
-        in_flight: Arc<AtomicU64>,
-        drain_notify: Arc<Notify>,
+        in_flight: InFlightGuard,
         counted_stream: bool,
     ) -> Self {
-        in_flight.fetch_add(1, Ordering::AcqRel);
         if counted_stream {
             diag.active_streams.fetch_add(1, Ordering::AcqRel);
         }
         Self {
             diag,
-            in_flight,
-            drain_notify,
+            _in_flight: in_flight,
             counted_stream,
         }
     }
@@ -59,10 +89,6 @@ impl Drop for ActiveStreamGuard {
     fn drop(&mut self) {
         if self.counted_stream {
             self.diag.active_streams.fetch_sub(1, Ordering::AcqRel);
-        }
-        let prev = self.in_flight.fetch_sub(1, Ordering::AcqRel);
-        if prev == 1 {
-            self.drain_notify.notify_waiters();
         }
     }
 }
@@ -88,6 +114,8 @@ pub struct MeteredTeeBody {
     capture: CaptureMode,
     req_model: Option<String>,
     started: Instant,
+    idle_timeout: Duration,
+    idle_sleep: Pin<Box<Sleep>>,
     on_finish: Option<StreamFinishFn>,
     _guard: ActiveStreamGuard,
     aborted: bool,
@@ -99,6 +127,7 @@ impl MeteredTeeBody {
         inner: hyper::body::Incoming,
         req_model: Option<String>,
         started: Instant,
+        idle_timeout: Duration,
         guard: ActiveStreamGuard,
         on_finish: StreamFinishFn,
     ) -> Self {
@@ -107,6 +136,8 @@ impl MeteredTeeBody {
             capture: CaptureMode::Sse(SseUsageAccumulator::new(req_model.clone())),
             req_model,
             started,
+            idle_timeout,
+            idle_sleep: Box::pin(tokio::time::sleep(idle_timeout)),
             on_finish: Some(on_finish),
             _guard: guard,
             aborted: false,
@@ -118,6 +149,7 @@ impl MeteredTeeBody {
         inner: hyper::body::Incoming,
         req_model: Option<String>,
         started: Instant,
+        idle_timeout: Duration,
         guard: ActiveStreamGuard,
         on_finish: StreamFinishFn,
     ) -> Self {
@@ -130,6 +162,8 @@ impl MeteredTeeBody {
             },
             req_model,
             started,
+            idle_timeout,
+            idle_sleep: Box::pin(tokio::time::sleep(idle_timeout)),
             on_finish: Some(on_finish),
             _guard: guard,
             aborted: false,
@@ -141,6 +175,7 @@ impl MeteredTeeBody {
         inner: hyper::body::Incoming,
         req_model: Option<String>,
         started: Instant,
+        idle_timeout: Duration,
         guard: ActiveStreamGuard,
         on_finish: StreamFinishFn,
     ) -> Self {
@@ -149,6 +184,8 @@ impl MeteredTeeBody {
             capture: CaptureMode::Disabled,
             req_model,
             started,
+            idle_timeout,
+            idle_sleep: Box::pin(tokio::time::sleep(idle_timeout)),
             on_finish: Some(on_finish),
             _guard: guard,
             aborted: false,
@@ -265,6 +302,9 @@ impl Body for MeteredTeeBody {
                         this.feed_bytes(data);
                     }
                 }
+                this.idle_sleep
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + this.idle_timeout);
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(err))) => {
@@ -275,7 +315,16 @@ impl Body for MeteredTeeBody {
                 this.finalize(false);
                 Poll::Ready(None)
             }
-            Poll::Pending => Poll::Pending,
+            Poll::Pending => {
+                if this.idle_sleep.as_mut().poll(cx).is_ready() {
+                    this.finalize(true);
+                    return Poll::Ready(Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "Upstream stream chunk idle timeout",
+                    ))));
+                }
+                Poll::Pending
+            }
         }
     }
 }

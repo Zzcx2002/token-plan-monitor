@@ -31,7 +31,8 @@ use crate::metered::proxy::security::{
 use crate::metered::proxy::server::ProxySharedState;
 use crate::metered::proxy::ssrf::{resolve_and_pin_target, PinnedUpstreamTarget};
 use crate::metered::proxy::stream_body::{
-    empty_proxy_body, full_bytes_body, ActiveStreamGuard, MeteredTeeBody, ProxyBoxBody,
+    empty_proxy_body, full_bytes_body, ActiveStreamGuard, InFlightGuard, MeteredTeeBody,
+    ProxyBoxBody,
 };
 use crate::providers::datetime_to_iso;
 use crate::schema::metered_ledger::{MeteredLedgerEvent, TokenUsageBreakdown};
@@ -43,12 +44,14 @@ pub(crate) async fn handle_request(
     state: Arc<ProxySharedState>,
 ) -> Result<Response<ProxyBoxBody>, std::convert::Infallible> {
     state.diag.requests_total.fetch_add(1, Ordering::Relaxed);
-    let Ok(_permit) = state.request_sem.clone().try_acquire_owned() else {
+    let Ok(permit) = state.request_sem.clone().try_acquire_owned() else {
         return Ok(json_error_response(
             503,
             "Too many concurrent proxy requests",
         ));
     };
+    let in_flight_guard =
+        InFlightGuard::new(state.in_flight.clone(), state.drain_notify.clone(), permit);
 
     let method = req.method().clone();
     let raw_target = req
@@ -140,7 +143,12 @@ pub(crate) async fn handle_request(
         }
     };
 
-    let body_bytes = match read_bounded_request_body(req.into_body(), MAX_REQUEST_BODY_BYTES).await
+    let body_bytes = match read_bounded_request_body(
+        req.into_body(),
+        MAX_REQUEST_BODY_BYTES,
+        state.body_read_timeout,
+    )
+    .await
     {
         Ok(b) => b,
         Err((code, msg)) => return Ok(json_error_response(code, &msg)),
@@ -148,7 +156,7 @@ pub(crate) async fn handle_request(
 
     let inject_stream = state.inject_stream_usage.load(Ordering::Acquire);
     let (forward_body, req_model, is_stream) = if method == Method::POST && inject_stream {
-        maybe_inject_stream_usage(&body_bytes, &parsed_route.rest_path)
+        maybe_inject_stream_usage(body_bytes, &parsed_route.rest_path)
     } else if method == Method::POST && !body_bytes.is_empty() {
         let (m, s) = extract_request_metadata(&body_bytes);
         (body_bytes, m, s)
@@ -181,6 +189,7 @@ pub(crate) async fn handle_request(
         started,
         upstream_resp,
         state,
+        in_flight_guard,
     ))
 }
 
@@ -272,6 +281,7 @@ async fn connect_pinned_tcp(addrs: &[SocketAddr]) -> Result<TcpStream, String> {
     Err(last_err)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_relayed_response(
     method: Method,
     route: ProxyAccountRoute,
@@ -280,6 +290,7 @@ fn build_relayed_response(
     started: Instant,
     upstream_resp: Response<Incoming>,
     state: Arc<ProxySharedState>,
+    in_flight_guard: InFlightGuard,
 ) -> Response<ProxyBoxBody> {
     let status = upstream_resp.status();
     let status_u16 = status.as_u16();
@@ -332,12 +343,8 @@ fn build_relayed_response(
     } else {
         let diag_cb = state.diag.clone();
         let state_cb = state.clone();
-        let guard = ActiveStreamGuard::new(
-            state.diag.clone(),
-            state.in_flight.clone(),
-            state.drain_notify.clone(),
-            sse_mode,
-        );
+        let guard = ActiveStreamGuard::new(state.diag.clone(), in_flight_guard, sse_mode);
+        let idle_timeout = state.upstream_chunk_idle_timeout;
         let on_finish = Box::new(
             move |final_model: Option<String>,
                   usage: Option<TokenUsageBreakdown>,
@@ -365,11 +372,28 @@ fn build_relayed_response(
         );
         let incoming = upstream_resp.into_body();
         if unstripped_compressed {
-            MeteredTeeBody::new_passthrough(incoming, req_model, started, guard, on_finish).boxed()
+            MeteredTeeBody::new_passthrough(
+                incoming,
+                req_model,
+                started,
+                idle_timeout,
+                guard,
+                on_finish,
+            )
+            .boxed()
         } else if sse_mode {
-            MeteredTeeBody::new_sse(incoming, req_model, started, guard, on_finish).boxed()
+            MeteredTeeBody::new_sse(incoming, req_model, started, idle_timeout, guard, on_finish)
+                .boxed()
         } else {
-            MeteredTeeBody::new_non_stream(incoming, req_model, started, guard, on_finish).boxed()
+            MeteredTeeBody::new_non_stream(
+                incoming,
+                req_model,
+                started,
+                idle_timeout,
+                guard,
+                on_finish,
+            )
+            .boxed()
         }
     };
 
@@ -443,18 +467,23 @@ fn emit_ledger_event(
 async fn read_bounded_request_body(
     mut body: Incoming,
     max_bytes: usize,
+    timeout: Duration,
 ) -> Result<Vec<u8>, (u16, String)> {
-    let mut out = Vec::new();
-    while let Some(frame_res) = body.frame().await {
-        let frame = frame_res.map_err(|_| (400u16, "Truncated request body".to_string()))?;
-        if let Some(data) = frame.data_ref() {
-            if out.len().saturating_add(data.len()) > max_bytes {
-                return Err((413, "Request body too large".to_string()));
+    tokio::time::timeout(timeout, async move {
+        let mut out = Vec::new();
+        while let Some(frame_res) = body.frame().await {
+            let frame = frame_res.map_err(|_| (400u16, "Truncated request body".to_string()))?;
+            if let Some(data) = frame.data_ref() {
+                if out.len().saturating_add(data.len()) > max_bytes {
+                    return Err((413, "Request body too large".to_string()));
+                }
+                out.extend_from_slice(data);
             }
-            out.extend_from_slice(data);
         }
-    }
-    Ok(out)
+        Ok(out)
+    })
+    .await
+    .map_err(|_| (408u16, "Request body read timed out".to_string()))?
 }
 
 fn collect_headers(headers: &http::HeaderMap) -> Vec<(String, String)> {

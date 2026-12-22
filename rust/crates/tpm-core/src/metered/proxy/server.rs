@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch, Notify, Semaphore};
 use tokio::task::JoinHandle;
@@ -86,11 +86,21 @@ impl ProxyDiagnostics {
     }
 }
 
+/// Default HTTP/1 header read timeout for slowloris protection.
+pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default request body read timeout.
+pub const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default upstream SSE/body idle chunk timeout (parity with Python 300s).
+pub const DEFAULT_UPSTREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Configuration options for [`MeteredLocalProxy`].
 pub struct ProxyOptions {
     pub proxy_token: Option<String>,
     pub inject_stream_usage: bool,
     pub max_concurrent_requests: usize,
+    pub header_read_timeout: Duration,
+    pub body_read_timeout: Duration,
+    pub upstream_chunk_idle_timeout: Duration,
     pub spool_dir: Option<PathBuf>,
     pub event_sink: Option<EventBatchSink>,
     pub pricing_overrides: Vec<PriceRule>,
@@ -107,6 +117,9 @@ impl Default for ProxyOptions {
             proxy_token: None,
             inject_stream_usage: true,
             max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
+            body_read_timeout: DEFAULT_BODY_READ_TIMEOUT,
+            upstream_chunk_idle_timeout: DEFAULT_UPSTREAM_CHUNK_IDLE_TIMEOUT,
             spool_dir: None,
             event_sink: None,
             pricing_overrides: Vec::new(),
@@ -135,6 +148,9 @@ pub(crate) struct ProxySharedState {
     pub(crate) request_sem: Arc<Semaphore>,
     pub(crate) in_flight: Arc<AtomicU64>,
     pub(crate) drain_notify: Arc<Notify>,
+    pub(crate) header_read_timeout: Duration,
+    pub(crate) body_read_timeout: Duration,
+    pub(crate) upstream_chunk_idle_timeout: Duration,
     pub(crate) dns_resolver: Arc<dyn DnsResolver>,
     pub(crate) dns_cache: TtlDnsCache,
     pub(crate) tls_connector: Option<tokio_native_tls::TlsConnector>,
@@ -195,6 +211,9 @@ impl MeteredLocalProxy {
             request_sem: Arc::new(Semaphore::new(options.max_concurrent_requests.max(1))),
             in_flight: Arc::new(AtomicU64::new(0)),
             drain_notify: Arc::new(Notify::new()),
+            header_read_timeout: options.header_read_timeout,
+            body_read_timeout: options.body_read_timeout,
+            upstream_chunk_idle_timeout: options.upstream_chunk_idle_timeout,
             dns_resolver,
             dns_cache: TtlDnsCache::default(),
             tls_connector,
@@ -359,10 +378,13 @@ async fn run_accept_loop(
                 let conn_state = state.clone();
                 let mut conn_shutdown = shutdown_rx.clone();
                 tokio::spawn(async move {
+                    let header_read_timeout = conn_state.header_read_timeout;
                     let svc = service_fn(move |req| handle_request(req, conn_state.clone()));
                     let io = TokioIo::new(stream);
                     let conn = hyper::server::conn::http1::Builder::new()
                         .keep_alive(false)
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(header_read_timeout)
                         .serve_connection(io, svc);
                     tokio::pin!(conn);
                     tokio::select! {
@@ -401,14 +423,16 @@ async fn run_event_writer(
             }
         }
         if sink(&batch) {
-            for ev in &batch {
-                spool.mark_delivered(&ev.id);
-            }
-            if rx.is_empty() && spool.has_spooled_files() {
-                let count = spool.replay_with_sink(&sink);
-                if count > 0 {
-                    diag.replayed_events
-                        .fetch_add(count as u64, Ordering::Relaxed);
+            if spool.has_spooled_files() {
+                for ev in &batch {
+                    spool.mark_delivered(&ev.id);
+                }
+                if rx.is_empty() {
+                    let count = spool.replay_with_sink(&sink);
+                    if count > 0 {
+                        diag.replayed_events
+                            .fetch_add(count as u64, Ordering::Relaxed);
+                    }
                 }
             }
         } else {

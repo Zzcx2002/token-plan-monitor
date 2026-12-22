@@ -238,17 +238,56 @@ fn is_non_global_ipv4(v4: Ipv4Addr) -> bool {
         || is_reserved
 }
 
-fn is_non_global_ipv6(v6: Ipv6Addr) -> bool {
+/// Shared IPv6 non-global / transitional / reserved prefix guard used by both
+/// `metered::clients` and `metered::proxy::ssrf`.
+pub(crate) fn is_reserved_or_transitional_ipv6(v6: Ipv6Addr) -> bool {
     let segs = v6.segments();
     let is_unique_local = (segs[0] & 0xfe00) == 0xfc00;
     let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
     let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
+    let is_6to4 = segs[0] == 0x2002;
+    let is_nat64_well_known = segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0;
+    let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+    let is_ipv4_compat = segs[0] == 0
+        && segs[1] == 0
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0;
+    let is_ipv4_translated = segs[0] == 0
+        && segs[1] == 0
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0xffff
+        && segs[5] == 0;
+    let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+    let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+    let is_benchmark = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0;
     v6.is_loopback()
         || v6.is_unspecified()
         || v6.is_multicast()
         || is_unique_local
         || is_link_local
+        || is_site_local
         || is_doc
+        || is_6to4
+        || is_nat64_well_known
+        || is_nat64_local
+        || is_ipv4_compat
+        || is_ipv4_translated
+        || is_teredo
+        || is_discard
+        || is_benchmark
+}
+
+fn is_non_global_ipv6(v6: Ipv6Addr) -> bool {
+    is_reserved_or_transitional_ipv6(v6)
 }
 
 /// Detect shorthand/octal/hex/decimal-integer IPv4 forms accepted by `inet_aton`.

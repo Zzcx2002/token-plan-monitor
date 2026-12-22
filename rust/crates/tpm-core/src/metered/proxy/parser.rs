@@ -80,20 +80,24 @@ pub fn extract_request_metadata(body: &[u8]) -> (Option<String>, bool) {
 
 /// Inject `stream_options.include_usage = true` for streaming OpenAI
 /// `chat/completions` POST bodies when absent (preserving all unrelated fields).
-/// Bodies `> 2 MiB` take the zero-DOM head/tail fast scan and are forwarded verbatim.
-pub fn maybe_inject_stream_usage(body: &[u8], rest_path: &str) -> (Vec<u8>, Option<String>, bool) {
+/// Bodies `> 2 MiB` take the zero-DOM head/tail fast scan and are forwarded
+/// verbatim without copying.
+pub fn maybe_inject_stream_usage(
+    body: Vec<u8>,
+    rest_path: &str,
+) -> (Vec<u8>, Option<String>, bool) {
     if body.is_empty() {
-        return (Vec::new(), None, false);
+        return (body, None, false);
     }
     if body.len() > MAX_FULL_JSON_PARSE_BYTES {
-        let (req_model, is_stream) = extract_metadata_cheap(body);
-        return (body.to_vec(), req_model, is_stream);
+        let (req_model, is_stream) = extract_metadata_cheap(&body);
+        return (body, req_model, is_stream);
     }
-    let Ok(mut payload) = serde_json::from_slice::<Value>(body) else {
-        return (body.to_vec(), None, false);
+    let Ok(mut payload) = serde_json::from_slice::<Value>(&body) else {
+        return (body, None, false);
     };
     let Some(obj) = payload.as_object_mut() else {
-        return (body.to_vec(), None, false);
+        return (body, None, false);
     };
 
     let req_model = obj
@@ -112,10 +116,10 @@ pub fn maybe_inject_stream_usage(body: &[u8], rest_path: &str) -> (Vec<u8>, Opti
         if let Ok(updated) = serde_json::to_vec(&payload) {
             return (updated, req_model, true);
         }
-        return (body.to_vec(), req_model, true);
+        return (body, req_model, true);
     }
 
-    (body.to_vec(), req_model, is_stream)
+    (body, req_model, is_stream)
 }
 
 fn python_truthy(value: Option<&Value>) -> bool {

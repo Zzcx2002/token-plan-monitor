@@ -1,15 +1,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-//! End-to-end integration tests for the loopback `tokio` + `hyper 1.x` proxy:
-//! - 500 concurrent streaming SSE requests with multi-byte UTF-8 & CRLF splits
-//! - Exact usage capture & zero leak (`active_streams == 0`)
-//! - Aborted Anthropic stream suppression
-//! - Anti-SSRF blocking (incl. `::ffff:127.0.0.1`, `fc00::1`, `169.254.169.254`, `10.0.0.1`, `127.0.0.1`)
-//! - Host / Origin `403`, Bearer `401`, no proxy-token leak, no `3xx` auto-redirect
-//! - `stream_options.include_usage` injection, `> 2 MiB` fast scan, `> 512 KiB` SSE tail buffer
-//! - Sanitized spool rotation + `event_id` idempotent replay
-//! - Graceful shutdown draining in-flight streams.
+//! End-to-end integration tests for the loopback proxy (500-concurrent SSE,
+//! aborted Anthropic suppression, Anti-SSRF, Host/Origin/auth/no-redirect).
 
 use std::collections::HashMap;
 use std::net::IpAddr;

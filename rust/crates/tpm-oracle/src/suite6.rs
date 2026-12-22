@@ -179,7 +179,8 @@ fn run_op(op: &str, inp: &Map<String, Value>) -> CoreResult<Value> {
                     .to_vec()
             };
             let orig_len = body.len();
-            let (out_body, model, is_stream) = maybe_inject_stream_usage(&body, rest_path);
+            let orig_body = body.clone();
+            let (out_body, model, is_stream) = maybe_inject_stream_usage(body, rest_path);
             let include_usage = if out_body.len() <= 2 * 1024 * 1024 {
                 serde_json::from_slice::<Value>(&out_body)
                     .ok()
@@ -191,7 +192,7 @@ fn run_op(op: &str, inp: &Map<String, Value>) -> CoreResult<Value> {
             } else {
                 None
             };
-            let mutated = out_body != body;
+            let mutated = out_body != orig_body;
             let forwarded_json = if inp
                 .get("return_json")
                 .and_then(Value::as_bool)
