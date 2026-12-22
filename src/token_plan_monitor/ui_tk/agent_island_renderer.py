@@ -9,10 +9,12 @@ from typing import Any
 from PIL import ImageTk
 
 from ..agent.presentation import (
+    compute_island_max_rows,
     format_elapsed,
     group_agent_sessions,
     island_headline_info,
     plan_island_rows,
+    subagent_display_role,
 )
 from ..core.brand_icons import agent_brand_icon
 from .aa_text import clear_aa_text_meta, draw_canvas_text, fit_canvas_text, measure_canvas_text, update_canvas_text
@@ -48,10 +50,18 @@ ISLAND_COMPACT_MIN_W = 168
 ISLAND_COMPACT_MAX_W = 328
 ISLAND_COMPACT_TOKEN_MAX_W = 372
 ISLAND_COMPACT_H = 32
-ISLAND_EXPANDED_MIN_W = 344
+ISLAND_EXPANDED_MIN_W = 360
+ISLAND_EXPANDED_MAX_W = 480
 ISLAND_EXPANDED_EXTRA_W = 36
 ISLAND_COMPACT_RADIUS = 16
 ISLAND_EXPANDED_RADIUS = 14
+
+
+def dynamic_island_max_rows(win: Any) -> int:
+    """Compute adaptive expanded island row limit ``[6, 14]`` from current work-area height."""
+    s = max(0.5, float(getattr(win, "scale", 1.0) or 1.0))
+    _left, top, _right, bottom = _work_area_for_expanded(win)
+    return compute_island_max_rows((bottom - top) / s)
 
 
 def _snap_indicator_factor(win: Any) -> float:
@@ -147,16 +157,38 @@ def measure_collapsed_size(win: Any, info: Any) -> tuple[int, int]:
 def measure_expanded_size(win: Any, rows: list[Any], overflow: int) -> tuple[int, int, list[int]]:
     s = win.scale
     left, _top, right, _bottom = _work_area_for_expanded(win)
-    max_work_w = max(round(ISLAND_EXPANDED_MIN_W * s), (right - left) - round(16 * s))
-    target_w = min(
-        max_work_w,
-        max(round(ISLAND_EXPANDED_MIN_W * s), win._last_compact_size[0] + round(ISLAND_EXPANDED_EXTRA_W * s)),
-    )
+    min_exp_w = round(ISLAND_EXPANDED_MIN_W * s)
+    max_exp_w = max(min_exp_w, min(round(ISLAND_EXPANDED_MAX_W * s), (right - left) - round(16 * s)))
+    # Decouple expanded width from compact width: measure row content dynamically in [360dp, 480dp].
+    num_font = getattr(win, "_num_font", win._meta_font)
+    needed_w = float(min_exp_w)
+    for kind, grp, sess, _has_next in rows:
+        elapsed = format_elapsed(sess.started_at) if sess.phase in ("running", "waiting_approval") else ""
+        el_w = (measure_canvas_text(win.canvas, elapsed, num_font) + 10 * s) if elapsed else 0.0
+        if kind == "sub":
+            role_w = min(92 * s, measure_canvas_text(win.canvas, subagent_display_role(sess), win._badge_font) + 14 * s)
+            stat_w = measure_canvas_text(win.canvas, row_status_text(sess), win._meta_font)
+            row_need = 24 * s + 21 * s + 22 * s + 16 * s + role_w + 10 * s + stat_w + el_w + 16 * s
+        elif kind == "orphan":
+            role_w = min(96 * s, measure_canvas_text(win.canvas, subagent_display_role(sess), win._badge_font) + 24 * s)
+            title_w = measure_canvas_text(win.canvas, grp.parent_title(), win._bold_font)
+            stat_w = measure_canvas_text(win.canvas, row_status_text(sess), win._meta_font)
+            row_need = 24 * s + 38 * s + role_w + title_w + 12 * s + stat_w + el_w + 20 * s
+        else:
+            title_w = measure_canvas_text(win.canvas, grp.parent_title(), win._bold_font)
+            stat_w = measure_canvas_text(
+                win.canvas, row_status_text(sess, waiting_for_subagents=grp.parent_waiting_subagents), win._meta_font,
+            )
+            extra = (36 * s if grp.subagents else 0.0) + (48 * s if getattr(grp, "host_app", "") == "orca" else 0.0)
+            row_need = 24 * s + 38 * s + title_w + extra + 12 * s + stat_w + el_w + 20 * s
+        if row_need > needed_w:
+            needed_w = row_need
+    target_w = max(min_exp_w, min(max_exp_w, round(needed_w)))
     row_heights = [
         round((32 if kind == "parent" else (30 if kind == "orphan" else 26)) * s)
         for kind, _grp, _sess, _has_next in rows
     ]
-    overflow_h = round(18 * s) if overflow > 0 else 0
+    overflow_h = round(22 * s) if overflow > 0 else 0
     token_h = expanded_token_section_height(win)
     target_h = round(ISLAND_COMPACT_H * s) + round(6 * s) + sum(row_heights) + overflow_h + token_h + round(28 * s) + round(6 * s)
     return target_w, target_h, row_heights
@@ -167,7 +199,7 @@ def compute_target_geometry(win: Any) -> tuple[int, int, int] | None:
     if win._expanded:
         groups = group_agent_sessions(win._last_snapshot, include_idle=win._show_idle)
         if groups:
-            rows, overflow = plan_island_rows(groups, ISLAND_MAX_ROWS)
+            rows, overflow = plan_island_rows(groups, dynamic_island_max_rows(win))
             tw, th, _ = measure_expanded_size(win, rows, overflow)
             return tw, th, round(ISLAND_EXPANDED_RADIUS * s)
     info = island_headline_info(win._last_snapshot, include_idle=win._show_idle)
@@ -386,11 +418,11 @@ def draw_expanded_island(win: Any) -> None:
         win._anchor_cx = win._anchor_top = None
         win._redraw_collapsed()
         return
-    rows, overflow = plan_island_rows(groups, ISLAND_MAX_ROWS)
+    rows, overflow = plan_island_rows(groups, dynamic_island_max_rows(win))
     info = island_headline_info(win._last_snapshot, include_idle=win._show_idle)
     target_w, target_h, row_heights = measure_expanded_size(win, rows, overflow)
     pad_x, header_h, top_gap = 12 * s, round(ISLAND_COMPACT_H * s), round(6 * s)
-    overflow_h, footer_h = (round(18 * s) if overflow > 0 else 0), round(28 * s)
+    overflow_h, footer_h = (round(22 * s) if overflow > 0 else 0), round(28 * s)
 
     w, h, radius = win._interpolate_morph(target_w, target_h, round(ISLAND_EXPANDED_RADIUS * s))
     ox = (w - target_w) / 2.0
@@ -421,11 +453,14 @@ def draw_expanded_island(win: Any) -> None:
         ry += rh
 
     if overflow > 0 and overflow_y + overflow_h <= h - 4:
+        ov_text = f"另有 {overflow} 个会话 · 查看全部 →"
+        ov_cy = overflow_y + overflow_h / 2
         draw_canvas_text(
             win.canvas, win._pill_images,
-            ox + pad_x + 2 * s, overflow_y + overflow_h / 2, text=f"另有 {overflow} 个会话未展开",
-            font=win._badge_font, fill=c["muted"], anchor="w",
+            ox + pad_x + 2 * s, ov_cy, text=ov_text,
+            font=win._badge_font, fill=c["accent"], anchor="w",
         )
+        win._action_rects["overflow_details"] = (ox + pad_x, overflow_y, ox + target_w - pad_x, overflow_y + overflow_h)
     if token_h > 0 and token_y + token_h <= h:
         draw_expanded_token_section(win, ox, target_w, pad_x, token_y, surface)
     if footer_y + footer_h <= h:

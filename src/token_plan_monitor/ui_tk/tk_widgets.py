@@ -10,7 +10,7 @@ from PIL import ImageTk
 
 from ..core.appearance import DARK, LIGHT, installed_numeric_font
 from . import motion as motion_tk
-from .tk_icons import dot_image
+from .tk_icons import dot_image, phase_icon_image
 from .tk_surfaces import (
     cached_font_families,
     mix_color,
@@ -491,9 +491,9 @@ class StatusPill(tk.Canvas):
         self._text = ""
         self._tone = "muted"
         self._pulse_phase = 0.0
-        self._dot_key: tuple[int, str] | None = None
+        self._dot_key: tuple[int, str, bool] | None = None
         self._dot_photo: ImageTk.PhotoImage | None = None
-        self._dot_photos: dict[tuple[int, str], ImageTk.PhotoImage] = {}
+        self._dot_photos: dict[tuple[int, str, bool], ImageTk.PhotoImage] = {}
         self._dot_item: int | None = None
         self._bg_photo: ImageTk.PhotoImage | None = None
         super().__init__(
@@ -508,7 +508,7 @@ class StatusPill(tk.Canvas):
 
     def _tone_palette(self, role: str) -> tuple[str, str, str]:
         c = self.colors
-        key = role if role in ("ok", "warning", "error", "info", "muted") else ("info" if role == "neutral" else "muted")
+        key = role if role in ("ok", "warning", "error", "info", "waiting", "muted") else ("info" if role == "neutral" else "muted")
         if role == "subagent":
             return c["subagent_surface"], c["subagent"], c["subagent"]
         tint = c.get(f"status_{key}_tint", c["trough"])
@@ -558,7 +558,9 @@ class StatusPill(tk.Canvas):
         tint, dot, _ = self._tone_palette(self._tone)
         dot_color = mix_color(dot, tint, 0.52 * self._pulse_phase) if self._pulse_phase > 0 else dot
         d = max(5, round(6 * s))
-        key = (d, dot_color)
+        is_wait = self._tone == "waiting"
+        ring_d = max(8, round(8 * s)) if is_wait else d
+        key = (ring_d, dot_color, is_wait)
         dot_item = getattr(self, "_dot_item", None)
         if key == self._dot_key and dot_item is not None:
             return
@@ -569,7 +571,8 @@ class StatusPill(tk.Canvas):
             self._dot_photos = dot_photos
         photo = dot_photos.get(key)
         if photo is None:
-            photo = ImageTk.PhotoImage(dot_image(d, dot_color), master=self)
+            img = phase_icon_image("waiting", ring_d, dot_color) if is_wait else dot_image(d, dot_color)
+            photo = ImageTk.PhotoImage(img, master=self)
             if len(dot_photos) >= 64:
                 dot_photos.clear()
             dot_photos[key] = photo

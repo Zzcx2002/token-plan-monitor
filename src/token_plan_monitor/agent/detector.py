@@ -12,29 +12,17 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from ..core.process_utils import (
-    WINDOWS_CPU_ESTIMATOR as _WINDOWS_CPU_ESTIMATOR,  # noqa: F401
-)
+from ..core.process_utils import WINDOWS_CPU_ESTIMATOR as _WINDOWS_CPU_ESTIMATOR  # noqa: F401
 from ..core.process_utils import (
     ProcessSample,
     parse_ps_output,  # noqa: F401
     read_windows_process_command_lines,  # noqa: F401
 )
-from ..core.process_utils import (
-    WindowsCpuEstimator as _WindowsCpuEstimator,  # noqa: F401
-)
-from ..core.process_utils import (
-    normalize_exe_name as _normalize_exe_name,
-)
-from ..core.process_utils import (
-    sample_processes as _raw_sample_processes,
-)
-from ..core.process_utils import (
-    sample_processes_windows as _raw_sample_processes_windows,
-)
-from ..core.process_utils import (
-    split_cmdline_tokens as _split_cmdline_tokens,
-)
+from ..core.process_utils import WindowsCpuEstimator as _WindowsCpuEstimator  # noqa: F401
+from ..core.process_utils import normalize_exe_name as _normalize_exe_name
+from ..core.process_utils import sample_processes as _raw_sample_processes
+from ..core.process_utils import sample_processes_windows as _raw_sample_processes_windows
+from ..core.process_utils import split_cmdline_tokens as _split_cmdline_tokens
 from .models import (
     AGENT_CATALOG_BY_ID,
     AgentCatalogEntry,
@@ -46,9 +34,11 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 _INTERPRETER_NAMES = frozenset(("node", "nodejs", "bun", "deno", "python", "python3", "uv", "npx", "pnpm"))
+_PROCESS_WAITING_WINDOW_SECONDS = 300.0
 _CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
     {name for entry in AGENT_CATALOG_BY_ID.values() for name in entry.process_names}
     | set(_INTERPRETER_NAMES)
+    | {"cmd"}
 )
 _CANDIDATE_CMDLINE_MARKERS: frozenset[str] = frozenset(
     token.lower().replace("\\", "/")
@@ -69,6 +59,8 @@ def candidate_exes_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
         if entry is None:
             continue
         exes.update(entry.process_names)
+        if aid == "hermes":
+            exes.add("cmd")
         if not entry.is_ide_host:
             needs_interpreters = True
     if prefs.custom_agents:
@@ -195,24 +187,60 @@ def _strip_script_ext(name: str) -> str:
     return name
 
 
-def _is_codex_daemon(args_lower: str) -> bool:
+def _is_daemon_subcommand(args_lower: str, subcommands: frozenset[str], value_flags: frozenset[str] = frozenset()) -> bool:
     tokens = _split_cmdline_tokens(args_lower)
     if not tokens:
         return False
     i = 1
-    if _normalize_exe_name(tokens[0]) in _INTERPRETER_NAMES:
+    first_exe = _normalize_exe_name(tokens[0])
+    if first_exe in _INTERPRETER_NAMES:
+        consumed_entry = False
         while i < len(tokens) and tokens[i].startswith("-"):
+            if tokens[i] in ("-c", "-m"):
+                i += 2
+                consumed_entry = True
+                break
             i += 1
-        i += 1  # Skip the script/entrypoint token itself
+        if not consumed_entry:
+            i += 1
+    elif first_exe == "cmd":
+        while i < len(tokens) and tokens[i].startswith("/"):
+            i += 1
+        i += 1
     while i < len(tokens):
         tok = tokens[i]
-        if tok in _CODEX_VALUE_FLAGS:
+        if tok in value_flags:
             i += 2
             continue
         if tok.startswith("-"):
             i += 1
             continue
-        return tok in _CODEX_DAEMON_SUBCOMMANDS
+        return tok in subcommands
+    return False
+
+
+def _is_codex_daemon(args_lower: str) -> bool:
+    return _is_daemon_subcommand(args_lower, _CODEX_DAEMON_SUBCOMMANDS, _CODEX_VALUE_FLAGS)
+
+
+def _is_gateway_daemon(args_lower: str) -> bool:
+    return _is_daemon_subcommand(args_lower, frozenset(("gateway",)))
+
+
+def _is_hermes_acp_wrapper(exe: str, args_lower: str) -> bool:
+    """Match ``cmd.exe /c hermes.cmd acp`` and ``python.exe -I -c ... acp`` for Hermes."""
+    if _is_gateway_daemon(args_lower):
+        return False
+    tokens = _split_cmdline_tokens(args_lower)
+    if exe == "cmd":
+        return any(
+            _normalize_exe_name(t).removesuffix(".cmd").removesuffix(".bat") in ("hermes", "hermes-acp", "hermes-agent")
+            for t in tokens[1:]
+        ) and any(t == "acp" for t in tokens[1:])
+    if exe in ("python", "python3"):
+        has_acp = any(t == "acp" for t in tokens[1:])
+        has_hermes = "hermes_cli" in args_lower or "hermes_acp" in args_lower or "hermes-acp" in args_lower
+        return has_hermes or (has_acp and "hermes" in args_lower)
     return False
 
 
@@ -220,12 +248,7 @@ def _is_language_server(exe: str) -> bool:
     return exe == "language_server" or exe.startswith("language_server_")
 
 
-_ORCA_PATH_MARKERS = (
-    "/orca/agy-sessions/",
-    "/orca/codex-runtime-home/",
-    "/orca/workspaces/",
-    "/.orca/",
-)
+_ORCA_PATH_MARKERS = ("/orca/agy-sessions/", "/orca/codex-runtime-home/", "/orca/workspaces/", "/.orca/")
 
 
 def _is_antigravity_acp(exe: str, args_lower: str) -> bool:
@@ -262,21 +285,12 @@ def _detect_host_app(
 
 
 _IDE_EXCLUDED_TYPES = (
-    "--type=gpu-process",
-    "--type=renderer",
-    "--type=crashpad-handler",
-    "--type=zygote",
-    "--type=ppapi",
-    "--type=broker",
+    "--type=gpu-process", "--type=renderer", "--type=crashpad-handler",
+    "--type=zygote", "--type=ppapi", "--type=broker",
 )
 _IDE_WORKER_MARKERS = (
-    "--type=extensionhost",
-    "--type=extension-host",
-    "extensionhost",
-    "extension-host",
-    "ai-worker",
-    "cursor-agent",
-    "node.mojom.nodeservice",
+    "--type=extensionhost", "--type=extension-host", "extensionhost",
+    "extension-host", "ai-worker", "cursor-agent", "node.mojom.nodeservice",
 )
 
 _IDE_WORKER_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -398,8 +412,12 @@ def _match_entry(
         return False
     if entry.agent_id == "qoder" and _is_qoder_cli_name(exe):
         return True
+    if entry.agent_id == "hermes" and _is_hermes_acp_wrapper(exe, args_lower):
+        return True
     if exe in entry.process_names:
         if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
+            return False
+        if entry.agent_id in ("hermes", "openclaw") and _is_gateway_daemon(args_lower):
             return False
         if (
             entry.is_ide_host
@@ -409,6 +427,8 @@ def _match_entry(
             return False
         return True
     if exe in _INTERPRETER_NAMES:
+        if entry.agent_id in ("hermes", "openclaw") and _is_gateway_daemon(args_lower):
+            return False
         tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
         for token in tokens:
             tok_norm = token.replace("\\", "/")
@@ -498,6 +518,7 @@ class _PidActivityState:
     active_streak: int = 0
     quiet_streak: int = 0
     is_active: bool = False
+    last_active_at: datetime | None = None
 
 
 class ProcessActivityTracker:
@@ -533,6 +554,20 @@ class ProcessActivityTracker:
             matched = match_process(sample, enabled_entries, prefs.custom_agents)
             if matched is not None:
                 matched_by_pid[sample.pid] = (sample, *matched)
+
+        # Match python -I -c ... acp spawned directly by cmd.exe /c hermes.cmd acp, and drop the cmd wrapper.
+        hermes_entry = AGENT_CATALOG_BY_ID.get("hermes")
+        if hermes_entry is not None and hermes_entry in enabled_entries:
+            for pid, (sample, aid, label, threshold, _) in list(matched_by_pid.items()):
+                if aid != "hermes" or _normalize_exe_name(sample.comm) != "cmd":
+                    continue
+                for child in children_by_ppid.get(pid, ()):
+                    c_exe = _normalize_exe_name(child.comm)
+                    c_args = (child.args or child.comm).lower()
+                    if c_exe in ("python", "python3") and "acp" in _split_cmdline_tokens(c_args) and not _is_gateway_daemon(c_args):
+                        matched_by_pid[child.pid] = (child, aid, label, threshold, False)
+                        matched_by_pid.pop(pid, None)
+                        break
 
         # Deduplicate parent-child same-agent wrapper chains (e.g. npx -> node -> claude),
         # while promoting explicit headless child CLI invocations (e.g. claude -p / codex exec).
@@ -599,47 +634,47 @@ class ProcessActivityTracker:
                 state.quiet_streak = 0
                 if state.active_streak >= 2:
                     state.is_active = True
+                    state.last_active_at = now
             else:
                 state.quiet_streak += 1
                 state.active_streak = 0
                 if state.quiet_streak >= 2:
                     state.is_active = False
 
+            parent_pid = subagent_parent_by_pid.get(pid)
+            is_sub = parent_pid is not None
             if not state.is_active:
+                if (
+                    not is_ide_host
+                    and not is_sub
+                    and state.last_active_at is not None
+                    and 0.0 <= (now - state.last_active_at).total_seconds() <= _PROCESS_WAITING_WINDOW_SECONDS
+                ):
+                    host_app = _detect_host_app(pid, (sample.args or sample.comm).lower(), sample_by_pid)
+                    session_key = f"proc:{agent_id}:{pid}"
+                    wait_cand = AgentSession(
+                        agent_id=agent_id, label=label, phase="waiting", source="process_active",
+                        session_key=session_key, detail="等待输入", started_at=None,
+                        updated_at=state.last_active_at, pid=pid, host_app=host_app,
+                    )
+                    if session_key not in best_per_agent_key:
+                        best_per_agent_key[session_key] = (wait_cand, state.ema_cpu)
                 continue
 
-            parent_pid = subagent_parent_by_pid.get(pid)
             host_app = _detect_host_app(pid, (sample.args or sample.comm).lower(), sample_by_pid)
-            is_sub = parent_pid is not None
             if is_sub:
                 session_key = f"proc:{agent_id}:pid:{parent_pid}:sub:{pid}"
                 candidate = AgentSession(
-                    agent_id=agent_id,
-                    label=label,
-                    phase="running",
-                    source="process_active",
-                    session_key=session_key,
-                    detail="子进程活跃",
-                    updated_at=now,
-                    pid=pid,
-                    is_subagent=True,
-                    parent_session_id=f"pid:{parent_pid}",
-                    subagent_id=f"pid:{pid}",
-                    subagent_type="CLI",
-                    host_app=host_app,
+                    agent_id=agent_id, label=label, phase="running", source="process_active",
+                    session_key=session_key, detail="子进程活跃", updated_at=now, pid=pid,
+                    is_subagent=True, parent_session_id=f"pid:{parent_pid}",
+                    subagent_id=f"pid:{pid}", subagent_type="CLI", host_app=host_app,
                 )
             else:
                 session_key = f"proc:{agent_id}" if is_ide_host else f"proc:{agent_id}:{pid}"
                 candidate = AgentSession(
-                    agent_id=agent_id,
-                    label=label,
-                    phase="running",
-                    source="process_active",
-                    session_key=session_key,
-                    detail="进程活跃",
-                    updated_at=now,
-                    pid=pid,
-                    host_app=host_app,
+                    agent_id=agent_id, label=label, phase="running", source="process_active",
+                    session_key=session_key, detail="进程活跃", updated_at=now, pid=pid, host_app=host_app,
                 )
             existing = best_per_agent_key.get(session_key)
             if existing is None or state.ema_cpu > existing[1]:

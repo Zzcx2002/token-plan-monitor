@@ -206,7 +206,7 @@ def test_popup_agents_subagent_parity_header_collapse_cap_and_orphan(tk_root: tk
             parent_session_id="main-1",
             subagent_type=f"Worker{idx}",
         )
-        for idx in range(7)
+        for idx in range(13)
     )
     orphan = AgentSession(
         agent_id="codex",
@@ -240,15 +240,15 @@ def test_popup_agents_subagent_parity_header_collapse_cap_and_orphan(tk_root: tk
     app.agent_config_btn.invoke()
     assert opened_pages == ["agents"]
 
-    # Expanded: renders 6 child cards + overflow caption + L-branch rail + source labels + orphan card
+    # Expanded: renders 12 child cards + clickable expand button + L-branch rail + source labels + orphan card
     render_popup_agents(app)
     texts = _collect_texts(app.agent_panel)
     assert "主" in texts
-    assert "7" in texts
+    assert "13" in texts
     assert "Worker0" in texts
-    assert "Worker5" in texts
-    assert "Worker6" not in texts
-    assert any("另有 1 个子代理" in t for t in texts)
+    assert "Worker11" in texts
+    assert "Worker9" not in texts
+    assert any("展开其余 1 个子代理" in t for t in texts)
     assert any("Hook 精确" in t for t in texts)
     assert any("会话日志" in t for t in texts)
     assert "Reviewer" in texts

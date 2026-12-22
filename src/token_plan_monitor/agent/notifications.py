@@ -92,6 +92,7 @@ def evaluate_agent_notifications(
         elif (
             session.phase == "completed"
             and prev_phase != "completed"
+            and not (prev_phase == "waiting" and prev is not None and session.updated_at <= prev.updated_at)
             and prefs.notify_on_complete
             and (not session.is_subagent or prefs.notify_on_subagent_complete)
         ):

@@ -275,8 +275,9 @@ def island_headline_info(
     if waiting_sub is not None and parent.phase != "waiting_approval":
         role = subagent_display_role(waiting_sub)
         elapsed = format_elapsed(waiting_sub.started_at, now)
+        headline = f"{short} · 子任务待审批" if parent.phase == "waiting" else f"{short} ↳ {role} · 等待审批"
         return IslandHeadlineInfo(
-            headline=f"{short} ↳ {role} · 等待审批",
+            headline=headline,
             phase="waiting_approval",
             elapsed=elapsed,
             overflow=overflow,
@@ -289,12 +290,18 @@ def island_headline_info(
             workspace_label=lead_group.workspace_label or parent.workspace_label,
         )
 
-    running_sub = next((s for s in lead_group.subagents if s.phase == "running"), None)
+    running_subs = [s for s in lead_group.subagents if s.phase == "running"]
+    running_sub = running_subs[0] if running_subs else None
     if running_sub is not None and parent.phase not in ("running", "waiting_approval"):
         role = subagent_display_role(running_sub)
         elapsed = format_elapsed(running_sub.started_at, now)
+        headline = (
+            f"{short} · {len(running_subs)} 个子任务执行中"
+            if parent.phase == "waiting"
+            else f"{short} ↳ {role} · {session_status_text(running_sub, compact=True)}"
+        )
         return IslandHeadlineInfo(
-            headline=f"{short} ↳ {role} · {session_status_text(running_sub, compact=True)}",
+            headline=headline,
             phase="running",
             elapsed=elapsed,
             overflow=overflow,
@@ -302,6 +309,21 @@ def island_headline_info(
             lead_is_subagent=True,
             lead_subagent_type=role,
             lead_started_at=running_sub.started_at,
+            lead_agent_id=parent.agent_id,
+            host_app=lead_group.host_app or parent.host_app,
+            workspace_label=lead_group.workspace_label or parent.workspace_label,
+        )
+
+    if parent.phase == "waiting":
+        return IslandHeadlineInfo(
+            headline=f"{short} · 等待中",
+            phase="waiting",
+            elapsed="",
+            overflow=overflow,
+            subagent_count=total_subagents,
+            lead_is_subagent=False,
+            lead_subagent_type="",
+            lead_started_at=None,
             lead_agent_id=parent.agent_id,
             host_app=lead_group.host_app or parent.host_app,
             workspace_label=lead_group.workspace_label or parent.workspace_label,
@@ -368,6 +390,9 @@ def agent_summary_pill(snapshot: AgentActivitySnapshot | None) -> tuple[str, str
         if all(s.is_subagent for s in completed_sessions):
             return "子代理已完成", "ok"
         return "刚刚完成", "ok"
+    standby_sessions = [s for s in snapshot.sessions if s.phase == "waiting"]
+    if standby_sessions:
+        return f"{len(standby_sessions)} 个等待中", "waiting"
     return "空闲", "muted"
 
 
@@ -499,17 +524,31 @@ def agent_notification_copy(event: AgentNotificationEvent) -> tuple[str, str]:
     return title, body
 
 
+def compute_island_max_rows(work_h_dp: float) -> int:
+    """Compute adaptive expanded island row budget in ``[6, 14]`` from display work-area height."""
+    h = max(0.0, float(work_h_dp))
+    return max(6, min(14, int((h - 320.0) // 50.0)))
+
+
+def adaptive_card_chip_limit(available_width_dp: float) -> int:
+    """Compute adaptive desktop card agent chip limit in ``[2, 6]`` (~110dp per chip)."""
+    w = max(0.0, float(available_width_dp))
+    return max(2, min(6, int(w // 110.0)))
+
+
 def plan_island_rows(groups, max_rows: int = 6):
-    """Allocate expanded island row budget across parent groups and their subagents."""
+    """Allocate expanded island row budget across parent groups, subagents, and all orphan subagents."""
     if not groups:
         return [], 0
-    selected_groups = list(groups[:max_rows])
-    remaining = max_rows - len(selected_groups)
-    sub_alloc = [0] * len(selected_groups)
+    budget = max(1, int(max_rows))
+    selected_groups = list(groups[:budget])
+    remaining = budget - len(selected_groups)
+    # Parent groups start with 1 row (parent) + 0 subs; orphan groups start with 1 row (first orphan).
+    sub_alloc = [0 if grp.parent is not None else 1 for grp in selected_groups]
     while remaining > 0:
         progressed = False
         for idx, grp in enumerate(selected_groups):
-            if grp.parent is not None and sub_alloc[idx] < len(grp.subagents):
+            if sub_alloc[idx] < len(grp.subagents):
                 sub_alloc[idx] += 1
                 remaining -= 1
                 progressed = True
@@ -526,7 +565,8 @@ def plan_island_rows(groups, max_rows: int = 6):
             for s_idx, sub in enumerate(subs):
                 rows.append(("sub", grp, sub, s_idx < len(subs) - 1))
         else:
-            rows.append(("orphan", grp, grp.subagents[0], False))
+            for sub in grp.subagents[: sub_alloc[idx]]:
+                rows.append(("orphan", grp, sub, False))
 
     total_sessions = sum((1 if g.parent is not None else 0) + len(g.subagents) for g in groups)
     return rows, max(0, total_sessions - len(rows))

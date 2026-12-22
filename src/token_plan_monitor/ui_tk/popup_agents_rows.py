@@ -391,11 +391,41 @@ def _phase_color(phase: str, colors: Mapping[str, str], *, subagent: bool = Fals
         "waiting_approval": colors["warning"],
         "running": colors["subagent"] if subagent else colors["accent"],
         "completed": colors["success"],
+        "waiting": colors.get("status_waiting_dot", colors["muted"]),
     }.get(phase, colors["muted"])
 
 
 def _cap_title(text: str, limit: int = 24) -> str:
     return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def fit_label_text(text: str, max_px: float, font: Any | None) -> str:
+    """Fit ``text`` into ``max_px`` pixels using binary search with ``…`` ellipsis."""
+    if not text or max_px <= 0 or font is None or not hasattr(font, "measure"):
+        return text
+    try:
+        if font.measure(text) <= max_px:
+            return text
+        ell = "…"
+        ell_w = font.measure(ell)
+        if ell_w >= max_px:
+            return ell
+        lo, hi = 1, len(text)
+        best = text[0]
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = text[:mid].rstrip()
+            if not cand:
+                lo = mid + 1
+                continue
+            if font.measure(cand + ell) <= max_px:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best + ell
+    except (tk.TclError, AttributeError, TypeError, ValueError):
+        return text
 
 
 def _render_subagent_card(
@@ -412,13 +442,18 @@ def _render_subagent_card(
     orphan_title: str = "",
     scale: float | None = None,
     bundle: FontBundle | None = None,
+    title_bindings: list[tuple[Any, ...]] | None = None,
+    avail_width: int | None = None,
 ) -> RoundedPanel:
     s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else _popup_scale(app, parent_frame)
     resolved_bundle = bundle if bundle is not None else make_font_bundle(app, parent_frame)
-    is_wait = session.phase == "waiting_approval"
-    fill_key = "warning_surface" if is_wait else "subagent_surface"
-    outline_key = "border_subtle" if is_wait else "subagent_rail"
-    row_fill = app.colors[fill_key]
+    is_wait_app = session.phase == "waiting_approval"
+    is_standby = session.phase == "waiting"
+    fill_key = (
+        "warning_surface" if is_wait_app else ("status_waiting_tint" if is_standby else "subagent_surface")
+    )
+    outline_key = "border_subtle" if (is_wait_app or is_standby) else "subagent_rail"
+    row_fill = app.colors.get(fill_key, app.colors["subagent_surface"])
     card = RoundedPanel(
         parent_frame,
         radius=8,
@@ -432,37 +467,53 @@ def _render_subagent_card(
         outline_key=outline_key,
     )
     inner = card.content
+    head_row = tk.Frame(inner, bg=row_fill, borderwidth=0, highlightthickness=0)
+    head_row.pack(fill="x")
     sub_color = _phase_color(session.phase, app.colors, subagent=True)
-    p_photo = cached_phase_photo(inner.winfo_toplevel(), session.phase, dot_sz, sub_color, row_fill)
+    p_photo = cached_phase_photo(head_row.winfo_toplevel(), session.phase, dot_sz, sub_color, row_fill)
     icon_refs.append(p_photo)
-    icon_lbl = tk.Label(inner, image=p_photo, bg=row_fill, borderwidth=0)
+    icon_lbl = tk.Label(head_row, image=p_photo, bg=row_fill, borderwidth=0)
     icon_lbl.pack(side="left", padx=(0, app.px(5)))
     if session.phase in ("running", "waiting_approval"):
         pulse_drivers.append(_attach_phase_pulse(icon_lbl, session.phase, dot_sz, sub_color, row_fill))
 
-    role_fg = app.colors["warning"] if is_wait else app.colors["subagent"]
+    role_fg = (
+        app.colors["warning"] if is_wait_app
+        else (app.colors.get("status_waiting_text", app.colors["muted"]) if is_standby else app.colors["subagent"])
+    )
+    brand_res = make_brand_icon_label(
+        head_row, agent_brand_icon(session.agent_id), max(12, app.px(14)),
+        colors=app.colors, bg_key=fill_key,
+    )
+    if brand_res is not None:
+        brand_res[0].pack(side="left", padx=(0, app.px(4)))
+        icon_refs.append(brand_res[1])
+
+    row_px = avail_width or max(app.px(260), getattr(app, "_popup_wrap_width", app.px(400)) - app.px(64))
+    narrow = row_px < app.px(360)
+
     if orphan:
-        brand_res = make_brand_icon_label(
-            inner, agent_brand_icon(session.agent_id), max(12, app.px(14)),
-            colors=app.colors, bg_key=fill_key,
+        full_otitle = orphan_title or session.label
+        title_font = role_font(head_row, resolved_bundle, "subhead", s)
+        reserve_px = app.px(136 if getattr(session, "host_app", "") == "orca" else 108)
+        title_budget = max(app.px(64), row_px - reserve_px if narrow else int(row_px * 0.44))
+        otitle = fit_label_text(full_otitle, title_budget, title_font)
+        otitle_lbl = tk.Label(
+            head_row, text=otitle, bg=row_fill, fg=app.colors["text"],
+            font=title_font, borderwidth=0,
         )
-        if brand_res is not None:
-            brand_res[0].pack(side="left", padx=(0, app.px(4)))
-            icon_refs.append(brand_res[1])
-        otitle = _cap_title(orphan_title or session.label, 20 if getattr(session, "host_app", "") == "orca" else 26)
-        tk.Label(
-            inner, text=otitle, bg=row_fill, fg=app.colors["text"],
-            font=font_tuple(resolved_bundle, "subhead", s), borderwidth=0,
-        ).pack(side="left")
+        otitle_lbl.pack(side="left")
+        if title_bindings is not None:
+            title_bindings.append((otitle_lbl, full_otitle, title_font, reserve_px, narrow))
         b_photo = ImageTk.PhotoImage(
-            subagent_branch_image(branch_sz, role_fg, background=row_fill), master=inner,
+            subagent_branch_image(branch_sz, role_fg, background=row_fill), master=head_row,
         )
         icon_refs.append(b_photo)
-        tk.Label(inner, image=b_photo, bg=row_fill, borderwidth=0).pack(
+        tk.Label(head_row, image=b_photo, bg=row_fill, borderwidth=0).pack(
             side="left", padx=(app.px(4), app.px(3)),
         )
     _create_pill_chip(
-        inner,
+        head_row,
         subagent_display_role(session),
         fill=app.colors["card"],
         fg=role_fg,
@@ -474,7 +525,7 @@ def _render_subagent_card(
     if orphan and getattr(session, "host_app", "") == "orca":
         orca_img = load_brand_icon_image("orca", max(9, app.px(10)), dark=is_dark_colors(app.colors))
         _create_pill_chip(
-            inner,
+            head_row,
             "Orca",
             fill=app.colors["card"],
             fg=app.colors["muted"],
@@ -486,19 +537,27 @@ def _render_subagent_card(
         ).pack(side="left", padx=(0, app.px(6)))
 
     meta_txt = format_session_meta(session, include_source=True)
+    meta_fg = (
+        app.colors["warning"] if is_wait_app
+        else (app.colors.get("status_waiting_text", app.colors["muted"]) if is_standby else app.colors["muted"])
+    )
+    meta_parent = inner if narrow else head_row
     meta_lbl = tk.Label(
-        inner,
+        meta_parent,
         text=meta_txt,
         bg=row_fill,
-        fg=app.colors["warning"] if is_wait else app.colors["muted"],
+        fg=meta_fg,
         font=font_tuple(resolved_bundle, "caption_num", s),
         justify="left",
         anchor="w",
-        wraplength=app.px(180),
+        wraplength=max(app.px(140), row_px - app.px(28)),
         borderwidth=0,
     )
-    _bind_self_wrap(meta_lbl, app.px(72), app.px(4))
-    meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
+    _bind_self_wrap(meta_lbl, app.px(120), app.px(4))
+    if narrow:
+        meta_lbl.pack(fill="x", anchor="w", padx=(app.px(18), 0), pady=(app.px(2), 0))
+    else:
+        meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
     card._meta_lbl = meta_lbl
     if session.phase in ("running", "waiting_approval") and session.started_at is not None:
         elapsed_bindings.append((meta_lbl, session, "", meta_txt, False))

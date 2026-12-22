@@ -24,14 +24,15 @@ from ..core.agent_prefs import sanitize_id as sanitize_id
 
 logger = logging.getLogger(__name__)
 
-AGENT_PHASES = ("waiting_approval", "running", "completed", "idle")
+AGENT_PHASES = ("waiting_approval", "running", "completed", "waiting", "idle")
 PHASE_PRIORITY = {
     "waiting_approval": 0,
     "running": 1,
     "completed": 2,
-    "idle": 3,
+    "waiting": 3,
+    "idle": 4,
 }
-ACTIVE_PHASES = frozenset(("waiting_approval", "running", "completed"))
+ACTIVE_PHASES = frozenset(("waiting_approval", "running", "completed", "waiting"))
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,8 @@ class AgentSession:
     subagent_type: str = ""
     host_app: str = ""
     workspace_label: str = ""
+    orca_session_id: str | None = None
+    parent_orca_session_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.phase not in AGENT_PHASES:
@@ -77,6 +80,18 @@ class AgentSession:
         object.__setattr__(self, "subagent_type", sanitize_detail(self.subagent_type, max_length=28))
         object.__setattr__(self, "host_app", sanitize_id(self.host_app, max_length=24).lower())
         object.__setattr__(self, "workspace_label", sanitize_detail(self.workspace_label, max_length=32))
+        orca_sid = (
+            sanitize_id(self.orca_session_id, max_length=64) or None
+            if self.orca_session_id is not None
+            else None
+        )
+        parent_orca_sid = (
+            sanitize_id(self.parent_orca_session_id, max_length=64) or None
+            if self.parent_orca_session_id is not None
+            else None
+        )
+        object.__setattr__(self, "orca_session_id", orca_sid)
+        object.__setattr__(self, "parent_orca_session_id", parent_orca_sid)
         updated = self.updated_at.astimezone(UTC) if self.updated_at.tzinfo else self.updated_at.replace(tzinfo=UTC)
         object.__setattr__(self, "updated_at", updated)
         if self.started_at is not None:
@@ -124,6 +139,10 @@ class AgentActivitySnapshot:
         return tuple(s for s in self.sessions if s.phase == "idle")
 
     @property
+    def standby_sessions(self) -> tuple[AgentSession, ...]:
+        return tuple(s for s in self.sessions if s.phase == "waiting")
+
+    @property
     def has_live_activity(self) -> bool:
         return any(s.phase in ("waiting_approval", "running") for s in self.sessions)
 
@@ -159,6 +178,8 @@ class AgentActivitySnapshot:
                 s.subagent_type,
                 s.host_app,
                 s.workspace_label,
+                s.orca_session_id,
+                s.parent_orca_session_id,
                 int(s.started_at.timestamp()) if s.started_at is not None else None,
             )
             for s in self.sessions
@@ -178,3 +199,5 @@ class AgentNotificationEvent:
     subagent_type: str = ""
     host_app: str = ""
     workspace_label: str = ""
+    orca_session_id: str | None = None
+    parent_orca_session_id: str | None = None

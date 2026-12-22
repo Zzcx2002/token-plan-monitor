@@ -1129,8 +1129,8 @@ def test_antigravity_parent_stays_waiting_past_completed_ttl_while_subagent_runs
     by_key = {s.session_key: s for s in sessions}
     assert "log:antigravity:conv-main-99" in by_key
     parent_sess = by_key["log:antigravity:conv-main-99"]
-    assert parent_sess.phase == "idle"
-    assert parent_sess.detail == "等待中"
+    assert parent_sess.phase == "waiting"
+    assert parent_sess.detail == "等待子任务"
 
 
 def test_antigravity_tool_parent_stays_waiting_past_tool_ttl_while_subagent_runs(tmp_path: Path):
@@ -1163,5 +1163,5 @@ def test_antigravity_tool_parent_stays_waiting_past_tool_ttl_while_subagent_runs
     sessions = watcher.poll(prefs, t_now)
     by_key = {s.session_key: s for s in sessions}
     assert "log:antigravity:conv-tool-77" in by_key
-    assert by_key["log:antigravity:conv-tool-77"].phase == "idle"
-    assert by_key["log:antigravity:conv-tool-77"].detail == "等待中"
+    assert by_key["log:antigravity:conv-tool-77"].phase == "waiting"
+    assert by_key["log:antigravity:conv-tool-77"].detail == "等待子任务"

@@ -7,7 +7,12 @@ from math import ceil
 import AppKit as A
 import Foundation as F
 
-from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT, THEME_MODES
+from ..core.appearance import (
+    RING_DETAIL_FONTS,
+    RING_DETAIL_MAX_HEIGHT,
+    THEME_MODES,
+    dynamic_ring_detail_max_height,
+)
 from ..core.brand_icons import provider_brand_icon
 from ..core.models import QueryError
 from ..core.plan_presentation import plan_display_title, resolved_plan_status
@@ -77,7 +82,9 @@ class DetailsWindowController(UiController):
         first_open = self._ui.details is None
         use_ring = self._ui.quota_style == "ring"
         if first_open:
-            height = RING_DETAIL_MAX_HEIGHT if use_ring else 520
+            screen_init = A.NSScreen.mainScreen()
+            init_work_h = float(screen_init.visibleFrame().size.height) if screen_init is not None else 900.0
+            height = dynamic_ring_detail_max_height(init_work_h) if use_ring else 520
             self._ui.details = self._ui.window(TITLE, 480, height, window_type=DetailsWindow, persist_key="details")
             self._ui.details.owner = getattr(self, "_ui", self)
         self.render_details(visible=True)
@@ -85,10 +92,11 @@ class DetailsWindowController(UiController):
             root_size = self._ui.details_root.bounds().size
             desired = (self._ui.details_header.frame().size.height + self._ui.details_footer.frame().size.height
                        + self._ui.details_scroll.documentView().frame().size.height)
-            cap = RING_DETAIL_MAX_HEIGHT if use_ring else 560
+            screen = self._ui.details.screen() or A.NSScreen.mainScreen()
+            work_h = float(screen.visibleFrame().size.height) if screen is not None else 900.0
+            cap = max(RING_DETAIL_MAX_HEIGHT, dynamic_ring_detail_max_height(work_h)) if use_ring else 560
             floor = 360 if use_ring else 300
             height = min(cap, max(floor, ceil(desired)))
-            screen = self._ui.details.screen() or A.NSScreen.mainScreen()
             if screen is not None:
                 chrome_height = self._ui.details.frame().size.height - root_size.height
                 height = min(height, screen.visibleFrame().size.height - chrome_height)
@@ -402,10 +410,12 @@ class DetailsWindowController(UiController):
         collapsed = getattr(self._ui, "collapsed_agent_groups", ())
         agent_ctrl = getattr(self._ui, "agent_details_ctrl", None)
         expanded_all = bool(getattr(self._ui, "_agent_groups_expanded_all", False))
+        expanded_subs = getattr(self._ui, "_expanded_subagent_groups", ())
         if snap is not None and agent_ctrl is not None and hasattr(agent_ctrl, "_agent_details_signature"):
             try:
                 agent_sig = agent_ctrl._agent_details_signature(
                     snap, collapsed, enabled=agent_enabled, expanded_all=expanded_all,
+                    expanded_subagent_groups=expanded_subs,
                 )
             except TypeError:
                 agent_sig = agent_ctrl._agent_details_signature(snap, collapsed, enabled=agent_enabled)

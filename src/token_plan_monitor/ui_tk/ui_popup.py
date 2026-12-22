@@ -5,14 +5,19 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any
 
-from ..core.appearance import OUTER_PADDING, RING_DETAIL_MAX_HEIGHT
+from ..core.appearance import OUTER_PADDING, RING_DETAIL_MAX_HEIGHT, dynamic_ring_detail_max_height
 from ..core.controller_base import UiController
 from ..core.models import MonitorViewState
 from ..core.presentation import QuotaReading
 from . import motion as motion_tk
 from .brand_icons import set_ttk_label_brand_icon
 from .metered_views import SegmentedPill
-from .popup_agents import _stop_popup_agent_timers, create_agent_panel, render_popup_agents
+from .popup_agents import (
+    _stop_popup_agent_timers,
+    create_agent_panel,
+    refresh_popup_agent_widths,
+    render_popup_agents,
+)
 from .popup_metered import render_popup_metered_inner
 from .popup_plan_render import (
     create_empty_panel,
@@ -256,6 +261,28 @@ class PopupController(UiController):
             return
         self._ui._popup_wrap_width = new_w
         self._sync_popup_wraplengths(new_w)
+        pending = getattr(self._ui, "_agent_width_after", None)
+        popup_obj = self._ui.popup
+        cancel_fn = getattr(popup_obj, "after_cancel", None)
+        if pending is not None and callable(cancel_fn):
+            try:
+                cancel_fn(pending)
+            except tk.TclError:
+                pass
+        after_fn = getattr(popup_obj, "after", None)
+        if callable(after_fn):
+            try:
+                self._ui._agent_width_after = after_fn(
+                    50, lambda w=new_w: self._flush_agent_title_widths(w)
+                )
+            except tk.TclError:
+                self._ui._agent_width_after = None
+        else:
+            self._flush_agent_title_widths(new_w)
+
+    def _flush_agent_title_widths(self, width: int) -> None:
+        self._ui._agent_width_after = None
+        refresh_popup_agent_widths(self._ui, width)
 
     def _sync_popup_wraplengths(self, width: int) -> None:
         px = self._ui.px
@@ -486,7 +513,8 @@ class PopupController(UiController):
         )
         available = max(180, bottom - top - 70 - footer)
         if use_rings:
-            available = min(available, self._ui.px(RING_DETAIL_MAX_HEIGHT) - footer)
+            ring_max_h = dynamic_ring_detail_max_height(bottom - top, scale)
+            available = min(available, max(self._ui.px(RING_DETAIL_MAX_HEIGHT), ring_max_h) - footer)
             height = self._ui.popup_body.fit(available) + footer
         else:
             height = min(

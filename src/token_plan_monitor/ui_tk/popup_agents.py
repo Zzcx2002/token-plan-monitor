@@ -22,26 +22,32 @@ from .popup_agents_rows import (
     _attach_phase_pulse,
     _bind_self_wrap,
     _BranchRailCanvas,
-    _cap_title,
     _ChevronToggleButton,
     _create_pill_chip,
     _phase_color,
     _popup_scale,
     _render_subagent_card,
     cached_phase_photo,
+    fit_label_text,
 )
 from .tk_icons import subagent_branch_image
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
-from .typography import FontBundle, make_font_bundle
+from .typography import FontBundle, make_font_bundle, role_font
 from .win32_effects import freeze_widget_redraw
 
+POPUP_MAX_DEFAULT_GROUPS = 24
+POPUP_MAX_DEFAULT_SUBAGENTS = 12
+
 __all__ = [
+    "POPUP_MAX_DEFAULT_GROUPS",
+    "POPUP_MAX_DEFAULT_SUBAGENTS",
     "_BranchRailCanvas",
     "_ChevronToggleButton",
     "_attach_phase_pulse",
     "_create_pill_chip",
     "_render_subagent_card",
     "create_agent_panel",
+    "refresh_popup_agent_widths",
     "render_popup_agents",
     "tick_popup_agent_clocks",
 ]
@@ -82,10 +88,16 @@ def _stop_popup_agent_timers(app: Any) -> None:
         prev_driver.set_active(False)
     app._agent_pulse_drivers = []
     app._agent_elapsed_bindings = []
+    app._agent_title_bindings = []
 
 
 def _group_shape(
-    app: Any, g: Any, is_collapsed: bool, *, scale: float | None = None
+    app: Any,
+    g: Any,
+    is_collapsed: bool,
+    *,
+    scale: float | None = None,
+    subs_expanded: bool = False,
 ) -> tuple[Any, ...]:
     parent_sig = (
         (
@@ -102,12 +114,13 @@ def _group_shape(
         if g.parent is not None
         else None
     )
+    shown_subs = g.subagents if subs_expanded else g.subagents[:POPUP_MAX_DEFAULT_SUBAGENTS]
     subs = tuple(
         (
-            s.session_key, s.phase, s.label, s.started_at, s.source, s.detail, s.subagent_type,
+            s.session_key, s.agent_id, s.phase, s.label, s.started_at, s.source, s.detail, s.subagent_type,
             getattr(s, "host_app", ""),
         )
-        for s in g.subagents[:6]
+        for s in shown_subs
     )
     scale_val = (
         float(scale)
@@ -124,9 +137,40 @@ def _group_shape(
         subs,
         len(g.subagents),
         is_collapsed,
+        bool(subs_expanded),
         g.effective_phase,
         g.parent_waiting_subagents,
     )
+
+
+def _toggle_subagents_expanded(app: Any, group_key: str) -> None:
+    exp = getattr(app, "_expanded_subagent_groups", None)
+    if not isinstance(exp, set):
+        exp = set()
+        app._expanded_subagent_groups = exp
+    if group_key in exp:
+        exp.remove(group_key)
+    else:
+        exp.add(group_key)
+    render_popup_agents(app)
+
+
+def refresh_popup_agent_widths(app: Any, popup_width: int) -> None:
+    """Refresh agent title pixel ellipsis in-place on popup resize (zero widget/PhotoImage rebuild)."""
+    bindings = getattr(app, "_agent_title_bindings", None)
+    if not bindings or popup_width <= 1:
+        return
+    row_px = max(app.px(220), popup_width - app.px(56))
+    for lbl, full_title, title_font, reserve_px, is_narrow in bindings:
+        try:
+            if not lbl.winfo_exists():
+                continue
+            budget = max(app.px(64), row_px - reserve_px if is_narrow else min(row_px - reserve_px, int(row_px * 0.50)))
+            fitted = fit_label_text(full_title, budget, title_font)
+            if lbl.cget("text") != fitted:
+                lbl.configure(text=fitted)
+        except tk.TclError:
+            continue
 
 
 def _build_group_widget(
@@ -135,6 +179,7 @@ def _build_group_widget(
     g: Any,
     *,
     is_collapsed: bool,
+    subs_expanded: bool,
     prev_angles: dict[str, float],
     next_angles: dict[str, float],
     dot_sz: int,
@@ -146,13 +191,16 @@ def _build_group_widget(
     icon_refs: list[ImageTk.PhotoImage],
     pulse_drivers: list[motion_tk.PulseDriver],
     elapsed_bindings: list[tuple[Any, ...]],
+    title_bindings: list[tuple[Any, ...]],
+    avail_width: int,
     bundle: FontBundle | None = None,
 ) -> ttk.Frame:
     resolved_bundle = bundle if bundle is not None else make_font_bundle(app, rows_frame)
     group_box = ttk.Frame(rows_frame, style="Card.TFrame")
     is_orphan = g.parent is None
     if is_orphan:
-        for sub in g.subagents[:6]:
+        visible_orphans = g.subagents if subs_expanded else g.subagents[:POPUP_MAX_DEFAULT_SUBAGENTS]
+        for sub in visible_orphans:
             orphan_card = _render_subagent_card(
                 app, group_box, sub,
                 dot_sz=dot_sz, branch_sz=branch_sz,
@@ -161,20 +209,27 @@ def _build_group_widget(
                 orphan_title=g.parent_title(),
                 scale=scale,
                 bundle=resolved_bundle,
+                title_bindings=title_bindings,
+                avail_width=avail_width,
             )
             orphan_card.pack(fill="x", pady=(0, app.px(3)))
-        if len(g.subagents) > 6:
-            ttk.Label(
+        if len(g.subagents) > POPUP_MAX_DEFAULT_SUBAGENTS:
+            rem = len(g.subagents) - POPUP_MAX_DEFAULT_SUBAGENTS
+            ttk.Button(
                 group_box,
-                text=f"另有 {len(g.subagents) - 6} 个子代理",
-                style="CardCaption.TLabel",
+                text="收起子代理 ▴" if subs_expanded else f"展开其余 {rem} 个子代理 ▾",
+                style="CompactCardGhost.TButton",
+                cursor="hand2",
+                command=lambda gk=g.group_key: _toggle_subagents_expanded(app, gk),
             ).pack(anchor="w", padx=(app.px(6), 0), pady=(0, app.px(3)))
         return group_box
 
     lead = g.parent
     has_subs = bool(g.subagents)
-    row = ttk.Frame(group_box, style="Card.TFrame")
-    row.pack(fill="x", pady=(0, app.px(3)))
+    parent_block = ttk.Frame(group_box, style="Card.TFrame")
+    parent_block.pack(fill="x", pady=(0, app.px(3)))
+    row = ttk.Frame(parent_block, style="Card.TFrame")
+    row.pack(fill="x")
     if has_subs:
         target_angle = 0.0 if is_collapsed else 90.0
         start_angle = prev_angles.get(g.group_key, target_angle)
@@ -214,8 +269,15 @@ def _build_group_widget(
         brand_res[0].pack(side="left", padx=(0, app.px(4)))
         icon_refs.append(brand_res[1])
 
-    title_cap = 22 if (has_subs or getattr(g, "host_app", "") == "orca") else 28
-    ttk.Label(row, text=_cap_title(g.parent_title(), title_cap), style="CardSubhead.TLabel").pack(side="left")
+    full_title = g.parent_title()
+    title_font = role_font(row, resolved_bundle, "subhead", scale)
+    has_orca = getattr(g, "host_app", "") == "orca"
+    reserve_px = app.px(52) + (app.px(66) if has_subs else 0) + (app.px(52) if has_orca else 0)
+    narrow = avail_width < app.px(380) or (avail_width - reserve_px - app.px(140)) < app.px(96)
+    title_budget = max(app.px(72), avail_width - reserve_px if narrow else min(avail_width - reserve_px, int(avail_width * 0.50)))
+    title_lbl = ttk.Label(row, text=fit_label_text(full_title, title_budget, title_font), style="CardSubhead.TLabel")
+    title_lbl.pack(side="left")
+    title_bindings.append((title_lbl, full_title, title_font, reserve_px, narrow))
     if has_subs:
         _create_pill_chip(
             row,
@@ -242,7 +304,7 @@ def _build_group_widget(
             scale=scale,
             bundle=resolved_bundle,
         ).pack(side="left", padx=(app.px(4), 0))
-    if getattr(g, "host_app", "") == "orca":
+    if has_orca:
         orca_img = load_brand_icon_image("orca", max(9, app.px(10)), dark=is_dark_colors(app.colors))
         _create_pill_chip(
             row,
@@ -261,20 +323,30 @@ def _build_group_widget(
         include_source=True,
         waiting_for_subagents=g.parent_waiting_subagents,
     )
-    full_meta = f"  {meta_txt}"
-    meta_lbl = ttk.Label(
-        row, text=full_meta, style="CardCaption.TLabel",
-        wraplength=app.px(180),
-    )
-    _bind_self_wrap(meta_lbl, app.px(72), app.px(4))
-    meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
-    if lead.phase in ("running", "waiting_approval") and lead.started_at is not None:
-        elapsed_bindings.append((meta_lbl, lead, "  ", full_meta, g.parent_waiting_subagents))
+    if narrow:
+        meta_lbl = ttk.Label(
+            parent_block, text=meta_txt, style="CardCaption.TLabel",
+            wraplength=max(app.px(160), avail_width - app.px(24)),
+        )
+        _bind_self_wrap(meta_lbl, app.px(140), app.px(4))
+        meta_lbl.pack(fill="x", anchor="w", padx=(app.px(24 if has_subs else 18), 0), pady=(app.px(2), 0))
+        if lead.phase in ("running", "waiting_approval") and lead.started_at is not None:
+            elapsed_bindings.append((meta_lbl, lead, "", meta_txt, g.parent_waiting_subagents))
+    else:
+        full_meta = f"  {meta_txt}"
+        meta_lbl = ttk.Label(
+            row, text=full_meta, style="CardCaption.TLabel",
+            wraplength=max(app.px(140), avail_width - reserve_px - title_budget),
+        )
+        _bind_self_wrap(meta_lbl, app.px(120), app.px(4))
+        meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
+        if lead.phase in ("running", "waiting_approval") and lead.started_at is not None:
+            elapsed_bindings.append((meta_lbl, lead, "  ", full_meta, g.parent_waiting_subagents))
 
     if has_subs and not is_collapsed:
         sub_box = ttk.Frame(group_box, style="Card.TFrame")
         sub_box.pack(fill="x", padx=(app.px(8), 0), pady=(0, app.px(3)))
-        visible_subs = g.subagents[:6]
+        visible_subs = g.subagents if subs_expanded else g.subagents[:POPUP_MAX_DEFAULT_SUBAGENTS]
         rail_color = app.colors.get("subagent_rail", app.colors["subagent"])
         for s_idx, sub in enumerate(visible_subs):
             has_next = s_idx < len(visible_subs) - 1
@@ -295,13 +367,18 @@ def _build_group_widget(
                 elapsed_bindings=elapsed_bindings, orphan=False,
                 scale=scale,
                 bundle=resolved_bundle,
+                title_bindings=title_bindings,
+                avail_width=max(app.px(200), avail_width - rail_w - app.px(16)),
             )
             sub_card.pack(side="left", fill="x", expand=True)
-        if len(g.subagents) > 6:
-            ttk.Label(
+        if len(g.subagents) > POPUP_MAX_DEFAULT_SUBAGENTS:
+            rem = len(g.subagents) - POPUP_MAX_DEFAULT_SUBAGENTS
+            ttk.Button(
                 sub_box,
-                text=f"另有 {len(g.subagents) - 6} 个子代理",
-                style="CardCaption.TLabel",
+                text="收起子代理 ▴" if subs_expanded else f"展开其余 {rem} 个子代理 ▾",
+                style="CompactCardGhost.TButton",
+                cursor="hand2",
+                command=lambda gk=g.group_key: _toggle_subagents_expanded(app, gk),
             ).pack(anchor="w", padx=(rail_w + app.px(6), 0), pady=(app.px(2), 0))
     return group_box
 
@@ -331,6 +408,7 @@ def render_popup_agents(app: Any) -> None:
         agent_panel.pack_forget()
         return
     collapsed = getattr(app, "collapsed_agent_groups", set())
+    expanded_subs = getattr(app, "_expanded_subagent_groups", set())
     expanded_all = bool(getattr(app, "_agent_groups_expanded_all", False))
     scale = _popup_scale(app, rows_frame)
     sig = (
@@ -338,6 +416,7 @@ def render_popup_agents(app: Any) -> None:
         round(scale, 3),
         snap.sessions,
         tuple(sorted(collapsed)),
+        tuple(sorted(expanded_subs)),
         bool(prefs.enabled if prefs else True),
         expanded_all,
     )
@@ -352,6 +431,7 @@ def render_popup_agents(app: Any) -> None:
     _stop_popup_agent_timers(app)
     elapsed_bindings: list[tuple[Any, ...]] = app._agent_elapsed_bindings
     pulse_drivers: list[motion_tk.PulseDriver] = app._agent_pulse_drivers
+    title_bindings: list[tuple[Any, ...]] = app._agent_title_bindings
     pill_text, pill_tone = agent_summary_pill(snap)
     if pill is not None:
         pill.set_status(pill_text, pill_tone)
@@ -386,28 +466,34 @@ def render_popup_agents(app: Any) -> None:
             dot_sz = max(8, app.px(9))
             rail_w = max(14, app.px(16))
             bundle = make_font_bundle(app, rows_frame)
+            raw_rw = rows_frame.winfo_width() if rows_frame is not None else 0
+            avail_width = max(
+                app.px(260),
+                raw_rw if raw_rw > 40 else (getattr(app, "_popup_wrap_width", app.px(420)) - app.px(56)),
+            )
 
-            existing_widgets: dict[str, tuple[tuple[Any, ...], ttk.Frame, list[Any], list[motion_tk.PulseDriver], list[tuple[Any, ...]]]] = dict(
+            existing_widgets: dict[str, tuple[tuple[Any, ...], ttk.Frame, list[Any], list[motion_tk.PulseDriver], list[tuple[Any, ...]], list[tuple[Any, ...]]]] = dict(
                 getattr(app, "_agent_group_widgets", {})
             )
-            # Destroy empty placeholder or overflow label if present
             for child in list(rows_frame.winfo_children()):
                 if not getattr(child, "_is_agent_group_box", False):
                     child.destroy()
 
             next_widgets: dict[str, Any] = {}
-            visible_groups = groups if expanded_all else groups[:6]
+            visible_groups = groups if expanded_all else groups[:POPUP_MAX_DEFAULT_GROUPS]
             for g in visible_groups:
                 is_collapsed = g.group_key in collapsed
-                shape = _group_shape(app, g, is_collapsed, scale=scale)
+                subs_exp = g.group_key in expanded_subs
+                shape = _group_shape(app, g, is_collapsed, scale=scale, subs_expanded=subs_exp)
                 prev = existing_widgets.get(g.group_key)
                 if prev is not None and prev[0] == shape and prev[1].winfo_exists():
-                    _, box, g_icons, g_pulses, g_elapsed = prev
+                    _, box, g_icons, g_pulses, g_elapsed, g_titles = prev
                     icon_refs.extend(g_icons)
                     for drv in g_pulses:
                         drv.set_active(True)
                     pulse_drivers.extend(g_pulses)
                     elapsed_bindings.extend(g_elapsed)
+                    title_bindings.extend(g_titles)
                     if g.parent is not None and g.subagents:
                         next_angles[g.group_key] = 0.0 if is_collapsed else 90.0
                     next_widgets[g.group_key] = prev
@@ -417,9 +503,11 @@ def render_popup_agents(app: Any) -> None:
                     g_icons = []
                     g_pulses = []
                     g_elapsed = []
+                    g_titles = []
                     box = _build_group_widget(
                         app, rows_frame, g,
                         is_collapsed=is_collapsed,
+                        subs_expanded=subs_exp,
                         prev_angles=prev_angles,
                         next_angles=next_angles,
                         dot_sz=dot_sz,
@@ -431,13 +519,16 @@ def render_popup_agents(app: Any) -> None:
                         icon_refs=g_icons,
                         pulse_drivers=g_pulses,
                         elapsed_bindings=g_elapsed,
+                        title_bindings=g_titles,
+                        avail_width=avail_width,
                         bundle=bundle,
                     )
                     box._is_agent_group_box = True
                     icon_refs.extend(g_icons)
                     pulse_drivers.extend(g_pulses)
                     elapsed_bindings.extend(g_elapsed)
-                    next_widgets[g.group_key] = (shape, box, g_icons, g_pulses, g_elapsed)
+                    title_bindings.extend(g_titles)
+                    next_widgets[g.group_key] = (shape, box, g_icons, g_pulses, g_elapsed, g_titles)
             for gk, prev in existing_widgets.items():
                 if gk not in next_widgets and prev[1].winfo_exists():
                     prev[1].destroy()
@@ -449,7 +540,7 @@ def render_popup_agents(app: Any) -> None:
                 entry[1].pack(fill="x")
             app._agent_group_widgets = next_widgets
             app._agent_chevron_angles = next_angles
-            if len(groups) > 6:
+            if len(groups) > POPUP_MAX_DEFAULT_GROUPS:
                 def _toggle_expand_all() -> None:
                     app._agent_groups_expanded_all = not bool(
                         getattr(app, "_agent_groups_expanded_all", False)
@@ -458,12 +549,22 @@ def render_popup_agents(app: Any) -> None:
 
                 ttk.Button(
                     rows_frame,
-                    text="收起" if expanded_all else f"展开全部 (+{len(groups) - 6})",
+                    text="收起" if expanded_all else f"展开全部 (+{len(groups) - POPUP_MAX_DEFAULT_GROUPS})",
                     style="CompactCardGhost.TButton",
                     cursor="hand2",
                     command=_toggle_expand_all,
                 ).pack(anchor="w", pady=(app.px(4), 0))
     agent_panel.pack(fill="x", pady=(app.px(8), 0))
+    popup_body = getattr(app, "popup_body", None)
+    if popup_body is not None and getattr(popup_body, "canvas", None) is not None:
+        try:
+            if popup_body.winfo_exists():
+                popup_body.update_idletasks()
+                popup_body.canvas.configure(scrollregion=popup_body.canvas.bbox("all"))
+                if hasattr(popup_body, "_update_scrollbar"):
+                    popup_body._update_scrollbar()
+        except tk.TclError:
+            pass
 
 
 def tick_popup_agent_clocks(app: Any, now: datetime | None = None) -> None:

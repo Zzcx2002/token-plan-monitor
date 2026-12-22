@@ -26,6 +26,7 @@ _RUNNING_TTL_SECONDS = 90.0
 _TOOL_TTL_SECONDS = 120.0
 _TRAE_THREAD_TTL_SECONDS = 60.0
 _COMPLETED_TTL_SECONDS = 15.0
+_PARENT_SUBAGENT_GRACE_SECONDS = 30.0
 _DELEGATION_ACTIVE_TTL_SECONDS = 3600.0
 
 _HERMES_ACTIVE_DELEGATION_STATES = frozenset(("running", "pending", "dispatched", "in_progress"))
@@ -527,6 +528,33 @@ def poll_hermes(
                 source_path=parent_cwd, prefer_orca=True,
             )
 
+        # Keep Hermes parent sessions alive in `waiting` beyond 180s while subagents/delegations run + 30s grace.
+        parent_grace: dict[tuple[str, str], datetime] = getattr(watcher, "_extra_parent_grace", {})
+        if not hasattr(watcher, "_extra_parent_grace"):
+            watcher._extra_parent_grace = parent_grace
+        active_p_now: set[str] = set()
+        for sess in list(by_key.values()):
+            if sess.is_subagent and sess.parent_session_id and sess.phase in ("running", "waiting_approval"):
+                active_p_now.add(sess.parent_session_id)
+                parent_grace[("hermes", sess.parent_session_id)] = now_utc
+        for (aid, psid), last_seen in list(parent_grace.items()):
+            if aid != "hermes":
+                continue
+            age_g = (now_utc - last_seen).total_seconds()
+            if psid not in active_p_now and (age_g < 0.0 or age_g > _PARENT_SUBAGENT_GRACE_SECONDS):
+                del parent_grace[(aid, psid)]
+                continue
+            pkey = f"log:hermes:{psid}"
+            if pkey in by_key:
+                continue
+            p_cwd = cwd_by_sid.get(psid)
+            force_orca = db_is_orca or (orca_index is not None and p_cwd is not None and orca_index.is_orca_managed_path(p_cwd))
+            _record_db_session(
+                by_key, agent_id="hermes", session_key=pkey, phase="waiting", detail="等待子任务",
+                started_at=None, updated_at=now_utc, is_sub=False, clean_parent="", subagent_id=None,
+                orca_index=orca_index, enrich=enrich, force_orca=force_orca, source_path=p_cwd, prefer_orca=True,
+            )
+
     return list(by_key.values())
 
 
@@ -617,6 +645,35 @@ def poll_trae(
                 clean_parent=clean_parent, subagent_id=clean_sid if is_sub else None,
                 orca_index=orca_index, enrich=enrich, force_orca=force_orca,
                 source_path=cwd_path,
+            )
+
+        # Keep Trae parent threads alive in `waiting` beyond 180s while child threads/workflows run + 30s grace.
+        parent_grace = getattr(watcher, "_extra_parent_grace", {})
+        if not hasattr(watcher, "_extra_parent_grace"):
+            watcher._extra_parent_grace = parent_grace
+        active_p_now_t: set[str] = set()
+        for sess in list(by_key.values()):
+            if sess.is_subagent and sess.parent_session_id and sess.phase in ("running", "waiting_approval"):
+                active_p_now_t.add(sess.parent_session_id)
+                parent_grace[("trae", sess.parent_session_id)] = now_utc
+        for (aid, psid), last_seen in list(parent_grace.items()):
+            if aid != "trae":
+                continue
+            age_g = (now_utc - last_seen).total_seconds()
+            if psid not in active_p_now_t and (age_g < 0.0 or age_g > _PARENT_SUBAGENT_GRACE_SECONDS):
+                del parent_grace[(aid, psid)]
+                continue
+            pkey = f"log:trae:{psid}"
+            if pkey in by_key:
+                continue
+            tr_p = threads_by_id.get(psid)
+            p_cwd = Path(tr_p.cwd) if (tr_p is not None and tr_p.cwd) else None
+            force_orca = db_is_orca or (orca_index is not None and p_cwd is not None and orca_index.is_orca_managed_path(p_cwd))
+            _record_db_session(
+                by_key, agent_id="trae", session_key=pkey, phase="waiting", detail="等待子任务",
+                started_at=None, updated_at=(tr_p.updated_at if tr_p and tr_p.updated_at else now_utc),
+                is_sub=False, clean_parent="", subagent_id=None,
+                orca_index=orca_index, enrich=enrich, force_orca=force_orca, source_path=p_cwd,
             )
 
     return list(by_key.values())

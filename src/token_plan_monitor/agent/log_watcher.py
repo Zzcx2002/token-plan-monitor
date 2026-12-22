@@ -18,6 +18,7 @@ from typing import Any, cast
 from ..core.agent_log_common import MtimeDirCache, default_agent_log_roots, same_inode
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
 from ..core.orca_discovery import OrcaDiscoveryCache, OrcaSessionIndex
+from ..core.orca_orchestration import OrcaOrchestrationSnapshot
 from .antigravity_watcher import (
     _poll_antigravity as _poll_antigravity_impl,
 )
@@ -58,6 +59,7 @@ class AgentLogWatcher:
     """Zero-config passive watcher for local Claude Code, Codex, and Antigravity logs."""
 
     MAX_LOOKBACK_SECONDS = 180.0
+    PARENT_SUBAGENT_GRACE_SECONDS = 30.0
     TAIL_READ_BYTES = 65536
 
     CLAUDE_RUNNING_TTL = 90.0
@@ -135,6 +137,8 @@ class AgentLogWatcher:
         self._agy_link_seen_at: dict[str, datetime] = {}
         self._started_at: dict[str, datetime] = {}
         self._started_at_by_conv: dict[str, datetime] = {}
+        self._parent_subagent_last_active: dict[tuple[str, str], datetime] = {}
+        self._known_parent_paths: dict[tuple[str, str], tuple[Path, bool]] = {}
 
     def _read_claude_subagent_type(self, jsonl_path: Path) -> str:
         meta_path = jsonl_path.with_name(f"{jsonl_path.stem}.meta.json")
@@ -414,13 +418,23 @@ class AgentLogWatcher:
         return False
 
     @staticmethod
-    def _emit_waiting_parent(*, agent_id: str, session_id: str, st: os.stat_result) -> AgentSession:
+    def _emit_waiting_parent(
+        *,
+        agent_id: str,
+        session_id: str,
+        st: os.stat_result | None = None,
+        fallback_now: datetime | None = None,
+    ) -> AgentSession:
         clean_sid = sanitize_id(session_id, max_length=64) or session_id
-        mtime_utc = datetime.fromtimestamp(st.st_mtime_ns / 1_000_000_000.0, tz=UTC)
+        mtime_utc = (
+            datetime.fromtimestamp(st.st_mtime_ns / 1_000_000_000.0, tz=UTC)
+            if st is not None
+            else (fallback_now or datetime.now(UTC))
+        )
         return AgentSession(
-            agent_id=agent_id, label=agent_display_label(agent_id), phase="idle",
+            agent_id=agent_id, label=agent_display_label(agent_id), phase="waiting",
             source="session_log", session_key=f"log:{agent_id}:{clean_sid}",
-            detail="等待中", started_at=None, updated_at=mtime_utc, pid=None, is_subagent=False,
+            detail="等待子任务", started_at=None, updated_at=mtime_utc, pid=None, is_subagent=False,
         )
 
     def _append_waiting_parents(
@@ -429,13 +443,71 @@ class AgentLogWatcher:
         expired_parents: list[tuple[str, os.stat_result, Path, bool]],
         agent_id: str,
         orca_index: OrcaSessionIndex | None,
+        *,
+        now_utc: datetime | None = None,
+        agy_roots: tuple[Path, ...] = (),
+        orchestration: OrcaOrchestrationSnapshot | None = None,
     ) -> None:
-        for sid, st, p_path, force_orca in expired_parents:
-            if self._has_active_subagent_for(sessions, agent_id, sid):
-                parent = self._emit_waiting_parent(agent_id=agent_id, session_id=sid, st=st)
-                sessions.append(
-                    self._orca_watcher.enrich_session(parent, orca_index, force_orca=force_orca, source_path=p_path)
-                )
+        now_ref = now_utc or datetime.now(UTC)
+        active_parent_ids: set[str] = set()
+        for s in sessions:
+            if s.is_subagent and s.agent_id == agent_id and s.phase in ("running", "waiting_approval") and s.parent_session_id:
+                psid = s.parent_session_id.strip()
+                if psid:
+                    active_parent_ids.add(psid)
+                    self._parent_subagent_last_active[(agent_id, psid)] = now_ref
+
+        grace_parent_ids: set[str] = set()
+        for (aid, psid), last_seen in list(self._parent_subagent_last_active.items()):
+            if aid != agent_id:
+                continue
+            age_g = (now_ref - last_seen).total_seconds()
+            if psid not in active_parent_ids and (age_g < 0.0 or age_g > self.PARENT_SUBAGENT_GRACE_SECONDS):
+                del self._parent_subagent_last_active[(aid, psid)]
+            else:
+                grace_parent_ids.add(psid)
+
+        needed_parents = active_parent_ids | grace_parent_ids
+        if not needed_parents:
+            return
+
+        present_mains = {s.session_key.rsplit(":", 1)[-1] for s in sessions if not s.is_subagent and s.agent_id == agent_id}
+        expired_by_sid = {sid: (st, p_path, force_orca) for sid, st, p_path, force_orca in expired_parents}
+
+        for sid, (st, p_path, force_orca) in expired_by_sid.items():
+            self._known_parent_paths[(agent_id, sid)] = (p_path, force_orca)
+            if sid in present_mains or not any(id_matches(psid, sid) for psid in needed_parents):
+                continue
+            parent = self._emit_waiting_parent(agent_id=agent_id, session_id=sid, st=st, fallback_now=now_ref)
+            sessions.append(self._orca_watcher.enrich_session(
+                parent, orca_index, force_orca=force_orca, source_path=p_path, orchestration=orchestration,
+            ))
+            present_mains.add(sid)
+
+        for psid in sorted(needed_parents):
+            if any(id_matches(m, psid) for m in present_mains):
+                continue
+            known = self._known_parent_paths.get((agent_id, psid))
+            parent_path: Path | None = known[0] if known is not None else None
+            force_orca = known[1] if known is not None else False
+            if parent_path is None and agent_id == "antigravity":
+                for idx, root in enumerate(agy_roots):
+                    cand = root / psid / ".system_generated" / "logs" / "transcript.jsonl"
+                    if not _is_unsafe_path(cand) and cand.is_file():
+                        parent_path, force_orca = cand, idx > 0
+                        self._known_parent_paths[(agent_id, psid)] = (parent_path, force_orca)
+                        break
+            st_res: os.stat_result | None = None
+            if parent_path is not None and not _is_unsafe_path(parent_path):
+                try:
+                    st_res = parent_path.stat()
+                except OSError:
+                    pass
+            parent = self._emit_waiting_parent(agent_id=agent_id, session_id=psid, st=st_res, fallback_now=now_ref)
+            sessions.append(self._orca_watcher.enrich_session(
+                parent, orca_index, force_orca=force_orca, source_path=parent_path, orchestration=orchestration,
+            ))
+            present_mains.add(psid)
 
     def _poll_claude(
         self,
@@ -456,6 +528,12 @@ class AgentLogWatcher:
                 lineage = self._resolve_claude_lineage(path, state)
                 if lineage.is_subagent:
                     seen_meta_paths.add(path.with_name(f"{path.stem}.meta.json"))
+                    if lineage.parent_session_id and path.parent.name == "subagents":
+                        parent_jsonl = path.parent.parent.with_suffix(".jsonl")
+                        if not _is_unsafe_path(parent_jsonl) and parent_jsonl.is_file():
+                            self._known_parent_paths[("claude_code", lineage.parent_session_id)] = (parent_jsonl, root_orca)
+                else:
+                    self._known_parent_paths[("claude_code", path.stem)] = (path, root_orca)
                 sess = self._emit_from_state(
                     agent_id="claude_code", session_id=path.stem, state=state, st=st, age=age,
                     running_ttl=self.CLAUDE_RUNNING_TTL, tool_ttl=self.CLAUDE_TOOL_TTL,
@@ -467,7 +545,7 @@ class AgentLogWatcher:
                     )
                 elif not lineage.is_subagent and state is not None:
                     expired_parents.append((path.stem, st, path, root_orca))
-        self._append_waiting_parents(sessions, expired_parents, "claude_code", orca_index)
+        self._append_waiting_parents(sessions, expired_parents, "claude_code", orca_index, now_utc=now_utc)
         return sessions
 
     def _poll_codex(
@@ -488,6 +566,8 @@ class AgentLogWatcher:
                 state = self._read_cached(path, st, _classify_codex_tail)
                 lineage = self._read_codex_head_meta(path, st)
                 sid = lineage.canonical_session_id or path.stem
+                if not lineage.is_subagent:
+                    self._known_parent_paths[("codex", sid)] = (path, root_orca)
                 sess = self._emit_from_state(
                     agent_id="codex", session_id=sid, state=state, st=st, age=age,
                     running_ttl=self.CODEX_RUNNING_TTL, tool_ttl=self.CODEX_TOOL_TTL,
@@ -500,7 +580,7 @@ class AgentLogWatcher:
                     )
                 elif not lineage.is_subagent and state is not None:
                     expired_parents.append((sid, st, path, root_orca))
-        self._append_waiting_parents(sessions, expired_parents, "codex", orca_index)
+        self._append_waiting_parents(sessions, expired_parents, "codex", orca_index, now_utc=now_utc)
         return sessions
 
     def _poll_antigravity(
@@ -512,16 +592,11 @@ class AgentLogWatcher:
         seen_agy_convs: set[str],
         agy_roots: tuple[Path, ...] | None = None,
         orca_index: OrcaSessionIndex | None = None,
+        orchestration: OrcaOrchestrationSnapshot | None = None,
     ) -> list[AgentSession]:
         return _poll_antigravity_impl(
-            self,
-            now_utc,
-            active_keys,
-            seen_paths,
-            active_conv_ids,
-            seen_agy_convs,
-            agy_roots,
-            orca_index,
+            self, now_utc, active_keys, seen_paths, active_conv_ids, seen_agy_convs,
+            agy_roots, orca_index, orchestration,
         )
 
     def _prune_caches(
@@ -556,17 +631,21 @@ class AgentLogWatcher:
             if cached_meta not in seen_meta_paths:
                 del self._meta_cache[cached_meta]
 
-    def poll(self, prefs: AgentPreferences, now: datetime) -> list[AgentSession]:
+    def poll(
+        self,
+        prefs: AgentPreferences,
+        now: datetime,
+        *,
+        alive_pids: set[int] | None = None,
+    ) -> list[AgentSession]:
         if not prefs.enabled:
-            self._cache.clear()
-            self._head_cache.clear()
-            self._meta_cache.clear()
-            self._agy_dir_caches.clear()
-            self._agy_invoke_cache.clear()
-            self._agy_subagent_links.clear()
-            self._agy_link_seen_at.clear()
-            self._started_at.clear()
-            self._started_at_by_conv.clear()
+            for d in (
+                self._cache, self._head_cache, self._meta_cache, self._agy_dir_caches,
+                self._agy_invoke_cache, self._agy_subagent_links, self._agy_link_seen_at,
+                self._started_at, self._started_at_by_conv, self._parent_subagent_last_active,
+                self._known_parent_paths,
+            ):
+                d.clear()
             self._orca_watcher.clear()
             self._extra_watchers.clear()
             self._scanner_state.clear()
@@ -575,6 +654,7 @@ class AgentLogWatcher:
         now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
         enabled = set(prefs.enabled_agents)
         orca_roots, orca_index = self._orca_watcher.get_index_and_roots(prefs)
+        orchestration = self._orca_watcher.get_orchestration(prefs)
         claude_roots, codex_roots, agy_roots = self._orca_watcher.extra_roots(
             prefs, self.claude_root, self.codex_root, self.antigravity_root
         )
@@ -594,9 +674,11 @@ class AgentLogWatcher:
         if "codex" in enabled:
             sessions.extend(self._poll_codex(now_utc, active_keys, seen_paths, codex_roots, orca_index))
         if "antigravity" in enabled:
-            sessions.extend(self._poll_antigravity(now_utc, active_keys, seen_paths, active_conv_ids, seen_agy_convs, agy_roots, orca_index))
+            sessions.extend(self._poll_antigravity(
+                now_utc, active_keys, seen_paths, active_conv_ids, seen_agy_convs, agy_roots, orca_index, orchestration,
+            ))
 
-        sessions.extend(self._orca_watcher.poll_orca_sessions(prefs, now_utc))
+        sessions.extend(self._orca_watcher.poll_orca_sessions(prefs, now_utc, alive_pids=alive_pids))
         sessions.extend(self._orca_watcher.poll_sqlite_sessions(prefs, now_utc, orca_index))
         sessions.extend(
             self._extra_watchers.poll(
@@ -605,6 +687,7 @@ class AgentLogWatcher:
                 orca_roots=orca_roots,
                 orca_index=orca_index,
                 enrich=self._orca_watcher.enrich_session,
+                orchestration=orchestration,
             )
         )
         self._prune_caches(now_utc, active_keys, seen_paths, seen_meta_paths, active_conv_ids, seen_agy_convs)

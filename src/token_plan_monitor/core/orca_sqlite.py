@@ -8,6 +8,7 @@ Strict invariants:
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -72,7 +73,19 @@ def norm_path_key(raw: str | Path) -> str:
 
 
 def timestamp_from_raw(raw: Any) -> datetime | None:
-    """Convert epoch seconds or milliseconds into UTC ``datetime``."""
+    """Convert epoch seconds or milliseconds (or ISO string) into UTC ``datetime``."""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            raw = float(text)
+        except ValueError:
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+            except ValueError:
+                return None
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return None
     val = float(raw)
@@ -84,6 +97,55 @@ def timestamp_from_raw(raw: Any) -> datetime | None:
         return datetime.fromtimestamp(val, tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def timestamp_ms_from_raw(raw: Any) -> int:
+    """Convert epoch seconds, epoch milliseconds, or ISO string into integer milliseconds."""
+    dt = timestamp_from_raw(raw)
+    return int(dt.timestamp() * 1000.0) if dt is not None else 0
+
+
+def sqlite_cache_key(db_path: Path) -> tuple[str, int, int, int, int]:
+    """Return dual-file cache key ``(db_path, db_mtime_ns, db_size, wal_mtime_ns, wal_size)``."""
+    m_ns, size, wal_m_ns, wal_size = sqlite_mtime_signature(db_path)
+    return (str(db_path), m_ns, size, wal_m_ns, wal_size)
+
+
+def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Return column names for ``table`` via ``PRAGMA table_info``, or empty set if missing."""
+    try:
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    except sqlite3.Error:
+        return set()
+    return {str(row[1]) for row in rows if len(row) > 1 and row[1]}
+
+
+def is_pid_alive(pid: int) -> bool:
+    """Fast stdlib OS check whether ``pid`` currently exists and is running."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+            if handle:
+                try:
+                    code = ctypes.c_ulong(0)
+                    if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                        return int(code.value) == 259  # STILL_ACTIVE
+                    return True
+                finally:
+                    kernel32.CloseHandle(handle)
+            return int(kernel32.GetLastError()) == 5  # ERROR_ACCESS_DENIED => exists
+        except OSError:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def default_orca_user_data_dir() -> Path | None:
@@ -331,3 +393,192 @@ def extract_account_home(rec: dict[str, Any]) -> tuple[str, Path | None]:
         if isinstance(path_raw, str) and path_raw.strip():
             return (var.strip() if isinstance(var, str) else ""), Path(path_raw.strip()).expanduser()
     return "", None
+
+
+def extract_lease_meta(rec: dict[str, Any]) -> tuple[str, bool, int | None, int]:
+    """Return ``(claim_status, lease_live, owner_pid, slept_at_ms)`` from session record."""
+    raw_lease = rec.get("lease")
+    lease: dict[str, Any] = raw_lease if isinstance(raw_lease, dict) else {}
+    claim_status = str(lease.get("claimStatus") or "").strip()
+    raw_owner = lease.get("ownerProcess")
+    owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
+    raw_pid = owner.get("pid")
+    owner_pid = int(raw_pid) if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0 else None
+    raw_slept = lease.get("sleptAt")
+    slept_ms = timestamp_ms_from_raw(raw_slept)
+    if slept_ms == 0 and raw_slept not in (None, False, 0, ""):
+        slept_ms = 1
+    lease_live = claim_status == "live" and slept_ms == 0
+    return claim_status, lease_live, owner_pid, slept_ms
+
+
+def agy_subdir_mtime_sig(agy_dir: Path, live_hints: tuple[str, ...]) -> tuple[tuple[str, int], ...]:
+    """Fast stat signature of live-lease ``agy-sessions/*`` subdirs so new ``brain/`` creation is never missed."""
+    if is_unsafe_path(agy_dir) or not live_hints:
+        return ()
+    out: list[tuple[str, int]] = []
+    for name in live_hints[:16]:
+        sub = agy_dir / name
+        if is_unsafe_path(sub):
+            continue
+        try:
+            out.append((name, sub.stat(follow_symlinks=False).st_mtime_ns))
+        except OSError:
+            continue
+    return tuple(out)
+
+
+def live_agy_dir_hints(agy_dir: Path, sessions: Any) -> tuple[str, ...]:
+    """Extract top-level ``agy-sessions/<name>`` directory names for live-lease sessions."""
+    agy_norm = norm_path_key(agy_dir)
+    prefix = agy_norm + "/" if agy_norm else ""
+    hints: list[str] = []
+    for s in sessions:
+        if not s.lease_live or s.account_home_path is None:
+            continue
+        ah_norm = norm_path_key(s.account_home_path)
+        if prefix and ah_norm.startswith(prefix):
+            seg = ah_norm[len(prefix):].split("/", 1)[0]
+            if seg and seg not in hints:
+                hints.append(seg)
+    return tuple(hints)
+
+
+def scan_agy_brain_roots(agy_dir: Path, priority_dir_names: tuple[str, ...] = ()) -> tuple[Path, ...]:
+    """Discover ``agy-sessions/*/brain`` dirs, prioritizing live-lease dirs first."""
+    if safe_dir(agy_dir) is None:
+        return ()
+    ordered: list[Path] = []
+    seen: set[str] = set()
+    for name in priority_dir_names:
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            continue
+        brain = safe_dir(agy_dir / name / "brain")
+        if brain is not None:
+            key = norm_path_key(brain)
+            if key not in seen:
+                seen.add(key)
+                ordered.append(brain)
+    rest: list[Path] = []
+    try:
+        with os.scandir(agy_dir) as it:
+            for entry in it:
+                try:
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    brain = safe_dir(Path(entry.path) / "brain")
+                    if brain is not None:
+                        key = norm_path_key(brain)
+                        if key not in seen:
+                            seen.add(key)
+                            rest.append(brain)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    rest.sort(key=lambda p: str(p))
+    return tuple(ordered + rest)
+
+
+def read_journal_subagent_links(
+    conn: sqlite3.Connection,
+    session_ids: list[str],
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, ...]]]:
+    """Read structural embedded subagent IDs from ``journal_item_subagent_names`` and ``journal_items``.
+
+    Returns ``(subagent_id -> (parent_orca_session_id, group_key), parent_sid -> (subagent_ids...))``.
+    Strictly excludes all message/prompt/body columns.
+    """
+    parent_by_sub: dict[str, tuple[str, str]] = {}
+    subs_by_parent: dict[str, list[str]] = {}
+    if not session_ids:
+        return parent_by_sub, {}
+
+    def _record(parent_sid: str, sub_id: str, group_key: str = "") -> None:
+        ps = parent_sid.strip()
+        ss = sub_id.strip()
+        if not ps or not ss or ps == ss:
+            return
+        if ss not in parent_by_sub or (group_key and not parent_by_sub[ss][1]):
+            parent_by_sub[ss] = (ps, group_key)
+        lst = subs_by_parent.setdefault(ps, [])
+        if ss not in lst:
+            lst.append(ss)
+
+    placeholders = ",".join("?" for _ in session_ids)
+    sn_cols = table_columns(conn, "journal_item_subagent_names")
+    if {"session_id", "subagent_id"}.issubset(sn_cols):
+        hid_filter = " AND COALESCE(hidden, 0) = 0" if "hidden" in sn_cols else ""
+        try:
+            for row in conn.execute(
+                f"SELECT session_id, subagent_id FROM journal_item_subagent_names "
+                f"WHERE session_id IN ({placeholders}){hid_filter}",
+                session_ids,
+            ):
+                _record(str(row[0] or ""), str(row[1] or ""))
+        except sqlite3.Error:
+            pass
+
+    ji_cols = table_columns(conn, "journal_items")
+    if "session_id" in ji_cols and any(
+        c in ji_cols for c in ("subagent_row", "subagent_group_key", "producer_parent_ref")
+    ):
+        sr_col = "subagent_row" if "subagent_row" in ji_cols else "NULL"
+        gk_col = "subagent_group_key" if "subagent_group_key" in ji_cols else "NULL"
+        pr_col = "producer_parent_ref" if "producer_parent_ref" in ji_cols else "NULL"
+        pa_col = "producer_agent_id" if "producer_agent_id" in ji_cols else "NULL"
+        hid_filter = " AND COALESCE(hidden, 0) = 0" if "hidden" in ji_cols else ""
+        try:
+            for row in conn.execute(
+                f"SELECT session_id, {sr_col}, {gk_col}, {pr_col}, {pa_col} FROM journal_items "
+                f"WHERE session_id IN ({placeholders}){hid_filter} "
+                f"AND ({sr_col} IS NOT NULL OR {gk_col} IS NOT NULL OR {pr_col} IS NOT NULL)",
+                session_ids,
+            ):
+                sid = str(row[0] or "").strip()
+                sub_row = str(row[1] or "").strip()
+                grp_key = sanitize_label(row[2], max_length=32) if isinstance(row[2], str) else ""
+                parent_ref = str(row[3] or "").strip()
+                prod_agent = str(row[4] or "").strip()
+                if prod_agent and sid:
+                    _record(sid, prod_agent, grp_key)
+                if sub_row and sub_row not in ("0", "1", "true", "false") and sid:
+                    _record(sid, sub_row, grp_key)
+                if parent_ref and sid and parent_ref != sid:
+                    _record(parent_ref, sid, grp_key)
+        except sqlite3.Error:
+            pass
+
+    return parent_by_sub, {k: tuple(v) for k, v in subs_by_parent.items()}
+
+
+def query_journal_activity_rows(
+    conn: sqlite3.Connection, session_ids: list[str]
+) -> dict[str, list[tuple[str, str, int, Any, str, str, Any, Any]]]:
+    """Query recent active/completed structural rows from ``journal_items`` (zero text bodies)."""
+    items_by_sid: dict[str, list[tuple[str, str, int, Any, str, str, Any, Any]]] = {}
+    if not session_ids:
+        return items_by_sid
+    placeholders = ",".join("?" for _ in session_ids)
+    sql = (
+        "SELECT session_id, kind, ls, ordinal, turn_completed_at, body_name, body_display, started_at, completed_at "
+        "FROM ("
+        "  SELECT session_id, kind, COALESCE(lifecycle_state, '') AS ls, ordinal, turn_completed_at, "
+        "  COALESCE(json_extract(payload_json, '$.body.name'), '') AS body_name, "
+        "  COALESCE(json_extract(payload_json, '$.body.displayName'), '') AS body_display, "
+        "  json_extract(payload_json, '$.body.startedAt') AS started_at, "
+        "  json_extract(payload_json, '$.body.completedAt') AS completed_at, "
+        "  ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ordinal DESC) AS rn "
+        f"  FROM journal_items WHERE session_id IN ({placeholders}) "
+        "  AND ("
+        "    (kind IN ('approval', 'question') AND COALESCE(lifecycle_state, '') IN ('pending', 'open', 'requested', 'waiting', 'in_progress'))"
+        "    OR (kind IN ('tool-call', 'turn') AND COALESCE(lifecycle_state, '') IN ('running', 'in_progress', 'pending', 'streaming', 'open'))"
+        "    OR (kind = 'turn' AND COALESCE(lifecycle_state, '') = 'completed')"
+        "  )"
+        ") WHERE rn <= 16 ORDER BY ordinal DESC"
+    )
+    for row in conn.execute(sql, session_ids):
+        items_by_sid.setdefault(str(row[0]), []).append(
+            (str(row[1]), str(row[2]), int(row[3] or 0), row[4], str(row[5] or ""), str(row[6] or ""), row[7], row[8])
+        )
+    return items_by_sid

@@ -25,6 +25,7 @@ def phase_color(colors: Mapping[str, str], phase: str, *, is_subagent: bool = Fa
         "waiting_approval": colors["warning"],
         "running": colors["accent"],
         "completed": colors["success"],
+        "waiting": colors.get("status_waiting_dot", colors["muted"]),
     }.get(phase, colors["muted"])
 
 
@@ -195,16 +196,25 @@ def _draw_subagent_row(
         win.canvas.create_line(rail_x, cy - elbow_r, rail_x, ry + rh, fill=rail_color, width=rail_w, capstyle="round")
     sub_x, sub_w, sub_h = ox + pad_x + 21 * s, max(40, round(target_w - 2 * pad_x - 21 * s)), max(18, round(rh - 2 * s))
     is_wait = session.phase == "waiting_approval"
-    sub_fill = mix_color(c["warning"], surface, 0.84) if is_wait else c["subagent_surface"]
+    is_standby = session.phase == "waiting"
+    sub_fill = (
+        mix_color(c["warning"], surface, 0.84) if is_wait
+        else (c.get("status_waiting_tint", c["subagent_surface"]) if is_standby else c["subagent_surface"])
+    )
     sub_card = rounded_photo(sub_w, sub_h, radius=round(7 * s), fill=sub_fill, outline=None, background=surface, master=win.canvas)
     win._pill_images.append(sub_card)
     win.canvas.create_image(sub_x, ry + 1 * s, image=sub_card, anchor="nw")
     draw_phase_indicator(win, sub_x + 11 * s, cy, session.phase, is_subagent=True, size=10.5, surface=sub_fill)
     bx1 = sub_x + 20 * s
+    bx1 += draw_canvas_brand_icon(
+        win.canvas, _brand_refs(win), bx1, cy, agent_brand_icon(session.agent_id),
+        max(10, round(12 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+    )
+    role_fg = c["warning"] if is_wait else (c.get("status_waiting_text", c["muted"]) if is_standby else c["subagent"])
     bw = draw_pill_badge(
         win, bx1, cy, subagent_display_role(session),
         fill=c["card"] if is_wait else surface, outline=None,
-        text_color=c["warning"] if is_wait else c["subagent"],
+        text_color=role_fg,
         background=sub_fill, height=max(16, round(18 * s)), min_w=24, pad_x=8.0, max_w=88 * s,
     )
     sub_right = sub_x + sub_w - 8 * s
@@ -213,8 +223,9 @@ def _draw_subagent_row(
         sub_right -= elapsed_w
     detail_x = bx1 + bw + 6 * s
     shown = fit_canvas_text(win.canvas, row_status_text(session), win._meta_font, sub_right - detail_x)
+    text_fg = c["warning"] if is_wait else (c.get("status_waiting_text", c["text"]) if is_standby else c["text"])
     draw_canvas_text(
-        win.canvas, win._pill_images, detail_x, cy, text=shown, font=win._meta_font, fill=c["warning"] if is_wait else c["text"], anchor="w",
+        win.canvas, win._pill_images, detail_x, cy, text=shown, font=win._meta_font, fill=text_fg, anchor="w",
     )
 
 

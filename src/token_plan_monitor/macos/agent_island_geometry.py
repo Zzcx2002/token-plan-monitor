@@ -8,7 +8,14 @@ import time
 import AppKit as A
 import Quartz
 
-from ..agent.presentation import group_agent_sessions, island_headline_info, visible_hud_sessions
+from ..agent.presentation import (
+    compute_island_max_rows,
+    group_agent_sessions,
+    island_headline_info,
+    session_status_text,
+    subagent_display_role,
+    visible_hud_sessions,
+)
 from ..agent.presentation import plan_island_rows as _plan_island_rows
 from . import agent_island_tokens as IT
 from . import motion as M
@@ -220,13 +227,24 @@ def compute_island_geometry(ctrl, sessions, *, summary=None, now=None):
     right_wing_need = 10.0 + right_consumed + 6.0
     compact_single_need = 10.0 + 14.0 + 6.0 + brand_w + min(190.0, head_w) + right_consumed + 12.0
 
+    expanded_w_need = 360.0
     if has_sessions:
         groups = group_agent_sessions(snap, include_idle=include_idle)
-        rows, omitted = _plan_island_rows(groups)
+        max_rows = compute_island_max_rows(metrics.visible_frame[3])
+        rows, omitted = _plan_island_rows(groups, max_rows)
         rows_h = sum(32.0 if r[0] in ("parent", "orphan") else 26.0 for r in rows)
         if not rows_h:
             rows_h = 32.0
-        extra_h = 18.0 if omitted > 0 else 0.0
+        for kind, grp, sess, _more in rows:
+            if kind == "sub":
+                est = 160.0 + len(subagent_display_role(sess)) * 7.5 + len(session_status_text(sess)) * 8.0
+            else:
+                st_txt = session_status_text(sess, waiting_for_subagents=grp.parent_waiting_subagents)
+                est = 156.0 + len(grp.parent_title()) * 8.0 + len(st_txt) * 8.0
+            if est > expanded_w_need:
+                expanded_w_need = est
+        expanded_w_need = max(360.0, min(480.0, expanded_w_need))
+        extra_h = 22.0 if omitted > 0 else 0.0
         header_band = 24.0 if metrics.has_notch else 26.0
     else:
         rows_h = 32.0
@@ -244,6 +262,7 @@ def compute_island_geometry(ctrl, sessions, *, summary=None, now=None):
         right_wing_need=right_wing_need,
         compact_single_need=compact_single_need,
         expanded_content_h=expanded_content_h,
+        expanded_w_need=expanded_w_need,
         canvas_min_w=float(cur_frame.size.width),
         canvas_min_h=max(CANVAS_MIN_HEIGHT, float(cur_frame.size.height)),
         floating_pos=ctrl._floating_pos_pref(),

@@ -180,17 +180,17 @@ def theme_icon_image(mode: str, size: int, color: str, *, background: str | None
 
 @lru_cache(maxsize=256)
 def phase_icon_image(phase: str, size: int, color: str, *, background: str | None = None) -> Image.Image:
-    """Render a 3x supersampled phase indicator icon (waiting_approval, completed, idle)."""
+    """Render a supersampled phase indicator icon (waiting_approval, completed, waiting 4x hollow ring, idle)."""
     s = max(8, size)
-    ss = 3
+    ss = 4 if phase == "waiting" else 3
     dim = s * ss
     img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     cx = cy = (dim - 1) / 2.0
 
-    if phase == "idle":
-        r = dim * 0.31
-        stroke = max(3.0, dim * 0.13)
+    if phase in ("waiting", "idle"):
+        r = dim * (0.33 if phase == "waiting" else 0.31)
+        stroke = max(float(ss), dim * (0.14 if phase == "waiting" else 0.13))
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=round(stroke))
     elif phase in ("completed", "waiting_approval"):
         r = dim * 0.42

@@ -45,6 +45,7 @@ from .notifications import (
     evaluate_agent_notifications as evaluate_agent_notifications,
 )
 from .notifications import id_matches as id_matches
+from .orca_fusion import merge_orca_sessions as _merge_orca_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,8 @@ def _clone_session(
         subagent_type=session.subagent_type,
         host_app=host_app if host_app is not None else session.host_app,
         workspace_label=workspace_label if workspace_label is not None else session.workspace_label,
+        orca_session_id=session.orca_session_id,
+        parent_orca_session_id=session.parent_orca_session_id,
     )
 
 
@@ -206,6 +209,8 @@ def _promote_hook_subagents(
                 subagent_type=h.subagent_type or matched.subagent_type,
                 host_app=h.host_app or matched.host_app,
                 workspace_label=h.workspace_label or matched.workspace_label,
+                orca_session_id=h.orca_session_id or matched.orca_session_id,
+                parent_orca_session_id=h.parent_orca_session_id or matched.parent_orca_session_id,
             )
         )
     return promoted_hooks, promoted_hook_keys
@@ -296,104 +301,28 @@ def _merge_log_sessions(
             elif started_at is None:
                 started_at = session.updated_at
         elif session.phase == "completed" and prev is not None:
+            if prev.phase == "waiting" and session.updated_at <= prev.updated_at:
+                merged[session.session_key] = prev
+                continue
             if prev.started_at is not None:
                 started_at = prev.started_at
             if prev.phase == "completed":
                 updated_at = prev.updated_at
+        elif session.phase == "waiting":
+            started_at = None
         merged[session.session_key] = _clone_session(
             session, started_at=started_at, updated_at=updated_at,
-        )
-
-
-def _merge_orca_sessions(
-    orca_sessions: list[AgentSession],
-    prev_by_key: dict[str, AgentSession],
-    merged: dict[str, AgentSession],
-) -> None:
-    if not orca_sessions:
-        return
-    mains_by_agent: dict[str, list[tuple[str, str, AgentSession]]] = {}
-    for key, sess in merged.items():
-        if not sess.is_subagent:
-            sid = sess.session_key.rsplit(":", 1)[-1]
-            mains_by_agent.setdefault(sess.agent_id, []).append((key, sid, sess))
-
-    for orca_sess in orca_sessions:
-        orca_sid = orca_sess.session_key.rsplit(":", 1)[-1]
-        matched_key: str | None = None
-        matched_target: AgentSession | None = None
-        if orca_sid and orca_sid != "default":
-            for key, s_sid, target in mains_by_agent.get(orca_sess.agent_id, ()):
-                if s_sid and s_sid != "default" and id_matches(orca_sid, s_sid):
-                    matched_key = key
-                    matched_target = target
-                    break
-        if matched_key is not None and matched_target is not None:
-            ws_label = matched_target.workspace_label or orca_sess.workspace_label
-            if orca_sess.phase == "waiting_approval" and matched_target.phase != "waiting_approval":
-                started_at = matched_target.started_at
-                if started_at is None:
-                    prev_target = prev_by_key.get(matched_key)
-                    if (
-                        prev_target is not None
-                        and prev_target.started_at is not None
-                        and prev_target.phase in ("running", "waiting_approval")
-                    ):
-                        started_at = prev_target.started_at
-                    else:
-                        started_at = orca_sess.started_at or matched_target.updated_at
-                updated_sess = _clone_session(
-                    matched_target,
-                    phase="waiting_approval",
-                    detail=orca_sess.detail or matched_target.detail,
-                    started_at=started_at,
-                    updated_at=max(matched_target.updated_at, orca_sess.updated_at),
-                    host_app="orca",
-                    workspace_label=ws_label,
-                )
-            elif orca_sess.phase == "running" and matched_target.phase in ("completed", "idle"):
-                updated_sess = _clone_session(
-                    matched_target, phase="running", detail=orca_sess.detail or matched_target.detail,
-                    started_at=matched_target.started_at or orca_sess.started_at,
-                    updated_at=max(matched_target.updated_at, orca_sess.updated_at),
-                    host_app="orca", workspace_label=ws_label,
-                )
-            else:
-                updated_sess = _clone_session(
-                    matched_target, started_at=matched_target.started_at, host_app="orca", workspace_label=ws_label,
-                )
-            merged[matched_key] = updated_sess
-            agent_list = mains_by_agent[orca_sess.agent_id]
-            for idx, (k, s_sid, _) in enumerate(agent_list):
-                if k == matched_key:
-                    agent_list[idx] = (k, s_sid, updated_sess)
-                    break
-            continue
-
-        prev = prev_by_key.get(orca_sess.session_key)
-        started_at = orca_sess.started_at
-        updated_at = orca_sess.updated_at
-        if orca_sess.phase in ("running", "waiting_approval"):
-            if prev is not None and prev.started_at is not None and prev.phase in ("running", "waiting_approval"):
-                started_at = prev.started_at
-            elif started_at is None:
-                started_at = orca_sess.updated_at
-        elif orca_sess.phase == "completed" and prev is not None:
-            if prev.started_at is not None:
-                started_at = prev.started_at
-            if prev.phase == "completed":
-                updated_at = prev.updated_at
-        merged[orca_sess.session_key] = _clone_session(
-            orca_sess, started_at=started_at, updated_at=updated_at,
         )
 
 
 def _merge_process_sessions(
     procs: list[AgentSession],
     hook_pids: set[int],
+    merged_pids: set[int],
     authoritative_pidless_working: set[str],
     authoritative_pidless_completed: set[str],
     authoritative_pidless_completed_recent: set[str],
+    authoritative_pidless_waiting: set[str],
     merged_subagent_pids: set[tuple[str, int]],
     merged_pidless_active_subagent_agents: set[str],
     prev_by_key: dict[str, AgentSession],
@@ -402,7 +331,7 @@ def _merge_process_sessions(
     completed_dwell_seconds: float,
 ) -> None:
     for session in procs:
-        if session.pid is not None and session.pid in hook_pids:
+        if session.pid is not None and (session.pid in hook_pids or session.pid in merged_pids):
             continue
         if session.is_subagent:
             if session.pid is not None and (session.agent_id, session.pid) in merged_subagent_pids:
@@ -410,9 +339,11 @@ def _merge_process_sessions(
             if session.agent_id in merged_pidless_active_subagent_agents:
                 continue
         else:
-            if session.agent_id in authoritative_pidless_working and session.phase in ("idle", "running"):
+            if session.agent_id in authoritative_pidless_working and session.phase in ("idle", "waiting", "running"):
                 continue
-            if session.agent_id in authoritative_pidless_completed and session.phase == "idle":
+            if session.agent_id in authoritative_pidless_completed and session.phase in ("idle", "waiting"):
+                continue
+            if session.agent_id in authoritative_pidless_waiting and session.phase in ("idle", "waiting"):
                 continue
             if session.agent_id in authoritative_pidless_completed_recent and session.phase == "running":
                 continue
@@ -429,7 +360,7 @@ def _merge_process_sessions(
                 started_at = prev.started_at
             elif started_at is None:
                 started_at = now_utc
-        elif phase == "idle" and prev is not None:
+        elif phase in ("idle", "waiting") and prev is not None:
             if prev.phase == "running" and prev.started_at is not None:
                 if (now_utc - prev.started_at).total_seconds() >= 8.0:
                     phase = "completed"
@@ -443,6 +374,8 @@ def _merge_process_sessions(
                 source = prev.source
                 started_at = prev.started_at
                 updated_at = prev.updated_at
+            elif phase == "waiting":
+                started_at = None
 
         merged[session.session_key] = _clone_session(
             session, phase=phase, detail=detail, source=source, started_at=started_at, updated_at=updated_at,
@@ -530,12 +463,18 @@ def _carry_forward_vanished(
                 continue
         if prev.source == "orca_session":
             prev_root = prev.session_key.rsplit(":", 1)[-1]
+            merged_orca_ids = {s.orca_session_id for s in merged.values() if s.orca_session_id}
             if (
                 prev.agent_id in hook_has_default_sid
+                or (prev.orca_session_id and prev.orca_session_id in merged_orca_ids)
                 or (prev.agent_id, prev_root) in merged_main_sids
+                or (prev.agent_id, prev_root) in merged_subagent_ids
                 or (
                     len(prev_root) >= 8
-                    and any(aid == prev.agent_id and id_matches(sid, prev_root) for aid, sid in merged_main_sids)
+                    and (
+                        any(aid == prev.agent_id and id_matches(sid, prev_root) for aid, sid in merged_main_sids)
+                        or any(aid == prev.agent_id and id_matches(sid, prev_root) for aid, sid in merged_subagent_ids)
+                    )
                 )
             ):
                 continue
@@ -646,7 +585,16 @@ def merge_agent_signals(
             and -5.0 <= (now_utc - s.updated_at).total_seconds() <= PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS
         )
     }
-    pidless_authoritative_active_agents = authoritative_pidless_working | authoritative_pidless_completed
+    authoritative_pidless_waiting = {
+        s.agent_id
+        for s in merged.values()
+        if not s.is_subagent
+        and s.phase == "waiting"
+        and (s.pid is None or s.agent_id in ide_host_agents)
+    }
+    pidless_authoritative_active_agents = (
+        authoritative_pidless_working | authoritative_pidless_completed | authoritative_pidless_waiting
+    )
     merged_subagent_pids = {
         (s.agent_id, s.pid) for s in merged.values() if s.is_subagent and s.pid is not None
     }
@@ -664,9 +612,11 @@ def merge_agent_signals(
     _merge_process_sessions(
         procs,
         hook_pids,
+        merged_pids,
         authoritative_pidless_working,
         authoritative_pidless_completed,
         authoritative_pidless_completed_recent,
+        authoritative_pidless_waiting,
         merged_subagent_pids,
         merged_pidless_active_subagent_agents,
         prev_by_key,

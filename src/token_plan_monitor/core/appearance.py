@@ -104,6 +104,7 @@ LIGHT = Theme("light", MappingProxyType({
     "status_warning_tint": "#FFF3E2", "status_warning_dot": "#D97706", "status_warning_text": "#964A00",
     "status_error_tint": "#FDECEC", "status_error_dot": "#DC2626", "status_error_text": "#B3202D",
     "status_info_tint": "#E7F1FF", "status_info_dot": "#007AFF", "status_info_text": "#0056B3",
+    "status_waiting_tint": "#ECF2F8", "status_waiting_dot": "#5B7FA6", "status_waiting_text": "#3E5C7A",
     "status_muted_tint": "#ECEFF4", "status_muted_dot": "#646975", "status_muted_text": "#4E535F",
     "chart_grid": "#E8EBF0", "chart_area": "#EAF3FF",
     "headroom_abundant_start": "#16A34A", "headroom_abundant": "#34C759",
@@ -150,6 +151,7 @@ DARK = Theme("dark", MappingProxyType({
     "status_warning_tint": "#382C20", "status_warning_dot": "#FBBF24", "status_warning_text": "#FFB75E",
     "status_error_tint": "#3C2226", "status_error_dot": "#F87171", "status_error_text": "#FF8791",
     "status_info_tint": "#1E314A", "status_info_dot": "#60A5FA", "status_info_text": "#85C2FF",
+    "status_waiting_tint": "#222C38", "status_waiting_dot": "#7BA3CC", "status_waiting_text": "#9EC0E2",
     "status_muted_tint": "#2C3038", "status_muted_dot": "#ADB2BD", "status_muted_text": "#ADB2BD",
     "chart_grid": "#30343D", "chart_area": "#1E2E42",
     "headroom_abundant_start": "#22C55E", "headroom_abundant": "#4ADE80",
@@ -207,6 +209,15 @@ RING_CARD_VALUE_WIDTH = CARD_RING_SIZE - 2 * (1 + CARD_RING_STROKE + 4)
 RING_ACTION_HEIGHT = 32
 RING_GAP = 8
 RING_DETAIL_MAX_HEIGHT = 420
+RING_DETAIL_DYNAMIC_CAP = 780
+
+
+def dynamic_ring_detail_max_height(work_h: float, scale: float = 1.0) -> int:
+    """Return adaptive ring-mode main window height ceiling ``min(780, work_h - 120)`` in pixels."""
+    s = max(0.5, float(scale))
+    work_dp = float(work_h) / s
+    cap_dp = min(float(RING_DETAIL_DYNAMIC_CAP), max(float(RING_DETAIL_MAX_HEIGHT), work_dp - 120.0))
+    return round(cap_dp * s)
 
 
 @dataclass(frozen=True)

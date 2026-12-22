@@ -200,7 +200,7 @@ def test_windows_popup_agents_expand_all_and_collapse(tmp_path: Path, tk_root: t
             started_at=now,
             updated_at=now,
         )
-        for i in range(8)
+        for i in range(26)
     )
     snap = AgentActivitySnapshot(sessions=sessions)
 
@@ -220,7 +220,7 @@ def test_windows_popup_agents_expand_all_and_collapse(tmp_path: Path, tk_root: t
         create_agent_panel(app, container)
         render_popup_agents(app)
 
-        assert len(app._agent_group_widgets) == 6
+        assert len(app._agent_group_widgets) == 24
         toggle_btns = [
             w for w in _walk_widgets(app.agent_rows_frame)
             if isinstance(w, ttk.Button) and w.cget("text") == "展开全部 (+2)"
@@ -229,7 +229,7 @@ def test_windows_popup_agents_expand_all_and_collapse(tmp_path: Path, tk_root: t
 
         toggle_btns[0].invoke()
         assert app._agent_groups_expanded_all is True
-        assert len(app._agent_group_widgets) == 8
+        assert len(app._agent_group_widgets) == 26
 
         collapse_btns = [
             w for w in _walk_widgets(app.agent_rows_frame)
@@ -239,7 +239,7 @@ def test_windows_popup_agents_expand_all_and_collapse(tmp_path: Path, tk_root: t
 
         collapse_btns[0].invoke()
         assert app._agent_groups_expanded_all is False
-        assert len(app._agent_group_widgets) == 6
+        assert len(app._agent_group_widgets) == 24
     finally:
         container.destroy()
 
