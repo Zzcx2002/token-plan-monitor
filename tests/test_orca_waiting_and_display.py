@@ -46,6 +46,7 @@ from token_plan_monitor.agent.models import (
 )
 from token_plan_monitor.agent.monitor import _filter_live_hook_sessions
 from token_plan_monitor.agent.notifications import evaluate_agent_notifications
+from token_plan_monitor.agent.orca_watcher import OrcaActivityWatcher
 from token_plan_monitor.agent.presentation import (
     adaptive_card_chip_limit,
     agent_chips,
@@ -58,7 +59,7 @@ from token_plan_monitor.agent.presentation import (
 from token_plan_monitor.core.appearance import DARK, LIGHT, dynamic_ring_detail_max_height
 from token_plan_monitor.core.orca_discovery import OrcaDiscoveryCache
 from token_plan_monitor.core.orca_orchestration import OrcaOrchestrationCache
-from token_plan_monitor.core.orca_sqlite import sqlite_cache_key
+from token_plan_monitor.core.orca_sqlite import extract_lease_meta, sqlite_cache_key, timestamp_from_raw
 from token_plan_monitor.core.process_utils import ProcessSample
 from token_plan_monitor.ui_tk.popup_agents import (
     POPUP_MAX_DEFAULT_GROUPS,
@@ -229,7 +230,7 @@ def test_orca_discovery_missing_adopted_col_gemini_home_wal_and_subagents(tmp_pa
     assert new_brain in roots2.antigravity_brain_roots
 
     acts = {a.orca_session_id: a for a in cache.poll_live_activities(now, alive_pids={4242, 4243})}
-    assert acts["orca-coord-1"].phase == "waiting"
+    assert "orca-coord-1" not in acts
     assert acts["orca-sub-1"].phase == "running"
     assert acts["orca-sub-1"].parent_orca_session_id == "orca-coord-1"
     assert "orca-hidden-sub" not in cache.embedded_subagent_parents()
@@ -273,7 +274,7 @@ def test_orca_discovery_no_64_truncation_for_live_sessions(tmp_path: Path) -> No
                 "provider": "codex",
                 "providerHandleChain": [{"handle": {"nativeId": f"native-{i:03d}"}}],
                 "lease": {"claimStatus": "live"},
-                "lastTurn": {"state": "settled", "at": now_ms - 30_000},
+                "lastTurn": {"state": "open", "at": now_ms - 30_000},
                 "updatedAt": now_ms - 30_000,
             },
         ))
@@ -281,6 +282,7 @@ def test_orca_discovery_no_64_truncation_for_live_sessions(tmp_path: Path) -> No
     cache = OrcaDiscoveryCache(user_data_dir=orca_dir)
     acts = cache.poll_live_activities(now)
     assert len(acts) == 75
+    assert all(a.phase == "running" for a in acts)
 
 
 # ---------------------------------------------------------------------------
@@ -632,70 +634,71 @@ def test_anti_zombie_boundaries_all_four_paths(tmp_path: Path, monkeypatch: pyte
     res_after_grace = {s.session_key: s for s in watcher.poll(prefs, t0 + timedelta(seconds=35))}
     assert "log:claude_code:parent-180" not in res_after_grace
 
-    # --- Boundary 2: Orca live+settled 600s window; released / sleptAt / dead PID exit immediately ---
+    # --- Boundary 2: Orca live+settled warm leases emit zero waiting; sleptAt marks lease_live=False ---
     orca_dir = tmp_path / "orca_b2"
     _create_14315_domain_db(
         orca_dir / "agent-session-domain.db",
         sessions=[
             ("o-ok", {"provider": "codex", "lease": {"claimStatus": "live", "ownerProcess": {"pid": 5001}}, "lastTurn": {"state": "settled", "at": t0_ms - 500_000}, "updatedAt": t0_ms - 500_000}),
             ("o-old", {"provider": "codex", "lease": {"claimStatus": "live", "ownerProcess": {"pid": 5001}}, "lastTurn": {"state": "settled", "at": t0_ms - 650_000}, "updatedAt": t0_ms - 650_000}),
-            ("o-slept", {"provider": "codex", "lease": {"claimStatus": "live", "ownerProcess": {"pid": 5001}, "sleptAt": t0_ms - 1_000}, "lastTurn": {"state": "settled", "at": t0_ms - 5_000}, "updatedAt": t0_ms - 5_000}),
+            ("o-slept", {"provider": "codex", "sleptAt": t0_ms - 1_000, "lease": {"claimStatus": "live", "ownerProcess": {"pid": 5001}}, "lastTurn": {"state": "settled", "at": t0_ms - 5_000}, "updatedAt": t0_ms - 5_000}),
             ("o-rel", {"provider": "codex", "lease": {"claimStatus": "released", "ownerProcess": {"pid": 5001}}, "lastTurn": {"state": "settled", "at": t0_ms - 5_000}, "updatedAt": t0_ms - 5_000}),
             ("o-dead", {"provider": "codex", "lease": {"claimStatus": "live", "ownerProcess": {"pid": 9999}}, "lastTurn": {"state": "settled", "at": t0_ms - 5_000}, "updatedAt": t0_ms - 5_000}),
         ],
     )
     od_cache = OrcaDiscoveryCache(user_data_dir=orca_dir)
+    _, od_idx = od_cache.refresh_index()
+    assert od_idx.sessions_by_id["o-slept"].lease_live is False
+    assert od_idx.sessions_by_id["o-ok"].lease_live is True
     acts_b2 = {a.orca_session_id: a for a in od_cache.poll_live_activities(t0, alive_pids={5001})}
-    assert set(acts_b2.keys()) == {"o-ok"}
-    assert acts_b2["o-ok"].phase == "waiting"
+    assert acts_b2 == {}
 
-    # --- Boundary 3: Hook alive PID: completed >12s stays on disk -> waiting up to 300s; dead PID / >300s unlinks ---
+    # --- Boundary 3: Hook alive PID: completed expires after 12s (no waiting downgrade); explicit waiting keeps 300s TTL ---
     import token_plan_monitor.agent.hooks as hooks_mod
     monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
     data_dir = tmp_path / "hook_data"
-    state_file = write_hook_event(data_dir, agent_id="claude_code", phase="completed", session_id="h-wait-1", detail="回合已完成", pid=8080, now=t0)
+    state_file = write_hook_event(data_dir, agent_id="claude_code", phase="completed", session_id="h-comp-1", detail="回合已完成", pid=8080, now=t0)
     assert state_file is not None and state_file.exists()
     sdir = agent_state_dir(data_dir)
-    # At +20s (>12s, <=300s) with PID 8080 alive: NOT unlinked, downgraded to waiting
+    # At +20s (>12s) with PID 8080 alive: expires and unlinks without downgrading to waiting
     at_20 = read_hook_sessions(sdir, alive_pids={8080}, now=t0 + timedelta(seconds=20))
-    assert len(at_20) == 1 and at_20[0].phase == "waiting" and at_20[0].detail == "等待输入"
-    assert state_file.exists()
-    # Monitor in-memory cache filter also downgrades completed -> waiting when PID alive
+    assert at_20 == [] and not state_file.exists()
+    # Monitor in-memory cache filter also drops completed after 12s even when PID is alive
     in_mem = _filter_live_hook_sessions(
-        [AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:h-wait-1", "回合已完成", None, t0, pid=8080)],
+        [AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:h-comp-1", "回合已完成", None, t0, pid=8080)],
         t0 + timedelta(seconds=20),
         alive_pids={8080},
     )
-    assert len(in_mem) == 1 and in_mem[0].phase == "waiting"
-    # At +25s when PID 8080 dies -> immediately unlinked
-    at_dead = read_hook_sessions(sdir, alive_pids=set(), now=t0 + timedelta(seconds=25), alive_pids_sampled_at=t0 + timedelta(seconds=25))
-    assert at_dead == [] and not state_file.exists()
-    # Re-create and verify expiry past 300s
-    state_file2 = write_hook_event(data_dir, agent_id="claude_code", phase="completed", session_id="h-wait-2", detail="回合已完成", pid=8080, now=t0)
-    assert state_file2 is not None
+    assert in_mem == []
+    # Explicit phase="waiting" stays alive up to 300s while PID lives, and unlinks immediately on dead PID or >300s
+    wait_file = write_hook_event(data_dir, agent_id="claude_code", phase="waiting", session_id="h-wait-1", detail="等待子任务", pid=8080, now=t0)
+    assert wait_file is not None and wait_file.exists()
+    w_at_20 = read_hook_sessions(sdir, alive_pids={8080}, now=t0 + timedelta(seconds=20))
+    assert len(w_at_20) == 1 and w_at_20[0].phase == "waiting" and w_at_20[0].detail == "等待子任务"
+    w_dead = read_hook_sessions(sdir, alive_pids=set(), now=t0 + timedelta(seconds=25), alive_pids_sampled_at=t0 + timedelta(seconds=25))
+    assert w_dead == [] and not wait_file.exists()
+    wait_file2 = write_hook_event(data_dir, agent_id="claude_code", phase="waiting", session_id="h-wait-2", detail="等待中", pid=8080, now=t0)
+    assert wait_file2 is not None
     at_301 = read_hook_sessions(sdir, alive_pids={8080}, now=t0 + timedelta(seconds=HOOK_STANDBY_WAITING_TTL_SECONDS + 1))
-    assert at_301 == [] and not state_file2.exists()
+    assert at_301 == [] and not wait_file2.exists()
     assert HOOK_COMPLETED_TTL_SECONDS == 12.0 and HOOK_STANDBY_WAITING_TTL_SECONDS == 300.0
 
-    # --- Boundary 4: detector.py 300s process waiting fallback + deduplication by hook/log ---
+    # --- Boundary 4: detector.py quiet process drops cleanly (no 300s waiting fallback) ---
     tracker = ProcessActivityTracker()
     codex_busy = ProcessSample(301, 1, 10.0, "codex.exe", "codex.exe")
     codex_idle = ProcessSample(301, 1, 0.0, "codex.exe", "codex.exe")
     tracker.evaluate([codex_busy], prefs, t0)
     s_run, _ = tracker.evaluate([codex_busy], prefs, t0 + timedelta(seconds=2))
     assert len(s_run) == 1 and s_run[0].phase == "running"
-    # Drop CPU below threshold across EMA smoothing -> becomes waiting within 300s
+    # Drop CPU below threshold across EMA smoothing -> emits zero waiting sessions
     tracker.evaluate([codex_idle], prefs, t0 + timedelta(seconds=6))
     tracker.evaluate([codex_idle], prefs, t0 + timedelta(seconds=10))
-    s_wait, _ = tracker.evaluate([codex_idle], prefs, t0 + timedelta(seconds=15))
-    assert len(s_wait) == 1 and s_wait[0].phase == "waiting"
-    # Deduplicated when authoritative hook exists for same agent/pid
+    s_quiet, _ = tracker.evaluate([codex_idle], prefs, t0 + timedelta(seconds=15))
+    assert s_quiet == []
+    # Explicit waiting hook remains unaffected when quiet process produces nothing
     auth_hook = AgentSession("codex", "Codex", "waiting", "hook", "hook:codex:auth1", "等待输入", None, t0 + timedelta(seconds=15), pid=301)
-    deduped = merge_agent_signals([auth_hook], s_wait, prefs, None, t0 + timedelta(seconds=15))
+    deduped = merge_agent_signals([auth_hook], s_quiet, prefs, None, t0 + timedelta(seconds=15))
     assert len(deduped.sessions) == 1 and deduped.sessions[0].source == "hook"
-    # Exits past 300s
-    s_gone, _ = tracker.evaluate([codex_idle], prefs, t0 + timedelta(seconds=310))
-    assert s_gone == []
 
     # OpenClaw JSONL extra watcher 30s grace via orchestration
     ew = ExtraAgentWatchers(openclaw_roots=(tmp_path / "empty_oc",))
@@ -1221,3 +1224,439 @@ def test_sqlite_grace_checks_enabled_and_orphan_waiting_tint(tmp_path: Path, mon
     ).read_text(encoding="utf-8")
     orphan_section = macos_rows_src.split("def _render_island_orphan_row", 1)[1]
     assert '"waiting-tint" if session.phase == "waiting"' in orphan_section
+
+
+# ---------------------------------------------------------------------------
+# 7. False waiting-for-input regression tests (Contract §4)
+# ---------------------------------------------------------------------------
+
+
+def test_orca_settled_live_lease_with_heartbeat_updatedAt_emits_zero_waiting(tmp_path: Path) -> None:
+    orca_dir = tmp_path / "orca_warm_pool"
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    now_ms = int(now.timestamp() * 1000)
+    heartbeat_ms = now_ms - 400  # updatedAt == lastRenewedAt ~ now
+    old_turn_ms = now_ms - 3_600_000  # lastTurn.at far in the past
+
+    sessions = [
+        (
+            "bot-group-member-1",
+            {
+                "provider": "antigravity",
+                "providerHandleChain": [{"handle": {"nativeId": "conv-bot-group-1"}}],
+                "lease": {"claimStatus": "live", "lastRenewedAt": heartbeat_ms, "ownerProcess": {"pid": 6101}},
+                "lastTurn": {"state": "settled", "at": old_turn_ms},
+                "updatedAt": heartbeat_ms,
+            },
+        ),
+        (
+            "bot-home-1",
+            {
+                "provider": "claude",
+                "providerHandleChain": [{"handle": {"sessionId": "cl-bot-home-1"}}],
+                "lease": {"claimStatus": "live", "lastRenewedAt": heartbeat_ms, "ownerProcess": {"pid": 6102}},
+                "lastTurn": {"state": "settled", "at": old_turn_ms},
+                "updatedAt": heartbeat_ms,
+            },
+        ),
+        (
+            "worktree-idle-tab-1",
+            {
+                "provider": "codex",
+                "providerHandleChain": [{"handle": {"threadId": "cx-idle-tab-1"}}],
+                "lease": {"claimStatus": "live", "lastRenewedAt": heartbeat_ms, "ownerProcess": {"pid": 6103}},
+                "lastTurn": {"state": "settled", "at": old_turn_ms},
+                "updatedAt": heartbeat_ms,
+            },
+        ),
+        (
+            "worker-completed-1",
+            {
+                "provider": "codex",
+                "providerHandleChain": [{"handle": {"threadId": "cx-worker-done-1"}}],
+                "lease": {"claimStatus": "live", "lastRenewedAt": heartbeat_ms, "ownerProcess": {"pid": 6104}},
+                "lastTurn": {"state": "settled", "at": now_ms - 120_000},
+                "updatedAt": heartbeat_ms,
+            },
+        ),
+    ]
+    journal_rows = [
+        (
+            "worker-completed-1", "turn", "completed", 3, float(now_ms - 120_000),
+            json.dumps({"body": {"startedAt": now_ms - 150_000, "completedAt": now_ms - 120_000}}),
+            0, None, None, None, None, None,
+        ),
+    ]
+    _create_14315_domain_db(orca_dir / "agent-session-domain.db", sessions=sessions, journal_rows=journal_rows)
+    _create_orchestration_db(
+        orca_dir / "orchestration.db",
+        dispatches=[(
+            "ctx-done-1", "run-1", "task-done", "orca_session_id:worker-completed-1",
+            "orca_session_id:bot-group-member-1", "", "completed", 1,
+            now_ms - 180_000, now_ms - 120_000, now_ms - 120_000, "", "",
+        )],
+        worker_dispatches=[("ctx-done-1", "completed", "done", "wt-1", json.dumps({"agent": "codex"}))],
+        presences=[("ctx-done-1", "working")],  # stale presence must not revive completed worker
+    )
+
+    prefs = AgentPreferences(enabled=True, enabled_agents=("antigravity", "claude_code", "codex"))
+    disc = OrcaDiscoveryCache(user_data_dir=orca_dir, min_refresh_cooldown_seconds=0.0)
+    watcher = OrcaActivityWatcher(orca_discovery=disc)
+
+    assert disc.poll_live_activities(now, alive_pids={6101, 6102, 6103, 6104}) == []
+    polled = watcher.poll_orca_sessions(prefs, now, alive_pids={6101, 6102, 6103, 6104})
+    assert [s for s in polled if s.phase == "waiting"] == []
+    snap = merge_agent_signals([], polled, prefs, None, now)
+    assert [s for s in visible_hud_sessions(snap, include_idle=False) if s.phase == "waiting"] == []
+
+
+def test_orca_top_level_sleptAt_marks_lease_not_live(tmp_path: Path) -> None:
+    now_ms = int(datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC).timestamp() * 1000)
+
+    # Top-level sleptAt without reopenedAt -> not live
+    _, live_slept, pid_slept, slept_ms = extract_lease_meta({
+        "sleptAt": now_ms - 10_000,
+        "lease": {"claimStatus": "live", "ownerProcess": {"pid": 7001}},
+    })
+    assert live_slept is False and pid_slept == 7001 and slept_ms == now_ms - 10_000
+
+    # Top-level sleptAt > reopenedAt -> not live
+    _, live_reslept, _, _ = extract_lease_meta({
+        "reopenedAt": now_ms - 20_000,
+        "sleptAt": now_ms - 5_000,
+        "lease": {"claimStatus": "live"},
+    })
+    assert live_reslept is False
+
+    # Top-level reopenedAt >= sleptAt (both equal and strictly newer) -> remains live
+    _, live_reopened_eq, _, _ = extract_lease_meta({
+        "sleptAt": now_ms - 10_000,
+        "reopenedAt": now_ms - 10_000,
+        "lease": {"claimStatus": "live"},
+    })
+    _, live_reopened_gt, _, _ = extract_lease_meta({
+        "sleptAt": now_ms - 20_000,
+        "reopenedAt": now_ms - 5_000,
+        "lease": {"claimStatus": "live"},
+    })
+    assert live_reopened_eq is True and live_reopened_gt is True
+
+    # Legacy fixture fallback: lease.sleptAt when top-level sleptAt is absent
+    _, live_legacy_slept, _, legacy_slept_ms = extract_lease_meta({
+        "lease": {"claimStatus": "live", "sleptAt": now_ms - 8_000},
+    })
+    assert live_legacy_slept is False and legacy_slept_ms == now_ms - 8_000
+
+    # Verify end-to-end via OrcaDiscoveryCache.refresh_index()
+    orca_dir = tmp_path / "orca_slept"
+    _create_14315_domain_db(
+        orca_dir / "agent-session-domain.db",
+        sessions=[
+            ("s-slept", {"provider": "codex", "sleptAt": now_ms - 5_000, "reopenedAt": now_ms - 20_000, "lease": {"claimStatus": "live"}}),
+            ("s-reopened", {"provider": "codex", "sleptAt": now_ms - 20_000, "reopenedAt": now_ms - 5_000, "lease": {"claimStatus": "live"}}),
+            ("s-legacy", {"provider": "codex", "lease": {"claimStatus": "live", "sleptAt": now_ms - 5_000}}),
+        ],
+    )
+    _, idx = OrcaDiscoveryCache(user_data_dir=orca_dir).refresh_index()
+    assert idx.sessions_by_id["s-slept"].lease_live is False
+    assert idx.sessions_by_id["s-reopened"].lease_live is True
+    assert idx.sessions_by_id["s-legacy"].lease_live is False
+
+
+def test_orca_coordinator_waiting_subagents_preserved_and_exits_after_grace(tmp_path: Path) -> None:
+    t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    t0_ms = int(t0.timestamp() * 1000)
+    coord_last_turn_ms = t0_ms - 120_000
+    heartbeat_ms = t0_ms - 300
+    prefs = AgentPreferences(enabled=True, enabled_agents=("antigravity", "codex"))
+
+    # Path A: orchestration.db active worker + 30s grace after completion
+    orca_a = tmp_path / "orca_coord_a"
+    _create_14315_domain_db(
+        orca_a / "agent-session-domain.db",
+        sessions=[
+            (
+                "coord-a",
+                {
+                    "provider": "antigravity",
+                    "providerHandleChain": [{"handle": {"nativeId": "conv-coord-a"}}],
+                    "lease": {"claimStatus": "live", "lastRenewedAt": heartbeat_ms, "ownerProcess": {"pid": 7101}},
+                    "lastTurn": {"state": "settled", "at": coord_last_turn_ms},
+                    "updatedAt": heartbeat_ms,
+                },
+            ),
+            (
+                "worker-a",
+                {
+                    "provider": "codex",
+                    "providerHandleChain": [{"handle": {"nativeId": "conv-worker-a"}}],
+                    "lease": {"claimStatus": "live", "ownerProcess": {"pid": 7102}},
+                    "lastTurn": {"state": "open", "at": t0_ms - 4_000},
+                    "updatedAt": t0_ms - 1_000,
+                },
+            ),
+        ],
+    )
+    orch_db = orca_a / "orchestration.db"
+    _create_orchestration_db(
+        orch_db,
+        dispatches=[(
+            "ctx-a", "run-a", "task-a", "orca_session_id:worker-a", "orca_session_id:coord-a",
+            "", "running", 1, t0_ms - 10_000, None, t0_ms - 1_000, "", "",
+        )],
+        worker_dispatches=[("ctx-a", "running", "coding", "wt-a", json.dumps({"agent": "codex", "name": "W-A"}))],
+        presences=[("ctx-a", "working")],
+    )
+    disc_a = OrcaDiscoveryCache(user_data_dir=orca_a, min_refresh_cooldown_seconds=0.0)
+    watcher_a = OrcaActivityWatcher(orca_discovery=disc_a)
+
+    res_active = {s.orca_session_id: s for s in watcher_a.poll_orca_sessions(prefs, t0, alive_pids={7101, 7102})}
+    assert res_active["coord-a"].phase == "waiting"
+    assert res_active["coord-a"].detail == "等待子任务"
+    assert res_active["coord-a"].updated_at == timestamp_from_raw(coord_last_turn_ms)
+    assert res_active["worker-a"].phase == "running" and res_active["worker-a"].is_subagent is True
+
+    # Complete worker-a; coordinator stays within 30s grace, exits cleanly after >30s without degrading to "等待输入"
+    comp_ms = t0_ms + 1_000
+    conn = sqlite3.connect(orch_db)
+    conn.execute("UPDATE dispatch_contexts SET status='completed', completed_at=? WHERE id='ctx-a'", (comp_ms,))
+    conn.execute("UPDATE worker_dispatches SET state='completed' WHERE dispatch_id='ctx-a'")
+    conn.commit()
+    conn.close()
+    conn_d = sqlite3.connect(orca_a / "agent-session-domain.db")
+    conn_d.execute(
+        "UPDATE agent_session_records SET record_json=? WHERE session_id='worker-a'",
+        (json.dumps({
+            "provider": "codex",
+            "providerHandleChain": [{"handle": {"nativeId": "conv-worker-a"}}],
+            "lease": {"claimStatus": "live", "lastRenewedAt": comp_ms + 500, "ownerProcess": {"pid": 7102}},
+            "lastTurn": {"state": "settled", "at": comp_ms},
+            "updatedAt": comp_ms + 500,
+        }),),
+    )
+    conn_d.commit()
+    conn_d.close()
+
+    res_grace = {s.orca_session_id: s for s in watcher_a.poll_orca_sessions(prefs, t0 + timedelta(seconds=20), alive_pids={7101, 7102})}
+    assert "coord-a" in res_grace and res_grace["coord-a"].phase == "waiting" and res_grace["coord-a"].detail == "等待子任务"
+
+    res_after = watcher_a.poll_orca_sessions(prefs, t0 + timedelta(seconds=35), alive_pids={7101, 7102})
+    assert all(s.orca_session_id != "coord-a" for s in res_after)
+    assert all(s.detail != "等待输入" for s in res_after)
+
+    # Path B: embedded subagent WITHOUT orchestration.db
+    orca_b = tmp_path / "orca_coord_b"
+    _create_14315_domain_db(
+        orca_b / "agent-session-domain.db",
+        sessions=[
+            (
+                "coord-b",
+                {
+                    "provider": "antigravity",
+                    "providerHandleChain": [{"handle": {"nativeId": "conv-coord-b"}}],
+                    "lease": {"claimStatus": "live", "lastRenewedAt": heartbeat_ms, "ownerProcess": {"pid": 7201}},
+                    "lastTurn": {"state": "settled", "at": coord_last_turn_ms},
+                    "updatedAt": heartbeat_ms,
+                },
+            ),
+            (
+                "emb-sub-b",
+                {
+                    "provider": "antigravity",
+                    "providerHandleChain": [{"handle": {"nativeId": "conv-emb-sub-b"}}],
+                    "lease": {"claimStatus": "live", "ownerProcess": {"pid": 7202}},
+                    "lastTurn": {"state": "open", "at": t0_ms - 3_000},
+                    "updatedAt": t0_ms - 1_000,
+                },
+            ),
+        ],
+        journal_rows=[(
+            "emb-sub-b", "tool-call", "running", 2, None,
+            json.dumps({"body": {"name": "Read", "startedAt": t0_ms - 2_000}}),
+            0, None, "ResearchSub", "coord-b", None, None,
+        )],
+    )
+    disc_b = OrcaDiscoveryCache(user_data_dir=orca_b, min_refresh_cooldown_seconds=0.0)
+    watcher_b = OrcaActivityWatcher(orca_discovery=disc_b)
+
+    res_b = {s.orca_session_id: s for s in watcher_b.poll_orca_sessions(prefs, t0, alive_pids={7201, 7202})}
+    assert res_b["coord-b"].phase == "waiting"
+    assert res_b["coord-b"].detail == "等待子任务"
+    assert res_b["coord-b"].updated_at == timestamp_from_raw(coord_last_turn_ms)
+    assert res_b["emb-sub-b"].phase == "running" and res_b["emb-sub-b"].parent_orca_session_id == "coord-b"
+
+    # Once embedded subagent finishes (>15s ago), coordinator exits cleanly with zero "等待输入"
+    conn_b = sqlite3.connect(orca_b / "agent-session-domain.db")
+    conn_b.execute(
+        "UPDATE agent_session_records SET record_json=? WHERE session_id='emb-sub-b'",
+        (json.dumps({
+            "provider": "antigravity",
+            "providerHandleChain": [{"handle": {"nativeId": "conv-emb-sub-b"}}],
+            "lease": {"claimStatus": "live", "lastRenewedAt": t0_ms + 25_000, "ownerProcess": {"pid": 7202}},
+            "lastTurn": {"state": "settled", "at": t0_ms + 2_000},
+            "updatedAt": t0_ms + 25_000,
+        }),),
+    )
+    conn_b.execute("UPDATE journal_items SET lifecycle_state='completed' WHERE session_id='emb-sub-b'")
+    conn_b.commit()
+    conn_b.close()
+    res_b_done = watcher_b.poll_orca_sessions(prefs, t0 + timedelta(seconds=25), alive_pids={7201, 7202})
+    assert res_b_done == []
+
+
+def test_orca_real_approval_and_question_still_emit_waiting_approval(tmp_path: Path) -> None:
+    orca_dir = tmp_path / "orca_approvals"
+    t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    t0_ms = int(t0.timestamp() * 1000)
+    db_path = orca_dir / "agent-session-domain.db"
+
+    _create_14315_domain_db(
+        db_path,
+        sessions=[
+            (
+                "s-approve",
+                {
+                    "provider": "claude",
+                    "lease": {"claimStatus": "live", "ownerProcess": {"pid": 7301}},
+                    "lastTurn": {"state": "settled", "at": t0_ms - 10_000},
+                    "updatedAt": t0_ms - 1_000,
+                },
+            ),
+            (
+                "s-question",
+                {
+                    "provider": "antigravity",
+                    "lease": {"claimStatus": "live", "ownerProcess": {"pid": 7302}},
+                    "lastTurn": {"state": "settled", "at": t0_ms - 10_000},
+                    "updatedAt": t0_ms - 1_000,
+                },
+            ),
+        ],
+        journal_rows=[
+            (
+                "s-approve", "approval", "pending", 4, None,
+                json.dumps({"body": {"name": "Bash", "startedAt": t0_ms - 3_000}}),
+                0, None, None, None, None, None,
+            ),
+            (
+                "s-question", "question", "open", 5, None,
+                json.dumps({"body": {"startedAt": t0_ms - 2_000}}),
+                0, None, None, None, None, None,
+            ),
+        ],
+    )
+    cache = OrcaDiscoveryCache(user_data_dir=orca_dir, min_refresh_cooldown_seconds=0.0)
+    acts = {a.orca_session_id: a for a in cache.poll_live_activities(t0, alive_pids={7301, 7302})}
+    assert acts["s-approve"].phase == "waiting_approval" and "Bash" in acts["s-approve"].detail
+    assert acts["s-question"].phase == "waiting_approval" and acts["s-question"].detail == "等待回答问题"
+
+    # Once both items are resolved, both sessions exit immediately (neither waiting_approval nor waiting)
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE journal_items SET lifecycle_state='resolved'")
+    conn.commit()
+    conn.close()
+    acts_resolved = cache.poll_live_activities(t0 + timedelta(seconds=2), alive_pids={7301, 7302})
+    assert acts_resolved == []
+
+
+def test_detector_quiet_orca_agy_acp_emits_zero_waiting_after_cpu_spike() -> None:
+    t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences(enabled=True, enabled_agents=("antigravity",))
+    tracker = ProcessActivityTracker()
+
+    orca_host = ProcessSample(400, 1, 0.2, "orca.exe", "orca.exe")
+    agy_busy = ProcessSample(401, 400, 14.0, "agy.exe", "agy.exe acp --stdio")
+    agy_quiet = ProcessSample(401, 400, 0.0, "agy.exe", "agy.exe acp --stdio")
+
+    tracker.evaluate([orca_host, agy_busy], prefs, t0)
+    run_sessions, _ = tracker.evaluate([orca_host, agy_busy], prefs, t0 + timedelta(seconds=2))
+    assert len(run_sessions) == 1 and run_sessions[0].phase == "running" and run_sessions[0].host_app == "orca"
+    snap_run = merge_agent_signals([], run_sessions, prefs, None, t0 + timedelta(seconds=2))
+    assert len(snap_run.sessions) == 1 and snap_run.sessions[0].phase == "running"
+
+    # Drop CPU back to 0% across EMA smoothing after >=8s active run
+    tracker.evaluate([orca_host, agy_busy], prefs, t0 + timedelta(seconds=9))
+    tracker.evaluate([orca_host, agy_quiet], prefs, t0 + timedelta(seconds=10))
+    tracker.evaluate([orca_host, agy_quiet], prefs, t0 + timedelta(seconds=11))
+    quiet_sessions, _ = tracker.evaluate([orca_host, agy_quiet], prefs, t0 + timedelta(seconds=12))
+    assert quiet_sessions == []
+
+    # Fusion layer produces transient 8s completed (never waiting), then exits cleanly after >8s
+    snap_comp = merge_agent_signals([], quiet_sessions, prefs, snap_run, t0 + timedelta(seconds=12))
+    assert len(snap_comp.sessions) == 1 and snap_comp.sessions[0].phase == "completed"
+    assert all(s.phase != "waiting" for s in snap_comp.sessions)
+
+    snap_gone = merge_agent_signals([], quiet_sessions, prefs, snap_comp, t0 + timedelta(seconds=21))
+    assert snap_gone.sessions == ()
+
+
+def test_hook_completed_alive_pid_expires_after_12s_without_downgrading_to_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import token_plan_monitor.agent.hooks as hooks_mod
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    data_dir = tmp_path / "hook_expiry"
+    sdir = agent_state_dir(data_dir)
+
+    # 1. Alive PID + completed: visible within 12s, expires & unlinks at >12s without downgrading to waiting
+    comp_file = write_hook_event(
+        data_dir, agent_id="claude_code", phase="completed", session_id="hk-done-1",
+        detail="回合已完成", pid=9100, now=t0,
+    )
+    assert comp_file is not None and comp_file.exists()
+    at_10 = read_hook_sessions(sdir, alive_pids={9100}, now=t0 + timedelta(seconds=10))
+    assert len(at_10) == 1 and at_10[0].phase == "completed"
+    at_13 = read_hook_sessions(sdir, alive_pids={9100}, now=t0 + timedelta(seconds=13))
+    assert at_13 == [] and not comp_file.exists()
+
+    in_mem_10 = _filter_live_hook_sessions(at_10, t0 + timedelta(seconds=10), alive_pids={9100})
+    assert len(in_mem_10) == 1 and in_mem_10[0].phase == "completed"
+    in_mem_13 = _filter_live_hook_sessions(at_10, t0 + timedelta(seconds=13), alive_pids={9100})
+    assert in_mem_13 == []
+
+    # 2. Explicit phase="waiting": preserved for 300s while PID alive, immediately unlinked on dead PID or >300s
+    wait_file = write_hook_event(
+        data_dir, agent_id="claude_code", phase="waiting", session_id="hk-wait-1",
+        detail="等待输入", pid=9100, now=t0,
+    )
+    assert wait_file is not None and wait_file.exists()
+    at_120 = read_hook_sessions(sdir, alive_pids={9100}, now=t0 + timedelta(seconds=120))
+    assert len(at_120) == 1 and at_120[0].phase == "waiting" and at_120[0].detail == "等待输入"
+    in_mem_wait = _filter_live_hook_sessions(at_120, t0 + timedelta(seconds=290), alive_pids={9100})
+    assert len(in_mem_wait) == 1 and in_mem_wait[0].phase == "waiting"
+    in_mem_wait_dead = _filter_live_hook_sessions(at_120, t0 + timedelta(seconds=130), alive_pids=set())
+    assert in_mem_wait_dead == []
+    at_dead = read_hook_sessions(
+        sdir, alive_pids=set(), now=t0 + timedelta(seconds=130), alive_pids_sampled_at=t0 + timedelta(seconds=130),
+    )
+    assert at_dead == [] and not wait_file.exists()
+
+    wait_file2 = write_hook_event(
+        data_dir, agent_id="claude_code", phase="waiting", session_id="hk-wait-2",
+        detail="", pid=9100, now=t0,
+    )
+    assert wait_file2 is not None
+    at_301 = read_hook_sessions(sdir, alive_pids={9100}, now=t0 + timedelta(seconds=301))
+    assert at_301 == [] and not wait_file2.exists()
+
+
+def test_grouping_generic_waiting_fallback_label_is_neutral() -> None:
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    for generic_detail in ("", "等待中", "待机中", "进程待机", "等待中 · 待机中"):
+        sess = AgentSession("codex", "Codex", "waiting", "hook", "k-gen", generic_detail, None, now)
+        assert session_status_text(sess) == "等待中"
+
+    explicit_input = AgentSession("codex", "Codex", "waiting", "hook", "k-in", "等待输入", None, now)
+    assert session_status_text(explicit_input) == "等待输入"
+
+    sub_wait = AgentSession("codex", "Codex", "waiting", "orca_session", "k-sub", "", None, now)
+    assert session_status_text(sub_wait, waiting_for_subagents=True) == "等待子任务"
+
+    explicit_sub = AgentSession("codex", "Codex", "waiting", "orca_session", "k-sub2", "等待子任务", None, now)
+    assert session_status_text(explicit_sub) == "等待子任务"
+
+    custom_wait = AgentSession("codex", "Codex", "waiting", "hook", "k-cust", "排队中", None, now)
+    assert session_status_text(custom_wait) == "等待中 · 排队中"
+

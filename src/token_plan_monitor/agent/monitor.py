@@ -10,7 +10,6 @@ import logging
 import sys
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +26,6 @@ from .detector import (
 )
 from .hooks import (
     HOOK_ALIVE_PID_MAX_TTL_SECONDS,
-    HOOK_COMPLETED_TTL_SECONDS,
     HOOK_STANDBY_WAITING_TTL_SECONDS,
     agent_state_dir,
     clear_hook_parse_cache,
@@ -74,12 +72,6 @@ def _filter_live_hook_sessions(
         )
         age = (now_utc - sess.updated_at).total_seconds()
         if age < -5.0:
-            continue
-        if sess.phase == "completed" and is_pid_alive:
-            if age <= HOOK_COMPLETED_TTL_SECONDS:
-                live.append(sess)
-            elif age <= HOOK_STANDBY_WAITING_TTL_SECONDS:
-                live.append(replace(sess, phase="waiting", detail="等待输入", started_at=None))
             continue
         if sess.phase == "waiting":
             if alive_pids is not None and isinstance(pid, int) and pid > 0 and pid not in alive_pids:

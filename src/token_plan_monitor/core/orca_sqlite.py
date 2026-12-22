@@ -404,11 +404,15 @@ def extract_lease_meta(rec: dict[str, Any]) -> tuple[str, bool, int | None, int]
     owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
     raw_pid = owner.get("pid")
     owner_pid = int(raw_pid) if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0 else None
-    raw_slept = lease.get("sleptAt")
+    raw_slept = rec.get("sleptAt")
+    if raw_slept in (None, False, 0, ""):
+        raw_slept = lease.get("sleptAt")
     slept_ms = timestamp_ms_from_raw(raw_slept)
     if slept_ms == 0 and raw_slept not in (None, False, 0, ""):
         slept_ms = 1
-    lease_live = claim_status == "live" and slept_ms == 0
+    reopened_ms = timestamp_ms_from_raw(rec.get("reopenedAt"))
+    is_slept = slept_ms > 0 and slept_ms > reopened_ms
+    lease_live = claim_status == "live" and not is_slept
     return claim_status, lease_live, owner_pid, slept_ms
 
 

@@ -34,7 +34,6 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 _INTERPRETER_NAMES = frozenset(("node", "nodejs", "bun", "deno", "python", "python3", "uv", "npx", "pnpm"))
-_PROCESS_WAITING_WINDOW_SECONDS = 300.0
 _CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
     {name for entry in AGENT_CATALOG_BY_ID.values() for name in entry.process_names}
     | set(_INTERPRETER_NAMES)
@@ -518,7 +517,6 @@ class _PidActivityState:
     active_streak: int = 0
     quiet_streak: int = 0
     is_active: bool = False
-    last_active_at: datetime | None = None
 
 
 class ProcessActivityTracker:
@@ -634,32 +632,17 @@ class ProcessActivityTracker:
                 state.quiet_streak = 0
                 if state.active_streak >= 2:
                     state.is_active = True
-                    state.last_active_at = now
             else:
                 state.quiet_streak += 1
                 state.active_streak = 0
                 if state.quiet_streak >= 2:
                     state.is_active = False
 
+            if not state.is_active:
+                continue
+
             parent_pid = subagent_parent_by_pid.get(pid)
             is_sub = parent_pid is not None
-            if not state.is_active:
-                if (
-                    not is_ide_host
-                    and not is_sub
-                    and state.last_active_at is not None
-                    and 0.0 <= (now - state.last_active_at).total_seconds() <= _PROCESS_WAITING_WINDOW_SECONDS
-                ):
-                    host_app = _detect_host_app(pid, (sample.args or sample.comm).lower(), sample_by_pid)
-                    session_key = f"proc:{agent_id}:{pid}"
-                    wait_cand = AgentSession(
-                        agent_id=agent_id, label=label, phase="waiting", source="process_active",
-                        session_key=session_key, detail="等待输入", started_at=None,
-                        updated_at=state.last_active_at, pid=pid, host_app=host_app,
-                    )
-                    if session_key not in best_per_agent_key:
-                        best_per_agent_key[session_key] = (wait_cand, state.ema_cpu)
-                continue
 
             host_app = _detect_host_app(pid, (sample.args or sample.comm).lower(), sample_by_pid)
             if is_sub:

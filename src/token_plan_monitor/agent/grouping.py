@@ -78,8 +78,10 @@ def session_status_text(
             if raw.startswith(prefix):
                 raw = raw[len(prefix):].strip()
                 break
-        if not raw or raw in _GENERIC_IDLE_DETAILS:
+        if raw == "等待输入":
             return "等待输入"
+        if not raw or raw in _GENERIC_IDLE_DETAILS:
+            return "等待中"
         return f"等待中 · {raw}"
     if waiting_for_subagents and session.phase in ("completed", "idle"):
         return "等待中"
