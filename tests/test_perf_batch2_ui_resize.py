@@ -1574,3 +1574,238 @@ def test_aa_text_stage_a_cache_miss_falls_back_to_native_create_text(
     assert canvas.type(item_id) == "text"
     coord.end_resize()
     top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 15. Batch 2 post-merge hotfix regressions: main-thread wake spin & GDI leak
+# ---------------------------------------------------------------------------
+
+
+def _win32_gdi_count() -> int:
+    if sys.platform != "win32":
+        return 0
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    u32.GetGuiResources.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    u32.GetGuiResources.restype = ctypes.c_uint32
+    return int(u32.GetGuiResources(k32.GetCurrentProcess(), 0))
+
+
+def _win32_thread_cpu_s() -> float:
+    if sys.platform != "win32":
+        return time.process_time()
+    from ctypes import wintypes as wt
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentThread.restype = wt.HANDLE
+    k32.GetThreadTimes.argtypes = [
+        wt.HANDLE,
+        ctypes.POINTER(wt.FILETIME),
+        ctypes.POINTER(wt.FILETIME),
+        ctypes.POINTER(wt.FILETIME),
+        ctypes.POINTER(wt.FILETIME),
+    ]
+    k32.GetThreadTimes.restype = wt.BOOL
+    c, e, k, u = wt.FILETIME(), wt.FILETIME(), wt.FILETIME(), wt.FILETIME()
+    k32.GetThreadTimes(k32.GetCurrentThread(), ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u))
+    return (((k.dwHighDateTime << 32) | k.dwLowDateTime) + ((u.dwHighDateTime << 32) | u.dwLowDateTime)) / 10_000_000.0
+
+
+def _build_isolated_monitor_ui(
+    tmp_path: Path,
+    tk_root: tk.Tk,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    with_active_agent: bool = True,
+) -> Any:
+    from token_plan_monitor.core.models import QuotaWindow, UsageSnapshot, WidgetPreferences
+    from token_plan_monitor.runtime import AppRuntime
+    from token_plan_monitor.ui_tk.popup_plans import wrap_multi_state
+    from token_plan_monitor.ui_tk.ui import MonitorUI
+
+    monkeypatch.setattr("token_plan_monitor.ui_tk.ui.tk.Tk", lambda: tk_root)
+    monkeypatch.setattr(tk_root, "destroy", lambda: None)
+
+    class _MemKeyring:
+        def __init__(self) -> None:
+            self._v: dict[tuple[str, str], str] = {}
+
+        def get_password(self, s: str, u: str) -> str | None:
+            return self._v.get((s, u))
+
+        def set_password(self, s: str, u: str, v: str) -> None:
+            self._v[(s, u)] = v
+
+        def delete_password(self, s: str, u: str) -> None:
+            self._v.pop((s, u), None)
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_widget_preferences(WidgetPreferences(visible=True, onboarding_dismissed=True))
+    storage.save_agent_preferences(AgentPreferences(enabled=True, show_floating_island=True))
+    runtime = AppRuntime(storage)
+    runtime.start_all = lambda: None  # type: ignore[method-assign]
+    runtime.stop_all = lambda: None  # type: ignore[method-assign]
+    app = MonitorUI(runtime.monitor, storage, runtime=runtime)
+    now = datetime.now(UTC)
+    snap = UsageSnapshot(
+        plan_type="codex_plan",
+        queried_at=now,
+        windows=(
+            QuotaWindow(kind="five_hour", used_percent=42.0, reset_at=now + timedelta(hours=3, seconds=45)),
+            QuotaWindow(kind="weekly", used_percent=28.0, reset_at=now + timedelta(days=4, seconds=45)),
+        ),
+    )
+    app._state = MonitorViewState(provider="codex", status="ok", snapshot=snap, last_attempt_at=now)
+    app._multi_state = wrap_multi_state(app.monitor, app._state)
+    app._overview_mode = app._multi_state.overview_mode
+    if with_active_agent:
+        app._agent_snapshot = AgentActivitySnapshot(
+            sessions=(
+                AgentSession(
+                    agent_id="claude_code",
+                    label="Claude Code",
+                    phase="running",
+                    source="hook",
+                    session_key="reg-sess-1",
+                    detail="Running",
+                    workspace_label="token-plan-monitor",
+                    started_at=now - timedelta(minutes=2),
+                    updated_at=now,
+                ),
+            )
+        )
+    app._create_popup()
+    app.lifecycle_ctrl._create_desktop_widget()
+    app.lifecycle_ctrl._create_agent_island()
+    app._render_multi_state(app._multi_state)
+    app._render_agents(app._agent_snapshot)
+    app._render_metered(app._metered_state)
+    return app
+
+
+def _teardown_isolated_monitor_ui(app: Any) -> None:
+    app._closing = True
+    sink = getattr(app.events_ctrl, "_wake_sink", None)
+    app.shutdown()
+    if sink is not None:
+        try:
+            sink.destroy()
+        except tk.TclError:
+            pass
+    resize_coordinator.shared_pulse_clock().stop()
+
+
+def test_idle_runtime_no_main_thread_wake_spin_or_cpu_runaway(
+    tmp_path: Path, tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real MonitorUI runtime must initialize _wake_hwnd and never spin on WM_APP_WAKE."""
+    app = _build_isolated_monitor_ui(tmp_path, tk_root, monkeypatch, with_active_agent=True)
+    try:
+        if sys.platform == "win32":
+            assert int(getattr(app.events_ctrl, "_wake_hwnd", 0) or 0) > 0
+
+        counts = {"mark_wake": 0, "post_wake": 0, "process_events": 0}
+        orig_mark = app.events_ctrl.mark_wake_requested
+        orig_post = app.events_ctrl.post_wake
+        orig_proc = app.events_ctrl._process_events
+
+        def _spy_mark() -> None:
+            counts["mark_wake"] += 1
+            orig_mark()
+
+        def _spy_post() -> None:
+            counts["post_wake"] += 1
+            orig_post()
+
+        def _spy_proc() -> None:
+            counts["process_events"] += 1
+            orig_proc()
+
+        monkeypatch.setattr(app.events_ctrl, "mark_wake_requested", _spy_mark)
+        monkeypatch.setattr(app.events_ctrl, "post_wake", _spy_post)
+        monkeypatch.setattr(app.events_ctrl, "_process_events", _spy_proc)
+        # Re-bind chrome wake callback to the spied method so WNDPROC calls are counted
+        chrome = getattr(app.popup, "_chrome", None)
+        if chrome is not None:
+            chrome._on_app_wake = _spy_mark
+
+        app._event_poll_after = app.root.after(100, app.events_ctrl._process_events)
+        # Trigger a real cross-thread wake just like TrayController._on_tray_setup
+        t = threading.Thread(target=app.events_ctrl.post_wake, daemon=True)
+        t.start()
+        t.join(timeout=1.0)
+
+        t0_wall = time.perf_counter()
+        t0_cpu = _win32_thread_cpu_s()
+        app.root.after(2000, app.root.quit)
+        app.root.mainloop()
+        wall_s = max(time.perf_counter() - t0_wall, 0.001)
+        cpu_pct = 100.0 * (_win32_thread_cpu_s() - t0_cpu) / wall_s
+
+        assert counts["post_wake"] <= 2, f"post_wake spun: {counts}"
+        assert counts["mark_wake"] <= 2, f"mark_wake_requested spun: {counts}"
+        assert counts["process_events"] <= 45, f"_process_events ran too often: {counts}"
+        assert cpu_pct < 15.0, f"Main-thread CPU too high while idle: {cpu_pct:.2f}%"
+
+        # Fallback safety: even if _wake_hwnd == 0, WM_APP_WAKE must NEVER re-post WM_APP_WAKE
+        if chrome is not None and sys.platform == "win32":
+            saved_wake_hwnd = getattr(app.events_ctrl, "_wake_hwnd", 0)
+            app.events_ctrl._wake_hwnd = 0
+            counts["mark_wake"] = 0
+            counts["post_wake"] = 0
+            try:
+                chrome._wndproc(chrome.hwnd, resize_coordinator.WM_APP_WAKE, 0, 0)
+                app.root.after(150, app.root.quit)
+                app.root.mainloop()
+            finally:
+                app.events_ctrl._wake_hwnd = saved_wake_hwnd
+            assert counts["mark_wake"] == 1
+            assert counts["post_wake"] == 0
+    finally:
+        _teardown_isolated_monitor_ui(app)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 GetGuiResources GDI leak guard")
+def test_idle_runtime_periodic_ticks_zero_gdi_leak(
+    tmp_path: Path, tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real MonitorUI + AgentIsland periodic ticks and redraws must have <= 0 net GDI growth."""
+    import gc
+
+    app = _build_isolated_monitor_ui(tmp_path, tk_root, monkeypatch, with_active_agent=True)
+    try:
+        app._event_poll_after = app.root.after(100, app.events_ctrl._process_events)
+        island = app.agent_island
+        assert island is not None
+        # Warm up bounded caches (1 full pulse cycle + initial AA labels) before measuring steady state
+        for step in range(9):
+            agent_island_renderer.apply_pulse_frame(island, step / 8.0)
+        app.root.after(1000, app.root.quit)
+        app.root.mainloop()
+        gc.collect()
+        app.root.update()
+
+        aa_cache_before = len(aa_text._AA_PHOTO_CACHE.get(island.window, {}))
+        gdi_before = _win32_gdi_count()
+
+        # Drive 30 distinct per-second elapsed clock ticks + 2.5s of live event loop / pulse ticks
+        base_now = datetime.now(UTC) + timedelta(seconds=5)
+        for sec in range(30):
+            island.tick_clock(base_now + timedelta(seconds=sec))
+        app.root.after(2500, app.root.quit)
+        app.root.mainloop()
+        gc.collect()
+        app.root.update()
+
+        aa_cache_after = len(aa_text._AA_PHOTO_CACHE.get(island.window, {}))
+        gdi_after = _win32_gdi_count()
+        assert aa_cache_after <= aa_cache_before, (
+            f"Transient clock ticks polluted _AA_PHOTO_CACHE: {aa_cache_before} -> {aa_cache_after}"
+        )
+        assert gdi_after - gdi_before <= 0, (
+            f"Win32 GDI handles leaked during periodic ticks: {gdi_before} -> {gdi_after} "
+            f"(delta={gdi_after - gdi_before:+d})"
+        )
+    finally:
+        _teardown_isolated_monitor_ui(app)

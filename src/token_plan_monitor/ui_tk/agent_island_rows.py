@@ -148,7 +148,9 @@ def _subagent_badge_colors(win: Any) -> tuple[str, str | None]:
 
 def _add_elapsed_text(win: Any, x: float, y: float, text: str, started_at: datetime | None, fill: str) -> None:
     num_font = getattr(win, "_num_font", win._meta_font)
-    item_id = draw_canvas_text(win.canvas, win._pill_images, x, y, text=text, font=num_font, fill=fill, anchor="e")
+    item_id = draw_canvas_text(
+        win.canvas, win._pill_images, x, y, text=text, font=num_font, fill=fill, anchor="e", cache=False,
+    )
     if started_at is not None:
         win._elapsed_items.append((item_id, started_at, text))
 

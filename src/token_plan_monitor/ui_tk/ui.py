@@ -79,7 +79,6 @@ class MonitorUI:
         self.codex_ctrl = CodexUiController(self)
         self.hookup_ctrl = GenericHookupUiController(self)
         self.events_ctrl, self.lifecycle_ctrl = EventsController(self), LifecycleController(self)
-        self.events_ctrl.ensure_wake_sink()
         self._controllers = (
             self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl, self.hookup_ctrl,
             self.tray_ctrl, self.events_ctrl, self.lifecycle_ctrl,
@@ -176,6 +175,7 @@ class MonitorUI:
         self.root.title(APP_DISPLAY_TITLE)
         self.theme_ctrl._apply_icon(self.root, default=True)
         self.theme_ctrl._configure_style()
+        self.events_ctrl.ensure_wake_sink()
 
         self.popup: tk.Toplevel | None = None
         self.plan_label = self.header_status_label = self.status_label = self.updated_label = None

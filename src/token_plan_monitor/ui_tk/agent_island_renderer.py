@@ -141,6 +141,7 @@ def _reset_canvas_frame(win: Any, w: int, h: int, radius: int, surface: str, bor
     win._pulse_dot_photos = []
     win._pulse_dots = []
     win._wave_bars = []
+    win._pulse_last_q_phase = None
     win._elapsed_items = []
     win.canvas.delete("all")
     clear_aa_text_meta(win.canvas)
@@ -321,7 +322,7 @@ def draw_collapsed_island(win: Any) -> None:
             tok_x = head_x + measure_canvas_text(win.canvas, shown_head, win._bold_font)
             draw_canvas_text(
                 win.canvas, win._pill_images,
-                tok_x, cy, text=suffix_str, font=num_font, fill=c["muted"], anchor="w",
+                tok_x, cy, text=suffix_str, font=num_font, fill=c["muted"], anchor="w", cache=False,
             )
         else:
             shown = fit_canvas_text(win.canvas, head_text, win._bold_font, avail)
@@ -364,6 +365,13 @@ def apply_pulse_frame(win: Any, phase: float) -> None:
         return
     surface = win.colors.get("island_surface", win.colors["card_top"])
     q_phase = round(max(0.0, min(1.0, float(phase))) * 8.0) / 8.0
+    if (
+        getattr(win, "_pulse_last_q_phase", None) == q_phase
+        and all(len(e) >= 4 for e in pulse_dots)
+        and all(len(e) >= 7 for e in wave_bars)
+    ):
+        return
+    win._pulse_last_q_phase = q_phase
     pulse_photos: list[ImageTk.PhotoImage] = []
     for entry in pulse_dots:
         if len(entry) == 5:
