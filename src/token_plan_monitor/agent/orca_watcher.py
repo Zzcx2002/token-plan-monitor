@@ -248,34 +248,38 @@ class OrcaActivityWatcher:
             emitted_orca_ids.add(act.orca_session_id)
 
         # Keep parent coordinators alive in `waiting` while active/grace children exist (no 180s cap).
-        if orch is not None:
-            for creator_sid in set(orch.children_by_creator_session or ()) | active_child_creators:
-                if creator_sid in emitted_orca_ids:
-                    continue
-                if creator_sid not in active_child_creators and not orch.has_active_or_grace_children(creator_sid, now_utc):
-                    continue
-                c_info = index.lookup_by_orca_session_id(creator_sid)
-                if c_info is None or c_info.agent_id not in enabled:
-                    continue
-                raw_id = c_info.native_session_ids[0] if c_info.native_session_ids else c_info.orca_session_id
-                clean_id = sanitize_id(raw_id, max_length=64) or sanitize_id(creator_sid, max_length=64) or raw_id
-                sessions.append(
-                    AgentSession(
-                        agent_id=c_info.agent_id,
-                        label=agent_display_label(c_info.agent_id),
-                        phase="waiting",
-                        source="orca_session",
-                        session_key=f"orca:{c_info.agent_id}:{clean_id}",
-                        detail="等待子任务",
-                        started_at=None,
-                        updated_at=timestamp_from_raw(c_info.updated_at_ms) or now_utc,
-                        pid=c_info.owner_pid,
-                        host_app="orca",
-                        workspace_label=c_info.workspace_label,
-                        orca_session_id=c_info.orca_session_id,
-                    )
+        creator_candidates = (
+            set(orch.children_by_creator_session or ()) if orch is not None else set()
+        ) | active_child_creators
+        for creator_sid in creator_candidates:
+            if creator_sid in emitted_orca_ids:
+                continue
+            if creator_sid not in active_child_creators and (
+                orch is None or not orch.has_active_or_grace_children(creator_sid, now_utc)
+            ):
+                continue
+            c_info = index.lookup_by_orca_session_id(creator_sid)
+            if c_info is None or c_info.agent_id not in enabled:
+                continue
+            raw_id = c_info.native_session_ids[0] if c_info.native_session_ids else c_info.orca_session_id
+            clean_id = sanitize_id(raw_id, max_length=64) or sanitize_id(creator_sid, max_length=64) or raw_id
+            sessions.append(
+                AgentSession(
+                    agent_id=c_info.agent_id,
+                    label=agent_display_label(c_info.agent_id),
+                    phase="waiting",
+                    source="orca_session",
+                    session_key=f"orca:{c_info.agent_id}:{clean_id}",
+                    detail="等待子任务",
+                    started_at=None,
+                    updated_at=timestamp_from_raw(c_info.last_turn_at_ms or c_info.updated_at_ms) or now_utc,
+                    pid=c_info.owner_pid,
+                    host_app="orca",
+                    workspace_label=c_info.workspace_label,
+                    orca_session_id=c_info.orca_session_id,
                 )
-                emitted_orca_ids.add(creator_sid)
+            )
+            emitted_orca_ids.add(creator_sid)
         return sessions
 
     def _read_sqlite_rows(

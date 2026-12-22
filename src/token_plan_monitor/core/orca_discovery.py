@@ -25,7 +25,6 @@ from .orca_sqlite import (
     extract_lease_meta,
     extract_native_ids,
     extract_workspace_info,
-    is_pid_alive,
     live_agy_dir_hints,
     load_profile_workspace_maps,
     norm_path_key,
@@ -549,7 +548,7 @@ class OrcaDiscoveryCache:
         waiting_window_seconds: float = _ORCA_WAITING_WINDOW_SECONDS,
         alive_pids: set[int] | None = None,
     ) -> list[OrcaLiveActivity]:
-        """Return currently running, waiting-approval, completed, or live-lease waiting Orca sessions."""
+        """Return currently running, waiting-approval, or completed Orca sessions."""
         _, index = self.refresh_index()
         base = index.orca_user_data_dir
         if base is None:
@@ -562,7 +561,6 @@ class OrcaDiscoveryCache:
         now_ts = now_utc.timestamp()
         now_ms = int(now_ts * 1000.0)
         cutoff_ms = now_ms - int(lookback_seconds * 1000.0)
-        wait_cutoff_ms = now_ms - int(waiting_window_seconds * 1000.0)
 
         live_or_open = [
             s for s in index.sessions_by_id.values()
@@ -648,16 +646,6 @@ class OrcaDiscoveryCache:
                 if comp_dt is not None and 0.0 <= (now_ts - comp_dt.timestamp()) <= completed_ttl_seconds:
                     phase, detail = "completed", "回合已完成"
                     started_at, updated_at = timestamp_from_raw(top[6]), comp_dt
-
-            if not phase and s.lease_live and s.last_turn_state == "settled" and s.lease_slept_at_ms == 0:
-                ref_ms = max(s.last_turn_at_ms, s.updated_at_ms)
-                pid_ok = True
-                if s.owner_pid is not None:
-                    pid_ok = (s.owner_pid in alive_pids) if alive_pids is not None else is_pid_alive(s.owner_pid)
-                if pid_ok and ref_ms >= wait_cutoff_ms:
-                    ref_dt = timestamp_from_raw(ref_ms)
-                    if ref_dt is not None and 0.0 <= (now_ts - ref_dt.timestamp()) <= waiting_window_seconds:
-                        phase, detail, started_at, updated_at = "waiting", "等待输入", None, ref_dt
 
             if not phase:
                 continue

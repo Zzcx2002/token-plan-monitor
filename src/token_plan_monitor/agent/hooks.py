@@ -499,20 +499,7 @@ def read_hook_sessions(
             and updated_at < sampled_utc
             and (phase != "completed" or age > HOOK_COMPLETED_TTL_SECONDS)
         )
-        eff_phase = phase
-        eff_detail = detail
-        eff_started = started_at
-        if phase == "completed" and is_pid_alive:
-            if age > HOOK_STANDBY_WAITING_TTL_SECONDS:
-                expired = True
-            elif age > HOOK_COMPLETED_TTL_SECONDS:
-                eff_phase = "waiting"
-                eff_detail = "等待输入"
-                eff_started = None
-                expired = False
-            else:
-                expired = False
-        elif phase == "waiting":
+        if phase == "waiting":
             expired = age > HOOK_STANDBY_WAITING_TTL_SECONDS
             if alive_pids is not None and valid_pid is not None and valid_pid not in alive_pids:
                 dead_pid = True
@@ -533,11 +520,11 @@ def read_hook_sessions(
             AgentSession(
                 agent_id=agent_id,
                 label=agent_display_label(agent_id),
-                phase=eff_phase,
+                phase=phase,
                 source=source,
                 session_key=session_key,
-                detail=eff_detail,
-                started_at=eff_started,
+                detail=detail,
+                started_at=started_at,
                 updated_at=updated_at,
                 pid=valid_pid,
                 is_subagent=is_sub,
