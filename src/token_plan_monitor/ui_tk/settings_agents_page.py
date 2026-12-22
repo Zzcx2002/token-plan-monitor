@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import tkinter as tk
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from tkinter import messagebox, ttk
 from typing import Any
 
@@ -34,93 +35,20 @@ from ..core.models import CacheError, QueryError
 from .brand_icons import cached_brand_photo, is_dark_colors, make_brand_icon_label
 from .metered_views import CopyPillButton
 from .tk_collapsible import CollapsibleSection
+from .tk_icons import dot_image, to_photo
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
+from .typography import make_font_bundle, role_font
+from .win32_display import dpi_scale
 
 
-def build_agents_page(dialog: Any) -> None:
-    app = dialog.app
-    prefs = getattr(app, "agent_preferences", None) or app.storage.load_agent_preferences()
+def _resolve_scale(app: Any, widget: tk.Misc) -> float:
+    raw = getattr(app, "_popup_scale", None)
+    if isinstance(raw, (int, float)) and raw > 0:
+        return float(raw)
+    return dpi_scale(widget)
 
-    carriers = dialog._panel("agents", "运行提示载体")
-    dialog._agent_enabled_var = tk.BooleanVar(dialog.window, prefs.enabled)
-    dialog._agent_card_var = tk.BooleanVar(dialog.window, prefs.show_on_card)
-    dialog._agent_island_var = tk.BooleanVar(dialog.window, prefs.show_floating_island)
-    dialog._agent_island_idle_var = tk.BooleanVar(dialog.window, prefs.island_show_idle)
-    for row_idx, (text, var) in enumerate((
-        ("启用本机 AI Agent 运行状态提示", dialog._agent_enabled_var),
-        ("在桌面额度卡片内显示紧凑 Agent 状态条", dialog._agent_card_var),
-        ("显示独立悬浮胶囊（有活跃 Agent 时浮现）", dialog._agent_island_var),
-    ), start=1):
-        ttk.Checkbutton(carriers, text=text, variable=var, style="Card.TCheckbutton").grid(
-            row=row_idx,
-            column=0,
-            sticky="w",
-            padx=0 if row_idx == 1 else (app.px(16), 0),
-            pady=(app.px(2), app.px(2)),
-        )
 
-    dialog._agent_notify_complete_var = tk.BooleanVar(dialog.window, prefs.notify_on_complete)
-    dialog._agent_notify_subagent_complete_var = tk.BooleanVar(
-        dialog.window, prefs.notify_on_subagent_complete
-    )
-    dialog._agent_notify_approval_var = tk.BooleanVar(dialog.window, prefs.notify_on_approval)
-    notif_count = sum(
-        bool(v)
-        for v in (
-            prefs.notify_on_complete,
-            prefs.notify_on_subagent_complete,
-            prefs.notify_on_approval,
-            prefs.island_show_idle,
-        )
-    )
-    notif_summary = f"{notif_count} 项已开启 · 冷却 {prefs.notify_cooldown_seconds}s" if notif_count else "已关闭"
-    notif_sec = CollapsibleSection(
-        carriers, app.colors, app.font_family, "任务通知与载体进阶",
-        summary=notif_summary, summary_tone="info" if notif_count else "default",
-        section_key="agents:notif", state_store=getattr(dialog, "_section_expanded_state", None),
-        scroll_body=getattr(dialog, "body", None), bg_key="card", px=app.px,
-    )
-    notif_sec.grid(row=4, column=0, sticky="ew", pady=(app.px(4), 0))
-    ttk.Checkbutton(
-        notif_sec.body, text="Agent 完成任务或结束长运行后发送通知",
-        variable=dialog._agent_notify_complete_var, style="Card.TCheckbutton",
-    ).grid(row=0, column=0, sticky="w", pady=(app.px(2), app.px(2)))
-    ttk.Checkbutton(
-        notif_sec.body, text="子代理完成任务时也发送通知",
-        variable=dialog._agent_notify_subagent_complete_var, style="Card.TCheckbutton",
-    ).grid(row=1, column=0, sticky="w", pady=(app.px(2), app.px(2)))
-    ttk.Checkbutton(
-        notif_sec.body, text="Agent 等待权限确认/审批时提醒",
-        variable=dialog._agent_notify_approval_var, style="Card.TCheckbutton",
-    ).grid(row=2, column=0, sticky="w", pady=(app.px(2), app.px(2)))
-    ttk.Checkbutton(
-        notif_sec.body, text="待机时也保持显示悬浮胶囊",
-        variable=dialog._agent_island_idle_var, style="Card.TCheckbutton",
-    ).grid(row=3, column=0, sticky="w", pady=(app.px(2), app.px(2)))
-    HairlineSeam(notif_sec.body, app.colors).grid(row=4, column=0, sticky="ew", pady=(app.px(6), app.px(4)))
-    dialog._entry(
-        notif_sec.body, "agent_cooldown", "同类通知冷却时间",
-        str(prefs.notify_cooldown_seconds), 5,
-        style="Mono.TEntry",
-        hint="秒，5–600",
-    )
-    notif_sec.register_fields(dialog, "agent_cooldown")
-    dialog.agents_notif_section = notif_sec
-
-    monitored = dialog._panel("agents", "监控的 Agent")
-    grid_frame = ttk.Frame(monitored, style="Card.TFrame")
-    grid_frame.grid(row=1, column=0, sticky="ew")
-    grid_frame.columnconfigure(0, weight=1, uniform="agent_col")
-    grid_frame.columnconfigure(1, weight=1, uniform="agent_col")
-    dialog._agent_catalog_vars = {}
-    icon_sz = max(13, app.px(16))
-    dot_sz = max(6, app.px(6))
-    dialog._agent_brand_photos = []
-    brand_widgets: list[tuple[Any, str, str]] = []
-    dot_widgets: list[tuple[tk.Canvas, int, bool]] = []
-    badge_widgets: list[tuple[tk.Label, bool]] = []
-    is_dark = is_dark_colors(app.colors)
-
+def _probe_local_status(app: Any) -> dict[str, AgentProbeStatus]:
     snap = getattr(app, "_agent_snapshot", None)
     active_ids = {
         s.agent_id
@@ -139,15 +67,159 @@ def build_agents_page(dialog: Any) -> None:
             extra_detected.add("antigravity")
     except Exception:
         pass
-    probe_map = probe_local_agents(active_ids, extra_detected_ids=extra_detected)
+    return probe_local_agents(active_ids, extra_detected_ids=extra_detected)
+
+
+def _probe_palette(colors: Mapping[str, str]) -> tuple[str, str, str, str, str, str]:
+    card_bg = str(colors.get("card") or colors.get("surface") or "#ffffff")
+    ok_dot = str(colors.get("status_ok_dot") or colors.get("success") or "#16a34a")
+    muted_dot = str(colors.get("muted") or "#94a3b8")
+    pill_bg = str(colors.get("well_inset") or colors.get("surface") or "#f1f5f9")
+    ok_fg = str(colors.get("status_ok_text") or colors.get("success") or "#15803d")
+    muted_fg = str(colors.get("muted") or "#64748b")
+    return card_bg, ok_dot, muted_dot, pill_bg, ok_fg, muted_fg
+
+
+def _bind_responsive_hook_row(
+    row_frame: ttk.Frame,
+    primary_btn: ttk.Button,
+    secondary_btn: ttk.Button,
+    *,
+    gap: int,
+    vgap: int,
+) -> Callable[[], None]:
+    """Grid-place two hook action buttons horizontally, wrapping to 2 rows if narrower."""
+    row_frame.columnconfigure(0, weight=0)
+    row_frame.columnconfigure(1, weight=0)
+    state: dict[str, bool | None] = {"wrapped": None}
+
+    def _reflow(_event: Any = None) -> None:
+        if not row_frame.winfo_exists():
+            return
+        avail = row_frame.winfo_width()
+        needed = primary_btn.winfo_reqwidth() + gap + secondary_btn.winfo_reqwidth()
+        wrapped = avail > 1 and needed > avail
+        if wrapped == state["wrapped"]:
+            return
+        state["wrapped"] = wrapped
+        if wrapped:
+            primary_btn.grid(row=0, column=0, sticky="w", padx=0, pady=(0, vgap))
+            secondary_btn.grid(row=1, column=0, sticky="w", padx=0, pady=0)
+        else:
+            primary_btn.grid(row=0, column=0, sticky="w", padx=(0, gap), pady=0)
+            secondary_btn.grid(row=0, column=1, sticky="w", padx=0, pady=0)
+
+    _reflow()
+    row_frame.bind("<Configure>", _reflow, add=True)
+    return _reflow
+
+
+def build_agents_page(dialog: Any) -> None:
+    app = dialog.app
+    prefs = getattr(app, "agent_preferences", None) or app.storage.load_agent_preferences()
+
+    carriers = dialog._panel("agents", "运行提示载体")
+    dialog._agent_enabled_var = tk.BooleanVar(dialog.window, prefs.enabled)
+    dialog._agent_card_var = tk.BooleanVar(dialog.window, prefs.show_on_card)
+    dialog._agent_island_var = tk.BooleanVar(dialog.window, prefs.show_floating_island)
+    dialog._agent_island_idle_var = tk.BooleanVar(dialog.window, prefs.island_show_idle)
+    for row_idx, (text, var) in enumerate((
+        ("启用本机 AI Agent 运行状态提示", dialog._agent_enabled_var),
+        ("在桌面额度卡片内显示紧凑 Agent 状态条", dialog._agent_card_var),
+        ("显示独立悬浮胶囊（有活跃 Agent 时浮现）", dialog._agent_island_var),
+    ), start=1):
+        ttk.Checkbutton(carriers, text=text, variable=var, style="Card.TCheckbutton").grid(
+            row=row_idx, column=0, sticky="w",
+            padx=0 if row_idx == 1 else (app.px(16), 0), pady=app.px(2),
+        )
+
+    dialog._agent_notify_complete_var = tk.BooleanVar(dialog.window, prefs.notify_on_complete)
+    dialog._agent_notify_subagent_complete_var = tk.BooleanVar(dialog.window, prefs.notify_on_subagent_complete)
+    dialog._agent_notify_approval_var = tk.BooleanVar(dialog.window, prefs.notify_on_approval)
+    notif_count = sum(map(bool, (
+        prefs.notify_on_complete, prefs.notify_on_subagent_complete,
+        prefs.notify_on_approval, prefs.island_show_idle,
+    )))
+    notif_summary = f"{notif_count} 项已开启 · 冷却 {prefs.notify_cooldown_seconds}s" if notif_count else "已关闭"
+    notif_sec = CollapsibleSection(
+        carriers, app.colors, app.font_family, "任务通知与载体进阶",
+        summary=notif_summary, summary_tone="info" if notif_count else "default",
+        section_key="agents:notif", state_store=getattr(dialog, "_section_expanded_state", None),
+        scroll_body=getattr(dialog, "body", None), bg_key="card", px=app.px,
+    )
+    notif_sec.grid(row=4, column=0, sticky="ew", pady=(app.px(4), 0))
+    for n_row, (n_text, n_var) in enumerate((
+        ("Agent 完成任务或结束长运行后发送通知", dialog._agent_notify_complete_var),
+        ("子代理完成任务时也发送通知", dialog._agent_notify_subagent_complete_var),
+        ("Agent 等待权限确认/审批时提醒", dialog._agent_notify_approval_var),
+        ("待机时也保持显示悬浮胶囊", dialog._agent_island_idle_var),
+    )):
+        ttk.Checkbutton(
+            notif_sec.body, text=n_text, variable=n_var, style="Card.TCheckbutton",
+        ).grid(row=n_row, column=0, sticky="w", pady=app.px(2))
+    HairlineSeam(notif_sec.body, app.colors).grid(row=4, column=0, sticky="ew", pady=(app.px(6), app.px(4)))
+    dialog._entry(
+        notif_sec.body, "agent_cooldown", "同类通知冷却时间",
+        str(prefs.notify_cooldown_seconds), 5, style="Mono.TEntry", hint="秒，5–600",
+    )
+    notif_sec.register_fields(dialog, "agent_cooldown")
+    dialog.agents_notif_section = notif_sec
+
+    monitored = dialog._panel("agents", "监控的 Agent")
+    grid_frame = ttk.Frame(monitored, style="Card.TFrame")
+    grid_frame.grid(row=1, column=0, sticky="ew")
+    grid_frame.columnconfigure(0, weight=1, uniform="agent_col")
+    grid_frame.columnconfigure(1, weight=1, uniform="agent_col")
+    dialog._agent_catalog_vars = {}
+    icon_sz = max(13, app.px(16))
+    dot_sz = max(6, app.px(6))
+    dialog._agent_brand_photos = []
+    dot_photo_cache: dict[tuple[int, str, str], Any] = {}
+    dialog._agent_dot_photos = dot_photo_cache
+    brand_widgets: list[tuple[Any, str, str]] = []
+    dialog._agent_brand_widgets = brand_widgets
+    probe_widgets: dict[str, tuple[tk.Label, tk.Label]] = {}
+    dialog._agent_probe_widgets = probe_widgets
+    is_dark = is_dark_colors(app.colors)
+
+    probe_map = _probe_local_status(app)
     dialog._agent_probe_cache = probe_map
 
-    card_bg = str(app.colors.get("card") or app.colors.get("surface") or "#ffffff")
-    ok_dot_color = str(app.colors.get("status_ok_dot") or app.colors.get("success") or "#16a34a")
-    muted_dot_color = str(app.colors.get("muted") or "#94a3b8")
-    pill_bg = str(app.colors.get("well_inset") or app.colors.get("surface") or "#f1f5f9")
-    pill_ok_fg = str(app.colors.get("status_ok_text") or app.colors.get("success") or "#15803d")
-    pill_muted_fg = str(app.colors.get("muted") or "#64748b")
+    card_bg, ok_dot_color, muted_dot_color, pill_bg, pill_ok_fg, pill_muted_fg = _probe_palette(app.colors)
+    badge_font = role_font(
+        grid_frame, make_font_bundle(app, grid_frame), "micro", _resolve_scale(app, grid_frame)
+    )
+
+    def _get_dot_photo(diameter: int, color: str, bg: str) -> Any:
+        key = (diameter, color, bg)
+        photo = dot_photo_cache.get(key)
+        if photo is None:
+            if len(dot_photo_cache) >= 32:
+                dot_photo_cache.clear()
+            photo = to_photo(dot_image(diameter, color, background=bg), master=grid_frame)
+            dot_photo_cache[key] = photo
+        return photo
+
+    def _clear_dot_cache(event: Any) -> None:
+        if getattr(event, "widget", None) is not grid_frame:
+            return
+        for dot_lbl, _badge_lbl in list(probe_widgets.values()):
+            with suppress(tk.TclError):
+                if dot_lbl.winfo_exists():
+                    dot_lbl.configure(image="")
+            with suppress(AttributeError):
+                delattr(dot_lbl, "_dot_photo")
+        for widget, _icon_id, _bg_key in list(brand_widgets):
+            with suppress(tk.TclError):
+                if widget.winfo_exists():
+                    widget.configure(image="")
+        dot_photo_cache.clear()
+        probe_widgets.clear()
+        brand_widgets.clear()
+        dialog._agent_brand_photos = []
+
+    with suppress(tk.TclError):
+        grid_frame.bind("<Destroy>", _clear_dot_cache, add=True)
 
     def _populate_agent_grid(host: ttk.Frame, items: list[Any]) -> None:
         for idx, entry in enumerate(items):
@@ -156,54 +228,37 @@ def build_agents_page(dialog: Any) -> None:
             status = probe_map.get(entry.agent_id, AgentProbeStatus(False, "进程", "未发现"))
             cell = ttk.Frame(host, style="Card.TFrame")
             cell.grid(
-                row=idx // 2,
-                column=idx % 2,
-                sticky="ew",
-                padx=(0, app.px(12)) if idx % 2 == 0 else (0, 0),
-                pady=app.px(2),
+                row=idx // 2, column=idx % 2, sticky="ew",
+                padx=(0, app.px(12)) if idx % 2 == 0 else (0, 0), pady=app.px(2),
             )
-            dot = tk.Canvas(
-                cell, width=dot_sz, height=dot_sz, bg=card_bg,
-                highlightthickness=0, borderwidth=0,
-            )
-            oval_id = dot.create_oval(
-                0, 0, dot_sz - 1, dot_sz - 1,
-                fill=ok_dot_color if status.detected else muted_dot_color,
-                outline="",
-            )
-            dot.pack(side="left", padx=(0, app.px(5)))
-            dot_widgets.append((dot, oval_id, status.detected))
+            cell.columnconfigure(0, weight=0)
+            cell.columnconfigure(1, weight=1)
+            cell.columnconfigure(2, weight=0)
+
+            dot_photo = _get_dot_photo(dot_sz, ok_dot_color if status.detected else muted_dot_color, card_bg)
+            dot_lbl = tk.Label(cell, image=dot_photo, bg=card_bg, borderwidth=0, highlightthickness=0, padx=0, pady=0)
+            dot_lbl._dot_photo = dot_photo  # type: ignore[attr-defined]
+            dot_lbl.grid(row=0, column=0, sticky="w", padx=(0, app.px(5)))
 
             icon_id = agent_brand_icon(entry.agent_id)
-            photo = cached_brand_photo(
-                host, icon_id, icon_sz, dark=is_dark, background=card_bg,
-            )
+            photo = cached_brand_photo(host, icon_id, icon_sz, dark=is_dark, background=card_bg)
             cb_kwargs: dict[str, Any] = {"image": photo, "compound": "left"} if photo is not None else {}
             cb = ttk.Checkbutton(
-                cell,
-                text=f" {entry.label}" if photo is not None else entry.label,
-                variable=var,
-                style="Card.TCheckbutton",
-                **cb_kwargs,
+                cell, text=f" {entry.label}" if photo is not None else entry.label,
+                variable=var, style="Card.TCheckbutton", **cb_kwargs,
             )
-            cb.pack(side="left")
+            cb.grid(row=0, column=1, sticky="ew")
             if photo is not None and icon_id is not None:
                 dialog._agent_brand_photos.append(photo)
                 brand_widgets.append((cb, icon_id, "card"))
 
             badge_lbl = tk.Label(
-                cell,
-                text=status.badge,
-                bg=pill_bg,
+                cell, text=status.badge, bg=pill_bg,
                 fg=pill_ok_fg if status.detected else pill_muted_fg,
-                font=(app.font_family, 8),
-                padx=app.px(5),
-                pady=app.px(1),
-                borderwidth=0,
-                highlightthickness=0,
+                font=badge_font, padx=app.px(5), pady=app.px(1), borderwidth=0, highlightthickness=0,
             )
-            badge_lbl.pack(side="right", padx=(app.px(4), 0))
-            badge_widgets.append((badge_lbl, status.detected))
+            badge_lbl.grid(row=0, column=2, sticky="e", padx=(app.px(4), 0))
+            probe_widgets[entry.agent_id] = (dot_lbl, badge_lbl)
 
     # Build-time one-shot partition: active/enabled or locally detected agents stay in L1;
     # remaining agents go into L2-2 so checkboxes never jump across sections while editing.
@@ -293,106 +348,113 @@ def build_agents_page(dialog: Any) -> None:
     well_bg = app.colors.get("well_inset", app.colors["surface"])
     well_border = app.colors.get("border_subtle", app.colors["border"])
 
-    claude_well = RoundedPanel(
-        hooks, radius=10, fill=well_bg, outline=well_border, outline_key="border_subtle",
-        background=app.colors["card"], fill_key="well_inset", bg_key="card",
-        shadow=False, padding=(12, 10),
-    )
-    claude_well.grid(row=1, column=0, sticky="ew", pady=(0, app.px(8)))
-    cw = claude_well.content
-    cw_hdr = ttk.Frame(cw, style="Well.TFrame")
-    cw_hdr.pack(fill="x")
-    cw_icon = make_brand_icon_label(
-        cw_hdr, agent_brand_icon("claude_code"), icon_sz, colors=app.colors, bg_key="well_inset",
-    )
-    if cw_icon is not None:
-        cw_icon[0].pack(side="left", padx=(0, app.px(6)))
-        dialog._agent_brand_photos.append(cw_icon[1])
-        brand_widgets.append((cw_icon[0], "claude_code", "well_inset"))
-    ttk.Label(cw_hdr, text="Claude Code", style="WellSubhead.TLabel").pack(side="left")
-    dialog._agent_hook_pill = StatusPill(cw_hdr, app.colors, app.font_family, bg_key="well_inset")
-    dialog._agent_hook_pill.pack(side="right")
-    dialog._agent_hook_status = ttk.Label(
-        cw, text="", style="WellMono.TLabel", wraplength=app.px(400), justify="left",
-    )
-    dialog._agent_hook_status.pack(anchor="w", pady=(app.px(6), 0))
+    def _build_hook_block(
+        well_row: int,
+        agent_id: str,
+        title: str,
+        remove_label: str,
+        on_install: Callable[[], None],
+        on_remove: Callable[[], None],
+    ) -> tuple[StatusPill, ttk.Label, ttk.Button, ttk.Button, Callable[[], None]]:
+        well = RoundedPanel(
+            hooks, radius=10, fill=well_bg, outline=well_border, outline_key="border_subtle",
+            background=app.colors["card"], fill_key="well_inset", bg_key="card",
+            shadow=False, padding=(12, 10),
+        )
+        well.grid(row=well_row, column=0, sticky="ew", pady=(0, app.px(8)))
+        hdr = ttk.Frame(well.content, style="Well.TFrame")
+        hdr.pack(fill="x")
+        hdr.columnconfigure(0, weight=0)
+        hdr.columnconfigure(1, weight=1)
+        hdr.columnconfigure(2, weight=0)
+        icon_id = agent_brand_icon(agent_id)
+        icon = make_brand_icon_label(hdr, icon_id, icon_sz, colors=app.colors, bg_key="well_inset")
+        if icon is not None and icon_id is not None:
+            icon[0].grid(row=0, column=0, sticky="w", padx=(0, app.px(6)))
+            dialog._agent_brand_photos.append(icon[1])
+            brand_widgets.append((icon[0], icon_id, "well_inset"))
+        ttk.Label(hdr, text=title, style="WellSubhead.TLabel").grid(row=0, column=1, sticky="w")
+        pill = StatusPill(hdr, app.colors, app.font_family, bg_key="well_inset")
+        pill.grid(row=0, column=2, sticky="e", padx=(app.px(8), 0))
+        status_lbl = ttk.Label(well.content, text="", style="WellMono.TLabel", wraplength=app.px(400), justify="left")
+        status_lbl.pack(fill="x", anchor="w", pady=(app.px(6), 0))
+        action_row = ttk.Frame(hooks, style="Card.TFrame")
+        action_row.grid(row=well_row + 1, column=0, sticky="ew")
+        inst_btn = ttk.Button(action_row, text="", style="CompactCardSecondary.TButton", command=on_install)
+        rem_btn = ttk.Button(action_row, text=remove_label, style="CompactCardDanger.TButton", command=on_remove)
+        reflow = _bind_responsive_hook_row(action_row, inst_btn, rem_btn, gap=app.px(8), vgap=app.px(6))
+        return pill, status_lbl, inst_btn, rem_btn, reflow
 
-    btn_row = ttk.Frame(hooks, style="Card.TFrame")
-    btn_row.grid(row=2, column=0, sticky="ew")
-    dialog._agent_install_hook_btn = ttk.Button(
-        btn_row, text="", style="CardSecondary.TButton", command=lambda: install_claude_hook(dialog)
+    (dialog._agent_hook_pill, dialog._agent_hook_status, dialog._agent_install_hook_btn,
+     dialog._agent_remove_hook_btn, claude_reflow) = _build_hook_block(
+        1, "claude_code", "Claude Code", "移除 Hook",
+        lambda: install_claude_hook(dialog), lambda: remove_claude_hook(dialog),
     )
-    dialog._agent_install_hook_btn.pack(side="left", padx=(0, app.px(8)))
-    dialog._agent_remove_hook_btn = ttk.Button(
-        btn_row, text="移除 Hook", style="CardDanger.TButton", command=lambda: remove_claude_hook(dialog)
-    )
-    dialog._agent_remove_hook_btn.pack(side="left")
-
     HairlineSeam(hooks, app.colors).grid(row=3, column=0, sticky="ew", pady=(app.px(10), app.px(10)))
-
-    agy_well = RoundedPanel(
-        hooks, radius=10, fill=well_bg, outline=well_border, outline_key="border_subtle",
-        background=app.colors["card"], fill_key="well_inset", bg_key="card",
-        shadow=False, padding=(12, 10),
+    (dialog.agy_hook_pill, dialog.agy_hook_status, dialog.agy_install_hook_btn,
+     dialog.agy_remove_hook_btn, agy_reflow) = _build_hook_block(
+        4, "antigravity", "Antigravity", "移除 Antigravity Hook",
+        lambda: install_antigravity_hook(dialog), lambda: remove_antigravity_hook(dialog),
     )
-    agy_well.grid(row=4, column=0, sticky="ew", pady=(0, app.px(8)))
-    aw = agy_well.content
-    aw_hdr = ttk.Frame(aw, style="Well.TFrame")
-    aw_hdr.pack(fill="x")
-    aw_icon = make_brand_icon_label(
-        aw_hdr, agent_brand_icon("antigravity"), icon_sz, colors=app.colors, bg_key="well_inset",
-    )
-    if aw_icon is not None:
-        aw_icon[0].pack(side="left", padx=(0, app.px(6)))
-        dialog._agent_brand_photos.append(aw_icon[1])
-        brand_widgets.append((aw_icon[0], "antigravity", "well_inset"))
-    ttk.Label(aw_hdr, text="Antigravity", style="WellSubhead.TLabel").pack(side="left")
-    dialog.agy_hook_pill = StatusPill(aw_hdr, app.colors, app.font_family, bg_key="well_inset")
-    dialog.agy_hook_pill.pack(side="right")
-    dialog.agy_hook_status = ttk.Label(
-        aw, text="", style="WellMono.TLabel", wraplength=app.px(400), justify="left",
-    )
-    dialog.agy_hook_status.pack(anchor="w", pady=(app.px(6), 0))
-
-    agy_row = ttk.Frame(hooks, style="Card.TFrame")
-    agy_row.grid(row=5, column=0, sticky="ew")
-    dialog.agy_install_hook_btn = ttk.Button(
-        agy_row, text="", style="CardSecondary.TButton", command=lambda: install_antigravity_hook(dialog)
-    )
-    dialog.agy_install_hook_btn.pack(side="left", padx=(0, app.px(8)))
-    dialog.agy_remove_hook_btn = ttk.Button(
-        agy_row, text="移除 Antigravity Hook", style="CardDanger.TButton", command=lambda: remove_antigravity_hook(dialog)
-    )
-    dialog.agy_remove_hook_btn.pack(side="left")
+    dialog._hook_row_reflows = (claude_reflow, agy_reflow)
     ttk.Label(
         hooks,
         text="注：Codex、MiMo Code、OpenCode、Hermes、Trae、Qoder、OpenClaw 等通过本地日志或数据库免 Hook 自动识别，无需额外配置。",
         style="CardCaption.TLabel",
         wraplength=app.px(440),
         justify="left",
-    ).grid(row=6, column=0, sticky="w", pady=(app.px(8), 0))
+    ).grid(row=6, column=0, sticky="ew", pady=(app.px(8), 0))
 
-    def _retheme_agent_icons(colors: Mapping[str, str]) -> None:
-        dark_now = is_dark_colors(colors)
-        next_card_bg = str(colors.get("card") or colors.get("surface") or "#ffffff")
-        next_ok_dot = str(colors.get("status_ok_dot") or colors.get("success") or "#16a34a")
-        next_muted_dot = str(colors.get("muted") or "#94a3b8")
-        next_pill_bg = str(colors.get("well_inset") or colors.get("surface") or "#f1f5f9")
-        next_ok_fg = str(colors.get("status_ok_text") or colors.get("success") or "#15803d")
-        next_muted_fg = str(colors.get("muted") or "#64748b")
-        for dot_cv, oval_id, detected in dot_widgets:
-            if dot_cv.winfo_exists():
-                dot_cv.configure(bg=next_card_bg)
-                dot_cv.itemconfigure(oval_id, fill=next_ok_dot if detected else next_muted_dot)
-        for badge_lbl, detected in badge_widgets:
+    def _scaled_px(value: int, scale: float | None = None) -> int:
+        return round(value * float(scale)) if isinstance(scale, (int, float)) and scale > 0 else app.px(value)
+
+    def _apply_probe_visuals(
+        colors: Mapping[str, str],
+        probes: Mapping[str, AgentProbeStatus],
+        *,
+        scale: float | None = None,
+    ) -> None:
+        s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else _resolve_scale(app, grid_frame)
+        cur_dot_sz = max(6, _scaled_px(6, scale))
+        next_card_bg, next_ok_dot, next_muted_dot, next_pill_bg, next_ok_fg, next_muted_fg = _probe_palette(colors)
+        next_badge_font = role_font(grid_frame, make_font_bundle(app, grid_frame), "micro", s_val)
+        badge_px, badge_py = _scaled_px(5, scale), _scaled_px(1, scale)
+        for agent_id, (dot_lbl, badge_lbl) in probe_widgets.items():
+            status = probes.get(agent_id, AgentProbeStatus(False, "进程", "未发现"))
+            if dot_lbl.winfo_exists():
+                photo = _get_dot_photo(cur_dot_sz, next_ok_dot if status.detected else next_muted_dot, next_card_bg)
+                dot_lbl.configure(image=photo, bg=next_card_bg)
+                dot_lbl._dot_photo = photo  # type: ignore[attr-defined]
             if badge_lbl.winfo_exists():
-                badge_lbl.configure(bg=next_pill_bg, fg=next_ok_fg if detected else next_muted_fg)
+                badge_lbl.configure(
+                    text=status.badge, bg=next_pill_bg,
+                    fg=next_ok_fg if status.detected else next_muted_fg,
+                    font=next_badge_font, padx=badge_px, pady=badge_py,
+                )
+
+    active_colors: Mapping[str, str] = app.colors
+
+    def _refresh_agent_probes(
+        probe_override: Mapping[str, AgentProbeStatus] | None = None,
+    ) -> dict[str, AgentProbeStatus]:
+        next_probes = dict(probe_override) if probe_override is not None else _probe_local_status(app)
+        dialog._agent_probe_cache = next_probes
+        if grid_frame.winfo_exists():
+            _apply_probe_visuals(active_colors, next_probes)
+        return next_probes
+
+    def _retheme_agent_icons(colors: Mapping[str, str], *, scale: float | None = None) -> None:
+        nonlocal active_colors
+        active_colors = colors
+        dark_now = is_dark_colors(colors)
+        cur_icon_sz = max(13, _scaled_px(16, scale))
+        _apply_probe_visuals(colors, getattr(dialog, "_agent_probe_cache", probe_map), scale=scale)
         next_photos: list[Any] = []
         for widget, icon_id, bg_key in brand_widgets:
             if not widget.winfo_exists():
                 continue
             bg = str(colors.get(bg_key) or colors.get("card") or colors.get("surface") or "#ffffff")
-            next_photo = cached_brand_photo(widget, icon_id, icon_sz, dark=dark_now, background=bg)
+            next_photo = cached_brand_photo(widget, icon_id, cur_icon_sz, dark=dark_now, background=bg)
             if next_photo is None:
                 continue
             next_photos.append(next_photo)
@@ -402,7 +464,18 @@ def build_agents_page(dialog: Any) -> None:
                 widget.configure(image=next_photo)
         dialog._agent_brand_photos = next_photos
 
+    def _rescale_agent_icons(new_scale: float) -> None:
+        if not grid_frame.winfo_exists():
+            return
+        _retheme_agent_icons(active_colors, scale=max(0.5, float(new_scale)))
+        for reflow in getattr(dialog, "_hook_row_reflows", ()):
+            if callable(reflow):
+                reflow()
+
+    dialog._refresh_agent_probes = _refresh_agent_probes
+    dialog._rescale_agent_icons = _rescale_agent_icons
     grid_frame.set_theme = _retheme_agent_icons  # type: ignore[attr-defined]
+    grid_frame._rescale_dpi = _rescale_agent_icons  # type: ignore[attr-defined]
     refresh_agent_hook_status(dialog)
 
 
@@ -412,29 +485,44 @@ def _agent_hook_snippet(app: Any) -> str:
     return f"{codex_hook_snippet()}\n\n# 通用 CLI 接入指南:\n{generic_hook_guide(state_dir)}"
 
 
+def refresh_agent_probe_status(
+    dialog: Any,
+    probe_map: Mapping[str, AgentProbeStatus] | None = None,
+) -> dict[str, AgentProbeStatus]:
+    fn = getattr(dialog, "_refresh_agent_probes", None)
+    if callable(fn):
+        return fn(probe_map)
+    resolved = dict(probe_map) if probe_map is not None else _probe_local_status(dialog.app)
+    dialog._agent_probe_cache = resolved
+    return resolved
+
+
+def _run_hook_op(dialog: Any, op: Callable[[], Any], success_msg: str) -> None:
+    try:
+        op()
+    except (ClaudeConfigError, CacheError) as exc:
+        dialog.show_form_message(exc.message)
+        return
+    refresh_agent_hook_status(dialog)
+    refresh_agent_probe_status(dialog)
+    dialog.show_form_message(success_msg, "ok")
+
+
 def install_claude_hook(dialog: Any) -> None:
     settings_path, _ = dialog.app.claude_ctrl.resolve_claude_paths()
     command = default_hook_command("claude_code")
     if not dialog.app.claude_ctrl.confirm_claude_write(plan_claude_hook_install(settings_path, command)):
         return
-    try:
-        apply_claude_hook_install(settings_path, command)
-    except (ClaudeConfigError, CacheError) as exc:
-        dialog.show_form_message(exc.message)
-        return
-    refresh_agent_hook_status(dialog)
-    dialog.show_form_message("已安装 Claude Code 状态 Hook（主代理 + Subagent 追踪）", "ok")
+    _run_hook_op(
+        dialog,
+        lambda: apply_claude_hook_install(settings_path, command),
+        "已安装 Claude Code 状态 Hook（主代理 + Subagent 追踪）",
+    )
 
 
 def remove_claude_hook(dialog: Any) -> None:
     settings_path, _ = dialog.app.claude_ctrl.resolve_claude_paths()
-    try:
-        remove_claude_hook_install(settings_path)
-    except (ClaudeConfigError, CacheError) as exc:
-        dialog.show_form_message(exc.message)
-        return
-    refresh_agent_hook_status(dialog)
-    dialog.show_form_message("已移除 Claude Code 状态 Hook", "ok")
+    _run_hook_op(dialog, lambda: remove_claude_hook_install(settings_path), "已移除 Claude Code 状态 Hook")
 
 
 def copy_agent_hook(dialog: Any) -> None:
@@ -461,7 +549,7 @@ def refresh_agent_hook_status(dialog: Any) -> None:
         btn_txt = "重装 Hook" if sub_ready else ("升级 Hook" if installed else "安装 Claude Code Hook")
         dialog._agent_install_hook_btn.configure(
             text=btn_txt,
-            style="CardPrimary.TButton" if not installed else "CardSecondary.TButton",
+            style="CompactCardPrimary.TButton" if not installed else "CompactCardSecondary.TButton",
         )
     if getattr(dialog, "_agent_remove_hook_btn", None) is not None:
         dialog._agent_remove_hook_btn.configure(state="normal" if installed else "disabled")
@@ -475,10 +563,13 @@ def refresh_agent_hook_status(dialog: Any) -> None:
     if getattr(dialog, "agy_install_hook_btn", None) is not None:
         dialog.agy_install_hook_btn.configure(
             text="重装 Antigravity Hook" if agy_installed else "安装 Antigravity Hook",
-            style="CardPrimary.TButton" if not agy_installed else "CardSecondary.TButton",
+            style="CompactCardPrimary.TButton" if not agy_installed else "CompactCardSecondary.TButton",
         )
     if getattr(dialog, "agy_remove_hook_btn", None) is not None:
         dialog.agy_remove_hook_btn.configure(state="normal" if agy_installed else "disabled")
+    for reflow in getattr(dialog, "_hook_row_reflows", ()):
+        if callable(reflow):
+            reflow()
 
 
 def _confirm_antigravity_write(dialog: Any, lines: list[str]) -> bool:
@@ -494,24 +585,12 @@ def install_antigravity_hook(dialog: Any) -> None:
     command = default_hook_command("antigravity")
     if not _confirm_antigravity_write(dialog, plan_antigravity_hook_install(agy_path, command)):
         return
-    try:
-        apply_antigravity_hook_install(agy_path, command)
-    except (ClaudeConfigError, CacheError) as exc:
-        dialog.show_form_message(exc.message)
-        return
-    refresh_agent_hook_status(dialog)
-    dialog.show_form_message("已安装 Antigravity 状态 Hook", "ok")
+    _run_hook_op(dialog, lambda: apply_antigravity_hook_install(agy_path, command), "已安装 Antigravity 状态 Hook")
 
 
 def remove_antigravity_hook(dialog: Any) -> None:
     agy_path = antigravity_hooks_path()
-    try:
-        remove_antigravity_hook_install(agy_path)
-    except (ClaudeConfigError, CacheError) as exc:
-        dialog.show_form_message(exc.message)
-        return
-    refresh_agent_hook_status(dialog)
-    dialog.show_form_message("已移除 Antigravity 状态 Hook", "ok")
+    _run_hook_op(dialog, lambda: remove_antigravity_hook_install(agy_path), "已移除 Antigravity 状态 Hook")
 
 
 def save_agents_page(dialog: Any) -> None:

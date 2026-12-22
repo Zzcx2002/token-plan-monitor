@@ -36,6 +36,9 @@ def _rescale_custom_controls(widget: tk.Misc, scale: float, *, bundle: Any = Non
                 if str(child.cget("style")) == "Mono.TEntry":
                     b = bundle or make_font_bundle(child.winfo_toplevel(), child)
                     child.configure(font=role_font(child, b, "mono", scale))
+        elif callable(rescale_dpi := getattr(child, "_rescale_dpi", None)):
+            with suppress(tk.TclError):
+                rescale_dpi(scale)
         _rescale_custom_controls(child, scale, bundle=bundle)
 
 
@@ -108,6 +111,13 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
         with suppress(tk.TclError):
             if tsv.winfo_exists() and hasattr(tsv, "rescale"):
                 tsv.rescale(scale)
+
+    settings_dlg = getattr(ui, "_settings_dialog", None)
+    if settings_dlg is not None and not getattr(settings_dlg, "_embedded", False):
+        rescale_agents = getattr(settings_dlg, "_rescale_agent_icons", None)
+        if callable(rescale_agents):
+            with suppress(tk.TclError):
+                rescale_agents(scale)
 
     history = getattr(ui, "history", None)
     if history is not None and getattr(history, "window", None) is not None:
