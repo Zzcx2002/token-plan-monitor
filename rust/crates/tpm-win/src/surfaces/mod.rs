@@ -1,0 +1,195 @@
+#![forbid(unsafe_code)]
+
+//! Shared zero-GDI rendering context and 4 resident M2-B micro-surfaces.
+//! All surfaces share a single `DWriteEngine`, `BrandIconPool`, and `TaffyTree`,
+//! and release backing `DibSurface`/`Pixmap` buffers immediately when hidden.
+
+pub mod card;
+mod card_render;
+pub mod hover_preview;
+pub mod island;
+pub mod menu;
+pub mod tray;
+
+use std::cell::RefCell;
+
+use taffy::TaffyTree;
+use tiny_skia::{Color, Pixmap};
+use tpm_core::presentation::parse_hex_rgb;
+
+use crate::render::brand_icons::BrandIconPool;
+use crate::win32_sys::dib::{align_up_64, DibSurface};
+use crate::win32_sys::dwrite::DWriteEngine;
+use crate::win32_sys::window::Win32Window;
+
+/// Shared rendering resources reused across every micro-surface to keep `Private WS <= 12 MB`.
+pub struct SharedRenderer {
+    pub dwrite: Option<DWriteEngine>,
+    pub engine_name: &'static str,
+    pub icons: &'static BrandIconPool,
+    #[allow(dead_code)]
+    pub taffy: RefCell<TaffyTree<()>>,
+}
+
+impl SharedRenderer {
+    pub fn new() -> Self {
+        let (dwrite, engine_name) = match DWriteEngine::try_new() {
+            Ok(dw) => (Some(dw), "gdi_dib_dwrite"),
+            Err(_) => (None, "gdi_dib_gdi"),
+        };
+        Self {
+            dwrite,
+            engine_name,
+            icons: BrandIconPool::global(),
+            taffy: RefCell::new(TaffyTree::new()),
+        }
+    }
+}
+
+/// Optional backing `DibSurface` + `Pixmap` pair released cleanly whenever a surface hides.
+pub struct SurfaceBacking {
+    buf: Option<(DibSurface, Pixmap)>,
+    pub active_w: u32,
+    pub active_h: u32,
+}
+
+impl Default for SurfaceBacking {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SurfaceBacking {
+    pub const fn new() -> Self {
+        Self {
+            buf: None,
+            active_w: 0,
+            active_h: 0,
+        }
+    }
+
+    pub const fn is_allocated(&self) -> bool {
+        self.buf.is_some()
+    }
+
+    /// Free backing DIB and Pixmap buffers immediately (used on hide/dismiss).
+    pub fn release(&mut self) {
+        self.buf = None;
+        self.active_w = 0;
+        self.active_h = 0;
+    }
+
+    /// Ensure backing buffers fit `(width, height)` using 128px growth bucketing on resize
+    /// to avoid repeated DIB/Pixmap reallocations during live drag sweeps.
+    pub fn ensure(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(&mut DibSurface, &mut Pixmap), String> {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.buf.is_none() {
+            let dib = DibSurface::new(w, h)?;
+            let cw = align_up_64(w);
+            let ch = align_up_64(h);
+            let pm = Pixmap::new(cw, ch).ok_or_else(|| "Pixmap::new failed".to_string())?;
+            self.buf = Some((dib, pm));
+        } else if let Some((dib, pm)) = self.buf.as_mut() {
+            let (cur_w, cur_h) = dib.capacity();
+            if w > cur_w || h > cur_h {
+                let gw = w.max(cur_w).saturating_add(127) & !127;
+                let gh = h.max(cur_h).saturating_add(127) & !127;
+                dib.resize(gw, gh)?;
+                if gw > pm.width() || gh > pm.height() {
+                    *pm = Pixmap::new(gw.max(pm.width()), gh.max(pm.height()))
+                        .ok_or_else(|| "Pixmap resize failed".to_string())?;
+                }
+            }
+            dib.resize(w, h)?;
+        }
+        self.active_w = w;
+        self.active_h = h;
+        let Some((dib, pm)) = self.buf.as_mut() else {
+            return Err("backing buffer unavailable".to_string());
+        };
+        Ok((dib, pm))
+    }
+
+    pub fn present_opaque(&self, win: &Win32Window) -> Result<(), String> {
+        let Some((dib, _)) = self.buf.as_ref() else {
+            return Ok(());
+        };
+        if let Some(dc) = win.get_dc() {
+            let res = dib.blit_to(dc, 0, 0);
+            win.release_dc(dc);
+            res?;
+        }
+        Ok(())
+    }
+
+    pub fn present_layered(
+        &self,
+        win: &Win32Window,
+        pos: (i32, i32),
+        opacity: u8,
+    ) -> Result<(), String> {
+        let Some((dib, _)) = self.buf.as_ref() else {
+            return Ok(());
+        };
+        dib.update_layered(win.hwnd(), pos, opacity)
+    }
+}
+
+/// Fill the active `(w, h)` rows of a strided premultiplied RGBA `Pixmap` with a solid color.
+pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
+    let stride = pm.width() as usize * 4;
+    let active_px = w.min(pm.width()) as usize;
+    let rows = h.min(pm.height()) as usize;
+    let px = [rgb.0, rgb.1, rgb.2, 255];
+    let data = pm.data_mut();
+    for r in 0..rows {
+        let start = r * stride;
+        for chunk in data[start..start + active_px * 4].as_chunks_mut::<4>().0 {
+            *chunk = px;
+        }
+    }
+}
+
+/// Zero the active `(w, h)` rows of a strided premultiplied RGBA `Pixmap`.
+pub fn clear_active_rect(pm: &mut Pixmap, w: u32, h: u32) {
+    let stride = pm.width() as usize * 4;
+    let row_bytes = (w.min(pm.width()) as usize) * 4;
+    let rows = h.min(pm.height()) as usize;
+    let data = pm.data_mut();
+    for r in 0..rows {
+        let start = r * stride;
+        data[start..start + row_bytes].fill(0);
+    }
+}
+
+pub fn hex_rgb(hex: &str) -> (u8, u8, u8) {
+    parse_hex_rgb(hex).unwrap_or((128, 128, 128))
+}
+
+pub fn hex_rgba(hex: &str, alpha: u8) -> Color {
+    let (r, g, b) = hex_rgb(hex);
+    Color::from_rgba8(r, g, b, alpha)
+}
+
+pub fn dp_to_px(dp: f64, scale: f64) -> i32 {
+    (dp * scale).round().max(1.0) as i32
+}
+
+pub fn clamp_to_work_area(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work: (i32, i32, i32, i32),
+    margin: i32,
+) -> (i32, i32) {
+    let (wl, wt, wr, wb) = work;
+    let max_x = (wr - margin - w).max(wl + margin);
+    let max_y = (wb - margin - h).max(wt + margin);
+    (x.clamp(wl + margin, max_x), y.clamp(wt + margin, max_y))
+}

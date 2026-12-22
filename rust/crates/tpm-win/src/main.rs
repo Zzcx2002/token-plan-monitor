@@ -1,7 +1,27 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
-//! Minimal zero-GUI entrypoint scaffold for `tpm-win` (M0).
-//! Line 1 of `main()` intercepts `agent-hook` and `--self-check` with zero GUI init.
+//! Zero-GUI fast-dispatch entrypoint for `tpm-win`.
+//! Line 1 of `main()` intercepts `agent-hook` and `--self-check` with zero
+//! DirectWrite / GDI / icon initialization.
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod bench;
+#[cfg(windows)]
+mod bench_scenes;
+#[cfg(windows)]
+mod render;
+#[cfg(windows)]
+mod state;
+#[cfg(windows)]
+mod state_load;
+#[cfg(windows)]
+mod surfaces;
+#[cfg(windows)]
+mod telemetry;
+#[cfg(windows)]
+mod win32_sys;
 
 use std::env;
 use std::fs;
@@ -35,8 +55,41 @@ fn main() -> ExitCode {
             }
         };
     }
-    println!("tpm-win M0 scaffold (GUI runtime arrives in M2)");
-    ExitCode::SUCCESS
+    #[cfg(windows)]
+    if args.iter().skip(1).any(|a| a == "--render-bench") {
+        return match bench::run_render_bench() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("render-bench failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(windows)]
+    if args.iter().skip(1).any(|a| a == "--m2-telemetry") {
+        return match telemetry::run_m2_telemetry() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("m2-telemetry failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        ExitCode::SUCCESS
+    }
+    #[cfg(windows)]
+    {
+        let data_dir = data_directory();
+        match app::run_resident_app(&data_dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("tpm-win failed: {err}");
+                ExitCode::FAILURE
+            }
+        }
+    }
 }
 
 fn write_self_check_report(report_path: &Path, lines: &[String]) -> CoreResult<()> {

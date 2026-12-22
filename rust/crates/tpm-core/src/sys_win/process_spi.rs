@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, NTSTATUS};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -27,6 +28,14 @@ const MAX_SPI_RETRIES: usize = 8;
 const INITIAL_CMDLINE_BYTES: usize = 4096;
 const MAX_CMDLINE_BYTES: usize = 64 * 1024;
 const MAX_CMDLINE_CHARS: usize = 4096;
+const MAX_CMDLINE_CACHE_ENTRIES: usize = 1024;
+const CMDLINE_CACHE_TTL: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone)]
+struct CachedCmdline {
+    value: String,
+    cached_at: Instant,
+}
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -119,9 +128,9 @@ pub struct SpiPollStats {
 
 /// Stateful process sampler backed by a single `NtQuerySystemInformation(5)` call.
 pub struct SpiProcessSampler {
-    cmdline_cache: HashMap<(u32, i64), String>,
+    cmdline_cache: HashMap<(u32, i64), CachedCmdline>,
     prev_cpu: HashMap<(u32, i64), (i64, u64)>,
-    prev_wall_100ns: Option<i64>,
+    prev_instant: Option<Instant>,
     last_stats: SpiPollStats,
 }
 
@@ -136,7 +145,7 @@ impl SpiProcessSampler {
         Self {
             cmdline_cache: HashMap::new(),
             prev_cpu: HashMap::new(),
-            prev_wall_100ns: None,
+            prev_instant: None,
             last_stats: SpiPollStats::default(),
         }
     }
@@ -148,7 +157,7 @@ impl SpiProcessSampler {
     pub fn clear_cache(&mut self) {
         self.cmdline_cache.clear();
         self.prev_cpu.clear();
-        self.prev_wall_100ns = None;
+        self.prev_instant = None;
     }
 
     /// Enumerate all processes via a single `NtQuerySystemInformation(5)` call.
@@ -162,11 +171,8 @@ impl SpiProcessSampler {
         exclude_pid: Option<u32>,
     ) -> CoreResult<Vec<SpiProcessRow>> {
         let (buffer, retries) = query_system_process_buffer()?;
-        let now_100ns = current_wall_100ns();
-        let wall_delta = self
-            .prev_wall_100ns
-            .map(|prev| (now_100ns - prev).max(0))
-            .unwrap_or(0);
+        let now = Instant::now();
+        let wall_delta = monotonic_delta_100ns(self.prev_instant, now);
         let parsed = parse_spi_buffer(&buffer)?;
 
         let mut alive_keys: HashSet<(u32, i64)> = HashSet::with_capacity(parsed.len());
@@ -198,12 +204,31 @@ impl SpiProcessSampler {
             let norm = normalize_win_exe(&raw.image_name);
             let args = if !norm.is_empty() && candidate_exes.contains(&norm) {
                 if let Some(cached) = self.cmdline_cache.get(&key) {
-                    cache_hits += 1;
-                    cached.clone()
+                    if now.saturating_duration_since(cached.cached_at) < CMDLINE_CACHE_TTL {
+                        cache_hits += 1;
+                        cached.value.clone()
+                    } else {
+                        open_calls += 1;
+                        let cmd = query_process_command_line(raw.pid).unwrap_or_default();
+                        insert_cmdline_bounded(
+                            &mut self.cmdline_cache,
+                            key,
+                            cmd.clone(),
+                            now,
+                            CMDLINE_CACHE_TTL,
+                        );
+                        cmd
+                    }
                 } else {
                     open_calls += 1;
                     let cmd = query_process_command_line(raw.pid).unwrap_or_default();
-                    self.cmdline_cache.insert(key, cmd.clone());
+                    insert_cmdline_bounded(
+                        &mut self.cmdline_cache,
+                        key,
+                        cmd.clone(),
+                        now,
+                        CMDLINE_CACHE_TTL,
+                    );
                     cmd
                 }
             } else {
@@ -227,7 +252,7 @@ impl SpiProcessSampler {
 
         self.cmdline_cache.retain(|k, _| alive_keys.contains(k));
         self.prev_cpu = next_cpu;
-        self.prev_wall_100ns = Some(now_100ns);
+        self.prev_instant = Some(now);
         self.last_stats = SpiPollStats {
             total_processes: rows.len(),
             open_process_calls: open_calls,
@@ -250,12 +275,46 @@ struct RawSpiEntry {
     session_id: u32,
 }
 
-fn current_wall_100ns() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| (d.as_nanos() / 100) as i64)
-        .unwrap_or(0)
+fn monotonic_delta_100ns(prev: Option<Instant>, now: Instant) -> i64 {
+    prev.map(|p| {
+        let nanos = now.saturating_duration_since(p).as_nanos();
+        (nanos / 100).min(i64::MAX as u128) as i64
+    })
+    .unwrap_or(0)
+}
+
+fn insert_cmdline_bounded(
+    cache: &mut HashMap<(u32, i64), CachedCmdline>,
+    key: (u32, i64),
+    value: String,
+    now: Instant,
+    ttl: Duration,
+) {
+    if !cache.contains_key(&key) {
+        if cache.len() >= MAX_CMDLINE_CACHE_ENTRIES {
+            // Evict expired entries first.
+            cache.retain(|_, entry| now.saturating_duration_since(entry.cached_at) < ttl);
+        }
+        while cache.len() >= MAX_CMDLINE_CACHE_ENTRIES {
+            // Then evict strictly the oldest `cached_at` entry.
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.cached_at)
+                .map(|(k, _)| *k)
+            {
+                cache.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+    cache.insert(
+        key,
+        CachedCmdline {
+            value,
+            cached_at: now,
+        },
+    );
 }
 
 fn normalize_win_exe(raw: &str) -> String {
@@ -438,49 +497,5 @@ fn query_process_command_line(pid: u32) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn enumerates_self_pid_and_steady_state_zero_open_process() -> CoreResult<()> {
-        let self_pid = std::process::id();
-        let self_exe = std::env::current_exe()
-            .ok()
-            .and_then(|p| {
-                p.file_name()
-                    .map(|n| normalize_win_exe(&n.to_string_lossy()))
-            })
-            .unwrap_or_default();
-        assert!(!self_exe.is_empty());
-
-        let mut candidates = HashSet::new();
-        candidates.insert(self_exe);
-
-        let mut sampler = SpiProcessSampler::new();
-        let first = sampler.poll(&candidates, None)?;
-        assert!(first.iter().any(|r| r.pid == self_pid));
-        assert!(
-            sampler.last_stats().open_process_calls >= 1,
-            "first poll must resolve cmdline for self candidate"
-        );
-
-        let second = sampler.poll(&candidates, None)?;
-        assert!(second.iter().any(|r| r.pid == self_pid));
-        assert_eq!(
-            sampler.last_stats().open_process_calls,
-            0,
-            "steady-state poll must perform zero OpenProcess calls"
-        );
-        assert!(sampler.last_stats().cmdline_cache_hits >= 1);
-        Ok(())
-    }
-
-    #[test]
-    fn empty_candidates_perform_zero_open_process() -> CoreResult<()> {
-        let mut sampler = SpiProcessSampler::new();
-        let rows = sampler.poll(&HashSet::new(), None)?;
-        assert!(!rows.is_empty());
-        assert_eq!(sampler.last_stats().open_process_calls, 0);
-        Ok(())
-    }
-}
+#[path = "process_spi_tests.rs"]
+mod tests;

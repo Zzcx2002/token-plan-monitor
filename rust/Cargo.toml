@@ -28,12 +28,15 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 native-tls = "0.2"
+png = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rust_decimal = { version = "1.36", features = ["serde-str"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.10"
+taffy = { version = "0.7", default-features = false, features = ["taffy_tree", "flexbox", "grid", "std"] }
 thiserror = "2.0"
+tiny-skia = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 tokio-native-tls = "0.3"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
@@ -53,3 +56,12 @@ lto = "thin"
 codegen-units = 1
 strip = true
 # Preserve default panic = "unwind" so tpm-ffi's std::panic::catch_unwind stays effective.
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.tpm-win]
+opt-level = 3

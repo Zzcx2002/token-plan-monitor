@@ -488,10 +488,10 @@ pub fn query_journal_activity_rows(
     };
     let sql = format!(
         "SELECT session_id, kind, ls, ordinal, turn_completed_at, \
-         COALESCE(json_extract(payload_json, '$.body.name'), '') AS body_name, \
-         COALESCE(json_extract(payload_json, '$.body.displayName'), '') AS body_display, \
-         json_extract(payload_json, '$.body.startedAt') AS started_at, \
-         json_extract(payload_json, '$.body.completedAt') AS completed_at \
+         COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.body.name') END, '') AS body_name, \
+         COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.body.displayName') END, '') AS body_display, \
+         CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.body.startedAt') END AS started_at, \
+         CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.body.completedAt') END AS completed_at \
          FROM ( \
            SELECT session_id, kind, COALESCE(lifecycle_state, '') AS ls, ordinal, turn_completed_at, payload_json, \
            ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ordinal DESC) AS rn \

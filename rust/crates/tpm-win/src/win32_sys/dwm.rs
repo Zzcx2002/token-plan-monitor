@@ -1,0 +1,175 @@
+//! Win11 DWM chrome (`DWMWCP_ROUND`, border color, dark mode, shadow margins)
+//! and PerMonitorV2 DPI / animation preference queries.
+
+use std::ffi::c_void;
+use std::sync::OnceLock;
+
+use super::dynload::{dwmapi, user32, Hwnd, Margins};
+use super::rgb_to_colorref;
+
+const DWMWA_NCRENDERING_POLICY: u32 = 2;
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWA_BORDER_COLOR: u32 = 34;
+
+const DWMNCRP_ENABLED: u32 = 2;
+const DWMWCP_ROUND: u32 = 2;
+const DWMWCP_ROUNDSMALL: u32 = 3;
+
+const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+#[repr(C)]
+struct RtlOsVersionInfoW {
+    dw_os_version_info_size: u32,
+    dw_major_version: u32,
+    dw_minor_version: u32,
+    dw_build_number: u32,
+    dw_platform_id: u32,
+    sz_csd_version: [u16; 128],
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetVersion(lp_version_information: *mut RtlOsVersionInfoW) -> i32;
+}
+
+static IS_WIN11: OnceLock<bool> = OnceLock::new();
+
+/// True when running on Windows 11 (build >= 22000).
+pub fn is_windows_11() -> bool {
+    *IS_WIN11.get_or_init(|| {
+        // SAFETY: `RtlOsVersionInfoW` is plain-old-data and zeroed with exact struct size.
+        let mut info = unsafe { std::mem::zeroed::<RtlOsVersionInfoW>() };
+        info.dw_os_version_info_size = std::mem::size_of::<RtlOsVersionInfoW>() as u32;
+        // SAFETY: `info` points to a valid initialized `RtlOsVersionInfoW`.
+        let status = unsafe { RtlGetVersion(&mut info) };
+        status >= 0 && info.dw_major_version >= 10 && info.dw_build_number >= 22000
+    })
+}
+
+/// Enable `PerMonitorV2` DPI awareness dynamically (supplements embedded manifest).
+pub fn enable_per_monitor_v2_dpi() {
+    if let Some(u) = user32() {
+        if let Some(set_ctx) = u.set_process_dpi_awareness_context {
+            // SAFETY: Calling standard Win32 DPI awareness opt-in before creating windows.
+            unsafe {
+                let _ = set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+        }
+    }
+}
+
+/// Apply Track 2 DWM window chrome for opaque windows (never sets `SetWindowRgn` or `WS_EX_LAYERED`).
+pub fn apply_window_chrome(hwnd: Hwnd, is_dark: bool, border_rgb: (u8, u8, u8), small_round: bool) {
+    let Some(dwm) = dwmapi() else {
+        return;
+    };
+    let ncrp: u32 = DWMNCRP_ENABLED;
+    let dark: i32 = i32::from(is_dark);
+    let margins = Margins {
+        cx_left_width: 0,
+        cx_right_width: 0,
+        cy_top_height: 1,
+        cy_bottom_height: 0,
+    };
+    // SAFETY: All stack values outlive the synchronous `DwmSetWindowAttribute` /
+    // `DwmExtendFrameIntoClientArea` calls on valid `hwnd`.
+    unsafe {
+        let _ = (dwm.set_window_attribute)(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&ncrp as *const u32).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = (dwm.set_window_attribute)(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast::<c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        if is_windows_11() {
+            let corner: u32 = if small_round {
+                DWMWCP_ROUNDSMALL
+            } else {
+                DWMWCP_ROUND
+            };
+            let _ = (dwm.set_window_attribute)(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let border = rgb_to_colorref(border_rgb);
+            let _ = (dwm.set_window_attribute)(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+        let _ = (dwm.extend_frame_into_client_area)(hwnd, &margins);
+    }
+}
+
+/// Dynamically update `DWMWA_BORDER_COLOR` (Win11 build >= 22000).
+#[allow(dead_code)]
+pub fn update_border_color(hwnd: Hwnd, border_rgb: (u8, u8, u8)) {
+    if !is_windows_11() {
+        return;
+    }
+    let Some(dwm) = dwmapi() else {
+        return;
+    };
+    let color = rgb_to_colorref(border_rgb);
+    // SAFETY: `color` is valid for the duration of `DwmSetWindowAttribute`.
+    unsafe {
+        let _ = (dwm.set_window_attribute)(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&color as *const u32).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// Query effective DPI for `hwnd` (`96` fallback).
+pub fn dpi_for_window(hwnd: Hwnd) -> u32 {
+    if let Some(u) = user32() {
+        if let Some(get_dpi) = u.get_dpi_for_window {
+            // SAFETY: Valid `hwnd` passed to Win32 `GetDpiForWindow`.
+            let dpi = unsafe { get_dpi(hwnd) };
+            if dpi >= 48 {
+                return dpi;
+            }
+        }
+    }
+    96
+}
+
+/// Return clamped DPI scale factor (`>= 0.75`).
+pub fn dpi_scale_for_window(hwnd: Hwnd) -> f64 {
+    (dpi_for_window(hwnd) as f64 / 96.0).max(0.75)
+}
+
+/// Query OS animation setting (`SPI_GETCLIENTAREAANIMATION = 0x1042`).
+pub fn client_area_animations_enabled() -> bool {
+    let Some(u) = user32() else {
+        return true;
+    };
+    let mut enabled: i32 = 1;
+    // SAFETY: `enabled` is a valid mutable `i32` output buffer for `SPI_GETCLIENTAREAANIMATION`.
+    let ok = unsafe {
+        (u.system_parameters_info_w)(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast::<c_void>(),
+            0,
+        )
+    };
+    if ok == 0 {
+        true
+    } else {
+        enabled != 0
+    }
+}
