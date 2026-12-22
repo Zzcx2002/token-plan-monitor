@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.agent_log_common import dedup_paths, default_sqlite_agent_db_paths, is_unsafe_path
+from ..core.agent_log_common import AgyRootTierTracker, dedup_paths, default_sqlite_agent_db_paths, is_unsafe_path
 from ..core.orca_discovery import (
     OrcaDiscoveredRoots,
     OrcaDiscoveryCache,
@@ -66,10 +66,14 @@ class OrcaActivityWatcher:
     ) -> None:
         self._orca_discovery = orca_discovery
         self._orca_orchestration: OrcaOrchestrationCache | None = (
-            OrcaOrchestrationCache(user_data_dir=orca_discovery.user_data_dir)
+            OrcaOrchestrationCache(
+                user_data_dir=orca_discovery.user_data_dir,
+                min_refresh_cooldown_seconds=min(1.5, orca_discovery.min_refresh_cooldown_seconds),
+            )
             if orca_discovery is not None
             else None
         )
+        self._agy_tier_tracker = AgyRootTierTracker()
         self._mimocode_db_paths: tuple[Path, ...] = tuple(mimocode_db_paths or ())
         self._opencode_db_paths: tuple[Path, ...] = tuple(opencode_db_paths or ())
         self._sqlite_cache: dict[
@@ -80,12 +84,15 @@ class OrcaActivityWatcher:
     def clear(self) -> None:
         self._sqlite_cache.clear()
         self._sqlite_parent_last_active.clear()
+        self._agy_tier_tracker.clear()
         if self._orca_orchestration is not None:
             self._orca_orchestration.clear()
 
-    def get_orchestration(self, prefs: AgentPreferences) -> OrcaOrchestrationSnapshot | None:
+    def get_orchestration(
+        self, prefs: AgentPreferences, *, now_utc: datetime | None = None
+    ) -> OrcaOrchestrationSnapshot | None:
         if prefs.monitor_orca_sessions and self._orca_orchestration is not None:
-            return self._orca_orchestration.snapshot()
+            return self._orca_orchestration.snapshot(now_utc=now_utc)
         return None
 
     def get_index_and_roots(
@@ -98,13 +105,29 @@ class OrcaActivityWatcher:
     def extra_roots(
         self, prefs: AgentPreferences, base_claude: Path, base_codex: Path, base_agy: Path
     ) -> tuple[tuple[Path, ...], tuple[Path, ...], tuple[Path, ...]]:
-        roots, _ = self.get_index_and_roots(prefs)
+        roots, index = self.get_index_and_roots(prefs)
         if roots is None:
             return (base_claude,), (base_codex,), (base_agy,)
+        agy_parent = (
+            (index.orca_user_data_dir / "agy-sessions")
+            if (index is not None and index.orca_user_data_dir is not None)
+            else None
+        )
+        due_agy = self._agy_tier_tracker.select_due_roots(
+            roots.antigravity_brain_roots,
+            hot_roots=roots.hot_antigravity_brain_roots,
+            parent_dir=agy_parent,
+        )
+        for agy_root in due_agy:
+            if not is_unsafe_path(agy_root):
+                try:
+                    self._agy_tier_tracker.record_root_mtime(agy_root, agy_root.stat(follow_symlinks=False).st_mtime_ns)
+                except OSError:
+                    self._agy_tier_tracker.record_root_mtime(agy_root, 0)
         return (
             dedup_paths([base_claude, *roots.claude_project_roots]),
             dedup_paths([base_codex, *roots.codex_session_roots]),
-            dedup_paths([base_agy, *roots.antigravity_brain_roots]),
+            dedup_paths([base_agy, *due_agy]),
         )
 
     def enrich_session(
@@ -198,7 +221,7 @@ class OrcaActivityWatcher:
             return []
         enabled = set(prefs.enabled_agents)
         _, index = self._orca_discovery.refresh_index()
-        orch = self.get_orchestration(prefs)
+        orch = self.get_orchestration(prefs, now_utc=now_utc)
         sessions: list[AgentSession] = []
         emitted_orca_ids: set[str] = set()
         active_child_creators: set[str] = set()

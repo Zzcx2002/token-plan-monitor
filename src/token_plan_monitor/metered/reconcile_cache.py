@@ -1,17 +1,11 @@
-"""Per-account memoization for the pure metered reconciliation step.
-
-``reconcile_account`` is a pure function of its arguments. A rebuild triggered by
-one account's balance or bill change currently recomputes every configured
-account, which is the rebuild hotspot with many accounts. ``ReconcileCache``
-retains the last input snapshot and result per account id; a changed snapshot
-invalidates the entry naturally, so there is no manual invalidation bookkeeping.
-"""
+"""Per-account reconciliation memoization, historical model buckets, and TokenStats cache."""
 from __future__ import annotations
 
 import threading
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from .models import (
     DailyCostBucket,
@@ -19,9 +13,31 @@ from .models import (
     MeteredAccountState,
     MeteredBalance,
     MeteredLedgerEvent,
+    ModelCostSummary,
     OfficialDailyBill,
 )
-from .reconciler import billing_tz_for_provider, reconcile_account
+from .reconciler import billing_tz_for_provider, build_model_breakdown, reconcile_account
+from .token_stats_cache import (
+    TOKEN_STATS_CACHE as TOKEN_STATS_CACHE,
+)
+from .token_stats_cache import (
+    PriorDayCell as PriorDayCell,
+)
+from .token_stats_cache import (
+    PriorTokenBucketsEntry as PriorTokenBucketsEntry,
+)
+from .token_stats_cache import (
+    TokenInt7 as TokenInt7,
+)
+from .token_stats_cache import (
+    TokenStatsCache as TokenStatsCache,
+)
+from .token_stats_cache import (
+    collect_multiday_token_aggregates as collect_multiday_token_aggregates,
+)
+from .token_stats_cache import (
+    counts_tuple_from_usage as counts_tuple_from_usage,
+)
 
 
 def reconcile_now_bucket(now: datetime | None, provider: str) -> datetime:
@@ -55,29 +71,41 @@ class _ReconcileSnapshot:
     cached_prior_buckets: tuple[DailyCostBucket, ...] | None = None
 
 
+@dataclass(frozen=True)
+class _PriorModelMemo:
+    """Immutable `< today` monthly per-model rows for one account."""
+
+    today_str: str
+    month_prefix: str
+    prior_bills: tuple[OfficialDailyBill, ...]
+    prior_buckets: tuple[DailyCostBucket, ...]
+    prior_events: tuple[MeteredLedgerEvent, ...]
+    prior_model_rows: tuple[ModelCostSummary, ...]
+
+
 class ReconcileCache:
-    """Bounded per-account memo for ``reconcile_account``.
+    """Bounded per-account memo for ``reconcile_account`` + ``< today`` model rows."""
 
-    One snapshot/state pair is retained per account id, so memory stays O(accounts)
-    even when inputs or the time bucket churn. ``enabled=False`` turns the object
-    into a transparent pass-through that still exposes call statistics, which is
-    useful for differential tests.
-    """
-
-    __slots__ = ("enabled", "hits", "misses", "reconcile_calls", "_entries", "_lock", "_gen")
+    __slots__ = (
+        "enabled", "hits", "misses", "reconcile_calls", "prior_model_hits",
+        "_entries", "_prior_models", "_lock", "_gen",
+    )
 
     def __init__(self, *, enabled: bool = True) -> None:
         self.enabled = enabled
         self.hits = 0
         self.misses = 0
         self.reconcile_calls = 0
+        self.prior_model_hits = 0
         self._entries: dict[str, tuple[_ReconcileSnapshot, MeteredAccountState]] = {}
+        self._prior_models: dict[str, _PriorModelMemo] = {}
         self._lock = threading.Lock()
         self._gen = 0
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._prior_models.clear()
             self._gen += 1
 
     def reconcile(
@@ -124,6 +152,53 @@ class ReconcileCache:
                     return cached[1]
             self.misses += 1
             self.reconcile_calls += 1
+            existing_prior_memo = self._prior_models.get(config.account_id) if self.enabled else None
+
+        cached_prior_model_rows: tuple[ModelCostSummary, ...] | None = None
+        new_prior_memo_parts: tuple[str, str, tuple[OfficialDailyBill, ...], tuple[MeteredLedgerEvent, ...], tuple[ModelCostSummary, ...]] | None = None
+        if self.enabled and already_deduped and (not event_tuple or event_tuple[0].timestamp <= event_tuple[-1].timestamp):
+            btz = billing_tz_for_provider(config.provider)
+            local_now = current_now.astimezone(btz)
+            today_str = local_now.strftime("%Y-%m-%d")
+            month_prefix = local_now.strftime("%Y-%m")
+            today_start_utc = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+            idx = bisect_left(event_tuple, today_start_utc - timedelta(hours=2), key=lambda e: e.timestamp)
+            while idx < len(event_tuple) and event_tuple[idx].timestamp.astimezone(btz).strftime("%Y-%m-%d") < today_str:
+                idx += 1
+            prior_end = idx
+            prior_bills = tuple(
+                b for b in bill_tuple
+                if b.account_id == config.account_id and b.date.startswith(month_prefix) and b.date < today_str
+            )
+            if (
+                existing_prior_memo is not None
+                and existing_prior_memo.today_str == today_str
+                and existing_prior_memo.month_prefix == month_prefix
+                and existing_prior_memo.prior_bills == prior_bills
+                and len(existing_prior_memo.prior_events) == prior_end
+                and (
+                    (cached_prior_buckets is not None and existing_prior_memo.prior_buckets == cached_prior_buckets)
+                    or existing_prior_memo.prior_events == event_tuple[:prior_end]
+                )
+            ):
+                cached_prior_model_rows = existing_prior_memo.prior_model_rows
+                with self._lock:
+                    self.prior_model_hits += 1
+            elif prior_end > 0 or prior_bills:
+                month_start_utc = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(UTC) - timedelta(days=1)
+                m_lo = bisect_left(event_tuple, month_start_utc, key=lambda e: e.timestamp)
+                prior_month_evs = [e for e in event_tuple[m_lo:prior_end] if e.account_id == config.account_id]
+                cached_prior_model_rows = build_model_breakdown(
+                    prior_month_evs,
+                    prior_bills,
+                    month_prefix=month_prefix,
+                    top_n=None,
+                    tz_by_account={config.account_id: btz},
+                    date_lt=today_str,
+                )
+                new_prior_memo_parts = (
+                    today_str, month_prefix, prior_bills, event_tuple[:prior_end], cached_prior_model_rows,
+                )
 
         state = reconcile_account(
             config,
@@ -137,10 +212,21 @@ class ReconcileCache:
             bills_truncated=bills_truncated,
             already_deduped=already_deduped,
             cached_prior_buckets=cached_prior_buckets,
+            cached_prior_model_rows=cached_prior_model_rows,
             now=current_now,
         )
         if self.enabled:
             with self._lock:
                 if self._gen == gen:
                     self._entries[config.account_id] = (snapshot, state)
+                    if new_prior_memo_parts is not None:
+                        t_str, m_pref, p_bills, p_evs, p_rows = new_prior_memo_parts
+                        self._prior_models[config.account_id] = _PriorModelMemo(
+                            today_str=t_str,
+                            month_prefix=m_pref,
+                            prior_bills=p_bills,
+                            prior_buckets=tuple(b for b in state.daily_buckets if b.date < t_str),
+                            prior_events=p_evs,
+                            prior_model_rows=p_rows,
+                        )
         return state

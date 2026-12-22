@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.agent_log_common import (
+    AgyRootTierTracker,
     MtimeDirCache,
     codex_date_prefixes,
     default_agent_log_roots,
@@ -142,6 +144,7 @@ class MeteredLogReader:
         self._cursors: CursorLRU[_FileCursor] = CursorLRU(MAX_TRACKED_CURSORS)
         self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
         self._cold_agy_stats: dict[Path, tuple[os.stat_result, float]] = {}
+        self._agy_tier_tracker = AgyRootTierTracker()
         self._mtime_dir_cache = dir_cache if dir_cache is not None else MtimeDirCache()
         self._last_codex_full_scan: dict[Path, float] = {}
         self._codex_root_mtime_ns: dict[Path, int] = {}
@@ -215,10 +218,9 @@ class MeteredLogReader:
         out: list[Path] = []
         seen: set[str] = set()
         for r in roots:
-            try:
-                key = str(r.resolve()).replace("\\", "/").lower()
-            except OSError:
-                key = str(r).replace("\\", "/").lower()
+            raw = str(r)
+            norm = os.path.normpath(raw if r.is_absolute() else os.path.abspath(raw))
+            key = os.path.normcase(norm).replace("\\", "/").rstrip("/")
             if key not in seen:
                 seen.add(key)
                 out.append(r)
@@ -304,9 +306,31 @@ class MeteredLogReader:
                 events.extend(evs)
                 dirty = dirty or d2
         if config.antigravity_enabled:
-            a_roots = [self.antigravity_root, *(orca_roots.antigravity_brain_roots if orca_roots else ())]
-            for idx, r in enumerate(self._dedup_roots(a_roots)):
-                evs, d3 = self._scan_antigravity_root(r, overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0))
+            base_agy = self._dedup_roots([self.antigravity_root])
+            base_agy_keys = {
+                os.path.normcase(os.path.normpath(str(p))).replace("\\", "/").rstrip("/")
+                for p in base_agy
+            }
+            orca_agy_all = [
+                p for p in self._dedup_roots(list(orca_roots.antigravity_brain_roots) if orca_roots else [])
+                if os.path.normcase(os.path.normpath(str(p))).replace("\\", "/").rstrip("/") not in base_agy_keys
+            ]
+            agy_parent = (
+                (orca_index.orca_user_data_dir / "agy-sessions")
+                if (orca_index is not None and orca_index.orca_user_data_dir is not None)
+                else None
+            )
+            due_orca_agy = self._agy_tier_tracker.select_due_roots(
+                orca_agy_all,
+                hot_roots=orca_roots.hot_antigravity_brain_roots if orca_roots else (),
+                parent_dir=agy_parent,
+            )
+            for r in base_agy:
+                evs, d3 = self._scan_antigravity_root(r, overrides=overrides, orca_index=orca_index, root_is_orca=False)
+                events.extend(evs)
+                dirty = dirty or d3
+            for r in due_orca_agy:
+                evs, d3 = self._scan_antigravity_root(r, overrides=overrides, orca_index=orca_index, root_is_orca=True)
                 events.extend(evs)
                 dirty = dirty or d3
         if config.openclaw_enabled:
@@ -402,9 +426,9 @@ class MeteredLogReader:
     ) -> tuple[list[MeteredLedgerEvent], bool]:
         """Scan only ``<conv_id>/.system_generated/logs/transcript.jsonl`` (never transcript_full.jsonl)."""
         try:
-            if not root.is_dir() or is_unsafe_path(root):
+            root_st = root.stat(follow_symlinks=False)
+            if not stat.S_ISDIR(root_st.st_mode) or is_unsafe_path(root):
                 return [], False
-            root_st = root.stat()
             now_mono = time.monotonic()
             now_wall = time.time()
             cached = self._dir_cache.get(("antigravity", root))
@@ -416,23 +440,17 @@ class MeteredLogReader:
                         if cold_entry is not None and (now_mono - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
                             stat_pairs.append((transcript, cold_entry[0]))
                             continue
-                        if (
-                            is_unsafe_path(transcript.parent.parent.parent)
-                            or is_unsafe_path(transcript.parent.parent)
-                            or is_unsafe_path(transcript.parent)
-                            or is_unsafe_path(transcript)
-                        ):
-                            continue
-                        if not transcript.is_file():
+                        tr_st = transcript.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(tr_st.st_mode) or is_unsafe_path(transcript):
                             self._cold_agy_stats.pop(transcript, None)
                             continue
-                        tr_st = transcript.stat()
                         if (now_wall - (tr_st.st_mtime_ns / 1_000_000_000.0)) > MtimeDirCache.COLD_AGE_SECONDS:
                             self._cold_agy_stats[transcript] = (tr_st, now_mono)
                         else:
                             self._cold_agy_stats.pop(transcript, None)
                         stat_pairs.append((transcript, tr_st))
                     except OSError:
+                        self._cold_agy_stats.pop(transcript, None)
                         continue
             else:
                 cached_paths: list[Path] = []
@@ -480,6 +498,9 @@ class MeteredLogReader:
                         self._cold_agy_stats.pop(stale_path, None)
                 self._dir_cache[("antigravity", root)] = (root_st.st_mtime_ns, now_mono, cached_paths)
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
+            if root_is_orca:
+                max_m = max(root_st.st_mtime_ns, stat_pairs[0][1].st_mtime_ns) if stat_pairs else root_st.st_mtime_ns
+                self._agy_tier_tracker.record_root_mtime(root, max_m)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
             return [], False

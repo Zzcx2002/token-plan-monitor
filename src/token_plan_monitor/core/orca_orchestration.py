@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -132,18 +133,34 @@ class OrcaOrchestrationSnapshot:
         )
 
 
-def _select(conn: sqlite3.Connection, table: str, required: set[str], names: tuple[str, ...]) -> list[tuple[Any, ...]]:
+_RECENT_WINDOW_SECONDS = 300.0
+
+
+def _select(
+    conn: sqlite3.Connection,
+    table: str,
+    required: set[str],
+    names: tuple[str, ...],
+    *,
+    where_sql: str = "",
+    params: tuple[Any, ...] | list[Any] = (),
+) -> list[tuple[Any, ...]]:
     cols = table_columns(conn, table)
     if not required.issubset(cols):
         return []
     exprs = ", ".join(name if name in cols else "NULL" for name in names)
     try:
-        return conn.execute(f"SELECT {exprs} FROM {table}").fetchall()
+        return conn.execute(f"SELECT {exprs} FROM {table}{where_sql}", params).fetchall()
     except sqlite3.Error:
         return []
 
 
-def _select_worker_dispatches(conn: sqlite3.Connection) -> dict[str, tuple[str, str, str, str, str, str]]:
+def _select_worker_dispatches(
+    conn: sqlite3.Connection,
+    dispatch_ids: list[str] | None = None,
+) -> dict[str, tuple[str, str, str, str, str, str]]:
+    if dispatch_ids is not None and not dispatch_ids:
+        return {}
     cols = table_columns(conn, "worker_dispatches")
     if "dispatch_id" not in cols:
         return {}
@@ -156,8 +173,14 @@ def _select_worker_dispatches(conn: sqlite3.Connection) -> dict[str, tuple[str, 
         ))
     else:
         exprs.extend(("NULL", "NULL", "NULL"))
+    where_sql = ""
+    params: list[Any] = []
+    if dispatch_ids is not None:
+        ph = ",".join("?" for _ in dispatch_ids)
+        where_sql = f" WHERE dispatch_id IN ({ph})"
+        params = dispatch_ids
     try:
-        rows = conn.execute(f"SELECT {', '.join(exprs)} FROM worker_dispatches").fetchall()
+        rows = conn.execute(f"SELECT {', '.join(exprs)} FROM worker_dispatches{where_sql}", params).fetchall()
     except sqlite3.Error:
         return {}
     out: dict[str, tuple[str, str, str, str, str, str]] = {}
@@ -177,19 +200,51 @@ def _s(val: Any) -> str:
     return str(val or "").strip()
 
 
-def _load_orchestration_db(db_path: Path) -> OrcaOrchestrationSnapshot:
+def _load_orchestration_db(db_path: Path, *, now_utc: datetime | None = None) -> OrcaOrchestrationSnapshot:
     conn = open_sqlite_readonly(db_path)
     if conn is None:
         return OrcaOrchestrationSnapshot()
+    ref_now = now_utc.astimezone(UTC) if (now_utc is not None and now_utc.tzinfo) else (
+        now_utc.replace(tzinfo=UTC) if now_utc is not None else datetime.now(UTC)
+    )
+    cutoff_dt = ref_now - timedelta(seconds=_RECENT_WINDOW_SECONDS)
+    cutoff_ms = int(cutoff_dt.timestamp() * 1000.0)
+    cutoff_sec = int(cutoff_dt.timestamp())
+    cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    cutoff_space = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")
     try:
-        wd_by_id = _select_worker_dispatches(conn)
-        presence_by_id = {
-            _s(d): _s(p) for d, p in _select(conn, "worker_presence", {"dispatch_id", "presence"}, ("dispatch_id", "presence")) if d
-        }
         dc_cols = ("id", "run_id", "task_id", "assignee_orca_session_id", "creator_orca_session_id",
                    "creator_dispatch_id", "status", "depth", "dispatched_at", "completed_at", "last_heartbeat_at")
+        dc_tbl_cols = table_columns(conn, "dispatch_contexts")
+        if "completed_at" in dc_tbl_cols:
+            dc_where = (
+                " WHERE assignee_orca_session_id IS NOT NULL AND ("
+                "completed_at IS NULL OR completed_at = '' "
+                "OR (typeof(completed_at) = 'text' AND completed_at >= ?) "
+                "OR (typeof(completed_at) IN ('integer', 'real') AND "
+                "((completed_at > 1e12 AND completed_at >= ?) OR (completed_at <= 1e12 AND completed_at >= ?)))"
+                ")"
+            )
+            dc_params: tuple[Any, ...] = (cutoff_iso, cutoff_ms, cutoff_sec)
+        else:
+            dc_where, dc_params = "", ()
+        dc_rows = _select(
+            conn, "dispatch_contexts", {"id", "assignee_orca_session_id"}, dc_cols,
+            where_sql=dc_where, params=dc_params,
+        )
+        matched_dids = [did for r in dc_rows if (did := _s(r[0])) and strip_orca_session_prefix(r[3])]
+        wd_by_id = _select_worker_dispatches(conn, matched_dids)
+        if matched_dids:
+            ph = ",".join("?" for _ in matched_dids)
+            pr_rows = _select(
+                conn, "worker_presence", {"dispatch_id", "presence"}, ("dispatch_id", "presence"),
+                where_sql=f" WHERE dispatch_id IN ({ph})", params=matched_dids,
+            )
+        else:
+            pr_rows = []
+        presence_by_id = {_s(d): _s(p) for d, p in pr_rows if d}
         dispatches: list[OrcaDispatchRecord] = []
-        for r in _select(conn, "dispatch_contexts", {"id", "assignee_orca_session_id"}, dc_cols):
+        for r in dc_rows:
             did, assignee = _s(r[0]), strip_orca_session_prefix(r[3])
             if not did or not assignee:
                 continue
@@ -206,12 +261,23 @@ def _load_orchestration_db(db_path: Path) -> OrcaOrchestrationSnapshot:
             if (src := strip_orca_session_prefix(r[0])) and (tgt := strip_orca_session_prefix(r[1]))
         ]
         br_cols = ("message_id", "root_key", "from_bot_id", "to_bot_id", "purpose", "depth", "created_at", "taken_by", "awaiting")
+        br_tbl_cols = table_columns(conn, "bot_requests")
+        if {"awaiting", "created_at"}.issubset(br_tbl_cols):
+            br_where = (
+                " WHERE (awaiting IS NOT NULL AND awaiting NOT IN (0, '', '0', 'false')) "
+                "OR (typeof(created_at) = 'text' AND created_at >= ?) "
+                "OR (typeof(created_at) IN ('integer', 'real') AND "
+                "((created_at > 1e12 AND created_at >= ?) OR (created_at <= 1e12 AND created_at >= ?)))"
+            )
+            br_params: tuple[Any, ...] = (cutoff_space, cutoff_ms, cutoff_sec)
+        else:
+            br_where, br_params = "", ()
         bot_requests = [
             OrcaBotRequestMeta(
                 mid, _s(r[1]), _s(r[2]), _s(r[3]), sanitize_label(r[4], max_length=28),
                 int(r[5]) if isinstance(r[5], (int, float)) else 0, timestamp_ms_from_raw(r[6]), _s(r[7]), _s(r[8]),
             )
-            for r in _select(conn, "bot_requests", {"message_id"}, br_cols)
+            for r in _select(conn, "bot_requests", {"message_id"}, br_cols, where_sql=br_where, params=br_params)
             if (mid := _s(r[0]))
         ]
     finally:
@@ -232,18 +298,31 @@ def _load_orchestration_db(db_path: Path) -> OrcaOrchestrationSnapshot:
 class OrcaOrchestrationCache:
     """Thread-safe dual-file (db + wal) cached reader for Orca ``orchestration.db``."""
 
-    def __init__(self, *, user_data_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        user_data_dir: Path | None = None,
+        min_refresh_cooldown_seconds: float = 1.5,
+    ) -> None:
         self._user_data_dir = user_data_dir
+        self._min_refresh_cooldown_seconds = float(min_refresh_cooldown_seconds)
         self._lock = threading.RLock()
         self._cached_key: tuple[str, int, int, int, int] | None = None
+        self._last_loaded_mono: float = -1e9
         self._cached_snapshot = OrcaOrchestrationSnapshot()
 
     def clear(self) -> None:
         with self._lock:
             self._cached_key = None
+            self._last_loaded_mono = -1e9
             self._cached_snapshot = OrcaOrchestrationSnapshot()
 
-    def snapshot(self) -> OrcaOrchestrationSnapshot:
+    def snapshot(
+        self,
+        *,
+        now_utc: datetime | None = None,
+        now_mono: float | None = None,
+    ) -> OrcaOrchestrationSnapshot:
         base = self._user_data_dir if self._user_data_dir is not None else default_orca_user_data_dir()
         if base is None:
             self.clear()
@@ -252,11 +331,19 @@ class OrcaOrchestrationCache:
         if key[1] == 0 and key[2] == 0:
             self.clear()
             return OrcaOrchestrationSnapshot()
+        mono = time.monotonic() if now_mono is None else now_mono
         with self._lock:
             if self._cached_key == key:
                 return self._cached_snapshot
-        loaded = _load_orchestration_db(base / "orchestration.db")
+            if (
+                self._cached_key is not None
+                and self._min_refresh_cooldown_seconds > 0.0
+                and 0.0 <= (mono - self._last_loaded_mono) < self._min_refresh_cooldown_seconds
+            ):
+                return self._cached_snapshot
+        loaded = _load_orchestration_db(base / "orchestration.db", now_utc=now_utc)
         with self._lock:
             self._cached_key = key
+            self._last_loaded_mono = mono
             self._cached_snapshot = loaded
         return loaded

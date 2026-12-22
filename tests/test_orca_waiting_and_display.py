@@ -313,7 +313,7 @@ def test_orca_orchestration_readonly_sanitized_and_wal_cache(tmp_path: Path) -> 
         )],
     )
 
-    cache = OrcaOrchestrationCache(user_data_dir=orca_dir)
+    cache = OrcaOrchestrationCache(user_data_dir=orca_dir, min_refresh_cooldown_seconds=0.0)
     snap = cache.snapshot()
     rec = snap.parent_for_session("worker-sess-1")
     assert rec is not None
