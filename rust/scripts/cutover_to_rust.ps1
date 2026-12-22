@@ -268,13 +268,21 @@ $isPortableData = [bool]$portableRel
 $stamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff")
 $backupDir = Join-Path $DataDir ".pre-rust-backup-$stamp"
 
-# Step 2: Timestamped backup of DataDir (excluding prior .pre-rust-backup-* folders).
-New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-Copy-DirectoryExcludingBackups -Source $DataDir -Dest $backupDir
+# Step 2: Gracefully stop active TokenPlanMonitor.exe FIRST so .jsonl files are quiescent.
+Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 2000
+$stopWaitUntil = [DateTime]::UtcNow.AddMilliseconds(500)
+while (([DateTime]::UtcNow -lt $stopWaitUntil) -and (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)) {
+    Start-Sleep -Milliseconds 50
+}
 
-# Step 3: Run --migrate-only BEFORE stopping the active process.
+# Steps 3-4: Consistent backup snapshot + --migrate-only while active process is stopped.
+# On any pre-swap failure, immediately relaunch the original executable (unless -NoLaunch).
+$migJson = $null
 $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
 try {
+    New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+    Copy-DirectoryExcludingBackups -Source $DataDir -Dest $backupDir
+
     $env:TOKEN_PLAN_MONITOR_DATA_DIR = $DataDir
     $migOut = (& $StagedExe --migrate-only 2>&1) -join "`n"
     $migExit = $LASTEXITCODE
@@ -286,6 +294,19 @@ try {
         throw "--migrate-only reported unsafe state: $migOut"
     }
 }
+catch {
+    $preSwapErr = $_.Exception.Message
+    if ((-not $NoLaunch) -and (Test-Path -LiteralPath $activeExe -PathType Leaf)) {
+        try {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $DataDir
+            $null = Start-Process -FilePath $activeExe -WorkingDirectory $activeDir
+        }
+        catch {
+            Write-Warning "Failed to relaunch original executable after pre-swap error: $($_.Exception.Message)"
+        }
+    }
+    throw "Pre-swap backup/migration failed (original app relaunch attempted): $preSwapErr"
+}
 finally {
     if ($null -eq $prevDataEnv) {
         Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
@@ -294,9 +315,6 @@ finally {
         $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv
     }
 }
-
-# Step 4: Gracefully stop active TokenPlanMonitor.exe matching EXACT path.
-Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 1500
 
 # Step 5: Cold-backup active Python dir as TokenPlanMonitor-py-0.4.0, stage TokenPlanMonitor-rs, atomic swap.
 if (Test-Path -LiteralPath $rsStageDir) {
@@ -357,7 +375,7 @@ catch {
     throw
 }
 
-# Step 6: Launch and verify health for up to 5s; auto-rollback on failure.
+# Step 6: Launch and verify steady-state health (>= 3.0s settle, 8.0s deadline); auto-rollback on failure.
 $privateWsMb = 0.0
 $gdiCount = 0
 $gpuDlls = @()
@@ -370,42 +388,52 @@ if (-not $NoLaunch) {
         $proc = Start-Process -FilePath $activeExe -WorkingDirectory $activeDir -PassThru
         $launchedPid = $proc.Id
 
-        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        $startUtc = [DateTime]::UtcNow
+        $settleUntil = $startUtc.AddSeconds(3.0)
+        $deadline = $startUtc.AddSeconds(8.0)
+        $gpuPatterns = @("^d3d11\.dll$", "^d3d12\.dll$", "^d2d1\.dll$", "^dcomp\.dll$", "^dxgi\.dll$", "^opengl32\.dll$", "^vulkan-1\.dll$", "^nvwgf2umx\.dll$", "^d3d10warp\.dll$", "^nvapi")
+        $healthPassed = $false
+        $lastFailReason = ""
+        $totalWsMb = 0.0
+
         while ([DateTime]::UtcNow -lt $deadline) {
             Start-Sleep -Milliseconds 250
             $proc.Refresh()
             if ($proc.HasExited) {
                 throw "Rust process exited prematurely with code $($proc.ExitCode)"
             }
-            if ([DateTime]::UtcNow -ge $deadline.AddSeconds(-3.5)) {
-                # Give app ~1.5s to settle before inspecting telemetry.
+            if ([DateTime]::UtcNow -lt $settleUntil) {
+                continue
+            }
+
+            $probe = Get-Win32Probe -ProcessId $proc.Id
+            $privateWsMb = $probe.PrivateWsMb
+            $totalWsMb = $probe.TotalWsMb
+            $gdiCount = $probe.GdiObjects
+
+            $gpuDlls = @()
+            foreach ($mod in $proc.Modules) {
+                foreach ($pat in $gpuPatterns) {
+                    if ($mod.ModuleName -imatch $pat) {
+                        $gpuDlls += $mod.ModuleName
+                    }
+                }
+            }
+            if ($gpuDlls.Count -gt 0) {
+                throw "Health check failed: GPU DLLs loaded: $($gpuDlls -join ', ')"
+            }
+            if ($privateWsMb -le 15.0 -and $gdiCount -lt 30) {
+                $healthPassed = $true
                 break
             }
+            $lastFailReason = "Private WS ${privateWsMb} MB (Total WS ${totalWsMb} MB), GDI objects $gdiCount"
         }
         $proc.Refresh()
         if ($proc.HasExited) {
             throw "Rust process exited during health check (code $($proc.ExitCode))"
         }
-        $probe = Get-Win32Probe -ProcessId $proc.Id
-        $privateWsMb = $probe.PrivateWsMb
-        $gdiCount = $probe.GdiObjects
-
-        $gpuPatterns = @("^d3d11\.dll$", "^d3d12\.dll$", "^d2d1\.dll$", "^dcomp\.dll$", "^dxgi\.dll$", "^opengl32\.dll$", "^vulkan-1\.dll$", "^nvwgf2umx\.dll$", "^d3d10warp\.dll$", "^nvapi")
-        foreach ($mod in $proc.Modules) {
-            foreach ($pat in $gpuPatterns) {
-                if ($mod.ModuleName -imatch $pat) {
-                    $gpuDlls += $mod.ModuleName
-                }
-            }
-        }
-        if ($privateWsMb -gt 15.0) {
-            throw "Health check failed: Private WS ${privateWsMb} MB > 15 MB (Total WS $($probe.TotalWsMb) MB)"
-        }
-        if ($gdiCount -ge 30) {
-            throw "Health check failed: GDI objects $gdiCount >= 30"
-        }
-        if ($gpuDlls.Count -gt 0) {
-            throw "Health check failed: GPU DLLs loaded: $($gpuDlls -join ', ')"
+        if (-not $healthPassed) {
+            throw "Health check failed after 8.0s steady-state window: $lastFailReason"
         }
     }
     catch {

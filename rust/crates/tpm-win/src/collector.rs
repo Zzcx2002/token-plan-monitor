@@ -18,7 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use chrono::Utc;
-use tpm_core::ledger::MeteredLedger;
+use tpm_core::ledger::{compute_events_dir_fingerprint, MeteredLedger};
 use tpm_core::metered::proxy::server::{MeteredLocalProxy, ProxyOptions};
 use tpm_core::schema::agents::AgentsFile;
 use tpm_core::schema::config::ConfigFile;
@@ -32,7 +32,10 @@ use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 use crate::alerts::{AlertEvaluator, AlertNotification};
 use crate::collector_agents::collect_agent_views;
 use crate::collector_live::{load_plan_history, poll_plan_account};
-use crate::collector_metered::{fetch_metered_balances, load_metered_aggregates};
+use crate::collector_metered::{
+    fetch_metered_balances, load_metered_aggregates_cached, MeteredAggCache,
+};
+use crate::collector_readers::LocalLogReaderState;
 use crate::state::SharedStateHandle;
 use crate::state_load::load_live_view_state;
 use crate::state_m3::M3ViewData;
@@ -143,6 +146,22 @@ impl LazyProxyHandle {
     }
 }
 
+struct CycleState {
+    reader_state: LocalLogReaderState,
+    last_jsonl_fp: Option<String>,
+    agg_cache: MeteredAggCache,
+}
+
+impl CycleState {
+    fn new(data_dir: &Path) -> Self {
+        Self {
+            reader_state: LocalLogReaderState::new(data_dir),
+            last_jsonl_fp: None,
+            agg_cache: MeteredAggCache::new(),
+        }
+    }
+}
+
 fn collector_loop(
     data_dir: PathBuf,
     wake_hwnd_key: usize,
@@ -156,6 +175,7 @@ fn collector_loop(
     let mut watcher = WinDirWatcher::watch(&data_dir, false, Duration::from_millis(250)).ok();
     let mut proxy_handle: Option<LazyProxyHandle> = None;
     let mut last_proxy_error: Option<String> = None;
+    let mut cycle_state = CycleState::new(&data_dir);
 
     run_one_cycle(
         &data_dir,
@@ -167,6 +187,7 @@ fn collector_loop(
         &mut watcher,
         &mut proxy_handle,
         &mut last_proxy_error,
+        &mut cycle_state,
         system_is_dark,
         true,
     );
@@ -175,7 +196,10 @@ fn collector_loop(
     loop {
         match rx.recv_timeout(poll_interval) {
             Ok(CollectorCmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(CollectorCmd::RefreshNow) => {
+            Ok(CollectorCmd::RefreshNow) | Err(RecvTimeoutError::Timeout) => {
+                if let Some(w) = watcher.as_mut() {
+                    let _ = w.poll_dirty();
+                }
                 run_one_cycle(
                     &data_dir,
                     wake_hwnd_key,
@@ -186,25 +210,7 @@ fn collector_loop(
                     &mut watcher,
                     &mut proxy_handle,
                     &mut last_proxy_error,
-                    system_is_dark,
-                    true,
-                );
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                let _dirty = watcher
-                    .as_mut()
-                    .and_then(|w| w.poll_dirty().ok())
-                    .unwrap_or(false);
-                run_one_cycle(
-                    &data_dir,
-                    wake_hwnd_key,
-                    &mailbox,
-                    &alerts,
-                    &mut evaluator,
-                    &mut spi,
-                    &mut watcher,
-                    &mut proxy_handle,
-                    &mut last_proxy_error,
+                    &mut cycle_state,
                     system_is_dark,
                     true,
                 );
@@ -228,6 +234,7 @@ fn run_one_cycle(
     watcher: &mut Option<WinDirWatcher>,
     proxy_handle: &mut Option<LazyProxyHandle>,
     last_proxy_error: &mut Option<String>,
+    cycle_state: &mut CycleState,
     system_is_dark: bool,
     allow_live_credentials: bool,
 ) {
@@ -251,12 +258,34 @@ fn run_one_cycle(
     // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
     reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
 
-    // 2. Open/migrate `ledger.sqlite3` honoring `jsonl_dual_write_compat` (never deletes JSONL
-    //    and never overwrites an explicit `0` opt-out; new DBs default to `1` via INSERT OR IGNORE).
+    // 2. Open/migrate `ledger.sqlite3` (skip full JSONL rescan when dir fingerprint matches)
+    //    and incrementally poll all 7 passive local agent token-log readers.
     if let Ok(mut ledger) = MeteredLedger::open_in_data_dir(data_dir) {
         let events_dir = data_dir.join("metered").join("events");
         if events_dir.is_dir() {
-            let _ = ledger.migrate_jsonl_dir(&events_dir);
+            let cur_fp = compute_events_dir_fingerprint(&events_dir).ok();
+            let unchanged = cur_fp.is_some()
+                && (cur_fp == cycle_state.last_jsonl_fp
+                    || cur_fp == ledger.imported_jsonl_fingerprint().ok().flatten());
+            if unchanged || ledger.migrate_jsonl_dir(&events_dir).is_ok() {
+                cycle_state.last_jsonl_fp = cur_fp;
+            }
+        }
+        if allow_live_credentials {
+            let proxy_ports: Vec<u16> = proxy_handle
+                .as_ref()
+                .map(|h| vec![h.port])
+                .unwrap_or_default();
+            let out = cycle_state.reader_state.poll_and_persist(
+                data_dir,
+                &metered_prefs.log_reader,
+                &mut ledger,
+                &proxy_ports,
+                now,
+            );
+            if let Some(fp) = out.new_events_fingerprint {
+                cycle_state.last_jsonl_fp = Some(fp);
+            }
         }
         let _dual_write = ledger.jsonl_dual_write_compat().unwrap_or(true);
     }
@@ -312,7 +341,13 @@ fn run_one_cycle(
     } else {
         std::collections::HashMap::new()
     };
-    if let Some(agg) = load_metered_aggregates(data_dir, &metered_prefs, &metered_balances, now) {
+    if let Some(agg) = load_metered_aggregates_cached(
+        data_dir,
+        &metered_prefs,
+        &metered_balances,
+        now,
+        &mut cycle_state.agg_cache,
+    ) {
         base.metered = agg.summary;
         m3.metered_models = agg.models;
         m3.token_stats = agg.token_stats;
@@ -487,6 +522,7 @@ mod tests {
             let mut watcher = None;
             let mut ph = None;
             let mut err = None;
+            let mut cs = CycleState::new(&dir);
             run_one_cycle(
                 &dir,
                 0,
@@ -497,6 +533,7 @@ mod tests {
                 &mut watcher,
                 &mut ph,
                 &mut err,
+                &mut cs,
                 true,
                 false,
             );
@@ -529,6 +566,7 @@ mod tests {
         let mut watcher = None;
         let mut ph = None;
         let mut err = None;
+        let mut cs = CycleState::new(&dir);
         run_one_cycle(
             &dir,
             0,
@@ -539,6 +577,7 @@ mod tests {
             &mut watcher,
             &mut ph,
             &mut err,
+            &mut cs,
             true,
             false,
         );

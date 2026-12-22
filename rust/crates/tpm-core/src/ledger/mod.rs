@@ -3,6 +3,8 @@
 mod ddl;
 pub mod dual_write;
 
+pub use dual_write::compute_events_dir_fingerprint;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -64,6 +66,21 @@ impl MeteredLedger {
         Self::configure_and_init(conn)
     }
 
+    /// Open an existing SQLite ledger strictly read-only with bounded page cache (<= 1 MB).
+    pub fn open_readonly(db_path: &Path) -> CoreResult<Self> {
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.execute_batch(
+            "PRAGMA query_only = ON;
+             PRAGMA busy_timeout = 3000;
+             PRAGMA cache_size = -1024;
+             PRAGMA mmap_size = 0;",
+        )?;
+        Ok(Self { conn })
+    }
+
     /// Open an in-memory ledger (for fast unit tests).
     pub fn open_in_memory() -> CoreResult<Self> {
         let conn = Connection::open_in_memory()?;
@@ -76,7 +93,7 @@ impl MeteredLedger {
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 3000;
-             PRAGMA cache_size = -2048;
+             PRAGMA cache_size = -1024;
              PRAGMA mmap_size = 0;",
         )?;
         conn.execute_batch(SCHEMA_SQL)?;
@@ -104,19 +121,31 @@ impl MeteredLedger {
         }
     }
 
+    pub fn set_meta(&self, key: &str, value: &str) -> CoreResult<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO schema_meta (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, &now],
+        )?;
+        Ok(())
+    }
+
+    pub fn imported_jsonl_fingerprint(&self) -> CoreResult<Option<String>> {
+        self.get_meta("imported_jsonl_fingerprint")
+    }
+
+    pub fn set_imported_jsonl_fingerprint(&self, fingerprint: &str) -> CoreResult<()> {
+        self.set_meta("imported_jsonl_fingerprint", fingerprint)
+    }
+
     pub fn jsonl_dual_write_compat(&self) -> CoreResult<bool> {
         Ok(self.get_meta("jsonl_dual_write_compat")?.as_deref() != Some("0"))
     }
 
     pub fn set_jsonl_dual_write_compat(&self, enabled: bool) -> CoreResult<()> {
-        let now = Utc::now().to_rfc3339();
         let val = if enabled { "1" } else { "0" };
-        self.conn.execute(
-            "INSERT INTO schema_meta (key, value, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            params!["jsonl_dual_write_compat", val, &now],
-        )?;
-        Ok(())
+        self.set_meta("jsonl_dual_write_compat", val)
     }
 
     /// Query exact `(distinct_count, sum_total_tokens, per_currency_cost_decimal)` from SQLite.
@@ -132,6 +161,7 @@ impl MeteredLedger {
     /// or deletes any source `.jsonl` file.
     pub fn migrate_jsonl_dir(&mut self, events_dir: &Path) -> CoreResult<MigrationReport> {
         let started = Instant::now();
+        let fingerprint = compute_events_dir_fingerprint(events_dir)?;
         let mut files: Vec<PathBuf> = Vec::new();
         if events_dir.is_dir() {
             for entry in fs::read_dir(events_dir)? {
@@ -268,6 +298,11 @@ impl MeteredLedger {
             "INSERT INTO schema_meta (key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params!["imported_jsonl_watermark", watermark, &now],
+        )?;
+        tx.execute(
+            "INSERT INTO schema_meta (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params!["imported_jsonl_fingerprint", fingerprint, &now],
         )?;
 
         tx.commit()?;

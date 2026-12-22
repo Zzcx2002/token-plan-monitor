@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, TransactionBehavior};
@@ -45,6 +46,49 @@ pub fn sha256_file(path: &Path) -> CoreResult<String> {
             break;
         }
         hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+/// Deterministic fingerprint of `events_dir/*.jsonl` computed from sorted
+/// `(filename, byte_len, mtime_ms)` tuples. Zero file content reads.
+pub fn compute_events_dir_fingerprint(events_dir: &Path) -> CoreResult<String> {
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    if events_dir.is_dir() {
+        for entry in fs::read_dir(events_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let meta = match fs::metadata(&path) {
+                Ok(m) if m.is_file() => m,
+                _ => continue,
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis());
+            entries.push((name, meta.len(), mtime_ms));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = Sha256::new();
+    for (name, len, mtime_ms) in entries {
+        hasher.update(name.as_bytes());
+        hasher.update(b"\t");
+        hasher.update(len.to_string().as_bytes());
+        hasher.update(b"\t");
+        hasher.update(mtime_ms.to_string().as_bytes());
+        hasher.update(b"\n");
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
@@ -261,6 +305,8 @@ pub fn upsert_events_dual_write(
         let normalized_events: Vec<MeteredLedgerEvent> =
             normalized.into_iter().map(|r| r.event).collect();
         append_events_jsonl(events_dir, &normalized_events)?;
+        let fp = compute_events_dir_fingerprint(events_dir)?;
+        ledger.set_imported_jsonl_fingerprint(&fp)?;
     }
     Ok(events.len())
 }

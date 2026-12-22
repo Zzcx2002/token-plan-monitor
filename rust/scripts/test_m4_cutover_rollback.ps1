@@ -36,16 +36,50 @@ function Stop-SandboxExact([string]$ExePath) {
 }
 
 $prodPidBefore = Get-Process -Id 40324 -ErrorAction SilentlyContinue
+$emptyHome = Join-Path $sandboxRoot "empty_home"
+$isoEnvNames = @(
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_BRAIN_DIR", "OPENCLAW_HOME",
+    "XDG_DATA_HOME", "MIMOCODE_DATA_DIR", "OPENCODE_DATA_DIR", "HERMES_HOME",
+    "ORCA_USER_DATA_DIR"
+)
+$savedEnv = @{}
+foreach ($k in $isoEnvNames) {
+    $savedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, "Process")
+}
 try {
     New-Item -ItemType Directory -Path $activeDir -Force | Out-Null
     New-Item -ItemType Directory -Path $eventsDir -Force | Out-Null
     New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $emptyHome -Force | Out-Null
+    # Isolate sandbox from host user agent logs (preventing real logs from entering %TEMP%).
+    foreach ($k in $isoEnvNames) {
+        [System.Environment]::SetEnvironmentVariable($k, (Join-Path $emptyHome $k), "Process")
+    }
 
-    # Seed sandbox Python v0.4.0 stub executable (native compiled tiny console/winexe via Add-Type).
+    # Seed sandbox Python v0.4.0 stub executable that optionally appends valid JSONL lines
+    # continuously every 40ms until terminated (proves stop-before-migrate race immunity).
     Add-Type -OutputAssembly $activeExe -OutputType WindowsApplication -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
 using System.Threading;
 public static class StubProgram {
-    public static void Main() {
+    public static void Main(string[] args) {
+        if (args.Length >= 1 && !string.IsNullOrEmpty(args[0])) {
+            string path = args[0];
+            int seq = 0;
+            using (var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) {
+                while (true) {
+                    seq++;
+                    string ts = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+                    string line = "{\"v\":1,\"id\":\"ev-live-" + seq + "\",\"t\":\"" + ts + "\",\"account_id\":\"ds_sb\",\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"cache_read_tokens\":0,\"cache_write_tokens\":0,\"reasoning_tokens\":0,\"requests\":1},\"estimated_cost\":\"0.000100\",\"cache_saved_cost\":null,\"currency\":\"CNY\",\"source\":\"local_log\"}\n";
+                    byte[] bytes = Encoding.UTF8.GetBytes(line);
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush();
+                    Thread.Sleep(40);
+                }
+            }
+        }
         Thread.Sleep(60000);
     }
 }
@@ -256,6 +290,37 @@ public static class StubProgram {
     }
     Stop-SandboxExact -ExePath $pActiveExe
 
+    # 5b. Continuous JSONL-append race scenario: stub writes events every 40ms until stopped.
+    $rRoot = Join-Path $sandboxRoot "race\dist"
+    $rActiveDir = Join-Path $rRoot "TokenPlanMonitor"
+    $rActiveExe = Join-Path $rActiveDir "TokenPlanMonitor.exe"
+    $rDataDir = Join-Path $rRoot "data"
+    $rEventsDir = Join-Path $rDataDir "metered\events"
+    New-Item -ItemType Directory -Path $rActiveDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $rEventsDir -Force | Out-Null
+    Copy-Item -LiteralPath $activeExe -Destination $rActiveExe -Force
+    '{"schema_version":1,"settings":{"accounts":[],"alert":{"threshold_percent":10}}}' |
+        Set-Content -LiteralPath (Join-Path $rDataDir "config.json") -Encoding UTF8
+    $rJsonl = Join-Path $rEventsDir "stub_race.2026-12.jsonl"
+    [System.IO.File]::WriteAllText($rJsonl, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+    $rProc = Start-Process -FilePath $rActiveExe -ArgumentList @($rJsonl) -WorkingDirectory $rActiveDir -PassThru
+    Start-Sleep -Milliseconds 300
+    if ($rProc.HasExited) {
+        throw "Race stub exited prematurely"
+    }
+    $rCut = (& $cutoverScript -InstallRoot $rRoot -DataDir $rDataDir -StagedExe $stagedExe -SkipVault | Out-String) | ConvertFrom-Json
+    if (-not $rCut.ok -or -not $rCut.jsonl_intact) {
+        throw "Continuous JSONL-append cutover failed"
+    }
+    $rNonEmptyLines = @([System.IO.File]::ReadAllLines($rJsonl) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ([int64]$rCut.migrated_events -ne [int64]$rNonEmptyLines.Count) {
+        throw "Tail gap detected! migrated_events=$($rCut.migrated_events) vs jsonl_lines=$($rNonEmptyLines.Count)"
+    }
+    if ($rNonEmptyLines.Count -le 2) {
+        throw "Race stub did not append any live events before cutover"
+    }
+    Stop-SandboxExact -ExePath $rActiveExe
+
     # Verify production PID 40324 is untouched.
     $prodPidAfter = Get-Process -Id 40324 -ErrorAction SilentlyContinue
     $prodUntouched = ($null -eq $prodPidBefore) -or ($null -ne $prodPidAfter -and $prodPidAfter.StartTime -eq $prodPidBefore.StartTime)
@@ -282,10 +347,16 @@ public static class StubProgram {
         stale_pydata_parked_ok   = $true
         stage_guard_blocked_ok   = $guardBlocked
         portable_rb_elapsed_ms   = $pRb1.elapsed_ms
+        live_append_race_ok      = $true
+        live_append_migrated     = [int64]$rCut.migrated_events
+        live_append_jsonl_lines  = [int64]$rNonEmptyLines.Count
         prod_pid_40324_ok        = $prodUntouched
     } | ConvertTo-Json -Depth 5
 }
 finally {
+    foreach ($k in $isoEnvNames) {
+        [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process")
+    }
     Stop-SandboxExact -ExePath $activeExe
     Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "portable\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
     Start-Sleep -Milliseconds 150

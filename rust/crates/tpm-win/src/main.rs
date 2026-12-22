@@ -26,6 +26,12 @@ mod collector_live_tests;
 #[cfg(windows)]
 mod collector_metered;
 #[cfg(windows)]
+mod collector_metered_balance;
+#[cfg(windows)]
+mod collector_readers;
+#[cfg(all(test, windows))]
+mod collector_streaming_tests;
+#[cfg(windows)]
 mod main_window;
 #[cfg(windows)]
 mod render;

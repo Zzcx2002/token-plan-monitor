@@ -10,7 +10,91 @@ use rust_decimal::Decimal;
 use tpm_core::schema::metered::{MeteredAccountConfig, MeteredPreferences};
 
 use crate::alerts::AlertEvaluator;
-use crate::collector_metered::{aggregate_ledger_rows, compute_pure_output, RawLedgerRow};
+use crate::collector_live::{
+    load_cached_snapshot, load_plan_history, nested_history_path, nested_snapshot_path,
+    persist_snapshot_and_history, quota_account_hash,
+};
+use crate::collector_metered::{
+    compute_pure_output, ingest_into_rollup, materialize_agg, CompactRollup, MeteredLedgerAgg,
+    TzContext,
+};
+use crate::state_m3::TokenDims;
+use std::collections::HashMap;
+use tpm_core::providers::models::{Credentials, QuotaWindow, UsageSnapshot};
+use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
+
+#[derive(Debug, Clone)]
+struct RawLedgerRow {
+    model: String,
+    account_id: String,
+    provider: String,
+    source: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    reasoning_tokens: u64,
+    reasoning_included_in_output: Option<bool>,
+    requests: u64,
+    ts_epoch_ms: i64,
+    estimated_cost: Decimal,
+}
+
+fn aggregate_ledger_rows(
+    rows: &[RawLedgerRow],
+    prefs: &MeteredPreferences,
+    now: chrono::DateTime<Utc>,
+    local_tz_offset_sec: i32,
+) -> MeteredLedgerAgg {
+    let now_ms = now.timestamp_millis();
+    let mut tz_ctx = TzContext::new(prefs, now, local_tz_offset_sec);
+    let mut rollup = CompactRollup::default();
+    let mut spend_10m: HashMap<String, Decimal> = HashMap::new();
+    for r in rows {
+        let pure_output = compute_pure_output(
+            r.output_tokens,
+            r.reasoning_tokens,
+            r.reasoning_included_in_output,
+        );
+        let d = TokenDims {
+            input: r.input_tokens,
+            cache_read: r.cache_read_tokens,
+            cache_write: r.cache_write_tokens,
+            pure_output,
+            reasoning: r.reasoning_tokens,
+        };
+        let (ev_day, today_ymd, now_ym) =
+            tz_ctx.classify(&r.account_id, &r.provider, r.ts_epoch_ms);
+        ingest_into_rollup(
+            &mut rollup,
+            r.model.clone(),
+            r.account_id.clone(),
+            r.provider.clone(),
+            r.source.clone(),
+            d,
+            r.requests,
+            r.ts_epoch_ms,
+            r.estimated_cost,
+            ev_day,
+            today_ymd,
+            now_ym,
+        );
+        let age_ms = now_ms.saturating_sub(r.ts_epoch_ms);
+        if (0..=600_000).contains(&age_ms) {
+            *spend_10m
+                .entry(r.account_id.clone())
+                .or_insert(Decimal::ZERO) += r.estimated_cost;
+        }
+    }
+    materialize_agg(
+        &rollup,
+        &spend_10m,
+        prefs,
+        &HashMap::new(),
+        now,
+        local_tz_offset_sec,
+    )
+}
 
 fn make_prefs(account_id: &str, provider: &str) -> MeteredPreferences {
     let mut p = MeteredPreferences::default();
@@ -162,4 +246,122 @@ fn budget_alerts_isolate_yesterday_and_last_month_in_billing_tz() {
     let fired = ev.evaluate_metered(&agg_now.budget_inputs, now);
     assert!(fired.iter().any(|a| a.dedup_key == "daily_budget_100:m1"));
     assert!(fired.iter().any(|a| a.dedup_key == "spend_spike:m1"));
+}
+
+#[test]
+fn snapshot_and_history_python_envelope_roundtrip_and_legacy_fallback(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        quota_account_hash("antigravity", None).as_deref(),
+        Some("beb63a329eeb")
+    );
+    assert_eq!(
+        quota_account_hash("codex", None).as_deref(),
+        Some("c0491bedd7b1")
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "tpm-fix4-snap-hist-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 23, 3, 0, 0)
+        .single()
+        .ok_or("invalid date")?;
+    let creds = Credentials::new("AK-FAKE-VOLC", "SK-FAKE-VOLC")?;
+    let hash = quota_account_hash("volcengine", Some(&creds)).ok_or("missing hash")?;
+    let acc = PlanAccountConfig {
+        account_id: "default_volcengine".to_string(),
+        provider: "volcengine".to_string(),
+        label: "Volc".to_string(),
+        enabled: true,
+        region: "cn-beijing".to_string(),
+        plan_scope: "all".to_string(),
+        extra: Default::default(),
+    };
+    let w_agent = QuotaWindow {
+        kind: "five_hour".to_string(),
+        used_percent: 32.5,
+        reset_at: Some(now + chrono::Duration::hours(2)),
+        quota: Some(100.0),
+        used: Some(32.5),
+        label: Some("5h".to_string()),
+    };
+    let snap_agent =
+        UsageSnapshot::new("agent_plan", Some("Agent".to_string()), now, vec![w_agent])?;
+    persist_snapshot_and_history(&dir, &acc, Some(&hash), &snap_agent);
+
+    let w_coding = QuotaWindow {
+        kind: "weekly".to_string(),
+        used_percent: 12.0,
+        reset_at: None,
+        quota: Some(100.0),
+        used: Some(12.0),
+        label: Some("7d".to_string()),
+    };
+    let snap_coding = UsageSnapshot::new(
+        "coding_plan",
+        Some("Coding".to_string()),
+        now,
+        vec![w_coding],
+    )?;
+    persist_snapshot_and_history(&dir, &acc, Some(&hash), &snap_coding);
+
+    let sp = nested_snapshot_path(&dir, "volcengine", "cn-beijing", &hash);
+    assert!(sp.is_file());
+    let env_val: serde_json::Value = serde_json::from_slice(&std::fs::read(&sp)?)?;
+    assert_eq!(env_val["schema_version"], 1);
+    assert_eq!(env_val["source"]["provider"], "volcengine");
+    assert_eq!(env_val["source"]["region"], "cn-beijing");
+    assert_eq!(env_val["source"]["account"], hash);
+    assert!(env_val["snapshot"]["windows"].is_array());
+    assert!(env_val["snapshots"]["agent_plan"].is_object());
+    assert!(env_val["snapshots"]["coding_plan"].is_object());
+
+    let hp = nested_history_path(&dir, "volcengine", "cn-beijing");
+    assert!(hp.is_file());
+    let h_text = std::fs::read_to_string(&hp)?;
+    let first_line: serde_json::Value =
+        serde_json::from_str(h_text.lines().next().ok_or("empty history")?)?;
+    assert_eq!(first_line["v"], 1);
+    assert_eq!(first_line["account"], hash);
+    assert!(first_line["windows"]["five_hour"].is_object());
+
+    let view = load_cached_snapshot(&dir, &acc, Some(&hash), "Volc", "volcengine", 10.0)
+        .ok_or("missing cached snapshot")?;
+    assert_eq!(view.windows.len(), 1);
+    let view_no_hash = load_cached_snapshot(&dir, &acc, None, "Volc", "volcengine", 10.0)
+        .ok_or("missing fallback snapshot")?;
+    assert_eq!(view_no_hash.windows.len(), 1);
+
+    let legacy_acc = PlanAccountConfig {
+        account_id: "legacy_flat".to_string(),
+        provider: "codex".to_string(),
+        label: "Legacy".to_string(),
+        enabled: true,
+        region: "local".to_string(),
+        plan_scope: "all".to_string(),
+        extra: Default::default(),
+    };
+    std::fs::write(
+        dir.join("snapshots").join("legacy_flat.json"),
+        r#"{"windows":[{"kind":"five_hour","used_percent":40.0,"label":"5h"}]}"#,
+    )?;
+    std::fs::write(
+        dir.join("history").join("legacy_flat.jsonl"),
+        r#"{"queried_at":"2026-12-23T04:00:00Z","windows":[{"kind":"five_hour","used_percent":40.0}]}"#,
+    )?;
+    let legacy_view = load_cached_snapshot(&dir, &legacy_acc, None, "Legacy", "openai", 10.0)
+        .ok_or("missing legacy snapshot")?;
+    assert_eq!(legacy_view.windows[0].used_percent, 40.0);
+
+    let mut cfg = ConfigFile::default();
+    cfg.settings.accounts = vec![acc, legacy_acc];
+    let hist = load_plan_history(&dir, &cfg);
+    let total_samples: usize = hist.cycles.iter().map(|c| c.samples.len()).sum();
+    assert_eq!(total_samples, 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }
