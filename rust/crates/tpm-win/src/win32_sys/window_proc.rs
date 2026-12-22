@@ -14,7 +14,17 @@ const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 
 pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_ACTIVATE: u32 = 0x0006;
+
+#[repr(C)]
+struct MinMaxInfo {
+    pt_reserved: (i32, i32),
+    pt_max_size: (i32, i32),
+    pt_max_position: (i32, i32),
+    pt_min_track_size: (i32, i32),
+    pt_max_track_size: (i32, i32),
+}
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_MOVE: u32 = 0x0003;
 pub const WM_CLOSE: u32 = 0x0010;
@@ -63,6 +73,22 @@ pub(crate) unsafe extern "system" fn wnd_proc(
     }
 
     match msg {
+        WM_GETMINMAXINFO if !state_ptr.is_null() && lparam != 0 => {
+            // SAFETY: `lparam` points to a mutable Win32 `MINMAXINFO` struct for this message.
+            unsafe {
+                let state = &*state_ptr;
+                if state.min_w_px > 0 || state.min_h_px > 0 {
+                    let mmi = &mut *(lparam as *mut MinMaxInfo);
+                    if state.min_w_px > 0 {
+                        mmi.pt_min_track_size.0 = state.min_w_px;
+                    }
+                    if state.min_h_px > 0 {
+                        mmi.pt_min_track_size.1 = state.min_h_px;
+                    }
+                    return 0;
+                }
+            }
+        }
         WM_ERASEBKGND if !state_ptr.is_null() => {
             if let Some(gdi) = gdi32() {
                 // SAFETY: Fills client rect with theme `surface` color to prevent white flash.

@@ -1,0 +1,442 @@
+#![forbid(unsafe_code)]
+
+//! Token Stats chart components (`ModelShareBar`, `FourSegmentTokenBar`,
+//! `LiveTokenSparkline`, `CacheHitRingBadge`) extracted to keep `tab_tokens.rs <= 500 LOC`.
+
+use tiny_skia::PixmapMut;
+use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
+
+use crate::main_window::controls::{
+    draw_segmented_bar, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
+};
+use crate::main_window::tab_tokens::TokensTabState;
+use crate::render::canvas::{
+    arc_path, draw_card, fill_circle, fill_rounded_rect, hex_color, rgb_color,
+};
+use crate::render::icons::stroke_line;
+use crate::state::ViewState;
+use crate::state_m3::{model_palette_slot, SparklineMode, TokenDims, TokenModelRow};
+use crate::win32_sys::dwrite::TextRole;
+
+pub(super) fn dim_palette(p: &SemanticPalette) -> [&'static str; 5] {
+    [
+        p.metered_official,
+        p.metered_cache,
+        p.metered_points,
+        p.metered_estimate,
+        p.metered_reasoning,
+    ]
+}
+
+pub(super) fn model_palette(p: &SemanticPalette) -> [&'static str; 5] {
+    [
+        p.metered_official,
+        p.metered_cache,
+        p.metered_reasoning,
+        p.metered_estimate,
+        p.metered_points,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_model_share_card(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    all_models: &[TokenModelRow],
+    sum: TokenDims,
+    ts: &TokensTabState,
+    origin_x: f32,
+    y: f32,
+    content_w: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let dim_cols = dim_palette(palette);
+    let mod_cols = model_palette(palette);
+    let share_card_h = 84.0_f32;
+    draw_card(
+        pm,
+        origin_x * scale,
+        y * scale,
+        content_w * scale,
+        share_card_h * scale,
+        12.0 * scale,
+        hex_color(palette.card, 255),
+        hex_color(palette.border, 255),
+    );
+    push_text(
+        texts,
+        "模型占比与 5 维构成",
+        origin_x + 12.0,
+        y + 8.0,
+        200.0,
+        16.0,
+        TextRole::BodyBold,
+        12.0,
+        palette.text,
+    );
+    let total_f = sum.total().max(1) as f32;
+    let bar_x = origin_x + 12.0;
+    let bar_w = content_w - 24.0;
+    fill_rounded_rect(
+        pm,
+        bar_x * scale,
+        (y + 29.0) * scale,
+        bar_w * scale,
+        10.0 * scale,
+        5.0 * scale,
+        hex_color(palette.trough, 255),
+    );
+    let mut sx = bar_x;
+    for m in all_models.iter().take(6) {
+        let frac = m.dims.total() as f32 / total_f;
+        let sw = (frac * bar_w).max(2.0).min((bar_x + bar_w - sx).max(0.0));
+        if sw <= 0.1 {
+            break;
+        }
+        let col = mod_cols[model_palette_slot(&m.model_key)];
+        fill_rounded_rect(
+            pm,
+            sx * scale,
+            (y + 29.0) * scale,
+            sw * scale,
+            10.0 * scale,
+            3.0 * scale,
+            hex_color(col, 255),
+        );
+        let next_filter = if ts.model_filter.as_deref() == Some(m.model_key.as_str()) {
+            None
+        } else {
+            Some(m.model_key.clone())
+        };
+        hits.push(HitRegion {
+            x: sx,
+            y: y + 27.0,
+            w: sw,
+            h: 14.0,
+            action: HitAction::SelectTokenModel(next_filter),
+            tooltip: Some(vec![
+                m.display_name.clone(),
+                format!(
+                    "{} Tokens ({:.1}%)",
+                    format_tokens_compact(m.dims.total()),
+                    frac * 100.0
+                ),
+            ]),
+        });
+        sx += sw;
+    }
+
+    let lcols = if content_w >= 420.0 { 3usize } else { 2usize };
+    let lcol_w = bar_w / lcols as f32;
+    for (i, m) in all_models.iter().take(6).enumerate() {
+        let lx = bar_x + (i % lcols) as f32 * lcol_w;
+        let ly = y + 44.0 + (i / lcols) as f32 * 14.0;
+        let col = mod_cols[model_palette_slot(&m.model_key)];
+        fill_circle(
+            pm,
+            (lx + 4.0) * scale,
+            (ly + 6.0) * scale,
+            3.5 * scale,
+            hex_color(col, 255),
+        );
+        push_text(
+            texts,
+            fit_dp(&m.display_name, lcol_w - 16.0, 10.5),
+            lx + 11.0,
+            ly,
+            lcol_w - 14.0,
+            14.0,
+            TextRole::Body,
+            10.5,
+            palette.text_secondary,
+        );
+        let next_filter = if ts.model_filter.as_deref() == Some(m.model_key.as_str()) {
+            None
+        } else {
+            Some(m.model_key.clone())
+        };
+        hits.push(HitRegion {
+            x: lx,
+            y: ly,
+            w: lcol_w - 4.0,
+            h: 14.0,
+            action: HitAction::SelectTokenModel(next_filter),
+            tooltip: None,
+        });
+    }
+    draw_four_segment_bar(
+        pm,
+        bar_x,
+        y + 72.0,
+        bar_w,
+        8.0,
+        sum,
+        scale,
+        &dim_cols,
+        palette,
+    );
+    share_card_h + 10.0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_sparkline_card(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    state: &ViewState,
+    ts: &TokensTabState,
+    origin_x: f32,
+    y: f32,
+    content_w: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let dim_cols = dim_palette(palette);
+    let mod_cols = model_palette(palette);
+    let spark_h = 136.0_f32;
+    draw_card(
+        pm,
+        origin_x * scale,
+        y * scale,
+        content_w * scale,
+        spark_h * scale,
+        12.0 * scale,
+        hex_color(palette.card, 255),
+        hex_color(palette.border, 255),
+    );
+    push_text(
+        texts,
+        "实时 Token 趋势",
+        origin_x + 12.0,
+        y + 8.0,
+        140.0,
+        16.0,
+        TextRole::BodyBold,
+        12.0,
+        palette.text,
+    );
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        origin_x + content_w - 126.0,
+        y + 5.0,
+        114.0,
+        22.0,
+        6.0,
+        scale,
+        &[
+            (
+                "按维度",
+                HitAction::ToggleSparklineMode(SparklineMode::Dimension),
+            ),
+            (
+                "按模型",
+                HitAction::ToggleSparklineMode(SparklineMode::Model),
+            ),
+        ],
+        if ts.sparkline_mode == SparklineMode::Dimension {
+            0
+        } else {
+            1
+        },
+        None,
+        palette,
+    );
+    if let Some(m3) = state.m3.as_ref() {
+        let plot_x = origin_x + 6.0;
+        let plot_y = y + 32.0;
+        let plot_w = content_w - 12.0;
+        let plot_h = 104.0 - 24.0;
+        let n = m3.token_stats.buckets.len().max(1);
+        let max_v = m3
+            .token_stats
+            .buckets
+            .iter()
+            .map(|b| b.dims.total())
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        let step = plot_w / n as f32;
+        let gap_b = if step <= 2.0 {
+            0.0
+        } else {
+            (step * 0.22).clamp(1.0, 4.0)
+        };
+        let bw = (step - gap_b).max(1.0);
+        for (i, b) in m3.token_stats.buckets.iter().enumerate() {
+            let bx = plot_x + i as f32 * step;
+            let mut cur_y = plot_y + plot_h;
+            match ts.sparkline_mode {
+                SparklineMode::Dimension => {
+                    let vals = [
+                        b.dims.input,
+                        b.dims.cache_read,
+                        b.dims.cache_write,
+                        b.dims.pure_output,
+                        b.dims.reasoning,
+                    ];
+                    for (di, v) in vals.into_iter().enumerate() {
+                        let sh = (v as f32 / max_v) * plot_h;
+                        if sh >= 0.5 {
+                            cur_y -= sh;
+                            fill_rounded_rect(
+                                pm,
+                                bx * scale,
+                                cur_y * scale,
+                                bw * scale,
+                                sh * scale,
+                                1.5 * scale,
+                                hex_color(dim_cols[di], 255),
+                            );
+                        }
+                    }
+                }
+                SparklineMode::Model => {
+                    for (mk, v) in &b.by_model {
+                        let sh = (*v as f32 / max_v) * plot_h;
+                        if sh >= 0.5 {
+                            cur_y -= sh;
+                            fill_rounded_rect(
+                                pm,
+                                bx * scale,
+                                cur_y * scale,
+                                bw * scale,
+                                sh * scale,
+                                1.5 * scale,
+                                hex_color(mod_cols[model_palette_slot(mk)], 255),
+                            );
+                        }
+                    }
+                }
+            }
+            if i == 0 || i + 1 == n || i % 4 == 0 {
+                push_text(
+                    texts,
+                    &b.label,
+                    bx,
+                    plot_y + plot_h + 3.0,
+                    36.0,
+                    14.0,
+                    TextRole::Numeric,
+                    10.0,
+                    palette.muted,
+                );
+            }
+            hits.push(HitRegion {
+                x: bx,
+                y: plot_y,
+                w: step,
+                h: plot_h,
+                action: HitAction::None,
+                tooltip: Some(vec![
+                    b.label.clone(),
+                    format!("总计 {} Tokens", format_tokens_compact(b.dims.total())),
+                    format!(
+                        "输入 {} · 缓存读 {}",
+                        format_tokens_compact(b.dims.input),
+                        format_tokens_compact(b.dims.cache_read)
+                    ),
+                ]),
+            });
+        }
+        if let Some(hx) = ts.hover_x_dp {
+            if hx >= plot_x && hx <= plot_x + plot_w {
+                let bg = parse_hex_rgb(palette.card).unwrap_or((37, 40, 48));
+                let acc = parse_hex_rgb(palette.accent).unwrap_or((64, 156, 255));
+                stroke_line(
+                    pm,
+                    &[
+                        (hx * scale, plot_y * scale),
+                        (hx * scale, (plot_y + plot_h) * scale),
+                    ],
+                    1.0,
+                    rgb_color(mix_rgb(bg, acc, 0.65), 255),
+                );
+            }
+        }
+    }
+    spark_h + 10.0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_four_segment_bar(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    dims: TokenDims,
+    scale: f32,
+    colors: &[&str; 5],
+    palette: &SemanticPalette,
+) {
+    fill_rounded_rect(
+        pm,
+        x * scale,
+        y * scale,
+        w * scale,
+        h * scale,
+        (h * 0.5) * scale,
+        hex_color(palette.trough, 255),
+    );
+    let total = dims.total().max(1) as f32;
+    let vals = [
+        dims.input,
+        dims.cache_read,
+        dims.cache_write,
+        dims.pure_output,
+        dims.reasoning,
+    ];
+    let mut sx = x;
+    for (i, v) in vals.into_iter().enumerate() {
+        if v == 0 {
+            continue;
+        }
+        let sw = (v as f32 / total * w).max(1.5).min((x + w - sx).max(0.0));
+        fill_rounded_rect(
+            pm,
+            sx * scale,
+            y * scale,
+            sw * scale,
+            h * scale,
+            2.0 * scale,
+            hex_color(colors[i], 255),
+        );
+        sx += sw;
+    }
+}
+
+pub(super) fn draw_cache_hit_ring(
+    pm: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    dia: f32,
+    stroke_w: f32,
+    pct: f64,
+    palette: &SemanticPalette,
+) {
+    let r = (dia - stroke_w) * 0.5;
+    let mut paint = tiny_skia::Paint {
+        anti_alias: true,
+        ..tiny_skia::Paint::default()
+    };
+    let stroke = tiny_skia::Stroke {
+        width: stroke_w,
+        line_cap: tiny_skia::LineCap::Round,
+        ..tiny_skia::Stroke::default()
+    };
+    if let Some(bg) = arc_path(cx, cy, r, 0.0, 359.8) {
+        paint.set_color(hex_color(palette.trough, 255));
+        pm.stroke_path(&bg, &paint, &stroke, tiny_skia::Transform::identity(), None);
+    }
+    let sweep = (pct.clamp(0.0, 100.0) * 3.598) as f32;
+    if sweep > 1.0 {
+        if let Some(fg) = arc_path(cx, cy, r, -90.0, sweep) {
+            paint.set_color(hex_color(palette.metered_cache, 255));
+            pm.stroke_path(&fg, &paint, &stroke, tiny_skia::Transform::identity(), None);
+        }
+    }
+}

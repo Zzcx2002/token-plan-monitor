@@ -8,6 +8,8 @@
 //! the process address space and never trigger static PE imports.
 
 #[cfg(windows)]
+pub mod clipboard;
+#[cfg(windows)]
 pub mod dib;
 #[cfg(windows)]
 mod dib_fallback;

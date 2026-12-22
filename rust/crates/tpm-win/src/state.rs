@@ -133,6 +133,7 @@ pub struct ViewState {
     pub card_metered_mode: CardMeteredMode,
     pub card_tab_mode: CardTabMode,
     pub top_most: bool,
+    pub m3: Option<Arc<crate::state_m3::M3ViewData>>,
 }
 
 impl ViewState {
@@ -408,7 +409,15 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
         card_metered_mode: CardMeteredMode::Stacked,
         card_tab_mode: CardTabMode::Plans,
         top_most: true,
+        m3: None,
     })
+}
+
+/// Offline M3-A fixture `ViewState` for `--m3-telemetry` (zero network/WinCred/`%LOCALAPPDATA%`).
+pub fn fixture_m3_view_state(system_is_dark: bool) -> Arc<ViewState> {
+    let mut base = (*fixture_view_state(system_is_dark, false)).clone();
+    base.m3 = Some(crate::state_m3_fixture::fixture_m3_view_data());
+    Arc::new(base)
 }
 
 #[cfg(test)]

@@ -20,7 +20,11 @@ const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
 
 const PM_REMOVE: u32 = 0x0001;
 const SW_HIDE: i32 = 0;
+const SW_SHOWNORMAL: i32 = 1;
+const SW_SHOWMAXIMIZED: i32 = 3;
 const SW_SHOWNOACTIVATE: i32 = 4;
+const SW_MINIMIZE: i32 = 6;
+const SW_RESTORE: i32 = 9;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_FRAMECHANGED: u32 = 0x0020;
@@ -41,6 +45,8 @@ pub(crate) struct WindowState {
     pub(crate) surface_colorref: u32,
     pub(crate) resizable: bool,
     pub(crate) dpi_scale: f64,
+    pub(crate) min_w_px: i32,
+    pub(crate) min_h_px: i32,
 }
 
 /// Configuration for creating a Win32 host window.
@@ -101,6 +107,8 @@ impl Win32Window {
             surface_colorref: rgb_to_colorref(spec.surface_rgb),
             resizable: spec.resizable && !spec.layered,
             dpi_scale: dpi_scale_for_window(hwnd),
+            min_w_px: 0,
+            min_h_px: 0,
         });
         let state_ptr = Box::into_raw(state);
         // SAFETY: Stores owned `WindowState` pointer in `GWLP_USERDATA` (freed in `Drop`).
@@ -150,6 +158,60 @@ impl Win32Window {
             // SAFETY: Valid `hwnd` owned by `self`.
             unsafe {
                 (u.show_window)(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    pub fn show_activate(&self) {
+        if let Some(u) = user32() {
+            // SAFETY: Valid `hwnd` owned by `self`.
+            unsafe {
+                (u.show_window)(self.hwnd, SW_SHOWNORMAL);
+            }
+        }
+    }
+
+    pub fn minimize(&self) {
+        if let Some(u) = user32() {
+            // SAFETY: Valid `hwnd` owned by `self`.
+            unsafe {
+                (u.show_window)(self.hwnd, SW_MINIMIZE);
+            }
+        }
+    }
+
+    pub fn maximize(&self) {
+        if let Some(u) = user32() {
+            // SAFETY: Valid `hwnd` owned by `self`.
+            unsafe {
+                (u.show_window)(self.hwnd, SW_SHOWMAXIMIZED);
+            }
+        }
+    }
+
+    pub fn restore(&self) {
+        if let Some(u) = user32() {
+            // SAFETY: Valid `hwnd` owned by `self`.
+            unsafe {
+                (u.show_window)(self.hwnd, SW_RESTORE);
+            }
+        }
+    }
+
+    pub fn is_maximized(&self) -> bool {
+        if let Some(u) = user32_ui() {
+            // SAFETY: Valid `hwnd` owned by `self`.
+            return unsafe { (u.is_zoomed)(self.hwnd) != 0 };
+        }
+        false
+    }
+
+    pub fn set_min_track_size(&self, min_w_px: i32, min_h_px: i32) {
+        if !self.state_ptr.is_null() {
+            // SAFETY: `self.state_ptr` is uniquely owned by `self` on the UI thread.
+            unsafe {
+                (*self.state_ptr).min_w_px = min_w_px.max(0);
+                (*self.state_ptr).min_h_px = min_h_px.max(0);
             }
         }
     }

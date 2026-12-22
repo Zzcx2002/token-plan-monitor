@@ -1223,12 +1223,14 @@ dependencies = [
 name = "tpm-win"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "png",
  "rusqlite",
  "rust_decimal",
  "serde_json",
  "taffy",
  "tiny-skia",
+ "tokio",
  "tpm-core",
  "uuid",
  "windows-sys 0.59.0",

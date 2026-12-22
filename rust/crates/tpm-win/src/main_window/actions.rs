@@ -1,0 +1,297 @@
+#![forbid(unsafe_code)]
+
+//! Click hit-action dispatch for `MainWindowSurface` (isolated to keep `mod.rs <= 550 LOC`).
+
+use std::time::{Duration, Instant};
+
+use crate::main_window::controls::HitAction;
+use crate::main_window::{MainWindowAction, MainWindowSurface};
+use crate::state::ViewState;
+use crate::state_m3::{HistoryMode, MainTab};
+use crate::surfaces::SharedRenderer;
+use crate::win32_sys::clipboard::set_clipboard_text;
+
+pub(super) fn apply_hit_action(
+    mw: &mut MainWindowSurface,
+    hit: HitAction,
+    y_dp: f32,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) -> MainWindowAction {
+    match hit {
+        HitAction::ChromeMinimize => {
+            mw.win.minimize();
+            MainWindowAction::None
+        }
+        HitAction::ChromeMaximize => {
+            if mw.win.is_maximized() {
+                mw.win.restore();
+            } else {
+                mw.win.maximize();
+            }
+            MainWindowAction::None
+        }
+        HitAction::ChromeClose => MainWindowAction::Hide,
+        HitAction::ChromeTheme => MainWindowAction::ToggleTheme,
+        HitAction::SwitchTab(t) => {
+            let _ = mw.switch_tab(t, state, renderer);
+            MainWindowAction::None
+        }
+        HitAction::SelectPlan(p) => {
+            mw.overview.selected_plan = p;
+            mw.overview.plan_dropdown_open = false;
+            MainWindowAction::None
+        }
+        HitAction::TogglePlanDropdown => {
+            mw.overview.plan_dropdown_open = !mw.overview.plan_dropdown_open;
+            MainWindowAction::None
+        }
+        HitAction::HookupMenu(idx) => MainWindowAction::HookupMenu(idx),
+        HitAction::ToggleMeteredBreakdown => {
+            mw.overview.metered_expanded = !mw.overview.metered_expanded;
+            MainWindowAction::None
+        }
+        HitAction::JumpModelTokens(mk) => {
+            let _ = mw.open_tab(MainTab::Tokens, Some(mk), state, renderer);
+            MainWindowAction::None
+        }
+        HitAction::ToggleAgentExpandAll => {
+            mw.overview.agents_expand_all = !mw.overview.agents_expand_all;
+            MainWindowAction::None
+        }
+        HitAction::ToggleSubagentExpand(gid) => {
+            if !mw.overview.expanded_subagents.remove(&gid) {
+                mw.overview.expanded_subagents.insert(gid);
+            }
+            MainWindowAction::None
+        }
+        HitAction::SelectTokenRange(r) => {
+            mw.tokens.range = r;
+            MainWindowAction::None
+        }
+        HitAction::ToggleTokenSourceDropdown => {
+            mw.tokens.source_dropdown_open = !mw.tokens.source_dropdown_open;
+            mw.tokens.model_dropdown_open = false;
+            MainWindowAction::None
+        }
+        HitAction::SelectTokenSource(id) => {
+            mw.tokens.source_id = id;
+            mw.tokens.source_dropdown_open = false;
+            MainWindowAction::None
+        }
+        HitAction::ToggleTokenModelDropdown => {
+            mw.tokens.model_dropdown_open = !mw.tokens.model_dropdown_open;
+            mw.tokens.source_dropdown_open = false;
+            MainWindowAction::None
+        }
+        HitAction::SelectTokenModel(m) => {
+            mw.tokens.model_filter = m;
+            mw.tokens.model_dropdown_open = false;
+            MainWindowAction::None
+        }
+        HitAction::SelectTokenSort(s) => {
+            mw.tokens.sort = s;
+            MainWindowAction::None
+        }
+        HitAction::ResetTokenSession | HitAction::ClearTokenModelFilter => {
+            mw.tokens.model_filter = None;
+            mw.tokens.source_id = "all".to_string();
+            MainWindowAction::None
+        }
+        HitAction::CopyTokenSummary => {
+            let text = mw.tokens.summary_text(state);
+            let _ = set_clipboard_text(mw.win.hwnd(), &text);
+            mw.tokens.copied_until = Some(Instant::now() + Duration::from_millis(1500));
+            MainWindowAction::None
+        }
+        HitAction::ExportTokenCsv => MainWindowAction::ExportReady {
+            kind: "token_stats.csv".to_string(),
+            contents: mw.tokens.export_csv(state),
+        },
+        HitAction::ToggleSparklineMode(m) => {
+            mw.tokens.sparkline_mode = m;
+            MainWindowAction::None
+        }
+        HitAction::SelectHistoryMode(m) => {
+            mw.history.mode = m;
+            mw.history.table_scroll_row = 0;
+            mw.history.metric_dropdown_open = false;
+            MainWindowAction::None
+        }
+        HitAction::SelectHistoryRange(r) => {
+            mw.history.range = r;
+            MainWindowAction::None
+        }
+        HitAction::ToggleHistoryMetricDropdown => {
+            mw.history.metric_dropdown_open = !mw.history.metric_dropdown_open;
+            MainWindowAction::None
+        }
+        HitAction::SelectHistoryMetric(m) => {
+            mw.history.metric = m;
+            mw.history.metric_dropdown_open = false;
+            MainWindowAction::None
+        }
+        HitAction::ToggleHistoryTable => {
+            mw.history.table_open = !mw.history.table_open;
+            MainWindowAction::None
+        }
+        HitAction::SortHistoryTable(col) => {
+            if mw.history.sort_col == col {
+                mw.history.sort_asc = !mw.history.sort_asc;
+            } else {
+                mw.history.sort_col = col;
+                mw.history.sort_asc = true;
+            }
+            MainWindowAction::None
+        }
+        HitAction::ExportHistoryCsv => MainWindowAction::ExportReady {
+            kind: "history.csv".to_string(),
+            contents: mw.history.export_csv(state),
+        },
+        HitAction::ExportHistoryJson => MainWindowAction::ExportReady {
+            kind: "history.json".to_string(),
+            contents: mw.history.export_json(state),
+        },
+        HitAction::SelectSettingsSubtab(i) => {
+            mw.settings_subtab = i.min(4);
+            MainWindowAction::None
+        }
+        HitAction::ToggleCardStyle => MainWindowAction::ToggleCardStyle,
+        HitAction::ToggleTopmost => MainWindowAction::ToggleTopmost,
+        HitAction::ScrollbarTrack => {
+            mw.scroll_dragging = true;
+            mw.scroll_drag_anchor_y = y_dp;
+            mw.scroll_drag_start_y = mw.scroll_y;
+            MainWindowAction::None
+        }
+        HitAction::None => {
+            let _ = HistoryMode::Plans;
+            MainWindowAction::None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_titlebar_and_nav(
+    pmut: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<crate::main_window::controls::TextBufItem>,
+    hits: &mut Vec<crate::main_window::controls::HitRegion>,
+    width_dp: f64,
+    w_dp: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+    is_dark: bool,
+    active_tab: MainTab,
+    close_state: crate::render::canvas::ControlState,
+    theme_state: crate::render::canvas::ControlState,
+    focused_chrome: Option<&HitAction>,
+    is_maximized: bool,
+) -> (f32, f32) {
+    use crate::main_window::controls::{draw_segmented_bar, push_text, HitRegion};
+    use crate::render::canvas::{draw_titlebar_controls, fill_rounded_rect, hex_color};
+    use crate::render::icons::{draw_chrome_glyph, ChromeGlyphKind};
+    use crate::win32_sys::dwrite::TextRole;
+    use tpm_core::presentation::chrome_button_size;
+
+    let cm = chrome_button_size(width_dp);
+    let bw = cm.width_dp as f32;
+    let bh = cm.height_dp as f32;
+    draw_titlebar_controls(
+        pmut,
+        w_dp * scale,
+        scale,
+        palette,
+        is_dark,
+        close_state,
+        theme_state,
+    );
+    if is_maximized {
+        let bx = w_dp - 2.0 * bw;
+        fill_rounded_rect(
+            pmut,
+            bx * scale,
+            0.0,
+            bw * scale,
+            bh * scale,
+            0.0,
+            hex_color(palette.surface, 255),
+        );
+        draw_chrome_glyph(
+            pmut,
+            (bx + bw * 0.5) * scale,
+            bh * 0.5 * scale,
+            10.0 * scale,
+            ChromeGlyphKind::Restore,
+            hex_color(palette.text, 255),
+        );
+    }
+    let chrome_regions = [
+        (w_dp - bw, 0.0, bw, bh, HitAction::ChromeClose),
+        (w_dp - 2.0 * bw, 0.0, bw, bh, HitAction::ChromeMaximize),
+        (w_dp - 3.0 * bw, 0.0, bw, bh, HitAction::ChromeMinimize),
+        (
+            w_dp - 3.0 * bw - cm.theme_width_dp as f32 - 4.0,
+            (bh - cm.theme_height_dp as f32) * 0.5,
+            cm.theme_width_dp as f32,
+            cm.theme_height_dp as f32,
+            HitAction::ChromeTheme,
+        ),
+    ];
+    for (cx, cy, cw, ch, act) in chrome_regions {
+        if focused_chrome == Some(&act) {
+            fill_rounded_rect(
+                pmut,
+                (cx + cw * 0.30) * scale,
+                (cy + ch - 3.0) * scale,
+                (cw * 0.40) * scale,
+                2.0 * scale,
+                1.0,
+                hex_color(palette.focus, 255),
+            );
+        }
+        hits.push(HitRegion {
+            x: cx,
+            y: cy,
+            w: cw,
+            h: ch,
+            action: act,
+            tooltip: None,
+        });
+    }
+    push_text(
+        texts,
+        "Token Plan Monitor",
+        16.0,
+        (bh - 18.0) * 0.5,
+        (w_dp - 3.0 * bw - 64.0).max(80.0),
+        18.0,
+        TextRole::SubheadLatin,
+        13.0,
+        palette.text,
+    );
+    let nav_y = bh + 6.0;
+    let nav_items: Vec<(&str, HitAction)> = MainTab::ALL
+        .iter()
+        .map(|t| (t.label(), HitAction::SwitchTab(*t)))
+        .collect();
+    let active_idx = MainTab::ALL
+        .iter()
+        .position(|t| *t == active_tab)
+        .unwrap_or(0);
+    draw_segmented_bar(
+        pmut,
+        texts,
+        hits,
+        16.0,
+        nav_y,
+        (w_dp - 32.0).max(160.0),
+        32.0,
+        10.0,
+        scale,
+        &nav_items,
+        active_idx,
+        None,
+        palette,
+    );
+    (nav_y + 42.0, (w_dp - 36.0).max(180.0))
+}

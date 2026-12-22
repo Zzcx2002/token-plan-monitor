@@ -15,18 +15,22 @@ use std::time::Instant;
 
 use tpm_core::instance::SingleInstance;
 
+use crate::app_dispatch::{apply_theme, dispatch_menu_action, next_theme};
+use crate::collector::BackgroundCollector;
+use crate::main_window::{MainWindowAction, MainWindowSurface};
 use crate::state::{AppPersistence, CardStyle, CardTabMode, SharedStateHandle, ViewState};
 use crate::state_load::load_live_view_state;
+use crate::state_m3::MainTab;
 use crate::surfaces::card::{CardHitAction, DesktopCardSurface};
 use crate::surfaces::hover_preview::HoverPreviewSurface;
 use crate::surfaces::island::{IslandSurface, ISLAND_PULSE_TIMER_ID};
-use crate::surfaces::menu::{FluentMenuSurface, MenuAction};
+use crate::surfaces::menu::FluentMenuSurface;
 use crate::surfaces::tray::TraySurface;
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::dwm::client_area_animations_enabled;
 use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
-    cursor_pos, monitor_work_area_for_point, monitor_work_area_for_window, post_wake,
+    cursor_pos, monitor_work_area_for_point, monitor_work_area_for_window,
     read_system_apps_use_light_theme, wait_for_messages_or_event, WaitOutcome,
 };
 use crate::win32_sys::window::{post_quit_message, pump_messages};
@@ -55,7 +59,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let reduce_motion = !client_area_animations_enabled();
     let mut persistence = AppPersistence::load(data_dir);
     let renderer = SharedRenderer::new();
-    let mailbox = SharedStateHandle::new();
+    let mailbox = Arc::new(SharedStateHandle::new());
 
     // Live mode strictly loads from `tpm-core` `data_dir` — never `fixture_view_state`.
     let mut state: Arc<ViewState> = load_live_view_state(data_dir, system_is_dark);
@@ -69,6 +73,12 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         persistence.widget.widget.height,
         state.effective_is_dark(),
         state.top_most,
+    )?;
+    let mut main_win = MainWindowSurface::new(
+        100,
+        80,
+        persistence.geometry.get("main").copied(),
+        state.effective_is_dark(),
     )?;
     let mut island = IslandSurface::new(400, 10, state.effective_is_dark(), reduce_motion)?;
     let mut menu = FluentMenuSurface::new(state.effective_is_dark())?;
@@ -88,8 +98,14 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let mut events = Vec::with_capacity(64);
     let mut pending_save = false;
     let raise_handle = single.raise_event_raw_handle();
-    let wake_hwnd = card.window().hwnd();
+    let wake_hwnd_key = card.window().hwnd_key();
     let data_dir_buf = data_dir.to_path_buf();
+    let mut collector = BackgroundCollector::start(
+        data_dir_buf.clone(),
+        wake_hwnd_key,
+        Arc::clone(&mailbox),
+        system_is_dark,
+    );
 
     loop {
         let wait_ms = if pending_save {
@@ -99,8 +115,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         };
         match wait_for_messages_or_event(raise_handle, wait_ms) {
             WaitOutcome::EventSignaled => {
-                let _ = card.show(&state, &renderer);
-                card.window().focus();
+                let _ = main_win.open_tab(MainTab::Overview, None, &state, &renderer);
             }
             WaitOutcome::MessagesReady | WaitOutcome::Timeout => {}
             WaitOutcome::Failed => break,
@@ -129,6 +144,17 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         if hover.is_visible() {
                             let _ = hover.render(&state, &renderer);
                         }
+                        if main_win.is_visible() {
+                            let _ = main_win.render(&state, &renderer);
+                        }
+                        for alert in collector.alerts.drain_all() {
+                            let _ = tray.push_alert(
+                                &alert.dedup_key,
+                                &alert.title,
+                                &alert.body,
+                                alert.warning,
+                            );
+                        }
                         let _ = tray.sync(&state, "Token Plan Monitor", false);
                     }
                 }
@@ -146,6 +172,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         if menu.is_visible() {
                             let _ = menu.render(&state, &renderer);
                         }
+                        if main_win.is_visible() {
+                            let _ = main_win.render(&state, &renderer);
+                        }
                     }
                 }
                 WindowEvent::TaskbarCreated => {
@@ -154,6 +183,8 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 WindowEvent::DpiChanged { dpi, .. } => {
                     if hwnd_key == card.hwnd_key() {
                         card.on_dpi_changed(dpi, &state, &renderer);
+                    } else if hwnd_key == main_win.hwnd_key() {
+                        main_win.on_dpi_changed(dpi, &state, &renderer);
                     } else if hwnd_key == island.hwnd_key() {
                         let _ = island.render(&state, &renderer);
                     }
@@ -163,6 +194,16 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 }
                 WindowEvent::EnterSizeMove if hwnd_key == card.hwnd_key() => {
                     island.set_resizing(true, &state);
+                }
+                WindowEvent::ExitSizeMove if hwnd_key == main_win.hwnd_key() => {
+                    main_win.on_user_resize_exit();
+                    let (mw, mh) = main_win.size_dp();
+                    persistence.geometry.insert("main".to_string(), [mw, mh]);
+                    persistence.mark_dirty(now);
+                    pending_save = true;
+                }
+                WindowEvent::MouseWheel { delta } if hwnd_key == main_win.hwnd_key() => {
+                    main_win.on_mouse_wheel(delta, &state, &renderer);
                 }
                 WindowEvent::ExitSizeMove if hwnd_key == card.hwnd_key() => {
                     island.set_resizing(false, &state);
@@ -238,13 +279,12 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         if !dispatch_menu_action(
                             action,
                             &mut state,
+                            &mut main_win,
                             &mut card,
                             &mut island,
                             &mut persistence,
                             &renderer,
-                            &mailbox,
-                            wake_hwnd,
-                            &data_dir_buf,
+                            &collector,
                             now,
                         ) {
                             post_quit_message(0);
@@ -255,6 +295,8 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 WindowEvent::MouseMove { x, y } => {
                     if hwnd_key == menu.hwnd_key() {
                         menu.on_mouse_move(x, y, &state, &renderer);
+                    } else if hwnd_key == main_win.hwnd_key() {
+                        main_win.on_mouse_move(x, y, &state, &renderer);
                     } else if hwnd_key == card.hwnd_key() && card.set_hover(x, y) {
                         let _ = card.render(&state, &renderer);
                     } else if hwnd_key == hover.hwnd_key() {
@@ -284,18 +326,74 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             if !dispatch_menu_action(
                                 action,
                                 &mut state,
+                                &mut main_win,
                                 &mut card,
                                 &mut island,
                                 &mut persistence,
                                 &renderer,
-                                &mailbox,
-                                wake_hwnd,
-                                &data_dir_buf,
+                                &collector,
                                 now,
                             ) {
                                 post_quit_message(0);
                             }
                             pending_save = true;
+                        }
+                    } else if hwnd_key == main_win.hwnd_key() {
+                        match main_win.on_click(x, y, &state, &renderer) {
+                            MainWindowAction::Hide => main_win.hide(),
+                            MainWindowAction::ToggleTheme => {
+                                apply_theme(
+                                    next_theme(&state.theme_pref),
+                                    &mut state,
+                                    &mut persistence,
+                                    &mut main_win,
+                                    &mut card,
+                                    &mut island,
+                                    &renderer,
+                                    now,
+                                );
+                                pending_save = true;
+                            }
+                            MainWindowAction::ToggleCardStyle => {
+                                let mut next = (*state).clone();
+                                next.card_style = if next.card_style == CardStyle::Bar {
+                                    CardStyle::Ring
+                                } else {
+                                    CardStyle::Bar
+                                };
+                                state = Arc::new(next);
+                                persistence.appearance.quota_style =
+                                    if state.card_style == CardStyle::Ring {
+                                        "ring"
+                                    } else {
+                                        "default"
+                                    }
+                                    .to_string();
+                                persistence.mark_dirty(now);
+                                pending_save = true;
+                                let _ = card.render(&state, &renderer);
+                                let _ = main_win.render(&state, &renderer);
+                            }
+                            MainWindowAction::ToggleTopmost => {
+                                let mut next = (*state).clone();
+                                next.top_most = !next.top_most;
+                                state = Arc::new(next);
+                                card.set_topmost(state.top_most);
+                                persistence.widget.widget.topmost = state.top_most;
+                                persistence.mark_dirty(now);
+                                pending_save = true;
+                                let _ = main_win.render(&state, &renderer);
+                            }
+                            MainWindowAction::HookupMenu(_) => {
+                                let _ =
+                                    main_win.open_tab(MainTab::Settings, None, &state, &renderer);
+                            }
+                            MainWindowAction::ExportReady { kind, contents } => {
+                                let exp_dir = data_dir_buf.join("exports");
+                                let _ = std::fs::create_dir_all(&exp_dir);
+                                let _ = std::fs::write(exp_dir.join(kind), contents.as_bytes());
+                            }
+                            MainWindowAction::None => {}
                         }
                     } else if hwnd_key == island.hwnd_key() {
                         let _ = island.set_expanded(!island.is_expanded(), &state, &renderer);
@@ -312,6 +410,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                                     next_theme(&state.theme_pref),
                                     &mut state,
                                     &mut persistence,
+                                    &mut main_win,
                                     &mut card,
                                     &mut island,
                                     &renderer,
@@ -373,6 +472,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         true,
                     );
                 }
+                WindowEvent::Close if hwnd_key == main_win.hwnd_key() => {
+                    main_win.hide();
+                }
                 WindowEvent::Close => post_quit_message(0),
                 _ => {}
             }
@@ -383,7 +485,11 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         }
     }
 
+    collector.stop_and_join();
+    let (mw, mh) = main_win.size_dp();
+    persistence.geometry.insert("main".to_string(), [mw, mh]);
     let _ = persistence.save_all();
+    main_win.hide();
     menu.hide();
     hover.hide();
     island.hide();
@@ -393,106 +499,11 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch_menu_action(
-    action: MenuAction,
-    state: &mut Arc<ViewState>,
-    card: &mut DesktopCardSurface,
-    island: &mut IslandSurface,
-    persistence: &mut AppPersistence,
-    renderer: &SharedRenderer,
-    mailbox: &SharedStateHandle,
-    wake_hwnd: crate::win32_sys::dynload::Hwnd,
-    data_dir: &Path,
-    now: Instant,
-) -> bool {
-    match action {
-        MenuAction::Exit => false,
-        MenuAction::Refresh => {
-            // Reload live persisted config/state snapshot and wake the UI mailbox via PostMessageW.
-            let fresh = load_live_view_state(data_dir, state.system_is_dark);
-            mailbox.publish(fresh);
-            let _ = post_wake(wake_hwnd);
-            true
-        }
-        MenuAction::ToggleCard => {
-            if card.is_visible() {
-                card.hide();
-                persistence.widget.widget.visible = false;
-            } else {
-                let _ = card.show(state, renderer);
-                persistence.widget.widget.visible = true;
-            }
-            persistence.mark_dirty(now);
-            true
-        }
-        MenuAction::ToggleIsland => {
-            if island.is_visible() {
-                island.hide();
-            } else {
-                let _ = island.show(state, renderer);
-            }
-            true
-        }
-        MenuAction::ToggleTopmost => {
-            let mut next = (**state).clone();
-            next.top_most = !next.top_most;
-            *state = Arc::new(next);
-            card.set_topmost(state.top_most);
-            persistence.widget.widget.topmost = state.top_most;
-            persistence.mark_dirty(now);
-            true
-        }
-        MenuAction::SetThemeSystem => {
-            apply_theme("system", state, persistence, card, island, renderer, now);
-            true
-        }
-        MenuAction::SetThemeLight => {
-            apply_theme("light", state, persistence, card, island, renderer, now);
-            true
-        }
-        MenuAction::SetThemeDark => {
-            apply_theme("dark", state, persistence, card, island, renderer, now);
-            true
-        }
-        // Clean M3 callback seams (Details / Metered / History / Settings).
-        MenuAction::OpenDetails
-        | MenuAction::OpenMetered
-        | MenuAction::OpenHistory
-        | MenuAction::OpenSettings => true,
-    }
-}
-
-fn next_theme(cur: &str) -> &'static str {
-    match cur {
-        "system" => "light",
-        "light" => "dark",
-        _ => "system",
-    }
-}
-
-fn apply_theme(
-    pref: &str,
-    state: &mut Arc<ViewState>,
-    persistence: &mut AppPersistence,
-    card: &mut DesktopCardSurface,
-    island: &mut IslandSurface,
-    renderer: &SharedRenderer,
-    now: Instant,
-) {
-    let mut next = (**state).clone();
-    next.theme_pref = pref.to_string();
-    *state = Arc::new(next);
-    persistence.appearance.theme = pref.to_string();
-    persistence.mark_dirty(now);
-    let _ = card.render(state, renderer);
-    let _ = island.render(state, renderer);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::win32_sys::events::drain_window_events;
+    use crate::win32_sys::tray_sys::post_wake;
     use crate::win32_sys::window::{Win32Window, WindowSpec};
 
     #[test]

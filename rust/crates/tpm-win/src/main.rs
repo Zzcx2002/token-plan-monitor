@@ -5,11 +5,19 @@
 //! DirectWrite / GDI / icon initialization.
 
 #[cfg(windows)]
+mod alerts;
+#[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod app_dispatch;
 #[cfg(windows)]
 mod bench;
 #[cfg(windows)]
 mod bench_scenes;
+#[cfg(windows)]
+mod collector;
+#[cfg(windows)]
+mod main_window;
 #[cfg(windows)]
 mod render;
 #[cfg(windows)]
@@ -17,9 +25,15 @@ mod state;
 #[cfg(windows)]
 mod state_load;
 #[cfg(windows)]
+mod state_m3;
+#[cfg(windows)]
+mod state_m3_fixture;
+#[cfg(windows)]
 mod surfaces;
 #[cfg(windows)]
 mod telemetry;
+#[cfg(windows)]
+mod telemetry_m3;
 #[cfg(windows)]
 mod win32_sys;
 
@@ -71,6 +85,16 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("m2-telemetry failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(windows)]
+    if args.iter().skip(1).any(|a| a == "--m3-telemetry") {
+        return match telemetry_m3::run_m3_telemetry() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("m3-telemetry failed: {err}");
                 ExitCode::FAILURE
             }
         };
