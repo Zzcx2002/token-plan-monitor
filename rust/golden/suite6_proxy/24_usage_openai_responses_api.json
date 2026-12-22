@@ -1,0 +1,21 @@
+{
+  "op": "extract_usage",
+  "input": {
+    "payload": {
+      "type": "response.completed",
+      "response": {
+        "model": "gpt-5",
+        "usage": {
+          "input_tokens": 900,
+          "output_tokens": 250,
+          "input_tokens_details": {
+            "cached_tokens": 200
+          },
+          "output_tokens_details": {
+            "reasoning_tokens": 80
+          }
+        }
+      }
+    }
+  }
+}

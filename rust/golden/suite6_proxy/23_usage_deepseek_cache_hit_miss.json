@@ -1,0 +1,14 @@
+{
+  "op": "extract_usage",
+  "input": {
+    "payload": {
+      "model": "deepseek-chat",
+      "usage": {
+        "prompt_tokens": 1000,
+        "completion_tokens": 200,
+        "prompt_cache_hit_tokens": 700,
+        "prompt_cache_miss_tokens": 300
+      }
+    }
+  }
+}

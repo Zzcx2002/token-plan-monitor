@@ -1493,6 +1493,216 @@ def _py_suite3(fixture: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Suite 6: Loopback HTTP/SSE Proxy (Python Oracle)
+# ---------------------------------------------------------------------------
+
+
+def _py_usage_dict(usage: Any) -> dict[str, Any] | None:
+    if usage is None:
+        return None
+    return {
+        "input_tokens": int(usage.input_tokens),
+        "output_tokens": int(usage.output_tokens),
+        "cache_read_tokens": int(usage.cache_read_tokens),
+        "cache_write_tokens": int(usage.cache_write_tokens),
+        "reasoning_tokens": int(usage.reasoning_tokens),
+        "requests": int(usage.requests),
+        "reasoning_included_in_output": usage.reasoning_included_in_output,
+    }
+
+
+def _py_headers_list(raw: Any) -> list[tuple[str, str]]:
+    if isinstance(raw, list):
+        return [(str(item[0]), str(item[1])) for item in raw if isinstance(item, list) and len(item) >= 2]
+    if isinstance(raw, dict):
+        return [(str(k), str(v)) for k, v in raw.items()]
+    return []
+
+
+def _py_build_metered_account(raw: dict[str, Any]) -> Any:
+    from token_plan_monitor.metered.models import MeteredAccountConfig
+
+    return MeteredAccountConfig.from_dict(raw)
+
+
+def _py_suite6(fixture: dict[str, Any]) -> dict[str, Any]:
+    import hmac
+
+    from token_plan_monitor.core.models import ConfigurationError
+    from token_plan_monitor.metered.models import MeteredLedgerEvent
+    from token_plan_monitor.metered.providers import resolve_account_upstream_url
+    from token_plan_monitor.metered.proxy import (
+        ProxyAccountRoute,
+        _SSEUsageAccumulator,
+        _extract_bearer_token,
+        _is_allowed_loopback_host,
+        _maybe_inject_stream_usage,
+        extract_usage_from_payload,
+        parse_proxy_route_path,
+        resolve_target_url,
+    )
+
+    op = fixture["op"]
+    inp = fixture["input"]
+
+    if op == "parse_route":
+        res = parse_proxy_route_path(inp.get("raw_path", ""))
+        if res is None:
+            return {"parsed": None}
+        acct_id, rest_path, query = res
+        return {
+            "parsed": {
+                "account_id": acct_id,
+                "rest_path": rest_path,
+                "query": query,
+            }
+        }
+
+    if op == "resolve_target_url":
+        acct = _py_build_metered_account(inp["account"])
+        headers = dict(_py_headers_list(inp.get("headers")))
+        try:
+            upstream = resolve_account_upstream_url(acct.provider, acct.base_url, anthropic=False)
+        except ConfigurationError:
+            return {"ok": False, "category": "configuration"}
+        try:
+            anthropic_up = resolve_account_upstream_url(acct.provider, acct.base_url, anthropic=True)
+        except ConfigurationError:
+            anthropic_up = upstream
+        route = ProxyAccountRoute(
+            config=acct,
+            upstream_url=upstream,
+            anthropic_upstream_url=anthropic_up,
+            api_key=None,
+        )
+        try:
+            url = resolve_target_url(
+                route,
+                inp.get("rest_path", ""),
+                inp.get("query", ""),
+                headers=headers,
+            )
+            return {"ok": True, "url": url}
+        except ConfigurationError:
+            return {"ok": False, "category": "configuration"}
+
+    if op == "host_check":
+        return {"allowed": _is_allowed_loopback_host(inp.get("host"))}
+
+    if op == "auth_check":
+        hdr_list = _py_headers_list(inp.get("headers"))
+
+        def _get_hdr(name: str) -> str | None:
+            target = name.lower()
+            for k, v in hdr_list:
+                if k.lower() == target:
+                    return v
+            return None
+
+        if not _is_allowed_loopback_host(_get_hdr("Host")):
+            return {"status": 403}
+        if _get_hdr("Origin") is not None or _get_hdr("Sec-Fetch-Site") is not None:
+            return {"status": 403}
+        acct = _py_build_metered_account(inp["account"])
+        api_key = inp.get("api_key")
+        expected_token = (inp.get("proxy_token") or "").strip() or None
+        if acct.proxy_inject_key or not acct.allow_unauthenticated_passthrough:
+            if not expected_token:
+                return {"status": 503}
+            if acct.proxy_inject_key:
+                candidates = [
+                    _get_hdr("X-TPM-Proxy-Token"),
+                    _get_hdr("x-api-key"),
+                    _extract_bearer_token(_get_hdr("Authorization")),
+                ]
+            else:
+                candidates = [_get_hdr("X-TPM-Proxy-Token")]
+            matched = any(
+                isinstance(cand, str)
+                and cand.strip()
+                and hmac.compare_digest(cand.strip(), expected_token)
+                for cand in candidates
+            )
+            if not matched:
+                return {"status": 401}
+        if acct.proxy_inject_key and not (isinstance(api_key, str) and api_key.strip()):
+            return {"status": 503}
+        return {"status": 200}
+
+    if op == "maybe_inject_stream":
+        rest_path = inp.get("rest_path", "")
+        if "prefix" in inp:
+            prefix = inp["prefix"].encode("utf-8")
+            filler = b"a" * int(inp.get("filler_bytes", 0))
+            suffix = inp.get("suffix", "").encode("utf-8")
+            body = prefix + filler + suffix
+        else:
+            body = inp.get("body", "").encode("utf-8")
+        out_body, model, is_stream = _maybe_inject_stream_usage(body, rest_path)
+        include_usage = None
+        if len(out_body) <= 2 * 1024 * 1024:
+            try:
+                parsed = json.loads(out_body.decode("utf-8"))
+                if isinstance(parsed, dict) and isinstance(parsed.get("stream_options"), dict):
+                    val = parsed["stream_options"].get("include_usage")
+                    if isinstance(val, bool):
+                        include_usage = val
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+        forwarded_json = None
+        if inp.get("return_json", False):
+            try:
+                forwarded_json = json.loads(out_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                forwarded_json = None
+        return {
+            "model": model,
+            "is_stream": is_stream,
+            "mutated": out_body != body,
+            "include_usage": include_usage,
+            "orig_len": len(body),
+            "out_len": len(out_body),
+            "forwarded_json": forwarded_json,
+        }
+
+    if op == "extract_usage":
+        model, usage = extract_usage_from_payload(inp.get("payload"))
+        return {"model": model, "usage": _py_usage_dict(usage)}
+
+    if op == "sse_stream":
+        acc = _SSEUsageAccumulator(fallback_model=inp.get("fallback_model"))
+        if "chunks_hex" in inp:
+            for hx in inp["chunks_hex"]:
+                acc.feed_bytes(bytes.fromhex(hx.strip()))
+        else:
+            for ch in inp.get("chunks", []):
+                if isinstance(ch, str):
+                    acc.feed_bytes(ch.encode("utf-8"))
+                elif isinstance(ch, dict) and "repeat_byte" in ch:
+                    b = ch.get("byte", "x").encode("utf-8")[:1] or b"x"
+                    acc.feed_bytes(b * int(ch["repeat_byte"]))
+        model, usage = acc.finish(aborted=bool(inp.get("aborted", False)))
+        return {
+            "model": model,
+            "has_usage": acc.has_usage,
+            "aborted": acc.aborted,
+            "usage": _py_usage_dict(usage),
+        }
+
+    if op == "spool_replay_dedup":
+        seen: set[str] = set()
+        ids: list[str] = []
+        for line in inp.get("lines", []):
+            ev = MeteredLedgerEvent.from_line(str(line).strip())
+            if ev is not None and ev.event_id.strip() and ev.event_id not in seen:
+                seen.add(ev.event_id)
+                ids.append(ev.event_id)
+        return {"count": len(ids), "event_ids": ids}
+
+    raise ValueError(f"Unsupported suite6 op: {op}")
+
+
+# ---------------------------------------------------------------------------
 # Suite Registry & Exact Diff Engine
 # ---------------------------------------------------------------------------
 
@@ -1501,6 +1711,7 @@ SUITES: dict[str, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     "suite2_metered_readers": ("suite2-metered-readers", _py_suite2),
     "suite3_reconciler_stats": ("suite3-reconciler-stats", _py_suite3),
     "suite5_hookup": ("suite5-hookup", _py_suite5),
+    "suite6_proxy": ("suite6-proxy", _py_suite6),
 }
 
 

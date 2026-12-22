@@ -9,13 +9,21 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 chrono.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+native-tls.workspace = true
 rusqlite.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tokio-native-tls.workspace = true
 toml.workspace = true
 uuid.workspace = true
 

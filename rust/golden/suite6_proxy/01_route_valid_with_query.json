@@ -1,0 +1,6 @@
+{
+  "op": "parse_route",
+  "input": {
+    "raw_path": "/p/acct_demo/v1/chat/completions?api-version=2026&foo=bar"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "op": "auth_check",
+  "input": {
+    "account": {
+      "account_id": "a",
+      "provider": "openai_compatible",
+      "label": "Fixture",
+      "enabled": true,
+      "region": "cn-beijing",
+      "base_url": "https://api.example.com/v1",
+      "reuse_plan_credentials": false,
+      "currency": "USD",
+      "daily_budget": null,
+      "monthly_budget": null,
+      "balance_alert_threshold": null,
+      "spike_10m_threshold": null,
+      "proxy_inject_key": true,
+      "refresh_minutes": 15,
+      "allow_unauthenticated_passthrough": false
+    },
+    "proxy_token": "tok-123",
+    "api_key": "sk-up",
+    "headers": [
+      [
+        "Host",
+        "127.0.0.1:18765"
+      ],
+      [
+        "Origin",
+        "https://evil.example.com"
+      ],
+      [
+        "Authorization",
+        "Bearer tok-123"
+      ]
+    ]
+  }
+}

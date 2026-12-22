@@ -1,0 +1,10 @@
+{
+  "op": "maybe_inject_stream",
+  "input": {
+    "rest_path": "v1/chat/completions",
+    "prefix": "{\"model\":\"big-gpt\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"",
+    "filler_bytes": 2097280,
+    "suffix": "\"}]}",
+    "return_json": false
+  }
+}

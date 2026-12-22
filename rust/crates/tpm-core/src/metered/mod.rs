@@ -13,6 +13,7 @@ pub mod csv_export;
 pub mod model_display;
 pub mod pricing;
 pub mod pricing_catalog;
+pub mod proxy;
 pub mod readers;
 pub mod reconciler;
 pub mod reconciler_account;

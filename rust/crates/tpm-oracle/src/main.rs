@@ -7,6 +7,7 @@ mod suite2;
 mod suite2_readers;
 mod suite3;
 mod suite5;
+mod suite6;
 
 use std::env;
 use std::fs;
@@ -66,8 +67,9 @@ fn dispatch(args: &[String]) -> CoreResult<Value> {
         "suite2-metered-readers" => cmd_suite2_metered_readers(rest),
         "suite3-reconciler-stats" => cmd_suite3_reconciler_stats(rest),
         "suite5-hookup" => cmd_suite5_hookup(rest),
+        "suite6-proxy" => suite6::cmd_suite6_proxy(rest),
         _ => Err(CoreError::Validation(
-            "usage: tpm-oracle <scope-hash|decimal|schema-roundtrip|ledger-migrate|wincred-roundtrip|instance-interop|suite1-provider|suite2-metered-readers|suite3-reconciler-stats|suite5-hookup> ..."
+            "usage: tpm-oracle <scope-hash|decimal|schema-roundtrip|ledger-migrate|wincred-roundtrip|instance-interop|suite1-provider|suite2-metered-readers|suite3-reconciler-stats|suite5-hookup|suite6-proxy> ..."
                 .to_string(),
         )),
     }
