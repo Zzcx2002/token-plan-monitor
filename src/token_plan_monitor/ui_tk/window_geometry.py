@@ -2,13 +2,76 @@
 from __future__ import annotations
 
 import logging
+import threading
 import tkinter as tk
+from contextlib import suppress
 
 from ..core.models import CacheError
 from ..core.storage import Storage
+from .resize_coordinator import get_resize_coordinator
 from .win32_display import dpi_scale, window_work_area
 
 logger = logging.getLogger(__name__)
+_GEOM_SAVE_LOCK = threading.Lock()
+_GEOM_SAVE_PENDING: dict[tuple[int, str], tuple[Storage, str, tuple[float, float]]] = {}
+_GEOM_SAVE_WAKE = threading.Event()
+_GEOM_SAVE_IDLE = threading.Event()
+_GEOM_SAVE_IDLE.set()
+_GEOM_SAVE_THREAD: threading.Thread | None = None
+
+
+def _geometry_writer_loop() -> None:
+    while True:
+        _GEOM_SAVE_WAKE.wait()
+        _GEOM_SAVE_WAKE.clear()
+        while True:
+            with _GEOM_SAVE_LOCK:
+                if not _GEOM_SAVE_PENDING:
+                    _GEOM_SAVE_IDLE.set()
+                    break
+                items = list(_GEOM_SAVE_PENDING.values())
+                _GEOM_SAVE_PENDING.clear()
+            for storage, name, size in items:
+                try:
+                    storage.save_window_size(name, size)
+                except CacheError as exc:
+                    logger.warning("Could not save %s size: %s", name, exc.message)
+                except Exception:
+                    logger.exception("Unexpected error saving %s size", name)
+
+
+def _enqueue_async_window_size(storage: Storage, name: str, size: tuple[float, float]) -> None:
+    global _GEOM_SAVE_THREAD
+    with _GEOM_SAVE_LOCK:
+        _GEOM_SAVE_PENDING[(id(storage), name)] = (storage, name, size)
+        _GEOM_SAVE_IDLE.clear()
+        if _GEOM_SAVE_THREAD is None or not _GEOM_SAVE_THREAD.is_alive():
+            _GEOM_SAVE_THREAD = threading.Thread(
+                target=_geometry_writer_loop, name="window-geometry-writer", daemon=True
+            )
+            _GEOM_SAVE_THREAD.start()
+    _GEOM_SAVE_WAKE.set()
+
+
+def drain_pending_writes(timeout: float = 0.5) -> None:
+    """Wait for the async geometry writer to finish and flush any remaining entries synchronously."""
+    _GEOM_SAVE_IDLE.wait(timeout=max(0.0, float(timeout)))
+    with _GEOM_SAVE_LOCK:
+        items = list(_GEOM_SAVE_PENDING.values())
+        _GEOM_SAVE_PENDING.clear()
+        if not items:
+            _GEOM_SAVE_IDLE.set()
+            return
+    for storage, name, size in items:
+        try:
+            storage.save_window_size(name, size)
+        except CacheError as exc:
+            logger.warning("Could not flush %s size: %s", name, exc.message)
+        except Exception:
+            logger.exception("Unexpected error flushing %s size", name)
+    with _GEOM_SAVE_LOCK:
+        if not _GEOM_SAVE_PENDING:
+            _GEOM_SAVE_IDLE.set()
 
 
 class WindowGeometry:
@@ -24,8 +87,12 @@ class WindowGeometry:
         window.resizable(True, True)
         self.set_minimum(minimum)
         window.bind("<Configure>", self._changed, add=True)
+        window.bind("<ButtonRelease-1>", self._release, add=True)
         window.bind("<Unmap>", self._unmap, add=True)
         window.bind("<Destroy>", self._destroy, add=True)
+        coord = get_resize_coordinator(window)
+        if coord is not None:
+            coord.add_exit_hook(lambda: self.flush(async_write=True))
 
     def set_minimum(self, minimum: tuple[int, int]) -> None:
         self.minimum = minimum
@@ -63,25 +130,31 @@ class WindowGeometry:
     def _changed(self, event: tk.Event) -> None:
         if event.widget != self.window or not self.initialized:
             return
-        if self.pending:
-            try:
-                self.window.after_cancel(self.pending)
-            except tk.TclError:
-                pass
-            self.pending = None
         if self.suspend_save:
+            if self.pending:
+                with suppress(tk.TclError):
+                    self.window.after_cancel(self.pending)
+                self.pending = None
             return
         if self._is_normal() and min(event.width, event.height) > 1:
             scale = dpi_scale(self.window)
             self._last_normal_size = (event.width / scale, event.height / scale)
-        self.pending = self.window.after(350, self.flush)
 
-    def flush(self) -> None:
+    def _release(self, event: tk.Event) -> None:
+        if event.widget == self.window:
+            self.flush(async_write=True)
+
+    def flush_from_win32(self) -> None:
+        """Pure-Python async geometry save safe to invoke inside WM_EXITSIZEMOVE WNDPROC."""
+        if self.suspend_save or not self.initialized or self._last_normal_size is None:
+            return
+        self.size = self._last_normal_size
+        _enqueue_async_window_size(self.storage, self.name, self.size)
+
+    def flush(self, *, async_write: bool = False) -> None:
         if self.pending:
-            try:
+            with suppress(tk.TclError):
                 self.window.after_cancel(self.pending)
-            except tk.TclError:
-                pass
             self.pending = None
         if self.suspend_save or not self.initialized or not self.window.winfo_exists():
             return
@@ -98,6 +171,9 @@ class WindowGeometry:
         if size is None or size == self.size:
             return
         self.size = size
+        if async_write:
+            _enqueue_async_window_size(self.storage, self.name, size)
+            return
         try:
             self.storage.save_window_size(self.name, size)
         except CacheError as exc:
@@ -105,7 +181,7 @@ class WindowGeometry:
 
     def _unmap(self, event: tk.Event) -> None:
         if event.widget == self.window:
-            self.flush()
+            self.flush(async_write=True)
 
     def _destroy(self, event: tk.Event) -> None:
         if event.widget == self.window and self.pending:

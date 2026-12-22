@@ -40,6 +40,7 @@ from .quota_card_plans import (
     draw_status_badge,
 )
 from .quota_card_render import draw_card_bars, draw_card_metered, draw_card_rings
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import dot_image, refresh_icon_image, spinner_frame_image
 from .tk_surfaces import fit_text, mix_color, pill_photo
 from .typography import apply_quota_card_fonts
@@ -133,12 +134,8 @@ class QuotaCard(tk.Canvas):
             self._surface = self._surface_key = None
 
     def _schedule_configure_draw(self, _event: tk.Event) -> None:
-        if self._configure_after is not None:
-            try:
-                self.after_cancel(self._configure_after)
-            except tk.TclError:
-                pass
-        self._configure_after = self.after(16, self._flush_configure_draw)
+        if self._configure_after is None:
+            self._configure_after = self.after(16, self._flush_configure_draw)
 
     def _flush_configure_draw(self) -> None:
         self._configure_after = None
@@ -450,14 +447,17 @@ class QuotaCard(tk.Canvas):
 
     def _draw_bento_slot(self, x1: float, y1: float, x2: float, y2: float, *, active: bool = False) -> None:
         c, s = self.colors, self.scale
-        w = max(4, round(x2 - x1))
-        h = max(4, round(y2 - y1))
-        rad = round(12 * s)
+        w, h, rad = max(4, round(x2 - x1)), max(4, round(y2 - y1)), round(12 * s)
         fill = c.get("hud_slot_active" if active else "hud_slot", c["card"])
         outline = c.get("border", c["border_subtle"])
+        if is_live_resizing(self):
+            self.create_rectangle(x1, y1, x2, y2, fill=fill, outline=outline, width=1)
+            if (coord := get_resize_coordinator(self, create=False)) is not None:
+                coord.schedule_stage_b(("qcard", id(self)), self.draw)
+            return
         img = self.cached_photo(
-            "slot", w, h, (fill, outline, rad),
-            lambda: pill_photo(w, h, fill=fill, outline=outline, background=None, radius=rad, master=self),
+            "slot", w, h, (fill, outline, rad, c["card"]),
+            lambda: pill_photo(w, h, fill=fill, outline=outline, background=c["card"], radius=rad, master=self),
         )
         self._slot_images.append(img)
         self.create_image(x1, y1, image=img, anchor="nw")

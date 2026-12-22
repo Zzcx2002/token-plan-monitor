@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import logging
+import threading
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -15,7 +16,7 @@ from ..core.appearance import (
     RING_CARD_MARGIN,
     RING_CARD_MIN_HEIGHT,
 )
-from ..core.models import APP_DISPLAY_TITLE, CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
+from ..core.models import APP_DISPLAY_TITLE, CARD_MIN_WIDTH, MonitorViewState, WidgetPreferences
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
@@ -37,10 +38,14 @@ from .desktop_widget_hover import (
 from .desktop_widget_input import (
     apply_widget_agent_activity,
     apply_widget_metered_state,
+    cancel_widget_resize,
+    drain_widget_preferences_writes,
     handle_widget_drag,
     handle_widget_press,
     handle_widget_release,
     handle_widget_resize_cursor,
+    save_widget_preferences_async,
+    save_widget_preferences_sync,
     sync_button_hover,
 )
 from .popup_menu import FloatingMenu
@@ -58,6 +63,7 @@ from .win32_effects import (
     apply_window_effects,
     hide_from_taskbar,
     install_window_effects,
+    is_win11,
     set_rounded_region,
     sync_rounded_region_deferred,
 )
@@ -183,8 +189,15 @@ class DesktopWidget:
             self.window, self._on_glide_frame, duration_ms=160, easing=motion_tk.ease_snap, initial=1.0,
         )
         self._resize_press=None
+        self._prefs_save_lock = threading.Lock()
+        self._prefs_save_latest: WidgetPreferences | None = None
+        self._prefs_save_done = threading.Event()
+        self._prefs_save_done.set()
+        self._prefs_save_thread: threading.Thread | None = None
         self._create_card(quota_style)
         self.window.bind("<Configure>",self._on_size,add=True)
+        self.window.bind("<Unmap>", lambda e: cancel_widget_resize(self, e), add=True)
+        self.window.bind("<FocusOut>", lambda e: cancel_widget_resize(self, e), add=True)
         self.window.bind("<Escape>", lambda _e: self.set_visible(False), add=True)
         self._bind_recursive(self.card)
         self.render(self._state)
@@ -422,12 +435,13 @@ class DesktopWidget:
         self.window.attributes("-topmost", topmost)
 
     def _save_preferences(self, preferences: WidgetPreferences) -> None:
-        self._preferences = preferences
-        try:
-            self.storage.save_widget_preferences(preferences)
-        except CacheError as exc:
-            logger.warning("Could not save desktop widget preferences: %s", exc.message)
-        self.on_preferences_changed()
+        save_widget_preferences_sync(self, preferences)
+
+    def _save_preferences_async(self, preferences: WidgetPreferences) -> None:
+        save_widget_preferences_async(self, preferences)
+
+    def drain_pending_writes(self, timeout: float = 0.5) -> None:
+        drain_widget_preferences_writes(self, timeout=timeout)
 
     def _on_enter(self, event: tk.Event) -> None:
         handle_widget_enter(self, floating_menu_cls=FloatingMenu)
@@ -505,10 +519,14 @@ class DesktopWidget:
         # Mapping can deliver a 1×1 placeholder event before the restored size.
         if event.widget != self.window or min(event.width, event.height) <= 1:
             return
-        self._size = (event.width, event.height)
         if self._sync_dpi_scale():
             return
-        self._schedule_size_region(event.width, event.height)
+        new_size = (event.width, event.height)
+        if new_size == self._size:
+            return
+        self._size = new_size
+        if not is_win11():
+            self._schedule_size_region(event.width, event.height)
 
     def _edge(self, event: tk.Event) -> str:
         width, height = self.window.winfo_width(), self.window.winfo_height()

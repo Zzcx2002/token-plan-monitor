@@ -81,6 +81,70 @@ class MeteredSettingsPanel:
         cache[key] = val
         return val
 
+    def _bump_metered_secret_gen(self) -> int:
+        gen = int(getattr(self, "_metered_secret_gen", 0)) + 1
+        self._metered_secret_gen = gen
+        return gen
+
+    def _load_metered_secret_async(
+        self,
+        account_id: str,
+        field: str,
+        on_loaded: Callable[[str | None], None],
+        *,
+        fast_wait_s: float = 0.004,
+    ) -> tuple[bool, str | None]:
+        gen = self._bump_metered_secret_gen()
+        cache = self._secret_cache()
+        key = (account_id, field)
+        if key in cache:
+            return True, cache[key]
+        done = threading.Event()
+        result_q: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+
+        def _worker() -> None:
+            try:
+                val = self.app.storage.load_metered_secret(account_id, field)
+            except Exception:
+                val = None
+            result_q.put(val)
+            done.set()
+
+        threading.Thread(target=_worker, name="metered-secret-load", daemon=True).start()
+        if fast_wait_s > 0 and done.wait(timeout=fast_wait_s):
+            try:
+                val = result_q.get_nowait()
+                cache[key] = val
+                return True, val
+            except queue.Empty:
+                pass
+        win = self.dialog.window
+        if win is not None and hasattr(win, "after"):
+            def _poll() -> None:
+                if getattr(self, "_metered_secret_gen", 0) != gen:
+                    return
+                try:
+                    if not win.winfo_exists() or not self.page_frame.winfo_exists():
+                        return
+                except tk.TclError:
+                    return
+                try:
+                    val = result_q.get_nowait()
+                except queue.Empty:
+                    try:
+                        win.after(25, _poll)
+                    except tk.TclError:
+                        pass
+                    return
+                cache[key] = val
+                on_loaded(val)
+
+            try:
+                win.after(25, _poll)
+            except tk.TclError:
+                pass
+        return False, None
+
     def _invalidate_metered_secret_cache(self, account_id: str | None = None) -> None:
         owner = self.dialog if self.dialog is not None else self
         cache = getattr(owner, "_metered_secret_cache", None)
@@ -117,6 +181,7 @@ class MeteredSettingsPanel:
         override_provider: str | None = None,
         creating_new: bool = False,
     ) -> None:
+        self._bump_metered_secret_gen()
         with freeze_widget_redraw(self.page_frame):
             for child in self.page_frame.winfo_children():
                 child.destroy()
@@ -222,14 +287,21 @@ class MeteredSettingsPanel:
             row=row, column=0, columnspan=2, sticky="w", pady=(self.app.px(6), self.app.px(2 if hint else 4)),
         )
         entry_row = row + 1
+        hints = getattr(self, "entry_hints", None)
+        if not isinstance(hints, dict):
+            hints = {}
+            self.entry_hints = hints
+        hints.pop(key, None)
         if hint:
-            ttk.Label(
+            hint_lbl = ttk.Label(
                 frame,
                 text=hint,
                 style="CardCaption.TLabel",
                 wraplength=self.app.px(440),
                 justify="left",
-            ).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, self.app.px(4)))
+            )
+            hint_lbl.grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, self.app.px(4)))
+            hints[key] = hint_lbl
             entry_row = row + 2
         entry_kw: dict[str, object] = {"width": 28, "show": "•" if secret else "", "style": style}
         if style == "Mono.TEntry":
@@ -347,6 +419,7 @@ class MeteredSettingsPanel:
             self.entries["m_id"].focus_set()
 
     def _delete_account(self) -> None:
+        self._bump_metered_secret_gen()
         sel_id = self._selected_id
         if not sel_id:
             return
@@ -521,6 +594,7 @@ class MeteredSettingsPanel:
         self.dialog.show_form_message(f"已删除{label}单价覆盖", "ok")
 
     def save(self) -> None:
+        self._bump_metered_secret_gen()
         self.dialog._clear_errors(tuple(self.entries))
         try:
             has_entered_secret = any(

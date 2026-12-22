@@ -22,6 +22,7 @@ from ..core.presentation import (
     headroom_for_reading,
     window_label,
 )
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_surfaces import mix_color
 from .tk_widgets import HairlineSeam, QuotaRing, RoundedPanel, RoundedProgress
 from .typography import font_tuple, make_font_bundle
@@ -53,7 +54,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
     app.quota_panel.pack(fill="x")
     app.ring_grid_frame = ttk.Frame(app.quota_panel.content, style="Card.TFrame")
     app.ring_grid_frame.bind(
-        "<Configure>", lambda event: layout_ring_grid(app, event.width), add=True
+        "<Configure>", lambda event: _schedule_layout_ring_grid(app, event.width), add=True
     )
     app.row_seams = {}
     scale = _popup_scale(app, parent)
@@ -258,6 +259,33 @@ def render_quota_window(
             tick_color=app.colors.get("headroom_tick"),
             threshold_color=thresh_color,
         )
+
+
+def _schedule_layout_ring_grid(app: Any, width: int) -> None:
+    if app.quota_style != "ring" or width <= 1:
+        return
+    frame = getattr(app, "ring_grid_frame", None)
+    if frame is None:
+        layout_ring_grid(app, width)
+        return
+    app._ring_grid_pending_w = width
+    if is_live_resizing(frame):
+        if (coord := get_resize_coordinator(frame, create=False)) is not None:
+            coord.schedule_stage_b(
+                ("ring_grid", id(frame)),
+                lambda: layout_ring_grid(app, frame.winfo_width() if frame.winfo_exists() else int(getattr(app, "_ring_grid_pending_w", 0))),
+            )
+        return
+    if getattr(app, "_ring_grid_after", None) is None:
+        def _flush() -> None:
+            app._ring_grid_after = None
+            w = int(getattr(app, "_ring_grid_pending_w", 0) or 0)
+            if w > 1:
+                layout_ring_grid(app, w)
+        try:
+            app._ring_grid_after = frame.after(33, _flush)
+        except tk.TclError:
+            layout_ring_grid(app, width)
 
 
 def layout_ring_grid(app: Any, width: int) -> None:

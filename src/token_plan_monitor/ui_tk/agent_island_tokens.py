@@ -19,6 +19,35 @@ from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, rounded_photo
 
+
+def cached_row_card_photo(
+    win: Any,
+    w: int,
+    h: int,
+    *,
+    radius: int,
+    fill: str,
+    outline: str | None,
+    background: str,
+    photo_fn: Any = None,
+) -> ImageTk.PhotoImage:
+    """Reuse row background rounded_photo across morph and redraw frames."""
+    fn = rounded_photo if photo_fn is None else photo_fn
+    cache = getattr(win, "_row_card_photo_cache", None)
+    if cache is None:
+        cache = {}
+        win._row_card_photo_cache = cache
+    key = (id(win.colors), round(float(getattr(win, "scale", 1.0)), 3), w, h, radius, fill, outline, background, id(fn))
+    photo = cache.get(key)
+    if photo is None:
+        if len(cache) >= 64:
+            cache.clear()
+        photo = fn(
+            w, h, radius=radius, fill=fill, outline=outline, background=background, master=win.canvas,
+        )
+        cache[key] = photo
+    return photo
+
 logger = logging.getLogger(__name__)
 
 
@@ -134,9 +163,8 @@ def draw_expanded_token_section(
 
     for model, short_label, total_txt, detail_txt, is_active in rows:
         key = f"token_model:{model}"
-        bg_photo = rounded_photo(
-            card_w, row_h_img, radius=row_rad, fill=row_bg, outline=row_outline,
-            background=surface, master=win.canvas,
+        bg_photo = cached_row_card_photo(
+            win, card_w, row_h_img, radius=row_rad, fill=row_bg, outline=row_outline, background=surface,
         )
         win._pill_images.append(bg_photo)
         bg_img_id = win.canvas.create_image(x0, ry + 1 * s, image=bg_photo, anchor="nw")

@@ -11,6 +11,7 @@ from PIL import ImageTk
 from . import motion as motion_tk
 from .brand_icons import cached_brand_photo, is_dark_colors
 from .overlay_utils import HoverTooltip
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_surfaces import fit_text, mix_color, pill_photo
 from .typography import font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale
@@ -72,6 +73,8 @@ class SegmentedBar(tk.Canvas):
         self._icon_items: list[int | None] = []
         self._segments: list[tuple[str, float, float]] = []
         self._seg_bounds: list[tuple[float, float]] = []
+        self._cfg_after: str | None = None
+        self._stage_a_vector = False
 
         keys = [k for k, _ in self.items]
         init_key = selected_key if selected_key in keys else (variable.get() if variable and variable.get() in keys else (keys[0] if keys else ""))
@@ -209,10 +212,43 @@ class SegmentedBar(tk.Canvas):
             self._recompute_seg_bounds(w)
             self._trough_cache_key = None
             self._thumb_cache_key = None
+            if is_live_resizing(self):
+                if self._cfg_after is None:
+                    try:
+                        self._cfg_after = self.after(16, self._flush_configure)
+                    except tk.TclError:
+                        self._cfg_after = None
+                if (coord := get_resize_coordinator(self, create=False)) is not None:
+                    coord.schedule_stage_b(("segbar", id(self)), self._stage_b_draw)
+                return
+            self._draw()
+
+    def _flush_configure(self) -> None:
+        self._cfg_after = None
+        if self.winfo_exists():
+            self._draw()
+
+    def _stage_b_draw(self) -> None:
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+            self._cfg_after = None
+        if self.winfo_exists():
+            self._stage_a_vector = False
+            self._trough_item = self._thumb_item = self._hover_item = None
+            self._trough_cache_key = self._thumb_cache_key = self._hover_cache_key = None
             self._draw()
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
+            if self._cfg_after is not None:
+                try:
+                    self.after_cancel(self._cfg_after)
+                except tk.TclError:
+                    pass
+                self._cfg_after = None
             self._animator.stop()
             self._thumb_photos.clear()
             self._icon_photos.clear()
@@ -338,6 +374,29 @@ class SegmentedBar(tk.Canvas):
         outline = c["focus"] if focused else track_border
         radius = round((10 if self._variant == "nav" else 8) * s)
         trough_fill = c.get("seg_track", c["trough"])
+        if is_live_resizing(self):
+            self._stage_a_vector = True
+            self._trough_item = self._thumb_item = self._hover_item = None
+            self.delete("all")
+            self.create_rectangle(0, 0, max(1, w - 1), max(1, h - 1), fill=trough_fill, outline=outline)
+            seg_w = (w - 2 * pad) / n
+            if self._proportional and self._seg_bounds:
+                i0 = max(0, min(len(self._seg_bounds) - 1, int(self._thumb_pos)))
+                tx, tx2 = self._seg_bounds[i0]
+            else:
+                tx = pad + self._thumb_pos * seg_w
+                tx2 = tx + seg_w
+            self.create_rectangle(tx, pad, tx2, max(pad + 1, h - pad), fill=c.get("seg_thumb", c["card"]), outline=c.get("seg_thumb_border", c["border"]))
+            self._segments = []
+            for idx, (key, label) in enumerate(self.items):
+                x1, x2 = self._seg_bounds[idx] if (self._proportional and idx < len(self._seg_bounds)) else (pad + idx * seg_w, pad + (idx + 1) * seg_w)
+                self._segments.append((key, x1, x2))
+                is_sel = idx == self._selected_idx
+                self.create_text((x1 + x2) / 2, h / 2, text=label, font=self._font if is_sel else self._font_normal, fill=c["text"] if is_sel else c["muted"], anchor="center")
+            return
+        if getattr(self, "_stage_a_vector", False):
+            self._stage_a_vector = False
+            self._trough_item = self._thumb_item = self._hover_item = None
         trough_key = (w, h, trough_fill, outline, bg, radius)
         if trough_key != self._trough_cache_key or self._trough_photo is None:
             self._trough_photo = pill_photo(

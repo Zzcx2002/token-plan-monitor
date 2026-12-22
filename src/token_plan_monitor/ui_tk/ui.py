@@ -79,6 +79,7 @@ class MonitorUI:
         self.codex_ctrl = CodexUiController(self)
         self.hookup_ctrl = GenericHookupUiController(self)
         self.events_ctrl, self.lifecycle_ctrl = EventsController(self), LifecycleController(self)
+        self.events_ctrl.ensure_wake_sink()
         self._controllers = (
             self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl, self.hookup_ctrl,
             self.tray_ctrl, self.events_ctrl, self.lifecycle_ctrl,
@@ -189,7 +190,7 @@ class MonitorUI:
         self.agent_island: AgentIslandWindow | None = None
         self.agent_panel: Any = None
         self.icon: Any = None
-        self._theme_poll_after = self.root.after(2000, self.theme_ctrl._poll_theme)
+        self._theme_poll_after = self.root.after(30_000, self.theme_ctrl._poll_theme)
 
     def run(self) -> None:
         self.lifecycle_ctrl.run()

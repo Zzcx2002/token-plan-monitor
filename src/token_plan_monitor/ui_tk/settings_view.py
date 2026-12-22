@@ -244,8 +244,10 @@ class SettingsDialog:
             self.window = window
             window._geometry = WindowGeometry(
                 window, app.storage, "settings", SETTINGS_MINIMUM_SIZE, cap_height=True)
+            wake_cb = getattr(getattr(app, "events_ctrl", None), "mark_wake_requested", None)
             window._chrome = WindowChrome(
-                window, "设置", app.colors, app.font_family, self.close)
+                window, "设置", app.colors, app.font_family, self.close,
+                on_app_wake=wake_cb)
             window.protocol("WM_DELETE_WINDOW", self.close)
             window.bind("<Escape>", lambda event: self.close())
             window.bind("<Return>", self._on_return_shortcut)
@@ -435,14 +437,21 @@ class SettingsDialog:
             row=row, column=0, sticky="w", padx=padx, pady=(self.app.px(6), self.app.px(2 if hint else 5))
         )
         entry_row = row + 1
+        hints = getattr(self, "entry_hints", None)
+        if not isinstance(hints, dict):
+            hints = {}
+            self.entry_hints = hints
+        hints.pop(key, None)
         if hint:
-            ttk.Label(
+            hint_lbl = ttk.Label(
                 frame,
                 text=hint,
                 style="CardCaption.TLabel",
                 wraplength=self.app.px(440),
                 justify="left",
-            ).grid(row=row + 1, column=0, sticky="w", padx=padx, pady=(0, self.app.px(4)))
+            )
+            hint_lbl.grid(row=row + 1, column=0, sticky="w", padx=padx, pady=(0, self.app.px(4)))
+            hints[key] = hint_lbl
             entry_row = row + 2
         entry_kw: dict[str, Any] = {"width": 28, "show": "•" if secret else "", "style": style}
         if style == "Mono.TEntry":

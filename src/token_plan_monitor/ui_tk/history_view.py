@@ -224,6 +224,14 @@ class HistoryWindow:
     def _on_canvas_resize(self, event: tk.Event) -> None:
         if not self._laid_out or self.window is None:
             return
+        from .resize_coordinator import get_resize_coordinator, is_live_resizing
+
+        if is_live_resizing(self.window):
+            self._cancel_resize_timer()
+            coord = get_resize_coordinator(self.window, create=False)
+            if coord is not None:
+                coord.schedule_stage_b(("history_charts", id(self)), self._resize_charts_in_place)
+            return
         plot_width = self._plot_width()
         if plot_width != self._last_plot_width:
             self._cancel_resize_timer()

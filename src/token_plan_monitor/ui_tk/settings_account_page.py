@@ -24,10 +24,11 @@ from .settings_account_state import (
     _bump_plan_test_seq,
     _collect_account_form,
     _ensure_accounts_loaded,
-    _load_account_credentials,
     _resolve_selected_account,
     _sync_account_combo,
+    bump_account_cred_gen,
     invalidate_account_credentials_cache,
+    load_account_credentials_async,
     set_account_editable,
     test_account_connection,
 )
@@ -139,6 +140,7 @@ def _build_account_page_inner(
 ) -> None:
     for child in dialog.pages["account"].winfo_children():
         child.destroy()
+    bump_account_cred_gen(dialog)
     app = dialog.app
     accounts = _ensure_accounts_loaded(dialog)
     current = _resolve_selected_account(dialog, accounts, selected_id, creating_new)
@@ -147,23 +149,78 @@ def _build_account_page_inner(
     spec = get_provider(resolved_provider)
     dialog.provider_var.set(spec.label)
 
+    expected_sel_id = getattr(dialog, "_selected_account_id", None)
+    expected_creating_new = bool(getattr(dialog, "_creating_new_account", False))
+    pending_cred_load = False
     if is_keyless_auth_mode(spec.auth_mode):
         dialog.existing = None
     else:
-        try:
-            if current is not None and current.provider == resolved_provider:
-                dialog.existing = _load_account_credentials(
-                    app.storage, resolved_provider, current.account_id, dialog=dialog,
-                )
-            elif not creating_new and len(accounts) <= 1:
-                dialog.existing = _load_account_credentials(
-                    app.storage, resolved_provider, default_account_id(resolved_provider), dialog=dialog,
-                )
+        cred_aid: str | None = None
+        should_load = False
+        if current is not None and current.provider == resolved_provider:
+            cred_aid = current.account_id
+            should_load = True
+        elif not creating_new and len(accounts) <= 1:
+            cred_aid = default_account_id(resolved_provider)
+            should_load = True
+        if not should_load:
+            dialog.existing = None
+        else:
+            def _apply_loaded_creds(creds: Any, err: Exception | None) -> None:
+                if (
+                    getattr(dialog, "_selected_account_id", None) != expected_sel_id
+                    or getattr(dialog, "provider", None) != resolved_provider
+                    or bool(getattr(dialog, "_creating_new_account", False)) != expected_creating_new
+                ):
+                    return
+                if err is not None:
+                    if isinstance(err, QueryError):
+                        dialog.messages["account"] = (err.message, "error")
+                        if dialog.page == "account":
+                            dialog._render_message()
+                    hint_lbl = getattr(dialog, "entry_hints", {}).get("secret_key")
+                    if hint_lbl is not None:
+                        try:
+                            if hint_lbl.winfo_exists():
+                                hint_lbl.configure(text="必填")
+                        except tk.TclError:
+                            pass
+                    return
+                dialog.existing = creds
+                if creds is not None and "access_key" in dialog.entries:
+                    ak_entry = dialog.entries["access_key"]
+                    try:
+                        if ak_entry.winfo_exists() and not ak_entry.get():
+                            ak_entry.insert(0, creds.access_key_id)
+                    except tk.TclError:
+                        pass
+                hint_lbl = getattr(dialog, "entry_hints", {}).get("secret_key")
+                if hint_lbl is not None:
+                    final_hint = (
+                        ("留空沿用已保存 Key" if creds else "必填")
+                        if spec.auth_mode == "api_key"
+                        else ("沿用原 AK 时可留空" if creds else "必填")
+                    )
+                    try:
+                        if hint_lbl.winfo_exists():
+                            hint_lbl.configure(text=final_hint)
+                    except tk.TclError:
+                        pass
+
+            ready, loaded_creds, loaded_err = load_account_credentials_async(
+                dialog, app.storage, resolved_provider, cred_aid, _apply_loaded_creds,
+            )
+            if ready:
+                if isinstance(loaded_err, QueryError):
+                    dialog.existing = None
+                    dialog.messages["account"] = (loaded_err.message, "error")
+                elif loaded_err is not None:
+                    dialog.existing = None
+                else:
+                    dialog.existing = loaded_creds
             else:
                 dialog.existing = None
-        except QueryError as exc:
-            dialog.existing = None
-            dialog.messages["account"] = (exc.message, "error")
+                pending_cred_load = True
 
     panel = dialog._panel("account", "监控账号")
     row = 1
@@ -273,7 +330,7 @@ def _build_account_page_inner(
             _ak_draft, secret, region = dialog.account_drafts.get(resolved_provider, ("", "", region))
         else:
             secret = ""
-        hint = "留空沿用已保存 Key" if dialog.existing else "必填"
+        hint = "读取凭据中…" if pending_cred_load else ("留空沿用已保存 Key" if dialog.existing else "必填")
         dialog._entry(
             credentials, "secret_key", spec.secret_key_label, secret, 1,
             secret=True, style="Mono.TEntry", hint=hint,
@@ -287,7 +344,7 @@ def _build_account_page_inner(
         else:
             secret = ""
         dialog._entry(credentials, "access_key", spec.access_key_label, ak, 1, style="Mono.TEntry")
-        hint = "沿用原 AK 时可留空" if dialog.existing else "必填"
+        hint = "读取凭据中…" if pending_cred_load else ("沿用原 AK 时可留空" if dialog.existing else "必填")
         dialog._entry(
             credentials, "secret_key", spec.secret_key_label, secret, 4,
             secret=True, style="Mono.TEntry", hint=hint,
@@ -399,6 +456,7 @@ def handle_account_provider_change(dialog: Any) -> None:
 
 
 def save_account_page(dialog: Any, app: Any) -> None:
+    bump_account_cred_gen(dialog)
     _bump_plan_test_seq(dialog)
     clear_keys = tuple(k for k in ("account_label", "access_key", "secret_key", "region") if k in dialog.entries)
     if clear_keys:
@@ -492,6 +550,7 @@ def save_account_page(dialog: Any, app: Any) -> None:
 def delete_selected_account(dialog: Any, app: Any) -> None:
     if dialog.account_query is not None:
         return
+    bump_account_cred_gen(dialog)
     accounts = _ensure_accounts_loaded(dialog)
     if getattr(dialog, "_creating_new_account", False) or not accounts:
         return

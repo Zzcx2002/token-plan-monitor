@@ -129,7 +129,8 @@ def test_poll_theme_logs_and_reschedules_on_exception(caplog):
 
     assert "Theme poll failed" in caplog.text
     assert len(app.root.after_calls) == 1
-    assert app.root.after_calls[0][0] == 2000
+    # Perf Batch 2: WM_SETTINGCHANGE drives immediate switches; fallback poll relaxed to 30s.
+    assert app.root.after_calls[0][0] == 30000
     assert app._theme_poll_after == app.root.after_calls[0][2]
 
     app._closing = True
@@ -413,16 +414,17 @@ def test_rounded_panel_debounces_configure_and_progress_bar_image(monkeypatch):
     assert state["photos"] == 1
     assert state["after"] == []
 
-    # Subsequent Configure events are debounced at 50ms.
+    # Subsequent Configure events use a fixed 16ms throttle without cancelling/starving the pending handle.
     state["width"] = 220
     panel._schedule_redraw()
     state["width"] = 240
     panel._schedule_redraw()
     assert state["photos"] == 1
-    assert len(state["after"]) == 2
-    assert state["cancelled"] == [state["after"][0][2]]
+    assert len(state["after"]) == 1
+    assert state["after"][0][0] == 16
+    assert state["cancelled"] == []
 
-    # Firing the debounced callback redraws once at the latest size.
+    # Firing the throttled callback redraws once at the latest size.
     state["after"][-1][1]()
     assert state["photos"] == 2
     assert panel._image_size == (240, 100)

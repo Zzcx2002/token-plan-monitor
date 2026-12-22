@@ -16,6 +16,7 @@ from ..metered.presentation import (
 )
 from .aa_text import draw_canvas_text
 from .brand_icons import draw_canvas_brand_icon, draw_canvas_generic_network_icon, is_dark_colors
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
 
@@ -87,12 +88,15 @@ def _draw_count_pill(card: Any, right_edge: float, header_y: float, count: int, 
     ch = round(18 * s)
     cx1 = right_edge - cw
     count_fill = c.get("status_info_tint", c["info_surface"])
-    count_img = card.cached_photo(
-        "pill", cw, ch, count_fill,
-        lambda: pill_photo(cw, ch, fill=count_fill, background=None, master=card),
-    )
-    card._pill_images.append(count_img)
-    card.create_image(cx1, header_y - ch / 2.0, image=count_img, anchor="nw")
+    if is_live_resizing(card):
+        card.create_rectangle(cx1, header_y - ch / 2.0, cx1 + cw, header_y + ch / 2.0, fill=count_fill, outline="")
+    else:
+        count_img = card.cached_photo(
+            "pill", cw, ch, count_fill,
+            lambda: pill_photo(cw, ch, fill=count_fill, background=None, master=card),
+        )
+        card._pill_images.append(count_img)
+        card.create_image(cx1, header_y - ch / 2.0, image=count_img, anchor="nw")
     draw_canvas_text(
         card, card._pill_images,
         cx1 + cw / 2.0, header_y, text=count_text, font=font,
@@ -152,12 +156,18 @@ def draw_stacked_metered(
     sum_rad = round(8 * s)
     sum_fill = c.get("well_inset", c.get("hud_slot", c["card"]))
     sum_outline = c.get("border_subtle", c["border"])
-    sum_img = card.cached_photo(
-        "metered-summary", sum_w, sum_h, (sum_fill, sum_outline, sum_rad),
-        lambda: pill_photo(sum_w, sum_h, fill=sum_fill, outline=sum_outline, background=None, radius=sum_rad, master=card),
-    )
-    card._slot_images.append(sum_img)
-    card.create_image(margin, sum_top, image=sum_img, anchor="nw")
+    resizing = is_live_resizing(card)
+    if resizing:
+        card.create_rectangle(margin, sum_top, margin + sum_w, sum_top + sum_h, fill=sum_fill, outline=sum_outline, width=1)
+        if (coord := get_resize_coordinator(card, create=False)) is not None:
+            coord.schedule_stage_b(("qcard", id(card)), card.draw)
+    else:
+        sum_img = card.cached_photo(
+            "metered-summary", sum_w, sum_h, (sum_fill, sum_outline, sum_rad),
+            lambda: pill_photo(sum_w, sum_h, fill=sum_fill, outline=sum_outline, background=None, radius=sum_rad, master=card),
+        )
+        card._slot_images.append(sum_img)
+        card.create_image(margin, sum_top, image=sum_img, anchor="nw")
 
     sum_cy = sum_top + sum_h / 2.0
     sum_left = margin + 9 * s
@@ -211,14 +221,17 @@ def draw_stacked_metered(
         tint, fg = _row_pill_colors(row, c)
         pill_outline = None if row.primary_tone in ("error", "warning", "ok", "info") else c.get("border_subtle", c["border"])
         rad = round(6 * s)
-        p_img = card.cached_photo(
-            "metered-row-pill", pw, ph, (tint, pill_outline, rad),
-            lambda pw=pw, ph=ph, tint=tint, pill_outline=pill_outline, rad=rad: pill_photo(
-                pw, ph, fill=tint, outline=pill_outline, background=None, radius=rad, master=card
-            ),
-        )
-        card._pill_images.append(p_img)
-        card.create_image(px, cy - ph / 2.0, image=p_img, anchor="nw")
+        if resizing:
+            card.create_rectangle(px, cy - ph / 2.0, px + pw, cy + ph / 2.0, fill=tint, outline=pill_outline or "", width=1 if pill_outline else 0)
+        else:
+            p_img = card.cached_photo(
+                "metered-row-pill", pw, ph, (tint, pill_outline, rad),
+                lambda pw=pw, ph=ph, tint=tint, pill_outline=pill_outline, rad=rad: pill_photo(
+                    pw, ph, fill=tint, outline=pill_outline, background=None, radius=rad, master=card
+                ),
+            )
+            card._pill_images.append(p_img)
+            card.create_image(px, cy - ph / 2.0, image=p_img, anchor="nw")
         text_y = cy - 1.5 * s if row.budget_ratio is not None else cy
         draw_canvas_text(card, card._pill_images, px + pw / 2.0, text_y, text=val_txt, font=num_font, fill=fg, anchor="center")
 
@@ -228,18 +241,25 @@ def draw_stacked_metered(
             q_pct = round(max(0.0, min(100.0, row.budget_ratio * 100.0)), 1)
             end_col = c["warning"] if row.budget_ratio >= 0.8 else c["accent"]
             start_col = c["metered_official"] if row.budget_ratio < 0.8 else end_col
-            bar_img = card.cached_photo(
-                "metered-mini-bar", mini_w, bar_h, (q_pct, c["trough"], start_col, end_col),
-                lambda mini_w=mini_w, bar_h=bar_h, q_pct=q_pct, sc=start_col, ec=end_col: ImageTk.PhotoImage(
-                    progress_bar_image(
-                        mini_w, bar_h, q_pct, c["trough"], sc, ec,
-                        threshold=None, show_ticks=False, show_tip=False,
+            if resizing:
+                bx, by = px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s
+                card.create_rectangle(bx, by, bx + mini_w, by + bar_h, fill=c["trough"], outline="")
+                fw = mini_w * (q_pct / 100.0)
+                if fw > 0.5:
+                    card.create_rectangle(bx, by, bx + fw, by + bar_h, fill=end_col, outline="")
+            else:
+                bar_img = card.cached_photo(
+                    "metered-mini-bar", mini_w, bar_h, (q_pct, c["trough"], start_col, end_col),
+                    lambda mini_w=mini_w, bar_h=bar_h, q_pct=q_pct, sc=start_col, ec=end_col: ImageTk.PhotoImage(
+                        progress_bar_image(
+                            mini_w, bar_h, q_pct, c["trough"], sc, ec,
+                            threshold=None, show_ticks=False, show_tip=False,
+                        ),
+                        master=card,
                     ),
-                    master=card,
-                ),
-            )
-            card._progress_images.append(bar_img)
-            card.create_image(px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s, image=bar_img, anchor="nw")
+                )
+                card._progress_images.append(bar_img)
+                card.create_image(px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s, image=bar_img, anchor="nw")
 
         row_icon = metered_account_brand_icon(row.provider, row.account_id)
         if row_icon is not None:

@@ -37,6 +37,7 @@ from .motion_core import is_transitions_suppressed as is_transitions_suppressed
 from .motion_core import prefers_reduced_motion as prefers_reduced_motion
 from .motion_core import set_reduced_motion_override as set_reduced_motion_override
 from .motion_core import suppress_transitions as suppress_transitions
+from .resize_coordinator import shared_pulse_clock
 
 _PULSE_FRAME_MS = 66
 _PULSE_HIDDEN_POLL_MS = 500
@@ -62,6 +63,7 @@ class PulseDriver:
         self._destroyed = False
         self._unmapped = False
         self._last_emitted_phase: float | None = None
+        self._use_shared_clock = isinstance(widget, tk.Misc)
         try:
             widget.bind("<Destroy>", self._on_destroy, add=True)
             widget.bind("<Unmap>", self._on_unmap, add=True)
@@ -74,6 +76,8 @@ class PulseDriver:
             return
         self._unmapped = True
         self._run_token += 1
+        if self._use_shared_clock:
+            shared_pulse_clock().unsubscribe(id(self))
         if self._after_id is not None and self.widget is not None:
             try:
                 self.widget.after_cancel(self._after_id)
@@ -88,10 +92,20 @@ class PulseDriver:
         if event.widget is not self.widget:
             return
         self._unmapped = False
-        if self.active and self._after_id is None and not self._destroyed and self.widget is not None:
-            self._run_token += 1
-            self._started_at = time.perf_counter()
-            self._tick()
+        if self.active and not self._destroyed and self.widget is not None:
+            if self._use_shared_clock and self.on_phase is not None:
+                shared_pulse_clock().subscribe(id(self), self.widget, self._emit_shared_phase, self.period_ms)
+            elif self._after_id is None:
+                self._run_token += 1
+                self._started_at = time.perf_counter()
+                self._tick()
+
+    def _emit_shared_phase(self, phase: float) -> None:
+        if not self.active or self._destroyed or self.on_phase is None:
+            shared_pulse_clock().unsubscribe(id(self))
+            return
+        self._last_emitted_phase = phase
+        self.on_phase(phase)
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self.widget:
@@ -107,6 +121,8 @@ class PulseDriver:
             return
         self.active = want
         self._run_token += 1
+        if self._use_shared_clock:
+            shared_pulse_clock().unsubscribe(id(self))
         if self._after_id is not None:
             if self.widget is not None:
                 try:
@@ -124,6 +140,9 @@ class PulseDriver:
             if not self._destroyed and self.on_phase is not None and self._last_emitted_phase != 0.0:
                 self._last_emitted_phase = 0.0
                 self.on_phase(0.0)
+            return
+        if self._use_shared_clock and self.widget is not None and self.on_phase is not None:
+            shared_pulse_clock().subscribe(id(self), self.widget, self._emit_shared_phase, self.period_ms)
             return
         self._started_at = time.perf_counter()
         self._tick()

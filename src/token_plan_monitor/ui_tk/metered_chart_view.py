@@ -15,6 +15,7 @@ from ..metered.chart import (
 )
 from . import motion as motion_tk
 from .overlay_utils import HoverTooltip
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .typography import make_font_bundle, px_size, role_font
 from .win32_display import dpi_scale
 
@@ -114,6 +115,11 @@ class MeteredChartCanvas(tk.Canvas):
         self._chart_sig = new_sig
         self.geometry = geometry
         self.hide_tooltip()
+        if is_live_resizing(self):
+            coord = get_resize_coordinator(self, create=False)
+            if coord is not None:
+                coord.schedule_stage_b(("metered_chart", id(self)), lambda: self._draw(animate_bars=False))
+                return
         self._draw(animate_bars=should_animate)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:

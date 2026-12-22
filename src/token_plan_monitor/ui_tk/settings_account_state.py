@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import queue
 import threading
+from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 
 from ..core.brand_icons import provider_brand_icon
@@ -53,6 +55,79 @@ def _load_account_credentials(
     if cache is not None:
         cache[key] = creds
     return creds
+
+
+def bump_account_cred_gen(dialog: Any) -> int:
+    """Unconditionally advance the async credential load generation to invalidate in-flight polls."""
+    gen = int(getattr(dialog, "_account_cred_gen", 0)) + 1
+    dialog._account_cred_gen = gen
+    return gen
+
+
+def load_account_credentials_async(
+    dialog: Any,
+    storage: Any,
+    provider: str,
+    account_id: str | None,
+    on_loaded: Callable[[Credentials | None, Exception | None], None],
+    *,
+    fast_wait_s: float = 0.004,
+) -> tuple[bool, Credentials | None, Exception | None]:
+    """Return cached or fast-loaded credentials immediately, or backfill cold vault reads asynchronously."""
+    gen = bump_account_cred_gen(dialog)
+    cache = getattr(dialog, "_account_cred_cache", None)
+    if cache is None:
+        cache = {}
+        dialog._account_cred_cache = cache
+    key = (provider, account_id)
+    if key in cache:
+        return True, cache[key], None
+
+    done = threading.Event()
+    result_q: queue.SimpleQueue[tuple[Credentials | None, Exception | None]] = queue.SimpleQueue()
+
+    def _worker() -> None:
+        try:
+            val = _load_account_credentials(storage, provider, account_id, dialog=None)
+            result_q.put((val, None))
+        except Exception as exc:
+            result_q.put((None, exc))
+        finally:
+            done.set()
+
+    threading.Thread(target=_worker, name="account-cred-load", daemon=True).start()
+    if fast_wait_s > 0 and done.wait(timeout=fast_wait_s):
+        try:
+            val, err = result_q.get_nowait()
+            if err is None:
+                cache[key] = val
+            return True, val, err
+        except queue.Empty:
+            pass
+
+    win = getattr(dialog, "window", None)
+    if win is not None and hasattr(win, "after"):
+        def _poll() -> None:
+            if getattr(dialog, "_account_cred_gen", 0) != gen:
+                return
+            try:
+                if not win.winfo_exists():
+                    return
+            except Exception:
+                return
+            try:
+                val, err = result_q.get_nowait()
+            except queue.Empty:
+                with suppress(Exception):
+                    win.after(25, _poll)
+                return
+            if err is None:
+                cache[key] = val
+            on_loaded(val, err)
+
+        with suppress(Exception):
+            win.after(25, _poll)
+    return False, None, None
 
 
 def invalidate_account_credentials_cache(

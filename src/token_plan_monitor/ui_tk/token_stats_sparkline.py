@@ -13,6 +13,7 @@ from ..metered.token_presentation import (
 from ..metered.token_stats import TokenStatsSnapshot
 from . import motion as motion_tk
 from .overlay_utils import HoverTooltip
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_surfaces import fit_text, mix_color
 from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
@@ -78,6 +79,8 @@ class LiveTokenSparkline(tk.Canvas):
         self._crosshair_alpha = 0.0
         self._bundle = make_font_bundle(font_family, master)
         self._axis_font = role_font(master, self._bundle, "micro", self.scale)
+        self._axis_font_scale = self.scale
+        self._cfg_after: str | None = None
         self._tip = HoverTooltip(self)
 
         self._rise_anim = motion_tk.ValueAnimator(
@@ -86,14 +89,48 @@ class LiveTokenSparkline(tk.Canvas):
         self._hover_anim = motion_tk.ValueAnimator(
             self, self._on_hover_anim, duration_ms=85, easing=motion_tk.ease_enter, initial=0.0,
         )
-        self.bind("<Configure>", lambda _e: self._rebuild_and_draw(animate=False))
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Unmap>", self._on_leave)
         self.bind("<Destroy>", self._on_destroy)
 
+    def _on_configure(self, _event: tk.Event) -> None:
+        if is_live_resizing(self):
+            if self._cfg_after is not None:
+                try:
+                    self.after_cancel(self._cfg_after)
+                except tk.TclError:
+                    pass
+                self._cfg_after = None
+            coord = get_resize_coordinator(self, create=False)
+            if coord is not None:
+                coord.schedule_stage_b(("sparkline", id(self)), self._stage_b_rebuild)
+            return
+        if self._cfg_after is None:
+            try:
+                self._cfg_after = self.after(33, self._flush_configure)
+            except tk.TclError:
+                self._cfg_after = None
+
+    def _flush_configure(self) -> None:
+        self._cfg_after = None
+        if self.winfo_exists() and not is_live_resizing(self):
+            self._rebuild_and_draw(animate=False)
+
+    def _stage_b_rebuild(self) -> None:
+        self._cfg_after = None
+        if self.winfo_exists():
+            self._rebuild_and_draw(animate=False)
+
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
+            if self._cfg_after is not None:
+                try:
+                    self.after_cancel(self._cfg_after)
+                except tk.TclError:
+                    pass
+                self._cfg_after = None
             self._hover_idx = None
             self._last_crosshair_x = None
             self._tip.hide()
@@ -153,7 +190,9 @@ class LiveTokenSparkline(tk.Canvas):
     def _draw(self) -> None:
         if not self.winfo_exists():
             return
-        self._axis_font = role_font(self, self._bundle, "micro", self.scale)
+        if self._axis_font is None or abs(getattr(self, "_axis_font_scale", self.scale) - self.scale) >= 1e-3:
+            self._axis_font = role_font(self, self._bundle, "micro", self.scale)
+            self._axis_font_scale = self.scale
         self.delete("all")
         geom = self._geom
         if geom is None or not geom.bars:

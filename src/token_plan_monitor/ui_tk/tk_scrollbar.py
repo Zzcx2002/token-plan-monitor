@@ -8,6 +8,7 @@ from typing import Any
 from PIL import ImageTk
 
 from . import motion as motion_tk
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_surfaces import mix_color, pill_photo
 from .win32_display import dpi_scale
 
@@ -46,6 +47,8 @@ class FluentScrollbar(tk.Canvas):
         self._hover_t = 0.0
         self._opacity = 1.0
         self._idle_after: str | None = None
+        self._cfg_after: str | None = None
+        self._stage_a_vector = False
 
         self._photo_cache: dict[tuple[Any, ...], ImageTk.PhotoImage] = {}
         self._track_photo: ImageTk.PhotoImage | None = None
@@ -195,6 +198,12 @@ class FluentScrollbar(tk.Canvas):
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
+            if self._cfg_after is not None:
+                try:
+                    self.after_cancel(self._cfg_after)
+                except tk.TclError:
+                    pass
+                self._cfg_after = None
             self._cancel_idle_timer()
             self._hover_anim.stop()
             self._fade_anim.stop()
@@ -227,7 +236,32 @@ class FluentScrollbar(tk.Canvas):
         self._command("moveto", frac)
 
     def _on_configure(self, _event: tk.Event) -> None:
-        self._redraw()
+        if is_live_resizing(self):
+            if (coord := get_resize_coordinator(self, create=False)) is not None:
+                coord.schedule_stage_b(("fscroll", id(self)), self._stage_b_redraw)
+        if self._cfg_after is None:
+            try:
+                self._cfg_after = self.after(16, self._flush_configure)
+            except tk.TclError:
+                self._redraw()
+
+    def _flush_configure(self) -> None:
+        self._cfg_after = None
+        if self.winfo_exists():
+            self._redraw()
+
+    def _stage_b_redraw(self) -> None:
+        if self._cfg_after is not None:
+            try:
+                self.after_cancel(self._cfg_after)
+            except tk.TclError:
+                pass
+            self._cfg_after = None
+        if self.winfo_exists():
+            self._stage_a_vector = False
+            self._track_item = self._thumb_item = None
+            self._track_photo_key = self._thumb_photo_key = None
+            self._redraw()
 
     def _on_enter(self, _event: tk.Event) -> None:
         self._hovered = True
@@ -333,6 +367,22 @@ class FluentScrollbar(tk.Canvas):
         bg = self.colors.get(self._bg_key, self.colors["surface"])
         muted = self.colors["muted"]
         trough = self.colors["trough"]
+        if is_live_resizing(self):
+            self._stage_a_vector = True
+            self._track_item = self._thumb_item = None
+            self._track_photo_key = self._thumb_photo_key = None
+            self.delete("all")
+            rest_w = max(3, round(4 * self.scale))
+            thumb_x = round((self.track_width - rest_w) / 2.0)
+            self.create_rectangle(
+                thumb_x, thumb_y, thumb_x + rest_w, thumb_y + thumb_h,
+                fill=mix_color(bg, muted, 0.5), outline="",
+            )
+            return
+        if getattr(self, "_stage_a_vector", False):
+            self._stage_a_vector = False
+            self._track_item = self._thumb_item = None
+            self.delete("all")
 
         eff_hover = 1.0 if self._dragging else round(self._hover_t * _QUANT_STEPS) / float(_QUANT_STEPS)
         if self._dragging or self._hovered or not self._overlay or self._idle_fade_ms <= 0:

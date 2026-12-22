@@ -15,6 +15,7 @@ from ..metered.presentation import format_tokens
 from ..metered.token_presentation import TokenModelCardModel
 from . import motion as motion_tk
 from .brand_icons import cached_brand_photo, is_dark_colors
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import dot_image
 from .tk_surfaces import cached_font_families, fit_text, mix_color, quota_ring_image, shared_font
 from .tk_widgets import RoundedPanel, VerticalSeam
@@ -392,7 +393,9 @@ class _ModelCardRow:
                 self._grid_seams.append(seam)
 
         self._hdr, self._grid = hdr, grid
-        hdr.bind("<Configure>", lambda _e: self._refit_name(), add=True)
+        self._refit_after: str | None = None
+        hdr.bind("<Configure>", lambda _e: self._schedule_refit_name(), add=True)
+        hdr.bind("<Destroy>", self._on_hdr_destroy, add=True)
         for w in (
             self.panel, self.panel._background, inner, hdr, self.dot_canvas, self.brand_lbl, self.name_lbl,
             self.source_lbl, self.share_lbl, self.counter, self.counter.value_label,
@@ -458,6 +461,25 @@ class _ModelCardRow:
             self.brand_lbl.configure(image="", bg=bg)
             if self.brand_lbl.winfo_manager():
                 self.brand_lbl.pack_forget()
+
+    def _on_hdr_destroy(self, event: tk.Event) -> None:
+        if event.widget is self._hdr and self._refit_after is not None:
+            with suppress(tk.TclError):
+                self._hdr.after_cancel(self._refit_after)
+            self._refit_after = None
+
+    def _schedule_refit_name(self) -> None:
+        if is_live_resizing(self._hdr):
+            if (coord := get_resize_coordinator(self._hdr, create=False)) is not None:
+                coord.schedule_stage_b(("mcard_name", id(self)), self._refit_name)
+            return
+        if self._refit_after is None:
+            with suppress(tk.TclError):
+                self._refit_after = self._hdr.after(33, self._flush_refit_name)
+
+    def _flush_refit_name(self) -> None:
+        self._refit_after = None
+        self._refit_name()
 
     def _refit_name(self) -> None:
         if not self._full_model_name or not self.name_lbl.winfo_exists():

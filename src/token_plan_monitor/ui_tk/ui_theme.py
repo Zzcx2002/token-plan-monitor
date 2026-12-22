@@ -33,6 +33,7 @@ from .win32_effects import (
 
 logger = logging.getLogger(__name__)
 APP_ICON_PATH = resource_path("assets/app.ico")
+_THEME_FALLBACK_POLL_MS = 30_000
 
 
 class ThemeController(UiController):
@@ -541,6 +542,16 @@ class ThemeController(UiController):
             self._ui.popup_ctrl._style_popup()
             self._ui._render_popup()
 
+    def _on_system_theme_change(self) -> None:
+        """Event-driven system theme refresh triggered by Win32 WM_SETTINGCHANGE."""
+        if getattr(self._ui, "_closing", False):
+            return
+        try:
+            if self._ui.theme_mode == "system" and resolve_theme("system").name != self._ui.theme.name:
+                self._set_theme("system")
+        except Exception:
+            logger.exception("System theme change handler failed")
+
     def _poll_theme(self) -> None:
         self._ui._theme_poll_after = None
         if self._ui._closing:
@@ -553,7 +564,7 @@ class ThemeController(UiController):
         finally:
             if not self._ui._closing:
                 with suppress(tk.TclError):
-                    self._ui._theme_poll_after = self._ui.root.after(2000, self._poll_theme)
+                    self._ui._theme_poll_after = self._ui.root.after(_THEME_FALLBACK_POLL_MS, self._poll_theme)
 
     def _show_theme_menu(self) -> None:
         prev = getattr(self._ui, "_theme_menu", None)

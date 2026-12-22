@@ -24,6 +24,7 @@ from .quota_card_chrome import (  # noqa: F401
     draw_status_badge,
 )
 from .quota_card_metered import is_stacked_metered_mode, stacked_metered_card_min_height
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
 from .win32_display import dpi_scale
@@ -139,12 +140,17 @@ def _draw_stacked_row_pills(
         px = row_right - pw
         tint = c.get(f"status_{key}_tint", c["trough"])
         pill_outline = c.get("border_subtle", c["border"]) if key == "muted" else None
-        img = card.cached_photo(
-            "pill", pw, ph, (tint, pill_outline),
-            lambda: pill_photo(pw, ph, fill=tint, outline=pill_outline, background=None, master=card),
-        )
-        card._pill_images.append(img)
-        card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
+        if is_live_resizing(card):
+            card.create_rectangle(px, cy - ph / 2.0, px + pw, cy + ph / 2.0, fill=tint, outline=pill_outline or "", width=1 if pill_outline else 0)
+            if (coord := get_resize_coordinator(card, create=False)) is not None:
+                coord.schedule_stage_b(("qcard", id(card)), card.draw)
+        else:
+            img = card.cached_photo(
+                "pill", pw, ph, (tint, pill_outline),
+                lambda: pill_photo(pw, ph, fill=tint, outline=pill_outline, background=None, master=card),
+            )
+            card._pill_images.append(img)
+            card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
         draw_canvas_text(
             card, card._pill_images, px + pw / 2.0, cy, text=pill_text, font=font, fill=c.get(f"status_{key}_text", c["muted"]), anchor="center",
         )
@@ -175,33 +181,45 @@ def _draw_stacked_row_pills(
             tint, fg = mix_color(c["card"], c.get("well_inset", c["surface"]), 0.35), c["text"]
             pill_outline = c.get("border_subtle", c["border"])
         rad = round(6 * s)
-        img = card.cached_photo(
-            "stacked-pill", pw, ph, (tint, pill_outline, rad),
-            lambda pw=pw, tint=tint, pill_outline=pill_outline, rad=rad: pill_photo(
-                pw, ph, fill=tint, outline=pill_outline, background=None, radius=rad, master=card
-            ),
-        )
-        card._pill_images.append(img)
-        card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
-        draw_canvas_text(card, card._pill_images, px + pw / 2.0, cy - 1.5 * s, text=label, font=num_font, fill=fg, anchor="center")
-        mini_w = max(8, round(pw - 10 * s))
-        q_rem = round(remaining, 1)
-        depleted_trough = c.get("depleted_trough")
-        thresh_col = headroom_threshold_color(c, remaining, threshold)
-        bar_img = card.cached_photo(
-            "mini-bar", mini_w, bar_h, (q_rem, c["trough"], start_c, end_c, depleted_trough, thresh_col),
-            lambda mini_w=mini_w, q_rem=q_rem, start_c=start_c, end_c=end_c, dt=depleted_trough, tc=thresh_col: ImageTk.PhotoImage(
-                progress_bar_image(
-                    mini_w, bar_h, q_rem, c["trough"], start_c, end_c,
-                    threshold=None, show_ticks=False, show_tip=False,
-                    depleted_trough=dt,
-                    threshold_color=tc,
+        if is_live_resizing(card):
+            card.create_rectangle(px, cy - ph / 2.0, px + pw, cy + ph / 2.0, fill=tint, outline=pill_outline or "", width=1 if pill_outline else 0)
+            draw_canvas_text(card, card._pill_images, px + pw / 2.0, cy - 1.5 * s, text=label, font=num_font, fill=fg, anchor="center")
+            mini_w = max(8, round(pw - 10 * s))
+            bx, by = px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s
+            card.create_rectangle(bx, by, bx + mini_w, by + bar_h, fill=c["trough"], outline="")
+            fill_w = mini_w * max(0.0, min(1.0, remaining / 100.0))
+            if fill_w > 0.5:
+                card.create_rectangle(bx, by, bx + fill_w, by + bar_h, fill=end_c, outline="")
+            if (coord := get_resize_coordinator(card, create=False)) is not None:
+                coord.schedule_stage_b(("qcard", id(card)), card.draw)
+        else:
+            img = card.cached_photo(
+                "stacked-pill", pw, ph, (tint, pill_outline, rad),
+                lambda pw=pw, tint=tint, pill_outline=pill_outline, rad=rad: pill_photo(
+                    pw, ph, fill=tint, outline=pill_outline, background=None, radius=rad, master=card
                 ),
-                master=card,
-            ),
-        )
-        card._progress_images.append(bar_img)
-        card.create_image(px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s, image=bar_img, anchor="nw")
+            )
+            card._pill_images.append(img)
+            card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
+            draw_canvas_text(card, card._pill_images, px + pw / 2.0, cy - 1.5 * s, text=label, font=num_font, fill=fg, anchor="center")
+            mini_w = max(8, round(pw - 10 * s))
+            q_rem = round(remaining, 1)
+            depleted_trough = c.get("depleted_trough")
+            thresh_col = headroom_threshold_color(c, remaining, threshold)
+            bar_img = card.cached_photo(
+                "mini-bar", mini_w, bar_h, (q_rem, c["trough"], start_c, end_c, depleted_trough, thresh_col),
+                lambda mini_w=mini_w, q_rem=q_rem, start_c=start_c, end_c=end_c, dt=depleted_trough, tc=thresh_col: ImageTk.PhotoImage(
+                    progress_bar_image(
+                        mini_w, bar_h, q_rem, c["trough"], start_c, end_c,
+                        threshold=None, show_ticks=False, show_tip=False,
+                        depleted_trough=dt,
+                        threshold_color=tc,
+                    ),
+                    master=card,
+                ),
+            )
+            card._progress_images.append(bar_img)
+            card.create_image(px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s, image=bar_img, anchor="nw")
         cursor = px - gap
     return cursor - 4 * s
 
@@ -234,12 +252,15 @@ def draw_stacked_plans(
     ch = round(18 * s)
     cx1 = right_edge - cw
     count_fill = c.get("status_info_tint", c["info_surface"])
-    count_img = card.cached_photo(
-        "pill", cw, ch, count_fill,
-        lambda: pill_photo(cw, ch, fill=count_fill, background=None, master=card),
-    )
-    card._pill_images.append(count_img)
-    card.create_image(cx1, header_y - ch / 2.0, image=count_img, anchor="nw")
+    if is_live_resizing(card):
+        card.create_rectangle(cx1, header_y - ch / 2.0, cx1 + cw, header_y + ch / 2.0, fill=count_fill, outline="")
+    else:
+        count_img = card.cached_photo(
+            "pill", cw, ch, count_fill,
+            lambda: pill_photo(cw, ch, fill=count_fill, background=None, master=card),
+        )
+        card._pill_images.append(count_img)
+        card.create_image(cx1, header_y - ch / 2.0, image=count_img, anchor="nw")
     draw_canvas_text(
         card, card._pill_images,
         cx1 + cw / 2.0, header_y, text=count_text, font=caption_font,

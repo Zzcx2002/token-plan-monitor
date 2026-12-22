@@ -25,6 +25,7 @@ from ..core.presentation import (
 )
 from . import motion as motion_tk
 from .overlay_utils import HoverTooltip
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .typography import font_tuple, make_font_bundle, px_size, role_font
 from .win32_display import dpi_scale
 
@@ -99,6 +100,11 @@ class HistoryChart(tk.Canvas):
         self.geometry = geometry
         self.unit_label = unit_label
         self.hide_tooltip()
+        if is_live_resizing(self):
+            coord = get_resize_coordinator(self, create=False)
+            if coord is not None:
+                coord.schedule_stage_b(("hist_chart", id(self)), self._draw)
+                return
         self._draw()
 
     def set_theme(self, colors: Mapping[str, str]) -> None:

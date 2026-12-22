@@ -30,6 +30,7 @@ from .popup_agents_rows import (
     cached_phase_photo,
     fit_label_text,
 )
+from .resize_coordinator import get_resize_coordinator, is_live_resizing
 from .tk_icons import subagent_branch_image
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
 from .typography import FontBundle, make_font_bundle, role_font
@@ -407,6 +408,22 @@ def render_popup_agents(app: Any) -> None:
             pill.set_pulsing(False)
         agent_panel.pack_forget()
         return
+    popup = getattr(app, "popup", None)
+    if isinstance(popup, tk.Misc):
+        try:
+            if not popup.winfo_exists():
+                return
+            if is_live_resizing(popup):
+                app._popup_dirty = True
+                if (coord := get_resize_coordinator(popup, create=False)) is not None:
+                    coord.schedule_stage_b("popup_agents_render", lambda: render_popup_agents(app))
+                return
+            if getattr(app, "_active_view", "overview") != "overview":
+                app._popup_dirty = True
+                _stop_popup_agent_timers(app)
+                return
+        except tk.TclError:
+            return
     collapsed = getattr(app, "collapsed_agent_groups", set())
     expanded_subs = getattr(app, "_expanded_subagent_groups", set())
     expanded_all = bool(getattr(app, "_agent_groups_expanded_all", False))
@@ -475,12 +492,14 @@ def render_popup_agents(app: Any) -> None:
             existing_widgets: dict[str, tuple[tuple[Any, ...], ttk.Frame, list[Any], list[motion_tk.PulseDriver], list[tuple[Any, ...]], list[tuple[Any, ...]]]] = dict(
                 getattr(app, "_agent_group_widgets", {})
             )
-            for child in list(rows_frame.winfo_children()):
-                if not getattr(child, "_is_agent_group_box", False):
-                    child.destroy()
+            prev_order: tuple[str, ...] = tuple(getattr(app, "_agent_group_order", ()))
+            prev_expand_btn: bool = bool(getattr(app, "_agent_has_expand_btn", False))
+            visible_groups = groups if expanded_all else groups[:POPUP_MAX_DEFAULT_GROUPS]
+            new_order = tuple(g.group_key for g in visible_groups)
+            need_expand_btn = len(groups) > POPUP_MAX_DEFAULT_GROUPS
+            any_rebuilt = False
 
             next_widgets: dict[str, Any] = {}
-            visible_groups = groups if expanded_all else groups[:POPUP_MAX_DEFAULT_GROUPS]
             for g in visible_groups:
                 is_collapsed = g.group_key in collapsed
                 subs_exp = g.group_key in expanded_subs
@@ -498,6 +517,7 @@ def render_popup_agents(app: Any) -> None:
                         next_angles[g.group_key] = 0.0 if is_collapsed else 90.0
                     next_widgets[g.group_key] = prev
                 else:
+                    any_rebuilt = True
                     if prev is not None and prev[1].winfo_exists():
                         prev[1].destroy()
                     g_icons = []
@@ -532,39 +552,63 @@ def render_popup_agents(app: Any) -> None:
             for gk, prev in existing_widgets.items():
                 if gk not in next_widgets and prev[1].winfo_exists():
                     prev[1].destroy()
-            for entry in next_widgets.values():
-                entry[1].pack_forget()
-            for idx, entry in enumerate(next_widgets.values()):
-                if idx > 0:
-                    HairlineSeam(rows_frame, app.colors).pack(fill="x", pady=app.px(4))
-                entry[1].pack(fill="x")
-            app._agent_group_widgets = next_widgets
-            app._agent_chevron_angles = next_angles
-            if len(groups) > POPUP_MAX_DEFAULT_GROUPS:
-                def _toggle_expand_all() -> None:
-                    app._agent_groups_expanded_all = not bool(
-                        getattr(app, "_agent_groups_expanded_all", False)
-                    )
-                    render_popup_agents(app)
+                    any_rebuilt = True
+            same_order_and_boxes = (
+                not any_rebuilt
+                and new_order == prev_order
+                and need_expand_btn == prev_expand_btn
+                and all(bool(entry[1].winfo_manager()) for entry in next_widgets.values())
+            )
+            if not same_order_and_boxes:
+                for child in list(rows_frame.winfo_children()):
+                    if not getattr(child, "_is_agent_group_box", False):
+                        child.destroy()
+                for entry in next_widgets.values():
+                    entry[1].pack_forget()
+                for idx, entry in enumerate(next_widgets.values()):
+                    if idx > 0:
+                        HairlineSeam(rows_frame, app.colors).pack(fill="x", pady=app.px(4))
+                    entry[1].pack(fill="x")
+                if need_expand_btn:
+                    def _toggle_expand_all() -> None:
+                        app._agent_groups_expanded_all = not bool(
+                            getattr(app, "_agent_groups_expanded_all", False)
+                        )
+                        render_popup_agents(app)
 
-                ttk.Button(
-                    rows_frame,
-                    text="收起" if expanded_all else f"展开全部 (+{len(groups) - POPUP_MAX_DEFAULT_GROUPS})",
-                    style="CompactCardGhost.TButton",
-                    cursor="hand2",
-                    command=_toggle_expand_all,
-                ).pack(anchor="w", pady=(app.px(4), 0))
+                    ttk.Button(
+                        rows_frame,
+                        text="收起" if expanded_all else f"展开全部 (+{len(groups) - POPUP_MAX_DEFAULT_GROUPS})",
+                        style="CompactCardGhost.TButton",
+                        cursor="hand2",
+                        command=_toggle_expand_all,
+                    ).pack(anchor="w", pady=(app.px(4), 0))
+            app._agent_group_widgets = next_widgets
+            app._agent_group_order = new_order
+            app._agent_has_expand_btn = need_expand_btn
+            app._agent_chevron_angles = next_angles
     agent_panel.pack(fill="x", pady=(app.px(8), 0))
     popup_body = getattr(app, "popup_body", None)
     if popup_body is not None and getattr(popup_body, "canvas", None) is not None:
-        try:
-            if popup_body.winfo_exists():
-                popup_body.update_idletasks()
-                popup_body.canvas.configure(scrollregion=popup_body.canvas.bbox("all"))
-                if hasattr(popup_body, "_update_scrollbar"):
-                    popup_body._update_scrollbar()
-        except tk.TclError:
-            pass
+        def _sync_agent_scroll() -> None:
+            app._agent_scroll_sync_after = None
+            try:
+                if popup_body.winfo_exists():
+                    popup_body.canvas.configure(scrollregion=popup_body.canvas.bbox("all"))
+                    if hasattr(popup_body, "_update_scrollbar"):
+                        popup_body._update_scrollbar()
+            except tk.TclError:
+                pass
+
+        if getattr(app, "_agent_scroll_sync_after", None) is None:
+            after_idle = getattr(popup_body, "after_idle", None)
+            if callable(after_idle):
+                try:
+                    app._agent_scroll_sync_after = after_idle(_sync_agent_scroll)
+                except tk.TclError:
+                    app._agent_scroll_sync_after = None
+            else:
+                _sync_agent_scroll()
 
 
 def tick_popup_agent_clocks(app: Any, now: datetime | None = None) -> None:
