@@ -10,6 +10,7 @@ from tkinter import messagebox
 from ..core import claude_code
 from ..core.claude_controller import ClaudeHookupState
 from ..core.controller_base import UiController
+from ..core.hookup_presets import resolve_active_plan_type
 from ..core.model_catalog import (
     catalog_cache_url_key,
     is_own_local_proxy_url,
@@ -118,22 +119,21 @@ class ClaudeUiController(UiController):
         )
 
     def _active_ark_plan_type(self, provider: str) -> str:
-        if provider != "volcengine":
-            return ""
         dialog = self._ui._settings_dialog
-        panel = getattr(dialog, "claude_panel", None) if dialog is not None else None
-        combo = getattr(panel, "ark_plan_combo", None) if panel is not None else None
-        if combo is not None:
-            idx = combo.current()
-            keys = ("", *claude_code.ARK_PLAN_URLS.keys())
-            if idx == 0:
-                return ""
-            if 0 < idx < len(keys):
-                return keys[idx]
+        if provider == "volcengine":
+            panel = getattr(dialog, "claude_panel", None) if dialog is not None else None
+            combo = getattr(panel, "ark_plan_combo", None) if panel is not None else None
+            if combo is not None:
+                idx = combo.current()
+                keys = ("", *claude_code.ARK_PLAN_URLS.keys())
+                if idx == 0:
+                    return ""
+                if 0 < idx < len(keys):
+                    return keys[idx]
         multi = getattr(self._ui, "_multi_state", None)
         candidates = (getattr(self._ui, "_state", None), *(getattr(multi, "items", ()) or ()))
-        volc = next((it for it in candidates if it is not None and getattr(it, "provider", "") == provider and getattr(it, "snapshot", None)), None)
-        return getattr(volc.snapshot, "plan_type", "") if volc is not None else ""
+        aid = getattr(dialog, "_active_hookup_account_id", None) if dialog is not None else None
+        return resolve_active_plan_type(provider, candidates, account_id=aid)
 
     def _dialog_on_claude(self, provider: str) -> bool:
         dialog = self._ui._settings_dialog
@@ -320,3 +320,7 @@ class ClaudeUiController(UiController):
         if codex_ctrl is not None and hasattr(codex_ctrl, "_codex_ctrl"):
             codex_ctrl._codex_ctrl().key_drafts.clear()
             codex_ctrl._codex_ctrl().pending_writes.clear()
+        dialog = getattr(self._ui, "_settings_dialog", None)
+        bar = getattr(dialog, "hookup_source_bar", None) if dialog is not None else None
+        if bar is not None and hasattr(bar, "clear_secrets"):
+            bar.clear_secrets()

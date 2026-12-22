@@ -7,6 +7,7 @@ from tkinter import ttk
 
 from ..core import claude_code
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
+from ..core.hookup_presets import metered_source_infos_from_state, resolve_metered_proxy_fill
 from ..core.model_display import format_model_option_label
 from ..core.models import ClaudeProviderPrefs
 from ..core.settings_rules import SettingsDialogHost
@@ -362,64 +363,43 @@ class ClaudePanel:
         self.feedback_box.grid_remove()
         self.feedback = self.feedback_box.label
 
-    def _fill_metered_proxy(self) -> None:
+    def _fill_metered_proxy(self, *, preferred_account_id: str | None = None) -> None:
         state = getattr(self.app, "_metered_state", None)
-        if state is None or not state.accounts:
-            self.dialog._claude_feedback("请先在「按量」设置页添加按量账号", "error")
+        infos = metered_source_infos_from_state(state, excluded_ids=LOCAL_LOG_ACCOUNT_IDS)
+        if preferred_account_id is None and len(infos) > 1:
+            picker = getattr(self, "proxy_account_select", None)
+            picker_ids = getattr(self, "_proxy_account_ids", ())
+            if picker is not None and 0 <= picker.current() < len(picker_ids):
+                preferred_account_id = picker_ids[picker.current()]
+        tok = getattr(state, "proxy_token", None) or (
+            self.app.metered_monitor.get_proxy_token()
+            if hasattr(self.app, "metered_monitor") and self.app.metered_monitor is not None
+            else None
+        )
+        key_entry = self.entries.get("api_key")
+        has_key = bool(
+            (key_entry is not None and key_entry.get().strip())
+            or self.app.claude_ctrl.stored_inference_key(self.dialog.claude_provider)
+        )
+        preset = resolve_metered_proxy_fill(
+            "claude", self.dialog.claude_provider, infos,
+            proxy_running=bool(getattr(state, "proxy_running", False)),
+            proxy_port=getattr(state, "proxy_port", None),
+            proxy_token=str(tok or ""),
+            preferred_account_id=preferred_account_id,
+            has_existing_key=has_key,
+        )
+        if not preset.base_url:
+            self.dialog._claude_feedback(preset.feedback_message, preset.feedback_tone)
             return
-        candidates = [
-            a for a in state.accounts
-            if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-        ]
-        if not candidates:
-            self.dialog._claude_feedback("当前没有可用于代理路由的按量账号", "error")
-            return
-        if not state.proxy_running:
-            self.dialog._claude_feedback("请先在「按量」设置页开启本地计量代理", "error")
-            return
-        acct = None
-        picker = getattr(self, "proxy_account_select", None)
-        picker_ids = getattr(self, "_proxy_account_ids", ())
-        if len(candidates) > 1 and picker is not None:
-            idx = picker.current()
-            if 0 <= idx < len(picker_ids):
-                target_id = picker_ids[idx]
-                acct = next((a for a in candidates if a.config.account_id == target_id), None)
-        if acct is None:
-            acct = next((a for a in candidates if a.config.enabled), candidates[0])
-        url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
         url_entry = self.entries.get("base_url")
         if url_entry is not None:
             url_entry.delete(0, "end")
-            url_entry.insert(0, url)
-        msg = f"已填入按量代理路由：{acct.config.label}"
-        tone = "ok"
-        key_entry = self.entries.get("api_key")
-        has_entered_key = bool(key_entry is not None and key_entry.get().strip())
-        has_stored_key = bool(self.app.claude_ctrl.stored_inference_key(self.dialog.claude_provider))
-        if acct.config.proxy_inject_key:
-            token = getattr(getattr(self.app, "_metered_state", None), "proxy_token", None) or (
-                self.app.metered_monitor.get_proxy_token()
-                if hasattr(self.app, "metered_monitor") and self.app.metered_monitor is not None
-                else None
-            )
-            if token and key_entry is not None:
-                key_entry.delete(0, "end")
-                key_entry.insert(0, token)
-                msg += "（已填入本地代理令牌）"
-            elif not token:
-                msg = f"{msg}；本地代理令牌尚未就绪，直接请求可能返回 401"
-                tone = "warning"
-        elif acct.config.allow_unauthenticated_passthrough:
-            if not has_entered_key and not has_stored_key:
-                msg = f"{msg}；该账号已关闭密钥注入，请填写上游 API Key（否则将返回 401）"
-                tone = "warning"
-            else:
-                msg += "（透传模式）"
-        else:
-            msg = f"{msg}；该账号未开启密钥注入且未允许无鉴权透传，未携带有效密钥将返回 401"
-            tone = "warning"
-        self.dialog._claude_feedback(msg, tone)
+            url_entry.insert(0, preset.base_url)
+        if preset.api_key and key_entry is not None:
+            key_entry.delete(0, "end")
+            key_entry.insert(0, preset.api_key)
+        self.dialog._claude_feedback(preset.feedback_message, preset.feedback_tone)
 
     def _entry(
         self, row: int, key: str, label: str, value: str, *,

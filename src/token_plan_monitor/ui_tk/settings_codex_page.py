@@ -6,12 +6,18 @@ from typing import Any
 
 from ..core import codex_cli
 from ..core.codex_cli import CodexConfigError
+from ..core.hookup_presets import resolve_account_region, resolve_active_plan_type
 from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_codex_configuration
 from ..providers import CODEX_PROVIDERS, get_provider
 from .codex_panel import CodexPanel
-from .settings_account_state import load_inference_key_cached, set_inference_key_cached
+from .hookup_source_bar import plan_states_from_app
+from .settings_account_state import (
+    load_inference_key_cached,
+    save_inference_key_scoped,
+    set_inference_key_cached,
+)
 
 _CODEX_FIELD_TO_ENTRY = {
     "region": "codex_region",
@@ -29,34 +35,36 @@ def build_codex_section(dialog: Any, provider: str) -> None:
     spec = get_provider(provider)
     dialog.codex_provider = provider
     dialog.codex_provider_var.set(spec.label)
+    active_aid = getattr(dialog, "_active_hookup_account_id", None)
     try:
-        app.codex_inference_key = load_inference_key_cached(dialog, app.storage, provider)
+        app.codex_inference_key = load_inference_key_cached(dialog, app.storage, provider, account_id=active_aid)
     except QueryError as exc:
         app.codex_inference_key = None
         dialog.messages["claude"] = (exc.message, "error")
 
     panel = dialog._panel("claude", "Codex CLI 服务商", subtitle="支持官方兼容端点与国内编码套餐（不含 Gemini）")
     dialog._provider_selector(panel, dialog.codex_provider_var, "codex", providers=CODEX_PROVIDERS)
-    region = dialog.settings.region if provider == dialog.settings.provider else spec.default_region
+    region = resolve_account_region(dialog.settings, provider, account_id=active_aid)
     region_val = dialog.codex_regions.get(provider, region)
     seed = app.codex_ctrl.codex_seed(provider)
-    if provider == "volcengine" and not seed["codex_base_url"]:
-        multi = getattr(app, "_multi_state", None)
-        candidates = (getattr(app, "_state", None), *(getattr(multi, "items", ()) or ()))
-        volc_state = next(
-            (it for it in candidates if it is not None and it.provider == provider and it.snapshot),
-            None,
+    if not seed["codex_base_url"]:
+        pt = resolve_active_plan_type(
+            provider, plan_states_from_app(app), account_id=active_aid,
+            explicit_plan_type=getattr(dialog, "_active_hookup_plan_type", ""),
         )
-        if volc_state is not None:
-            seed["codex_base_url"] = spec.default_codex_base_url(region, volc_state.snapshot.plan_type)
-    elif not seed["codex_base_url"]:
-        seed["codex_base_url"] = spec.default_codex_base_url(region_val)
+        seed["codex_base_url"] = spec.default_codex_base_url(region_val, pt)
+        if pt:
+            seed["codex_wire_api"] = spec.default_codex_wire_api(pt)
     dialog.codex_panel = CodexPanel(
         dialog,
         dialog._panel("claude", "Codex CLI 接入", subtitle="写入 config.toml，不修改 ~/.codex/auth.json"),
         seed,
         region=region_val,
     )
+    if (bar := getattr(dialog, "hookup_source_bar", None)) is not None and (url_e := dialog.entries.get("codex_base_url")) is not None:
+        bar.sync_base_url(url_e.get().strip())
+        url_e.bind("<KeyRelease>", lambda _e, b=bar, ent=url_e: b.sync_base_url(ent.get()), add="+")
+        url_e.bind("<FocusOut>", lambda _e, b=bar, ent=url_e: b.sync_base_url(ent.get()), add="+")
 
 
 def handle_codex_provider_change(dialog: Any) -> None:
@@ -116,7 +124,12 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
         dialog.codex_panel.form_values()
     )
     region_text = dialog.entries["codex_region"].get() if "codex_region" in dialog.entries else ""
-    existing_key = app.codex_ctrl.stored_codex_inference_key(provider)
+    active_aid = getattr(dialog, "_active_hookup_account_id", None)
+    bar = getattr(dialog, "hookup_source_bar", None)
+    reused_key, reuse_line = (
+        bar.resolve_mimo_reuse(base_url) if (bar is not None and not api_key.strip() and auth_style == "bearer") else (None, "")
+    )
+    existing_key = reused_key or app.codex_ctrl.stored_codex_inference_key(provider)
     try:
         request = validate_codex_configuration(
             provider,
@@ -151,7 +164,7 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
         ):
             result = pending[1]
         else:
-            lines = [f"目标文件：{config_path}", *codex_cli.describe_codex_changes(doc, request)]
+            lines = [f"目标文件：{config_path}", *([reuse_line] if reuse_line else []), *codex_cli.describe_codex_changes(doc, request)]
             if not app.codex_ctrl.confirm_codex_write(list(lines)):
                 if dialog.window is not None and dialog.window.winfo_exists():
                     show_codex_feedback(dialog, "已取消写入", "neutral")
@@ -169,15 +182,15 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
             and is_own_local_proxy_url(request.base_url, proxy_port)
         )
         try:
-            if request.auth_style == "bearer" and request.api_key and not is_ephemeral_proxy_token:
-                if load_inference_key_cached(dialog, app.storage, provider) != request.api_key:
-                    app.storage.save_inference_key(request.api_key, provider)
-                set_inference_key_cached(dialog, provider, request.api_key)
+            if request.auth_style == "bearer" and request.api_key and not is_ephemeral_proxy_token and not reused_key:
+                if load_inference_key_cached(dialog, app.storage, provider, account_id=active_aid) != request.api_key:
+                    save_inference_key_scoped(app.storage, request.api_key, provider, account_id=active_aid)
+                set_inference_key_cached(dialog, provider, request.api_key, account_id=active_aid)
                 app.codex_inference_key = request.api_key
                 codex_state.key_drafts.pop(provider, None)
                 if claude_state is not None:
                     claude_state.key_drafts.pop(provider, None)
-            elif is_ephemeral_proxy_token:
+            elif is_ephemeral_proxy_token or reused_key:
                 codex_state.key_drafts.pop(provider, None)
             app.storage.save_codex_prefs(saved_prefs, provider)
         except QueryError as exc:
@@ -199,6 +212,8 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
         if request.auth_style == "env_key":
             msg += f" · 请在终端设置 {request.env_key}"
         show_codex_feedback(dialog, msg, "ok")
+        if getattr(dialog, "hookup_target_pill", None) is not None and hasattr(app, "hookup_ctrl"):
+            dialog.hookup_target_pill.set_status(*app.hookup_ctrl.target_status_badge("codex"))
     except (CodexConfigError, QueryError) as exc:
         show_codex_feedback(dialog, exc.message, "error")
     finally:
@@ -235,6 +250,8 @@ def restore_codex_default(dialog: Any, app: Any) -> None:
         if result.backup_path is not None:
             msg += f"（已备份 {result.backup_path.name}）"
         show_codex_feedback(dialog, msg, "ok")
+        if getattr(dialog, "hookup_target_pill", None) is not None and hasattr(app, "hookup_ctrl"):
+            dialog.hookup_target_pill.set_status(*app.hookup_ctrl.target_status_badge("codex"))
     except (CodexConfigError, QueryError) as exc:
         show_codex_feedback(dialog, exc.message, "error")
     finally:

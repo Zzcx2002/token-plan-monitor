@@ -17,6 +17,7 @@ from ..core.settings_rules import (
     validate_configuration,
 )
 from ..providers import get_provider
+from .hookup_source_bar import apply_plan_to_hookup, open_hookup_target_menu
 from .settings_account_state import (
     _ACCOUNT_FIELD_TO_ENTRY,
     _account_display_label,
@@ -212,6 +213,15 @@ def _build_account_page_inner(
         state="normal" if can_delete else "disabled", command=lambda: delete_selected_account(dialog, app),
     )
     dialog.delete_account_button.pack(side="left")
+    dialog.account_hookup_button = None
+    if (not creating_new) and current is not None and get_provider(current.provider).supports_claude_hookup:
+        dialog.account_hookup_button = ttk.Button(
+            btn_bar, text="应用到 CLI ▾", style="CardSecondary.TButton",
+            command=lambda acct=current: open_hookup_target_menu(
+                app, dialog.account_hookup_button, lambda tid, a=acct: apply_plan_to_hookup(app, a, tid)
+            ),
+        )
+        dialog.account_hookup_button.pack(side="left", padx=(app.px(8), 0))
     row += 1
     HairlineSeam(panel, app.colors).grid(row=row, column=0, sticky="ew", pady=(app.px(8), app.px(8)))
     row += 1

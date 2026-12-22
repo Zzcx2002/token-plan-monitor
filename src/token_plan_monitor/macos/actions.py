@@ -26,6 +26,7 @@ class Actions(F.NSObject):
 
     def menuAction_(self, sender):
         command = sender.representedObject() if isinstance(sender, A.NSMenuItem) else sender.identifier()
+        self.owner._last_action_sender = sender
         self.owner.command(str(command))
 
     def selectPlanTarget_(self, sender):
@@ -137,6 +138,13 @@ class Actions(F.NSObject):
     def focusChanged_(self, notification):
         if self.owner.settings is not None and self.owner.settings.isVisible():
             self.owner.settings_ctrl.refresh_field_focus()
+            from .hookup_source_bar import sync_mimo_reuse_for_current_url
+            sync_mimo_reuse_for_current_url(self.owner)
+
+    def controlTextDidChange_(self, notification):
+        if self.owner.settings is not None and self.owner.settings.isVisible():
+            from .hookup_source_bar import sync_mimo_reuse_for_current_url
+            sync_mimo_reuse_for_current_url(self.owner)
 
     def themeChanged_(self, notification):
         self.owner.card_ctrl.apply_materials()

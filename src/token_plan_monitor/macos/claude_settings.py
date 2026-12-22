@@ -11,6 +11,12 @@ from ..core import claude_code
 from ..core.brand_icons import metered_account_brand_icon
 from ..core.claude_code import ClaudeConfigError
 from ..core.claude_controller import ClaudeHookupState
+from ..core.hookup_presets import (
+    metered_source_infos_from_state,
+    resolve_account_region,
+    resolve_active_plan_type,
+    resolve_metered_proxy_fill,
+)
 from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, HOOKUP_TARGET_ORDER
 from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import ClaudeProviderPrefs, QueryError
@@ -22,12 +28,13 @@ from .brand_icons import is_appearance_dark, set_popup_brand_icons
 from .claude_catalog import ClaudeCatalogMixin
 from .collapsible import CollapsibleSection, register_section, relayout_sections
 from .controller_base import UiController, resolve_running_proxy_token
+from .hookup_source_bar import build_hookup_source_bar, plan_states_from_ui, resolve_mimo_reuse
 from .layout import (
     FieldValidationError,
     model_popup_index,
     validate_claude_configuration,
 )
-from .settings_cache import cached_cred_get, cached_cred_set
+from .settings_cache import load_inference_key_scoped_cached, save_inference_key_scoped
 from .widgets import (
     AUTO_MODEL_PLACEHOLDER,
     SECONDARY,
@@ -214,55 +221,38 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 self._ui.settings_ctrl.update_settings_key_order()
         return visible
 
-    def fill_claude_metered_proxy(self):
+    def fill_claude_metered_proxy(self, *, preferred_account_id: str | None = None):
         state = getattr(self._ui, "metered_state", None)
         if state is None or "base_url" not in self._ui.fields:
             return
-        real_accounts = [
-            a for a in state.accounts
-            if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-        ]
-        if not real_accounts:
-            self._ui.settings_ctrl.show_form_message("请先在「按量」设置页添加按量账号", "error")
-            return
-        if not state.proxy_running:
-            self._ui.settings_ctrl.show_form_message("请先在「按量」设置页开启本地计量代理", "error")
-            return
-        acct = None
-        popup = getattr(self._ui, "claude_proxy_account_popup", None)
-        picker_ids = getattr(self._ui, "_claude_proxy_account_ids", ())
-        if len(real_accounts) > 1 and popup is not None and not popup.isHidden():
-            idx = int(popup.indexOfSelectedItem())
-            if 0 <= idx < len(picker_ids):
-                target_id = picker_ids[idx]
-                acct = next((a for a in real_accounts if a.config.account_id == target_id), None)
-        if acct is None:
-            acct = next((a for a in real_accounts if a.config.enabled), real_accounts[0])
-        url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
-        self._ui.fields["base_url"].setStringValue_(url)
-        msg = f"已填入按量代理路由：{acct.config.label}"
-        tone = "ok"
+        infos = metered_source_infos_from_state(state, excluded_ids=LOCAL_LOG_ACCOUNT_IDS)
+        if preferred_account_id is None and len(infos) > 1:
+            popup = getattr(self._ui, "claude_proxy_account_popup", None)
+            picker_ids = getattr(self._ui, "_claude_proxy_account_ids", ())
+            if popup is not None and not popup.isHidden():
+                idx = int(popup.indexOfSelectedItem())
+                if 0 <= idx < len(picker_ids):
+                    preferred_account_id = picker_ids[idx]
         key_field = self._ui.fields.get("api_key")
-        has_entered_key = bool(key_field is not None and str(key_field.stringValue()).strip())
-        has_stored_key = bool(self.stored_inference_key(self._ui.claude_provider))
-        if acct.config.proxy_inject_key:
-            token = resolve_running_proxy_token(self._ui)
-            if token and key_field is not None:
-                key_field.setStringValue_(token)
-                msg += "（已填入本地代理令牌）"
-            elif not token:
-                msg = f"{msg}；本地代理令牌尚未就绪，直接请求可能返回 401"
-                tone = "warning"
-        elif acct.config.allow_unauthenticated_passthrough:
-            if not has_entered_key and not has_stored_key:
-                msg = f"{msg}；该账号已关闭密钥注入，请填写上游 API Key（否则将返回 401）"
-                tone = "warning"
-            else:
-                msg += "（透传模式）"
-        else:
-            msg = f"{msg}；该账号未开启密钥注入且未允许无鉴权透传，未携带有效密钥将返回 401"
-            tone = "warning"
-        self._ui.settings_ctrl.show_form_message(msg, tone)
+        has_key = bool(
+            (key_field is not None and str(key_field.stringValue()).strip())
+            or self.stored_inference_key(self._ui.claude_provider)
+        )
+        preset = resolve_metered_proxy_fill(
+            "claude", self._ui.claude_provider, infos,
+            proxy_running=bool(getattr(state, "proxy_running", False)),
+            proxy_port=getattr(state, "proxy_port", None),
+            proxy_token=resolve_running_proxy_token(self._ui),
+            preferred_account_id=preferred_account_id,
+            has_existing_key=has_key,
+        )
+        if not preset.base_url:
+            self._ui.settings_ctrl.show_form_message(preset.feedback_message, preset.feedback_tone)
+            return
+        self._ui.fields["base_url"].setStringValue_(preset.base_url)
+        if preset.api_key and key_field is not None:
+            key_field.setStringValue_(preset.api_key)
+        self._ui.settings_ctrl.show_form_message(preset.feedback_message, preset.feedback_tone)
 
     def _build_model_rows(self, body, y, width, key, title, custom_title,
                           model_id, custom, placeholder=""):
@@ -405,6 +395,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             target = "claude"
         self._ui.hookup_target = target
         switcher, top_y = build_hookup_target_switcher(self._ui, body, field_width, target)
+        top_y = build_hookup_source_bar(self._ui, body, field_width, top_y, current, target) + 4.0
         if target == "codex":
             self._ui.model_popup = self._ui.auto_popup = self._ui.subagent_popup = None
             self._ui.model_status_label = self._ui.model_refresh_button = self._ui.ark_plan_popup = None
@@ -424,24 +415,24 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             self._ui.ark_plan_popup = None
         self._ui.claude_provider = provider
         spec = get_provider(provider)
+        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
         try:
-            self._ui.inference_key = cached_cred_get(
-                self._ui,
-                ("inference_key", provider),
-                lambda: self._ui.storage.load_inference_key(provider),
-            )
+            self._ui.inference_key = load_inference_key_scoped_cached(self._ui, provider, active_aid)
         except QueryError as exc:
             self._ui.inference_key = None
             self._ui.settings_messages["claude"] = (exc.message, "error")
-        region = self._ui.claude_regions.get(provider, current.region if current.provider == provider else spec.default_region)
+        region = self._ui.claude_regions.get(provider, resolve_account_region(current, provider, account_id=active_aid))
         seed = self.claude_seed(provider)
-        if provider == "volcengine" and not seed["claude_base_url"]:
-            plan_type = self._active_ark_plan_type(provider)
-            if plan_type:
-                seed["claude_base_url"] = spec.default_claude_base_url("", plan_type)
+        if not seed["claude_base_url"]:
+            plan_type = resolve_active_plan_type(
+                provider, plan_states_from_ui(self._ui), account_id=active_aid,
+                explicit_plan_type=getattr(self._ui, "_active_hookup_plan_type", ""),
+            )
+            if plan_type or provider != "volcengine":
+                seed["claude_base_url"] = spec.default_claude_base_url(region, plan_type)
         self._ui._claude_options = self._effective_claude_options(provider, base_url=seed["claude_base_url"])
         y, connection_views = self._build_claude_connection(
-            body, width, field_width, provider, spec, seed["claude_base_url"], top_y=48)
+            body, width, field_width, provider, spec, seed["claude_base_url"], top_y=top_y)
         y = self._build_main_model(body, y, width, field_width, provider, seed)
         self._build_claude_advanced(body, y, width, field_width, seed, region)
         body._bottom_pad = T.GROUP_GAP + 12
@@ -537,7 +528,9 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             provider = self._ui.claude_provider
             popup, custom, base_url, key_text, prefs = self.claude_form_values()
             region = str(self._ui.fields["claude_region"].stringValue())
-            existing_key = self.stored_inference_key(provider)
+            active_aid = getattr(self._ui, "_active_hookup_account_id", None)
+            reused_key, reuse_line = resolve_mimo_reuse(self._ui, base_url) if not key_text.strip() else (None, "")
+            existing_key = reused_key or self.stored_inference_key(provider)
             settings_path, onboarding_path = self.resolve_claude_paths()
             try:
                 request = validate_claude_configuration(
@@ -567,6 +560,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             else:
                 patch = claude_code.compute_env_patch(request, document)
                 changes = claude_code.describe_changes(request, patch, document, settings_path, had_comments)
+                if reuse_line:
+                    changes = [changes[0], reuse_line, *changes[1:]]
                 if not self.confirm_claude_write(changes):
                     self.show_claude_message("已取消本次写入。", "neutral")
                     return
@@ -586,16 +581,16 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             proxy_port, running_token = self._running_proxy_info()
             is_ephemeral_proxy_token = bool(running_token and request.api_key == running_token and is_own_local_proxy_url(request.base_url, proxy_port))
             claude_state = self._claude_ctrl()
-            if is_ephemeral_proxy_token:
+            if is_ephemeral_proxy_token or reused_key:
                 claude_state.key_drafts.pop(provider, None)
                 self._ui.fields["api_key"].setStringValue_("")
-                notes.append("本地代理令牌已写入（未覆盖服务商钥匙串）")
+                if is_ephemeral_proxy_token:
+                    notes.append("本地代理令牌已写入（未覆盖服务商钥匙串）")
             else:
                 try:
-                    stored_key = cached_cred_get(self._ui, ("inference_key", provider), lambda: self._ui.storage.load_inference_key(provider))
+                    stored_key = load_inference_key_scoped_cached(self._ui, provider, active_aid)
                     if stored_key != request.api_key:
-                        self._ui.storage.save_inference_key(request.api_key, provider)
-                        cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
+                        save_inference_key_scoped(self._ui, request.api_key, provider, active_aid)
                     self._ui.inference_key = request.api_key
                     claude_state.key_drafts.pop(provider, None)
                     runtime = getattr(self._ui, "runtime", None)
@@ -625,6 +620,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             else:
                 claude_state.pending_writes.pop(provider, None)
                 claude_state.drafts.pop(provider, None)
+                if hasattr(self._ui, "hookup_ctrl"):
+                    self._ui.hookup_ctrl._refresh_target_pill("claude")
                 self.show_claude_message("\n".join(notes + ["请重开 Claude Code 会话以确认生效"]), "ok")
         finally:
             self._ui._applying_claude = False

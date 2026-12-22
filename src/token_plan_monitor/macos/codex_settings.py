@@ -8,6 +8,12 @@ from ..core import codex_cli
 from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.codex_cli import CodexConfigError
 from ..core.codex_controller import CodexHookupState, CodexProviderPrefs
+from ..core.hookup_presets import (
+    metered_source_infos_from_state,
+    resolve_account_region,
+    resolve_active_plan_type,
+    resolve_metered_proxy_fill,
+)
 from ..core.model_catalog import is_own_local_proxy_url
 from ..core.model_display import format_model_option_label
 from ..core.models import QueryError
@@ -19,7 +25,8 @@ from .codex_catalog import _CODEX_PLAN_PRESETS as _PLAN_PRESETS
 from .codex_catalog import CodexCatalogMixin
 from .collapsible import CollapsibleSection, register_section
 from .controller_base import UiController, resolve_running_proxy_token
-from .settings_cache import cached_cred_get, cached_cred_set
+from .hookup_source_bar import plan_states_from_ui, resolve_mimo_reuse
+from .settings_cache import load_inference_key_scoped_cached, save_inference_key_scoped
 from .widgets import (
     SECONDARY,
     KeyboardSegments,
@@ -136,30 +143,24 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         self._ui.codex_provider = provider
         spec = get_provider(provider)
         ctrl = self._codex_ctrl()
+        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
         try:
-            self._ui.codex_inference_key = cached_cred_get(
-                self._ui,
-                ("inference_key", provider),
-                lambda: self._ui.storage.load_inference_key(provider),
-            )
+            self._ui.codex_inference_key = load_inference_key_scoped_cached(self._ui, provider, active_aid)
         except QueryError as exc:
             self._ui.codex_inference_key = None
             self._ui.settings_messages["claude"] = (exc.message, "error")
 
         regions = getattr(self._ui, "codex_regions", {})
-        region = regions.get(provider, current.region if current.provider == provider else spec.default_region)
+        region = regions.get(provider, resolve_account_region(current, provider, account_id=active_aid))
         seed = ctrl.codex_seed(provider)
-        if provider == "volcengine" and not seed["codex_base_url"]:
-            multi = getattr(self._ui, "multi_state", None)
-            candidates = (self._ui.state, *(multi.items if multi is not None else ()))
-            volc_state = next(
-                (it for it in candidates if it is not None and it.provider == provider and it.snapshot),
-                None,
+        if not seed["codex_base_url"]:
+            pt = resolve_active_plan_type(
+                provider, plan_states_from_ui(self._ui), account_id=active_aid,
+                explicit_plan_type=getattr(self._ui, "_active_hookup_plan_type", ""),
             )
-            if volc_state is not None:
-                seed["codex_base_url"] = spec.default_codex_base_url(region, volc_state.snapshot.plan_type)
-        elif not seed["codex_base_url"]:
-            seed["codex_base_url"] = spec.default_codex_base_url(region)
+            seed["codex_base_url"] = spec.default_codex_base_url(region, pt)
+            if pt:
+                seed["codex_wire_api"] = spec.default_codex_wire_api(pt)
         options = ctrl.effective_codex_options(provider, base_url=seed["codex_base_url"])
         self._ui._codex_options = options
 
@@ -392,56 +393,31 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         alert.addButtonWithTitle_("取消")
         return alert.runModal() == A.NSAlertFirstButtonReturn
 
-    def fill_codex_metered_proxy(self) -> None:
+    def fill_codex_metered_proxy(self, *, preferred_account_id: str | None = None) -> None:
         metered_state = getattr(self._ui, "metered_state", None)
-        port = getattr(metered_state, "proxy_port", None)
-        running = bool(getattr(metered_state, "proxy_running", False))
-        if not running or not port:
-            self._ui.settings_ctrl.show_form_message("本地计量代理未运行，请先在「按量」页签开启", "warning")
-            return
-        routable = [
-            a for a in getattr(metered_state, "accounts", ())
-            if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-        ]
-        target = next(
-            (a for a in routable if a.config.provider == self._ui.codex_provider and a.config.enabled),
-            next(
-                (a for a in routable if a.config.provider == self._ui.codex_provider),
-                next((a for a in routable if a.config.enabled), routable[0] if routable else None),
-            ),
+        entered = str(self._ui.fields["codex_api_key"].stringValue()).strip() if "codex_api_key" in self._ui.fields else ""
+        preset = resolve_metered_proxy_fill(
+            "codex",
+            self._ui.codex_provider,
+            metered_source_infos_from_state(metered_state, excluded_ids=LOCAL_LOG_ACCOUNT_IDS),
+            proxy_running=bool(getattr(metered_state, "proxy_running", False)),
+            proxy_port=getattr(metered_state, "proxy_port", None),
+            proxy_token=resolve_running_proxy_token(self._ui),
+            preferred_account_id=preferred_account_id,
+            has_existing_key=bool(entered or self.stored_codex_inference_key(self._ui.codex_provider)),
         )
-        if target is None:
-            self._ui.settings_ctrl.show_form_message("暂无可用的按量账号", "warning")
+        if not preset.base_url:
+            self._ui.settings_ctrl.show_form_message(preset.feedback_message, preset.feedback_tone)
             return
-        url = codex_cli.metered_proxy_openai_url(port, target.config.account_id)
         if "codex_base_url" in self._ui.fields:
-            self._ui.fields["codex_base_url"].setStringValue_(url)
-        cfg = target.config
-        if cfg.proxy_inject_key:
-            tok = resolve_running_proxy_token(self._ui)
-            if tok and "codex_api_key" in self._ui.fields:
-                seg = getattr(self._ui, "codex_auth_segments", None)
-                if seg is not None:
-                    seg.setSelectedSegment_(0)
-                    self.sync_codex_auth_style()
-                self._ui.fields["codex_api_key"].setStringValue_(tok)
-                self._ui.settings_ctrl.show_form_message(f"已填入本地代理：{url}", "ok")
-            else:
-                self._ui.settings_ctrl.show_form_message(
-                    f"已填入本地代理：{url}，但代理令牌尚未就绪，直接请求可能返回 401", "warning",
-                )
-        elif getattr(getattr(metered_state, "proxy", None), "allow_unauthenticated_passthrough", False):
-            entered = str(self._ui.fields["codex_api_key"].stringValue()).strip() if "codex_api_key" in self._ui.fields else ""
-            if entered or self._stored_codex_key(self._ui.codex_provider):
-                self._ui.settings_ctrl.show_form_message(f"已填入本地代理：{url}（透传模式）", "ok")
-            else:
-                self._ui.settings_ctrl.show_form_message(
-                    f"已填入本地代理：{url}（透传模式），请填写上游 API Key（否则将返回 401）", "warning",
-                )
-        else:
-            self._ui.settings_ctrl.show_form_message(
-                f"已填入本地代理：{url}，当前账号未开启密钥注入且禁用透传，未携带有效密钥将返回 401", "warning",
-            )
+            self._ui.fields["codex_base_url"].setStringValue_(preset.base_url)
+        if preset.api_key and "codex_api_key" in self._ui.fields:
+            seg = getattr(self._ui, "codex_auth_segments", None)
+            if seg is not None:
+                seg.setSelectedSegment_(0)
+                self.sync_codex_auth_style()
+            self._ui.fields["codex_api_key"].setStringValue_(preset.api_key)
+        self._ui.settings_ctrl.show_form_message(preset.feedback_message, preset.feedback_tone)
 
     def apply_codex_config(self) -> None:
         if getattr(self._ui, "_applying_codex", False):
@@ -459,17 +435,21 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         auth_style = "env_key" if (auth_seg is not None and auth_seg.selectedSegment() == 1) else "bearer"
         if hasattr(self._ui, "clear_field_errors"):
             self._ui.clear_field_errors()
+        raw_base = str(fields["codex_base_url"].stringValue())
+        raw_key = str(fields["codex_api_key"].stringValue())
+        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
+        reused_key, reuse_line = resolve_mimo_reuse(self._ui, raw_base) if (not raw_key.strip() and auth_style == "bearer") else (None, "")
         try:
             request = validate_codex_configuration(
                 provider,
                 str(fields["codex_region"].stringValue()),
                 popup_model,
                 str(fields["codex_model"].stringValue()),
-                str(fields["codex_base_url"].stringValue()),
+                raw_base,
                 wire_api,
                 auth_style,
-                str(fields["codex_api_key"].stringValue()),
-                self.stored_codex_inference_key(provider),
+                raw_key,
+                reused_key or self.stored_codex_inference_key(provider),
                 str(fields["codex_env_key"].stringValue()),
                 effort,
             )
@@ -502,7 +482,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             ):
                 result = pending[1]
             else:
-                lines = [f"目标文件：{config_path}", *codex_cli.describe_codex_changes(doc, request)]
+                lines = [f"目标文件：{config_path}", *([reuse_line] if reuse_line else []), *codex_cli.describe_codex_changes(doc, request)]
                 if not self._confirm_codex_write("写入 Codex 配置？", lines):
                     if self._ui.settings is None or self._ui.settings.isVisible():
                         self._ui.settings_ctrl.show_form_message("已取消写入", "neutral")
@@ -529,15 +509,10 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             custom_val = str(fields["codex_model"].stringValue()).strip()
             saved_key_now = False
             try:
-                if request.auth_style == "bearer" and request.api_key and not is_ephemeral_proxy_token:
-                    stored_key = cached_cred_get(
-                        self._ui,
-                        ("inference_key", provider),
-                        lambda: self._ui.storage.load_inference_key(provider),
-                    )
+                if request.auth_style == "bearer" and request.api_key and not is_ephemeral_proxy_token and not reused_key:
+                    stored_key = load_inference_key_scoped_cached(self._ui, provider, active_aid)
                     if stored_key != request.api_key:
-                        self._ui.storage.save_inference_key(request.api_key, provider)
-                        cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
+                        save_inference_key_scoped(self._ui, request.api_key, provider, active_aid)
                     self._ui.codex_inference_key = request.api_key
                     ctrl.key_drafts.pop(provider, None)
                     runtime = getattr(self._ui, "runtime", None)
@@ -547,7 +522,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                     if claude_ctrl is not None and hasattr(claude_ctrl, "key_drafts"):
                         claude_ctrl.key_drafts.pop(provider, None)
                     saved_key_now = True
-                elif is_ephemeral_proxy_token:
+                elif is_ephemeral_proxy_token or reused_key:
                     ctrl.key_drafts.pop(provider, None)
                 self._ui.storage.save_codex_prefs(
                     CodexProviderPrefs(
@@ -581,6 +556,8 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                 msg += f"（已备份 {result.backup_path.name}）"
             if request.auth_style == "env_key":
                 msg += f" · 请在终端设置 {request.env_key}"
+            if hasattr(self._ui, "hookup_ctrl"):
+                self._ui.hookup_ctrl._refresh_target_pill("codex")
             self._ui.settings_ctrl.show_form_message(msg, "ok")
         except (CodexConfigError, QueryError) as exc:
             self._ui.settings_ctrl.show_form_message(exc.message)
@@ -620,6 +597,8 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             msg = "已恢复 OpenAI 默认"
             if result.backup_path is not None:
                 msg += f"（已备份 {result.backup_path.name}）"
+            if hasattr(self._ui, "hookup_ctrl"):
+                self._ui.hookup_ctrl._refresh_target_pill("codex")
             self._ui.settings_ctrl.show_form_message(msg, "ok")
         except (CodexConfigError, QueryError) as exc:
             self._ui.settings_ctrl.show_form_message(exc.message)

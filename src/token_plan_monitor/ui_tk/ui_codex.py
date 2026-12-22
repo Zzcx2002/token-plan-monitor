@@ -7,9 +7,13 @@ from contextlib import suppress
 from pathlib import Path
 from tkinter import messagebox
 
-from ..core.codex_cli import metered_proxy_openai_url
 from ..core.codex_controller import CodexHookupState
 from ..core.controller_base import UiController
+from ..core.hookup_presets import PLAN_ENDPOINT_PRESETS as _PLAN_PRESETS
+from ..core.hookup_presets import (
+    metered_source_infos_from_state,
+    resolve_metered_proxy_fill,
+)
 from ..core.model_catalog import (
     catalog_cache_url_key,
     is_own_local_proxy_url,
@@ -19,7 +23,6 @@ from ..core.model_catalog import (
 from ..core.models import QueryError
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
-from .codex_panel import _PLAN_PRESETS
 from .settings_codex_page import apply_codex_config, restore_codex_default, show_codex_feedback
 
 
@@ -291,54 +294,57 @@ class CodexUiController(UiController):
                             custom_entry.insert(0, cur_id)
                         panel.model_var.set(names[0] if names else "")
 
-    def fill_codex_metered_proxy(self, provider: str) -> None:
+    def fill_codex_metered_proxy(self, provider: str, *, preferred_account_id: str | None = None) -> None:
         dialog = self._ui._settings_dialog
         if dialog is None or getattr(dialog, "codex_panel", None) is None:
             return
         metered_state = getattr(self._ui, "_metered_state", None)
-        port = getattr(metered_state, "proxy_port", None)
-        running = bool(getattr(metered_state, "proxy_running", False))
-        if not running or not port:
-            show_codex_feedback(dialog, "本地计量代理未运行，请先在「按量」页签开启", "warning")
-            return
-        routable = [
-            a for a in getattr(metered_state, "accounts", ())
-            if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-        ]
-        target = next(
-            (a for a in routable if a.config.provider == provider and a.config.enabled),
-            next(
-                (a for a in routable if a.config.provider == provider),
-                next((a for a in routable if a.config.enabled), routable[0] if routable else None),
-            ),
+        tok = getattr(metered_state, "proxy_token", None) or getattr(
+            getattr(self._ui.runtime, "metered_monitor", None), "get_proxy_token", lambda: None
+        )()
+        api_e = dialog.entries.get("codex_api_key")
+        entered = (
+            api_e.get().strip()
+            if api_e is not None and api_e.winfo_exists() and callable(getattr(api_e, "get", None))
+            else ""
         )
-        if target is None:
-            show_codex_feedback(dialog, "暂无可用的按量账号", "warning")
+        has_stored = (
+            bool(self.stored_codex_inference_key(provider))
+            if (
+                getattr(getattr(self._ui, "runtime", None), "codex_state", None) is not None
+                or getattr(self._ui, "_codex_controller", None) is not None
+                or hasattr(self._ui, "storage")
+            )
+            else False
+        )
+        preset = resolve_metered_proxy_fill(
+            "codex",
+            provider,
+            metered_source_infos_from_state(metered_state, excluded_ids=LOCAL_LOG_ACCOUNT_IDS),
+            proxy_running=bool(getattr(metered_state, "proxy_running", False)),
+            proxy_port=getattr(metered_state, "proxy_port", None),
+            proxy_token=str(tok or ""),
+            preferred_account_id=preferred_account_id,
+            has_existing_key=bool(entered or has_stored),
+        )
+        if not preset.base_url:
+            show_codex_feedback(dialog, preset.feedback_message, preset.feedback_tone)
             return
-        url = metered_proxy_openai_url(port, target.config.account_id)
         if "codex_base_url" in dialog.entries and dialog.entries["codex_base_url"].winfo_exists():
             dialog.entries["codex_base_url"].delete(0, "end")
-            dialog.entries["codex_base_url"].insert(0, url)
-        if (
-            target.config.proxy_inject_key
-            and "codex_api_key" in dialog.entries
-            and dialog.entries["codex_api_key"].winfo_exists()
-        ):
-            tok = getattr(getattr(self._ui, "_metered_state", None), "proxy_token", None) or getattr(
-                self._ui.runtime.metered_monitor, "get_proxy_token", lambda: None
-            )()
-            if tok:
-                panel = dialog.codex_panel
-                if getattr(panel, "auth_seg", None) is not None and hasattr(panel.auth_seg, "set_selected"):
-                    panel.auth_seg.set_selected("bearer", animate=False)
-                elif getattr(panel, "auth_style_var", None) is not None:
-                    panel.auth_style_var.set("bearer")
-                sync_fn = getattr(panel, "_sync_auth_fields", None)
-                if callable(sync_fn):
-                    sync_fn("bearer")
-                dialog.entries["codex_api_key"].delete(0, "end")
-                dialog.entries["codex_api_key"].insert(0, tok)
-        show_codex_feedback(dialog, f"已填入本地代理：{url}", "ok")
+            dialog.entries["codex_base_url"].insert(0, preset.base_url)
+        if preset.api_key and "codex_api_key" in dialog.entries and dialog.entries["codex_api_key"].winfo_exists():
+            panel = dialog.codex_panel
+            if getattr(panel, "auth_seg", None) is not None and hasattr(panel.auth_seg, "set_selected"):
+                panel.auth_seg.set_selected("bearer", animate=False)
+            elif getattr(panel, "auth_style_var", None) is not None:
+                panel.auth_style_var.set("bearer")
+            sync_fn = getattr(panel, "_sync_auth_fields", None)
+            if callable(sync_fn):
+                sync_fn("bearer")
+            dialog.entries["codex_api_key"].delete(0, "end")
+            dialog.entries["codex_api_key"].insert(0, preset.api_key)
+        show_codex_feedback(dialog, preset.feedback_message, preset.feedback_tone)
 
     def apply_codex_config(self, provider: str) -> None:
         dialog = self._ui._settings_dialog

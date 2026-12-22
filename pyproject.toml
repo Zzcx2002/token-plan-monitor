@@ -81,6 +81,7 @@ files = [
     "src/token_plan_monitor/ui_tk/card_hover_summary.py",
     "src/token_plan_monitor/ui_tk/codex_panel.py",
     "src/token_plan_monitor/ui_tk/history_export.py",
+    "src/token_plan_monitor/ui_tk/hookup_source_bar.py",
     "src/token_plan_monitor/ui_tk/popup_dpi.py",
     "src/token_plan_monitor/ui_tk/popup_menu_render.py",
     "src/token_plan_monitor/ui_tk/quota_card_metered.py",

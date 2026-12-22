@@ -122,6 +122,8 @@ def render_popup_plan(
     all_frame = getattr(ui, "all_plans_frame", None)
     agent_panel = getattr(ui, "agent_panel", None)
     if multi_state is not None and multi_state.has_multiple and overview_mode == "all" and all_frame is not None:
+        if getattr(ui, "plan_hookup_button", None) is not None:
+            ui.plan_hookup_button.pack_forget()
         ui.quota_frame.pack_forget()
         ui.empty_frame.pack_forget()
         if getattr(ui, "status_banner", None) is not None:
@@ -175,6 +177,12 @@ def render_popup_plan(
         pill_text, pill_tone = resolved_plan_status(state, display)
         ui.header_status_pill.set_status(pill_text, pill_tone)
         ui.header_status_pill.set_pulsing(pill_tone == "info")
+    if (hbtn := getattr(ui, "plan_hookup_button", None)) is not None:
+        if get_provider(state.provider).supports_claude_hookup:
+            if not hbtn.winfo_manager():
+                hbtn.pack(side="right", anchor="e", padx=(0, ui.px(6)))
+        elif hbtn.winfo_manager():
+            hbtn.pack_forget()
     ui.header_status_label.pack_forget()
     if state.error:
         reason = " ".join(state.error.split())

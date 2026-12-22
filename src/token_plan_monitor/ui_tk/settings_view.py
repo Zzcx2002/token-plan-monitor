@@ -397,18 +397,19 @@ class SettingsDialog:
         outer.pack(fill="x", pady=(0, app.px(SECTION_GAP)))
         frame = outer.content
         frame.columnconfigure(0, weight=1)
-        header = ttk.Frame(frame, style="Card.TFrame")
-        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, app.px(10)))
-        ttk.Label(header, text=title, style="Section.TLabel").pack(anchor="w")
-        if subtitle:
-            ttk.Label(
-                header,
-                text=subtitle,
-                style="CardCaption.TLabel",
-                wraplength=app.px(440),
-                justify="left",
-            ).pack(anchor="w", pady=(app.px(2), 0))
-        HairlineSeam(header, app.colors).pack(fill="x", pady=(app.px(8), 0))
+        if title:
+            header = ttk.Frame(frame, style="Card.TFrame")
+            header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, app.px(10)))
+            ttk.Label(header, text=title, style="Section.TLabel").pack(anchor="w")
+            if subtitle:
+                ttk.Label(
+                    header,
+                    text=subtitle,
+                    style="CardCaption.TLabel",
+                    wraplength=app.px(440),
+                    justify="left",
+                ).pack(anchor="w", pady=(app.px(2), 0))
+            HairlineSeam(header, app.colors).pack(fill="x", pady=(app.px(8), 0))
         return frame
 
     def _entry(

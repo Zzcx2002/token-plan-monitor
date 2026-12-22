@@ -8,6 +8,8 @@ import Foundation as F
 import objc
 
 from ..core.brand_icons import model_brand_icon, provider_brand_icon
+from ..core.hookup_presets import PLAN_ENDPOINT_PRESETS as HOOKUP_PLAN_PRESETS
+from ..core.hookup_presets import collect_plan_states, resolve_account_region, resolve_active_plan_type
 from ..core.hookup_targets import (
     GENERIC_HOOKUP_TARGET_IDS,
     HOOKUP_TARGET_ORDER,
@@ -34,17 +36,6 @@ from .widgets import (
     text_label,
 )
 
-HOOKUP_PLAN_PRESETS: dict[str, tuple[tuple[str, str], ...]] = {
-    "volcengine": (
-        ("自定义或选择套餐…", ""),
-        ("Agent Plan（/api/plan/v3）", "agent_plan"),
-        ("Coding Plan（/api/coding/v3）", "coding_plan"),
-    ),
-    "bailian": (
-        ("Token Plan（compatible-mode）", "token_plan"),
-        ("Coding Plan（coding.dashscope）", "coding_plan"),
-    ),
-}
 HOOKUP_EFFORTS: tuple[str, ...] = ("", "low", "medium", "high")
 HOOKUP_EFFORT_LABELS: tuple[str, ...] = ("默认", "low", "medium", "high")
 
@@ -91,12 +82,14 @@ def hookup_save_button_meta(ui: Any) -> tuple[str, str]:
 
 
 def build_hookup_target_switcher(ui: Any, body: Any, field_width: float, target: str) -> tuple[Any, float]:
-    """Build 16px brand-icon NSPopUpButton + right-side StatusPill (0=claude..3=openclaw)."""
+    """Build compact Row 1: 104pt '目标 CLI' label + 16px brand-icon popup + right StatusPill (0=claude..3=openclaw)."""
     specs = [HOOKUP_TARGETS[tid] for tid in HOOKUP_TARGET_ORDER]
     titles = [spec.display_name for spec in specs]
     icons = [spec.brand_icon for spec in specs]
     sel_idx = HOOKUP_TARGET_ORDER.index(target) if target in HOOKUP_TARGET_ORDER else 0
 
+    lbl_w = 104.0
+    text_label(body, "目标 CLI", T.PAGE_INSET, 17, lbl_w - 6.0, role="body")
     pill = StatusPill.alloc().initWithFrame_(rect(T.PAGE_INSET, 16, 80, 20))
     badge_text, badge_tone = (
         ui.hookup_ctrl.target_status_badge(target)
@@ -108,8 +101,8 @@ def build_hookup_target_switcher(ui: Any, body: Any, field_width: float, target:
     _pin_right(pill)
     body.addSubview_(pill)
 
-    popup_w = max(140.0, field_width - pill_w - 10.0)
-    popup = HookupTargetPopUp.alloc().initWithFrame_pullsDown_(rect(T.PAGE_INSET, 12, popup_w, 28), False)
+    popup_w = max(140.0, field_width - lbl_w - pill_w - 10.0)
+    popup = HookupTargetPopUp.alloc().initWithFrame_pullsDown_(rect(T.PAGE_INSET + lbl_w, 12, popup_w, 28), False)
     set_popup_titles(popup, titles, selected_index=sel_idx, icon_ids=icons, icon_size=16.0)
     popup.setFont_(T.font("body"))
     popup.setAccessibilityLabel_("目标 CLI")
@@ -122,7 +115,7 @@ def build_hookup_target_switcher(ui: Any, body: Any, field_width: float, target:
     ui.hookup_target_segments = popup
     ui.hookup_target_popup = popup
     ui.hookup_target_pill = pill
-    return popup, 48.0
+    return popup, 46.0
 
 
 def build_generic_hookup_page(
@@ -145,20 +138,32 @@ def build_generic_hookup_page(
     ui.hookup_regions = getattr(ui, "hookup_regions", {})
     ui.hookup_provider[target_id] = provider
     state = ctrl._state_for(target_id)
+    active_aid = getattr(ui, "_active_hookup_account_id", None)
     try:
-        ui.hookup_inference_key = cached_cred_get(
-            ui, ("inference_key", provider), lambda: ui.storage.load_inference_key(provider)
-        )
+        def _load_key() -> str | None:
+            if active_aid:
+                try:
+                    return ui.storage.load_inference_key(provider, account_id=active_aid)
+                except TypeError:
+                    return ui.storage.load_inference_key(provider)
+            return ui.storage.load_inference_key(provider)
+
+        ckey = ("inference_key", provider, active_aid) if active_aid else ("inference_key", provider)
+        ui.hookup_inference_key = cached_cred_get(ui, ckey, _load_key)
     except QueryError as exc:
         ui.hookup_inference_key = None
         ui.settings_messages["claude"] = (exc.message, "error")
 
     region = ui.hookup_regions.get(
-        (target_id, provider), current.region if current.provider == provider else spec.default_region
+        (target_id, provider), resolve_account_region(current, provider, account_id=active_aid)
     )
     seed = state.seed(provider, target_id=target_id)
     if not seed["base_url"]:
-        seed["base_url"] = spec.default_hookup_base_url(region, api_mode=seed["api_mode"])
+        pt = resolve_active_plan_type(
+            provider, collect_plan_states(getattr(ui, "state", None), getattr(ui, "multi_state", None)),
+            account_id=active_aid, explicit_plan_type=getattr(ui, "_active_hookup_plan_type", ""),
+        )
+        seed["base_url"] = spec.default_hookup_base_url(region, api_mode=seed["api_mode"], plan_type=pt)
     options = state.effective_options(provider, base_url=seed["base_url"], api_mode=seed["api_mode"], target_id=target_id)
     ui._hookup_options = options
     key_views: list[Any] = []

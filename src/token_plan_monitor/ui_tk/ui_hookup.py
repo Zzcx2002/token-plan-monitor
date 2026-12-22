@@ -7,10 +7,13 @@ from contextlib import suppress
 from pathlib import Path
 from tkinter import messagebox
 
-from ..core import hermes_cli, openclaw_cli
+from ..core import claude_code, codex_cli, hermes_cli, openclaw_cli
+from ..core.claude_code import ClaudeConfigError
+from ..core.codex_cli import CodexConfigError
 from ..core.controller_base import UiController
 from ..core.hermes_cli import HERMES_MANAGED_PREFIX, HermesConfigError
-from ..core.hookup_state import AgentHookupState, metered_proxy_url_for_target, select_metered_proxy_account
+from ..core.hookup_presets import metered_source_infos_from_state, resolve_active_plan_type, resolve_metered_proxy_fill
+from ..core.hookup_state import AgentHookupState
 from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, get_hookup_target
 from ..core.model_catalog import (
     catalog_cache_url_key,
@@ -86,9 +89,26 @@ class GenericHookupUiController(UiController):
 
     def target_status_badge(self, target_id: str) -> tuple[str, str]:
         if target_id == "claude":
-            return ("Claude", "info")
+            try:
+                settings_path = self._ui.claude_ctrl.resolve_claude_paths()[0]
+                if settings_path.exists():
+                    doc, _ = claude_code.read_document_at(settings_path)
+                    env = doc.get("env") if isinstance(doc, dict) else None
+                    if isinstance(env, dict) and str(env.get(claude_code.ENV_BASE_URL) or "").strip():
+                        return ("已切源", "ok")
+                    return ("原生默认", "neutral")
+                return ("原生默认", "neutral") if settings_path.parent.exists() else ("未检测到", "neutral")
+            except (ClaudeConfigError, QueryError, AttributeError):
+                return ("未检测到", "neutral")
         if target_id == "codex":
-            return ("Codex", "info")
+            try:
+                cfg_path = self._ui.codex_ctrl.resolve_codex_path()
+                if cfg_path.exists():
+                    doc, _, _ = codex_cli.read_codex_document_version(cfg_path)
+                    return ("已切源", "ok") if isinstance(doc, dict) and doc.get("model_provider") else ("原生默认", "neutral")
+                return ("原生默认", "neutral") if cfg_path.parent.exists() else ("未检测到", "neutral")
+            except (CodexConfigError, QueryError, AttributeError):
+                return ("未检测到", "neutral")
         try:
             resolved = self.resolve_path(target_id)
             if target_id == "hermes" and isinstance(resolved, Path):
@@ -175,7 +195,10 @@ class GenericHookupUiController(UiController):
         base_url = dialog.entries["hookup_base_url"].get().strip() if on_this and "hookup_base_url" in dialog.entries and dialog.entries["hookup_base_url"].winfo_exists() else ""
         if not base_url:
             region = dialog.entries["hookup_region"].get().strip() if on_this and "hookup_region" in dialog.entries and dialog.entries["hookup_region"].winfo_exists() else spec.default_region
-            base_url = spec.default_hookup_base_url(region or spec.default_region, api_mode=api_mode)
+            multi = getattr(self._ui, "_multi_state", None)
+            cands = (getattr(self._ui, "_state", None), *(getattr(multi, "items", ()) or ()))
+            pt = resolve_active_plan_type(provider, cands, account_id=getattr(dialog, "_active_hookup_account_id", None) if dialog is not None else None)
+            base_url = spec.default_hookup_base_url(region or spec.default_region, api_mode=api_mode, plan_type=pt)
         auth_style = dialog.hookup_panel.auth_style_var.get().strip() if on_this else target.default_auth_style
         if auth_style == "env_key":
             env_name = (dialog.entries["hookup_env_key"].get().strip() if on_this and "hookup_env_key" in dialog.entries and dialog.entries["hookup_env_key"].winfo_exists() else "") or spec.codex_env_key
@@ -267,33 +290,33 @@ class GenericHookupUiController(UiController):
                     with suppress(tk.TclError):
                         panel.apply_catalog_options(merge_model_options(static, ids))
 
-    def fill_metered_proxy(self, target_id: str, provider: str) -> None:
+    def fill_metered_proxy(self, target_id: str, provider: str, *, preferred_account_id: str | None = None) -> None:
         dialog = self._ui._settings_dialog
         panel = getattr(dialog, "hookup_panel", None) if dialog is not None else None
         if dialog is None or panel is None:
             return
         metered_state = getattr(self._ui, "_metered_state", None)
-        port = getattr(metered_state, "proxy_port", None)
-        if not bool(getattr(metered_state, "proxy_running", False)) or not port:
-            show_hookup_feedback(dialog, "本地计量代理未运行，请先在「按量」页签开启", "warning")
+        tok = getattr(metered_state, "proxy_token", None) or getattr(getattr(self._ui.runtime, "metered_monitor", None), "get_proxy_token", lambda: None)()
+        entered = dialog.entries["hookup_api_key"].get().strip() if "hookup_api_key" in dialog.entries and dialog.entries["hookup_api_key"].winfo_exists() else ""
+        preset = resolve_metered_proxy_fill(
+            target_id, provider, metered_source_infos_from_state(metered_state, excluded_ids=LOCAL_LOG_ACCOUNT_IDS),
+            proxy_running=bool(getattr(metered_state, "proxy_running", False)),
+            proxy_port=getattr(metered_state, "proxy_port", None), proxy_token=str(tok or ""),
+            preferred_account_id=preferred_account_id, api_mode=panel.selected_api_mode(),
+            has_existing_key=bool(entered or self.stored_inference_key(target_id, provider)),
+        )
+        if not preset.base_url:
+            show_hookup_feedback(dialog, preset.feedback_message, preset.feedback_tone)
             return
-        routable = [a for a in getattr(metered_state, "accounts", ()) if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
-        target = select_metered_proxy_account(routable, provider)
-        if target is None:
-            show_hookup_feedback(dialog, "暂无可用的按量账号", "warning")
-            return
-        url = metered_proxy_url_for_target(target_id, port, target.config.account_id, panel.selected_api_mode())
         if "hookup_base_url" in dialog.entries and dialog.entries["hookup_base_url"].winfo_exists():
             dialog.entries["hookup_base_url"].delete(0, "end")
-            dialog.entries["hookup_base_url"].insert(0, url)
-        if target.config.proxy_inject_key and "hookup_api_key" in dialog.entries and dialog.entries["hookup_api_key"].winfo_exists():
-            tok = getattr(metered_state, "proxy_token", None) or getattr(self._ui.runtime.metered_monitor, "get_proxy_token", lambda: None)()
-            if tok:
-                panel.auth_seg.set_selected("api_key", animate=False)
-                panel._sync_auth_fields("api_key")
-                dialog.entries["hookup_api_key"].delete(0, "end")
-                dialog.entries["hookup_api_key"].insert(0, tok)
-        show_hookup_feedback(dialog, f"已填入本地代理：{url}", "ok")
+            dialog.entries["hookup_base_url"].insert(0, preset.base_url)
+        if preset.api_key and "hookup_api_key" in dialog.entries and dialog.entries["hookup_api_key"].winfo_exists():
+            panel.auth_seg.set_selected("api_key", animate=False)
+            panel._sync_auth_fields("api_key")
+            dialog.entries["hookup_api_key"].delete(0, "end")
+            dialog.entries["hookup_api_key"].insert(0, preset.api_key)
+        show_hookup_feedback(dialog, preset.feedback_message, preset.feedback_tone)
 
     def apply_config(self, target_id: str, provider: str) -> None:
         dialog = self._ui._settings_dialog

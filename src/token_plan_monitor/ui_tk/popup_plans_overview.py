@@ -29,6 +29,7 @@ from ..core.presentation import (
 )
 from ..providers import get_provider
 from .brand_icons import make_brand_icon_label
+from .hookup_source_bar import apply_plan_to_hookup, open_hookup_target_menu
 from .tk_surfaces import pill_photo
 from .tk_widgets import HairlineSeam, QuotaRing, RoundedPanel, RoundedProgress, StatusPill
 from .typography import FontBundle, font_tuple, make_font_bundle, role_font
@@ -293,6 +294,17 @@ def _render_overview_card(
     pill.pack(side="right")
 
     active_lbl = _build_active_indicator(app, hdr, is_active, focus_cb)
+    hookup_btn = None
+    if get_provider(item.provider).supports_claude_hookup:
+        hookup_btn = ttk.Button(
+            hdr, text="接入 Agent ▾", style="CardSecondary.TButton",
+        )
+        hookup_btn.configure(
+            command=lambda b=hookup_btn, it=item: open_hookup_target_menu(
+                app, b, lambda tid, s=it: apply_plan_to_hookup(app, s, tid, snapshot=s.snapshot)
+            )
+        )
+        hookup_btn.pack(side="right", padx=(0, app.px(6)))
 
     scale = _popup_scale(app, frame)
     scale_key = round(scale, 3)
@@ -303,6 +315,7 @@ def _render_overview_card(
         "title_lbl": title_lbl,
         "icon_refs": icon_refs,
         "active_lbl": active_lbl,
+        "hookup_btn": hookup_btn,
         "is_active": is_active,
         "focus_cb": focus_cb,
         "pill": pill,
@@ -442,8 +455,12 @@ def _update_overview_card(
     if refs["is_active"] != is_active:
         refs["active_lbl"].destroy()
         refs["pill"].pack_forget()
+        if refs.get("hookup_btn") is not None:
+            refs["hookup_btn"].pack_forget()
         refs["pill"].pack(side="right")
         refs["active_lbl"] = _build_active_indicator(app, refs["hdr"], is_active, refs["focus_cb"])
+        if refs.get("hookup_btn") is not None:
+            refs["hookup_btn"].pack(side="right", padx=(0, app.px(6)))
         refs["is_active"] = is_active
     pill_tone = _resolved_pill_tone(item, display)
     refs["pill"].set_status(display.status, pill_tone)

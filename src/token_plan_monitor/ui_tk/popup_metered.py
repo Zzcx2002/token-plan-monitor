@@ -450,6 +450,8 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
         err_panel.pack_forget()
     else:
         app.error_details.pack_forget()
+    if getattr(app, "plan_hookup_button", None) is not None:
+        app.plan_hookup_button.pack_forget()
     app.quota_frame.pack_forget()
     app.empty_frame.pack_forget()
     app.updated_label.configure(text="实时按量遥测" if vm.accounts else "尚未配置按量账号")

@@ -160,11 +160,13 @@ class SettingsWindowController(UiController):
                 if self._ui.settings_page == "account":
                     self.show_settings_page("account")
             return
-        if page in ("codex", "hookup-target", "hookup-provider"):
+        if page in ("codex", "hookup-target", "hookup-provider", "hookup-source"):
+            from .hookup_source_bar import handle_hookup_source_change
             fn = {
                 "codex": self._ui.codex_ctrl.handle_codex_provider_change,
                 "hookup-target": self._ui.hookup_ctrl.handle_hookup_target_change,
                 "hookup-provider": self._ui.hookup_ctrl.handle_provider_change,
+                "hookup-source": lambda: handle_hookup_source_change(self._ui),
             }[page]
             fn()
             return

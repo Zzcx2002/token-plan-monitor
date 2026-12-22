@@ -7,24 +7,12 @@ from typing import Any
 
 from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.codex_controller import CodexProviderPrefs
+from ..core.hookup_presets import PLAN_ENDPOINT_PRESETS as _PLAN_PRESETS
 from ..providers import get_provider
 from .tk_collapsible import CollapsibleSection
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
 from .tk_widgets import FeedbackBanner, HairlineSeam
-
-_PLAN_PRESETS = {
-    "volcengine": (
-        ("自定义或选择套餐…", ""),
-        ("Agent Plan（/api/plan/v3）", "agent_plan"),
-        ("Coding Plan（/api/coding/v3）", "coding_plan"),
-    ),
-    "bailian": (
-        ("Token Plan（responses）", "token_plan"),
-        ("Coding Plan（chat）", "coding_plan"),
-    ),
-}
-
 
 _CODEX_STATUS_STYLE = {
     "ok": "CardCaptionOk.TLabel",

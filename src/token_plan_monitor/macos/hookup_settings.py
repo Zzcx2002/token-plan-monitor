@@ -5,10 +5,13 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ..core import hermes_cli, openclaw_cli
+from ..core import claude_code, codex_cli, hermes_cli, openclaw_cli
 from ..core.brand_icons import model_brand_icon
+from ..core.claude_code import ClaudeConfigError
+from ..core.codex_cli import CodexConfigError
 from ..core.hermes_cli import HERMES_MANAGED_PREFIX, HermesApplyRequest, HermesConfigError
-from ..core.hookup_state import AgentHookupState, metered_proxy_url_for_target, select_metered_proxy_account
+from ..core.hookup_presets import metered_source_infos_from_state, resolve_metered_proxy_fill
+from ..core.hookup_state import AgentHookupState
 from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, HOOKUP_TARGET_ORDER, GenericHookupPrefs, get_hookup_target
 from ..core.model_catalog import is_own_local_proxy_url, merge_model_options, volcengine_plan_catalog_action
 from ..core.model_display import format_model_option_label
@@ -17,10 +20,10 @@ from ..core.openclaw_cli import OPENCLAW_MANAGED_PREFIX, OpenClawApplyRequest, O
 from ..core.settings_rules import FieldValidationError, validate_generic_hookup_form
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, HOOKUP_PROVIDERS, get_provider
+from . import settings_cache as _sc
 from . import theme as T
 from .agent_hookup_page import HOOKUP_EFFORTS, HOOKUP_PLAN_PRESETS, build_generic_hookup_page, confirm_hookup_alert
 from .controller_base import UiController, resolve_running_proxy_token
-from .settings_cache import cached_cred_get, cached_cred_set
 from .widgets import SECONDARY, rect, set_popup_titles
 
 
@@ -49,6 +52,8 @@ class GenericHookupSettingsController(UiController):
     def clear_settings_key_drafts(self) -> None:
         for tid in GENERIC_HOOKUP_TARGET_IDS:
             self._state_for(tid).key_drafts.clear()
+        from .hookup_source_bar import clear_hookup_source_secrets
+        clear_hookup_source_secrets(self._ui)
 
     def resolve_path(self, target_id: str) -> Path | OpenClawPaths:
         return self._state_for(target_id).resolve_path(target_id)
@@ -95,8 +100,27 @@ class GenericHookupSettingsController(UiController):
             popup.setFrame_(rect(float(pf.origin.x), float(pf.origin.y), new_pw, float(pf.size.height)))
 
     def target_status_badge(self, target_id: str) -> tuple[str, str]:
-        if target_id in ("claude", "codex"):
-            return ("Claude" if target_id == "claude" else "Codex", "info")
+        if target_id == "claude":
+            try:
+                sp = self._ui.claude_ctrl.resolve_claude_paths()[0]
+                if sp.exists():
+                    doc, _ = claude_code.read_document_at(sp)
+                    env = doc.get("env") if isinstance(doc, dict) else None
+                    if isinstance(env, dict) and str(env.get(claude_code.ENV_BASE_URL) or "").strip():
+                        return ("已切源", "ok")
+                    return ("原生默认", "neutral")
+                return ("原生默认", "neutral") if sp.parent.exists() else ("未检测到", "neutral")
+            except (ClaudeConfigError, QueryError, AttributeError):
+                return ("未检测到", "neutral")
+        if target_id == "codex":
+            try:
+                cp = self._ui.codex_ctrl._codex_ctrl().resolve_codex_path()
+                if cp.exists():
+                    doc, _, _ = codex_cli.read_codex_document_version(cp)
+                    return ("已切源", "ok") if isinstance(doc, dict) and doc.get("model_provider") else ("原生默认", "neutral")
+                return ("原生默认", "neutral") if cp.parent.exists() else ("未检测到", "neutral")
+            except (CodexConfigError, QueryError, AttributeError):
+                return ("未检测到", "neutral")
         try:
             resolved = self.resolve_path(target_id)
             if target_id == "hermes" and isinstance(resolved, Path):
@@ -293,36 +317,41 @@ class GenericHookupSettingsController(UiController):
                     self._apply_catalog_options(merge_model_options(static, ids))
                     self._set_status(f"已获取 {len(ids)} 个在线模型", "ok")
 
-    def fill_metered_proxy(self) -> None:
+    def fill_metered_proxy(self, *, preferred_account_id: str | None = None) -> None:
         tid, prov = self._current_target_and_provider()
         if tid not in GENERIC_HOOKUP_TARGET_IDS:
             return
+        m_state = getattr(self._ui, "metered_state", None)
         port, tok = self._running_proxy_info()
-        if not port:
-            self._ui.claude_ctrl.show_claude_message("本地计量代理未运行，请先在「按量」页签开启", "warning")
+        entered = self._fval("hookup_api_key")
+        preset = resolve_metered_proxy_fill(
+            tid, prov, metered_source_infos_from_state(m_state, excluded_ids=LOCAL_LOG_ACCOUNT_IDS),
+            proxy_running=bool(port), proxy_port=port, proxy_token=tok,
+            preferred_account_id=preferred_account_id, api_mode=self._selected_api_mode(tid),
+            has_existing_key=bool(entered or self.stored_inference_key(tid, prov)),
+        )
+        if not preset.base_url:
+            self._ui.claude_ctrl.show_claude_message(preset.feedback_message, preset.feedback_tone)
             return
-        routable = [a for a in getattr(getattr(self._ui, "metered_state", None), "accounts", ()) if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
-        target = select_metered_proxy_account(routable, prov)
-        if target is None:
-            self._ui.claude_ctrl.show_claude_message("暂无可用的按量账号", "warning")
-            return
-        url = metered_proxy_url_for_target(tid, port, target.config.account_id, self._selected_api_mode(tid))
         if "hookup_base_url" in self._ui.fields:
-            self._ui.fields["hookup_base_url"].setStringValue_(url)
-        if target.config.proxy_inject_key and tok and "hookup_api_key" in self._ui.fields:
+            self._ui.fields["hookup_base_url"].setStringValue_(preset.base_url)
+        if preset.api_key and "hookup_api_key" in self._ui.fields:
             if getattr(self._ui, "hookup_auth_segments", None) is not None:
                 self._ui.hookup_auth_segments.setSelectedSegment_(0)
                 self.sync_auth_style()
-            self._ui.fields["hookup_api_key"].setStringValue_(tok)
-        self._ui.claude_ctrl.show_claude_message(f"已填入本地代理：{url}", "ok")
+            self._ui.fields["hookup_api_key"].setStringValue_(preset.api_key)
+        self._ui.claude_ctrl.show_claude_message(preset.feedback_message, preset.feedback_tone)
 
     def apply_hookup_config(self) -> None:
         tid, prov = self._current_target_and_provider()
         if tid not in GENERIC_HOOKUP_TARGET_IDS or getattr(self._ui, "_applying_hookup", False):
             return
         pm, cm, bu, reg, am, auth, key, ek, eff = self._read_form_fields(tid)
+        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
+        from .hookup_source_bar import resolve_mimo_reuse
+        reused_key, reuse_line = resolve_mimo_reuse(self._ui, bu) if (not key.strip() and auth == "api_key") else (None, "")
         try:
-            req = validate_generic_hookup_form(tid, prov, reg, pm, cm, bu, am, auth, key, self.stored_inference_key(tid, prov), ek, eff)
+            req = validate_generic_hookup_form(tid, prov, reg, pm, cm, bu, am, auth, key, reused_key or self.stored_inference_key(tid, prov), ek, eff)
         except FieldValidationError as exc:
             self._ui.claude_ctrl.show_claude_message(exc.message, "error")
             return
@@ -339,7 +368,7 @@ class GenericHookupSettingsController(UiController):
                 assert isinstance(resolved, OpenClawPaths) and isinstance(req, OpenClawApplyRequest)
                 cfg, digest, adoc, mdoc = openclaw_cli.read_openclaw_config(resolved)
                 label_p, changes = str(resolved.config_path), openclaw_cli.plan_openclaw_patch(cfg, adoc, mdoc, req)[3]
-            lines = [f"目标文件：{label_p}", *(["注意：当前 Base URL 为非官方 HTTPS 域名，请确认地址可信后再写入！"] if not req.base_url_verified and not own_proxy else []), *changes]
+            lines = [f"目标文件：{label_p}", *([reuse_line] if reuse_line else []), *(["注意：当前 Base URL 为非官方 HTTPS 域名，请确认地址可信后再写入！"] if not req.base_url_verified and not own_proxy else []), *changes]
             if not confirm_hookup_alert(self._ui, lines, title=f"写入 {target.display_name} 配置？"):
                 self._ui.claude_ctrl.show_claude_message("已取消写入", "neutral")
                 return
@@ -353,10 +382,16 @@ class GenericHookupSettingsController(UiController):
                 assert isinstance(resolved, OpenClawPaths) and isinstance(req, OpenClawApplyRequest)
                 backups = openclaw_cli.apply_openclaw_config(resolved, req, expected_version=digest).backup_paths
             st = self._state_for(tid)
-            if req.auth_style == "api_key" and req.api_key and not bool(rtok and req.api_key == rtok and own_proxy):
-                if cached_cred_get(self._ui, ("inference_key", prov), lambda: self._ui.storage.load_inference_key(prov)) != req.api_key:
-                    self._ui.storage.save_inference_key(req.api_key, prov)
-                    cached_cred_set(self._ui, ("inference_key", prov), req.api_key)
+            if req.auth_style == "api_key" and req.api_key and not bool(rtok and req.api_key == rtok and own_proxy) and not reused_key:
+                loader = getattr(_sc, "load_inference_key_scoped_cached", None)
+                cur_k = loader(self._ui, prov, active_aid) if loader else _sc.cached_cred_get(self._ui, ("inference_key", prov), lambda: self._ui.storage.load_inference_key(prov))
+                if cur_k != req.api_key:
+                    saver = getattr(_sc, "save_inference_key_scoped", None)
+                    if saver:
+                        saver(self._ui, req.api_key, prov, active_aid)
+                    else:
+                        self._ui.storage.save_inference_key(req.api_key, prov)
+                        _sc.cached_cred_set(self._ui, ("inference_key", prov), req.api_key)
                 self._ui.hookup_inference_key = req.api_key
             st.key_drafts.pop((tid, prov), None)
             st.drafts.pop((tid, prov), None)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 from ..core.brand_icons import model_brand_icon
+from ..core.hookup_presets import PLAN_ENDPOINT_PRESETS as _CODEX_PLAN_PRESETS
 from ..core.model_catalog import (
     catalog_cache_url_key,
     is_own_local_proxy_url,
@@ -17,18 +18,6 @@ from . import theme as T
 from .claude_catalog import _is_event_tracking_mode
 from .controller_base import resolve_running_proxy_token
 from .widgets import SECONDARY, set_popup_titles
-
-_CODEX_PLAN_PRESETS = {
-    "volcengine": (
-        ("自定义或选择套餐…", ""),
-        ("Agent Plan (/api/plan/v3)", "agent_plan"),
-        ("Coding Plan (/api/coding/v3)", "coding_plan"),
-    ),
-    "bailian": (
-        ("Token Plan (responses)", "token_plan"),
-        ("Coding Plan (chat)", "coding_plan"),
-    ),
-}
 
 
 class CodexCatalogMixin:
