@@ -49,6 +49,11 @@ pub fn run_m3_telemetry() -> Result<(), String> {
     for sub in 0..5usize {
         main_win.select_settings_subtab(sub, &state, &renderer)?;
     }
+    main_win.select_settings_subtab(0, &state, &renderer)?;
+    main_win.settings.toggle_section("account:advanced");
+    main_win.render(&state, &renderer)?;
+    main_win.settings.toggle_section("account:advanced");
+    main_win.render(&state, &renderer)?;
     let edit_after_settings = main_win.edit_host_stats();
     main_win.switch_tab(MainTab::Overview, &state, &renderer)?;
     let edit_after_tab_switch = main_win.edit_host_stats();

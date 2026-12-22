@@ -38,12 +38,59 @@ impl MainWindowSurface {
     }
 
     pub fn on_edit_changed(&mut self, id: u16) {
-        if self.edit_host.is_suppressing_change() {
-            return;
-        }
         if let Some(val) = self.edit_host.read_text(id) {
             self.settings.update_edit_value(id, val);
         }
+    }
+
+    pub fn on_shake_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        if self.settings.is_shake_active() && self.visible {
+            let _ = self.render(state, renderer);
+        } else {
+            self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
+        }
+    }
+
+    pub fn scroll_edit_into_view(&mut self, field_id: u16, body_y: f32, scale: f32) {
+        let Some(spec) = self.edits_buf.iter().find(|s| s.id == field_id) else {
+            return;
+        };
+        let fy_dp = spec.y_px as f32 / scale.max(0.5);
+        let vh = self.viewport_h();
+        let vp_bot = body_y + vh;
+        let max_scroll = (self.content_h - vh).max(0.0);
+        if fy_dp < body_y + 12.0 {
+            self.scroll_y = (self.scroll_y - (body_y + 12.0 - fy_dp)).clamp(0.0, max_scroll);
+        } else if fy_dp + 44.0 > vp_bot {
+            self.scroll_y = (self.scroll_y + (fy_dp + 44.0 - vp_bot)).clamp(0.0, max_scroll);
+        }
+    }
+
+    pub fn sync_settings_edits_and_shake(&mut self, body_y: f32, scale: f32) {
+        self.edit_host
+            .sync_fields(self.win.hwnd(), &self.edits_buf, scale);
+        if let Some(fid) = self.settings.pending_focus_field.take() {
+            self.scroll_edit_into_view(fid, body_y, scale);
+            let _ = self.edit_host.focus_field(fid);
+        }
+        if self.settings.is_shake_active() {
+            self.win
+                .set_timer(crate::main_window::MAIN_SHAKE_TIMER_ID, 24);
+        } else {
+            self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
+        }
+    }
+
+    pub fn ensure_agent_probe_fresh(&mut self) -> Option<u64> {
+        let ttl = std::time::Duration::from_secs(
+            crate::main_window::settings::page_agents::PROBE_CACHE_TTL_SECS,
+        );
+        if self.settings.needs_agent_probe(ttl) {
+            self.settings.probe_gen = self.settings.probe_gen.saturating_add(1);
+            self.settings.probe_in_flight = true;
+            return Some(self.settings.probe_gen);
+        }
+        None
     }
 
     pub fn on_key_down(&mut self, vk: u16) -> bool {
@@ -237,6 +284,12 @@ pub(super) fn apply_hit_action(
                     }
                     SettingsEffect::SetTheme(pref) => MainWindowAction::SetTheme(pref),
                     SettingsEffect::RefreshNow => MainWindowAction::RefreshNow,
+                    SettingsEffect::FetchModelsAsync { base_url, api_key } => {
+                        MainWindowAction::FetchModelsAsync { base_url, api_key }
+                    }
+                    SettingsEffect::ProbeAgentsAsync { gen } => {
+                        MainWindowAction::ProbeAgentsAsync { gen }
+                    }
                     SettingsEffect::ExportConfig => MainWindowAction::ExportReady {
                         kind: "config_snapshot.json".to_string(),
                         contents: serde_json::json!({

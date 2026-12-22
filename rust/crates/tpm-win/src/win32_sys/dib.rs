@@ -281,7 +281,7 @@ impl DibSurface {
 }
 
 /// Auto-vectorizable single-word premultiplied RGBA -> BGRA row swizzle.
-#[inline]
+#[inline(always)]
 fn swizzle_rgba_bgra_row(dst_bgra: &mut [u8], src_rgba: &[u8]) {
     let dst_px = dst_bgra.as_chunks_mut::<4>().0;
     let src_px = src_rgba.as_chunks::<4>().0;

@@ -6,7 +6,7 @@
 //! - Destroys ALL child `EDIT` HWNDs and RAII `HFONT` when the Main Window hides (`0` handle leak).
 //! - Lazily loads all extra `user32.dll` / `gdi32.dll` APIs (zero static PE imports).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::OnceLock;
@@ -145,6 +145,20 @@ struct ManagedEdit {
     password_masked: bool,
     last_visible: bool,
     last_value: String,
+    /// FIFO queue of values written programmatically via `SetWindowTextW` whose
+    /// synchronous or asynchronously queued `EN_CHANGE` echoes must be ignored.
+    pending_sync_echoes: VecDeque<String>,
+}
+
+const MAX_PENDING_ECHOES: usize = 8;
+
+/// Pure per-field echo matcher handling both sync and async queued `EN_CHANGE` notifications.
+fn consume_programmatic_echo(queue: &mut VecDeque<String>, observed: &str) -> bool {
+    if let Some(pos) = queue.iter().position(|expected| expected == observed) {
+        queue.drain(..=pos);
+        return true;
+    }
+    false
 }
 
 /// Telemetry snapshot for `--m3-telemetry` verification.
@@ -164,7 +178,6 @@ pub struct EditHost {
     tab_order: Vec<u16>,
     font: Hfont,
     font_px: i32,
-    suppress_change: bool,
     stats: EditHostStats,
 }
 
@@ -175,7 +188,6 @@ impl EditHost {
             tab_order: Vec::new(),
             font: ptr::null_mut(),
             font_px: 0,
-            suppress_change: false,
             stats: EditHostStats::default(),
         }
     }
@@ -185,10 +197,6 @@ impl EditHost {
         s.active_hwnds = self.controls.len();
         s.visible_hwnds = self.controls.values().filter(|c| c.last_visible).count();
         s
-    }
-
-    pub fn is_suppressing_change(&self) -> bool {
-        self.suppress_change
     }
 
     /// Synchronize child `EDIT` HWNDs with `specs` using a single `DeferWindowPos` batch.
@@ -223,6 +231,7 @@ impl EditHost {
                             password_masked: spec.password && !spec.revealed,
                             last_visible: false,
                             last_value: spec.value.clone(),
+                            pending_sync_echoes: VecDeque::new(),
                         },
                     );
                 }
@@ -242,14 +251,16 @@ impl EditHost {
                 // SAFETY: Valid child `EDIT` HWND queried on UI thread.
                 let focused = unsafe { (eu.get_focus)() } == ctrl.hwnd;
                 if ctrl.last_value != spec.value && !focused {
-                    self.suppress_change = true;
+                    if ctrl.pending_sync_echoes.len() >= MAX_PENDING_ECHOES {
+                        ctrl.pending_sync_echoes.pop_front();
+                    }
+                    ctrl.pending_sync_echoes.push_back(spec.value.clone());
                     let w = to_wide_nul(&spec.value);
                     // SAFETY: `w` is NUL-terminated UTF-16.
                     unsafe {
                         let _ = (eu.set_window_text_w)(ctrl.hwnd, w.as_ptr());
                     }
                     ctrl.last_value = spec.value.clone();
-                    self.suppress_change = false;
                 }
             }
         }
@@ -353,24 +364,28 @@ impl EditHost {
     }
 
     /// Read current text of child `EDIT` `id` (UTF-16 -> UTF-8, safe for Chinese IME).
+    /// Returns `None` if this `EN_CHANGE` was an async or sync echo of `SetWindowTextW`.
     pub fn read_text(&mut self, id: u16) -> Option<String> {
         let eu = edit_user32()?;
         let ctrl = self.controls.get_mut(&id)?;
         // SAFETY: Valid child `EDIT` HWND queried on UI thread.
         let len = unsafe { (eu.get_window_text_length_w)(ctrl.hwnd) };
-        if len <= 0 {
-            ctrl.last_value.clear();
-            return Some(String::new());
-        }
-        let mut buf = vec![0u16; (len as usize) + 1];
-        // SAFETY: `buf` holds `len + 1` UTF-16 code units.
-        let written =
-            unsafe { (eu.get_window_text_w)(ctrl.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-        let s = if written > 0 {
-            String::from_utf16_lossy(&buf[..written as usize])
-        } else {
+        let s = if len <= 0 {
             String::new()
+        } else {
+            let mut buf = vec![0u16; (len as usize) + 1];
+            // SAFETY: `buf` holds `len + 1` UTF-16 code units.
+            let written =
+                unsafe { (eu.get_window_text_w)(ctrl.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            if written > 0 {
+                String::from_utf16_lossy(&buf[..written as usize])
+            } else {
+                String::new()
+            }
         };
+        if consume_programmatic_echo(&mut ctrl.pending_sync_echoes, &s) {
+            return None;
+        }
         ctrl.last_value = s.clone();
         Some(s)
     }
@@ -555,4 +570,21 @@ pub fn is_shift_down() -> bool {
         return unsafe { ((u.get_async_key_state)(0x10) as u16) & 0x8000 != 0 };
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programmatic_en_change_echo_queue_suppresses_sync_and_async_without_dropping_user_input() {
+        let mut q = VecDeque::new();
+        q.push_back("alpha".to_string());
+        q.push_back("beta".to_string());
+        // Delayed async echo for the second programmatic write clears both queued echoes.
+        assert!(consume_programmatic_echo(&mut q, "beta"));
+        assert!(q.is_empty());
+        // Real user IME edit arrives right afterward and must NOT be dropped.
+        assert!(!consume_programmatic_echo(&mut q, "你好"));
+    }
 }

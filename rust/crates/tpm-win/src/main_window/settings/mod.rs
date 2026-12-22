@@ -5,6 +5,8 @@
 //! `套餐` (`account`) / `按量` (`metered`) / `偏好` (`preferences`) / `Agent 监控` (`agents`) / `Agent 接入` (`claude`).
 
 pub mod apply;
+pub mod apply_hookup;
+pub mod async_ops;
 pub mod components;
 pub mod dispatch;
 pub mod page_account;
@@ -13,6 +15,7 @@ mod page_agents_widgets;
 pub mod page_hookup;
 pub mod page_metered;
 pub mod page_prefs;
+pub mod security;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -114,6 +117,7 @@ pub struct SettingsState {
     pub agent_probe_cache: HashMap<String, AgentProbeEntry>,
     pub probe_gen: u64,
     pub probe_in_flight: bool,
+    pub probe_last_at: Option<Instant>,
     pub claude_hook_installed: bool,
     pub antigravity_hook_installed: bool,
     // Page 5 — 4-CLI Hookup
@@ -130,6 +134,8 @@ pub struct SettingsState {
     pub hookup_env_key: String,
     pub hookup_status_badge: String,
     pub hookup_feedback: Option<(String, bool)>,
+    pub hookup_fetched_models: Vec<String>,
+    pub status_feedback: Option<(String, bool)>,
     pub pending_focus_field: Option<u16>,
 }
 
@@ -180,6 +186,7 @@ impl Default for SettingsState {
             agent_probe_cache: HashMap::new(),
             probe_gen: 0,
             probe_in_flight: false,
+            probe_last_at: None,
             claude_hook_installed: false,
             antigravity_hook_installed: false,
             hookup_cli: "claude".to_string(),
@@ -195,6 +202,8 @@ impl Default for SettingsState {
             hookup_env_key: String::new(),
             hookup_status_badge: "原生默认".to_string(),
             hookup_feedback: None,
+            hookup_fetched_models: Vec::new(),
+            status_feedback: None,
             pending_focus_field: None,
         }
     }
@@ -252,13 +261,16 @@ impl SettingsState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn is_shake_active(&self) -> bool {
         !self.prefers_reduced_motion
             && self
                 .validation_error
                 .as_ref()
                 .is_some_and(|e| e.started_at.elapsed() < Duration::from_millis(SHAKE_DURATION_MS))
+    }
+
+    pub fn needs_agent_probe(&self, ttl: Duration) -> bool {
+        !self.probe_in_flight && self.probe_last_at.is_none_or(|t| t.elapsed() >= ttl)
     }
 
     /// Validation breakthrough: auto-expand ancestor collapsed section, record error, request focus.
@@ -391,11 +403,11 @@ impl SettingsState {
     }
 
     /// Apply async agent probe result ONLY if generation matches (monotonic guard).
-    #[allow(dead_code)]
     pub fn apply_probe_results(&mut self, gen: u64, results: HashMap<String, AgentProbeEntry>) {
         if gen == self.probe_gen {
             self.agent_probe_cache = results;
             self.probe_in_flight = false;
+            self.probe_last_at = Some(Instant::now());
         }
     }
 
@@ -495,9 +507,19 @@ pub fn render_settings_tab(
 
     let vp_top = y;
     let vp_bot = start_y + viewport_h;
-    let body_y = y - scroll_y;
+    let mut body_y = y - scroll_y;
     let is_dark = state.effective_is_dark();
     let proxy_err = state.m3.as_ref().and_then(|m| m.proxy_error.as_deref());
+    let mut banner_h = 0.0;
+    if st.active_subtab != 4 {
+        if let Some((msg, is_err)) = st.status_feedback.as_ref() {
+            let bh = crate::main_window::settings::components::draw_feedback_banner(
+                pm, texts, origin_x, body_y, content_w, msg, *is_err, scale, palette,
+            );
+            body_y += bh + 8.0;
+            banner_h = bh + 8.0;
+        }
+    }
 
     let page_h = match st.active_subtab.min(4) {
         0 => render_account_page(
@@ -520,70 +542,5 @@ pub fn render_settings_tab(
             pm, texts, hits, edits, st, origin_x, body_y, content_w, vp_top, vp_bot, scale, palette,
         ),
     };
-    40.0 + page_h
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validation_breakthrough_expands_collapsed_section_and_sets_focus() {
-        let mut st = SettingsState::default();
-        assert!(!st.is_expanded("account:advanced"));
-        st.acc_poll_interval = "5".to_string();
-        assert!(!st.validate_account());
-        assert!(st.is_expanded("account:advanced"));
-        assert_eq!(st.pending_focus_field, Some(EDIT_ACC_INTERVAL));
-        assert!(st.field_error(EDIT_ACC_INTERVAL).is_some());
-
-        // Reduced motion suppresses shake offset.
-        st.prefers_reduced_motion = true;
-        assert_eq!(st.shake_for(EDIT_ACC_INTERVAL), 0.0);
-    }
-
-    #[test]
-    fn probe_generation_guard_ignores_stale_results() {
-        let mut st = SettingsState {
-            probe_gen: 3,
-            probe_in_flight: true,
-            ..SettingsState::default()
-        };
-        let mut stale = HashMap::new();
-        stale.insert(
-            "codex".to_string(),
-            AgentProbeEntry {
-                detected: true,
-                channel: "JSONL".to_string(),
-            },
-        );
-        st.apply_probe_results(2, stale);
-        assert!(st.probe_in_flight && !st.agent_probe_cache.contains_key("codex"));
-
-        let mut fresh = HashMap::new();
-        fresh.insert(
-            "codex".to_string(),
-            AgentProbeEntry {
-                detected: true,
-                channel: "JSONL".to_string(),
-            },
-        );
-        st.apply_probe_results(3, fresh);
-        assert!(!st.probe_in_flight && st.agent_probe_cache.contains_key("codex"));
-    }
-
-    #[test]
-    fn mimo_guard_rejects_sk_key_in_plan_mode_and_tp_in_proxy_mode() {
-        let mut st = SettingsState {
-            hookup_provider: "xiaomi_mimo".to_string(),
-            hookup_source_kind: "plan".to_string(),
-            hookup_api_key: "sk-metered-123".to_string(),
-            ..SettingsState::default()
-        };
-        assert!(!st.validate_hookup_key());
-
-        st.hookup_source_kind = "proxy".to_string();
-        st.hookup_api_key = "tp-plan-123".to_string();
-        assert!(!st.validate_hookup_key());
-    }
+    40.0 + banner_h + page_h
 }

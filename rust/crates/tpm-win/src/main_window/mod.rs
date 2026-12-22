@@ -44,6 +44,7 @@ use crate::win32_sys::edit_host::{EditFieldSpec, EditHost};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const MAIN_COPY_TIMER_ID: usize = 0x3041;
+pub const MAIN_SHAKE_TIMER_ID: usize = 0x3042;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MainWindowAction {
@@ -55,6 +56,8 @@ pub enum MainWindowAction {
     ToggleTopmost,
     RefreshNow,
     HookupMenu(usize),
+    FetchModelsAsync { base_url: String, api_key: String },
+    ProbeAgentsAsync { gen: u64 },
     ExportReady { kind: String, contents: String },
 }
 
@@ -571,11 +574,7 @@ impl MainWindowSurface {
         }
         let res = self.backing.present_opaque(&self.win);
         if self.active_tab == MainTab::Settings && self.visible {
-            self.edit_host
-                .sync_fields(self.win.hwnd(), &self.edits_buf, scale);
-            if let Some(fid) = self.settings.pending_focus_field.take() {
-                let _ = self.edit_host.focus_field(fid);
-            }
+            self.sync_settings_edits_and_shake(body_y, scale);
         }
         res
     }

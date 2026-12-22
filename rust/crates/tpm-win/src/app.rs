@@ -17,7 +17,8 @@ use tpm_core::instance::SingleInstance;
 
 use crate::app_dispatch::{apply_theme, dispatch_menu_action, next_theme};
 use crate::collector::BackgroundCollector;
-use crate::main_window::{MainWindowAction, MainWindowSurface, MAIN_COPY_TIMER_ID};
+use crate::main_window::settings::async_ops::{spawn_agent_probe_async, SettingsAsyncMailbox};
+use crate::main_window::{MainWindowSurface, MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID};
 use crate::state::{AppPersistence, CardStyle, CardTabMode, SharedStateHandle, ViewState};
 use crate::state_load::load_live_view_state;
 use crate::state_m3::MainTab;
@@ -60,6 +61,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let mut persistence = AppPersistence::load(data_dir);
     let renderer = SharedRenderer::new();
     let mailbox = Arc::new(SharedStateHandle::new());
+    let settings_mailbox = Arc::new(SettingsAsyncMailbox::default());
 
     // Live mode strictly loads from `tpm-core` `data_dir` — never `fixture_view_state`.
     let mut state: Arc<ViewState> = load_live_view_state(data_dir, system_is_dark);
@@ -158,6 +160,14 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         }
                         let _ = tray.sync(&state, "Token Plan Monitor", false);
                     }
+                    if main_win.is_visible() {
+                        crate::app_dispatch::drain_settings_async(
+                            &settings_mailbox,
+                            &mut main_win,
+                            &state,
+                            &renderer,
+                        );
+                    }
                 }
                 WindowEvent::ThemeChanged => {
                     let next_dark = !read_system_apps_use_light_theme().unwrap_or(true);
@@ -195,6 +205,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 }
                 WindowEvent::Timer { id } if id == MAIN_COPY_TIMER_ID => {
                     main_win.on_copy_timer(&state, &renderer);
+                }
+                WindowEvent::Timer { id } if id == MAIN_SHAKE_TIMER_ID => {
+                    main_win.on_shake_timer(&state, &renderer);
                 }
                 WindowEvent::EnterSizeMove if hwnd_key == card.hwnd_key() => {
                     island.set_resizing(true, &state);
@@ -353,77 +366,33 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             pending_save = true;
                         }
                     } else if hwnd_key == main_win.hwnd_key() {
-                        match main_win.on_click(x, y, &state, &renderer) {
-                            MainWindowAction::Hide => main_win.hide(),
-                            MainWindowAction::ToggleTheme => {
-                                apply_theme(
-                                    next_theme(&state.theme_pref),
-                                    &mut state,
-                                    &mut persistence,
-                                    &mut main_win,
-                                    &mut card,
-                                    &mut island,
-                                    &renderer,
-                                    now,
+                        let act = main_win.on_click(x, y, &state, &renderer);
+                        crate::app_dispatch::handle_main_window_action(
+                            act,
+                            &mut state,
+                            &mut main_win,
+                            &mut card,
+                            &mut island,
+                            &mut persistence,
+                            &renderer,
+                            &collector,
+                            &settings_mailbox,
+                            wake_hwnd_key,
+                            &data_dir_buf,
+                            now,
+                        );
+                        pending_save = true;
+                        if main_win.is_visible()
+                            && main_win.active_tab == MainTab::Settings
+                            && main_win.settings.active_subtab == 3
+                        {
+                            if let Some(gen) = main_win.ensure_agent_probe_fresh() {
+                                spawn_agent_probe_async(
+                                    gen,
+                                    wake_hwnd_key,
+                                    Arc::clone(&settings_mailbox),
                                 );
-                                pending_save = true;
                             }
-                            MainWindowAction::SetTheme(pref) => {
-                                apply_theme(
-                                    &pref,
-                                    &mut state,
-                                    &mut persistence,
-                                    &mut main_win,
-                                    &mut card,
-                                    &mut island,
-                                    &renderer,
-                                    now,
-                                );
-                                pending_save = true;
-                            }
-                            MainWindowAction::RefreshNow => {
-                                collector.trigger_refresh();
-                            }
-                            MainWindowAction::ToggleCardStyle => {
-                                let mut next = (*state).clone();
-                                next.card_style = if next.card_style == CardStyle::Bar {
-                                    CardStyle::Ring
-                                } else {
-                                    CardStyle::Bar
-                                };
-                                state = Arc::new(next);
-                                persistence.appearance.quota_style =
-                                    if state.card_style == CardStyle::Ring {
-                                        "ring"
-                                    } else {
-                                        "default"
-                                    }
-                                    .to_string();
-                                persistence.mark_dirty(now);
-                                pending_save = true;
-                                let _ = card.render(&state, &renderer);
-                                let _ = main_win.render(&state, &renderer);
-                            }
-                            MainWindowAction::ToggleTopmost => {
-                                let mut next = (*state).clone();
-                                next.top_most = !next.top_most;
-                                state = Arc::new(next);
-                                card.set_topmost(state.top_most);
-                                persistence.widget.widget.topmost = state.top_most;
-                                persistence.mark_dirty(now);
-                                pending_save = true;
-                                let _ = main_win.render(&state, &renderer);
-                            }
-                            MainWindowAction::HookupMenu(_) => {
-                                let _ =
-                                    main_win.open_tab(MainTab::Settings, None, &state, &renderer);
-                            }
-                            MainWindowAction::ExportReady { kind, contents } => {
-                                let exp_dir = data_dir_buf.join("exports");
-                                let _ = std::fs::create_dir_all(&exp_dir);
-                                let _ = std::fs::write(exp_dir.join(kind), contents.as_bytes());
-                            }
-                            MainWindowAction::None => {}
                         }
                     } else if hwnd_key == island.hwnd_key() {
                         let _ = island.set_expanded(!island.is_expanded(), &state, &renderer);

@@ -7,8 +7,9 @@ use std::path::Path;
 use crate::main_window::controls::HitAction;
 use crate::main_window::settings::apply::{
     apply_hookup_action, confirm_fetch_models_action, confirm_install_claude_hook,
-    copy_hook_command_action, copy_proxy_token_action, restore_hookup_action, save_agents_action,
-    save_metered_action, save_plan_account_action, toggle_startup_action,
+    copy_hook_command_action, copy_proxy_token_action, delete_plan_account_action,
+    remove_claude_hook_action, restore_hookup_action, save_agents_action, save_metered_action,
+    save_plan_account_action, save_prefs_action, toggle_startup_action,
 };
 use crate::main_window::settings::page_metered::LOG_SOURCES;
 use crate::main_window::settings::SettingsState;
@@ -22,6 +23,8 @@ pub enum SettingsEffect {
     SetTheme(String),
     RefreshNow,
     ExportConfig,
+    FetchModelsAsync { base_url: String, api_key: String },
+    ProbeAgentsAsync { gen: u64 },
 }
 
 pub fn dispatch_settings_hit(
@@ -71,11 +74,13 @@ pub fn dispatch_settings_hit(
             SettingsEffect::RefreshNow
         }
         HitAction::SettingsDeletePlanAccount => {
-            if st.selected_plan_idx < st.plan_accounts.len() {
+            if let Some(dir) = data_dir {
+                delete_plan_account_action(st, dir);
+            } else if st.selected_plan_idx < st.plan_accounts.len() {
                 st.plan_accounts.remove(st.selected_plan_idx);
                 st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
             }
-            SettingsEffect::None
+            SettingsEffect::RefreshNow
         }
         HitAction::SettingsToggleAccountNotify => {
             st.acc_notify_enabled = !st.acc_notify_enabled;
@@ -134,7 +139,12 @@ pub fn dispatch_settings_hit(
             st.default_show_card = !st.default_show_card;
             SettingsEffect::None
         }
-        HitAction::SettingsSavePrefs => SettingsEffect::None,
+        HitAction::SettingsSavePrefs => {
+            if let Some(dir) = data_dir {
+                save_prefs_action(st, dir);
+            }
+            SettingsEffect::RefreshNow
+        }
         HitAction::SettingsExportConfig => SettingsEffect::ExportConfig,
         HitAction::SettingsToggleAgentMaster => {
             st.agent_enabled = !st.agent_enabled;
@@ -179,7 +189,7 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsRemoveClaudeHook => {
-            st.claude_hook_installed = false;
+            remove_claude_hook_action(st);
             SettingsEffect::None
         }
         HitAction::SettingsCopyAntigravityHook => {
@@ -193,7 +203,7 @@ pub fn dispatch_settings_hit(
         HitAction::SettingsProbeAgentsNow => {
             st.probe_gen = st.probe_gen.saturating_add(1);
             st.probe_in_flight = true;
-            SettingsEffect::RefreshNow
+            SettingsEffect::ProbeAgentsAsync { gen: st.probe_gen }
         }
         HitAction::SettingsSaveAgents => {
             if let Some(dir) = data_dir {
@@ -223,8 +233,14 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsFetchHookupModels => {
-            confirm_fetch_models_action(st, owner);
-            SettingsEffect::None
+            if confirm_fetch_models_action(st, owner) {
+                SettingsEffect::FetchModelsAsync {
+                    base_url: st.hookup_base_url.clone(),
+                    api_key: st.hookup_api_key.clone(),
+                }
+            } else {
+                SettingsEffect::None
+            }
         }
         HitAction::SettingsApplyHookup => {
             if let Some(dir) = data_dir {
@@ -259,7 +275,69 @@ pub fn dispatch_settings_hit(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use crate::main_window::settings::page_hookup::cli_capabilities;
+    use crate::main_window::settings::{AgentProbeEntry, SettingsState, EDIT_ACC_INTERVAL};
+
+    #[test]
+    fn validation_breakthrough_expands_collapsed_section_and_sets_focus() {
+        let mut st = SettingsState::default();
+        assert!(!st.is_expanded("account:advanced"));
+        st.acc_poll_interval = "5".to_string();
+        assert!(!st.validate_account());
+        assert!(st.is_expanded("account:advanced"));
+        assert_eq!(st.pending_focus_field, Some(EDIT_ACC_INTERVAL));
+        assert!(st.field_error(EDIT_ACC_INTERVAL).is_some());
+
+        st.prefers_reduced_motion = true;
+        assert_eq!(st.shake_for(EDIT_ACC_INTERVAL), 0.0);
+    }
+
+    #[test]
+    fn probe_generation_guard_ignores_stale_results() {
+        let mut st = SettingsState {
+            probe_gen: 3,
+            probe_in_flight: true,
+            ..SettingsState::default()
+        };
+        let mut stale = HashMap::new();
+        stale.insert(
+            "codex".to_string(),
+            AgentProbeEntry {
+                detected: true,
+                channel: "JSONL".to_string(),
+            },
+        );
+        st.apply_probe_results(2, stale);
+        assert!(st.probe_in_flight && !st.agent_probe_cache.contains_key("codex"));
+
+        let mut fresh = HashMap::new();
+        fresh.insert(
+            "codex".to_string(),
+            AgentProbeEntry {
+                detected: true,
+                channel: "JSONL".to_string(),
+            },
+        );
+        st.apply_probe_results(3, fresh);
+        assert!(!st.probe_in_flight && st.agent_probe_cache.contains_key("codex"));
+    }
+
+    #[test]
+    fn mimo_guard_rejects_sk_key_in_plan_mode_and_tp_in_proxy_mode() {
+        let mut st = SettingsState {
+            hookup_provider: "xiaomi_mimo".to_string(),
+            hookup_source_kind: "plan".to_string(),
+            hookup_api_key: "sk-metered-123".to_string(),
+            ..SettingsState::default()
+        };
+        assert!(!st.validate_hookup_key());
+
+        st.hookup_source_kind = "proxy".to_string();
+        st.hookup_api_key = "tp-plan-123".to_string();
+        assert!(!st.validate_hookup_key());
+    }
 
     #[test]
     fn capability_matrix_matches_frozen_spec() {

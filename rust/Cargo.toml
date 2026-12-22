@@ -52,7 +52,7 @@ windows-sys = { version = "0.59", features = [
 
 [profile.release]
 opt-level = "z"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true
 # Preserve default panic = "unwind" so tpm-ffi's std::panic::catch_unwind stays effective.
