@@ -46,7 +46,7 @@ class EventsController(UiController):
     """Drains the Tk event queue with frame budgeting and live-resize deferral."""
 
     def ensure_wake_sink(self) -> int:
-        """Create a dedicated hidden 1x1 Tk Frame whose HWND wakes the Tk loop via WM_MOUSEMOVE."""
+        """Create a dedicated hidden 1x1 Tk Frame whose HWND wakes the Tk loop via WM_PAINT."""
         hwnd = int(getattr(self, "_wake_hwnd", 0) or 0)
         if hwnd:
             return hwnd
@@ -60,18 +60,31 @@ class EventsController(UiController):
             sink.place(x=-10, y=-10, width=1, height=1)
             sink.bind("<Expose>", lambda _e: self.wake_now(), add=True)
             sink.bind("<Motion>", lambda _e: self.wake_now(), add=True)
+            sink.bind("<Destroy>", self._on_wake_sink_destroy, add=True)
             sink.update_idletasks()
             hwnd = int(sink.winfo_id())
-            self._wake_sink = sink
+            self._wake_sink: tk.Frame | None = sink
             self._wake_hwnd = hwnd
             return hwnd
         except (tk.TclError, AttributeError, ValueError):
             return 0
 
+    def _on_wake_sink_destroy(self, event: Any = None) -> None:
+        sink = getattr(self, "_wake_sink", None)
+        if event is None or getattr(event, "widget", None) in (None, sink):
+            self._wake_hwnd = 0
+            self._wake_sink = None
+
     def mark_wake_requested(self) -> None:
-        """Pure-Python WNDPROC-safe wake hook (zero _tkinter calls); posts WM_MOUSEMOVE to wake sink."""
+        """Pure-Python WNDPROC-safe wake hook (zero _tkinter calls); bridges WM_APP_WAKE to wake sink only."""
         self._wake_requested = True
-        self.post_wake()
+        wake_hwnd = int(getattr(self, "_wake_hwnd", 0) or 0)
+        if not wake_hwnd:
+            return
+        user32 = _wake_user32()
+        if user32 is not None:
+            with suppress(AttributeError, OSError):
+                user32.PostMessageW(wake_hwnd, _WM_PAINT, 0, 0)
 
     def wake_now(self) -> None:
         """Schedule an immediate main-thread event pump tick (called on Tk main thread)."""

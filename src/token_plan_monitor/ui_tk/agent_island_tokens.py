@@ -222,6 +222,7 @@ def draw_expanded_token_section(
             font=total_font,
             fill=c["text"],
             anchor="e",
+            cache=False,
         )
         if shown_detail:
             draw_canvas_text(
@@ -231,6 +232,7 @@ def draw_expanded_token_section(
                 font=detail_font,
                 fill=c["muted"],
                 anchor="e",
+                cache=False,
             )
         win._action_rects[key] = (x0, ry, x0 + card_w, ry + row_h)
         ry += row_h

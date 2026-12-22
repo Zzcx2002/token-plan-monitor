@@ -364,6 +364,9 @@ def _cached_aa_text_photo(
     text: str,
     font: Any,
     fill: str,
+    *,
+    cache: bool = True,
+    reuse_photo: ImageTk.PhotoImage | None = None,
 ) -> ImageTk.PhotoImage | None:
     if sys.platform != "win32" or "\n" in text or "\r" in text:
         return None
@@ -377,12 +380,13 @@ def _cached_aa_text_photo(
         return None
 
     run_sig = tuple(spec for _rt, spec in run_specs)
-    cache = _toplevel_aa_cache(canvas)
+    photo_cache = _toplevel_aa_cache(canvas) if cache else None
     key = (text, px, run_sig, rgb)
-    cached = cache.get(key)
-    if cached is not None:
-        cache.move_to_end(key)
-        return cached
+    if photo_cache is not None:
+        cached = photo_cache.get(key)
+        if cached is not None:
+            photo_cache.move_to_end(key)
+            return cached
     if is_live_resizing(canvas):
         return None
 
@@ -393,14 +397,21 @@ def _cached_aa_text_photo(
         img = _render_aa_text_runs(loaded_runs, rgb)
     except (OSError, ValueError, TypeError):
         return None
+    if not cache and reuse_photo is not None:
+        try:
+            if (reuse_photo.width(), reuse_photo.height()) == img.size:
+                reuse_photo.paste(img)
+                return reuse_photo
+        except (tk.TclError, AttributeError, RuntimeError):
+            pass
     try:
         photo = ImageTk.PhotoImage(img, master=canvas)
     except (tk.TclError, AttributeError, RuntimeError):
         return None
-    if not is_live_resizing(canvas):
-        cache[key] = photo
-        while len(cache) > _MAX_AA_PHOTOS:
-            cache.popitem(last=False)
+    if photo_cache is not None and not is_live_resizing(canvas):
+        photo_cache[key] = photo
+        while len(photo_cache) > _MAX_AA_PHOTOS:
+            photo_cache.popitem(last=False)
     return photo
 
 
@@ -490,6 +501,19 @@ def clear_aa_text_meta(canvas: Any) -> None:
         photos.clear()
     elif hasattr(canvas, "__dict__"):
         canvas._aa_text_photos = {}
+    private_items = getattr(canvas, "_aa_private_items", None)
+    if isinstance(private_items, set):
+        private_items.clear()
+    elif hasattr(canvas, "__dict__"):
+        canvas._aa_private_items = set()
+
+
+def _ensure_aa_private_items(canvas: Any) -> set[int]:
+    private_items = getattr(canvas, "_aa_private_items", None)
+    if not isinstance(private_items, set):
+        private_items = set()
+        canvas._aa_private_items = private_items
+    return private_items
 
 
 def _ensure_aa_text_photos(canvas: Any) -> dict[int, ImageTk.PhotoImage]:
@@ -521,11 +545,12 @@ def draw_canvas_text(
     fill: str,
     anchor: str = "w",
     tags: tuple[str, ...] | list[str] = (),
+    cache: bool = True,
 ) -> int:
     """Draw FreeType 2D AA text on Windows Canvas, falling back to ``create_text``."""
     tags_tuple = tuple(tags) if isinstance(tags, (tuple, list)) else ((str(tags),) if tags else ())
     if sys.platform == "win32" and isinstance(canvas, tk.Canvas):
-        photo = _cached_aa_text_photo(canvas, text, font, fill)
+        photo = _cached_aa_text_photo(canvas, text, font, fill, cache=cache)
         if photo is not None:
             final_tags = tags_tuple if "aa_text" in tags_tuple else (*tags_tuple, "aa_text")
             item_id = canvas.create_image(x, y, image=photo, anchor=anchor, tags=final_tags)
@@ -536,6 +561,11 @@ def draw_canvas_text(
                 canvas_any._aa_text_meta = meta
             meta[item_id] = (text, font, fill, anchor, x, y)
             _ensure_aa_text_photos(canvas_any)[item_id] = photo
+            private_items = _ensure_aa_private_items(canvas_any)
+            if cache:
+                private_items.discard(item_id)
+            else:
+                private_items.add(item_id)
             return item_id
 
     kw: dict[str, Any] = {"text": text, "font": font, "fill": fill, "anchor": anchor}
@@ -563,10 +593,21 @@ def update_canvas_text(
         if new_text == old_text and new_fill == old_fill:
             return True
         if sys.platform == "win32" and isinstance(canvas, tk.Canvas):
-            photo = _cached_aa_text_photo(canvas, new_text, font, new_fill)
+            photos = _ensure_aa_text_photos(canvas)
+            private_items = _ensure_aa_private_items(canvas)
+            text_changed = new_text != old_text
+            existing = photos.get(item_id) if (text_changed and item_id in private_items) else None
+            photo = _cached_aa_text_photo(
+                canvas, new_text, font, new_fill, cache=(not text_changed), reuse_photo=existing,
+            )
             if photo is not None:
-                _ensure_aa_text_photos(canvas)[item_id] = photo
-                canvas.itemconfigure(item_id, image=photo)
+                if photo is not existing:
+                    canvas.itemconfigure(item_id, image=photo)
+                    photos[item_id] = photo
+                if text_changed:
+                    private_items.add(item_id)
+                else:
+                    private_items.discard(item_id)
                 meta[item_id] = (new_text, font, new_fill, anchor, x, y)
                 return True
 
