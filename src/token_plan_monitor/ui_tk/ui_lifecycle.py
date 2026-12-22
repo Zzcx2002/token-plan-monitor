@@ -377,6 +377,8 @@ def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = Fals
         app._island_tokens_dirty = False
         precomputed = getattr(app._metered_state, "island_summary", None)
         need_recalc = precomputed is None
+        cached_recomp = getattr(app, "_island_recomputed_for", None)
+        base_summary = precomputed
         if not need_recalc and tick and precomputed is not None:
             from datetime import UTC as _UTC
 
@@ -388,13 +390,17 @@ def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = Fals
                 app._island_precomputed_seen = (id(precomputed), ref_ts)
                 app._island_decay_recalc_at = ref_ts
                 app._island_summary_date = ref_ts.astimezone().date()
+                app._island_recomputed_for = None
+                cached_recomp = None
+            if isinstance(cached_recomp, tuple) and len(cached_recomp) == 2 and cached_recomp[0] == id(precomputed):
+                base_summary = cached_recomp[1]
             prev_date = getattr(app, "_island_summary_date", None)
             if prev_date is not None and prev_date != cur_date:
                 need_recalc = True
                 app._island_summary_date = cur_date
                 app._island_decay_recalc_at = cur_now
             else:
-                cur_summary = getattr(island, "_token_summary", None) or precomputed
+                cur_summary = base_summary or getattr(island, "_token_summary", None) or precomputed
                 last_ref = getattr(app, "_island_decay_recalc_at", None) or app._island_precomputed_seen[1]
                 elapsed_s = (cur_now - last_ref).total_seconds()
                 boundary_s = (
@@ -412,11 +418,14 @@ def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = Fals
             app._island_precomputed_seen = (id(precomputed), ref_ts)
             app._island_decay_recalc_at = ref_ts
             app._island_summary_date = ref_ts.astimezone().date()
-        if not need_recalc and precomputed is not None:
-            summary = precomputed
+            app._island_recomputed_for = None
+        if not need_recalc and base_summary is not None:
+            summary = base_summary
         else:
             sess_at = getattr(getattr(app, "runtime", None), "session_started_at", None)
             summary = build_token_island_summary(app._metered_state, now=now, session_started_at=sess_at)
+            if precomputed is not None:
+                app._island_recomputed_for = (id(precomputed), summary)
         island.update_token_summary(summary)
 
 
@@ -583,6 +592,11 @@ def shutdown_monitor_ui(app: Any) -> None:
             controller = getattr(window, "_geometry", None) or getattr(app, "popup_geometry", None)
             if controller:
                 controller.flush()
+    from .window_geometry import drain_pending_writes as _drain_geom_writes
+
+    _drain_geom_writes(timeout=0.5)
+    if app.desktop_widget is not None and hasattr(app.desktop_widget, "drain_pending_writes"):
+        app.desktop_widget.drain_pending_writes(timeout=0.5)
     if hasattr(app, "runtime") and app.runtime is not None:
         app.runtime.stop_all()
     else:

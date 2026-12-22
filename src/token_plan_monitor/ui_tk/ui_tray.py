@@ -45,6 +45,7 @@ from .resize_coordinator import WM_APP_WAKE
 
 logger = logging.getLogger(__name__)
 _WM_RBUTTONUP = 0x0205
+_WM_PAINT = 0x000F
 _TRAY_USER32: Any = None
 
 
@@ -165,17 +166,26 @@ class TrayController(UiController):
 
     def _wake_main_thread(self) -> None:
         """Wake the Tk event pump from the pystray thread via Win32 PostMessageW (never event_generate)."""
+        user32 = _tray_user32()
+        if user32 is None:
+            return
+        events_ctrl = getattr(self._ui, "events_ctrl", None)
+        wake_hwnd = int(getattr(events_ctrl, "_wake_hwnd", 0) or getattr(self._ui, "_wake_hwnd", 0) or 0)
+        if wake_hwnd:
+            try:
+                user32.PostMessageW(wake_hwnd, _WM_PAINT, 0, 0)
+            except (AttributeError, OSError):
+                pass
+            return
         popup = getattr(self._ui, "popup", None)
         chrome = getattr(popup, "_chrome", None) if popup is not None else None
         hwnd = int(getattr(chrome, "hwnd", 0) or 0)
         if not hwnd:
             return
-        user32 = _tray_user32()
-        if user32 is not None:
-            try:
-                user32.PostMessageW(hwnd, WM_APP_WAKE, 0, 0)
-            except (AttributeError, OSError):
-                pass
+        try:
+            user32.PostMessageW(hwnd, WM_APP_WAKE, 0, 0)
+        except (AttributeError, OSError):
+            pass
 
     def _on_tray_right_click(self, anchor: tuple[int, int] | None) -> None:
         self._ui._events.put(("tray_menu", anchor))

@@ -15,7 +15,7 @@ from .aa_text import draw_canvas_text, fit_canvas_text, measure_canvas_text, upd
 from .agent_island_tokens import cached_row_card_photo, update_token_row_hover
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import branch_rail_image, phase_icon_image, ring_halo_image, subagent_branch_image, wave_bar_image
-from .tk_surfaces import mix_color, pill_photo
+from .tk_surfaces import mix_color, pill_photo, rounded_photo
 
 
 def phase_color(colors: Mapping[str, str], phase: str, *, is_subagent: bool = False) -> str:
@@ -230,7 +230,9 @@ def _draw_subagent_row(
         mix_color(c["warning"], surface, 0.84) if is_wait
         else (c.get("status_waiting_tint", c["subagent_surface"]) if is_standby else c["subagent_surface"])
     )
-    sub_card = cached_row_card_photo(win, sub_w, sub_h, radius=round(7 * s), fill=sub_fill, outline=None, background=surface)
+    sub_card = cached_row_card_photo(
+        win, sub_w, sub_h, radius=round(7 * s), fill=sub_fill, outline=None, background=surface, photo_fn=rounded_photo
+    )
     win._pill_images.append(sub_card)
     win.canvas.create_image(sub_x, ry + 1 * s, image=sub_card, anchor="nw")
     draw_phase_indicator(win, sub_x + 11 * s, cy, session.phase, is_subagent=True, size=10.5, surface=sub_fill)
@@ -270,7 +272,9 @@ def _draw_orphan_row(
         mix_color(c["warning"], surface, 0.84) if is_wait
         else (c.get("status_waiting_tint", c["subagent_surface"]) if is_standby else c["subagent_surface"])
     )
-    card_img = cached_row_card_photo(win, card_w, max(20, round(rh - 3 * s)), radius=round(8 * s), fill=card_fill, outline=None, background=surface)
+    card_img = cached_row_card_photo(
+        win, card_w, max(20, round(rh - 3 * s)), radius=round(8 * s), fill=card_fill, outline=None, background=surface, photo_fn=rounded_photo
+    )
     win._pill_images.append(card_img)
     win.canvas.create_image(ox + pad_x, ry + 1 * s, image=card_img, anchor="nw")
     draw_phase_indicator(win, ox + pad_x + 12 * s, cy, session.phase, is_subagent=True, size=11.0, surface=card_fill)
@@ -322,7 +326,7 @@ def _draw_parent_row(
     cy, card_fill = ry + rh / 2.0, c["card"]
     card_img = cached_row_card_photo(
         win, card_w, max(20, round(rh - 3 * s)), radius=round(8 * s),
-        fill=card_fill, outline=c.get("border_subtle", c["border"]), background=surface,
+        fill=card_fill, outline=c.get("border_subtle", c["border"]), background=surface, photo_fn=rounded_photo,
     )
     win._pill_images.append(card_img)
     win.canvas.create_image(ox + pad_x, ry + 1 * s, image=card_img, anchor="nw")

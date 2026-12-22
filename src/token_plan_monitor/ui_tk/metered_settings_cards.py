@@ -179,10 +179,18 @@ def build_account_card(
         ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4)))
         row += 1
 
+    expected_sel = getattr(panel, "_selected_id", None)
+    expected_creating = bool(getattr(panel, "_creating_new", False))
     if spec.auth_kind == "ak_sk":
         existing_ak = ""
         if current is not None:
             def _fill_ak(val: str | None) -> None:
+                if (
+                    getattr(panel, "_selected_id", None) != expected_sel
+                    or getattr(panel, "_form_provider", None) != provider
+                    or bool(getattr(panel, "_creating_new", False)) != expected_creating
+                ):
+                    return
                 if val and "m_ak" in panel.entries:
                     entry = panel.entries["m_ak"]
                     try:
@@ -212,9 +220,24 @@ def build_account_card(
         has_key = False
         pending_key = False
         if current is not None:
+            def _on_api_key_loaded(val: str | None) -> None:
+                if (
+                    getattr(panel, "_selected_id", None) != expected_sel
+                    or getattr(panel, "_form_provider", None) != provider
+                    or bool(getattr(panel, "_creating_new", False)) != expected_creating
+                ):
+                    return
+                hint_lbl = getattr(panel, "entry_hints", {}).get("m_api_key")
+                if hint_lbl is not None:
+                    try:
+                        if hint_lbl.winfo_exists():
+                            hint_lbl.configure(text="已保存，留空保持不变" if val else spec.key_hint)
+                    except tk.TclError:
+                        pass
+
             loader = getattr(panel, "_load_metered_secret_async", None)
             if callable(loader):
-                ready, loaded = loader(current.account_id, "api_key", lambda _v: None)
+                ready, loaded = loader(current.account_id, "api_key", _on_api_key_loaded)
                 has_key = bool(loaded) if ready else False
                 pending_key = not ready
             else:

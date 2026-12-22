@@ -57,6 +57,13 @@ def _load_account_credentials(
     return creds
 
 
+def bump_account_cred_gen(dialog: Any) -> int:
+    """Unconditionally advance the async credential load generation to invalidate in-flight polls."""
+    gen = int(getattr(dialog, "_account_cred_gen", 0)) + 1
+    dialog._account_cred_gen = gen
+    return gen
+
+
 def load_account_credentials_async(
     dialog: Any,
     storage: Any,
@@ -67,6 +74,7 @@ def load_account_credentials_async(
     fast_wait_s: float = 0.004,
 ) -> tuple[bool, Credentials | None, Exception | None]:
     """Return cached or fast-loaded credentials immediately, or backfill cold vault reads asynchronously."""
+    gen = bump_account_cred_gen(dialog)
     cache = getattr(dialog, "_account_cred_cache", None)
     if cache is None:
         cache = {}
@@ -75,8 +83,6 @@ def load_account_credentials_async(
     if key in cache:
         return True, cache[key], None
 
-    gen = int(getattr(dialog, "_account_cred_gen", 0)) + 1
-    dialog._account_cred_gen = gen
     done = threading.Event()
     result_q: queue.SimpleQueue[tuple[Credentials | None, Exception | None]] = queue.SimpleQueue()
 

@@ -16,7 +16,7 @@ from ..core.appearance import (
     RING_CARD_MARGIN,
     RING_CARD_MIN_HEIGHT,
 )
-from ..core.models import APP_DISPLAY_TITLE, CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
+from ..core.models import APP_DISPLAY_TITLE, CARD_MIN_WIDTH, MonitorViewState, WidgetPreferences
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
@@ -38,10 +38,14 @@ from .desktop_widget_hover import (
 from .desktop_widget_input import (
     apply_widget_agent_activity,
     apply_widget_metered_state,
+    cancel_widget_resize,
+    drain_widget_preferences_writes,
     handle_widget_drag,
     handle_widget_press,
     handle_widget_release,
     handle_widget_resize_cursor,
+    save_widget_preferences_async,
+    save_widget_preferences_sync,
     sync_button_hover,
 )
 from .popup_menu import FloatingMenu
@@ -185,8 +189,15 @@ class DesktopWidget:
             self.window, self._on_glide_frame, duration_ms=160, easing=motion_tk.ease_snap, initial=1.0,
         )
         self._resize_press=None
+        self._prefs_save_lock = threading.Lock()
+        self._prefs_save_latest: WidgetPreferences | None = None
+        self._prefs_save_done = threading.Event()
+        self._prefs_save_done.set()
+        self._prefs_save_thread: threading.Thread | None = None
         self._create_card(quota_style)
         self.window.bind("<Configure>",self._on_size,add=True)
+        self.window.bind("<Unmap>", lambda e: cancel_widget_resize(self, e), add=True)
+        self.window.bind("<FocusOut>", lambda e: cancel_widget_resize(self, e), add=True)
         self.window.bind("<Escape>", lambda _e: self.set_visible(False), add=True)
         self._bind_recursive(self.card)
         self.render(self._state)
@@ -424,34 +435,13 @@ class DesktopWidget:
         self.window.attributes("-topmost", topmost)
 
     def _save_preferences(self, preferences: WidgetPreferences) -> None:
-        self._preferences = preferences
-        try:
-            self.storage.save_widget_preferences(preferences)
-        except CacheError as exc:
-            logger.warning("Could not save desktop widget preferences: %s", exc.message)
-        self.on_preferences_changed()
+        save_widget_preferences_sync(self, preferences)
 
     def _save_preferences_async(self, preferences: WidgetPreferences) -> None:
-        self._preferences = preferences
-        lock = getattr(self, "_prefs_save_lock", None)
-        if lock is None:
-            lock = threading.Lock()
-            self._prefs_save_lock = lock
-        self._prefs_save_latest = preferences
+        save_widget_preferences_async(self, preferences)
 
-        def _worker() -> None:
-            with lock:
-                latest = getattr(self, "_prefs_save_latest", None)
-                if latest is None:
-                    return
-                self._prefs_save_latest = None
-                try:
-                    self.storage.save_widget_preferences(latest)
-                except CacheError as exc:
-                    logger.warning("Could not save desktop widget preferences: %s", exc.message)
-
-        threading.Thread(target=_worker, name="widget-prefs-writer", daemon=True).start()
-        self.on_preferences_changed()
+    def drain_pending_writes(self, timeout: float = 0.5) -> None:
+        drain_widget_preferences_writes(self, timeout=timeout)
 
     def _on_enter(self, event: tk.Event) -> None:
         handle_widget_enter(self, floating_menu_cls=FloatingMenu)

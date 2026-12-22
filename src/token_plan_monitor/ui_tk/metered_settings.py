@@ -81,6 +81,11 @@ class MeteredSettingsPanel:
         cache[key] = val
         return val
 
+    def _bump_metered_secret_gen(self) -> int:
+        gen = int(getattr(self, "_metered_secret_gen", 0)) + 1
+        self._metered_secret_gen = gen
+        return gen
+
     def _load_metered_secret_async(
         self,
         account_id: str,
@@ -89,12 +94,11 @@ class MeteredSettingsPanel:
         *,
         fast_wait_s: float = 0.004,
     ) -> tuple[bool, str | None]:
+        gen = self._bump_metered_secret_gen()
         cache = self._secret_cache()
         key = (account_id, field)
         if key in cache:
             return True, cache[key]
-        gen = int(getattr(self, "_metered_secret_gen", 0)) + 1
-        self._metered_secret_gen = gen
         done = threading.Event()
         result_q: queue.SimpleQueue[str | None] = queue.SimpleQueue()
 
@@ -177,6 +181,7 @@ class MeteredSettingsPanel:
         override_provider: str | None = None,
         creating_new: bool = False,
     ) -> None:
+        self._bump_metered_secret_gen()
         with freeze_widget_redraw(self.page_frame):
             for child in self.page_frame.winfo_children():
                 child.destroy()
@@ -282,14 +287,21 @@ class MeteredSettingsPanel:
             row=row, column=0, columnspan=2, sticky="w", pady=(self.app.px(6), self.app.px(2 if hint else 4)),
         )
         entry_row = row + 1
+        hints = getattr(self, "entry_hints", None)
+        if not isinstance(hints, dict):
+            hints = {}
+            self.entry_hints = hints
+        hints.pop(key, None)
         if hint:
-            ttk.Label(
+            hint_lbl = ttk.Label(
                 frame,
                 text=hint,
                 style="CardCaption.TLabel",
                 wraplength=self.app.px(440),
                 justify="left",
-            ).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, self.app.px(4)))
+            )
+            hint_lbl.grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, self.app.px(4)))
+            hints[key] = hint_lbl
             entry_row = row + 2
         entry_kw: dict[str, object] = {"width": 28, "show": "•" if secret else "", "style": style}
         if style == "Mono.TEntry":
@@ -407,6 +419,7 @@ class MeteredSettingsPanel:
             self.entries["m_id"].focus_set()
 
     def _delete_account(self) -> None:
+        self._bump_metered_secret_gen()
         sel_id = self._selected_id
         if not sel_id:
             return
@@ -581,6 +594,7 @@ class MeteredSettingsPanel:
         self.dialog.show_form_message(f"已删除{label}单价覆盖", "ok")
 
     def save(self) -> None:
+        self._bump_metered_secret_gen()
         self.dialog._clear_errors(tuple(self.entries))
         try:
             has_entered_secret = any(

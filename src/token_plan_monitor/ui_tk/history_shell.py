@@ -66,8 +66,10 @@ def open_history_window(
         install_window_effects(window, app.colors["surface"], glass=False)
         win.window = window
         window._geometry = WindowGeometry(window, app.storage, "history", (480, 420))  # type: ignore[attr-defined]
+        wake_cb = getattr(getattr(app, "events_ctrl", None), "mark_wake_requested", None)
         window._chrome = WindowChrome(  # type: ignore[attr-defined]
-            window, HISTORY_WINDOW_TITLE, app.colors, app.font_family, win.close
+            window, HISTORY_WINDOW_TITLE, app.colors, app.font_family, win.close,
+            on_app_wake=wake_cb,
         )
         window.protocol("WM_DELETE_WINDOW", win.close)
         window.bind("<Escape>", lambda _event: win.close())

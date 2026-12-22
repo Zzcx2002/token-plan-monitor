@@ -572,10 +572,14 @@ def test_ui_tray_coalescing_queue_non_blocking_and_post_message_wake(
     assert title_calls[-1] == "t-14"
     assert len(title_calls) < 15
 
-    # Cross-thread wake uses PostMessageW(hwnd, WM_APP_WAKE, 0, 0), NEVER event_generate
-    ui.popup = SimpleNamespace(_chrome=SimpleNamespace(hwnd=0x1234))
+    # Cross-thread wake uses PostMessageW: WM_PAINT when _wake_hwnd is set, WM_APP_WAKE fallback otherwise
     ctrl._wake_main_thread()
-    assert posted_msgs == [(0x1234, resize_coordinator.WM_APP_WAKE, 0, 0)]
+    assert posted_msgs == [(0x1234, ui_tray._WM_PAINT, 0, 0)]
+    posted_msgs.clear()
+    ui._wake_hwnd = 0
+    ui.popup = SimpleNamespace(_chrome=SimpleNamespace(hwnd=0x5678))
+    ctrl._wake_main_thread()
+    assert posted_msgs == [(0x5678, resize_coordinator.WM_APP_WAKE, 0, 0)]
     assert event_gen_calls == []
 
 
@@ -1228,4 +1232,345 @@ def test_aa_text_stage_a_cache_guard_t06_width_lock_and_t04_helpers(
     # ThemeController fallback poll is 30_000ms (event-driven via WM_SETTINGCHANGE)
     assert ui_theme._THEME_FALLBACK_POLL_MS == 30_000
     popup_win.destroy()
+    top.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 14. Adversarial regressions (Blind Review HIGH 1-3, MEDIUM 1-3, LOW 1-2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 PostMessageW wake sink test")
+def test_wake_sink_interrupts_sleeping_100ms_timer_within_50ms(tk_root: tk.Tk) -> None:
+    """HIGH 1: Hidden 1x1 Tk wake sink + PostMessageW(WM_MOUSEMOVE) breaks 100ms sleep in <= 50ms."""
+    handled: list[float] = []
+
+    app = SimpleNamespace(
+        root=tk_root,
+        _closing=False,
+        _events=ui_events.queue.Queue(),
+        _event_poll_after=None,
+        _settings_dialog=None,
+        _display_second=int(time.time()),
+        _state=MonitorViewState(provider="claude", status="ok"),
+        _display=None,
+        _multi_state=None,
+        _last_rendered_multi_sig=None,
+        _render_state=lambda _st, **_kw: None,
+        _render_agents=lambda _st: None,
+        _render_metered=lambda _st: None,
+        show_popup=lambda: handled.append(time.perf_counter()),
+        claude_ctrl=SimpleNamespace(_drain_model_catalog=lambda: None),
+        codex_ctrl=SimpleNamespace(_drain_codex_model_catalog=lambda: None),
+        hookup_ctrl=SimpleNamespace(drain_model_catalog=lambda: None),
+    )
+    ctrl = ui_events.EventsController(app)
+    wake_hwnd = ctrl.ensure_wake_sink()
+    assert wake_hwnd > 0
+
+    # Park the event pump on a long 400ms timer (strictly longer than 100ms idle)
+    app._event_poll_after = tk_root.after(400, ctrl._process_events)
+    tk_root.update()
+
+    t0 = time.perf_counter()
+
+    def _bg_tray_click() -> None:
+        app._events.put(("show", None))
+        ctrl.post_wake()
+
+    t = threading.Thread(target=_bg_tray_click, daemon=True)
+    t.start()
+    t.join(timeout=1.0)
+
+    deadline = t0 + 0.35
+    while not handled and time.perf_counter() < deadline:
+        tk_root.update()
+        time.sleep(0.002)
+
+    app._closing = True
+    if app._event_poll_after is not None:
+        try:
+            tk_root.after_cancel(app._event_poll_after)
+        except tk.TclError:
+            pass
+    if getattr(ctrl, "_wake_sink", None) is not None:
+        ctrl._wake_sink.destroy()
+
+    assert handled, "Wake sink failed to interrupt sleeping _process_events timer"
+    elapsed_ms = (handled[0] - t0) * 1000.0
+    assert elapsed_ms <= 50.0, f"Wake took {elapsed_ms:.1f}ms (expected <= 50ms)"
+
+
+def test_cold_vault_race_cache_hit_new_save_delete_blocks_stale_overwrite(
+    tk_root: tk.Tk,
+) -> None:
+    """HIGH 2 + LOW 2: Cold account A -> cached B / new / save / delete blocks stale overwrite & updates hint."""
+    gate_a = threading.Event()
+    creds_a = Credentials(access_key_id="AK-COLD-A", secret_access_key="SK-COLD-A")
+    creds_b = Credentials(access_key_id="AK-CACHED-B", secret_access_key="SK-CACHED-B")
+
+    class _RaceStorage:
+        def load_credentials(self, _provider: str, *, account_id: str | None = None) -> Credentials:
+            if account_id == "acc-a":
+                gate_a.wait(timeout=2.0)
+                return creds_a
+            return creds_b
+
+    top = tk.Toplevel(tk_root)
+    callbacks_a: list[Any] = []
+    dialog = SimpleNamespace(
+        window=top,
+        storage=_RaceStorage(),
+        _account_cred_gen=0,
+        _account_cred_cache={("volcengine", "acc-b"): creds_b},
+        _selected_account_id="acc-a",
+        provider="volcengine",
+        _creating_new_account=False,
+    )
+    # 1. Start slow async read for cold account A
+    ready_a, _, _ = settings_account_state.load_account_credentials_async(
+        dialog, dialog.storage, "volcengine", "acc-a", lambda v, e: callbacks_a.append((v, e))
+    )
+    assert ready_a is False
+    gen_a = dialog._account_cred_gen
+
+    # 2. Switch to already-cached account B -> MUST bump generation so A's callback is invalidated
+    dialog._selected_account_id = "acc-b"
+    ready_b, val_b, _ = settings_account_state.load_account_credentials_async(
+        dialog, dialog.storage, "volcengine", "acc-b", lambda _v, _e: None
+    )
+    assert ready_b is True and val_b == creds_b
+    assert dialog._account_cred_gen > gen_a
+
+    # 3. Release cold account A -> stale poll must be dropped (0 callbacks)
+    gate_a.set()
+    _pump(tk_root, 100)
+    assert callbacks_a == []
+
+    # 4. Also verify bump_account_cred_gen invalidates an in-flight read (creating_new / save / delete)
+    gate_a.clear()
+    dialog._account_cred_cache.clear()
+    dialog._selected_account_id = "acc-a"
+    ready_a2, _, _ = settings_account_state.load_account_credentials_async(
+        dialog, dialog.storage, "volcengine", "acc-a", lambda v, e: callbacks_a.append((v, e))
+    )
+    assert ready_a2 is False
+    settings_account_state.bump_account_cred_gen(dialog)
+    gate_a.set()
+    _pump(tk_root, 100)
+    assert callbacks_a == []
+    top.destroy()
+
+
+def test_s2a_next_second_tick_never_reverts_after_midnight_or_decay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HIGH 3: After midnight rollover or recent_delta decay, +1s tick must NOT revert to old precomputed."""
+    now = datetime(2026, 6, 15, 23, 59, 55, tzinfo=UTC)
+    old_precomputed = TokenIslandSummary(
+        today_total=9999,
+        session_total=3000,
+        live_tokens_per_min=100,
+        recent_delta=450,
+        active_model="claude-sonnet-4-6",
+        active_model_short="Sonnet 4.6",
+        cache_hit_ratio=0.4,
+        is_live=True,
+        has_data=True,
+    )
+    decayed_summary = TokenIslandSummary(
+        today_total=9999,
+        session_total=3000,
+        live_tokens_per_min=100,
+        recent_delta=0,
+        active_model="claude-sonnet-4-6",
+        active_model_short="Sonnet 4.6",
+        cache_hit_ratio=0.4,
+        is_live=True,
+        has_data=True,
+    )
+    midnight_summary = TokenIslandSummary(
+        today_total=0,
+        session_total=3000,
+        live_tokens_per_min=0,
+        recent_delta=0,
+        active_model="claude-sonnet-4-6",
+        active_model_short="Sonnet 4.6",
+        cache_hit_ratio=0.0,
+        is_live=False,
+        has_data=True,
+    )
+    recalc_results = iter([decayed_summary, midnight_summary])
+    recalc_calls: list[datetime | None] = []
+    monkeypatch.setattr(
+        ui_lifecycle,
+        "build_token_island_summary",
+        lambda _st, **kw: (recalc_calls.append(kw.get("now")), next(recalc_results))[1],
+    )
+
+    received: list[TokenIslandSummary] = []
+    island = SimpleNamespace(
+        _visible=True,
+        _token_summary=None,
+        needs_token_clock_tick=lambda _now=None: True,
+    )
+
+    def _upd(s: TokenIslandSummary) -> None:
+        island._token_summary = s
+        received.append(s)
+
+    island.update_token_summary = _upd
+    app = SimpleNamespace(
+        token_stats_view=None,
+        agent_island=island,
+        agent_preferences=AgentPreferences(enabled=True, show_floating_island=True),
+        _metered_state=MeteredViewState(island_summary=old_precomputed, updated_at=now),
+        runtime=SimpleNamespace(session_started_at=now - timedelta(hours=1)),
+    )
+
+    # Initial tick=False caches precomputed
+    ui_lifecycle.sync_token_views(app, now=now, tick=False)
+    assert received[-1].recent_delta == 450
+
+    # +16s: crosses 15s decay boundary -> recomputes to recent_delta=0
+    t_decay = now + timedelta(seconds=16)
+    ui_lifecycle.sync_token_views(app, now=t_decay, tick=True)
+    assert len(recalc_calls) == 1
+    assert received[-1].recent_delta == 0
+
+    # +17s (+1s later, SAME precomputed object!): must NOT revert to old recent_delta=450
+    ui_lifecycle.sync_token_views(app, now=t_decay + timedelta(seconds=1), tick=True)
+    assert len(recalc_calls) == 1
+    assert received[-1].recent_delta == 0
+
+    # Next day rollover -> recomputes to today_total=0
+    t_next_day = now + timedelta(days=1)
+    ui_lifecycle.sync_token_views(app, now=t_next_day, tick=True)
+    assert len(recalc_calls) == 2
+    assert received[-1].today_total == 0
+
+    # +1s after midnight with SAME precomputed object: must NOT revert to yesterday's 9999
+    ui_lifecycle.sync_token_views(app, now=t_next_day + timedelta(seconds=1), tick=True)
+    assert len(recalc_calls) == 2
+    assert received[-1].today_total == 0
+
+    # New background snapshot arrives (new id(precomputed)) -> adopts fresh precomputed
+    fresh_precomputed = TokenIslandSummary(
+        today_total=512,
+        session_total=3512,
+        live_tokens_per_min=50,
+        recent_delta=128,
+        active_model="claude-sonnet-4-6",
+        active_model_short="Sonnet 4.6",
+        cache_hit_ratio=0.5,
+        is_live=True,
+        has_data=True,
+    )
+    app._metered_state = MeteredViewState(island_summary=fresh_precomputed, updated_at=t_next_day + timedelta(seconds=2))
+    ui_lifecycle.sync_token_views(app, now=t_next_day + timedelta(seconds=2), tick=True)
+    assert received[-1] is fresh_precomputed
+
+
+def test_unmap_releases_live_resize_and_shutdown_drains_async_writes(
+    tmp_path: Path, tk_root: tk.Tk
+) -> None:
+    """MEDIUM 1 + MEDIUM 2 + LOW 1: <Unmap> clears in_live_resize; drain_pending_writes never loses writes."""
+    from token_plan_monitor.core.models import WidgetPreferences
+    from token_plan_monitor.ui_tk import window_geometry
+
+    # 1. <Unmap> clears stuck Win32 live resize
+    top = tk.Toplevel(tk_root)
+    top.geometry("320x240+40+40")
+    _pump(tk_root, 20)
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    coord.set_win32_resize(True)
+    assert coord.in_live_resize is True
+    assert resize_coordinator.any_live_resizing() is True
+    top.withdraw()
+    _pump(tk_root, 30)
+    assert coord.in_live_resize is False
+    assert resize_coordinator.any_live_resizing() is False
+
+    # 2. DesktopWidget cancel_widget_resize clears _resize_press on <Unmap>/<FocusOut>
+    fake_dw = SimpleNamespace(
+        window=top,
+        _resize_press=("se", 0, 0, 40, 40, 320, 240),
+        _press=(0, 0, 40, 40),
+        _dragged=True,
+        _pending_resize_geom=(400, 300, 40, 40),
+        _pending_move_pos=None,
+        _motion_batch_after=None,
+        geometry=SimpleNamespace(flush=lambda **_kw: None),
+    )
+    coord.begin_resize(from_win32=False)
+    desktop_widget_input.cancel_widget_resize(fake_dw, SimpleNamespace(widget=top))
+    assert fake_dw._resize_press is None
+    assert coord.in_live_resize is False
+
+    # 3. window_geometry & desktop_widget drain_pending_writes flush slow async writes before exit
+    saved_sizes: list[tuple[str, tuple[float, float]]] = []
+    saved_prefs: list[WidgetPreferences] = []
+
+    class _SlowDiskStorage:
+        def save_window_size(self, name: str, size: tuple[float, float]) -> None:
+            time.sleep(0.03)
+            saved_sizes.append((name, size))
+
+        def save_widget_preferences(self, prefs: WidgetPreferences) -> None:
+            time.sleep(0.03)
+            saved_prefs.append(prefs)
+
+    slow_st = _SlowDiskStorage()
+    window_geometry._enqueue_async_window_size(slow_st, "popup", (520.0, 420.0))  # type: ignore[arg-type]
+    window_geometry.drain_pending_writes(timeout=0.5)
+    assert saved_sizes == [("popup", (520.0, 420.0))]
+
+    dw_stub = SimpleNamespace(
+        storage=slow_st,
+        _preferences=WidgetPreferences(),
+        on_preferences_changed=lambda: None,
+    )
+    target_prefs = WidgetPreferences(visible=True, topmost=False, x=123, y=456)
+    desktop_widget_input.save_widget_preferences_async(dw_stub, target_prefs)
+    desktop_widget_input.drain_widget_preferences_writes(dw_stub, timeout=0.5)
+    assert saved_prefs and saved_prefs[-1] == target_prefs
+
+    # 4. LOW 1: WindowChrome._controls_size pre-seeded in __init__ (zero winfo_* in WNDPROC)
+    chrome = window_chrome.WindowChrome(top, "T", theme_colors("light"), "Segoe UI", lambda: None)
+    assert chrome._controls_size is not None and chrome._controls_size[0] > 0
+    assert chrome._in_controls_rect(495, 110, (100, 100, 500, 400)) is True
+    top.destroy()
+
+
+def test_aa_text_stage_a_cache_miss_falls_back_to_native_create_text(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MEDIUM 3: During Stage-A live resize, LRU cache miss falls back to create_text with 0 FreeType PIL."""
+    colors = theme_colors("light")
+    top = tk.Toplevel(tk_root)
+    top.geometry("320x120+40+40")
+    canvas = tk.Canvas(top, width=280, height=80, bg=colors["card"])
+    canvas.pack()
+    _pump(tk_root, 20)
+
+    raster_calls: list[int] = []
+    orig_render = aa_text._render_aa_text_runs
+    monkeypatch.setattr(
+        aa_text,
+        "_render_aa_text_runs",
+        lambda *a, **kw: (raster_calls.append(1), orig_render(*a, **kw))[1],
+    )
+
+    coord = resize_coordinator.get_resize_coordinator(top, create=True)
+    assert coord is not None
+    aa_text._AA_PHOTO_CACHE.clear()
+    coord.begin_resize(from_win32=True)
+    refs: list[Any] = []
+    item_id = aa_text.draw_canvas_text(
+        canvas, refs, 8, 20, text="Stage-A Fast Text 99.5%", font=("Segoe UI", 11), fill=colors["text"]
+    )
+    assert raster_calls == []
+    assert canvas.type(item_id) == "text"
+    coord.end_resize()
     top.destroy()

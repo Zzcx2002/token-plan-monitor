@@ -1,8 +1,11 @@
 """Tray-command pump and per-second display tick for the Windows Tk UI."""
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as wintypes
 import logging
 import queue
+import sys
 import time
 import tkinter as tk
 from contextlib import suppress
@@ -15,21 +18,63 @@ from .popup_agents import tick_popup_agent_clocks
 from .popup_dpi import apply_popup_dpi_change
 from .resize_coordinator import WM_APP_WAKE, any_live_resizing, drain_pending_stage_b
 from .ui_lifecycle import dispatch_ui_command, sync_token_views
-from .win32_display import load_win32_dll
 
 logger = logging.getLogger(__name__)
 _EVENT_FRAME_BUDGET_S = 0.009
+_WM_PAINT = 0x000F
+_WAKE_USER32: Any = None
+
+
+def _wake_user32() -> Any:
+    global _WAKE_USER32
+    if _WAKE_USER32 is not None:
+        return _WAKE_USER32
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if sys.platform != "win32" or win_dll is None:
+        return None
+    try:
+        dll = win_dll("user32", use_last_error=True)
+        dll.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        dll.PostMessageW.restype = wintypes.BOOL
+        _WAKE_USER32 = dll
+    except (AttributeError, OSError):
+        return None
+    return _WAKE_USER32
 
 
 class EventsController(UiController):
     """Drains the Tk event queue with frame budgeting and live-resize deferral."""
 
+    def ensure_wake_sink(self) -> int:
+        """Create a dedicated hidden 1x1 Tk Frame whose HWND wakes the Tk loop via WM_MOUSEMOVE."""
+        hwnd = int(getattr(self, "_wake_hwnd", 0) or 0)
+        if hwnd:
+            return hwnd
+        root = getattr(self._ui, "root", None)
+        if not isinstance(root, tk.Misc):
+            return 0
+        try:
+            if not root.winfo_exists():
+                return 0
+            sink = tk.Frame(root, width=1, height=1, borderwidth=0, highlightthickness=0)
+            sink.place(x=-10, y=-10, width=1, height=1)
+            sink.bind("<Expose>", lambda _e: self.wake_now(), add=True)
+            sink.bind("<Motion>", lambda _e: self.wake_now(), add=True)
+            sink.update_idletasks()
+            hwnd = int(sink.winfo_id())
+            self._wake_sink = sink
+            self._wake_hwnd = hwnd
+            return hwnd
+        except (tk.TclError, AttributeError, ValueError):
+            return 0
+
     def mark_wake_requested(self) -> None:
-        """Pure-Python WM_APP+1 handler (never re-enters _tkinter inside Win32 WNDPROC)."""
+        """Pure-Python WNDPROC-safe wake hook (zero _tkinter calls); posts WM_MOUSEMOVE to wake sink."""
         self._wake_requested = True
+        self.post_wake()
 
     def wake_now(self) -> None:
-        """Schedule an immediate main-thread event pump tick (called from WM_APP+1 or Stage-B)."""
+        """Schedule an immediate main-thread event pump tick (called on Tk main thread)."""
         ui = self._ui
         if getattr(ui, "_closing", False) or getattr(self, "_wake_pending", False):
             return
@@ -46,14 +91,20 @@ class EventsController(UiController):
             ui._event_poll_after = root.after(0, self._process_events)
 
     def post_wake(self) -> None:
-        """Thread-safe Win32 PostMessageW wakeup to trigger WM_APP+1 on the Tk thread."""
+        """Thread-safe and WNDPROC-safe Win32 PostMessageW wake (never calls _tkinter)."""
+        self._wake_requested = True
+        user32 = _wake_user32()
+        if user32 is None:
+            return
+        wake_hwnd = int(getattr(self, "_wake_hwnd", 0) or 0)
+        if wake_hwnd:
+            with suppress(AttributeError, OSError):
+                user32.PostMessageW(wake_hwnd, _WM_PAINT, 0, 0)
+            return
         popup = getattr(self._ui, "popup", None)
         chrome = getattr(popup, "_chrome", None) if popup is not None else None
         hwnd = int(getattr(chrome, "hwnd", 0) or 0)
-        if not hwnd:
-            return
-        user32 = load_win32_dll("user32")
-        if user32 is not None:
+        if hwnd:
             with suppress(AttributeError, OSError):
                 user32.PostMessageW(hwnd, WM_APP_WAKE, 0, 0)
 

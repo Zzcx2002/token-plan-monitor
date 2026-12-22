@@ -383,6 +383,8 @@ def _cached_aa_text_photo(
     if cached is not None:
         cache.move_to_end(key)
         return cached
+    if is_live_resizing(canvas):
+        return None
 
     loaded_runs = _load_segmented_runs(run_specs, px)
     if loaded_runs is None:

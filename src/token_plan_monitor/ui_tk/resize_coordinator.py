@@ -31,6 +31,7 @@ class LiveResizeCoordinator:
             window._resize_coordinator = self  # type: ignore[attr-defined]
             window.bind("<Destroy>", self._on_destroy, add=True)
             window.bind("<ButtonRelease-1>", self._on_release, add=True)
+            window.bind("<Unmap>", self._on_unmap, add=True)
 
     @property
     def in_live_resize(self) -> bool:
@@ -56,6 +57,9 @@ class LiveResizeCoordinator:
     def _on_release(self, _event: Any = None) -> None:
         self._fallback_after = None
         if self in _PENDING_STAGE_B or (self._in_live_resize and not self._win32_active):
+            self.end_resize()
+    def _on_unmap(self, event: Any = None) -> None:
+        if event is None or getattr(event, "widget", None) in (None, self.window):
             self.end_resize()
 
     def set_win32_resize(self, active: bool) -> None:

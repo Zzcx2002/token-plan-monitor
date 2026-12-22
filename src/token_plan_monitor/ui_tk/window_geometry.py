@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 _GEOM_SAVE_LOCK = threading.Lock()
 _GEOM_SAVE_PENDING: dict[tuple[int, str], tuple[Storage, str, tuple[float, float]]] = {}
 _GEOM_SAVE_WAKE = threading.Event()
+_GEOM_SAVE_IDLE = threading.Event()
+_GEOM_SAVE_IDLE.set()
 _GEOM_SAVE_THREAD: threading.Thread | None = None
 
 
@@ -25,6 +27,7 @@ def _geometry_writer_loop() -> None:
         while True:
             with _GEOM_SAVE_LOCK:
                 if not _GEOM_SAVE_PENDING:
+                    _GEOM_SAVE_IDLE.set()
                     break
                 items = list(_GEOM_SAVE_PENDING.values())
                 _GEOM_SAVE_PENDING.clear()
@@ -41,12 +44,34 @@ def _enqueue_async_window_size(storage: Storage, name: str, size: tuple[float, f
     global _GEOM_SAVE_THREAD
     with _GEOM_SAVE_LOCK:
         _GEOM_SAVE_PENDING[(id(storage), name)] = (storage, name, size)
+        _GEOM_SAVE_IDLE.clear()
         if _GEOM_SAVE_THREAD is None or not _GEOM_SAVE_THREAD.is_alive():
             _GEOM_SAVE_THREAD = threading.Thread(
                 target=_geometry_writer_loop, name="window-geometry-writer", daemon=True
             )
             _GEOM_SAVE_THREAD.start()
     _GEOM_SAVE_WAKE.set()
+
+
+def drain_pending_writes(timeout: float = 0.5) -> None:
+    """Wait for the async geometry writer to finish and flush any remaining entries synchronously."""
+    _GEOM_SAVE_IDLE.wait(timeout=max(0.0, float(timeout)))
+    with _GEOM_SAVE_LOCK:
+        items = list(_GEOM_SAVE_PENDING.values())
+        _GEOM_SAVE_PENDING.clear()
+        if not items:
+            _GEOM_SAVE_IDLE.set()
+            return
+    for storage, name, size in items:
+        try:
+            storage.save_window_size(name, size)
+        except CacheError as exc:
+            logger.warning("Could not flush %s size: %s", name, exc.message)
+        except Exception:
+            logger.exception("Unexpected error flushing %s size", name)
+    with _GEOM_SAVE_LOCK:
+        if not _GEOM_SAVE_PENDING:
+            _GEOM_SAVE_IDLE.set()
 
 
 class WindowGeometry:

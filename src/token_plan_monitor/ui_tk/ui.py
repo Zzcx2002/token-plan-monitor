@@ -79,6 +79,7 @@ class MonitorUI:
         self.codex_ctrl = CodexUiController(self)
         self.hookup_ctrl = GenericHookupUiController(self)
         self.events_ctrl, self.lifecycle_ctrl = EventsController(self), LifecycleController(self)
+        self.events_ctrl.ensure_wake_sink()
         self._controllers = (
             self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl, self.hookup_ctrl,
             self.tray_ctrl, self.events_ctrl, self.lifecycle_ctrl,

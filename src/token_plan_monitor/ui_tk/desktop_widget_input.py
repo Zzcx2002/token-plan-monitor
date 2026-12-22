@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import sys
+import threading
 import time
 import tkinter as tk
 from contextlib import suppress
@@ -10,8 +12,11 @@ from dataclasses import replace
 from typing import Any
 
 from ..agent.presentation import agent_chips
+from ..core.models import CacheError, WidgetPreferences
 from .resize_coordinator import get_resize_coordinator
 from .win32_display import dpi_scale, load_win32_dll, native_handle
+
+logger = logging.getLogger(__name__)
 
 _SWP_MOVE_FLAGS = 0x0001 | 0x0004 | 0x0010  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
 _MOTION_BATCH_MS = 16
@@ -209,6 +214,98 @@ def _cancel_motion_batch(widget: Any) -> None:
         with suppress(tk.TclError, AttributeError):
             widget.window.after_cancel(token)
         widget._motion_batch_after = None
+
+
+def _widget_prefs_lock(widget: Any) -> threading.Lock:
+    lock = getattr(widget, "_prefs_save_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        widget._prefs_save_lock = lock
+    return lock
+
+
+def save_widget_preferences_sync(widget: Any, preferences: WidgetPreferences) -> None:
+    """Persist widget preferences synchronously under the shared lock (cancels stale async writes)."""
+    widget._preferences = preferences
+    with _widget_prefs_lock(widget):
+        widget._prefs_save_latest = None
+        try:
+            widget.storage.save_widget_preferences(preferences)
+        except CacheError as exc:
+            logger.warning("Could not save desktop widget preferences: %s", exc.message)
+    widget.on_preferences_changed()
+
+
+def save_widget_preferences_async(widget: Any, preferences: WidgetPreferences) -> None:
+    """Coalesce and persist widget preferences asynchronously under the shared lock."""
+    widget._preferences = preferences
+    lock = _widget_prefs_lock(widget)
+    done = getattr(widget, "_prefs_save_done", None)
+    if done is None:
+        done = threading.Event()
+        widget._prefs_save_done = done
+    with lock:
+        widget._prefs_save_latest = preferences
+        done.clear()
+        thread = getattr(widget, "_prefs_save_thread", None)
+        if thread is None or not thread.is_alive():
+            def _worker() -> None:
+                while True:
+                    with lock:
+                        latest = getattr(widget, "_prefs_save_latest", None)
+                        if latest is None:
+                            done.set()
+                            return
+                        widget._prefs_save_latest = None
+                        try:
+                            widget.storage.save_widget_preferences(latest)
+                        except CacheError as exc:
+                            logger.warning("Could not save desktop widget preferences: %s", exc.message)
+
+            widget._prefs_save_thread = threading.Thread(
+                target=_worker, name="widget-prefs-writer", daemon=True
+            )
+            widget._prefs_save_thread.start()
+    widget.on_preferences_changed()
+
+
+def drain_widget_preferences_writes(widget: Any, *, timeout: float = 0.5) -> None:
+    """Wait for any in-flight async widget preference write and flush remaining state synchronously."""
+    done = getattr(widget, "_prefs_save_done", None)
+    if done is not None:
+        done.wait(timeout=max(0.0, float(timeout)))
+    with _widget_prefs_lock(widget):
+        latest = getattr(widget, "_prefs_save_latest", None)
+        if latest is not None:
+            widget._prefs_save_latest = None
+            try:
+                widget.storage.save_widget_preferences(latest)
+            except CacheError as exc:
+                logger.warning("Could not flush desktop widget preferences: %s", exc.message)
+            if done is not None:
+                done.set()
+
+
+def cancel_widget_resize(widget: Any, event: Any = None) -> None:
+    """Clean up an in-progress resize/drag if the widget unmaps or loses focus mid-gesture."""
+    if event is not None and getattr(event, "widget", None) not in (None, widget.window):
+        return
+    had_resize = widget._resize_press is not None
+    had_press = getattr(widget, "_press", None) is not None
+    if not had_resize and not had_press:
+        return
+    _cancel_motion_batch(widget)
+    widget._pending_resize_geom = None
+    widget._pending_move_pos = None
+    widget._resize_press = None
+    widget._press = None
+    widget._dragged = False
+    if had_resize:
+        coord = get_resize_coordinator(widget.window, create=False)
+        if coord is not None:
+            coord.end_resize()
+        with suppress(Exception):
+            widget.geometry.flush(async_write=True)
 
 
 def _apply_move_pos(widget: Any, nx: int, ny: int) -> None:

@@ -71,12 +71,14 @@ class WindowChrome:
         self._use_dwm_round = False
         self._cached_rect: tuple[int, int, int, int] | None = None
         self._cached_zoomed: bool | None = None
-        self._controls_size: tuple[int, int] | None = None
         self._bg_brush: int = 0
         self._subclass_cb = SUBCLASSPROC(self._subclass_proc)  # Retain until HWND is destroyed.
         self._dpi = 0
         self._compact_controls = False
         scale = dpi_scale(window)
+        # Pre-seed DPI-estimated controls box (3 x 46x32 caption buttons) so WM_NCHITTEST
+        # never falls back to _tkinter winfo_* before the first <Configure>.
+        self._controls_size: tuple[int, int] = (round(138 * scale), round(32 * scale))
         self.font_family = font_family
         self._font_bundle = make_font_bundle(font_family, window)
         self._corner_radius = round(20 * scale)
@@ -358,20 +360,10 @@ class WindowChrome:
         lip = 2  # Preserve a 2px outer window-border grip so top-right corner resize stays reachable.
         _left, top, right, _bottom = win_rect
         size = getattr(self, "_controls_size", None)
-        if size is not None:
-            cw, ch = size
-            return cw > lip and ch > lip and (right - cw) <= x_root < (right - lip) and (top + lip) <= y_root < (top + ch)
-        controls = getattr(self, "controls", None)
-        if controls is None:
+        if size is None:
             return False
-        try:
-            cw, ch = int(controls.winfo_width()), int(controls.winfo_height())
-            if cw <= lip or ch <= lip:
-                return False
-            cx, cy = int(controls.winfo_rootx()), int(controls.winfo_rooty())
-            return cx <= x_root < (cx + cw - lip) and (cy + lip) <= y_root < (cy + ch)
-        except (AttributeError, TypeError, ValueError, tk.TclError):
-            return False
+        cw, ch = size
+        return cw > lip and ch > lip and (right - cw) <= x_root < (right - lip) and (top + lip) <= y_root < (top + ch)
 
     def _hit_from_root_xy(self, x_root: int, y_root: int) -> int:
         user = getattr(self, "user", None)

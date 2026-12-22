@@ -29,18 +29,20 @@ def cached_row_card_photo(
     fill: str,
     outline: str | None,
     background: str,
+    photo_fn: Any = None,
 ) -> ImageTk.PhotoImage:
     """Reuse row background rounded_photo across morph and redraw frames."""
+    fn = rounded_photo if photo_fn is None else photo_fn
     cache = getattr(win, "_row_card_photo_cache", None)
     if cache is None:
         cache = {}
         win._row_card_photo_cache = cache
-    key = (id(win.colors), round(float(getattr(win, "scale", 1.0)), 3), w, h, radius, fill, outline, background)
+    key = (id(win.colors), round(float(getattr(win, "scale", 1.0)), 3), w, h, radius, fill, outline, background, id(fn))
     photo = cache.get(key)
     if photo is None:
         if len(cache) >= 64:
             cache.clear()
-        photo = rounded_photo(
+        photo = fn(
             w, h, radius=radius, fill=fill, outline=outline, background=background, master=win.canvas,
         )
         cache[key] = photo
