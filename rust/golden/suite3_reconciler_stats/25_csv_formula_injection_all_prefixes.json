@@ -1,0 +1,17 @@
+{
+  "op": "csv_export",
+  "input": {
+    "kind": "cells",
+    "cells": [
+      "=CMD|' /C calc'!A0",
+      "+1+1",
+      "-2+3",
+      "@SUM(A1:A10)",
+      "\t=1+2",
+      "\r+cmd",
+      "   =HYPERLINK(\"http://evil\")",
+      "normal-model-4.6",
+      "model,with,\"quotes\""
+    ]
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "op": "token_island_summary",
+  "input": {
+    "now": "2026-12-22T12:00:00Z",
+    "session_started_at": "2026-12-22T11:50:00Z",
+    "tz_offset_sec": 19800,
+    "verify_incremental": true,
+    "accounts": [
+      {
+        "account_id": "local_hermes_log",
+        "provider": "openai_compatible",
+        "label": "local_hermes_log",
+        "enabled": true,
+        "region": "cn-beijing",
+        "base_url": "",
+        "reuse_plan_credentials": false,
+        "currency": "USD",
+        "proxy_inject_key": false,
+        "refresh_minutes": 15,
+        "allow_unauthenticated_passthrough": true
+      }
+    ],
+    "events": [
+      {
+        "v": 1,
+        "id": "m1",
+        "t": "2026-12-22T11:59:30Z",
+        "account_id": "local_hermes_log",
+        "provider": "openai_compatible",
+        "model": "o3",
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 600,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 250,
+          "requests": 1,
+          "reasoning_included_in_output": true
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      },
+      {
+        "v": 1,
+        "id": "m2",
+        "t": "2026-12-22T11:59:48Z",
+        "account_id": "local_hermes_log",
+        "provider": "openai_compatible",
+        "model": "o3",
+        "usage": {
+          "input_tokens": 800,
+          "output_tokens": 400,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 200,
+          "requests": 1,
+          "reasoning_included_in_output": false
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      },
+      {
+        "v": 1,
+        "id": "m3",
+        "t": "2026-12-22T11:59:55Z",
+        "account_id": "local_hermes_log",
+        "provider": "openai_compatible",
+        "model": "o3",
+        "usage": {
+          "input_tokens": 200,
+          "output_tokens": 100,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 150,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      }
+    ],
+    "bills": []
+  }
+}

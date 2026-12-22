@@ -1,0 +1,69 @@
+{
+  "op": "volcengine_bills",
+  "input": {
+    "account_id": "volc_main",
+    "region": "cn-beijing",
+    "start_date": "2026-12-20",
+    "end_date": "2026-12-22",
+    "now": "2026-12-22T12:00:00Z",
+    "pages": [
+      {
+        "status": 200,
+        "body": {
+          "Result": {
+            "HasNext": true,
+            "List": [
+              {
+                "Product": "Ark",
+                "ExpenseDate": "2026-12-20 00:00:00",
+                "ModelName": "doubao-seed-2-0-pro",
+                "Currency": "CNY",
+                "PayableAmount": "12.345",
+                "OriginalBillAmount": "15.000",
+                "PreferentialBillAmount": "1.655",
+                "CouponAmount": "1.000"
+              },
+              {
+                "Product": "ECS",
+                "ExpenseDate": "2026-12-20",
+                "ModelName": "ecs-c1",
+                "Currency": "CNY",
+                "PayableAmount": "99.00"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "Result": {
+            "HasNext": false,
+            "List": [
+              {
+                "ProductZh": "火山方舟推理",
+                "ExpenseDate": "2026-12-20",
+                "ModelName": "doubao-seed-2-0-pro",
+                "Currency": "CNY",
+                "PayableAmount": "2.655",
+                "OriginalBillAmount": "3.000",
+                "PreferentialBillAmount": "0.345",
+                "CouponAmount": "0"
+              },
+              {
+                "Product": "maas",
+                "BillingDate": "2026-12-22",
+                "Element": "deepseek-v3",
+                "Currency": "CNY",
+                "PayableAmount": "4.50",
+                "OriginalBillAmount": "5.00",
+                "PreferentialBillAmount": "0.50",
+                "CouponAmount": "0"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

@@ -3,6 +3,9 @@
 //! Black-box JSON Oracle CLI for cross-language Python <-> Rust verification.
 
 mod suite1;
+mod suite2;
+mod suite2_readers;
+mod suite3;
 mod suite5;
 
 use std::env;
@@ -60,9 +63,11 @@ fn dispatch(args: &[String]) -> CoreResult<Value> {
         "wincred-roundtrip" => cmd_wincred_roundtrip(rest),
         "instance-interop" => cmd_instance_interop(rest),
         "suite1-provider" => cmd_suite1_provider(rest),
+        "suite2-metered-readers" => cmd_suite2_metered_readers(rest),
+        "suite3-reconciler-stats" => cmd_suite3_reconciler_stats(rest),
         "suite5-hookup" => cmd_suite5_hookup(rest),
         _ => Err(CoreError::Validation(
-            "usage: tpm-oracle <scope-hash|decimal|schema-roundtrip|ledger-migrate|wincred-roundtrip|instance-interop|suite1-provider|suite5-hookup> ..."
+            "usage: tpm-oracle <scope-hash|decimal|schema-roundtrip|ledger-migrate|wincred-roundtrip|instance-interop|suite1-provider|suite2-metered-readers|suite3-reconciler-stats|suite5-hookup> ..."
                 .to_string(),
         )),
     }
@@ -385,6 +390,16 @@ fn read_fixture_json(args: &[String]) -> CoreResult<Value> {
 fn cmd_suite1_provider(args: &[String]) -> CoreResult<Value> {
     let fixture = read_fixture_json(args)?;
     suite1::run_suite1_fixture(&fixture)
+}
+
+fn cmd_suite2_metered_readers(args: &[String]) -> CoreResult<Value> {
+    let fixture = read_fixture_json(args)?;
+    suite2::run_suite2_fixture(&fixture)
+}
+
+fn cmd_suite3_reconciler_stats(args: &[String]) -> CoreResult<Value> {
+    let fixture = read_fixture_json(args)?;
+    suite3::run_suite3_fixture(&fixture)
 }
 
 fn cmd_suite5_hookup(args: &[String]) -> CoreResult<Value> {

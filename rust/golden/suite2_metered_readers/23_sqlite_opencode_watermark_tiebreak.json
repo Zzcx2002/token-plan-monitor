@@ -1,0 +1,29 @@
+{
+  "op": "sqlite_session_poll",
+  "input": {
+    "kind": "opencode",
+    "db_name": "opencode.db",
+    "init_sql": "\n            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);\n            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INT, time_updated INT, data TEXT);\n            INSERT INTO session VALUES ('oc_s2', 'C:/work/proj');\n            INSERT INTO message VALUES ('m_01', 'oc_s2', 1797933600000, 1797933610000,\n                '{\"role\":\"assistant\",\"finish\":\"stop\",\"model\":\"gpt-5-mini\",\"time\":{\"completed\":1797933610000},\"tokens\":{\"input\":300,\"output\":100}}');\n        ",
+    "steps": [
+      {
+        "orca_native_ids": [
+          [
+            "opencode",
+            "oc_s2",
+            "orca-sess-99"
+          ]
+        ]
+      },
+      {
+        "update_sql": "\n                    INSERT INTO message VALUES ('m_02', 'oc_s2', 1797933610000, 1797933610000,\n                        '{\"role\":\"assistant\",\"finish\":\"stop\",\"model\":\"gpt-5-mini\",\"time\":{\"completed\":1797933610500},\"tokens\":{\"input\":400,\"output\":150}}');\n                ",
+        "orca_native_ids": [
+          [
+            "opencode",
+            "oc_s2",
+            "orca-sess-99"
+          ]
+        ]
+      }
+    ]
+  }
+}

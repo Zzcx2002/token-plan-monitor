@@ -1,0 +1,10 @@
+{
+  "op": "volcengine_http_classify",
+  "input": {
+    "action": "ListSplitBillDetail",
+    "status": 429,
+    "headers": {},
+    "body_text": "{\"ResponseMetadata\": {\"Error\": {\"Code\": \"Throttling.Api\", \"Message\": \"rate limit\", \"RetryAfterSeconds\": 45}}}",
+    "now": "2026-12-22T12:00:00Z"
+  }
+}

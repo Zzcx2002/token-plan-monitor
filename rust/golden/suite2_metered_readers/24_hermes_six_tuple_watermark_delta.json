@@ -1,0 +1,15 @@
+{
+  "op": "hermes_sqlite_poll",
+  "input": {
+    "init_sql": "\n            CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, last_activity_at REAL);\n            CREATE TABLE session_model_usage (\n                session_id TEXT, model TEXT, billing_provider TEXT, billing_base_url TEXT,\n                billing_mode TEXT, task TEXT, input_tokens INT, output_tokens INT,\n                cache_read_tokens INT, cache_write_tokens INT, reasoning_tokens INT,\n                requests INT, last_seen REAL\n            );\n            INSERT INTO sessions VALUES ('h1', 'C:/work/app', 1797933600);\n            INSERT INTO session_model_usage VALUES (\n                'h1', 'claude-opus-4-6', 'anthropic', 'https://api.anthropic.com', 'api', 'code',\n                1000, 500, 2000, 100, 150, 2, 1797933600\n            );\n        ",
+    "steps": [
+      {
+        "now_utc": "2026-12-22T12:00:00Z"
+      },
+      {
+        "now_utc": "2026-12-22T12:05:00Z",
+        "update_sql": "\n                    UPDATE session_model_usage\n                    SET input_tokens = 1600, output_tokens = 800, cache_read_tokens = 2500,\n                        cache_write_tokens = 100, reasoning_tokens = 250, requests = 4, last_seen = 1797933900\n                    WHERE session_id = 'h1';\n                "
+      }
+    ]
+  }
+}

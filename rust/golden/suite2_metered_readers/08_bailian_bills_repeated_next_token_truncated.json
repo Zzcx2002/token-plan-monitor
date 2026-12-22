@@ -1,0 +1,47 @@
+{
+  "op": "bailian_bills",
+  "input": {
+    "account_id": "bailian_loop",
+    "start_date": "2026-12-22",
+    "end_date": "2026-12-22",
+    "now": "2026-12-22T12:00:00Z",
+    "pages": [
+      {
+        "status": 200,
+        "body": {
+          "Success": true,
+          "Data": {
+            "NextToken": "loop_tok",
+            "Items": [
+              {
+                "ProductCode": "bailian",
+                "BillingDate": "2026-12-22",
+                "InstanceConfig": "model:qwen3-plus",
+                "Currency": "CNY",
+                "PretaxAmount": "1.00"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "Success": true,
+          "Data": {
+            "NextToken": "loop_tok",
+            "Items": [
+              {
+                "ProductCode": "bailian",
+                "BillingDate": "2026-12-22",
+                "InstanceConfig": "model:qwen3-plus",
+                "Currency": "CNY",
+                "PretaxAmount": "0.50"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

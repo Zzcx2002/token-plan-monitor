@@ -1,0 +1,16 @@
+{
+  "op": "pricing_estimate",
+  "input": {
+    "provider": "openai_compatible",
+    "model": "anthropic/claude-opus-4-6-20260501",
+    "usage": {
+      "input_tokens": 100000,
+      "output_tokens": 20000,
+      "cache_read_tokens": 500000,
+      "cache_write_tokens": 50000,
+      "requests": 1
+    },
+    "timestamp": "2026-12-22T10:00:00Z",
+    "fallback_currency": "USD"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "op": "deepseek_balance",
+  "input": {
+    "currency": "CNY",
+    "status": 200,
+    "headers": {},
+    "queried_at": "2026-12-22T10:10:00Z",
+    "body_text": "{\"is_available\": true, \"balance_infos\": [{\"currency\": \"USD\", \"total_balance\": \"12.50\", \"granted_balance\": \"2.50\", \"topped_up_balance\": \"10.00\"}, {\"currency\": \"CNY\", \"total_balance\": \"95.25\", \"granted_balance\": \"15.25\", \"topped_up_balance\": \"80.00\"}]}"
+  }
+}

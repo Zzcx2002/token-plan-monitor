@@ -757,11 +757,749 @@ def _py_suite5(fixture: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Suite 2: Metered API Clients & 7 Local Log / SQLite Readers (Python Oracle)
+# ---------------------------------------------------------------------------
+
+
+def _event_to_json(ev: Any) -> dict[str, Any]:
+    return json.loads(ev.to_line())
+
+
+def _parse_py_overrides(inp: dict[str, Any]) -> tuple[Any, ...]:
+    from token_plan_monitor.metered.pricing import ModelPriceRule
+
+    raw = inp.get("overrides") or []
+    return tuple(ModelPriceRule.from_dict(item) for item in raw)
+
+
+def _build_py_orca_index(step: dict[str, Any]) -> Any:
+    from token_plan_monitor.core.orca_discovery import OrcaSessionIndex, OrcaSessionInfo
+
+    has_any = any(k in step for k in ("orca_native_ids", "orca_workspace_roots", "orca_user_data_dir"))
+    if not has_any:
+        return None
+    sessions = []
+    for idx, triple in enumerate(step.get("orca_native_ids") or []):
+        if isinstance(triple, list) and len(triple) == 3:
+            sessions.append(
+                OrcaSessionInfo(
+                    orca_session_id=str(triple[2]),
+                    agent_id=str(triple[0]),
+                    native_session_ids=(str(triple[1]),),
+                    updated_at_ms=idx + 1,
+                )
+            )
+    user_dir = Path(step["orca_user_data_dir"]) if step.get("orca_user_data_dir") else None
+    ws_roots = tuple(Path(p) for p in (step.get("orca_workspace_roots") or []))
+    return OrcaSessionIndex(
+        tuple(sessions),
+        orca_user_data_dir=user_dir,
+        orca_workspace_roots=ws_roots,
+    )
+
+
+def _py_suite2(fixture: dict[str, Any]) -> dict[str, Any]:
+    import sqlite3
+    from datetime import date
+
+    from token_plan_monitor.core.models import Credentials, QueryError
+    from token_plan_monitor.metered.clients.bailian_metered import BailianMeteredClient
+    from token_plan_monitor.metered.clients.deepseek import DeepSeekClient
+    from token_plan_monitor.metered.clients.generic_openai import GenericOpenAIMeteredClient
+    from token_plan_monitor.metered.clients.mimo import XiaomiMiMoClient
+    from token_plan_monitor.metered.clients.volcengine_metered import VolcengineMeteredClient
+    from token_plan_monitor.metered.hermes_sqlite_reader import HermesSqliteTokenReader
+    from token_plan_monitor.metered.log_line_parsers import (
+        parse_antigravity_line,
+        parse_claude_line,
+        parse_codex_line_with_state,
+        parse_openclaw_line,
+    )
+    from token_plan_monitor.metered.log_reader import MeteredLogReader
+    from token_plan_monitor.metered.models import MeteredAccountConfig, MeteredLogReaderConfig
+    from token_plan_monitor.metered.sqlite_log_reader import SqliteSessionTokenReader
+
+    op = fixture["op"]
+    inp = fixture["input"]
+
+    def _queued_session(pages: list[dict[str, Any]]) -> Any:
+        queue = list(pages)
+
+        def _req(**_kw: Any) -> _StubHttpResponse:
+            page = queue.pop(0) if queue else {"status": 200, "body": {}}
+            body = page.get("body", "")
+            body_text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+            return _StubHttpResponse(int(page.get("status", 200)), _headers_dict(page.get("headers")), body_text)
+
+        return SimpleNamespace(request=_req, close=lambda: None)
+
+    if op == "volcengine_balance":
+        now = _parse_iso_utc(inp["queried_at"])
+        cfg = MeteredAccountConfig(account_id="volc_1", provider="volcengine_metered", label="volc")
+        sess = _queued_session([{"status": 200, "body": inp["body"]}])
+        client = VolcengineMeteredClient(cfg, Credentials("ak-demo", "sk-demo"), session=sess, clock=lambda: now)
+        try:
+            bal = client.fetch_balance()
+            return {"ok": True, "balance": bal.to_dict()}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "volcengine_http_classify":
+        now = _parse_iso_utc(inp["now"])
+        cfg = MeteredAccountConfig(account_id="volc_1", provider="volcengine_metered", label="volc")
+        resp = _StubHttpResponse(int(inp.get("status", 200)), _headers_dict(inp.get("headers")), inp.get("body_text", ""))
+        sess = SimpleNamespace(request=lambda **_kw: resp, close=lambda: None)
+        client = VolcengineMeteredClient(cfg, Credentials("ak-demo", "sk-demo"), session=sess, clock=lambda: now)
+        try:
+            body = client._call_billing(inp.get("action", "QueryBalanceAcct"))
+            return {"ok": True, "body": body}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "volcengine_bills":
+        now = _parse_iso_utc(inp["now"])
+        cfg = MeteredAccountConfig(
+            account_id=inp.get("account_id", "volc_1"),
+            provider="volcengine_metered",
+            label="volc",
+            region=inp.get("region", "cn-beijing"),
+        )
+        sess = _queued_session(inp["pages"])
+        client = VolcengineMeteredClient(cfg, Credentials("ak-demo", "sk-demo"), session=sess, clock=lambda: now)
+        try:
+            bills = client.fetch_daily_bills(date.fromisoformat(inp["start_date"]), date.fromisoformat(inp["end_date"]))
+            return {"ok": True, "bills": [b.to_dict() for b in bills], "truncated": client.last_bills_truncated}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "bailian_balance":
+        now = _parse_iso_utc(inp["queried_at"])
+        cfg = MeteredAccountConfig(account_id="bailian_1", provider="bailian_metered", label="bailian")
+        sess = _queued_session([{"status": 200, "body": inp["body"]}])
+        client = BailianMeteredClient(cfg, Credentials("ak-demo", "sk-demo"), session=sess, clock=lambda: now)
+        try:
+            bal = client.fetch_balance()
+            return {"ok": True, "balance": bal.to_dict()}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "bailian_bills":
+        now = _parse_iso_utc(inp["now"])
+        cfg = MeteredAccountConfig(
+            account_id=inp.get("account_id", "bailian_1"),
+            provider="bailian_metered",
+            label="bailian",
+        )
+        sess = _queued_session(inp["pages"])
+        client = BailianMeteredClient(cfg, Credentials("ak-demo", "sk-demo"), session=sess, clock=lambda: now)
+        try:
+            bills = client.fetch_daily_bills(date.fromisoformat(inp["start_date"]), date.fromisoformat(inp["end_date"]))
+            return {"ok": True, "bills": [b.to_dict() for b in bills], "truncated": client.last_bills_truncated}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "deepseek_balance":
+        now = _parse_iso_utc(inp["queried_at"])
+        cfg = MeteredAccountConfig(
+            account_id="ds_1",
+            provider="deepseek",
+            label="deepseek",
+            currency=inp.get("currency", "CNY"),
+        )
+        resp = _StubHttpResponse(int(inp.get("status", 200)), _headers_dict(inp.get("headers")), inp.get("body_text", ""))
+        sess = SimpleNamespace(request=lambda **_kw: resp, close=lambda: None)
+        try:
+            client = DeepSeekClient(cfg, "sk-ds-demo", session=sess, clock=lambda: now)
+            bal = client.fetch_balance()
+            return {"ok": True, "balance": bal.to_dict()}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "mimo_balance":
+        now = _parse_iso_utc(inp["queried_at"])
+        cfg = MeteredAccountConfig(
+            account_id="mimo_1",
+            provider="xiaomi_mimo",
+            label="mimo",
+            currency=inp.get("currency", "CNY"),
+        )
+        sess = _queued_session([{"status": 200, "body": inp["body"]}])
+        try:
+            client = XiaomiMiMoClient(cfg, "sk-mimo-demo", session=sess, clock=lambda: now)
+            bal = client.fetch_balance()
+            return {"ok": True, "balance": bal.to_dict()}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "mimo_bills":
+        now = _parse_iso_utc(inp["now"])
+        cfg = MeteredAccountConfig(
+            account_id=inp.get("account_id", "mimo_1"),
+            provider="xiaomi_mimo",
+            label="mimo",
+        )
+        sess = _queued_session(inp["pages"])
+        try:
+            client = XiaomiMiMoClient(cfg, "sk-mimo-demo", session=sess, clock=lambda: now)
+            bills = client.fetch_daily_bills(date.fromisoformat(inp["start_date"]), date.fromisoformat(inp["end_date"]))
+            return {"ok": True, "bills": [b.to_dict() for b in bills], "truncated": client.last_bills_truncated}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "openai_compat_balance":
+        now = _parse_iso_utc(inp["queried_at"])
+        cfg = MeteredAccountConfig(
+            account_id="oai_1",
+            provider="openai_compatible",
+            label="oai",
+            currency="USD",
+            base_url=inp.get("base_url", ""),
+        )
+        resp = _StubHttpResponse(int(inp.get("status", 200)), {}, inp.get("body_text", "{}"))
+        sess = SimpleNamespace(request=lambda **_kw: resp, close=lambda: None)
+        try:
+            client = GenericOpenAIMeteredClient(cfg, inp.get("api_key", ""), session=sess, clock=lambda: now)
+            bal = client.fetch_balance()
+            return {"ok": True, "balance": bal.to_dict() if bal is not None else None}
+        except QueryError as exc:
+            return _err_payload(exc)
+
+    if op == "jsonl_claude":
+        overrides = _parse_py_overrides(inp)
+        fb = _parse_iso_utc(inp["fallback_ts"])
+        host = inp.get("host")
+        p = Path(inp.get("file_name", "session.jsonl"))
+        evs = []
+        for line in inp["lines"]:
+            ev = parse_claude_line(line, path=p, offset_hint=0, overrides=overrides, fallback_ts=fb, host=host)
+            if ev is not None:
+                evs.append(_event_to_json(ev))
+        return {"events": evs}
+
+    if op == "jsonl_codex":
+        overrides = _parse_py_overrides(inp)
+        fb = _parse_iso_utc(inp["fallback_ts"])
+        host = inp.get("host")
+        p = Path(inp.get("file_name", "rollout.jsonl"))
+        model = ""
+        last_total = -1
+        evs = []
+        for line in inp["lines"]:
+            ev, model, last_total = parse_codex_line_with_state(
+                line,
+                path=p,
+                offset_hint=0,
+                overrides=overrides,
+                fallback_model=model,
+                last_total_tokens=last_total,
+                fallback_ts=fb,
+                host=host,
+            )
+            if ev is not None:
+                evs.append(_event_to_json(ev))
+        return {"events": evs, "final_model": model, "final_total_tokens": last_total}
+
+    if op == "jsonl_antigravity":
+        overrides = _parse_py_overrides(inp)
+        fb = _parse_iso_utc(inp["fallback_ts"])
+        host = inp.get("host")
+        p = Path(inp.get("path_display", "transcript.jsonl"))
+        conv_id = inp.get("conv_id", "conv-1")
+        evs = []
+        for line in inp["lines"]:
+            ev = parse_antigravity_line(
+                line, path=p, conv_id=conv_id, offset_hint=0, overrides=overrides, fallback_ts=fb, host=host
+            )
+            if ev is not None:
+                evs.append(_event_to_json(ev))
+        return {"events": evs}
+
+    if op == "jsonl_openclaw":
+        overrides = _parse_py_overrides(inp)
+        fb = _parse_iso_utc(inp["fallback_ts"])
+        host = inp.get("host")
+        p = Path(inp.get("file_name", "session.jsonl"))
+        evs = []
+        for line in inp["lines"]:
+            ev = parse_openclaw_line(line, path=p, offset_hint=0, overrides=overrides, fallback_ts=fb, host=host)
+            if ev is not None:
+                evs.append(_event_to_json(ev))
+        return {"events": evs}
+
+    if op == "jsonl_incremental_file":
+        overrides = _parse_py_overrides(inp)
+        kind = inp["kind"]
+        rel_path = inp["rel_path"]
+        root_is_orca = bool(inp.get("root_is_orca", False))
+        with tempfile.TemporaryDirectory(prefix="tpm-py-s2-jsonl-") as tmp_str:
+            root = Path(tmp_str)
+            fp = root / rel_path
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_bytes(inp["initial_content"].encode("utf-8"))
+            os.utime(fp, (1797940000, 1797940000))
+            reader = MeteredLogReader(
+                claude_root=root if kind == "claude" else root / "_none_c",
+                codex_root=root if kind == "codex" else root / "_none_x",
+                antigravity_root=root if kind == "antigravity" else root / "_none_a",
+                openclaw_roots=(root,) if kind == "openclaw" else (),
+                hermes_db_paths=(),
+                mimocode_db_paths=(),
+                opencode_db_paths=(),
+                pricing_overrides=lambda: overrides,
+            )
+            if kind == "antigravity":
+                p1, _ = reader._scan_antigravity_root(root, overrides=overrides, root_is_orca=root_is_orca)
+            else:
+                p1, _ = reader._scan_root(root, kind=kind, overrides=overrides, root_is_orca=root_is_orca)
+            if inp.get("append_content") is not None:
+                with fp.open("ab") as h:
+                    h.write(inp["append_content"].encode("utf-8"))
+                os.utime(fp, (1797940020, 1797940020))
+            if kind == "antigravity":
+                p2, _ = reader._scan_antigravity_root(root, overrides=overrides, root_is_orca=root_is_orca)
+            else:
+                p2, _ = reader._scan_root(root, kind=kind, overrides=overrides, root_is_orca=root_is_orca)
+            cur = reader._cursors.get(fp)
+            return {
+                "poll1_events": [_event_to_json(e) for e in p1],
+                "poll2_events": [_event_to_json(e) for e in p2],
+                "cursor_offset": cur.offset if cur is not None else 0,
+            }
+
+    if op == "sqlite_session_poll":
+        overrides = _parse_py_overrides(inp)
+        kind = inp["kind"]
+        db_name = inp.get("db_name", "opencode.db")
+        with tempfile.TemporaryDirectory(prefix="tpm-py-s2-sqlite-") as tmp_str:
+            db_path = Path(tmp_str) / db_name
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript(inp["init_sql"])
+            conn.commit()
+            conn.close()
+            os.utime(db_path, (1797940000, 1797940000))
+            wal = db_path.with_name(f"{db_path.name}-wal")
+            shm = db_path.with_name(f"{db_path.name}-shm")
+            reader = SqliteSessionTokenReader()
+            polls = []
+            sidecar_absent = True
+            for idx, step in enumerate(inp["steps"]):
+                if step.get("update_sql"):
+                    c2 = sqlite3.connect(str(db_path))
+                    c2.executescript(step["update_sql"])
+                    c2.commit()
+                    c2.close()
+                    t_s = 1797940010 + idx * 10
+                    os.utime(db_path, (t_s, t_s))
+                orca_idx = _build_py_orca_index(step)
+                evs, dirty = reader.poll_db(
+                    db_path,
+                    kind=kind,
+                    overrides=overrides,
+                    orca_index=orca_idx,
+                    root_is_orca=bool(step.get("root_is_orca", False)),
+                )
+                if wal.exists() or shm.exists():
+                    sidecar_absent = False
+                cur = reader._cursors.get(db_path)
+                polls.append(
+                    {
+                        "events": [_event_to_json(e) for e in evs],
+                        "dirty": dirty,
+                        "pending_ids": list(cur.pending_ids) if cur is not None else [],
+                        "last_id": cur.last_id if cur is not None else "",
+                    }
+                )
+            return {"polls": polls, "sidecar_files_absent": sidecar_absent}
+
+    if op == "hermes_sqlite_poll":
+        overrides = _parse_py_overrides(inp)
+        with tempfile.TemporaryDirectory(prefix="tpm-py-s2-hermes-") as tmp_str:
+            db_path = Path(tmp_str) / "state.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript(inp["init_sql"])
+            conn.commit()
+            conn.close()
+            os.utime(db_path, (1797940000, 1797940000))
+            wal = db_path.with_name(f"{db_path.name}-wal")
+            shm = db_path.with_name(f"{db_path.name}-shm")
+            reader = HermesSqliteTokenReader()
+            polls = []
+            sidecar_absent = True
+            for idx, step in enumerate(inp["steps"]):
+                if step.get("update_sql"):
+                    c2 = sqlite3.connect(str(db_path))
+                    c2.executescript(step["update_sql"])
+                    c2.commit()
+                    c2.close()
+                    t_s = 1797940010 + idx * 10
+                    os.utime(db_path, (t_s, t_s))
+                orca_idx = _build_py_orca_index(step)
+                evs, dirty = reader.poll_db(
+                    db_path,
+                    overrides=overrides,
+                    orca_index=orca_idx,
+                    root_is_orca=bool(step.get("root_is_orca", False)),
+                    local_proxy_ports=tuple(int(p) for p in (step.get("local_proxy_ports") or ())),
+                    now_utc=_parse_iso_utc(step["now_utc"]),
+                )
+                if wal.exists() or shm.exists():
+                    sidecar_absent = False
+                cur = reader._cursors.get(db_path)
+                polls.append(
+                    {
+                        "events": [_event_to_json(e) for e in evs],
+                        "dirty": dirty,
+                        "watermark_count": len(cur.watermarks) if cur is not None else 0,
+                    }
+                )
+            return {"polls": polls, "sidecar_files_absent": sidecar_absent}
+
+    raise ValueError(f"Unsupported suite2 op: {op}")
+
+
+# ---------------------------------------------------------------------------
+# Suite 3: Pricing, Reconciler, TokenStats & CSV Export (Python Oracle)
+# ---------------------------------------------------------------------------
+
+
+def _py_suite3(fixture: dict[str, Any]) -> dict[str, Any]:
+    from datetime import timedelta, timezone
+    from decimal import Decimal
+
+    from token_plan_monitor.core import export as core_export
+    from token_plan_monitor.core.models import datetime_to_iso
+    from token_plan_monitor.metered import token_presentation, token_stats
+    from token_plan_monitor.metered.models import (
+        FxConversionConfig,
+        MeteredAccountConfig,
+        MeteredBalance,
+        MeteredLedgerEvent,
+        OfficialDailyBill,
+        TokenUsageBreakdown,
+        decimal_to_str,
+    )
+    from token_plan_monitor.metered.pricing import BUILTIN_PRICE_RULES, estimate_cost
+    from token_plan_monitor.metered.reconciler import (
+        approx_converted,
+        build_model_breakdown,
+        build_view_state,
+        deduplicate_events,
+        reconcile_account,
+    )
+
+    op = fixture["op"]
+    inp = fixture["input"]
+
+    def _load_events(raw_list: Any) -> list[MeteredLedgerEvent]:
+        out = []
+        for item in raw_list or []:
+            ev = MeteredLedgerEvent.from_line(json.dumps(item, ensure_ascii=False))
+            if ev is not None:
+                out.append(ev)
+        return out
+
+    def _load_bills(raw_list: Any) -> list[OfficialDailyBill]:
+        return [OfficialDailyBill.from_dict(item) for item in (raw_list or [])]
+
+    def _bucket_json(b: Any) -> dict[str, Any]:
+        return {
+            "date": b.date,
+            "account_id": b.account_id,
+            "currency": b.currency,
+            "official_cost": decimal_to_str(b.official_cost),
+            "estimated_cost": decimal_to_str(b.estimated_cost),
+            "primary_cost": decimal_to_str(b.primary_cost),
+            "cache_saved_cost": decimal_to_str(b.cache_saved_cost),
+            "status": b.status,
+            "usage": b.usage.to_dict(),
+        }
+
+    def _model_cost_json(m: Any) -> dict[str, Any]:
+        return {
+            "model": m.model,
+            "currency": m.currency,
+            "cost": decimal_to_str(m.cost),
+            "usage": m.usage.to_dict(),
+            "is_other": m.is_other,
+            "has_unpriced": m.has_unpriced,
+        }
+
+    def _dim_json(c: Any) -> dict[str, Any]:
+        return {
+            "input_tokens": c.input_tokens,
+            "pure_output_tokens": c.pure_output_tokens,
+            "reasoning_tokens": c.reasoning_tokens,
+            "output_tokens": c.output_tokens,
+            "cache_read_tokens": c.cache_read_tokens,
+            "cache_write_tokens": c.cache_write_tokens,
+            "total_tokens": c.total_tokens,
+            "requests": c.requests,
+        }
+
+    def _model_tok_json(m: Any) -> dict[str, Any]:
+        return {
+            "model": m.model,
+            "model_key": m.model_key,
+            "short_label": m.short_label,
+            "display_name": m.display_name,
+            "sources": list(m.sources),
+            "hosts": list(m.hosts),
+            "usage": _dim_json(m.usage),
+            "share_of_total": m.share_of_total,
+            "last_event_at": datetime_to_iso(m.last_event_at),
+            "is_active": m.is_active,
+            "recent_delta_tokens": m.recent_delta_tokens,
+        }
+
+    def _act_bucket_json(b: Any) -> dict[str, Any]:
+        return {
+            "label": b.label,
+            "start_at": datetime_to_iso(b.start_at.astimezone(UTC)),
+            "end_at": datetime_to_iso(b.end_at.astimezone(UTC)),
+            "usage": _dim_json(b.usage),
+            "by_model": [[mk, _dim_json(u)] for mk, u in b.by_model],
+            "is_current": b.is_current,
+        }
+
+    def _build_py_view(data: dict[str, Any]) -> tuple[Any, datetime]:
+        accounts = [MeteredAccountConfig.from_dict(a) for a in (data.get("accounts") or [])]
+        events = _load_events(data.get("events"))
+        bills = _load_bills(data.get("bills"))
+        now = _parse_iso_utc(data["now"])
+        fx = FxConversionConfig.from_dict(data.get("fx"))
+        balances_raw = data.get("balances") or {}
+        acct_states = []
+        for cfg in accounts:
+            b_raw = balances_raw.get(cfg.account_id)
+            bal = MeteredBalance.from_dict(b_raw) if isinstance(b_raw, dict) else None
+            acct_states.append(reconcile_account(cfg, balance=bal, bills=bills, events=events, now=now))
+        view = build_view_state(
+            acct_states,
+            events=events,
+            bills=bills,
+            fx_config=fx,
+            proxy_running=bool(data.get("proxy_running", False)),
+            log_reader_active=bool(data.get("log_reader_active", True)),
+            now=now,
+        )
+        if "official_token_bills" in data:
+            view = dataclasses.replace(view, official_token_bills=tuple(_load_bills(data["official_token_bills"])))
+        return view, now
+
+    if op == "pricing_catalog_summary":
+        return {"count": len(BUILTIN_PRICE_RULES), "rules": [r.to_dict() for r in BUILTIN_PRICE_RULES]}
+
+    if op == "pricing_estimate":
+        overrides = _parse_py_overrides(inp)
+        usage = TokenUsageBreakdown.from_dict(inp.get("usage"))
+        ts = _parse_iso_utc(inp["timestamp"])
+        est = estimate_cost(
+            inp["provider"],
+            inp["model"],
+            usage,
+            ts,
+            overrides=overrides,
+            fallback_currency=inp.get("fallback_currency", "CNY"),
+        )
+        return {
+            "cost": decimal_to_str(est.cost),
+            "cache_saved": decimal_to_str(est.cache_saved),
+            "currency": est.currency,
+            "rule_id": est.rule_id,
+            "off_peak_applied": est.off_peak_applied,
+        }
+
+    if op == "dedup_events":
+        events = _load_events(inp.get("events"))
+        deduped = deduplicate_events(events)
+        return {"events": [_event_to_json(e) for e in deduped]}
+
+    if op == "approx_converted":
+        fx = FxConversionConfig.from_dict(inp.get("fx"))
+        totals = [(str(c), Decimal(str(a))) for c, a in (inp.get("totals") or [])]
+        res = approx_converted(totals, fx)
+        return {"converted": [res[0], decimal_to_str(res[1])] if res is not None else None}
+
+    if op == "model_breakdown":
+        events = _load_events(inp.get("events"))
+        bills = _load_bills(inp.get("bills"))
+        tz_raw = inp.get("tz_by_account")
+        tz_map = (
+            {str(k): timezone(timedelta(seconds=int(v))) for k, v in tz_raw.items()}
+            if isinstance(tz_raw, dict)
+            else None
+        )
+        mp_map = inp.get("month_prefix_by_account")
+        top_n = inp["top_n"] if "top_n" in inp else 4
+        rows = build_model_breakdown(
+            events,
+            bills,
+            month_prefix=inp["month_prefix"],
+            top_n=top_n,
+            tz_by_account=tz_map,
+            month_prefix_by_account=mp_map,
+            date_lt=inp.get("date_lt"),
+            date_gte=inp.get("date_gte"),
+        )
+        return {"rows": [_model_cost_json(r) for r in rows]}
+
+    if op == "reconcile_view":
+        view, _ = _build_py_view(inp)
+        return {
+            "accounts": [
+                {
+                    "account_id": a.config.account_id,
+                    "display_currency": a.display_currency,
+                    "today_cost": decimal_to_str(a.today_cost),
+                    "today_status": a.today_status,
+                    "month_cost": decimal_to_str(a.month_cost),
+                    "month_status": a.month_status,
+                    "cache_saved_month": decimal_to_str(a.cache_saved_month),
+                    "today_usage": a.today_usage.to_dict(),
+                    "month_usage": a.month_usage.to_dict(),
+                    "model_breakdown": [_model_cost_json(m) for m in a.model_breakdown],
+                    "daily_buckets": [_bucket_json(b) for b in a.daily_buckets],
+                }
+                for a in view.accounts
+            ],
+            "daily_buckets": [_bucket_json(b) for b in view.daily_buckets],
+            "model_summaries": [_model_cost_json(m) for m in view.model_summaries],
+            "totals_today": [[c, decimal_to_str(d)] for c, d in view.totals_today],
+            "totals_month": [[c, decimal_to_str(d)] for c, d in view.totals_month],
+            "approx_today": [view.approx_today[0], decimal_to_str(view.approx_today[1])] if view.approx_today else None,
+            "approx_month": [view.approx_month[0], decimal_to_str(view.approx_month[1])] if view.approx_month else None,
+            "cache_saved_month": [[c, decimal_to_str(d)] for c, d in view.cache_saved_month],
+            "total_tokens_month": view.total_tokens_month,
+            "live_tokens_per_min": view.live_tokens_per_min,
+            "event_ids": [e.event_id for e in view.events],
+        }
+
+    if op in ("token_stats", "token_island_summary"):
+        view, now = _build_py_view(inp)
+        token_stats.clear_token_stats_cache()
+        prev_local_tz = token_stats._local_tz
+        if "tz_offset_sec" in inp and inp["tz_offset_sec"] is not None:
+            fixed_tz = timezone(timedelta(seconds=int(inp["tz_offset_sec"])))
+            token_stats._local_tz = lambda: fixed_tz
+        try:
+            sess_start = _parse_iso_utc(inp["session_started_at"]) if inp.get("session_started_at") else None
+            if op == "token_stats":
+                s = token_stats.build_token_stats(
+                    view,
+                    range_key=inp.get("range_key", "today"),
+                    source_filter=inp.get("source_filter", "all"),
+                    model_filter=inp.get("model_filter"),
+                    sort_key=inp.get("sort_key", "total"),
+                    now=now,
+                    session_started_at=sess_start,
+                    recent_window_sec=float(inp.get("recent_window_sec", 15.0)),
+                )
+                return {
+                    "range_key": s.range_key,
+                    "source_filter": s.source_filter,
+                    "model_filter": s.model_filter,
+                    "sort_key": s.sort_key,
+                    "generated_at": datetime_to_iso(s.generated_at),
+                    "session_started_at": datetime_to_iso(s.session_started_at),
+                    "totals": _dim_json(s.totals),
+                    "all_totals": _dim_json(s.all_totals),
+                    "models": [_model_tok_json(m) for m in s.models],
+                    "all_models": [_model_tok_json(m) for m in s.all_models],
+                    "buckets": [_act_bucket_json(b) for b in s.buckets],
+                    "live_tokens_per_min": s.live_tokens_per_min,
+                    "live_active": s.live_active,
+                    "active_model": s.active_model,
+                    "recent_delta_tokens": s.recent_delta_tokens,
+                    "available_sources": list(s.available_sources),
+                    "available_models": list(s.available_models),
+                    "has_any_data": s.has_any_data,
+                    "log_reader_active": s.log_reader_active,
+                    "proxy_running": s.proxy_running,
+                }
+            isl = token_stats.build_token_island_summary(view, now=now, session_started_at=sess_start)
+            return {
+                "today_total": isl.today_total,
+                "session_total": isl.session_total,
+                "live_tokens_per_min": isl.live_tokens_per_min,
+                "recent_delta": isl.recent_delta,
+                "active_model": isl.active_model,
+                "active_model_short": isl.active_model_short,
+                "cache_hit_ratio": isl.cache_hit_ratio,
+                "is_live": isl.is_live,
+                "has_data": isl.has_data,
+                "top_models": [
+                    {
+                        "model": r.model,
+                        "short_label": r.short_label,
+                        "total_tokens": r.total_tokens,
+                        "input_tokens": r.input_tokens,
+                        "output_tokens": r.output_tokens,
+                        "cache_tokens": r.cache_tokens,
+                        "is_active": r.is_active,
+                        "recent_delta": r.recent_delta,
+                    }
+                    for r in isl.top_models
+                ],
+            }
+        finally:
+            token_stats._local_tz = prev_local_tz
+            token_stats.clear_token_stats_cache()
+
+    if op == "csv_export":
+        kind = inp["kind"]
+        if kind == "cells":
+            return {"cells": [core_export.sanitize_csv_cell(c) for c in inp.get("cells", [])]}
+        if kind == "events":
+            events = _load_events(inp.get("events"))
+            with tempfile.TemporaryDirectory(prefix="tpm-py-s3-csv-") as tmp_str:
+                out_p = Path(tmp_str) / "events.csv"
+                core_export.export_metered_csv(events, out_p)
+                text = out_p.read_text(encoding="utf-8")
+            if not inp.get("with_bom", True) and text.startswith("\ufeff"):
+                text = text[1:]
+            return {"csv": text}
+        if kind == "daily_buckets":
+            view, _ = _build_py_view(inp)
+            return {
+                "csv": core_export.export_metered_daily_buckets_csv(
+                    view.daily_buckets, currency_code=inp.get("currency_code", "USD")
+                )
+            }
+        if kind == "token_stats":
+            view, now = _build_py_view(inp)
+            token_stats.clear_token_stats_cache()
+            prev_local_tz = token_stats._local_tz
+            if "tz_offset_sec" in inp and inp["tz_offset_sec"] is not None:
+                fixed_tz = timezone(timedelta(seconds=int(inp["tz_offset_sec"])))
+                token_stats._local_tz = lambda: fixed_tz
+            try:
+                sess_start = _parse_iso_utc(inp["session_started_at"]) if inp.get("session_started_at") else None
+                snap = token_stats.build_token_stats(
+                    view,
+                    range_key=inp.get("range_key", "today"),
+                    source_filter=inp.get("source_filter", "all"),
+                    model_filter=inp.get("model_filter"),
+                    sort_key=inp.get("sort_key", "total"),
+                    now=now,
+                    session_started_at=sess_start,
+                )
+                return {"csv": token_presentation.format_token_stats_csv(snap)}
+            finally:
+                token_stats._local_tz = prev_local_tz
+                token_stats.clear_token_stats_cache()
+        raise ValueError(f"Unsupported csv_export kind: {kind}")
+
+    raise ValueError(f"Unsupported suite3 op: {op}")
+
+
+# ---------------------------------------------------------------------------
 # Suite Registry & Exact Diff Engine
 # ---------------------------------------------------------------------------
 
 SUITES: dict[str, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     "suite1_providers": ("suite1-provider", _py_suite1),
+    "suite2_metered_readers": ("suite2-metered-readers", _py_suite2),
+    "suite3_reconciler_stats": ("suite3-reconciler-stats", _py_suite3),
     "suite5_hookup": ("suite5-hookup", _py_suite5),
 }
 

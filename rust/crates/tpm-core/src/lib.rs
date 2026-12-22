@@ -12,6 +12,7 @@ pub mod hookup;
 pub mod http;
 pub mod instance;
 pub mod ledger;
+pub mod metered;
 pub mod paths;
 pub mod presentation;
 pub mod providers;

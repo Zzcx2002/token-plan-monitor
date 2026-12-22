@@ -1,0 +1,21 @@
+{
+  "op": "hermes_sqlite_poll",
+  "input": {
+    "init_sql": "\n            CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, last_activity_at REAL);\n            CREATE TABLE session_model_usage (\n                session_id TEXT, model TEXT, billing_provider TEXT, billing_base_url TEXT,\n                billing_mode TEXT, task TEXT, input_tokens INT, output_tokens INT,\n                cache_read_tokens INT, cache_write_tokens INT, reasoning_tokens INT,\n                requests INT, last_seen REAL\n            );\n            INSERT INTO sessions VALUES ('h_proxy', 'C:/work/a', 1797933600);\n            INSERT INTO sessions VALUES ('h_orca_cwd', 'C:/Users/dev/orca/workspaces/w1', 1797933600);\n            INSERT INTO sessions VALUES ('h_orca_id', 'C:/plain/dir', 1797933600);\n            INSERT INTO sessions VALUES ('h_stale', 'C:/plain/old', 1700000000);\n            INSERT INTO session_model_usage VALUES ('h_proxy', 'gpt-5', 'openai', 'http://127.0.0.1:18765/v1', 'api', 't', 900, 100, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_proxy', 'gpt-5', 'openai', 'http://localhost:18765/v1', 'api', 't2', 900, 100, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_orca_cwd', 'claude-sonnet-4-6', 'anthropic', 'http://127.0.0.1:9999/v1', 'api', 't', 1000, 300, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_orca_id', 'mimo-v2-pro', 'mimo', 'https://api.xiaomimimo.com/v1', 'api', 't', 500, 200, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_stale', 'gpt-5', 'openai', 'https://api.openai.com/v1', 'api', 't', 500, 200, 0, 0, 0, 1, 1700000000);\n        ",
+    "steps": [
+      {
+        "now_utc": "2026-12-22T12:00:00Z",
+        "local_proxy_ports": [
+          18765
+        ],
+        "orca_native_ids": [
+          [
+            "hermes",
+            "h_orca_id",
+            "orca-h-1"
+          ]
+        ]
+      }
+    ]
+  }
+}
