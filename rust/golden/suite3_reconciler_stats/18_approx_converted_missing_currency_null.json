@@ -1,0 +1,22 @@
+{
+  "op": "approx_converted",
+  "input": {
+    "totals": [
+      [
+        "CNY",
+        "10.00"
+      ],
+      [
+        "EUR",
+        "5.00"
+      ]
+    ],
+    "fx": {
+      "enabled": true,
+      "target_currency": "CNY",
+      "rates": {
+        "USD": "7.25"
+      }
+    }
+  }
+}

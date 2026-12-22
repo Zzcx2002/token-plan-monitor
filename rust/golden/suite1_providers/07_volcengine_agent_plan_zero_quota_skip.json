@@ -1,0 +1,14 @@
+{
+  "id": "07_volcengine_agent_plan_zero_quota_skip",
+  "op": "volcengine_parse_agent",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "body": {
+      "Result": {
+        "PlanType": "Enterprise",
+        "AFPFiveHour": { "Quota": 0, "Used": 0, "ResetTime": 0 },
+        "AFPWeekly": { "Quota": 800, "Used": 160, "ResetTime": "2026-06-22T00:00:00+08:00" }
+      }
+    }
+  }
+}

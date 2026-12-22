@@ -1,0 +1,10 @@
+{
+  "op": "catalog_info",
+  "input": {
+    "lookup_id": "hermes",
+    "custom_patterns": "my-agent, Foo_Bar.Bot",
+    "prefs_raw": {
+      "catalog_version": 2
+    }
+  }
+}

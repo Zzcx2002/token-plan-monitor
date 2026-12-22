@@ -1,0 +1,75 @@
+{
+  "op": "token_stats",
+  "input": {
+    "now": "2026-12-22T06:00:00Z",
+    "tz_offset_sec": -28800,
+    "range_key": "today",
+    "sort_key": "recent",
+    "accounts": [
+      {
+        "account_id": "local_codex_log",
+        "provider": "openai_compatible",
+        "label": "local_codex_log",
+        "enabled": true,
+        "region": "cn-beijing",
+        "base_url": "",
+        "reuse_plan_credentials": false,
+        "currency": "USD",
+        "proxy_inject_key": false,
+        "refresh_minutes": 15,
+        "allow_unauthenticated_passthrough": true
+      }
+    ],
+    "events": [
+      {
+        "v": 1,
+        "id": "prev_d",
+        "t": "2026-12-21T07:30:00Z",
+        "account_id": "local_codex_log",
+        "provider": "openai_compatible",
+        "model": "gpt-5",
+        "usage": {
+          "input_tokens": 9000,
+          "output_tokens": 1000,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      },
+      {
+        "v": 1,
+        "id": "cur_d",
+        "t": "2026-12-22T05:59:50Z",
+        "account_id": "local_codex_log",
+        "provider": "openai_compatible",
+        "model": "o4-mini",
+        "usage": {
+          "input_tokens": 600,
+          "output_tokens": 300,
+          "cache_read_tokens": 400,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": null
+      }
+    ],
+    "bills": []
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "09_volcengine_coding_plan_aliases_and_dedupe",
+  "op": "volcengine_parse_coding",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "body": {
+      "Result": {
+        "QuotaUsage": [
+          { "Level": "rolling_5h", "Percent": 18.5, "ResetTimestamp": 1781542800 },
+          { "Type": "5h", "Percent": 99.0, "ResetTime": 1781542900 },
+          { "Period": "7d", "UsedPercent": 42.0, "ResetTime": "2026-06-22T00:00:00Z" },
+          { "Window": "month", "UsagePercent": 65.25, "ResetTimestamp": 1782864000 }
+        ]
+      }
+    }
+  }
+}

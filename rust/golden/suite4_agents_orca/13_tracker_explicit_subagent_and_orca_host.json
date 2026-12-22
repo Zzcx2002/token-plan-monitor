@@ -1,0 +1,93 @@
+{
+  "op": "process_tracker",
+  "input": {
+    "prefs": {
+      "enabled_agents": [
+        "claude_code",
+        "hermes"
+      ]
+    },
+    "ticks": [
+      {
+        "now": "2026-12-22T10:00:00Z",
+        "samples": [
+          {
+            "pid": 400,
+            "ppid": 1,
+            "cpu_percent": 1.0,
+            "comm": "Orca.exe",
+            "args": "Orca.exe"
+          },
+          {
+            "pid": 401,
+            "ppid": 400,
+            "cpu_percent": 6.0,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 402,
+            "ppid": 401,
+            "cpu_percent": 6.0,
+            "comm": "claude.exe",
+            "args": "claude -p task"
+          },
+          {
+            "pid": 410,
+            "ppid": 400,
+            "cpu_percent": 1.0,
+            "comm": "cmd.exe",
+            "args": "cmd.exe /c hermes.cmd acp"
+          },
+          {
+            "pid": 411,
+            "ppid": 410,
+            "cpu_percent": 6.0,
+            "comm": "python.exe",
+            "args": "python.exe -I -c hermes_cli acp"
+          }
+        ]
+      },
+      {
+        "now": "2026-12-22T10:00:01Z",
+        "samples": [
+          {
+            "pid": 400,
+            "ppid": 1,
+            "cpu_percent": 1.0,
+            "comm": "Orca.exe",
+            "args": "Orca.exe"
+          },
+          {
+            "pid": 401,
+            "ppid": 400,
+            "cpu_percent": 6.0,
+            "comm": "claude.exe",
+            "args": "claude"
+          },
+          {
+            "pid": 402,
+            "ppid": 401,
+            "cpu_percent": 6.0,
+            "comm": "claude.exe",
+            "args": "claude -p task"
+          },
+          {
+            "pid": 410,
+            "ppid": 400,
+            "cpu_percent": 1.0,
+            "comm": "cmd.exe",
+            "args": "cmd.exe /c hermes.cmd acp"
+          },
+          {
+            "pid": 411,
+            "ppid": 410,
+            "cpu_percent": 6.0,
+            "comm": "python.exe",
+            "args": "python.exe -I -c hermes_cli acp"
+          }
+        ]
+      }
+    ]
+  }
+}

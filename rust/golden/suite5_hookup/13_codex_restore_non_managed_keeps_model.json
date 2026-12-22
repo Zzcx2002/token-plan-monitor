@@ -1,0 +1,8 @@
+{
+  "id": "13_codex_restore_non_managed_keeps_model",
+  "op": "codex_restore",
+  "input": {
+    "initial_toml": "model_provider = \"custom_corp\"\nmodel = \"o3-custom\"\n\n[model_providers.custom_corp]\nbase_url = \"https://llm.corp.invalid/v1\"\n",
+    "auth_json_sentinel": "{\"untouched\":1}"
+  }
+}

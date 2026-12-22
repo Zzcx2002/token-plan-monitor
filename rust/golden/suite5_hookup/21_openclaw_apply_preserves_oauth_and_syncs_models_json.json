@@ -1,0 +1,51 @@
+{
+  "id": "21_openclaw_apply_preserves_oauth_and_syncs_models_json",
+  "op": "openclaw_apply",
+  "input": {
+    "initial_config": {
+      "models": {
+        "mode": "merge",
+        "providers": {
+          "openai-codex": { "baseUrl": "https://api.openai.com/v1", "api": "openai-responses" },
+          "tpm-mimo": { "baseUrl": "https://old.invalid/v1", "api": "openai-completions", "models": [{ "id": "mimo-v2-flash", "name": "MiMo Flash" }] }
+        }
+      },
+      "auth": {
+        "profiles": {
+          "openai-codex:default": { "provider": "openai-codex", "mode": "oauth" }
+        }
+      },
+      "agents": {
+        "defaults": {
+          "model": { "primary": "openai-codex/gpt-5", "fallbacks": ["openai-codex/gpt-5"] }
+        }
+      }
+    },
+    "initial_auth": {
+      "version": 1,
+      "profiles": {
+        "openai-codex:default": { "type": "oauth", "provider": "openai-codex", "accessToken": "synthetic-oauth-untouched" }
+      }
+    },
+    "initial_models": {
+      "providers": {
+        "tpm-mimo": {
+          "baseUrl": "https://stale.invalid/v1",
+          "api": "openai-completions",
+          "apiKey": "old-key",
+          "models": [{ "id": "mimo-v2-flash", "name": "MiMo Flash" }]
+        }
+      }
+    },
+    "request": {
+      "provider": "xiaomi_mimo",
+      "provider_id": "tpm-mimo",
+      "provider_name": "小米 MiMo",
+      "base_url": "https://token-plan-cn.xiaomimimo.com/anthropic",
+      "model": "mimo-v2.6-pro",
+      "api": "anthropic-messages",
+      "auth_style": "api_key",
+      "api_key": "tp-demo-synthetic-openclaw"
+    }
+  }
+}

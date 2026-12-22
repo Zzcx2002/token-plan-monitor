@@ -51,6 +51,62 @@ impl TokenUsageBreakdown {
             + self.cache_write_tokens
             + extra_reasoning
     }
+
+    /// Cache hit ratio matching Python `TokenUsageBreakdown.cache_hit_ratio`.
+    pub fn cache_hit_ratio(&self) -> Option<f64> {
+        let denom = self.input_tokens + self.cache_read_tokens + self.cache_write_tokens;
+        if denom <= 0 {
+            None
+        } else {
+            Some(self.cache_read_tokens as f64 / denom as f64)
+        }
+    }
+
+    /// Combine two usage breakdowns identically to Python `TokenUsageBreakdown.__add__`.
+    pub fn add_usage(&self, other: &Self) -> Self {
+        let mut self_output = self.output_tokens;
+        let mut other_output = other.output_tokens;
+        let mut self_ri = self.reasoning_included_in_output;
+        let mut other_ri = other.reasoning_included_in_output;
+        let reasoning_included = if self_ri == other_ri {
+            self_ri
+        } else {
+            if self_ri.is_none() {
+                if self.output_tokens == 0 && self.reasoning_tokens == 0 {
+                    self_ri = other_ri;
+                } else {
+                    self_ri = Some(self.reasoning_tokens <= self.output_tokens);
+                }
+            }
+            if other_ri.is_none() {
+                if other.output_tokens == 0 && other.reasoning_tokens == 0 {
+                    other_ri = self_ri;
+                } else {
+                    other_ri = Some(other.reasoning_tokens <= other.output_tokens);
+                }
+            }
+            if self_ri == other_ri {
+                self_ri
+            } else {
+                if self_ri == Some(false) {
+                    self_output += self.reasoning_tokens;
+                } else {
+                    other_output += other.reasoning_tokens;
+                }
+                Some(true)
+            }
+        };
+        Self {
+            input_tokens: self.input_tokens + other.input_tokens,
+            output_tokens: self_output + other_output,
+            cache_read_tokens: self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens + other.cache_write_tokens,
+            reasoning_tokens: self.reasoning_tokens + other.reasoning_tokens,
+            requests: self.requests + other.requests,
+            reasoning_included_in_output: reasoning_included,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,6 +195,29 @@ impl MeteredLedgerEvent {
         let est = optional_decimal_to_str(self.estimated_cost_decimal()?);
         let saved = optional_decimal_to_str(self.cache_saved_cost_decimal()?);
         Ok((est, saved))
+    }
+
+    /// Normalize string fields identically to Python `MeteredLedgerEvent.__post_init__`.
+    pub fn normalize_in_place(&mut self) {
+        let trimmed_model = self.model.trim();
+        let chosen = if trimmed_model.is_empty() {
+            "unknown"
+        } else {
+            trimmed_model
+        };
+        self.model = chosen.chars().take(120).collect();
+        self.rid = self
+            .rid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect());
+        self.host = self
+            .host
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(32).collect());
     }
 }
 

@@ -1,0 +1,46 @@
+{
+  "id": "23_openclaw_restore_promotes_fallback_and_preserves_oauth",
+  "op": "openclaw_restore",
+  "input": {
+    "initial_config": {
+      "models": {
+        "mode": "merge",
+        "providers": {
+          "openai-codex": { "baseUrl": "https://api.openai.com/v1" },
+          "tpm-bailian": { "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" }
+        }
+      },
+      "auth": {
+        "profiles": {
+          "openai-codex:default": { "provider": "openai-codex", "mode": "oauth" },
+          "tpm-bailian:default": { "provider": "tpm-bailian", "mode": "api_key" }
+        }
+      },
+      "agents": {
+        "defaults": {
+          "model": {
+            "primary": "tpm-bailian/qwen3.8-max",
+            "fallbacks": ["tpm-mimo/mimo-v2.6-pro", "openai-codex/gpt-5"]
+          },
+          "models": {
+            "tpm-bailian/qwen3.8-max": {},
+            "openai-codex/gpt-5": {}
+          }
+        }
+      }
+    },
+    "initial_auth": {
+      "version": 1,
+      "profiles": {
+        "openai-codex:default": { "type": "oauth", "provider": "openai-codex", "accessToken": "keep-me" },
+        "tpm-bailian:default": { "type": "api_key", "provider": "tpm-bailian", "key": "rm-me" }
+      }
+    },
+    "initial_models": {
+      "providers": {
+        "openai-codex": { "baseUrl": "https://api.openai.com/v1" },
+        "tpm-bailian": { "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" }
+      }
+    }
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "op": "match_process",
+  "input": {
+    "samples": [
+      {
+        "pid": 10,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "C:\\Tools\\claude.exe",
+        "args": "claude"
+      },
+      {
+        "pid": 11,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "codex.exe",
+        "args": "codex"
+      },
+      {
+        "pid": 12,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "mimocode.exe",
+        "args": "mimocode"
+      },
+      {
+        "pid": 13,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "opencode.exe",
+        "args": "opencode"
+      },
+      {
+        "pid": 14,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "node.exe",
+        "args": "node /npm/@google/gemini-cli/dist/gemini.js"
+      },
+      {
+        "pid": 15,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "openclaw.exe",
+        "args": "openclaw"
+      },
+      {
+        "pid": 16,
+        "ppid": 1,
+        "cpu_percent": 4.0,
+        "comm": "qwen.exe",
+        "args": "qwen"
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "12_volcengine_http_429_retry_after",
+  "op": "volcengine_http_classify",
+  "input": {
+    "status": 429,
+    "headers": { "Retry-After": "15" },
+    "body_text": "{\"ResponseMetadata\":{\"Error\":{\"Code\":\"Throttling\",\"Message\":\"rate limited\"}}}",
+    "now": "2026-06-15T12:00:00Z"
+  }
+}

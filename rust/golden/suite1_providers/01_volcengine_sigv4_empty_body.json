@@ -1,0 +1,12 @@
+{
+  "id": "01_volcengine_sigv4_empty_body",
+  "op": "sign_volcengine",
+  "input": {
+    "access_key_id": "AKLT-DEMO-SYNTHETIC-0001",
+    "secret_access_key": "synthetic-volc-secret-key-0001",
+    "action": "GetAFPUsage",
+    "region": "cn-beijing",
+    "now": "2026-06-15T08:30:45Z",
+    "body": ""
+  }
+}

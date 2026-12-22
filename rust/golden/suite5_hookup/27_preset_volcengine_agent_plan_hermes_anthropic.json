@@ -1,0 +1,18 @@
+{
+  "id": "27_preset_volcengine_agent_plan_hermes_anthropic",
+  "op": "derive_preset",
+  "input": {
+    "target_id": "hermes",
+    "api_mode": "anthropic_messages",
+    "option": {
+      "source_id": "plan:v1:agent_plan",
+      "kind": "plan",
+      "label": "套餐 · 火山方舟",
+      "provider": "volcengine",
+      "account_id": "v1",
+      "account_label": "方舟账号",
+      "region": "cn-beijing",
+      "plan_type": "agent_plan"
+    }
+  }
+}

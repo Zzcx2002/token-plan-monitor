@@ -1,0 +1,10 @@
+{
+  "id": "18_bailian_pop_invalid_access_key",
+  "op": "bailian_pop_classify",
+  "input": {
+    "status": 400,
+    "headers": {},
+    "body_text": "{\"Success\":false,\"Code\":\"InvalidAccessKeyId.NotFound\",\"Message\":\"Specified access key is not found\"}",
+    "now": "2026-06-15T12:00:00Z"
+  }
+}

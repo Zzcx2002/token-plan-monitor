@@ -1,0 +1,9 @@
+{
+  "id": "14_hermes_normalize_anthropic_strips_messages_and_v3",
+  "op": "hermes_normalize_url",
+  "input": {
+    "raw": "https://ark.cn-beijing.volces.com/api/plan/v3/v1/messages",
+    "provider": "volcengine",
+    "api_mode": "anthropic_messages"
+  }
+}

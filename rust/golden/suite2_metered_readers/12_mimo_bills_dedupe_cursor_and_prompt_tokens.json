@@ -1,0 +1,69 @@
+{
+  "op": "mimo_bills",
+  "input": {
+    "account_id": "mimo_main",
+    "start_date": "2026-12-20",
+    "end_date": "2026-12-22",
+    "now": "2026-12-22T12:00:00Z",
+    "pages": [
+      {
+        "status": 200,
+        "body": {
+          "code": 0,
+          "data": {
+            "has_more": true,
+            "next_cursor": "cur_2",
+            "items": [
+              {
+                "date": "2026-12-20",
+                "model": "mimo-v2-pro",
+                "currency": "CNY",
+                "final_paid_amount": "1.0",
+                "original_amount": "1.50",
+                "discount_amount": "0.30",
+                "gift_amount": "0.20",
+                "prompt_tokens": 10000,
+                "cached_tokens": 3000,
+                "completion_tokens": 2000,
+                "requests": 5
+              }
+            ]
+          }
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "code": 0,
+          "data": {
+            "has_more": false,
+            "items": [
+              {
+                "date": "2026-12-20",
+                "model": "mimo-v2-pro",
+                "currency": "CNY",
+                "final_paid_amount": "1.00",
+                "original_amount": "1.5",
+                "discount_amount": "0.3",
+                "gift_amount": "0.2",
+                "prompt_tokens": 10000,
+                "cached_tokens": 3000,
+                "completion_tokens": 2000,
+                "requests": 5
+              },
+              {
+                "date": "2026-12-22",
+                "model": "mimo-v2-flash",
+                "currency": "CNY",
+                "actual_amount": "0.42",
+                "input_tokens": 5000,
+                "output_tokens": 1000,
+                "requests": 2
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "id": "24_antigravity_tier2_user_status_fallback_ai_credits",
+  "op": "antigravity_client_query",
+  "input": {
+    "now": "2026-06-15T12:00:00Z",
+    "endpoints": [
+      { "pid": 4243, "host": "127.0.0.1", "port": 51235, "csrf_token": "demo-csrf-2", "scheme": "https" }
+    ],
+    "responses": [
+      {
+        "method_path": "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+        "status": 404,
+        "body": {}
+      },
+      {
+        "method_path": "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+        "status": 200,
+        "body": {
+          "userStatus": {
+            "planStatus": {
+              "availablePromptCredits": 350,
+              "planInfo": {
+                "planName": "Pro",
+                "monthlyPromptCredits": 500
+              }
+            },
+            "cascadeModelConfigData": {
+              "clientModelConfigs": [
+                {
+                  "label": "Gemini 2.5 Pro",
+                  "quotaInfo": { "remainingFraction": 0.80, "resetTime": "2026-06-15T16:00:00Z" }
+                },
+                {
+                  "label": "OpenAI o3",
+                  "quotaInfo": { "remainingFraction": 0.50, "resetTime": "2026-06-20T00:00:00Z" }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

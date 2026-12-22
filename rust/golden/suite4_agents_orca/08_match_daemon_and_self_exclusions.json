@@ -1,0 +1,49 @@
+{
+  "op": "match_process",
+  "input": {
+    "samples": [
+      {
+        "pid": 50,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "codex.exe",
+        "args": "codex app-server"
+      },
+      {
+        "pid": 51,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "codex.exe",
+        "args": "codex -m gpt-5 mcp-server"
+      },
+      {
+        "pid": 52,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "codex.exe",
+        "args": "codex -m gpt-5 exec"
+      },
+      {
+        "pid": 53,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "TokenPlanMonitor.exe",
+        "args": "TokenPlanMonitor.exe"
+      },
+      {
+        "pid": 54,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "python.exe",
+        "args": "python.exe -m token_plan_monitor"
+      },
+      {
+        "pid": 55,
+        "ppid": 1,
+        "cpu_percent": 5.0,
+        "comm": "rg.exe",
+        "args": "rg claude"
+      }
+    ]
+  }
+}

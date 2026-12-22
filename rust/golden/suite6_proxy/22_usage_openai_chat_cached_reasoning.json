@@ -1,0 +1,18 @@
+{
+  "op": "extract_usage",
+  "input": {
+    "payload": {
+      "model": "gpt-4o",
+      "usage": {
+        "prompt_tokens": 1200,
+        "completion_tokens": 300,
+        "prompt_tokens_details": {
+          "cached_tokens": 400
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 120
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "10_volcengine_coding_plan_invalid_array",
+  "op": "volcengine_parse_coding",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "body": {
+      "Result": {
+        "QuotaUsage": "should-be-list"
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "op": "orca_sqlite_discovery",
+  "input": {
+    "now": "2026-12-22T10:00:00Z",
+    "domain_sessions": [
+      {
+        "session_id": "s-slept",
+        "adopted_native_id": "nat-slept",
+        "record": {
+          "provider": "claude",
+          "sleptAt": "2026-12-22T09:59:58Z",
+          "reopenedAt": "2026-12-22T09:59:00Z",
+          "lease": {
+            "claimStatus": "live"
+          },
+          "lastTurn": {
+            "state": "settled"
+          },
+          "updatedAt": "2026-12-22T09:59:55Z"
+        }
+      }
+    ],
+    "journal_items": [
+      {
+        "session_id": "s-slept",
+        "kind": "approval",
+        "lifecycle_state": "pending",
+        "ordinal": 1,
+        "payload": {}
+      }
+    ]
+  }
+}

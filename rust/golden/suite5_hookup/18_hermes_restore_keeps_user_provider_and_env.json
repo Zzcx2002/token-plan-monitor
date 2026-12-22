@@ -1,0 +1,8 @@
+{
+  "id": "18_hermes_restore_keeps_user_provider_and_env",
+  "op": "hermes_restore",
+  "input": {
+    "initial_yaml": "# Top comment\nproviders:\n  user-corp:\n    name: \"Corp\"\n    base_url: \"https://corp.invalid/v1\"\n  tpm-bailian:\n    name: \"阿里云百炼\"\n    base_url: \"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"\n\nmodel:\n  provider: \"tpm-bailian\"\n  default: \"qwen3.8-max\"\n",
+    "env_sentinel": "KEEP_ENV=yes\n"
+  }
+}

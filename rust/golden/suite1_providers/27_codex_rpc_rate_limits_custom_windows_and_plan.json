@@ -1,0 +1,23 @@
+{
+  "id": "27_codex_rpc_rate_limits_custom_windows_and_plan",
+  "op": "codex_parse_rate_limits",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "raw": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "planType": "pro",
+        "rateLimitsByLimitId": {
+          "other": {
+            "primary": { "usedPercent": 95, "windowDurationMins": 300 }
+          },
+          "codex": {
+            "primary": { "usedPercent": 22.5, "windowDurationMins": 120, "resetsAt": 1781542800 },
+            "secondary": { "usedPercent": 64.0, "windowDurationMins": 4320, "resetsAt": "2026-06-18T00:00:00Z" }
+          }
+        }
+      }
+    }
+  }
+}

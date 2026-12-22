@@ -1,0 +1,25 @@
+{
+  "op": "resolve_target_url",
+  "input": {
+    "account": {
+      "account_id": "volc",
+      "provider": "volcengine_metered",
+      "label": "Fixture",
+      "enabled": true,
+      "region": "cn-beijing",
+      "base_url": "",
+      "reuse_plan_credentials": false,
+      "currency": "USD",
+      "daily_budget": null,
+      "monthly_budget": null,
+      "balance_alert_threshold": null,
+      "spike_10m_threshold": null,
+      "proxy_inject_key": false,
+      "refresh_minutes": 15,
+      "allow_unauthenticated_passthrough": true
+    },
+    "rest_path": "v1/chat/completions",
+    "query": "",
+    "headers": []
+  }
+}

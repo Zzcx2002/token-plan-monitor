@@ -1,0 +1,17 @@
+{
+  "id": "25_preset_mimo_direct_claude_allows_key_reuse",
+  "op": "derive_preset",
+  "input": {
+    "target_id": "claude",
+    "option": {
+      "source_id": "plan:mimo-1:token_plan",
+      "kind": "plan",
+      "label": "套餐 · MiMo",
+      "provider": "xiaomi_mimo",
+      "account_id": "mimo-1",
+      "account_label": "我的 MiMo",
+      "region": "sgp",
+      "plan_type": "token_plan"
+    }
+  }
+}

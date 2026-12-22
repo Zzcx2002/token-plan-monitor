@@ -1,0 +1,8 @@
+{
+  "op": "maybe_inject_stream",
+  "input": {
+    "rest_path": "v1/chat/completions",
+    "body": "{\"model\": \"gpt-4o\", \"stream\": true, \"stream_options\": {\"include_usage\": false}}",
+    "return_json": true
+  }
+}

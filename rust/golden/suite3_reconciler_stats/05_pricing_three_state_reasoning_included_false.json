@@ -1,0 +1,32 @@
+{
+  "op": "pricing_estimate",
+  "input": {
+    "provider": "openai_compatible",
+    "model": "o3",
+    "usage": {
+      "input_tokens": 100000,
+      "output_tokens": 50000,
+      "reasoning_tokens": 20000,
+      "requests": 1,
+      "reasoning_included_in_output": false
+    },
+    "timestamp": "2026-12-22T10:00:00Z",
+    "fallback_currency": "USD",
+    "overrides": [
+      {
+        "rule_id": "custom.reas",
+        "provider": "openai_compatible",
+        "model_prefix": "o3",
+        "currency": "USD",
+        "input_per_m": "2.0",
+        "output_per_m": "8.0",
+        "cache_read_per_m": "0.5",
+        "cache_write_per_m": null,
+        "reasoning_per_m": "12.0",
+        "off_peak_multiplier": null,
+        "off_peak_fn": null,
+        "catalog_date": "2026-12-01"
+      }
+    ]
+  }
+}

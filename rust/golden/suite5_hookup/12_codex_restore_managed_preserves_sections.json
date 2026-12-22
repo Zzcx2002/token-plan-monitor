@@ -1,0 +1,8 @@
+{
+  "id": "12_codex_restore_managed_preserves_sections",
+  "op": "codex_restore",
+  "input": {
+    "initial_toml": "# User header\nmodel_provider = \"bailian\"\nmodel = \"qwen3.8-max\"\napproval_policy = \"on-request\"\n\n[mcp_servers.git]\ncommand = \"uvx\"\n\n[model_providers.bailian]\nname = \"阿里云百炼\"\nbase_url = \"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nenv_key = \"DASHSCOPE_API_KEY\"\n",
+    "auth_json_sentinel": "{\"auth_mode\":\"chatgpt\",\"untouched\":true}"
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "op": "dedup_events",
+  "input": {
+    "events": [
+      {
+        "v": 1,
+        "id": "p1",
+        "t": "2026-12-22T10:00:00Z",
+        "account_id": "ds_1",
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 200,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_proxy",
+        "rid": "req-abc"
+      },
+      {
+        "v": 1,
+        "id": "l1",
+        "t": "2026-12-22T10:08:00Z",
+        "account_id": "local_claude_log",
+        "provider": "openai_compatible",
+        "model": "deepseek-chat",
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 200,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": "req-abc",
+        "host": "orca"
+      },
+      {
+        "v": 1,
+        "id": "l2",
+        "t": "2026-12-22T10:15:00Z",
+        "account_id": "local_claude_log",
+        "provider": "openai_compatible",
+        "model": "deepseek-chat",
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 200,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": "0.001",
+        "cache_saved_cost": null,
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_log",
+        "rid": "req-abc",
+        "host": "orca"
+      }
+    ]
+  }
+}

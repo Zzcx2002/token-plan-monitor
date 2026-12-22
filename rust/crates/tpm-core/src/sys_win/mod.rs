@@ -2,9 +2,15 @@
 //! Every `unsafe` block carries an explicit `// SAFETY:` justification.
 
 #[cfg(windows)]
+pub mod dir_watch;
+#[cfg(windows)]
 pub mod instance;
 #[cfg(windows)]
+pub mod process_spi;
+#[cfg(windows)]
 pub mod wincred;
+#[cfg(windows)]
+pub mod winhttp;
 
 #[cfg(windows)]
 pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {

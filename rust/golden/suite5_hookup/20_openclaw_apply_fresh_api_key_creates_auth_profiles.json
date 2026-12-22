@@ -1,0 +1,16 @@
+{
+  "id": "20_openclaw_apply_fresh_api_key_creates_auth_profiles",
+  "op": "openclaw_apply",
+  "input": {
+    "request": {
+      "provider": "bailian",
+      "provider_id": "tpm-bailian",
+      "provider_name": "阿里云百炼",
+      "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen3.8-max",
+      "api": "openai-completions",
+      "auth_style": "api_key",
+      "api_key": "sk-sp-demo-openclaw-0001"
+    }
+  }
+}

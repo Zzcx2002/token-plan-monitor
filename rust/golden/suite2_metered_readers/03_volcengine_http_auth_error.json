@@ -1,0 +1,10 @@
+{
+  "op": "volcengine_http_classify",
+  "input": {
+    "action": "QueryBalanceAcct",
+    "status": 403,
+    "headers": {},
+    "body_text": "{\"ResponseMetadata\": {\"Error\": {\"Code\": \"AccessDenied\", \"Message\": \"no billing perm\"}}}",
+    "now": "2026-12-22T12:00:00Z"
+  }
+}

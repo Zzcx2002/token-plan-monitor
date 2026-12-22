@@ -1,0 +1,13 @@
+{
+  "id": "20_mimo_no_active_plan_empty_quota",
+  "op": "mimo_parse_snapshot",
+  "input": {
+    "queried_at": "2026-06-15T12:00:00Z",
+    "body": {
+      "data": {
+        "plan_code": "",
+        "quota": null
+      }
+    }
+  }
+}

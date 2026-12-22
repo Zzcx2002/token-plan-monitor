@@ -1,0 +1,18 @@
+{
+  "id": "10_codex_apply_fresh_bearer_with_auth_sentinel",
+  "op": "codex_apply",
+  "input": {
+    "auth_json_sentinel": "{\"tokens\":{\"access_token\":\"synthetic-oauth-untouched\"}}",
+    "request": {
+      "provider": "volcengine",
+      "provider_id": "volcengine",
+      "provider_name": "火山方舟",
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "model": "doubao-seed-2.0-code",
+      "wire_api": "responses",
+      "auth_style": "bearer",
+      "api_key": "ark-demo-synthetic-key",
+      "reasoning_effort": "high"
+    }
+  }
+}

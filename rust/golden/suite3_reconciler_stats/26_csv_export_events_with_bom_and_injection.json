@@ -1,0 +1,58 @@
+{
+  "op": "csv_export",
+  "input": {
+    "kind": "events",
+    "with_bom": true,
+    "events": [
+      {
+        "v": 1,
+        "id": "=ev1",
+        "t": "2026-12-22T10:00:00Z",
+        "account_id": "oai_1",
+        "provider": "openai_compatible",
+        "model": "+evil,model,\"v1\"",
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 200,
+          "cache_read_tokens": 300,
+          "cache_write_tokens": 50,
+          "reasoning_tokens": 40,
+          "requests": 1,
+          "reasoning_included_in_output": false
+        },
+        "estimated_cost": "0.123456",
+        "cache_saved_cost": "0.01",
+        "currency": "USD",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_proxy",
+        "rid": null
+      },
+      {
+        "v": 1,
+        "id": "ev2",
+        "t": "2026-12-22T10:05:00Z",
+        "account_id": "ds_1",
+        "provider": "deepseek",
+        "model": "  @SUM(A1)",
+        "usage": {
+          "input_tokens": 500,
+          "output_tokens": 100,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "reasoning_tokens": 0,
+          "requests": 1
+        },
+        "estimated_cost": null,
+        "cache_saved_cost": null,
+        "currency": "CNY",
+        "pricing_rule_id": null,
+        "status_code": 200,
+        "latency_ms": 120,
+        "source": "local_proxy",
+        "rid": null
+      }
+    ]
+  }
+}

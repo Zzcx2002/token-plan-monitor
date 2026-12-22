@@ -1,0 +1,16 @@
+{
+  "id": "02_volcengine_sigv4_json_body_extra_query",
+  "op": "sign_volcengine",
+  "input": {
+    "access_key_id": "AKLT-DEMO-SYNTHETIC-0002",
+    "secret_access_key": "synthetic-volc-secret+key/with=chars",
+    "action": "GetCodingPlanUsage",
+    "region": "cn-shanghai",
+    "now": "2026-06-15T09:12:00Z",
+    "body": "{\"Filter\":\"active/plan 100%\"}",
+    "extra_query": {
+      "ProjectName": "demo team/alpha",
+      "PageSize": "20"
+    }
+  }
+}

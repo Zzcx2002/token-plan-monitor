@@ -1,0 +1,6 @@
+{
+  "op": "parse_route",
+  "input": {
+    "raw_path": "/v1/chat/completions"
+  }
+}

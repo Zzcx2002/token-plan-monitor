@@ -1,0 +1,19 @@
+{
+  "id": "16_hermes_apply_preserve_comments_indent_strip_legacy_model_keys",
+  "op": "hermes_apply",
+  "input": {
+    "initial_yaml": "# Hermes Agent personal config\ntelemetry: false\n\n# Model settings\nmodel:\n    # Legacy base_url should be stripped\n    base_url: \"https://legacy.invalid/v1\"\n    api_key: \"old-inline-key\"\n    api_mode: \"chat_completions\"\n    provider: \"old-prov\"\n    default: \"old-model\"\n    temperature: 0.2\n\nproviders:\n    user-custom:\n        name: \"User Custom\"\n        base_url: \"https://custom.example.invalid/v1\"\n        api_mode: \"chat_completions\"\n        default_model: \"my-model\"\n        key_env: \"MY_CUSTOM_KEY\"\n    # Keep comment before managed block\n    tpm-bailian:\n        name: \"Old Bailian\"\n        base_url: \"https://old.invalid\"\n        api_mode: \"chat_completions\"\n        default_model: \"old\"\n        api_key: \"old\"\n\nagent:\n    max_steps: 20\n    reasoning_effort: \"low\"\n",
+    "env_sentinel": "EXISTING_ENV=1\n",
+    "request": {
+      "provider": "bailian",
+      "slug": "tpm-bailian",
+      "provider_name": "阿里云百炼",
+      "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen3.8-max",
+      "api_mode": "codex_responses",
+      "auth_style": "env_key",
+      "env_key": "DASHSCOPE_API_KEY",
+      "reasoning_effort": "high"
+    }
+  }
+}

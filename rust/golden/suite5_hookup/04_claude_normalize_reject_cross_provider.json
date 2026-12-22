@@ -1,0 +1,8 @@
+{
+  "id": "04_claude_normalize_reject_cross_provider",
+  "op": "claude_normalize_url",
+  "input": {
+    "raw": "https://ark.cn-beijing.volces.com/api/plan",
+    "provider": "bailian"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "op": "sse_stream",
+  "input": {
+    "fallback_model": null,
+    "aborted": true,
+    "chunks": [
+      "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-3-7-sonnet\",\"usage\":{\"input_tokens\":400,\"output_tokens\":0}}}\n\n"
+    ]
+  }
+}

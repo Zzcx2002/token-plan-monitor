@@ -1,0 +1,15 @@
+{
+  "op": "catalog_info",
+  "input": {
+    "lookup_id": "custom:my-very-long-agent-name",
+    "custom_patterns": "alpha, alpha, beta-2",
+    "prefs_raw": {
+      "catalog_version": 1,
+      "enabled_agents": [
+        "claude_code",
+        "codex",
+        "antigravity"
+      ]
+    }
+  }
+}

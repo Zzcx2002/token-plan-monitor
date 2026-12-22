@@ -314,7 +314,7 @@ fn is_safe_custom_id(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
-fn is_safe_pattern(s: &str) -> bool {
+pub(crate) fn is_safe_pattern(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= 40

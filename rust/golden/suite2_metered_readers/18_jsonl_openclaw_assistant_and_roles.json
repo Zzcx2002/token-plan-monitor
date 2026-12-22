@@ -1,0 +1,12 @@
+{
+  "op": "jsonl_openclaw",
+  "input": {
+    "file_name": "main.jsonl",
+    "fallback_ts": "2026-12-22T10:00:00Z",
+    "lines": [
+      "{\"type\": \"message\", \"message\": {\"role\": \"user\", \"usage\": {\"input\": 100, \"output\": 10}}}",
+      "{\"type\": \"message\", \"id\": \"msg_1\", \"timestamp\": \"2026-12-22T10:06:00Z\", \"message\": {\"role\": \"assistant\", \"model\": \"deepseek-chat\", \"responseId\": \"resp_ocl_1\", \"usage\": {\"input\": 2500, \"output\": 600, \"cacheRead\": 4000, \"cacheWrite\": 100}}}",
+      "{\"type\": \"message\", \"id\": \"msg_2\", \"timestamp\": \"2026-12-22T10:07:00Z\", \"message\": {\"role\": \"assistant\", \"provider\": \"glm-5\", \"usage\": {\"input\": 500, \"output\": 200}}}"
+    ]
+  }
+}

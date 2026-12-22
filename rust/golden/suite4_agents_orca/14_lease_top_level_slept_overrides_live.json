@@ -1,0 +1,12 @@
+{
+  "op": "extract_lease_meta",
+  "input": {
+    "sleptAt": 1766400000000,
+    "lease": {
+      "claimStatus": "live",
+      "ownerProcess": {
+        "pid": 777
+      }
+    }
+  }
+}

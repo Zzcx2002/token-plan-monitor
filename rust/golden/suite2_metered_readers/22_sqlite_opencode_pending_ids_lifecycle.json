@@ -1,0 +1,14 @@
+{
+  "op": "sqlite_session_poll",
+  "input": {
+    "kind": "opencode",
+    "db_name": "opencode.db",
+    "init_sql": "\n            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);\n            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INT, time_updated INT, data TEXT);\n            INSERT INTO session VALUES ('oc_s1', 'C:/work/proj');\n            INSERT INTO message VALUES ('msg_a', 'oc_s1', 1797933600000, 1797933601000,\n                '{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-6\",\"time\":{\"created\":1797933600000},\"tokens\":{\"input\":100,\"output\":10}}');\n            INSERT INTO message VALUES ('msg_b', 'oc_s1', 1797933602000, 1797933603000,\n                '{\"role\":\"assistant\",\"finish\":\"stop\",\"modelID\":\"claude-sonnet-4-6\",\"time\":{\"completed\":1797933603000},\"tokens\":{\"input\":500,\"output\":200,\"cache\":{\"read\":1000,\"write\":0}}}');\n        ",
+    "steps": [
+      {},
+      {
+        "update_sql": "\n                    UPDATE message SET data = '{\"role\":\"assistant\",\"finish\":\"stop\",\"modelID\":\"claude-sonnet-4-6\",\"time\":{\"completed\":1797933604000},\"tokens\":{\"input\":800,\"output\":350,\"cache\":{\"read\":200,\"write\":50}}}'\n                    WHERE id = 'msg_a';\n                "
+      }
+    ]
+  }
+}

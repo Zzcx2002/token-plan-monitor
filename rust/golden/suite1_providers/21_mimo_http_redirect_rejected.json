@@ -1,0 +1,10 @@
+{
+  "id": "21_mimo_http_redirect_rejected",
+  "op": "mimo_http_classify",
+  "input": {
+    "status": 302,
+    "headers": { "Location": "https://evil.example.invalid/" },
+    "body_text": "",
+    "now": "2026-06-15T12:00:00Z"
+  }
+}

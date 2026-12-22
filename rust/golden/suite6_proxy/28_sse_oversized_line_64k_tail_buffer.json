@@ -1,0 +1,15 @@
+{
+  "op": "sse_stream",
+  "input": {
+    "fallback_model": null,
+    "aborted": false,
+    "chunks": [
+      "data: {\"id\":\"huge\",\"text\":\"",
+      {
+        "repeat_byte": 614400,
+        "byte": "z"
+      },
+      "\",\"model\":\"tail-model\",\"usage\":{\"prompt_tokens\":2048,\"completion_tokens\":512}}\n"
+    ]
+  }
+}

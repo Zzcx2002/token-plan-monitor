@@ -1,0 +1,11 @@
+{
+  "id": "03_volcengine_sigv4_missing_ak",
+  "op": "sign_volcengine",
+  "input": {
+    "access_key_id": "   ",
+    "secret_access_key": "synthetic-secret",
+    "action": "GetAFPUsage",
+    "region": "cn-beijing",
+    "now": "2026-06-15T08:30:45Z"
+  }
+}

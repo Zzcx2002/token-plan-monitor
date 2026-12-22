@@ -1,0 +1,18 @@
+{
+  "id": "15_hermes_apply_fresh_create_with_env_sentinel",
+  "op": "hermes_apply",
+  "input": {
+    "env_sentinel": "USER_SECRET=never-touch-this\n",
+    "request": {
+      "provider": "xiaomi_mimo",
+      "slug": "tpm-mimo",
+      "provider_name": "小米 MiMo",
+      "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-pro",
+      "api_mode": "chat_completions",
+      "auth_style": "api_key",
+      "api_key": "tp-demo-synthetic-hermes",
+      "reasoning_effort": "medium"
+    }
+  }
+}

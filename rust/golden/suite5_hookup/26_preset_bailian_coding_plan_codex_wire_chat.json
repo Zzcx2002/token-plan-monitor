@@ -1,0 +1,17 @@
+{
+  "id": "26_preset_bailian_coding_plan_codex_wire_chat",
+  "op": "derive_preset",
+  "input": {
+    "target_id": "codex",
+    "option": {
+      "source_id": "plan:b1:coding_plan",
+      "kind": "plan",
+      "label": "套餐 · 百炼 Coding",
+      "provider": "bailian",
+      "account_id": "b1",
+      "account_label": "百炼账号",
+      "region": "cn-beijing",
+      "plan_type": "coding_plan"
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -299,6 +299,128 @@ pub fn atomic_write_json<T: serde::Serialize>(
     let mut payload = serde_json::to_string_pretty(value)?;
     payload.push('\n');
     atomic_write_bytes(path, payload.as_bytes(), fsync)
+}
+
+/// Number of rotating `.bak.<ts>` backup files retained per config target.
+pub const BACKUP_KEEP_COUNT: usize = 5;
+
+/// Upper bound (16 MiB) for reading external CLI configuration files to guard
+/// against unexpectedly huge files causing memory spikes.
+pub const MAX_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a file safely with a hard byte-size limit (`max_bytes`).
+pub fn read_file_bounded(path: &Path, max_bytes: u64) -> CoreResult<Vec<u8>> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > max_bytes {
+        return Err(CoreError::Validation(format!(
+            "file {} exceeds maximum allowed size of {} bytes",
+            path.display(),
+            max_bytes
+        )));
+    }
+    let file = File::open(path)?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(CoreError::Validation(format!(
+            "file {} exceeds maximum allowed size of {} bytes",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok(buf)
+}
+
+fn backup_sort_key(base_name: &str, candidate: &Path) -> Option<(u64, u64)> {
+    let name = candidate.file_name()?.to_str()?;
+    let prefix = format!("{base_name}.bak.");
+    let rest = name.strip_prefix(&prefix)?;
+    if let Some((ts_part, seq_part)) = rest.split_once('.') {
+        let ts = ts_part.parse::<u64>().ok()?;
+        let seq = seq_part.parse::<u64>().ok()?;
+        Some((ts, seq))
+    } else {
+        let ts = rest.parse::<u64>().ok()?;
+        Some((ts, 0))
+    }
+}
+
+fn prune_old_backups(path: &Path, keep_count: usize) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let Some(base_name) = path.file_name().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let mut owned: Vec<((u64, u64), PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        if let Some(key) = backup_sort_key(base_name, &candidate) {
+            owned.push((key, candidate));
+        }
+    }
+    owned.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, stale) in owned.into_iter().skip(keep_count) {
+        let _ = fs::remove_file(stale);
+    }
+}
+
+/// Copy `path` aside to `<name>.bak.<ts>[.<seq>]` and prune backups beyond `keep_count`.
+/// Matches Python `core/atomic_io.py::backup_file`.
+pub fn backup_file(
+    path: &Path,
+    now_secs: f64,
+    content: Option<&[u8]>,
+    keep_count: usize,
+) -> CoreResult<Option<PathBuf>> {
+    guard_safe_config_path(path)?;
+    let owned_payload: Vec<u8>;
+    let payload: &[u8] = match content {
+        Some(bytes) => bytes,
+        None => {
+            if !path.exists() {
+                return Ok(None);
+            }
+            owned_payload = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
+            &owned_payload
+        }
+    };
+    let base_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| CoreError::Validation(format!("invalid filename: {}", path.display())))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| CoreError::Validation(format!("path has no parent: {}", path.display())))?;
+    let ts = if now_secs.is_finite() && now_secs >= 0.0 {
+        now_secs.trunc() as u64
+    } else {
+        0
+    };
+    let mut target = parent.join(format!("{base_name}.bak.{ts}"));
+    if target.exists() {
+        let frac = if now_secs.is_finite() && now_secs >= 0.0 {
+            ((now_secs.fract()) * 1000.0) as u64
+        } else {
+            0
+        };
+        let mut seq = frac.max(1);
+        loop {
+            let candidate = parent.join(format!("{base_name}.bak.{ts}.{seq}"));
+            if !candidate.exists() {
+                target = candidate;
+                break;
+            }
+            seq = seq.saturating_add(1);
+        }
+    }
+    atomic_write_bytes(&target, payload, true)?;
+    prune_old_backups(path, keep_count);
+    Ok(Some(target))
 }
 
 fn absolute_lexical_path(path: &Path) -> CoreResult<PathBuf> {

@@ -1,0 +1,11 @@
+{
+  "op": "hermes_sqlite_poll",
+  "input": {
+    "init_sql": "\n            CREATE TABLE sessions (\n                id TEXT PRIMARY KEY, model TEXT, billing_provider TEXT, billing_base_url TEXT,\n                billing_mode TEXT, input_tokens INT, output_tokens INT,\n                cache_read_input_tokens INT, cache_creation_input_tokens INT,\n                reasoning_tokens INT, api_calls INT, last_activity_at REAL, cwd TEXT\n            );\n            INSERT INTO sessions VALUES (\n                'h_legacy', 'deepseek-reasoner', 'deepseek', 'https://api.deepseek.com', 'api',\n                3000, 1200, 800, 0, 400, 3, 1797933600, 'C:/work/legacy'\n            );\n        ",
+    "steps": [
+      {
+        "now_utc": "2026-12-22T12:00:00Z"
+      }
+    ]
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "id": "23_antigravity_tier1_groups_with_user_status_tier",
+  "op": "antigravity_client_query",
+  "input": {
+    "now": "2026-06-15T12:00:00Z",
+    "endpoints": [
+      { "pid": 4242, "host": "127.0.0.1", "port": 51234, "csrf_token": "demo-csrf-token", "scheme": "https" }
+    ],
+    "responses": [
+      {
+        "method_path": "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+        "status": 200,
+        "body": {
+          "quotaSummary": {
+            "groups": [
+              {
+                "displayName": "Gemini Pro",
+                "buckets": [
+                  { "bucketId": "g_5h", "window": "5h", "remainingFraction": 0.72, "resetTime": "2026-06-15T17:00:00Z" },
+                  { "bucketId": "g_weekly", "window": "weekly", "remainingFraction": 0.45, "resetTime": "2026-06-21T00:00:00Z" }
+                ]
+              },
+              {
+                "displayName": "Claude Sonnet & GPT",
+                "buckets": [
+                  { "bucketId": "3p_5h", "window": "5h", "remainingFraction": 0.20, "resetTime": "2026-06-15T15:00:00Z" },
+                  { "bucketId": "3p_weekly", "window": "weekly", "remainingFraction": 0.60, "resetTime": "2026-06-20T00:00:00Z" }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "method_path": "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+        "status": 200,
+        "body": {
+          "userStatus": {
+            "userTier": { "name": "Google AI Ultra" }
+          }
+        }
+      }
+    ]
+  }
+}
