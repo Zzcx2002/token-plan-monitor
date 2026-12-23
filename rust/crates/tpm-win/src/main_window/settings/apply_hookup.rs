@@ -161,6 +161,32 @@ where
     true
 }
 
+/// Resolve effective hookup Base URL after applying any `xiaomi_mimo` region override.
+pub(crate) fn resolve_effective_hookup_url(st: &SettingsState) -> String {
+    if !st.hookup_region_override.is_empty() && st.hookup_provider == "xiaomi_mimo" {
+        return crate::main_window::settings::page_hookup_adv::effective_hookup_base_url(
+            &st.hookup_provider,
+            &st.hookup_region_override,
+            &st.hookup_base_url,
+        );
+    }
+    st.hookup_base_url.clone()
+}
+
+/// Build the MiMo key-reuse confirmation disclosure line for the effective target origin.
+pub(crate) fn mimo_reuse_disclosure(
+    st: &SettingsState,
+    mimo_label: &str,
+    effective_url: &str,
+) -> Option<String> {
+    st.hookup_reuse_mimo_key.then(|| {
+        tpm_core::hookup::presets::mimo_reuse_confirm_line(
+            mimo_label,
+            &safe_url_origin(effective_url),
+        )
+    })
+}
+
 /// Confirm dialogs #1, #2, #4 + real comment-preserving `tpm_core::hookup::*` writers.
 pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) {
     if !st.validate_hookup_key() {
@@ -173,14 +199,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             return;
         }
     };
-    let mut st_effective_url = st.hookup_base_url.clone();
-    if !st.hookup_region_override.is_empty() && st.hookup_provider == "xiaomi_mimo" {
-        st_effective_url = crate::main_window::settings::page_hookup_adv::effective_hookup_base_url(
-            &st.hookup_provider,
-            &st.hookup_region_override,
-            &st.hookup_base_url,
-        );
-    }
+    let st_effective_url = resolve_effective_hookup_url(st);
     let home = user_home();
     let ts = now_secs();
     let caps = cli_capabilities(&st.hookup_cli);
@@ -195,12 +214,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             }
         })
         .unwrap_or_else(|| "小米 MiMo".to_string());
-    let reuse_disclosure = st.hookup_reuse_mimo_key.then(|| {
-        tpm_core::hookup::presets::mimo_reuse_confirm_line(
-            &mimo_label,
-            &safe_url_origin(&st.hookup_base_url),
-        )
-    });
+    let reuse_disclosure = mimo_reuse_disclosure(st, &mimo_label, &st_effective_url);
     let reuse_cleared_suffix = "（出于安全，已自动关闭监控 Key 复用）";
 
     match st.hookup_cli.as_str() {

@@ -17,7 +17,7 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_badge_pill, draw_edit_field, draw_feedback_banner, BadgeTone,
+    badge_pill_width, draw_badge_pill, draw_edit_field, draw_feedback_banner, BadgeTone,
 };
 use crate::main_window::settings::{
     SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
@@ -66,10 +66,7 @@ pub fn render_hookup_page(
         .iter()
         .position(|(id, _)| *id == st.hookup_cli)
         .unwrap_or(0);
-    let badge_w =
-        (crate::main_window::controls::estimate_text_width_dp(&st.hookup_status_badge, 10.5)
-            + 20.0)
-            .clamp(68.0, 180.0);
+    let badge_w = badge_pill_width(&st.hookup_status_badge);
     crate::main_window::settings::page_hookup_adv::draw_cli_segmented_bar_with_icons(
         pm,
         texts,
