@@ -95,9 +95,14 @@ function Stop-ProcessAtExactPath([string]$ExePath, [string]$EnvDataDir = "", [st
     if ($targets.Count -eq 0) {
         return
     }
+    # Single shared deadline across helper signaling and exit polling (no stacked waits).
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($GraceMs)
     # 1. Signal Rust Quit Event gracefully first (handles tray-hidden MainWindowHandle == 0).
     if ($QuitHelperExe) {
-        Invoke-QuitRunningHelper -HelperExe $QuitHelperExe -EnvDataDir $EnvDataDir -TimeoutMs 1000
+        $helperBudgetMs = [int][Math]::Max(0, [Math]::Min(1000, ($deadline - [DateTime]::UtcNow).TotalMilliseconds))
+        if ($helperBudgetMs -gt 0) {
+            Invoke-QuitRunningHelper -HelperExe $QuitHelperExe -EnvDataDir $EnvDataDir -TimeoutMs $helperBudgetMs
+        }
     }
     # 2. Also ask any visible window to close cleanly (covers Python v0.4.0).
     foreach ($p in $targets) {
@@ -110,8 +115,7 @@ function Stop-ProcessAtExactPath([string]$ExePath, [string]$EnvDataDir = "", [st
             # Already exited.
         }
     }
-    # 3. Wait up to GraceMs (2.5-3.0s) for clean shutdown before falling back to Force kill.
-    $deadline = [DateTime]::UtcNow.AddMilliseconds($GraceMs)
+    # 3. Wait until shared deadline (<= GraceMs total) before falling back to Force kill.
     while ([DateTime]::UtcNow -lt $deadline) {
         $alive = $false
         foreach ($p in $targets) {
@@ -169,9 +173,12 @@ function Start-DetachedProcess([string]$ExePath, [string]$WorkDir, [string]$EnvD
         $wmiProc = [wmiclass]"\\.\root\cimv2:Win32_Process"
         $res = $wmiProc.Create($cmdLine, $WorkDir, $startup)
         if ($null -ne $res -and [uint32]$res.ReturnValue -eq 0 -and [int]$res.ProcessId -gt 0) {
-            $proc = Get-Process -Id ([int]$res.ProcessId) -ErrorAction Stop
+            $wmiPid = [int]$res.ProcessId
+            # Launch is committed once WMI returns 0 + valid PID; never fall back and double-launch.
+            $proc = Get-Process -Id $wmiPid -ErrorAction SilentlyContinue
             return [pscustomobject]@{
                 Process      = $proc
+                ProcessId    = $wmiPid
                 LaunchMethod = "wmi"
             }
         }
@@ -189,6 +196,7 @@ function Start-DetachedProcess([string]$ExePath, [string]$WorkDir, [string]$EnvD
         $proc = Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir -PassThru
         return [pscustomobject]@{
             Process      = $proc
+            ProcessId    = $proc.Id
             LaunchMethod = "start-process"
         }
     }
@@ -550,7 +558,10 @@ if (-not $NoLaunch) {
         $launch = Start-DetachedProcess -ExePath $activeExe -WorkDir $activeDir -EnvDataDir $DataDir
         $proc = $launch.Process
         $launchMethod = $launch.LaunchMethod
-        $launchedPid = $proc.Id
+        $launchedPid = $launch.ProcessId
+        if ($null -eq $proc) {
+            throw "Rust process (PID $launchedPid) exited immediately after $launchMethod launch"
+        }
 
         $startUtc = [DateTime]::UtcNow
         $settleUntil = $startUtc.AddSeconds(3.0)

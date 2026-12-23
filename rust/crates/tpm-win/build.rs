@@ -116,12 +116,11 @@ fn main() {
 }
 
 fn parse_semver_triplet(ver: &str) -> (u32, u32, u32) {
-    let mut parts = ver
-        .split(['.', '-', '+'])
-        .filter_map(|p| p.parse::<u32>().ok());
+    let core = ver.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     (
         parts.next().unwrap_or(0),
-        parts.next().unwrap_or(4),
+        parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
     )
 }
@@ -150,18 +149,12 @@ fn find_rc_exe() -> Option<PathBuf> {
         _ => "x64",
     };
 
-    if let Ok(entries) = fs::read_dir(&kits_root) {
-        let mut versions: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path().join(arch).join("rc.exe"))
-            .filter(|p| p.is_file())
-            .collect();
-        versions.sort();
-        if let Some(found) = versions.pop() {
-            return Some(found);
-        }
-    }
-
-    let fallback = kits_root.join("10.0.26100.0").join(arch).join("rc.exe");
-    fallback.is_file().then_some(fallback)
+    let entries = fs::read_dir(&kits_root).ok()?;
+    let mut versions: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join(arch).join("rc.exe"))
+        .filter(|p| p.is_file())
+        .collect();
+    versions.sort();
+    versions.pop()
 }

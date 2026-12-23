@@ -166,12 +166,32 @@ pub fn is_launch_at_startup_enabled() -> bool {
     enabled
 }
 
+struct RegKeyGuard<'a>(&'a StartupAdvapi, isize);
+
+impl Drop for RegKeyGuard<'_> {
+    fn drop(&mut self) {
+        if self.1 != 0 {
+            // SAFETY: Closes handle opened by `RegCreateKeyExW` or `RegOpenKeyExW` once.
+            unsafe {
+                let _ = (self.0.reg_close_key)(self.1);
+            }
+            self.1 = 0;
+        }
+    }
+}
+
 pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
+    let exe_quoted = if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        Some(format!("\"{}\"", exe.display()))
+    } else {
+        None
+    };
     let a = advapi().ok_or_else(|| "advapi32.dll unavailable".to_string())?;
     let sub = to_wide_nul(RUN_SUBKEY);
     let name = to_wide_nul(VALUE_NAME);
     let mut hkey: isize = 0;
-    let result = if enabled {
+    if let Some(quoted) = exe_quoted {
         // SAFETY: Creates or opens HKCU Run key with `KEY_SET_VALUE` so missing key succeeds.
         let rc = unsafe {
             (a.reg_create_key_ex_w)(
@@ -189,8 +209,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
         if rc != 0 {
             return Err(format!("RegCreateKeyExW failed: {rc}"));
         }
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let quoted = format!("\"{}\"", exe.display());
+        let _guard = RegKeyGuard(a, hkey);
         let val_w = to_wide_nul(&quoted);
         let bytes = (val_w.len() * 2) as u32;
         // SAFETY: `val_w` is NUL-terminated UTF-16 `REG_SZ`.
@@ -220,6 +239,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
         if rc != 0 {
             return Err(format!("RegOpenKeyExW failed: {rc}"));
         }
+        let _guard = RegKeyGuard(a, hkey);
         // SAFETY: Deletes only our own `TokenPlanMonitor` value.
         let st = unsafe { (a.reg_delete_value_w)(hkey, name.as_ptr()) };
         if st == 0 || st == ERROR_FILE_NOT_FOUND {
@@ -227,12 +247,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
         } else {
             Err(format!("RegDeleteValueW failed: {st}"))
         }
-    };
-    // SAFETY: Closes handle opened by `RegCreateKeyExW` or `RegOpenKeyExW`.
-    unsafe {
-        let _ = (a.reg_close_key)(hkey);
     }
-    result
 }
 
 #[cfg(test)]

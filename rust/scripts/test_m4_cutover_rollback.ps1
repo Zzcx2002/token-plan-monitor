@@ -280,6 +280,45 @@ public static class StubProgram {
         }
     }
 
+    # 4c. H-1 regression check: exe lacking VERSIONINFO >= 0.4.0.0 must NOT be invoked with --quit-running.
+    $oldRoot = Join-Path $sandboxRoot "old_exe\dist"
+    $oldActiveDir = Join-Path $oldRoot "TokenPlanMonitor"
+    $oldActiveExe = Join-Path $oldActiveDir "TokenPlanMonitor.exe"
+    $oldPyDir = Join-Path $oldRoot "TokenPlanMonitor-py-0.4.0"
+    $oldDataDir = Join-Path $sandboxRoot "old_exe\data"
+    $quitMarker = Join-Path $sandboxRoot "old_exe\quit_helper_invoked.marker"
+    New-Item -ItemType Directory -Path $oldActiveDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $oldPyDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $oldDataDir -Force | Out-Null
+    $escapedMarker = $quitMarker.Replace('\', '\\')
+    Add-Type -OutputAssembly $oldActiveExe -OutputType WindowsApplication -TypeDefinition @"
+using System;
+using System.IO;
+using System.Threading;
+public static class OldStubProgram {
+    public static void Main(string[] args) {
+        if (args.Length >= 1 && args[0] == "--quit-running") {
+            File.WriteAllText("$escapedMarker", "invoked");
+            return;
+        }
+        Thread.Sleep(60000);
+    }
+}
+"@
+    $oldProc = Start-Process -FilePath $oldActiveExe -WorkingDirectory $oldActiveDir -PassThru
+    Start-Sleep -Milliseconds 150
+    $oldRbOut = (& $rollbackScript -InstallRoot $oldRoot -DataDir $oldDataDir -NoLaunch | Out-String)
+    $oldRbJson = $oldRbOut.Trim() | ConvertFrom-Json
+    $oldExeSkipQuitOk = $oldRbJson.ok -and $oldRbJson.under_5s -and (-not (Test-Path -LiteralPath $quitMarker))
+    if (-not $oldExeSkipQuitOk) {
+        throw "H-1 regression failed: ok=$($oldRbJson.ok) under_5s=$($oldRbJson.under_5s) markerExists=$(Test-Path -LiteralPath $quitMarker)"
+    }
+    $oldProc.Refresh()
+    if (-not $oldProc.HasExited) {
+        Stop-Process -Id $oldProc.Id -Force -ErrorAction SilentlyContinue
+        throw "H-1 regression failed: old stub process still alive after rollback"
+    }
+
     # 5. Adversarial portable data/ double-cycle + stale TokenPlanMonitor-py-0.4.0\data + stage guard.
     $pRoot = Join-Path $sandboxRoot "portable\dist"
     $pActiveDir = Join-Path $pRoot "TokenPlanMonitor"
@@ -483,6 +522,7 @@ public static class StubProgram {
         rollback_launch_method   = $rbJson.launch_method
         graceful_quit_ok         = $gracefulQuitOk
         graceful_quit_ms         = $gracefulQuitMs
+        old_exe_skip_quit_ok     = $oldExeSkipQuitOk
         migrated_events          = $cutJson.migrated_events
         dual_write_compat        = $cutJson.dual_write_compat
         jsonl_intact             = $true
@@ -507,6 +547,7 @@ finally {
         [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process")
     }
     Stop-SandboxExact -ExePath $activeExe
+    Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "old_exe\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
     Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "portable\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
     Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "race\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
     Stop-SandboxExact -ExePath (Join-Path $sandboxRoot "case1\dist\TokenPlanMonitor\TokenPlanMonitor.exe")
