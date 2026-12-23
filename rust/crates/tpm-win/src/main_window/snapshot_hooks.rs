@@ -130,7 +130,7 @@ pub(crate) fn render_main_window_snapshot(
     };
 
     let clip_top = if params.tab == MainTab::Settings {
-        body_y + 40.0
+        body_y + body_clip::SETTINGS_SUBTAB_BAR_H_DP
     } else {
         body_y
     };

@@ -77,8 +77,20 @@ fn single_edit_scroll_hide_returns_focus_to_parent() -> Result<(), String> {
 
     // Hide ONLY this single EDIT (simulating scroll out of viewport) — focus must return to parent.
     spec.visible = false;
-    host.sync_fields(win.hwnd(), &[spec], 1.0);
+    host.sync_fields(win.hwnd(), std::slice::from_ref(&spec), 1.0);
     assert_eq!(get_focus_hwnd(), win.hwnd());
+
+    // Re-show and focus child EDIT, then call hide_all() — focus must return to parent BEFORE hide.
+    spec.visible = true;
+    host.sync_fields(win.hwnd(), &[spec], 1.0);
+    assert!(host.focus_field(101));
+    assert_eq!(get_focus_hwnd(), edit_hwnd);
+    host.hide_all();
+    assert_eq!(
+        get_focus_hwnd(),
+        win.hwnd(),
+        "hide_all must restore focus to parent"
+    );
     host.destroy_all();
     Ok(())
 }

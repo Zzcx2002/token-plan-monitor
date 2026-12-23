@@ -61,6 +61,19 @@ pub fn enable_per_monitor_v2_dpi() {
     }
 }
 
+/// Rate-limit log unexpected DWM HRESULTs while ignoring `S_OK` and `E_INVALIDARG` (Win10).
+fn log_dwm_hr(key: &'static str, op: &str, hr: i32) {
+    const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
+    if hr != 0 && hr != E_INVALIDARG {
+        crate::logging::log_warn_rate_limited(
+            "dwm",
+            key,
+            std::time::Duration::from_secs(30),
+            &format!("{op} failed: hr=0x{hr:08X}"),
+        );
+    }
+}
+
 /// Apply Track 2 DWM window chrome for opaque windows (never sets `SetWindowRgn` or `WS_EX_LAYERED`).
 pub fn apply_window_chrome(
     hwnd: Hwnd,
@@ -103,29 +116,39 @@ pub fn apply_window_chrome(
             } else {
                 DWMWCP_ROUND
             };
-            let _ = (dwm.set_window_attribute)(
+            let hr_corner = (dwm.set_window_attribute)(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 (&corner as *const u32).cast::<c_void>(),
                 std::mem::size_of::<u32>() as u32,
             );
+            log_dwm_hr(
+                "corner_pref",
+                "DwmSetWindowAttribute(DWMWCP_ROUND)",
+                hr_corner,
+            );
             let border = rgb_to_colorref(border_rgb);
-            let _ = (dwm.set_window_attribute)(
+            let hr_border = (dwm.set_window_attribute)(
                 hwnd,
                 DWMWA_BORDER_COLOR,
                 (&border as *const u32).cast::<c_void>(),
                 std::mem::size_of::<u32>() as u32,
             );
+            log_dwm_hr(
+                "border_color",
+                "DwmSetWindowAttribute(DWMWA_BORDER_COLOR)",
+                hr_border,
+            );
             let _ = set_caption_color(hwnd, surface_rgb);
         }
-        let _ = (dwm.extend_frame_into_client_area)(hwnd, &margins);
+        let hr_ext = (dwm.extend_frame_into_client_area)(hwnd, &margins);
+        log_dwm_hr("extend_frame", "DwmExtendFrameIntoClientArea", hr_ext);
     }
 }
 
 /// Set write-only `DWMWA_CAPTION_COLOR (35)` on Win11 (`0x00BBGGRR`).
 /// Gracefully ignores `E_INVALIDARG (0x80070057)` on older builds; logs any other error.
 pub fn set_caption_color(hwnd: Hwnd, surface_rgb: (u8, u8, u8)) -> i32 {
-    const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
     if !is_windows_11() {
         return 0;
     }
@@ -142,16 +165,11 @@ pub fn set_caption_color(hwnd: Hwnd, surface_rgb: (u8, u8, u8)) -> i32 {
             std::mem::size_of::<u32>() as u32,
         )
     };
-    if hr != 0 && hr != E_INVALIDARG {
-        crate::logging::log_warn_rate_limited(
-            "dwm",
-            "caption_color",
-            std::time::Duration::from_secs(30),
-            &format!(
-                "DwmSetWindowAttribute(DWMWA_CAPTION_COLOR=0x{color:08X}) failed: hr=0x{hr:08X}"
-            ),
-        );
-    }
+    log_dwm_hr(
+        "caption_color",
+        "DwmSetWindowAttribute(DWMWA_CAPTION_COLOR)",
+        hr,
+    );
     hr
 }
 

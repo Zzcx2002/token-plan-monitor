@@ -331,7 +331,8 @@ impl EditHost {
     }
 
     /// Hide all existing child `EDIT` controls immediately (used on tab/subtab switch).
-    /// Restores keyboard focus to the parent HWND when hiding the focused child `EDIT`.
+    /// Returns keyboard focus to the parent HWND BEFORE hiding any focused child `EDIT`
+    /// (matching `sync_fields` so focus never dangles).
     pub fn hide_all(&mut self) {
         let Some(u) = user32() else {
             return;
@@ -340,14 +341,19 @@ impl EditHost {
             // SAFETY: `GetFocus` takes no parameters on the UI thread.
             .map(|eu| unsafe { (eu.get_focus)() })
             .unwrap_or(ptr::null_mut());
-        let mut restore_parent: Hwnd = ptr::null_mut();
-        for ctrl in self.controls.values_mut() {
-            if !focused.is_null() && ctrl.hwnd == focused && restore_parent.is_null() {
-                if let Some(ui) = super::dynload_ui::user32_ui() {
-                    // SAFETY: Queries parent HWND of focused child `EDIT`.
-                    restore_parent = unsafe { (ui.get_parent)(ctrl.hwnd) };
+        if !focused.is_null() && self.controls.values().any(|c| c.hwnd == focused) {
+            if let (Some(ui), Some(eu)) = (super::dynload_ui::user32_ui(), edit_user32()) {
+                // SAFETY: Queries parent of focused child `EDIT` and returns focus before hiding.
+                let parent = unsafe { (ui.get_parent)(focused) };
+                if !parent.is_null() {
+                    // SAFETY: Valid parent HWND owned by UI thread.
+                    unsafe {
+                        let _ = (eu.set_focus)(parent);
+                    }
                 }
             }
+        }
+        for ctrl in self.controls.values_mut() {
             if ctrl.last_visible {
                 ctrl.last_visible = false;
                 self.stats.hide_ops_total += 1;
@@ -364,14 +370,6 @@ impl EditHost {
                     1,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
                 );
-            }
-        }
-        if !restore_parent.is_null() {
-            if let Some(eu) = edit_user32() {
-                // SAFETY: Returns keyboard focus to parent HWND after hiding focused child.
-                unsafe {
-                    let _ = (eu.set_focus)(restore_parent);
-                }
             }
         }
         self.tab_order.clear();
