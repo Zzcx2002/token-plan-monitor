@@ -41,13 +41,19 @@ pub mod metrics;
 #[cfg(windows)]
 pub mod startup;
 #[cfg(windows)]
-mod tray_extra;
+pub(crate) mod tray_extra;
 #[cfg(windows)]
 pub mod tray_sys;
 #[cfg(windows)]
 pub mod window;
 #[cfg(windows)]
+mod window_class;
+#[cfg(windows)]
 mod window_proc;
+#[cfg(windows)]
+pub(crate) mod window_proc_nc;
+#[cfg(windows)]
+pub(crate) mod window_proc_paint;
 
 #[cfg(windows)]
 pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {

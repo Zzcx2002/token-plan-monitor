@@ -11,6 +11,7 @@ mod history_metered;
 mod history_table;
 mod overview_agents;
 mod overview_metered;
+mod render_sync;
 pub mod settings;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
@@ -28,18 +29,15 @@ use std::time::Instant;
 use tpm_core::presentation::{chrome_button_size, resolve_palette};
 
 use crate::main_window::actions::apply_hit_action;
-use crate::main_window::chrome::draw_titlebar_and_nav;
-use crate::main_window::controls::{
-    draw_fluent_scrollbar, draw_hover_tooltip, HitAction, HitRegion, TextBufItem,
-};
-use crate::main_window::settings::{render_settings_tab, SettingsState};
-use crate::main_window::tab_history::{render_history_tab, HistoryTabState};
-use crate::main_window::tab_overview::{render_overview_tab, OverviewTabState};
-use crate::main_window::tab_tokens::{render_tokens_tab, TokensTabState};
+use crate::main_window::controls::{HitAction, HitRegion, TextBufItem};
+use crate::main_window::settings::SettingsState;
+use crate::main_window::tab_history::HistoryTabState;
+use crate::main_window::tab_overview::OverviewTabState;
+use crate::main_window::tab_tokens::TokensTabState;
 use crate::render::canvas::ControlState;
 use crate::state::ViewState;
 use crate::state_m3::{MainTab, MAIN_INITIAL_HEIGHT_DP, MAIN_INITIAL_WIDTH_DP};
-use crate::surfaces::{fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking};
+use crate::surfaces::{hex_rgb, SharedRenderer, SurfaceBacking};
 use crate::win32_sys::edit_host::{EditFieldSpec, EditHost};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
@@ -171,6 +169,11 @@ impl MainWindowSurface {
     #[cfg(feature = "bench-harness")]
     pub const fn backing_allocated(&self) -> bool {
         self.backing.is_allocated()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn top_bottom_row_alpha_stats(&self) -> Option<crate::surfaces::RowAlphaStats> {
+        self.backing.top_bottom_row_alpha_stats()
     }
 
     pub const fn size_dp(&self) -> (f64, f64) {
@@ -341,7 +344,6 @@ impl MainWindowSurface {
         body_clip::handle_mouse_leave(self, state, renderer);
     }
 
-    /// Single-shot timer callback reverting `"✓ 已复制"` back to `"复制摘要"` after 1500ms.
     pub fn on_copy_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
         self.win.kill_timer(MAIN_COPY_TIMER_ID);
         self.tokens.copied_until = None;
@@ -380,209 +382,21 @@ impl MainWindowSurface {
         self.render_inner(state, renderer, true)
     }
 
-    fn render_inner(
-        &mut self,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-        allow_refocus: bool,
-    ) -> Result<(), String> {
-        let scale = self.win.dpi_scale().max(0.5) as f32;
-        let is_dark = state.effective_is_dark();
-        let palette = resolve_palette(is_dark);
-        let w_dp = self.width_dp.max(240.0) as f32;
-        let h_dp = self.height_dp.max(200.0) as f32;
-        let w_px = (w_dp * scale).round().max(1.0) as u32;
-        let h_px = (h_dp * scale).round().max(1.0) as u32;
-
-        if self.last_chrome_dark != Some(is_dark) {
-            self.win.set_surface_rgb(hex_rgb(palette.surface));
-            self.win
-                .set_edit_colors(hex_rgb(palette.field), hex_rgb(palette.text));
-            self.edit_host.invalidate_all();
-            self.win
-                .update_chrome(is_dark, hex_rgb(palette.border), false);
-            self.last_chrome_dark = Some(is_dark);
-        }
-
-        let (dib, pm) = self.backing.ensure(w_px, h_px)?;
-        fill_active_rect(pm, w_px, h_px, hex_rgb(palette.surface));
-
-        self.hits.clear();
-        self.texts.clear();
-        self.edits_buf.clear();
-        let now = Instant::now();
-        let mut pmut = pm.as_mut();
-
-        let cm = chrome_button_size(self.width_dp);
-        let body_y = cm.height_dp as f32 + 48.0;
-        let content_w = (w_dp - 36.0).max(180.0);
-        let viewport_bottom = (h_dp - 8.0).max(body_y + 40.0);
-
-        // Render active tab body FIRST so chrome + surface mask strictly clip scrolled pixels.
-        self.content_h = match self.active_tab {
-            MainTab::Overview => render_overview_tab(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                state,
-                &self.overview,
-                renderer.icons,
-                16.0,
-                body_y,
-                content_w,
-                viewport_bottom,
-                self.scroll_y,
-                scale,
-                palette,
-            ),
-            MainTab::Tokens => render_tokens_tab(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                state,
-                &self.tokens,
-                renderer.icons,
-                16.0,
-                body_y,
-                content_w,
-                self.scroll_y,
-                scale,
-                palette,
-                now,
-            ),
-            MainTab::History => render_history_tab(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                state,
-                &mut self.history,
-                16.0,
-                body_y,
-                content_w,
-                self.scroll_y,
-                scale,
-                palette,
-            ),
-            MainTab::Settings => render_settings_tab(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                &mut self.edits_buf,
-                state,
-                &self.settings,
-                Some(renderer.icons),
-                16.0,
-                body_y,
-                content_w,
-                self.scroll_y,
-                (viewport_bottom - body_y).max(40.0),
-                scale,
-                palette,
-            ),
-        };
-        if self.active_tab == MainTab::Settings {
-            body_clip::draw_focused_edit_outline(
-                &mut pmut,
-                &self.edits_buf,
-                self.edit_host.focused_field_id(),
-                scale,
-                palette,
-            );
-        }
-        body_clip::finalize_body_clip(
-            &mut pmut,
-            &mut self.texts,
-            &mut self.hits,
-            self.active_tab == MainTab::Settings,
-            self.settings.active_subtab,
-            w_dp,
-            h_dp,
-            body_y,
-            content_w,
-            viewport_bottom,
-            scale,
-            palette,
-        );
-
-        let _ = draw_titlebar_and_nav(
-            &mut pmut,
-            &mut self.texts,
-            &mut self.hits,
-            self.width_dp,
-            w_dp,
-            scale,
-            palette,
-            is_dark,
-            self.active_tab,
-            self.min_state,
-            self.max_state,
-            self.close_state,
-            self.theme_state,
-            self.focused_chrome.as_ref(),
-            self.win.is_maximized(),
-        );
-
-        let vh = (h_dp - body_y - 8.0).max(40.0);
-        draw_fluent_scrollbar(
-            &mut pmut,
-            &mut self.hits,
-            w_dp - 10.0,
-            body_y,
-            vh,
-            self.content_h,
-            self.scroll_y,
-            scale,
-            self.hover_pos.is_some_and(|(hx, _)| hx >= w_dp - 18.0),
-            self.scroll_dragging,
-            palette,
-        );
-
-        if let Some((hx, hy)) = self.hover_pos {
-            if let Some(lines) = self
-                .hits
-                .iter()
-                .rev()
-                .find(|r| r.contains(hx, hy) && r.tooltip.is_some())
-                .and_then(|r| r.tooltip.as_deref())
-            {
-                draw_hover_tooltip(
-                    &mut pmut,
-                    &mut self.texts,
-                    lines,
-                    hx,
-                    hy,
-                    w_dp,
-                    h_dp,
-                    scale,
-                    palette,
-                );
-            }
-        }
-
-        chrome::draw_export_toast_opt(
-            &mut pmut,
-            &mut self.texts,
-            self.export_feedback.as_ref(),
-            now,
-            w_dp,
-            h_dp,
-            scale,
-            palette,
-        );
-        let pm_w = pm.width();
-        dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
-        chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);
-        let res = self.backing.present_opaque(&self.win);
-        if self.active_tab == MainTab::Settings && self.visible {
-            if let Some(fid) = self.sync_settings_edits_and_shake(body_y, scale) {
-                if allow_refocus {
-                    self.render_inner(state, renderer, false)?;
-                    let _ = self.edit_host.focus_field(fid);
-                }
-            }
-        }
-        res
+    #[cfg(test)]
+    pub(crate) fn visible_edit_rects(&self) -> Vec<(u16, (i32, i32, i32, i32))> {
+        self.edit_host.visible_edit_rects()
     }
+
+    #[cfg(test)]
+    pub(crate) fn password_edit_frame_covers_eye_toggle(&self) -> bool {
+        let scale = self.win.dpi_scale().max(0.5) as f32;
+        self.edits_buf
+            .iter()
+            .filter(|s| s.password && s.visible)
+            .all(|s| s.frame_w_px as f32 > s.w_px as f32 + 16.0 * scale + 10.0)
+            && self.edits_buf.iter().any(|s| s.password && s.visible)
+    }
+
     pub fn take_hotkey_refresh(&mut self) -> bool {
         std::mem::take(&mut self.pending_hotkey_refresh)
     }
@@ -597,3 +411,51 @@ impl MainWindowSurface {
     }
 }
 pub use crate::main_window::body_clip::compute_tab_width_dp;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn width_lock_preserves_manual_width_across_tab_switches() {
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
+            720.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
+            520.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
+            600.0
+        );
+        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
+    }
+
+    #[test]
+    fn hover_move_sets_crosshair_and_leave_clears_it() -> Result<(), String> {
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (r, st) = (
+            SharedRenderer::new(),
+            crate::state::fixture_m3_view_state(true),
+        );
+        let mut mw = MainWindowSurface::new(40, 40, None, true)?;
+        mw.open_tab(MainTab::History, None, &st, &r)?;
+        let (tx, ty) = mw
+            .hits
+            .iter()
+            .find(|h| h.tooltip.is_some())
+            .map(|h| (h.x + h.w * 0.5, h.y + h.h * 0.5))
+            .ok_or("missing tooltip")?;
+        let s = mw.win.dpi_scale() as f32;
+        mw.on_mouse_move((tx * s) as i32, (ty * s) as i32, &st, &r);
+        assert!(mw.history.hover_x_dp.is_some());
+        mw.on_mouse_leave(&st, &r);
+        assert!(mw.history.hover_x_dp.is_none() && mw.hover_pos.is_none());
+        mw.hide();
+        Ok(())
+    }
+}

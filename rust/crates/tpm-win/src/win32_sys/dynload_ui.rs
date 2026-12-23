@@ -6,8 +6,8 @@ use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
 
 use super::dynload::{
-    Bool, GetProcAddress, Guid, Handle, Hbitmap, Hicon, Hmodule, Hwnd, LoadLibraryW, Lparam, Point,
-    Rect, Wparam,
+    Bool, GetProcAddress, Guid, Handle, Hbitmap, Hicon, Hmodule, Hwnd, LoadLibraryW, Lparam,
+    Lresult, Point, Rect, Wparam,
 };
 use super::to_wide_nul;
 
@@ -175,8 +175,10 @@ pub fn advapi32() -> Option<&'static Advapi32> {
         .as_ref()
 }
 
+#[allow(dead_code)]
 pub struct Gdi32Ui {
     pub create_bitmap: unsafe extern "system" fn(i32, i32, u32, u32, *const c_void) -> Hbitmap,
+    pub get_object_w: unsafe extern "system" fn(Handle, i32, *mut c_void) -> i32,
 }
 
 static GDI32_UI: OnceLock<Option<Gdi32Ui>> = OnceLock::new();
@@ -189,6 +191,7 @@ pub fn gdi32_ui() -> Option<&'static Gdi32Ui> {
             unsafe {
                 Some(Gdi32Ui {
                     create_bitmap: load_sym(m, b"CreateBitmap\0")?,
+                    get_object_w: load_sym(m, b"GetObjectW\0")?,
                 })
             }
         })
@@ -211,6 +214,7 @@ pub struct User32Ui {
     pub set_foreground_window: unsafe extern "system" fn(Hwnd) -> Bool,
     pub track_mouse_event: unsafe extern "system" fn(*mut TrackMouseEventInfo) -> Bool,
     pub create_icon_indirect: unsafe extern "system" fn(*const IconInfo) -> Hicon,
+    pub get_icon_info: unsafe extern "system" fn(Hicon, *mut IconInfo) -> Bool,
     pub destroy_icon: unsafe extern "system" fn(Hicon) -> Bool,
     pub get_async_key_state: unsafe extern "system" fn(i32) -> i16,
     pub set_capture: unsafe extern "system" fn(Hwnd) -> Hwnd,
@@ -221,8 +225,18 @@ pub struct User32Ui {
     pub get_parent: unsafe extern "system" fn(Hwnd) -> Hwnd,
     pub post_quit_message: unsafe extern "system" fn(i32),
     pub get_system_metrics: unsafe extern "system" fn(i32) -> i32,
+    pub get_system_metrics_for_dpi: Option<unsafe extern "system" fn(i32, u32) -> i32>,
+    pub client_to_screen: unsafe extern "system" fn(Hwnd, *mut Point) -> Bool,
     pub load_cursor_w: unsafe extern "system" fn(*mut c_void, *const u16) -> *mut c_void,
     pub set_cursor: unsafe extern "system" fn(*mut c_void) -> *mut c_void,
+    pub get_cursor: unsafe extern "system" fn() -> *mut c_void,
+    pub redraw_window: unsafe extern "system" fn(Hwnd, *const Rect, Handle, u32) -> Bool,
+    pub get_update_rect: unsafe extern "system" fn(Hwnd, *mut Rect, Bool) -> Bool,
+    pub invalidate_rect: unsafe extern "system" fn(Hwnd, *const Rect, Bool) -> Bool,
+    pub validate_rect: unsafe extern "system" fn(Hwnd, *const Rect) -> Bool,
+    pub load_image_w: unsafe extern "system" fn(Handle, *const u16, u32, i32, i32, u32) -> Handle,
+    pub load_icon_w: unsafe extern "system" fn(Handle, *const u16) -> Hicon,
+    pub send_message_w: unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult,
 }
 
 static USER32_UI: OnceLock<Option<User32Ui>> = OnceLock::new();
@@ -249,6 +263,7 @@ pub fn user32_ui() -> Option<&'static User32Ui> {
                     set_foreground_window: load_sym(m, b"SetForegroundWindow\0")?,
                     track_mouse_event: load_sym(m, b"TrackMouseEvent\0")?,
                     create_icon_indirect: load_sym(m, b"CreateIconIndirect\0")?,
+                    get_icon_info: load_sym(m, b"GetIconInfo\0")?,
                     destroy_icon: load_sym(m, b"DestroyIcon\0")?,
                     get_async_key_state: load_sym(m, b"GetAsyncKeyState\0")?,
                     set_capture: load_sym(m, b"SetCapture\0")?,
@@ -259,8 +274,18 @@ pub fn user32_ui() -> Option<&'static User32Ui> {
                     get_parent: load_sym(m, b"GetParent\0")?,
                     post_quit_message: load_sym(m, b"PostQuitMessage\0")?,
                     get_system_metrics: load_sym(m, b"GetSystemMetrics\0")?,
+                    get_system_metrics_for_dpi: load_sym(m, b"GetSystemMetricsForDpi\0"),
+                    client_to_screen: load_sym(m, b"ClientToScreen\0")?,
                     load_cursor_w: load_sym(m, b"LoadCursorW\0")?,
                     set_cursor: load_sym(m, b"SetCursor\0")?,
+                    get_cursor: load_sym(m, b"GetCursor\0")?,
+                    redraw_window: load_sym(m, b"RedrawWindow\0")?,
+                    get_update_rect: load_sym(m, b"GetUpdateRect\0")?,
+                    invalidate_rect: load_sym(m, b"InvalidateRect\0")?,
+                    validate_rect: load_sym(m, b"ValidateRect\0")?,
+                    load_image_w: load_sym(m, b"LoadImageW\0")?,
+                    load_icon_w: load_sym(m, b"LoadIconW\0")?,
+                    send_message_w: load_sym(m, b"SendMessageW\0")?,
                 })
             }
         })

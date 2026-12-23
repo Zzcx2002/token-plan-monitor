@@ -228,7 +228,7 @@ try {
         $SmokeExe = Join-Path $SmokeDir "tpm-win.exe"
         Copy-Item -LiteralPath $ResolvedExe -Destination $SmokeExe -Force
         $env:TOKEN_PLAN_MONITOR_DATA_DIR = $SmokeDir
-        $SmokeProc = Start-Process -FilePath $SmokeExe -PassThru -WindowStyle Hidden
+        $SmokeProc = Start-Process -FilePath $SmokeExe -ArgumentList "--no-tray" -PassThru -WindowStyle Hidden
         try {
             $LogDir = Join-Path $SmokeDir "logs"
             $AppLog = Join-Path $LogDir "app.log"
@@ -244,6 +244,46 @@ try {
                 $Results.log_smoke = "missing_app_log"
                 Add-Failure "Isolated log smoke did not create logs/app.log"
             } else {
+                Start-Sleep -Milliseconds 400
+                $LogText = Get-Content -LiteralPath $AppLog -Raw -ErrorAction SilentlyContinue
+                $ConsoleWin = Get-Process -Id $SmokeProc.Id -ErrorAction SilentlyContinue
+                if ($ConsoleWin -and $ConsoleWin.MainWindowHandle -ne 0) {
+                    $MainClass = ""
+                    if (-not ("TpmWin32Probe" -as [type])) {
+                        Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class TpmWin32Probe {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+}
+"@
+                    }
+                    $Sb = New-Object System.Text.StringBuilder 128
+                    [void][TpmWin32Probe]::GetClassName($ConsoleWin.MainWindowHandle, $Sb, 128)
+                    $MainClass = $Sb.ToString()
+                    if ($MainClass -eq "ConsoleWindowClass") {
+                        Add-Failure "Unexpected ConsoleWindowClass window on isolated smoke process"
+                    }
+                    $Wr = New-Object TpmWin32Probe+RECT
+                    $Pt = New-Object TpmWin32Probe+POINT
+                    if ([TpmWin32Probe]::GetWindowRect($ConsoleWin.MainWindowHandle, [ref]$Wr) -and [TpmWin32Probe]::ClientToScreen($ConsoleWin.MainWindowHandle, [ref]$Pt)) {
+                        if ($Pt.Y -ne $Wr.Top) {
+                            Add-Failure "Gate #7 NC.top != 0 on smoke HWND: client_y=$($Pt.Y) win_top=$($Wr.Top)"
+                        }
+                    }
+                }
+                if ($LogText -notmatch "tray disabled") {
+                    Add-Failure "Smoke log missing --no-tray confirmation"
+                }
+                if ($LogText -notmatch "card startup vis=") {
+                    Add-Failure "Smoke log missing card startup diagnostic"
+                }
                 $Results.log_smoke = "passed"
             }
         } finally {
@@ -260,6 +300,7 @@ try {
                 } catch {}
                 if (-not $SmokeProc.WaitForExit(3000)) {
                     Stop-Process -Id $SmokeProc.Id -Force -ErrorAction SilentlyContinue
+                    Add-Failure "Isolated smoke process did not exit cleanly after --quit-running"
                 }
             }
         }

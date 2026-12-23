@@ -19,6 +19,7 @@ pub enum WindowEvent {
     ThemeChanged,
     MotionSettingChanged,
     PowerResume,
+    DisplayChanged,
     DpiChanged {
         dpi: u32,
         rect: (i32, i32, i32, i32),

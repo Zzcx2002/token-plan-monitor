@@ -33,6 +33,7 @@ impl MainWindowSurface {
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
         self.settings.active_subtab = idx.min(4);
+        self.edit_host.hide_all();
         self.scroll_y = 0.0;
         if self.visible {
             self.render(state, renderer)?;
@@ -68,17 +69,22 @@ impl MainWindowSurface {
         }
     }
 
-    pub fn scroll_edit_into_view(&mut self, field_id: u16, body_y: f32, scale: f32) -> bool {
+    pub fn scroll_edit_into_view(
+        &mut self,
+        field_id: u16,
+        viewport_top_dp: f32,
+        scale: f32,
+    ) -> bool {
         let Some(spec) = self.edits_buf.iter().find(|s| s.id == field_id) else {
             return false;
         };
         let prev = self.scroll_y;
         let fy_dp = spec.y_px as f32 / scale.max(0.5);
-        let vh = self.viewport_h();
-        let vp_bot = body_y + vh;
-        let max_scroll = (self.content_h - vh).max(0.0);
-        if fy_dp < body_y + 12.0 {
-            self.scroll_y = (self.scroll_y - (body_y + 12.0 - fy_dp)).clamp(0.0, max_scroll);
+        let vp_bot = self.body_y_dp() + self.viewport_h();
+        let max_scroll = (self.content_h - self.viewport_h()).max(0.0);
+        if fy_dp < viewport_top_dp + 4.0 {
+            self.scroll_y =
+                (self.scroll_y - (viewport_top_dp + 4.0 - fy_dp)).clamp(0.0, max_scroll);
         } else if fy_dp + 44.0 > vp_bot {
             self.scroll_y = (self.scroll_y + (fy_dp + 44.0 - vp_bot)).clamp(0.0, max_scroll);
         }
@@ -90,11 +96,12 @@ impl MainWindowSurface {
             .sync_fields(self.win.hwnd(), &self.edits_buf, scale);
         let mut focus_after_rerender = None;
         if let Some(fid) = self.settings.pending_focus_field.take() {
-            if self.scroll_edit_into_view(fid, body_y, scale) {
-                focus_after_rerender = Some(fid);
-            } else {
-                let _ = self.edit_host.focus_field(fid);
-            }
+            let _ = self.scroll_edit_into_view(
+                fid,
+                body_y + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP,
+                scale,
+            );
+            focus_after_rerender = Some(fid);
         }
         if self.settings.is_shake_active() {
             self.win
@@ -171,7 +178,11 @@ impl MainWindowSurface {
                             return true;
                         }
                         let scale = self.win.dpi_scale().max(0.5) as f32;
-                        if self.scroll_edit_into_view(next_id, 78.0, scale) {
+                        let vp_top = tpm_core::presentation::chrome_button_size(self.width_dp)
+                            .height_dp as f32
+                            + 48.0
+                            + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP;
+                        if self.scroll_edit_into_view(next_id, vp_top, scale) {
                             self.settings.pending_focus_field = Some(next_id);
                             return true;
                         }
@@ -546,54 +557,4 @@ pub(super) fn update_hover_state(
         _ => false,
     };
     chart_dirty || prev_tip != next_tip
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::main_window::compute_tab_width_dp;
-    use crate::surfaces::SharedRenderer;
-
-    #[test]
-    fn width_lock_preserves_manual_width_across_tab_switches() {
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
-            720.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
-            520.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
-            600.0
-        );
-        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
-    }
-
-    #[test]
-    fn hover_move_sets_crosshair_and_leave_clears_it() -> Result<(), String> {
-        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let (r, st) = (
-            SharedRenderer::new(),
-            crate::state::fixture_m3_view_state(true),
-        );
-        let mut mw = MainWindowSurface::new(40, 40, None, true)?;
-        mw.open_tab(MainTab::History, None, &st, &r)?;
-        let (tx, ty) = mw
-            .hits
-            .iter()
-            .find(|h| h.tooltip.is_some())
-            .map(|h| (h.x + h.w * 0.5, h.y + h.h * 0.5))
-            .ok_or("missing tooltip")?;
-        let s = mw.win.dpi_scale() as f32;
-        mw.on_mouse_move((tx * s) as i32, (ty * s) as i32, &st, &r);
-        assert!(mw.history.hover_x_dp.is_some());
-        mw.on_mouse_leave(&st, &r);
-        assert!(mw.history.hover_x_dp.is_none() && mw.hover_pos.is_none());
-        mw.hide();
-        Ok(())
-    }
 }

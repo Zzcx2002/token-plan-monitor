@@ -17,6 +17,9 @@ mod menu_render;
 pub(crate) mod snapshot_hooks;
 pub mod tray;
 
+use std::cell::Cell;
+use std::rc::Weak;
+
 use tiny_skia::{Color, Pixmap};
 use tpm_core::presentation::parse_hex_rgb;
 
@@ -24,6 +27,7 @@ use crate::render::brand_icons::BrandIconPool;
 use crate::win32_sys::dib::{align_up_64, DibSurface};
 use crate::win32_sys::dwrite::{DWriteEngine, TextDrawItem, TextRole};
 use crate::win32_sys::window::Win32Window;
+use crate::win32_sys::window_proc_paint::PaintBacking;
 
 pub(super) type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
 
@@ -53,6 +57,7 @@ impl SharedRenderer {
 /// Optional backing `DibSurface` + `Pixmap` pair released cleanly whenever a surface hides.
 pub struct SurfaceBacking {
     buf: Option<(DibSurface, Pixmap)>,
+    paint_slot: Option<Weak<Cell<PaintBacking>>>,
     pub active_w: u32,
     pub active_h: u32,
 }
@@ -63,12 +68,46 @@ impl Default for SurfaceBacking {
     }
 }
 
+impl Drop for SurfaceBacking {
+    fn drop(&mut self) {
+        self.clear_paint_slot();
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct RowAlphaStats {
+    pub(crate) width: u32,
+    pub(crate) top_opaque: usize,
+    pub(crate) bottom_opaque: usize,
+    pub(crate) top_center_rgb: (u8, u8, u8),
+    pub(crate) bottom_center_rgb: (u8, u8, u8),
+}
+
 impl SurfaceBacking {
     pub const fn new() -> Self {
         Self {
             buf: None,
+            paint_slot: None,
             active_w: 0,
             active_h: 0,
+        }
+    }
+
+    fn clear_paint_slot(&self) {
+        if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
+            slot.set(PaintBacking::default());
+        }
+    }
+
+    /// Publish active DIB reference into `win`'s `WM_PAINT` backing slot.
+    pub fn sync_paint_backing(&mut self, win: &Win32Window) {
+        if self.paint_slot.is_none() {
+            self.paint_slot = win.paint_slot_weak();
+        }
+        if let Some((dib, _)) = self.buf.as_ref() {
+            win.set_paint_backing(dib.hdc(), self.active_w as i32, self.active_h as i32);
+        } else {
+            win.set_paint_backing(std::ptr::null_mut(), 0, 0);
         }
     }
 
@@ -79,6 +118,7 @@ impl SurfaceBacking {
 
     /// Free backing DIB and Pixmap buffers immediately (used on hide/dismiss).
     pub fn release(&mut self) {
+        self.clear_paint_slot();
         self.buf = None;
         self.active_w = 0;
         self.active_h = 0;
@@ -111,6 +151,9 @@ impl SurfaceBacking {
         } else if let Some((dib, pm)) = self.buf.as_mut() {
             let (cur_w, cur_h) = dib.capacity();
             if w > cur_w || h > cur_h {
+                if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
+                    slot.set(PaintBacking::default());
+                }
                 let gw = w.max(cur_w).saturating_add(255) & !255;
                 let gh = h.max(cur_h).saturating_add(255) & !255;
                 dib.resize(gw, gh)?;
@@ -129,7 +172,46 @@ impl SurfaceBacking {
         Ok((dib, pm))
     }
 
-    pub fn present_opaque(&self, win: &Win32Window) -> Result<(), String> {
+    #[cfg(test)]
+    pub(crate) fn top_bottom_row_alpha_stats(&self) -> Option<RowAlphaStats> {
+        let (dib, _) = self.buf.as_ref()?;
+        let w = self.active_w as usize;
+        let h = self.active_h as usize;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let stride = dib.stride_bytes();
+        let px = dib.pixels();
+        let row_alphas_ff = |y: usize| -> usize {
+            let off = y * stride;
+            px[off..off + w * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|c| c[3] == 0xFF)
+                .count()
+        };
+        let top_opaque = row_alphas_ff(0);
+        let bottom_opaque = row_alphas_ff(h - 1);
+        let sample_rgb = |y: usize| -> (u8, u8, u8) {
+            let off = y * stride + (w / 2) * 4;
+            (px[off + 2], px[off + 1], px[off]) // BGRA -> RGB
+        };
+        Some(RowAlphaStats {
+            width: self.active_w,
+            top_opaque,
+            bottom_opaque,
+            top_center_rgb: sample_rgb(0),
+            bottom_center_rgb: sample_rgb(h - 1),
+        })
+    }
+
+    pub fn dib_mut(&mut self) -> Option<(&mut DibSurface, &mut Pixmap)> {
+        self.buf.as_mut().map(|(d, p)| (d, p))
+    }
+
+    pub fn present_opaque(&mut self, win: &Win32Window) -> Result<(), String> {
+        self.sync_paint_backing(win);
         let Some((dib, _)) = self.buf.as_ref() else {
             return Ok(());
         };
@@ -137,6 +219,7 @@ impl SurfaceBacking {
             let res = dib.blit_to(dc, 0, 0);
             win.release_dc(dc);
             res?;
+            win.validate_full();
         }
         Ok(())
     }

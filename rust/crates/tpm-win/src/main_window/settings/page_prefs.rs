@@ -129,7 +129,7 @@ pub fn render_prefs_page(
         ix,
         fy,
         iw,
-        "启动时默认显示桌面悬浮配额卡",
+        "显示桌面悬浮卡",
         st.default_show_card,
         HitAction::SettingsToggleDefaultCard,
         scale,

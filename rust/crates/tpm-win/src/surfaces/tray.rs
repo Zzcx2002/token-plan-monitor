@@ -104,7 +104,16 @@ impl TraySurface {
         }
         let pm = render_tray_icon_pixmap_sized(tone, agent_badge, size_px)?;
         let hicon = create_hicon_from_rgba(pm.data(), pm.width(), pm.height())?;
-        self.handle.add_or_update(hicon, tip)?;
+        let newly_added = self.handle.add_or_update(hicon, tip)?;
+        if newly_added {
+            crate::logging::log_info(
+                "tray",
+                &format!(
+                    "tray registered uid={} size_px={size_px}",
+                    self.handle.uid()
+                ),
+            );
+        }
         self.last_tone = tone.to_string();
         self.last_agent_badge = agent_badge;
         self.last_tip = tip.to_string();

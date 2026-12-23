@@ -6,10 +6,12 @@
 //!
 //! Security invariant: NEVER logs API keys, tokens, CSRF values, cookies, or message bodies.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use tpm_core::paths::dir_is_writable;
@@ -17,9 +19,11 @@ use tpm_core::paths::dir_is_writable;
 pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_LOG_BACKUPS: usize = 2;
 const MAX_LINE_CHARS: usize = 512;
+const MAX_RATE_LIMIT_KEYS: usize = 64;
 
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOG_LOCK: Mutex<()> = Mutex::new(());
+static RATE_LIMIT_MAP: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 /// Resolve log directory aligned with Python: portable `<exe_dir>/logs` if writable,
 /// otherwise `<data_dir>/logs`.
@@ -96,6 +100,31 @@ pub fn log_info(component: &str, msg: &str) {
 
 pub fn log_warn(component: &str, msg: &str) {
     write_entry("WARN", component, msg);
+}
+
+/// Emit a warning log line at most once per `min_interval` for a given `component::key`.
+pub fn log_warn_rate_limited(component: &str, key: &str, min_interval: Duration, msg: &str) {
+    let bucket = format!("{component}::{key}");
+    let now = Instant::now();
+    let emit = {
+        let mut guard = RATE_LIMIT_MAP.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        if map.len() >= MAX_RATE_LIMIT_KEYS && !map.contains_key(&bucket) {
+            map.retain(|_, last| now.saturating_duration_since(*last) < min_interval);
+        }
+        match map.get(&bucket).copied() {
+            Some(last) if now.saturating_duration_since(last) < min_interval => false,
+            _ => {
+                if map.len() < MAX_RATE_LIMIT_KEYS || map.contains_key(&bucket) {
+                    map.insert(bucket, now);
+                }
+                true
+            }
+        }
+    };
+    if emit {
+        write_entry("WARN", component, msg);
+    }
 }
 
 pub fn log_error(component: &str, msg: &str) {

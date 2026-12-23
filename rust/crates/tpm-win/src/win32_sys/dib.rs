@@ -156,6 +156,7 @@ impl DibSurface {
         self.hdc
     }
 
+    #[allow(dead_code)]
     pub const fn hbitmap(&self) -> Hbitmap {
         self.hbitmap
     }

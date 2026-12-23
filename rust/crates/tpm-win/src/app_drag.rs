@@ -254,7 +254,8 @@ pub(crate) fn shutdown_resident(
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
     island: &mut crate::surfaces::island::IslandSurface,
     card: &mut crate::surfaces::card::DesktopCardSurface,
-    tray: &mut crate::surfaces::tray::TraySurface,
+    tray: &mut crate::tray_ctrl::TrayController,
+    tray_owner: &crate::win32_sys::window::Win32Window,
     persistence: &mut crate::state::AppPersistence,
     single: &mut tpm_core::instance::SingleInstance,
 ) {
@@ -267,7 +268,7 @@ pub(crate) fn shutdown_resident(
     hover.hide();
     island.hide();
     card.hide();
-    tray.remove();
+    tray.remove(tray_owner);
     single.release();
 }
 
@@ -303,7 +304,7 @@ pub(crate) fn handle_tray_dblclk(
     tray_click_armed: &mut bool,
     suppress_next_lbuttonup: &mut bool,
     timer_id: usize,
-    card: &crate::surfaces::card::DesktopCardSurface,
+    tray_owner: &crate::win32_sys::window::Win32Window,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     main_win: &mut crate::main_window::MainWindowSurface,
@@ -311,7 +312,7 @@ pub(crate) fn handle_tray_dblclk(
     renderer: &crate::surfaces::SharedRenderer,
 ) {
     if *tray_click_armed {
-        card.window().kill_timer(timer_id);
+        tray_owner.kill_timer(timer_id);
         *tray_click_armed = false;
     }
     *suppress_next_lbuttonup = true;
@@ -326,7 +327,7 @@ pub(crate) fn handle_tray_lbuttonup(
     suppress_next_lbuttonup: &mut bool,
     timer_id: usize,
     delay_ms: u32,
-    card: &crate::surfaces::card::DesktopCardSurface,
+    tray_owner: &crate::win32_sys::window::Win32Window,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
 ) {
@@ -338,7 +339,7 @@ pub(crate) fn handle_tray_lbuttonup(
     hover.hide();
     *hover_anchor = None;
     if !*tray_click_armed {
-        card.window().set_timer(timer_id, delay_ms);
+        tray_owner.set_timer(timer_id, delay_ms);
         *tray_click_armed = true;
     }
 }
@@ -398,7 +399,8 @@ pub(crate) fn handle_wake_event(
     island: &mut crate::surfaces::island::IslandSurface,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
     main_win: &mut crate::main_window::MainWindowSurface,
-    tray: &mut crate::surfaces::tray::TraySurface,
+    tray: &mut crate::tray_ctrl::TrayController,
+    tray_owner: &crate::win32_sys::window::Win32Window,
     alerts: &crate::collector::AlertMailbox,
     settings_mailbox: &crate::main_window::settings::async_ops::SettingsAsyncMailbox,
     now_ms: u64,
@@ -421,14 +423,9 @@ pub(crate) fn handle_wake_event(
             let _ = main_win.render(state, renderer);
         }
         for alert in alerts.drain_all() {
-            if let Err(err) =
-                tray.push_alert(&alert.dedup_key, &alert.title, &alert.body, alert.warning)
-            {
-                crate::logging::log_warn("tray", &format!("push_alert failed: {err}"));
-            }
+            tray.push_alert(&alert.dedup_key, &alert.title, &alert.body, alert.warning);
         }
-        let tip = crate::surfaces::tray::format_tray_tooltip(state);
-        let _ = tray.sync(state, &tip, false);
+        tray.sync_or_retry(tray_owner, state, false);
     }
     if main_win.is_visible() {
         crate::app_dispatch::drain_settings_async(settings_mailbox, main_win, state, renderer);
@@ -437,6 +434,7 @@ pub(crate) fn handle_wake_event(
 
 pub(crate) fn hide_card_and_hover(
     card: &mut crate::surfaces::card::DesktopCardSurface,
+    main_win: &mut crate::main_window::MainWindowSurface,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     persistence: &mut crate::state::AppPersistence,
@@ -446,6 +444,7 @@ pub(crate) fn hide_card_and_hover(
     hover.hide();
     *hover_anchor = None;
     card.hide();
+    main_win.settings.default_show_card = false;
     persistence.widget.widget.visible = false;
     persistence.mark_dirty(now);
 }
@@ -505,6 +504,8 @@ pub(crate) fn init_resident_surfaces(
     )?;
     main_win.settings.prefers_reduced_motion = reduce_motion;
     main_win.set_data_dir(data_dir.to_path_buf());
+    let main_work = monitor_work_area_for_window(main_win.window().hwnd());
+    main_win.clamp_to_work_area(main_work);
     let island_xy = load_island_pos(data_dir);
     let mut island = crate::surfaces::island::IslandSurface::new(
         island_xy.0,

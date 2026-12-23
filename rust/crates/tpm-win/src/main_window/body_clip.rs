@@ -269,6 +269,17 @@ pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAct
     }
 }
 
+/// Shared visibility predicate used by both input border painting and `EditFieldSpec`.
+#[inline]
+pub(crate) fn is_edit_field_visible(
+    fy_dp: f32,
+    fh_dp: f32,
+    viewport_top_dp: f32,
+    viewport_bot_dp: f32,
+) -> bool {
+    fy_dp >= viewport_top_dp && fy_dp + fh_dp <= viewport_bot_dp
+}
+
 pub(super) fn draw_focused_edit_outline(
     pm: &mut PixmapMut<'_>,
     edits: &[crate::win32_sys::edit_host::EditFieldSpec],
@@ -282,17 +293,25 @@ pub(super) fn draw_focused_edit_outline(
     let Some(spec) = edits.iter().find(|s| s.id == fid && s.visible) else {
         return;
     };
+    let ring_w = if spec.frame_w_px > 0 {
+        spec.frame_w_px as f32
+    } else {
+        spec.w_px as f32 + 16.0 * scale
+    };
     crate::render::canvas::stroke_rounded_rect(
         pm,
         spec.x_px as f32 - 8.0 * scale,
         spec.y_px as f32 - 5.0 * scale,
-        spec.w_px as f32 + 16.0 * scale,
+        ring_w,
         spec.h_px as f32 + 10.0 * scale,
         7.0 * scale,
         1.5,
         hex_color(palette.focus, 255),
     );
 }
+
+/// Single shared height of the sticky Settings subtab bar (`40.0dp` in R4-A).
+pub(crate) const SETTINGS_SUBTAB_BAR_H_DP: f32 = 40.0;
 
 /// Clip scrollable body buffers and, when on Settings, draw sticky subtabs above the clip.
 #[allow(clippy::too_many_arguments)]
@@ -310,7 +329,11 @@ pub(super) fn finalize_body_clip(
     scale: f32,
     palette: &SemanticPalette,
 ) {
-    let clip_top = if is_settings { body_y + 40.0 } else { body_y };
+    let clip_top = if is_settings {
+        body_y + SETTINGS_SUBTAB_BAR_H_DP
+    } else {
+        body_y
+    };
     clip_body_buffers(
         pm,
         texts,

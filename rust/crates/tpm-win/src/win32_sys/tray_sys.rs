@@ -4,7 +4,6 @@
 
 use std::ptr;
 
-use super::dib::DibSurface;
 use super::dynload::{Hicon, Hwnd, Point};
 use super::dynload_ui::{
     advapi32, gdi32_ui, shell32, user32_ui, IconInfo, MonitorInfo, NotifyIconDataW,
@@ -15,11 +14,21 @@ use super::window::WM_APP_WAKE;
 
 #[cfg(feature = "bench-harness")]
 pub use super::tray_extra::process_cpu_time_100ns;
-pub use super::tray_extra::{set_system_cursor, small_icon_size_px, tray_anchor_rect};
+pub use super::tray_extra::{copy_utf16_truncated, small_icon_size_px, tray_anchor_rect};
+
+/// Return cumulative wait result or OS error string.
+fn notify_err(op: &str) -> String {
+    format!(
+        "Shell_NotifyIconW({op}) failed: {}",
+        std::io::Error::last_os_error()
+    )
+}
 
 const NIM_ADD: u32 = 0x0000_0000;
 const NIM_MODIFY: u32 = 0x0000_0001;
 const NIM_DELETE: u32 = 0x0000_0002;
+const NIM_SETVERSION: u32 = 0x0000_0004;
+const NOTIFYICON_VERSION_4: u32 = 4;
 const NIF_MESSAGE: u32 = 0x0000_0001;
 const NIF_ICON: u32 = 0x0000_0002;
 const NIF_TIP: u32 = 0x0000_0004;
@@ -67,12 +76,12 @@ impl Drop for OwnedIcon {
 }
 
 /// Convert premultiplied RGBA pixels into an owned 32bpp Win32 `HICON`.
-/// Immediately deletes temporary color and mask bitmaps after `CreateIconIndirect` copies them.
+/// Uses an exact `(width, height)` `CreateDIBSection` (never `align_up_64`) so `hbmColor`
+/// and `hbmMask` match strictly, and immediately deletes both temporary bitmaps.
 pub fn create_hicon_from_rgba(rgba: &[u8], width: u32, height: u32) -> Result<OwnedIcon, String> {
     let gdi_ui = gdi32_ui().ok_or_else(|| "failed to load gdi32 CreateBitmap".to_string())?;
     let u = user32_ui().ok_or_else(|| "failed to load user32 icon APIs".to_string())?;
-    let mut dib = DibSurface::new(width, height)?;
-    dib.copy_from_rgba_premul_strided(rgba, width, width, height);
+    let color_bmp = super::tray_extra::create_exact_icon_dib(rgba, width, height)?;
 
     let mask_stride = (width as usize).div_ceil(8).div_ceil(2) * 2;
     let mask_bytes = vec![0u8; mask_stride * height as usize];
@@ -87,10 +96,15 @@ pub fn create_hicon_from_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Ow
         )
     };
     if mask_bmp.is_null() {
+        if let Some(gdi) = super::dynload::gdi32() {
+            // SAFETY: Delete temporary `color_bmp` on error path.
+            unsafe {
+                (gdi.delete_object)(color_bmp);
+            }
+        }
         return Err("CreateBitmap(mask) failed".to_string());
     }
 
-    let color_bmp = dib.hbitmap();
     let info = IconInfo {
         f_icon: 1,
         x_hotspot: 0,
@@ -98,37 +112,19 @@ pub fn create_hicon_from_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Ow
         hbm_mask: mask_bmp,
         hbm_color: color_bmp,
     };
-    // SAFETY: `info` points to valid mask and 32bpp color bitmaps; `CreateIconIndirect` copies both.
+    // SAFETY: `info` points to exact-size mask and 32bpp color bitmaps; `CreateIconIndirect` copies both.
     let hicon = unsafe { (u.create_icon_indirect)(&info) };
     if let Some(gdi) = super::dynload::gdi32() {
-        // SAFETY: Always delete temporary mask bitmap regardless of `CreateIconIndirect` outcome.
+        // SAFETY: Always delete BOTH temporary bitmaps regardless of `CreateIconIndirect` outcome.
         unsafe {
             (gdi.delete_object)(mask_bmp);
+            (gdi.delete_object)(color_bmp);
         }
     }
     if hicon.is_null() {
         return Err("CreateIconIndirect failed".to_string());
     }
     Ok(OwnedIcon(hicon))
-}
-
-/// Copy UTF-16 code units safely into a fixed NUL-terminated buffer (never splits surrogate pairs).
-pub fn copy_utf16_truncated(dst: &mut [u16], text: &str) {
-    dst.fill(0);
-    if dst.is_empty() {
-        return;
-    }
-    let max_units = dst.len() - 1;
-    let mut written = 0usize;
-    let mut buf = [0u16; 2];
-    for ch in text.chars() {
-        let encoded = ch.encode_utf16(&mut buf);
-        if written + encoded.len() > max_units {
-            break;
-        }
-        dst[written..written + encoded.len()].copy_from_slice(encoded);
-        written += encoded.len();
-    }
 }
 
 /// Low-level Win32 `Shell_NotifyIconW` handle.
@@ -149,7 +145,12 @@ impl Win32TrayHandle {
         }
     }
 
-    pub fn add_or_update(&mut self, icon: OwnedIcon, tip: &str) -> Result<(), String> {
+    pub const fn uid(&self) -> u32 {
+        self.uid
+    }
+
+    /// Add or update the tray icon. Returns `Ok(true)` when newly registered via `NIM_ADD`.
+    pub fn add_or_update(&mut self, icon: OwnedIcon, tip: &str) -> Result<bool, String> {
         let sh = shell32().ok_or_else(|| "failed to load shell32.dll".to_string())?;
         let mut data = NotifyIconDataW {
             hwnd: self.hwnd,
@@ -163,27 +164,40 @@ impl Win32TrayHandle {
         let msg = if self.added { NIM_MODIFY } else { NIM_ADD };
         // SAFETY: `data` has exact `cb_size`, valid `hwnd`, and valid `h_icon` alive across call.
         let mut ok = unsafe { (sh.shell_notify_icon_w)(msg, &data) };
+        let mut newly_added = !self.added;
         if ok == 0 && self.added {
             // Taskbar may have been recreated without delivering TaskbarCreated yet: retry NIM_ADD once.
             // SAFETY: Same valid `NotifyIconDataW` payload retried with `NIM_ADD`.
             ok = unsafe { (sh.shell_notify_icon_w)(NIM_ADD, &data) };
             if ok == 0 {
                 self.added = false;
-                return Err(format!(
-                    "Shell_NotifyIconW(NIM_MODIFY + NIM_ADD recovery) failed: {}",
-                    std::io::Error::last_os_error()
-                ));
+                return Err(notify_err("NIM_MODIFY + NIM_ADD recovery"));
             }
+            newly_added = true;
         } else if ok == 0 {
-            return Err(format!(
-                "Shell_NotifyIconW(NIM_ADD) failed: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(notify_err("NIM_ADD"));
+        }
+        if newly_added {
+            let ver = NotifyIconDataW {
+                hwnd: self.hwnd,
+                u_id: self.uid,
+                u_timeout_or_version: NOTIFYICON_VERSION_4,
+                ..NotifyIconDataW::default()
+            };
+            // SAFETY: Requests Win10/11 `NOTIFYICON_VERSION_4` callbacks after `NIM_ADD`.
+            if unsafe { (sh.shell_notify_icon_w)(NIM_SETVERSION, &ver) } == 0 {
+                crate::logging::log_warn_rate_limited(
+                    "tray",
+                    "nim_setversion",
+                    std::time::Duration::from_secs(30),
+                    &notify_err("NIM_SETVERSION"),
+                );
+            }
         }
         // Replacing `self.current_icon` automatically calls `DestroyIcon` on the previous HICON.
         self.current_icon = Some(icon);
         self.added = true;
-        Ok(())
+        Ok(newly_added)
     }
 
     #[allow(dead_code)]
@@ -271,8 +285,18 @@ impl Win32TrayHandle {
                     ..NotifyIconDataW::default()
                 };
                 // SAFETY: Deletes registered tray icon matching `(hwnd, uid)`.
-                unsafe {
-                    let _ = (sh.shell_notify_icon_w)(NIM_DELETE, &data);
+                let del_ok = unsafe { (sh.shell_notify_icon_w)(NIM_DELETE, &data) };
+                if del_ok == 0 {
+                    crate::logging::log_warn_rate_limited(
+                        "tray",
+                        "nim_delete",
+                        std::time::Duration::from_secs(30),
+                        &format!(
+                            "Shell_NotifyIconW(NIM_DELETE uid={}) failed: {}",
+                            self.uid,
+                            std::io::Error::last_os_error()
+                        ),
+                    );
                 }
             }
             self.added = false;
