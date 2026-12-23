@@ -5,7 +5,7 @@
 //! and release backing `DibSurface`/`Pixmap` buffers immediately when hidden.
 
 pub mod card;
-mod card_chrome;
+pub(crate) mod card_chrome;
 mod card_render;
 pub mod hover_preview;
 pub mod island;

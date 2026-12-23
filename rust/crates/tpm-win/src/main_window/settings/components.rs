@@ -38,17 +38,29 @@ pub fn draw_badge_pill(
     palette: &SemanticPalette,
 ) -> f32 {
     let (bg, border, fg) = match tone {
-        BadgeTone::Info => (palette.well_inset, palette.accent, palette.accent),
-        BadgeTone::Warning => (palette.warning_surface, palette.warning, palette.warning),
+        BadgeTone::Info => (
+            palette.status_info_tint,
+            palette.accent,
+            palette.status_info_text,
+        ),
+        BadgeTone::Warning => (
+            palette.status_warning_tint,
+            palette.warning,
+            palette.status_warning_text,
+        ),
         BadgeTone::Error => (
             palette.danger_bg,
             palette.danger_border,
             palette.danger_text,
         ),
-        BadgeTone::Success => (palette.well_inset, palette.success, palette.success),
+        BadgeTone::Success => (
+            palette.status_ok_tint,
+            palette.success,
+            palette.status_ok_text,
+        ),
         BadgeTone::Muted => (palette.well_inset, palette.border_subtle, palette.muted),
     };
-    let w = (label.chars().count() as f32 * 9.5 + 16.0).clamp(44.0, 148.0);
+    let w = (label.chars().count() as f32 * 10.5 + 18.0).clamp(44.0, 180.0);
     let h = 20.0;
     fill_rounded_rect(
         pm,
@@ -264,7 +276,7 @@ pub fn draw_toggle_switch(
     let sx = x + w - sw;
     let sy = y + 4.0;
     let track = if checked {
-        palette.accent
+        palette.button_top
     } else {
         palette.field_outline
     };
@@ -317,12 +329,12 @@ pub fn draw_checkbox(
     let by = y + 4.0;
     let bs = 15.0;
     let fill = if checked {
-        palette.accent
+        palette.button_top
     } else {
         palette.field
     };
     let border = if checked {
-        palette.accent
+        palette.button_top
     } else {
         palette.field_outline
     };
@@ -451,7 +463,7 @@ pub fn draw_edit_field(
             15.0,
             TextRole::Body,
             10.0,
-            palette.accent,
+            palette.accent_link,
         );
         hits.push(HitRegion {
             x: ex - 4.0,

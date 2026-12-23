@@ -15,7 +15,7 @@ use crate::main_window::history_table::render_history_table;
 use crate::render::canvas::{draw_card, fill_circle, hex_color};
 use crate::render::icons::stroke_line;
 use crate::state::ViewState;
-use crate::state_m3::{HistoryMode, HistoryRange, MeteredMetric};
+use crate::state_m3::{HistoryMode, MeteredMetric};
 use crate::win32_sys::dwrite::TextRole;
 
 pub const PLOT_HEIGHT_DP: f32 = 160.0;
@@ -43,55 +43,23 @@ pub fn render_history_tab(
 ) -> f32 {
     let mut y = start_y - scroll_y;
 
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        origin_x,
-        y,
-        108.0,
-        28.0,
-        8.0,
-        scale,
-        &[
-            ("套餐", HitAction::SelectHistoryMode(HistoryMode::Plans)),
-            ("按量", HitAction::SelectHistoryMode(HistoryMode::Metered)),
-        ],
-        if ht.mode == HistoryMode::Plans { 0 } else { 1 },
-        None,
-        palette,
-    );
-    let range_items: Vec<(&str, HitAction)> = HistoryRange::ALL
-        .iter()
-        .map(|r| (r.label(), HitAction::SelectHistoryRange(*r)))
-        .collect();
-    let r_idx = HistoryRange::ALL
-        .iter()
-        .position(|r| *r == ht.range)
-        .unwrap_or(1);
-    let rw = if ht.mode == HistoryMode::Metered {
-        (content_w - 118.0 - 96.0).clamp(120.0, 240.0)
-    } else {
-        (content_w - 118.0 - 54.0).clamp(120.0, 240.0)
-    };
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        origin_x + 116.0,
-        y,
-        rw,
-        28.0,
-        8.0,
-        scale,
-        &range_items,
-        r_idx,
-        None,
-        palette,
-    );
-    let metric_dd_x = origin_x + 116.0 + rw + 6.0;
-    let metric_dd_w = (origin_x + content_w - metric_dd_x).max(0.0);
+    let (metric_dd_x, metric_dd_w) =
+        crate::main_window::history_filters::draw_history_mode_and_range_bars(
+            pm, texts, hits, ht, origin_x, y, content_w, scale, palette,
+        );
     let metric_dd_y = y;
+    let empty_h = crate::state_m3::HistoryViewData::default();
+    let raw_history = state.m3.as_ref().map(|m| &m.history).unwrap_or(&empty_h);
+    crate::main_window::history_filters::sanitize_history_account_filters(state, raw_history, ht);
+    let acc_opts_len =
+        crate::main_window::history_filters::history_account_options(state, raw_history, ht.mode)
+            .len();
+    let scoped_h = crate::main_window::history_filters::scope_history(raw_history, ht);
+    let history = &*scoped_h;
+    let plans_acc_inline = ht.mode == HistoryMode::Plans
+        && acc_opts_len > 1
+        && (origin_x + content_w - 56.0) - metric_dd_x >= 118.0;
+    let plans_acc_row2 = ht.mode == HistoryMode::Plans && acc_opts_len > 1 && !plans_acc_inline;
     if ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
         draw_fluent_select(
             pm,
@@ -108,14 +76,32 @@ pub fn render_history_tab(
             HitAction::ToggleHistoryMetricDropdown,
             palette,
         );
-    } else if ht.mode == HistoryMode::Plans && metric_dd_w >= 46.0 {
+    } else if ht.mode == HistoryMode::Plans {
+        let rx = origin_x + content_w - 56.0;
+        if plans_acc_inline {
+            let aw = (rx - metric_dd_x - 6.0).clamp(112.0, 180.0);
+            crate::main_window::history_table::draw_history_account_select(
+                pm,
+                texts,
+                hits,
+                state,
+                history,
+                ht,
+                metric_dd_x,
+                y,
+                aw,
+                28.0,
+                scale,
+                palette,
+            );
+        }
         crate::main_window::controls::draw_action_button(
             pm,
             texts,
             hits,
-            metric_dd_x,
+            rx,
             y,
-            metric_dd_w,
+            56.0,
             28.0,
             scale,
             "刷新",
@@ -145,6 +131,23 @@ pub fn render_history_tab(
             None,
             palette,
         );
+        if plans_acc_row2 {
+            let aw = (content_w - 174.0).clamp(112.0, 180.0);
+            crate::main_window::history_table::draw_history_account_select(
+                pm,
+                texts,
+                hits,
+                state,
+                history,
+                ht,
+                origin_x + 174.0,
+                y,
+                aw,
+                22.0,
+                scale,
+                palette,
+            );
+        }
         y += 28.0;
     } else {
         crate::main_window::controls::draw_action_button(
@@ -171,7 +174,7 @@ pub fn render_history_tab(
             hits,
             origin_x + 90.0,
             y,
-            52.0,
+            56.0,
             22.0,
             scale,
             "刷新",
@@ -179,10 +182,26 @@ pub fn render_history_tab(
             HitAction::RefreshNow,
             palette,
         );
+        if acc_opts_len > 1 && content_w >= 310.0 {
+            crate::main_window::history_table::draw_history_account_select(
+                pm,
+                texts,
+                hits,
+                state,
+                history,
+                ht,
+                origin_x + 152.0,
+                y,
+                156.0,
+                22.0,
+                scale,
+                palette,
+            );
+        }
         y += 28.0;
     }
 
-    let Some(history) = state.m3.as_ref().map(|m| &m.history) else {
+    if state.m3.is_none() {
         draw_card(
             pm,
             origin_x * scale,
@@ -205,7 +224,7 @@ pub fn render_history_tab(
             palette.muted,
         );
         return 120.0;
-    };
+    }
 
     if ht.mode == HistoryMode::Plans {
         let filtered_plan = filter_plan_samples(history, ht.range);
@@ -476,57 +495,19 @@ pub fn render_history_tab(
                 palette.accent,
             );
         }
-        // X-axis first / middle / last date ticks.
-        if !filtered_plan.is_empty() {
-            let n = filtered_plan.len();
-            let idxs: Vec<usize> = if n == 1 {
-                vec![0]
-            } else if n == 2 {
-                vec![0, 1]
-            } else {
-                vec![0, n / 2, n - 1]
-            };
-            for idx in idxs {
-                let s = filtered_plan[idx];
-                let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
-                let lx = if idx + 1 == n && n > 1 {
-                    (sx - 34.0).max(plot_x)
-                } else if idx == 0 {
-                    plot_x
-                } else {
-                    (sx - 18.0).max(plot_x)
-                };
-                push_text(
-                    texts,
-                    &s.timestamp_label,
-                    lx,
-                    plot_y + plot_h + 6.0,
-                    48.0,
-                    14.0,
-                    TextRole::Numeric,
-                    9.5,
-                    palette.muted,
-                );
-            }
-        }
-        if let Some(hx) = ht.hover_x_dp {
-            if hx >= plot_x && hx <= plot_x + plot_w {
-                let snap_x = snap_points
-                    .iter()
-                    .min_by(|a, b| (a.0 - hx).abs().total_cmp(&(b.0 - hx).abs()))
-                    .map(|p| p.0)
-                    .unwrap_or(hx);
-                stroke_line(
-                    pm,
-                    &[
-                        (snap_x * scale, plot_y * scale),
-                        (snap_x * scale, (plot_y + plot_h) * scale),
-                    ],
-                    1.0,
-                    hex_color(palette.muted, 255),
-                );
-            }
-        }
+        crate::main_window::history_metered::draw_plan_x_ticks_and_crosshair(
+            pm,
+            texts,
+            &filtered_plan,
+            &snap_points,
+            ht.hover_x_dp,
+            plot_x,
+            plot_y,
+            plot_w,
+            plot_h,
+            scale,
+            palette,
+        );
         y += chart_h + 10.0;
     } else {
         let pts = filter_metered_points(history, ht.range);
@@ -565,29 +546,22 @@ pub fn render_history_tab(
         );
     }
 
-    (y + scroll_y) - start_y
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::fixture_m3_view_state;
-
-    #[test]
-    fn history_keeps_independent_reset_cycles_and_exports_safe_csv_json() {
-        let state = fixture_m3_view_state(true);
-        let cycles = state
-            .m3
-            .as_ref()
-            .map(|m| m.history.cycles.len())
-            .unwrap_or(0);
-        assert!(cycles >= 2, "reset cycles must stay split independently");
-        let mut ht = HistoryTabState::default();
-        let plan_csv = ht.export_csv(&state);
-        assert!(plan_csv.starts_with('\u{FEFF}'));
-        ht.mode = HistoryMode::Metered;
-        let met_json = ht.export_json(&state);
-        assert!(met_json.contains("\"official\""));
-        assert!(met_json.contains("\"estimated\""));
+    if ht.account_dropdown_open && acc_opts_len > 1 {
+        crate::main_window::history_filters::draw_history_account_popup_for_layout(
+            pm,
+            texts,
+            hits,
+            state,
+            history,
+            ht,
+            origin_x,
+            content_w,
+            metric_dd_x,
+            metric_dd_y,
+            plans_acc_inline,
+            scale,
+            palette,
+        );
     }
+    (y + scroll_y) - start_y
 }

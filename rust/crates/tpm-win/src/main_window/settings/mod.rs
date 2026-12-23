@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Unified 5-Tab Hybrid Settings Center (`tiny-skia + taffy` + native borderless Win32 `EDIT`).
+//! Unified 5-Tab Hybrid Settings Center (`tiny-skia` + native borderless Win32 `EDIT`).
 //! Exact sub-tabs & order:
 //! `套餐` (`account`) / `按量` (`metered`) / `偏好` (`preferences`) / `Agent 监控` (`agents`) / `Agent 接入` (`claude`).
 
@@ -32,7 +32,7 @@ use tpm_core::schema::config::PlanAccountConfig;
 use tpm_core::schema::metered::MeteredAccountConfig;
 use tpm_core::vault::slots::guard_mimo_plan_key;
 
-use crate::main_window::controls::{draw_segmented_bar, HitAction, HitRegion, TextBufItem};
+use crate::main_window::controls::{HitRegion, TextBufItem};
 use crate::main_window::settings::page_account::render_account_page;
 use crate::main_window::settings::page_agents::render_agents_page;
 use crate::main_window::settings::page_hookup::render_hookup_page;
@@ -60,6 +60,7 @@ pub const EDIT_MET_LABEL: u16 = 2005;
 pub const EDIT_MET_BASE_URL: u16 = 2006;
 pub const EDIT_MET_KEY: u16 = 2007;
 pub const EDIT_PREFS_RETENTION: u16 = 3001;
+pub const EDIT_PREFS_REFRESH_MINUTES: u16 = 3002;
 pub const EDIT_AGENT_COOLDOWN: u16 = 4001;
 pub const EDIT_AGENT_KEYWORDS: u16 = 4002;
 pub const EDIT_HOOK_MODEL: u16 = 5001;
@@ -117,6 +118,7 @@ pub struct SettingsState {
     pub launch_at_startup: bool,
     pub default_show_card: bool,
     pub prefs_retention_days: String,
+    pub prefs_refresh_minutes: String,
     // Page 4 — Agents
     pub agent_enabled: bool,
     pub agent_show_island: bool,
@@ -195,6 +197,7 @@ impl Default for SettingsState {
             launch_at_startup: false,
             default_show_card: true,
             prefs_retention_days: "90".to_string(),
+            prefs_refresh_minutes: String::new(),
             agent_enabled: true,
             agent_show_island: true,
             agent_show_on_card: true,
@@ -346,6 +349,7 @@ impl SettingsState {
             EDIT_MET_BASE_URL => self.met_edit_base_url = value,
             EDIT_MET_KEY => self.met_edit_key = value,
             EDIT_PREFS_RETENTION => self.prefs_retention_days = value,
+            EDIT_PREFS_REFRESH_MINUTES => self.prefs_refresh_minutes = value,
             EDIT_AGENT_COOLDOWN => self.agent_cooldown_secs = value,
             EDIT_AGENT_KEYWORDS => self.agent_custom_keywords = value,
             EDIT_HOOK_MODEL => self.hookup_model = value,
@@ -442,8 +446,19 @@ impl SettingsState {
         true
     }
 
-    /// Validate preferences retention days (`7..=365`).
+    /// Validate preferences retention days (`7..=365`) and metered refresh minutes (`5..=1440`).
     pub fn validate_prefs(&mut self) -> bool {
+        let raw_mins = self.prefs_refresh_minutes.trim();
+        if !raw_mins.is_empty() {
+            let mins = raw_mins.parse::<u32>().unwrap_or(0);
+            if !(5..=1440).contains(&mins) {
+                self.raise_validation_error(
+                    EDIT_PREFS_REFRESH_MINUTES,
+                    "刷新间隔需在 5–1440 分钟之间",
+                );
+                return false;
+            }
+        }
         let days = self.prefs_retention_days.trim().parse::<u32>().unwrap_or(0);
         if !(7..=365).contains(&days) {
             self.raise_validation_error(EDIT_PREFS_RETENTION, "保留天数必须在 7–365 之间");
@@ -491,7 +506,7 @@ pub fn ancestor_section_for(field_id: u16) -> Option<&'static str> {
         EDIT_ACC_BASE_URL | EDIT_ACC_INTERVAL | EDIT_ACC_THRESH => Some("account:advanced"),
         EDIT_MET_PORT => Some("metered:pipeline"),
         EDIT_MET_BUDGET_DAY | EDIT_MET_BUDGET_MON | EDIT_MET_SPIKE => Some("metered:budgets"),
-        EDIT_PREFS_RETENTION => Some("prefs:advanced"),
+        EDIT_PREFS_RETENTION | EDIT_PREFS_REFRESH_MINUTES => Some("prefs:advanced"),
         EDIT_AGENT_COOLDOWN => Some("agents:notif"),
         EDIT_AGENT_KEYWORDS => Some("agents:extended"),
         EDIT_HOOK_ENV_KEY => Some("hookup:advanced"),
@@ -525,32 +540,10 @@ pub fn render_settings_tab(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
-    let mut y = start_y;
-    let items: Vec<(&str, HitAction)> = SETTINGS_SUBTABS
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (*s, HitAction::SelectSettingsSubtab(i)))
-        .collect();
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        origin_x,
-        y,
-        content_w,
-        30.0,
-        8.0,
-        scale,
-        &items,
-        st.active_subtab.min(4),
-        None,
-        palette,
-    );
-    y += 40.0;
-
-    let vp_top = y;
+    // Sticky subtab bar is drawn by `body_clip::draw_settings_subtab_bar` AFTER clipping.
+    let vp_top = start_y + 40.0;
     let vp_bot = start_y + viewport_h;
-    let mut body_y = y - scroll_y;
+    let mut body_y = vp_top - scroll_y;
     let is_dark = state.effective_is_dark();
     let proxy_err = state.m3.as_ref().and_then(|m| m.proxy_error.as_deref());
     let mut banner_h = 0.0;

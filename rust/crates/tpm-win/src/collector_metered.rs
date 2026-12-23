@@ -38,6 +38,8 @@ pub struct MeteredLedgerAgg {
     pub models: Vec<MeteredModelRowView>,
     pub token_stats: TokenStatsViewData,
     pub metered_points: Vec<MeteredHistoryPoint>,
+    pub metered_points_by_account: BTreeMap<String, Vec<MeteredHistoryPoint>>,
+    pub metered_account_options: Vec<(String, String)>,
     pub budget_inputs: Vec<MeteredBudgetInput>,
 }
 
@@ -86,6 +88,7 @@ pub(crate) struct CompactRollup {
     by_day_model: BTreeMap<DayKey, BTreeMap<String, u64>>,
     by_acc: HashMap<String, AccWindow>,
     by_day: BTreeMap<DayKey, (BTreeMap<String, Decimal>, TokenDims)>,
+    by_acc_day: BTreeMap<(String, DayKey), (BTreeMap<String, Decimal>, TokenDims)>,
     total_today_cost: BTreeMap<String, Decimal>,
     total_today_tokens: u64,
     total_tokens: u64,
@@ -406,7 +409,7 @@ pub(crate) fn ingest_into_rollup(
         .entry(model)
         .or_insert(0) += dt_tok;
 
-    let aw = rollup.by_acc.entry(account_id).or_default();
+    let aw = rollup.by_acc.entry(account_id.clone()).or_default();
     if ev_day == today_ymd {
         add_currency_amount(&mut aw.daily_spend, currency, estimated_cost);
         aw.today_tokens = aw.today_tokens.saturating_add(dt_tok);
@@ -423,6 +426,12 @@ pub(crate) fn ingest_into_rollup(
         .or_insert_with(|| (BTreeMap::new(), TokenDims::default()));
     add_currency_amount(&mut bd.0, currency, estimated_cost);
     crate::collector_metered_balance::add_token_dims(&mut bd.1, d);
+    let bad = rollup
+        .by_acc_day
+        .entry((account_id, ev_day))
+        .or_insert_with(|| (BTreeMap::new(), TokenDims::default()));
+    add_currency_amount(&mut bad.0, currency, estimated_cost);
+    crate::collector_metered_balance::add_token_dims(&mut bad.1, d);
 }
 
 pub(crate) fn materialize_agg(
@@ -533,25 +542,22 @@ pub(crate) fn materialize_agg(
     }
 
     let buckets = build_sparkline_buckets(&rollup.by_day, &rollup.by_day_model);
-    let local_now = now.with_timezone(&fixed_offset_from_sec(local_tz_offset_sec));
-    let today_ymd = (local_now.year(), local_now.month(), local_now.day());
+    // Billing day boundary (`today_ymd`) strictly follows CN billing TZ (UTC+8).
+    let _ = local_tz_offset_sec;
+    let cn_now = now.with_timezone(&fixed_offset_from_sec(8 * 3600));
+    let today_ymd = (cn_now.year(), cn_now.month(), cn_now.day());
     let models_by_range = build_windowed_token_models(&rollup.by_group_day, today_ymd);
-    let metered_points = rollup
-        .by_day
+    let metered_points =
+        crate::collector_metered_balance::build_metered_history_points(&rollup.by_day, &prefs.fx);
+    let metered_points_by_account =
+        crate::collector_metered_balance::build_metered_points_by_account(
+            &rollup.by_acc_day,
+            &prefs.fx,
+        );
+    let metered_account_options: Vec<(String, String)> = budget_inputs
         .iter()
-        .map(|(&(y, m, d), (cost_map, dims))| {
-            let cost_dec = convert_currency_map(cost_map, &prefs.fx);
-            MeteredHistoryPoint {
-                bucket: format!("{y:04}-{m:02}-{d:02}"),
-                is_official: false,
-                cost: cost_dec.to_string().parse::<f64>().unwrap_or(0.0),
-                cost_dec,
-                dims: *dims,
-                cache_rate_pct: dims.cache_hit_rate(),
-            }
-        })
+        .map(|b| (b.account_id.clone(), b.label.clone()))
         .collect();
-
     let currency_code = if prefs.fx.target_currency == "USD" {
         "USD"
     } else {
@@ -580,6 +586,8 @@ pub(crate) fn materialize_agg(
             delta_tokens: rollup.total_today_tokens,
         },
         metered_points,
+        metered_points_by_account,
+        metered_account_options,
         budget_inputs,
     }
 }

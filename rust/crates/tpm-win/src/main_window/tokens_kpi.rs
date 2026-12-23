@@ -330,6 +330,20 @@ pub(super) fn draw_token_filter_reset_buttons(
     y
 }
 
+pub(super) fn sort_token_rows(
+    rows: &mut [&crate::state_m3::TokenModelRow],
+    sort: crate::state_m3::TokenSort,
+) {
+    use crate::state_m3::TokenSort;
+    match sort {
+        TokenSort::Total => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total())),
+        TokenSort::Input => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.input)),
+        TokenSort::Output => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total_output())),
+        TokenSort::CacheRead => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.cache_read)),
+        TokenSort::Recent => rows.sort_by_key(|a| std::cmp::Reverse(a.recent_epoch)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::main_window::tab_tokens::TokensTabState;

@@ -199,6 +199,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
 
     let cycles = vec![
         HistoryCycle {
+            account_id: Some("demo-volc".to_string()),
             samples: vec![
                 HistorySample {
                     timestamp_label: "00:00".to_string(),
@@ -224,6 +225,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             ],
         },
         HistoryCycle {
+            account_id: Some("demo-bailian".to_string()),
             samples: vec![
                 HistorySample {
                     timestamp_label: "10:00".to_string(),
@@ -293,6 +295,8 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             reset_marks_x: vec![0.40],
             threshold_pct: 10.0,
             metered_points,
+            metered_points_by_account: std::collections::BTreeMap::new(),
+            metered_account_options: Vec::new(),
             daily_budget: Some(4.5),
             currency_symbol: "¥".to_string(),
             unit_label: "次".to_string(),

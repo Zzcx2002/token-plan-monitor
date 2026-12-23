@@ -279,6 +279,14 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_prefs() {
         return false;
     }
+    let refresh_minutes = if st.prefs_refresh_minutes.trim().is_empty() {
+        None
+    } else if let Ok(m @ 5..=1440) = st.prefs_refresh_minutes.trim().parse::<u32>() {
+        Some(m)
+    } else {
+        st.status_feedback = Some(("刷新间隔需在 5–1440 分钟之间".to_string(), true));
+        return false;
+    };
     let retention_days = match st.prefs_retention_days.trim().parse::<u32>() {
         Ok(d) if (7..=365).contains(&d) => d,
         _ => {
@@ -320,6 +328,9 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         "retention_days".to_string(),
         serde_json::json!(retention_days),
     );
+    if let Some(mins) = refresh_minutes {
+        cfg.settings.refresh_minutes = mins;
+    }
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
         st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
         return false;

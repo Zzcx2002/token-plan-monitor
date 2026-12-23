@@ -17,6 +17,7 @@ pub enum WindowEvent {
         id: usize,
     },
     ThemeChanged,
+    MotionSettingChanged,
     PowerResume,
     DpiChanged {
         dpi: u32,

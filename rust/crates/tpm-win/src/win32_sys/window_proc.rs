@@ -60,6 +60,19 @@ const HTBOTTOMRIGHT: Lresult = 17;
 
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 
+/// Delete a cached Win32 `HBRUSH` if non-null and clear the slot.
+pub(crate) fn clear_cached_brush(brush: &mut super::dynload::Hbrush) {
+    if !brush.is_null() {
+        if let Some(g) = gdi32() {
+            // SAFETY: Caller owns the non-null `HBRUSH` allocated by `CreateSolidBrush`.
+            unsafe {
+                let _ = (g.delete_object)(*brush);
+            }
+        }
+        *brush = ptr::null_mut();
+    }
+}
+
 pub(crate) unsafe extern "system" fn wnd_proc(
     hwnd: Hwnd,
     msg: u32,
@@ -97,15 +110,18 @@ pub(crate) unsafe extern "system" fn wnd_proc(
         }
         WM_ERASEBKGND if !state_ptr.is_null() => {
             if let Some(gdi) = gdi32() {
-                // SAFETY: Fills client rect with theme `surface` color to prevent white flash.
+                // SAFETY: Reuses cached `surface_bg_brush` (freed on theme change and `Drop`).
                 unsafe {
                     let hdc = wparam as Hdc;
                     let mut rc = Rect::default();
                     if (u.get_client_rect)(hwnd, &mut rc) != 0 {
-                        let brush = (gdi.create_solid_brush)((*state_ptr).surface_colorref);
-                        if !brush.is_null() {
-                            (u.fill_rect)(hdc, &rc, brush);
-                            (gdi.delete_object)(brush);
+                        let state = &mut *state_ptr;
+                        if state.surface_bg_brush.is_null() {
+                            state.surface_bg_brush =
+                                (gdi.create_solid_brush)(state.surface_colorref);
+                        }
+                        if !state.surface_bg_brush.is_null() {
+                            (u.fill_rect)(hdc, &rc, state.surface_bg_brush);
                         }
                     }
                     return 1;
@@ -144,19 +160,25 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 return 0;
             }
         }
-        WM_SETTINGCHANGE if lparam != 0 => {
-            // SAFETY: `lparam` points to a NUL-terminated UTF-16 setting name when non-null.
-            let is_theme = unsafe {
-                let ptr = lparam as *const u16;
-                let mut len = 0usize;
-                while len < 64 && *ptr.add(len) != 0 {
-                    len += 1;
+        WM_SETTINGCHANGE => {
+            // `SPI_SETCLIENTAREAANIMATION` = 0x1043 (may send `lparam == 0`).
+            if wparam == 0x1043 {
+                push_window_event(hwnd as usize, WindowEvent::MotionSettingChanged);
+            } else if lparam != 0 {
+                // SAFETY: `lparam` points to a NUL-terminated UTF-16 setting name when non-null.
+                let name = unsafe {
+                    let ptr = lparam as *const u16;
+                    let mut len = 0usize;
+                    while len < 64 && *ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+                };
+                if name == "ImmersiveColorSet" {
+                    push_window_event(hwnd as usize, WindowEvent::ThemeChanged);
+                } else if name == "WindowsEffects" || name == "ClientAreaAnimation" {
+                    push_window_event(hwnd as usize, WindowEvent::MotionSettingChanged);
                 }
-                String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
-                    == "ImmersiveColorSet"
-            };
-            if is_theme {
-                push_window_event(hwnd as usize, WindowEvent::ThemeChanged);
             }
         }
         WM_NCHITTEST if !state_ptr.is_null() => {

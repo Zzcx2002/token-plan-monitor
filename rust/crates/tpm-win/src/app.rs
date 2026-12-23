@@ -11,23 +11,19 @@ use tpm_core::instance::SingleInstance;
 use crate::app_dispatch::{
     dispatch_menu_action, handle_card_click, handle_island_click, sync_island_visibility,
 };
-use crate::app_drag::{
-    begin_drag, finish_drag, handle_drag_move, load_island_pos, DragTarget, WindowDrag,
-};
+use crate::app_drag::{begin_drag, finish_drag, handle_drag_move, DragTarget, WindowDrag};
 use crate::collector::BackgroundCollector;
 use crate::main_window::settings::async_ops::{spawn_agent_probe_async, SettingsAsyncMailbox};
-use crate::main_window::{
-    MainWindowSurface, MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID, MAIN_TOAST_TIMER_ID,
-};
+use crate::main_window::{MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID, MAIN_TOAST_TIMER_ID};
 use crate::state::{AppPersistence, SharedStateHandle, ViewState};
 use crate::state_load::load_live_view_state;
 use crate::state_m3::MainTab;
-use crate::surfaces::card::{CardHitAction, DesktopCardSurface};
+use crate::surfaces::card::{CardHitAction, CARD_SPINNER_TIMER_ID};
 use crate::surfaces::hover_preview::{
     HoverPreviewSurface, HOVER_POLL_TIMER_ID, HOVER_SHOW_TIMER_ID,
 };
 use crate::surfaces::island::{
-    IslandSurface, ISLAND_COLLAPSE_TIMER_ID, ISLAND_EXPAND_TIMER_ID, ISLAND_PULSE_TIMER_ID,
+    ISLAND_COLLAPSE_TIMER_ID, ISLAND_EXPAND_TIMER_ID, ISLAND_PULSE_TIMER_ID,
 };
 use crate::surfaces::menu::{FluentMenuSurface, MenuAlign};
 use crate::surfaces::tray::{format_tray_tooltip, TraySurface};
@@ -36,7 +32,7 @@ use crate::win32_sys::dwm::client_area_animations_enabled;
 use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
     cursor_pos, read_system_apps_use_light_theme, set_system_cursor, track_mouse_leave,
-    tray_anchor_point, wait_for_messages_or_events, WaitEventsOutcome,
+    tray_anchor_rect, wait_for_messages_or_events, WaitEventsOutcome,
 };
 use crate::win32_sys::window::{post_quit_message, pump_messages};
 
@@ -71,39 +67,22 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let system_is_dark = !read_system_apps_use_light_theme().unwrap_or(true);
     let reduce_motion = !client_area_animations_enabled();
     let mut persistence = AppPersistence::load(data_dir);
-    let renderer = SharedRenderer::new();
-    let mailbox = Arc::new(SharedStateHandle::new());
-    let settings_mailbox = Arc::new(SettingsAsyncMailbox::default());
+    let (renderer, mailbox, settings_mailbox) = (
+        SharedRenderer::new(),
+        Arc::new(SharedStateHandle::new()),
+        Arc::new(SettingsAsyncMailbox::default()),
+    );
     let mut state: Arc<ViewState> = load_live_view_state(data_dir, system_is_dark);
 
-    let mut card = DesktopCardSurface::new(
-        persistence.widget.widget.x.unwrap_or(120),
-        persistence.widget.widget.y.unwrap_or(120),
-        persistence.widget.widget.width,
-        persistence.widget.widget.height,
-        state.effective_is_dark(),
-        state.top_most,
-    )?;
-    let mut main_win = MainWindowSurface::new(
-        100,
-        80,
-        persistence.geometry.get("main").copied(),
-        state.effective_is_dark(),
-    )?;
-    main_win.set_data_dir(data_dir.to_path_buf());
-    let island_xy = load_island_pos(data_dir);
-    let mut island = IslandSurface::new(
-        island_xy.0,
-        island_xy.1,
-        state.effective_is_dark(),
-        reduce_motion,
-    )?;
-    let mut menu = FluentMenuSurface::new(state.effective_is_dark())?;
-    let mut hover = HoverPreviewSurface::new(state.effective_is_dark())?;
-    let mut tray = TraySurface::new(card.window(), TRAY_UID);
+    let (mut card, mut main_win, mut island) =
+        crate::app_drag::init_resident_surfaces(data_dir, &persistence, &state, reduce_motion)?;
+    let (mut menu, mut hover, mut tray) = (
+        FluentMenuSurface::new(state.effective_is_dark())?,
+        HoverPreviewSurface::new(state.effective_is_dark())?,
+        TraySurface::new(card.window(), TRAY_UID),
+    );
     let mut hover_anchor: Option<(i32, i32, i32, i32)> = None;
-    let mut tray_click_armed = false;
-    let mut suppress_next_tray_lbuttonup = false;
+    let (mut tray_click_armed, mut suppress_next_tray_lbuttonup) = (false, false);
     let mut drag: Option<WindowDrag> = None;
 
     if persistence.widget.widget.visible {
@@ -112,12 +91,12 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     sync_island_visibility(&mut island, &state, &renderer);
     let _ = tray.sync(&state, &format_tray_tooltip(&state), true);
 
-    let start = Instant::now();
-    let mut events = Vec::with_capacity(64);
-    let mut pending_save = false;
-    let raise_handle = single.raise_event_raw_handle();
-    let quit_handle = single.quit_event_raw_handle();
-    let wake_hwnd_key = card.window().hwnd_key();
+    let (mut events, mut pending_save, start) = (Vec::with_capacity(64), false, Instant::now());
+    let (raise_handle, quit_handle, wake_hwnd_key) = (
+        single.raise_event_raw_handle(),
+        single.quit_event_raw_handle(),
+        card.window().hwnd_key(),
+    );
     let data_dir_buf = data_dir.to_path_buf();
     let mut collector = BackgroundCollector::start(
         data_dir_buf.clone(),
@@ -196,6 +175,17 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         &mut menu,
                         &renderer,
                     );
+                }
+                WindowEvent::MotionSettingChanged => {
+                    crate::app_drag::handle_motion_setting_changed(
+                        &mut card,
+                        &mut island,
+                        &mut main_win,
+                        &state,
+                    );
+                }
+                WindowEvent::Timer { id } if id == CARD_SPINNER_TIMER_ID => {
+                    card.on_spinner_tick(&state, &renderer)
                 }
                 WindowEvent::Timer { id } if id == ISLAND_PULSE_TIMER_ID => {
                     let _ = island.on_timer_tick(now_ms, &state, &renderer);
@@ -288,10 +278,10 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         hover.cancel_show_delay();
                         hover.hide();
                         hover_anchor = None;
-                        let pt = tray_anchor_point(card.window().hwnd(), TRAY_UID);
-                        crate::app_dispatch::show_context_menu_at(
+                        let rc = tray_anchor_rect(card.window().hwnd(), TRAY_UID);
+                        crate::app_drag::show_context_menu_at_rect(
                             &mut menu,
-                            pt,
+                            rc,
                             MenuAlign::RightAbove,
                             &state,
                             card.is_visible(),
@@ -417,10 +407,6 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         }
                         if card.set_hover(x, y) {
                             let _ = card.render(&state, &renderer);
-                        }
-                        if !menu.is_visible() && !hover.is_visible() {
-                            hover_anchor = Some(card.rect());
-                            hover.arm_show_delay();
                         }
                     } else if hwnd_key == island.hwnd_key() {
                         track_mouse_leave(island.window().hwnd());
@@ -580,7 +566,6 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
             pending_save = false;
         }
     }
-
     crate::app_drag::shutdown_resident(
         &mut collector,
         &mut main_win,

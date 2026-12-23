@@ -304,6 +304,7 @@ pub struct HistorySample {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryCycle {
+    pub account_id: Option<String>,
     pub samples: Vec<HistorySample>,
 }
 
@@ -323,6 +324,8 @@ pub struct HistoryViewData {
     pub reset_marks_x: Vec<f64>,
     pub threshold_pct: f64,
     pub metered_points: Vec<MeteredHistoryPoint>,
+    pub metered_points_by_account: std::collections::BTreeMap<String, Vec<MeteredHistoryPoint>>,
+    pub metered_account_options: Vec<(String, String)>,
     pub daily_budget: Option<f64>,
     pub currency_symbol: String,
     pub unit_label: String,

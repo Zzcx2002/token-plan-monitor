@@ -97,3 +97,106 @@ fn grayscale_pixels_per_dip_scales_proportionally() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
+    let dw = DWriteEngine::try_new()?;
+    let samples = [
+        (
+            "ASCII",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_OVERLONG_LABEL",
+        ),
+        (
+            "CJK",
+            "这是一段非常非常长的中文标题用来测试省略号裁剪边界不溢出",
+        ),
+    ];
+    let (cw, ch) = (240u32, 32u32);
+    let x0 = 8.0f32;
+    let max_w = 72.0f32;
+    let clip_x_max = (x0 + max_w).ceil() as u32;
+
+    // 1. Grayscale path: 0 pixels past clip_x_max, and inline-object ellipsis invoked.
+    for (label, text) in samples {
+        super::dwrite_com::INLINE_DRAW_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let mut buf = vec![0u8; (cw * ch * 4) as usize];
+        dw.draw_text_grayscale_dpi(
+            &mut buf,
+            cw,
+            ch,
+            text,
+            x0,
+            6.0,
+            max_w,
+            20.0,
+            TextRole::Body,
+            12.0,
+            1.0,
+            (255, 255, 255, 255),
+        )?;
+        assert!(
+            super::dwrite_com::INLINE_DRAW_HITS.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+            "{label} grayscale did not invoke IDWriteInlineObject::Draw ellipsis sign"
+        );
+        let mut max_ink_x = 0u32;
+        let mut ink_count = 0usize;
+        for y in 0..ch {
+            for x in 0..cw {
+                let a = buf[((y * cw + x) * 4 + 3) as usize];
+                if a > 0 {
+                    assert!(
+                        x < clip_x_max,
+                        "{label} grayscale leaked pixel at x={x} >= clip_x_max={clip_x_max}"
+                    );
+                    max_ink_x = max_ink_x.max(x);
+                    ink_count += 1;
+                }
+            }
+        }
+        assert!(ink_count > 10, "{label} grayscale rendered no text");
+        assert!(
+            max_ink_x > clip_x_max.saturating_sub(24),
+            "{label} grayscale expected ellipsis near right edge, max_ink_x={max_ink_x}"
+        );
+    }
+
+    // 2. ClearType DIB path: 0 pixels past clip_x_max, and inline-object ellipsis invoked.
+    let mut dib = super::dib::DibSurface::new(cw, ch)?;
+    for (label, text) in samples {
+        super::dwrite_com::INLINE_DRAW_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
+        dib.pixels_mut().fill(0);
+        let item = TextDrawItem {
+            text,
+            x: x0,
+            y: 6.0,
+            max_w,
+            max_h: 20.0,
+            role: TextRole::Body,
+            font_px: 12.0,
+            rgb: (255, 255, 255),
+        };
+        dw.draw_text_cleartype_batch_dpi(&mut dib, &[item], 1.0)?;
+        assert!(
+            super::dwrite_com::INLINE_DRAW_HITS.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+            "{label} cleartype did not invoke IDWriteInlineObject::Draw ellipsis sign"
+        );
+        let stride = dib.stride_bytes();
+        let px = dib.pixels();
+        let mut ink_count = 0usize;
+        for y in 0..ch as usize {
+            for x in 0..cw as usize {
+                let off = y * stride + x * 4;
+                let lit = px[off] > 0 || px[off + 1] > 0 || px[off + 2] > 0;
+                if lit {
+                    assert!(
+                        (x as u32) < clip_x_max,
+                        "{label} cleartype leaked pixel at x={x} >= clip_x_max={clip_x_max}"
+                    );
+                    ink_count += 1;
+                }
+            }
+        }
+        assert!(ink_count > 10, "{label} cleartype rendered no text");
+    }
+    Ok(())
+}

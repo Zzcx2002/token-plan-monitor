@@ -45,6 +45,7 @@ const CLASS_NAME: &str = "TokenPlanMonitorNativeWindow";
 #[derive(Clone, Copy)]
 pub(crate) struct WindowState {
     pub(crate) surface_colorref: u32,
+    pub(crate) surface_bg_brush: Hbrush,
     pub(crate) edit_bg_colorref: u32,
     pub(crate) edit_fg_colorref: u32,
     pub(crate) edit_bg_brush: Hbrush,
@@ -120,6 +121,7 @@ impl Win32Window {
 
         let state = Box::new(WindowState {
             surface_colorref: rgb_to_colorref(spec.surface_rgb),
+            surface_bg_brush: ptr::null_mut(),
             edit_bg_colorref,
             edit_fg_colorref,
             edit_bg_brush,
@@ -389,9 +391,14 @@ impl Win32Window {
 
     pub fn set_surface_rgb(&self, rgb: (u8, u8, u8)) {
         if !self.state_ptr.is_null() {
+            let next_cr = rgb_to_colorref(rgb);
             // SAFETY: `self.state_ptr` is uniquely owned by `self` on the UI thread.
             unsafe {
-                (*self.state_ptr).surface_colorref = rgb_to_colorref(rgb);
+                let state = &mut *self.state_ptr;
+                if state.surface_colorref != next_cr {
+                    state.surface_colorref = next_cr;
+                    super::window_proc::clear_cached_brush(&mut state.surface_bg_brush);
+                }
             }
         }
     }
@@ -435,12 +442,8 @@ impl Drop for Win32Window {
             // SAFETY: Reclaims owned `edit_bg_brush` and `Box<WindowState>` created in `create`.
             unsafe {
                 let mut state = Box::from_raw(self.state_ptr);
-                if !state.edit_bg_brush.is_null() {
-                    if let Some(g) = gdi32() {
-                        let _ = (g.delete_object)(state.edit_bg_brush as Hgdiobj);
-                    }
-                    state.edit_bg_brush = ptr::null_mut();
-                }
+                super::window_proc::clear_cached_brush(&mut state.surface_bg_brush);
+                super::window_proc::clear_cached_brush(&mut state.edit_bg_brush);
                 drop(state);
             }
             self.state_ptr = ptr::null_mut();

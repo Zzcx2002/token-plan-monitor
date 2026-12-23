@@ -129,25 +129,41 @@ pub(crate) fn render_main_window_snapshot(
         ),
     };
 
+    let clip_top = if params.tab == MainTab::Settings {
+        body_y + 40.0
+    } else {
+        body_y
+    };
     body_clip::clip_body_buffers(
         &mut pmut,
         &mut texts,
         &mut hits,
         w_dp,
         h_dp,
-        body_y,
+        clip_top,
         viewport_bottom,
         scale,
         palette,
     );
 
     if params.tab == MainTab::Settings {
+        body_clip::draw_settings_subtab_bar(
+            &mut pmut,
+            &mut texts,
+            &mut hits,
+            params.settings.active_subtab,
+            16.0,
+            body_y,
+            content_w,
+            scale,
+            palette,
+        );
         draw_edit_placeholders(
             &mut pmut,
             &mut texts,
             &edits,
             params.settings,
-            body_y,
+            clip_top,
             viewport_bottom,
             scale,
             palette,

@@ -5,7 +5,10 @@
 
 use tpm_core::presentation::{
     resolve_palette, CARD_DEFAULT_HEIGHT, CARD_DEFAULT_WIDTH, CARD_MIN_HEIGHT, CARD_MIN_WIDTH,
+    PULSE_INTERVAL_MS,
 };
+
+pub const CARD_SPINNER_TIMER_ID: usize = 0x511;
 
 use super::card_chrome::{card_chrome_layout, draw_card_header_chrome};
 use super::card_render::draw_card_body;
@@ -45,6 +48,9 @@ pub struct DesktopCardSurface {
     row_hits: Vec<(f64, f64, CardHitAction)>,
     has_pager: bool,
     has_agent_footer: bool,
+    spinner_frame: usize,
+    spinner_timer_armed: bool,
+    reduce_motion: bool,
 }
 
 impl DesktopCardSurface {
@@ -75,6 +81,9 @@ impl DesktopCardSurface {
         })?;
         win.set_topmost(topmost);
         let scale = win.dpi_scale();
+        if (scale - 1.0).abs() > 0.01 {
+            win.resize(dp_to_px(w, scale), dp_to_px(h, scale));
+        }
         Ok(Self {
             win,
             backing: SurfaceBacking::new(),
@@ -89,6 +98,9 @@ impl DesktopCardSurface {
             row_hits: Vec::new(),
             has_pager: false,
             has_agent_footer: false,
+            spinner_frame: 0,
+            spinner_timer_armed: false,
+            reduce_motion: false,
         })
     }
 
@@ -145,7 +157,38 @@ impl DesktopCardSurface {
     pub fn hide(&mut self) {
         self.hovered_theme = false;
         self.hovered_refresh = false;
+        self.sync_spinner_timer(false);
         self.backing.hide_surface(&self.win, &mut self.visible);
+    }
+
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.reduce_motion = reduce;
+        if reduce {
+            self.sync_spinner_timer(false);
+        }
+    }
+
+    pub fn sync_spinner_timer(&mut self, active: bool) {
+        let want = active && self.visible && !self.reduce_motion;
+        if want && !self.spinner_timer_armed {
+            self.win
+                .set_timer(CARD_SPINNER_TIMER_ID, PULSE_INTERVAL_MS as u32);
+            self.spinner_timer_armed = true;
+        } else if !want && self.spinner_timer_armed {
+            self.win.kill_timer(CARD_SPINNER_TIMER_ID);
+            self.spinner_timer_armed = false;
+            self.spinner_frame = 0;
+        }
+    }
+
+    pub fn on_spinner_tick(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        if !state.is_refreshing || !self.visible || self.reduce_motion {
+            self.sync_spinner_timer(false);
+            let _ = self.render(state, renderer);
+            return;
+        }
+        self.spinner_frame = self.spinner_frame.wrapping_add(1) % 15;
+        let _ = self.render(state, renderer);
     }
 
     /// Live `WM_SIZE` handler: updates logical size and repaints full card area immediately.
@@ -242,7 +285,7 @@ impl DesktopCardSurface {
         if (2.0..=28.0).contains(&y_dp) && x_dp >= g.theme_left && x_dp < g.theme_right {
             return CardHitAction::ThemeToggle;
         }
-        if (5.0..=27.0).contains(&y_dp) && (5.0..=27.0).contains(&x_dp) {
+        if (5.0..=27.0).contains(&y_dp) && (4.0..=26.0).contains(&x_dp) {
             return CardHitAction::Refresh;
         }
         if (g.pill_y..=g.pill_y + g.pill_h).contains(&y_dp) {
@@ -322,6 +365,7 @@ impl DesktopCardSurface {
         let w_dp = w as f64 / self.scale;
         let h_dp = h as f64 / self.scale;
 
+        self.sync_spinner_timer(state.is_refreshing);
         let (dib, pm) = self.backing.ensure(w, h)?;
         fill_active_rect(pm, w, h, hex_rgb(pal.surface));
         let mut view = pm.as_mut();
@@ -338,6 +382,8 @@ impl DesktopCardSurface {
             s,
             self.hovered_refresh,
             self.hovered_theme,
+            self.spinner_frame,
+            self.reduce_motion,
         );
 
         self.row_hits.clear();

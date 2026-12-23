@@ -26,6 +26,7 @@ use super::dwrite_renderer::{
 use super::dynload::{dwrite_lib, gdi32, Hdc, Hresult};
 use super::{rgb_to_colorref, to_wide_nul};
 
+pub(super) use super::dwrite_com::{quantize_dpi, quantize_layout_dim};
 pub(crate) use super::dwrite_com::{TextDrawItem, TextRole};
 
 const SRCCOPY: u32 = 0x00CC_0020;
@@ -44,16 +45,6 @@ pub(super) struct LayoutCacheKey {
 pub(super) struct CachedLayout {
     layout: ComPtr,
     last_used: u64,
-}
-
-pub(super) fn quantize_layout_dim(dim: f32) -> u32 {
-    let clamped = dim.max(1.0);
-    // 16-DIP quantization absorbs tiny drag increments while separating distinct widths.
-    ((clamped / 16.0).ceil() as u32).saturating_mul(16)
-}
-
-pub(super) fn quantize_dpi(pixels_per_dip: f32) -> u32 {
-    (pixels_per_dip.max(0.5) * 96.0).round() as u32
 }
 
 pub use super::dwrite_renderer::latin_tnum_ranges;
@@ -185,7 +176,7 @@ impl DWriteEngine {
             let f: unsafe extern "system" fn(*mut c_void, u32) -> Hresult = fmt.method(5);
             let _ = f(fmt.as_ptr(), DWRITE_WORD_WRAPPING_NO_WRAP);
         }
-        super::dwrite_renderer::apply_ellipsis_trimming(&self.factory, &fmt);
+        super::dwrite_com::apply_ellipsis_trimming(&self.factory, &fmt);
         let fallback = if use_mono {
             self.fallback_mono.as_ref()
         } else {
@@ -427,7 +418,7 @@ impl DWriteEngine {
                         && (item.y * ppd) < band_end as f32
                         && ((item.y + item.max_h) * ppd) > band_y as f32
                     {
-                        self.draw_one_cleartype(item, ox, oy, ppd);
+                        self.draw_one_cleartype(rt_dc, (bbw, cur_h), item, (ox, oy), ppd);
                     }
                 }
                 // SAFETY: Blits the finished band back into `dib` (opaque HWND ignores alpha byte).
@@ -440,7 +431,25 @@ impl DWriteEngine {
         Ok(())
     }
 
-    fn draw_one_cleartype(&self, item: &TextDrawItem<'_>, ox: f32, oy: f32, ppd: f32) {
+    fn draw_one_cleartype(
+        &self,
+        rt_dc: Hdc,
+        band_size: (i32, i32),
+        item: &TextDrawItem<'_>,
+        origin: (f32, f32),
+        ppd: f32,
+    ) {
+        let (bbw, cur_h) = band_size;
+        let (ox, oy) = origin;
+        let clip_l = (((item.x - ox) * ppd).floor() as i32).max(0);
+        let clip_t = (((item.y - oy) * ppd).floor() as i32).max(0);
+        let clip_r = (((item.x - ox + item.max_w.max(0.0)) * ppd).ceil() as i32).min(bbw);
+        let clip_b = (((item.y - oy + item.max_h.max(0.0)) * ppd).ceil() as i32).min(cur_h);
+        let Some(_clip) =
+            super::dwrite_com::GdiClipGuard::intersect(rt_dc, clip_l, clip_t, clip_r, clip_b)
+        else {
+            return;
+        };
         let rt_ptr = self
             .bitmap_rt
             .borrow()
@@ -465,6 +474,7 @@ impl DWriteEngine {
             vtbl: &CLEARTYPE_RENDERER_VTBL,
             ctx: (&mut ctx as *mut ClearTypeCtx).cast::<c_void>(),
             pixels_per_dip: ppd,
+            in_inline: 0,
         };
         // SAFETY: Slot 58 matches `IDWriteTextLayout::Draw`; `renderer` lives across the call.
         unsafe {
@@ -558,6 +568,7 @@ impl DWriteEngine {
             vtbl: &GRAYSCALE_RENDERER_VTBL,
             ctx: (&mut ctx as *mut GrayscaleCtx<'_>).cast::<c_void>(),
             pixels_per_dip: ppd,
+            in_inline: 0,
         };
         // SAFETY: `renderer` and `ctx` outlive the synchronous `IDWriteTextLayout::Draw` call.
         let hr = unsafe {

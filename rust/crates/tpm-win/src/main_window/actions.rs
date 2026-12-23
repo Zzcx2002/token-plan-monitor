@@ -169,6 +169,7 @@ pub enum MainWindowAction {
     ToggleCardStyle,
     ToggleTopmost,
     RefreshNow,
+    HistoryAccountChanged(Option<String>),
     PrefsSaved {
         default_show_card: bool,
         retention_days: u32,
@@ -336,10 +337,13 @@ pub(super) fn apply_hit_action(
         }
         HitAction::CopyTokenSummary => {
             let text = mw.tokens.summary_text(state);
-            let _ = set_clipboard_text(mw.win.hwnd(), &text);
-            mw.tokens.copied_until = Some(Instant::now() + Duration::from_millis(1500));
-            mw.win
-                .set_timer(crate::main_window::MAIN_COPY_TIMER_ID, 1550);
+            if let Err(err) = set_clipboard_text(mw.win.hwnd(), &text) {
+                mw.set_export_feedback(format!("复制失败：{err}"), true);
+            } else {
+                mw.tokens.copied_until = Some(Instant::now() + Duration::from_millis(1500));
+                mw.win
+                    .set_timer(crate::main_window::MAIN_COPY_TIMER_ID, 1550);
+            }
             MainWindowAction::None
         }
         HitAction::ExportTokenCsv => MainWindowAction::ExportReady {
@@ -378,6 +382,21 @@ pub(super) fn apply_hit_action(
             mw.history.metric = m;
             mw.history.metric_dropdown_open = false;
             MainWindowAction::None
+        }
+        HitAction::ToggleHistoryAccountDropdown => {
+            mw.history.account_dropdown_open = !mw.history.account_dropdown_open;
+            MainWindowAction::None
+        }
+        HitAction::SelectHistoryAccount(acc) => {
+            mw.history.account_dropdown_open = false;
+            mw.history.table_scroll_row = 0;
+            if mw.history.mode == crate::state_m3::HistoryMode::Plans {
+                mw.history.account_filter = acc.clone();
+                MainWindowAction::HistoryAccountChanged(acc)
+            } else {
+                mw.history.metered_account_filter = acc;
+                MainWindowAction::None
+            }
         }
         HitAction::ToggleHistoryTable => {
             mw.history.table_open = !mw.history.table_open;

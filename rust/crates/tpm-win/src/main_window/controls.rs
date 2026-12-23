@@ -60,6 +60,8 @@ pub enum HitAction {
     ToggleHistoryCurrency,
     ToggleHistoryMetricDropdown,
     SelectHistoryMetric(MeteredMetric),
+    ToggleHistoryAccountDropdown,
+    SelectHistoryAccount(Option<String>),
     ToggleHistoryTable,
     SortHistoryTable(usize),
     ExportHistoryCsv,

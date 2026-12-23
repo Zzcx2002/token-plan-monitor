@@ -385,8 +385,8 @@ pub(crate) fn handle_card_exit_size_move(
     let (l, t, _, _) = card.rect();
     persistence.widget.widget.x = Some(l);
     persistence.widget.widget.y = Some(t);
-    persistence.widget.widget.width = w_dp.max(320);
-    persistence.widget.widget.height = h_dp.max(133);
+    persistence.widget.widget.width = w_dp.max(tpm_core::presentation::CARD_MIN_WIDTH as u32);
+    persistence.widget.widget.height = h_dp.max(tpm_core::presentation::CARD_MIN_HEIGHT as u32);
     persistence.mark_dirty(now);
 }
 
@@ -443,6 +443,71 @@ pub(crate) fn hide_card_and_hover(
     card.hide();
     persistence.widget.widget.visible = false;
     persistence.mark_dirty(now);
+}
+
+pub(crate) fn show_context_menu_at_rect(
+    menu: &mut crate::surfaces::menu::FluentMenuSurface,
+    rc: (i32, i32, i32, i32),
+    align: crate::surfaces::menu::MenuAlign,
+    state: &crate::state::ViewState,
+    card_vis: bool,
+    island_vis: bool,
+    renderer: &crate::surfaces::SharedRenderer,
+) {
+    let work = crate::win32_sys::tray_sys::monitor_work_area_for_point(rc.0, rc.1);
+    let _ = menu.show_at_rect(rc, work, state, card_vis, island_vis, renderer, true, align);
+}
+
+pub(crate) fn handle_motion_setting_changed(
+    card: &mut crate::surfaces::card::DesktopCardSurface,
+    island: &mut crate::surfaces::island::IslandSurface,
+    main_win: &mut crate::main_window::MainWindowSurface,
+    state: &crate::state::ViewState,
+) {
+    let reduce = !crate::win32_sys::dwm::client_area_animations_enabled();
+    card.set_reduce_motion(reduce);
+    island.set_reduce_motion(reduce, state);
+    main_win.settings.prefers_reduced_motion = reduce;
+}
+
+pub(crate) fn init_resident_surfaces(
+    data_dir: &std::path::Path,
+    persistence: &crate::state::AppPersistence,
+    state: &crate::state::ViewState,
+    reduce_motion: bool,
+) -> Result<
+    (
+        crate::surfaces::card::DesktopCardSurface,
+        crate::main_window::MainWindowSurface,
+        crate::surfaces::island::IslandSurface,
+    ),
+    String,
+> {
+    let mut card = crate::surfaces::card::DesktopCardSurface::new(
+        persistence.widget.widget.x.unwrap_or(120),
+        persistence.widget.widget.y.unwrap_or(120),
+        persistence.widget.widget.width,
+        persistence.widget.widget.height,
+        state.effective_is_dark(),
+        state.top_most,
+    )?;
+    card.set_reduce_motion(reduce_motion);
+    let mut main_win = crate::main_window::MainWindowSurface::new(
+        100,
+        80,
+        persistence.geometry.get("main").copied(),
+        state.effective_is_dark(),
+    )?;
+    main_win.settings.prefers_reduced_motion = reduce_motion;
+    main_win.set_data_dir(data_dir.to_path_buf());
+    let island_xy = load_island_pos(data_dir);
+    let island = crate::surfaces::island::IslandSurface::new(
+        island_xy.0,
+        island_xy.1,
+        state.effective_is_dark(),
+        reduce_motion,
+    )?;
+    Ok((card, main_win, island))
 }
 
 pub(crate) fn cycle_card_plan(

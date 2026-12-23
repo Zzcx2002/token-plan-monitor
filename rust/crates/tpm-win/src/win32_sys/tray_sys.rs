@@ -15,7 +15,7 @@ use super::window::WM_APP_WAKE;
 
 #[cfg(feature = "bench-harness")]
 pub use super::tray_extra::process_cpu_time_100ns;
-pub use super::tray_extra::{set_system_cursor, small_icon_size_px, tray_anchor_point};
+pub use super::tray_extra::{set_system_cursor, small_icon_size_px, tray_anchor_rect};
 
 const NIM_ADD: u32 = 0x0000_0000;
 const NIM_MODIFY: u32 = 0x0000_0001;

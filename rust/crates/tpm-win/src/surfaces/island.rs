@@ -118,6 +118,11 @@ impl IslandSurface {
         self.manually_hidden = hidden;
     }
 
+    pub fn set_reduce_motion(&mut self, reduce: bool, state: &ViewState) {
+        self.pulse.set_reduce_motion(reduce);
+        self.sync_pulse_timer(state);
+    }
+
     /// Clear `manually_hidden` only when `(agent_enabled, agent_show_island)` changes.
     pub fn clear_manual_hide_if_cfg_changed(&mut self, enabled: bool, show_island: bool) {
         let cur = (enabled, show_island);

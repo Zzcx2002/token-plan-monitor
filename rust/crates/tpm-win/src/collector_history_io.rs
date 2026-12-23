@@ -208,3 +208,114 @@ pub(crate) fn provider_brand(provider: &str) -> &'static str {
         "openai"
     }
 }
+
+pub(crate) type RawPlanHistoryRow = (String, f64, String, String, String);
+
+pub(crate) fn build_plan_cycles(
+    all_samples: Vec<RawPlanHistoryRow>,
+    threshold_pct: f64,
+) -> crate::state_m3::HistoryViewData {
+    use crate::state_m3::{HistoryCycle, HistorySample, HistoryViewData};
+    if all_samples.is_empty() {
+        return HistoryViewData::default();
+    }
+    // Balance the 128-row cap across distinct accounts, keeping each account's newest rows
+    // so alphabetically earliest (or slightly older) accounts are never starved/dropped.
+    let mut by_acc: std::collections::BTreeMap<String, Vec<RawPlanHistoryRow>> =
+        std::collections::BTreeMap::new();
+    for s in all_samples {
+        by_acc.entry(s.4.clone()).or_default().push(s);
+    }
+    let per_acc_cap = (128 / by_acc.len().max(1)).max(1);
+    let mut kept = Vec::with_capacity(128);
+    for (_, mut rows) in by_acc {
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        if rows.len() > per_acc_cap {
+            rows.drain(0..(rows.len() - per_acc_cap));
+        }
+        kept.extend(rows);
+    }
+    kept.sort_by(|a, b| a.4.cmp(&b.4).then_with(|| a.0.cmp(&b.0)));
+    let n = kept.len().max(2) - 1;
+    let (mut cycles, mut cur, mut reset_marks_x) = (Vec::new(), Vec::new(), Vec::new());
+    let mut prev: Option<(String, f64, String)> = None;
+    for (i, (_, used, ts, rst, acc_id)) in kept.into_iter().enumerate() {
+        let x_norm = i as f64 / n as f64;
+        if let Some((pa, pu, pr)) = prev.as_ref() {
+            let split = *pa != acc_id
+                || (!pr.is_empty() && !rst.is_empty() && *pr != rst && (*pu - used) >= 5.0)
+                || ((*pu - used) >= 20.0);
+            if split && !cur.is_empty() {
+                cycles.push(HistoryCycle {
+                    account_id: Some(pa.clone()),
+                    samples: std::mem::take(&mut cur),
+                });
+                if *pa == acc_id {
+                    reset_marks_x.push(x_norm);
+                }
+            }
+        }
+        cur.push(HistorySample {
+            timestamp_label: ts,
+            x_norm,
+            remaining_pct: (100.0 - used).clamp(0.0, 100.0),
+            used_pct: used.clamp(0.0, 100.0),
+            absolute_label: None,
+        });
+        prev = Some((acc_id, used, rst));
+    }
+    if let (Some((last_acc, _, _)), false) = (prev, cur.is_empty()) {
+        cycles.push(HistoryCycle {
+            account_id: Some(last_acc),
+            samples: cur,
+        });
+    }
+    HistoryViewData {
+        cycles,
+        reset_marks_x,
+        threshold_pct,
+        ..HistoryViewData::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_plan_cycles_balances_three_accounts_times_64_samples() {
+        let mut many = Vec::new();
+        for (acc_idx, acc_id) in ["acc_a", "acc_b", "acc_c"].iter().enumerate() {
+            for s in 0..64usize {
+                many.push((
+                    format!(
+                        "2026-12-{:02}T{:02}:00:00Z",
+                        1 + acc_idx * 4 + s / 24,
+                        s % 24
+                    ),
+                    (s % 80) as f64,
+                    format!("{:02}:00", s % 24),
+                    "r".to_string(),
+                    (*acc_id).to_string(),
+                ));
+            }
+        }
+        let balanced = build_plan_cycles(many, 10.0);
+        let kept_accs: std::collections::HashSet<&str> = balanced
+            .cycles
+            .iter()
+            .filter_map(|c| c.account_id.as_deref())
+            .collect();
+        assert!(kept_accs.contains("acc_a"));
+        assert!(kept_accs.contains("acc_b"));
+        assert!(kept_accs.contains("acc_c"));
+        assert!(
+            balanced
+                .cycles
+                .iter()
+                .map(|c| c.samples.len())
+                .sum::<usize>()
+                <= 128
+        );
+    }
+}

@@ -343,6 +343,10 @@ pub(crate) fn handle_main_window_action(
             collector.trigger_refresh();
             false
         }
+        MainWindowAction::HistoryAccountChanged(account_id) => {
+            collector.set_history_account_filter(account_id);
+            false
+        }
         MainWindowAction::PrefsSaved {
             default_show_card,
             retention_days,
@@ -583,6 +587,13 @@ pub(crate) fn show_context_menu_at(
     island_vis: bool,
     renderer: &SharedRenderer,
 ) {
-    let work = crate::win32_sys::tray_sys::monitor_work_area_for_point(pt.0, pt.1);
-    let _ = menu.show_at(pt, work, state, card_vis, island_vis, renderer, true, align);
+    crate::app_drag::show_context_menu_at_rect(
+        menu,
+        (pt.0, pt.1, pt.0, pt.1),
+        align,
+        state,
+        card_vis,
+        island_vis,
+        renderer,
+    );
 }

@@ -6,6 +6,7 @@ pub mod actions;
 mod body_clip;
 mod chrome;
 pub mod controls;
+mod history_filters;
 mod history_metered;
 mod history_table;
 mod overview_agents;
@@ -479,13 +480,16 @@ impl MainWindowSurface {
                 palette,
             ),
         };
-        body_clip::clip_body_buffers(
+        body_clip::finalize_body_clip(
             &mut pmut,
             &mut self.texts,
             &mut self.hits,
+            self.active_tab == MainTab::Settings,
+            self.settings.active_subtab,
             w_dp,
             h_dp,
             body_y,
+            content_w,
             viewport_bottom,
             scale,
             palette,

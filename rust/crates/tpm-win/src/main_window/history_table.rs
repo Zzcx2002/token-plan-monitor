@@ -23,6 +23,9 @@ pub struct HistoryTabState {
     pub currency_usd: bool,
     pub metric: MeteredMetric,
     pub metric_dropdown_open: bool,
+    pub account_filter: Option<String>,
+    pub metered_account_filter: Option<String>,
+    pub account_dropdown_open: bool,
     pub table_open: bool,
     pub sort_col: usize,
     pub sort_asc: bool,
@@ -40,6 +43,9 @@ impl Default for HistoryTabState {
             currency_usd: false,
             metric: MeteredMetric::Cost,
             metric_dropdown_open: false,
+            account_filter: None,
+            metered_account_filter: None,
+            account_dropdown_open: false,
             table_open: true,
             sort_col: 0,
             sort_asc: true,
@@ -58,6 +64,80 @@ impl HistoryTabState {
     pub fn export_json(&self, state: &ViewState) -> String {
         export_history_json(self, state)
     }
+}
+
+/// Multi-account `FluentSelect` trigger for History (`P2-7`), shown only when `accounts.len() > 1`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_history_account_select(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    state: &ViewState,
+    history: &HistoryViewData,
+    ht: &HistoryTabState,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let opts =
+        crate::main_window::history_filters::history_account_options(state, history, ht.mode);
+    let active = crate::main_window::history_filters::active_account_filter(ht);
+    let lbl = active
+        .and_then(|id| opts.iter().find(|(oid, _)| oid == id))
+        .map(|(_, name)| name.as_str())
+        .unwrap_or("全部账号");
+    crate::main_window::controls::draw_fluent_select(
+        pm,
+        texts,
+        hits,
+        x,
+        y,
+        w,
+        h,
+        scale,
+        &fit_dp(lbl, (w - 28.0).max(40.0), 11.0),
+        ht.account_dropdown_open,
+        false,
+        HitAction::ToggleHistoryAccountDropdown,
+        palette,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_history_account_popup(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    state: &ViewState,
+    history: &HistoryViewData,
+    ht: &HistoryTabState,
+    x: f32,
+    y: f32,
+    w: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let all_opts =
+        crate::main_window::history_filters::history_account_options(state, history, ht.mode);
+    let active = crate::main_window::history_filters::active_account_filter(ht);
+    let mut opts = vec![(
+        "全部账号".to_string(),
+        active.is_none(),
+        HitAction::SelectHistoryAccount(None),
+    )];
+    for (oid, name) in all_opts {
+        opts.push((
+            fit_dp(&name, (w - 24.0).max(60.0), 11.0),
+            active == Some(oid.as_str()),
+            HitAction::SelectHistoryAccount(Some(oid)),
+        ));
+    }
+    crate::main_window::controls::draw_fluent_select_popup(
+        pm, texts, hits, x, y, w, scale, &opts, palette,
+    );
 }
 
 pub(super) fn range_sample_limit(range: HistoryRange) -> usize {
@@ -489,7 +569,10 @@ pub(super) fn filter_plan_cycles(
                 })
                 .cloned()
                 .collect();
-            (!samples.is_empty()).then_some(crate::state_m3::HistoryCycle { samples })
+            (!samples.is_empty()).then_some(crate::state_m3::HistoryCycle {
+                account_id: c.account_id.clone(),
+                samples,
+            })
         })
         .collect()
 }

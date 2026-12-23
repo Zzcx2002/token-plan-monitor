@@ -38,7 +38,12 @@ pub fn render_metered_editor_card(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
-    let card_h = 204.0;
+    let err_extra = [EDIT_MET_LABEL, EDIT_MET_BASE_URL, EDIT_MET_KEY]
+        .iter()
+        .filter(|id| st.field_error(**id).is_some())
+        .count() as f32
+        * 18.0;
+    let card_h = 236.0 + err_extra;
     draw_card(
         pm,
         origin_x * scale,
@@ -422,6 +427,16 @@ mod tests {
 
         let rb = upsert_metered_account_with(&mut st, &mut prefs, |_| Ok(None), |_, _, _| Ok(()))?;
         assert!(rb.is_some());
+        assert_eq!(prefs.accounts[0].provider, "deepseek");
+
+        // Editing an existing metered account re-infers provider from updated label/base_url.
+        st.selected_metered_idx = 0;
+        st.met_edit_label = "百炼按量".to_string();
+        st.met_edit_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string();
+        st.met_edit_key.clear();
+        let _ = upsert_metered_account_with(&mut st, &mut prefs, |_| Ok(None), |_, _, _| Ok(()))?;
+        assert_eq!(prefs.accounts.len(), 1);
+        assert_eq!(prefs.accounts[0].provider, "bailian");
         let dir =
             std::env::temp_dir().join(format!("tpm-met-del-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

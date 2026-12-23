@@ -38,17 +38,42 @@ pub fn draw_menu_icon(
     match kind {
         MenuIconKind::Refresh => draw_refresh_icon(pixmap, cx, cy, size, color),
         MenuIconKind::Settings | MenuIconKind::Tune => {
+            // Wireframe gear icon (6 teeth + ring + center hole).
+            let r_mid = size * 0.28;
+            let r_tip = size * 0.39;
+            for i in 0..6 {
+                let a = (i as f32) * std::f32::consts::FRAC_PI_3;
+                let (sy, sx) = a.sin_cos();
+                stroke_line(
+                    pixmap,
+                    &[
+                        (cx + sx * r_mid * 0.85, cy + sy * r_mid * 0.85),
+                        (cx + sx * r_tip, cy + sy * r_tip),
+                    ],
+                    (size * 0.13).max(1.6),
+                    color,
+                );
+            }
             stroke_rounded_rect(
                 pixmap,
-                cx - size * 0.34,
-                cy - size * 0.34,
-                size * 0.68,
-                size * 0.68,
-                size * 0.34,
+                cx - r_mid,
+                cy - r_mid,
+                r_mid * 2.0,
+                r_mid * 2.0,
+                r_mid,
                 1.3,
                 color,
             );
-            fill_circle(pixmap, cx, cy, size * 0.12, color);
+            stroke_rounded_rect(
+                pixmap,
+                cx - size * 0.10,
+                cy - size * 0.10,
+                size * 0.20,
+                size * 0.20,
+                size * 0.10,
+                1.1,
+                color,
+            );
         }
         MenuIconKind::Exit => {
             stroke_line(

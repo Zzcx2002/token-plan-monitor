@@ -386,6 +386,13 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsToggleMimoReuse => {
             st.hookup_reuse_mimo_key = !st.hookup_reuse_mimo_key;
+            if st
+                .validation_error
+                .as_ref()
+                .is_some_and(|e| e.field_id == crate::main_window::settings::EDIT_HOOK_KEY)
+            {
+                st.validation_error = None;
+            }
             SettingsEffect::None
         }
         HitAction::SettingsFetchHookupModels => {

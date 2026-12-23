@@ -207,6 +207,91 @@ pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAct
     ) {
         mw.history.metric_dropdown_open = false;
     }
+    if !matches!(
+        hit,
+        HitAction::ToggleHistoryAccountDropdown | HitAction::SelectHistoryAccount(_)
+    ) {
+        mw.history.account_dropdown_open = false;
+    }
+}
+
+/// Clip scrollable body buffers and, when on Settings, draw sticky subtabs above the clip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_body_clip(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    is_settings: bool,
+    active_subtab: usize,
+    w_dp: f32,
+    h_dp: f32,
+    body_y: f32,
+    content_w: f32,
+    viewport_bottom: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let clip_top = if is_settings { body_y + 40.0 } else { body_y };
+    clip_body_buffers(
+        pm,
+        texts,
+        hits,
+        w_dp,
+        h_dp,
+        clip_top,
+        viewport_bottom,
+        scale,
+        palette,
+    );
+    if is_settings {
+        draw_settings_subtab_bar(
+            pm,
+            texts,
+            hits,
+            active_subtab,
+            16.0,
+            body_y,
+            content_w,
+            scale,
+            palette,
+        );
+    }
+}
+
+/// Sticky secondary tab bar for Settings, drawn AFTER `clip_body_buffers` so scrolled
+/// body pixels/text/hits/placeholders can never bleed behind or across it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_settings_subtab_bar(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    active_subtab: usize,
+    origin_x: f32,
+    start_y: f32,
+    content_w: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let items: Vec<(&str, HitAction)> = crate::main_window::settings::SETTINGS_SUBTABS
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (*s, HitAction::SelectSettingsSubtab(i)))
+        .collect();
+    crate::main_window::controls::draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        origin_x,
+        start_y,
+        content_w,
+        30.0,
+        8.0,
+        scale,
+        &items,
+        active_subtab.min(4),
+        None,
+        palette,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

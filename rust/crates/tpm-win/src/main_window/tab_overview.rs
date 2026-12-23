@@ -365,10 +365,12 @@ pub fn render_overview_tab(
                             12.0,
                             palette.text_secondary,
                         );
-                        let meta = if w.reset_label.is_empty() {
+                        let clean_r =
+                            crate::surfaces::card_chrome::normalize_reset_label(&w.reset_label);
+                        let meta = if clean_r.is_empty() {
                             format!("剩余 {:.0}%", rem)
                         } else {
-                            format!("剩余 {:.0}% · 重置 {}", rem, w.reset_label)
+                            format!("剩余 {:.0}% · {clean_r} 后重置", rem)
                         };
                         let mw = estimate_text_width_dp(&meta, 11.5);
                         push_text(

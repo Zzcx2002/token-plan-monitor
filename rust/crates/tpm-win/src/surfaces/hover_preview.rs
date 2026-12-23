@@ -234,11 +234,14 @@ impl HoverPreviewSurface {
             12.0,
             text_rgb,
         ));
+        let upd_w =
+            crate::main_window::controls::estimate_text_width_dp(&state.updated_label, 11.0)
+                .clamp(28.0, 110.0);
         text_items.push((
-            state.updated_label.clone(),
-            w_dp - pad_dp - 56.0,
+            crate::main_window::controls::fit_dp(&state.updated_label, upd_w, 11.0),
+            w_dp - 8.0 - upd_w,
             11.0,
-            56.0,
+            upd_w,
             TextRole::Body,
             11.0,
             muted_rgb,
@@ -309,26 +312,6 @@ impl HoverPreviewSurface {
                     wq.map(|x| x.risk.as_str()).unwrap_or(""),
                     thresh,
                 );
-                draw_progress_bar(
-                    &mut view,
-                    (pad_dp + 96.0) * s,
-                    (cy_dp + 11.0) * s,
-                    104.0 * s,
-                    5.0 * s,
-                    rem,
-                    thresh,
-                    lvl,
-                    pal,
-                );
-                text_items.push((
-                    acc.name.clone(),
-                    pad_dp + 26.0,
-                    cy_dp + 6.0,
-                    66.0,
-                    TextRole::BodyBold,
-                    11.0,
-                    text_rgb,
-                ));
                 let right_label = if let Some(err) = acc.last_error.as_deref() {
                     format!("异常 · {}", err.chars().take(6).collect::<String>())
                 } else if acc.is_stale {
@@ -338,11 +321,42 @@ impl HoverPreviewSurface {
                         let rem2 = display_remaining(w2.used_percent);
                         format!("{rem:.0}% / {rem2:.0}%")
                     } else {
-                        format!("{rem:.0}% · {}", x.reset_label)
+                        let clean_r = super::card_chrome::normalize_reset_label(&x.reset_label);
+                        if clean_r.is_empty() {
+                            format!("{rem:.0}%")
+                        } else {
+                            format!("{rem:.0}% · {clean_r}")
+                        }
                     }
                 } else {
                     format!("{rem:.0}%")
                 };
+                let right_w =
+                    crate::main_window::controls::estimate_text_width_dp(&right_label, 10.0)
+                        .clamp(44.0, 96.0);
+                let name_w = 64.0_f32;
+                let bar_x = pad_dp + 26.0 + name_w + 6.0;
+                let bar_w = (w_dp - pad_dp - right_w - 10.0 - bar_x).max(36.0);
+                draw_progress_bar(
+                    &mut view,
+                    bar_x * s,
+                    (cy_dp + 11.0) * s,
+                    bar_w * s,
+                    5.0 * s,
+                    rem,
+                    thresh,
+                    lvl,
+                    pal,
+                );
+                text_items.push((
+                    crate::main_window::controls::fit_dp(&acc.name, name_w, 11.0),
+                    pad_dp + 26.0,
+                    cy_dp + 6.0,
+                    name_w,
+                    TextRole::BodyBold,
+                    11.0,
+                    text_rgb,
+                ));
                 let right_col = if acc.last_error.is_some() {
                     hex_rgb(pal.error)
                 } else if acc.is_stale {
@@ -351,10 +365,10 @@ impl HoverPreviewSurface {
                     sec_rgb
                 };
                 text_items.push((
-                    right_label,
-                    pad_dp + 206.0,
+                    crate::main_window::controls::fit_dp(&right_label, right_w, 10.0),
+                    w_dp - pad_dp - right_w - 4.0,
                     cy_dp + 6.0,
-                    78.0,
+                    right_w,
                     TextRole::Numeric,
                     10.0,
                     right_col,
@@ -415,20 +429,22 @@ impl HoverPreviewSurface {
                 } else {
                     muted_rgb
                 };
+                let det_w = crate::main_window::controls::estimate_text_width_dp(&detail, 10.0)
+                    .clamp(48.0, w_dp - pad_dp - 110.0 - 8.0);
                 text_items.push((
-                    ma.name.clone(),
+                    crate::main_window::controls::fit_dp(&ma.name, 84.0, 10.0),
                     pad_dp + 20.0,
                     cy_dp,
-                    86.0,
+                    84.0,
                     TextRole::Body,
                     10.0,
                     sec_rgb,
                 ));
                 text_items.push((
-                    detail,
-                    pad_dp + 110.0,
+                    crate::main_window::controls::fit_dp(&detail, det_w, 10.0),
+                    w_dp - 8.0 - det_w,
                     cy_dp,
-                    w_dp - pad_dp * 2.0 - 110.0,
+                    det_w,
                     TextRole::Numeric,
                     10.0,
                     col,

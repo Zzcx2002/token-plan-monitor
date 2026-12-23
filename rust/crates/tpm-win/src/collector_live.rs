@@ -36,7 +36,7 @@ use tpm_core::schema::read_json_value;
 use tpm_core::sys_win::process_spi::{SpiProcessRow, SpiProcessSampler};
 
 use crate::state::{PlanAccountView, WindowQuotaView};
-use crate::state_m3::{HistoryCycle, HistorySample, HistoryViewData};
+use crate::state_m3::HistoryViewData;
 
 #[allow(dead_code)]
 pub fn poll_plan_account<T, F>(
@@ -492,15 +492,37 @@ pub fn load_plan_history(data_dir: &Path, cfg: &ConfigFile) -> HistoryViewData {
     load_plan_history_filtered(data_dir, cfg, &HashMap::new())
 }
 
+#[cfg(test)]
 #[inline(never)]
 pub fn load_plan_history_filtered(
     data_dir: &Path,
     cfg: &ConfigFile,
     account_hashes: &HashMap<String, String>,
 ) -> HistoryViewData {
+    load_plan_history_for_account(data_dir, cfg, account_hashes, None)
+}
+
+#[inline(never)]
+pub fn load_plan_history_for_account(
+    data_dir: &Path,
+    cfg: &ConfigFile,
+    account_hashes: &HashMap<String, String>,
+    account_filter: Option<&str>,
+) -> HistoryViewData {
     let mut seen_keys: HashSet<(PathBuf, Option<String>)> = HashSet::new();
-    let mut all_samples: Vec<(String, f64, String, String)> = Vec::new();
-    for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+    let mut all_samples: Vec<(String, f64, String, String, String)> = Vec::new();
+    let effective_filter = account_filter.filter(|f| {
+        cfg.settings
+            .accounts
+            .iter()
+            .any(|a| a.enabled && a.account_id == *f)
+    });
+    for acc in cfg
+        .settings
+        .accounts
+        .iter()
+        .filter(|a| a.enabled && effective_filter.is_none_or(|f| a.account_id == f))
+    {
         let nested = nested_history_path(data_dir, &acc.provider, &acc.region);
         let flat = data_dir
             .join("history")
@@ -533,57 +555,14 @@ pub fn load_plan_history_filtered(
             if !row_matches_account(&v, acct_filter.as_deref()) {
                 continue;
             }
-            if let Some(sample) = parse_history_line(&v) {
-                all_samples.push(sample);
+            if let Some((sort_k, used, ts, rst)) = parse_history_line(&v) {
+                all_samples.push((sort_k, used, ts, rst, acc.account_id.clone()));
                 matched_for_acc += 1;
             }
         }
     }
-    if all_samples.is_empty() {
-        return HistoryViewData::default();
-    }
-    all_samples.sort_by(|a, b| a.0.cmp(&b.0));
-    if all_samples.len() > 64 {
-        let drop_n = all_samples.len() - 64;
-        all_samples.drain(0..drop_n);
-    }
-    let samples: Vec<(f64, String, String)> = all_samples
-        .into_iter()
-        .map(|(_, used, ts, rst)| (used, ts, rst))
-        .collect();
-    let n = samples.len().max(2) - 1;
-    let mut cycles = Vec::new();
-    let mut cur = Vec::new();
-    let mut reset_marks_x = Vec::new();
-    let mut prev: Option<(f64, String)> = None;
-    for (i, (used, ts, rst)) in samples.into_iter().enumerate() {
-        let x_norm = i as f64 / n as f64;
-        if let Some((pu, pr)) = prev.as_ref() {
-            let reset = (!pr.is_empty() && !rst.is_empty() && *pr != rst && (*pu - used) >= 5.0)
-                || ((*pu - used) >= 20.0);
-            if reset && !cur.is_empty() {
-                cycles.push(HistoryCycle {
-                    samples: std::mem::take(&mut cur),
-                });
-                reset_marks_x.push(x_norm);
-            }
-        }
-        cur.push(HistorySample {
-            timestamp_label: ts,
-            x_norm,
-            remaining_pct: (100.0 - used).clamp(0.0, 100.0),
-            used_pct: used.clamp(0.0, 100.0),
-            absolute_label: None,
-        });
-        prev = Some((used, rst));
-    }
-    if !cur.is_empty() {
-        cycles.push(HistoryCycle { samples: cur });
-    }
-    HistoryViewData {
-        cycles,
-        reset_marks_x,
-        threshold_pct: f64::from(cfg.settings.alert.threshold_percent),
-        ..HistoryViewData::default()
-    }
+    crate::collector_history_io::build_plan_cycles(
+        all_samples,
+        f64::from(cfg.settings.alert.threshold_percent),
+    )
 }
