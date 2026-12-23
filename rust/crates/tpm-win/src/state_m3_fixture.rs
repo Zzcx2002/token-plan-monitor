@@ -47,7 +47,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     status_text: if s == 3 {
                         "等待输入".to_string()
                     } else {
-                        "运行中".to_string()
+                        "执行中".to_string()
                     },
                     is_subagent: true,
                     is_last_child: s == 13,
@@ -56,6 +56,12 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     subagent_kind: "Explore".to_string(),
                     elapsed_base_secs: Some((12 + s * 7) as u64),
                     is_orca: s % 3 == 0,
+                    source: if s % 3 == 0 {
+                        "orca_session"
+                    } else {
+                        "session_log"
+                    }
+                    .to_string(),
                 });
             }
         }
@@ -73,7 +79,14 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(((i + 1) * 60) as u64),
                 is_orca: i == 0,
+                source: if i == 0 {
+                    "orca_session"
+                } else {
+                    "session_log"
+                }
+                .to_string(),
             },
+            collapsed_phase: phase,
             raw_status: raw_status.to_string(),
             waiting_for_subagents: i == 1,
             subagents,
@@ -284,6 +297,8 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
 
     Arc::new(M3ViewData {
         agent_groups,
+        agent_summary_text: String::new(),
+        agent_summary_tone: String::new(),
         metered_models,
         token_stats: TokenStatsViewData {
             models,

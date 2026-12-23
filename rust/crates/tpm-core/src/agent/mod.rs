@@ -18,6 +18,7 @@ pub mod notifications;
 pub mod orca_discovery;
 pub mod orca_fusion;
 pub mod orca_orchestration;
+pub mod orca_profile;
 pub mod orca_sqlite;
 
 #[cfg(test)]
@@ -37,8 +38,9 @@ pub use detector::{
     split_cmdline_tokens, MatchResult, ProcessActivityTracker, ProcessSample,
 };
 pub use grouping::{
-    format_elapsed, group_agent_sessions, session_status_text, subagent_display_role,
-    visible_hud_sessions, AgentTreeGroup, PHASE_LABELS, PHASE_TONE_ROLES, SOURCE_LABELS,
+    agent_summary_pill, format_elapsed, group_agent_sessions, session_status_text, source_label,
+    subagent_display_role, visible_hud_sessions, AgentTreeGroup, PHASE_LABELS, PHASE_TONE_ROLES,
+    SOURCE_LABELS,
 };
 pub use models::{
     phase_priority, AgentActivitySnapshot, AgentNotificationEvent, AgentSession, ACTIVE_PHASES,
@@ -55,6 +57,7 @@ pub use orca_orchestration::{
     strip_orca_session_prefix, OrcaBotRequestMeta, OrcaDelegationLink, OrcaDispatchRecord,
     OrcaOrchestrationCache, OrcaOrchestrationSnapshot,
 };
+pub use orca_profile::{load_profile_workspace_maps, read_active_profile_id};
 pub use orca_sqlite::{
     extract_account_home, extract_lease_meta, extract_native_ids, extract_workspace_info,
     norm_path_key, normalize_orca_provider, sanitize_label, timestamp_from_raw,

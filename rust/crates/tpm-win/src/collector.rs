@@ -42,7 +42,7 @@ use self::collector_perf::{
     PersistentLedgerState, ANTIGRAVITY_EXES, DEFAULT_LOCAL_POLL_SECS,
 };
 use crate::alerts::{AlertEvaluator, AlertNotification, AlertPolicy};
-use crate::collector_agents::{build_candidate_exes, collect_agent_views_cached};
+use crate::collector_agents::{build_candidate_exes, sync_and_collect_agents, AgentSignalState};
 use crate::collector_live::{load_plan_history_for_account, poll_plan_account_with_spi_rows};
 use crate::collector_metered::{
     fetch_metered_balances, load_metered_aggregates_cached, MeteredAggCache,
@@ -158,6 +158,7 @@ pub(crate) struct CycleState {
     agg_cache: MeteredAggCache,
     rw_ledger: PersistentLedgerState,
     orca_cache: OrcaSqliteCache,
+    agent_signals: AgentSignalState,
     poll_interval: Duration,
     next_plan_poll_at: Option<Instant>,
     cached_plan_sig: Vec<(String, String, String)>,
@@ -175,6 +176,7 @@ impl CycleState {
             agg_cache: MeteredAggCache::new(),
             rw_ledger: PersistentLedgerState::new(),
             orca_cache: OrcaSqliteCache::new(),
+            agent_signals: AgentSignalState::new(),
             poll_interval: Duration::from_secs(DEFAULT_LOCAL_POLL_SECS),
             next_plan_poll_at: None,
             cached_plan_sig: Vec::new(),
@@ -486,18 +488,15 @@ pub(crate) fn run_one_cycle(
     }
 
     // 5. Real 14-Agent + Orca strictly read-only detection reusing shared SPI rows & Orca cache.
-    base.agent_enabled = agents_file.agents.enabled;
-    base.agent_show_island = agents_file.agents.show_floating_island;
-    base.agent_show_on_card = agents_file.agents.show_on_card;
-    base.agent_island_show_idle = agents_file.agents.island_show_idle;
-    let (flat_agents, agent_groups) = collect_agent_views_cached(
+    let agent_bundle = sync_and_collect_agents(
         data_dir,
         &agents_file.agents,
         &spi_rows,
         &mut cycle_state.orca_cache,
+        &mut cycle_state.agent_signals,
+        &mut base,
         now,
     );
-    base.agents = flat_agents;
 
     // 5. Real metered aggregate read-only stats + history + budget alerts.
     let retention_days = crate::collector_retention::load_retention_days(data_dir);
@@ -537,7 +536,9 @@ pub(crate) fn run_one_cycle(
         }
     }
     let mut m3 = M3ViewData {
-        agent_groups,
+        agent_groups: agent_bundle.overview_groups,
+        agent_summary_text: agent_bundle.summary_pill_text,
+        agent_summary_tone: agent_bundle.summary_pill_tone,
         history: load_plan_history_for_account(
             data_dir,
             &cfg,

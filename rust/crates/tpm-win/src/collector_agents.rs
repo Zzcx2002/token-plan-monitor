@@ -1,325 +1,166 @@
 #![forbid(unsafe_code)]
 
-//! Live 14-Agent + Orca strictly read-only detection (`orchestration.db` priority fusion
-//! via `resolve_authoritative_orca_parent` + `merge_orca_sessions` + `group_agent_sessions`).
+//! Thin orchestration facade coordinating:
+//! - `collector_orca_agents`: Orca SQLite domain/profile/orchestration fusion (`c0a0eae` #1–#5)
+//! - `collector_agent_signals`: `agent-state/*.json` Hook reader, persistent
+//!   `ProcessActivityTracker` + `merge_agent_signals`, layered `idle` tiering, and view projection.
 
-use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use tpm_core::agent::{
-    agent_display_label, group_agent_sessions, match_process, merge_orca_sessions,
-    resolve_authoritative_orca_parent, AgentActivitySnapshot, AgentCatalogEntry, AgentSession,
-    OrcaOrchestrationSnapshot, OrcaSessionInfo, ProcessSample, AGENT_CATALOG,
-};
+use tpm_core::agent::{AgentSession, ProcessSample};
 use tpm_core::schema::agents::AgentPreferences;
-use tpm_core::sys_win::process_spi::{SpiProcessRow, SpiProcessSampler};
+use tpm_core::sys_win::process_spi::SpiProcessRow;
 
 use crate::collector::collector_perf::OrcaSqliteCache;
-use crate::state::{AgentPhase, AgentRowView};
-use crate::state_m3::AgentGroupView;
+use crate::collector_agent_signals::{build_agent_bundle, read_hook_sessions};
+pub(crate) use crate::collector_agent_signals::{AgentSignalState, CollectedAgentBundle};
+pub use crate::collector_orca_agents::build_candidate_exes;
+use crate::collector_orca_agents::{fuse_orca_infos_full, is_agent_enabled, resolve_orca_db_dir};
 
-/// Build target executable names from `AGENT_CATALOG` (14 built-ins) + enabled `agents.json` custom rules.
-pub fn build_candidate_exes(prefs: &AgentPreferences) -> HashSet<String> {
-    let enabled: HashSet<&str> = prefs.enabled_agents.iter().map(String::as_str).collect();
-    let mut out = HashSet::new();
-    for entry in AGENT_CATALOG {
-        if enabled.is_empty() || enabled.contains(entry.agent_id) {
-            for &name in entry.process_names {
-                let low = name.to_ascii_lowercase();
-                out.insert(low.clone());
-                if !low.ends_with(".exe") {
-                    out.insert(format!("{low}.exe"));
-                }
-            }
-        }
-    }
-    for custom in &prefs.custom_agents {
-        let pat = custom.pattern.trim().to_ascii_lowercase();
-        if !pat.is_empty() {
-            out.insert(pat);
-        }
-    }
-    out
-}
-
-/// Resolve the platform Orca `userData` directory matching `orca_sqlite.py:171-190`.
-pub fn default_orca_user_data_dir() -> Option<PathBuf> {
-    if let Some(env_dir) = std::env::var_os("ORCA_USER_DATA_DIR") {
-        let s = env_dir.to_string_lossy();
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let trimmed = appdata.to_string_lossy().trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(PathBuf::from(trimmed).join("orca"));
-            }
-        }
-        std::env::var_os("USERPROFILE").map(|h| {
-            PathBuf::from(h)
-                .join("AppData")
-                .join("Roaming")
-                .join("orca")
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
-/// Prefer `data_dir` when it directly contains Orca DBs (tests/overrides), otherwise OS default.
-pub(crate) fn resolve_orca_db_dir(data_dir: &Path) -> Option<PathBuf> {
-    if data_dir.join("agent-session-domain.db").is_file()
-        || data_dir.join("orchestration.db").is_file()
-    {
-        return Some(data_dir.to_path_buf());
-    }
-    default_orca_user_data_dir()
-}
-
-/// Detect active agents using real `SpiProcessSampler`, `AGENT_CATALOG`, and strictly RO Orca SQLite.
-#[allow(dead_code)]
-pub fn collect_agent_views(
-    data_dir: &Path,
-    prefs: &AgentPreferences,
-    spi: &mut SpiProcessSampler,
-    now: DateTime<Utc>,
-) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
-    if !prefs.enabled {
-        return (Vec::new(), Vec::new());
-    }
-    let candidates = build_candidate_exes(prefs);
-    let rows = spi
-        .poll(&candidates, Some(std::process::id()))
-        .unwrap_or_default();
-    let mut cache = OrcaSqliteCache::new();
-    collect_agent_views_cached(data_dir, prefs, &rows, &mut cache, now)
-}
-
-/// Detect active agents reusing shared `SpiProcessRow` results and `OrcaSqliteCache`.
-pub(crate) fn collect_agent_views_cached(
+#[inline(never)]
+pub(crate) fn collect_agent_bundle_cached(
     data_dir: &Path,
     prefs: &AgentPreferences,
     spi_rows: &[SpiProcessRow],
     orca_cache: &mut OrcaSqliteCache,
+    signal_state: &mut AgentSignalState,
     now: DateTime<Utc>,
-) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
+) -> CollectedAgentBundle {
     if !prefs.enabled {
-        return (Vec::new(), Vec::new());
+        signal_state.prev_snapshot = None;
+        return CollectedAgentBundle {
+            summary_pill_text: "空闲".to_string(),
+            summary_pill_tone: "muted".to_string(),
+            ..CollectedAgentBundle::default()
+        };
     }
-    let enabled_set: HashSet<&str> = prefs.enabled_agents.iter().map(String::as_str).collect();
-    let enabled_entries: Vec<&AgentCatalogEntry> = AGENT_CATALOG
-        .iter()
-        .filter(|e| enabled_set.is_empty() || enabled_set.contains(e.agent_id))
-        .collect();
-    let mut merged: BTreeMap<String, AgentSession> = BTreeMap::new();
 
-    for r in spi_rows {
-        let sample = ProcessSample {
+    let samples: Vec<ProcessSample> = spi_rows
+        .iter()
+        .map(|r| ProcessSample {
             pid: r.pid,
             ppid: r.ppid,
             cpu_percent: r.cpu_percent,
             comm: r.image_name.clone(),
             args: r.args.clone(),
-        };
-        if let Some(m) = match_process(&sample, &enabled_entries, &prefs.custom_agents) {
-            let key = format!("{}:pid:{}", m.agent_id, r.pid);
-            if let Ok(sess) = AgentSession::try_new(
-                &m.agent_id,
-                &m.label,
-                "running",
-                "process",
-                &key,
-                "运行中",
-                Some(now),
-                now,
-                Some(r.pid),
-                false,
-                None,
-                None,
-                "",
-                "",
-                "",
-                None,
-                None,
-            ) {
-                merged.insert(key, sess);
-            }
-        }
-    }
+        })
+        .collect();
 
-    // Strictly read-only cached Orca DB discovery (`?mode=ro` + `PRAGMA query_only=ON`, zero text bodies).
+    // 1. Two-sample EMA process tracker (never emits synthetic `waiting`).
+    let (proc_sessions, alive_pids) = signal_state.tracker.evaluate(&samples, prefs, now);
+    let alive_opt = (!samples.is_empty()).then_some(&alive_pids);
+
+    // 2. Strictly read-only Hook state files (`<data_dir>/agent-state/*.json`).
+    let hook_dir = data_dir.join("agent-state");
+    let hook_sessions: Vec<AgentSession> = read_hook_sessions(&hook_dir, alive_opt, now)
+        .into_iter()
+        .filter(|s| is_agent_enabled(&prefs.enabled_agents, &s.agent_id))
+        .collect();
+
+    // 3. Strictly read-only Orca DB discovery + orchestration fusion (`180s` / `15s` TTL).
+    let mut orca_merged: BTreeMap<String, AgentSession> = BTreeMap::new();
     if prefs.monitor_orca_sessions {
         if let Some(orca_dir) = resolve_orca_db_dir(data_dir) {
             orca_cache.refresh_domain(&orca_dir, now);
             orca_cache.refresh_orchestration(&orca_dir, now);
             orca_cache.prune_orch_at(now);
             let infos = orca_cache.domain_infos();
+            let live_acts = orca_cache.live_activities(now);
+            let orca_idx = orca_cache.session_index();
             let orch = orca_cache.orch_snapshot();
-            fuse_orca_infos_with_orchestration(infos, orch, &mut merged, now);
-            for act in orca_cache.live_activities(now) {
-                let key = format!("orca:{}", act.orca_session_id);
-                if let Some(sess) = merged.get_mut(&key) {
-                    sess.phase = act.phase.clone();
-                    if !act.detail.is_empty() {
-                        sess.detail = act.detail.clone();
-                    }
-                }
-            }
+            let prev_map = signal_state.prev_by_key();
+            fuse_orca_infos_full(
+                infos,
+                &live_acts,
+                orca_idx,
+                orch,
+                &prefs.enabled_agents,
+                &prev_map,
+                &mut orca_merged,
+                now,
+            );
         }
     }
+    let log_sessions: Vec<AgentSession> = orca_merged.into_values().collect();
 
-    build_agent_views(merged, prefs.island_show_idle)
+    // 4. Fuse all signals through `activity_fsm::merge_agent_signals` with persistent prev state.
+    let merged_snap =
+        signal_state.commit(&hook_sessions, &proc_sessions, &log_sessions, prefs, now);
+
+    // 5. Build Overview (`include_idle=true`) and Island (`island_show_idle`) separately.
+    build_agent_bundle(&merged_snap, alive_opt, prefs.island_show_idle, now)
 }
 
-/// Fuse Orca `OrcaSessionInfo` records with authoritative `orchestration.db` parent/child links.
-pub(crate) fn fuse_orca_infos_with_orchestration(
-    infos: &[OrcaSessionInfo],
-    orch: Option<&OrcaOrchestrationSnapshot>,
-    merged: &mut BTreeMap<String, AgentSession>,
+pub(crate) fn sync_and_collect_agents(
+    data_dir: &Path,
+    prefs: &AgentPreferences,
+    spi_rows: &[SpiProcessRow],
+    orca_cache: &mut OrcaSqliteCache,
+    signal_state: &mut AgentSignalState,
+    base: &mut crate::state::ViewState,
     now: DateTime<Utc>,
+) -> CollectedAgentBundle {
+    base.agent_enabled = prefs.enabled;
+    base.agent_show_island = prefs.show_floating_island;
+    base.agent_show_on_card = prefs.show_on_card;
+    base.agent_island_show_idle = prefs.island_show_idle;
+    let bundle =
+        collect_agent_bundle_cached(data_dir, prefs, spi_rows, orca_cache, signal_state, now);
+    base.agents = bundle.island_rows.clone();
+    bundle
+}
+
+/// Convenience wrapper returning `(island_rows, overview_groups)` for existing callers/tests.
+#[cfg(test)]
+pub(crate) fn collect_agent_views_cached(
+    data_dir: &Path,
+    prefs: &AgentPreferences,
+    spi_rows: &[SpiProcessRow],
+    orca_cache: &mut OrcaSqliteCache,
+    now: DateTime<Utc>,
+) -> (
+    Vec<crate::state::AgentRowView>,
+    Vec<crate::state_m3::AgentGroupView>,
 ) {
-    let mut orca_sessions = Vec::with_capacity(infos.len());
-    for info in infos {
-        // Honor `extract_lease_meta`'s `c0a0eae` invariant #2 (`sleptAt` vs top-level `reopenedAt`):
-        // if a session was slept and later reopened, `info.lease_live` is `true`.
-        // Never synthesize `waiting` from inactive non-approval rows (invariant #1).
-        let phase = if info.lease_live { "running" } else { "idle" };
-        let label = agent_display_label(&info.agent_id, false);
-        let detail = if phase == "running" {
-            "运行中"
-        } else {
-            "空闲"
-        };
-        let auth = resolve_authoritative_orca_parent(
-            Some(&info.orca_session_id),
-            &info.agent_id,
-            "",
-            None,
-            orch,
-        );
-        let parent_orca = auth.parent_orca_session_id.as_deref();
-        let is_sub = parent_orca.is_some();
-        let skey = format!("orca:{}", info.orca_session_id);
-        if let Ok(sess) = AgentSession::try_new(
-            &info.agent_id,
-            &label,
-            phase,
-            "orca_session",
-            &skey,
-            detail,
-            Some(now),
-            now,
-            None,
-            is_sub,
-            parent_orca,
-            is_sub.then_some(info.orca_session_id.as_str()),
-            &auth.role_hint,
-            "orca",
-            &info.workspace_label,
-            Some(&info.orca_session_id),
-            parent_orca,
-        ) {
-            orca_sessions.push(sess);
-        }
-    }
-    if !orca_sessions.is_empty() {
-        let prev = BTreeMap::new();
-        merge_orca_sessions(&orca_sessions, &prev, merged);
-    }
-}
-
-pub(crate) fn build_agent_views(
-    merged: BTreeMap<String, AgentSession>,
-    show_idle: bool,
-) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
-    let snap = AgentActivitySnapshot {
-        sessions: merged.into_values().collect(),
-        ..AgentActivitySnapshot::default()
-    };
-    let groups = group_agent_sessions(Some(&snap), show_idle);
-    let mut flat = Vec::new();
-    let mut view_groups = Vec::new();
-    for (idx, g) in groups.into_iter().enumerate() {
-        let parent_phase = str_to_phase(g.display_phase(false));
-        let (brand_id, status_text, is_orca) = match g.parent.as_ref() {
-            Some(p) => (
-                p.agent_id.clone(),
-                p.detail.clone(),
-                p.source == "orca_session"
-                    || p.host_app.eq_ignore_ascii_case("orca")
-                    || p.orca_session_id.is_some(),
-            ),
-            None => (g.agent_id.clone(), String::new(), false),
-        };
-        let sub_len = g.subagents.len();
-        let parent_row = AgentRowView {
-            title: g.parent_title(false),
-            brand_id,
-            phase: parent_phase,
-            status_text: status_text.clone(),
-            is_subagent: false,
-            is_last_child: false,
-            elapsed_label: String::new(),
-            subagent_count: sub_len,
-            subagent_kind: String::new(),
-            elapsed_base_secs: None,
-            is_orca,
-        };
-        flat.push(parent_row.clone());
-        let waiting_for_subagents = g.has_waiting_subagent();
-        let subs: Vec<AgentRowView> = g
-            .subagents
-            .into_iter()
-            .enumerate()
-            .map(|(si, s)| AgentRowView {
-                title: agent_display_label(&s.agent_id, true),
-                brand_id: s.agent_id,
-                phase: str_to_phase(&s.phase),
-                status_text: s.detail,
-                is_subagent: true,
-                is_last_child: si + 1 == sub_len,
-                elapsed_label: String::new(),
-                subagent_count: 0,
-                subagent_kind: String::new(),
-                elapsed_base_secs: None,
-                is_orca: s.source == "orca_session"
-                    || s.host_app.eq_ignore_ascii_case("orca")
-                    || s.orca_session_id.is_some(),
-            })
-            .collect();
-        view_groups.push(AgentGroupView {
-            id: format!("grp-{idx}"),
-            parent: parent_row,
-            raw_status: status_text,
-            waiting_for_subagents,
-            subagents: subs,
-        });
-    }
-    (flat, view_groups)
-}
-
-fn str_to_phase(s: &str) -> AgentPhase {
-    match s {
-        "running" => AgentPhase::Running,
-        "waiting_approval" => AgentPhase::WaitingApproval,
-        "waiting" => AgentPhase::Waiting,
-        "completed" => AgentPhase::Completed,
-        "error" => AgentPhase::Error,
-        _ => AgentPhase::Idle,
-    }
+    let mut sig = AgentSignalState::new();
+    let bundle = collect_agent_bundle_cached(data_dir, prefs, spi_rows, orca_cache, &mut sig, now);
+    (bundle.island_rows, bundle.overview_groups)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpm_core::agent::OrcaDispatchRecord;
+    use crate::collector_agent_signals::{
+        build_agent_views_from_snapshot, filter_idle_sessions, HOOK_COMPLETED_TTL_SECS,
+        HOOK_RUNNING_TTL_SECS, HOOK_STANDBY_WAITING_TTL_SECS, HOOK_WAITING_TTL_SECS,
+    };
+    use crate::collector_orca_agents::{
+        ORCA_COMPLETED_TTL_SECS, ORCA_LIVE_LOOKBACK_SECS, ORCA_PARENT_GRACE_SECS,
+    };
+    use crate::state::AgentPhase;
+    use chrono::Duration as ChronoDuration;
+    use std::fs;
+    use tpm_core::agent::{
+        agent_summary_pill, session_status_text, AgentActivitySnapshot, OrcaDispatchRecord,
+        OrcaLiveActivity, OrcaOrchestrationSnapshot, OrcaSessionIndex, OrcaSessionInfo,
+    };
+
+    struct TmpDir(std::path::PathBuf);
+    impl TmpDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir()
+                .join(format!("tpm-r4b-{tag}-{}", uuid::Uuid::new_v4().simple()));
+            let _ = fs::create_dir_all(&p);
+            Self(p)
+        }
+    }
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn orchestration_db_links_subagent_under_creator_parent() {
@@ -328,12 +169,14 @@ mod tests {
             orca_session_id: "sess-parent".to_string(),
             agent_id: "claude_code".to_string(),
             lease_live: true,
+            updated_at_ms: now.timestamp_millis(),
             ..OrcaSessionInfo::default()
         };
         let child = OrcaSessionInfo {
             orca_session_id: "sess-child".to_string(),
             agent_id: "codex".to_string(),
             lease_live: true,
+            updated_at_ms: now.timestamp_millis(),
             ..OrcaSessionInfo::default()
         };
         let dispatch = OrcaDispatchRecord {
@@ -346,21 +189,38 @@ mod tests {
         };
         let orch = OrcaOrchestrationSnapshot::from_records(vec![dispatch], vec![], vec![]);
         let mut merged = BTreeMap::new();
-        fuse_orca_infos_with_orchestration(&[parent, child], Some(&orch), &mut merged, now);
-        let (_, groups) = build_agent_views(merged, true);
+        fuse_orca_infos_full(
+            &[parent, child],
+            &[],
+            None,
+            Some(&orch),
+            &[],
+            &BTreeMap::new(),
+            &mut merged,
+            now,
+        );
+        let snap = AgentActivitySnapshot {
+            sessions: merged.into_values().collect(),
+            observed_at: Some(now),
+        };
+        let (_, groups) = build_agent_views_from_snapshot(&snap, true, now);
         assert_eq!(groups.len(), 1, "child must fuse beneath parent group");
         assert_eq!(groups[0].subagents.len(), 1);
         assert_eq!(groups[0].subagents[0].brand_id, "codex");
+        // Invariant #5: parent coordinator stays `waiting("等待子任务")`.
+        assert_eq!(groups[0].parent.phase, AgentPhase::Waiting);
+        assert_eq!(groups[0].parent.status_text, "等待子任务");
     }
 
     #[test]
-    fn c0a0eae_reopened_session_stays_running_and_slept_is_idle() {
+    fn c0a0eae_inv1_lease_live_never_synthesizes_running_and_slept_dropped() {
         let now = Utc::now();
         let reopened = OrcaSessionInfo {
             orca_session_id: "sess-reopened".to_string(),
             agent_id: "claude_code".to_string(),
             lease_slept_at_ms: 1_800_000_000_000,
-            lease_live: true, // extract_lease_meta determined reopenedAt >= sleptAt
+            lease_live: true, // reopenedAt >= sleptAt
+            updated_at_ms: (now - ChronoDuration::seconds(300)).timestamp_millis(),
             ..OrcaSessionInfo::default()
         };
         let slept = OrcaSessionInfo {
@@ -368,17 +228,342 @@ mod tests {
             agent_id: "codex".to_string(),
             lease_slept_at_ms: 1_900_000_000_000,
             lease_live: false,
+            updated_at_ms: now.timestamp_millis(),
+            ..OrcaSessionInfo::default()
+        };
+        let released = OrcaSessionInfo {
+            orca_session_id: "sess-released".to_string(),
+            agent_id: "gemini_cli".to_string(),
+            lease_live: false,
+            lease_claim_status: "released".to_string(),
+            updated_at_ms: now.timestamp_millis(),
             ..OrcaSessionInfo::default()
         };
         let mut merged = BTreeMap::new();
-        fuse_orca_infos_with_orchestration(&[reopened, slept], None, &mut merged, now);
-        assert_eq!(
-            merged.get("orca:sess-reopened").map(|s| s.phase.as_str()),
-            Some("running")
+        fuse_orca_infos_full(
+            &[reopened, slept, released],
+            &[],
+            None,
+            None,
+            &[],
+            &BTreeMap::new(),
+            &mut merged,
+            now,
         );
+        let Some(s_reopened) = merged.get("orca:claude_code:sess-reopened") else {
+            panic!("reopened kept as idle");
+        };
         assert_eq!(
-            merged.get("orca:sess-slept").map(|s| s.phase.as_str()),
-            Some("idle")
+            s_reopened.phase, "idle",
+            "lease_live must NOT synthesize running"
         );
+        assert_eq!(session_status_text(s_reopened, false, false), "等待中");
+        assert!(!merged.contains_key("orca:codex:sess-slept"));
+        assert!(!merged.contains_key("orca:gemini_cli:sess-released"));
+
+        // Layered idle visibility check: `updated_at == now - 300s`.
+        let snap = AgentActivitySnapshot {
+            sessions: merged.into_values().collect(),
+            observed_at: Some(now),
+        };
+        let ov_bundle = build_agent_bundle(&snap, None, false, now);
+        assert!(
+            ov_bundle.island_rows.is_empty(),
+            "island_show_idle=false must hide 300s idle row"
+        );
+        assert_eq!(ov_bundle.overview_groups.len(), 1);
+        assert_eq!(ov_bundle.overview_groups[0].parent.phase, AgentPhase::Idle);
+        assert_eq!(ov_bundle.overview_groups[0].parent.status_text, "等待中");
+        assert_eq!(ov_bundle.summary_pill_text, "空闲");
+    }
+
+    #[test]
+    fn ttl_constants_and_embedded_subagent_parents_and_summary_pill() {
+        assert_eq!(ORCA_LIVE_LOOKBACK_SECS, 180.0);
+        assert_eq!(ORCA_COMPLETED_TTL_SECS, 15.0);
+        assert_eq!(ORCA_PARENT_GRACE_SECS, 30.0);
+        assert_eq!(HOOK_RUNNING_TTL_SECS, 120.0);
+        assert_eq!(HOOK_COMPLETED_TTL_SECS, 12.0);
+        assert_eq!(HOOK_STANDBY_WAITING_TTL_SECS, 300.0);
+        assert_eq!(HOOK_WAITING_TTL_SECS, 600.0);
+
+        let now = Utc::now();
+        let mut embedded = BTreeMap::new();
+        embedded.insert(
+            "child-1".to_string(),
+            ("parent-1".to_string(), "Explore".to_string()),
+        );
+        let parent = OrcaSessionInfo {
+            orca_session_id: "parent-1".to_string(),
+            agent_id: "claude_code".to_string(),
+            workspace_label: "bot-ws".to_string(),
+            lease_live: true,
+            updated_at_ms: now.timestamp_millis(),
+            ..OrcaSessionInfo::default()
+        };
+        let child = OrcaSessionInfo {
+            orca_session_id: "child-1".to_string(),
+            agent_id: "codex".to_string(),
+            lease_live: true,
+            updated_at_ms: now.timestamp_millis(),
+            ..OrcaSessionInfo::default()
+        };
+        let idx = OrcaSessionIndex::new(
+            vec![parent.clone(), child.clone()],
+            None,
+            Vec::new(),
+            BTreeMap::new(),
+            embedded,
+        );
+        let child_act = OrcaLiveActivity {
+            orca_session_id: "child-1".to_string(),
+            agent_id: "codex".to_string(),
+            native_session_id: String::new(),
+            phase: "running".to_string(),
+            detail: "执行 rg".to_string(),
+            workspace_label: String::new(),
+            started_at: Some(now - ChronoDuration::seconds(10)),
+            updated_at: now,
+            owner_pid: Some(4242),
+            parent_orca_session_id: None,
+            subagent_group_key: String::new(),
+        };
+        let mut merged = BTreeMap::new();
+        fuse_orca_infos_full(
+            &[parent, child],
+            &[&child_act],
+            Some(&idx),
+            None,
+            &[],
+            &BTreeMap::new(),
+            &mut merged,
+            now,
+        );
+        let snap = AgentActivitySnapshot {
+            sessions: merged.into_values().collect(),
+            observed_at: Some(now),
+        };
+        let (_, groups) = build_agent_views_from_snapshot(&snap, true, now);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].parent.title.contains("bot-ws"));
+        assert_eq!(groups[0].parent.phase, AgentPhase::Waiting);
+        assert_eq!(groups[0].parent.status_text, "等待子任务");
+        assert_eq!(groups[0].subagents.len(), 1);
+        assert_eq!(groups[0].subagents[0].subagent_kind, "Explore");
+        assert!(groups[0].subagents[0].is_orca);
+        let (pill, tone) = agent_summary_pill(Some(&snap));
+        assert_eq!(pill, "1 个子代理活跃");
+        assert_eq!(tone, "subagent");
+    }
+
+    #[test]
+    fn idle_cap_1h_10_rows_and_hook_enabled_filter() {
+        let now = Utc::now();
+        let mut sessions = Vec::new();
+        for i in 0..15i64 {
+            if let Ok(s) = AgentSession::try_new(
+                "claude_code",
+                "Claude Code",
+                "idle",
+                "orca_session",
+                format!("orca:claude_code:s-{i}"),
+                "等待中",
+                None,
+                now - ChronoDuration::seconds(i * 60),
+                None,
+                false,
+                None,
+                None,
+                "",
+                "orca",
+                "",
+                Some(&format!("s-{i}")),
+                None,
+            ) {
+                sessions.push(s);
+            }
+        }
+        // Add one stale idle (> 1h).
+        if let Ok(s) = AgentSession::try_new(
+            "codex",
+            "Codex",
+            "idle",
+            "orca_session",
+            "orca:codex:stale",
+            "等待中",
+            None,
+            now - ChronoDuration::seconds(3700),
+            None,
+            false,
+            None,
+            None,
+            "",
+            "orca",
+            "",
+            Some("stale"),
+            None,
+        ) {
+            sessions.push(s);
+        }
+        let snap = AgentActivitySnapshot {
+            sessions,
+            observed_at: Some(now),
+        };
+        let filtered = filter_idle_sessions(&snap, None, now, true);
+        assert_eq!(filtered.sessions.len(), 10);
+        assert!(filtered
+            .sessions
+            .iter()
+            .all(|s| s.orca_session_id.as_deref() != Some("stale")));
+
+        // Hook file + enabled_agents filter.
+        let dir = TmpDir::new("hook-filter");
+        let state_dir = dir.0.join("agent-state");
+        let _ = fs::create_dir_all(&state_dir);
+        let doc = serde_json::json!({
+            "schema_version": 1,
+            "agent_id": "codex",
+            "session_id": "h1",
+            "phase": "running",
+            "source": "hook",
+            "detail": "执行 cargo test",
+            "pid": null,
+            "started_at": now.to_rfc3339(),
+            "updated_at": now.to_rfc3339(),
+        });
+        let _ = fs::write(state_dir.join("codex__h1__abc.json"), doc.to_string());
+        let mut cache = OrcaSqliteCache::new();
+        let mut sig = AgentSignalState::new();
+        let mut prefs = AgentPreferences {
+            enabled: true,
+            enabled_agents: vec!["claude_code".to_string()],
+            ..AgentPreferences::default()
+        };
+        let b1 = collect_agent_bundle_cached(&dir.0, &prefs, &[], &mut cache, &mut sig, now);
+        assert!(b1.overview_groups.is_empty(), "codex filtered out");
+        prefs.enabled_agents = vec!["codex".to_string()];
+        let b2 = collect_agent_bundle_cached(&dir.0, &prefs, &[], &mut cache, &mut sig, now);
+        assert_eq!(b2.overview_groups.len(), 1);
+        assert_eq!(b2.overview_groups[0].parent.source, "hook");
+    }
+
+    #[test]
+    fn tracker_and_completed_ttl_do_not_bounce_to_running() {
+        let now = Utc::now();
+        let mut cache = OrcaSqliteCache::new();
+        let act = OrcaLiveActivity {
+            orca_session_id: "c1".to_string(),
+            agent_id: "claude_code".to_string(),
+            native_session_id: String::new(),
+            phase: "completed".to_string(),
+            detail: "已完成".to_string(),
+            workspace_label: String::new(),
+            started_at: Some(now - ChronoDuration::seconds(30)),
+            updated_at: now - ChronoDuration::seconds(10),
+            owner_pid: None,
+            parent_orca_session_id: None,
+            subagent_group_key: String::new(),
+        };
+        cache.set_live_acts_for_test(vec![act]);
+        assert_eq!(cache.live_activities(now).len(), 1);
+        // After 15s (e.g. +6s => 16s age), completed must drop directly.
+        assert!(cache
+            .live_activities(now + ChronoDuration::seconds(6))
+            .is_empty());
+
+        // Non-completed activity past 180s lookback also expires.
+        let run_act = OrcaLiveActivity {
+            orca_session_id: "r1".to_string(),
+            agent_id: "claude_code".to_string(),
+            native_session_id: String::new(),
+            phase: "running".to_string(),
+            detail: "思考中".to_string(),
+            workspace_label: String::new(),
+            started_at: Some(now - ChronoDuration::seconds(200)),
+            updated_at: now - ChronoDuration::seconds(181),
+            owner_pid: None,
+            parent_orca_session_id: None,
+            subagent_group_key: String::new(),
+        };
+        cache.set_live_acts_for_test(vec![run_act]);
+        assert!(cache.live_activities(now).is_empty());
+    }
+
+    #[test]
+    fn folder_workspace_map_loaded_from_profile_db_and_tracker_fsm_dwell() {
+        let dir = TmpDir::new("profile-folder");
+        let prof_dir = dir.0.join("profiles").join("local-default");
+        let _ = fs::create_dir_all(&prof_dir);
+        let idx_json = serde_json::json!({ "activeProfileId": "local-default" });
+        let _ = fs::write(dir.0.join("orca-profile-index.json"), idx_json.to_string());
+        let pdb = prof_dir.join("profile-state.db");
+        let Ok(conn) = rusqlite::Connection::open(&pdb) else {
+            panic!("open profile db");
+        };
+        assert!(conn
+            .execute_batch(
+                "CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT);",
+            )
+            .is_ok());
+        let folders = serde_json::json!([
+            { "id": "fw-1", "name": "Elkhorn Bot", "folderPath": "C:/ws/elkhorn" }
+        ]);
+        assert!(conn
+            .execute(
+                "INSERT INTO profile_state_documents VALUES ('folderWorkspaces', ?1)",
+                [folders.to_string()],
+            )
+            .is_ok());
+        drop(conn);
+
+        let (folder_labels, _, _) = crate::collector_orca_agents::load_orca_profile_maps(&dir.0);
+        assert_eq!(
+            folder_labels.get("folder:fw-1").map(String::as_str),
+            Some("Elkhorn Bot")
+        );
+
+        // Verify `ProcessActivityTracker` + `activity_fsm` 8s dwell / 2.5s exit grace / 3s cooldown.
+        assert_eq!(
+            tpm_core::agent::PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS,
+            3.0
+        );
+        let mut sig = AgentSignalState::new();
+        assert_eq!(sig.merge_cfg.completed_dwell_seconds, 8.0);
+        assert_eq!(sig.merge_cfg.exit_grace_seconds, 2.5);
+        let prefs = AgentPreferences {
+            enabled: true,
+            enabled_agents: vec!["claude_code".to_string()],
+            ..AgentPreferences::default()
+        };
+        let t0 = Utc::now();
+        let active_proc = ProcessSample {
+            pid: 9001,
+            ppid: 1,
+            cpu_percent: 25.0,
+            comm: "claude.exe".to_string(),
+            args: "claude".to_string(),
+        };
+        // Two samples activate EMA process tracker.
+        let _ = sig
+            .tracker
+            .evaluate(std::slice::from_ref(&active_proc), &prefs, t0);
+        let (p2, _) = sig
+            .tracker
+            .evaluate(&[active_proc], &prefs, t0 + ChronoDuration::seconds(1));
+        assert_eq!(p2.len(), 1);
+        let snap1 = sig.commit(&[], &p2, &[], &prefs, t0 + ChronoDuration::seconds(1));
+        assert_eq!(snap1.sessions[0].phase, "running");
+
+        // Disappear at t+10s (> 8s run) -> enters `completed` dwell (not immediately dropped).
+        let snap2 = sig.commit(&[], &[], &[], &prefs, t0 + ChronoDuration::seconds(10));
+        assert_eq!(snap2.sessions.len(), 1);
+        assert_eq!(snap2.sessions[0].phase, "completed");
+        // Within 8s completed_dwell -> stays `completed`, never bounces to `running`/`waiting`.
+        let snap3 = sig.commit(&[], &[], &[], &prefs, t0 + ChronoDuration::seconds(13));
+        assert_eq!(snap3.sessions.len(), 1);
+        assert_eq!(snap3.sessions[0].phase, "completed");
+        // Past 8s completed_dwell -> dropped cleanly.
+        let snap4 = sig.commit(&[], &[], &[], &prefs, t0 + ChronoDuration::seconds(19));
+        assert!(snap4.sessions.is_empty());
     }
 }

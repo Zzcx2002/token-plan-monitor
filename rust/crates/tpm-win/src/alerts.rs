@@ -415,6 +415,7 @@ mod tests {
             subagent_kind: String::new(),
             elapsed_base_secs: Some(1),
             is_orca: false,
+            source: "hook".to_string(),
         }];
         let mut policy = AlertPolicy::all_enabled(30);
         policy.notify_on_reset = false;
@@ -453,6 +454,7 @@ mod tests {
             subagent_kind: String::new(),
             elapsed_base_secs: Some(1),
             is_orca: false,
+            source: "hook".to_string(),
         }];
         assert_eq!(
             ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)

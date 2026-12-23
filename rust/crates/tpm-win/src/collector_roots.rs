@@ -12,7 +12,7 @@ use tpm_core::metered::readers::norm_path_key;
 
 use super::LocalLogRoots;
 use crate::collector::collector_perf::OrcaSqliteCache;
-use crate::collector_agents::resolve_orca_db_dir;
+use crate::collector_orca_agents::resolve_orca_db_dir;
 
 fn env_path(var: &str) -> Option<PathBuf> {
     let raw = std::env::var_os(var)?;

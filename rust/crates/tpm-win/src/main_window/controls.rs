@@ -40,6 +40,8 @@ pub enum HitAction {
     JumpModelTokens(String),
     ToggleAgentExpandAll,
     ToggleSubagentExpand(String),
+    ToggleGroupCollapse(String),
+    OpenAgentsSettings,
     // Tokens
     SelectTokenRange(TokenRange),
     ToggleTokenCurrency,

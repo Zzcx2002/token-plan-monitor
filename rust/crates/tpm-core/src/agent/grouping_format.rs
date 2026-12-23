@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 
-use crate::agent::models::{phase_priority, AgentSession};
+use crate::agent::models::{is_active_phase, phase_priority, AgentActivitySnapshot, AgentSession};
 
 pub const PHASE_LABELS: &[(&str, &str)] = &[
     ("waiting_approval", "等待审批"),
@@ -46,7 +46,7 @@ const GENERIC_COMPLETED_DETAILS: &[&str] = &[
     "子代理已完成",
     "子代理已结束",
 ];
-const GENERIC_IDLE_DETAILS: &[&str] = &["等待中", "待机中", "等待输入", "进程待机"];
+const GENERIC_IDLE_DETAILS: &[&str] = &["等待中", "待机中", "等待输入", "进程待机", "空闲"];
 pub(crate) const GENERIC_CONV_IDS: &[&str] = &["", "default", "orphan", "root"];
 
 pub(crate) fn dt_secs(dt: DateTime<Utc>) -> f64 {
@@ -62,6 +62,7 @@ pub fn phase_label(phase: &str) -> &str {
 }
 
 /// Return concise status text without redundant phase prefixes.
+#[inline(never)]
 pub fn session_status_text(
     session: &AgentSession,
     compact: bool,
@@ -253,6 +254,88 @@ pub(crate) fn short_conversation_tags(conv_ids: &[String]) -> BTreeMap<String, S
             (cid, chars.into_iter().take(take).collect())
         })
         .collect()
+}
+
+/// Return localized source chip label matching `SOURCE_LABELS` (6 categories).
+pub fn source_label(source: &str) -> &str {
+    SOURCE_LABELS
+        .iter()
+        .find(|&&(k, _)| k == source)
+        .map(|&(_, v)| v)
+        .unwrap_or(source)
+}
+
+/// Return `(pill_text, tone_role)` for the details/overview header pill
+/// (`src/token_plan_monitor/agent/presentation.py:364-396`).
+/// Only this header pill outputs `"空闲"` when all sessions are idle/empty.
+#[inline(never)]
+pub fn agent_summary_pill(snapshot: Option<&AgentActivitySnapshot>) -> (String, &'static str) {
+    let Some(snap) = snapshot else {
+        return ("空闲".to_string(), "muted");
+    };
+    if snap.sessions.is_empty() {
+        return ("空闲".to_string(), "muted");
+    }
+    let waiting: Vec<&AgentSession> = snap
+        .sessions
+        .iter()
+        .filter(|s| s.phase == "waiting_approval")
+        .collect();
+    let running: Vec<&AgentSession> = snap
+        .sessions
+        .iter()
+        .filter(|s| s.phase == "running")
+        .collect();
+    let has_sub = snap
+        .sessions
+        .iter()
+        .any(|s| s.is_subagent && is_active_phase(&s.phase));
+
+    if !waiting.is_empty() {
+        let waiting_main = waiting.iter().filter(|s| !s.is_subagent).count();
+        let waiting_sub = waiting.len() - waiting_main;
+        if waiting_main == 0 && waiting_sub > 0 {
+            return (format!("{waiting_sub} 个子代理待审批"), "warning");
+        }
+        if waiting_main > 0 && waiting_sub > 0 {
+            return (
+                format!("{waiting_main} 主 · {waiting_sub} 子待审批"),
+                "warning",
+            );
+        }
+        return (format!("{waiting_main} 个待审批"), "warning");
+    }
+    if !running.is_empty() {
+        let running_main = running.iter().filter(|s| !s.is_subagent).count();
+        let running_sub = running.len() - running_main;
+        if !has_sub || running_sub == 0 {
+            return (format!("{} 个活跃", running.len()), "info");
+        }
+        if running_main > 0 {
+            return (format!("{running_main} 主 · {running_sub} 子活跃"), "info");
+        }
+        return (format!("{running_sub} 个子代理活跃"), "subagent");
+    }
+    let completed: Vec<&AgentSession> = snap
+        .sessions
+        .iter()
+        .filter(|s| s.phase == "completed")
+        .collect();
+    if !completed.is_empty() {
+        if completed.iter().all(|s| s.is_subagent) {
+            return ("子代理已完成".to_string(), "ok");
+        }
+        return ("刚刚完成".to_string(), "ok");
+    }
+    let standby_count = snap
+        .sessions
+        .iter()
+        .filter(|s| s.phase == "waiting")
+        .count();
+    if standby_count > 0 {
+        return (format!("{standby_count} 个等待中"), "waiting");
+    }
+    ("空闲".to_string(), "muted")
 }
 
 /// Format compact tabular elapsed text (e.g. `01:24` or `1h05`).

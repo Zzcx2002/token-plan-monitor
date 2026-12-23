@@ -323,6 +323,17 @@ pub(super) fn apply_hit_action(
             }
             MainWindowAction::None
         }
+        HitAction::ToggleGroupCollapse(gid) => {
+            if !mw.overview.collapsed_groups.remove(&gid) {
+                mw.overview.collapsed_groups.insert(gid);
+            }
+            MainWindowAction::None
+        }
+        HitAction::OpenAgentsSettings => {
+            mw.settings.active_subtab = 3;
+            let _ = mw.switch_tab(MainTab::Settings, state, renderer);
+            MainWindowAction::None
+        }
         HitAction::SelectTokenRange(r) => {
             mw.tokens.range = r;
             MainWindowAction::None

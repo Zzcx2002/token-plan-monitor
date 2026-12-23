@@ -10,6 +10,7 @@ mod history_filters;
 mod history_metered;
 mod history_table;
 mod overview_agents;
+mod overview_agents_rows;
 mod overview_metered;
 mod render_sync;
 pub mod settings;

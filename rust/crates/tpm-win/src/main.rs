@@ -21,6 +21,8 @@ mod cli_ops;
 #[cfg(windows)]
 mod collector;
 #[cfg(windows)]
+mod collector_agent_signals;
+#[cfg(windows)]
 mod collector_agents;
 #[cfg(windows)]
 mod collector_history_io;
@@ -32,6 +34,8 @@ mod collector_live_tests;
 mod collector_metered;
 #[cfg(windows)]
 mod collector_metered_balance;
+#[cfg(windows)]
+mod collector_orca_agents;
 #[cfg(windows)]
 mod collector_proxy;
 #[cfg(windows)]
@@ -78,6 +82,8 @@ mod tray_ctrl;
 mod ui_snapshot;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_extra;
 #[cfg(all(test, windows))]
 mod wave_r3b_tests;
 #[cfg(windows)]

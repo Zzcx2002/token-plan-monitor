@@ -172,17 +172,6 @@ pub(super) fn render_island_frame(
             );
         }
         if let Some(a) = lead {
-            if a.brand_id == "opencode" {
-                fill_rounded_rect(
-                    &mut view,
-                    28.5 * s,
-                    (h as f32 - 19.0 * s) * 0.5,
-                    19.0 * s,
-                    19.0 * s,
-                    4.0 * s,
-                    hex_rgba(pal.well_inset, 220),
-                );
-            }
             renderer.icons.draw_into(
                 &mut view,
                 &a.brand_id,
@@ -193,15 +182,28 @@ pub(super) fn render_island_frame(
             );
         }
         let delta_reserve = if delta_tokens > 0 { 52.0_f32 } else { 0.0_f32 };
+        let collapsed_orca = lead.is_some_and(|a| a.is_orca);
+        let orca_ind_reserve = if collapsed_orca { 16.0_f32 } else { 0.0_f32 };
         text_items.push((
             label,
             52.0,
             8.0,
-            (w_dp as f32 - 64.0 - delta_reserve).max(40.0),
+            (w_dp as f32 - 64.0 - delta_reserve - orca_ind_reserve).max(40.0),
             TextRole::Body,
             11.5,
             text_rgb,
         ));
+        if collapsed_orca {
+            let ox = w_dp as f32 - 10.0 - delta_reserve - 11.0;
+            renderer.icons.draw_into(
+                &mut view,
+                "orca",
+                is_dark,
+                ox * s,
+                (h as f32 - 10.0 * s) * 0.5,
+                10.0 * s,
+            );
+        }
         if delta_tokens > 0 {
             let dtxt = format!("+{}", format_tokens_compact(delta_tokens));
             let dw = (dtxt.chars().count() as f32 * 6.5).clamp(28.0, 48.0);
@@ -336,17 +338,6 @@ pub(super) fn render_island_frame(
                     row_bg,
                 );
             }
-            if row.brand_id == "opencode" {
-                fill_rounded_rect(
-                    &mut view,
-                    (x_off_dp + 16.5) * s,
-                    (cy_dp + (row_h_dp - 17.0) * 0.5) * s,
-                    17.0 * s,
-                    17.0 * s,
-                    4.0 * s,
-                    hex_rgba(pal.well_inset, 220),
-                );
-            }
             renderer.icons.draw_into(
                 &mut view,
                 &row.brand_id,
@@ -363,7 +354,8 @@ pub(super) fn render_island_frame(
             let elapsed_x = w_dp as f32 - 10.0 - elapsed_tw;
             let has_chev = !row.is_subagent && row.subagent_count > 0;
             let chev_reserve = if has_chev { 18.0 } else { 0.0 };
-            let orca_reserve = if row.is_orca { 32.0 } else { 0.0 };
+            let orca_pill_w = 44.0_f32;
+            let orca_reserve = if row.is_orca { orca_pill_w + 6.0 } else { 0.0 };
             let title_x = x_off_dp + 36.0;
             let title_max_w =
                 (w_dp as f32 - title_x - elapsed_slot_w - chev_reserve - orca_reserve - 16.0)
@@ -389,23 +381,32 @@ pub(super) fn render_island_frame(
                 );
             }
             if row.is_orca {
-                let ox = w_dp as f32 - 12.0 - elapsed_slot_w - chev_reserve - 28.0;
+                let ox = w_dp as f32 - 12.0 - elapsed_slot_w - chev_reserve - orca_pill_w;
+                let oy = cy_dp + (row_h_dp - 16.0) * 0.5;
                 fill_rounded_rect(
                     &mut view,
                     ox * s,
-                    (cy_dp + (row_h_dp - 13.0) * 0.5) * s,
-                    26.0 * s,
-                    13.0 * s,
-                    3.0 * s,
+                    oy * s,
+                    orca_pill_w * s,
+                    16.0 * s,
+                    8.0 * s,
                     hex_rgba(pal.subagent_surface, 220),
+                );
+                renderer.icons.draw_into(
+                    &mut view,
+                    "orca",
+                    is_dark,
+                    (ox + 4.0) * s,
+                    (oy + 3.0) * s,
+                    10.0 * s,
                 );
                 text_items.push((
                     "Orca".to_string(),
-                    ox + 3.0,
-                    cy_dp + (row_h_dp - 11.0) * 0.5,
-                    22.0,
+                    ox + 16.0,
+                    oy + 1.5,
+                    orca_pill_w - 19.0,
                     TextRole::BodyBold,
-                    8.5,
+                    10.0,
                     hex_rgb(pal.subagent),
                 ));
             }
@@ -523,7 +524,6 @@ fn phase_style(phase: &AgentPhase, pal: &SemanticPalette) -> (PhaseIconKind, Col
         ),
         AgentPhase::Running => (PhaseIconKind::Running, hex_rgba(pal.status_info_dot, 255)),
         AgentPhase::Completed => (PhaseIconKind::Completed, hex_rgba(pal.status_ok_dot, 255)),
-        AgentPhase::Error => (PhaseIconKind::Error, hex_rgba(pal.status_error_dot, 255)),
         AgentPhase::Idle => (PhaseIconKind::Idle, hex_rgba(pal.status_muted_dot, 255)),
     }
 }

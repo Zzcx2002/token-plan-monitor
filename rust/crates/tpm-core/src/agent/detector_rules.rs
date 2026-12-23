@@ -2,8 +2,6 @@
 
 //! Agent-specific process matching rules (Hermes ACP, IDE/CLI variants, custom specs).
 
-use std::collections::{HashMap, HashSet};
-
 use crate::agent::catalog::AgentCatalogEntry;
 use crate::agent::detector_tokens::{
     is_codex_daemon, is_gateway_daemon, is_interpreter, is_self_process, normalize_exe_name,
@@ -65,17 +63,21 @@ fn is_antigravity_acp(exe: &str, args_lower: &str) -> bool {
 pub(crate) fn detect_host_app(
     pid: u32,
     args_lower: &str,
-    sample_by_pid: &HashMap<u32, &ProcessSample>,
+    samples: &[ProcessSample],
 ) -> &'static str {
     let norm = args_lower.replace('\\', "/");
     if ORCA_PATH_MARKERS.iter().any(|m| norm.contains(m)) {
         return "orca";
     }
-    let mut cur_ppid = sample_by_pid.get(&pid).map(|s| s.ppid).unwrap_or(0);
-    let mut visited: HashSet<u32> = HashSet::new();
-    visited.insert(pid);
-    while cur_ppid > 1 && visited.insert(cur_ppid) {
-        let Some(parent) = sample_by_pid.get(&cur_ppid) else {
+    let mut cur_ppid = samples
+        .iter()
+        .find(|s| s.pid == pid)
+        .map(|s| s.ppid)
+        .unwrap_or(0);
+    let mut visited: Vec<u32> = vec![pid];
+    while cur_ppid > 1 && !visited.contains(&cur_ppid) {
+        visited.push(cur_ppid);
+        let Some(parent) = samples.iter().find(|s| s.pid == cur_ppid) else {
             break;
         };
         let p_exe = normalize_exe_name(&parent.comm);
@@ -217,8 +219,13 @@ pub(crate) fn is_explicit_subagent_cli(agent_id: &str, args_lower: &str) -> bool
 pub(crate) fn build_match_candidates(
     enabled_entries: &[&AgentCatalogEntry],
     custom_specs: &[CustomAgentSpec],
-) -> (HashSet<String>, Vec<String>) {
-    let mut exes: HashSet<String> = HashSet::new();
+) -> (Vec<String>, Vec<String>) {
+    let mut exes: Vec<String> = Vec::new();
+    let mut push_u = |s: &str| {
+        if !exes.iter().any(|x| x == s) {
+            exes.push(s.to_string());
+        }
+    };
     for &s in INTERPRETER_NAMES
         .iter()
         .chain(["cmd"].iter())
@@ -226,13 +233,13 @@ pub(crate) fn build_match_candidates(
         .chain(QODER_CLI_NAMES.iter())
         .chain(KIRO_CLI_NAMES.iter())
     {
-        exes.insert(s.to_string());
+        push_u(s);
     }
     for entry in enabled_entries {
         for &n in entry.process_names {
-            exes.insert(n.to_string());
+            push_u(n);
         }
-        exes.insert(entry.agent_id.to_string());
+        push_u(entry.agent_id);
     }
     let mut custom_prefixes = Vec::new();
     for spec in custom_specs {
@@ -244,7 +251,7 @@ pub(crate) fn build_match_candidates(
             .replace('\\', "/");
         let pat = clean.strip_suffix(".exe").unwrap_or(&clean);
         if !pat.is_empty() {
-            exes.insert(pat.to_string());
+            push_u(pat);
             custom_prefixes.push(format!("{pat}-"));
         }
     }
@@ -384,7 +391,7 @@ pub(crate) fn match_process_with_candidates(
     sample: &ProcessSample,
     enabled_entries: &[&AgentCatalogEntry],
     custom_specs: &[CustomAgentSpec],
-    cand_exes: &HashSet<String>,
+    cand_exes: &[String],
     custom_prefixes: &[String],
 ) -> Option<MatchResult> {
     let exe = normalize_exe_name(&sample.comm);

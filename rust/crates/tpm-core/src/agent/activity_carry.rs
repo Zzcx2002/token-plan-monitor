@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 //! Process signal fusion and vanished-session carry-forward dwell helpers.
+//! Uses flat borrowed `Vec`/slice lookups instead of extra `HashSet`/`BTreeMap`
+//! monomorphizations to keep release `.text` compact and avoid per-tick clones.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 
@@ -20,21 +22,23 @@ pub(crate) fn is_enabled(agent_id: &str, prefs: &AgentPreferences) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(crate) fn merge_process_sessions(
     procs: &[AgentSession],
-    hook_pids: &HashSet<u32>,
-    merged_pids: &HashSet<u32>,
-    auth_pidless_working: &HashSet<String>,
-    auth_pidless_completed: &HashSet<String>,
-    auth_pidless_completed_recent: &HashSet<String>,
-    auth_pidless_waiting: &HashSet<String>,
-    merged_subagent_pids: &HashSet<(String, u32)>,
-    merged_pidless_active_sub_agents: &HashSet<String>,
+    hook_pids: &[u32],
+    merged_pids: &[u32],
+    auth_pidless_working: &[String],
+    auth_pidless_completed: &[String],
+    auth_pidless_completed_recent: &[String],
+    auth_pidless_waiting: &[String],
+    merged_subagent_pids: &[(String, u32)],
+    merged_pidless_active_sub_agents: &[String],
     prev_by_key: &BTreeMap<String, AgentSession>,
     merged: &mut BTreeMap<String, AgentSession>,
     now_utc: DateTime<Utc>,
     completed_dwell_seconds: f64,
 ) {
+    let has_s = |list: &[String], v: &str| list.iter().any(|x| x == v);
     for session in procs {
         if session
             .pid
@@ -43,27 +47,27 @@ pub(crate) fn merge_process_sessions(
             continue;
         }
         if session.is_subagent {
-            if session
-                .pid
-                .is_some_and(|p| merged_subagent_pids.contains(&(session.agent_id.clone(), p)))
-                || merged_pidless_active_sub_agents.contains(&session.agent_id)
+            if session.pid.is_some_and(|p| {
+                merged_subagent_pids
+                    .iter()
+                    .any(|(a, sp)| *sp == p && a == &session.agent_id)
+            }) || has_s(merged_pidless_active_sub_agents, &session.agent_id)
             {
                 continue;
             }
         } else {
-            if auth_pidless_working.contains(&session.agent_id)
+            if has_s(auth_pidless_working, &session.agent_id)
                 && matches!(session.phase.as_str(), "idle" | "waiting" | "running")
             {
                 continue;
             }
-            if (auth_pidless_completed.contains(&session.agent_id)
-                || auth_pidless_waiting.contains(&session.agent_id))
+            if (has_s(auth_pidless_completed, &session.agent_id)
+                || has_s(auth_pidless_waiting, &session.agent_id))
                 && matches!(session.phase.as_str(), "idle" | "waiting")
             {
                 continue;
             }
-            if auth_pidless_completed_recent.contains(&session.agent_id)
-                && session.phase == "running"
+            if has_s(auth_pidless_completed_recent, &session.agent_id) && session.phase == "running"
             {
                 continue;
             }
@@ -136,69 +140,69 @@ fn key_full_tail(session_key: &str) -> &str {
     parts.next().unwrap_or(session_key)
 }
 
+fn pair_matches(pairs: &[(String, String)], agent_id: &str, needle: &str) -> bool {
+    let long = needle.chars().count() >= 8;
+    pairs
+        .iter()
+        .any(|(a, s)| a == agent_id && (s == needle || (long && id_matches(s, needle))))
+}
+
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(crate) fn carry_forward_vanished(
     prev_sessions: &[AgentSession],
     prefs: &AgentPreferences,
     merged: &mut BTreeMap<String, AgentSession>,
-    hook_by_sid: &BTreeMap<(String, String), AgentSession>,
-    hook_has_default_sid: &HashSet<String>,
-    hook_by_sub_id: &BTreeMap<(String, String), AgentSession>,
-    merged_pids: &HashSet<u32>,
-    pidless_auth_active_agents: &HashSet<String>,
-    merged_subagent_pids: &HashSet<(String, u32)>,
-    merged_pidless_active_sub_agents: &HashSet<String>,
-    promoted_hook_keys: &HashSet<String>,
+    hook_by_sid: &[(String, String, AgentSession)],
+    hook_has_default_sid: &[String],
+    hook_by_sub_id: &[(String, String, AgentSession)],
+    merged_pids: &[u32],
+    pidless_auth_active_agents: &[String],
+    merged_subagent_pids: &[(String, u32)],
+    merged_pidless_active_sub_agents: &[String],
+    promoted_hook_keys: &[String],
     now_utc: DateTime<Utc>,
     cfg: MergeConfig,
 ) {
-    let mut merged_subagent_ids: HashSet<(String, String)> = HashSet::new();
-    let mut merged_main_sids: HashSet<(String, String)> = HashSet::new();
+    let mut merged_subagent_ids: Vec<(String, String)> = Vec::new();
+    let mut merged_main_sids: Vec<(String, String)> = Vec::new();
     for s in merged.values() {
         if s.is_subagent {
             if let Some(ref sid) = s.subagent_id {
-                merged_subagent_ids.insert((s.agent_id.clone(), sid.clone()));
+                merged_subagent_ids.push((s.agent_id.clone(), sid.clone()));
             }
         } else {
             let sid = s.key_suffix();
             if !sid.is_empty() && sid != "default" {
-                merged_main_sids.insert((s.agent_id.clone(), sid.to_string()));
+                merged_main_sids.push((s.agent_id.clone(), sid.to_string()));
             }
         }
     }
 
     for prev in prev_sessions {
         if merged.contains_key(&prev.session_key)
-            || promoted_hook_keys.contains(&prev.session_key)
+            || promoted_hook_keys.iter().any(|k| k == &prev.session_key)
             || !is_enabled(&prev.agent_id, prefs)
         {
             continue;
         }
         if matches!(prev.source.as_str(), "hook" | "state_file") {
             if prev.is_subagent {
-                if let Some(ref sub_id) = prev.subagent_id {
-                    let hit = merged_main_sids.contains(&(prev.agent_id.clone(), sub_id.clone()))
-                        || (sub_id.chars().count() >= 8
-                            && merged_main_sids.iter().any(|(aid, sid)| {
-                                aid == &prev.agent_id && id_matches(sid, sub_id)
-                            }));
-                    if hit {
-                        continue;
-                    }
+                if prev
+                    .subagent_id
+                    .as_deref()
+                    .is_some_and(|sub_id| pair_matches(&merged_main_sids, &prev.agent_id, sub_id))
+                {
+                    continue;
                 }
             } else {
                 let prev_root = prev.key_suffix();
                 let prev_full = key_full_tail(&prev.session_key);
-                let hit = [prev_root, prev_full].iter().any(|&r| {
+                if [prev_root, prev_full].iter().any(|&r| {
                     !r.is_empty()
                         && r != "default"
-                        && (merged_subagent_ids.contains(&(prev.agent_id.clone(), r.to_string()))
-                            || (r.chars().count() >= 8
-                                && merged_subagent_ids
-                                    .iter()
-                                    .any(|(aid, sid)| aid == &prev.agent_id && id_matches(sid, r))))
-                });
-                if hit {
+                        && pair_matches(&merged_subagent_ids, &prev.agent_id, r)
+                }) {
                     continue;
                 }
             }
@@ -206,26 +210,22 @@ pub(crate) fn carry_forward_vanished(
             if !prev.is_subagent {
                 let prev_root = prev.key_suffix();
                 let prev_full = key_full_tail(&prev.session_key);
-                let suppressed = hook_has_default_sid.contains(&prev.agent_id)
-                    || hook_by_sid.contains_key(&(prev.agent_id.clone(), prev_root.to_string()))
-                    || (prev_root.chars().count() >= 8
-                        && hook_by_sid
-                            .keys()
-                            .any(|(ha, hs)| ha == &prev.agent_id && id_matches(prev_root, hs)))
+                let root_long = prev_root.chars().count() >= 8;
+                let suppressed = hook_has_default_sid.iter().any(|a| a == &prev.agent_id)
+                    || hook_by_sid.iter().any(|(ha, hs, _)| {
+                        ha == &prev.agent_id
+                            && (hs == prev_root || (root_long && id_matches(prev_root, hs)))
+                    })
                     || [prev_root, prev_full].iter().any(|&r| {
-                        !r.is_empty()
-                            && (merged_subagent_ids
-                                .contains(&(prev.agent_id.clone(), r.to_string()))
-                                || (r.chars().count() >= 8
-                                    && merged_subagent_ids.iter().any(|(aid, sid)| {
-                                        aid == &prev.agent_id && id_matches(sid, r)
-                                    })))
+                        !r.is_empty() && pair_matches(&merged_subagent_ids, &prev.agent_id, r)
                     });
                 if suppressed {
                     continue;
                 }
-            } else if prev.subagent_id.as_ref().is_some_and(|sid| {
-                hook_by_sub_id.contains_key(&(prev.agent_id.clone(), sid.clone()))
+            } else if prev.subagent_id.as_deref().is_some_and(|sid| {
+                hook_by_sub_id
+                    .iter()
+                    .any(|(ha, hs, _)| ha == &prev.agent_id && hs == sid)
             }) {
                 continue;
             }
@@ -236,32 +236,30 @@ pub(crate) fn carry_forward_vanished(
                     .values()
                     .any(|s| s.orca_session_id.as_ref() == Some(oid))
             });
-            let suppressed = hook_has_default_sid.contains(&prev.agent_id)
+            let suppressed = hook_has_default_sid.iter().any(|a| a == &prev.agent_id)
                 || orca_present
-                || merged_main_sids.contains(&(prev.agent_id.clone(), prev_root.to_string()))
-                || merged_subagent_ids.contains(&(prev.agent_id.clone(), prev_root.to_string()))
-                || (prev_root.chars().count() >= 8
-                    && (merged_main_sids
-                        .iter()
-                        .any(|(aid, sid)| aid == &prev.agent_id && id_matches(sid, prev_root))
-                        || merged_subagent_ids.iter().any(|(aid, sid)| {
-                            aid == &prev.agent_id && id_matches(sid, prev_root)
-                        })));
+                || pair_matches(&merged_main_sids, &prev.agent_id, prev_root)
+                || pair_matches(&merged_subagent_ids, &prev.agent_id, prev_root);
             if suppressed {
                 continue;
             }
         } else if matches!(prev.source.as_str(), "process" | "process_active") {
             if !prev.is_subagent
                 && (prev.pid.is_some_and(|p| merged_pids.contains(&p))
-                    || pidless_auth_active_agents.contains(&prev.agent_id))
+                    || pidless_auth_active_agents
+                        .iter()
+                        .any(|a| a == &prev.agent_id))
             {
                 continue;
             }
             if prev.is_subagent
-                && (prev
-                    .pid
-                    .is_some_and(|p| merged_subagent_pids.contains(&(prev.agent_id.clone(), p)))
-                    || merged_pidless_active_sub_agents.contains(&prev.agent_id))
+                && (prev.pid.is_some_and(|p| {
+                    merged_subagent_pids
+                        .iter()
+                        .any(|(a, sp)| *sp == p && a == &prev.agent_id)
+                }) || merged_pidless_active_sub_agents
+                    .iter()
+                    .any(|a| a == &prev.agent_id))
             {
                 continue;
             }
