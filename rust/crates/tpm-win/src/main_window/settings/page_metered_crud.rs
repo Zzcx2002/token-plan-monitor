@@ -228,50 +228,51 @@ where
     if label.is_empty() {
         return Ok(None);
     }
-    let existing_id = st
-        .metered_accounts
-        .get(st.selected_metered_idx)
-        .map(|a| a.account_id.clone());
-    let acc_id = existing_id.unwrap_or_else(|| {
-        let s = uuid::Uuid::new_v4().simple().to_string();
-        format!("metered_{}", &s[..8])
-    });
-    let mut extra = st
-        .metered_accounts
-        .get(st.selected_metered_idx)
-        .map(|a| a.extra.clone())
-        .unwrap_or_default();
+    let existing = st.metered_accounts.get(st.selected_metered_idx).cloned();
+    let acc_id = existing
+        .as_ref()
+        .map(|a| a.account_id.clone())
+        .unwrap_or_else(|| {
+            let s = uuid::Uuid::new_v4().simple().to_string();
+            format!("metered_{}", &s[..8])
+        });
     let base = st.met_edit_base_url.trim();
-    if base.is_empty() {
-        extra.remove("base_url");
-    } else {
-        extra.insert("base_url".to_string(), serde_json::json!(base));
-    }
-    let entry = MeteredAccountConfig {
+    let mut entry = existing.unwrap_or_else(|| MeteredAccountConfig {
         account_id: acc_id.clone(),
         provider: infer_metered_provider(label, base).to_string(),
         label: label.to_string(),
-        enabled: st
-            .metered_accounts
-            .get(st.selected_metered_idx)
-            .map(|a| a.enabled)
-            .unwrap_or(true),
+        enabled: true,
         region: String::new(),
         base_url: base.to_string(),
         reuse_plan_credentials: false,
         currency: st.met_edit_currency.clone(),
-        daily_budget: (!st.met_daily_budget.trim().is_empty())
-            .then(|| st.met_daily_budget.trim().to_string()),
-        monthly_budget: (!st.met_monthly_budget.trim().is_empty())
-            .then(|| st.met_monthly_budget.trim().to_string()),
-        spike_10m_threshold: (!st.met_spike_10m.trim().is_empty())
-            .then(|| st.met_spike_10m.trim().to_string()),
+        daily_budget: None,
+        monthly_budget: None,
+        spike_10m_threshold: None,
         balance_alert_threshold: None,
         proxy_inject_key: false,
         refresh_minutes: 5,
         allow_unauthenticated_passthrough: false,
-        extra,
-    };
+        extra: std::collections::BTreeMap::new(),
+    });
+    entry.account_id = acc_id.clone();
+    entry.provider = infer_metered_provider(label, base).to_string();
+    entry.label = label.to_string();
+    entry.base_url = base.to_string();
+    entry.currency = st.met_edit_currency.clone();
+    entry.daily_budget =
+        (!st.met_daily_budget.trim().is_empty()).then(|| st.met_daily_budget.trim().to_string());
+    entry.monthly_budget = (!st.met_monthly_budget.trim().is_empty())
+        .then(|| st.met_monthly_budget.trim().to_string());
+    entry.spike_10m_threshold =
+        (!st.met_spike_10m.trim().is_empty()).then(|| st.met_spike_10m.trim().to_string());
+    if base.is_empty() {
+        entry.extra.remove("base_url");
+    } else {
+        entry
+            .extra
+            .insert("base_url".to_string(), serde_json::json!(base));
+    }
     let mut rollback = None;
     if !st.met_edit_key.trim().is_empty() {
         let prev = load_cred(&acc_id).unwrap_or(None);

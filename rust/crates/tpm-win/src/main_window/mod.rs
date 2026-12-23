@@ -41,24 +41,10 @@ use crate::surfaces::{fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking}
 use crate::win32_sys::edit_host::{EditFieldSpec, EditHost};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
+pub use crate::main_window::actions::MainWindowAction;
 pub const MAIN_COPY_TIMER_ID: usize = 0x3041;
 pub const MAIN_SHAKE_TIMER_ID: usize = 0x3042;
 pub const MAIN_TOAST_TIMER_ID: usize = 0x3043;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MainWindowAction {
-    None,
-    Hide,
-    ToggleTheme,
-    SetTheme(String),
-    ToggleCardStyle,
-    ToggleTopmost,
-    RefreshNow,
-    HookupMenu(usize),
-    FetchModelsAsync { base_url: String, api_key: String },
-    ProbeAgentsAsync { gen: u64 },
-    ExportReady { kind: String, contents: String },
-}
 
 pub struct MainWindowSurface {
     win: Win32Window,

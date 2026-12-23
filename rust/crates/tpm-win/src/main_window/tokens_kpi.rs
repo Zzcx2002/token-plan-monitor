@@ -31,6 +31,17 @@ fn entry_matches_source(row_source: &str, ui_source: &str) -> bool {
     }
 }
 
+pub(super) fn filter_token_models_by_source_and_model<'a>(
+    all: &'a [crate::state_m3::TokenModelRow],
+    source_id: &str,
+    model_filter: Option<&str>,
+) -> Vec<&'a crate::state_m3::TokenModelRow> {
+    all.iter()
+        .filter(|m| entry_matches_source(&m.source_id, source_id))
+        .filter(|m| model_filter.is_none_or(|f| m.model_key == f))
+        .collect()
+}
+
 pub(super) fn filter_token_models_by_range_and_source<'a>(
     all: &'a [crate::state_m3::TokenModelRow],
     range: crate::state_m3::TokenRange,

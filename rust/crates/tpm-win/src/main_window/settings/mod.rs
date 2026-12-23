@@ -30,7 +30,7 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 use tpm_core::schema::config::PlanAccountConfig;
 use tpm_core::schema::metered::MeteredAccountConfig;
-use tpm_core::vault::slots::{guard_mimo_metered_key, guard_mimo_plan_key};
+use tpm_core::vault::slots::guard_mimo_plan_key;
 
 use crate::main_window::controls::{draw_segmented_bar, HitAction, HitRegion, TextBufItem};
 use crate::main_window::settings::page_account::render_account_page;
@@ -350,7 +350,12 @@ impl SettingsState {
             EDIT_AGENT_KEYWORDS => self.agent_custom_keywords = value,
             EDIT_HOOK_MODEL => self.hookup_model = value,
             EDIT_HOOK_KEY => self.hookup_api_key = value,
-            EDIT_HOOK_BASE_URL => self.hookup_base_url = value,
+            EDIT_HOOK_BASE_URL => {
+                self.hookup_base_url = value;
+                if !security::is_official_mimo_https(&self.hookup_base_url) {
+                    self.hookup_reuse_mimo_key = false;
+                }
+            }
             EDIT_HOOK_ENV_KEY => self.hookup_env_key = value,
             _ => {}
         }
@@ -366,6 +371,9 @@ impl SettingsState {
             "volcengine" | "bailian" | "xiaomi_mimo" => provider.to_string(),
             _ => "custom".to_string(),
         };
+        if self.hookup_provider != "xiaomi_mimo" {
+            self.hookup_reuse_mimo_key = false;
+        }
         self.hookup_source_kind = "plan".to_string();
         self.hookup_base_url = default_endpoint_for_provider(&self.hookup_provider).to_string();
         self.hookup_feedback = Some((
@@ -454,23 +462,18 @@ impl SettingsState {
         true
     }
 
-    /// Validate MiMo `tp-` vs `sk-` guard before writing hookup config.
+    /// Validate MiMo `tp-` vs `sk-` guard and MiMo Vault reuse before writing hookup config.
     pub fn validate_hookup_key(&mut self) -> bool {
-        if self.hookup_provider == "xiaomi_mimo"
-            && !self.hookup_reuse_mimo_key
-            && !self.hookup_api_key.trim().is_empty()
-        {
-            if self.hookup_source_kind == "proxy" {
-                if let Err(e) = guard_mimo_metered_key(&self.hookup_api_key) {
-                    self.raise_validation_error(EDIT_HOOK_KEY, e.to_string());
-                    return false;
-                }
-            } else if let Err(e) = guard_mimo_plan_key(&self.hookup_api_key) {
-                self.raise_validation_error(EDIT_HOOK_KEY, e.to_string());
-                return false;
-            }
-        }
-        true
+        let mimo_account_id = apply_hookup::resolve_mimo_plan_account_id(self);
+        apply_hookup::validate_hookup_key_with(self, || {
+            let vault = tpm_core::vault::CredentialVault::new(
+                tpm_core::vault::WinVaultKeyring::production(),
+            );
+            vault
+                .load_plan_credentials("xiaomi_mimo", mimo_account_id.as_deref())
+                .map(|opt| opt.map(|c| c.secret_access_key))
+                .map_err(|e| e.to_string())
+        })
     }
 
     /// Apply async agent probe result ONLY if generation matches (monotonic guard).

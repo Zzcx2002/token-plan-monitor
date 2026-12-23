@@ -29,7 +29,6 @@ struct MinMaxInfo {
     pt_max_track_size: (i32, i32),
 }
 pub const WM_SIZE: u32 = 0x0005;
-pub const WM_MOVE: u32 = 0x0003;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_NCHITTEST: u32 = 0x0084;
@@ -247,16 +246,6 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 WindowEvent::Size {
                     width: (lparam & 0xFFFF) as i16 as i32,
                     height: ((lparam >> 16) & 0xFFFF) as i16 as i32,
-                },
-            );
-            return 0;
-        }
-        WM_MOVE => {
-            push_window_event(
-                hwnd as usize,
-                WindowEvent::Move {
-                    x: (lparam & 0xFFFF) as i16 as i32,
-                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
                 },
             );
             return 0;

@@ -16,14 +16,15 @@ use crate::surfaces::menu::MenuAction;
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::file_dialog::resolve_export_path;
 
-/// Dynamically show/hide Agent Dynamic Island per `agent_enabled`, `agent_show_island`,
-/// `agent_island_show_idle`, and whether any agents are currently present.
+/// Dynamically show/hide Agent Dynamic Island per config flags and active agents.
 pub(crate) fn sync_island_visibility(
     island: &mut IslandSurface,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) {
-    let want_visible = state.agent_enabled
+    island.clear_manual_hide_if_cfg_changed(state.agent_enabled, state.agent_show_island);
+    let want_visible = !island.is_manually_hidden()
+        && state.agent_enabled
         && state.agent_show_island
         && (state.agent_island_show_idle || !state.agents.is_empty());
     if want_visible && !island.is_visible() {
@@ -77,11 +78,7 @@ pub(crate) fn dispatch_menu_action(
             true
         }
         MenuAction::ToggleIsland => {
-            if island.is_visible() {
-                island.hide();
-            } else {
-                let _ = island.show(state, renderer);
-            }
+            island.toggle_manual(state, renderer);
             true
         }
         MenuAction::ToggleTopmost => {
@@ -325,6 +322,14 @@ pub(crate) fn handle_main_window_action(
             collector.trigger_refresh();
             false
         }
+        MainWindowAction::PrefsSaved {
+            default_show_card,
+            retention_days,
+        } => {
+            persistence.sync_prefs_from_settings(default_show_card, retention_days);
+            collector.trigger_refresh();
+            false
+        }
         MainWindowAction::FetchModelsAsync { base_url, api_key } => {
             spawn_fetch_models_async(
                 base_url,
@@ -367,7 +372,7 @@ pub(crate) fn handle_main_window_action(
             let _ = main_win.render(state, renderer);
             true
         }
-        MainWindowAction::HookupMenu(_) => {
+        MainWindowAction::HookupMenu => {
             let _ = main_win.open_tab(MainTab::Settings, None, state, renderer);
             let _ = main_win.select_settings_subtab(4, state, renderer);
             false
@@ -460,20 +465,22 @@ pub(crate) fn handle_card_click(
             true
         }
         CardHitAction::Refresh => {
-            collector.trigger_refresh();
+            if !state.is_refreshing {
+                collector.trigger_refresh();
+            }
             false
         }
         CardHitAction::ModePlans => {
-            let mut next = (**state).clone();
-            next.card_tab_mode = CardTabMode::Plans;
-            *state = Arc::new(next);
+            let mut n = (**state).clone();
+            n.card_tab_mode = CardTabMode::Plans;
+            *state = Arc::new(n);
             let _ = card.render(state, renderer);
             false
         }
         CardHitAction::ModeMetered => {
-            let mut next = (**state).clone();
-            next.card_tab_mode = CardTabMode::Metered;
-            *state = Arc::new(next);
+            let mut n = (**state).clone();
+            n.card_tab_mode = CardTabMode::Metered;
+            *state = Arc::new(n);
             let _ = card.render(state, renderer);
             false
         }
@@ -523,11 +530,7 @@ pub(crate) fn handle_card_click(
             false
         }
         CardHitAction::AgentFooter => {
-            if island.is_visible() {
-                island.hide();
-            } else {
-                let _ = island.show(state, renderer);
-            }
+            island.toggle_manual(state, renderer);
             false
         }
         CardHitAction::None => false,

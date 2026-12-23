@@ -283,6 +283,8 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
         metered_models,
         token_stats: TokenStatsViewData {
             models,
+            models_by_range: Default::default(),
+            has_windowed_models: false,
             buckets,
             delta_tokens: 14_820,
         },

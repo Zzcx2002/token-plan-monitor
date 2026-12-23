@@ -56,6 +56,7 @@ int32_t tpm_runtime_refresh(TpmRuntime *runtime);
 /** Release a `TpmOwnedStr` returned by `tpm-ffi`. NULL `ptr` is a safe no-op. */
 void tpm_str_free(TpmOwnedStr owned);
 
+#ifdef TPM_FFI_TEST_PROBES
 /** Deterministic FFI panic-containment probe: returns `0` normally, `-1` if panicked. */
 int32_t tpm_ffi_catch_unwind_probe(bool should_panic);
 
@@ -64,6 +65,7 @@ int32_t tpm_runtime_inject_panic(TpmRuntime *runtime, bool should_panic);
 
 /** Return active (unfreed) allocations tracked by `tpm-ffi` (`TpmRuntime` + `TpmOwnedStr`). */
 uint64_t tpm_ffi_active_allocations(void);
+#endif /* TPM_FFI_TEST_PROBES */
 
 #ifdef __cplusplus
 }  /* extern "C" */

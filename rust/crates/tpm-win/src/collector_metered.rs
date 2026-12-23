@@ -17,7 +17,8 @@ use tpm_core::schema::metered::MeteredPreferences;
 
 pub use crate::collector_metered_balance::fetch_metered_balances;
 use crate::collector_metered_balance::{
-    add_currency_amount, compute_prefs_digest, convert_currency_map,
+    add_currency_amount, build_sparkline_buckets, build_windowed_token_models,
+    compute_prefs_digest, convert_currency_map, DayKey, GroupAgg, GroupDayAgg, GroupKey,
 };
 
 use crate::alerts::MeteredBudgetInput;
@@ -25,8 +26,7 @@ use crate::collector::collector_perf::{parse_extra_decimal, parse_opt_decimal};
 use crate::collector_live::provider_brand;
 use crate::state::{MeteredAccountView, MeteredSummaryView};
 use crate::state_m3::{
-    MeteredHistoryPoint, MeteredModelRowView, SparklineBucket, TokenDims, TokenModelRow,
-    TokenStatsViewData,
+    MeteredHistoryPoint, MeteredModelRowView, TokenDims, TokenModelRow, TokenStatsViewData,
 };
 
 const ROLLING_10M_MS: i64 = 600_000;
@@ -78,34 +78,12 @@ struct AccWindow {
     today_tokens: u64,
 }
 
-type GroupKey = (String, String, String);
-type DayKey = (i32, u32, u32);
-
-#[derive(Clone)]
-struct GroupAgg {
-    provider: String,
-    dims: TokenDims,
-    requests: u64,
-    max_ep_ms: i64,
-    cost: BTreeMap<String, Decimal>,
-}
-
-impl Default for GroupAgg {
-    fn default() -> Self {
-        Self {
-            provider: String::new(),
-            dims: TokenDims::default(),
-            requests: 0,
-            max_ep_ms: i64::MIN,
-            cost: BTreeMap::new(),
-        }
-    }
-}
-
 /// Compact O(days + models + accounts) rollup accumulated strictly row-by-row.
 #[derive(Default, Clone)]
 pub(crate) struct CompactRollup {
     by_group: BTreeMap<GroupKey, GroupAgg>,
+    by_group_day: BTreeMap<(DayKey, GroupKey), GroupDayAgg>,
+    by_day_model: BTreeMap<DayKey, BTreeMap<String, u64>>,
     by_acc: HashMap<String, AccWindow>,
     by_day: BTreeMap<DayKey, (BTreeMap<String, Decimal>, TokenDims)>,
     total_today_cost: BTreeMap<String, Decimal>,
@@ -405,15 +383,28 @@ pub(crate) fn ingest_into_rollup(
     let dt_tok = d.total();
     rollup.total_tokens = rollup.total_tokens.saturating_add(dt_tok);
 
-    let key = (model, account_id.clone(), source);
-    let grp = rollup.by_group.entry(key).or_default();
+    let key = (model.clone(), account_id.clone(), source);
+    let grp = rollup.by_group.entry(key.clone()).or_default();
     if grp.provider.is_empty() {
-        grp.provider = provider;
+        grp.provider = provider.clone();
     }
     crate::collector_metered_balance::add_token_dims(&mut grp.dims, d);
     grp.requests = grp.requests.saturating_add(requests);
     grp.max_ep_ms = grp.max_ep_ms.max(ts_epoch_ms);
     add_currency_amount(&mut grp.cost, currency, estimated_cost);
+    let gday = rollup.by_group_day.entry((ev_day, key)).or_default();
+    if gday.provider.is_empty() {
+        gday.provider = provider;
+    }
+    crate::collector_metered_balance::add_token_dims(&mut gday.dims, d);
+    gday.requests = gday.requests.saturating_add(requests);
+    gday.max_ep_ms = gday.max_ep_ms.max(ts_epoch_ms);
+    *rollup
+        .by_day_model
+        .entry(ev_day)
+        .or_default()
+        .entry(model)
+        .or_insert(0) += dt_tok;
 
     let aw = rollup.by_acc.entry(account_id).or_default();
     if ev_day == today_ymd {
@@ -541,15 +532,10 @@ pub(crate) fn materialize_agg(
         });
     }
 
-    let buckets: Vec<SparklineBucket> = rollup
-        .by_day
-        .iter()
-        .map(|(&(_, m, d), (_, dims))| SparklineBucket {
-            label: format!("{m:02}-{d:02}"),
-            dims: *dims,
-            by_model: Vec::new(),
-        })
-        .collect();
+    let buckets = build_sparkline_buckets(&rollup.by_day, &rollup.by_day_model);
+    let local_now = now.with_timezone(&fixed_offset_from_sec(local_tz_offset_sec));
+    let today_ymd = (local_now.year(), local_now.month(), local_now.day());
+    let models_by_range = build_windowed_token_models(&rollup.by_group_day, today_ymd);
     let metered_points = rollup
         .by_day
         .iter()
@@ -588,6 +574,8 @@ pub(crate) fn materialize_agg(
         models,
         token_stats: TokenStatsViewData {
             models: token_models,
+            models_by_range,
+            has_windowed_models: true,
             buckets,
             delta_tokens: rollup.total_today_tokens,
         },

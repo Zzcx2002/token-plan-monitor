@@ -15,7 +15,8 @@ use crate::atomic_io::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::url_util::{
-    parse_validated_base_url, provider_for_base_url, unsplit_url, MIMO_TOKEN_PLAN_HOSTS,
+    parse_validated_base_url, provider_for_base_url, require_verified_base_url, unsplit_url,
+    MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::providers::signing::sha256_hex;
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
@@ -467,6 +468,7 @@ pub fn apply_claude_request(
     now_secs: f64,
     expected_version: Option<&str>,
 ) -> CoreResult<ClaudeApplyResult> {
+    require_verified_base_url(&request.base_url, request.base_url_verified, "Claude Code")?;
     with_external_config_lock(data_dir, settings_path, Duration::from_secs(10), |_| {
         let (doc_opt, had_comments, mut digest, raw_bytes) = read_document_bytes(settings_path)?;
         if let Some(expected) = expected_version {

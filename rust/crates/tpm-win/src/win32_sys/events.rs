@@ -28,10 +28,6 @@ pub enum WindowEvent {
         width: i32,
         height: i32,
     },
-    Move {
-        x: i32,
-        y: i32,
-    },
     MouseMove {
         x: i32,
         y: i32,

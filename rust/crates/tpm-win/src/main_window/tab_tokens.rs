@@ -70,6 +70,34 @@ impl TokensTabState {
             &self.source_id,
             self.model_filter.as_deref(),
         );
+        self.sort_rows(&mut rows);
+        rows
+    }
+
+    pub fn filtered_models_for_stats<'a>(
+        &self,
+        stats: &'a crate::state_m3::TokenStatsViewData,
+    ) -> Vec<&'a TokenModelRow> {
+        if !stats.has_windowed_models {
+            return self.filtered_models(&stats.models);
+        }
+        let slice = match self.range {
+            TokenRange::Today => &stats.models_by_range[0],
+            TokenRange::Days7 => &stats.models_by_range[1],
+            TokenRange::Days30 => &stats.models_by_range[2],
+            TokenRange::Days90 => &stats.models_by_range[3],
+            TokenRange::Session => &stats.models,
+        };
+        let mut rows = crate::main_window::tokens_kpi::filter_token_models_by_source_and_model(
+            slice,
+            &self.source_id,
+            self.model_filter.as_deref(),
+        );
+        self.sort_rows(&mut rows);
+        rows
+    }
+
+    fn sort_rows(&self, rows: &mut [&TokenModelRow]) {
         match self.sort {
             TokenSort::Total => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total())),
             TokenSort::Input => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.input)),
@@ -77,25 +105,24 @@ impl TokensTabState {
             TokenSort::CacheRead => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.cache_read)),
             TokenSort::Recent => rows.sort_by_key(|a| std::cmp::Reverse(a.recent_epoch)),
         }
-        rows
     }
 
     pub fn export_csv(&self, state: &ViewState) -> String {
-        let all = state
+        let rows = state
             .m3
             .as_ref()
-            .map(|m| m.token_stats.models.as_slice())
-            .unwrap_or(&[]);
-        crate::main_window::tokens_kpi::export_tokens_csv(&self.filtered_models(all))
+            .map(|m| self.filtered_models_for_stats(&m.token_stats))
+            .unwrap_or_default();
+        crate::main_window::tokens_kpi::export_tokens_csv(&rows)
     }
 
     pub fn summary_text(&self, state: &ViewState) -> String {
-        let all = state
+        let rows = state
             .m3
             .as_ref()
-            .map(|m| m.token_stats.models.as_slice())
-            .unwrap_or(&[]);
-        let sum = subtract_baseline(&self.filtered_models(all), self);
+            .map(|m| self.filtered_models_for_stats(&m.token_stats))
+            .unwrap_or_default();
+        let sum = subtract_baseline(&rows, self);
         crate::main_window::tokens_kpi::format_tokens_summary(self.range.label(), sum)
     }
 }
@@ -132,7 +159,11 @@ pub fn render_tokens_tab(
         .as_ref()
         .map(|m| m.token_stats.models.as_slice())
         .unwrap_or(empty_models);
-    let filtered = ts.filtered_models(all_models);
+    let filtered = state
+        .m3
+        .as_ref()
+        .map(|m| ts.filtered_models_for_stats(&m.token_stats))
+        .unwrap_or_default();
     let sum = subtract_baseline(&filtered, ts);
     let dim_cols = dim_palette(palette);
 
