@@ -10,9 +10,10 @@ use crate::main_window::controls::{
     draw_segmented_bar, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_tokens::TokensTabState;
-use crate::render::canvas::{
-    arc_path, draw_card, fill_circle, fill_rounded_rect, hex_color, rgb_color,
+pub(super) use crate::main_window::tokens_legends::{
+    compute_share_bar_widths, draw_cache_hit_ring, draw_dim_legend, draw_four_segment_bar,
 };
+use crate::render::canvas::{draw_card, fill_circle, fill_rounded_rect, hex_color, rgb_color};
 use crate::render::icons::stroke_line;
 use crate::state::ViewState;
 use crate::state_m3::{model_palette_slot, SparklineMode, TokenDims, TokenModelRow};
@@ -82,7 +83,16 @@ pub(super) fn render_model_share_card(
 ) -> f32 {
     let dim_cols = dim_palette(palette);
     let mod_cols = model_palette(palette);
-    let share_card_h = 84.0_f32;
+    let lcols = if content_w >= 420.0 { 3usize } else { 2usize };
+    let shown_count = models.len().min(6);
+    let legend_rows = if shown_count == 0 {
+        0usize
+    } else {
+        shown_count.div_ceil(lcols)
+    };
+    let bar_y = y + 44.0 + legend_rows as f32 * 14.0 + if legend_rows > 0 { 8.0 } else { 0.0 };
+    let legend_y = bar_y + 12.0;
+    let share_card_h = (legend_y - y) + 18.0;
     draw_card(
         pm,
         origin_x * scale,
@@ -175,7 +185,6 @@ pub(super) fn render_model_share_card(
         sx += sw;
     }
 
-    let lcols = if content_w >= 420.0 { 3usize } else { 2usize };
     let lcol_w = bar_w / lcols as f32;
     for (i, m) in models.iter().take(6).enumerate() {
         let lx = bar_x + (i % lcols) as f32 * lcol_w;
@@ -217,17 +226,8 @@ pub(super) fn render_model_share_card(
             tooltip: None,
         });
     }
-    draw_four_segment_bar(
-        pm,
-        bar_x,
-        y + 72.0,
-        bar_w,
-        8.0,
-        sum,
-        scale,
-        &dim_cols,
-        palette,
-    );
+    draw_four_segment_bar(pm, bar_x, bar_y, bar_w, 8.0, sum, scale, &dim_cols, palette);
+    draw_dim_legend(pm, texts, bar_x, legend_y, bar_w, scale, &dim_cols, palette);
     share_card_h + 10.0
 }
 
@@ -246,7 +246,11 @@ pub(super) fn render_sparkline_card(
 ) -> f32 {
     let dim_cols = dim_palette(palette);
     let mod_cols = model_palette(palette);
-    let spark_h = 136.0_f32;
+    let spark_h = if ts.sparkline_mode == SparklineMode::Dimension {
+        152.0_f32
+    } else {
+        136.0_f32
+    };
     draw_card(
         pm,
         origin_x * scale,
@@ -458,131 +462,18 @@ pub(super) fn render_sparkline_card(
                 );
             }
         }
+        if ts.sparkline_mode == SparklineMode::Dimension {
+            draw_dim_legend(
+                pm,
+                texts,
+                origin_x + 12.0,
+                plot_y + plot_h + 19.0,
+                content_w - 24.0,
+                scale,
+                &dim_cols,
+                palette,
+            );
+        }
     }
     spark_h + 10.0
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_four_segment_bar(
-    pm: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    dims: TokenDims,
-    scale: f32,
-    colors: &[&str; 5],
-    palette: &SemanticPalette,
-) {
-    fill_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        (h * 0.5) * scale,
-        hex_color(palette.trough, 255),
-    );
-    let total = dims.total().max(1) as f32;
-    let vals = [
-        dims.input,
-        dims.cache_read,
-        dims.cache_write,
-        dims.pure_output,
-        dims.reasoning,
-    ];
-    let mut sx = x;
-    for (i, v) in vals.into_iter().enumerate() {
-        if v == 0 {
-            continue;
-        }
-        let sw = (v as f32 / total * w).max(1.5).min((x + w - sx).max(0.0));
-        fill_rounded_rect(
-            pm,
-            sx * scale,
-            y * scale,
-            sw * scale,
-            h * scale,
-            2.0 * scale,
-            hex_color(colors[i], 255),
-        );
-        sx += sw;
-    }
-}
-
-pub(super) fn draw_cache_hit_ring(
-    pm: &mut PixmapMut<'_>,
-    cx: f32,
-    cy: f32,
-    dia: f32,
-    stroke_w: f32,
-    pct: f64,
-    palette: &SemanticPalette,
-) {
-    let r = (dia - stroke_w) * 0.5;
-    let mut paint = tiny_skia::Paint {
-        anti_alias: true,
-        ..tiny_skia::Paint::default()
-    };
-    let stroke = tiny_skia::Stroke {
-        width: stroke_w,
-        line_cap: tiny_skia::LineCap::Round,
-        ..tiny_skia::Stroke::default()
-    };
-    if let Some(bg) = arc_path(cx, cy, r, 0.0, 359.8) {
-        paint.set_color(hex_color(palette.trough, 255));
-        pm.stroke_path(&bg, &paint, &stroke, tiny_skia::Transform::identity(), None);
-    }
-    let sweep = (pct.clamp(0.0, 100.0) * 3.598) as f32;
-    if sweep > 1.0 {
-        if let Some(fg) = arc_path(cx, cy, r, -90.0, sweep) {
-            paint.set_color(hex_color(palette.metered_cache, 255));
-            pm.stroke_path(&fg, &paint, &stroke, tiny_skia::Transform::identity(), None);
-        }
-    }
-}
-
-/// Compute clamped segment widths so summed widths NEVER exceed `bar_w`
-/// even under skewed ratios or single-model filters.
-pub fn compute_share_bar_widths(totals: &[u64], bar_w: f32) -> Vec<f32> {
-    if totals.is_empty() || bar_w <= 0.0 {
-        return Vec::new();
-    }
-    let sum: u64 = totals.iter().copied().sum();
-    if sum == 0 {
-        return vec![0.0; totals.len()];
-    }
-    let mut out = Vec::with_capacity(totals.len());
-    let mut used = 0.0_f32;
-    for &t in totals {
-        let frac = (t as f32 / sum as f32).clamp(0.0, 1.0);
-        let remain = (bar_w - used).max(0.0);
-        let w = (frac * bar_w).clamp(0.0, remain);
-        out.push(w);
-        used += w;
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn share_bar_widths_never_exceed_bar_w() {
-        let bar_w = 300.0_f32;
-        let single = compute_share_bar_widths(&[500], bar_w);
-        assert_eq!(single.len(), 1);
-        assert!((single[0] - bar_w).abs() < 0.01);
-
-        let skewed = compute_share_bar_widths(&[1_000_000, 1, 1, 1, 1, 1], bar_w);
-        let sum: f32 = skewed.iter().sum();
-        assert!(sum <= bar_w + 0.001, "sum {sum} exceeded bar_w {bar_w}");
-
-        let empty = compute_share_bar_widths(&[], bar_w);
-        assert!(empty.is_empty());
-
-        let zeros = compute_share_bar_widths(&[0, 0], bar_w);
-        assert_eq!(zeros, vec![0.0, 0.0]);
-    }
 }

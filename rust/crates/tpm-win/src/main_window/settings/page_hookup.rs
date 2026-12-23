@@ -17,11 +17,10 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_badge_pill, draw_collapsible_guide, draw_collapsible_header, draw_edit_field,
-    draw_feedback_banner, BadgeTone,
+    draw_badge_pill, draw_edit_field, draw_feedback_banner, BadgeTone,
 };
 use crate::main_window::settings::{
-    SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_ENV_KEY, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
+    SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
 };
 use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::dwrite::TextRole;
@@ -38,6 +37,8 @@ pub fn render_hookup_page(
     hits: &mut Vec<HitRegion>,
     edits: &mut Vec<EditFieldSpec>,
     st: &SettingsState,
+    icons: Option<&crate::render::brand_icons::BrandIconPool>,
+    is_dark: bool,
     origin_x: f32,
     start_y: f32,
     content_w: f32,
@@ -49,10 +50,17 @@ pub fn render_hookup_page(
     let mut y = start_y;
     let caps = cli_capabilities(&st.hookup_cli);
 
-    // Top 4-CLI switcher + status pill
-    let cli_items: Vec<(&str, HitAction)> = HOOKUP_CLIS
+    // Top 4-CLI switcher with 16px brand icons + status pill
+    let cli_items: Vec<(&str, &str, HitAction)> = HOOKUP_CLIS
         .iter()
-        .map(|(id, lbl)| (*lbl, HitAction::SettingsSelectHookupCli((*id).to_string())))
+        .map(|(id, lbl)| {
+            let brand = if *id == "claude" { "claude_code" } else { *id };
+            (
+                brand,
+                *lbl,
+                HitAction::SettingsSelectHookupCli((*id).to_string()),
+            )
+        })
         .collect();
     let cli_idx = HOOKUP_CLIS
         .iter()
@@ -62,19 +70,19 @@ pub fn render_hookup_page(
         (crate::main_window::controls::estimate_text_width_dp(&st.hookup_status_badge, 10.5)
             + 20.0)
             .clamp(68.0, 180.0);
-    draw_segmented_bar(
+    crate::main_window::settings::page_hookup_adv::draw_cli_segmented_bar_with_icons(
         pm,
         texts,
         hits,
+        icons,
+        is_dark,
         origin_x,
         y,
         (content_w - badge_w - 10.0).max(200.0),
         30.0,
-        8.0,
         scale,
         &cli_items,
         cli_idx,
-        None,
         palette,
     );
     draw_badge_pill(
@@ -378,182 +386,21 @@ pub fn render_hookup_page(
     }
     y = form_y + form_h + 12.0;
 
-    // L2 CLI Advanced parameters (`api_modes`, `auth_styles`, `reasoning_effort`, `env_key`)
-    let adv_exp = st.is_expanded("hookup:advanced");
-    let body_y = draw_collapsible_header(
+    y += crate::main_window::settings::page_hookup_adv::render_hookup_advanced_section(
         pm,
         texts,
         hits,
-        "hookup:advanced",
+        edits,
+        st,
+        &caps,
         origin_x,
         y,
         content_w,
-        "协议、认证与思考强度参数",
-        Some(caps.display_name),
-        None,
-        adv_exp,
+        viewport_top,
+        viewport_bot,
         scale,
         palette,
     );
-    y = body_y;
-    if adv_exp {
-        let guide_top = y;
-        let gx = origin_x + 22.0;
-        let gw = content_w - 26.0;
-        if !caps.api_modes.is_empty() {
-            push_text(
-                texts,
-                "协议模式",
-                gx,
-                y + 4.0,
-                68.0,
-                16.0,
-                TextRole::Body,
-                11.5,
-                palette.muted,
-            );
-            let m_items: Vec<(&str, HitAction)> = caps
-                .api_modes
-                .iter()
-                .map(|m| {
-                    (
-                        crate::main_window::settings::hookup_probe::friendly_api_mode(m),
-                        HitAction::SettingsSelectHookupApiMode((*m).to_string()),
-                    )
-                })
-                .collect();
-            let m_idx = caps
-                .api_modes
-                .iter()
-                .position(|m| *m == st.hookup_api_mode)
-                .unwrap_or(0);
-            draw_segmented_bar(
-                pm,
-                texts,
-                hits,
-                gx + 70.0,
-                y,
-                (gw - 70.0).max(160.0),
-                26.0,
-                6.0,
-                scale,
-                &m_items,
-                m_idx,
-                None,
-                palette,
-            );
-            y += 34.0;
-        }
-        if !caps.auth_styles.is_empty() {
-            push_text(
-                texts,
-                "认证方式",
-                gx,
-                y + 4.0,
-                68.0,
-                16.0,
-                TextRole::Body,
-                11.5,
-                palette.muted,
-            );
-            let a_items: Vec<(&str, HitAction)> = caps
-                .auth_styles
-                .iter()
-                .map(|a| {
-                    (
-                        *a,
-                        HitAction::SettingsSelectHookupAuthStyle((*a).to_string()),
-                    )
-                })
-                .collect();
-            let a_idx = caps
-                .auth_styles
-                .iter()
-                .position(|a| *a == st.hookup_auth_style)
-                .unwrap_or(0);
-            draw_segmented_bar(
-                pm,
-                texts,
-                hits,
-                gx + 70.0,
-                y,
-                (gw - 70.0).max(160.0),
-                26.0,
-                6.0,
-                scale,
-                &a_items,
-                a_idx,
-                None,
-                palette,
-            );
-            y += 34.0;
-        }
-        if caps.has_reasoning_effort {
-            push_text(
-                texts,
-                "思考强度",
-                gx,
-                y + 4.0,
-                68.0,
-                16.0,
-                TextRole::Body,
-                11.5,
-                palette.muted,
-            );
-            const EFFORTS: [(&str, &str); 4] = [
-                ("", "默认"),
-                ("low", "low"),
-                ("medium", "medium"),
-                ("high", "high"),
-            ];
-            let e_items: Vec<(&str, HitAction)> = EFFORTS
-                .iter()
-                .map(|(v, l)| (*l, HitAction::SettingsSelectHookupEffort((*v).to_string())))
-                .collect();
-            let e_idx = EFFORTS
-                .iter()
-                .position(|(v, _)| *v == st.hookup_reasoning_effort)
-                .unwrap_or(0);
-            draw_segmented_bar(
-                pm,
-                texts,
-                hits,
-                gx + 70.0,
-                y,
-                (gw - 70.0).max(160.0),
-                26.0,
-                6.0,
-                scale,
-                &e_items,
-                e_idx,
-                None,
-                palette,
-            );
-            y += 34.0;
-        }
-        y += draw_edit_field(
-            pm,
-            texts,
-            hits,
-            edits,
-            EDIT_HOOK_ENV_KEY,
-            "环境变量名（env_key 模式）",
-            &st.hookup_env_key,
-            "OPENAI_API_KEY",
-            gx,
-            y,
-            gw,
-            false,
-            false,
-            st.field_error(EDIT_HOOK_ENV_KEY),
-            st.shake_for(EDIT_HOOK_ENV_KEY),
-            viewport_top,
-            viewport_bot,
-            scale,
-            palette,
-        );
-        draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
-    }
 
     y - start_y + 12.0
 }

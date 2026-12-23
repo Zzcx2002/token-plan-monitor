@@ -25,6 +25,7 @@ use crate::surfaces::hover_preview::{
 use crate::surfaces::island::{
     ISLAND_COLLAPSE_TIMER_ID, ISLAND_EXPAND_TIMER_ID, ISLAND_PULSE_TIMER_ID,
 };
+use crate::surfaces::island_menu::{handle_island_menu_event, IslandMenuSurface};
 use crate::surfaces::menu::{FluentMenuSurface, MenuAlign};
 use crate::surfaces::tray::{format_tray_tooltip, TraySurface};
 use crate::surfaces::SharedRenderer;
@@ -76,8 +77,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
 
     let (mut card, mut main_win, mut island) =
         crate::app_drag::init_resident_surfaces(data_dir, &persistence, &state, reduce_motion)?;
-    let (mut menu, mut hover, mut tray) = (
+    let (mut menu, mut island_menu, mut hover, mut tray) = (
         FluentMenuSurface::new(state.effective_is_dark())?,
+        IslandMenuSurface::new(),
         HoverPreviewSurface::new(state.effective_is_dark())?,
         TraySurface::new(card.window(), TRAY_UID),
     );
@@ -131,6 +133,17 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         let now_ms = now.saturating_duration_since(start).as_millis() as u64;
 
         for (hwnd_key, ev) in events.drain(..) {
+            if handle_island_menu_event(
+                &mut island_menu,
+                hwnd_key,
+                &ev,
+                &mut island,
+                &mut state,
+                &mut main_win,
+                &renderer,
+            ) {
+                continue;
+            }
             match ev {
                 WindowEvent::Wake => {
                     crate::app_drag::handle_wake_event(
@@ -145,6 +158,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         &settings_mailbox,
                         &renderer,
                     );
+                    island.note_tokens(state.metered.today_tokens, now_ms, &state);
                 }
                 WindowEvent::ThemeChanged => {
                     crate::app_drag::handle_theme_changed(
@@ -524,9 +538,10 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         }
                     }
                 }
-                WindowEvent::RButtonUp { .. }
-                    if hwnd_key == card.hwnd_key() || hwnd_key == island.hwnd_key() =>
-                {
+                WindowEvent::RButtonUp { .. } if hwnd_key == island.hwnd_key() => {
+                    let _ = island_menu.show_at(cursor_pos(), &island, &state, &renderer);
+                }
+                WindowEvent::RButtonUp { .. } if hwnd_key == card.hwnd_key() => {
                     crate::app_dispatch::show_context_menu_at(
                         &mut menu,
                         cursor_pos(),

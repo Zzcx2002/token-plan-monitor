@@ -9,6 +9,7 @@ pub(crate) mod card_chrome;
 mod card_render;
 pub mod hover_preview;
 pub mod island;
+pub mod island_menu;
 mod island_render;
 pub mod menu;
 mod menu_render;

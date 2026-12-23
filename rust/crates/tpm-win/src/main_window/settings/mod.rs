@@ -17,8 +17,10 @@ pub mod page_account;
 pub mod page_agents;
 mod page_agents_widgets;
 pub mod page_hookup;
+mod page_hookup_adv;
 mod page_hookup_models;
 pub mod page_metered;
+mod page_metered_adv;
 pub mod page_metered_crud;
 pub mod page_prefs;
 pub mod security;
@@ -59,6 +61,9 @@ pub const EDIT_MET_SPIKE: u16 = 2004;
 pub const EDIT_MET_LABEL: u16 = 2005;
 pub const EDIT_MET_BASE_URL: u16 = 2006;
 pub const EDIT_MET_KEY: u16 = 2007;
+pub const EDIT_MET_BALANCE_ALERT: u16 = 2008;
+pub const EDIT_MET_FX_USD: u16 = 2009;
+pub const EDIT_MET_HTTPS_PROXY: u16 = 2010;
 pub const EDIT_PREFS_RETENTION: u16 = 3001;
 pub const EDIT_PREFS_REFRESH_MINUTES: u16 = 3002;
 pub const EDIT_AGENT_COOLDOWN: u16 = 4001;
@@ -67,6 +72,8 @@ pub const EDIT_HOOK_MODEL: u16 = 5001;
 pub const EDIT_HOOK_KEY: u16 = 5002;
 pub const EDIT_HOOK_BASE_URL: u16 = 5003;
 pub const EDIT_HOOK_ENV_KEY: u16 = 5004;
+pub const EDIT_HOOK_SUBAGENT_MODEL: u16 = 5005;
+pub const EDIT_HOOK_AUTO_MODE_MODEL: u16 = 5006;
 
 #[derive(Debug, Clone)]
 pub struct AgentProbeEntry {
@@ -109,10 +116,17 @@ pub struct SettingsState {
     pub met_edit_currency: String,
     pub met_proxy_enabled: bool,
     pub met_proxy_port: String,
+    pub met_include_usage: bool,
+    pub met_https_proxy: String,
+    pub met_allow_unauth_passthrough: bool,
     pub met_log_sources: [bool; 7],
+    pub met_orca_enabled: bool,
     pub met_daily_budget: String,
     pub met_monthly_budget: String,
     pub met_spike_10m: String,
+    pub met_balance_alert_threshold: String,
+    pub met_fx_enabled: bool,
+    pub met_fx_usd: String,
     pub met_alert_enabled: bool,
     // Page 3 — Preferences
     pub launch_at_startup: bool,
@@ -148,11 +162,15 @@ pub struct SettingsState {
     pub hookup_api_mode: String,
     pub hookup_auth_style: String,
     pub hookup_reasoning_effort: String,
+    pub hookup_region_override: String,
+    pub hookup_subagent_model: String,
+    pub hookup_auto_mode_model: String,
     pub hookup_env_key: String,
     pub hookup_openclaw_agent_id: String,
     pub hookup_status_badge: String,
     pub hookup_feedback: Option<(String, bool)>,
     pub hookup_fetched_models: Vec<String>,
+    pub hookup_models_gen: u64,
     pub status_feedback: Option<(String, bool)>,
     pub pending_focus_field: Option<u16>,
 }
@@ -189,10 +207,17 @@ impl Default for SettingsState {
             met_edit_currency: "CNY".to_string(),
             met_proxy_enabled: false,
             met_proxy_port: tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string(),
+            met_include_usage: true,
+            met_https_proxy: String::new(),
+            met_allow_unauth_passthrough: false,
             met_log_sources: [true; 7],
+            met_orca_enabled: true,
             met_daily_budget: "50".to_string(),
             met_monthly_budget: "500".to_string(),
             met_spike_10m: "15".to_string(),
+            met_balance_alert_threshold: String::new(),
+            met_fx_enabled: false,
+            met_fx_usd: "7.25".to_string(),
             met_alert_enabled: true,
             launch_at_startup: false,
             default_show_card: true,
@@ -225,6 +250,9 @@ impl Default for SettingsState {
             hookup_api_mode: "chat_completions".to_string(),
             hookup_auth_style: "api_key".to_string(),
             hookup_reasoning_effort: String::new(),
+            hookup_region_override: String::new(),
+            hookup_subagent_model: String::new(),
+            hookup_auto_mode_model: String::new(),
             hookup_env_key: String::new(),
             hookup_openclaw_agent_id: "default".to_string(),
             hookup_status_badge: crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(
@@ -232,6 +260,7 @@ impl Default for SettingsState {
             ),
             hookup_feedback: None,
             hookup_fetched_models: Vec::new(),
+            hookup_models_gen: 0,
             status_feedback: None,
             pending_focus_field: None,
         }
@@ -348,6 +377,9 @@ impl SettingsState {
             EDIT_MET_LABEL => self.met_edit_label = value,
             EDIT_MET_BASE_URL => self.met_edit_base_url = value,
             EDIT_MET_KEY => self.met_edit_key = value,
+            EDIT_MET_BALANCE_ALERT => self.met_balance_alert_threshold = value,
+            EDIT_MET_FX_USD => self.met_fx_usd = value,
+            EDIT_MET_HTTPS_PROXY => self.met_https_proxy = value,
             EDIT_PREFS_RETENTION => self.prefs_retention_days = value,
             EDIT_PREFS_REFRESH_MINUTES => self.prefs_refresh_minutes = value,
             EDIT_AGENT_COOLDOWN => self.agent_cooldown_secs = value,
@@ -361,6 +393,8 @@ impl SettingsState {
                 }
             }
             EDIT_HOOK_ENV_KEY => self.hookup_env_key = value,
+            EDIT_HOOK_SUBAGENT_MODEL => self.hookup_subagent_model = value,
+            EDIT_HOOK_AUTO_MODE_MODEL => self.hookup_auto_mode_model = value,
             _ => {}
         }
     }
@@ -501,27 +535,9 @@ impl SettingsState {
     }
 }
 
-pub fn ancestor_section_for(field_id: u16) -> Option<&'static str> {
-    match field_id {
-        EDIT_ACC_BASE_URL | EDIT_ACC_INTERVAL | EDIT_ACC_THRESH => Some("account:advanced"),
-        EDIT_MET_PORT => Some("metered:pipeline"),
-        EDIT_MET_BUDGET_DAY | EDIT_MET_BUDGET_MON | EDIT_MET_SPIKE => Some("metered:budgets"),
-        EDIT_PREFS_RETENTION | EDIT_PREFS_REFRESH_MINUTES => Some("prefs:advanced"),
-        EDIT_AGENT_COOLDOWN => Some("agents:notif"),
-        EDIT_AGENT_KEYWORDS => Some("agents:extended"),
-        EDIT_HOOK_ENV_KEY => Some("hookup:advanced"),
-        _ => None,
-    }
-}
-
-pub fn default_endpoint_for_provider(provider: &str) -> &'static str {
-    match provider {
-        "volcengine" => "https://ark.cn-beijing.volces.com/api/plan",
-        "bailian" => "https://coding.dashscope.aliyuncs.com/apps/anthropic",
-        "xiaomi_mimo" => "https://token-plan-cn.xiaomimimo.com/anthropic",
-        _ => "",
-    }
-}
+pub use crate::main_window::settings::hydrate::{
+    ancestor_section_for, default_endpoint_for_provider,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings_tab(
@@ -575,7 +591,8 @@ pub fn render_settings_tab(
             vp_bot, scale, palette,
         ),
         _ => render_hookup_page(
-            pm, texts, hits, edits, st, origin_x, body_y, content_w, vp_top, vp_bot, scale, palette,
+            pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, content_w, vp_top,
+            vp_bot, scale, palette,
         ),
     };
     40.0 + banner_h + page_h

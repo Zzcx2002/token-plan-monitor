@@ -228,15 +228,48 @@ pub(super) fn render_agent_panel(
                 hex_color(sdot_hex, 255),
                 hex_color(palette.card, 255),
             );
-            let smax = if sub_wrap {
-                content_w - 72.0
-            } else {
-                (content_w - 160.0).max(70.0)
-            };
+            draw_brand_icon(
+                pm,
+                icons,
+                &sub.brand_id,
+                scale,
+                origin_x + 58.0,
+                ay + 6.0,
+                14.0,
+                is_dark,
+            );
+            let mut sx = origin_x + 76.0;
+            if !sub.subagent_kind.is_empty() {
+                let role_w =
+                    (estimate_text_width_dp(&sub.subagent_kind, 9.5) + 8.0).clamp(28.0, 64.0);
+                crate::render::canvas::fill_rounded_rect(
+                    pm,
+                    sx * scale,
+                    (ay + 6.0) * scale,
+                    role_w * scale,
+                    14.0 * scale,
+                    4.0 * scale,
+                    hex_color(palette.subagent_surface, 255),
+                );
+                push_text(
+                    texts,
+                    fit_dp(&sub.subagent_kind, role_w - 6.0, 9.5),
+                    sx + 4.0,
+                    ay + 6.5,
+                    role_w - 6.0,
+                    13.0,
+                    TextRole::BodyBold,
+                    9.5,
+                    palette.subagent,
+                );
+                sx += role_w + 5.0;
+            }
+            let right_reserve = if sub_wrap { 12.0 } else { 56.0 };
+            let smax = (origin_x + content_w - sx - right_reserve).max(40.0);
             push_text(
                 texts,
                 fit_dp(&sub.title, smax, 11.5),
-                origin_x + 60.0,
+                sx,
                 ay + 5.0,
                 smax,
                 16.0,
@@ -248,9 +281,9 @@ pub(super) fn render_agent_panel(
                 push_text(
                     texts,
                     &sub.status_text,
-                    origin_x + 60.0,
+                    origin_x + 76.0,
                     ay + 20.0,
-                    content_w - 72.0,
+                    content_w - 88.0,
                     14.0,
                     TextRole::Body,
                     10.5,

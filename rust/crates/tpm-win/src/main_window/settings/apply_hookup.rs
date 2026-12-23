@@ -230,9 +230,9 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 api_key: effective_key,
                 rewritten_from: None,
                 base_url_verified: true,
-                auto_mode_model: String::new(),
+                auto_mode_model: st.hookup_auto_mode_model.trim().to_string(),
                 auto_mode_model_lightweight: false,
-                subagent_model: String::new(),
+                subagent_model: st.hookup_subagent_model.trim().to_string(),
             };
             match apply_claude_request(data_dir, &req, &path, ts, None) {
                 Ok(_) => {

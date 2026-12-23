@@ -31,6 +31,22 @@ pub const PLAN_PROVIDERS: [(&str, &str); 5] = [
     ("codex", "Codex"),
 ];
 
+pub fn is_keyless_provider(provider: &str) -> bool {
+    matches!(provider, "antigravity" | "codex")
+}
+
+pub fn region_options_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        "xiaomi_mimo" => &[("cn", "中国"), ("sgp", "SGP"), ("ams", "AMS")],
+        "antigravity" | "codex" => &[("local", "local")],
+        _ => &[
+            ("cn-beijing", "北京"),
+            ("cn-shanghai", "上海"),
+            ("ap-southeast-1", "新加坡"),
+        ],
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_account_page(
     pm: &mut PixmapMut<'_>,
@@ -149,11 +165,13 @@ pub fn render_account_page(
         } else {
             "已停用"
         };
+        let keyless = is_keyless_provider(&acc.provider);
+        let badge_right_off = if keyless { 10.0 } else { 104.0 };
         let bw = draw_badge_pill(
             pm,
             texts,
             origin_x + content_w
-                - 104.0
+                - badge_right_off
                 - (badge_lbl.chars().count() as f32 * 9.5 + 24.0).clamp(52.0, 100.0),
             y + 13.0,
             badge_lbl,
@@ -166,35 +184,37 @@ pub fn render_account_page(
             palette,
         );
         let _ = bw;
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            origin_x + content_w - 104.0,
-            y + 10.0,
-            94.0,
-            26.0,
-            scale,
-            "应用到 CLI  ",
-            false,
-            HitAction::SettingsPushPlanToHookup(i),
-            palette,
-        );
-        crate::render::icons::draw_chevron_vertical(
-            pm,
-            (origin_x + content_w - 20.0) * scale,
-            (y + 23.0) * scale,
-            8.0 * scale,
-            false,
-            hex_color(palette.text_secondary, 255),
-        );
+        if !keyless {
+            draw_action_button(
+                pm,
+                texts,
+                hits,
+                origin_x + content_w - 104.0,
+                y + 10.0,
+                94.0,
+                26.0,
+                scale,
+                "应用到 CLI  ",
+                false,
+                HitAction::SettingsPushPlanToHookup(i),
+                palette,
+            );
+            crate::render::icons::draw_chevron_vertical(
+                pm,
+                (origin_x + content_w - 20.0) * scale,
+                (y + 23.0) * scale,
+                8.0 * scale,
+                false,
+                hex_color(palette.text_secondary, 255),
+            );
+        }
         y += ch + 8.0;
     }
 
     // L1 Current account editor card
     let card_y = y;
     let needs_ak_sk = matches!(st.acc_provider.as_str(), "volcengine" | "bailian");
-    let fields_h = 34.0 + 38.0 + 54.0 * if needs_ak_sk { 3.0 } else { 2.0 } + 42.0;
+    let fields_h = 34.0 + 32.0 + 38.0 + 54.0 * if needs_ak_sk { 3.0 } else { 2.0 } + 42.0;
     draw_card(
         pm,
         origin_x * scale,
@@ -238,6 +258,43 @@ pub fn render_account_page(
         palette,
     );
     fy += 34.0;
+    // L1 region selector (includes sgp / ams / local depending on provider, M-14).
+    push_text(
+        texts,
+        "区域",
+        inner_x,
+        fy + 4.0,
+        36.0,
+        16.0,
+        TextRole::Body,
+        11.5,
+        palette.muted,
+    );
+    let reg_opts = region_options_for_provider(&st.acc_provider);
+    let reg_items: Vec<(&str, HitAction)> = reg_opts
+        .iter()
+        .map(|(v, l)| (*l, HitAction::SettingsSelectAccountRegion((*v).to_string())))
+        .collect();
+    let reg_idx = reg_opts
+        .iter()
+        .position(|(v, _)| *v == st.acc_region)
+        .unwrap_or(0);
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        inner_x + 40.0,
+        fy,
+        (inner_w - 40.0).max(120.0),
+        24.0,
+        6.0,
+        scale,
+        &reg_items,
+        reg_idx,
+        None,
+        palette,
+    );
+    fy += 32.0;
 
     fy += draw_edit_field(
         pm,
@@ -464,53 +521,8 @@ pub fn render_account_page(
         y += h1.max(h2);
         push_text(
             texts,
-            "区域",
-            gx,
-            y + 5.0,
-            36.0,
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
-        let reg_items = [
-            (
-                "北京",
-                HitAction::SettingsSelectAccountRegion("cn-beijing".to_string()),
-            ),
-            (
-                "上海",
-                HitAction::SettingsSelectAccountRegion("cn-shanghai".to_string()),
-            ),
-            (
-                "新加坡",
-                HitAction::SettingsSelectAccountRegion("ap-southeast-1".to_string()),
-            ),
-        ];
-        let reg_idx = match st.acc_region.as_str() {
-            "cn-shanghai" => 1,
-            "ap-southeast-1" => 2,
-            _ => 0,
-        };
-        draw_segmented_bar(
-            pm,
-            texts,
-            hits,
-            gx + 40.0,
-            y,
-            (half - 44.0).max(120.0),
-            24.0,
-            6.0,
-            scale,
-            &reg_items,
-            reg_idx,
-            None,
-            palette,
-        );
-        push_text(
-            texts,
             "套餐",
-            gx + half + 12.0,
+            gx,
             y + 5.0,
             36.0,
             16.0,
@@ -541,9 +553,9 @@ pub fn render_account_page(
             pm,
             texts,
             hits,
-            gx + half + 52.0,
+            gx + 40.0,
             y,
-            (half - 52.0).max(120.0),
+            (gw - 44.0).max(140.0),
             24.0,
             6.0,
             scale,

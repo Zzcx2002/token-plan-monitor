@@ -72,6 +72,8 @@ mod telemetry_m3;
 mod ui_snapshot;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes;
+#[cfg(all(test, windows))]
+mod wave_r3b_tests;
 #[cfg(windows)]
 mod win32_sys;
 

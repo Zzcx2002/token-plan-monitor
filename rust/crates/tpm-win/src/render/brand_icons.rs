@@ -9,9 +9,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use tiny_skia::{Color, FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
+use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
-use super::canvas::{fill_rounded_rect, stroke_rounded_rect};
+use super::brand_icons_scale::draw_openclaw_into;
 
 /// The 8 brand icon IDs that ship separate light and dark PNG assets.
 pub const DARK_PAIR_IDS: &[&str] = &[
@@ -345,43 +345,8 @@ impl BrandIconPool {
                     let mut rv = rendered.as_mut();
                     let sx = target_px as f32 / src.width() as f32;
                     let sy = target_px as f32 / src.height() as f32;
-                    if brand_id == "openclaw" && is_dark {
-                        let s = target_px as f32;
-                        let pad = 0.5;
-                        let radius = (s * 0.28).round();
-                        fill_rounded_rect(
-                            &mut rv,
-                            pad,
-                            pad,
-                            s - pad * 2.0,
-                            s - pad * 2.0,
-                            radius,
-                            Color::from_rgba8(255, 255, 255, 36),
-                        );
-                        stroke_rounded_rect(
-                            &mut rv,
-                            pad,
-                            pad,
-                            s - pad * 2.0,
-                            s - pad * 2.0,
-                            radius,
-                            1.0,
-                            Color::from_rgba8(255, 255, 255, 46),
-                        );
-                        let inner = s * 0.80;
-                        let off = (s - inner) * 0.5;
-                        rv.draw_pixmap(
-                            0,
-                            0,
-                            src.as_ref(),
-                            &paint,
-                            Transform::from_scale(
-                                inner / src.width() as f32,
-                                inner / src.height() as f32,
-                            )
-                            .post_translate(off, off),
-                            None,
-                        );
+                    if brand_id == "openclaw" {
+                        draw_openclaw_into(&mut rv, src, is_dark, 0.0, 0.0, target_px as f32);
                     } else {
                         rv.draw_pixmap(
                             0,
@@ -410,39 +375,8 @@ impl BrandIconPool {
                 }
             }
         }
-        if brand_id == "openclaw" && is_dark {
-            let pad = 0.5;
-            let radius = (size * 0.28).round();
-            fill_rounded_rect(
-                dst,
-                x + pad,
-                y + pad,
-                size - pad * 2.0,
-                size - pad * 2.0,
-                radius,
-                Color::from_rgba8(255, 255, 255, 36),
-            );
-            stroke_rounded_rect(
-                dst,
-                x + pad,
-                y + pad,
-                size - pad * 2.0,
-                size - pad * 2.0,
-                radius,
-                1.0,
-                Color::from_rgba8(255, 255, 255, 46),
-            );
-            let inner = size * 0.80;
-            let off = (size - inner) * 0.5;
-            dst.draw_pixmap(
-                0,
-                0,
-                src.as_ref(),
-                &paint,
-                Transform::from_scale(inner / src.width() as f32, inner / src.height() as f32)
-                    .post_translate(x + off, y + off),
-                None,
-            );
+        if brand_id == "openclaw" {
+            draw_openclaw_into(dst, src, is_dark, x, y, size);
             return true;
         }
         let sx = size / src.width() as f32;

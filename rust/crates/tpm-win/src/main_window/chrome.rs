@@ -208,7 +208,7 @@ pub(super) fn draw_titlebar_and_nav(
         tiny_skia::Rect::from_xywh(0.0, (body_y * scale - 1.0).max(0.0), w_dp * scale, 1.0)
     {
         let mut p = tiny_skia::Paint::default();
-        p.set_color(hex_color(palette.border, 255));
+        p.set_color(hex_color(palette.border_subtle, 255));
         pmut.fill_rect(div, &p, tiny_skia::Transform::identity(), None);
     }
     draw_titlebar_controls(
@@ -226,6 +226,11 @@ pub(super) fn draw_titlebar_and_nav(
     );
     if is_maximized {
         let bx = w_dp - 2.0 * bw;
+        let bg = if max_state == ControlState::Hover {
+            palette.hover
+        } else {
+            palette.surface
+        };
         fill_rounded_rect(
             pmut,
             bx * scale,
@@ -233,7 +238,7 @@ pub(super) fn draw_titlebar_and_nav(
             bw * scale,
             bh * scale,
             0.0,
-            hex_color(palette.surface, 255),
+            hex_color(bg, 255),
         );
         draw_chrome_glyph(
             pmut,

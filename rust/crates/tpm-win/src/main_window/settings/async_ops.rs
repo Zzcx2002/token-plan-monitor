@@ -19,11 +19,13 @@ use tpm_core::sys_win::winhttp::WinHttpTransport;
 use crate::main_window::settings::AgentProbeEntry;
 use crate::win32_sys::tray_sys::post_wake_key;
 
+type ModelsMailboxEntry = (u64, Result<Vec<String>, String>);
+
 /// Thread-safe result mailbox drained by the UI thread on `WM_APP_WAKE`.
 #[derive(Default)]
 pub struct SettingsAsyncMailbox {
     probe: Mutex<Option<(u64, HashMap<String, AgentProbeEntry>)>>,
-    models: Mutex<Option<Result<Vec<String>, String>>>,
+    models: Mutex<Option<ModelsMailboxEntry>>,
 }
 
 impl SettingsAsyncMailbox {
@@ -37,15 +39,43 @@ impl SettingsAsyncMailbox {
         self.probe.lock().ok().and_then(|mut g| g.take())
     }
 
-    pub fn push_models(&self, res: Result<Vec<String>, String>) {
+    pub fn push_models(&self, gen: u64, res: Result<Vec<String>, String>) {
         if let Ok(mut g) = self.models.lock() {
-            *g = Some(res);
+            *g = Some((gen, res));
         }
     }
 
-    pub fn take_models(&self) -> Option<Result<Vec<String>, String>> {
+    pub fn take_models(&self) -> Option<ModelsMailboxEntry> {
         self.models.lock().ok().and_then(|mut g| g.take())
     }
+}
+
+/// Apply async `/models` result ONLY if generation matches (monotonic guard, `F-30`).
+pub fn apply_models_results(
+    st: &mut crate::main_window::settings::SettingsState,
+    gen: u64,
+    res: Result<Vec<String>, String>,
+) -> bool {
+    if gen != st.hookup_models_gen {
+        return false;
+    }
+    match res {
+        Ok(ids) if !ids.is_empty() => {
+            if st.hookup_model.trim().is_empty() {
+                st.hookup_model = ids[0].clone();
+            }
+            let n = ids.len();
+            st.hookup_fetched_models = ids;
+            st.hookup_feedback = Some((format!("已获取 {n} 个可用模型。"), false));
+        }
+        Ok(_) => {
+            st.hookup_feedback = Some(("接口未返回模型列表。".to_string(), false));
+        }
+        Err(e) => {
+            st.hookup_feedback = Some((e, true));
+        }
+    }
+    true
 }
 
 /// Build `{base_url}/models` URL cleanly without duplicating `/models`.
@@ -109,6 +139,7 @@ pub fn fetch_models_via_transport<T: HttpTransport>(
 }
 
 pub fn spawn_fetch_models_async(
+    gen: u64,
     base_url: String,
     api_key: String,
     wake_hwnd_key: usize,
@@ -119,7 +150,7 @@ pub fn spawn_fetch_models_async(
         .spawn(move || {
             let transport = WinHttpTransport::new();
             let res = fetch_models_via_transport(&base_url, &api_key, &transport);
-            mailbox.push_models(res);
+            mailbox.push_models(gen, res);
             let _ = post_wake_key(wake_hwnd_key);
         });
 }

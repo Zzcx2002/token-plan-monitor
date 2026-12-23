@@ -151,6 +151,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             subagent_count: 2,
             subagent_kind: String::new(),
             elapsed_base_secs: Some(134),
+            is_orca: true,
         },
         AgentRowView {
             title: "worker-a · Snapshot PNG".to_string(),
@@ -163,6 +164,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             subagent_count: 0,
             subagent_kind: "Worker".to_string(),
             elapsed_base_secs: Some(48),
+            is_orca: true,
         },
         AgentRowView {
             title: "worker-b · Release Gate".to_string(),
@@ -175,6 +177,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             subagent_count: 0,
             subagent_kind: "Explore".to_string(),
             elapsed_base_secs: Some(19),
+            is_orca: false,
         },
         AgentRowView {
             title: "docs-sync · Waiting Approval".to_string(),
@@ -187,6 +190,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             subagent_count: 0,
             subagent_kind: String::new(),
             elapsed_base_secs: Some(185),
+            is_orca: false,
         },
     ];
 
@@ -226,6 +230,7 @@ fn waiting_only_state(is_dark: bool) -> ViewState {
         subagent_count: 0,
         subagent_kind: String::new(),
         elapsed_base_secs: Some(72),
+        is_orca: false,
     }];
     st.agent_overflow = 0;
     st
@@ -244,6 +249,7 @@ fn openclaw_state(is_dark: bool) -> ViewState {
         subagent_count: 0,
         subagent_kind: String::new(),
         elapsed_base_secs: Some(54),
+        is_orca: false,
     }];
     st.agent_overflow = 0;
     st

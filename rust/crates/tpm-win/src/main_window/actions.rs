@@ -117,7 +117,31 @@ impl MainWindowSurface {
         None
     }
 
+    pub fn close_any_dropdown(&mut self) -> bool {
+        let had = self.overview.plan_dropdown_open
+            || self.overview.hookup_menu_for.is_some()
+            || self.tokens.source_dropdown_open
+            || self.tokens.model_dropdown_open
+            || self.history.metric_dropdown_open
+            || self.history.account_dropdown_open;
+        self.overview.plan_dropdown_open = false;
+        self.overview.hookup_menu_for = None;
+        self.tokens.source_dropdown_open = false;
+        self.tokens.model_dropdown_open = false;
+        self.history.metric_dropdown_open = false;
+        self.history.account_dropdown_open = false;
+        had
+    }
+
     pub fn on_key_down(&mut self, vk: u16) -> bool {
+        // VK_ESCAPE closes any open dropdown before hiding the window (0ms feedback).
+        if vk == 0x1B {
+            if self.close_any_dropdown() {
+                return true;
+            }
+            self.hide();
+            return false;
+        }
         // Global shortcuts: F5 (0x74) / Ctrl+R (0x52) refresh, Ctrl+1..4 switch tab.
         let ctrl_down = crate::win32_sys::edit_host::is_ctrl_down();
         if vk == 0x74 || (ctrl_down && vk == 0x52) {
@@ -176,6 +200,7 @@ pub enum MainWindowAction {
     },
     HookupMenu,
     FetchModelsAsync {
+        gen: u64,
         base_url: String,
         api_key: String,
     },
@@ -456,9 +481,15 @@ pub(super) fn apply_hit_action(
                         default_show_card,
                         retention_days,
                     },
-                    SettingsEffect::FetchModelsAsync { base_url, api_key } => {
-                        MainWindowAction::FetchModelsAsync { base_url, api_key }
-                    }
+                    SettingsEffect::FetchModelsAsync {
+                        gen,
+                        base_url,
+                        api_key,
+                    } => MainWindowAction::FetchModelsAsync {
+                        gen,
+                        base_url,
+                        api_key,
+                    },
                     SettingsEffect::ProbeAgentsAsync { gen } => {
                         MainWindowAction::ProbeAgentsAsync { gen }
                     }

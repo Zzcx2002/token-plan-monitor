@@ -196,7 +196,17 @@ pub(super) fn render_token_kpis(
                 format_tokens_compact(sum.cache_read),
                 format_tokens_compact(sum.cache_write)
             ),
-            String::new(),
+            {
+                let cw_tot = sum.cache_read.saturating_add(sum.cache_write);
+                if cw_tot > 0 {
+                    format!(
+                        "读占比 {:.0}%",
+                        sum.cache_read as f64 / cw_tot as f64 * 100.0
+                    )
+                } else {
+                    String::new()
+                }
+            },
         ),
         (
             "缓存命中率",

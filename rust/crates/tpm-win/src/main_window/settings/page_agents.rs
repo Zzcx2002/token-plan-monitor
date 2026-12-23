@@ -116,7 +116,7 @@ pub fn render_agents_page(
 
     push_text(
         texts,
-        "监控的 Agent（2 列均分网格）",
+        "监控的 Agent",
         origin_x,
         y + 4.0,
         content_w * 0.52,

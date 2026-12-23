@@ -215,6 +215,31 @@ pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAct
     }
 }
 
+pub(super) fn draw_focused_edit_outline(
+    pm: &mut PixmapMut<'_>,
+    edits: &[crate::win32_sys::edit_host::EditFieldSpec],
+    focused_id: Option<u16>,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let Some(fid) = focused_id else {
+        return;
+    };
+    let Some(spec) = edits.iter().find(|s| s.id == fid && s.visible) else {
+        return;
+    };
+    crate::render::canvas::stroke_rounded_rect(
+        pm,
+        spec.x_px as f32 - 8.0 * scale,
+        spec.y_px as f32 - 5.0 * scale,
+        spec.w_px as f32 + 16.0 * scale,
+        spec.h_px as f32 + 10.0 * scale,
+        7.0 * scale,
+        1.5,
+        hex_color(palette.focus, 255),
+    );
+}
+
 /// Clip scrollable body buffers and, when on Settings, draw sticky subtabs above the clip.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_body_clip(

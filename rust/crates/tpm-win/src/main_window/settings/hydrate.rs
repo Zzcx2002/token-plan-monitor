@@ -36,6 +36,23 @@ impl SettingsState {
             self.metered_accounts = m.accounts;
             self.met_proxy_enabled = m.proxy.enabled;
             self.met_proxy_port = m.proxy.port.to_string();
+            self.met_include_usage = m.proxy.inject_stream_usage;
+            self.met_https_proxy = m
+                .extra
+                .get("https_proxy")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            self.met_orca_enabled = m.log_reader.orca_enabled;
+            self.met_fx_enabled = m.fx.enabled;
+            if let Some(r) = m.fx.rates.get("USD") {
+                self.met_fx_usd = r.clone();
+            }
+            if let Some(acc) = self.metered_accounts.get(self.selected_metered_idx) {
+                self.met_allow_unauth_passthrough = acc.allow_unauthenticated_passthrough;
+                self.met_balance_alert_threshold =
+                    acc.balance_alert_threshold.clone().unwrap_or_default();
+            }
             self.met_alert_enabled = m.alert_enabled;
             self.met_log_sources = [
                 m.log_reader.claude_enabled,
@@ -136,5 +153,34 @@ impl SettingsState {
             .get("notify_enabled")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true);
+    }
+}
+
+pub fn ancestor_section_for(field_id: u16) -> Option<&'static str> {
+    use crate::main_window::settings::*;
+    match field_id {
+        EDIT_ACC_BASE_URL | EDIT_ACC_INTERVAL | EDIT_ACC_THRESH => Some("account:advanced"),
+        EDIT_MET_PORT | EDIT_MET_HTTPS_PROXY => Some("metered:pipeline"),
+        EDIT_MET_BUDGET_DAY
+        | EDIT_MET_BUDGET_MON
+        | EDIT_MET_SPIKE
+        | EDIT_MET_BALANCE_ALERT
+        | EDIT_MET_FX_USD => Some("metered:budgets"),
+        EDIT_PREFS_RETENTION | EDIT_PREFS_REFRESH_MINUTES => Some("prefs:advanced"),
+        EDIT_AGENT_COOLDOWN => Some("agents:notif"),
+        EDIT_AGENT_KEYWORDS => Some("agents:extended"),
+        EDIT_HOOK_ENV_KEY | EDIT_HOOK_SUBAGENT_MODEL | EDIT_HOOK_AUTO_MODE_MODEL => {
+            Some("hookup:advanced")
+        }
+        _ => None,
+    }
+}
+
+pub fn default_endpoint_for_provider(provider: &str) -> &'static str {
+    match provider {
+        "volcengine" => "https://ark.cn-beijing.volces.com/api/plan",
+        "bailian" => "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+        "xiaomi_mimo" => "https://token-plan-cn.xiaomimimo.com/anthropic",
+        _ => "",
     }
 }

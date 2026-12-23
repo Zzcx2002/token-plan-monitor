@@ -127,6 +127,7 @@ pub struct AgentRowView {
     pub subagent_count: usize,
     pub subagent_kind: String,
     pub elapsed_base_secs: Option<u64>,
+    pub is_orca: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -331,6 +332,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             subagent_count: 0,
             subagent_kind: String::new(),
             elapsed_base_secs: Some(42),
+            is_orca: false,
         }]
     } else {
         vec![
@@ -345,6 +347,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_count: 2,
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(78),
+                is_orca: false,
             },
             AgentRowView {
                 title: "Codex Reviewer".to_string(),
@@ -357,6 +360,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_count: 0,
                 subagent_kind: "Explore".to_string(),
                 elapsed_base_secs: Some(24),
+                is_orca: false,
             },
             AgentRowView {
                 title: "OpenClaw".to_string(),
@@ -369,6 +373,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_count: 0,
                 subagent_kind: "Plan".to_string(),
                 elapsed_base_secs: Some(9),
+                is_orca: false,
             },
             AgentRowView {
                 title: "Antigravity".to_string(),
@@ -381,6 +386,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_count: 0,
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(180),
+                is_orca: false,
             },
         ]
     };

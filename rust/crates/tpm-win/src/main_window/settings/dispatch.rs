@@ -28,6 +28,7 @@ pub enum SettingsEffect {
     },
     ExportConfig,
     FetchModelsAsync {
+        gen: u64,
         base_url: String,
         api_key: String,
     },
@@ -163,6 +164,9 @@ pub fn dispatch_settings_hit(
                 st.met_edit_key.clear();
                 st.met_edit_currency =
                     if acc.currency == "USD" { "USD" } else { "CNY" }.to_string();
+                st.met_allow_unauth_passthrough = acc.allow_unauthenticated_passthrough;
+                st.met_balance_alert_threshold =
+                    acc.balance_alert_threshold.clone().unwrap_or_default();
             }
             SettingsEffect::None
         }
@@ -213,6 +217,22 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsToggleMeteredAlert => {
             st.met_alert_enabled = !st.met_alert_enabled;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredOrca => {
+            st.met_orca_enabled = !st.met_orca_enabled;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredFxEnabled => {
+            st.met_fx_enabled = !st.met_fx_enabled;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredIncludeUsage => {
+            st.met_include_usage = !st.met_include_usage;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredUnauthPassthrough => {
+            st.met_allow_unauth_passthrough = !st.met_allow_unauth_passthrough;
             SettingsEffect::None
         }
         HitAction::SettingsSaveMetered => {
@@ -405,7 +425,9 @@ pub fn dispatch_settings_hit(
                 }
             };
             if confirm_fetch_models_action(st, owner) {
+                st.hookup_models_gen = st.hookup_models_gen.saturating_add(1);
                 SettingsEffect::FetchModelsAsync {
+                    gen: st.hookup_models_gen,
                     base_url: st.hookup_base_url.clone(),
                     api_key,
                 }
@@ -437,6 +459,18 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectHookupEffort(e) => {
             st.hookup_reasoning_effort = e.clone();
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectHookupRegion(r) => {
+            st.hookup_region_override = r.clone();
+            if st.hookup_provider == "xiaomi_mimo" && !r.is_empty() {
+                let host = match r.as_str() {
+                    "sgp" => "https://token-plan-sgp.xiaomimimo.com/anthropic",
+                    "ams" => "https://token-plan-ams.xiaomimimo.com/anthropic",
+                    _ => "https://token-plan-cn.xiaomimimo.com/anthropic",
+                };
+                st.hookup_base_url = host.to_string();
+            }
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupModel(m) => {

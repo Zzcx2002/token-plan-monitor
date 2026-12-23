@@ -5,7 +5,7 @@
 //! - Native borderless `EDIT` field frame (`7dp` `1px` `field_outline`/`focus`/`error` + eye toggle)
 //! - `ToggleSwitch`, `Checkbox`, `BadgePill`, `FeedbackBanner`, `WellBlock`
 
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
@@ -199,19 +199,21 @@ pub fn draw_collapsible_header(
         draw_badge_pill(pm, texts, bx, hy + 7.0, b_label, b_tone, scale, palette);
         right_edge = bx - 8.0;
     }
-    if let Some(sum) = summary.filter(|s| !s.is_empty()) {
-        let sw = (right_edge - (x + w * 0.45)).max(40.0);
-        push_text(
-            texts,
-            fit_dp(sum, sw, 11.0),
-            right_edge - sw,
-            hy + 10.0,
-            sw,
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
+    if !expanded {
+        if let Some(sum) = summary.filter(|s| !s.is_empty()) {
+            let sw = (right_edge - (x + w * 0.45)).max(40.0);
+            push_text(
+                texts,
+                fit_dp(sum, sw, 11.0),
+                right_edge - sw,
+                hy + 10.0,
+                sw,
+                16.0,
+                TextRole::Body,
+                11.0,
+                palette.muted,
+            );
+        }
     }
     hits.push(HitRegion {
         x,
@@ -297,7 +299,7 @@ pub fn draw_toggle_switch(
         14.0 * scale,
         14.0 * scale,
         7.0 * scale,
-        Color::from_rgba8(255, 255, 255, 255),
+        hex_color(palette.button_text, 255),
     );
     hits.push(HitRegion {
         x,
@@ -358,12 +360,13 @@ pub fn draw_checkbox(
         hex_color(border, 255),
     );
     if checked {
-        let pts = [
-            ((bx + 3.5) * scale, (by + 7.5) * scale),
-            ((bx + 6.5) * scale, (by + 10.8) * scale),
-            ((bx + 11.6) * scale, (by + 4.5) * scale),
-        ];
-        stroke_line(pm, &pts, 1.8 * scale, Color::from_rgba8(255, 255, 255, 255));
+        crate::render::icons::draw_checkmark(
+            pm,
+            (bx + bs * 0.5) * scale,
+            (by + bs * 0.5) * scale,
+            9.5 * scale,
+            hex_color(palette.button_text, 255),
+        );
     }
     push_text(
         texts,
@@ -481,7 +484,7 @@ pub fn draw_edit_field(
     let visible = fy >= viewport_top_dp && fy + fh <= viewport_bot_dp;
     let edit_x = ((sx + 8.0) * scale).round() as i32;
     let edit_y = ((fy + 5.0) * scale).round() as i32;
-    let edit_w = ((w - 14.0 - eye_reserve).max(20.0) * scale).round() as i32;
+    let edit_w = ((w - 16.0 - eye_reserve).max(20.0) * scale).round() as i32;
     let edit_h = ((fh - 10.0).max(14.0) * scale).round() as i32;
     edits.push(EditFieldSpec {
         id,

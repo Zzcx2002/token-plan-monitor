@@ -88,7 +88,7 @@ pub(super) fn render_metered_chart(
             let max_c = pts
                 .iter()
                 .map(|p| p.cost)
-                .chain(history.daily_budget)
+                .chain(history.daily_budget.filter(|&b| b > 0.0))
                 .fold(1.0_f64, f64::max) as f32;
             y_tick(0.0, format!("{sym}0"), texts);
             y_tick(0.5, format!("{sym}{:.1}", max_c * 0.5), texts);
@@ -141,7 +141,7 @@ pub(super) fn render_metered_chart(
                     ]),
                 });
             }
-            if let Some(budget) = history.daily_budget {
+            if let Some(budget) = history.daily_budget.filter(|&b| b > 0.0) {
                 let by = plot_y + plot_h * (1.0 - (budget as f32 / max_c).clamp(0.0, 1.0));
                 draw_dashed_line(
                     pm,

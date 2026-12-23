@@ -248,9 +248,15 @@ pub(crate) fn build_agent_views(
     let mut view_groups = Vec::new();
     for (idx, g) in groups.into_iter().enumerate() {
         let parent_phase = str_to_phase(g.display_phase(false));
-        let (brand_id, status_text) = match g.parent.as_ref() {
-            Some(p) => (p.agent_id.clone(), p.detail.clone()),
-            None => (g.agent_id.clone(), String::new()),
+        let (brand_id, status_text, is_orca) = match g.parent.as_ref() {
+            Some(p) => (
+                p.agent_id.clone(),
+                p.detail.clone(),
+                p.source == "orca_session"
+                    || p.host_app.eq_ignore_ascii_case("orca")
+                    || p.orca_session_id.is_some(),
+            ),
+            None => (g.agent_id.clone(), String::new(), false),
         };
         let sub_len = g.subagents.len();
         let parent_row = AgentRowView {
@@ -264,6 +270,7 @@ pub(crate) fn build_agent_views(
             subagent_count: sub_len,
             subagent_kind: String::new(),
             elapsed_base_secs: None,
+            is_orca,
         };
         flat.push(parent_row.clone());
         let waiting_for_subagents = g.has_waiting_subagent();
@@ -282,6 +289,9 @@ pub(crate) fn build_agent_views(
                 subagent_count: 0,
                 subagent_kind: String::new(),
                 elapsed_base_secs: None,
+                is_orca: s.source == "orca_session"
+                    || s.host_app.eq_ignore_ascii_case("orca")
+                    || s.orca_session_id.is_some(),
             })
             .collect();
         view_groups.push(AgentGroupView {

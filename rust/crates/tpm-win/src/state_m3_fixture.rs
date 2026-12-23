@@ -55,6 +55,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     subagent_count: 0,
                     subagent_kind: "Explore".to_string(),
                     elapsed_base_secs: Some((12 + s * 7) as u64),
+                    is_orca: s % 3 == 0,
                 });
             }
         }
@@ -71,6 +72,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 subagent_count: subagents.len(),
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(((i + 1) * 60) as u64),
+                is_orca: i == 0,
             },
             raw_status: raw_status.to_string(),
             waiting_for_subagents: i == 1,

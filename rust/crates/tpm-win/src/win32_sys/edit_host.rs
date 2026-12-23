@@ -35,13 +35,6 @@ const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_HIDEWINDOW: u32 = 0x0080;
 
-const FW_NORMAL: i32 = 400;
-const DEFAULT_CHARSET: u32 = 1;
-const OUT_DEFAULT_PRECIS: u32 = 0;
-const CLIP_DEFAULT_PRECIS: u32 = 0;
-const CLEARTYPE_QUALITY: u32 = 5;
-const DEFAULT_PITCH: u32 = 0;
-
 unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
     // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated ASCII.
     let ptr = unsafe { GetProcAddress(module, name.as_ptr().cast::<c_char>()) };
@@ -145,8 +138,7 @@ struct ManagedEdit {
     password_masked: bool,
     last_visible: bool,
     last_value: String,
-    /// FIFO queue of values written programmatically via `SetWindowTextW` whose
-    /// synchronous or asynchronously queued `EN_CHANGE` echoes must be ignored.
+    last_placeholder: String,
     pending_sync_echoes: VecDeque<String>,
 }
 
@@ -231,6 +223,7 @@ impl EditHost {
                             password_masked: spec.password && !spec.revealed,
                             last_visible: false,
                             last_value: spec.value.clone(),
+                            last_placeholder: spec.placeholder.clone(),
                             pending_sync_echoes: VecDeque::new(),
                         },
                     );
@@ -261,6 +254,19 @@ impl EditHost {
                         let _ = (eu.set_window_text_w)(ctrl.hwnd, w.as_ptr());
                     }
                     ctrl.last_value = spec.value.clone();
+                }
+                if ctrl.last_placeholder != spec.placeholder {
+                    let ph_w = to_wide_nul(&spec.placeholder);
+                    // SAFETY: `ph_w` stays alive across synchronous `EM_SETCUEBANNER`.
+                    unsafe {
+                        let _ = (eu.send_message_w)(
+                            ctrl.hwnd,
+                            EM_SETCUEBANNER,
+                            1,
+                            ph_w.as_ptr() as isize,
+                        );
+                    }
+                    ctrl.last_placeholder = spec.placeholder.clone();
                 }
             }
         }
@@ -529,29 +535,7 @@ impl EditHost {
             return;
         }
         self.release_font();
-        let Some(gdi) = gdi32() else {
-            return;
-        };
-        let face = to_wide_nul("Microsoft YaHei UI");
-        // SAFETY: Standard Win32 `CreateFontW` call producing an owned `HFONT`.
-        let hfont = unsafe {
-            (gdi.create_font_w)(
-                -px,
-                0,
-                0,
-                0,
-                FW_NORMAL,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH,
-                face.as_ptr(),
-            )
-        };
+        let hfont = super::edit_host_util::create_edit_font(px);
         if !hfont.is_null() {
             self.font = hfont;
             self.font_px = px;
