@@ -67,13 +67,15 @@ pub(crate) fn dispatch_menu_action(
             true
         }
         MenuAction::ToggleCard => {
-            if card.is_visible() {
-                card.hide();
-                persistence.widget.widget.visible = false;
-            } else {
-                let _ = card.show(state, renderer);
-                persistence.widget.widget.visible = true;
-            }
+            crate::tray_ctrl::set_card_visible_logged(
+                card,
+                main_win,
+                persistence,
+                !card.is_visible(),
+                false,
+                state,
+                renderer,
+            );
             persistence.mark_dirty(now);
             true
         }
@@ -338,8 +340,19 @@ pub(crate) fn handle_main_window_action(
             retention_days,
         } => {
             persistence.sync_prefs_from_settings(default_show_card, retention_days);
+            if card.is_visible() != default_show_card {
+                crate::tray_ctrl::set_card_visible_logged(
+                    card,
+                    main_win,
+                    persistence,
+                    default_show_card,
+                    false,
+                    state,
+                    renderer,
+                );
+            }
             collector.trigger_refresh();
-            false
+            true
         }
         MainWindowAction::FetchModelsAsync {
             gen,
@@ -552,30 +565,6 @@ pub(crate) fn handle_hover_show_timer(
             *hover_anchor = None;
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_tray_click_timer(
-    card: &mut DesktopCardSurface,
-    hover: &mut HoverPreviewSurface,
-    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
-    persistence: &mut AppPersistence,
-    state: &ViewState,
-    renderer: &SharedRenderer,
-    now: Instant,
-) {
-    hover.cancel_show_delay();
-    hover.hide();
-    *hover_anchor = None;
-    if card.is_visible() {
-        card.hide();
-        persistence.widget.widget.visible = false;
-    } else {
-        let _ = card.show(state, renderer);
-        card.window().focus();
-        persistence.widget.widget.visible = true;
-    }
-    persistence.mark_dirty(now);
 }
 
 #[allow(clippy::too_many_arguments)]

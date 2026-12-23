@@ -51,6 +51,30 @@ pub struct Rect {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PaintStruct {
+    pub hdc: Hdc,
+    pub f_erase: Bool,
+    pub rc_paint: Rect,
+    pub f_restore: Bool,
+    pub f_inc_update: Bool,
+    pub rgb_reserved: [u8; 32],
+}
+
+impl Default for PaintStruct {
+    fn default() -> Self {
+        Self {
+            hdc: std::ptr::null_mut(),
+            f_erase: 0,
+            rc_paint: Rect::default(),
+            f_restore: 0,
+            f_inc_update: 0,
+            rgb_reserved: [0u8; 32],
+        }
+    }
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Margins {
     pub cx_left_width: i32,
@@ -220,6 +244,8 @@ pub struct Gdi32 {
     ) -> Hbitmap,
     pub bit_blt: unsafe extern "system" fn(Hdc, i32, i32, i32, i32, Hdc, i32, i32, u32) -> Bool,
     pub create_solid_brush: unsafe extern "system" fn(u32) -> Hbrush,
+    pub get_stock_object: unsafe extern "system" fn(i32) -> Hgdiobj,
+    pub set_dc_brush_color: unsafe extern "system" fn(Hdc, u32) -> u32,
     pub set_bk_mode: unsafe extern "system" fn(Hdc, i32) -> i32,
     pub set_text_color: unsafe extern "system" fn(Hdc, u32) -> u32,
     pub create_font_w: unsafe extern "system" fn(
@@ -263,6 +289,8 @@ pub fn gdi32() -> Option<&'static Gdi32> {
                     create_dib_section: load_sym(m, b"CreateDIBSection\0")?,
                     bit_blt: load_sym(m, b"BitBlt\0")?,
                     create_solid_brush: load_sym(m, b"CreateSolidBrush\0")?,
+                    get_stock_object: load_sym(m, b"GetStockObject\0")?,
+                    set_dc_brush_color: load_sym(m, b"SetDCBrushColor\0")?,
                     set_bk_mode: load_sym(m, b"SetBkMode\0")?,
                     set_text_color: load_sym(m, b"SetTextColor\0")?,
                     create_font_w: load_sym(m, b"CreateFontW\0")?,
@@ -301,6 +329,8 @@ pub struct User32 {
     pub get_window_rect: unsafe extern "system" fn(Hwnd, *mut Rect) -> Bool,
     pub get_dc: unsafe extern "system" fn(Hwnd) -> Hdc,
     pub release_dc: unsafe extern "system" fn(Hwnd, Hdc) -> i32,
+    pub begin_paint: unsafe extern "system" fn(Hwnd, *mut PaintStruct) -> Hdc,
+    pub end_paint: unsafe extern "system" fn(Hwnd, *const PaintStruct) -> Bool,
     pub update_layered_window: unsafe extern "system" fn(
         Hwnd,
         Hdc,
@@ -342,6 +372,8 @@ pub fn user32() -> Option<&'static User32> {
                     get_window_rect: load_sym(m, b"GetWindowRect\0")?,
                     get_dc: load_sym(m, b"GetDC\0")?,
                     release_dc: load_sym(m, b"ReleaseDC\0")?,
+                    begin_paint: load_sym(m, b"BeginPaint\0")?,
+                    end_paint: load_sym(m, b"EndPaint\0")?,
                     update_layered_window: load_sym(m, b"UpdateLayeredWindow\0")?,
                     def_window_proc_w: load_sym(m, b"DefWindowProcW\0")?,
                     fill_rect: load_sym(m, b"FillRect\0")?,

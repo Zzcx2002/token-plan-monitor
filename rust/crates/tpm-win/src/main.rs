@@ -42,6 +42,10 @@ mod collector_retention;
 mod collector_streaming_tests;
 #[cfg(all(test, windows))]
 mod collector_tests;
+#[cfg(all(test, windows))]
+mod live_hwnd_invariants_tests;
+#[cfg(all(test, windows))]
+mod live_hwnd_tray_tests;
 #[cfg(windows)]
 mod logging;
 #[cfg(windows)]
@@ -68,6 +72,8 @@ mod surfaces;
 mod telemetry;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod telemetry_m3;
+#[cfg(windows)]
+mod tray_ctrl;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot;
 #[cfg(all(windows, feature = "ui-snapshot"))]
@@ -186,8 +192,9 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     {
         let data_dir = data_directory();
+        let no_tray = args.iter().skip(1).any(|a| a == "--no-tray");
         logging::install_panic_hook(&data_dir);
-        match app::run_resident_app(&data_dir) {
+        match app::run_resident_app(&data_dir, no_tray) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 logging::log_error("main", &format!("tpm-win failed: {err}"));

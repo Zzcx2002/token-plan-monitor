@@ -228,7 +228,7 @@ try {
         $SmokeExe = Join-Path $SmokeDir "tpm-win.exe"
         Copy-Item -LiteralPath $ResolvedExe -Destination $SmokeExe -Force
         $env:TOKEN_PLAN_MONITOR_DATA_DIR = $SmokeDir
-        $SmokeProc = Start-Process -FilePath $SmokeExe -PassThru -WindowStyle Hidden
+        $SmokeProc = Start-Process -FilePath $SmokeExe -ArgumentList "--no-tray" -PassThru -WindowStyle Hidden
         try {
             $LogDir = Join-Path $SmokeDir "logs"
             $AppLog = Join-Path $LogDir "app.log"
@@ -244,6 +244,35 @@ try {
                 $Results.log_smoke = "missing_app_log"
                 Add-Failure "Isolated log smoke did not create logs/app.log"
             } else {
+                Start-Sleep -Milliseconds 400
+                $LogText = Get-Content -LiteralPath $AppLog -Raw -ErrorAction SilentlyContinue
+                $ConsoleWin = Get-Process -Id $SmokeProc.Id -ErrorAction SilentlyContinue
+                if ($ConsoleWin -and $ConsoleWin.MainWindowHandle -ne 0) {
+                    $MainClass = ""
+                    if (-not ("TpmWin32Probe" -as [type])) {
+                        Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class TpmWin32Probe {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+}
+"@
+                    }
+                    $Sb = New-Object System.Text.StringBuilder 128
+                    [void][TpmWin32Probe]::GetClassName($ConsoleWin.MainWindowHandle, $Sb, 128)
+                    $MainClass = $Sb.ToString()
+                    if ($MainClass -eq "ConsoleWindowClass") {
+                        Add-Failure "Unexpected ConsoleWindowClass window on isolated smoke process"
+                    }
+                }
+                if ($LogText -notmatch "tray disabled") {
+                    Add-Failure "Smoke log missing --no-tray confirmation"
+                }
+                if ($LogText -notmatch "card startup vis=") {
+                    Add-Failure "Smoke log missing card startup diagnostic"
+                }
                 $Results.log_smoke = "passed"
             }
         } finally {
@@ -260,6 +289,7 @@ try {
                 } catch {}
                 if (-not $SmokeProc.WaitForExit(3000)) {
                     Stop-Process -Id $SmokeProc.Id -Force -ErrorAction SilentlyContinue
+                    Add-Failure "Isolated smoke process did not exit cleanly after --quit-running"
                 }
             }
         }

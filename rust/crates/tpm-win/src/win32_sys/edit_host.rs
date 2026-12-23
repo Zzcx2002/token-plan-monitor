@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use super::dynload::{
-    gdi32, user32, Bool, GetModuleHandleW, GetProcAddress, Hdc, Hfont, Hgdiobj, Hmodule, Hwnd,
+    gdi32, user32, Bool, GetModuleHandleW, GetProcAddress, Hfont, Hgdiobj, Hmodule, Hwnd,
     LoadLibraryW, Lparam, Lresult, Wparam,
 };
 use super::to_wide_nul;
@@ -25,7 +25,11 @@ pub const EN_CHANGE: u16 = 0x0300;
 pub const EM_SETCUEBANNER: u32 = 0x1501;
 pub const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 
+use super::edit_host_util::consume_programmatic_echo;
+pub use super::edit_host_util::{EditFieldSpec, EditHostStats};
+
 const WS_CHILD: u32 = 0x4000_0000;
+const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_PASSWORD: u32 = 0x0020;
@@ -89,49 +93,7 @@ fn edit_user32() -> Option<&'static EditUser32> {
         .as_ref()
 }
 
-struct EditGdi32 {
-    set_bk_color: unsafe extern "system" fn(Hdc, u32) -> u32,
-}
-
-static EDIT_GDI32: OnceLock<Option<EditGdi32>> = OnceLock::new();
-
-pub(crate) fn edit_gdi32_set_bk_color(hdc: Hdc, colorref: u32) {
-    let api = EDIT_GDI32.get_or_init(|| {
-        let wide = to_wide_nul("gdi32.dll");
-        // SAFETY: Valid NUL-terminated UTF-16 DLL name.
-        let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-        if m.is_null() {
-            return None;
-        }
-        // SAFETY: Exact Win32 `gdi32.dll` `SetBkColor` signature.
-        unsafe {
-            Some(EditGdi32 {
-                set_bk_color: load_sym(m, b"SetBkColor\0")?,
-            })
-        }
-    });
-    if let Some(a) = api.as_ref() {
-        // SAFETY: Valid `hdc` provided during `WM_CTLCOLOREDIT`.
-        unsafe {
-            let _ = (a.set_bk_color)(hdc, colorref);
-        }
-    }
-}
-
-/// Desired placement and state for one native borderless Win32 `EDIT` control.
-#[derive(Debug, Clone)]
-pub struct EditFieldSpec {
-    pub id: u16,
-    pub x_px: i32,
-    pub y_px: i32,
-    pub w_px: i32,
-    pub h_px: i32,
-    pub value: String,
-    pub placeholder: String,
-    pub password: bool,
-    pub revealed: bool,
-    pub visible: bool,
-}
+pub(crate) use super::edit_host_util::edit_gdi32_set_bk_color;
 
 struct ManagedEdit {
     hwnd: Hwnd,
@@ -144,27 +106,6 @@ struct ManagedEdit {
 }
 
 const MAX_PENDING_ECHOES: usize = 8;
-
-/// Pure per-field echo matcher handling both sync and async queued `EN_CHANGE` notifications.
-pub(super) fn consume_programmatic_echo(queue: &mut VecDeque<String>, observed: &str) -> bool {
-    if let Some(pos) = queue.iter().position(|expected| expected == observed) {
-        queue.drain(..=pos);
-        return true;
-    }
-    false
-}
-
-/// Telemetry snapshot for `--m3-telemetry` verification.
-#[cfg_attr(not(feature = "bench-harness"), allow(dead_code))]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct EditHostStats {
-    pub active_hwnds: usize,
-    pub visible_hwnds: usize,
-    pub created_total: u64,
-    pub defer_batches_total: u64,
-    pub hide_ops_total: u64,
-    pub destroy_ops_total: u64,
-}
 
 /// RAII manager for child Win32 `EDIT` controls attached to the Main Window.
 pub struct EditHost {
@@ -194,6 +135,20 @@ impl EditHost {
         s
     }
 
+    #[cfg(test)]
+    pub(crate) fn child_hwnd(&self, id: u16) -> Option<Hwnd> {
+        self.controls.get(&id).map(|c| c.hwnd)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visible_edit_rects(&self) -> Vec<(u16, (i32, i32, i32, i32))> {
+        self.controls
+            .iter()
+            .filter(|(_, c)| c.last_visible)
+            .map(|(&id, c)| (id, c.last_rect))
+            .collect()
+    }
+
     /// Synchronize child `EDIT` HWNDs with `specs` using a single `DeferWindowPos` batch.
     pub fn sync_fields(&mut self, parent: Hwnd, specs: &[EditFieldSpec], scale: f32) {
         if specs.is_empty() && self.controls.is_empty() {
@@ -221,6 +176,7 @@ impl EditHost {
                 }
                 if let Some(hwnd) = self.create_edit_child(parent, spec) {
                     self.stats.created_total += 1;
+                    super::edit_host_util::register_edit_hwnd(hwnd as usize);
                     self.controls.insert(
                         spec.id,
                         ManagedEdit {
@@ -278,6 +234,8 @@ impl EditHost {
         }
 
         let spec_map: HashMap<u16, &EditFieldSpec> = specs.iter().map(|s| (s.id, s)).collect();
+        // SAFETY: `GetFocus` takes no parameters on the UI thread.
+        let focused_hwnd = unsafe { (eu.get_focus)() };
         // Destroy EDIT HWNDs that are no longer part of the active subtab to keep GDI/USER handles minimal.
         let stale_ids: Vec<u16> = self
             .controls
@@ -288,6 +246,13 @@ impl EditHost {
         for sid in stale_ids {
             if let Some(removed) = self.controls.remove(&sid) {
                 if !removed.hwnd.is_null() {
+                    if !focused_hwnd.is_null() && removed.hwnd == focused_hwnd {
+                        // SAFETY: Return focus to parent HWND before destroying focused child EDIT.
+                        unsafe {
+                            let _ = (eu.set_focus)(parent);
+                        }
+                    }
+                    super::edit_host_util::unregister_edit_hwnd(removed.hwnd as usize);
                     // SAFETY: Child HWND created by `self` and destroyed once here.
                     unsafe {
                         let _ = (u.destroy_window)(removed.hwnd);
@@ -325,6 +290,12 @@ impl EditHost {
                 continue;
             }
             if !now_vis && ctrl.last_visible {
+                if !focused_hwnd.is_null() && ctrl.hwnd == focused_hwnd {
+                    // SAFETY: Return focus to parent HWND before hiding focused child EDIT.
+                    unsafe {
+                        let _ = (eu.set_focus)(parent);
+                    }
+                }
                 self.stats.hide_ops_total += 1;
             }
             ctrl.last_visible = now_vis;
@@ -359,12 +330,24 @@ impl EditHost {
         }
     }
 
-    /// Hide all existing child `EDIT` controls immediately (used on tab switch off Settings).
+    /// Hide all existing child `EDIT` controls immediately (used on tab/subtab switch).
+    /// Restores keyboard focus to the parent HWND when hiding the focused child `EDIT`.
     pub fn hide_all(&mut self) {
         let Some(u) = user32() else {
             return;
         };
+        let focused = edit_user32()
+            // SAFETY: `GetFocus` takes no parameters on the UI thread.
+            .map(|eu| unsafe { (eu.get_focus)() })
+            .unwrap_or(ptr::null_mut());
+        let mut restore_parent: Hwnd = ptr::null_mut();
         for ctrl in self.controls.values_mut() {
+            if !focused.is_null() && ctrl.hwnd == focused && restore_parent.is_null() {
+                if let Some(ui) = super::dynload_ui::user32_ui() {
+                    // SAFETY: Queries parent HWND of focused child `EDIT`.
+                    restore_parent = unsafe { (ui.get_parent)(ctrl.hwnd) };
+                }
+            }
             if ctrl.last_visible {
                 ctrl.last_visible = false;
                 self.stats.hide_ops_total += 1;
@@ -381,6 +364,14 @@ impl EditHost {
                     1,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
                 );
+            }
+        }
+        if !restore_parent.is_null() {
+            if let Some(eu) = edit_user32() {
+                // SAFETY: Returns keyboard focus to parent HWND after hiding focused child.
+                unsafe {
+                    let _ = (eu.set_focus)(restore_parent);
+                }
             }
         }
         self.tab_order.clear();
@@ -452,21 +443,6 @@ impl EditHost {
         self.focus_field(self.tab_order[next_idx])
     }
 
-    /// Force immediate repaint of all existing child `EDIT` controls (e.g. after theme change).
-    pub fn invalidate_all(&self) {
-        let Some(eu) = edit_user32() else {
-            return;
-        };
-        for ctrl in self.controls.values() {
-            if !ctrl.hwnd.is_null() {
-                // SAFETY: Valid child `EDIT` HWND owned by `self`.
-                unsafe {
-                    let _ = (eu.invalidate_rect)(ctrl.hwnd, ptr::null(), 1);
-                }
-            }
-        }
-    }
-
     /// Return the currently focused `EDIT` field ID, if any.
     pub fn focused_field_id(&self) -> Option<u16> {
         let eu = edit_user32()?;
@@ -486,6 +462,7 @@ impl EditHost {
         if let Some(u) = user32() {
             for (_, ctrl) in self.controls.drain() {
                 if !ctrl.hwnd.is_null() {
+                    super::edit_host_util::unregister_edit_hwnd(ctrl.hwnd as usize);
                     // SAFETY: Child HWND created by `self` and destroyed once here.
                     unsafe {
                         let _ = (u.destroy_window)(ctrl.hwnd);
@@ -506,7 +483,7 @@ impl EditHost {
         let text_w = to_wide_nul(&spec.value);
         // SAFETY: Current exe module handle.
         let hinst = unsafe { GetModuleHandleW(ptr::null()) };
-        let mut style = WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL;
+        let mut style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL;
         if spec.password && !spec.revealed {
             style |= ES_PASSWORD;
         }
@@ -593,4 +570,5 @@ impl Drop for EditHost {
     }
 }
 
+pub(crate) use super::edit_host_util::is_edit_host_hwnd;
 pub use super::edit_host_util::{is_ctrl_down, is_shift_down};

@@ -17,6 +17,7 @@ fn classify_window_event(ev: &WindowEvent) -> &'static str {
         WindowEvent::ThemeChanged => "theme",
         WindowEvent::MotionSettingChanged => "motion",
         WindowEvent::PowerResume => "power",
+        WindowEvent::DisplayChanged => "display",
         WindowEvent::DpiChanged { .. } => "dpi",
         WindowEvent::EnterSizeMove => "enter_sm",
         WindowEvent::ExitSizeMove => "exit_sm",

@@ -65,25 +65,37 @@ impl DesktopCardSurface {
         let pal = resolve_palette(is_dark);
         let w = width_dp.max(CARD_MIN_WIDTH as u32) as f64;
         let h = height_dp.max(CARD_MIN_HEIGHT as u32) as f64;
-        let win = Win32Window::create(&WindowSpec {
-            title: "Token Plan Monitor Card",
-            x,
-            y,
-            width: w as i32,
-            height: h as i32,
-            layered: false,
-            tool_window: true,
-            resizable: true,
-            is_dark,
-            surface_rgb: hex_rgb(pal.surface),
-            border_rgb: hex_rgb(pal.border),
-            small_round: false,
-        })?;
-        win.set_topmost(topmost);
+        let win = Win32Window::create_with_topmost(
+            &WindowSpec {
+                title: "Token Plan Monitor Card",
+                x,
+                y,
+                width: w as i32,
+                height: h as i32,
+                layered: false,
+                tool_window: true,
+                resizable: true,
+                is_dark,
+                surface_rgb: hex_rgb(pal.surface),
+                border_rgb: hex_rgb(pal.border),
+                small_round: false,
+            },
+            topmost,
+        )?;
         let scale = win.dpi_scale();
+        let w_px = dp_to_px(w, scale);
+        let h_px = dp_to_px(h, scale);
         if (scale - 1.0).abs() > 0.01 {
-            win.resize(dp_to_px(w, scale), dp_to_px(h, scale));
+            win.resize(w_px, h_px);
         }
+        let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(win.hwnd());
+        let (l, t, r, b) = win.get_rect();
+        let (rw, rh) = ((r - l).max(w_px), (b - t).max(h_px));
+        let (nx, ny) = clamp_to_work_area(l, t, rw, rh, work, 8);
+        if nx != l || ny != t {
+            win.set_position(nx, ny, rw, rh);
+        }
+        win.set_topmost(topmost);
         Ok(Self {
             win,
             backing: SurfaceBacking::new(),
@@ -148,8 +160,30 @@ impl DesktopCardSurface {
 
     pub fn show(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
         self.visible = true;
-        self.render(state, renderer)?;
+        self.sync_theme(state.effective_is_dark());
+        self.scale = self.win.dpi_scale().max(0.5);
+        let w_px = dp_to_px(
+            self.width_dp.max(CARD_DEFAULT_WIDTH as f64 * 0.8),
+            self.scale,
+        );
+        let h_px = dp_to_px(
+            self.height_dp.max(CARD_DEFAULT_HEIGHT as f64 * 0.8),
+            self.scale,
+        );
+        let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
+        self.win.resize(w_px, h_px);
+        self.clamp_to_work_area(work);
+        let (cw, ch) = self.win.get_client_size();
+        let (rw, rh) = if cw > 0 && ch > 0 {
+            (cw as u32, ch as u32)
+        } else {
+            (w_px as u32, h_px as u32)
+        };
+        // Render offscreen into cached DIB FIRST, then show + enforce WS_EX_TOPMOST, then BitBlt.
+        self.render_inner_present(rw, rh, state, renderer, false)?;
         self.win.show_no_activate();
+        self.win.set_topmost(self.topmost);
+        self.backing.present_opaque(&self.win)?;
         Ok(())
     }
 
@@ -255,26 +289,9 @@ impl DesktopCardSurface {
         }
         let w = dp_to_px(self.width_dp, self.scale) as u32;
         let h = dp_to_px(self.height_dp, self.scale) as u32;
+        let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
+        self.clamp_to_work_area(work);
         let _ = self.render_inner(w, h, state, renderer);
-    }
-
-    /// Return Win32 `IDC_*` resize cursor ID when pointer sits on an outer resize border.
-    pub fn resize_cursor_at(&self, x_px: i32, y_px: i32) -> Option<u16> {
-        let edge = (6.0 * self.scale).round() as i32;
-        let (l, t, r, b) = self.win.get_rect();
-        let w = (r - l).max(1);
-        let h = (b - t).max(1);
-        let on_l = x_px <= edge;
-        let on_r = x_px >= w - edge;
-        let on_t = y_px <= edge;
-        let on_b = y_px >= h - edge;
-        match (on_l || on_r, on_t || on_b) {
-            (true, true) if (on_l && on_t) || (on_r && on_b) => Some(32642), // IDC_SIZENWSE
-            (true, true) => Some(32643),                                     // IDC_SIZENESW
-            (true, false) => Some(32644),                                    // IDC_SIZEWE
-            (false, true) => Some(32645),                                    // IDC_SIZENS
-            _ => None,
-        }
     }
 
     pub fn hit_test(&self, x_px: i32, y_px: i32) -> CardHitAction {
@@ -340,15 +357,22 @@ impl DesktopCardSurface {
             return Ok(());
         }
         self.sync_theme(state.effective_is_dark());
-        self.scale = self.win.dpi_scale();
-        let w = dp_to_px(
-            self.width_dp.max(CARD_DEFAULT_WIDTH as f64 * 0.8),
-            self.scale,
-        ) as u32;
-        let h = dp_to_px(
-            self.height_dp.max(CARD_DEFAULT_HEIGHT as f64 * 0.8),
-            self.scale,
-        ) as u32;
+        self.scale = self.win.dpi_scale().max(0.5);
+        let (cw, ch) = self.win.get_client_size();
+        let (w, h) = if cw > 0 && ch > 0 {
+            (cw as u32, ch as u32)
+        } else {
+            (
+                dp_to_px(
+                    self.width_dp.max(CARD_DEFAULT_WIDTH as f64 * 0.8),
+                    self.scale,
+                ) as u32,
+                dp_to_px(
+                    self.height_dp.max(CARD_DEFAULT_HEIGHT as f64 * 0.8),
+                    self.scale,
+                ) as u32,
+            )
+        };
         self.render_inner(w, h, state, renderer)
     }
 
@@ -358,6 +382,17 @@ impl DesktopCardSurface {
         h: u32,
         state: &ViewState,
         renderer: &SharedRenderer,
+    ) -> Result<(), String> {
+        self.render_inner_present(w, h, state, renderer, true)
+    }
+
+    fn render_inner_present(
+        &mut self,
+        w: u32,
+        h: u32,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+        present_now: bool,
     ) -> Result<(), String> {
         let is_dark = state.effective_is_dark();
         let pal = resolve_palette(is_dark);
@@ -404,7 +439,12 @@ impl DesktopCardSurface {
 
         dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
         flush_text_rows(dib, renderer.dwrite.as_ref(), &text_items, s);
-        self.backing.present_opaque(&self.win)
+        if present_now {
+            self.backing.present_opaque(&self.win)
+        } else {
+            self.backing.sync_paint_backing(&self.win);
+            Ok(())
+        }
     }
 }
 

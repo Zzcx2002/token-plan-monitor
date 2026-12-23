@@ -437,69 +437,80 @@ pub fn draw_edit_field(
     );
     let fy = y + 18.0;
     let fh = 29.0;
+    let visible = crate::main_window::body_clip::is_edit_field_visible(
+        fy,
+        fh,
+        viewport_top_dp,
+        viewport_bot_dp,
+    );
     let border_hex = if error_msg.is_some() {
         palette.danger_border
     } else {
         palette.field_outline
     };
-    fill_rounded_rect(
-        pm,
-        sx * scale,
-        fy * scale,
-        w * scale,
-        fh * scale,
-        7.0 * scale,
-        hex_color(palette.field, 255),
-    );
-    stroke_rounded_rect(
-        pm,
-        sx * scale,
-        fy * scale,
-        w * scale,
-        fh * scale,
-        7.0 * scale,
-        1.0,
-        hex_color(border_hex, 255),
-    );
+    if visible {
+        fill_rounded_rect(
+            pm,
+            sx * scale,
+            fy * scale,
+            w * scale,
+            fh * scale,
+            7.0 * scale,
+            hex_color(palette.field, 255),
+        );
+        stroke_rounded_rect(
+            pm,
+            sx * scale,
+            fy * scale,
+            w * scale,
+            fh * scale,
+            7.0 * scale,
+            1.0,
+            hex_color(border_hex, 255),
+        );
+    }
 
     let eye_reserve = if password {
-        let ex = sx + w - 28.0;
-        let ey = fy + 5.0;
-        push_text(
-            texts,
-            if revealed { "隐藏" } else { "显示" },
-            ex - 4.0,
-            ey + 2.0,
-            28.0,
-            15.0,
-            TextRole::Body,
-            10.0,
-            palette.accent_link,
-        );
-        hits.push(HitRegion {
-            x: ex - 4.0,
-            y: fy,
-            w: 30.0,
-            h: fh,
-            action: HitAction::SettingsToggleReveal(id),
-            tooltip: None,
-        });
+        if visible {
+            let ex = sx + w - 28.0;
+            let ey = fy + 5.0;
+            push_text(
+                texts,
+                if revealed { "隐藏" } else { "显示" },
+                ex - 4.0,
+                ey + 2.0,
+                28.0,
+                15.0,
+                TextRole::Body,
+                10.0,
+                palette.accent_link,
+            );
+            hits.push(HitRegion {
+                x: ex - 4.0,
+                y: fy,
+                w: 30.0,
+                h: fh,
+                action: HitAction::SettingsToggleReveal(id),
+                tooltip: None,
+            });
+        }
         30.0
     } else {
         0.0
     };
 
-    let visible = fy >= viewport_top_dp && fy + fh <= viewport_bot_dp;
     let edit_x = ((sx + 8.0) * scale).round() as i32;
     let edit_y = ((fy + 5.0) * scale).round() as i32;
     let edit_w = ((w - 16.0 - eye_reserve).max(20.0) * scale).round() as i32;
     let edit_h = ((fh - 10.0).max(14.0) * scale).round() as i32;
+    let frame_w_px = (w * scale).round().max(4.0) as i32;
     edits.push(EditFieldSpec {
         id,
         x_px: edit_x,
         y_px: edit_y,
         w_px: edit_w,
         h_px: edit_h,
+        frame_w_px,
         value: value.to_string(),
         placeholder: placeholder.to_string(),
         password,

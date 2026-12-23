@@ -1,37 +1,27 @@
-//! `wnd_proc` dispatch for `Win32Window` (isolated to keep `window.rs` compact).
+//! `wnd_proc` dispatch for `Win32Window` (paint & non-client logic live in sibling modules).
 
-use std::ptr;
 use std::sync::OnceLock;
 
-use tpm_core::presentation::resize_hit_metrics;
-
-use super::dynload::{gdi32, user32, Hdc, Hwnd, Lparam, Lresult, Rect, Wparam};
-use super::edit_host::{
-    edit_gdi32_set_bk_color, EN_CHANGE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-};
+use super::dynload::{user32, Hwnd, Lparam, Lresult, Wparam};
+use super::edit_host::{EN_CHANGE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC};
 use super::events::{push_window_event, WindowEvent};
 use super::tray_sys::{register_taskbar_created_msg, WM_APP_TRAY};
 use super::window::{WindowState, GWLP_USERDATA, WM_APP_WAKE};
+use super::window_proc_nc::{
+    handle_wm_dpichanged, handle_wm_getminmaxinfo, handle_wm_nccalcsize, handle_wm_nchittest,
+    handle_wm_setcursor, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_SETCURSOR,
+};
+use super::window_proc_paint::{
+    handle_wm_ctlcolor, handle_wm_erasebkgnd, handle_wm_paint, WM_ERASEBKGND, WM_PAINT,
+};
 
-const SWP_NOZORDER: u32 = 0x0004;
-const SWP_NOACTIVATE: u32 = 0x0010;
+pub(crate) use super::window_proc_paint::clear_cached_brush;
 
-pub const WM_ERASEBKGND: u32 = 0x0014;
-pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_ACTIVATE: u32 = 0x0006;
-
-#[repr(C)]
-struct MinMaxInfo {
-    pt_reserved: (i32, i32),
-    pt_max_size: (i32, i32),
-    pt_max_position: (i32, i32),
-    pt_min_track_size: (i32, i32),
-    pt_max_track_size: (i32, i32),
-}
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
-pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
@@ -46,32 +36,8 @@ pub const WM_POWERBROADCAST: u32 = 0x0218;
 pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
 pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
-pub const WM_DPICHANGED: u32 = 0x02E0;
-
-const HTCLIENT: Lresult = 1;
-const HTLEFT: Lresult = 10;
-const HTRIGHT: Lresult = 11;
-const HTTOP: Lresult = 12;
-const HTTOPLEFT: Lresult = 13;
-const HTTOPRIGHT: Lresult = 14;
-const HTBOTTOM: Lresult = 15;
-const HTBOTTOMLEFT: Lresult = 16;
-const HTBOTTOMRIGHT: Lresult = 17;
 
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
-
-/// Delete a cached Win32 `HBRUSH` if non-null and clear the slot.
-pub(crate) fn clear_cached_brush(brush: &mut super::dynload::Hbrush) {
-    if !brush.is_null() {
-        if let Some(g) = gdi32() {
-            // SAFETY: Caller owns the non-null `HBRUSH` allocated by `CreateSolidBrush`.
-            unsafe {
-                let _ = (g.delete_object)(*brush);
-            }
-        }
-        *brush = ptr::null_mut();
-    }
-}
 
 pub(crate) unsafe extern "system" fn wnd_proc(
     hwnd: Hwnd,
@@ -92,73 +58,37 @@ pub(crate) unsafe extern "system" fn wnd_proc(
     }
 
     match msg {
-        WM_GETMINMAXINFO if !state_ptr.is_null() && lparam != 0 => {
-            // SAFETY: `lparam` points to a mutable Win32 `MINMAXINFO` struct for this message.
-            unsafe {
-                let state = &*state_ptr;
-                if state.min_w_px > 0 || state.min_h_px > 0 {
-                    let mmi = &mut *(lparam as *mut MinMaxInfo);
-                    if state.min_w_px > 0 {
-                        mmi.pt_min_track_size.0 = state.min_w_px;
-                    }
-                    if state.min_h_px > 0 {
-                        mmi.pt_min_track_size.1 = state.min_h_px;
-                    }
-                    return 0;
-                }
+        WM_NCCALCSIZE => {
+            // SAFETY: Valid `hwnd`, `wparam`, `lparam` from Win32 `WM_NCCALCSIZE`.
+            return unsafe { handle_wm_nccalcsize(hwnd, wparam, lparam) };
+        }
+        WM_SETCURSOR => {
+            // SAFETY: Valid `hwnd`, `wparam`, `lparam` from Win32 `WM_SETCURSOR`.
+            if let Some(res) = unsafe { handle_wm_setcursor(hwnd, wparam, lparam) } {
+                return res;
             }
+        }
+        WM_DISPLAYCHANGE => {
+            push_window_event(hwnd as usize, WindowEvent::DisplayChanged);
+            return 0;
+        }
+        WM_GETMINMAXINFO if !state_ptr.is_null() && lparam != 0 => {
+            // SAFETY: `state_ptr` and `lparam` verified non-null.
+            if let Some(res) = unsafe { handle_wm_getminmaxinfo(state_ptr, lparam) } {
+                return res;
+            }
+        }
+        WM_PAINT => {
+            // SAFETY: Handles `BeginPaint` / `BitBlt` / `EndPaint` cleanly.
+            return unsafe { handle_wm_paint(hwnd, u, state_ptr) };
         }
         WM_ERASEBKGND if !state_ptr.is_null() => {
-            if let Some(gdi) = gdi32() {
-                // SAFETY: Reuses cached `surface_bg_brush` (freed on theme change and `Drop`).
-                unsafe {
-                    let hdc = wparam as Hdc;
-                    let mut rc = Rect::default();
-                    if (u.get_client_rect)(hwnd, &mut rc) != 0 {
-                        let state = &mut *state_ptr;
-                        if state.surface_bg_brush.is_null() {
-                            state.surface_bg_brush =
-                                (gdi.create_solid_brush)(state.surface_colorref);
-                        }
-                        if !state.surface_bg_brush.is_null() {
-                            (u.fill_rect)(hdc, &rc, state.surface_bg_brush);
-                        }
-                    }
-                    return 1;
-                }
-            }
+            // SAFETY: `state_ptr` verified non-null.
+            return unsafe { handle_wm_erasebkgnd(hwnd, wparam, u, state_ptr) };
         }
         WM_DPICHANGED if lparam != 0 => {
-            // SAFETY: `lparam` points to Windows' suggested `RECT` for the new monitor DPI.
-            unsafe {
-                let suggested = &*(lparam as *const Rect);
-                let dpi = ((wparam >> 16) & 0xFFFF) as u32;
-                if !state_ptr.is_null() && dpi >= 48 {
-                    (*state_ptr).dpi_scale = (dpi as f64 / 96.0).max(0.75);
-                }
-                (u.set_window_pos)(
-                    hwnd,
-                    ptr::null_mut(),
-                    suggested.left,
-                    suggested.top,
-                    suggested.right - suggested.left,
-                    suggested.bottom - suggested.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                push_window_event(
-                    hwnd as usize,
-                    WindowEvent::DpiChanged {
-                        dpi,
-                        rect: (
-                            suggested.left,
-                            suggested.top,
-                            suggested.right,
-                            suggested.bottom,
-                        ),
-                    },
-                );
-                return 0;
-            }
+            // SAFETY: `lparam` verified non-null.
+            return unsafe { handle_wm_dpichanged(hwnd, wparam, lparam, u, state_ptr) };
         }
         WM_SETTINGCHANGE => {
             // `SPI_SETCLIENTAREAANIMATION` = 0x1043 (may send `lparam == 0`).
@@ -182,59 +112,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
             }
         }
         WM_NCHITTEST if !state_ptr.is_null() => {
-            // SAFETY: Performs 8-way border hit-test using current DPI metrics.
-            unsafe {
-                let state = &*state_ptr;
-                if state.resizable {
-                    if let Some(ui) = super::dynload_ui::user32_ui() {
-                        if (ui.is_zoomed)(hwnd) != 0 {
-                            return HTCLIENT;
-                        }
-                    }
-                    let mut rc = Rect::default();
-                    if (u.get_window_rect)(hwnd, &mut rc) != 0 {
-                        let px = (lparam & 0xFFFF) as i16 as i32;
-                        let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                        let m = resize_hit_metrics(state.dpi_scale);
-                        let near_left = px < rc.left + m.edge_px;
-                        let near_right = px >= rc.right - m.edge_px;
-                        let near_top = py < rc.top + m.edge_px;
-                        let near_bottom = py >= rc.bottom - m.edge_px;
-                        // Keep top-right resize lip at 2px so it never steals clicks from Close (X).
-                        let near_right_top = px >= rc.right - 2;
-                        let near_top_right = py < rc.top + 2;
-                        let c_left = px < rc.left + m.corner_px;
-                        let c_right = px >= rc.right - m.corner_px;
-                        let c_top = py < rc.top + m.corner_px;
-                        let c_bottom = py >= rc.bottom - m.corner_px;
-
-                        if (near_top && c_left) || (near_left && c_top) {
-                            return HTTOPLEFT;
-                        }
-                        if near_top_right && near_right_top {
-                            return HTTOPRIGHT;
-                        }
-                        if (near_bottom && c_left) || (near_left && c_bottom) {
-                            return HTBOTTOMLEFT;
-                        }
-                        if (near_bottom && c_right) || (near_right && c_bottom) {
-                            return HTBOTTOMRIGHT;
-                        }
-                        if near_left {
-                            return HTLEFT;
-                        }
-                        if near_right {
-                            return HTRIGHT;
-                        }
-                        if near_top {
-                            return HTTOP;
-                        }
-                        if near_bottom {
-                            return HTBOTTOM;
-                        }
-                        return HTCLIENT;
-                    }
-                }
+            // SAFETY: `state_ptr` verified non-null.
+            if let Some(hit) = unsafe { handle_wm_nchittest(hwnd, lparam, u, state_ptr) } {
+                return hit;
             }
         }
         WM_APP_WAKE => {
@@ -344,17 +224,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
             return 0;
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC if !state_ptr.is_null() => {
-            if let Some(gdi) = gdi32() {
-                // SAFETY: Sets `field` bg/text colors and returns the RAII-owned `edit_bg_brush`.
-                unsafe {
-                    let state = &*state_ptr;
-                    if !state.edit_bg_brush.is_null() {
-                        let hdc = wparam as Hdc;
-                        edit_gdi32_set_bk_color(hdc, state.edit_bg_colorref);
-                        let _ = (gdi.set_text_color)(hdc, state.edit_fg_colorref);
-                        return state.edit_bg_brush as Lresult;
-                    }
-                }
+            // SAFETY: `state_ptr` verified non-null.
+            if let Some(brush) = unsafe { handle_wm_ctlcolor(wparam, state_ptr) } {
+                return brush;
             }
         }
         WM_COMMAND => {
