@@ -15,7 +15,13 @@ pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
 pub const WM_NCCALCSIZE: u32 = 0x0083;
 pub const WM_NCHITTEST: u32 = 0x0084;
+pub const WM_NCPAINT: u32 = 0x0085;
+pub const WM_NCACTIVATE: u32 = 0x0086;
 pub const WM_DPICHANGED: u32 = 0x02E0;
+
+const SM_CXSIZEFRAME: i32 = 32;
+const SM_CYSIZEFRAME: i32 = 33;
+const SM_CXPADDEDBORDER: i32 = 92;
 
 pub const IDC_ARROW: u16 = 32512;
 const SWP_NOZORDER: u32 = 0x0004;
@@ -46,28 +52,98 @@ struct NcCalcSizeParams {
     lppos: *mut std::ffi::c_void,
 }
 
-/// Handle `WM_NCCALCSIZE`: keep `client_rect == window_rect` on normal frameless windows,
-/// and clamp maximized windows strictly to the monitor `rcWork` area.
+/// Pure maximized `NCCALCSIZE` inset helper: shrinks `rc` by `frame` and clamps strictly to `work`.
+pub(crate) const fn inset_maximized_rect(
+    rc: Rect,
+    work: (i32, i32, i32, i32),
+    frame_x: i32,
+    frame_y: i32,
+) -> Rect {
+    let ov_l = work.0.saturating_sub(rc.left);
+    let ov_t = work.1.saturating_sub(rc.top);
+    let ov_r = rc.right.saturating_sub(work.2);
+    let ov_b = rc.bottom.saturating_sub(work.3);
+    let ix = if ov_l > 0 && ov_l < frame_x {
+        ov_l
+    } else {
+        frame_x
+    };
+    let iy = if ov_t > 0 && ov_t < frame_y {
+        ov_t
+    } else {
+        frame_y
+    };
+    let ir = if ov_r > 0 && ov_r < frame_x {
+        ov_r
+    } else {
+        frame_x
+    };
+    let ib = if ov_b > 0 && ov_b < frame_y {
+        ov_b
+    } else {
+        frame_y
+    };
+    let l = rc.left.saturating_add(ix);
+    let t = rc.top.saturating_add(iy);
+    let r = rc.right.saturating_sub(ir);
+    let b = rc.bottom.saturating_sub(ib);
+    Rect {
+        left: if l < work.0 { work.0 } else { l },
+        top: if t < work.1 { work.1 } else { t },
+        right: if r > work.2 { work.2 } else { r },
+        bottom: if b > work.3 { work.3 } else { b },
+    }
+}
+
+/// Handle `WM_NCCALCSIZE`: keep `client_rect == window_rect` (`NC.top == 0`) on normal frameless
+/// windows, and inset maximized windows by `SM_CXSIZEFRAME + SM_CXPADDEDBORDER` clamped to `rcWork`.
 pub(crate) unsafe fn handle_wm_nccalcsize(hwnd: Hwnd, wparam: Wparam, lparam: Lparam) -> Lresult {
     if wparam != 0 && lparam != 0 {
         let zoomed = user32_ui()
             // SAFETY: Queries zoom state for valid `hwnd`.
             .is_some_and(|ui| unsafe { (ui.is_zoomed)(hwnd) != 0 });
         if zoomed {
-            let (wl, wt, wr, wb) = monitor_work_area_for_window(hwnd);
+            let work = monitor_work_area_for_window(hwnd);
+            let dpi = super::dwm::dpi_for_window(hwnd);
+            let (fx, fy) = if let Some(ui) = user32_ui() {
+                let metric = |id: i32| -> i32 {
+                    // SAFETY: Standard Win32 DPI-aware system metric query.
+                    unsafe {
+                        match ui.get_system_metrics_for_dpi {
+                            Some(f) => f(id, dpi),
+                            None => (ui.get_system_metrics)(id),
+                        }
+                    }
+                };
+                let pad = metric(SM_CXPADDEDBORDER).max(0);
+                (
+                    metric(SM_CXSIZEFRAME).max(0) + pad,
+                    metric(SM_CYSIZEFRAME).max(0) + pad,
+                )
+            } else {
+                (0, 0)
+            };
             // SAFETY: `wparam != 0` guarantees `lparam` points to mutable `NCCALCSIZE_PARAMS`.
             unsafe {
                 let params = &mut *(lparam as *mut NcCalcSizeParams);
-                params.rgrc[0] = Rect {
-                    left: wl,
-                    top: wt,
-                    right: wr,
-                    bottom: wb,
-                };
+                params.rgrc[0] = inset_maximized_rect(params.rgrc[0], work, fx, fy);
             }
         }
     }
     0
+}
+
+/// Handle `WM_NCACTIVATE`: suppress classic NC bar repaint when non-minimized (`return 1`),
+/// while delegating minimized windows (`IsIconic != 0`) back to `DefWindowProcW`.
+pub(crate) unsafe fn handle_wm_ncactivate(hwnd: Hwnd) -> Option<Lresult> {
+    let iconic = user32_ui()
+        // SAFETY: Queries iconic state for valid `hwnd`.
+        .is_some_and(|ui| unsafe { (ui.is_iconic)(hwnd) != 0 });
+    if iconic {
+        None
+    } else {
+        Some(1)
+    }
 }
 
 /// Handle `WM_SETCURSOR`: reset cursor to `IDC_ARROW` when pointer enters `HTCLIENT`.

@@ -12,31 +12,27 @@ pub const WM_QUIT: u32 = 0x0012;
 const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
 const PM_REMOVE: u32 = 0x0001;
 const IMAGE_ICON: u32 = 1;
+const LR_DEFAULTSIZE: u32 = 0x0040;
 const LR_SHARED: u32 = 0x8000;
 const IDI_APPLICATION: u16 = 32512;
 const APP_ICON_RES_ID: u16 = 1;
-const SM_CXICON: i32 = 11;
-const SM_CYICON: i32 = 12;
-const SM_CXSMICON: i32 = 49;
-const SM_CYSMICON: i32 = 50;
 
-/// Load the embedded `assets/app.ico` resource (ID `1` from `build.rs`) using `LR_SHARED`,
-/// falling back to `IDI_APPLICATION` only if the resource is missing.
-unsafe fn load_app_icon(hinst: *mut std::ffi::c_void, cx_metric: i32, cy_metric: i32) -> Hicon {
+/// Load the embedded `assets/app.ico` resource (ID `1` from `build.rs`) once using
+/// `LR_DEFAULTSIZE | LR_SHARED` (single shared handle avoids +3 extra GDI handles from a
+/// separate `16x16` icon bitmap), falling back to `IDI_APPLICATION` only if missing.
+unsafe fn load_app_icon_shared(hinst: *mut std::ffi::c_void) -> Hicon {
     let Some(ui) = user32_ui() else {
         return ptr::null_mut();
     };
-    // SAFETY: Standard Win32 system metric queries and shared icon resource loads.
+    // SAFETY: Shared resource icon handle requires no manual destruction.
     unsafe {
-        let cx = (ui.get_system_metrics)(cx_metric).max(16);
-        let cy = (ui.get_system_metrics)(cy_metric).max(16);
         let icon = (ui.load_image_w)(
             hinst,
             APP_ICON_RES_ID as usize as *const u16,
             IMAGE_ICON,
-            cx,
-            cy,
-            LR_SHARED,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
         );
         if !icon.is_null() {
             return icon;
@@ -47,7 +43,8 @@ unsafe fn load_app_icon(hinst: *mut std::ffi::c_void, cx_metric: i32, cy_metric:
 
 /// Idempotently register `class_name` for the current module instance,
 /// treating `ERROR_CLASS_ALREADY_EXISTS (1410)` as success.
-pub(super) fn ensure_class_registered(class_name: &str) -> Result<(), String> {
+/// Only the visible taskbar window class passes `with_icon = true`.
+pub(super) fn ensure_class_registered(class_name: &str, with_icon: bool) -> Result<(), String> {
     let Some(u) = user32() else {
         return Err("user32.dll unavailable".to_string());
     };
@@ -55,17 +52,20 @@ pub(super) fn ensure_class_registered(class_name: &str) -> Result<(), String> {
     // SAFETY: Retrieves current executable module handle.
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     // SAFETY: Shared system/module cursor & icon handles require no manual destruction.
-    let (h_cursor, h_icon, h_icon_sm) = unsafe {
+    let (h_cursor, h_icon) = unsafe {
         let cursor = user32_ui()
             .map(|ui| (ui.load_cursor_w)(ptr::null_mut(), IDC_ARROW as usize as *const u16))
             .unwrap_or(ptr::null_mut());
-        let big = load_app_icon(hinst, SM_CXICON, SM_CYICON);
-        let small = load_app_icon(hinst, SM_CXSMICON, SM_CYSMICON);
-        (cursor, big, small)
+        let icon = if with_icon {
+            load_app_icon_shared(hinst)
+        } else {
+            ptr::null_mut()
+        };
+        (cursor, icon)
     };
     let wc = WndClassExW {
         cb_size: std::mem::size_of::<WndClassExW>() as u32,
-        style: 0x0008, // CS_DBLCLKS
+        style: 0x0008, // CS_DBLCLKS (no CS_HREDRAW/CS_VREDRAW)
         lpfn_wnd_proc: Some(wnd_proc),
         cb_cls_extra: 0,
         cb_wnd_extra: 0,
@@ -75,7 +75,7 @@ pub(super) fn ensure_class_registered(class_name: &str) -> Result<(), String> {
         hbr_background: ptr::null_mut(),
         lpsz_menu_name: ptr::null(),
         lpsz_class_name: class_w.as_ptr(),
-        h_icon_sm,
+        h_icon_sm: h_icon,
     };
     // SAFETY: `wc` and `class_w` remain valid across `RegisterClassExW`.
     let atom = unsafe { (u.register_class_ex_w)(&wc) };
@@ -140,7 +140,7 @@ pub(super) fn create_tray_owner_raw(
     style: u32,
 ) -> Result<super::dynload::Hwnd, String> {
     let u = user32().ok_or_else(|| "failed to load user32.dll".to_string())?;
-    ensure_class_registered(class_name)?;
+    ensure_class_registered(class_name, false)?;
     let class_w = to_wide_nul(class_name);
     let title_w = to_wide_nul("TPM Tray Owner");
     // SAFETY: Current module handle.
@@ -233,6 +233,40 @@ pub(super) fn set_window_topmost(hwnd: super::dynload::Hwnd, topmost: bool) {
                 ),
             );
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_raw_hwnd(
+    ex_style: u32,
+    class_w: &[u16],
+    title_w: &[u16],
+    style: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    hinst: *mut std::ffi::c_void,
+) -> super::dynload::Hwnd {
+    let Some(u) = user32() else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Caller ensures window class is registered and UTF-16 slices are NUL-terminated.
+    unsafe {
+        (u.create_window_ex_w)(
+            ex_style,
+            class_w.as_ptr(),
+            title_w.as_ptr(),
+            style,
+            x,
+            y,
+            width.max(1),
+            height.max(1),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            hinst,
+            ptr::null_mut(),
+        )
     }
 }
 

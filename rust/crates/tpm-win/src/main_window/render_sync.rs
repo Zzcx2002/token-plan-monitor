@@ -35,7 +35,7 @@ impl MainWindowSurface {
     }
 
     pub(super) fn settings_viewport_top_dp(&self) -> f32 {
-        self.body_y_dp() + 40.0
+        self.body_y_dp() + body_clip::SETTINGS_SUBTAB_BAR_H_DP
     }
 
     pub(super) fn render_inner(

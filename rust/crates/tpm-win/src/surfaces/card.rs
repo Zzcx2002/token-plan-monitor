@@ -129,6 +129,11 @@ impl DesktopCardSurface {
     }
 
     #[cfg(test)]
+    pub(crate) fn top_bottom_row_alpha_stats(&self) -> Option<crate::surfaces::RowAlphaStats> {
+        self.backing.top_bottom_row_alpha_stats()
+    }
+
+    #[cfg(test)]
     pub const fn backing_allocated(&self) -> bool {
         self.backing.is_allocated()
     }

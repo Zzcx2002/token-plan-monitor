@@ -44,10 +44,10 @@ const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 
 const CLASS_NAME: &str = "TokenPlanMonitorNativeWindow";
+const CLASS_NAME_MAIN: &str = "TokenPlanMonitorMainWindow";
 
 pub(crate) struct WindowState {
     pub(crate) surface_colorref: u32,
-    pub(crate) surface_bg_brush: Hbrush,
     pub(crate) edit_bg_colorref: u32,
     pub(crate) edit_fg_colorref: u32,
     pub(crate) edit_bg_brush: Hbrush,
@@ -89,9 +89,14 @@ impl Win32Window {
     pub fn create_with_topmost(spec: &WindowSpec<'_>, topmost: bool) -> Result<Self, String> {
         enable_per_monitor_v2_dpi();
         let u = user32().ok_or_else(|| "failed to load user32.dll".to_string())?;
-        ensure_class_registered(CLASS_NAME)?;
+        let class_name = if !spec.tool_window {
+            CLASS_NAME_MAIN
+        } else {
+            CLASS_NAME
+        };
+        ensure_class_registered(class_name, !spec.tool_window)?;
 
-        let class_w = to_wide_nul(CLASS_NAME);
+        let class_w = to_wide_nul(class_name);
         let title_w = to_wide_nul(spec.title);
         // SAFETY: `GetModuleHandleW(NULL)` retrieves the current executable HINSTANCE.
         let hinst = unsafe { GetModuleHandleW(ptr::null()) };
@@ -111,7 +116,17 @@ impl Win32Window {
             ex_style |= WS_EX_LAYERED;
         }
 
-        let hwnd = create_raw_hwnd(ex_style, &class_w, &title_w, style, spec, hinst);
+        let hwnd = super::window_class::create_raw_hwnd(
+            ex_style,
+            &class_w,
+            &title_w,
+            style,
+            spec.x,
+            spec.y,
+            spec.width,
+            spec.height,
+            hinst,
+        );
         if hwnd.is_null() {
             return Err(format!(
                 "CreateWindowExW failed: {}",
@@ -131,7 +146,6 @@ impl Win32Window {
 
         let state = Box::new(WindowState {
             surface_colorref: rgb_to_colorref(spec.surface_rgb),
-            surface_bg_brush: ptr::null_mut(),
             edit_bg_colorref,
             edit_fg_colorref,
             edit_bg_brush,
@@ -149,7 +163,13 @@ impl Win32Window {
 
         // Layered overlays strictly omit DWMWCP_ROUND / SetWindowRgn.
         if !spec.layered {
-            apply_window_chrome(hwnd, spec.is_dark, spec.border_rgb, spec.small_round);
+            apply_window_chrome(
+                hwnd,
+                spec.is_dark,
+                spec.surface_rgb,
+                spec.border_rgb,
+                spec.small_round,
+            );
             // SAFETY: Triggers non-client frame recalc after DWM attribute updates.
             unsafe {
                 (u.set_window_pos)(
@@ -180,7 +200,6 @@ impl Win32Window {
             super::window_class::create_tray_owner_raw(CLASS_NAME, WS_EX_TOOLWINDOW, WS_POPUP)?;
         let state = Box::new(WindowState {
             surface_colorref: 0,
-            surface_bg_brush: ptr::null_mut(),
             edit_bg_colorref: 0,
             edit_fg_colorref: 0,
             edit_bg_brush: ptr::null_mut(),
@@ -217,6 +236,16 @@ impl Win32Window {
                 (*self.state_ptr)
                     .paint_slot
                     .set(PaintBacking { hdc, width, height });
+            }
+        }
+    }
+
+    pub fn validate_full(&self) {
+        if let Some(ui) = user32_ui() {
+            // SAFETY: Marks client area valid after a full-surface `BitBlt` so OS does not queue
+            // a redundant duplicate `WM_PAINT` + second `BitBlt` on resize.
+            unsafe {
+                let _ = (ui.validate_rect)(self.hwnd, ptr::null());
             }
         }
     }
@@ -346,7 +375,7 @@ impl Win32Window {
                     0,
                     width.max(1),
                     height.max(1),
-                    SWP_NOZORDER | SWP_NOACTIVATE | 0x0002 | 0x0008 | 0x0100,
+                    SWP_NOZORDER | SWP_NOACTIVATE | 0x0002 | 0x0008 | 0x0100 | 0x2000,
                 );
             }
         }
@@ -424,7 +453,18 @@ impl Win32Window {
 
     pub fn update_chrome(&self, is_dark: bool, border_rgb: (u8, u8, u8), small_round: bool) {
         if !self.layered {
-            apply_window_chrome(self.hwnd, is_dark, border_rgb, small_round);
+            let surface_rgb = if !self.state_ptr.is_null() {
+                // SAFETY: `self.state_ptr` is uniquely owned on the UI thread.
+                let cr = unsafe { (*self.state_ptr).surface_colorref };
+                (
+                    (cr & 0xFF) as u8,
+                    ((cr >> 8) & 0xFF) as u8,
+                    ((cr >> 16) & 0xFF) as u8,
+                )
+            } else {
+                (0, 0, 0)
+            };
+            apply_window_chrome(self.hwnd, is_dark, surface_rgb, border_rgb, small_round);
         }
     }
 
@@ -469,7 +509,9 @@ impl Win32Window {
                 let state = &mut *self.state_ptr;
                 if state.surface_colorref != next_cr {
                     state.surface_colorref = next_cr;
-                    super::window_proc::clear_cached_brush(&mut state.surface_bg_brush);
+                    if !self.layered {
+                        let _ = super::dwm::set_caption_color(self.hwnd, rgb);
+                    }
                 }
             }
         }
@@ -525,42 +567,11 @@ impl Drop for Win32Window {
             // SAFETY: Reclaims owned `edit_bg_brush` and `Box<WindowState>` created in `create`.
             unsafe {
                 let mut state = Box::from_raw(self.state_ptr);
-                super::window_proc::clear_cached_brush(&mut state.surface_bg_brush);
                 super::window_proc::clear_cached_brush(&mut state.edit_bg_brush);
                 drop(state);
             }
             self.state_ptr = ptr::null_mut();
         }
-    }
-}
-
-fn create_raw_hwnd(
-    ex_style: u32,
-    class_w: &[u16],
-    title_w: &[u16],
-    style: u32,
-    spec: &WindowSpec<'_>,
-    hinst: *mut std::ffi::c_void,
-) -> Hwnd {
-    let Some(u) = user32() else {
-        return ptr::null_mut();
-    };
-    // SAFETY: Caller ensures window class is registered and UTF-16 slices are NUL-terminated.
-    unsafe {
-        (u.create_window_ex_w)(
-            ex_style,
-            class_w.as_ptr(),
-            title_w.as_ptr(),
-            style,
-            spec.x,
-            spec.y,
-            spec.width.max(1),
-            spec.height.max(1),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            hinst,
-            ptr::null_mut(),
-        )
     }
 }
 

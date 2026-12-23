@@ -96,7 +96,11 @@ impl MainWindowSurface {
             .sync_fields(self.win.hwnd(), &self.edits_buf, scale);
         let mut focus_after_rerender = None;
         if let Some(fid) = self.settings.pending_focus_field.take() {
-            let _ = self.scroll_edit_into_view(fid, body_y + 40.0, scale);
+            let _ = self.scroll_edit_into_view(
+                fid,
+                body_y + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP,
+                scale,
+            );
             focus_after_rerender = Some(fid);
         }
         if self.settings.is_shake_active() {
@@ -176,7 +180,8 @@ impl MainWindowSurface {
                         let scale = self.win.dpi_scale().max(0.5) as f32;
                         let vp_top = tpm_core::presentation::chrome_button_size(self.width_dp)
                             .height_dp as f32
-                            + 88.0;
+                            + 48.0
+                            + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP;
                         if self.scroll_edit_into_view(next_id, vp_top, scale) {
                             self.settings.pending_focus_field = Some(next_id);
                             return true;

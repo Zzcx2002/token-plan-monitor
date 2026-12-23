@@ -555,7 +555,7 @@ pub fn render_settings_tab(
     palette: &SemanticPalette,
 ) -> f32 {
     // Sticky subtab bar is drawn by `body_clip::draw_settings_subtab_bar` AFTER clipping.
-    let vp_top = start_y + 40.0;
+    let vp_top = start_y + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP;
     let vp_bot = start_y + viewport_h;
     let mut body_y = vp_top - scroll_y;
     let is_dark = state.effective_is_dark();
@@ -593,5 +593,5 @@ pub fn render_settings_tab(
             vp_bot, scale, palette,
         ),
     };
-    40.0 + banner_h + page_h
+    crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP + banner_h + page_h
 }

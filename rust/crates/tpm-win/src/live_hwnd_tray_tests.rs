@@ -192,3 +192,174 @@ fn tray_v4_callbacks_all_4_paths_and_taskbar_created_delivery() -> Result<(), St
     main_win.hide();
     Ok(())
 }
+
+#[test]
+fn gate7_nc_top_zero_caption_color_ncactivate_and_zoom_inset() -> Result<(), String> {
+    use crate::win32_sys::dwm::{is_windows_11, set_caption_color};
+    use crate::win32_sys::dynload::{Point, Rect};
+    use crate::win32_sys::rgb_to_colorref;
+    use crate::win32_sys::tray_sys::monitor_work_area_for_window;
+    use crate::win32_sys::window_proc_nc::{inset_maximized_rect, WM_NCACTIVATE, WM_NCPAINT};
+
+    // Assert exact Win32 BGR COLORREF byte order (never read back write-only attr 35).
+    assert_eq!(rgb_to_colorref((0xF3, 0xF4, 0xF6)), 0x00F6_F4F3);
+    assert_eq!(rgb_to_colorref((0x1C, 0x1E, 0x24)), 0x0024_1E1C);
+
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ui = user32_ui().ok_or("user32_ui missing")?;
+    let mw = MainWindowSurface::new(60, 60, None, true)?;
+    let card = DesktopCardSurface::new(100, 100, 384, 168, true, false)?;
+
+    for (label, win) in [("main", mw.window()), ("card", card.window())] {
+        // Non-maximized: ClientToScreen(0, 0) == (WinRect.left, WinRect.top) (NC == 0).
+        let mut origin = Point { x: 0, y: 0 };
+        // SAFETY: Valid owned HWND and mutable `Point` output buffer.
+        assert_ne!(unsafe { (ui.client_to_screen)(win.hwnd(), &mut origin) }, 0);
+        let (l, t, _r, _b) = win.get_rect();
+        assert_eq!((origin.x, origin.y), (l, t), "{label} NC must be 0");
+
+        // Non-minimized WM_NCACTIVATE returns 1 for both blur (0) and focus (1); WM_NCPAINT returns 0.
+        // SAFETY: Synchronous NC message dispatch to valid owned HWND.
+        unsafe {
+            assert_eq!(
+                (ui.send_message_w)(win.hwnd(), WM_NCACTIVATE, 0, 0),
+                1,
+                "{label} blur"
+            );
+            assert_eq!(
+                (ui.send_message_w)(win.hwnd(), WM_NCACTIVATE, 1, 0),
+                1,
+                "{label} focus"
+            );
+            assert_eq!(
+                (ui.send_message_w)(win.hwnd(), WM_NCPAINT, 1, 0),
+                0,
+                "{label} WM_NCPAINT"
+            );
+        }
+
+        // Write-only DWMWA_CAPTION_COLOR (35): assert S_OK for light & dark themes on Win11.
+        if is_windows_11() {
+            for rgb in [(0xF3, 0xF4, 0xF6), (0x1C, 0x1E, 0x24)] {
+                let hr = set_caption_color(win.hwnd(), rgb);
+                assert_eq!(
+                    hr, 0,
+                    "{label} DWMWA_CAPTION_COLOR S_OK failed: hr=0x{hr:X}"
+                );
+            }
+        }
+    }
+
+    // Maximized (IsZoomed) MainWindow: ClientToScreen(0,0) == rcWork top-left & bottom == rcWork.bottom.
+    mw.window().maximize();
+    let _ = pump_messages();
+    let work = monitor_work_area_for_window(mw.window().hwnd());
+    let mut z_origin = Point { x: 0, y: 0 };
+    // SAFETY: Valid owned maximized HWND.
+    assert_ne!(
+        unsafe { (ui.client_to_screen)(mw.window().hwnd(), &mut z_origin) },
+        0
+    );
+    let (_zcw, zch) = mw.window().get_client_size();
+    let zr = mw.window().get_rect();
+    assert_eq!(
+        (z_origin.x, z_origin.y, z_origin.y + zch),
+        (work.0, work.1, work.3),
+        "maximized MainWindow mismatch: got=({},{},{}) work=({},{},{}) win_rect={zr:?} zoomed={}",
+        z_origin.x,
+        z_origin.y,
+        z_origin.y + zch,
+        work.0,
+        work.1,
+        work.3,
+        mw.window().is_maximized()
+    );
+    mw.window().restore();
+
+    // Maximized WM_NCCALCSIZE inset keeps rgrc[0] strictly inside rcWork (no topbar clip).
+    let work = (0, 0, 2560, 1380);
+    let expanded = Rect {
+        left: -8,
+        top: -8,
+        right: 2568,
+        bottom: 1388,
+    };
+    let inset = inset_maximized_rect(expanded, work, 8, 8);
+    assert_eq!((inset.left, inset.top, inset.right, inset.bottom), work);
+    let over = inset_maximized_rect(
+        Rect {
+            left: -12,
+            top: -12,
+            right: 2572,
+            bottom: 1392,
+        },
+        work,
+        8,
+        8,
+    );
+    assert_eq!((over.left, over.top, over.right, over.bottom), work);
+    Ok(())
+}
+
+#[test]
+fn gate8_g4_top_and_bottom_rows_opaque_alpha_light_and_dark() -> Result<(), String> {
+    use crate::surfaces::hex_rgb;
+    use tpm_core::presentation::resolve_palette;
+
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let renderer = SharedRenderer::new();
+    for is_dark in [false, true] {
+        let state = crate::state::fixture_m3_view_state(is_dark);
+        let expected = hex_rgb(resolve_palette(is_dark).surface);
+        let mut mw = MainWindowSurface::new(60, 60, None, is_dark)?;
+        mw.open_tab(crate::state_m3::MainTab::Overview, None, &state, &renderer)?;
+        let ms = mw
+            .top_bottom_row_alpha_stats()
+            .ok_or("missing main backing")?;
+        assert_eq!(
+            ms.top_opaque, ms.width as usize,
+            "main top row alpha != 0xFF (dark={is_dark})"
+        );
+        assert_eq!(
+            ms.bottom_opaque, ms.width as usize,
+            "main bottom row alpha != 0xFF (dark={is_dark})"
+        );
+        assert_eq!(
+            ms.top_center_rgb, expected,
+            "main y=0 center pixel mismatch (dark={is_dark})"
+        );
+        assert_eq!(
+            ms.bottom_center_rgb, expected,
+            "main y=h-1 center pixel mismatch (dark={is_dark})"
+        );
+        mw.hide();
+
+        let mut card = DesktopCardSurface::new(100, 100, 384, 168, is_dark, false)?;
+        card.show(&state, &renderer)?;
+        let cs = card
+            .top_bottom_row_alpha_stats()
+            .ok_or("missing card backing")?;
+        assert_eq!(
+            cs.top_opaque, cs.width as usize,
+            "card top row alpha != 0xFF (dark={is_dark})"
+        );
+        assert_eq!(
+            cs.bottom_opaque, cs.width as usize,
+            "card bottom row alpha != 0xFF (dark={is_dark})"
+        );
+        assert_eq!(
+            cs.top_center_rgb, expected,
+            "card y=0 center pixel mismatch (dark={is_dark})"
+        );
+        assert_eq!(
+            cs.bottom_center_rgb, expected,
+            "card y=h-1 center pixel mismatch (dark={is_dark})"
+        );
+        card.hide();
+    }
+    Ok(())
+}

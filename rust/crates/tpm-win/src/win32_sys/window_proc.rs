@@ -8,9 +8,9 @@ use super::events::{push_window_event, WindowEvent};
 use super::tray_sys::{register_taskbar_created_msg, WM_APP_TRAY};
 use super::window::{WindowState, GWLP_USERDATA, WM_APP_WAKE};
 use super::window_proc_nc::{
-    handle_wm_dpichanged, handle_wm_getminmaxinfo, handle_wm_nccalcsize, handle_wm_nchittest,
-    handle_wm_setcursor, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_SETCURSOR,
+    handle_wm_dpichanged, handle_wm_getminmaxinfo, handle_wm_ncactivate, handle_wm_nccalcsize,
+    handle_wm_nchittest, handle_wm_setcursor, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SETCURSOR,
 };
 use super::window_proc_paint::{
     handle_wm_ctlcolor, handle_wm_erasebkgnd, handle_wm_paint, WM_ERASEBKGND, WM_PAINT,
@@ -61,6 +61,15 @@ pub(crate) unsafe extern "system" fn wnd_proc(
         WM_NCCALCSIZE => {
             // SAFETY: Valid `hwnd`, `wparam`, `lparam` from Win32 `WM_NCCALCSIZE`.
             return unsafe { handle_wm_nccalcsize(hwnd, wparam, lparam) };
+        }
+        WM_NCPAINT => {
+            return 0;
+        }
+        WM_NCACTIVATE => {
+            // SAFETY: Returns `1` for non-minimized windows; delegates minimized to `DefWindowProcW`.
+            if let Some(res) = unsafe { handle_wm_ncactivate(hwnd) } {
+                return res;
+            }
         }
         WM_SETCURSOR => {
             // SAFETY: Valid `hwnd`, `wparam`, `lparam` from Win32 `WM_SETCURSOR`.

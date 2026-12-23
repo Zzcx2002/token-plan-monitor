@@ -432,3 +432,44 @@ fn cross_version_json_roundtrip_all_7_files() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn main_window_binds_app_icon_and_tool_windows_omit_icon_bitmaps() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mw = MainWindowSurface::new(40, 40, None, true)?;
+    let card = DesktopCardSurface::new(60, 60, 384, 168, true, false)?;
+    let wide = crate::win32_sys::to_wide_nul("user32.dll");
+    // SAFETY: Standard Win32 `GetClassLongPtrW` query on valid owned HWNDs.
+    let (m_big, m_sm, c_big, c_sm) = unsafe {
+        let m = crate::win32_sys::dynload::LoadLibraryW(wide.as_ptr());
+        if m.is_null() {
+            return Err("user32 missing".to_string());
+        }
+        let p = crate::win32_sys::dynload::GetProcAddress(m, c"GetClassLongPtrW".as_ptr());
+        if p.is_null() {
+            return Err("GetClassLongPtrW missing".to_string());
+        }
+        let f: unsafe extern "system" fn(crate::win32_sys::dynload::Hwnd, i32) -> usize =
+            std::mem::transmute(p);
+        // GCLP_HICON = -14, GCLP_HICONSM = -34
+        (
+            f(mw.window().hwnd(), -14),
+            f(mw.window().hwnd(), -34),
+            f(card.window().hwnd(), -14),
+            f(card.window().hwnd(), -34),
+        )
+    };
+    assert_ne!(m_big, 0, "MainWindow must bind embedded app.ico h_icon");
+    assert_eq!(
+        m_sm, m_big,
+        "MainWindow reuses single LR_SHARED handle for h_icon_sm"
+    );
+    assert_eq!(
+        (c_big, c_sm),
+        (0, 0),
+        "tool windows must not duplicate icon bitmaps"
+    );
+    Ok(())
+}

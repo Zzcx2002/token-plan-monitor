@@ -74,6 +74,15 @@ impl Drop for SurfaceBacking {
     }
 }
 
+#[cfg(test)]
+pub(crate) struct RowAlphaStats {
+    pub(crate) width: u32,
+    pub(crate) top_opaque: usize,
+    pub(crate) bottom_opaque: usize,
+    pub(crate) top_center_rgb: (u8, u8, u8),
+    pub(crate) bottom_center_rgb: (u8, u8, u8),
+}
+
 impl SurfaceBacking {
     pub const fn new() -> Self {
         Self {
@@ -163,6 +172,40 @@ impl SurfaceBacking {
         Ok((dib, pm))
     }
 
+    #[cfg(test)]
+    pub(crate) fn top_bottom_row_alpha_stats(&self) -> Option<RowAlphaStats> {
+        let (dib, _) = self.buf.as_ref()?;
+        let w = self.active_w as usize;
+        let h = self.active_h as usize;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let stride = dib.stride_bytes();
+        let px = dib.pixels();
+        let row_alphas_ff = |y: usize| -> usize {
+            let off = y * stride;
+            px[off..off + w * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|c| c[3] == 0xFF)
+                .count()
+        };
+        let top_opaque = row_alphas_ff(0);
+        let bottom_opaque = row_alphas_ff(h - 1);
+        let sample_rgb = |y: usize| -> (u8, u8, u8) {
+            let off = y * stride + (w / 2) * 4;
+            (px[off + 2], px[off + 1], px[off]) // BGRA -> RGB
+        };
+        Some(RowAlphaStats {
+            width: self.active_w,
+            top_opaque,
+            bottom_opaque,
+            top_center_rgb: sample_rgb(0),
+            bottom_center_rgb: sample_rgb(h - 1),
+        })
+    }
+
     pub fn dib_mut(&mut self) -> Option<(&mut DibSurface, &mut Pixmap)> {
         self.buf.as_mut().map(|(d, p)| (d, p))
     }
@@ -176,6 +219,7 @@ impl SurfaceBacking {
             let res = dib.blit_to(dc, 0, 0);
             win.release_dc(dc);
             res?;
+            win.validate_full();
         }
         Ok(())
     }

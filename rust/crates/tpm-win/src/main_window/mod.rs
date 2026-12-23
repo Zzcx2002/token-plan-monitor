@@ -171,6 +171,11 @@ impl MainWindowSurface {
         self.backing.is_allocated()
     }
 
+    #[cfg(test)]
+    pub(crate) fn top_bottom_row_alpha_stats(&self) -> Option<crate::surfaces::RowAlphaStats> {
+        self.backing.top_bottom_row_alpha_stats()
+    }
+
     pub const fn size_dp(&self) -> (f64, f64) {
         (self.width_dp, self.height_dp)
     }
