@@ -310,8 +310,8 @@ pub(super) fn draw_focused_edit_outline(
     );
 }
 
-/// Single shared height of the sticky Settings subtab bar (`40.0dp` in R4-A).
-pub(crate) const SETTINGS_SUBTAB_BAR_H_DP: f32 = 40.0;
+/// Single shared height of the sticky Settings subtab bar (`46.0dp` with `6dp` top breathing gap).
+pub(crate) const SETTINGS_SUBTAB_BAR_H_DP: f32 = 46.0;
 
 /// Clip scrollable body buffers and, when on Settings, draw sticky subtabs above the clip.
 #[allow(clippy::too_many_arguments)]
@@ -384,7 +384,7 @@ pub(super) fn draw_settings_subtab_bar(
         texts,
         hits,
         origin_x,
-        start_y,
+        start_y + 6.0,
         content_w,
         30.0,
         8.0,

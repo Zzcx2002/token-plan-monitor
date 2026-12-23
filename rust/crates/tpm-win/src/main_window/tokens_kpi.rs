@@ -12,20 +12,25 @@ use crate::state_m3::TokenDims;
 use crate::win32_sys::dwrite::TextRole;
 
 fn entry_matches_source(row_source: &str, ui_source: &str) -> bool {
+    use tpm_core::metered::readers::{
+        ANTIGRAVITY_LOG_ACCOUNT_ID, CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID,
+        HERMES_LOG_ACCOUNT_ID, MIMOCODE_LOG_ACCOUNT_ID, OPENCLAW_LOG_ACCOUNT_ID,
+        OPENCODE_LOG_ACCOUNT_ID,
+    };
     if ui_source == "all" || row_source == ui_source {
         return true;
     }
-    let rs = row_source.to_ascii_lowercase();
+    let rs = row_source.trim().to_ascii_lowercase();
     match ui_source {
         "proxy" => rs.contains("proxy"),
         "official" => rs.contains("official") || rs.contains("bss") || rs.contains("bill"),
-        "claude_code" => rs.contains("claude") || rs == "local_log",
-        "codex" => rs.contains("codex"),
-        "antigravity" => rs.contains("antigravity"),
-        "mimo_code" => rs.contains("mimo"),
-        "opencode" => rs.contains("opencode"),
-        "hermes" => rs.contains("hermes"),
-        "openclaw" => rs.contains("openclaw"),
+        "claude_code" => rs == CLAUDE_LOG_ACCOUNT_ID || rs.contains("claude"),
+        "codex" => rs == CODEX_LOG_ACCOUNT_ID || rs.contains("codex"),
+        "antigravity" => rs == ANTIGRAVITY_LOG_ACCOUNT_ID || rs.contains("antigravity"),
+        "mimo_code" => rs == MIMOCODE_LOG_ACCOUNT_ID || rs.contains("mimo"),
+        "opencode" => rs == OPENCODE_LOG_ACCOUNT_ID || rs.contains("opencode"),
+        "hermes" => rs == HERMES_LOG_ACCOUNT_ID || rs.contains("hermes"),
+        "openclaw" => rs == OPENCLAW_LOG_ACCOUNT_ID || rs.contains("openclaw"),
         "orca" => rs.contains("orca"),
         _ => false,
     }
@@ -239,17 +244,65 @@ pub(super) fn render_token_kpis(
             palette.muted,
         );
         let vw = if i == 3 { kw - 58.0 } else { kw - 24.0 };
-        push_text(
-            texts,
-            fit_dp(val, vw, 19.0),
-            kx + 12.0,
-            ky + 28.0,
-            vw,
-            24.0,
-            TextRole::NumericBold,
-            19.0,
-            palette.text,
-        );
+        if let Some((left, right)) = val.split_once(" / ") {
+            let mut chosen_dp = None;
+            for fdp in [16.0_f32, 14.5, 13.0] {
+                if content_w >= 420.0
+                    && crate::main_window::controls::estimate_text_width_dp(val, fdp) <= vw
+                {
+                    chosen_dp = Some(fdp);
+                    break;
+                }
+            }
+            if let Some(fdp) = chosen_dp {
+                push_text(
+                    texts,
+                    val.as_str(),
+                    kx + 12.0,
+                    ky + 29.0,
+                    vw,
+                    22.0,
+                    TextRole::NumericBold,
+                    fdp,
+                    palette.text,
+                );
+            } else {
+                push_text(
+                    texts,
+                    left,
+                    kx + 12.0,
+                    ky + 24.0,
+                    vw,
+                    14.0,
+                    TextRole::NumericBold,
+                    12.0,
+                    palette.text,
+                );
+                push_text(
+                    texts,
+                    right,
+                    kx + 12.0,
+                    ky + 37.0,
+                    vw,
+                    14.0,
+                    TextRole::NumericBold,
+                    12.0,
+                    palette.text_secondary,
+                );
+            }
+        } else {
+            push_text(
+                texts,
+                fit_dp(val, vw, 19.0),
+                kx + 12.0,
+                ky + 28.0,
+                vw,
+                24.0,
+                TextRole::NumericBold,
+                19.0,
+                palette.text,
+            );
+        }
         if !sub.is_empty() {
             push_text(
                 texts,
@@ -382,5 +435,34 @@ mod tests {
         let csv = ts.export_csv(&state);
         assert!(csv.starts_with('\u{FEFF}'));
         assert!(csv.contains("claude-opus-4-6"));
+    }
+
+    #[test]
+    fn local_log_sources_attribute_strictly_without_claude_collapse() {
+        use super::entry_matches_source;
+        let pairs = [
+            ("local_claude_log", "claude_code"),
+            ("local_codex_log", "codex"),
+            ("local_antigravity_log", "antigravity"),
+            ("local_mimocode_log", "mimo_code"),
+            ("local_opencode_log", "opencode"),
+            ("local_hermes_log", "hermes"),
+            ("local_openclaw_log", "openclaw"),
+        ];
+        for (raw, expected_ui) in pairs {
+            assert!(
+                entry_matches_source(raw, expected_ui),
+                "{raw} -> {expected_ui}"
+            );
+            for (_, other_ui) in pairs {
+                if other_ui != expected_ui {
+                    assert!(
+                        !entry_matches_source(raw, other_ui),
+                        "{raw} must not match {other_ui}"
+                    );
+                }
+            }
+        }
+        assert!(!entry_matches_source("local_log", "claude_code"));
     }
 }

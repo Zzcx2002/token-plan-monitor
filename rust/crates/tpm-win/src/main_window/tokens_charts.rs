@@ -246,11 +246,7 @@ pub(super) fn render_sparkline_card(
 ) -> f32 {
     let dim_cols = dim_palette(palette);
     let mod_cols = model_palette(palette);
-    let spark_h = if ts.sparkline_mode == SparklineMode::Dimension {
-        152.0_f32
-    } else {
-        136.0_f32
-    };
+    let spark_h = 152.0_f32;
     draw_card(
         pm,
         origin_x * scale,
@@ -305,7 +301,16 @@ pub(super) fn render_sparkline_card(
         let plot_y = y + 32.0;
         let plot_w = content_w - 12.0;
         let plot_h = 104.0 - 24.0;
-        let n = m3.token_stats.buckets.len().max(1);
+        let all_buckets = m3.token_stats.buckets.as_slice();
+        let keep_n = match ts.range {
+            crate::state_m3::TokenRange::Today => 1,
+            crate::state_m3::TokenRange::Days7 => 7,
+            crate::state_m3::TokenRange::Days30 => 30,
+            crate::state_m3::TokenRange::Days90 => 90,
+            crate::state_m3::TokenRange::Session => all_buckets.len(),
+        };
+        let buckets = &all_buckets[all_buckets.len().saturating_sub(keep_n)..];
+        let n = buckets.len().max(1);
         let active_models = ts.filtered_models_for_stats(&m3.token_stats);
         let color_map = build_model_color_map(&active_models);
         let has_filter = ts.source_id != "all" || ts.model_filter.is_some();
@@ -340,14 +345,27 @@ pub(super) fn render_sparkline_card(
             };
             (raw as f32 * base_ratio).round() as u64
         };
-        let max_v = m3
-            .token_stats
-            .buckets
-            .iter()
-            .map(bucket_scale)
-            .max()
-            .unwrap_or(1)
-            .max(1) as f32;
+        let max_v = buckets.iter().map(bucket_scale).max().unwrap_or(1).max(1) as f32;
+        // Baseline + dashed 50% reference line
+        stroke_line(
+            pm,
+            &[
+                (plot_x * scale, (plot_y + plot_h) * scale),
+                ((plot_x + plot_w) * scale, (plot_y + plot_h) * scale),
+            ],
+            1.0,
+            hex_color(palette.chart_grid, 255),
+        );
+        crate::main_window::controls::draw_dashed_line(
+            pm,
+            plot_x * scale,
+            (plot_y + plot_h * 0.5) * scale,
+            (plot_x + plot_w) * scale,
+            (plot_y + plot_h * 0.5) * scale,
+            1.0,
+            [3.0 * scale, 3.0 * scale],
+            hex_color(palette.chart_grid, 255),
+        );
         let step = plot_w / n as f32;
         let gap_b = if step <= 2.0 {
             0.0
@@ -355,7 +373,7 @@ pub(super) fn render_sparkline_card(
             (step * 0.22).clamp(1.0, 4.0)
         };
         let bw = (step - gap_b).max(1.0);
-        for (i, b) in m3.token_stats.buckets.iter().enumerate() {
+        for (i, b) in buckets.iter().enumerate() {
             let bx = plot_x + i as f32 * step;
             let mut cur_y = plot_y + plot_h;
             let b_raw_tot = b.dims.total().max(1) as f32;
@@ -414,22 +432,6 @@ pub(super) fn render_sparkline_card(
                     }
                 }
             }
-            let is_last = i + 1 == n;
-            let show_tick = i == 0 || is_last || (i % 4 == 0 && i + 2 < n);
-            if show_tick {
-                let lx = if is_last { (bx - 24.0).max(plot_x) } else { bx };
-                push_text(
-                    texts,
-                    &b.label,
-                    lx,
-                    plot_y + plot_h + 3.0,
-                    36.0,
-                    14.0,
-                    TextRole::Numeric,
-                    10.0,
-                    palette.muted,
-                );
-            }
             hits.push(HitRegion {
                 x: bx,
                 y: plot_y,
@@ -446,6 +448,52 @@ pub(super) fn render_sparkline_card(
                     ),
                 ]),
             });
+        }
+        // Top-left backed max_txt pill
+        let max_txt = format_tokens_compact(max_v as u64);
+        let mw =
+            (crate::main_window::controls::estimate_text_width_dp(&max_txt, 9.5) + 10.0).max(28.0);
+        fill_rounded_rect(
+            pm,
+            (plot_x + 2.0) * scale,
+            (plot_y + 2.0) * scale,
+            mw * scale,
+            15.0 * scale,
+            4.0 * scale,
+            hex_color(palette.well_inset, 230),
+        );
+        push_text(
+            texts,
+            max_txt,
+            plot_x + 7.0,
+            plot_y + 3.0,
+            mw - 6.0,
+            13.0,
+            TextRole::Numeric,
+            9.5,
+            palette.muted,
+        );
+        // Non-overlapping adaptive X ticks
+        let labels: Vec<String> = buckets.iter().map(|b| b.label.clone()).collect();
+        let ticks = crate::main_window::tab_tokens::chart_axis::select_non_overlapping_x_ticks(
+            &labels,
+            plot_x,
+            plot_w,
+            9.5,
+            crate::main_window::tab_tokens::chart_axis::DEFAULT_MIN_EDGE_GAP_DP,
+        );
+        for tk in ticks {
+            push_text(
+                texts,
+                tk.label,
+                tk.x_dp,
+                plot_y + plot_h + 3.0,
+                tk.w_dp + 4.0,
+                14.0,
+                TextRole::Numeric,
+                9.5,
+                palette.muted,
+            );
         }
         if let Some(hx) = ts.hover_x_dp {
             if hx >= plot_x && hx <= plot_x + plot_w {
@@ -473,6 +521,58 @@ pub(super) fn render_sparkline_card(
                 &dim_cols,
                 palette,
             );
+        } else {
+            let mut lx = origin_x + 12.0;
+            let ly = plot_y + plot_h + 19.0;
+            let max_lx = origin_x + content_w - 12.0;
+            let shown = active_models.len().min(4);
+            for m in active_models.iter().take(shown) {
+                let slot = color_map
+                    .get(m.model_key.as_str())
+                    .copied()
+                    .unwrap_or_else(|| model_palette_slot(&m.model_key));
+                let lbl = fit_dp(&m.display_name, 92.0, 9.5);
+                let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 9.5);
+                if lx + 12.0 + lw > max_lx {
+                    break;
+                }
+                fill_circle(
+                    pm,
+                    (lx + 3.5) * scale,
+                    (ly + 6.5) * scale,
+                    3.0 * scale,
+                    hex_color(mod_cols[slot], 255),
+                );
+                push_text(
+                    texts,
+                    lbl,
+                    lx + 10.0,
+                    ly,
+                    lw + 4.0,
+                    13.0,
+                    TextRole::SubheadLatin,
+                    9.5,
+                    palette.muted,
+                );
+                lx += 16.0 + lw;
+            }
+            if active_models.len() > shown {
+                let extra = format!("+{}", active_models.len() - shown);
+                let ew = crate::main_window::controls::estimate_text_width_dp(&extra, 9.5);
+                if lx + ew <= max_lx {
+                    push_text(
+                        texts,
+                        extra,
+                        lx,
+                        ly,
+                        ew + 4.0,
+                        13.0,
+                        TextRole::Numeric,
+                        9.5,
+                        palette.muted,
+                    );
+                }
+            }
         }
     }
     spark_h + 10.0

@@ -410,7 +410,7 @@ fn infer_metered_provider(label: &str, base_url: &str) -> &'static str {
     } else if s.contains("mimo") {
         "xiaomi_mimo"
     } else {
-        "openai_compat"
+        "openai_compatible"
     }
 }
 

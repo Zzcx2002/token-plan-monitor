@@ -13,6 +13,7 @@ use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::reconciler_dedup::{billing_tz_offset_for_provider, fixed_offset_from_sec};
+use tpm_core::presentation::brand::metered_account_brand_icon;
 use tpm_core::schema::metered::MeteredPreferences;
 
 pub use crate::collector_metered_balance::fetch_metered_balances;
@@ -23,7 +24,6 @@ use crate::collector_metered_balance::{
 
 use crate::alerts::MeteredBudgetInput;
 use crate::collector::collector_perf::{parse_extra_decimal, parse_opt_decimal};
-use crate::collector_live::provider_brand;
 use crate::state::{MeteredAccountView, MeteredSummaryView};
 use crate::state_m3::{
     MeteredHistoryPoint, MeteredModelRowView, TokenDims, TokenModelRow, TokenStatsViewData,
@@ -450,12 +450,18 @@ pub(crate) fn materialize_agg(
 
     let mut token_models = Vec::with_capacity(rollup.by_group.len());
     let mut models = Vec::with_capacity(rollup.by_group.len());
-    for ((model, _acc_id, src), grp) in &rollup.by_group {
+    for ((model, acc_id, src), grp) in &rollup.by_group {
         let tok = grp.dims.total();
-        let brand_id = provider_brand(&grp.provider).to_string();
+        let (brand_id, display_name, src_lbl) =
+            crate::collector_metered_balance::format_model_group_meta(
+                model,
+                &grp.provider,
+                acc_id,
+                src,
+            );
         models.push(MeteredModelRowView {
             model_key: model.clone(),
-            display_name: model.clone(),
+            display_name: display_name.clone(),
             brand_id: brand_id.clone(),
             cost: convert_currency_map(&grp.cost, &prefs.fx),
             tokens: tok,
@@ -467,10 +473,10 @@ pub(crate) fn materialize_agg(
         });
         token_models.push(TokenModelRow {
             model_key: model.clone(),
-            display_name: model.clone(),
+            display_name,
             brand_id,
             source_id: src.clone(),
-            source_label: src.clone(),
+            source_label: src_lbl,
             requests: grp.requests,
             dims: grp.dims,
             recent_epoch: if grp.max_ep_ms == i64::MIN {
@@ -504,17 +510,15 @@ pub(crate) fn materialize_agg(
             .unwrap_or(Decimal::ZERO);
         let off = billing_tz_offset_for_provider(&acc.provider).unwrap_or(local_tz_offset_sec);
         let nl = now.with_timezone(&fixed_offset_from_sec(off));
-        let lbl = if acc.label.trim().is_empty() {
-            acc.provider.clone()
-        } else {
-            acc.label.clone()
-        };
+        let lbl =
+            crate::collector_metered_balance::account_display_label(&acc.label, &acc.provider);
         let bal = balances.get(&acc.account_id).copied();
         let bal_thresh = parse_opt_decimal(acc.balance_alert_threshold.as_deref());
         let balance_alert = matches!((bal, bal_thresh), (Some(b), Some(t)) if b <= t);
+        let aid_icon = metered_account_brand_icon(&acc.provider, Some(&acc.account_id));
         accounts.push(MeteredAccountView {
             name: lbl.clone(),
-            brand_id: provider_brand(&acc.provider).to_string(),
+            brand_id: aid_icon.unwrap_or("").to_string(),
             today_cost: daily,
             today_tokens: ttok,
             live_tok_s: 0.0,

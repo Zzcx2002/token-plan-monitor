@@ -190,25 +190,6 @@ pub(crate) fn format_reset_countdown(secs: i64) -> String {
     }
 }
 
-pub(crate) fn provider_brand(provider: &str) -> &'static str {
-    let p = provider.to_ascii_lowercase();
-    if p.contains("claude") || p.contains("anthropic") {
-        "claude"
-    } else if p.contains("kimi") {
-        "kimi"
-    } else if p.contains("mimo") || p.contains("xiaomi") {
-        "xiaomi_mimo"
-    } else if p.contains("bailian") || p.contains("qwen") {
-        "bailian"
-    } else if p.contains("deepseek") {
-        "deepseek"
-    } else if p.contains("volc") || p.contains("ark") {
-        "volcengine"
-    } else {
-        "openai"
-    }
-}
-
 pub(crate) type RawPlanHistoryRow = (String, f64, String, String, String);
 
 pub(crate) fn build_plan_cycles(
