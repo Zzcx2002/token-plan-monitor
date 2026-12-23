@@ -106,6 +106,7 @@ pub enum HitAction {
     SettingsSelectHookupApiMode(String),
     SettingsSelectHookupAuthStyle(String),
     SettingsSelectHookupEffort(String),
+    SettingsSelectHookupModel(String),
     // Scrollbar thumb
     ScrollbarTrack,
 }

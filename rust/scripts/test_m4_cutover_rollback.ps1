@@ -169,19 +169,51 @@ public static class StubProgram {
     $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
     try {
         $env:TOKEN_PLAN_MONITOR_DATA_DIR = $dataDir
-        $scOut = (& $activeExe --self-check --skip-vault | Out-String)
-        if ($LASTEXITCODE -ne 0) { throw "Post-cutover --self-check failed: $scOut" }
+        $scPsi = [Diagnostics.ProcessStartInfo]::new($activeExe)
+        $scPsi.Arguments = "--self-check --skip-vault"
+        $scPsi.UseShellExecute = $false
+        $scPsi.CreateNoWindow = $true
+        $scPsi.RedirectStandardOutput = $true
+        $scPsi.RedirectStandardError = $true
+        $scP = [Diagnostics.Process]::Start($scPsi)
+        $scOutTask = $scP.StandardOutput.ReadToEndAsync()
+        $scErrTask = $scP.StandardError.ReadToEndAsync()
+        $scP.WaitForExit()
+        $scOut = $scOutTask.GetAwaiter().GetResult()
+        $scErr = $scErrTask.GetAwaiter().GetResult()
+        if ($scP.ExitCode -ne 0) { throw "Post-cutover --self-check failed (exit=$($scP.ExitCode)): $scOut $scErr" }
         $scJson = $scOut.Trim() | ConvertFrom-Json
         if (-not $scJson.ok -or -not $scJson.dual_write_compat) {
             throw "Post-cutover --self-check JSON invalid: $scOut"
         }
-        $null = "{}" | & $activeExe agent-hook --agent antigravity
+        $hkPsi = [Diagnostics.ProcessStartInfo]::new($activeExe)
+        $hkPsi.Arguments = "agent-hook --agent antigravity"
+        $hkPsi.UseShellExecute = $false
+        $hkPsi.CreateNoWindow = $true
+        $hkPsi.RedirectStandardInput = $true
+        $hkPsi.RedirectStandardOutput = $true
+        $hkPsi.RedirectStandardError = $true
+        $w = [Diagnostics.Process]::Start($hkPsi)
+        $w.StandardInput.Write("{}")
+        $w.StandardInput.Close()
+        $wOutTask = $w.StandardOutput.ReadToEndAsync()
+        $wErrTask = $w.StandardError.ReadToEndAsync()
+        $w.WaitForExit()
+        $null = $wOutTask.GetAwaiter().GetResult()
+        $null = $wErrTask.GetAwaiter().GetResult()
         $hookSw = [Diagnostics.Stopwatch]::StartNew()
-        $hookOut = ("{}" | & $activeExe agent-hook --agent antigravity | Out-String)
+        $hp = [Diagnostics.Process]::Start($hkPsi)
+        $hp.StandardInput.Write("{}")
+        $hp.StandardInput.Close()
+        $hOutTask = $hp.StandardOutput.ReadToEndAsync()
+        $hErrTask = $hp.StandardError.ReadToEndAsync()
+        $hp.WaitForExit()
+        $hookOut = $hOutTask.GetAwaiter().GetResult()
+        $hookErr = $hErrTask.GetAwaiter().GetResult()
         $hookSw.Stop()
         $hookMs = [math]::Round($hookSw.Elapsed.TotalMilliseconds, 2)
-        if ($LASTEXITCODE -ne 0 -or $hookOut.Trim() -ne "{}" -or $hookMs -ge 15.0) {
-            throw "Post-cutover agent-hook check failed (exit=$LASTEXITCODE, ms=$hookMs, out='$hookOut')"
+        if ($hp.ExitCode -ne 0 -or $hookOut.Trim() -ne "{}" -or $hookMs -ge 15.0) {
+            throw "Post-cutover agent-hook check failed (exit=$($hp.ExitCode), ms=$hookMs, out='$hookOut', err='$hookErr')"
         }
     }
     finally {

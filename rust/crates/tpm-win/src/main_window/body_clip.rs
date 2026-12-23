@@ -1,0 +1,267 @@
+#![forbid(unsafe_code)]
+
+//! Strict `[body_y, viewport_bottom]` clipping helper for all 4 main-window tabs
+//! (masks `tiny-skia` overflow pixels, clips `DWrite` text items, and clamps hit regions
+//! so scrolled content can never bleed into or steal clicks from the titlebar/tab strip).
+
+use tiny_skia::{PixmapMut, Rect};
+use tpm_core::presentation::SemanticPalette;
+
+use crate::main_window::actions::update_hover_state;
+use crate::main_window::controls::{HitRegion, TextBufItem};
+use crate::main_window::MainWindowSurface;
+use crate::render::canvas::{hex_color, ControlState};
+use crate::state::ViewState;
+use crate::surfaces::SharedRenderer;
+use tpm_core::presentation::chrome_button_size;
+
+pub(super) fn handle_mouse_move(
+    mw: &mut MainWindowSurface,
+    x_px: i32,
+    y_px: i32,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) {
+    let scale = mw.win.dpi_scale().max(0.5) as f32;
+    let x = x_px as f32 / scale;
+    let y = y_px as f32 / scale;
+    let prev_pos = mw.hover_pos.replace((x, y));
+
+    if mw.scroll_dragging {
+        let vh = mw.viewport_h().max(1.0);
+        let max_s = (mw.content_h - vh).max(0.0);
+        if max_s > 0.0 {
+            let dy = y - mw.scroll_drag_anchor_y;
+            mw.scroll_y = (mw.scroll_drag_start_y + dy * (mw.content_h / vh)).clamp(0.0, max_s);
+            let _ = mw.render(state, renderer);
+        }
+        return;
+    }
+
+    let m = chrome_button_size(mw.width_dp);
+    let bw = m.width_dp as f32;
+    let bh = m.height_dp as f32;
+    let w = mw.width_dp as f32;
+    let lip = m.edge_lip_px as f32 / scale;
+    let in_close = x >= w - bw && x <= w - lip && y >= lip && y <= bh;
+    let in_theme = x >= w - 3.0 * bw - m.theme_width_dp as f32 - 4.0
+        && x <= w - 3.0 * bw - 4.0
+        && y >= (bh - m.theme_height_dp as f32) * 0.5
+        && y <= (bh + m.theme_height_dp as f32) * 0.5;
+    let next_close = if in_close {
+        ControlState::Hover
+    } else {
+        ControlState::Normal
+    };
+    let next_theme = if in_theme {
+        ControlState::Hover
+    } else {
+        ControlState::Normal
+    };
+    let changed = next_close != mw.close_state || next_theme != mw.theme_state;
+    mw.close_state = next_close;
+    mw.theme_state = next_theme;
+    let dirty = update_hover_state(mw, x, y, prev_pos) || changed;
+    if dirty && mw.visible {
+        let _ = mw.render(state, renderer);
+    }
+}
+
+pub(super) fn handle_mouse_leave(
+    mw: &mut MainWindowSurface,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) {
+    let h0 = mw.hover_pos.take().is_some();
+    let h1 = mw.tokens.hover_x_dp.take().is_some();
+    let h2 = mw.history.hover_x_dp.take().is_some();
+    let had_hover = h0
+        || h1
+        || h2
+        || mw.close_state != ControlState::Normal
+        || mw.theme_state != ControlState::Normal;
+    mw.close_state = ControlState::Normal;
+    mw.theme_state = ControlState::Normal;
+    mw.scroll_dragging = false;
+    if had_hover && mw.visible {
+        let _ = mw.render(state, renderer);
+    }
+}
+
+pub(super) fn is_titlebar_drag_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32) -> bool {
+    if mw.win.is_maximized() {
+        return false;
+    }
+    let scale = mw.win.dpi_scale().max(0.5) as f32;
+    let x = x_px as f32 / scale;
+    let y = y_px as f32 / scale;
+    y <= 34.0 && x < (mw.width_dp as f32 - 168.0).max(80.0)
+}
+
+pub(super) fn handle_on_size(
+    mw: &mut MainWindowSurface,
+    w_px: i32,
+    h_px: i32,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) {
+    if w_px <= 0 || h_px <= 0 {
+        return;
+    }
+    let scale = mw.win.dpi_scale().max(0.5);
+    mw.width_dp = (w_px as f64 / scale).max(240.0);
+    mw.height_dp = (h_px as f64 / scale).max(200.0);
+    if mw.visible {
+        let _ = mw.render(state, renderer);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn clip_body_buffers(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    w_dp: f32,
+    h_dp: f32,
+    body_y: f32,
+    viewport_bottom: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(hex_color(palette.surface, 255));
+    paint.anti_alias = false;
+    let tf = tiny_skia::Transform::identity();
+
+    if body_y > 0.0 {
+        if let Some(top_r) = Rect::from_xywh(0.0, 0.0, w_dp * scale, body_y * scale) {
+            pm.fill_rect(top_r, &paint, tf, None);
+        }
+    }
+    if viewport_bottom < h_dp {
+        let bot_h = (h_dp - viewport_bottom).max(0.0);
+        if let Some(bot_r) =
+            Rect::from_xywh(0.0, viewport_bottom * scale, w_dp * scale, bot_h * scale)
+        {
+            pm.fill_rect(bot_r, &paint, tf, None);
+        }
+    }
+
+    texts.retain_mut(|item| {
+        let item_bot = item.y + item.max_h;
+        if item_bot <= body_y || item.y >= viewport_bottom {
+            return false;
+        }
+        if item.y < body_y {
+            let delta = body_y - item.y;
+            if delta >= item.max_h * 0.6 {
+                return false;
+            }
+            item.y = body_y;
+            item.max_h = (item.max_h - delta).max(1.0);
+        }
+        if item.y + item.max_h > viewport_bottom {
+            let avail = viewport_bottom - item.y;
+            if avail < item.font_dp * 0.6 {
+                return false;
+            }
+            item.max_h = avail.max(1.0);
+        }
+        true
+    });
+
+    hits.retain_mut(|r| {
+        let r_bot = r.y + r.h;
+        if r_bot <= body_y || r.y >= viewport_bottom {
+            return false;
+        }
+        let clipped_top = r.y.max(body_y);
+        let clipped_bot = r_bot.min(viewport_bottom);
+        r.y = clipped_top;
+        r.h = (clipped_bot - clipped_top).max(0.0);
+        r.h > 0.5
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::main_window::controls::HitAction;
+    use crate::win32_sys::dwrite::TextRole;
+    use tiny_skia::Pixmap;
+    use tpm_core::presentation::resolve_palette;
+
+    #[test]
+    fn clip_body_buffers_drops_scrolled_text_hits_and_clears_pixels() -> Result<(), &'static str> {
+        let mut pm = Pixmap::new(200, 200).ok_or("Pixmap::new failed")?;
+        let pal = resolve_palette(true);
+        let mut pmut = pm.as_mut();
+        // Paint bright red inside titlebar area [0..50) to simulate scroll bleed.
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        if let Some(r) = Rect::from_xywh(0.0, 10.0, 100.0, 20.0) {
+            pmut.fill_rect(r, &paint, tiny_skia::Transform::identity(), None);
+        }
+        let mut texts = vec![
+            TextBufItem {
+                text: "above".to_string(),
+                x: 10.0,
+                y: 12.0,
+                max_w: 80.0,
+                max_h: 16.0,
+                role: TextRole::Body,
+                font_dp: 12.0,
+                rgb: (255, 255, 255),
+            },
+            TextBufItem {
+                text: "inside".to_string(),
+                x: 10.0,
+                y: 80.0,
+                max_w: 80.0,
+                max_h: 16.0,
+                role: TextRole::Body,
+                font_dp: 12.0,
+                rgb: (255, 255, 255),
+            },
+            TextBufItem {
+                text: "below".to_string(),
+                x: 10.0,
+                y: 195.0,
+                max_w: 80.0,
+                max_h: 16.0,
+                role: TextRole::Body,
+                font_dp: 12.0,
+                rgb: (255, 255, 255),
+            },
+        ];
+        let mut hits = vec![
+            HitRegion {
+                x: 0.0,
+                y: 10.0,
+                w: 80.0,
+                h: 20.0,
+                action: HitAction::SettingsSavePrefs,
+                tooltip: None,
+            },
+            HitRegion {
+                x: 0.0,
+                y: 60.0,
+                w: 80.0,
+                h: 30.0,
+                action: HitAction::SettingsSaveMetered,
+                tooltip: None,
+            },
+        ];
+        clip_body_buffers(
+            &mut pmut, &mut texts, &mut hits, 200.0, 200.0, 70.0, 190.0, 1.0, pal,
+        );
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].text, "inside");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].y, 70.0);
+        // Pixel at (20, 20) must be cleared back to surface color, not red.
+        let idx = (20 * 200 + 20) * 4;
+        assert_ne!(pm.data()[idx], 255);
+        Ok(())
+    }
+}

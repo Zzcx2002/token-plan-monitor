@@ -318,7 +318,7 @@ mod tests {
     use tiny_skia::Pixmap;
 
     #[test]
-    fn all_menu_icon_variants_render_non_empty_and_distinct() {
+    fn all_menu_icon_variants_render_non_empty_and_distinct() -> Result<(), &'static str> {
         let kinds = [
             MenuIconKind::Details,
             MenuIconKind::Metered,
@@ -335,9 +335,7 @@ mod tests {
         ];
         let mut seen = HashSet::new();
         for kind in kinds {
-            let Some(mut pm) = Pixmap::new(24, 24) else {
-                panic!("Pixmap::new failed");
-            };
+            let mut pm = Pixmap::new(24, 24).ok_or("Pixmap::new failed")?;
             let mut view = pm.as_mut();
             draw_menu_icon(&mut view, 12.0, 12.0, 18.0, kind, Color::WHITE);
             let non_empty = pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0);
@@ -347,5 +345,6 @@ mod tests {
                 "duplicate glyph for {kind:?}"
             );
         }
+        Ok(())
     }
 }

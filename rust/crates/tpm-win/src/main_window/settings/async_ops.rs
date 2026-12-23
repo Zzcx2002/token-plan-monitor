@@ -153,7 +153,12 @@ pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
             running.contains(&low) || running.contains(&format!("{low}.exe"))
         });
         let (file_hit, channel) = match (entry.agent_id, home.as_ref()) {
-            ("claude_code", Some(h)) => (h.join(".claude").join("settings.json").is_file(), "Hook"),
+            ("claude_code", Some(h)) => {
+                let hooked = crate::main_window::settings::security::has_tpm_claude_hook(
+                    &h.join(".claude").join("settings.json"),
+                );
+                (hooked, if hooked { "Hook" } else { "进程" })
+            }
             ("codex", Some(h)) => (h.join(".codex").join("config.toml").is_file(), "JSONL"),
             ("antigravity", _) => (proc_hit, "Hook"),
             ("opencode", Some(h)) => (h.join(".opencode").exists(), "SQLite"),

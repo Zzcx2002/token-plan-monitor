@@ -103,16 +103,11 @@ pub fn render_agents_page(
     );
     y += master_h + 12.0;
 
-    // Partition 14 catalog agents into L1 (enabled or probed) vs L2 (`agents:extended`).
+    // Static L1/L2 partition (avoids per-frame flickering when async probe completes).
     let mut l1_agents = Vec::new();
     let mut l2_agents = Vec::new();
     for entry in AGENT_CATALOG {
-        let enabled = st.enabled_agents.contains(entry.agent_id);
-        let probed = st
-            .agent_probe_cache
-            .get(entry.agent_id)
-            .is_some_and(|p| p.detected);
-        if enabled || probed {
+        if tpm_core::schema::agents::DEFAULT_ENABLED_AGENTS.contains(&entry.agent_id) {
             l1_agents.push(entry);
         } else {
             l2_agents.push(entry);
@@ -123,8 +118,8 @@ pub fn render_agents_page(
         texts,
         "监控的 Agent（2 列均分网格）",
         origin_x,
-        y,
-        content_w * 0.65,
+        y + 4.0,
+        content_w * 0.52,
         16.0,
         TextRole::BodyBold,
         12.5,
@@ -138,15 +133,29 @@ pub fn render_agents_page(
     push_text(
         texts,
         probe_hint,
-        origin_x + content_w - 80.0,
-        y + 1.0,
-        80.0,
+        origin_x + content_w - 178.0,
+        y + 6.0,
+        72.0,
         14.0,
         TextRole::Body,
         10.5,
         palette.muted,
     );
-    y += 22.0;
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        origin_x + content_w - 98.0,
+        y,
+        98.0,
+        26.0,
+        scale,
+        "保存监控设置",
+        true,
+        HitAction::SettingsSaveAgents,
+        palette,
+    );
+    y += 30.0;
     y += draw_agent_grid_2col(
         pm, texts, hits, &l1_agents, st, icons, is_dark, origin_x, y, content_w, scale, palette,
     ) + 12.0;
@@ -376,20 +385,6 @@ pub fn render_agents_page(
             "复制 Codex / 通用 Hook 命令",
             false,
             HitAction::SettingsCopyGenericHook,
-            palette,
-        );
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            gx + 196.0,
-            y + 2.0,
-            96.0,
-            26.0,
-            scale,
-            "保存监控设置",
-            true,
-            HitAction::SettingsSaveAgents,
             palette,
         );
         y += 36.0;

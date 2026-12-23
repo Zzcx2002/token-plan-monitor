@@ -279,9 +279,17 @@ pub fn render_hookup_page(
     }
     y += sb_h + 12.0;
 
-    // L1 Core Hookup Form
+    // L1 Core Hookup Form (dynamic card height so validation errors / model chips never overflow).
     let form_y = y;
-    let form_h = 224.0;
+    let err_extra = [EDIT_HOOK_MODEL, EDIT_HOOK_KEY, EDIT_HOOK_BASE_URL]
+        .iter()
+        .filter(|id| st.field_error(**id).is_some())
+        .count() as f32
+        * 18.0;
+    let chips_h = crate::main_window::settings::page_hookup_models::fetched_model_chips_height(
+        &st.hookup_fetched_models,
+    );
+    let form_h = 224.0 + err_extra + chips_h;
     draw_card(
         pm,
         origin_x * scale,
@@ -329,6 +337,9 @@ pub fn render_hookup_page(
         palette,
     );
     fy += model_h;
+    fy += crate::main_window::settings::page_hookup_models::draw_fetched_model_chips(
+        pm, texts, hits, st, ix, fy, iw, scale, palette,
+    );
     fy += draw_edit_field(
         pm,
         texts,

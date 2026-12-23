@@ -42,6 +42,7 @@ pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 
@@ -161,6 +162,11 @@ pub(crate) unsafe extern "system" fn wnd_proc(
             unsafe {
                 let state = &*state_ptr;
                 if state.resizable {
+                    if let Some(ui) = super::dynload_ui::user32_ui() {
+                        if (ui.is_zoomed)(hwnd) != 0 {
+                            return HTCLIENT;
+                        }
+                    }
                     let mut rc = Rect::default();
                     if (u.get_window_rect)(hwnd, &mut rc) != 0 {
                         let px = (lparam & 0xFFFF) as i16 as i32;
@@ -170,6 +176,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                         let near_right = px >= rc.right - m.edge_px;
                         let near_top = py < rc.top + m.edge_px;
                         let near_bottom = py >= rc.bottom - m.edge_px;
+                        // Keep top-right resize lip at 2px so it never steals clicks from Close (X).
+                        let near_right_top = px >= rc.right - 2;
+                        let near_top_right = py < rc.top + 2;
                         let c_left = px < rc.left + m.corner_px;
                         let c_right = px >= rc.right - m.corner_px;
                         let c_top = py < rc.top + m.corner_px;
@@ -178,7 +187,7 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                         if (near_top && c_left) || (near_left && c_top) {
                             return HTTOPLEFT;
                         }
-                        if (near_top && c_right) || (near_right && c_top) {
+                        if near_top_right && near_right_top {
                             return HTTOPRIGHT;
                         }
                         if (near_bottom && c_left) || (near_left && c_bottom) {
@@ -341,6 +350,10 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 push_window_event(hwnd as usize, WindowEvent::EditChanged { id });
                 return 0;
             }
+        }
+        WM_CAPTURECHANGED => {
+            push_window_event(hwnd as usize, WindowEvent::CaptureChanged);
+            return 0;
         }
         WM_CLOSE => {
             push_window_event(hwnd as usize, WindowEvent::Close);

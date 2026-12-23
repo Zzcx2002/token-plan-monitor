@@ -175,3 +175,36 @@ pub(crate) fn row_matches_account(v: &Value, account_filter: Option<&str>) -> bo
         None => true,
     }
 }
+
+pub(crate) fn format_reset_countdown(secs: i64) -> String {
+    if secs <= 0 {
+        return "即将重置".to_string();
+    }
+    let (h, m) = (secs / 3600, (secs % 3600) / 60);
+    if h >= 24 {
+        format!("{}d{}h", h / 24, h % 24)
+    } else if h > 0 {
+        format!("{h}h{m:02}m")
+    } else {
+        format!("{m}m")
+    }
+}
+
+pub(crate) fn provider_brand(provider: &str) -> &'static str {
+    let p = provider.to_ascii_lowercase();
+    if p.contains("claude") || p.contains("anthropic") {
+        "claude"
+    } else if p.contains("kimi") {
+        "kimi"
+    } else if p.contains("mimo") || p.contains("xiaomi") {
+        "xiaomi_mimo"
+    } else if p.contains("bailian") || p.contains("qwen") {
+        "bailian"
+    } else if p.contains("deepseek") {
+        "deepseek"
+    } else if p.contains("volc") || p.contains("ark") {
+        "volcengine"
+    } else {
+        "openai"
+    }
+}

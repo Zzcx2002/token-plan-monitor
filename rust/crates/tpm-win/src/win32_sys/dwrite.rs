@@ -26,33 +26,10 @@ use super::dwrite_renderer::{
 use super::dynload::{dwrite_lib, gdi32, Hdc, Hresult};
 use super::{rgb_to_colorref, to_wide_nul};
 
+pub(crate) use super::dwrite_com::{TextDrawItem, TextRole};
+
 const SRCCOPY: u32 = 0x00CC_0020;
 pub(super) const MAX_LAYOUT_CACHE_ENTRIES: usize = 256;
-
-/// Semantic text role matching `win32_ui_parity_spec.md` §2.2.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TextRole {
-    Body,
-    BodyBold,
-    SubheadLatin,
-    Numeric,
-    NumericBold,
-    Mono,
-}
-
-/// One text draw call for batched ClearType rendering onto an opaque DIB (coordinates in DIPs).
-#[derive(Clone, Copy)]
-pub struct TextDrawItem<'a> {
-    pub text: &'a str,
-    pub x: f32,
-    pub y: f32,
-    pub max_w: f32,
-    pub max_h: f32,
-    pub role: TextRole,
-    pub font_px: f32,
-    pub rgb: (u8, u8, u8),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct LayoutCacheKey {
@@ -208,6 +185,7 @@ impl DWriteEngine {
             let f: unsafe extern "system" fn(*mut c_void, u32) -> Hresult = fmt.method(5);
             let _ = f(fmt.as_ptr(), DWRITE_WORD_WRAPPING_NO_WRAP);
         }
+        super::dwrite_renderer::apply_ellipsis_trimming(&self.factory, &fmt);
         let fallback = if use_mono {
             self.fallback_mono.as_ref()
         } else {
@@ -568,6 +546,10 @@ impl DWriteEngine {
             height,
             pixels_per_dip: ppd,
             color: rgba,
+            clip_x_min: (x * ppd).floor() as i32,
+            clip_x_max: ((x + max_w.max(0.0)) * ppd).ceil() as i32,
+            clip_y_min: (y * ppd).floor() as i32,
+            clip_y_max: ((y + max_h.max(0.0)) * ppd).ceil() as i32,
         };
         let mut renderer = TextRendererObj {
             vtbl: &GRAYSCALE_RENDERER_VTBL,

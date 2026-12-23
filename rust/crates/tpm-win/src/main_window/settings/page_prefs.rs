@@ -166,18 +166,14 @@ pub fn render_prefs_page(
         pm,
         texts,
         hits,
-        ix + 226.0,
+        ix + iw - 116.0,
         fy,
-        118.0,
+        116.0,
         28.0,
         scale,
-        if view_state.top_most {
-            "置顶：已开启"
-        } else {
-            "置顶：已关闭"
-        },
-        view_state.top_most,
-        HitAction::ToggleTopmost,
+        "保存偏好设置",
+        true,
+        HitAction::SettingsSavePrefs,
         palette,
     );
 
@@ -230,20 +226,6 @@ pub fn render_prefs_page(
             texts,
             hits,
             gx,
-            y + 2.0,
-            116.0,
-            26.0,
-            scale,
-            "保存偏好设置",
-            true,
-            HitAction::SettingsSavePrefs,
-            palette,
-        );
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            gx + 124.0,
             y + 2.0,
             106.0,
             26.0,

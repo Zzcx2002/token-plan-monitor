@@ -227,3 +227,28 @@ pub type GetAlphaTextureBoundsFn =
     unsafe extern "system" fn(*mut c_void, u32, *mut Rect) -> Hresult;
 pub type CreateAlphaTextureFn =
     unsafe extern "system" fn(*mut c_void, u32, *const Rect, *mut u8, u32) -> Hresult;
+
+/// Semantic text role matching `win32_ui_parity_spec.md` §2.2.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextRole {
+    Body,
+    BodyBold,
+    SubheadLatin,
+    Numeric,
+    NumericBold,
+    Mono,
+}
+
+/// One text draw call for batched ClearType rendering onto an opaque DIB (coordinates in DIPs).
+#[derive(Clone, Copy)]
+pub struct TextDrawItem<'a> {
+    pub text: &'a str,
+    pub x: f32,
+    pub y: f32,
+    pub max_w: f32,
+    pub max_h: f32,
+    pub role: TextRole,
+    pub font_px: f32,
+    pub rgb: (u8, u8, u8),
+}

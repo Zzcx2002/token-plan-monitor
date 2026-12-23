@@ -120,8 +120,12 @@ impl ServerDiscovery for StaticServerDiscovery {
     }
 }
 
-/// Extract `--csrf_token` and positive explicit server ports from process arguments.
-pub fn parse_csrf_and_ports_from_args(args: &str) -> (Option<String>, Vec<u16>) {
+/// Extract `--csrf_token` and explicit `(port, scheme)` endpoints from process arguments.
+/// `--https_server_port` maps to `"https"`, `--http_server_port` maps to `"http"`,
+/// and `--extension_server_port` probes `"https"` then `"http"`.
+pub fn parse_csrf_and_endpoints_from_args(
+    args: &str,
+) -> (Option<String>, Vec<(u16, &'static str)>) {
     if args.is_empty() {
         return (None, Vec::new());
     }
@@ -135,22 +139,39 @@ pub fn parse_csrf_and_ports_from_args(args: &str) -> (Option<String>, Vec<u16>) 
             }
         }
     }
-    let mut ports = Vec::new();
-    for flag in [
-        "--https_server_port",
-        "--http_server_port",
-        "--extension_server_port",
-    ] {
+    let mut endpoints = Vec::new();
+    let specs: &[(&str, &[&str])] = &[
+        ("--https_server_port", &["https"]),
+        ("--http_server_port", &["http"]),
+        ("--extension_server_port", &["https", "http"]),
+    ];
+    for &(flag, schemes) in specs {
         for val in extract_all_flag_values(args, flag) {
             let digits_end = val.bytes().take_while(|b| b.is_ascii_digit()).count();
             if digits_end == 0 {
                 continue;
             }
             if let Ok(p) = val[..digits_end].parse::<u16>() {
-                if p > 0 && !ports.contains(&p) {
-                    ports.push(p);
+                if p > 0 {
+                    for &scheme in schemes {
+                        if !endpoints.contains(&(p, scheme)) {
+                            endpoints.push((p, scheme));
+                        }
+                    }
                 }
             }
+        }
+    }
+    (token, endpoints)
+}
+
+/// Extract `--csrf_token` and positive explicit server ports from process arguments.
+pub fn parse_csrf_and_ports_from_args(args: &str) -> (Option<String>, Vec<u16>) {
+    let (token, endpoints) = parse_csrf_and_endpoints_from_args(args);
+    let mut ports = Vec::new();
+    for (p, _scheme) in endpoints {
+        if !ports.contains(&p) {
+            ports.push(p);
         }
     }
     (token, ports)

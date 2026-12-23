@@ -235,3 +235,20 @@ fn antigravity_parse_ports_extracts_leading_digits() {
     assert_eq!(tok.as_deref(), Some("tok123"));
     assert_eq!(ports, vec![8443, 9000]);
 }
+
+#[test]
+fn antigravity_parse_endpoints_preserves_scheme_and_probes_extension_port() {
+    let (tok, eps) = crate::providers::antigravity::parse_csrf_and_endpoints_from_args(
+        "language_server.exe --csrf_token=t1 --https_server_port=8443 --http_server_port=9000 --extension_server_port=7777",
+    );
+    assert_eq!(tok.as_deref(), Some("t1"));
+    assert_eq!(
+        eps,
+        vec![
+            (8443, "https"),
+            (9000, "http"),
+            (7777, "https"),
+            (7777, "http")
+        ]
+    );
+}

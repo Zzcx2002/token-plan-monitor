@@ -151,6 +151,21 @@ impl DesktopCardSurface {
         self.win.get_rect()
     }
 
+    pub fn move_to(&self, x: i32, y: i32) {
+        let (l, t, r, b) = self.win.get_rect();
+        let w = (r - l).max(1);
+        let h = (b - t).max(1);
+        self.win.set_position(x, y, w, h);
+    }
+
+    pub fn sync_size_from_window(&mut self) -> (u32, u32) {
+        let (l, t, r, b) = self.win.get_rect();
+        let scale = self.scale.max(0.5);
+        self.width_dp = ((r - l).max(1) as f64 / scale).max(CARD_MIN_WIDTH as f64);
+        self.height_dp = ((b - t).max(1) as f64 / scale).max(CARD_MIN_HEIGHT as f64);
+        (self.width_dp.round() as u32, self.height_dp.round() as u32)
+    }
+
     pub fn show(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
         self.visible = true;
         self.win.show_no_activate();

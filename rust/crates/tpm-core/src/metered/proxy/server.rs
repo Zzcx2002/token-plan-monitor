@@ -181,8 +181,12 @@ impl MeteredLocalProxy {
         let actual_port = listener.local_addr()?.port();
 
         let tls_connector = native_tls::TlsConnector::new()
-            .ok()
-            .map(tokio_native_tls::TlsConnector::from);
+            .map(tokio_native_tls::TlsConnector::from)
+            .map_err(|e| {
+                CoreError::Io(std::io::Error::other(format!(
+                    "TLS connector init failed: {e}"
+                )))
+            })?;
 
         let diag = Arc::new(ProxyDiagnostics::default());
         let spool = EventSpool::new(options.spool_dir);
@@ -216,7 +220,7 @@ impl MeteredLocalProxy {
             upstream_chunk_idle_timeout: options.upstream_chunk_idle_timeout,
             dns_resolver,
             dns_cache: TtlDnsCache::default(),
-            tls_connector,
+            tls_connector: Some(tls_connector),
             event_tx,
             spool,
             clock,
@@ -257,6 +261,12 @@ impl MeteredLocalProxy {
         self.state
             .inject_stream_usage
             .store(enabled, Ordering::Release);
+    }
+
+    pub fn set_pricing_overrides(&self, rules: Vec<PriceRule>) {
+        if let Ok(mut guard) = self.state.pricing_overrides.write() {
+            *guard = rules;
+        }
     }
 
     pub fn set_routes(&self, routes: HashMap<String, ProxyAccountRoute>) {

@@ -128,6 +128,36 @@ New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $stagedExe = Join-Path $OutDir "TokenPlanMonitor.exe"
 Copy-Item -LiteralPath $releaseExe -Destination $stagedExe -Force
 
+function Invoke-GuiCli {
+    param(
+        [string]$ExePath,
+        [string[]]$ArgList,
+        [string]$StdinText = $null
+    )
+    $psi = [Diagnostics.ProcessStartInfo]::new($ExePath)
+    $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = ($null -ne $StdinText)
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    if ($null -ne $StdinText) {
+        $proc.StandardInput.Write($StdinText)
+        $proc.StandardInput.Close()
+    }
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $stderr = $errTask.GetAwaiter().GetResult()
+    return [pscustomobject]@{
+        ExitCode = $proc.ExitCode
+        StdOut   = $stdout
+        StdErr   = $stderr
+    }
+}
+
 $prevDataDir = $env:TOKEN_PLAN_MONITOR_DATA_DIR
 $probeDataDir = Join-Path $env:TEMP ("tpm-build-probe-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $probeDataDir -Force | Out-Null
@@ -139,11 +169,12 @@ try {
         $selfCheckArgs += "--skip-vault"
     }
     $scSw = [Diagnostics.Stopwatch]::StartNew()
-    $scOut = (& $stagedExe @selfCheckArgs 2>&1) -join "`n"
-    $scExit = $LASTEXITCODE
+    $scRes = Invoke-GuiCli -ExePath $stagedExe -ArgList $selfCheckArgs
     $scSw.Stop()
+    $scExit = $scRes.ExitCode
+    $scOut = $scRes.StdOut
     if ($scExit -ne 0) {
-        throw "staged --self-check failed (exit $scExit): $scOut"
+        throw "staged --self-check failed (exit $scExit): $scOut $($scRes.StdErr)"
     }
     $scJson = $scOut.Trim() | ConvertFrom-Json
     if (-not $scJson.ok) {
@@ -151,14 +182,14 @@ try {
     }
 
     # Verify agent-hook contract: {}\n, exit 0, < 15 ms (warm run after OS loader cache).
-    # Pipe empty JSON payload so stdin closes with EOF immediately.
-    $null = "{}" | & $stagedExe agent-hook --agent antigravity
+    $null = Invoke-GuiCli -ExePath $stagedExe -ArgList @("agent-hook", "--agent", "antigravity") -StdinText "{}"
     $hookSw = [Diagnostics.Stopwatch]::StartNew()
-    $hookOut = ("{}" | & $stagedExe agent-hook --agent antigravity 2>&1) -join "`n"
-    $hookExit = $LASTEXITCODE
+    $hookRes = Invoke-GuiCli -ExePath $stagedExe -ArgList @("agent-hook", "--agent", "antigravity") -StdinText "{}"
     $hookSw.Stop()
+    $hookExit = $hookRes.ExitCode
+    $hookOut = $hookRes.StdOut
     if ($hookExit -ne 0) {
-        throw "staged agent-hook failed (exit $hookExit): $hookOut"
+        throw "staged agent-hook failed (exit $hookExit): $hookOut $($hookRes.StdErr)"
     }
     if ($hookOut.Trim() -ne "{}") {
         throw "staged agent-hook unexpected stdout: '$hookOut'"

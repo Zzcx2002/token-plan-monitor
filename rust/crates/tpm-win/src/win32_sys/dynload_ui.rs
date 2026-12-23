@@ -216,6 +216,8 @@ pub struct User32Ui {
     pub release_capture: unsafe extern "system" fn() -> Bool,
     pub is_window_visible: unsafe extern "system" fn(Hwnd) -> Bool,
     pub is_zoomed: unsafe extern "system" fn(Hwnd) -> Bool,
+    pub is_iconic: unsafe extern "system" fn(Hwnd) -> Bool,
+    pub get_parent: unsafe extern "system" fn(Hwnd) -> Hwnd,
     pub post_quit_message: unsafe extern "system" fn(i32),
 }
 
@@ -249,6 +251,8 @@ pub fn user32_ui() -> Option<&'static User32Ui> {
                     release_capture: load_sym(m, b"ReleaseCapture\0")?,
                     is_window_visible: load_sym(m, b"IsWindowVisible\0")?,
                     is_zoomed: load_sym(m, b"IsZoomed\0")?,
+                    is_iconic: load_sym(m, b"IsIconic\0")?,
+                    get_parent: load_sym(m, b"GetParent\0")?,
                     post_quit_message: load_sym(m, b"PostQuitMessage\0")?,
                 })
             }

@@ -60,6 +60,7 @@ pub enum WindowEvent {
     Activate {
         active: bool,
     },
+    CaptureChanged,
     Close,
 }
 

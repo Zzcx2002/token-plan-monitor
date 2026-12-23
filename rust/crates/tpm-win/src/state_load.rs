@@ -110,6 +110,20 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
     }
     .to_string();
 
+    let (agent_enabled, agent_show_island, agent_show_on_card) =
+        read_json_value(&data_dir.join("agents.json"))
+            .ok()
+            .flatten()
+            .map(|v| {
+                let (af, _) = tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v);
+                (
+                    af.agents.enabled,
+                    af.agents.show_floating_island,
+                    af.agents.show_on_card,
+                )
+            })
+            .unwrap_or((true, true, true));
+
     Arc::new(ViewState {
         accounts,
         active_plan_index: 0,
@@ -132,6 +146,9 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
         card_metered_mode,
         card_tab_mode: CardTabMode::Plans,
         top_most: widget.widget.topmost,
+        agent_enabled,
+        agent_show_island,
+        agent_show_on_card,
         m3: None,
     })
 }
@@ -178,6 +195,27 @@ mod tests {
         assert!(!state.metered.enabled, "must not fabricate metered data");
         assert_eq!(state.worst_quota_tone(), "unconfigured");
         assert_eq!(state.updated_label, "未配置");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cold_load_respects_agents_json_opt_out_flags() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-cold-agents-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        let json = serde_json::json!({
+            "schema_version": 1,
+            "agents": {
+                "enabled": false,
+                "show_floating_island": false,
+                "show_on_card": false
+            }
+        });
+        let _ = std::fs::write(dir.join("agents.json"), json.to_string());
+        let state = load_live_view_state(&dir, false);
+        assert!(!state.agent_enabled);
+        assert!(!state.agent_show_island);
+        assert!(!state.agent_show_on_card);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

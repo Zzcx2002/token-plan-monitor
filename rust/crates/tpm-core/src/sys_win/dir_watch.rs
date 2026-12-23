@@ -27,6 +27,7 @@ use super::to_wide_nul;
 use crate::error::{CoreError, CoreResult};
 
 const WATCH_BUFFER_BYTES: usize = 16 * 1024;
+const ERROR_NOTIFY_ENUM_DIR: u32 = 1022;
 const WATCH_BUFFER_WORDS: usize = WATCH_BUFFER_BYTES / std::mem::size_of::<u32>();
 const WATCH_NOTIFY_FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME
     | FILE_NOTIFY_CHANGE_DIR_NAME
@@ -184,6 +185,11 @@ impl WinDirWatcher {
         self.pending = false;
         if err == ERROR_OPERATION_ABORTED {
             return Ok(false);
+        }
+        if err == ERROR_NOTIFY_ENUM_DIR {
+            self.dirty_since.get_or_insert(now);
+            let _ = self.issue_read();
+            return Ok(true);
         }
         let _ = self.issue_read();
         Ok(false)

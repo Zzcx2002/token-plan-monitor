@@ -51,13 +51,15 @@ pub fn dispatch_settings_hit(
             st.acc_remark.clear();
             st.acc_key.clear();
             st.acc_sk.clear();
+            st.acc_base_url.clear();
+            st.acc_poll_interval = "60".to_string();
+            st.acc_notify_enabled = true;
             SettingsEffect::None
         }
         HitAction::SettingsSelectPlanAccount(i) => {
-            if let Some(acc) = st.plan_accounts.get(*i) {
+            if let Some(acc) = st.plan_accounts.get(*i).cloned() {
                 st.selected_plan_idx = *i;
-                st.acc_provider = acc.provider.clone();
-                st.acc_remark = acc.label.clone();
+                st.sync_plan_account_fields(&acc);
             }
             SettingsEffect::None
         }
@@ -66,21 +68,32 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsSaveAccount => {
-            if let Some(dir) = data_dir {
-                save_plan_account_action(st, dir);
+            let ok = if let Some(dir) = data_dir {
+                save_plan_account_action(st, dir)
             } else {
-                let _ = st.validate_account();
+                st.validate_account()
+            };
+            if ok {
+                SettingsEffect::RefreshNow
+            } else {
+                SettingsEffect::None
             }
-            SettingsEffect::RefreshNow
         }
         HitAction::SettingsDeletePlanAccount => {
-            if let Some(dir) = data_dir {
-                delete_plan_account_action(st, dir);
+            let ok = if let Some(dir) = data_dir {
+                delete_plan_account_action(st, dir, owner)
             } else if st.selected_plan_idx < st.plan_accounts.len() {
                 st.plan_accounts.remove(st.selected_plan_idx);
                 st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
+                true
+            } else {
+                false
+            };
+            if ok {
+                SettingsEffect::RefreshNow
+            } else {
+                SettingsEffect::None
             }
-            SettingsEffect::RefreshNow
         }
         HitAction::SettingsToggleAccountNotify => {
             st.acc_notify_enabled = !st.acc_notify_enabled;
@@ -123,12 +136,16 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsSaveMetered => {
-            if let Some(dir) = data_dir {
-                save_metered_action(st, dir);
+            let ok = if let Some(dir) = data_dir {
+                save_metered_action(st, dir)
             } else {
-                let _ = st.validate_metered();
+                st.validate_metered()
+            };
+            if ok {
+                SettingsEffect::RefreshNow
+            } else {
+                SettingsEffect::None
             }
-            SettingsEffect::RefreshNow
         }
         HitAction::SettingsSetTheme(pref) => SettingsEffect::SetTheme(pref.clone()),
         HitAction::SettingsToggleStartup => {
@@ -140,10 +157,16 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsSavePrefs => {
-            if let Some(dir) = data_dir {
-                save_prefs_action(st, dir);
+            let ok = if let Some(dir) = data_dir {
+                save_prefs_action(st, dir)
+            } else {
+                st.validate_prefs()
+            };
+            if ok {
+                SettingsEffect::RefreshNow
+            } else {
+                SettingsEffect::None
             }
-            SettingsEffect::RefreshNow
         }
         HitAction::SettingsExportConfig => SettingsEffect::ExportConfig,
         HitAction::SettingsToggleAgentMaster => {
@@ -206,12 +229,16 @@ pub fn dispatch_settings_hit(
             SettingsEffect::ProbeAgentsAsync { gen: st.probe_gen }
         }
         HitAction::SettingsSaveAgents => {
-            if let Some(dir) = data_dir {
-                save_agents_action(st, dir);
+            let ok = if let Some(dir) = data_dir {
+                save_agents_action(st, dir)
             } else {
-                let _ = st.validate_agents();
+                st.validate_agents()
+            };
+            if ok {
+                SettingsEffect::RefreshNow
+            } else {
+                SettingsEffect::None
             }
-            SettingsEffect::RefreshNow
         }
         HitAction::SettingsSelectHookupCli(cli) => {
             st.hookup_cli = cli.clone();
@@ -276,6 +303,10 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectHookupEffort(e) => {
             st.hookup_reasoning_effort = e.clone();
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectHookupModel(m) => {
+            st.hookup_model = m.clone();
             SettingsEffect::None
         }
         _ => return None,

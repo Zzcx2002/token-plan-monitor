@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 //! Zero-GUI fast-dispatch entrypoint for `tpm-win`.
@@ -10,6 +11,8 @@ mod alerts;
 mod app;
 #[cfg(windows)]
 mod app_dispatch;
+#[cfg(windows)]
+mod app_drag;
 #[cfg(windows)]
 mod bench;
 #[cfg(windows)]
@@ -30,9 +33,15 @@ mod collector_metered;
 #[cfg(windows)]
 mod collector_metered_balance;
 #[cfg(windows)]
+mod collector_proxy;
+#[cfg(windows)]
 mod collector_readers;
 #[cfg(all(test, windows))]
 mod collector_streaming_tests;
+#[cfg(all(test, windows))]
+mod collector_tests;
+#[cfg(windows)]
+mod logging;
 #[cfg(windows)]
 mod main_window;
 #[cfg(windows)]
@@ -136,9 +145,11 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     {
         let data_dir = data_directory();
+        logging::install_panic_hook(&data_dir);
         match app::run_resident_app(&data_dir) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
+                logging::log_error("main", &format!("tpm-win failed: {err}"));
                 eprintln!("tpm-win failed: {err}");
                 ExitCode::FAILURE
             }

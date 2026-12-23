@@ -3,8 +3,6 @@
 //! System Tray micro-surface: dynamic `tiny-skia` -> 32bpp RGBA `HICON`,
 //! `NIF_INFO` toast/balloon dedup queue (`<= 8`), and `TaskbarCreated` recovery.
 
-use std::collections::VecDeque;
-
 use tiny_skia::{Color, Pixmap};
 
 use crate::render::canvas::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
@@ -13,24 +11,11 @@ use crate::state::ViewState;
 use crate::win32_sys::tray_sys::{create_hicon_from_rgba, Win32TrayHandle};
 use crate::win32_sys::window::Win32Window;
 
-#[allow(dead_code)]
-const MAX_ALERT_QUEUE: usize = 8;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingAlert {
-    dedup_key: String,
-    title: String,
-    body: String,
-    warning: bool,
-}
-
 /// System tray icon + balloon notification manager with strict `DestroyIcon` cleanup.
 pub struct TraySurface {
     handle: Win32TrayHandle,
     last_tone: String,
     last_agent_badge: u8,
-    #[allow(dead_code)]
-    pending_alerts: VecDeque<PendingAlert>,
     update_count: u64,
 }
 
@@ -40,7 +25,6 @@ impl TraySurface {
             handle: Win32TrayHandle::new(host.hwnd(), uid),
             last_tone: String::new(),
             last_agent_badge: 0,
-            pending_alerts: VecDeque::new(),
             update_count: 0,
         }
     }
@@ -72,35 +56,15 @@ impl TraySurface {
         Ok(())
     }
 
-    /// Enqueue a deduplicated alert (`<= 8`) and deliver immediately via `NIF_INFO`.
-    #[allow(dead_code)]
+    /// Deliver a notification immediately via `NIF_INFO` (dedup handled by `AlertMailbox`).
     pub fn push_alert(
         &mut self,
-        dedup_key: &str,
+        _dedup_key: &str,
         title: &str,
         body: &str,
         warning: bool,
     ) -> Result<(), String> {
-        if let Some(pos) = self
-            .pending_alerts
-            .iter()
-            .position(|a| a.dedup_key == dedup_key)
-        {
-            self.pending_alerts.remove(pos);
-        }
-        while self.pending_alerts.len() >= MAX_ALERT_QUEUE {
-            self.pending_alerts.pop_front();
-        }
-        let alert = PendingAlert {
-            dedup_key: dedup_key.to_string(),
-            title: title.to_string(),
-            body: body.to_string(),
-            warning,
-        };
-        self.handle
-            .show_balloon(&alert.title, &alert.body, alert.warning)?;
-        self.pending_alerts.push_back(alert);
-        Ok(())
+        self.handle.show_balloon(title, body, warning)
     }
 
     /// Handle Explorer `TaskbarCreated` broadcast by re-adding the tray icon.

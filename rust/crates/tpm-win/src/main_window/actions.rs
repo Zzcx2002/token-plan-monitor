@@ -102,7 +102,29 @@ impl MainWindowSurface {
 
     pub fn on_key_down(&mut self, vk: u16) -> bool {
         if vk == 0x09 && self.active_tab == MainTab::Settings {
-            return self.edit_host.cycle_focus(is_shift_down());
+            let backwards = is_shift_down();
+            if let Some(cur_id) = self.edit_host.focused_field_id() {
+                if !self.edits_buf.is_empty() {
+                    let order: Vec<u16> = self.edits_buf.iter().map(|s| s.id).collect();
+                    if let Some(pos) = order.iter().position(|id| *id == cur_id) {
+                        let next_pos = if backwards {
+                            (pos + order.len() - 1) % order.len()
+                        } else {
+                            (pos + 1) % order.len()
+                        };
+                        let next_id = order[next_pos];
+                        if self.edit_host.focus_field(next_id) {
+                            return true;
+                        }
+                        let scale = self.win.dpi_scale().max(0.5) as f32;
+                        if self.scroll_edit_into_view(next_id, 78.0, scale) {
+                            self.settings.pending_focus_field = Some(next_id);
+                            return true;
+                        }
+                    }
+                }
+            }
+            return self.edit_host.cycle_focus(backwards);
         }
         false
     }

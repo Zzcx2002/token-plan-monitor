@@ -5,6 +5,7 @@
 //! releases backing `DibSurface`/`Pixmap` immediately on `hide()`).
 
 pub mod actions;
+mod body_clip;
 pub mod controls;
 mod history_metered;
 mod history_table;
@@ -22,7 +23,7 @@ use std::time::Instant;
 
 use tpm_core::presentation::{chrome_button_size, resolve_palette};
 
-use crate::main_window::actions::{apply_hit_action, draw_titlebar_and_nav, update_hover_state};
+use crate::main_window::actions::{apply_hit_action, draw_titlebar_and_nav};
 use crate::main_window::controls::{
     draw_fluent_scrollbar, draw_hover_tooltip, HitAction, HitRegion, TextBufItem,
 };
@@ -187,13 +188,34 @@ impl MainWindowSurface {
             }
         }
         self.switch_tab(tab, state, renderer)?;
-        if !self.visible {
+        if self.visible {
+            if self.win.is_minimized() {
+                self.win.restore();
+            }
+        } else {
             self.visible = true;
             self.win.show_activate();
         }
         self.win.focus();
         self.render(state, renderer)?;
         Ok(())
+    }
+
+    pub fn rect(&self) -> (i32, i32, i32, i32) {
+        self.win.get_rect()
+    }
+
+    pub fn move_to(&self, x: i32, y: i32) {
+        let (l, t, r, b) = self.win.get_rect();
+        self.win.set_position(x, y, (r - l).max(1), (b - t).max(1));
+    }
+
+    pub fn is_titlebar_drag_zone(&self, x_px: i32, y_px: i32) -> bool {
+        body_clip::is_titlebar_drag_zone(self, x_px, y_px)
+    }
+
+    pub fn on_size(&mut self, w_px: i32, h_px: i32, state: &ViewState, renderer: &SharedRenderer) {
+        body_clip::handle_on_size(self, w_px, h_px, state, renderer);
     }
 
     /// Switch tab respecting manual resize width lock (`max(locked_w, target_min_w)`).
@@ -320,68 +342,11 @@ impl MainWindowSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) {
-        let scale = self.win.dpi_scale().max(0.5) as f32;
-        let x = x_px as f32 / scale;
-        let y = y_px as f32 / scale;
-        let prev_pos = self.hover_pos.replace((x, y));
-
-        if self.scroll_dragging {
-            let vh = self.viewport_h().max(1.0);
-            let max_s = (self.content_h - vh).max(0.0);
-            if max_s > 0.0 {
-                let dy = y - self.scroll_drag_anchor_y;
-                self.scroll_y =
-                    (self.scroll_drag_start_y + dy * (self.content_h / vh)).clamp(0.0, max_s);
-                let _ = self.render(state, renderer);
-            }
-            return;
-        }
-
-        let m = chrome_button_size(self.width_dp);
-        let bw = m.width_dp as f32;
-        let bh = m.height_dp as f32;
-        let w = self.width_dp as f32;
-        let lip = m.edge_lip_px as f32 / scale;
-        let in_close = x >= w - bw && x <= w - lip && y >= lip && y <= bh;
-        let in_theme = x >= w - 3.0 * bw - m.theme_width_dp as f32 - 4.0
-            && x <= w - 3.0 * bw - 4.0
-            && y >= (bh - m.theme_height_dp as f32) * 0.5
-            && y <= (bh + m.theme_height_dp as f32) * 0.5;
-        let next_close = if in_close {
-            ControlState::Hover
-        } else {
-            ControlState::Normal
-        };
-        let next_theme = if in_theme {
-            ControlState::Hover
-        } else {
-            ControlState::Normal
-        };
-        let changed = next_close != self.close_state || next_theme != self.theme_state;
-        self.close_state = next_close;
-        self.theme_state = next_theme;
-        let dirty = update_hover_state(self, x, y, prev_pos) || changed;
-        if dirty && self.visible {
-            let _ = self.render(state, renderer);
-        }
+        body_clip::handle_mouse_move(self, x_px, y_px, state, renderer);
     }
 
-    /// Clear hover crosshair & tooltip on `WM_MOUSELEAVE` and repaint if anything was active.
     pub fn on_mouse_leave(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        let h0 = self.hover_pos.take().is_some();
-        let h1 = self.tokens.hover_x_dp.take().is_some();
-        let h2 = self.history.hover_x_dp.take().is_some();
-        let had_hover = h0
-            || h1
-            || h2
-            || self.close_state != ControlState::Normal
-            || self.theme_state != ControlState::Normal;
-        self.close_state = ControlState::Normal;
-        self.theme_state = ControlState::Normal;
-        self.scroll_dragging = false;
-        if had_hover && self.visible {
-            let _ = self.render(state, renderer);
-        }
+        body_clip::handle_mouse_leave(self, state, renderer);
     }
 
     /// Single-shot timer callback reverting `"✓ 已复制"` back to `"复制摘要"` after 1500ms.
@@ -441,6 +406,7 @@ impl MainWindowSurface {
             self.win.set_surface_rgb(hex_rgb(palette.surface));
             self.win
                 .set_edit_colors(hex_rgb(palette.field), hex_rgb(palette.text));
+            self.edit_host.invalidate_all();
             self.win
                 .update_chrome(is_dark, hex_rgb(palette.border), false);
             self.last_chrome_dark = Some(is_dark);
@@ -455,21 +421,12 @@ impl MainWindowSurface {
         let now = Instant::now();
         let mut pmut = pm.as_mut();
 
-        let (body_y, content_w) = draw_titlebar_and_nav(
-            &mut pmut,
-            &mut self.texts,
-            &mut self.hits,
-            self.width_dp,
-            w_dp,
-            scale,
-            palette,
-            is_dark,
-            self.active_tab,
-            self.close_state,
-            self.theme_state,
-            self.focused_chrome.as_ref(),
-            self.win.is_maximized(),
-        );
+        let cm = chrome_button_size(self.width_dp);
+        let body_y = cm.height_dp as f32 + 48.0;
+        let content_w = (w_dp - 36.0).max(180.0);
+        let viewport_bottom = (h_dp - 8.0).max(body_y + 40.0);
+
+        // Render active tab body FIRST so chrome + surface mask strictly clip scrolled pixels.
         self.content_h = match self.active_tab {
             MainTab::Overview => render_overview_tab(
                 &mut pmut,
@@ -481,7 +438,7 @@ impl MainWindowSurface {
                 16.0,
                 body_y,
                 content_w,
-                h_dp,
+                viewport_bottom,
                 self.scroll_y,
                 scale,
                 palette,
@@ -526,11 +483,38 @@ impl MainWindowSurface {
                 body_y,
                 content_w,
                 self.scroll_y,
-                (h_dp - body_y - 8.0).max(40.0),
+                (viewport_bottom - body_y).max(40.0),
                 scale,
                 palette,
             ),
         };
+        body_clip::clip_body_buffers(
+            &mut pmut,
+            &mut self.texts,
+            &mut self.hits,
+            w_dp,
+            h_dp,
+            body_y,
+            viewport_bottom,
+            scale,
+            palette,
+        );
+
+        let _ = draw_titlebar_and_nav(
+            &mut pmut,
+            &mut self.texts,
+            &mut self.hits,
+            self.width_dp,
+            w_dp,
+            scale,
+            palette,
+            is_dark,
+            self.active_tab,
+            self.close_state,
+            self.theme_state,
+            self.focused_chrome.as_ref(),
+            self.win.is_maximized(),
+        );
 
         let vh = (h_dp - body_y - 8.0).max(40.0);
         draw_fluent_scrollbar(
@@ -575,6 +559,23 @@ impl MainWindowSurface {
             let draw_items: Vec<TextDrawItem<'_>> =
                 self.texts.iter().map(TextBufItem::as_draw_item).collect();
             let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_items, scale);
+        } else {
+            for item in &self.texts {
+                let bold = matches!(
+                    item.role,
+                    crate::win32_sys::dwrite::TextRole::BodyBold
+                        | crate::win32_sys::dwrite::TextRole::NumericBold
+                        | crate::win32_sys::dwrite::TextRole::SubheadLatin
+                );
+                dib.draw_gdi_fallback_text(
+                    &item.text,
+                    (item.x * scale).round() as i32,
+                    (item.y * scale).round() as i32,
+                    (item.font_dp * scale).round() as i32,
+                    item.rgb,
+                    bold,
+                );
+            }
         }
         let res = self.backing.present_opaque(&self.win);
         if self.active_tab == MainTab::Settings && self.visible {
@@ -587,7 +588,7 @@ impl MainWindowSurface {
         }
         res
     }
-    fn viewport_h(&self) -> f32 {
+    pub(super) fn viewport_h(&self) -> f32 {
         let cm = chrome_button_size(self.width_dp);
         (self.height_dp as f32 - (cm.height_dp as f32 + 48.0) - 8.0).max(40.0)
     }

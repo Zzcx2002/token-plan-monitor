@@ -82,12 +82,26 @@ pub fn render_metered_page(
         pm,
         texts,
         hits,
+        origin_x + content_w - 200.0,
+        y,
+        106.0,
+        26.0,
+        scale,
+        "保存按量配置",
+        true,
+        HitAction::SettingsSaveMetered,
+        palette,
+    );
+    draw_action_button(
+        pm,
+        texts,
+        hits,
         origin_x + content_w - 86.0,
         y,
         86.0,
         26.0,
         scale,
-        "+ 刷新余额",
+        "刷新余额",
         false,
         HitAction::SettingsRefreshBalances,
         palette,
@@ -252,7 +266,7 @@ pub fn render_metered_page(
             EDIT_MET_PORT,
             "代理端口（1024–65535）",
             &st.met_proxy_port,
-            "18789",
+            "18765",
             gx,
             y,
             160.0,
@@ -418,21 +432,6 @@ pub fn render_metered_page(
             scale,
             palette,
         ) + 6.0;
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            106.0,
-            26.0,
-            scale,
-            "保存按量配置",
-            true,
-            HitAction::SettingsSaveMetered,
-            palette,
-        );
-        y += 32.0;
         draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
     }
 

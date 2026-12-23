@@ -186,23 +186,32 @@ impl JsonlLogReader {
             return (Vec::new(), false);
         }
         let prev = self.cursors.get(path).cloned();
+        let Ok(mut handle) = File::open(path) else {
+            return (Vec::new(), false);
+        };
+        #[cfg(windows)]
+        let cur_inode = crate::sys_win::file_inode_from_file(&handle).unwrap_or(0);
+        #[cfg(not(windows))]
+        let cur_inode = 0u64;
         if let Some(ref cur) = prev {
-            if cur.mtime_ns == mtime_ns && cur.offset >= file_size {
+            let inode_same = cur.inode == 0 || cur_inode == 0 || cur.inode == cur_inode;
+            if cur.mtime_ns == mtime_ns && cur.offset >= file_size && inode_same {
                 return (Vec::new(), false);
             }
         }
         let (mut start_offset, mut last_model, mut last_total, prev_inode) = match prev {
-            Some(ref cur) if cur.offset <= file_size => (
-                cur.offset,
-                cur.last_model.clone(),
-                cur.last_total_tokens,
-                cur.inode,
-            ),
-            _ => (0, String::new(), -1, 0),
-        };
-
-        let Ok(mut handle) = File::open(path) else {
-            return (Vec::new(), false);
+            Some(ref cur)
+                if cur.offset <= file_size
+                    && (cur.inode == 0 || cur_inode == 0 || cur.inode == cur_inode) =>
+            {
+                (
+                    cur.offset,
+                    cur.last_model.clone(),
+                    cur.last_total_tokens,
+                    if cur_inode != 0 { cur_inode } else { cur.inode },
+                )
+            }
+            _ => (0, String::new(), -1, cur_inode),
         };
         if handle.seek(SeekFrom::Start(start_offset)).is_err() {
             return (Vec::new(), false);
