@@ -92,6 +92,13 @@ pub fn render_history_tab(
     let metric_dd_x = origin_x + 116.0 + rw + 6.0;
     let metric_dd_w = (origin_x + content_w - metric_dd_x).max(0.0);
     let metric_dd_y = y;
+    let empty_h = crate::state_m3::HistoryViewData::default();
+    let raw_history = state.m3.as_ref().map(|m| &m.history).unwrap_or(&empty_h);
+    let acc_opts_len =
+        crate::main_window::history_filters::history_account_options(state, raw_history, ht.mode)
+            .len();
+    let scoped_h = crate::main_window::history_filters::scope_history(raw_history, ht);
+    let history = &*scoped_h;
     if ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
         draw_fluent_select(
             pm,
@@ -110,13 +117,14 @@ pub fn render_history_tab(
         );
     } else if ht.mode == HistoryMode::Plans {
         let rx = origin_x + content_w - 56.0;
-        if state.accounts.len() > 1 && rx - metric_dd_x >= 118.0 {
+        if acc_opts_len > 1 && rx - metric_dd_x >= 118.0 {
             let aw = (rx - metric_dd_x - 6.0).clamp(112.0, 180.0);
             crate::main_window::history_table::draw_history_account_select(
                 pm,
                 texts,
                 hits,
                 state,
+                history,
                 ht,
                 metric_dd_x,
                 y,
@@ -196,12 +204,13 @@ pub fn render_history_tab(
             HitAction::RefreshNow,
             palette,
         );
-        if state.accounts.len() > 1 && content_w >= 310.0 {
+        if acc_opts_len > 1 && content_w >= 310.0 {
             crate::main_window::history_table::draw_history_account_select(
                 pm,
                 texts,
                 hits,
                 state,
+                history,
                 ht,
                 origin_x + 152.0,
                 y,
@@ -214,7 +223,7 @@ pub fn render_history_tab(
         y += 28.0;
     }
 
-    let Some(history) = state.m3.as_ref().map(|m| &m.history) else {
+    if state.m3.is_none() {
         draw_card(
             pm,
             origin_x * scale,
@@ -237,7 +246,7 @@ pub fn render_history_tab(
             palette.muted,
         );
         return 120.0;
-    };
+    }
 
     if ht.mode == HistoryMode::Plans {
         let filtered_plan = filter_plan_samples(history, ht.range);
@@ -559,7 +568,7 @@ pub fn render_history_tab(
         );
     }
 
-    if ht.account_dropdown_open && state.accounts.len() > 1 {
+    if ht.account_dropdown_open && acc_opts_len > 1 {
         let (ax, ay, aw) = match ht.mode {
             HistoryMode::Plans => (
                 metric_dd_x,
@@ -569,32 +578,8 @@ pub fn render_history_tab(
             HistoryMode::Metered => (origin_x + 152.0, metric_dd_y + 58.0, 156.0),
         };
         crate::main_window::history_table::draw_history_account_popup(
-            pm, texts, hits, state, ht, ax, ay, aw, scale, palette,
+            pm, texts, hits, state, history, ht, ax, ay, aw, scale, palette,
         );
     }
     (y + scroll_y) - start_y
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::fixture_m3_view_state;
-
-    #[test]
-    fn history_keeps_independent_reset_cycles_and_exports_safe_csv_json() {
-        let state = fixture_m3_view_state(true);
-        let cycles = state
-            .m3
-            .as_ref()
-            .map(|m| m.history.cycles.len())
-            .unwrap_or(0);
-        assert!(cycles >= 2, "reset cycles must stay split independently");
-        let mut ht = HistoryTabState::default();
-        let plan_csv = ht.export_csv(&state);
-        assert!(plan_csv.starts_with('\u{FEFF}'));
-        ht.mode = HistoryMode::Metered;
-        let met_json = ht.export_json(&state);
-        assert!(met_json.contains("\"official\""));
-        assert!(met_json.contains("\"estimated\""));
-    }
 }

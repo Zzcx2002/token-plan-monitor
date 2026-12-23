@@ -6,6 +6,7 @@ pub mod actions;
 mod body_clip;
 mod chrome;
 pub mod controls;
+mod history_filters;
 mod history_metered;
 mod history_table;
 mod overview_agents;

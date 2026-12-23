@@ -1,0 +1,205 @@
+#![forbid(unsafe_code)]
+
+//! End-to-end History multi-account scoping helpers (`P2-7`), kept out of `tab_history.rs`
+//! so `tab_history.rs` stays strictly `<= 600 LOC`.
+
+use std::borrow::Cow;
+
+use crate::main_window::history_table::HistoryTabState;
+use crate::state::ViewState;
+use crate::state_m3::{HistoryCycle, HistoryMode, HistoryViewData};
+
+/// Return available `(account_id, display_label)` options for the active History mode.
+pub(super) fn history_account_options(
+    state: &ViewState,
+    history: &HistoryViewData,
+    mode: HistoryMode,
+) -> Vec<(String, String)> {
+    match mode {
+        HistoryMode::Plans => state
+            .accounts
+            .iter()
+            .map(|a| (a.id.clone(), a.name.clone()))
+            .collect(),
+        HistoryMode::Metered => history.metered_account_options.clone(),
+    }
+}
+
+/// Return the active account filter for `ht.mode`.
+pub(super) fn active_account_filter(ht: &HistoryTabState) -> Option<&str> {
+    match ht.mode {
+        HistoryMode::Plans => ht.account_filter.as_deref(),
+        HistoryMode::Metered => ht.metered_account_filter.as_deref(),
+    }
+}
+
+/// Scope `HistoryViewData` to the selected account when `account_filter` is `Some`,
+/// or borrow the full history unchanged when `"全部账号"` (`None`) is selected.
+pub(super) fn scope_history<'a>(
+    h: &'a HistoryViewData,
+    ht: &HistoryTabState,
+) -> Cow<'a, HistoryViewData> {
+    match ht.mode {
+        HistoryMode::Plans => {
+            let Some(acc_id) = ht.account_filter.as_deref() else {
+                return Cow::Borrowed(h);
+            };
+            let mut cycles: Vec<HistoryCycle> = h
+                .cycles
+                .iter()
+                .filter(|c| c.account_id.as_deref() == Some(acc_id))
+                .cloned()
+                .collect();
+            let total: usize = cycles.iter().map(|c| c.samples.len()).sum();
+            let denom = total.max(2) - 1;
+            let mut idx = 0usize;
+            let mut reset_marks_x = Vec::new();
+            for (ci, c) in cycles.iter_mut().enumerate() {
+                if ci > 0 {
+                    reset_marks_x.push(idx as f64 / denom as f64);
+                }
+                for s in &mut c.samples {
+                    s.x_norm = idx as f64 / denom as f64;
+                    idx += 1;
+                }
+            }
+            Cow::Owned(HistoryViewData {
+                cycles,
+                reset_marks_x,
+                threshold_pct: h.threshold_pct,
+                metered_points: h.metered_points.clone(),
+                metered_points_by_account: h.metered_points_by_account.clone(),
+                metered_account_options: h.metered_account_options.clone(),
+                daily_budget: h.daily_budget,
+                currency_symbol: h.currency_symbol.clone(),
+                unit_label: h.unit_label.clone(),
+            })
+        }
+        HistoryMode::Metered => {
+            let Some(acc_id) = ht.metered_account_filter.as_deref() else {
+                return Cow::Borrowed(h);
+            };
+            let metered_points = h
+                .metered_points_by_account
+                .get(acc_id)
+                .cloned()
+                .unwrap_or_default();
+            Cow::Owned(HistoryViewData {
+                cycles: h.cycles.clone(),
+                reset_marks_x: h.reset_marks_x.clone(),
+                threshold_pct: h.threshold_pct,
+                metered_points,
+                metered_points_by_account: h.metered_points_by_account.clone(),
+                metered_account_options: h.metered_account_options.clone(),
+                daily_budget: h.daily_budget,
+                currency_symbol: h.currency_symbol.clone(),
+                unit_label: h.unit_label.clone(),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state_m3::{HistorySample, MeteredHistoryPoint, TokenDims};
+    use rust_decimal::Decimal;
+
+    fn sample(ts: &str, rem: f64) -> HistorySample {
+        HistorySample {
+            timestamp_label: ts.to_string(),
+            x_norm: 0.5,
+            remaining_pct: rem,
+            used_pct: 100.0 - rem,
+            absolute_label: None,
+        }
+    }
+
+    fn metered_pt(bucket: &str, cost: i64) -> MeteredHistoryPoint {
+        MeteredHistoryPoint {
+            bucket: bucket.to_string(),
+            is_official: false,
+            cost: cost as f64,
+            cost_dec: Decimal::from(cost),
+            dims: TokenDims {
+                input: 100,
+                ..TokenDims::default()
+            },
+            cache_rate_pct: 0.0,
+        }
+    }
+
+    #[test]
+    fn scope_history_filters_plan_and_metered_accounts_and_restores_all() {
+        let mut by_acc = std::collections::BTreeMap::new();
+        by_acc.insert("m_a".to_string(), vec![metered_pt("2026-12-20", 12)]);
+        by_acc.insert("m_b".to_string(), vec![metered_pt("2026-12-20", 34)]);
+        let h = HistoryViewData {
+            cycles: vec![
+                HistoryCycle {
+                    account_id: Some("p_a".to_string()),
+                    samples: vec![sample("10:00", 80.0), sample("11:00", 60.0)],
+                },
+                HistoryCycle {
+                    account_id: Some("p_b".to_string()),
+                    samples: vec![sample("12:00", 40.0)],
+                },
+            ],
+            metered_points: vec![metered_pt("2026-12-20", 46)],
+            metered_points_by_account: by_acc,
+            metered_account_options: vec![
+                ("m_a".to_string(), "DeepSeek".to_string()),
+                ("m_b".to_string(), "Bailian".to_string()),
+            ],
+            ..HistoryViewData::default()
+        };
+
+        let mut ht = HistoryTabState::default();
+        assert_eq!(scope_history(&h, &ht).cycles.len(), 2);
+
+        ht.account_filter = Some("p_a".to_string());
+        let pa = scope_history(&h, &ht);
+        assert_eq!(pa.cycles.len(), 1);
+        assert_eq!(pa.cycles[0].account_id.as_deref(), Some("p_a"));
+        assert_eq!(pa.cycles[0].samples[0].x_norm, 0.0);
+        assert_eq!(pa.cycles[0].samples[1].x_norm, 1.0);
+
+        ht.account_filter = None;
+        assert_eq!(scope_history(&h, &ht).cycles.len(), 2);
+
+        ht.mode = HistoryMode::Metered;
+        assert_eq!(
+            scope_history(&h, &ht).metered_points[0].cost_dec,
+            Decimal::from(46)
+        );
+
+        ht.metered_account_filter = Some("m_b".to_string());
+        let mb = scope_history(&h, &ht);
+        assert_eq!(mb.metered_points.len(), 1);
+        assert_eq!(mb.metered_points[0].cost_dec, Decimal::from(34));
+
+        ht.metered_account_filter = None;
+        assert_eq!(
+            scope_history(&h, &ht).metered_points[0].cost_dec,
+            Decimal::from(46)
+        );
+    }
+
+    #[test]
+    fn history_keeps_independent_reset_cycles_and_exports_safe_csv_json() {
+        let state = crate::state::fixture_m3_view_state(true);
+        let cycles = state
+            .m3
+            .as_ref()
+            .map(|m| m.history.cycles.len())
+            .unwrap_or(0);
+        assert!(cycles >= 2, "reset cycles must stay split independently");
+        let mut ht = HistoryTabState::default();
+        let plan_csv = ht.export_csv(&state);
+        assert!(plan_csv.starts_with('\u{FEFF}'));
+        ht.mode = HistoryMode::Metered;
+        let met_json = ht.export_json(&state);
+        assert!(met_json.contains("\"official\""));
+        assert!(met_json.contains("\"estimated\""));
+    }
+}

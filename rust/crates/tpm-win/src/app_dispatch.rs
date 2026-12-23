@@ -343,6 +343,10 @@ pub(crate) fn handle_main_window_action(
             collector.trigger_refresh();
             false
         }
+        MainWindowAction::HistoryAccountChanged(account_id) => {
+            collector.set_history_account_filter(account_id);
+            false
+        }
         MainWindowAction::PrefsSaved {
             default_show_card,
             retention_days,

@@ -208,3 +208,57 @@ pub(crate) fn provider_brand(provider: &str) -> &'static str {
         "openai"
     }
 }
+
+pub(crate) fn build_plan_cycles(
+    mut all_samples: Vec<(String, f64, String, String, String)>,
+    threshold_pct: f64,
+) -> crate::state_m3::HistoryViewData {
+    use crate::state_m3::{HistoryCycle, HistorySample, HistoryViewData};
+    if all_samples.is_empty() {
+        return HistoryViewData::default();
+    }
+    all_samples.sort_by(|a, b| a.4.cmp(&b.4).then_with(|| a.0.cmp(&b.0)));
+    if all_samples.len() > 128 {
+        all_samples.drain(0..(all_samples.len() - 128));
+    }
+    let n = all_samples.len().max(2) - 1;
+    let (mut cycles, mut cur, mut reset_marks_x) = (Vec::new(), Vec::new(), Vec::new());
+    let mut prev: Option<(String, f64, String)> = None;
+    for (i, (_, used, ts, rst, acc_id)) in all_samples.into_iter().enumerate() {
+        let x_norm = i as f64 / n as f64;
+        if let Some((pa, pu, pr)) = prev.as_ref() {
+            let split = *pa != acc_id
+                || (!pr.is_empty() && !rst.is_empty() && *pr != rst && (*pu - used) >= 5.0)
+                || ((*pu - used) >= 20.0);
+            if split && !cur.is_empty() {
+                cycles.push(HistoryCycle {
+                    account_id: Some(pa.clone()),
+                    samples: std::mem::take(&mut cur),
+                });
+                if *pa == acc_id {
+                    reset_marks_x.push(x_norm);
+                }
+            }
+        }
+        cur.push(HistorySample {
+            timestamp_label: ts,
+            x_norm,
+            remaining_pct: (100.0 - used).clamp(0.0, 100.0),
+            used_pct: used.clamp(0.0, 100.0),
+            absolute_label: None,
+        });
+        prev = Some((acc_id, used, rst));
+    }
+    if let (Some((last_acc, _, _)), false) = (prev, cur.is_empty()) {
+        cycles.push(HistoryCycle {
+            account_id: Some(last_acc),
+            samples: cur,
+        });
+    }
+    HistoryViewData {
+        cycles,
+        reset_marks_x,
+        threshold_pct,
+        ..HistoryViewData::default()
+    }
+}

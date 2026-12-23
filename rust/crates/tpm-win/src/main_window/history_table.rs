@@ -24,6 +24,7 @@ pub struct HistoryTabState {
     pub metric: MeteredMetric,
     pub metric_dropdown_open: bool,
     pub account_filter: Option<String>,
+    pub metered_account_filter: Option<String>,
     pub account_dropdown_open: bool,
     pub table_open: bool,
     pub sort_col: usize,
@@ -43,6 +44,7 @@ impl Default for HistoryTabState {
             metric: MeteredMetric::Cost,
             metric_dropdown_open: false,
             account_filter: None,
+            metered_account_filter: None,
             account_dropdown_open: false,
             table_open: true,
             sort_col: 0,
@@ -71,6 +73,7 @@ pub(super) fn draw_history_account_select(
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
     state: &ViewState,
+    history: &HistoryViewData,
     ht: &HistoryTabState,
     x: f32,
     y: f32,
@@ -79,11 +82,12 @@ pub(super) fn draw_history_account_select(
     scale: f32,
     palette: &SemanticPalette,
 ) {
-    let lbl = ht
-        .account_filter
-        .as_deref()
-        .and_then(|id| state.accounts.iter().find(|a| a.id == id))
-        .map(|a| a.name.as_str())
+    let opts =
+        crate::main_window::history_filters::history_account_options(state, history, ht.mode);
+    let active = crate::main_window::history_filters::active_account_filter(ht);
+    let lbl = active
+        .and_then(|id| opts.iter().find(|(oid, _)| oid == id))
+        .map(|(_, name)| name.as_str())
         .unwrap_or("全部账号");
     crate::main_window::controls::draw_fluent_select(
         pm,
@@ -108,6 +112,7 @@ pub(super) fn draw_history_account_popup(
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
     state: &ViewState,
+    history: &HistoryViewData,
     ht: &HistoryTabState,
     x: f32,
     y: f32,
@@ -115,16 +120,19 @@ pub(super) fn draw_history_account_popup(
     scale: f32,
     palette: &SemanticPalette,
 ) {
+    let all_opts =
+        crate::main_window::history_filters::history_account_options(state, history, ht.mode);
+    let active = crate::main_window::history_filters::active_account_filter(ht);
     let mut opts = vec![(
         "全部账号".to_string(),
-        ht.account_filter.is_none(),
+        active.is_none(),
         HitAction::SelectHistoryAccount(None),
     )];
-    for acc in &state.accounts {
+    for (oid, name) in all_opts {
         opts.push((
-            fit_dp(&acc.name, (w - 24.0).max(60.0), 11.0),
-            ht.account_filter.as_deref() == Some(acc.id.as_str()),
-            HitAction::SelectHistoryAccount(Some(acc.id.clone())),
+            fit_dp(&name, (w - 24.0).max(60.0), 11.0),
+            active == Some(oid.as_str()),
+            HitAction::SelectHistoryAccount(Some(oid)),
         ));
     }
     crate::main_window::controls::draw_fluent_select_popup(
@@ -561,7 +569,10 @@ pub(super) fn filter_plan_cycles(
                 })
                 .cloned()
                 .collect();
-            (!samples.is_empty()).then_some(crate::state_m3::HistoryCycle { samples })
+            (!samples.is_empty()).then_some(crate::state_m3::HistoryCycle {
+                account_id: c.account_id.clone(),
+                samples,
+            })
         })
         .collect()
 }

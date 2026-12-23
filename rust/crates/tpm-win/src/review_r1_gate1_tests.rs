@@ -80,6 +80,7 @@ fn classify_main_window_action(act: &MainWindowAction) -> &'static str {
         MainWindowAction::ToggleCardStyle => "toggle_card_style",
         MainWindowAction::ToggleTopmost => "toggle_topmost",
         MainWindowAction::RefreshNow => "refresh",
+        MainWindowAction::HistoryAccountChanged(_) => "hist_acc_changed",
         MainWindowAction::PrefsSaved { .. } => "prefs_saved",
         MainWindowAction::HookupMenu => "hookup_menu",
         MainWindowAction::FetchModelsAsync { .. } => "fetch_models",

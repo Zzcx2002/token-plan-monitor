@@ -43,7 +43,7 @@ use self::collector_perf::{
 };
 use crate::alerts::{AlertEvaluator, AlertNotification, AlertPolicy};
 use crate::collector_agents::{build_candidate_exes, collect_agent_views_cached};
-use crate::collector_live::{load_plan_history_filtered, poll_plan_account_with_spi_rows};
+use crate::collector_live::{load_plan_history_for_account, poll_plan_account_with_spi_rows};
 use crate::collector_metered::{
     fetch_metered_balances, load_metered_aggregates_cached, MeteredAggCache,
 };
@@ -54,9 +54,10 @@ use crate::state_load::load_live_view_state;
 use crate::state_m3::M3ViewData;
 use crate::win32_sys::tray_sys::post_wake_key;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum CollectorCmd {
     RefreshNow,
+    SetHistoryAccountFilter(Option<String>),
     Stop,
 }
 
@@ -131,6 +132,12 @@ impl BackgroundCollector {
         let _ = self.tx.send(CollectorCmd::RefreshNow);
     }
 
+    pub fn set_history_account_filter(&self, account_id: Option<String>) {
+        let _ = self
+            .tx
+            .send(CollectorCmd::SetHistoryAccountFilter(account_id));
+    }
+
     pub fn stop_and_join(&mut self) {
         let _ = self.tx.send(CollectorCmd::Stop);
         if let Some(handle) = self.worker.take() {
@@ -156,6 +163,8 @@ pub(crate) struct CycleState {
     cached_plan_sig: Vec<(String, String, String)>,
     cached_plan_accounts: Option<Vec<PlanAccountView>>,
     cached_plan_updated_label: Option<String>,
+    selected_history_account: Option<String>,
+    cached_account_hashes: std::collections::HashMap<String, String>,
 }
 
 impl CycleState {
@@ -171,6 +180,8 @@ impl CycleState {
             cached_plan_sig: Vec::new(),
             cached_plan_accounts: None,
             cached_plan_updated_label: None,
+            selected_history_account: None,
+            cached_account_hashes: std::collections::HashMap::new(),
         }
     }
 }
@@ -224,6 +235,24 @@ fn collector_loop(
     loop {
         match rx.recv_timeout(cycle_state.poll_interval) {
             Ok(CollectorCmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(CollectorCmd::SetHistoryAccountFilter(acc_id)) => {
+                cycle_state.selected_history_account = acc_id;
+                run_one_cycle(
+                    &data_dir,
+                    wake_hwnd_key,
+                    &mailbox,
+                    &alerts,
+                    &mut evaluator,
+                    &mut spi,
+                    &mut watcher,
+                    &mut proxy_handle,
+                    &mut last_proxy_error,
+                    &mut cycle_state,
+                    system_is_dark,
+                    false,
+                    false,
+                );
+            }
             Ok(CollectorCmd::RefreshNow) => {
                 run_one_cycle(
                     &data_dir,
@@ -473,8 +502,9 @@ pub(crate) fn run_one_cycle(
     // 5. Real metered aggregate read-only stats + history + budget alerts.
     let retention_days = crate::collector_retention::load_retention_days(data_dir);
     let _ = crate::collector_retention::prune_history_by_retention(data_dir, retention_days, now);
-    let mut account_hashes = std::collections::HashMap::new();
+    let mut account_hashes = cycle_state.cached_account_hashes.clone();
     if allow_live_credentials {
+        account_hashes.clear();
         let vault = CredentialVault::new(WinVaultKeyring::production());
         for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
             let creds = vault
@@ -494,10 +524,16 @@ pub(crate) fn run_one_cycle(
                 account_hashes.insert(acc.account_id.clone(), h);
             }
         }
+        cycle_state.cached_account_hashes = account_hashes.clone();
     }
     let mut m3 = M3ViewData {
         agent_groups,
-        history: load_plan_history_filtered(data_dir, &cfg, &account_hashes),
+        history: load_plan_history_for_account(
+            data_dir,
+            &cfg,
+            &account_hashes,
+            cycle_state.selected_history_account.as_deref(),
+        ),
         ..M3ViewData::default()
     };
     let mut metered_alerts = Vec::new();
@@ -518,6 +554,8 @@ pub(crate) fn run_one_cycle(
         m3.metered_models = agg.models;
         m3.token_stats = agg.token_stats;
         m3.history.metered_points = agg.metered_points;
+        m3.history.metered_points_by_account = agg.metered_points_by_account;
+        m3.history.metered_account_options = agg.metered_account_options;
         m3.history.currency_symbol = base.metered.currency_symbol.clone();
         if metered_prefs.alert_enabled {
             metered_alerts = evaluator.evaluate_metered(&agg.budget_inputs, now);

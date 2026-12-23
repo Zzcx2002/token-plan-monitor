@@ -465,9 +465,37 @@ fn history_append_throttles_unchanged_repairs_torn_tail_and_filters_by_account(
         .flat_map(|c| c.samples.iter().map(|s| s.used_pct))
         .collect();
     assert_eq!(samples, vec![20.0, 25.0, 25.0]);
+    assert_eq!(hist.cycles[0].account_id.as_deref(), Some("volc_a"));
+
+    // Specific account filter returns only that account; None restores all accounts.
+    let mut acc_b = acc_a_copy(&cfg.settings.accounts[0]);
+    acc_b.account_id = "volc_b".to_string();
+    acc_b.enabled = true;
+    cfg.settings.accounts = vec![acc_a_copy(&cfg.settings.accounts[0]), acc_b];
+    hashes.insert("volc_b".to_string(), hash_b.to_string());
+    let all_h = crate::collector_live::load_plan_history_for_account(&dir, &cfg, &hashes, None);
+    let acc_ids: Vec<&str> = all_h
+        .cycles
+        .iter()
+        .filter_map(|c| c.account_id.as_deref())
+        .collect();
+    assert!(acc_ids.contains(&"volc_a") && acc_ids.contains(&"volc_b"));
+    let only_b =
+        crate::collector_live::load_plan_history_for_account(&dir, &cfg, &hashes, Some("volc_b"));
+    assert!(!only_b.cycles.is_empty());
+    assert!(only_b
+        .cycles
+        .iter()
+        .all(|c| c.account_id.as_deref() == Some("volc_b")));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+fn acc_a_copy(
+    a: &tpm_core::schema::config::PlanAccountConfig,
+) -> tpm_core::schema::config::PlanAccountConfig {
+    a.clone()
 }
 
 #[test]

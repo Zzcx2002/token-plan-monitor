@@ -169,6 +169,7 @@ pub enum MainWindowAction {
     ToggleCardStyle,
     ToggleTopmost,
     RefreshNow,
+    HistoryAccountChanged(Option<String>),
     PrefsSaved {
         default_show_card: bool,
         retention_days: u32,
@@ -387,10 +388,15 @@ pub(super) fn apply_hit_action(
             MainWindowAction::None
         }
         HitAction::SelectHistoryAccount(acc) => {
-            mw.history.account_filter = acc;
             mw.history.account_dropdown_open = false;
             mw.history.table_scroll_row = 0;
-            MainWindowAction::None
+            if mw.history.mode == crate::state_m3::HistoryMode::Plans {
+                mw.history.account_filter = acc.clone();
+                MainWindowAction::HistoryAccountChanged(acc)
+            } else {
+                mw.history.metered_account_filter = acc;
+                MainWindowAction::None
+            }
         }
         HitAction::ToggleHistoryTable => {
             mw.history.table_open = !mw.history.table_open;

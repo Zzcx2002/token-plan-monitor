@@ -267,6 +267,49 @@ impl Default for GroupDayAgg {
     }
 }
 
+pub(crate) type DayBucketMap = (BTreeMap<String, Decimal>, crate::state_m3::TokenDims);
+
+pub(crate) fn build_metered_history_points(
+    by_day: &BTreeMap<DayKey, DayBucketMap>,
+    fx: &FxConversionConfig,
+) -> Vec<crate::state_m3::MeteredHistoryPoint> {
+    by_day
+        .iter()
+        .map(|(&(y, m, d), (cost_map, dims))| {
+            let cost_dec = convert_currency_map(cost_map, fx);
+            crate::state_m3::MeteredHistoryPoint {
+                bucket: format!("{y:04}-{m:02}-{d:02}"),
+                is_official: false,
+                cost: cost_dec.to_string().parse::<f64>().unwrap_or(0.0),
+                cost_dec,
+                dims: *dims,
+                cache_rate_pct: dims.cache_hit_rate(),
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn build_metered_points_by_account(
+    by_acc_day: &BTreeMap<(String, DayKey), DayBucketMap>,
+    fx: &FxConversionConfig,
+) -> BTreeMap<String, Vec<crate::state_m3::MeteredHistoryPoint>> {
+    let mut out: BTreeMap<String, Vec<crate::state_m3::MeteredHistoryPoint>> = BTreeMap::new();
+    for ((acc_id, (y, m, d)), (cost_map, dims)) in by_acc_day {
+        let cost_dec = convert_currency_map(cost_map, fx);
+        out.entry(acc_id.clone())
+            .or_default()
+            .push(crate::state_m3::MeteredHistoryPoint {
+                bucket: format!("{y:04}-{m:02}-{d:02}"),
+                is_official: false,
+                cost: cost_dec.to_string().parse::<f64>().unwrap_or(0.0),
+                cost_dec,
+                dims: *dims,
+                cache_rate_pct: dims.cache_hit_rate(),
+            });
+    }
+    out
+}
+
 /// Build per-window `[Today, 7d, 30d, 90d]` `TokenModelRow` aggregates from daily rollups.
 pub(crate) fn build_windowed_token_models(
     by_group_day: &BTreeMap<(DayKey, GroupKey), GroupDayAgg>,
