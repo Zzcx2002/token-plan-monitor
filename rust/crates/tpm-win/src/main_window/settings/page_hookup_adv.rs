@@ -24,6 +24,35 @@ use crate::win32_sys::edit_host::EditFieldSpec;
 pub const HOOKUP_REGION_OVERRIDES: [(&str, &str); 4] =
     [("", "默认"), ("cn", "CN"), ("sgp", "SGP"), ("ams", "AMS")];
 
+/// Regional override options restricted to providers with real regional endpoints (`M-2`).
+pub fn region_overrides_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        "xiaomi_mimo" => &HOOKUP_REGION_OVERRIDES,
+        _ => &[],
+    }
+}
+
+/// Resolve effective Base URL for `(provider, region_override)`, restoring default when `""` (`M-2`).
+pub fn effective_hookup_base_url(provider: &str, region_override: &str, fallback: &str) -> String {
+    if provider == "xiaomi_mimo" {
+        return match region_override {
+            "sgp" => "https://token-plan-sgp.xiaomimimo.com/anthropic".to_string(),
+            "ams" => "https://token-plan-ams.xiaomimimo.com/anthropic".to_string(),
+            "cn" | "" => {
+                crate::main_window::settings::default_endpoint_for_provider(provider).to_string()
+            }
+            _ => fallback.to_string(),
+        };
+    }
+    if region_override.is_empty() {
+        let def = crate::main_window::settings::default_endpoint_for_provider(provider);
+        if !def.is_empty() {
+            return def.to_string();
+        }
+    }
+    fallback.to_string()
+}
+
 /// Render 4-CLI `SegmentedBar` with `16px` brand icons on each segment (`M-17`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_cli_segmented_bar_with_icons(
@@ -71,7 +100,7 @@ pub(super) fn draw_cli_segmented_bar_with_icons(
                 hex_color(palette.seg_thumb_border, 255),
             );
         }
-        let icon_sz = 14.0_f32;
+        let icon_sz = 16.0_f32;
         let lbl_fit = fit_dp(label, (seg_w - icon_sz - 12.0).max(20.0), 11.5);
         let tw = crate::main_window::controls::estimate_text_width_dp(&lbl_fit, 11.5);
         let content_tot = if icons.is_some() {
@@ -312,42 +341,45 @@ pub(super) fn render_hookup_advanced_section(
         y += 34.0;
     }
 
-    // Region override (e.g. MiMo cn/sgp/ams or provider default)
-    push_text(
-        texts,
-        "区域覆写",
-        gx,
-        y + 4.0,
-        68.0,
-        16.0,
-        TextRole::Body,
-        11.5,
-        palette.muted,
-    );
-    let r_items: Vec<(&str, HitAction)> = HOOKUP_REGION_OVERRIDES
-        .iter()
-        .map(|(v, l)| (*l, HitAction::SettingsSelectHookupRegion((*v).to_string())))
-        .collect();
-    let r_idx = HOOKUP_REGION_OVERRIDES
-        .iter()
-        .position(|(v, _)| *v == st.hookup_region_override)
-        .unwrap_or(0);
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        gx + 70.0,
-        y,
-        (gw - 70.0).max(160.0),
-        26.0,
-        6.0,
-        scale,
-        &r_items,
-        r_idx,
-        None,
-        palette,
-    );
-    y += 34.0;
+    // Region override restricted to providers with real regional endpoints (`M-2`).
+    let reg_opts = region_overrides_for_provider(&st.hookup_provider);
+    if !reg_opts.is_empty() {
+        push_text(
+            texts,
+            "区域覆写",
+            gx,
+            y + 4.0,
+            68.0,
+            16.0,
+            TextRole::Body,
+            11.5,
+            palette.muted,
+        );
+        let r_items: Vec<(&str, HitAction)> = reg_opts
+            .iter()
+            .map(|(v, l)| (*l, HitAction::SettingsSelectHookupRegion((*v).to_string())))
+            .collect();
+        let r_idx = reg_opts
+            .iter()
+            .position(|(v, _)| *v == st.hookup_region_override)
+            .unwrap_or(0);
+        draw_segmented_bar(
+            pm,
+            texts,
+            hits,
+            gx + 70.0,
+            y,
+            (gw - 70.0).max(160.0),
+            26.0,
+            6.0,
+            scale,
+            &r_items,
+            r_idx,
+            None,
+            palette,
+        );
+        y += 34.0;
+    }
 
     if st.hookup_cli == "claude" {
         let half = (gw - 12.0) * 0.5;

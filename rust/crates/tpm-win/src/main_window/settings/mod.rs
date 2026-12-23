@@ -17,10 +17,10 @@ pub mod page_account;
 pub mod page_agents;
 mod page_agents_widgets;
 pub mod page_hookup;
-mod page_hookup_adv;
+pub(crate) mod page_hookup_adv;
 mod page_hookup_models;
 pub mod page_metered;
-mod page_metered_adv;
+pub(crate) mod page_metered_adv;
 pub mod page_metered_crud;
 pub mod page_prefs;
 pub mod security;
@@ -63,7 +63,6 @@ pub const EDIT_MET_BASE_URL: u16 = 2006;
 pub const EDIT_MET_KEY: u16 = 2007;
 pub const EDIT_MET_BALANCE_ALERT: u16 = 2008;
 pub const EDIT_MET_FX_USD: u16 = 2009;
-pub const EDIT_MET_HTTPS_PROXY: u16 = 2010;
 pub const EDIT_PREFS_RETENTION: u16 = 3001;
 pub const EDIT_PREFS_REFRESH_MINUTES: u16 = 3002;
 pub const EDIT_AGENT_COOLDOWN: u16 = 4001;
@@ -117,7 +116,7 @@ pub struct SettingsState {
     pub met_proxy_enabled: bool,
     pub met_proxy_port: String,
     pub met_include_usage: bool,
-    pub met_https_proxy: String,
+    pub met_proxy_respect_env_proxy: bool,
     pub met_allow_unauth_passthrough: bool,
     pub met_log_sources: [bool; 7],
     pub met_orca_enabled: bool,
@@ -208,7 +207,7 @@ impl Default for SettingsState {
             met_proxy_enabled: false,
             met_proxy_port: tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string(),
             met_include_usage: true,
-            met_https_proxy: String::new(),
+            met_proxy_respect_env_proxy: false,
             met_allow_unauth_passthrough: false,
             met_log_sources: [true; 7],
             met_orca_enabled: true,
@@ -379,7 +378,6 @@ impl SettingsState {
             EDIT_MET_KEY => self.met_edit_key = value,
             EDIT_MET_BALANCE_ALERT => self.met_balance_alert_threshold = value,
             EDIT_MET_FX_USD => self.met_fx_usd = value,
-            EDIT_MET_HTTPS_PROXY => self.met_https_proxy = value,
             EDIT_PREFS_RETENTION => self.prefs_retention_days = value,
             EDIT_PREFS_REFRESH_MINUTES => self.prefs_refresh_minutes = value,
             EDIT_AGENT_COOLDOWN => self.agent_cooldown_secs = value,
@@ -477,7 +475,7 @@ impl SettingsState {
                 }
             }
         }
-        true
+        crate::main_window::settings::page_metered_adv::validate_metered_adv(self)
     }
 
     /// Validate preferences retention days (`7..=365`) and metered refresh minutes (`5..=1440`).

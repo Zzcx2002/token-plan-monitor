@@ -180,10 +180,13 @@ impl IslandSurface {
     }
 
     /// Observe live total tokens for the `2.4s` `+Δ` pulse (instant update if reduced motion).
-    pub fn note_tokens(&mut self, total: u64, now_ms: u64, state: &ViewState) {
+    /// Returns `true` when `delta_tokens` changed (so caller renders even under `reduce_motion`).
+    pub fn note_tokens(&mut self, total: u64, now_ms: u64, state: &ViewState) -> bool {
+        let mut changed = false;
         if let Some(prev) = self.last_total_tokens {
             if total > prev {
                 self.delta_tokens = total - prev;
+                changed = true;
                 if self.reduce_motion {
                     self.delta_pulse_until_ms = None;
                 } else {
@@ -193,6 +196,12 @@ impl IslandSurface {
         }
         self.last_total_tokens = Some(total);
         self.sync_pulse_timer(state);
+        changed
+    }
+
+    pub fn restore_ui_state(&mut self, pinned: bool, expanded: bool) {
+        self.pinned = pinned;
+        self.expanded = pinned || expanded;
     }
 
     #[cfg(test)]
@@ -467,10 +476,11 @@ impl IslandSurface {
         let visible_rows = visible_rows_with_groups(&state.agents, &self.collapsed_groups);
         let max_rows = island_max_rows(work_h_dp);
         let shown = visible_rows.len().min(max_rows);
-        let models_h = if state
-            .m3
-            .as_ref()
-            .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
+        let models_h = if self.delta_tokens > 0
+            || state
+                .m3
+                .as_ref()
+                .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
         {
             16.0
         } else {

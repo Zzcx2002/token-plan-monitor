@@ -97,6 +97,7 @@ pub const DEFAULT_UPSTREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(30
 pub struct ProxyOptions {
     pub proxy_token: Option<String>,
     pub inject_stream_usage: bool,
+    pub respect_env_proxy: bool,
     pub max_concurrent_requests: usize,
     pub header_read_timeout: Duration,
     pub body_read_timeout: Duration,
@@ -116,6 +117,7 @@ impl Default for ProxyOptions {
         Self {
             proxy_token: None,
             inject_stream_usage: true,
+            respect_env_proxy: true,
             max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
             header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
             body_read_timeout: DEFAULT_BODY_READ_TIMEOUT,
@@ -143,6 +145,7 @@ pub(crate) struct ProxySharedState {
     pub(crate) routes: RwLock<HashMap<String, ProxyAccountRoute>>,
     pub(crate) proxy_token: RwLock<Option<String>>,
     pub(crate) inject_stream_usage: AtomicBool,
+    pub(crate) respect_env_proxy: AtomicBool,
     pub(crate) pricing_overrides: RwLock<Vec<PriceRule>>,
     pub(crate) diag: Arc<ProxyDiagnostics>,
     pub(crate) request_sem: Arc<Semaphore>,
@@ -210,6 +213,7 @@ impl MeteredLocalProxy {
             routes: RwLock::new(HashMap::new()),
             proxy_token: RwLock::new(normalize_opt_token(options.proxy_token)),
             inject_stream_usage: AtomicBool::new(options.inject_stream_usage),
+            respect_env_proxy: AtomicBool::new(options.respect_env_proxy),
             pricing_overrides: RwLock::new(options.pricing_overrides),
             diag,
             request_sem: Arc::new(Semaphore::new(options.max_concurrent_requests.max(1))),
@@ -260,6 +264,12 @@ impl MeteredLocalProxy {
     pub fn set_inject_stream_usage(&self, enabled: bool) {
         self.state
             .inject_stream_usage
+            .store(enabled, Ordering::Release);
+    }
+
+    pub fn set_respect_env_proxy(&self, enabled: bool) {
+        self.state
+            .respect_env_proxy
             .store(enabled, Ordering::Release);
     }
 

@@ -271,6 +271,9 @@ where
         .then(|| st.met_monthly_budget.trim().to_string());
     entry.spike_10m_threshold =
         (!st.met_spike_10m.trim().is_empty()).then(|| st.met_spike_10m.trim().to_string());
+    entry.allow_unauthenticated_passthrough = st.met_allow_unauth_passthrough;
+    let ba = st.met_balance_alert_threshold.trim();
+    entry.balance_alert_threshold = (!ba.is_empty()).then(|| ba.to_string());
     if base.is_empty() {
         entry.extra.remove("base_url");
     } else {
@@ -315,6 +318,14 @@ pub fn commit_metered_prefs(
             return false;
         }
     };
+    // H-1: apply L2 advanced fields AFTER upsert so non-empty met_edit_label never overwrites them.
+    crate::main_window::settings::page_metered_adv::apply_metered_adv_fields(st, prefs);
+    if let Some(acc) = prefs.accounts.get(st.selected_metered_idx) {
+        if let Some(dst) = st.metered_accounts.get_mut(st.selected_metered_idx) {
+            dst.allow_unauthenticated_passthrough = acc.allow_unauthenticated_passthrough;
+            dst.balance_alert_threshold = acc.balance_alert_threshold.clone();
+        }
+    }
     match write_schema_json(&data_dir.join("metered.json"), prefs, true) {
         Ok(()) => {
             st.status_feedback = Some(("按量配置已保存。".to_string(), false));

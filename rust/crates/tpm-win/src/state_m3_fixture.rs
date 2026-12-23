@@ -16,7 +16,7 @@ use crate::state_m3::{
 /// Build an isolated offline M3-A fixture exercising every visual state & overflow branch.
 pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
     let mut agent_groups = Vec::with_capacity(27);
-    let brands = ["claude_code", "codex", "antigravity", "opencode", "hermes"];
+    let brands = ["claude_code", "codex", "antigravity", "deepseek", "hermes"];
     for i in 0..27usize {
         let phase = match i % 5 {
             0 => AgentPhase::Running,

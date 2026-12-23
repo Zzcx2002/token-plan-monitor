@@ -268,26 +268,63 @@ impl IslandMenuSurface {
     }
 }
 
-/// Apply an `IslandMenuAction` to `island`, `state`, and `main_win`.
+/// Persist `island_show_idle` atomically into `agents.json`, preserving unknown keys (`M-1`).
+pub(crate) fn persist_island_show_idle(data_dir: &std::path::Path, show_idle: bool) {
+    use tpm_core::schema::agents::AgentsFile;
+    use tpm_core::schema::{read_json_value, write_schema_json};
+    let path = data_dir.join("agents.json");
+    let mut af = read_json_value(&path)
+        .ok()
+        .flatten()
+        .map(|v| AgentsFile::from_json_with_migration(&v).0)
+        .unwrap_or_default();
+    af.agents.island_show_idle = show_idle;
+    let _ = write_schema_json(&path, &af, true);
+}
+
+/// Persist `island_pinned` / `island_expanded` atomically into `appearance.json` (`M-1`).
+pub(crate) fn persist_island_ui_state(data_dir: &std::path::Path, pinned: bool, expanded: bool) {
+    use tpm_core::schema::config::AppearancePreferences;
+    use tpm_core::schema::{read_json_value, write_schema_json};
+    let path = data_dir.join("appearance.json");
+    let mut ap = read_json_value(&path)
+        .ok()
+        .flatten()
+        .map(|v| AppearancePreferences::from_json_tolerant(&v))
+        .unwrap_or_default();
+    ap.extra
+        .insert("island_pinned".to_string(), serde_json::Value::Bool(pinned));
+    ap.extra.insert(
+        "island_expanded".to_string(),
+        serde_json::Value::Bool(expanded),
+    );
+    let _ = write_schema_json(&path, &ap, true);
+}
+
+/// Apply an `IslandMenuAction` to `island`, `state`, `main_win`, and persist to disk (`M-1`).
 pub(crate) fn apply_island_menu_action(
     act: IslandMenuAction,
     island: &mut IslandSurface,
     state: &mut std::sync::Arc<ViewState>,
     main_win: &mut crate::main_window::MainWindowSurface,
+    data_dir: &std::path::Path,
     renderer: &SharedRenderer,
 ) {
     match act {
         IslandMenuAction::TogglePin => {
             island.toggle_pin();
+            persist_island_ui_state(data_dir, island.is_pinned_pub(), island.is_expanded());
             let _ = island.render(state, renderer);
         }
         IslandMenuAction::ToggleExpand => {
             let _ = island.set_expanded(!island.is_expanded(), state, renderer);
+            persist_island_ui_state(data_dir, island.is_pinned_pub(), island.is_expanded());
         }
         IslandMenuAction::ToggleShowIdle => {
             let mut next = (**state).clone();
             next.agent_island_show_idle = !next.agent_island_show_idle;
             main_win.settings.agent_island_show_idle = next.agent_island_show_idle;
+            persist_island_show_idle(data_dir, next.agent_island_show_idle);
             *state = std::sync::Arc::new(next);
             let _ = island.render(state, renderer);
         }
@@ -307,6 +344,7 @@ pub(crate) fn handle_island_menu_event(
     island: &mut IslandSurface,
     state: &mut std::sync::Arc<ViewState>,
     main_win: &mut crate::main_window::MainWindowSurface,
+    data_dir: &std::path::Path,
     renderer: &SharedRenderer,
 ) -> bool {
     use crate::win32_sys::events::WindowEvent;
@@ -316,7 +354,7 @@ pub(crate) fn handle_island_menu_event(
     match ev {
         WindowEvent::KeyDown { vk } => {
             if let Some(a) = menu.on_key(*vk) {
-                apply_island_menu_action(a, island, state, main_win, renderer);
+                apply_island_menu_action(a, island, state, main_win, data_dir, renderer);
             }
             true
         }
@@ -326,7 +364,7 @@ pub(crate) fn handle_island_menu_event(
         }
         WindowEvent::LButtonUp { x, y } => {
             if let Some(a) = menu.on_click(*x, *y) {
-                apply_island_menu_action(a, island, state, main_win, renderer);
+                apply_island_menu_action(a, island, state, main_win, data_dir, renderer);
             }
             true
         }

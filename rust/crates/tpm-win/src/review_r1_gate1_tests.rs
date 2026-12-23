@@ -160,6 +160,7 @@ fn classify_hit_action(act: &HitAction) -> &'static str {
         HitAction::SettingsToggleMeteredOrca => "met_orca",
         HitAction::SettingsToggleMeteredFxEnabled => "met_fx",
         HitAction::SettingsToggleMeteredIncludeUsage => "met_inc_u",
+        HitAction::SettingsToggleMeteredRespectEnvProxy => "met_env_px",
         HitAction::SettingsToggleMeteredUnauthPassthrough => "met_unauth",
         HitAction::SettingsToggleMeteredAlert => "met_alert",
         HitAction::SettingsSaveMetered => "met_save",

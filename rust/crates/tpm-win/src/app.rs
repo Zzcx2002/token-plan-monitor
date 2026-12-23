@@ -140,6 +140,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 &mut island,
                 &mut state,
                 &mut main_win,
+                &data_dir_buf,
                 &renderer,
             ) {
                 continue;
@@ -156,9 +157,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         &mut tray,
                         &collector.alerts,
                         &settings_mailbox,
+                        now_ms,
                         &renderer,
                     );
-                    island.note_tokens(state.metered.today_tokens, now_ms, &state);
                 }
                 WindowEvent::ThemeChanged => {
                     crate::app_drag::handle_theme_changed(
@@ -392,15 +393,17 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             island.window().hwnd(),
                             island.pos(),
                         ));
-                    } else if hwnd_key == main_win.hwnd_key()
-                        && main_win.is_titlebar_drag_zone(x, y)
-                    {
-                        let (l, t, _, _) = main_win.rect();
-                        drag = Some(begin_drag(
-                            DragTarget::Main,
-                            main_win.window().hwnd(),
-                            (l, t),
-                        ));
+                    } else if hwnd_key == main_win.hwnd_key() {
+                        if main_win.is_titlebar_drag_zone(x, y) {
+                            let (l, t, _, _) = main_win.rect();
+                            drag = Some(begin_drag(
+                                DragTarget::Main,
+                                main_win.window().hwnd(),
+                                (l, t),
+                            ));
+                        } else {
+                            main_win.on_mouse_down(x, y, &state, &renderer);
+                        }
                     }
                 }
                 WindowEvent::MouseMove { x, y } => {

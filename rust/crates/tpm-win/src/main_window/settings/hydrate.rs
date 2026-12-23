@@ -37,12 +37,7 @@ impl SettingsState {
             self.met_proxy_enabled = m.proxy.enabled;
             self.met_proxy_port = m.proxy.port.to_string();
             self.met_include_usage = m.proxy.inject_stream_usage;
-            self.met_https_proxy = m
-                .extra
-                .get("https_proxy")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            self.met_proxy_respect_env_proxy = m.proxy_respect_env_proxy;
             self.met_orca_enabled = m.log_reader.orca_enabled;
             self.met_fx_enabled = m.fx.enabled;
             if let Some(r) = m.fx.rates.get("USD") {
@@ -52,6 +47,9 @@ impl SettingsState {
                 self.met_allow_unauth_passthrough = acc.allow_unauthenticated_passthrough;
                 self.met_balance_alert_threshold =
                     acc.balance_alert_threshold.clone().unwrap_or_default();
+            } else {
+                self.met_allow_unauth_passthrough = false;
+                self.met_balance_alert_threshold.clear();
             }
             self.met_alert_enabled = m.alert_enabled;
             self.met_log_sources = [
@@ -160,7 +158,7 @@ pub fn ancestor_section_for(field_id: u16) -> Option<&'static str> {
     use crate::main_window::settings::*;
     match field_id {
         EDIT_ACC_BASE_URL | EDIT_ACC_INTERVAL | EDIT_ACC_THRESH => Some("account:advanced"),
-        EDIT_MET_PORT | EDIT_MET_HTTPS_PROXY => Some("metered:pipeline"),
+        EDIT_MET_PORT => Some("metered:pipeline"),
         EDIT_MET_BUDGET_DAY
         | EDIT_MET_BUDGET_MON
         | EDIT_MET_SPIKE

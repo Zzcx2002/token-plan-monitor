@@ -18,6 +18,9 @@ use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use crate::metered::pricing::estimate_cost;
+use crate::metered::proxy::env_proxy::{
+    open_http_connect_tunnel, resolve_env_proxy, ResolvedEnvProxy,
+};
 use crate::metered::proxy::parser::{
     extract_request_metadata, maybe_inject_stream_usage, MAX_REQUEST_BODY_BYTES,
 };
@@ -165,12 +168,16 @@ pub(crate) async fn handle_request(
     };
 
     let fwd_headers = build_upstream_headers(&route, &parsed_route.rest_path, &req_headers);
+    let respect_env = state.respect_env_proxy.load(Ordering::Acquire);
+    let env_proxy = resolve_env_proxy(respect_env, &target_uri, is_https);
     let started = Instant::now();
     let upstream_resp = match send_pinned_upstream(
         method.clone(),
         &target_uri,
         is_https,
+        target_port,
         &pinned,
+        env_proxy.as_ref(),
         &fwd_headers,
         forward_body,
         state.tls_connector.as_ref(),
@@ -193,16 +200,38 @@ pub(crate) async fn handle_request(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_pinned_upstream(
     method: Method,
     target_uri: &Uri,
     is_https: bool,
+    target_port: u16,
     pinned: &PinnedUpstreamTarget,
+    env_proxy: Option<&ResolvedEnvProxy>,
     fwd_headers: &[(String, String)],
     body: Vec<u8>,
     tls_connector: Option<&tokio_native_tls::TlsConnector>,
 ) -> Result<Response<Incoming>, String> {
-    let tcp_stream = connect_pinned_tcp(&pinned.addrs).await?;
+    let mut tcp_stream = if let Some(px) = env_proxy {
+        let addr_str = format!("{}:{}", px.host, px.port);
+        let stream = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(&addr_str))
+            .await
+            .map_err(|_| "Env proxy TCP connect timed out".to_string())?
+            .map_err(|_| "Env proxy TCP connect failed".to_string())?;
+        let _ = stream.set_nodelay(true);
+        stream
+    } else {
+        connect_pinned_tcp(&pinned.addrs).await?
+    };
+    if is_https && env_proxy.is_some() {
+        open_http_connect_tunnel(
+            &mut tcp_stream,
+            &pinned.sni_hostname,
+            target_port,
+            UPSTREAM_CONNECT_TIMEOUT,
+        )
+        .await?;
+    }
     let mut sender = if is_https {
         let Some(connector) = tls_connector else {
             return Err("TLS connector unavailable".to_string());
@@ -231,16 +260,22 @@ async fn send_pinned_upstream(
         sender
     };
 
-    let origin_form = target_uri
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or("/");
+    let use_abs_uri = !is_https && env_proxy.is_some();
+    let req_target = if use_abs_uri {
+        target_uri.to_string()
+    } else {
+        target_uri
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/")
+            .to_string()
+    };
     let host_authority = target_uri
         .authority()
         .map(|a| a.as_str())
         .unwrap_or(pinned.sni_hostname.as_str());
 
-    let mut builder = Request::builder().method(method).uri(origin_form);
+    let mut builder = Request::builder().method(method).uri(req_target);
     if let Ok(hv) = HeaderValue::from_str(host_authority) {
         builder = builder.header(http::header::HOST, hv);
     }

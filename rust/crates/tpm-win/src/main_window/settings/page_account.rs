@@ -38,6 +38,7 @@ pub fn is_keyless_provider(provider: &str) -> bool {
 pub fn region_options_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
     match provider {
         "xiaomi_mimo" => &[("cn", "中国"), ("sgp", "SGP"), ("ams", "AMS")],
+        "bailian" => &[("cn-beijing", "北京")],
         "antigravity" | "codex" => &[("local", "local")],
         _ => &[
             ("cn-beijing", "北京"),

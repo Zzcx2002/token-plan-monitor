@@ -137,6 +137,7 @@ struct ManagedEdit {
     hwnd: Hwnd,
     password_masked: bool,
     last_visible: bool,
+    last_rect: (i32, i32, i32, i32),
     last_value: String,
     last_placeholder: String,
     pending_sync_echoes: VecDeque<String>,
@@ -195,6 +196,10 @@ impl EditHost {
 
     /// Synchronize child `EDIT` HWNDs with `specs` using a single `DeferWindowPos` batch.
     pub fn sync_fields(&mut self, parent: Hwnd, specs: &[EditFieldSpec], scale: f32) {
+        if specs.is_empty() && self.controls.is_empty() {
+            self.tab_order.clear();
+            return;
+        }
         let (Some(u), Some(eu)) = (user32(), edit_user32()) else {
             return;
         };
@@ -222,6 +227,7 @@ impl EditHost {
                             hwnd,
                             password_masked: spec.password && !spec.revealed,
                             last_visible: false,
+                            last_rect: (-1, -1, -1, -1),
                             last_value: spec.value.clone(),
                             last_placeholder: spec.placeholder.clone(),
                             pending_sync_echoes: VecDeque::new(),
@@ -295,11 +301,7 @@ impl EditHost {
         if total == 0 {
             return;
         }
-        // SAFETY: Valid window count on UI thread.
-        let mut hdwp = unsafe { (eu.begin_defer_window_pos)(total) };
-        let use_defer = !hdwp.is_null();
-        self.stats.defer_batches_total += 1;
-
+        let mut moves = Vec::new();
         for (&id, ctrl) in &mut self.controls {
             let (x, y, w, h, flags, now_vis) = match spec_map.get(&id) {
                 Some(s) if s.visible && s.w_px > 4 && s.h_px > 4 => (
@@ -319,19 +321,33 @@ impl EditHost {
                     false,
                 ),
             };
+            if ctrl.last_visible == now_vis && ctrl.last_rect == (x, y, w, h) {
+                continue;
+            }
             if !now_vis && ctrl.last_visible {
                 self.stats.hide_ops_total += 1;
             }
             ctrl.last_visible = now_vis;
+            ctrl.last_rect = (x, y, w, h);
+            moves.push((ctrl.hwnd, x, y, w, h, flags));
+        }
+        if moves.is_empty() {
+            return;
+        }
+        // SAFETY: Valid window count on UI thread.
+        let mut hdwp = unsafe { (eu.begin_defer_window_pos)(moves.len() as i32) };
+        let use_defer = !hdwp.is_null();
+        self.stats.defer_batches_total += 1;
+        for (hwnd, x, y, w, h, flags) in moves {
             if use_defer && !hdwp.is_null() {
-                // SAFETY: Valid `hdwp` and child `ctrl.hwnd`.
+                // SAFETY: Valid `hdwp` and child `hwnd`.
                 hdwp = unsafe {
-                    (eu.defer_window_pos)(hdwp, ctrl.hwnd, ptr::null_mut(), x, y, w, h, flags)
+                    (eu.defer_window_pos)(hdwp, hwnd, ptr::null_mut(), x, y, w, h, flags)
                 };
             } else {
                 // SAFETY: Fallback when `BeginDeferWindowPos` returns null.
                 unsafe {
-                    let _ = (u.set_window_pos)(ctrl.hwnd, ptr::null_mut(), x, y, w, h, flags);
+                    let _ = (u.set_window_pos)(hwnd, ptr::null_mut(), x, y, w, h, flags);
                 }
             }
         }
@@ -353,6 +369,7 @@ impl EditHost {
                 ctrl.last_visible = false;
                 self.stats.hide_ops_total += 1;
             }
+            ctrl.last_rect = (-1, -1, -1, -1);
             // SAFETY: Valid child `EDIT` HWND owned by `self`.
             unsafe {
                 let _ = (u.set_window_pos)(

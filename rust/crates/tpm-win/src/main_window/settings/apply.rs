@@ -235,7 +235,6 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         prefs.proxy.port = p;
     }
     prefs.alert_enabled = st.met_alert_enabled;
-    crate::main_window::settings::page_metered_adv::apply_metered_adv_fields(st, &mut prefs);
     for ui_acc in &st.metered_accounts {
         if let Some(dst) = prefs
             .accounts

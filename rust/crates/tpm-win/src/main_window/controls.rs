@@ -94,6 +94,7 @@ pub enum HitAction {
     SettingsToggleMeteredOrca,
     SettingsToggleMeteredFxEnabled,
     SettingsToggleMeteredIncludeUsage,
+    SettingsToggleMeteredRespectEnvProxy,
     SettingsToggleMeteredUnauthPassthrough,
     SettingsToggleMeteredAlert,
     SettingsSaveMetered,

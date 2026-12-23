@@ -173,10 +173,18 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             return;
         }
     };
+    let mut st_effective_url = st.hookup_base_url.clone();
+    if !st.hookup_region_override.is_empty() && st.hookup_provider == "xiaomi_mimo" {
+        st_effective_url = crate::main_window::settings::page_hookup_adv::effective_hookup_base_url(
+            &st.hookup_provider,
+            &st.hookup_region_override,
+            &st.hookup_base_url,
+        );
+    }
     let home = user_home();
     let ts = now_secs();
     let caps = cli_capabilities(&st.hookup_cli);
-    let non_official = is_non_official_https(&st.hookup_base_url);
+    let non_official = is_non_official_https(&st_effective_url);
     let mimo_label = resolve_mimo_plan_account_id(st)
         .and_then(|id| st.plan_accounts.iter().find(|a| a.account_id == id))
         .map(|a| {
@@ -200,7 +208,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             let path = resolve_settings_path(None, &home);
             let mut changes = vec![
                 format!("provider={}", st.hookup_provider),
-                format!("ANTHROPIC_BASE_URL={}", st.hookup_base_url),
+                format!("ANTHROPIC_BASE_URL={st_effective_url}"),
                 format!("model={}", st.hookup_model),
             ];
             if let Some(ref note) = reuse_disclosure {
@@ -225,7 +233,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             }
             let req = ClaudeApplyRequest {
                 provider: st.hookup_provider.clone(),
-                base_url: st.hookup_base_url.clone(),
+                base_url: st_effective_url.clone(),
                 model: st.hookup_model.clone(),
                 api_key: effective_key,
                 rewritten_from: None,
@@ -251,7 +259,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             let wire_api = resolve_codex_wire_api(&st.hookup_provider, &st.hookup_base_url);
             let mut changes = vec![
                 format!("model_provider=tpm-{}", st.hookup_provider),
-                format!("base_url={}", st.hookup_base_url),
+                format!("base_url={st_effective_url}"),
                 format!("wire_api={wire_api}"),
                 format!("model={}", st.hookup_model),
             ];
@@ -273,7 +281,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 provider: st.hookup_provider.clone(),
                 provider_id: format!("tpm-{}", st.hookup_provider),
                 provider_name: st.hookup_provider.clone(),
-                base_url: st.hookup_base_url.clone(),
+                base_url: st_effective_url.clone(),
                 model: st.hookup_model.clone(),
                 wire_api,
                 auth_style: if st.hookup_auth_style == "env_key" {
@@ -304,7 +312,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             let slug = hermes_provider_slug(&st.hookup_provider);
             let mut changes = vec![
                 format!("provider={slug}"),
-                format!("base_url={}", st.hookup_base_url),
+                format!("base_url={st_effective_url}"),
                 format!("model={}", st.hookup_model),
                 format!("api_mode={}", st.hookup_api_mode),
             ];
@@ -327,7 +335,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 provider: st.hookup_provider.clone(),
                 slug: slug.to_string(),
                 provider_name: st.hookup_provider.clone(),
-                base_url: st.hookup_base_url.clone(),
+                base_url: st_effective_url.clone(),
                 model: st.hookup_model.clone(),
                 api_mode: st.hookup_api_mode.clone(),
                 auth_style: if st.hookup_auth_style == "env_key" {
@@ -364,7 +372,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             let pid = openclaw_provider_id(&st.hookup_provider);
             let mut changes = vec![
                 format!("provider={pid}"),
-                format!("base_url={}", st.hookup_base_url),
+                format!("base_url={st_effective_url}"),
                 format!("model={}", st.hookup_model),
                 format!("api={}", st.hookup_api_mode),
             ];
@@ -387,7 +395,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 provider: st.hookup_provider.clone(),
                 provider_id: pid.to_string(),
                 provider_name: st.hookup_provider.clone(),
-                base_url: st.hookup_base_url.clone(),
+                base_url: st_effective_url.clone(),
                 model: st.hookup_model.clone(),
                 api: st.hookup_api_mode.clone(),
                 auth_style: if st.hookup_auth_style == "env_key" {

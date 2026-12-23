@@ -20,7 +20,7 @@ use crate::main_window::settings::components::{
 use crate::main_window::settings::page_metered::LOG_SOURCES;
 use crate::main_window::settings::{
     SettingsState, EDIT_MET_BALANCE_ALERT, EDIT_MET_BUDGET_DAY, EDIT_MET_BUDGET_MON,
-    EDIT_MET_FX_USD, EDIT_MET_HTTPS_PROXY, EDIT_MET_PORT, EDIT_MET_SPIKE,
+    EDIT_MET_FX_USD, EDIT_MET_PORT, EDIT_MET_SPIKE,
 };
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
@@ -127,27 +127,19 @@ pub(super) fn render_metered_advanced_sections(
             scale,
             palette,
         ) + 4.0;
-        y += draw_edit_field(
+        y += draw_checkbox(
             pm,
             texts,
             hits,
-            edits,
-            EDIT_MET_HTTPS_PROXY,
-            "上游 HTTPS_PROXY（可选，留空直连）",
-            &st.met_https_proxy,
-            "http://127.0.0.1:7890",
             gx,
             y,
             gw,
-            false,
-            false,
-            st.field_error(EDIT_MET_HTTPS_PROXY),
-            st.shake_for(EDIT_MET_HTTPS_PROXY),
-            viewport_top,
-            viewport_bot,
+            "尊重环境变量代理 (HTTPS_PROXY / HTTP_PROXY)",
+            st.met_proxy_respect_env_proxy,
+            HitAction::SettingsToggleMeteredRespectEnvProxy,
             scale,
             palette,
-        );
+        ) + 4.0;
         // CRITICAL SECURITY GUARDRAIL #3: strictly inside default-collapsed L2 `metered:pipeline`.
         y += draw_toggle_switch(
             pm,
@@ -392,29 +384,48 @@ pub(super) fn render_metered_advanced_sections(
     y - start_y
 }
 
+/// Validate M-26 advanced numeric fields (`balance_alert_threshold >= 0`, `fx_usd > 0`).
+pub(super) fn validate_metered_adv(st: &mut SettingsState) -> bool {
+    let ba = st.met_balance_alert_threshold.trim();
+    if !ba.is_empty() {
+        match ba.parse::<rust_decimal::Decimal>() {
+            Ok(v) if v >= rust_decimal::Decimal::ZERO => {}
+            _ => {
+                st.raise_validation_error(EDIT_MET_BALANCE_ALERT, "余额告警阈值必须为非负数字");
+                return false;
+            }
+        }
+    }
+    let fx = st.met_fx_usd.trim();
+    if !fx.is_empty() {
+        match fx.parse::<rust_decimal::Decimal>() {
+            Ok(v) if v > rust_decimal::Decimal::ZERO => {}
+            _ => {
+                st.raise_validation_error(EDIT_MET_FX_USD, "汇率必须为大于 0 的数字");
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Apply all 7 M-26 advanced fields from `SettingsState` into `MeteredPreferences`.
 pub fn apply_metered_adv_fields(
     st: &SettingsState,
     prefs: &mut tpm_core::schema::metered::MeteredPreferences,
 ) {
     prefs.proxy.inject_stream_usage = st.met_include_usage;
+    prefs.proxy_respect_env_proxy = st.met_proxy_respect_env_proxy;
     prefs.log_reader.orca_enabled = st.met_orca_enabled;
     prefs.fx.enabled = st.met_fx_enabled;
     let fx_trim = st.met_fx_usd.trim();
-    if !fx_trim.is_empty() {
+    if fx_trim.is_empty() {
+        prefs.fx.rates.remove("USD");
+    } else {
         prefs
             .fx
             .rates
             .insert("USD".to_string(), fx_trim.to_string());
-    }
-    let hp = st.met_https_proxy.trim();
-    if hp.is_empty() {
-        prefs.extra.remove("https_proxy");
-    } else {
-        prefs.extra.insert(
-            "https_proxy".to_string(),
-            serde_json::Value::String(hp.to_string()),
-        );
     }
     if let Some(acc) = prefs.accounts.get_mut(st.selected_metered_idx) {
         acc.allow_unauthenticated_passthrough = st.met_allow_unauth_passthrough;

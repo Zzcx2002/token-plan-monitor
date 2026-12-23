@@ -369,7 +369,6 @@ impl MainWindowSurface {
             .map(|r| r.action.clone())
             .unwrap_or(HitAction::None);
         body_clip::dismiss_outside_dropdowns(self, &hit);
-
         let action = apply_hit_action(self, hit, y, state, renderer);
         if self.visible && !matches!(action, MainWindowAction::Hide) {
             let _ = self.render(state, renderer);

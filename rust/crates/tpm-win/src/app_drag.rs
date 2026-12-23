@@ -401,14 +401,19 @@ pub(crate) fn handle_wake_event(
     tray: &mut crate::surfaces::tray::TraySurface,
     alerts: &crate::collector::AlertMailbox,
     settings_mailbox: &crate::main_window::settings::async_ops::SettingsAsyncMailbox,
+    now_ms: u64,
     renderer: &crate::surfaces::SharedRenderer,
 ) {
     if let Some(next) = mailbox.take_latest() {
         *state = next;
+        let delta_changed = island.note_tokens(state.metered.today_tokens, now_ms, state);
         if card.is_visible() {
             let _ = card.render(state, renderer);
         }
         crate::app_dispatch::sync_island_visibility(island, state, renderer);
+        if delta_changed && island.is_visible() {
+            let _ = island.render(state, renderer);
+        }
         if hover.is_visible() {
             let _ = hover.render(state, renderer);
         }
@@ -501,12 +506,25 @@ pub(crate) fn init_resident_surfaces(
     main_win.settings.prefers_reduced_motion = reduce_motion;
     main_win.set_data_dir(data_dir.to_path_buf());
     let island_xy = load_island_pos(data_dir);
-    let island = crate::surfaces::island::IslandSurface::new(
+    let mut island = crate::surfaces::island::IslandSurface::new(
         island_xy.0,
         island_xy.1,
         state.effective_is_dark(),
         reduce_motion,
     )?;
+    let pinned = persistence
+        .appearance
+        .extra
+        .get("island_pinned")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let expanded = persistence
+        .appearance
+        .extra
+        .get("island_expanded")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    island.restore_ui_state(pinned, expanded);
     Ok((card, main_win, island))
 }
 

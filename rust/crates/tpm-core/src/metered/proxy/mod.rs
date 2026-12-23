@@ -12,6 +12,7 @@
 //! - [`stream_body`]: Zero-copy tee `Body` + RAII leak-free active stream tracking
 //! - [`server`]: `MeteredLocalProxy` async server with graceful shutdown.
 
+mod env_proxy;
 pub mod parser;
 pub mod router;
 pub mod security;
