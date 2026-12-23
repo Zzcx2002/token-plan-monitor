@@ -8,7 +8,10 @@ use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::{island_max_rows, resolve_palette, SemanticPalette};
 
 use super::island::ISLAND_OUTER_RADIUS_DP;
-use super::{clear_active_rect, dp_to_px, hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking};
+use super::{
+    clear_active_rect, dp_to_px, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer,
+    SurfaceBacking, TextRow,
+};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{
     draw_branch_rail, draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars,
@@ -112,7 +115,6 @@ pub(super) fn render_island_frame(
         );
     }
 
-    type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
     let mut text_items: Vec<TextRow> = Vec::new();
     let text_rgb = hex_rgb(pal.text);
     let muted_rgb = hex_rgb(pal.muted);
@@ -404,38 +406,16 @@ pub(super) fn render_island_frame(
         }
     }
 
-    let (pw, ph) = (pm.width(), pm.height());
-    if let Some(dw) = renderer.dwrite.as_ref() {
-        for (text, x, y, mw, role, font_px, rgb) in &text_items {
-            let _ = dw.draw_text_grayscale_dpi(
-                pm.data_mut(),
-                pw,
-                ph,
-                text,
-                *x,
-                *y,
-                *mw,
-                22.0,
-                *role,
-                *font_px,
-                s,
-                (rgb.0, rgb.1, rgb.2, 255),
-            );
-        }
-        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-    } else {
-        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-        for (text, x, y, _, _, font_px, rgb) in &text_items {
-            let _ = dib.draw_gdi_fallback_text_alpha(
-                text,
-                (*x * s) as i32,
-                (*y * s) as i32,
-                (*font_px * s).round() as i32,
-                (rgb.0, rgb.1, rgb.2, 255),
-                false,
-            );
-        }
-    }
+    flush_text_rows_alpha(
+        dib,
+        pm,
+        w,
+        h,
+        renderer.dwrite.as_ref(),
+        &text_items,
+        22.0,
+        s,
+    );
     backing.present_layered(win, pos, 255)
 }
 

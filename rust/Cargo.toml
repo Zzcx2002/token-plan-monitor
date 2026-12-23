@@ -34,7 +34,6 @@ rust_decimal = { version = "1.36", features = ["serde-str"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.10"
-taffy = { version = "0.7", default-features = false, features = ["taffy_tree", "flexbox", "grid", "std"] }
 thiserror = "2.0"
 tiny-skia = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
@@ -64,4 +63,4 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.tpm-win]
-opt-level = "s"
+opt-level = "z"

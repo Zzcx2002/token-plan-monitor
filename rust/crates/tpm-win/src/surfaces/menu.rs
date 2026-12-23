@@ -325,7 +325,7 @@ impl FluentMenuSurface {
         self.last_work_area = work_area;
         self.last_align = align;
         let dpi = crate::win32_sys::tray_sys::monitor_dpi_for_point(anchor.0, anchor.1);
-        self.scale = (dpi as f64 / 96.0).max(0.75);
+        self.scale = super::dpi_scale_from(dpi);
         self.rebuild_entries(state, card_visible, island_visible);
         self.width_dp = compute_menu_width_dp(&self.items, state);
         self.dpi_w = dp_to_px(self.width_dp, self.scale);
@@ -346,7 +346,7 @@ impl FluentMenuSurface {
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
         if dpi >= 48 {
-            self.scale = (dpi as f64 / 96.0).max(0.75);
+            self.scale = super::dpi_scale_from(dpi);
         }
         if self.visible {
             self.dpi_w = dp_to_px(self.width_dp, self.scale);
@@ -365,12 +365,8 @@ impl FluentMenuSurface {
 
     /// Hide menu and immediately free backing `DibSurface`/`Pixmap` buffers.
     pub fn hide(&mut self) {
-        if self.visible {
-            self.win.hide();
-            self.visible = false;
-        }
         self.selected_idx = None;
-        self.backing.release();
+        self.backing.hide_surface(&self.win, &mut self.visible);
     }
 
     pub fn on_key(

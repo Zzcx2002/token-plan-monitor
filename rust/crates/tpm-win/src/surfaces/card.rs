@@ -8,12 +8,12 @@ use tpm_core::presentation::{
 };
 
 use super::card_chrome::{card_chrome_layout, draw_card_header_chrome};
-use super::card_render::{draw_card_body, TextRow};
+use super::card_render::draw_card_body;
 use super::{
-    clamp_to_work_area, dp_to_px, fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking,
+    clamp_to_work_area, dp_to_px, dpi_scale_from, fill_active_rect, flush_text_rows, hex_rgb,
+    SharedRenderer, SurfaceBacking, TextRow,
 };
 use crate::state::ViewState;
-use crate::win32_sys::dwrite::TextDrawItem;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,11 +145,7 @@ impl DesktopCardSurface {
     pub fn hide(&mut self) {
         self.hovered_theme = false;
         self.hovered_refresh = false;
-        if self.visible {
-            self.win.hide();
-            self.visible = false;
-        }
-        self.backing.release();
+        self.backing.hide_surface(&self.win, &mut self.visible);
     }
 
     /// Live `WM_SIZE` handler: updates logical size and repaints full card area immediately.
@@ -212,7 +208,7 @@ impl DesktopCardSurface {
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
         if dpi >= 48 {
-            self.scale = (dpi as f64 / 96.0).max(0.75);
+            self.scale = dpi_scale_from(dpi);
         }
         let w = dp_to_px(self.width_dp, self.scale) as u32;
         let h = dp_to_px(self.height_dp, self.scale) as u32;
@@ -361,33 +357,7 @@ impl DesktopCardSurface {
         );
 
         dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
-        let draw_list: Vec<TextDrawItem<'_>> = text_items
-            .iter()
-            .map(|(t, x, y, mw, role, fp, rgb)| TextDrawItem {
-                text: t,
-                x: *x,
-                y: *y,
-                max_w: *mw,
-                max_h: 26.0,
-                role: *role,
-                font_px: *fp,
-                rgb: *rgb,
-            })
-            .collect();
-        if let Some(dw) = renderer.dwrite.as_ref() {
-            let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_list, s);
-        } else {
-            for (text, x, y, _, _, fp, rgb) in &text_items {
-                dib.draw_gdi_fallback_text(
-                    text,
-                    (*x * s) as i32,
-                    (*y * s) as i32,
-                    (*fp * s).round() as i32,
-                    *rgb,
-                    false,
-                );
-            }
-        }
+        flush_text_rows(dib, renderer.dwrite.as_ref(), &text_items, s);
         self.backing.present_opaque(&self.win)
     }
 }

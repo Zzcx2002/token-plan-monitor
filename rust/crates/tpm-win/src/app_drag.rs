@@ -286,17 +286,15 @@ pub(crate) fn handle_theme_changed(
         let mut updated = (**state).clone();
         updated.system_is_dark = next_dark;
         *state = std::sync::Arc::new(updated);
-        let _ = card.render(state, renderer);
-        let _ = island.render(state, renderer);
-        if hover.is_visible() {
-            let _ = hover.render(state, renderer);
-        }
-        if menu.is_visible() {
-            let _ = menu.render(state, renderer);
-        }
-        if main_win.is_visible() {
-            let _ = main_win.render(state, renderer);
-        }
+        crate::app_dispatch::rerender_visible_surfaces(
+            state,
+            card,
+            island,
+            hover,
+            Some(menu),
+            main_win,
+            renderer,
+        );
     }
 }
 

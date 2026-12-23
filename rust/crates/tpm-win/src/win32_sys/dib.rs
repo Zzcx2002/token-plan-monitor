@@ -280,9 +280,9 @@ impl DibSurface {
     }
 }
 
-/// Auto-vectorizable single-word premultiplied RGBA -> BGRA row swizzle.
+/// Single-word premultiplied RGBA -> BGRA scalar row swizzle (tail & non-x86_64 fallback).
 #[inline(always)]
-fn swizzle_rgba_bgra_row(dst_bgra: &mut [u8], src_rgba: &[u8]) {
+fn swizzle_rgba_bgra_scalar(dst_bgra: &mut [u8], src_rgba: &[u8]) {
     let dst_px = dst_bgra.as_chunks_mut::<4>().0;
     let src_px = src_rgba.as_chunks::<4>().0;
     for (d, s) in dst_px.iter_mut().zip(src_px.iter()) {
@@ -290,6 +290,49 @@ fn swizzle_rgba_bgra_row(dst_bgra: &mut [u8], src_rgba: &[u8]) {
         *d = ((v & 0xFF00_FF00) | ((v & 0x00FF_0000) >> 16) | ((v & 0x0000_00FF) << 16))
             .to_ne_bytes();
     }
+}
+
+/// Baseline x86_64 SSE2 4-pixel-wide premultiplied RGBA -> BGRA row swizzle with scalar tail.
+/// Stays vectorized even when `tpm-win` is compiled with `opt-level = "z"`.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn swizzle_rgba_bgra_row(dst_bgra: &mut [u8], src_rgba: &[u8]) {
+    use std::arch::x86_64::{
+        _mm_and_si128, _mm_loadu_si128, _mm_or_si128, _mm_set1_epi32, _mm_slli_epi32,
+        _mm_srli_epi32, _mm_storeu_si128,
+    };
+    let n_px = dst_bgra.len().min(src_rgba.len()) / 4;
+    let simd_px = n_px & !3;
+    let simd_bytes = simd_px * 4;
+    // SAFETY: SSE2 is baseline/mandatory on all x86_64 CPUs; pointers advance strictly within
+    // `simd_bytes <= dst_bgra.len().min(src_rgba.len())`, and unaligned ops handle any alignment.
+    unsafe {
+        let mask_ga = _mm_set1_epi32(0xFF00_FF00u32 as i32);
+        let mask_r = _mm_set1_epi32(0x0000_00FF);
+        let mask_b = _mm_set1_epi32(0x00FF_0000);
+        let mut s_ptr = src_rgba.as_ptr();
+        let mut d_ptr = dst_bgra.as_mut_ptr();
+        let end = s_ptr.add(simd_bytes);
+        while s_ptr < end {
+            let v = _mm_loadu_si128(s_ptr.cast());
+            let ga = _mm_and_si128(v, mask_ga);
+            let r = _mm_slli_epi32(_mm_and_si128(v, mask_r), 16);
+            let b = _mm_srli_epi32(_mm_and_si128(v, mask_b), 16);
+            _mm_storeu_si128(d_ptr.cast(), _mm_or_si128(ga, _mm_or_si128(r, b)));
+            s_ptr = s_ptr.add(16);
+            d_ptr = d_ptr.add(16);
+        }
+    }
+    swizzle_rgba_bgra_scalar(
+        &mut dst_bgra[simd_bytes..n_px * 4],
+        &src_rgba[simd_bytes..n_px * 4],
+    );
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn swizzle_rgba_bgra_row(dst_bgra: &mut [u8], src_rgba: &[u8]) {
+    swizzle_rgba_bgra_scalar(dst_bgra, src_rgba);
 }
 
 impl Drop for DibSurface {
@@ -339,4 +382,23 @@ fn create_dib(hdc: Hdc, width: u32, height: u32) -> Result<(Hbitmap, *mut u8), S
         return Err("CreateDIBSection(32bpp) failed".to_string());
     }
     Ok((hbitmap, bits.cast::<u8>()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swizzle_sse2_matches_scalar_for_all_tails() {
+        for n_px in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65] {
+            let src: Vec<u8> = (0..n_px * 4)
+                .map(|i| ((i * 37 + 13) & 0xFF) as u8)
+                .collect();
+            let mut dst_simd = vec![0xAAu8; n_px * 4];
+            let mut dst_scalar = vec![0xAAu8; n_px * 4];
+            swizzle_rgba_bgra_row(&mut dst_simd, &src);
+            swizzle_rgba_bgra_scalar(&mut dst_scalar, &src);
+            assert_eq!(dst_simd, dst_scalar, "mismatch at n_px={n_px}");
+        }
+    }
 }

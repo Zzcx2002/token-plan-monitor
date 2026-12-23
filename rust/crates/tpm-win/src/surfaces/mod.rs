@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Shared zero-GDI rendering context and 4 resident M2-B micro-surfaces.
-//! All surfaces share a single `DWriteEngine`, `BrandIconPool`, and `TaffyTree`,
+//! All surfaces share a single `DWriteEngine` and `BrandIconPool`,
 //! and release backing `DibSurface`/`Pixmap` buffers immediately when hidden.
 
 pub mod card;
@@ -16,16 +16,15 @@ mod menu_render;
 pub(crate) mod snapshot_hooks;
 pub mod tray;
 
-use std::cell::RefCell;
-
-use taffy::TaffyTree;
 use tiny_skia::{Color, Pixmap};
 use tpm_core::presentation::parse_hex_rgb;
 
 use crate::render::brand_icons::BrandIconPool;
 use crate::win32_sys::dib::{align_up_64, DibSurface};
-use crate::win32_sys::dwrite::DWriteEngine;
+use crate::win32_sys::dwrite::{DWriteEngine, TextDrawItem, TextRole};
 use crate::win32_sys::window::Win32Window;
+
+pub(super) type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
 
 /// Shared rendering resources reused across every micro-surface to keep `Private WS <= 12 MB`.
 pub struct SharedRenderer {
@@ -33,8 +32,6 @@ pub struct SharedRenderer {
     #[cfg(feature = "bench-harness")]
     pub engine_name: &'static str,
     pub icons: &'static BrandIconPool,
-    #[allow(dead_code)]
-    pub taffy: RefCell<TaffyTree<()>>,
 }
 
 impl SharedRenderer {
@@ -48,7 +45,6 @@ impl SharedRenderer {
             #[cfg(feature = "bench-harness")]
             engine_name: _engine_name,
             icons: BrandIconPool::global(),
-            taffy: RefCell::new(TaffyTree::new()),
         }
     }
 }
@@ -85,6 +81,15 @@ impl SurfaceBacking {
         self.buf = None;
         self.active_w = 0;
         self.active_h = 0;
+    }
+
+    /// Hide `win` if currently visible, clear `visible`, and release backing buffers immediately.
+    pub fn hide_surface(&mut self, win: &Win32Window, visible: &mut bool) {
+        if *visible {
+            win.hide();
+            *visible = false;
+        }
+        self.release();
     }
 
     /// Ensure backing buffers fit `(width, height)` using 128px growth bucketing on resize
@@ -156,14 +161,22 @@ pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
     if active_bytes == 0 || rows == 0 {
         return;
     }
-    let px = [rgb.0, rgb.1, rgb.2, 255];
     let data = pm.data_mut();
-    for chunk in data[..active_bytes].as_chunks_mut::<4>().0 {
-        *chunk = px;
+    let (first, rest) = data.split_at_mut(stride.min(data.len()));
+    let px = [rgb.0, rgb.1, rgb.2, 255];
+    let pair = [rgb.0, rgb.1, rgb.2, 255, rgb.0, rgb.1, rgb.2, 255];
+    let (pairs, rem) = first[..active_bytes].as_chunks_mut::<8>();
+    for chunk in pairs {
+        *chunk = pair;
     }
-    for r in 1..rows {
-        let start = r * stride;
-        data.copy_within(0..active_bytes, start);
+    if rem.len() == 4 {
+        rem.copy_from_slice(&px);
+    }
+    let src = &first[..active_bytes];
+    for dst in rest.chunks_mut(stride).take(rows - 1) {
+        if dst.len() >= active_bytes {
+            dst[..active_bytes].copy_from_slice(src);
+        }
     }
 }
 
@@ -188,8 +201,94 @@ pub fn hex_rgba(hex: &str, alpha: u8) -> Color {
     Color::from_rgba8(r, g, b, alpha)
 }
 
+pub fn dpi_scale_from(dpi: u32) -> f64 {
+    (dpi as f64 / 96.0).max(0.75)
+}
+
 pub fn dp_to_px(dp: f64, scale: f64) -> i32 {
     (dp * scale).round().max(1.0) as i32
+}
+
+/// Flush ClearType text rows into an already-blitted opaque `DibSurface`.
+pub(super) fn flush_text_rows(
+    dib: &mut DibSurface,
+    dw: Option<&DWriteEngine>,
+    rows: &[TextRow],
+    scale: f32,
+) {
+    if let Some(dw) = dw {
+        let draw_list: Vec<TextDrawItem<'_>> = rows
+            .iter()
+            .map(|(t, x, y, mw, role, fp, rgb)| TextDrawItem {
+                text: t,
+                x: *x,
+                y: *y,
+                max_w: *mw,
+                max_h: 26.0,
+                role: *role,
+                font_px: *fp,
+                rgb: *rgb,
+            })
+            .collect();
+        let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_list, scale);
+    } else {
+        for (text, x, y, _, _, fp, rgb) in rows {
+            dib.draw_gdi_fallback_text(
+                text,
+                (*x * scale) as i32,
+                (*y * scale) as i32,
+                (*fp * scale).round() as i32,
+                *rgb,
+                false,
+            );
+        }
+    }
+}
+
+/// Flush grayscale text rows into a premultiplied-alpha `Pixmap` and sync active `(w, h)` to `dib`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn flush_text_rows_alpha(
+    dib: &mut DibSurface,
+    pm: &mut Pixmap,
+    w: u32,
+    h: u32,
+    dw: Option<&DWriteEngine>,
+    rows: &[TextRow],
+    max_h: f32,
+    scale: f32,
+) {
+    let (pw, ph) = (pm.width(), pm.height());
+    if let Some(dw) = dw {
+        for (text, x, y, mw, role, font_px, rgb) in rows {
+            let _ = dw.draw_text_grayscale_dpi(
+                pm.data_mut(),
+                pw,
+                ph,
+                text,
+                *x,
+                *y,
+                *mw,
+                max_h,
+                *role,
+                *font_px,
+                scale,
+                (rgb.0, rgb.1, rgb.2, 255),
+            );
+        }
+        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
+    } else {
+        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
+        for (text, x, y, _, role, font_px, rgb) in rows {
+            let _ = dib.draw_gdi_fallback_text_alpha(
+                text,
+                (*x * scale) as i32,
+                (*y * scale) as i32,
+                (*font_px * scale).round() as i32,
+                (rgb.0, rgb.1, rgb.2, 255),
+                matches!(role, TextRole::BodyBold),
+            );
+        }
+    }
 }
 
 pub fn clamp_to_work_area(

@@ -1,11 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! `tiny-skia` anti-aliased primitives + `taffy` Flexbox/Grid layout helpers.
+//! `tiny-skia` anti-aliased primitives + vertical card layout helper.
 
 use std::f32::consts::PI;
 
-#[cfg(feature = "bench-harness")]
-use taffy::prelude::*;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, Path, PathBuilder, PixmapMut,
     Point, SpreadMode, Stroke, Transform,
@@ -509,7 +507,7 @@ pub fn draw_titlebar_controls(
     );
 }
 
-/// Computed rectangle in physical or logical pixels from `taffy`.
+/// Computed rectangle in physical or logical pixels for vertical stack layout.
 #[cfg(feature = "bench-harness")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutBox {
@@ -519,7 +517,7 @@ pub struct LayoutBox {
     pub h: f32,
 }
 
-/// Compute stacked vertical card rows via `taffy` Flexbox layout.
+/// Compute stacked vertical card rows (column flex arithmetic, zero layout-engine dep).
 #[cfg(feature = "bench-harness")]
 pub fn compute_card_stack_layout(
     width: f32,
@@ -527,66 +525,19 @@ pub fn compute_card_stack_layout(
     gap: f32,
     child_heights: &[f32],
 ) -> Vec<LayoutBox> {
-    let mut tree: TaffyTree<()> = TaffyTree::new();
-    let mut children = Vec::with_capacity(child_heights.len());
-    for &ch in child_heights {
-        if let Ok(node) = tree.new_leaf(Style {
-            size: Size {
-                width: percent(1.0_f32),
-                height: length(ch),
-            },
-            ..Style::default()
-        }) {
-            children.push(node);
-        }
-    }
-    let root = match tree.new_with_children(
-        Style {
-            display: Display::Flex,
-            flex_direction: FlexDirection::Column,
-            gap: Size {
-                width: length(0.0_f32),
-                height: length(gap),
-            },
-            padding: Rect {
-                left: length(padding),
-                right: length(padding),
-                top: length(padding),
-                bottom: length(padding),
-            },
-            size: Size {
-                width: length(width),
-                height: auto(),
-            },
-            ..Style::default()
-        },
-        &children,
-    ) {
-        Ok(r) => r,
-        Err(_) => return Vec::new(),
-    };
-    if tree
-        .compute_layout(
-            root,
-            Size {
-                width: AvailableSpace::Definite(width),
-                height: AvailableSpace::MaxContent,
-            },
-        )
-        .is_err()
-    {
-        return Vec::new();
-    }
-    children
-        .into_iter()
-        .filter_map(|node| {
-            let l = tree.layout(node).ok()?;
-            Some(LayoutBox {
-                x: l.location.x,
-                y: l.location.y,
-                w: l.size.width,
-                h: l.size.height,
-            })
+    let w = (width - padding * 2.0).max(0.0);
+    let mut y = padding;
+    child_heights
+        .iter()
+        .map(|&h| {
+            let b = LayoutBox {
+                x: padding,
+                y,
+                w,
+                h,
+            };
+            y += h + gap;
+            b
         })
         .collect()
 }

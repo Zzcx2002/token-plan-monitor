@@ -82,12 +82,7 @@ pub(crate) fn dispatch_menu_action(
             true
         }
         MenuAction::ToggleTopmost => {
-            let mut next = (**state).clone();
-            next.top_most = !next.top_most;
-            *state = Arc::new(next);
-            card.set_topmost(state.top_most);
-            persistence.widget.widget.topmost = state.top_most;
-            persistence.mark_dirty(now);
+            toggle_topmost(state, card, persistence, now);
             true
         }
         MenuAction::ToggleCardPlanMode => {
@@ -128,37 +123,14 @@ pub(crate) fn dispatch_menu_action(
             let _ = card.render(state, renderer);
             true
         }
-        MenuAction::SetThemeSystem => {
+        MenuAction::SetThemeSystem | MenuAction::SetThemeLight | MenuAction::SetThemeDark => {
+            let pref = match action {
+                MenuAction::SetThemeSystem => "system",
+                MenuAction::SetThemeLight => "light",
+                _ => "dark",
+            };
             apply_theme(
-                "system",
-                state,
-                persistence,
-                main_win,
-                card,
-                island,
-                hover,
-                renderer,
-                now,
-            );
-            true
-        }
-        MenuAction::SetThemeLight => {
-            apply_theme(
-                "light",
-                state,
-                persistence,
-                main_win,
-                card,
-                island,
-                hover,
-                renderer,
-                now,
-            );
-            true
-        }
-        MenuAction::SetThemeDark => {
-            apply_theme(
-                "dark",
+                pref,
                 state,
                 persistence,
                 main_win,
@@ -199,6 +171,72 @@ pub(crate) fn next_theme(cur: &str) -> &'static str {
     }
 }
 
+pub(crate) fn rerender_visible_surfaces(
+    state: &ViewState,
+    card: &mut DesktopCardSurface,
+    island: &mut IslandSurface,
+    hover: &mut HoverPreviewSurface,
+    menu: Option<&mut crate::surfaces::menu::FluentMenuSurface>,
+    main_win: &mut MainWindowSurface,
+    renderer: &SharedRenderer,
+) {
+    if card.is_visible() {
+        let _ = card.render(state, renderer);
+    }
+    if island.is_visible() {
+        let _ = island.render(state, renderer);
+    }
+    if hover.is_visible() {
+        let _ = hover.render(state, renderer);
+    }
+    if let Some(m) = menu {
+        if m.is_visible() {
+            let _ = m.render(state, renderer);
+        }
+    }
+    if main_win.is_visible() {
+        let _ = main_win.render(state, renderer);
+    }
+}
+
+fn toggle_topmost(
+    state: &mut Arc<ViewState>,
+    card: &mut DesktopCardSurface,
+    persistence: &mut AppPersistence,
+    now: Instant,
+) {
+    let mut next = (**state).clone();
+    next.top_most = !next.top_most;
+    *state = Arc::new(next);
+    card.set_topmost(state.top_most);
+    persistence.widget.widget.topmost = state.top_most;
+    persistence.mark_dirty(now);
+}
+
+fn toggle_card_style(
+    state: &mut Arc<ViewState>,
+    card: &mut DesktopCardSurface,
+    persistence: &mut AppPersistence,
+    renderer: &SharedRenderer,
+    now: Instant,
+) {
+    let mut next = (**state).clone();
+    next.card_style = if next.card_style == CardStyle::Bar {
+        CardStyle::Ring
+    } else {
+        CardStyle::Bar
+    };
+    *state = Arc::new(next);
+    persistence.appearance.quota_style = if state.card_style == CardStyle::Ring {
+        "ring"
+    } else {
+        "default"
+    }
+    .to_string();
+    persistence.mark_dirty(now);
+    let _ = card.render(state, renderer);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_theme(
     pref: &str,
@@ -216,14 +254,7 @@ pub(crate) fn apply_theme(
     *state = Arc::new(next);
     persistence.appearance.theme = pref.to_string();
     persistence.mark_dirty(now);
-    let _ = card.render(state, renderer);
-    let _ = island.render(state, renderer);
-    if hover.is_visible() {
-        let _ = hover.render(state, renderer);
-    }
-    if main_win.is_visible() {
-        let _ = main_win.render(state, renderer);
-    }
+    rerender_visible_surfaces(state, card, island, hover, None, main_win, renderer);
 }
 
 pub(crate) fn drain_settings_async(
@@ -290,21 +321,11 @@ pub(crate) fn handle_main_window_action(
             main_win.hide();
             false
         }
-        MainWindowAction::ToggleTheme => {
-            apply_theme(
-                next_theme(&state.theme_pref),
-                state,
-                persistence,
-                main_win,
-                card,
-                island,
-                hover,
-                renderer,
-                now,
-            );
-            true
-        }
-        MainWindowAction::SetTheme(pref) => {
+        MainWindowAction::ToggleTheme | MainWindowAction::SetTheme(_) => {
+            let pref = match act {
+                MainWindowAction::SetTheme(p) => p,
+                _ => next_theme(&state.theme_pref).to_string(),
+            };
             apply_theme(
                 &pref,
                 state,
@@ -344,31 +365,12 @@ pub(crate) fn handle_main_window_action(
             false
         }
         MainWindowAction::ToggleCardStyle => {
-            let mut next = (**state).clone();
-            next.card_style = if next.card_style == CardStyle::Bar {
-                CardStyle::Ring
-            } else {
-                CardStyle::Bar
-            };
-            *state = Arc::new(next);
-            persistence.appearance.quota_style = if state.card_style == CardStyle::Ring {
-                "ring"
-            } else {
-                "default"
-            }
-            .to_string();
-            persistence.mark_dirty(now);
-            let _ = card.render(state, renderer);
+            toggle_card_style(state, card, persistence, renderer, now);
             let _ = main_win.render(state, renderer);
             true
         }
         MainWindowAction::ToggleTopmost => {
-            let mut next = (**state).clone();
-            next.top_most = !next.top_most;
-            *state = Arc::new(next);
-            card.set_topmost(state.top_most);
-            persistence.widget.widget.topmost = state.top_most;
-            persistence.mark_dirty(now);
+            toggle_topmost(state, card, persistence, now);
             let _ = main_win.render(state, renderer);
             true
         }
@@ -485,21 +487,7 @@ pub(crate) fn handle_card_click(
             false
         }
         CardHitAction::ToggleStyle => {
-            let mut next = (**state).clone();
-            next.card_style = if next.card_style == CardStyle::Bar {
-                CardStyle::Ring
-            } else {
-                CardStyle::Bar
-            };
-            *state = Arc::new(next);
-            persistence.appearance.quota_style = if state.card_style == CardStyle::Ring {
-                "ring"
-            } else {
-                "default"
-            }
-            .to_string();
-            persistence.mark_dirty(now);
-            let _ = card.render(state, renderer);
+            toggle_card_style(state, card, persistence, renderer, now);
             true
         }
         CardHitAction::PrevPlan | CardHitAction::NextPlan => {

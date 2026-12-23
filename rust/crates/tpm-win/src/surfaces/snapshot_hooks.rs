@@ -10,13 +10,13 @@ use tpm_core::presentation::{
 };
 
 use super::card_chrome::{card_chrome_layout, draw_card_header_chrome};
-use super::card_render::{draw_card_body, TextRow};
+use super::card_render::draw_card_body;
 use super::hover_preview::HoverPreviewSurface;
 use super::island::ISLAND_OUTER_RADIUS_DP;
 use super::island_render::{render_island_frame, visible_rows_with_groups};
 use super::menu::FluentMenuSurface;
 use super::menu_render::render_menu_frame;
-use super::{dp_to_px, fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking};
+use super::{dp_to_px, fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking, TextRow};
 use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextDrawItem;
 use crate::win32_sys::window::{Win32Window, WindowSpec};

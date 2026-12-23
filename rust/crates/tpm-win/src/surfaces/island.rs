@@ -294,13 +294,9 @@ impl IslandSurface {
     /// Hide Dynamic Island, kill timers immediately, and free backing buffers.
     pub fn hide(&mut self) {
         self.cancel_morph_timers();
-        if self.visible {
-            self.win.hide();
-            self.visible = false;
-        }
         self.pulse.set_window_visible(false);
         self.disarm_timer();
-        self.backing.release();
+        self.backing.hide_surface(&self.win, &mut self.visible);
     }
 
     pub fn sync_pulse_timer(&mut self, state: &ViewState) {
@@ -346,7 +342,7 @@ impl IslandSurface {
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
         if dpi >= 48 {
-            self.scale = (dpi as f64 / 96.0).max(0.75);
+            self.scale = super::dpi_scale_from(dpi);
         }
         let work = monitor_work_area_for_window(self.win.hwnd());
         let (w_dp, h_dp) = self.target_size_dp(state, (work.3 - work.1) as f64 / self.scale);

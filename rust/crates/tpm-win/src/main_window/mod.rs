@@ -279,7 +279,7 @@ impl MainWindowSurface {
     }
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
-        let scale = (dpi as f64 / 96.0).max(0.75);
+        let scale = crate::surfaces::dpi_scale_from(dpi);
         let (min_w, min_h) = self.active_tab.min_size_dp();
         self.win.set_min_track_size(
             (min_w * scale).round() as i32,
