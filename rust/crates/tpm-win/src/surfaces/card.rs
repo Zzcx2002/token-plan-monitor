@@ -497,11 +497,23 @@ mod tests {
         assert!(card.clear_hover());
         // Verify ZERO close/min/max hitboxes anywhere along top-right edge.
         let right_margin_x = ((card.width_dp - 2.0) * card.scale).round() as i32;
-        assert_eq!(card.hit_test(right_margin_x, 12), CardHitAction::None);
+        let top_hit_y = (12.0 * card.scale).round() as i32;
+        assert_eq!(
+            card.hit_test(right_margin_x, top_hit_y),
+            CardHitAction::None
+        );
         let theme_hit_x = ((card.width_dp - 8.0) * card.scale).round() as i32;
-        assert_eq!(card.hit_test(theme_hit_x, 12), CardHitAction::ThemeToggle);
+        assert_eq!(
+            card.hit_test(theme_hit_x, top_hit_y),
+            CardHitAction::ThemeToggle
+        );
         // Verify live resize repaints full area cleanly.
-        card.on_size(620, 260, &state, &renderer);
+        card.on_size(
+            (620.0 * card.scale).round() as i32,
+            (260.0 * card.scale).round() as i32,
+            &state,
+            &renderer,
+        );
         assert!(card.width_dp > 400.0 && card.height_dp > 180.0);
         // No ghost Agent footer hit when agents list is empty.
         state.agents.clear();

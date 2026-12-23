@@ -7,6 +7,10 @@
 
 use tpm_core::presentation::resolve_palette;
 
+use super::layered_shadow::{
+    content_hit_pt, inside_content_rrect, pad_px as shadow_pad_px, window_pos_from_content,
+    POPUP_SHADOW_PAD_DP,
+};
 use super::menu_render::{compute_menu_pos, compute_menu_width_dp, render_menu_frame};
 use super::{dp_to_px, SharedRenderer, SurfaceBacking};
 use crate::render::icons::ThemeIconKind;
@@ -167,6 +171,21 @@ impl FluentMenuSurface {
     #[cfg(test)]
     pub const fn pos(&self) -> (i32, i32) {
         self.pos
+    }
+
+    #[cfg(test)]
+    pub fn outer_ring_max_alpha(&self) -> Option<u8> {
+        self.backing.outer_ring_max_alpha()
+    }
+
+    #[cfg(test)]
+    pub fn shadow_pad_px(&self) -> i32 {
+        shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale)
+    }
+
+    #[cfg(test)]
+    pub const fn content_size_px(&self) -> (i32, i32) {
+        (self.dpi_w, self.dpi_h)
     }
 
     fn rebuild_entries(&mut self, state: &ViewState, card_visible: bool, island_visible: bool) {
@@ -339,8 +358,10 @@ impl FluentMenuSurface {
         );
         self.selected_idx = self.selectable_indices().into_iter().next();
         self.visible = true;
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let (wx, wy) = window_pos_from_content(self.pos, pad);
         self.win
-            .set_position(self.pos.0, self.pos.1, self.dpi_w, self.dpi_h);
+            .set_position(wx, wy, self.dpi_w + pad * 2, self.dpi_h + pad * 2);
         self.render(state, renderer)?;
         self.win.show_no_activate();
         if activate {
@@ -387,8 +408,10 @@ impl FluentMenuSurface {
                 self.last_work_area,
                 self.last_align,
             );
+            let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+            let (wx, wy) = window_pos_from_content(self.pos, pad);
             self.win
-                .set_position(self.pos.0, self.pos.1, self.dpi_w, self.dpi_h);
+                .set_position(wx, wy, self.dpi_w + pad * 2, self.dpi_h + pad * 2);
             let _ = self.render(state, renderer);
         }
     }
@@ -446,23 +469,38 @@ impl FluentMenuSurface {
         if !self.visible {
             return;
         }
-        let next = self.hit_test_row(y);
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let (_, cy) = content_hit_pt((_x, y), pad);
+        let next = self.hit_test_row(cy);
         if next != self.selected_idx {
             self.selected_idx = next;
             let _ = self.render(state, renderer);
         }
     }
 
-    pub fn on_click(&mut self, _x: i32, y: i32) -> Option<MenuAction> {
+    pub fn on_click(&mut self, x: i32, y: i32) -> Option<MenuAction> {
         if !self.visible {
             return None;
         }
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        if !inside_content_rrect(
+            x,
+            y,
+            self.dpi_w,
+            self.dpi_h,
+            pad,
+            OUTER_RADIUS_DP as f32 * self.scale as f32,
+        ) {
+            self.hide();
+            return None;
+        }
+        let (_, cy) = content_hit_pt((x, y), pad);
         let sum_bottom = (MENU_PAD_DP + SUMMARY_H_DP) * self.scale;
-        if (y as f64) >= MENU_PAD_DP * self.scale && (y as f64) <= sum_bottom {
+        if (cy as f64) >= MENU_PAD_DP * self.scale && (cy as f64) <= sum_bottom {
             self.hide();
             return Some(MenuAction::OpenDetails);
         }
-        let idx = self.hit_test_row(y)?;
+        let idx = self.hit_test_row(cy)?;
         let action = match self.items.get(idx)? {
             MenuEntry::Item {
                 action,
@@ -553,47 +591,5 @@ impl FluentMenuSurface {
             self.total_height_dp(),
             self.items.clone(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::fixture_view_state;
-
-    #[test]
-    fn menu_keyboard_navigation_disables_refresh_and_releases_on_hide() -> Result<(), String> {
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let renderer = SharedRenderer::new();
-        let mut state = (*fixture_view_state(true, false)).clone();
-        state.is_refreshing = true;
-        let mut menu = FluentMenuSurface::new(true)?;
-        assert!(!menu.backing_allocated());
-        menu.show_at(
-            (400, 600),
-            (0, 0, 1920, 1040),
-            &state,
-            true,
-            true,
-            &renderer,
-            false,
-            MenuAlign::RightAbove,
-        )?;
-        assert!(menu.is_visible());
-        assert!(menu.backing_allocated());
-        assert!((252.0..=296.0).contains(&menu.width_dp()));
-        // Disabled refresh skipped -> first selectable is SelectPlan(0)
-        assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
-        menu.on_key(VK_END, &state, &renderer);
-        assert_eq!(menu.selected_action(), Some(MenuAction::Exit));
-        menu.on_key(VK_HOME, &state, &renderer);
-        assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
-        let act = menu.on_key(VK_SPACE, &state, &renderer);
-        assert_eq!(act, Some(MenuAction::SelectPlan(0)));
-        assert!(!menu.is_visible());
-        assert!(!menu.backing_allocated());
-        Ok(())
     }
 }

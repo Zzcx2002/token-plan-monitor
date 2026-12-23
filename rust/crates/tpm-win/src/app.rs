@@ -24,6 +24,7 @@ use crate::surfaces::hover_preview::{
 };
 use crate::surfaces::island::{
     ISLAND_COLLAPSE_TIMER_ID, ISLAND_EXPAND_TIMER_ID, ISLAND_PULSE_TIMER_ID,
+    ISLAND_SNAP_ANIM_TIMER_ID, ISLAND_SNAP_FADE_TIMER_ID,
 };
 use crate::surfaces::island_menu::{handle_island_menu_event, IslandMenuSurface};
 use crate::surfaces::menu::MenuAlign;
@@ -224,6 +225,12 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                 WindowEvent::Timer { id } if id == ISLAND_COLLAPSE_TIMER_ID => {
                     island.on_collapse_timer(&state, &renderer);
                 }
+                WindowEvent::Timer { id } if id == ISLAND_SNAP_ANIM_TIMER_ID => {
+                    island.on_snap_anim_timer(&state, &renderer);
+                }
+                WindowEvent::Timer { id } if id == ISLAND_SNAP_FADE_TIMER_ID => {
+                    island.on_snap_fade_timer(&state, &renderer);
+                }
                 WindowEvent::Timer { id } if id == HOVER_SHOW_TIMER_ID => {
                     crate::app_dispatch::handle_hover_show_timer(
                         &mut hover,
@@ -372,6 +379,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             drag = Some(begin_drag(DragTarget::Card, card.window().hwnd(), (l, t)));
                         }
                     } else if hwnd_key == island.hwnd_key() {
+                        island.cancel_snap_anim();
                         drag = Some(begin_drag(
                             DragTarget::Island,
                             island.window().hwnd(),
@@ -437,8 +445,16 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                 }
                 WindowEvent::LButtonUp { x, y } => {
                     if let Some(d) = drag.take() {
-                        let (consumed, dirty) =
-                            finish_drag(d, &card, &island, &mut persistence, &data_dir_buf, now);
+                        let (consumed, dirty) = finish_drag(
+                            d,
+                            &card,
+                            &mut island,
+                            &mut persistence,
+                            &data_dir_buf,
+                            &state,
+                            &renderer,
+                            now,
+                        );
                         if dirty {
                             pending_save = true;
                         }

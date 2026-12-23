@@ -212,7 +212,7 @@ pub(crate) fn render_island_snapshot(
         scale,
         expanded,
         pinned,
-        snapped,
+        if snapped { 1.0 } else { 0.0 },
         pulse_phase,
         pulse_running,
         0,

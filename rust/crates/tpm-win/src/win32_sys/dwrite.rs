@@ -26,26 +26,13 @@ use super::dwrite_renderer::{
 use super::dynload::{dwrite_lib, gdi32, Hdc, Hresult};
 use super::{rgb_to_colorref, to_wide_nul};
 
-pub(super) use super::dwrite_com::{quantize_dpi, quantize_layout_dim};
+pub(super) use super::dwrite_com::{
+    quantize_dpi, quantize_layout_dim, CachedLayout, LayoutCacheKey,
+};
 pub(crate) use super::dwrite_com::{TextDrawItem, TextRole};
 
 const SRCCOPY: u32 = 0x00CC_0020;
 pub(super) const MAX_LAYOUT_CACHE_ENTRIES: usize = 256;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct LayoutCacheKey {
-    pub(super) text: String,
-    pub(super) role: TextRole,
-    pub(super) font_dip_bits: u32,
-    pub(super) max_w_q: u32,
-    pub(super) max_h_q: u32,
-    pub(super) dpi_q: u32,
-}
-
-pub(super) struct CachedLayout {
-    layout: ComPtr,
-    last_used: u64,
-}
 
 pub use super::dwrite_renderer::latin_tnum_ranges;
 
@@ -201,6 +188,23 @@ impl DWriteEngine {
         Ok(fmt)
     }
 
+    /// Measure exact rendered text width in DIPs via `IDWriteTextLayout::GetMetrics`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn measure_text_width_dp(
+        &self,
+        text: &str,
+        role: TextRole,
+        font_dip: f32,
+        max_w: f32,
+        max_h: f32,
+        ppd: f32,
+    ) -> Option<f32> {
+        let l = self
+            .create_layout(text, role, font_dip, max_w, max_h, ppd.max(0.5))
+            .ok()?;
+        super::dwrite_com::measure_layout_width(&l)
+    }
+
     pub(super) fn create_layout(
         &self,
         text: &str,
@@ -314,7 +318,6 @@ impl DWriteEngine {
             .as_ref()
             .is_none_or(|(_, w, h)| *w < width || *h < height);
         if need_new {
-            // Keep `bitmap_rt` compact (128px min, 128px width / 32px height bucket) so Private WS <= 10.5 MiB.
             let tw = width.max(128).saturating_add(127) & !127;
             let th = height.max(32).saturating_add(31) & !31;
             let mut raw_rt: *mut c_void = ptr::null_mut();
@@ -387,8 +390,7 @@ impl DWriteEngine {
         if _max_x <= _min_x || max_y <= min_y {
             return Ok(());
         }
-        // Batch tall windows into 64px horizontal bands with per-band tight X bounds so
-        // `bitmap_rt` stays tiny & L2-resident while slashing `BitBlt` pixels by ~3-5x.
+        // Batch tall windows into 64px horizontal bands with tight X bounds so `bitmap_rt` stays L2-resident.
         const BAND_H: i32 = 64;
         let mut band_y = min_y;
         while band_y < max_y {
@@ -495,7 +497,7 @@ impl DWriteEngine {
         }
     }
 
-    /// Draw Grayscale premultiplied-alpha text into a `tiny-skia` RGBA buffer (`pixels_per_dip = 1.0`).
+    // SAFETY: Queries DirectWrite; `font_dip` scaled by `pixels_per_dip`.
     #[allow(clippy::too_many_arguments)]
     #[cfg(feature = "bench-harness")]
     pub fn draw_text_grayscale(

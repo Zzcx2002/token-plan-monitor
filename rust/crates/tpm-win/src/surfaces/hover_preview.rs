@@ -6,15 +6,19 @@
 
 use tpm_core::presentation::{display_remaining, headroom_level, resolve_palette};
 
+use super::layered_shadow::{
+    draw_layered_shadow, pad_px as shadow_pad_px, popup_shadow_spec, window_pos_from_content,
+    POPUP_SHADOW_PAD_DP,
+};
 use super::{
     clamp_to_work_area, clear_active_rect, dp_to_px, dpi_scale_from, flush_text_rows_alpha,
-    hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking, TextRow,
+    hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, SurfaceBacking, TextRow,
 };
 use crate::render::canvas::{draw_card, draw_progress_bar, fill_rounded_rect, stroke_rounded_rect};
-use crate::render::icons::{draw_phase_icon, PhaseIconKind};
-use crate::state::{AgentPhase, ViewState};
+use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
+use crate::win32_sys::window_proc_nc::{set_layered_hit_pad, LayeredHitPad};
 
 pub const HOVER_WIDTH_DP: f64 = 304.0;
 pub const HOVER_SHOW_TIMER_ID: usize = 0x601;
@@ -127,6 +131,11 @@ impl HoverPreviewSurface {
         self.backing.is_allocated()
     }
 
+    #[cfg(test)]
+    pub fn outer_ring_max_alpha(&self) -> Option<u8> {
+        self.backing.outer_ring_max_alpha()
+    }
+
     pub fn show_for_anchor(
         &mut self,
         anchor: (i32, i32, i32, i32),
@@ -159,27 +168,31 @@ impl HoverPreviewSurface {
             self.win.kill_timer(HOVER_POLL_TIMER_ID);
             self.poll_timer_armed = false;
         }
+        set_layered_hit_pad(self.win.hwnd_key(), None);
         self.backing.hide_surface(&self.win, &mut self.visible);
     }
 
-    /// True when screen `cursor` left both the preview bounds and its tray/card `anchor` (with 4px grace).
+    /// True when screen `cursor` left both the visual preview bounds and its `anchor` (4px grace).
     pub fn should_auto_dismiss(&self, cursor: (i32, i32), anchor: (i32, i32, i32, i32)) -> bool {
         if !self.visible {
             return false;
         }
         let (cx, cy) = cursor;
-        let in_rect = |r: (i32, i32, i32, i32), pad: i32| {
-            cx >= r.0 - pad && cx <= r.2 + pad && cy >= r.1 - pad && cy <= r.3 + pad
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let wr = self.win.get_rect();
+        let vis = (wr.0 + pad, wr.1 + pad, wr.2 - pad, wr.3 - pad);
+        let in_r = |r: (i32, i32, i32, i32), g: i32| {
+            cx >= r.0 - g && cx <= r.2 + g && cy >= r.1 - g && cy <= r.3 + g
         };
-        !in_rect(self.win.get_rect(), 4) && !in_rect(anchor, 4)
+        !in_r(vis, 4) && !in_r(anchor, 4)
     }
 
     fn height_dp(&self, state: &ViewState) -> f64 {
         let acc_rows = state.accounts.len().clamp(1, 4);
+        let row_h = if HOVER_WIDTH_DP < 290.0 { 44.0 } else { 34.0 };
         let overflow_h = if state.accounts.len() > 4 { 18.0 } else { 0.0 };
-        let metered_rows = state.metered.accounts.len().min(3);
         let metered_h = if state.metered.enabled {
-            24.0 + metered_rows as f64 * 18.0
+            24.0 + state.metered.accounts.len().min(3) as f64 * 18.0
         } else {
             0.0
         };
@@ -188,7 +201,7 @@ impl HoverPreviewSurface {
         } else {
             0.0
         };
-        36.0 + acc_rows as f64 * 34.0 + overflow_h + metered_h + agent_h + 14.0
+        36.0 + acc_rows as f64 * row_h + overflow_h + metered_h + agent_h + 14.0
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
@@ -199,21 +212,42 @@ impl HoverPreviewSurface {
         let pal = resolve_palette(is_dark);
         let s = self.scale as f32;
         let w_dp = HOVER_WIDTH_DP as f32;
-        let w = dp_to_px(HOVER_WIDTH_DP, self.scale) as u32;
-        let h = dp_to_px(self.height_dp(state), self.scale) as u32;
+        let cw = dp_to_px(HOVER_WIDTH_DP, self.scale) as u32;
+        let ch = dp_to_px(self.height_dp(state), self.scale) as u32;
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let pf = pad as f32;
+        let pdp = pf / s;
+        let w = cw + (pad as u32) * 2;
+        let h = ch + (pad as u32) * 2;
+        let radius = (HOVER_RADIUS_DP as f32) * s;
+        set_layered_hit_pad(
+            self.win.hwnd_key(),
+            Some(LayeredHitPad {
+                pad_px: pad,
+                radius_px: radius,
+            }),
+        );
         let (dib, pm) = self.backing.ensure(w, h)?;
         clear_active_rect(pm, w, h);
 
         let mut view = pm.as_mut();
-        let radius = (HOVER_RADIUS_DP as f32) * s;
+        draw_layered_shadow(
+            &mut view,
+            cw,
+            ch,
+            pad,
+            radius,
+            s,
+            popup_shadow_spec(is_dark),
+        );
         let card_bg = hex_rgba(pal.card, 255);
-        fill_rounded_rect(&mut view, 0.0, 0.0, w as f32, h as f32, radius, card_bg);
+        fill_rounded_rect(&mut view, pf, pf, cw as f32, ch as f32, radius, card_bg);
         stroke_rounded_rect(
             &mut view,
-            0.5,
-            0.5,
-            w as f32 - 1.0,
-            h as f32 - 1.0,
+            pf + 0.5,
+            pf + 0.5,
+            cw as f32 - 1.0,
+            ch as f32 - 1.0,
             radius,
             1.0,
             hex_rgba(pal.border, 255),
@@ -237,15 +271,18 @@ impl HoverPreviewSurface {
         let upd_w =
             crate::main_window::controls::estimate_text_width_dp(&state.updated_label, 11.0)
                 .clamp(28.0, 110.0);
-        text_items.push((
-            crate::main_window::controls::fit_dp(&state.updated_label, upd_w, 11.0),
-            w_dp - 8.0 - upd_w,
-            11.0,
-            upd_w,
+        let upd_fit = crate::main_window::controls::fit_dp(&state.updated_label, upd_w, 11.0);
+        let (ux, umw) = trailing_text_x(
+            renderer.dwrite.as_ref(),
+            &upd_fit,
             TextRole::Body,
             11.0,
-            muted_rgb,
-        ));
+            upd_w,
+            20.0,
+            s,
+            w_dp - 8.0,
+        );
+        text_items.push((upd_fit, ux, 11.0, umw, TextRole::Body, 11.0, muted_rgb));
 
         let mut cy_dp = 34.0;
         let is_empty =
@@ -284,12 +321,14 @@ impl HoverPreviewSurface {
             cy_dp += 30.0;
         } else {
             for acc in state.accounts.iter().take(4) {
+                let two_row = w_dp < 290.0;
+                let rh_dp = if two_row { 38.0 } else { 28.0 };
                 draw_card(
                     &mut view,
-                    pad_dp * s,
-                    cy_dp * s,
+                    pf + pad_dp * s,
+                    pf + cy_dp * s,
                     (w_dp - pad_dp * 2.0) * s,
-                    28.0 * s,
+                    rh_dp * s,
                     6.0 * s,
                     hex_rgba(pal.hud_slot, 255),
                     hex_rgba(pal.border_subtle, 255),
@@ -298,8 +337,8 @@ impl HoverPreviewSurface {
                     &mut view,
                     &acc.brand_id,
                     is_dark,
-                    (pad_dp + 6.0) * s,
-                    (cy_dp + 6.0) * s,
+                    pf + (pad_dp + 6.0) * s,
+                    pf + (cy_dp + 6.0) * s,
                     15.0 * s,
                 );
                 let wq = acc.windows.first();
@@ -335,13 +374,25 @@ impl HoverPreviewSurface {
                     (crate::main_window::controls::estimate_text_width_dp(&right_label, 10.0)
                         + 10.0)
                         .clamp(48.0, 112.0);
-                let name_w = 64.0_f32;
-                let bar_x = pad_dp + 26.0 + name_w + 6.0;
-                let bar_w = (w_dp - pad_dp - right_w - 10.0 - bar_x).max(36.0);
+                let name_w = (w_dp - pad_dp * 2.0 - 26.0 - right_w - 42.0).clamp(88.0, 112.0);
+                let (bar_x, bar_y, bar_w) = if two_row {
+                    (
+                        pad_dp + 6.0,
+                        cy_dp + 27.0,
+                        (w_dp - pad_dp * 2.0 - 12.0).max(36.0),
+                    )
+                } else {
+                    let bx = pad_dp + 26.0 + name_w + 6.0;
+                    (
+                        bx,
+                        cy_dp + 11.0,
+                        (w_dp - pad_dp - right_w - 10.0 - bx).max(36.0),
+                    )
+                };
                 draw_progress_bar(
                     &mut view,
-                    bar_x * s,
-                    (cy_dp + 11.0) * s,
+                    pf + bar_x * s,
+                    pf + bar_y * s,
                     bar_w * s,
                     5.0 * s,
                     rem,
@@ -365,16 +416,27 @@ impl HoverPreviewSurface {
                 } else {
                     sec_rgb
                 };
-                text_items.push((
-                    crate::main_window::controls::fit_dp(&right_label, right_w, 10.0),
-                    w_dp - pad_dp - right_w - 4.0,
-                    cy_dp + 6.0,
+                let r_fit = crate::main_window::controls::fit_dp(&right_label, right_w, 10.0);
+                let (rx, rmw) = trailing_text_x(
+                    renderer.dwrite.as_ref(),
+                    &r_fit,
+                    TextRole::Numeric,
+                    10.0,
                     right_w,
+                    20.0,
+                    s,
+                    w_dp - pad_dp - 4.0,
+                );
+                text_items.push((
+                    r_fit,
+                    rx,
+                    cy_dp + 6.0,
+                    rmw,
                     TextRole::Numeric,
                     10.0,
                     right_col,
                 ));
-                cy_dp += 34.0;
+                cy_dp += if two_row { 44.0 } else { 34.0 };
             }
             if state.accounts.len() > 4 {
                 text_items.push((
@@ -411,8 +473,8 @@ impl HoverPreviewSurface {
                     &mut view,
                     &ma.brand_id,
                     is_dark,
-                    (pad_dp + 4.0) * s,
-                    (cy_dp + 2.0) * s,
+                    pf + (pad_dp + 4.0) * s,
+                    pf + (cy_dp + 2.0) * s,
                     12.0 * s,
                 );
                 let mut detail =
@@ -441,78 +503,41 @@ impl HoverPreviewSurface {
                     10.0,
                     sec_rgb,
                 ));
-                text_items.push((
-                    crate::main_window::controls::fit_dp(&detail, det_w, 10.0),
-                    w_dp - 8.0 - det_w,
-                    cy_dp,
-                    det_w,
+                let det_fit = crate::main_window::controls::fit_dp(&detail, det_w, 10.0);
+                let (dx, dmw) = trailing_text_x(
+                    renderer.dwrite.as_ref(),
+                    &det_fit,
                     TextRole::Numeric,
                     10.0,
-                    col,
-                ));
+                    det_w,
+                    20.0,
+                    s,
+                    w_dp - 8.0,
+                );
+                text_items.push((det_fit, dx, cy_dp, dmw, TextRole::Numeric, 10.0, col));
                 cy_dp += 18.0;
             }
             cy_dp += 4.0;
         }
 
         if state.agent_enabled {
-            let active_agents: Vec<_> = state
-                .agents
-                .iter()
-                .filter(|a| a.phase != AgentPhase::Idle)
-                .collect();
-            if let Some(a) = active_agents.first() {
-                let (kind, col) = match a.phase {
-                    AgentPhase::Waiting => (
-                        PhaseIconKind::Waiting,
-                        hex_rgba(pal.status_waiting_dot, 255),
-                    ),
-                    AgentPhase::WaitingApproval => (
-                        PhaseIconKind::WaitingApproval,
-                        hex_rgba(pal.status_warning_dot, 255),
-                    ),
-                    AgentPhase::Running => {
-                        (PhaseIconKind::Running, hex_rgba(pal.status_info_dot, 255))
-                    }
-                    AgentPhase::Completed => {
-                        (PhaseIconKind::Completed, hex_rgba(pal.status_ok_dot, 255))
-                    }
-                    AgentPhase::Idle => (PhaseIconKind::Idle, hex_rgba(pal.status_muted_dot, 255)),
-                };
-                fill_rounded_rect(
-                    &mut view,
-                    pad_dp * s,
-                    cy_dp * s,
-                    (w_dp - pad_dp * 2.0) * s,
-                    20.0 * s,
-                    5.0 * s,
-                    hex_rgba(pal.hud_slot, 255),
-                );
-                draw_phase_icon(
-                    &mut view,
-                    (pad_dp + 9.0) * s,
-                    (cy_dp + 10.0) * s,
-                    9.0 * s,
-                    kind,
-                    col,
-                    hex_rgba(pal.hud_slot, 255),
-                );
-                text_items.push((
-                    format!(
-                        "Agent：{}（共 {}）",
-                        a.title,
-                        active_agents.len() + state.agent_overflow
-                    ),
-                    pad_dp + 21.0,
-                    cy_dp + 3.0,
-                    w_dp - pad_dp * 2.0 - 26.0,
-                    TextRole::Body,
-                    10.5,
-                    sec_rgb,
-                ));
-            }
+            super::hover_render::draw_hover_agent_row(
+                &mut view,
+                &mut text_items,
+                state,
+                pal,
+                pf,
+                pad_dp,
+                w_dp,
+                cy_dp,
+                s,
+            );
         }
 
+        for item in &mut text_items {
+            item.1 += pdp;
+            item.2 += pdp;
+        }
         flush_text_rows_alpha(
             dib,
             pm,
@@ -523,7 +548,8 @@ impl HoverPreviewSurface {
             20.0,
             s,
         );
-        self.backing.present_layered(&self.win, self.pos, 255)
+        self.backing
+            .present_layered(&self.win, window_pos_from_content(self.pos, pad), 255)
     }
 
     #[cfg(feature = "ui-snapshot")]
@@ -542,33 +568,8 @@ impl HoverPreviewSurface {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::fixture_view_state;
-
-    #[test]
-    fn hover_preview_clamps_flips_and_releases_on_hide() -> Result<(), String> {
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let pos_flip =
-            compute_hover_geometry((100, 10, 484, 150), (304, 160), (0, 0, 1920, 1040), 10);
-        assert_eq!(pos_flip.1, 160);
-        let pos_clamp =
-            compute_hover_geometry((0, 900, 100, 1000), (304, 160), (0, 0, 1920, 1040), 10);
-        assert!(pos_clamp.0 >= 8);
-
-        let renderer = SharedRenderer::new();
-        let state = fixture_view_state(false, false);
-        let mut preview = HoverPreviewSurface::new(false)?;
-        assert!(!preview.backing_allocated());
-        preview.show_for_anchor((500, 500, 884, 668), (0, 0, 1920, 1040), &state, &renderer)?;
-        assert!(preview.is_visible());
-        assert!(preview.backing_allocated());
-        preview.hide();
-        assert!(!preview.is_visible());
-        assert!(!preview.backing_allocated());
-        Ok(())
+impl Drop for HoverPreviewSurface {
+    fn drop(&mut self) {
+        set_layered_hit_pad(self.win.hwnd_key(), None);
     }
 }

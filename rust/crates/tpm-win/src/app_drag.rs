@@ -36,10 +36,10 @@ pub(crate) fn clamp_island_pos(
     let h = crate::surfaces::dp_to_px(36.0, s);
     let (wl, wt, wr, _) = work;
     let default_x = wl + ((wr - wl - w).max(0) / 2);
-    let default_y = wt + 10;
+    let default_y = wt + (10.0 * s).round() as i32;
     let raw_x = saved.0.unwrap_or(default_x);
     let raw_y = saved.1.unwrap_or(default_y);
-    crate::surfaces::clamp_to_work_area(raw_x, raw_y, w, h, work, 8)
+    tpm_core::presentation::clamp_island_position(raw_x, raw_y, w, h, work)
 }
 
 pub(crate) fn load_island_pos(data_dir: &Path) -> (i32, i32) {
@@ -85,15 +85,15 @@ pub(crate) fn snap_card_to_edge(
     }
 }
 
-pub(crate) fn persist_island_pos(data_dir: &Path, x: i32, y: i32) {
+pub(crate) fn persist_island_pos_opt(data_dir: &Path, x: Option<i32>, y: Option<i32>) {
     let path = data_dir.join("agents.json");
     let mut af = tpm_core::schema::read_json_value(&path)
         .ok()
         .flatten()
         .map(|v| tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v).0)
         .unwrap_or_default();
-    af.agents.island_x = Some(x);
-    af.agents.island_y = Some(y);
+    af.agents.island_x = x;
+    af.agents.island_y = y;
     let _ = tpm_core::schema::write_schema_json(&path, &af, true);
 }
 
@@ -150,10 +150,10 @@ mod island_pos_tests {
             clamp_island_pos((Some(-1000), Some(20)), sec, 1.5),
             (-1000, 20)
         );
-        // Off-edge inside secondary clamps inside secondary bounds, NOT primary.
+        // Off-edge inside secondary clamps inside secondary bounds (margin=0), NOT primary.
         let clamped = clamp_island_pos((Some(-50), Some(2000)), sec, 1.5);
-        assert!(clamped.0 <= -8 - 372 && clamped.0 >= -1912);
-        assert!(clamped.1 <= 1040 - 8 - 54);
+        assert!(clamped.0 <= -372 && clamped.0 >= -1920);
+        assert!(clamped.1 <= 1040 - 54);
         // Right secondary monitor (1920..3840) at 100% DPI.
         let right = (1920, 0, 3840, 1040);
         assert_eq!(
@@ -163,12 +163,15 @@ mod island_pos_tests {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_drag(
     drag: WindowDrag,
     card: &crate::surfaces::card::DesktopCardSurface,
-    island: &crate::surfaces::island::IslandSurface,
+    island: &mut crate::surfaces::island::IslandSurface,
     persistence: &mut crate::state::AppPersistence,
     data_dir: &Path,
+    state: &crate::state::ViewState,
+    renderer: &crate::surfaces::SharedRenderer,
     now: std::time::Instant,
 ) -> (bool, bool) {
     release_mouse_capture();
@@ -188,8 +191,8 @@ pub(crate) fn finish_drag(
             dirty = true;
         }
         DragTarget::Island => {
-            let (ix, iy) = island.pos();
-            persist_island_pos(data_dir, ix, iy);
+            let (px, py) = island.finish_drag_snap(state, renderer);
+            persist_island_pos_opt(data_dir, px, py);
         }
         DragTarget::Main => {}
     }

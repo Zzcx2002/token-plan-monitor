@@ -5,6 +5,10 @@
 use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::{display_remaining, headroom_level, resolve_palette};
 
+use super::layered_shadow::{
+    draw_layered_shadow, pad_px as shadow_pad_px, popup_shadow_spec, window_pos_from_content,
+    POPUP_SHADOW_PAD_DP,
+};
 use super::menu::{
     MenuEntry, MenuIndicator, HOVER_RADIUS_DP, MENU_PAD_DP, OUTER_RADIUS_DP, ROW_H_DP, SEP_H_DP,
     SUMMARY_H_DP,
@@ -102,35 +106,49 @@ pub(super) fn render_menu_frame(
 ) -> Result<(), String> {
     let is_dark = state.effective_is_dark();
     let pal = resolve_palette(is_dark);
-    let (w, h) = (dpi_w.max(1) as u32, dpi_h.max(1) as u32);
+    let (cw, ch) = (dpi_w.max(1) as u32, dpi_h.max(1) as u32);
     let s = scale as f32;
+    let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, scale);
+    let pf = pad as f32;
+    let pdp = pf / s;
+    let w = cw + (pad as u32) * 2;
+    let h = ch + (pad as u32) * 2;
     let (dib, pm) = backing.ensure(w, h)?;
     clear_active_rect(pm, w, h);
 
     let mut view: PixmapMut<'_> = pm.as_mut();
     let radius = (OUTER_RADIUS_DP as f32) * s;
+    draw_layered_shadow(
+        &mut view,
+        cw,
+        ch,
+        pad,
+        radius,
+        s,
+        popup_shadow_spec(is_dark),
+    );
     fill_rounded_rect(
         &mut view,
-        0.0,
-        0.0,
-        w as f32,
-        h as f32,
+        pf,
+        pf,
+        cw as f32,
+        ch as f32,
         radius,
         hex_rgba(pal.card, 255),
     );
     stroke_rounded_rect(
         &mut view,
-        0.5,
-        0.5,
-        w as f32 - 1.0,
-        h as f32 - 1.0,
+        pf + 0.5,
+        pf + 0.5,
+        cw as f32 - 1.0,
+        ch as f32 - 1.0,
         radius,
         1.0,
         hex_rgba(pal.border, 255),
     );
 
-    let pad = (MENU_PAD_DP as f32) * s;
-    let mut cy = pad;
+    let mpad = (MENU_PAD_DP as f32) * s;
+    let mut cy = pf + mpad;
     let icon_base = hex_rgba(pal.text_secondary, 255);
     let icon_hover = hex_rgba(pal.text, 255);
     let hover_bg = hex_rgba(pal.hover, 255);
@@ -153,7 +171,10 @@ pub(super) fn render_menu_frame(
 
     // Rich top summary card: brand icon + status pill + quota bar + metered & Agent lines.
     let sum_h = (SUMMARY_H_DP as f32) * s;
-    let card_w = w as f32 - pad * 2.0;
+    let card_w = cw as f32 - mpad * 2.0;
+    let pad = pf + mpad;
+    let content_right = pf + cw as f32;
+    let _ = pdp;
     fill_rounded_rect(
         &mut view,
         pad,
@@ -283,7 +304,7 @@ pub(super) fn render_menu_frame(
                     &mut view,
                     pad + 6.0 * s,
                     cy + sh * 0.5,
-                    w as f32 - (pad + 6.0 * s) * 2.0,
+                    cw as f32 - (mpad + 6.0 * s) * 2.0,
                     1.0,
                     0.0,
                     seam_col,
@@ -343,7 +364,7 @@ pub(super) fn render_menu_frame(
                     MenuIndicator::Toggle(on) => {
                         draw_toggle_switch(
                             &mut view,
-                            w as f32 - pad - 8.0 * s,
+                            content_right - mpad - 8.0 * s,
                             iy,
                             s,
                             *on,
@@ -354,7 +375,7 @@ pub(super) fn render_menu_frame(
                     MenuIndicator::Radio(sel) => {
                         draw_radio_indicator(
                             &mut view,
-                            w as f32 - pad - 14.0 * s,
+                            content_right - mpad - 14.0 * s,
                             iy,
                             s,
                             *sel,
@@ -393,7 +414,7 @@ pub(super) fn render_menu_frame(
         22.0,
         s,
     );
-    backing.present_layered(win, pos, 255)
+    backing.present_layered(win, window_pos_from_content(pos, pf as i32), 255)
 }
 
 /// True 4-edge mirror flip positioning against an anchor `RECT (left, top, right, bottom)`.
@@ -491,5 +512,56 @@ mod tests {
         let p2 = compute_menu_pos(anchor, (520, 760), work, MenuAlign::RightAbove);
         assert_eq!(p1, (3570, 674));
         assert!(p2.0 + 520 <= work.2 - 6 && p2.1 + 760 <= work.3 - 6 && p2.1 >= work.1 + 6);
+    }
+
+    #[test]
+    fn menu_keyboard_nav_and_outer_ring_close() -> Result<(), String> {
+        use crate::surfaces::menu::{FluentMenuSurface, MenuAction, VK_END, VK_HOME, VK_SPACE};
+        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let renderer = SharedRenderer::new();
+        let mut state = (*crate::state::fixture_view_state(true, false)).clone();
+        state.is_refreshing = true;
+        let mut menu = FluentMenuSurface::new(true)?;
+        assert!(!menu.backing_allocated());
+        menu.show_at(
+            (400, 600),
+            (0, 0, 1920, 1040),
+            &state,
+            true,
+            true,
+            &renderer,
+            false,
+            MenuAlign::RightAbove,
+        )?;
+        assert!(menu.is_visible());
+        assert!(menu.backing_allocated());
+        assert_eq!(menu.outer_ring_max_alpha(), Some(0));
+        assert!(menu.shadow_pad_px() >= 10);
+        assert!(menu.content_size_px().0 > 200);
+        assert!((252.0..=296.0).contains(&menu.width_dp()));
+        assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
+        menu.on_key(VK_END, &state, &renderer);
+        assert_eq!(menu.selected_action(), Some(MenuAction::Exit));
+        menu.on_key(VK_HOME, &state, &renderer);
+        let act = menu.on_key(VK_SPACE, &state, &renderer);
+        assert_eq!(act, Some(MenuAction::SelectPlan(0)));
+        assert!(!menu.is_visible());
+        assert!(!menu.backing_allocated());
+        // G5: clicking outer shadow ring closes FluentMenu.
+        menu.show_at(
+            (400, 600),
+            (0, 0, 1920, 1040),
+            &state,
+            true,
+            true,
+            &renderer,
+            false,
+            MenuAlign::RightAbove,
+        )?;
+        assert!(menu.on_click(1, 1).is_none());
+        assert!(!menu.is_visible());
+        Ok(())
     }
 }

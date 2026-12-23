@@ -21,6 +21,7 @@ pub(crate) use super::window_proc_paint::clear_cached_brush;
 pub const WM_ACTIVATE: u32 = 0x0006;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_NCDESTROY: u32 = 0x0082;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_TIMER: u32 = 0x0113;
@@ -259,6 +260,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
         WM_CLOSE => {
             push_window_event(hwnd as usize, WindowEvent::Close);
             return 0;
+        }
+        WM_NCDESTROY => {
+            super::window_proc_nc::set_layered_hit_pad(hwnd as usize, None);
         }
         _ => {}
     }

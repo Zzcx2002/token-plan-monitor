@@ -4,15 +4,46 @@
 
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::{
-    adaptive_ring_card_layout, display_remaining, headroom_level, stacked_card_min_height,
-    SemanticPalette, CARD_BAR_HEIGHT,
+    display_remaining, headroom_level, stacked_card_min_height, SemanticPalette, CARD_BAR_HEIGHT,
 };
 
 use super::card::CardHitAction;
-use super::card_chrome::{format_reset_after, normalize_reset_label, short_window_label};
-use super::{format_cost, hex_rgb, hex_rgba, SharedRenderer, TextRow};
+use super::card_chrome::draw_ring_card_body;
+
+/// Normalize `WindowQuotaView.reset_label` (may or may not include `"重置"` / `"后重置"`).
+pub(crate) fn normalize_reset_label(raw: &str) -> &str {
+    let s = raw.trim();
+    let s = s.strip_prefix("重置").map_or(s, str::trim_start);
+    let s = s.strip_suffix("后重置").map_or(s, str::trim_end);
+    s.trim()
+}
+
+/// Format a normalized `"{dur} 后重置"` suffix, or empty string when absent.
+pub(crate) fn format_reset_after(raw: &str) -> String {
+    let clean = normalize_reset_label(raw);
+    if clean.is_empty() {
+        String::new()
+    } else {
+        format!("{clean} 后重置")
+    }
+}
+
+/// Compact window display label (`"5h 窗口"` -> `"5h"`, `"本周窗口"` -> `"周"`).
+pub(crate) fn short_window_label(label: &str) -> String {
+    let s = label.trim();
+    if s.contains('周') || s.contains("7d") || s.contains("7D") {
+        "周".to_string()
+    } else if s.contains('月') || s.contains("30d") {
+        "月".to_string()
+    } else if let Some(rest) = s.strip_suffix("窗口") {
+        rest.trim().to_string()
+    } else {
+        s.to_string()
+    }
+}
+use super::{format_cost, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
-use crate::render::canvas::{draw_card, draw_progress_bar, draw_quota_ring};
+use crate::render::canvas::{draw_card, draw_progress_bar};
 use crate::state::{CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -118,7 +149,7 @@ pub(super) fn draw_card_body(
                         wq.map(|x| x.risk.as_str()).unwrap_or(""),
                         thresh,
                     );
-                    let name_w = 72.0_f32;
+                    let name_w = (w_dp as f32 * 0.26).clamp(88.0, 108.0);
                     let summary = if let Some(err) = acc.last_error.as_deref() {
                         format!("异常 · {}", err.chars().take(5).collect::<String>())
                     } else if let Some(w2) = acc.windows.get(1) {
@@ -174,11 +205,22 @@ pub(super) fn draw_card_body(
                     } else {
                         text_rgb
                     };
-                    text_items.push((
-                        fit_dp(&summary, sum_w, 10.5),
-                        w_dp as f32 - pad_dp - sum_w - 4.0,
-                        ry_dp + (row_h_dp - 18.0) * 0.5,
+                    let sum_fit = fit_dp(&summary, sum_w, 10.5);
+                    let (sx, sw) = trailing_text_x(
+                        renderer.dwrite.as_ref(),
+                        &sum_fit,
+                        TextRole::NumericBold,
+                        10.5,
                         sum_w,
+                        26.0,
+                        s,
+                        w_dp as f32 - pad_dp - 4.0,
+                    );
+                    text_items.push((
+                        sum_fit,
+                        sx,
+                        ry_dp + (row_h_dp - 18.0) * 0.5,
+                        sw,
                         TextRole::NumericBold,
                         10.5,
                         sc,
@@ -197,107 +239,19 @@ pub(super) fn draw_card_body(
                 }
             } else if let Some(acc) = state.active_plan() {
                 if state.card_style == CardStyle::Ring {
-                    let hdr_name = if acc.is_stale {
-                        format!("{} (旧)", acc.name)
-                    } else {
-                        acc.name.clone()
-                    };
-                    text_items.push((
-                        hdr_name,
-                        pad_dp + 4.0,
-                        body_top_dp + 2.0,
-                        w_dp as f32 - pad_dp * 2.0 - 8.0,
-                        TextRole::BodyBold,
-                        10.5,
-                        if acc.is_stale {
-                            hex_rgb(pal.warning)
-                        } else {
-                            sec_rgb
-                        },
-                    ));
-                    let layout = adaptive_ring_card_layout(
+                    draw_ring_card_body(
+                        view,
+                        text_items,
+                        acc,
+                        renderer.icons,
+                        pal,
+                        is_dark,
                         w_dp,
                         h_dp,
-                        acc.windows.len().max(1),
-                        true,
-                        false,
-                        false,
+                        pad_dp,
+                        show_agents,
+                        s,
                     );
-                    if acc.windows.is_empty() {
-                        let msg = acc
-                            .last_error
-                            .clone()
-                            .unwrap_or_else(|| "暂无窗口配额数据".to_string());
-                        text_items.push((
-                            msg,
-                            pad_dp + 4.0,
-                            body_top_dp + body_h_dp * 0.42,
-                            w_dp as f32 - pad_dp * 2.0 - 8.0,
-                            TextRole::Body,
-                            11.0,
-                            if acc.last_error.is_some() {
-                                hex_rgb(pal.error)
-                            } else {
-                                muted_rgb
-                            },
-                        ));
-                    }
-                    let total = acc.windows.len().clamp(1, 2);
-                    for (i, wq) in acc.windows.iter().take(2).enumerate() {
-                        let cx_dp = if total == 1 {
-                            (w_dp * 0.5) as f32
-                        } else {
-                            layout.centers.get(i).copied().unwrap_or(w_dp * 0.5) as f32
-                        };
-                        let cy_dp = body_top_dp + body_h_dp * 0.46;
-                        let diam_dp = layout.diameter as f32;
-                        let rem = display_remaining(wq.used_percent);
-                        let lvl = headroom_level(
-                            wq.used_percent,
-                            &wq.tone,
-                            &wq.risk,
-                            wq.threshold_percent,
-                        );
-                        draw_quota_ring(
-                            view,
-                            cx_dp * s,
-                            cy_dp * s,
-                            diam_dp * s,
-                            (diam_dp * 0.088).max(4.0) * s,
-                            rem,
-                            wq.threshold_percent,
-                            lvl,
-                            pal,
-                        );
-                        let reset_after = format_reset_after(&wq.reset_label);
-                        let reset_txt = if reset_after.is_empty() {
-                            wq.label.clone()
-                        } else {
-                            format!("{} · {reset_after}", wq.label)
-                        };
-                        let pct_txt = format!("{rem:.0}%");
-                        let pct_w = estimate_text_width_dp(&pct_txt, 12.0).max(24.0);
-                        text_items.push((
-                            pct_txt,
-                            cx_dp - pct_w * 0.5,
-                            cy_dp - 8.0,
-                            pct_w + 4.0,
-                            TextRole::NumericBold,
-                            12.0,
-                            text_rgb,
-                        ));
-                        let rst_w = estimate_text_width_dp(&reset_txt, 9.5)
-                            .clamp(48.0, (w_dp as f32 / total as f32) - 8.0);
-                        text_items.push((
-                            fit_dp(&reset_txt, rst_w, 9.5),
-                            (cx_dp - rst_w * 0.5).max(pad_dp),
-                            cy_dp + diam_dp * 0.5 + 4.0,
-                            rst_w,
-                            TextRole::Body,
-                            9.5,
-                            muted_rgb,
-                        ));
-                    }
                     row_hits.push((
                         body_top_dp as f64,
                         (body_top_dp + body_h_dp) as f64,
@@ -523,11 +477,22 @@ pub(super) fn draw_card_body(
                             10.5,
                             sec_rgb,
                         ));
-                        text_items.push((
-                            fit_dp(&detail, dw, 10.5),
-                            w_dp as f32 - pad_dp - dw - 4.0,
-                            ty_dp,
+                        let det_fit = fit_dp(&detail, dw, 10.5);
+                        let (dx, dmw) = trailing_text_x(
+                            renderer.dwrite.as_ref(),
+                            &det_fit,
+                            TextRole::Numeric,
+                            10.5,
                             dw,
+                            26.0,
+                            s,
+                            w_dp as f32 - pad_dp - 4.0,
+                        );
+                        text_items.push((
+                            det_fit,
+                            dx,
+                            ty_dp,
+                            dmw,
                             TextRole::Numeric,
                             10.5,
                             if ma.balance_alert {

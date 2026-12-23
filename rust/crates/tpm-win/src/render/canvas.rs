@@ -143,6 +143,19 @@ pub fn draw_card(
     else {
         return;
     };
+    // Track 2 light-only subtle card shadow (`1px Y rgba(20,23,31,0.045)`); dark strictly 0.
+    let lum = 0.2126 * fill.red() + 0.7152 * fill.green() + 0.0722 * fill.blue();
+    if lum > 0.5 {
+        fill_rounded_rect(
+            pixmap,
+            x,
+            y + 1.0,
+            w,
+            h,
+            radius,
+            Color::from_rgba8(20, 23, 31, 11),
+        );
+    }
     let mut paint = Paint::default();
     paint.set_color(fill);
     paint.anti_alias = true;

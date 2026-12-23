@@ -8,9 +8,12 @@ pub mod card;
 pub(crate) mod card_chrome;
 mod card_render;
 pub mod hover_preview;
+mod hover_render;
 pub mod island;
 pub mod island_menu;
 mod island_render;
+mod island_snap;
+pub mod layered_shadow;
 pub mod menu;
 mod menu_render;
 #[cfg(feature = "ui-snapshot")]
@@ -206,6 +209,28 @@ impl SurfaceBacking {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn outer_ring_max_alpha(&self) -> Option<u8> {
+        let (dib, _) = self.buf.as_ref()?;
+        let w = self.active_w as usize;
+        let h = self.active_h as usize;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let stride = dib.stride_bytes();
+        let px = dib.pixels();
+        let mut mx = 0u8;
+        for x in 0..w {
+            mx = mx.max(px[x * 4 + 3]);
+            mx = mx.max(px[(h - 1) * stride + x * 4 + 3]);
+        }
+        for y in 0..h {
+            mx = mx.max(px[y * stride + 3]);
+            mx = mx.max(px[y * stride + (w - 1) * 4 + 3]);
+        }
+        Some(mx)
+    }
+
     pub fn dib_mut(&mut self) -> Option<(&mut DibSurface, &mut Pixmap)> {
         self.buf.as_mut().map(|(d, p)| (d, p))
     }
@@ -373,6 +398,25 @@ pub(super) fn flush_text_rows_alpha(
             );
         }
     }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn trailing_text_x(
+    dw: Option<&DWriteEngine>,
+    text: &str,
+    role: TextRole,
+    font_px: f32,
+    max_w: f32,
+    max_h: f32,
+    scale: f32,
+    right_edge_dp: f32,
+) -> (f32, f32) {
+    let w = dw
+        .and_then(|d| d.measure_text_width_dp(text, role, font_px, max_w, max_h, scale))
+        .unwrap_or_else(|| crate::main_window::controls::estimate_text_width_dp(text, font_px))
+        .min(max_w.max(1.0));
+    (right_edge_dp - w - 0.5, w + 1.0)
 }
 
 pub fn clamp_to_work_area(

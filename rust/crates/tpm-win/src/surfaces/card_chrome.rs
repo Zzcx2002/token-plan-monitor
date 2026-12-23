@@ -60,37 +60,7 @@ pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, _scale: f64) -> CardChrom
     }
 }
 
-/// Normalize `WindowQuotaView.reset_label` (which may or may not include `"重置"` / `"后重置"`).
-pub(crate) fn normalize_reset_label(raw: &str) -> &str {
-    let s = raw.trim();
-    let s = s.strip_prefix("重置").map_or(s, str::trim_start);
-    let s = s.strip_suffix("后重置").map_or(s, str::trim_end);
-    s.trim()
-}
-
-/// Format a normalized `"{dur} 后重置"` suffix, or empty string when absent.
-pub(crate) fn format_reset_after(raw: &str) -> String {
-    let clean = normalize_reset_label(raw);
-    if clean.is_empty() {
-        String::new()
-    } else {
-        format!("{clean} 后重置")
-    }
-}
-
-/// Compact window display label (`"5h 窗口"` -> `"5h"`, `"本周窗口"` -> `"周"`).
-pub(crate) fn short_window_label(label: &str) -> String {
-    let s = label.trim();
-    if s.contains('周') || s.contains("7d") || s.contains("7D") {
-        "周".to_string()
-    } else if s.contains('月') || s.contains("30d") {
-        "月".to_string()
-    } else if let Some(rest) = s.strip_suffix("窗口") {
-        rest.trim().to_string()
-    } else {
-        s.to_string()
-    }
-}
+pub(crate) use super::card_render::{format_reset_after, normalize_reset_label};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_card_header_chrome(
@@ -281,7 +251,195 @@ pub(super) fn draw_card_header_chrome(
     has_pager
 }
 
-/// Footer Agent chips with light-mode `pal.card` + `1px border_subtle`, `fit_dp` clip, and `+N`.
+/// Draw a brand icon or a clean generic vector fallback circle when missing.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_brand_or_fallback(
+    view: &mut PixmapMut<'_>,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    brand_id: &str,
+    is_dark: bool,
+    x_px: f32,
+    y_px: f32,
+    size_px: f32,
+    fallback_col: tiny_skia::Color,
+) {
+    if !icons.draw_into(view, brand_id, is_dark, x_px, y_px, size_px) {
+        let r = size_px * 0.42;
+        let cx = x_px + size_px * 0.5;
+        let cy = y_px + size_px * 0.5;
+        stroke_rounded_rect(view, cx - r, cy - r, r * 2.0, r * 2.0, r, 1.2, fallback_col);
+        fill_circle(view, cx, cy, (r * 0.34).max(1.2), fallback_col);
+    }
+}
+
+/// Draw desktop card Ring mode using `adaptive_ring_card_layout` (`slot_top`/`slot_height`),
+/// `14dp` brand icon (generic fallback), and `+N 窗口` pill when exceeding ring cap.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_ring_card_body(
+    view: &mut PixmapMut<'_>,
+    text_items: &mut Vec<TextRow>,
+    acc: &crate::state::PlanAccountView,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    pal: &SemanticPalette,
+    is_dark: bool,
+    w_dp: f64,
+    h_dp: f64,
+    pad_dp: f32,
+    show_agents: bool,
+    s: f32,
+) {
+    use crate::main_window::controls::estimate_text_width_dp;
+    use crate::render::canvas::draw_quota_ring;
+    use tpm_core::presentation::{adaptive_ring_card_layout, display_remaining, headroom_level};
+
+    let text_rgb = hex_rgb(pal.text);
+    let sec_rgb = hex_rgb(pal.text_secondary);
+    let muted_rgb = hex_rgb(pal.muted);
+    let max_rings = if w_dp >= 360.0 { 3 } else { 2 };
+    let vis_rings = acc.windows.len().min(max_rings);
+    let extra_win = acc.windows.len().saturating_sub(vis_rings);
+    let has_any_risk = acc
+        .windows
+        .iter()
+        .take(vis_rings)
+        .any(|w| w.tone == "warning" || w.tone == "error" || !w.risk.is_empty());
+    let layout = adaptive_ring_card_layout(
+        w_dp,
+        h_dp,
+        vis_rings.max(1),
+        true,
+        show_agents,
+        has_any_risk,
+    );
+    let hdr_y = layout.slot_top as f32 + 1.0;
+    draw_brand_or_fallback(
+        view,
+        icons,
+        &acc.brand_id,
+        is_dark,
+        (pad_dp + 4.0) * s,
+        hdr_y * s,
+        14.0 * s,
+        hex_rgba(pal.muted, 220),
+    );
+    let pill_reserve = if extra_win > 0 { 54.0 } else { 0.0 };
+    let hdr_name = if acc.is_stale {
+        format!("{} (旧)", acc.name)
+    } else {
+        acc.name.clone()
+    };
+    let hdr_w = (w_dp as f32 - pad_dp * 2.0 - 26.0 - pill_reserve).max(40.0);
+    text_items.push((
+        fit_dp(&hdr_name, hdr_w, 10.5),
+        pad_dp + 22.0,
+        hdr_y,
+        hdr_w,
+        TextRole::BodyBold,
+        10.5,
+        if acc.is_stale {
+            hex_rgb(pal.warning)
+        } else {
+            sec_rgb
+        },
+    ));
+    if extra_win > 0 {
+        let ptxt = format!("+{extra_win} 窗口");
+        let pw = (estimate_text_width_dp(&ptxt, 9.5) + 12.0).clamp(40.0, 58.0);
+        let px = w_dp as f32 - pad_dp - pw - 2.0;
+        fill_rounded_rect(
+            view,
+            px * s,
+            hdr_y * s,
+            pw * s,
+            15.0 * s,
+            7.5 * s,
+            hex_rgba(pal.well_inset, 255),
+        );
+        text_items.push((
+            ptxt,
+            px + 6.0,
+            hdr_y + 1.0,
+            pw - 10.0,
+            TextRole::NumericBold,
+            9.5,
+            muted_rgb,
+        ));
+    }
+    if acc.windows.is_empty() {
+        let msg = acc
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "暂无窗口配额数据".to_string());
+        text_items.push((
+            msg,
+            pad_dp + 4.0,
+            layout.slot_top as f32 + layout.slot_height as f32 * 0.42,
+            w_dp as f32 - pad_dp * 2.0 - 8.0,
+            TextRole::Body,
+            11.0,
+            if acc.last_error.is_some() {
+                hex_rgb(pal.error)
+            } else {
+                muted_rgb
+            },
+        ));
+    }
+    let total = vis_rings.max(1);
+    let diam_dp = layout.diameter as f32;
+    let cy_dp = layout.slot_top as f32 + 18.0 + diam_dp * 0.5;
+    for (i, wq) in acc.windows.iter().take(vis_rings).enumerate() {
+        let cx_dp = if total == 1 {
+            (w_dp * 0.5) as f32
+        } else {
+            layout.centers.get(i).copied().unwrap_or(w_dp * 0.5) as f32
+        };
+        let rem = display_remaining(wq.used_percent);
+        let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
+        draw_quota_ring(
+            view,
+            cx_dp * s,
+            cy_dp * s,
+            diam_dp * s,
+            (diam_dp * 0.088).max(4.0) * s,
+            rem,
+            wq.threshold_percent,
+            lvl,
+            pal,
+        );
+        let reset_after = format_reset_after(&wq.reset_label);
+        let reset_txt = if reset_after.is_empty() {
+            wq.label.clone()
+        } else {
+            format!("{} · {reset_after}", wq.label)
+        };
+        let pct_txt = format!("{rem:.0}%");
+        let pct_w = estimate_text_width_dp(&pct_txt, 12.0).max(24.0);
+        text_items.push((
+            pct_txt,
+            cx_dp - pct_w * 0.5,
+            cy_dp - 8.0,
+            pct_w + 4.0,
+            TextRole::NumericBold,
+            12.0,
+            text_rgb,
+        ));
+        let rst_w =
+            estimate_text_width_dp(&reset_txt, 9.5).clamp(48.0, (w_dp as f32 / total as f32) - 8.0);
+        text_items.push((
+            fit_dp(&reset_txt, rst_w, 9.5),
+            (cx_dp - rst_w * 0.5).max(pad_dp),
+            cy_dp + diam_dp * 0.5 + 4.0,
+            rst_w,
+            TextRole::Body,
+            9.5,
+            muted_rgb,
+        ));
+    }
+}
+
+/// Footer Agent chips (`min_w = 88dp`, `12dp` brand icon + `is_orca`, overflow `+N`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_agent_chips_footer(
     view: &mut PixmapMut<'_>,
@@ -297,7 +455,7 @@ pub(super) fn draw_agent_chips_footer(
     let fy_dp = h_dp as f32 - 24.0;
     let avail_w = (w_dp as f32 - pad_dp * 2.0).max(60.0);
     let gap = 5.0;
-    let max_fit = ((avail_w + gap) / 76.0).floor().clamp(1.0, 5.0) as usize;
+    let max_fit = ((avail_w + gap) / (88.0 + gap)).floor().clamp(1.0, 5.0) as usize;
     let has_overflow = state.agents.len() > max_fit;
     let plus_w = if has_overflow { 28.0 + gap } else { 0.0 };
     let chip_count = if has_overflow {
@@ -314,6 +472,7 @@ pub(super) fn draw_agent_chips_footer(
         pal.hud_slot
     };
     let chip_border = hex_rgba(pal.border_subtle, 255);
+    let icons = crate::render::brand_icons::BrandIconPool::global();
     for (i, ag) in state.agents.iter().take(chip_count).enumerate() {
         let cx = pad_dp + i as f32 * (chip_w + gap);
         fill_rounded_rect(
@@ -350,18 +509,28 @@ pub(super) fn draw_agent_chips_footer(
         };
         draw_phase_icon(
             view,
-            (cx + 8.0) * s,
+            (cx + 7.0) * s,
             (fy_dp + 9.0) * s,
-            8.0 * s,
+            7.5 * s,
             kind,
             col,
             hex_rgba(chip_bg, 255),
         );
+        draw_brand_or_fallback(
+            view,
+            icons,
+            &ag.brand_id,
+            pal.name != "light",
+            (cx + 13.0) * s,
+            (fy_dp + 3.0) * s,
+            12.0 * s,
+            hex_rgba(pal.muted, 220),
+        );
         let orca_reserve = if ag.is_orca { 13.0 } else { 0.0 };
-        let inner_w = (chip_w - 20.0 - orca_reserve).max(12.0);
+        let inner_w = (chip_w - 31.0 - orca_reserve).max(12.0);
         text_items.push((
             fit_dp(&ag.title, inner_w, 9.5),
-            cx + 15.0,
+            cx + 28.0,
             fy_dp + 2.0,
             inner_w,
             TextRole::Body,
@@ -370,7 +539,7 @@ pub(super) fn draw_agent_chips_footer(
         ));
         if ag.is_orca {
             let ox = cx + chip_w - 13.0;
-            let _ = crate::render::brand_icons::BrandIconPool::global().draw_into(
+            let _ = icons.draw_into(
                 view,
                 "orca",
                 pal.name != "light",

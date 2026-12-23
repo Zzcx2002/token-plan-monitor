@@ -8,6 +8,10 @@ use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::{island_max_rows, resolve_palette, SemanticPalette};
 
 use super::island::ISLAND_OUTER_RADIUS_DP;
+use super::layered_shadow::{
+    draw_layered_shadow, island_shadow_spec, pad_px as shadow_pad_px, window_pos_from_content,
+    ISLAND_SHADOW_PAD_DP,
+};
 use super::{
     clear_active_rect, dp_to_px, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer,
     SurfaceBacking, TextRow,
@@ -21,6 +25,7 @@ use crate::render::icons::{
 use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::Win32Window;
+use tpm_core::presentation::mix_rgb;
 
 pub(super) fn format_elapsed(row: &AgentRowView, tick_delta_secs: u64) -> String {
     if let Some(base) = row.elapsed_base_secs {
@@ -65,7 +70,7 @@ pub(super) fn render_island_frame(
     scale: f64,
     expanded: bool,
     pinned: bool,
-    snapped: bool,
+    snap_alpha: f32,
     pulse_phase: f32,
     pulse_running: bool,
     delta_tokens: u64,
@@ -84,37 +89,51 @@ pub(super) fn render_island_frame(
     let is_dark = state.effective_is_dark();
     let pal = resolve_palette(is_dark);
     let s = scale as f32;
-    let w = dp_to_px(w_dp, scale) as u32;
-    let h = dp_to_px(h_dp, scale) as u32;
+    let cw = dp_to_px(w_dp, scale) as u32;
+    let ch = dp_to_px(h_dp, scale) as u32;
+    let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, scale);
+    let pad_f = pad as f32;
+    let pad_dp = pad_f / s;
+    let w = cw + (pad as u32) * 2;
+    let h = ch + (pad as u32) * 2;
     let (dib, pm) = backing.ensure(w, h)?;
     clear_active_rect(pm, w, h);
 
     let mut view: PixmapMut<'_> = pm.as_mut();
     let radius = (ISLAND_OUTER_RADIUS_DP as f32) * s;
-    let border_col = if snapped {
-        hex_rgba(pal.accent, 255)
-    } else {
-        hex_rgba(pal.island_border, 255)
-    };
+    draw_layered_shadow(
+        &mut view,
+        cw,
+        ch,
+        pad,
+        radius,
+        s,
+        island_shadow_spec(is_dark),
+    );
+    let sa = snap_alpha.clamp(0.0, 1.0);
+    let border_rgb = mix_rgb(hex_rgb(pal.island_border), hex_rgb(pal.accent), sa);
+    let border_col = Color::from_rgba8(border_rgb.0, border_rgb.1, border_rgb.2, 255);
     let bg_col = hex_rgba(pal.island_surface, 255);
-    fill_rounded_rect(&mut view, 0.0, 0.0, w as f32, h as f32, radius, bg_col);
+    fill_rounded_rect(
+        &mut view, pad_f, pad_f, cw as f32, ch as f32, radius, bg_col,
+    );
     stroke_rounded_rect(
         &mut view,
-        0.5,
-        0.5,
-        w as f32 - 1.0,
-        h as f32 - 1.0,
+        pad_f + 0.5,
+        pad_f + 0.5,
+        cw as f32 - 1.0,
+        ch as f32 - 1.0,
         radius,
         1.0,
         border_col,
     );
-    if snapped {
+    if sa > 0.01 {
         draw_snap_indicator(
             &mut view,
-            w as f32 * 0.5,
-            4.0 * s,
+            pad_f + cw as f32 * 0.5,
+            pad_f + 4.0 * s,
             s,
-            hex_rgba(pal.accent, 220),
+            hex_rgba(pal.accent, (220.0 * sa).round() as u8),
         );
     }
 
@@ -149,13 +168,19 @@ pub(super) fn render_island_frame(
                 (5.0 + 5.0 * ((pulse_phase + 0.33) * std::f32::consts::TAU).sin().abs()) * s,
                 (4.0 + 4.0 * ((pulse_phase + 0.66) * std::f32::consts::TAU).sin().abs()) * s,
             ];
-            draw_wave_bars(&mut view, 13.0 * s, h as f32 * 0.5, &bars, col);
+            draw_wave_bars(
+                &mut view,
+                pad_f + 13.0 * s,
+                pad_f + ch as f32 * 0.5,
+                &bars,
+                col,
+            );
         } else {
             if lead.is_some_and(|a| a.phase.is_pulsing()) && pulse_running {
                 draw_ring_halo(
                     &mut view,
-                    18.0 * s,
-                    h as f32 * 0.5,
+                    pad_f + 18.0 * s,
+                    pad_f + ch as f32 * 0.5,
                     6.0 * s,
                     pulse_phase,
                     col,
@@ -163,8 +188,8 @@ pub(super) fn render_island_frame(
             }
             draw_phase_icon(
                 &mut view,
-                18.0 * s,
-                h as f32 * 0.5,
+                pad_f + 18.0 * s,
+                pad_f + ch as f32 * 0.5,
                 10.0 * s,
                 kind,
                 col,
@@ -176,8 +201,8 @@ pub(super) fn render_island_frame(
                 &mut view,
                 &a.brand_id,
                 is_dark,
-                30.0 * s,
-                (h as f32 - 16.0 * s) * 0.5,
+                pad_f + 30.0 * s,
+                pad_f + (ch as f32 - 16.0 * s) * 0.5,
                 16.0 * s,
             );
         }
@@ -199,8 +224,8 @@ pub(super) fn render_island_frame(
                 &mut view,
                 "orca",
                 is_dark,
-                ox * s,
-                (h as f32 - 10.0 * s) * 0.5,
+                pad_f + ox * s,
+                pad_f + (ch as f32 - 10.0 * s) * 0.5,
                 10.0 * s,
             );
         }
@@ -211,8 +236,8 @@ pub(super) fn render_island_frame(
             let bg_a = (delta_alpha.clamp(0.15, 1.0) * 60.0).round() as u8;
             fill_rounded_rect(
                 &mut view,
-                (dx - 3.0) * s,
-                9.0 * s,
+                pad_f + (dx - 3.0) * s,
+                pad_f + 9.0 * s,
                 (dw + 6.0) * s,
                 16.0 * s,
                 4.0 * s,
@@ -233,8 +258,8 @@ pub(super) fn render_island_frame(
         if pinned {
             fill_rounded_rect(
                 &mut view,
-                pin_x * s,
-                (cy_dp - 1.0) * s,
+                pad_f + pin_x * s,
+                pad_f + (cy_dp - 1.0) * s,
                 20.0 * s,
                 18.0 * s,
                 4.0 * s,
@@ -243,8 +268,8 @@ pub(super) fn render_island_frame(
         }
         crate::render::menu_icons::draw_menu_icon(
             &mut view,
-            (pin_x + 10.0) * s,
-            (cy_dp + 8.0) * s,
+            pad_f + (pin_x + 10.0) * s,
+            pad_f + (cy_dp + 8.0) * s,
             12.0 * s,
             crate::render::menu_icons::MenuIconKind::Pin,
             if pinned {
@@ -286,8 +311,8 @@ pub(super) fn render_island_frame(
             if row.is_subagent {
                 fill_rounded_rect(
                     &mut view,
-                    x_off_dp * s,
-                    (cy_dp + 1.0) * s,
+                    pad_f + x_off_dp * s,
+                    pad_f + (cy_dp + 1.0) * s,
                     (w_dp as f32 - x_off_dp - 10.0) * s,
                     (row_h_dp - 3.0) * s,
                     6.0 * s,
@@ -295,8 +320,8 @@ pub(super) fn render_island_frame(
                 );
                 draw_branch_rail(
                     &mut view,
-                    10.0 * s,
-                    cy_dp * s,
+                    pad_f + 10.0 * s,
+                    pad_f + cy_dp * s,
                     row_h_dp * s,
                     s,
                     row.is_last_child,
@@ -312,8 +337,8 @@ pub(super) fn render_island_frame(
                 ];
                 draw_wave_bars(
                     &mut view,
-                    (x_off_dp + 3.0) * s,
-                    (cy_dp + row_h_dp * 0.5) * s,
+                    pad_f + (x_off_dp + 3.0) * s,
+                    pad_f + (cy_dp + row_h_dp * 0.5) * s,
                     &bars,
                     col,
                 );
@@ -321,8 +346,8 @@ pub(super) fn render_island_frame(
                 if row.phase.is_pulsing() && pulse_running {
                     draw_ring_halo(
                         &mut view,
-                        (x_off_dp + 8.0) * s,
-                        (cy_dp + row_h_dp * 0.5) * s,
+                        pad_f + (x_off_dp + 8.0) * s,
+                        pad_f + (cy_dp + row_h_dp * 0.5) * s,
                         5.0 * s,
                         pulse_phase,
                         col,
@@ -330,8 +355,8 @@ pub(super) fn render_island_frame(
                 }
                 draw_phase_icon(
                     &mut view,
-                    (x_off_dp + 8.0) * s,
-                    (cy_dp + row_h_dp * 0.5) * s,
+                    pad_f + (x_off_dp + 8.0) * s,
+                    pad_f + (cy_dp + row_h_dp * 0.5) * s,
                     9.0 * s,
                     kind,
                     col,
@@ -342,8 +367,8 @@ pub(super) fn render_island_frame(
                 &mut view,
                 &row.brand_id,
                 is_dark,
-                (x_off_dp + 18.0) * s,
-                (cy_dp + (row_h_dp - 14.0) * 0.5) * s,
+                pad_f + (x_off_dp + 18.0) * s,
+                pad_f + (cy_dp + (row_h_dp - 14.0) * 0.5) * s,
                 14.0 * s,
             );
             let elapsed_txt = format_elapsed(row, tick_delta_secs);
@@ -373,8 +398,8 @@ pub(super) fn render_island_frame(
                 label.push_str(&format!(" · {} 子", row.subagent_count));
                 crate::render::icons::draw_chevron(
                     &mut view,
-                    (w_dp as f32 - 18.0 - elapsed_slot_w) * s,
-                    (cy_dp + row_h_dp * 0.5) * s,
+                    pad_f + (w_dp as f32 - 18.0 - elapsed_slot_w) * s,
+                    pad_f + (cy_dp + row_h_dp * 0.5) * s,
                     8.0 * s,
                     !collapsed.contains(&row.title),
                     hex_rgba(pal.muted, 255),
@@ -385,8 +410,8 @@ pub(super) fn render_island_frame(
                 let oy = cy_dp + (row_h_dp - 16.0) * 0.5;
                 fill_rounded_rect(
                     &mut view,
-                    ox * s,
-                    oy * s,
+                    pad_f + ox * s,
+                    pad_f + oy * s,
                     orca_pill_w * s,
                     16.0 * s,
                     8.0 * s,
@@ -396,8 +421,8 @@ pub(super) fn render_island_frame(
                     &mut view,
                     "orca",
                     is_dark,
-                    (ox + 4.0) * s,
-                    (oy + 3.0) * s,
+                    pad_f + (ox + 4.0) * s,
+                    pad_f + (oy + 3.0) * s,
                     10.0 * s,
                 );
                 text_items.push((
@@ -491,14 +516,18 @@ pub(super) fn render_island_frame(
             ));
             crate::render::icons::draw_arrow_right(
                 &mut view,
-                (w_dp as f32 - 20.0) * s,
-                (cy_dp + 10.0) * s,
+                pad_f + (w_dp as f32 - 20.0) * s,
+                pad_f + (cy_dp + 10.0) * s,
                 9.0 * s,
                 hex_rgba(pal.accent, 255),
             );
         }
     }
 
+    for item in &mut text_items {
+        item.1 += pad_dp;
+        item.2 += pad_dp;
+    }
     flush_text_rows_alpha(
         dib,
         pm,
@@ -509,7 +538,7 @@ pub(super) fn render_island_frame(
         22.0,
         s,
     );
-    backing.present_layered(win, pos, 255)
+    backing.present_layered(win, window_pos_from_content(pos, pad), 255)
 }
 
 fn phase_style(phase: &AgentPhase, pal: &SemanticPalette) -> (PhaseIconKind, Color) {
