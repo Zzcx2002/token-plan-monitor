@@ -116,8 +116,9 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
     let max_w = 72.0f32;
     let clip_x_max = (x0 + max_w).ceil() as u32;
 
-    // 1. Grayscale path: 0 pixels past clip_x_max, and right-edge ellipsis present vs short prefix.
+    // 1. Grayscale path: 0 pixels past clip_x_max, and inline-object ellipsis invoked.
     for (label, text) in samples {
+        super::dwrite_com::INLINE_DRAW_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut buf = vec![0u8; (cw * ch * 4) as usize];
         dw.draw_text_grayscale_dpi(
             &mut buf,
@@ -133,6 +134,10 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
             1.0,
             (255, 255, 255, 255),
         )?;
+        assert!(
+            super::dwrite_com::INLINE_DRAW_HITS.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+            "{label} grayscale did not invoke IDWriteInlineObject::Draw ellipsis sign"
+        );
         let mut max_ink_x = 0u32;
         let mut ink_count = 0usize;
         for y in 0..ch {
@@ -155,9 +160,10 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
         );
     }
 
-    // 2. ClearType DIB path: 0 pixels past clip_x_max.
+    // 2. ClearType DIB path: 0 pixels past clip_x_max, and inline-object ellipsis invoked.
     let mut dib = super::dib::DibSurface::new(cw, ch)?;
     for (label, text) in samples {
+        super::dwrite_com::INLINE_DRAW_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
         dib.pixels_mut().fill(0);
         let item = TextDrawItem {
             text,
@@ -170,6 +176,10 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
             rgb: (255, 255, 255),
         };
         dw.draw_text_cleartype_batch_dpi(&mut dib, &[item], 1.0)?;
+        assert!(
+            super::dwrite_com::INLINE_DRAW_HITS.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+            "{label} cleartype did not invoke IDWriteInlineObject::Draw ellipsis sign"
+        );
         let stride = dib.stride_bytes();
         let px = dib.pixels();
         let mut ink_count = 0usize;

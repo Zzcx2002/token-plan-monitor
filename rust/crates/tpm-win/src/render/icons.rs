@@ -324,6 +324,32 @@ pub fn draw_chevron(
     stroke_line(pixmap, &pts, 1.5, color);
 }
 
+/// Draw a horizontal vector chevron (`right == false` -> `<`, `right == true` -> `>`).
+pub fn draw_chevron_horizontal(
+    pixmap: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    right: bool,
+    color: Color,
+) {
+    let h = size * 0.28;
+    let pts = if right {
+        [
+            (cx - h * 0.6, cy - h),
+            (cx + h * 0.7, cy),
+            (cx - h * 0.6, cy + h),
+        ]
+    } else {
+        [
+            (cx + h * 0.6, cy - h),
+            (cx - h * 0.7, cy),
+            (cx + h * 0.6, cy + h),
+        ]
+    };
+    stroke_line(pixmap, &pts, 1.5, color);
+}
+
 /// Draw a vertical vector chevron (`up == true` -> `^`, `false` -> `v`).
 pub fn draw_chevron_vertical(
     pixmap: &mut PixmapMut<'_>,

@@ -295,16 +295,21 @@ unsafe extern "system" fn tr_draw_inline_object(
     if this.is_null() || inline_obj.is_null() {
         return 0;
     }
-    // SAFETY: `this` is a live `TextRendererObj` on the caller's stack for the duration of
-    // `IDWriteTextLayout::Draw`. `inline_obj` is borrowed from DirectWrite (caller owns its
-    // refcount, so we must NOT Release it). Slot 3 matches `IDWriteInlineObject::Draw`:
-    //   0: QueryInterface, 1: AddRef, 2: Release, 3: Draw.
+    // SAFETY: Uses direct raw-pointer field reads/writes (no live `&mut TextRendererObj`
+    // reference held across the re-entrant COM call), preventing aliasing UB under
+    // Stacked/Tree Borrows when `inline_obj->Draw` calls back into `this` via
+    // `DrawGlyphRun`. `this` stays live on the caller's stack for the entire synchronous
+    // `IDWriteTextLayout::Draw` call, and `inline_obj` is borrowed from DirectWrite
+    // (must NOT be Released). Slot 3 matches `IDWriteInlineObject::Draw`.
     unsafe {
-        let obj = &mut *this.cast::<TextRendererObj>();
-        if obj.in_inline != 0 {
+        let ptr = this.cast::<TextRendererObj>();
+        let in_inline_ptr = std::ptr::addr_of_mut!((*ptr).in_inline);
+        if *in_inline_ptr != 0 {
             return 0;
         }
-        obj.in_inline = 1;
+        *in_inline_ptr = 1;
+        #[cfg(test)]
+        super::dwrite_com::INLINE_DRAW_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let vtbl = *(inline_obj.cast::<*const *const c_void>());
         let draw_fn: DrawInlineObjectFn = std::mem::transmute_copy(&*vtbl.add(3));
         let hr = draw_fn(
@@ -317,7 +322,7 @@ unsafe extern "system" fn tr_draw_inline_object(
             is_rtl,
             effect,
         );
-        obj.in_inline = 0;
+        *in_inline_ptr = 0;
         hr
     }
 }

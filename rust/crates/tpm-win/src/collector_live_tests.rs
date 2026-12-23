@@ -488,6 +488,15 @@ fn history_append_throttles_unchanged_repairs_torn_tail_and_filters_by_account(
         .iter()
         .all(|c| c.account_id.as_deref() == Some("volc_b")));
 
+    // MEDIUM-3: stale/deleted account selection falls back to all enabled accounts instead of empty.
+    let stale_h = crate::collector_live::load_plan_history_for_account(
+        &dir,
+        &cfg,
+        &hashes,
+        Some("deleted_account"),
+    );
+    assert!(stale_h.cycles.len() >= 2);
+
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

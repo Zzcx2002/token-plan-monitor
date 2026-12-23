@@ -315,6 +315,10 @@ pub(super) fn quantize_dpi(pixels_per_dip: f32) -> u32 {
     (pixels_per_dip.max(0.5) * 96.0).round() as u32
 }
 
+#[cfg(test)]
+pub(super) static INLINE_DRAW_HITS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// RAII guard for paired `SaveDC` -> `IntersectClipRect` -> `RestoreDC` on a GDI memory DC.
 pub(crate) struct GdiClipGuard {
     hdc: Hdc,

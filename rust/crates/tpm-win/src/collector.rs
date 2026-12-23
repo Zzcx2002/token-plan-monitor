@@ -526,6 +526,16 @@ pub(crate) fn run_one_cycle(
         }
         cycle_state.cached_account_hashes = account_hashes.clone();
     }
+    if let Some(ref sel) = cycle_state.selected_history_account {
+        let still_enabled = cfg
+            .settings
+            .accounts
+            .iter()
+            .any(|a| a.enabled && a.account_id == *sel);
+        if !still_enabled {
+            cycle_state.selected_history_account = None;
+        }
+    }
     let mut m3 = M3ViewData {
         agent_groups,
         history: load_plan_history_for_account(

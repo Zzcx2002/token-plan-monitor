@@ -33,6 +33,129 @@ pub(super) fn active_account_filter(ht: &HistoryTabState) -> Option<&str> {
     }
 }
 
+/// Auto-reset stale/deleted/disabled account filters in `HistoryTabState` back to `None`
+/// (`"全部账号"`), preventing empty dead-ends when an account is removed or the dropdown hides.
+pub(super) fn sanitize_history_account_filters(
+    state: &ViewState,
+    history: &HistoryViewData,
+    ht: &mut HistoryTabState,
+) {
+    if let Some(ref id) = ht.account_filter {
+        if !state.accounts.iter().any(|a| a.id == *id) {
+            ht.account_filter = None;
+        }
+    }
+    if let Some(ref id) = ht.metered_account_filter {
+        if !history
+            .metered_account_options
+            .iter()
+            .any(|(oid, _)| oid == id)
+        {
+            ht.metered_account_filter = None;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_history_mode_and_range_bars(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<crate::main_window::controls::TextBufItem>,
+    hits: &mut Vec<crate::main_window::controls::HitRegion>,
+    ht: &HistoryTabState,
+    origin_x: f32,
+    y: f32,
+    content_w: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+) -> (f32, f32) {
+    use crate::main_window::controls::{draw_segmented_bar, HitAction};
+    use crate::state_m3::HistoryRange;
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        origin_x,
+        y,
+        108.0,
+        28.0,
+        8.0,
+        scale,
+        &[
+            ("套餐", HitAction::SelectHistoryMode(HistoryMode::Plans)),
+            ("按量", HitAction::SelectHistoryMode(HistoryMode::Metered)),
+        ],
+        if ht.mode == HistoryMode::Plans { 0 } else { 1 },
+        None,
+        palette,
+    );
+    let range_items: Vec<(&str, HitAction)> = HistoryRange::ALL
+        .iter()
+        .map(|r| (r.label(), HitAction::SelectHistoryRange(*r)))
+        .collect();
+    let r_idx = HistoryRange::ALL
+        .iter()
+        .position(|r| *r == ht.range)
+        .unwrap_or(1);
+    let rw = if ht.mode == HistoryMode::Metered {
+        (content_w - 118.0 - 96.0).clamp(120.0, 240.0)
+    } else {
+        (content_w - 118.0 - 54.0).clamp(120.0, 240.0)
+    };
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        origin_x + 116.0,
+        y,
+        rw,
+        28.0,
+        8.0,
+        scale,
+        &range_items,
+        r_idx,
+        None,
+        palette,
+    );
+    let metric_dd_x = origin_x + 116.0 + rw + 6.0;
+    let metric_dd_w = (origin_x + content_w - metric_dd_x).max(0.0);
+    (metric_dd_x, metric_dd_w)
+}
+
+/// Draw the History account dropdown popup aligned to inline Plans, row-2 Plans, or Metered row-2.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_history_account_popup_for_layout(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<crate::main_window::controls::TextBufItem>,
+    hits: &mut Vec<crate::main_window::controls::HitRegion>,
+    state: &ViewState,
+    history: &HistoryViewData,
+    ht: &HistoryTabState,
+    origin_x: f32,
+    content_w: f32,
+    metric_dd_x: f32,
+    metric_dd_y: f32,
+    plans_acc_inline: bool,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+) {
+    let (ax, ay, aw) = match ht.mode {
+        HistoryMode::Plans if plans_acc_inline => (
+            metric_dd_x,
+            metric_dd_y + 30.0,
+            (origin_x + content_w - 62.0 - metric_dd_x).clamp(112.0, 180.0),
+        ),
+        HistoryMode::Plans => (
+            origin_x + 174.0,
+            metric_dd_y + 58.0,
+            (content_w - 174.0).clamp(112.0, 180.0),
+        ),
+        HistoryMode::Metered => (origin_x + 152.0, metric_dd_y + 58.0, 156.0),
+    };
+    crate::main_window::history_table::draw_history_account_popup(
+        pm, texts, hits, state, history, ht, ax, ay, aw, scale, palette,
+    );
+}
+
 /// Scope `HistoryViewData` to the selected account when `account_filter` is `Some`,
 /// or borrow the full history unchanged when `"全部账号"` (`None`) is selected.
 pub(super) fn scope_history<'a>(
@@ -183,6 +306,23 @@ mod tests {
             scope_history(&h, &ht).metered_points[0].cost_dec,
             Decimal::from(46)
         );
+    }
+
+    #[test]
+    fn sanitize_resets_stale_deleted_account_filters_to_all() {
+        let state = crate::state::fixture_m3_view_state(true);
+        let h = HistoryViewData {
+            metered_account_options: vec![("m_live".to_string(), "Live".to_string())],
+            ..HistoryViewData::default()
+        };
+        let mut ht = HistoryTabState {
+            account_filter: Some("deleted_plan".to_string()),
+            metered_account_filter: Some("deleted_metered".to_string()),
+            ..HistoryTabState::default()
+        };
+        sanitize_history_account_filters(&state, &h, &mut ht);
+        assert_eq!(ht.account_filter, None);
+        assert_eq!(ht.metered_account_filter, None);
     }
 
     #[test]

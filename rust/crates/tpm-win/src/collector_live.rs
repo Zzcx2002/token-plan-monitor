@@ -511,11 +511,17 @@ pub fn load_plan_history_for_account(
 ) -> HistoryViewData {
     let mut seen_keys: HashSet<(PathBuf, Option<String>)> = HashSet::new();
     let mut all_samples: Vec<(String, f64, String, String, String)> = Vec::new();
+    let effective_filter = account_filter.filter(|f| {
+        cfg.settings
+            .accounts
+            .iter()
+            .any(|a| a.enabled && a.account_id == *f)
+    });
     for acc in cfg
         .settings
         .accounts
         .iter()
-        .filter(|a| a.enabled && account_filter.is_none_or(|f| a.account_id == f))
+        .filter(|a| a.enabled && effective_filter.is_none_or(|f| a.account_id == f))
     {
         let nested = nested_history_path(data_dir, &acc.provider, &acc.region);
         let flat = data_dir

@@ -170,10 +170,11 @@ pub(super) fn render_menu_frame(
     );
     let tone = state.worst_quota_tone();
     let active_tone = state.active_plan().map(|a| a.tone.as_str()).unwrap_or(tone);
-    let is_global_diff = active_tone != tone && tone == "error";
+    let is_global_diff = active_tone != tone && (tone == "error" || tone == "warning");
     let (pill_label, pill_hex) = match tone {
         "error" if is_global_diff => ("全局危急", pal.error),
         "error" => ("危急", pal.error),
+        "warning" if is_global_diff => ("全局偏低", pal.warning),
         "warning" => ("偏低", pal.warning),
         "ok" => ("正常", pal.success),
         _ => ("未配置", pal.muted),

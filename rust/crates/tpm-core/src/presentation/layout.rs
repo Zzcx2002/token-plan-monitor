@@ -12,7 +12,7 @@ pub const POPUP_BAR_HEIGHT: i32 = 5;
 pub const CARD_DEFAULT_WIDTH: i32 = 384;
 pub const CARD_DEFAULT_HEIGHT: i32 = 133;
 pub const CARD_MIN_WIDTH: i32 = 320;
-pub const CARD_MIN_HEIGHT: i32 = 133;
+pub const CARD_MIN_HEIGHT: i32 = 124;
 
 pub const RING_CARD_MIN_HEIGHT: i32 = 168;
 pub const CARD_RING_SIZE: i32 = 66;

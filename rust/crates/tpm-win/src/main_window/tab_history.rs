@@ -15,7 +15,7 @@ use crate::main_window::history_table::render_history_table;
 use crate::render::canvas::{draw_card, fill_circle, hex_color};
 use crate::render::icons::stroke_line;
 use crate::state::ViewState;
-use crate::state_m3::{HistoryMode, HistoryRange, MeteredMetric};
+use crate::state_m3::{HistoryMode, MeteredMetric};
 use crate::win32_sys::dwrite::TextRole;
 
 pub const PLOT_HEIGHT_DP: f32 = 160.0;
@@ -43,62 +43,23 @@ pub fn render_history_tab(
 ) -> f32 {
     let mut y = start_y - scroll_y;
 
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        origin_x,
-        y,
-        108.0,
-        28.0,
-        8.0,
-        scale,
-        &[
-            ("套餐", HitAction::SelectHistoryMode(HistoryMode::Plans)),
-            ("按量", HitAction::SelectHistoryMode(HistoryMode::Metered)),
-        ],
-        if ht.mode == HistoryMode::Plans { 0 } else { 1 },
-        None,
-        palette,
-    );
-    let range_items: Vec<(&str, HitAction)> = HistoryRange::ALL
-        .iter()
-        .map(|r| (r.label(), HitAction::SelectHistoryRange(*r)))
-        .collect();
-    let r_idx = HistoryRange::ALL
-        .iter()
-        .position(|r| *r == ht.range)
-        .unwrap_or(1);
-    let rw = if ht.mode == HistoryMode::Metered {
-        (content_w - 118.0 - 96.0).clamp(120.0, 240.0)
-    } else {
-        (content_w - 118.0 - 54.0).clamp(120.0, 240.0)
-    };
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        origin_x + 116.0,
-        y,
-        rw,
-        28.0,
-        8.0,
-        scale,
-        &range_items,
-        r_idx,
-        None,
-        palette,
-    );
-    let metric_dd_x = origin_x + 116.0 + rw + 6.0;
-    let metric_dd_w = (origin_x + content_w - metric_dd_x).max(0.0);
+    let (metric_dd_x, metric_dd_w) =
+        crate::main_window::history_filters::draw_history_mode_and_range_bars(
+            pm, texts, hits, ht, origin_x, y, content_w, scale, palette,
+        );
     let metric_dd_y = y;
     let empty_h = crate::state_m3::HistoryViewData::default();
     let raw_history = state.m3.as_ref().map(|m| &m.history).unwrap_or(&empty_h);
+    crate::main_window::history_filters::sanitize_history_account_filters(state, raw_history, ht);
     let acc_opts_len =
         crate::main_window::history_filters::history_account_options(state, raw_history, ht.mode)
             .len();
     let scoped_h = crate::main_window::history_filters::scope_history(raw_history, ht);
     let history = &*scoped_h;
+    let plans_acc_inline = ht.mode == HistoryMode::Plans
+        && acc_opts_len > 1
+        && (origin_x + content_w - 56.0) - metric_dd_x >= 118.0;
+    let plans_acc_row2 = ht.mode == HistoryMode::Plans && acc_opts_len > 1 && !plans_acc_inline;
     if ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
         draw_fluent_select(
             pm,
@@ -117,7 +78,7 @@ pub fn render_history_tab(
         );
     } else if ht.mode == HistoryMode::Plans {
         let rx = origin_x + content_w - 56.0;
-        if acc_opts_len > 1 && rx - metric_dd_x >= 118.0 {
+        if plans_acc_inline {
             let aw = (rx - metric_dd_x - 6.0).clamp(112.0, 180.0);
             crate::main_window::history_table::draw_history_account_select(
                 pm,
@@ -170,6 +131,23 @@ pub fn render_history_tab(
             None,
             palette,
         );
+        if plans_acc_row2 {
+            let aw = (content_w - 174.0).clamp(112.0, 180.0);
+            crate::main_window::history_table::draw_history_account_select(
+                pm,
+                texts,
+                hits,
+                state,
+                history,
+                ht,
+                origin_x + 174.0,
+                y,
+                aw,
+                22.0,
+                scale,
+                palette,
+            );
+        }
         y += 28.0;
     } else {
         crate::main_window::controls::draw_action_button(
@@ -569,16 +547,20 @@ pub fn render_history_tab(
     }
 
     if ht.account_dropdown_open && acc_opts_len > 1 {
-        let (ax, ay, aw) = match ht.mode {
-            HistoryMode::Plans => (
-                metric_dd_x,
-                metric_dd_y + 30.0,
-                (origin_x + content_w - 62.0 - metric_dd_x).clamp(112.0, 180.0),
-            ),
-            HistoryMode::Metered => (origin_x + 152.0, metric_dd_y + 58.0, 156.0),
-        };
-        crate::main_window::history_table::draw_history_account_popup(
-            pm, texts, hits, state, history, ht, ax, ay, aw, scale, palette,
+        crate::main_window::history_filters::draw_history_account_popup_for_layout(
+            pm,
+            texts,
+            hits,
+            state,
+            history,
+            ht,
+            origin_x,
+            content_w,
+            metric_dd_x,
+            metric_dd_y,
+            plans_acc_inline,
+            scale,
+            palette,
         );
     }
     (y + scroll_y) - start_y

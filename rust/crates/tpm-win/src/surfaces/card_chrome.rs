@@ -34,7 +34,7 @@ pub(crate) struct CardChromeLayout {
 
 pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, _scale: f64) -> CardChromeLayout {
     let m = chrome_button_size(w_dp);
-    let pill_w = if w_dp <= 336.0 { 64.0 } else { 74.0 };
+    let pill_w = if w_dp <= 336.0 { 70.0 } else { 82.0 };
     let pill_x = 32.0;
     let style_x = pill_x + pill_w + 6.0;
     let style_w = 24.0;
@@ -168,31 +168,31 @@ pub(super) fn draw_card_header_chrome(
     let thumb_x = if state.card_tab_mode == CardTabMode::Plans {
         px + 2.0
     } else {
-        px + pw * 0.5
+        px + pw * 0.5 + 1.0
     };
     fill_rounded_rect(
         view,
         thumb_x * s,
         (py + 2.0) * s,
-        (pw * 0.5 - 2.0) * s,
+        (pw * 0.5 - 3.0) * s,
         (ph - 4.0) * s,
         8.0 * s,
         hex_rgba(pal.seg_thumb, 255),
     );
     text_items.push((
         "套餐".to_string(),
-        px + 5.0,
+        px + 9.0,
         py + 3.0,
-        pw * 0.5 - 4.0,
+        pw * 0.5 - 6.0,
         TextRole::Body,
         11.0,
         text_rgb,
     ));
     text_items.push((
         "按量".to_string(),
-        px + pw * 0.5 + 3.0,
+        px + pw * 0.5 + 8.0,
         py + 3.0,
-        pw * 0.5 - 4.0,
+        pw * 0.5 - 6.0,
         TextRole::Body,
         11.0,
         text_rgb,
@@ -236,7 +236,7 @@ pub(super) fn draw_card_header_chrome(
         );
         let idx = state.active_plan_index.min(state.accounts.len() - 1) + 1;
         let p_mid_y = (py + ph * 0.5) * s;
-        crate::render::icons::draw_chevron(
+        crate::render::icons::draw_chevron_horizontal(
             view,
             (g.pager_x as f32 + 9.0) * s,
             p_mid_y,
@@ -244,7 +244,7 @@ pub(super) fn draw_card_header_chrome(
             false,
             hex_rgba(pal.text_secondary, 255),
         );
-        crate::render::icons::draw_chevron(
+        crate::render::icons::draw_chevron_horizontal(
             view,
             (g.pager_x as f32 + g.pager_w as f32 - 9.0) * s,
             p_mid_y,
