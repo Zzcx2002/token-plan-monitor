@@ -10,15 +10,21 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use tpm_core::presentation::{
-    evaluate_top_center_snap, island_max_rows, resolve_palette, SharedPulseClock,
+    clamp_island_position, island_max_rows, resolve_palette, SharedPulseClock,
     ISLAND_COLLAPSED_HEIGHT_DP, ISLAND_EXPANDED_MIN_WIDTH_DP, PULSE_INTERVAL_MS,
 };
 
 use super::island_render::{render_island_frame, visible_rows_with_groups};
-use super::{clamp_to_work_area, dp_to_px, hex_rgb, SharedRenderer, SurfaceBacking};
+use super::island_snap::IslandSnapState;
+pub use super::island_snap::{ISLAND_SNAP_ANIM_TIMER_ID, ISLAND_SNAP_FADE_TIMER_ID};
+use super::layered_shadow::{
+    content_hit_pt, pad_px as shadow_pad_px, window_pos_from_content, ISLAND_SHADOW_PAD_DP,
+};
+use super::{dp_to_px, hex_rgb, SharedRenderer, SurfaceBacking};
 use crate::state::ViewState;
 use crate::win32_sys::tray_sys::monitor_work_area_for_window;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
+use crate::win32_sys::window_proc_nc::{set_layered_hit_pad, LayeredHitPad};
 
 pub const ISLAND_PULSE_TIMER_ID: usize = 0x501;
 pub const ISLAND_EXPAND_TIMER_ID: usize = 0x502;
@@ -37,25 +43,29 @@ pub enum IslandHitAction {
 }
 
 pub struct IslandSurface {
-    win: Win32Window,
+    pub(super) win: Win32Window,
     backing: SurfaceBacking,
-    visible: bool,
+    pub(super) visible: bool,
     manually_hidden: bool,
     last_island_cfg: Option<(bool, bool)>,
-    expanded: bool,
+    pub(super) expanded: bool,
     pinned: bool,
-    snapped: bool,
-    pos: (i32, i32),
-    scale: f64,
+    pub(super) snapped: bool,
+    pub(super) snap: IslandSnapState,
+    pub(super) snap_anim_armed: bool,
+    pub(super) snap_fade_armed: bool,
+    pub(super) pos: (i32, i32),
+    pub(super) last_content_px: (i32, i32),
+    pub(super) scale: f64,
     pulse: SharedPulseClock,
-    reduce_motion: bool,
+    pub(super) reduce_motion: bool,
     last_total_tokens: Option<u64>,
     delta_tokens: u64,
     delta_pulse_until_ms: Option<u64>,
     timer_armed: bool,
     expand_timer_armed: bool,
     collapse_timer_armed: bool,
-    collapsed_groups: BTreeSet<String>,
+    pub(super) collapsed_groups: BTreeSet<String>,
     row_hits: Vec<(f64, f64, String)>,
     pin_hit: (f64, f64, f64, f64),
     footer_hit: Option<(f64, f64)>,
@@ -93,7 +103,14 @@ impl IslandSurface {
             expanded: false,
             pinned: false,
             snapped: false,
+            snap: IslandSnapState::default(),
+            snap_anim_armed: false,
+            snap_fade_armed: false,
             pos: (x, y),
+            last_content_px: (
+                dp_to_px(248.0, scale),
+                dp_to_px(ISLAND_COLLAPSED_HEIGHT_DP as f64, scale),
+            ),
             scale,
             pulse,
             reduce_motion,
@@ -209,6 +226,36 @@ impl IslandSurface {
         self.snapped
     }
 
+    #[cfg(test)]
+    pub const fn snap_anim_armed(&self) -> bool {
+        self.snap_anim_armed
+    }
+
+    #[cfg(test)]
+    pub const fn snap_fade_armed(&self) -> bool {
+        self.snap_fade_armed
+    }
+
+    #[cfg(test)]
+    pub fn snap_alpha(&self) -> f32 {
+        self.snap.alpha
+    }
+
+    #[cfg(test)]
+    pub fn outer_ring_max_alpha(&self) -> Option<u8> {
+        self.backing.outer_ring_max_alpha()
+    }
+
+    #[cfg(test)]
+    pub fn shadow_pad_px(&self) -> i32 {
+        shadow_pad_px(ISLAND_SHADOW_PAD_DP, self.scale)
+    }
+
+    #[cfg(test)]
+    pub const fn content_size_px(&self) -> (i32, i32) {
+        self.last_content_px
+    }
+
     #[cfg(any(test, feature = "bench-harness"))]
     pub const fn timer_armed(&self) -> bool {
         self.timer_armed
@@ -226,7 +273,8 @@ impl IslandSurface {
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
         self.cancel_morph_timers();
-        self.expanded = expanded;
+        self.cancel_snap_anim();
+        self.apply_anchored_expand(expanded, state);
         self.render(state, renderer)
     }
 
@@ -266,7 +314,8 @@ impl IslandSurface {
         self.win.kill_timer(ISLAND_EXPAND_TIMER_ID);
         self.expand_timer_armed = false;
         if self.visible && !self.expanded {
-            self.expanded = true;
+            self.cancel_snap_anim();
+            self.apply_anchored_expand(true, state);
             let _ = self.render(state, renderer);
         }
     }
@@ -275,7 +324,8 @@ impl IslandSurface {
         self.win.kill_timer(ISLAND_COLLAPSE_TIMER_ID);
         self.collapse_timer_armed = false;
         if self.visible && self.expanded && !self.pinned {
-            self.expanded = false;
+            self.cancel_snap_anim();
+            self.apply_anchored_expand(false, state);
             let _ = self.render(state, renderer);
         }
     }
@@ -295,8 +345,10 @@ impl IslandSurface {
         if !self.expanded {
             return IslandHitAction::ToggleExpand;
         }
-        let x_dp = x_px as f64 / self.scale;
-        let y_dp = y_px as f64 / self.scale;
+        let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, self.scale);
+        let (cx, cy) = content_hit_pt((x_px, y_px), pad);
+        let x_dp = cx as f64 / self.scale;
+        let y_dp = cy as f64 / self.scale;
         if x_dp >= self.pin_hit.0
             && x_dp <= self.pin_hit.2
             && y_dp >= self.pin_hit.1
@@ -339,7 +391,8 @@ impl IslandSurface {
         );
         let wp = dp_to_px(w_dp, self.scale);
         let hp = dp_to_px(h_dp, self.scale);
-        self.pos = clamp_to_work_area(self.pos.0, self.pos.1, wp, hp, work, 8);
+        self.last_content_px = (wp, hp);
+        self.pos = clamp_island_position(self.pos.0, self.pos.1, wp, hp, work);
         self.apply_pos();
         self.pulse.set_window_visible(true);
         self.render(state, renderer)?;
@@ -351,8 +404,10 @@ impl IslandSurface {
     /// Hide Dynamic Island, kill timers immediately, and free backing buffers.
     pub fn hide(&mut self) {
         self.cancel_morph_timers();
+        self.cancel_snap_anim();
         self.pulse.set_window_visible(false);
         self.disarm_timer();
+        set_layered_hit_pad(self.win.hwnd_key(), None);
         self.backing.hide_surface(&self.win, &mut self.visible);
     }
 
@@ -417,41 +472,12 @@ impl IslandSurface {
         let (w_dp, h_dp) = self.target_size_dp(state, (work.3 - work.1) as f64 / self.scale);
         let wp = dp_to_px(w_dp, self.scale);
         let hp = dp_to_px(h_dp, self.scale);
-        self.pos = clamp_to_work_area(self.pos.0, self.pos.1, wp, hp, work, 8);
+        self.last_content_px = (wp, hp);
+        self.pos = clamp_island_position(self.pos.0, self.pos.1, wp, hp, work);
         self.apply_pos();
         if self.visible {
             let _ = self.render(state, renderer);
         }
-    }
-
-    pub fn move_with_snap(
-        &mut self,
-        drag_x: i32,
-        drag_y: i32,
-        work_area: (i32, i32, i32, i32),
-        dragging: bool,
-    ) {
-        let w_dp = if self.expanded {
-            ISLAND_EXPANDED_MIN_WIDTH_DP as f64
-        } else {
-            248.0
-        };
-        let wp = dp_to_px(w_dp, self.scale);
-        let hp = dp_to_px(ISLAND_COLLAPSED_HEIGHT_DP as f64, self.scale);
-        let eval = evaluate_top_center_snap(
-            drag_x,
-            drag_y,
-            wp,
-            hp,
-            wp,
-            work_area,
-            self.scale,
-            self.snapped,
-            dragging,
-        );
-        self.snapped = eval.engaged;
-        self.pos = (eval.display_x, eval.display_y);
-        self.apply_pos();
     }
 
     pub const fn window(&self) -> &Win32Window {
@@ -463,13 +489,21 @@ impl IslandSurface {
     }
 
     pub fn apply_pos(&self) {
-        let (l, t, r, b) = self.win.get_rect();
-        let w = (r - l).max(1);
-        let h = (b - t).max(1);
-        self.win.set_position(self.pos.0, self.pos.1, w, h);
+        let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, self.scale);
+        let (wx, wy) = window_pos_from_content(self.pos, pad);
+        let w = (self.last_content_px.0 + pad * 2).max(1);
+        let h = (self.last_content_px.1 + pad * 2).max(1);
+        set_layered_hit_pad(
+            self.win.hwnd_key(),
+            Some(LayeredHitPad {
+                pad_px: pad,
+                radius_px: (ISLAND_OUTER_RADIUS_DP as f32) * self.scale as f32,
+            }),
+        );
+        self.win.set_position(wx, wy, w, h);
     }
 
-    fn target_size_dp(&self, state: &ViewState, work_h_dp: f64) -> (f64, f64) {
+    pub(super) fn target_size_dp(&self, state: &ViewState, work_h_dp: f64) -> (f64, f64) {
         if !self.expanded {
             return (248.0, ISLAND_COLLAPSED_HEIGHT_DP as f64);
         }
@@ -504,11 +538,27 @@ impl IslandSurface {
         let work = monitor_work_area_for_window(self.win.hwnd());
         let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
         let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
+        let cw = dp_to_px(w_dp, self.scale);
+        let ch = dp_to_px(h_dp, self.scale);
+        self.last_content_px = (cw, ch);
+        let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, self.scale);
+        set_layered_hit_pad(
+            self.win.hwnd_key(),
+            Some(LayeredHitPad {
+                pad_px: pad,
+                radius_px: (ISLAND_OUTER_RADIUS_DP as f32) * self.scale as f32,
+            }),
+        );
         let tick_delta_secs = self.shown_at.elapsed().as_secs();
         let delta_alpha = if self.delta_pulse_until_ms.is_some() {
             0.35 + 0.65 * (self.pulse.phase() * std::f32::consts::TAU).sin().abs()
         } else {
             1.0
+        };
+        let snap_alpha = if self.snapped && self.snap.fade.is_none() {
+            1.0
+        } else {
+            self.snap.alpha
         };
         render_island_frame(
             &self.win,
@@ -517,7 +567,7 @@ impl IslandSurface {
             self.scale,
             self.expanded,
             self.pinned,
-            self.snapped,
+            snap_alpha,
             self.pulse.phase(),
             self.pulse.is_running(),
             self.delta_tokens,
@@ -536,55 +586,8 @@ impl IslandSurface {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::fixture_view_state;
-
-    #[test]
-    fn island_pulse_auto_stops_and_group_fold_works() -> Result<(), String> {
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let renderer = SharedRenderer::new();
-        let active = fixture_view_state(true, false);
-        let waiting = fixture_view_state(true, true);
-        let mut island = IslandSurface::new(200, 10, true, false)?;
-
-        island.show(&active, &renderer)?;
-        assert!(island.timer_armed());
-        island.set_resizing(true, &active);
-        assert!(!island.timer_armed());
-        island.set_resizing(false, &active);
-        assert!(island.timer_armed());
-
-        island.render(&waiting, &renderer)?;
-        assert!(!island.timer_armed());
-
-        island.set_expanded(true, &active, &renderer)?;
-        assert!(island.is_expanded());
-        island.toggle_pin();
-        assert!(island.is_pinned());
-        island.toggle_group("Claude Code");
-        assert!(island.collapsed_groups.contains("Claude Code"));
-        island.render(&active, &renderer)?;
-        island.hide();
-        assert!(!island.timer_armed());
-        assert!(!island.backing_allocated());
-        Ok(())
-    }
-
-    #[test]
-    fn island_magnetic_snap_engages_near_top_center() -> Result<(), String> {
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut island = IslandSurface::new(0, 0, true, false)?;
-        island.move_with_snap(850, 16, (0, 0, 1920, 1040), true);
-        assert!(island.is_snapped());
-        island.move_with_snap(100, 500, (0, 0, 1920, 1040), true);
-        assert!(!island.is_snapped());
-        assert!((ISLAND_OUTER_RADIUS_DP - 8.0).abs() < f64::EPSILON);
-        Ok(())
+impl Drop for IslandSurface {
+    fn drop(&mut self) {
+        set_layered_hit_pad(self.win.hwnd_key(), None);
     }
 }

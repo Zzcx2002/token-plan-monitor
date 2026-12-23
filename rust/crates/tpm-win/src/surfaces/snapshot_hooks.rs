@@ -34,7 +34,7 @@ pub(super) fn extract_frame(
     backing: &SurfaceBacking,
     opaque: bool,
 ) -> Result<RawSurfaceFrame, String> {
-    let Some((dib, _)) = backing.buf.as_ref() else {
+    let Some(dib) = backing.active_dib() else {
         return Err("snapshot backing buffer was not allocated".to_string());
     };
     let w = backing.active_w.min(dib.width());
@@ -212,7 +212,7 @@ pub(crate) fn render_island_snapshot(
         scale,
         expanded,
         pinned,
-        snapped,
+        if snapped { 1.0 } else { 0.0 },
         pulse_phase,
         pulse_running,
         0,

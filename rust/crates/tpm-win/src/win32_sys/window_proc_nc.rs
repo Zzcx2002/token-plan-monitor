@@ -1,6 +1,7 @@
 //! Non-client, cursor, DPI, and display-change handlers extracted from `window_proc.rs`.
 
 use std::ptr;
+use std::sync::Mutex;
 
 use tpm_core::presentation::resize_hit_metrics;
 
@@ -15,6 +16,71 @@ pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
 pub const WM_NCCALCSIZE: u32 = 0x0083;
 pub const WM_NCHITTEST: u32 = 0x0084;
+pub const HTTRANSPARENT: Lresult = -1;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LayeredHitPad {
+    pub(crate) pad_px: i32,
+    pub(crate) radius_px: f32,
+}
+
+static LAYERED_HIT_PADS: Mutex<[(usize, i32, f32); 8]> = Mutex::new([(0, 0, 0.0); 8]);
+
+pub(crate) fn set_layered_hit_pad(hwnd_key: usize, cfg: Option<LayeredHitPad>) {
+    if hwnd_key == 0 {
+        return;
+    }
+    if let Ok(mut slots) = LAYERED_HIT_PADS.lock() {
+        let existing = slots.iter().position(|s| s.0 == hwnd_key);
+        match (cfg, existing) {
+            (Some(c), Some(i)) => slots[i] = (hwnd_key, c.pad_px, c.radius_px),
+            (Some(c), None) => {
+                if let Some(i) = slots.iter().position(|s| s.0 == 0) {
+                    slots[i] = (hwnd_key, c.pad_px, c.radius_px);
+                }
+            }
+            (None, Some(i)) => slots[i] = (0, 0, 0.0),
+            (None, None) => {}
+        }
+    }
+}
+
+pub(crate) fn get_layered_hit_pad(hwnd_key: usize) -> Option<LayeredHitPad> {
+    if hwnd_key == 0 {
+        return None;
+    }
+    let slots = LAYERED_HIT_PADS.lock().ok()?;
+    slots
+        .iter()
+        .find(|s| s.0 == hwnd_key)
+        .map(|s| LayeredHitPad {
+            pad_px: s.1,
+            radius_px: s.2,
+        })
+}
+
+/// Pure hit-test returning `HTTRANSPARENT` inside the outer `pad_px` shadow halo.
+pub(crate) fn hit_test_layered_pad(
+    px: i32,
+    py: i32,
+    rc: (i32, i32, i32, i32),
+    cfg: LayeredHitPad,
+) -> Lresult {
+    let cw = (rc.2 - rc.0 - cfg.pad_px * 2).max(0);
+    let ch = (rc.3 - rc.1 - cfg.pad_px * 2).max(0);
+    if crate::surfaces::layered_shadow::inside_content_rrect(
+        px - rc.0,
+        py - rc.1,
+        cw,
+        ch,
+        cfg.pad_px,
+        cfg.radius_px,
+    ) {
+        HTCLIENT
+    } else {
+        HTTRANSPARENT
+    }
+}
 pub const WM_NCPAINT: u32 = 0x0085;
 pub const WM_NCACTIVATE: u32 = 0x0086;
 pub const WM_DPICHANGED: u32 = 0x02E0;
@@ -238,6 +304,20 @@ pub(crate) unsafe fn handle_wm_nchittest(
 ) -> Option<Lresult> {
     // SAFETY: Caller verified `state_ptr` is non-null.
     unsafe {
+        if let Some(cfg) = get_layered_hit_pad(hwnd as usize) {
+            let mut rc = Rect::default();
+            if (u.get_window_rect)(hwnd, &mut rc) != 0 {
+                let px = (lparam & 0xFFFF) as i16 as i32;
+                let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                return Some(hit_test_layered_pad(
+                    px,
+                    py,
+                    (rc.left, rc.top, rc.right, rc.bottom),
+                    cfg,
+                ));
+            }
+            return None;
+        }
         let state = &*state_ptr;
         if !state.resizable {
             return None;

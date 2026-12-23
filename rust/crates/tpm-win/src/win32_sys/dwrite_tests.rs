@@ -200,3 +200,38 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn trailing_text_x_reuses_single_layout_cache_entry() -> Result<(), String> {
+    let dw = DWriteEngine::try_new()?;
+    let before = dw.layout_cache.borrow().len();
+    let max_w = 120.0_f32;
+    let (x, ret_mw) = crate::surfaces::trailing_text_x(
+        Some(&dw),
+        "84.2% · 2h",
+        TextRole::Numeric,
+        10.5,
+        max_w,
+        20.0,
+        1.0,
+        200.0,
+    );
+    assert_eq!(ret_mw, max_w);
+    let mut px = vec![0u8; 240 * 32 * 4];
+    dw.draw_text_grayscale_dpi(
+        &mut px,
+        240,
+        32,
+        "84.2% · 2h",
+        x,
+        4.0,
+        ret_mw,
+        20.0,
+        TextRole::Numeric,
+        10.5,
+        1.0,
+        (255, 255, 255, 255),
+    )?;
+    assert_eq!(dw.layout_cache.borrow().len() - before, 1);
+    Ok(())
+}

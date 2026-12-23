@@ -406,44 +406,47 @@ impl DesktopCardSurface {
         let h_dp = h as f64 / self.scale;
 
         self.sync_spinner_timer(state.is_refreshing);
-        let (dib, pm) = self.backing.ensure(w, h)?;
-        fill_active_rect(pm, w, h, hex_rgb(pal.surface));
-        let mut view = pm.as_mut();
         let mut text_items: Vec<TextRow> = Vec::new();
         let g = card_chrome_layout(w_dp, h_dp, self.scale);
-        self.has_pager = draw_card_header_chrome(
-            &mut view,
-            &mut text_items,
-            &g,
-            state,
-            pal,
-            is_dark,
-            w,
-            s,
-            self.hovered_refresh,
-            self.hovered_theme,
-            self.spinner_frame,
-            self.reduce_motion,
-        );
-
-        self.row_hits.clear();
-        self.has_agent_footer =
-            state.agent_enabled && state.agent_show_on_card && !state.agents.is_empty();
-        draw_card_body(
-            &mut view,
-            &mut text_items,
-            &mut self.row_hits,
-            state,
-            renderer,
-            pal,
-            is_dark,
-            w_dp,
-            h_dp,
-            s,
-        );
-
-        dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
-        flush_text_rows(dib, renderer.dwrite.as_ref(), &text_items, s);
+        let (has_pager, has_agent_footer) =
+            self.backing.with_scratch(renderer, w, h, |dib, pm| {
+                fill_active_rect(pm, w, h, hex_rgb(pal.surface));
+                let mut view = pm.as_mut();
+                let pager = draw_card_header_chrome(
+                    &mut view,
+                    &mut text_items,
+                    &g,
+                    state,
+                    pal,
+                    is_dark,
+                    w,
+                    s,
+                    self.hovered_refresh,
+                    self.hovered_theme,
+                    self.spinner_frame,
+                    self.reduce_motion,
+                );
+                self.row_hits.clear();
+                let footer =
+                    state.agent_enabled && state.agent_show_on_card && !state.agents.is_empty();
+                draw_card_body(
+                    &mut view,
+                    &mut text_items,
+                    &mut self.row_hits,
+                    state,
+                    renderer,
+                    pal,
+                    is_dark,
+                    w_dp,
+                    h_dp,
+                    s,
+                );
+                dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
+                flush_text_rows(dib, renderer.dwrite.as_ref(), &text_items, s);
+                (pager, footer)
+            })?;
+        self.has_pager = has_pager;
+        self.has_agent_footer = has_agent_footer;
         if present_now {
             self.backing.present_opaque(&self.win)
         } else {
@@ -497,11 +500,23 @@ mod tests {
         assert!(card.clear_hover());
         // Verify ZERO close/min/max hitboxes anywhere along top-right edge.
         let right_margin_x = ((card.width_dp - 2.0) * card.scale).round() as i32;
-        assert_eq!(card.hit_test(right_margin_x, 12), CardHitAction::None);
+        let top_hit_y = (12.0 * card.scale).round() as i32;
+        assert_eq!(
+            card.hit_test(right_margin_x, top_hit_y),
+            CardHitAction::None
+        );
         let theme_hit_x = ((card.width_dp - 8.0) * card.scale).round() as i32;
-        assert_eq!(card.hit_test(theme_hit_x, 12), CardHitAction::ThemeToggle);
+        assert_eq!(
+            card.hit_test(theme_hit_x, top_hit_y),
+            CardHitAction::ThemeToggle
+        );
         // Verify live resize repaints full area cleanly.
-        card.on_size(620, 260, &state, &renderer);
+        card.on_size(
+            (620.0 * card.scale).round() as i32,
+            (260.0 * card.scale).round() as i32,
+            &state,
+            &renderer,
+        );
         assert!(card.width_dp > 400.0 && card.height_dp > 180.0);
         // No ghost Agent footer hit when agents list is empty.
         state.agents.clear();

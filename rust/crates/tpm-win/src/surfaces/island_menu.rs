@@ -8,6 +8,10 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::resolve_palette;
 
 use super::island::IslandSurface;
+use super::layered_shadow::{
+    content_hit_pt, draw_layered_shadow, inside_content_rrect, pad_px as shadow_pad_px,
+    popup_shadow_spec, window_pos_from_content, POPUP_SHADOW_PAD_DP,
+};
 use super::{
     clamp_to_work_area, clear_active_rect, dp_to_px, flush_text_rows_alpha, hex_rgb, hex_rgba,
     SharedRenderer, SurfaceBacking, TextRow,
@@ -28,6 +32,7 @@ const RADIUS_DP: f64 = 8.0;
 pub enum IslandMenuAction {
     TogglePin,
     ToggleExpand,
+    DockTopCenter,
     ToggleShowIdle,
     Hide,
 }
@@ -89,6 +94,11 @@ impl IslandMenuSurface {
                 false,
             ),
             (
+                IslandMenuAction::DockTopCenter,
+                "吸附到顶部中央".to_string(),
+                false,
+            ),
+            (
                 IslandMenuAction::ToggleShowIdle,
                 "空闲时常显".to_string(),
                 state.agent_island_show_idle,
@@ -119,9 +129,11 @@ impl IslandMenuSurface {
             self.scale = w.dpi_scale().max(0.5);
             let wp = dp_to_px(MENU_W_DP, self.scale);
             let hp = dp_to_px(h_dp, self.scale);
+            let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
             let work = monitor_work_area_for_point(cursor.0, cursor.1);
-            self.pos = clamp_to_work_area(cursor.0, cursor.1, wp, hp, work, 6);
-            w.set_position(self.pos.0, self.pos.1, wp, hp);
+            self.pos = clamp_to_work_area(cursor.0, cursor.1, wp, hp, work, 0);
+            let (wx, wy) = window_pos_from_content(self.pos, pad);
+            w.set_position(wx, wy, wp + pad * 2, hp + pad * 2);
         }
         if self.win.is_some() {
             self.visible = true;
@@ -159,7 +171,22 @@ impl IslandMenuSurface {
         }
     }
 
-    pub fn on_click(&mut self, _x_px: i32, y_px: i32) -> Option<IslandMenuAction> {
+    pub fn on_click(&mut self, x_px: i32, y_px: i32) -> Option<IslandMenuAction> {
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let h_dp = PAD_DP * 2.0 + self.items.len() as f64 * ROW_H_DP;
+        let cw = dp_to_px(MENU_W_DP, self.scale);
+        let ch = dp_to_px(h_dp, self.scale);
+        if !inside_content_rrect(
+            x_px,
+            y_px,
+            cw,
+            ch,
+            pad,
+            RADIUS_DP as f32 * self.scale as f32,
+        ) {
+            self.hide();
+            return None;
+        }
         let idx = self.hit_index(y_px)?;
         let act = self.items.get(idx).map(|(a, _, _)| *a);
         self.hide();
@@ -181,7 +208,9 @@ impl IslandMenuSurface {
     }
 
     fn hit_index(&self, y_px: i32) -> Option<usize> {
-        let y_dp = y_px as f64 / self.scale.max(0.5);
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let (_, cy_px) = content_hit_pt((0, y_px), pad);
+        let y_dp = cy_px as f64 / self.scale.max(0.5);
         if y_dp < PAD_DP {
             return None;
         }
@@ -197,74 +226,90 @@ impl IslandMenuSurface {
         let pal = resolve_palette(is_dark);
         let s = self.scale as f32;
         let h_dp = PAD_DP * 2.0 + self.items.len() as f64 * ROW_H_DP;
-        let w = dp_to_px(MENU_W_DP, self.scale) as u32;
-        let h = dp_to_px(h_dp, self.scale) as u32;
-        let (dib, pm) = self.backing.ensure(w, h)?;
-        clear_active_rect(pm, w, h);
-        let mut view: PixmapMut<'_> = pm.as_mut();
-        fill_rounded_rect(
-            &mut view,
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            RADIUS_DP as f32 * s,
-            hex_rgba(pal.card, 255),
-        );
-        stroke_rounded_rect(
-            &mut view,
-            0.5,
-            0.5,
-            w as f32 - 1.0,
-            h as f32 - 1.0,
-            RADIUS_DP as f32 * s,
-            1.0,
-            hex_rgba(pal.border, 255),
-        );
-        let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
-        for (i, (_, label, checked)) in self.items.iter().enumerate() {
-            let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
-            if self.hover_idx == Some(i) {
-                fill_rounded_rect(
-                    &mut view,
-                    PAD_DP as f32 * s,
-                    ry * s,
-                    (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
-                    ROW_H_DP as f32 * s,
-                    6.0 * s,
-                    hex_rgba(pal.hover, 255),
-                );
+        let cw = dp_to_px(MENU_W_DP, self.scale) as u32;
+        let ch = dp_to_px(h_dp, self.scale) as u32;
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let pf = pad as f32;
+        let pdp = pf / s;
+        let w = cw + (pad as u32) * 2;
+        let h = ch + (pad as u32) * 2;
+        self.backing.with_scratch(renderer, w, h, |dib, pm| {
+            clear_active_rect(pm, w, h);
+            let mut view: PixmapMut<'_> = pm.as_mut();
+            draw_layered_shadow(
+                &mut view,
+                cw,
+                ch,
+                pad,
+                RADIUS_DP as f32 * s,
+                s,
+                popup_shadow_spec(is_dark),
+            );
+            fill_rounded_rect(
+                &mut view,
+                pf,
+                pf,
+                cw as f32,
+                ch as f32,
+                RADIUS_DP as f32 * s,
+                hex_rgba(pal.card, 255),
+            );
+            stroke_rounded_rect(
+                &mut view,
+                pf + 0.5,
+                pf + 0.5,
+                cw as f32 - 1.0,
+                ch as f32 - 1.0,
+                RADIUS_DP as f32 * s,
+                1.0,
+                hex_rgba(pal.border, 255),
+            );
+            let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
+            for (i, (_, label, checked)) in self.items.iter().enumerate() {
+                let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
+                if self.hover_idx == Some(i) {
+                    fill_rounded_rect(
+                        &mut view,
+                        pf + PAD_DP as f32 * s,
+                        pf + ry * s,
+                        (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
+                        ROW_H_DP as f32 * s,
+                        6.0 * s,
+                        hex_rgba(pal.hover, 255),
+                    );
+                }
+                if *checked {
+                    draw_checkmark(
+                        &mut view,
+                        pf + (MENU_W_DP as f32 - 18.0) * s,
+                        pf + (ry + ROW_H_DP as f32 * 0.5) * s,
+                        10.0 * s,
+                        hex_rgba(pal.accent, 255),
+                    );
+                }
+                text_items.push((
+                    label.clone(),
+                    pdp + 12.0,
+                    pdp + ry + 6.0,
+                    MENU_W_DP as f32 - 38.0,
+                    TextRole::Body,
+                    11.5,
+                    hex_rgb(pal.text),
+                ));
             }
-            if *checked {
-                draw_checkmark(
-                    &mut view,
-                    (MENU_W_DP as f32 - 18.0) * s,
-                    (ry + ROW_H_DP as f32 * 0.5) * s,
-                    10.0 * s,
-                    hex_rgba(pal.accent, 255),
-                );
-            }
-            text_items.push((
-                label.clone(),
-                12.0,
-                ry + 6.0,
-                MENU_W_DP as f32 - 38.0,
-                TextRole::Body,
-                11.5,
-                hex_rgb(pal.text),
-            ));
-        }
-        flush_text_rows_alpha(
-            dib,
-            pm,
-            w,
-            h,
-            renderer.dwrite.as_ref(),
-            &text_items,
-            20.0,
-            s,
-        );
-        self.backing.present_layered(win, self.pos, 255)
+            flush_text_rows_alpha(
+                dib,
+                pm,
+                w,
+                h,
+                renderer.dwrite.as_ref(),
+                &text_items,
+                20.0,
+                s,
+            );
+        })?;
+        self.backing
+            .present_layered(win, window_pos_from_content(self.pos, pad), 255)
     }
 }
 
@@ -319,6 +364,10 @@ pub(crate) fn apply_island_menu_action(
         IslandMenuAction::ToggleExpand => {
             let _ = island.set_expanded(!island.is_expanded(), state, renderer);
             persist_island_ui_state(data_dir, island.is_pinned_pub(), island.is_expanded());
+        }
+        IslandMenuAction::DockTopCenter => {
+            let (px, py) = island.dock_to_top_center(state, renderer);
+            crate::app_drag::persist_island_pos_opt(data_dir, px, py);
         }
         IslandMenuAction::ToggleShowIdle => {
             let mut next = (**state).clone();
