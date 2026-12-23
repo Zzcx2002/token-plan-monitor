@@ -48,6 +48,10 @@ mod logging;
 mod main_window;
 #[cfg(windows)]
 mod render;
+#[cfg(all(test, windows))]
+mod review_r1_gate1_tests;
+#[cfg(all(test, windows))]
+mod review_r1_gates_tests;
 #[cfg(windows)]
 mod state;
 #[cfg(windows)]

@@ -20,6 +20,15 @@ impl SettingsState {
             if let Some(first) = self.plan_accounts.get(self.selected_plan_idx).cloned() {
                 self.sync_plan_account_fields(&first);
             }
+            if let Some(days) = cfg
+                .settings
+                .extra
+                .get("retention_days")
+                .or_else(|| cfg.extra.get("retention_days"))
+                .and_then(serde_json::Value::as_u64)
+            {
+                self.prefs_retention_days = (days.clamp(7, 365)).to_string();
+            }
         }
         if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("metered.json")) {
             let m = tpm_core::schema::metered::MeteredPreferences::from_json_tolerant(&v);
@@ -58,10 +67,9 @@ impl SettingsState {
                 self.met_spike_10m = s.to_string();
             }
         }
-        if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("appearance.json")) {
-            if let Some(days) = v.get("retention_days").and_then(serde_json::Value::as_u64) {
-                self.prefs_retention_days = days.to_string();
-            }
+        if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("widget.json")) {
+            let wf = tpm_core::schema::config::WidgetFile::from_json_tolerant(&v);
+            self.default_show_card = wf.widget.visible;
         }
         if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("agents.json")) {
             let (a, _) = tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v);

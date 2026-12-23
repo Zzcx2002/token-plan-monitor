@@ -223,3 +223,122 @@ fn fetch_one_balance<T: HttpTransport>(
         _ => None,
     }
 }
+
+pub(crate) type GroupKey = (String, String, String);
+pub(crate) type DayKey = (i32, u32, u32);
+
+#[derive(Clone)]
+pub(crate) struct GroupAgg {
+    pub(crate) provider: String,
+    pub(crate) dims: crate::state_m3::TokenDims,
+    pub(crate) requests: u64,
+    pub(crate) max_ep_ms: i64,
+    pub(crate) cost: BTreeMap<String, Decimal>,
+}
+
+impl Default for GroupAgg {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            dims: crate::state_m3::TokenDims::default(),
+            requests: 0,
+            max_ep_ms: i64::MIN,
+            cost: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct GroupDayAgg {
+    pub(crate) provider: String,
+    pub(crate) dims: crate::state_m3::TokenDims,
+    pub(crate) requests: u64,
+    pub(crate) max_ep_ms: i64,
+}
+
+impl Default for GroupDayAgg {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            dims: crate::state_m3::TokenDims::default(),
+            requests: 0,
+            max_ep_ms: i64::MIN,
+        }
+    }
+}
+
+/// Build per-window `[Today, 7d, 30d, 90d]` `TokenModelRow` aggregates from daily rollups.
+pub(crate) fn build_windowed_token_models(
+    by_group_day: &BTreeMap<(DayKey, GroupKey), GroupDayAgg>,
+    today_ymd: DayKey,
+) -> [Vec<crate::state_m3::TokenModelRow>; 4] {
+    use chrono::NaiveDate;
+    let today_date = NaiveDate::from_ymd_opt(today_ymd.0, today_ymd.1, today_ymd.2);
+    let max_days: [i64; 4] = [0, 6, 29, 89];
+    let mut maps: [BTreeMap<&GroupKey, GroupDayAgg>; 4] = Default::default();
+    for ((ev_day, gkey), agg) in by_group_day {
+        let Some(days_ago) = today_date.and_then(|td| {
+            NaiveDate::from_ymd_opt(ev_day.0, ev_day.1, ev_day.2).map(|ed| (td - ed).num_days())
+        }) else {
+            continue;
+        };
+        if days_ago < 0 {
+            continue;
+        }
+        for (wi, &limit) in max_days.iter().enumerate() {
+            if days_ago <= limit {
+                let dst = maps[wi].entry(gkey).or_default();
+                if dst.provider.is_empty() {
+                    dst.provider = agg.provider.clone();
+                }
+                add_token_dims(&mut dst.dims, agg.dims);
+                dst.requests = dst.requests.saturating_add(agg.requests);
+                dst.max_ep_ms = dst.max_ep_ms.max(agg.max_ep_ms);
+            }
+        }
+    }
+    maps.map(|m| {
+        m.into_iter()
+            .map(|((model, _acc_id, src), grp)| {
+                let brand_id = crate::collector_live::provider_brand(&grp.provider).to_string();
+                crate::state_m3::TokenModelRow {
+                    model_key: model.clone(),
+                    display_name: model.clone(),
+                    brand_id,
+                    source_id: src.clone(),
+                    source_label: src.clone(),
+                    requests: grp.requests,
+                    dims: grp.dims,
+                    recent_epoch: if grp.max_ep_ms == i64::MIN {
+                        0
+                    } else {
+                        grp.max_ep_ms / 1000
+                    },
+                    active_live: false,
+                }
+            })
+            .collect()
+    })
+}
+
+/// Build daily `SparklineBucket` series with descending per-model token stacks.
+pub(crate) fn build_sparkline_buckets(
+    by_day: &BTreeMap<DayKey, (BTreeMap<String, Decimal>, crate::state_m3::TokenDims)>,
+    by_day_model: &BTreeMap<DayKey, BTreeMap<String, u64>>,
+) -> Vec<crate::state_m3::SparklineBucket> {
+    by_day
+        .iter()
+        .map(|(day_key @ &(_, m, d), (_, dims))| {
+            let mut by_model: Vec<(String, u64)> = by_day_model
+                .get(day_key)
+                .map(|mm| mm.iter().map(|(k, &v)| (k.clone(), v)).collect())
+                .unwrap_or_default();
+            by_model.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            crate::state_m3::SparklineBucket {
+                label: format!("{m:02}-{d:02}"),
+                dims: *dims,
+                by_model,
+            }
+        })
+        .collect()
+}

@@ -71,7 +71,6 @@ pub(crate) fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
     collapsed.chars().take(max_chars).collect()
 }
 
-// ---------------------------------------------------------------------------
 // config.json
 // ---------------------------------------------------------------------------
 
@@ -158,7 +157,11 @@ impl PlanAccountConfig {
         let plan_scope = obj
             .get("plan_scope")
             .and_then(Value::as_str)
-            .map(str::trim)
+            .map(|s| match s.trim() {
+                "coding" => "coding_plan",
+                "token" => "token_plan",
+                other => other,
+            })
             .filter(|s| is_valid_plan_scope(provider, s))
             .unwrap_or("all")
             .to_string();
@@ -410,7 +413,6 @@ impl AppearancePreferences {
     }
 }
 
-// ---------------------------------------------------------------------------
 // widget.json
 // ---------------------------------------------------------------------------
 
@@ -534,7 +536,6 @@ impl WidgetFile {
     }
 }
 
-// ---------------------------------------------------------------------------
 // window_geometry.json (bare map, NO schema_version)
 // ---------------------------------------------------------------------------
 

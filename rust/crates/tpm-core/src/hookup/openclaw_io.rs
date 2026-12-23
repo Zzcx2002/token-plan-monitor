@@ -17,6 +17,7 @@ use crate::hookup::openclaw_cli::{
     plan_openclaw_patch, plan_openclaw_restore, OpenClawApplyRequest, OpenClawApplyResult,
     OpenClawPaths,
 };
+use crate::hookup::url_util::require_verified_base_url;
 use crate::providers::signing::sha256_hex;
 
 type JsonMap = Map<String, Value>;
@@ -135,6 +136,7 @@ pub fn apply_openclaw_config(
     now_secs: f64,
     expected_version: Option<&str>,
 ) -> CoreResult<OpenClawApplyResult> {
+    require_verified_base_url(&request.base_url, request.base_url_verified, "OpenClaw")?;
     with_external_config_lock(
         data_dir,
         &paths.config_path,

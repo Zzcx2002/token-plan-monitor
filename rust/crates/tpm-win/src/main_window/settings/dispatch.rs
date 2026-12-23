@@ -22,9 +22,18 @@ pub enum SettingsEffect {
     ResetScroll,
     SetTheme(String),
     RefreshNow,
+    PrefsSaved {
+        default_show_card: bool,
+        retention_days: u32,
+    },
     ExportConfig,
-    FetchModelsAsync { base_url: String, api_key: String },
-    ProbeAgentsAsync { gen: u64 },
+    FetchModelsAsync {
+        base_url: String,
+        api_key: String,
+    },
+    ProbeAgentsAsync {
+        gen: u64,
+    },
 }
 
 pub fn dispatch_settings_hit(
@@ -66,6 +75,8 @@ pub fn dispatch_settings_hit(
         HitAction::SettingsSelectAccountProvider(p) => {
             st.acc_provider = p.clone();
             st.acc_region = tpm_core::schema::config::default_region_for_provider(p).to_string();
+            st.acc_key.clear();
+            st.acc_sk.clear();
             SettingsEffect::None
         }
         HitAction::SettingsSelectAccountRegion(r) => {
@@ -232,7 +243,11 @@ pub fn dispatch_settings_hit(
                 st.validate_prefs()
             };
             if ok {
-                SettingsEffect::RefreshNow
+                let retention_days = st.prefs_retention_days.trim().parse::<u32>().unwrap_or(90);
+                SettingsEffect::PrefsSaved {
+                    default_show_card: st.default_show_card,
+                    retention_days,
+                }
             } else {
                 SettingsEffect::None
             }
@@ -328,6 +343,7 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectHookupProvider(p) => {
             st.hookup_provider = p.clone();
+            st.hookup_reuse_mimo_key = false;
             st.hookup_base_url =
                 crate::main_window::settings::default_endpoint_for_provider(p).to_string();
             SettingsEffect::None
@@ -336,8 +352,10 @@ pub fn dispatch_settings_hit(
             st.hookup_source_kind = s.clone();
             if s == "proxy" {
                 let port = st.met_proxy_port.trim();
-                let p = if port.is_empty() { "18432" } else { port };
+                let default_port = tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string();
+                let p = if port.is_empty() { &default_port } else { port };
                 st.hookup_base_url = format!("http://127.0.0.1:{p}");
+                st.hookup_reuse_mimo_key = false;
                 st.hookup_feedback =
                     Some((format!("已填入本地代理地址：{}", st.hookup_base_url), false));
             } else if s == "plan" {
@@ -371,10 +389,18 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsFetchHookupModels => {
+            let api_key = match crate::main_window::settings::apply_hookup::load_mimo_hookup_key(st)
+            {
+                Ok(k) => k,
+                Err(msg) => {
+                    st.hookup_feedback = Some((msg, true));
+                    return Some(SettingsEffect::None);
+                }
+            };
             if confirm_fetch_models_action(st, owner) {
                 SettingsEffect::FetchModelsAsync {
                     base_url: st.hookup_base_url.clone(),
-                    api_key: st.hookup_api_key.clone(),
+                    api_key,
                 }
             } else {
                 SettingsEffect::None

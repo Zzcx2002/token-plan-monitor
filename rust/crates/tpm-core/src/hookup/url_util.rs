@@ -249,3 +249,45 @@ pub fn is_valid_env_key(s: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
     first_ok && rest_ok
 }
+
+const OFFICIAL_HOOKUP_DOMAINS: &[&str] = &[
+    "volces.com",
+    "aliyuncs.com",
+    "qianwenaiapi.com",
+    "xiaomimimo.com",
+    "anthropic.com",
+    "openai.com",
+];
+
+pub fn is_official_hookup_host(parsed: &UrlParts) -> bool {
+    let host = parsed
+        .hostname
+        .as_deref()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        return matches!(parsed.scheme.as_str(), "http" | "https");
+    }
+    parsed.scheme == "https"
+        && OFFICIAL_HOOKUP_DOMAINS
+            .iter()
+            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Defense-in-depth guard: reject unverified non-official remote Base URLs in core writers.
+pub fn require_verified_base_url(
+    raw_base_url: &str,
+    base_url_verified: bool,
+    cli_label: &str,
+) -> CoreResult<()> {
+    if base_url_verified {
+        return Ok(());
+    }
+    let (_, parsed) = parse_validated_base_url(raw_base_url)?;
+    if is_official_hookup_host(&parsed) {
+        return Ok(());
+    }
+    Err(CoreError::Validation(format!(
+        "{cli_label} 拒绝写入未经确认的非官方 Base URL：{raw_base_url}"
+    )))
+}

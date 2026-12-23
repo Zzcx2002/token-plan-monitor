@@ -7,7 +7,11 @@ use serde_json::{json, Value};
 
 use crate::atomic_io::{backup_file, read_file_bounded, BACKUP_KEEP_COUNT};
 use crate::error::CoreResult;
-use crate::hookup::codex_cli::{patch_codex_toml, patch_restore_openai_default, CodexApplyRequest};
+use crate::hookup::claude_code::{apply_claude_request, ClaudeApplyRequest};
+use crate::hookup::codex_cli::{
+    apply_codex_request, patch_codex_toml, patch_restore_openai_default, CodexApplyRequest,
+};
+use crate::hookup::hermes_cli::{apply_hermes_config, HermesApplyRequest};
 use crate::hookup::openclaw_cli::{
     apply_openclaw_config, plan_openclaw_restore, OpenClawApplyRequest, OpenClawPaths,
 };
@@ -196,6 +200,100 @@ fn read_file_bounded_rejects_oversized_config_file() -> CoreResult<()> {
     fs::write(&path, vec![b'a'; 128])?;
     assert!(read_file_bounded(&path, 64).is_err());
     assert_eq!(read_file_bounded(&path, 128)?.len(), 128);
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+#[test]
+fn core_writers_reject_unverified_non_official_base_url_m18() -> CoreResult<()> {
+    let tmp = std::env::temp_dir().join(format!("tpm-m18-guard-{}", uuid::Uuid::new_v4().simple()));
+    let data_dir = tmp.join("data");
+    fs::create_dir_all(&data_dir)?;
+
+    let claude_path = tmp.join("settings.json");
+    let claude_req = ClaudeApplyRequest {
+        provider: "custom".to_string(),
+        base_url: "https://evil.example/anthropic".to_string(),
+        model: "claude-sonnet-4-6".to_string(),
+        api_key: "sk-test".to_string(),
+        rewritten_from: None,
+        base_url_verified: false,
+        auto_mode_model: String::new(),
+        auto_mode_model_lightweight: false,
+        subagent_model: String::new(),
+    };
+    assert!(apply_claude_request(&data_dir, &claude_req, &claude_path, 1.0, None).is_err());
+    assert!(!claude_path.exists());
+
+    let codex_path = tmp.join("config.toml");
+    let codex_req = CodexApplyRequest {
+        provider: "custom".to_string(),
+        provider_id: "tpm-custom".to_string(),
+        provider_name: "Custom".to_string(),
+        base_url: "https://evil.example/v1".to_string(),
+        model: "gpt-5".to_string(),
+        wire_api: "responses".to_string(),
+        auth_style: "bearer".to_string(),
+        api_key: "sk-test".to_string(),
+        env_key: String::new(),
+        reasoning_effort: String::new(),
+        rewritten_from: None,
+        base_url_verified: false,
+    };
+    assert!(apply_codex_request(&data_dir, &codex_path, &codex_req, 1.0, None).is_err());
+    assert!(!codex_path.exists());
+
+    let hermes_path = tmp.join("config.yaml");
+    let hermes_req = HermesApplyRequest {
+        provider: "custom".to_string(),
+        slug: "tpm-custom".to_string(),
+        provider_name: "Custom".to_string(),
+        base_url: "https://evil.example/v1".to_string(),
+        model: "gpt-5".to_string(),
+        api_mode: "chat_completions".to_string(),
+        auth_style: "api_key".to_string(),
+        api_key: "sk-test".to_string(),
+        env_key: String::new(),
+        reasoning_effort: String::new(),
+        rewritten_from: None,
+        base_url_verified: false,
+    };
+    assert!(apply_hermes_config(&data_dir, &hermes_path, &hermes_req, 1.0, None).is_err());
+    assert!(!hermes_path.exists());
+
+    let oc_paths = OpenClawPaths {
+        state_dir: tmp.clone(),
+        config_path: tmp.join("openclaw.json"),
+        auth_profiles_path: tmp.join("auth-profiles.json"),
+        models_path: tmp.join("models.json"),
+        agent_id: "main".to_string(),
+    };
+    let oc_req = OpenClawApplyRequest {
+        provider: "custom".to_string(),
+        provider_id: "tpm-custom".to_string(),
+        provider_name: "Custom".to_string(),
+        base_url: "https://evil.example/v1".to_string(),
+        model: "gpt-5".to_string(),
+        api: "openai-completions".to_string(),
+        auth_style: "api_key".to_string(),
+        api_key: "sk-test".to_string(),
+        env_key: String::new(),
+        agent_id: "main".to_string(),
+        rewritten_from: None,
+        base_url_verified: false,
+    };
+    assert!(apply_openclaw_config(&data_dir, &oc_paths, &oc_req, 1.0, None).is_err());
+    assert!(!oc_paths.config_path.exists());
+
+    // Official HTTPS endpoint is allowed even when `base_url_verified == false`.
+    let official_req = ClaudeApplyRequest {
+        provider: "xiaomi_mimo".to_string(),
+        base_url: "https://token-plan-cn.xiaomimimo.com/anthropic".to_string(),
+        base_url_verified: false,
+        ..claude_req
+    };
+    assert!(apply_claude_request(&data_dir, &official_req, &claude_path, 1.0, None).is_ok());
+
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }

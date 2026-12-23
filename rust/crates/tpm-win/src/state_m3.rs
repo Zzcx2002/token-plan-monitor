@@ -240,6 +240,9 @@ pub struct SparklineBucket {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TokenStatsViewData {
     pub models: Vec<TokenModelRow>,
+    /// Per-window model aggregates `[Today, 7d, 30d, 90d]` populated by `collector_metered`.
+    pub models_by_range: [Vec<TokenModelRow>; 4],
+    pub has_windowed_models: bool,
     pub buckets: Vec<SparklineBucket>,
     pub delta_tokens: u64,
 }

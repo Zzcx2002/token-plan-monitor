@@ -164,6 +164,8 @@ where
         st.selected_plan_idx = pos;
     }
     st.plan_accounts = cfg.settings.accounts;
+    st.acc_key.clear();
+    st.acc_sk.clear();
     st.status_feedback = Some(("账号配置与凭据已安全保存。".to_string(), false));
     true
 }
@@ -186,17 +188,16 @@ pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner
         vault
             .delete_plan_credentials(prov, id, include_legacy)
             .map_err(|e| e.to_string())
-    });
-    true
+    })
 }
 
-pub fn delete_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, delete_cred: F)
+pub fn delete_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, delete_cred: F) -> bool
 where
     F: FnOnce(&str, &str) -> Result<(), String>,
 {
     let Some(target) = st.plan_accounts.get(st.selected_plan_idx).cloned() else {
         st.status_feedback = Some(("未选中可删除的套餐账号。".to_string(), true));
-        return;
+        return false;
     };
     let mut cfg = read_json_value(&data_dir.join("config.json"))
         .ok()
@@ -208,15 +209,16 @@ where
         .retain(|a| a.account_id != target.account_id);
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
         st.status_feedback = Some((format!("删除账号更新 config.json 失败：{e}"), true));
-        return;
+        return false;
     }
     st.plan_accounts = cfg.settings.accounts;
     st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
     if let Err(e) = delete_cred(&target.provider, &target.account_id) {
         st.status_feedback = Some((format!("账号已移除，但清理凭据失败：{e}"), true));
-        return;
+        return false;
     }
     st.status_feedback = Some(("已删除套餐账号并清理凭据。".to_string(), false));
+    true
 }
 
 pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
@@ -271,7 +273,8 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     crate::main_window::settings::page_metered_crud::commit_metered_prefs(st, &mut prefs, data_dir)
 }
 
-/// Atomically persist `appearance.json`, `widget.json`, and `config.json` (preserving unknown keys).
+/// Atomically persist `widget.json` (`visible`) and `config.json` (`retention_days`),
+/// preserving unknown keys. `retention_days` is never written to `appearance.json`.
 pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_prefs() {
         return false;
@@ -283,28 +286,14 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
             return false;
         }
     };
-    let mut app_obj = read_json_value(&data_dir.join("appearance.json"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    app_obj.insert(
-        "retention_days".to_string(),
-        serde_json::json!(retention_days),
-    );
-    if let Err(e) = write_schema_json(
-        &data_dir.join("appearance.json"),
-        &serde_json::Value::Object(app_obj),
-        true,
-    ) {
-        st.status_feedback = Some((format!("保存 appearance.json 失败：{e}"), true));
-        return false;
-    }
     let mut widget_obj = read_json_value(&data_dir.join("widget.json"))
         .ok()
         .flatten()
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
+    widget_obj
+        .entry("schema_version".to_string())
+        .or_insert_with(|| serde_json::json!(tpm_core::schema::config::SCHEMA_VERSION));
     let w_entry = widget_obj
         .entry("widget".to_string())
         .or_insert_with(|| serde_json::json!({}));
@@ -322,11 +311,15 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         st.status_feedback = Some((format!("保存 widget.json 失败：{e}"), true));
         return false;
     }
-    let cfg = read_json_value(&data_dir.join("config.json"))
+    let mut cfg = read_json_value(&data_dir.join("config.json"))
         .ok()
         .flatten()
         .map(|v| ConfigFile::from_json_tolerant(&v))
         .unwrap_or_default();
+    cfg.settings.extra.insert(
+        "retention_days".to_string(),
+        serde_json::json!(retention_days),
+    );
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
         st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
         return false;
@@ -563,21 +556,29 @@ mod tests {
             prefs_retention_days: "120".to_string(),
             ..SettingsState::default()
         };
-        save_prefs_action(&mut st, &dir);
+        assert!(save_prefs_action(&mut st, &dir));
         let app = read_json_value(&dir.join("appearance.json"))
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
         assert_eq!(app["future_key"], "keep");
-        assert_eq!(app["retention_days"], 120);
+        assert!(app.get("retention_days").is_none());
+        let cfg = read_json_value(&dir.join("config.json"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(cfg["settings"]["retention_days"], 120);
+        let wid = read_json_value(&dir.join("widget.json"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(wid["widget"]["visible"], false);
 
         st.acc_provider = "volcengine".to_string();
         save_plan_account_with(&mut st, &dir, |_p, _a, _s, _i| Ok(()));
         assert_eq!(st.plan_accounts.len(), 1);
         let mut deleted_id = String::new();
-        delete_plan_account_with(&mut st, &dir, |_p, id| {
+        assert!(delete_plan_account_with(&mut st, &dir, |_p, id| {
             deleted_id = id.to_string();
             Ok(())
-        });
+        }));
         assert!(st.plan_accounts.is_empty());
         assert_eq!(deleted_id, "default_volcengine");
         let _ = std::fs::remove_dir_all(&dir);

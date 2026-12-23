@@ -26,7 +26,7 @@ use crate::hookup::hermes_yaml::{
 };
 use crate::hookup::url_util::{
     codex_provider_for_base_url, is_valid_env_key, parse_validated_base_url, provider_for_base_url,
-    unsplit_url, MIMO_TOKEN_PLAN_HOSTS,
+    require_verified_base_url, unsplit_url, MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::providers::signing::sha256_hex;
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
@@ -427,6 +427,7 @@ pub fn apply_hermes_config(
     now_secs: f64,
     expected_version: Option<&str>,
 ) -> CoreResult<HermesApplyResult> {
+    require_verified_base_url(&request.base_url, request.base_url_verified, "Hermes")?;
     with_external_config_lock(data_dir, config_path, Duration::from_secs(10), |_| {
         let (cur, raw, digest) = read_hermes_bytes(config_path)?;
         if let Some(expected) = expected_version {

@@ -49,6 +49,9 @@ pub(crate) fn build_ui_fallback(factory2: &ComPtr) -> Option<ComPtr> {
         Some("zh-CN"),
     );
 
+    if let Some(sys_fb) = get_system_font_fallback(factory2) {
+        append_fallback_mappings(&builder, &sys_fb);
+    }
     finalize_fallback(&builder)
 }
 
@@ -169,6 +172,32 @@ fn add_fallback_mapping(
             ptr::null(),
             1.0,
         );
+    }
+}
+
+fn get_system_font_fallback(factory2: &ComPtr) -> Option<ComPtr> {
+    let mut raw: *mut c_void = ptr::null_mut();
+    // `GetSystemFontFallback` is slot 26 on IDWriteFactory2 (per SDK dwrite_2.h).
+    // SAFETY: Matches `IDWriteFactory2::GetSystemFontFallback`.
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
+            factory2.method(26);
+        f(factory2.as_ptr(), &mut raw)
+    };
+    if hr < 0 {
+        None
+    } else {
+        // SAFETY: Transfers ownership on success.
+        unsafe { ComPtr::from_raw(raw) }
+    }
+}
+
+fn append_fallback_mappings(builder: &ComPtr, fallback: &ComPtr) {
+    // `AddMappings` is slot 4 on IDWriteFontFallbackBuilder (per SDK dwrite_2.h).
+    // SAFETY: `fallback` is a valid `IDWriteFontFallback` alive for the call.
+    unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut c_void) -> Hresult = builder.method(4);
+        let _ = f(builder.as_ptr(), fallback.as_ptr());
     }
 }
 

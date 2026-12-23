@@ -525,16 +525,16 @@ pub fn render_account_page(
             ),
             (
                 "Coding",
-                HitAction::SettingsSelectAccountScope("coding".to_string()),
+                HitAction::SettingsSelectAccountScope("coding_plan".to_string()),
             ),
             (
                 "Token",
-                HitAction::SettingsSelectAccountScope("token".to_string()),
+                HitAction::SettingsSelectAccountScope("token_plan".to_string()),
             ),
         ];
         let sc_idx = match st.acc_plan_scope.as_str() {
-            "coding" => 1,
-            "token" => 2,
+            "coding_plan" | "coding" => 1,
+            "token_plan" | "token" => 2,
             _ => 0,
         };
         draw_segmented_bar(

@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::main_window::controls::HitAction;
 use crate::main_window::settings::dispatch::{dispatch_settings_hit, SettingsEffect};
-use crate::main_window::{MainWindowAction, MainWindowSurface};
+use crate::main_window::MainWindowSurface;
 use crate::state::ViewState;
-use crate::state_m3::{HistoryMode, MainTab};
+use crate::state_m3::MainTab;
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::clipboard::set_clipboard_text;
 use crate::win32_sys::edit_host::is_shift_down;
@@ -160,6 +160,33 @@ impl MainWindowSurface {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainWindowAction {
+    None,
+    Hide,
+    ToggleTheme,
+    SetTheme(String),
+    ToggleCardStyle,
+    ToggleTopmost,
+    RefreshNow,
+    PrefsSaved {
+        default_show_card: bool,
+        retention_days: u32,
+    },
+    HookupMenu,
+    FetchModelsAsync {
+        base_url: String,
+        api_key: String,
+    },
+    ProbeAgentsAsync {
+        gen: u64,
+    },
+    ExportReady {
+        kind: String,
+        contents: String,
+    },
+}
+
 pub(super) fn apply_hit_action(
     mw: &mut MainWindowSurface,
     hit: HitAction,
@@ -239,7 +266,7 @@ pub(super) fn apply_hit_action(
                 mw.settings.apply_plan_to_hookup(&acc.brand_id, Some(&cli));
             }
             mw.scroll_y = 0.0;
-            MainWindowAction::HookupMenu(idx)
+            MainWindowAction::HookupMenu
         }
         HitAction::ToggleMeteredBreakdown => {
             mw.overview.metered_expanded = !mw.overview.metered_expanded;
@@ -403,6 +430,13 @@ pub(super) fn apply_hit_action(
                     }
                     SettingsEffect::SetTheme(pref) => MainWindowAction::SetTheme(pref),
                     SettingsEffect::RefreshNow => MainWindowAction::RefreshNow,
+                    SettingsEffect::PrefsSaved {
+                        default_show_card,
+                        retention_days,
+                    } => MainWindowAction::PrefsSaved {
+                        default_show_card,
+                        retention_days,
+                    },
                     SettingsEffect::FetchModelsAsync { base_url, api_key } => {
                         MainWindowAction::FetchModelsAsync { base_url, api_key }
                     }
@@ -422,7 +456,6 @@ pub(super) fn apply_hit_action(
                     SettingsEffect::None => MainWindowAction::None,
                 }
             } else {
-                let _ = HistoryMode::Plans;
                 MainWindowAction::None
             }
         }

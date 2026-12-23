@@ -557,6 +557,8 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     }
                 }
                 WindowEvent::Close if hwnd_key == main_win.hwnd_key() => main_win.hide(),
+                WindowEvent::Close if hwnd_key == menu.hwnd_key() => menu.hide(),
+                WindowEvent::Close if hwnd_key == hover.hwnd_key() => hover.hide(),
                 WindowEvent::Close if hwnd_key == card.hwnd_key() => {
                     crate::app_drag::hide_card_and_hover(
                         &mut card,
@@ -567,7 +569,10 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     );
                     pending_save = true;
                 }
-                WindowEvent::Close if hwnd_key == island.hwnd_key() => island.hide(),
+                WindowEvent::Close if hwnd_key == island.hwnd_key() => {
+                    island.set_manually_hidden(true);
+                    island.hide();
+                }
                 _ => {}
             }
         }

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! History retention cleanup driven by `appearance.json`'s `retention_days` (`7..=365`).
+//! History retention cleanup driven by `config.json`'s `retention_days` (`7..=365`).
 
 use std::fs;
 use std::path::Path;
@@ -8,12 +8,18 @@ use std::path::Path;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
-/// Read `retention_days` from `appearance.json` (clamped to `7..=365`, default `90`).
+/// Read `retention_days` from `config.json` (`settings.retention_days` or top-level,
+/// clamped to `7..=365`, default `90`).
 pub fn load_retention_days(data_dir: &Path) -> u32 {
-    tpm_core::schema::read_json_value(&data_dir.join("appearance.json"))
+    tpm_core::schema::read_json_value(&data_dir.join("config.json"))
         .ok()
         .flatten()
-        .and_then(|v| v.get("retention_days").and_then(Value::as_u64))
+        .and_then(|v| {
+            v.get("settings")
+                .and_then(|s| s.get("retention_days"))
+                .or_else(|| v.get("retention_days"))
+                .and_then(Value::as_u64)
+        })
         .map(|d| (d as u32).clamp(7, 365))
         .unwrap_or(90)
 }

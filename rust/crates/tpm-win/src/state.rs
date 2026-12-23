@@ -232,6 +232,7 @@ pub struct AppPersistence {
     pub widget: WidgetFile,
     pub appearance: AppearancePreferences,
     pub geometry: WindowGeometry,
+    pub retention_days: u32,
     /// Raw JSON map preserving ALL arbitrary unknown keys (objects, bools, strings, numbers).
     geometry_raw: serde_json::Map<String, serde_json::Value>,
     dirty_since: Option<Instant>,
@@ -251,6 +252,7 @@ impl AppPersistence {
             .flatten()
             .map(|v| AppearancePreferences::from_json_tolerant(&v))
             .unwrap_or_default();
+        let retention_days = crate::collector_retention::load_retention_days(data_dir);
         let geometry_val = read_json_value(&data_dir.join("window_geometry.json"))
             .ok()
             .flatten();
@@ -266,9 +268,15 @@ impl AppPersistence {
             widget,
             appearance,
             geometry,
+            retention_days,
             geometry_raw,
             dirty_since: None,
         }
+    }
+
+    pub fn sync_prefs_from_settings(&mut self, default_show_card: bool, retention_days: u32) {
+        self.widget.widget.visible = default_show_card;
+        self.retention_days = retention_days.clamp(7, 365);
     }
 
     pub fn mark_dirty(&mut self, now: Instant) {
