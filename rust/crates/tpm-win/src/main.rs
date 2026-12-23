@@ -58,14 +58,20 @@ mod state;
 mod state_load;
 #[cfg(windows)]
 mod state_m3;
-#[cfg(all(windows, any(test, feature = "bench-harness")))]
+#[cfg(all(windows, any(test, feature = "bench-harness", feature = "ui-snapshot")))]
 mod state_m3_fixture;
+#[cfg(all(test, windows))]
+mod static_hygiene_tests;
 #[cfg(windows)]
 mod surfaces;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod telemetry;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod telemetry_m3;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes;
 #[cfg(windows)]
 mod win32_sys;
 
@@ -153,6 +159,20 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("m3-telemetry failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(all(windows, feature = "ui-snapshot"))]
+    if let Some(pos) = args.iter().position(|a| a == "--export-ui-snapshots") {
+        let out_arg = args
+            .get(pos + 1)
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from);
+        return match ui_snapshot::run_export_ui_snapshots(out_arg) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("export-ui-snapshots failed: {err}");
                 ExitCode::FAILURE
             }
         };

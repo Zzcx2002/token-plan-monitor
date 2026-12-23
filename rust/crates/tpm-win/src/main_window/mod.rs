@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Unified 4-Tab opaque Win32 Main Window shell (`600×500dp`, `MAIN_VIEW_MINIMUMS`,
-//! manual width lock, `window_geometry.json`, Win11 titlebar, `SegmentedBar` nav,
-//! releases backing `DibSurface`/`Pixmap` immediately on `hide()`).
+//! Unified 4-Tab opaque Win32 Main Window shell (`600×500dp`, Win11 titlebar, immediate hide release).
 
 pub mod actions;
 mod body_clip;
@@ -13,6 +11,8 @@ mod history_table;
 mod overview_agents;
 mod overview_metered;
 pub mod settings;
+#[cfg(feature = "ui-snapshot")]
+pub(crate) mod snapshot_hooks;
 pub mod tab_history;
 pub mod tab_overview;
 pub mod tab_tokens;

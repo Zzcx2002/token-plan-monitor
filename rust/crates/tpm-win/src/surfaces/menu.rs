@@ -533,6 +533,21 @@ impl FluentMenuSurface {
             renderer,
         )
     }
+
+    #[cfg(feature = "ui-snapshot")]
+    pub(super) fn snapshot_entries(
+        &mut self,
+        state: &ViewState,
+        card_visible: bool,
+        island_visible: bool,
+    ) -> (f64, f64, Vec<MenuEntry>) {
+        self.rebuild_entries(state, card_visible, island_visible);
+        (
+            compute_menu_width_dp(&self.items, state),
+            self.total_height_dp(),
+            self.items.clone(),
+        )
+    }
 }
 
 #[cfg(test)]

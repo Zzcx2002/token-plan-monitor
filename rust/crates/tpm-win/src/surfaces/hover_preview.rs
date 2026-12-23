@@ -533,6 +533,21 @@ impl HoverPreviewSurface {
         }
         self.backing.present_layered(&self.win, self.pos, 255)
     }
+
+    #[cfg(feature = "ui-snapshot")]
+    pub(super) fn snapshot_render_hover(
+        &mut self,
+        state: &ViewState,
+        scale: f64,
+        renderer: &SharedRenderer,
+    ) -> Result<super::snapshot_hooks::RawSurfaceFrame, String> {
+        self.scale = scale.max(0.5);
+        self.pos = (-20_000, -20_000);
+        self.visible = true;
+        let _ = self.render(state, renderer);
+        self.visible = false;
+        super::snapshot_hooks::extract_frame(&self.backing, false)
+    }
 }
 
 #[cfg(test)]
