@@ -18,7 +18,20 @@ pub const TPM_FFI_ABI_VERSION: u32 = 1;
 pub const TPM_EVENT_SNAPSHOT_UPDATED: u32 = 1;
 pub const TPM_EVENT_REFRESH_FAILED: u32 = 2;
 
+#[cfg(any(test, feature = "ffi-test-probes"))]
 static ACTIVE_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn track_alloc_inc() {
+    #[cfg(any(test, feature = "ffi-test-probes"))]
+    ACTIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+fn track_alloc_dec() {
+    #[cfg(any(test, feature = "ffi-test-probes"))]
+    ACTIVE_ALLOCATIONS.fetch_sub(1, Ordering::Relaxed);
+}
 
 /// Callback invoked on revision changes: `on_event(ctx, kind, revision)`.
 pub type TpmEventCallback =
@@ -57,7 +70,7 @@ impl TpmOwnedStr {
         let len = value.len();
         match CString::new(value) {
             Ok(cstr) => {
-                ACTIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+                track_alloc_inc();
                 Self {
                     ptr: cstr.into_raw(),
                     len,
@@ -102,7 +115,7 @@ pub unsafe extern "C" fn tpm_runtime_new(data_dir_utf8: *const c_char) -> *mut T
                 _ => return ptr::null_mut(),
             }
         };
-        ACTIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        track_alloc_inc();
         Box::into_raw(Box::new(TpmRuntime {
             data_dir,
             revision: AtomicU64::new(1),
@@ -123,7 +136,7 @@ pub unsafe extern "C" fn tpm_runtime_free(runtime: *mut TpmRuntime) {
             unsafe {
                 drop(Box::from_raw(runtime));
             }
-            ACTIVE_ALLOCATIONS.fetch_sub(1, Ordering::Relaxed);
+            track_alloc_dec();
         }
     });
 }
@@ -241,12 +254,13 @@ pub unsafe extern "C" fn tpm_str_free(owned: TpmOwnedStr) {
             unsafe {
                 drop(CString::from_raw(owned.ptr));
             }
-            ACTIVE_ALLOCATIONS.fetch_sub(1, Ordering::Relaxed);
+            track_alloc_dec();
         }
     });
 }
 
 /// Deterministic FFI panic-containment probe: returns `0` normally, `-1` if a panic was caught.
+#[cfg(any(test, feature = "ffi-test-probes"))]
 #[no_mangle]
 pub extern "C" fn tpm_ffi_catch_unwind_probe(should_panic: bool) -> i32 {
     ffi_catch_unwind(-1, || {
@@ -261,6 +275,7 @@ pub extern "C" fn tpm_ffi_catch_unwind_probe(should_panic: bool) -> i32 {
 ///
 /// # Safety
 /// `runtime` must be null or a valid live pointer from [`tpm_runtime_new`].
+#[cfg(any(test, feature = "ffi-test-probes"))]
 #[no_mangle]
 pub unsafe extern "C" fn tpm_runtime_inject_panic(
     runtime: *mut TpmRuntime,
@@ -281,6 +296,7 @@ pub unsafe extern "C" fn tpm_runtime_inject_panic(
 }
 
 /// Return active (unfreed) allocations tracked by `tpm-ffi` (`TpmRuntime` + `TpmOwnedStr`).
+#[cfg(any(test, feature = "ffi-test-probes"))]
 #[no_mangle]
 pub extern "C" fn tpm_ffi_active_allocations() -> u64 {
     ffi_catch_unwind(u64::MAX, || ACTIVE_ALLOCATIONS.load(Ordering::Acquire))

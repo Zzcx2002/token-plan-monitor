@@ -30,8 +30,14 @@ fn main() {
     let manifest_path = assets_dir.join("TokenPlanMonitor.manifest");
     let icon_path = assets_dir.join("app.ico");
 
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.4.0".to_string());
+    let (v_maj, v_min, v_pat) = parse_semver_triplet(&pkg_version);
+    let file_ver_comma = format!("{v_maj},{v_min},{v_pat},0");
+    let file_ver_dot = format!("{v_maj}.{v_min}.{v_pat}.0");
+
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     println!("cargo:rerun-if-changed={}", icon_path.display());
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if !manifest_path.is_file() || !icon_path.is_file() {
         println!("cargo:warning=assets manifest or icon missing; skipping resource embedding");
@@ -52,7 +58,36 @@ fn main() {
 
     let rc_manifest = escape_rc_path(&manifest_path);
     let rc_icon = escape_rc_path(&icon_path);
-    let rc_contents = format!("1 24 \"{rc_manifest}\"\r\n1 ICON \"{rc_icon}\"\r\n");
+    let rc_contents = format!(
+        "1 24 \"{rc_manifest}\"\r\n\
+         1 ICON \"{rc_icon}\"\r\n\
+         1 VERSIONINFO\r\n\
+         FILEVERSION {file_ver_comma}\r\n\
+         PRODUCTVERSION {file_ver_comma}\r\n\
+         FILEFLAGSMASK 0x3fL\r\n\
+         FILEFLAGS 0x0L\r\n\
+         FILEOS 0x40004L\r\n\
+         FILETYPE 0x1L\r\n\
+         FILESUBTYPE 0x0L\r\n\
+         BEGIN\r\n\
+           BLOCK \"StringFileInfo\"\r\n\
+           BEGIN\r\n\
+             BLOCK \"040904B0\"\r\n\
+             BEGIN\r\n\
+               VALUE \"FileDescription\", \"Token Plan Monitor\"\r\n\
+               VALUE \"FileVersion\", \"{file_ver_dot}\"\r\n\
+               VALUE \"InternalName\", \"TokenPlanMonitor\"\r\n\
+               VALUE \"OriginalFilename\", \"TokenPlanMonitor.exe\"\r\n\
+               VALUE \"ProductName\", \"Token Plan Monitor\"\r\n\
+               VALUE \"ProductVersion\", \"{file_ver_dot}\"\r\n\
+             END\r\n\
+           END\r\n\
+           BLOCK \"VarFileInfo\"\r\n\
+           BEGIN\r\n\
+             VALUE \"Translation\", 0x0409, 1200\r\n\
+           END\r\n\
+         END\r\n"
+    );
     if fs::write(&rc_file, rc_contents).is_err() {
         println!("cargo:warning=failed to write generated tpm_win.rc");
         return;
@@ -80,6 +115,16 @@ fn main() {
     }
 }
 
+fn parse_semver_triplet(ver: &str) -> (u32, u32, u32) {
+    let core = ver.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
 fn escape_rc_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "\\\\")
 }
@@ -104,8 +149,8 @@ fn find_rc_exe() -> Option<PathBuf> {
         _ => "x64",
     };
 
-    let mut versions: Vec<PathBuf> = fs::read_dir(&kits_root)
-        .ok()?
+    let entries = fs::read_dir(&kits_root).ok()?;
+    let mut versions: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path().join(arch).join("rc.exe"))
         .filter(|p| p.is_file())

@@ -8,9 +8,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+ffi-test-probes = []
+
 [lib]
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
 serde_json.workspace = true
 tpm-core = { path = "../tpm-core" }
+
+[[test]]
+name = "stress_ffi"
+required-features = ["ffi-test-probes"]

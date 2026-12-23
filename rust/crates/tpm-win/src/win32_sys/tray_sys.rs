@@ -306,6 +306,16 @@ pub enum WaitOutcome {
     Failed,
 }
 
+/// Outcome of a zero-polling wait on both Raise and Quit events plus Win32 messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitEventsOutcome {
+    RaiseSignaled,
+    QuitSignaled,
+    MessagesReady,
+    Timeout,
+    Failed,
+}
+
 /// Zero-polling wait for either Win32 window messages or the SingleInstance Raise Event.
 pub fn wait_for_messages_or_event(event_handle: Option<usize>, timeout_ms: u32) -> WaitOutcome {
     let Some(u) = user32_ui() else {
@@ -340,6 +350,57 @@ pub fn wait_for_messages_or_event(event_handle: Option<usize>, timeout_ms: u32) 
         WaitOutcome::Timeout
     } else {
         WaitOutcome::Failed
+    }
+}
+
+/// Zero-polling wait for Win32 window messages, Raise Event, or Quit Event (Quit prioritized).
+pub fn wait_for_messages_or_events(
+    raise_handle: Option<usize>,
+    quit_handle: Option<usize>,
+    timeout_ms: u32,
+) -> WaitEventsOutcome {
+    let Some(u) = user32_ui() else {
+        return WaitEventsOutcome::Failed;
+    };
+    let mut handles = [ptr::null_mut(); 2];
+    let mut is_quit = [false; 2];
+    let mut count = 0usize;
+    if let Some(raw) = quit_handle {
+        handles[count] = raw as *mut std::ffi::c_void;
+        is_quit[count] = true;
+        count += 1;
+    }
+    if let Some(raw) = raise_handle {
+        handles[count] = raw as *mut std::ffi::c_void;
+        is_quit[count] = false;
+        count += 1;
+    }
+    // SAFETY: `handles` slice matches `count` and remains valid during wait.
+    let status = unsafe {
+        (u.msg_wait_for_multiple_objects_ex)(
+            count as u32,
+            if count > 0 {
+                handles.as_ptr()
+            } else {
+                ptr::null()
+            },
+            timeout_ms,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        )
+    };
+    if count > 0 && status < WAIT_OBJECT_0 + count as u32 {
+        if is_quit[(status - WAIT_OBJECT_0) as usize] {
+            WaitEventsOutcome::QuitSignaled
+        } else {
+            WaitEventsOutcome::RaiseSignaled
+        }
+    } else if status == WAIT_OBJECT_0 + count as u32 {
+        WaitEventsOutcome::MessagesReady
+    } else if status == WAIT_TIMEOUT {
+        WaitEventsOutcome::Timeout
+    } else {
+        WaitEventsOutcome::Failed
     }
 }
 

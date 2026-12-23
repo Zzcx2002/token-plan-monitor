@@ -35,7 +35,8 @@ use crate::win32_sys::dwm::client_area_animations_enabled;
 use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
     cursor_pos, monitor_work_area_for_point, monitor_work_area_for_window,
-    read_system_apps_use_light_theme, track_mouse_leave, wait_for_messages_or_event, WaitOutcome,
+    read_system_apps_use_light_theme, track_mouse_leave, wait_for_messages_or_events,
+    WaitEventsOutcome,
 };
 use crate::win32_sys::window::{post_quit_message, pump_messages};
 
@@ -111,6 +112,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let mut events = Vec::with_capacity(64);
     let mut pending_save = false;
     let raise_handle = single.raise_event_raw_handle();
+    let quit_handle = single.quit_event_raw_handle();
     let wake_hwnd_key = card.window().hwnd_key();
     let data_dir_buf = data_dir.to_path_buf();
     let mut collector = BackgroundCollector::start(
@@ -126,12 +128,16 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         } else {
             PERSIST_WAIT_INFINITE
         };
-        match wait_for_messages_or_event(raise_handle, wait_ms) {
-            WaitOutcome::EventSignaled => {
+        match wait_for_messages_or_events(raise_handle, quit_handle, wait_ms) {
+            WaitEventsOutcome::RaiseSignaled => {
                 let _ = main_win.open_tab(MainTab::Overview, None, &state, &renderer);
             }
-            WaitOutcome::MessagesReady | WaitOutcome::Timeout => {}
-            WaitOutcome::Failed => break,
+            WaitEventsOutcome::QuitSignaled => {
+                post_quit_message(0);
+                break;
+            }
+            WaitEventsOutcome::MessagesReady | WaitEventsOutcome::Timeout => {}
+            WaitEventsOutcome::Failed => break,
         }
 
         if pump_messages() {
@@ -202,6 +208,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             let _ = main_win.render(&state, &renderer);
                         }
                     }
+                }
+                WindowEvent::PowerResume => {
+                    collector.trigger_refresh();
                 }
                 WindowEvent::TaskbarCreated => {
                     let _ = tray.on_taskbar_created(&state, "Token Plan Monitor");
