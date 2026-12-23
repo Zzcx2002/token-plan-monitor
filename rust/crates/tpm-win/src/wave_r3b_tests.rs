@@ -125,7 +125,7 @@ fn m17_and_m2_hookup_l2_fields_and_region_override() {
 fn h1_h2_m26_non_empty_label_preserves_adv_fields_and_respect_env_proxy() -> Result<(), String> {
     let mut st = SettingsState::default();
     assert!(!st.met_allow_unauth_passthrough);
-    assert!(!st.met_proxy_respect_env_proxy);
+    assert!(st.met_proxy_respect_env_proxy);
     assert!(!st.is_expanded("metered:pipeline"));
 
     let mut prefs = MeteredPreferences::default();
@@ -164,7 +164,7 @@ fn h1_h2_m26_non_empty_label_preserves_adv_fields_and_respect_env_proxy() -> Res
         reloaded.accounts[0].balance_alert_threshold.as_deref(),
         Some("12.5")
     );
-    assert!(reloaded.proxy_respect_env_proxy);
+    assert!(!reloaded.proxy_respect_env_proxy);
     assert!(!reloaded.log_reader.orca_enabled);
     assert!(reloaded.fx.enabled);
     assert_eq!(
@@ -176,7 +176,7 @@ fn h1_h2_m26_non_empty_label_preserves_adv_fields_and_respect_env_proxy() -> Res
     let mut st2 = SettingsState::default();
     st2.hydrate_from_data_dir(&dir);
     assert!(st2.met_allow_unauth_passthrough);
-    assert!(st2.met_proxy_respect_env_proxy);
+    assert!(!st2.met_proxy_respect_env_proxy);
     assert_eq!(st2.met_balance_alert_threshold, "12.5");
     assert!(!st2.met_orca_enabled);
     assert!(st2.met_fx_enabled);

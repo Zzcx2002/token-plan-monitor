@@ -232,10 +232,10 @@ pub(super) fn render_agent_panel(
                 pm,
                 icons,
                 &sub.brand_id,
-                scale,
                 origin_x + 58.0,
                 ay + 6.0,
                 14.0,
+                scale,
                 is_dark,
             );
             let mut sx = origin_x + 76.0;

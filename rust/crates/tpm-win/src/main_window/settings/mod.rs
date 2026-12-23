@@ -207,7 +207,7 @@ impl Default for SettingsState {
             met_proxy_enabled: false,
             met_proxy_port: tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string(),
             met_include_usage: true,
-            met_proxy_respect_env_proxy: false,
+            met_proxy_respect_env_proxy: true,
             met_allow_unauth_passthrough: false,
             met_log_sources: [true; 7],
             met_orca_enabled: true,
