@@ -20,7 +20,7 @@ mod menu_render;
 pub(crate) mod snapshot_hooks;
 pub mod tray;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use tiny_skia::{Color, Pixmap};
@@ -40,6 +40,7 @@ pub struct SharedRenderer {
     #[cfg(feature = "bench-harness")]
     pub engine_name: &'static str,
     pub icons: &'static BrandIconPool,
+    pub(super) scratch_pm: RefCell<Option<Pixmap>>,
 }
 
 impl SharedRenderer {
@@ -53,6 +54,7 @@ impl SharedRenderer {
             #[cfg(feature = "bench-harness")]
             engine_name: _engine_name,
             icons: BrandIconPool::global(),
+            scratch_pm: RefCell::new(None),
         }
     }
 }
@@ -60,6 +62,8 @@ impl SharedRenderer {
 /// Optional backing `DibSurface` + `Pixmap` pair released cleanly whenever a surface hides.
 pub struct SurfaceBacking {
     buf: Option<(DibSurface, Pixmap)>,
+    dib_only: Option<DibSurface>,
+    shrink_hits: u8,
     paint_slot: Option<Weak<Cell<PaintBacking>>>,
     pub active_w: u32,
     pub active_h: u32,
@@ -90,10 +94,18 @@ impl SurfaceBacking {
     pub const fn new() -> Self {
         Self {
             buf: None,
+            dib_only: None,
+            shrink_hits: 0,
             paint_slot: None,
             active_w: 0,
             active_h: 0,
         }
+    }
+
+    pub(super) fn active_dib(&self) -> Option<&DibSurface> {
+        self.dib_only
+            .as_ref()
+            .or_else(|| self.buf.as_ref().map(|(d, _)| d))
     }
 
     fn clear_paint_slot(&self) {
@@ -107,7 +119,7 @@ impl SurfaceBacking {
         if self.paint_slot.is_none() {
             self.paint_slot = win.paint_slot_weak();
         }
-        if let Some((dib, _)) = self.buf.as_ref() {
+        if let Some(dib) = self.active_dib() {
             win.set_paint_backing(dib.hdc(), self.active_w as i32, self.active_h as i32);
         } else {
             win.set_paint_backing(std::ptr::null_mut(), 0, 0);
@@ -116,13 +128,15 @@ impl SurfaceBacking {
 
     #[cfg(any(test, feature = "bench-harness"))]
     pub const fn is_allocated(&self) -> bool {
-        self.buf.is_some()
+        self.buf.is_some() || self.dib_only.is_some()
     }
 
     /// Free backing DIB and Pixmap buffers immediately (used on hide/dismiss).
     pub fn release(&mut self) {
         self.clear_paint_slot();
         self.buf = None;
+        self.dib_only = None;
+        self.shrink_hits = 0;
         self.active_w = 0;
         self.active_h = 0;
     }
@@ -157,8 +171,8 @@ impl SurfaceBacking {
                 if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
                     slot.set(PaintBacking::default());
                 }
-                let gw = w.max(cur_w).saturating_add(255) & !255;
-                let gh = h.max(cur_h).saturating_add(255) & !255;
+                let gw = w.max(cur_w).saturating_add(127) & !127;
+                let gh = h.max(cur_h).saturating_add(127) & !127;
                 dib.resize(gw, gh)?;
                 if gw > pm.width() || gh > pm.height() {
                     *pm = Pixmap::new(gw.max(pm.width()), gh.max(pm.height()))
@@ -175,9 +189,82 @@ impl SurfaceBacking {
         Ok((dib, pm))
     }
 
+    /// Render into an owned `DibSurface` using `renderer`'s single shared scratch `Pixmap`.
+    /// Cuts steady concurrent micro-surface RAM by avoiding per-window duplicate RGBA buffers.
+    pub(super) fn with_scratch<R>(
+        &mut self,
+        renderer: &SharedRenderer,
+        width: u32,
+        height: u32,
+        f: impl FnOnce(&mut DibSurface, &mut Pixmap) -> R,
+    ) -> Result<R, String> {
+        let w = width.max(1);
+        let h = height.max(1);
+        self.buf = None;
+        if self.dib_only.is_none() {
+            self.dib_only = Some(DibSurface::new(w, h)?);
+        } else if let Some(dib) = self.dib_only.as_mut() {
+            let (cur_w, cur_h) = dib.capacity();
+            if w > cur_w || h > cur_h {
+                self.shrink_hits = 0;
+                if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
+                    slot.set(PaintBacking::default());
+                }
+                let gw = w.max(cur_w).saturating_add(127) & !127;
+                let gh = h.max(cur_h).saturating_add(127) & !127;
+                dib.resize(gw, gh)?;
+            } else if (w as u64) * (h as u64) * 3 < (cur_w as u64) * (cur_h as u64) {
+                self.shrink_hits = self.shrink_hits.saturating_add(1);
+                if self.shrink_hits >= 16 {
+                    self.shrink_hits = 0;
+                    if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
+                        slot.set(PaintBacking::default());
+                    }
+                    self.dib_only = Some(DibSurface::new(w, h)?);
+                }
+            } else {
+                self.shrink_hits = 0;
+            }
+            if let Some(dib) = self.dib_only.as_mut() {
+                dib.resize(w, h)?;
+            }
+        }
+        self.active_w = w;
+        self.active_h = h;
+        let mut scratch = renderer
+            .scratch_pm
+            .try_borrow_mut()
+            .map_err(|_| "scratch pixmap already borrowed".to_string())?;
+        let need_alloc = scratch
+            .as_ref()
+            .is_none_or(|p| p.width() < w || p.height() < h);
+        if need_alloc {
+            let (cur_pw, cur_ph) = scratch.as_ref().map_or((0, 0), |p| (p.width(), p.height()));
+            let pw = if cur_pw == 0 {
+                align_up_64(w)
+            } else {
+                w.max(cur_pw).saturating_add(127) & !127
+            };
+            let ph = if cur_ph == 0 {
+                align_up_64(h)
+            } else {
+                h.max(cur_ph).saturating_add(127) & !127
+            };
+            *scratch =
+                Some(Pixmap::new(pw, ph).ok_or_else(|| "scratch Pixmap::new failed".to_string())?);
+        }
+        let Some(dib) = self.dib_only.as_mut() else {
+            return Err("backing DIB unavailable".to_string());
+        };
+        let Some(pm) = scratch.as_mut() else {
+            return Err("scratch pixmap unavailable".to_string());
+        };
+        Ok(f(dib, pm))
+    }
+
     #[cfg(test)]
     pub(crate) fn top_bottom_row_alpha_stats(&self) -> Option<RowAlphaStats> {
-        let (dib, _) = self.buf.as_ref()?;
+        let dib = self.active_dib()?;
         let w = self.active_w as usize;
         let h = self.active_h as usize;
         if w == 0 || h == 0 {
@@ -211,7 +298,7 @@ impl SurfaceBacking {
 
     #[cfg(test)]
     pub(crate) fn outer_ring_max_alpha(&self) -> Option<u8> {
-        let (dib, _) = self.buf.as_ref()?;
+        let dib = self.active_dib()?;
         let w = self.active_w as usize;
         let h = self.active_h as usize;
         if w == 0 || h == 0 {
@@ -237,7 +324,7 @@ impl SurfaceBacking {
 
     pub fn present_opaque(&mut self, win: &Win32Window) -> Result<(), String> {
         self.sync_paint_backing(win);
-        let Some((dib, _)) = self.buf.as_ref() else {
+        let Some(dib) = self.active_dib() else {
             return Ok(());
         };
         if let Some(dc) = win.get_dc() {
@@ -255,7 +342,7 @@ impl SurfaceBacking {
         pos: (i32, i32),
         opacity: u8,
     ) -> Result<(), String> {
-        let Some((dib, _)) = self.buf.as_ref() else {
+        let Some(dib) = self.active_dib() else {
             return Ok(());
         };
         dib.update_layered(win.hwnd(), pos, opacity)
@@ -412,11 +499,13 @@ pub(super) fn trailing_text_x(
     scale: f32,
     right_edge_dp: f32,
 ) -> (f32, f32) {
+    let mw = max_w.max(1.0);
     let w = dw
-        .and_then(|d| d.measure_text_width_dp(text, role, font_px, max_w, max_h, scale))
+        .and_then(|d| d.measure_text_width_dp(text, role, font_px, mw, max_h, scale))
         .unwrap_or_else(|| crate::main_window::controls::estimate_text_width_dp(text, font_px))
-        .min(max_w.max(1.0));
-    (right_edge_dp - w - 0.5, w + 1.0)
+        .min(mw);
+    // Reuse `mw` so the subsequent draw hits the exact same `layout_cache` bucket (0 duplicate ComPtr).
+    (right_edge_dp - w - 0.5, mw)
 }
 
 pub fn clamp_to_work_area(

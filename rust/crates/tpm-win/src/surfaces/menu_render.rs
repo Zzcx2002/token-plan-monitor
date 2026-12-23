@@ -113,307 +113,309 @@ pub(super) fn render_menu_frame(
     let pdp = pf / s;
     let w = cw + (pad as u32) * 2;
     let h = ch + (pad as u32) * 2;
-    let (dib, pm) = backing.ensure(w, h)?;
-    clear_active_rect(pm, w, h);
+    backing.with_scratch(renderer, w, h, |dib, pm| {
+        clear_active_rect(pm, w, h);
 
-    let mut view: PixmapMut<'_> = pm.as_mut();
-    let radius = (OUTER_RADIUS_DP as f32) * s;
-    draw_layered_shadow(
-        &mut view,
-        cw,
-        ch,
-        pad,
-        radius,
-        s,
-        popup_shadow_spec(is_dark),
-    );
-    fill_rounded_rect(
-        &mut view,
-        pf,
-        pf,
-        cw as f32,
-        ch as f32,
-        radius,
-        hex_rgba(pal.card, 255),
-    );
-    stroke_rounded_rect(
-        &mut view,
-        pf + 0.5,
-        pf + 0.5,
-        cw as f32 - 1.0,
-        ch as f32 - 1.0,
-        radius,
-        1.0,
-        hex_rgba(pal.border, 255),
-    );
-
-    let mpad = (MENU_PAD_DP as f32) * s;
-    let mut cy = pf + mpad;
-    let icon_base = hex_rgba(pal.text_secondary, 255);
-    let icon_hover = hex_rgba(pal.text, 255);
-    let hover_bg = hex_rgba(pal.hover, 255);
-    let danger_bg = hex_rgba(pal.danger_bg, 255);
-    let danger_fg = hex_rgba(pal.danger_text, 255);
-    let seam_col = hex_rgba(pal.seam, 255);
-    let accent_col = hex_rgba(pal.accent, 255);
-    let track_off = hex_rgba(pal.seg_track, 255);
-    let radio_ring_col = hex_rgba(pal.field_outline, 255);
-
-    let mut text_items: Vec<TextRow> = Vec::new();
-    let mut push_text = |text: String, x: f32, y: f32, mw: f32, rgb: (u8, u8, u8), bold: bool| {
-        let role = if bold {
-            TextRole::BodyBold
-        } else {
-            TextRole::Body
-        };
-        text_items.push((text, x / s, y / s, mw / s, role, 11.5, rgb));
-    };
-
-    // Rich top summary card: brand icon + status pill + quota bar + metered & Agent lines.
-    let sum_h = (SUMMARY_H_DP as f32) * s;
-    let card_w = cw as f32 - mpad * 2.0;
-    let pad = pf + mpad;
-    let content_right = pf + cw as f32;
-    let _ = pdp;
-    fill_rounded_rect(
-        &mut view,
-        pad,
-        cy,
-        card_w,
-        sum_h,
-        6.0 * s,
-        hex_rgba(pal.hud_slot, 255),
-    );
-    let tone = state.worst_quota_tone();
-    let active_tone = state.active_plan().map(|a| a.tone.as_str()).unwrap_or(tone);
-    let is_global_diff = active_tone != tone && (tone == "error" || tone == "warning");
-    let (pill_label, pill_bg, pill_fg) = match tone {
-        "error" if is_global_diff => ("全局危急", pal.status_error_tint, pal.status_error_text),
-        "error" => ("危急", pal.status_error_tint, pal.status_error_text),
-        "warning" if is_global_diff => {
-            ("全局偏低", pal.status_warning_tint, pal.status_warning_text)
-        }
-        "warning" => ("偏低", pal.status_warning_tint, pal.status_warning_text),
-        "ok" => ("正常", pal.status_ok_tint, pal.status_ok_text),
-        _ => ("未配置", pal.well_inset, pal.muted),
-    };
-    let pill_w = if is_global_diff { 60.0 * s } else { 44.0 * s };
-    if let Some(acc) = state.active_plan() {
-        renderer.icons.draw_into(
+        let mut view: PixmapMut<'_> = pm.as_mut();
+        let radius = (OUTER_RADIUS_DP as f32) * s;
+        draw_layered_shadow(
             &mut view,
-            &acc.brand_id,
-            is_dark,
-            pad + 8.0 * s,
-            cy + 8.0 * s,
-            16.0 * s,
+            cw,
+            ch,
+            pad,
+            radius,
+            s,
+            popup_shadow_spec(is_dark),
         );
-        push_text(
-            crate::main_window::controls::fit_dp(
-                &acc.name,
-                ((card_w - pill_w - 42.0 * s) / s).max(40.0),
-                11.5,
-            ),
-            pad + 28.0 * s,
-            cy + 6.0 * s,
-            (card_w - pill_w - 42.0 * s).max(40.0 * s),
-            hex_rgb(pal.text),
-            true,
+        fill_rounded_rect(
+            &mut view,
+            pf,
+            pf,
+            cw as f32,
+            ch as f32,
+            radius,
+            hex_rgba(pal.card, 255),
         );
-        if let Some(wq) = acc.windows.first() {
-            let rem = display_remaining(wq.used_percent);
-            let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
-            draw_progress_bar(
+        stroke_rounded_rect(
+            &mut view,
+            pf + 0.5,
+            pf + 0.5,
+            cw as f32 - 1.0,
+            ch as f32 - 1.0,
+            radius,
+            1.0,
+            hex_rgba(pal.border, 255),
+        );
+
+        let mpad = (MENU_PAD_DP as f32) * s;
+        let mut cy = pf + mpad;
+        let icon_base = hex_rgba(pal.text_secondary, 255);
+        let icon_hover = hex_rgba(pal.text, 255);
+        let hover_bg = hex_rgba(pal.hover, 255);
+        let danger_bg = hex_rgba(pal.danger_bg, 255);
+        let danger_fg = hex_rgba(pal.danger_text, 255);
+        let seam_col = hex_rgba(pal.seam, 255);
+        let accent_col = hex_rgba(pal.accent, 255);
+        let track_off = hex_rgba(pal.seg_track, 255);
+        let radio_ring_col = hex_rgba(pal.field_outline, 255);
+
+        let mut text_items: Vec<TextRow> = Vec::new();
+        let mut push_text =
+            |text: String, x: f32, y: f32, mw: f32, rgb: (u8, u8, u8), bold: bool| {
+                let role = if bold {
+                    TextRole::BodyBold
+                } else {
+                    TextRole::Body
+                };
+                text_items.push((text, x / s, y / s, mw / s, role, 11.5, rgb));
+            };
+
+        // Rich top summary card: brand icon + status pill + quota bar + metered & Agent lines.
+        let sum_h = (SUMMARY_H_DP as f32) * s;
+        let card_w = cw as f32 - mpad * 2.0;
+        let pad = pf + mpad;
+        let content_right = pf + cw as f32;
+        let _ = pdp;
+        fill_rounded_rect(
+            &mut view,
+            pad,
+            cy,
+            card_w,
+            sum_h,
+            6.0 * s,
+            hex_rgba(pal.hud_slot, 255),
+        );
+        let tone = state.worst_quota_tone();
+        let active_tone = state.active_plan().map(|a| a.tone.as_str()).unwrap_or(tone);
+        let is_global_diff = active_tone != tone && (tone == "error" || tone == "warning");
+        let (pill_label, pill_bg, pill_fg) = match tone {
+            "error" if is_global_diff => ("全局危急", pal.status_error_tint, pal.status_error_text),
+            "error" => ("危急", pal.status_error_tint, pal.status_error_text),
+            "warning" if is_global_diff => {
+                ("全局偏低", pal.status_warning_tint, pal.status_warning_text)
+            }
+            "warning" => ("偏低", pal.status_warning_tint, pal.status_warning_text),
+            "ok" => ("正常", pal.status_ok_tint, pal.status_ok_text),
+            _ => ("未配置", pal.well_inset, pal.muted),
+        };
+        let pill_w = if is_global_diff { 60.0 * s } else { 44.0 * s };
+        if let Some(acc) = state.active_plan() {
+            renderer.icons.draw_into(
                 &mut view,
-                pad + 10.0 * s,
-                cy + 28.0 * s,
-                card_w - 64.0 * s,
-                4.5 * s,
-                rem,
-                wq.threshold_percent,
-                lvl,
-                pal,
+                &acc.brand_id,
+                is_dark,
+                pad + 8.0 * s,
+                cy + 8.0 * s,
+                16.0 * s,
             );
             push_text(
-                format!("{rem:.0}%"),
-                pad + card_w - 48.0 * s,
-                cy + 22.0 * s,
-                40.0 * s,
-                hex_rgb(pal.text_secondary),
-                false,
+                crate::main_window::controls::fit_dp(
+                    &acc.name,
+                    ((card_w - pill_w - 42.0 * s) / s).max(40.0),
+                    11.5,
+                ),
+                pad + 28.0 * s,
+                cy + 6.0 * s,
+                (card_w - pill_w - 42.0 * s).max(40.0 * s),
+                hex_rgb(pal.text),
+                true,
             );
-        }
-    } else {
-        push_text(
-            "Token Plan Monitor".to_string(),
-            pad + 10.0 * s,
-            cy + 6.0 * s,
-            card_w - 68.0 * s,
-            hex_rgb(pal.text),
-            true,
-        );
-    }
-    fill_rounded_rect(
-        &mut view,
-        pad + card_w - pill_w - 8.0 * s,
-        cy + 6.0 * s,
-        pill_w,
-        17.0 * s,
-        8.5 * s,
-        hex_rgba(pill_bg, 255),
-    );
-    push_text(
-        pill_label.to_string(),
-        pad + card_w - pill_w - 2.0 * s,
-        cy + 6.5 * s,
-        pill_w - 10.0 * s,
-        hex_rgb(pill_fg),
-        true,
-    );
-    let met_txt = if state.metered.enabled {
-        format!(
-            "按量 {} · ",
-            super::format_cost(
-                &state.metered.currency_symbol,
-                state.metered.today_cost,
-                state.metered.is_estimated
-            )
-        )
-    } else {
-        String::new()
-    };
-    let sum_sub = format!(
-        "{met_txt}Agent {} · {}",
-        state.agents.len() + state.agent_overflow,
-        state.updated_label
-    );
-    push_text(
-        sum_sub,
-        pad + 10.0 * s,
-        cy + 40.0 * s,
-        card_w - 20.0 * s,
-        hex_rgb(pal.muted),
-        false,
-    );
-    cy += sum_h + 6.0 * s;
-
-    for (i, entry) in items.iter().enumerate() {
-        match entry {
-            MenuEntry::Separator => {
-                let sh = (SEP_H_DP as f32) * s;
-                fill_rounded_rect(
+            if let Some(wq) = acc.windows.first() {
+                let rem = display_remaining(wq.used_percent);
+                let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
+                draw_progress_bar(
                     &mut view,
-                    pad + 6.0 * s,
-                    cy + sh * 0.5,
-                    cw as f32 - (mpad + 6.0 * s) * 2.0,
-                    1.0,
-                    0.0,
-                    seam_col,
-                );
-                cy += sh;
-            }
-            MenuEntry::Item {
-                icon,
-                label,
-                indicator,
-                theme_icon,
-                brand_id,
-                enabled,
-                danger,
-                ..
-            } => {
-                let rh = (ROW_H_DP as f32) * s;
-                let hovered = selected_idx == Some(i) && *enabled;
-                if hovered {
-                    fill_rounded_rect(
-                        &mut view,
-                        pad,
-                        cy,
-                        card_w,
-                        rh,
-                        (HOVER_RADIUS_DP as f32) * s,
-                        if *danger { danger_bg } else { hover_bg },
-                    );
-                }
-                let ix = pad + 16.0 * s;
-                let iy = cy + rh * 0.5;
-                let ic = if *danger {
-                    danger_fg
-                } else if !*enabled {
-                    hex_rgba(pal.muted, 150)
-                } else if hovered {
-                    icon_hover
-                } else {
-                    icon_base
-                };
-                if let Some(bid) = brand_id.as_deref() {
-                    renderer.icons.draw_into(
-                        &mut view,
-                        bid,
-                        is_dark,
-                        ix - 7.0 * s,
-                        iy - 7.0 * s,
-                        14.0 * s,
-                    );
-                } else if let Some(tk) = theme_icon {
-                    draw_theme_icon(&mut view, ix, iy, 14.0 * s, *tk, ic);
-                } else {
-                    draw_menu_icon(&mut view, ix, iy, 15.0 * s, *icon, ic);
-                }
-                match indicator {
-                    MenuIndicator::None => {}
-                    MenuIndicator::Toggle(on) => {
-                        draw_toggle_switch(
-                            &mut view,
-                            content_right - mpad - 8.0 * s,
-                            iy,
-                            s,
-                            *on,
-                            accent_col,
-                            track_off,
-                        );
-                    }
-                    MenuIndicator::Radio(sel) => {
-                        draw_radio_indicator(
-                            &mut view,
-                            content_right - mpad - 14.0 * s,
-                            iy,
-                            s,
-                            *sel,
-                            accent_col,
-                            radio_ring_col,
-                        );
-                    }
-                }
-                let text_rgb = if *danger {
-                    hex_rgb(pal.danger_text)
-                } else if !*enabled {
-                    hex_rgb(pal.muted)
-                } else {
-                    hex_rgb(pal.text)
-                };
-                push_text(
-                    label.clone(),
-                    pad + 32.0 * s,
-                    cy + 7.0 * s,
+                    pad + 10.0 * s,
+                    cy + 28.0 * s,
                     card_w - 64.0 * s,
-                    text_rgb,
+                    4.5 * s,
+                    rem,
+                    wq.threshold_percent,
+                    lvl,
+                    pal,
+                );
+                push_text(
+                    format!("{rem:.0}%"),
+                    pad + card_w - 48.0 * s,
+                    cy + 22.0 * s,
+                    40.0 * s,
+                    hex_rgb(pal.text_secondary),
                     false,
                 );
-                cy += rh;
+            }
+        } else {
+            push_text(
+                "Token Plan Monitor".to_string(),
+                pad + 10.0 * s,
+                cy + 6.0 * s,
+                card_w - 68.0 * s,
+                hex_rgb(pal.text),
+                true,
+            );
+        }
+        fill_rounded_rect(
+            &mut view,
+            pad + card_w - pill_w - 8.0 * s,
+            cy + 6.0 * s,
+            pill_w,
+            17.0 * s,
+            8.5 * s,
+            hex_rgba(pill_bg, 255),
+        );
+        push_text(
+            pill_label.to_string(),
+            pad + card_w - pill_w - 2.0 * s,
+            cy + 6.5 * s,
+            pill_w - 10.0 * s,
+            hex_rgb(pill_fg),
+            true,
+        );
+        let met_txt = if state.metered.enabled {
+            format!(
+                "按量 {} · ",
+                super::format_cost(
+                    &state.metered.currency_symbol,
+                    state.metered.today_cost,
+                    state.metered.is_estimated
+                )
+            )
+        } else {
+            String::new()
+        };
+        let sum_sub = format!(
+            "{met_txt}Agent {} · {}",
+            state.agents.len() + state.agent_overflow,
+            state.updated_label
+        );
+        push_text(
+            sum_sub,
+            pad + 10.0 * s,
+            cy + 40.0 * s,
+            card_w - 20.0 * s,
+            hex_rgb(pal.muted),
+            false,
+        );
+        cy += sum_h + 6.0 * s;
+
+        for (i, entry) in items.iter().enumerate() {
+            match entry {
+                MenuEntry::Separator => {
+                    let sh = (SEP_H_DP as f32) * s;
+                    fill_rounded_rect(
+                        &mut view,
+                        pad + 6.0 * s,
+                        cy + sh * 0.5,
+                        cw as f32 - (mpad + 6.0 * s) * 2.0,
+                        1.0,
+                        0.0,
+                        seam_col,
+                    );
+                    cy += sh;
+                }
+                MenuEntry::Item {
+                    icon,
+                    label,
+                    indicator,
+                    theme_icon,
+                    brand_id,
+                    enabled,
+                    danger,
+                    ..
+                } => {
+                    let rh = (ROW_H_DP as f32) * s;
+                    let hovered = selected_idx == Some(i) && *enabled;
+                    if hovered {
+                        fill_rounded_rect(
+                            &mut view,
+                            pad,
+                            cy,
+                            card_w,
+                            rh,
+                            (HOVER_RADIUS_DP as f32) * s,
+                            if *danger { danger_bg } else { hover_bg },
+                        );
+                    }
+                    let ix = pad + 16.0 * s;
+                    let iy = cy + rh * 0.5;
+                    let ic = if *danger {
+                        danger_fg
+                    } else if !*enabled {
+                        hex_rgba(pal.muted, 150)
+                    } else if hovered {
+                        icon_hover
+                    } else {
+                        icon_base
+                    };
+                    if let Some(bid) = brand_id.as_deref() {
+                        renderer.icons.draw_into(
+                            &mut view,
+                            bid,
+                            is_dark,
+                            ix - 7.0 * s,
+                            iy - 7.0 * s,
+                            14.0 * s,
+                        );
+                    } else if let Some(tk) = theme_icon {
+                        draw_theme_icon(&mut view, ix, iy, 14.0 * s, *tk, ic);
+                    } else {
+                        draw_menu_icon(&mut view, ix, iy, 15.0 * s, *icon, ic);
+                    }
+                    match indicator {
+                        MenuIndicator::None => {}
+                        MenuIndicator::Toggle(on) => {
+                            draw_toggle_switch(
+                                &mut view,
+                                content_right - mpad - 8.0 * s,
+                                iy,
+                                s,
+                                *on,
+                                accent_col,
+                                track_off,
+                            );
+                        }
+                        MenuIndicator::Radio(sel) => {
+                            draw_radio_indicator(
+                                &mut view,
+                                content_right - mpad - 14.0 * s,
+                                iy,
+                                s,
+                                *sel,
+                                accent_col,
+                                radio_ring_col,
+                            );
+                        }
+                    }
+                    let text_rgb = if *danger {
+                        hex_rgb(pal.danger_text)
+                    } else if !*enabled {
+                        hex_rgb(pal.muted)
+                    } else {
+                        hex_rgb(pal.text)
+                    };
+                    push_text(
+                        label.clone(),
+                        pad + 32.0 * s,
+                        cy + 7.0 * s,
+                        card_w - 64.0 * s,
+                        text_rgb,
+                        false,
+                    );
+                    cy += rh;
+                }
             }
         }
-    }
 
-    flush_text_rows_alpha(
-        dib,
-        pm,
-        w,
-        h,
-        renderer.dwrite.as_ref(),
-        &text_items,
-        22.0,
-        s,
-    );
+        flush_text_rows_alpha(
+            dib,
+            pm,
+            w,
+            h,
+            renderer.dwrite.as_ref(),
+            &text_items,
+            22.0,
+            s,
+        );
+    })?;
     backing.present_layered(win, window_pos_from_content(pos, pf as i32), 255)
 }
 

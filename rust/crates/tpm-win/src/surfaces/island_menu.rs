@@ -233,80 +233,81 @@ impl IslandMenuSurface {
         let pdp = pf / s;
         let w = cw + (pad as u32) * 2;
         let h = ch + (pad as u32) * 2;
-        let (dib, pm) = self.backing.ensure(w, h)?;
-        clear_active_rect(pm, w, h);
-        let mut view: PixmapMut<'_> = pm.as_mut();
-        draw_layered_shadow(
-            &mut view,
-            cw,
-            ch,
-            pad,
-            RADIUS_DP as f32 * s,
-            s,
-            popup_shadow_spec(is_dark),
-        );
-        fill_rounded_rect(
-            &mut view,
-            pf,
-            pf,
-            cw as f32,
-            ch as f32,
-            RADIUS_DP as f32 * s,
-            hex_rgba(pal.card, 255),
-        );
-        stroke_rounded_rect(
-            &mut view,
-            pf + 0.5,
-            pf + 0.5,
-            cw as f32 - 1.0,
-            ch as f32 - 1.0,
-            RADIUS_DP as f32 * s,
-            1.0,
-            hex_rgba(pal.border, 255),
-        );
-        let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
-        for (i, (_, label, checked)) in self.items.iter().enumerate() {
-            let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
-            if self.hover_idx == Some(i) {
-                fill_rounded_rect(
-                    &mut view,
-                    pf + PAD_DP as f32 * s,
-                    pf + ry * s,
-                    (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
-                    ROW_H_DP as f32 * s,
-                    6.0 * s,
-                    hex_rgba(pal.hover, 255),
-                );
+        self.backing.with_scratch(renderer, w, h, |dib, pm| {
+            clear_active_rect(pm, w, h);
+            let mut view: PixmapMut<'_> = pm.as_mut();
+            draw_layered_shadow(
+                &mut view,
+                cw,
+                ch,
+                pad,
+                RADIUS_DP as f32 * s,
+                s,
+                popup_shadow_spec(is_dark),
+            );
+            fill_rounded_rect(
+                &mut view,
+                pf,
+                pf,
+                cw as f32,
+                ch as f32,
+                RADIUS_DP as f32 * s,
+                hex_rgba(pal.card, 255),
+            );
+            stroke_rounded_rect(
+                &mut view,
+                pf + 0.5,
+                pf + 0.5,
+                cw as f32 - 1.0,
+                ch as f32 - 1.0,
+                RADIUS_DP as f32 * s,
+                1.0,
+                hex_rgba(pal.border, 255),
+            );
+            let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
+            for (i, (_, label, checked)) in self.items.iter().enumerate() {
+                let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
+                if self.hover_idx == Some(i) {
+                    fill_rounded_rect(
+                        &mut view,
+                        pf + PAD_DP as f32 * s,
+                        pf + ry * s,
+                        (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
+                        ROW_H_DP as f32 * s,
+                        6.0 * s,
+                        hex_rgba(pal.hover, 255),
+                    );
+                }
+                if *checked {
+                    draw_checkmark(
+                        &mut view,
+                        pf + (MENU_W_DP as f32 - 18.0) * s,
+                        pf + (ry + ROW_H_DP as f32 * 0.5) * s,
+                        10.0 * s,
+                        hex_rgba(pal.accent, 255),
+                    );
+                }
+                text_items.push((
+                    label.clone(),
+                    pdp + 12.0,
+                    pdp + ry + 6.0,
+                    MENU_W_DP as f32 - 38.0,
+                    TextRole::Body,
+                    11.5,
+                    hex_rgb(pal.text),
+                ));
             }
-            if *checked {
-                draw_checkmark(
-                    &mut view,
-                    pf + (MENU_W_DP as f32 - 18.0) * s,
-                    pf + (ry + ROW_H_DP as f32 * 0.5) * s,
-                    10.0 * s,
-                    hex_rgba(pal.accent, 255),
-                );
-            }
-            text_items.push((
-                label.clone(),
-                pdp + 12.0,
-                pdp + ry + 6.0,
-                MENU_W_DP as f32 - 38.0,
-                TextRole::Body,
-                11.5,
-                hex_rgb(pal.text),
-            ));
-        }
-        flush_text_rows_alpha(
-            dib,
-            pm,
-            w,
-            h,
-            renderer.dwrite.as_ref(),
-            &text_items,
-            20.0,
-            s,
-        );
+            flush_text_rows_alpha(
+                dib,
+                pm,
+                w,
+                h,
+                renderer.dwrite.as_ref(),
+                &text_items,
+                20.0,
+                s,
+            );
+        })?;
         self.backing
             .present_layered(win, window_pos_from_content(self.pos, pad), 255)
     }

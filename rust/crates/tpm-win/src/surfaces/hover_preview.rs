@@ -227,327 +227,328 @@ impl HoverPreviewSurface {
                 radius_px: radius,
             }),
         );
-        let (dib, pm) = self.backing.ensure(w, h)?;
-        clear_active_rect(pm, w, h);
+        self.backing.with_scratch(renderer, w, h, |dib, pm| {
+            clear_active_rect(pm, w, h);
 
-        let mut view = pm.as_mut();
-        draw_layered_shadow(
-            &mut view,
-            cw,
-            ch,
-            pad,
-            radius,
-            s,
-            popup_shadow_spec(is_dark),
-        );
-        let card_bg = hex_rgba(pal.card, 255);
-        fill_rounded_rect(&mut view, pf, pf, cw as f32, ch as f32, radius, card_bg);
-        stroke_rounded_rect(
-            &mut view,
-            pf + 0.5,
-            pf + 0.5,
-            cw as f32 - 1.0,
-            ch as f32 - 1.0,
-            radius,
-            1.0,
-            hex_rgba(pal.border, 255),
-        );
+            let mut view = pm.as_mut();
+            draw_layered_shadow(
+                &mut view,
+                cw,
+                ch,
+                pad,
+                radius,
+                s,
+                popup_shadow_spec(is_dark),
+            );
+            let card_bg = hex_rgba(pal.card, 255);
+            fill_rounded_rect(&mut view, pf, pf, cw as f32, ch as f32, radius, card_bg);
+            stroke_rounded_rect(
+                &mut view,
+                pf + 0.5,
+                pf + 0.5,
+                cw as f32 - 1.0,
+                ch as f32 - 1.0,
+                radius,
+                1.0,
+                hex_rgba(pal.border, 255),
+            );
 
-        let mut text_items: Vec<TextRow> = Vec::new();
-        let text_rgb = hex_rgb(pal.text);
-        let sec_rgb = hex_rgb(pal.text_secondary);
-        let muted_rgb = hex_rgb(pal.muted);
+            let mut text_items: Vec<TextRow> = Vec::new();
+            let text_rgb = hex_rgb(pal.text);
+            let sec_rgb = hex_rgb(pal.text_secondary);
+            let muted_rgb = hex_rgb(pal.muted);
 
-        let pad_dp = 12.0;
-        text_items.push((
-            "配额预览".to_string(),
-            pad_dp,
-            10.0,
-            120.0,
-            TextRole::BodyBold,
-            12.0,
-            text_rgb,
-        ));
-        let upd_w =
-            crate::main_window::controls::estimate_text_width_dp(&state.updated_label, 11.0)
-                .clamp(28.0, 110.0);
-        let upd_fit = crate::main_window::controls::fit_dp(&state.updated_label, upd_w, 11.0);
-        let (ux, umw) = trailing_text_x(
-            renderer.dwrite.as_ref(),
-            &upd_fit,
-            TextRole::Body,
-            11.0,
-            upd_w,
-            20.0,
-            s,
-            w_dp - 8.0,
-        );
-        text_items.push((upd_fit, ux, 11.0, umw, TextRole::Body, 11.0, muted_rgb));
-
-        let mut cy_dp = 34.0;
-        let is_empty =
-            state.accounts.is_empty() && !state.metered.enabled && state.agents.is_empty();
-        if is_empty {
-            let msg = if state.is_refreshing {
-                "正在拉取配额与用量…"
-            } else {
-                "暂未配置套餐或按量账号"
-            };
+            let pad_dp = 12.0;
             text_items.push((
-                msg.to_string(),
+                "配额预览".to_string(),
                 pad_dp,
-                cy_dp + 6.0,
-                w_dp - pad_dp * 2.0,
+                10.0,
+                120.0,
+                TextRole::BodyBold,
+                12.0,
+                text_rgb,
+            ));
+            let upd_w =
+                crate::main_window::controls::estimate_text_width_dp(&state.updated_label, 11.0)
+                    .clamp(28.0, 110.0);
+            let upd_fit = crate::main_window::controls::fit_dp(&state.updated_label, upd_w, 11.0);
+            let (ux, umw) = trailing_text_x(
+                renderer.dwrite.as_ref(),
+                &upd_fit,
                 TextRole::Body,
                 11.0,
-                muted_rgb,
-            ));
-            cy_dp += 30.0;
-        } else if state.accounts.is_empty() {
-            let msg = if state.is_refreshing {
-                "正在加载套餐配额…"
-            } else {
-                "暂无套餐账号"
-            };
-            text_items.push((
-                msg.to_string(),
-                pad_dp,
-                cy_dp + 6.0,
-                w_dp - pad_dp * 2.0,
-                TextRole::Body,
-                11.0,
-                muted_rgb,
-            ));
-            cy_dp += 30.0;
-        } else {
-            for acc in state.accounts.iter().take(4) {
-                let two_row = w_dp < 290.0;
-                let rh_dp = if two_row { 38.0 } else { 28.0 };
-                draw_card(
-                    &mut view,
-                    pf + pad_dp * s,
-                    pf + cy_dp * s,
-                    (w_dp - pad_dp * 2.0) * s,
-                    rh_dp * s,
-                    6.0 * s,
-                    hex_rgba(pal.hud_slot, 255),
-                    hex_rgba(pal.border_subtle, 255),
-                );
-                renderer.icons.draw_into(
-                    &mut view,
-                    &acc.brand_id,
-                    is_dark,
-                    pf + (pad_dp + 6.0) * s,
-                    pf + (cy_dp + 6.0) * s,
-                    15.0 * s,
-                );
-                let wq = acc.windows.first();
-                let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
-                let thresh = wq.map(|x| x.threshold_percent).unwrap_or(10.0);
-                let rem = display_remaining(used);
-                let lvl = headroom_level(
-                    used,
-                    &acc.tone,
-                    wq.map(|x| x.risk.as_str()).unwrap_or(""),
-                    thresh,
-                );
-                let right_label = if let Some(err) = acc.last_error.as_deref() {
-                    format!("异常 · {}", err.chars().take(6).collect::<String>())
-                } else if acc.is_stale {
-                    format!("{rem:.0}% · 旧")
-                } else if let Some(x) = wq {
-                    if let Some(w2) = acc.windows.get(1) {
-                        let rem2 = display_remaining(w2.used_percent);
-                        format!("{rem:.0}% / {rem2:.0}%")
-                    } else {
-                        let clean_r = super::card_chrome::normalize_reset_label(&x.reset_label);
-                        if clean_r.is_empty() {
-                            format!("{rem:.0}%")
-                        } else {
-                            format!("{rem:.0}% · {clean_r}")
-                        }
-                    }
+                upd_w,
+                20.0,
+                s,
+                w_dp - 8.0,
+            );
+            text_items.push((upd_fit, ux, 11.0, umw, TextRole::Body, 11.0, muted_rgb));
+
+            let mut cy_dp = 34.0;
+            let is_empty =
+                state.accounts.is_empty() && !state.metered.enabled && state.agents.is_empty();
+            if is_empty {
+                let msg = if state.is_refreshing {
+                    "正在拉取配额与用量…"
                 } else {
-                    format!("{rem:.0}%")
+                    "暂未配置套餐或按量账号"
                 };
-                let right_w =
-                    (crate::main_window::controls::estimate_text_width_dp(&right_label, 10.0)
-                        + 10.0)
-                        .clamp(48.0, 112.0);
-                let name_w = (w_dp - pad_dp * 2.0 - 26.0 - right_w - 42.0).clamp(88.0, 112.0);
-                let (bar_x, bar_y, bar_w) = if two_row {
-                    (
-                        pad_dp + 6.0,
-                        cy_dp + 27.0,
-                        (w_dp - pad_dp * 2.0 - 12.0).max(36.0),
-                    )
-                } else {
-                    let bx = pad_dp + 26.0 + name_w + 6.0;
-                    (
-                        bx,
-                        cy_dp + 11.0,
-                        (w_dp - pad_dp - right_w - 10.0 - bx).max(36.0),
-                    )
-                };
-                draw_progress_bar(
-                    &mut view,
-                    pf + bar_x * s,
-                    pf + bar_y * s,
-                    bar_w * s,
-                    5.0 * s,
-                    rem,
-                    thresh,
-                    lvl,
-                    pal,
-                );
                 text_items.push((
-                    crate::main_window::controls::fit_dp(&acc.name, name_w, 11.0),
-                    pad_dp + 26.0,
-                    cy_dp + 6.0,
-                    name_w,
-                    TextRole::BodyBold,
-                    11.0,
-                    text_rgb,
-                ));
-                let right_col = if acc.last_error.is_some() {
-                    hex_rgb(pal.error)
-                } else if acc.is_stale {
-                    hex_rgb(pal.warning)
-                } else {
-                    sec_rgb
-                };
-                let r_fit = crate::main_window::controls::fit_dp(&right_label, right_w, 10.0);
-                let (rx, rmw) = trailing_text_x(
-                    renderer.dwrite.as_ref(),
-                    &r_fit,
-                    TextRole::Numeric,
-                    10.0,
-                    right_w,
-                    20.0,
-                    s,
-                    w_dp - pad_dp - 4.0,
-                );
-                text_items.push((
-                    r_fit,
-                    rx,
-                    cy_dp + 6.0,
-                    rmw,
-                    TextRole::Numeric,
-                    10.0,
-                    right_col,
-                ));
-                cy_dp += if two_row { 44.0 } else { 34.0 };
-            }
-            if state.accounts.len() > 4 {
-                text_items.push((
-                    format!("+{} 个套餐账号", state.accounts.len() - 4),
+                    msg.to_string(),
                     pad_dp,
-                    cy_dp - 2.0,
+                    cy_dp + 6.0,
                     w_dp - pad_dp * 2.0,
                     TextRole::Body,
-                    10.0,
+                    11.0,
                     muted_rgb,
                 ));
-                cy_dp += 16.0;
-            }
-        }
-
-        if state.metered.enabled {
-            let m = &state.metered;
-            let cost_str = super::format_cost(&m.currency_symbol, m.today_cost, m.is_estimated);
-            text_items.push((
-                format!(
-                    "今日按量：{cost_str} · {:.1}k tok",
-                    m.today_tokens as f64 / 1000.0
-                ),
-                pad_dp,
-                cy_dp + 2.0,
-                w_dp - pad_dp * 2.0,
-                TextRole::Numeric,
-                11.0,
-                sec_rgb,
-            ));
-            cy_dp += 20.0;
-            for ma in m.accounts.iter().take(3) {
-                renderer.icons.draw_into(
-                    &mut view,
-                    &ma.brand_id,
-                    is_dark,
-                    pf + (pad_dp + 4.0) * s,
-                    pf + (cy_dp + 2.0) * s,
-                    12.0 * s,
-                );
-                let mut detail =
-                    super::format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
-                if let Some(pts) = ma.points_balance {
-                    detail.push_str(&format!(" · {}pts", pts.round_dp(0)));
-                } else if let Some(bal) = ma.balance {
-                    detail.push_str(&format!(
-                        " · 余{}",
-                        super::format_cost(&m.currency_symbol, bal, false)
-                    ));
-                }
-                let col = if ma.balance_alert {
-                    hex_rgb(pal.warning)
+                cy_dp += 30.0;
+            } else if state.accounts.is_empty() {
+                let msg = if state.is_refreshing {
+                    "正在加载套餐配额…"
                 } else {
-                    muted_rgb
+                    "暂无套餐账号"
                 };
-                let det_w = crate::main_window::controls::estimate_text_width_dp(&detail, 10.0)
-                    .clamp(48.0, w_dp - pad_dp - 110.0 - 8.0);
                 text_items.push((
-                    crate::main_window::controls::fit_dp(&ma.name, 84.0, 10.0),
-                    pad_dp + 20.0,
-                    cy_dp,
-                    84.0,
+                    msg.to_string(),
+                    pad_dp,
+                    cy_dp + 6.0,
+                    w_dp - pad_dp * 2.0,
                     TextRole::Body,
-                    10.0,
+                    11.0,
+                    muted_rgb,
+                ));
+                cy_dp += 30.0;
+            } else {
+                for acc in state.accounts.iter().take(4) {
+                    let two_row = w_dp < 290.0;
+                    let rh_dp = if two_row { 38.0 } else { 28.0 };
+                    draw_card(
+                        &mut view,
+                        pf + pad_dp * s,
+                        pf + cy_dp * s,
+                        (w_dp - pad_dp * 2.0) * s,
+                        rh_dp * s,
+                        6.0 * s,
+                        hex_rgba(pal.hud_slot, 255),
+                        hex_rgba(pal.border_subtle, 255),
+                    );
+                    renderer.icons.draw_into(
+                        &mut view,
+                        &acc.brand_id,
+                        is_dark,
+                        pf + (pad_dp + 6.0) * s,
+                        pf + (cy_dp + 6.0) * s,
+                        15.0 * s,
+                    );
+                    let wq = acc.windows.first();
+                    let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
+                    let thresh = wq.map(|x| x.threshold_percent).unwrap_or(10.0);
+                    let rem = display_remaining(used);
+                    let lvl = headroom_level(
+                        used,
+                        &acc.tone,
+                        wq.map(|x| x.risk.as_str()).unwrap_or(""),
+                        thresh,
+                    );
+                    let right_label = if let Some(err) = acc.last_error.as_deref() {
+                        format!("异常 · {}", err.chars().take(6).collect::<String>())
+                    } else if acc.is_stale {
+                        format!("{rem:.0}% · 旧")
+                    } else if let Some(x) = wq {
+                        if let Some(w2) = acc.windows.get(1) {
+                            let rem2 = display_remaining(w2.used_percent);
+                            format!("{rem:.0}% / {rem2:.0}%")
+                        } else {
+                            let clean_r = super::card_chrome::normalize_reset_label(&x.reset_label);
+                            if clean_r.is_empty() {
+                                format!("{rem:.0}%")
+                            } else {
+                                format!("{rem:.0}% · {clean_r}")
+                            }
+                        }
+                    } else {
+                        format!("{rem:.0}%")
+                    };
+                    let right_w =
+                        (crate::main_window::controls::estimate_text_width_dp(&right_label, 10.0)
+                            + 10.0)
+                            .clamp(48.0, 112.0);
+                    let name_w = (w_dp - pad_dp * 2.0 - 26.0 - right_w - 42.0).clamp(88.0, 112.0);
+                    let (bar_x, bar_y, bar_w) = if two_row {
+                        (
+                            pad_dp + 6.0,
+                            cy_dp + 27.0,
+                            (w_dp - pad_dp * 2.0 - 12.0).max(36.0),
+                        )
+                    } else {
+                        let bx = pad_dp + 26.0 + name_w + 6.0;
+                        (
+                            bx,
+                            cy_dp + 11.0,
+                            (w_dp - pad_dp - right_w - 10.0 - bx).max(36.0),
+                        )
+                    };
+                    draw_progress_bar(
+                        &mut view,
+                        pf + bar_x * s,
+                        pf + bar_y * s,
+                        bar_w * s,
+                        5.0 * s,
+                        rem,
+                        thresh,
+                        lvl,
+                        pal,
+                    );
+                    text_items.push((
+                        crate::main_window::controls::fit_dp(&acc.name, name_w, 11.0),
+                        pad_dp + 26.0,
+                        cy_dp + 6.0,
+                        name_w,
+                        TextRole::BodyBold,
+                        11.0,
+                        text_rgb,
+                    ));
+                    let right_col = if acc.last_error.is_some() {
+                        hex_rgb(pal.error)
+                    } else if acc.is_stale {
+                        hex_rgb(pal.warning)
+                    } else {
+                        sec_rgb
+                    };
+                    let r_fit = crate::main_window::controls::fit_dp(&right_label, right_w, 10.0);
+                    let (rx, rmw) = trailing_text_x(
+                        renderer.dwrite.as_ref(),
+                        &r_fit,
+                        TextRole::Numeric,
+                        10.0,
+                        right_w,
+                        20.0,
+                        s,
+                        w_dp - pad_dp - 4.0,
+                    );
+                    text_items.push((
+                        r_fit,
+                        rx,
+                        cy_dp + 6.0,
+                        rmw,
+                        TextRole::Numeric,
+                        10.0,
+                        right_col,
+                    ));
+                    cy_dp += if two_row { 44.0 } else { 34.0 };
+                }
+                if state.accounts.len() > 4 {
+                    text_items.push((
+                        format!("+{} 个套餐账号", state.accounts.len() - 4),
+                        pad_dp,
+                        cy_dp - 2.0,
+                        w_dp - pad_dp * 2.0,
+                        TextRole::Body,
+                        10.0,
+                        muted_rgb,
+                    ));
+                    cy_dp += 16.0;
+                }
+            }
+
+            if state.metered.enabled {
+                let m = &state.metered;
+                let cost_str = super::format_cost(&m.currency_symbol, m.today_cost, m.is_estimated);
+                text_items.push((
+                    format!(
+                        "今日按量：{cost_str} · {:.1}k tok",
+                        m.today_tokens as f64 / 1000.0
+                    ),
+                    pad_dp,
+                    cy_dp + 2.0,
+                    w_dp - pad_dp * 2.0,
+                    TextRole::Numeric,
+                    11.0,
                     sec_rgb,
                 ));
-                let det_fit = crate::main_window::controls::fit_dp(&detail, det_w, 10.0);
-                let (dx, dmw) = trailing_text_x(
-                    renderer.dwrite.as_ref(),
-                    &det_fit,
-                    TextRole::Numeric,
-                    10.0,
-                    det_w,
-                    20.0,
-                    s,
-                    w_dp - 8.0,
-                );
-                text_items.push((det_fit, dx, cy_dp, dmw, TextRole::Numeric, 10.0, col));
-                cy_dp += 18.0;
+                cy_dp += 20.0;
+                for ma in m.accounts.iter().take(3) {
+                    renderer.icons.draw_into(
+                        &mut view,
+                        &ma.brand_id,
+                        is_dark,
+                        pf + (pad_dp + 4.0) * s,
+                        pf + (cy_dp + 2.0) * s,
+                        12.0 * s,
+                    );
+                    let mut detail =
+                        super::format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
+                    if let Some(pts) = ma.points_balance {
+                        detail.push_str(&format!(" · {}pts", pts.round_dp(0)));
+                    } else if let Some(bal) = ma.balance {
+                        detail.push_str(&format!(
+                            " · 余{}",
+                            super::format_cost(&m.currency_symbol, bal, false)
+                        ));
+                    }
+                    let col = if ma.balance_alert {
+                        hex_rgb(pal.warning)
+                    } else {
+                        muted_rgb
+                    };
+                    let det_w = crate::main_window::controls::estimate_text_width_dp(&detail, 10.0)
+                        .clamp(48.0, w_dp - pad_dp - 110.0 - 8.0);
+                    text_items.push((
+                        crate::main_window::controls::fit_dp(&ma.name, 84.0, 10.0),
+                        pad_dp + 20.0,
+                        cy_dp,
+                        84.0,
+                        TextRole::Body,
+                        10.0,
+                        sec_rgb,
+                    ));
+                    let det_fit = crate::main_window::controls::fit_dp(&detail, det_w, 10.0);
+                    let (dx, dmw) = trailing_text_x(
+                        renderer.dwrite.as_ref(),
+                        &det_fit,
+                        TextRole::Numeric,
+                        10.0,
+                        det_w,
+                        20.0,
+                        s,
+                        w_dp - 8.0,
+                    );
+                    text_items.push((det_fit, dx, cy_dp, dmw, TextRole::Numeric, 10.0, col));
+                    cy_dp += 18.0;
+                }
+                cy_dp += 4.0;
             }
-            cy_dp += 4.0;
-        }
 
-        if state.agent_enabled {
-            super::hover_render::draw_hover_agent_row(
-                &mut view,
-                &mut text_items,
-                state,
-                pal,
-                pf,
-                pad_dp,
-                w_dp,
-                cy_dp,
+            if state.agent_enabled {
+                super::hover_render::draw_hover_agent_row(
+                    &mut view,
+                    &mut text_items,
+                    state,
+                    pal,
+                    pf,
+                    pad_dp,
+                    w_dp,
+                    cy_dp,
+                    s,
+                );
+            }
+
+            for item in &mut text_items {
+                item.1 += pdp;
+                item.2 += pdp;
+            }
+            flush_text_rows_alpha(
+                dib,
+                pm,
+                w,
+                h,
+                renderer.dwrite.as_ref(),
+                &text_items,
+                20.0,
                 s,
             );
-        }
-
-        for item in &mut text_items {
-            item.1 += pdp;
-            item.2 += pdp;
-        }
-        flush_text_rows_alpha(
-            dib,
-            pm,
-            w,
-            h,
-            renderer.dwrite.as_ref(),
-            &text_items,
-            20.0,
-            s,
-        );
+        })?;
         self.backing
             .present_layered(&self.win, window_pos_from_content(self.pos, pad), 255)
     }
