@@ -17,8 +17,8 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_badge_pill, draw_checkbox, draw_collapsible_guide, draw_collapsible_header,
-    draw_edit_field, draw_feedback_banner, BadgeTone,
+    draw_badge_pill, draw_collapsible_guide, draw_collapsible_header, draw_edit_field,
+    draw_feedback_banner, BadgeTone,
 };
 use crate::main_window::settings::{
     SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_ENV_KEY, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
@@ -58,13 +58,17 @@ pub fn render_hookup_page(
         .iter()
         .position(|(id, _)| *id == st.hookup_cli)
         .unwrap_or(0);
+    let badge_w =
+        (crate::main_window::controls::estimate_text_width_dp(&st.hookup_status_badge, 10.5)
+            + 20.0)
+            .clamp(68.0, 180.0);
     draw_segmented_bar(
         pm,
         texts,
         hits,
         origin_x,
         y,
-        (content_w - 110.0).max(260.0),
+        (content_w - badge_w - 10.0).max(200.0),
         30.0,
         8.0,
         scale,
@@ -76,7 +80,7 @@ pub fn render_hookup_page(
     draw_badge_pill(
         pm,
         texts,
-        origin_x + content_w - 100.0,
+        origin_x + content_w - badge_w,
         y + 5.0,
         &st.hookup_status_badge,
         BadgeTone::Info,
@@ -92,8 +96,10 @@ pub fn render_hookup_page(
     }
 
     // HookupSourceBar (Row 1 provider + Row 2 "配置来源")
-    let has_mimo_reuse = st.hookup_provider == "xiaomi_mimo";
-    let sb_h = if has_mimo_reuse { 102.0 } else { 76.0 };
+    let is_mimo = st.hookup_provider == "xiaomi_mimo";
+    let is_proxy = st.hookup_source_kind == "proxy";
+    let has_mimo_reuse = is_mimo && !is_proxy;
+    let sb_h = if is_mimo { 122.0 } else { 76.0 };
     draw_card(
         pm,
         origin_x * scale,
@@ -190,21 +196,20 @@ pub fn render_hookup_page(
         None,
         palette,
     );
-    if has_mimo_reuse {
-        draw_checkbox(
-            pm,
-            texts,
-            hits,
-            ix + 64.0,
-            y + 74.0,
-            iw - 64.0,
-            "复用监控 API Key（严格校验 tp- / ttp- 前缀，拒绝 sk-）",
-            st.hookup_reuse_mimo_key,
-            HitAction::SettingsToggleMimoReuse,
-            scale,
-            palette,
-        );
-    }
+    crate::main_window::settings::page_hookup_models::draw_mimo_reuse_controls(
+        pm,
+        texts,
+        hits,
+        st,
+        ix,
+        y,
+        iw,
+        has_mimo_reuse,
+        is_mimo,
+        is_proxy,
+        scale,
+        palette,
+    );
     y += sb_h + 8.0;
     y += crate::main_window::settings::hookup_probe::render_hookup_context_pickers(
         pm, texts, hits, st, origin_x, y, content_w, scale, palette,
@@ -271,31 +276,37 @@ pub fn render_hookup_page(
     fy += crate::main_window::settings::page_hookup_models::draw_fetched_model_chips(
         pm, texts, hits, st, ix, fy, iw, scale, palette,
     );
-    fy += draw_edit_field(
-        pm,
-        texts,
-        hits,
-        edits,
-        EDIT_HOOK_KEY,
-        "推理 API Key（仅传给 CLI 写入确认，不写入 auth.json / .env / OAuth）",
-        &st.hookup_api_key,
-        if st.hookup_provider == "xiaomi_mimo" {
-            "tp-..."
-        } else {
-            "sk-..."
-        },
-        ix,
-        fy,
-        iw,
-        true,
-        st.is_revealed(EDIT_HOOK_KEY),
-        st.field_error(EDIT_HOOK_KEY),
-        st.shake_for(EDIT_HOOK_KEY),
-        viewport_top,
-        viewport_bot,
-        scale,
-        palette,
-    );
+    if has_mimo_reuse && st.hookup_reuse_mimo_key {
+        fy += crate::main_window::settings::page_hookup_models::draw_readonly_mimo_key_box(
+            pm, texts, ix, fy, iw, scale, palette,
+        );
+    } else {
+        fy += draw_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_HOOK_KEY,
+            "推理 API Key（仅传给 CLI 写入确认，不写入 auth.json / .env / OAuth）",
+            &st.hookup_api_key,
+            if st.hookup_provider == "xiaomi_mimo" {
+                "tp-..."
+            } else {
+                "sk-..."
+            },
+            ix,
+            fy,
+            iw,
+            true,
+            st.is_revealed(EDIT_HOOK_KEY),
+            st.field_error(EDIT_HOOK_KEY),
+            st.shake_for(EDIT_HOOK_KEY),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
+    }
     fy += draw_edit_field(
         pm,
         texts,

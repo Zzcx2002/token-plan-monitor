@@ -10,8 +10,9 @@ use super::dynload_ui::user32_ui;
 use super::dynload_ui::{FileTime, GetProcessTimes};
 use super::tray_sys::cursor_pos;
 
-/// Resolve tray right-click menu anchor via `Shell_NotifyIconGetRect` falling back to `GetCursorPos`.
-pub fn tray_anchor_point(hwnd: Hwnd, uid: u32) -> (i32, i32) {
+/// Resolve full tray icon rect `(left, top, right, bottom)` via `Shell_NotifyIconGetRect`,
+/// falling back to a 32x32 rect centered on `GetCursorPos`.
+pub fn tray_anchor_rect(hwnd: Hwnd, uid: u32) -> (i32, i32, i32, i32) {
     #[repr(C)]
     struct NotifyIconIdentifier {
         cb_size: u32,
@@ -48,11 +49,19 @@ pub fn tray_anchor_point(hwnd: Hwnd, uid: u32) -> (i32, i32) {
             // SAFETY: Valid initialized identifier and output rect.
             let hr = unsafe { f(&id, &mut rc) };
             if hr == 0 && rc.right > rc.left && rc.bottom > rc.top {
-                return (rc.right, rc.top);
+                return (rc.left, rc.top, rc.right, rc.bottom);
             }
         }
     }
-    cursor_pos()
+    let (cx, cy) = cursor_pos();
+    (cx - 16, cy - 16, cx + 16, cy + 16)
+}
+
+/// Resolve tray right-click menu anchor via `Shell_NotifyIconGetRect` falling back to `GetCursorPos`.
+#[allow(dead_code)]
+pub fn tray_anchor_point(hwnd: Hwnd, uid: u32) -> (i32, i32) {
+    let (_l, t, r, _b) = tray_anchor_rect(hwnd, uid);
+    (r, t)
 }
 
 /// DPI-aware small icon dimension (`GetSystemMetrics(SM_CXSMICON)`), clamped to `16..=64`.

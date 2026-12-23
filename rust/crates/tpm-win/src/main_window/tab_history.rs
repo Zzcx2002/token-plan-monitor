@@ -108,14 +108,31 @@ pub fn render_history_tab(
             HitAction::ToggleHistoryMetricDropdown,
             palette,
         );
-    } else if ht.mode == HistoryMode::Plans && metric_dd_w >= 46.0 {
+    } else if ht.mode == HistoryMode::Plans {
+        let rx = origin_x + content_w - 56.0;
+        if state.accounts.len() > 1 && rx - metric_dd_x >= 118.0 {
+            let aw = (rx - metric_dd_x - 6.0).clamp(112.0, 180.0);
+            crate::main_window::history_table::draw_history_account_select(
+                pm,
+                texts,
+                hits,
+                state,
+                ht,
+                metric_dd_x,
+                y,
+                aw,
+                28.0,
+                scale,
+                palette,
+            );
+        }
         crate::main_window::controls::draw_action_button(
             pm,
             texts,
             hits,
-            metric_dd_x,
+            rx,
             y,
-            metric_dd_w,
+            56.0,
             28.0,
             scale,
             "刷新",
@@ -171,7 +188,7 @@ pub fn render_history_tab(
             hits,
             origin_x + 90.0,
             y,
-            52.0,
+            56.0,
             22.0,
             scale,
             "刷新",
@@ -179,6 +196,21 @@ pub fn render_history_tab(
             HitAction::RefreshNow,
             palette,
         );
+        if state.accounts.len() > 1 && content_w >= 310.0 {
+            crate::main_window::history_table::draw_history_account_select(
+                pm,
+                texts,
+                hits,
+                state,
+                ht,
+                origin_x + 152.0,
+                y,
+                156.0,
+                22.0,
+                scale,
+                palette,
+            );
+        }
         y += 28.0;
     }
 
@@ -476,57 +508,19 @@ pub fn render_history_tab(
                 palette.accent,
             );
         }
-        // X-axis first / middle / last date ticks.
-        if !filtered_plan.is_empty() {
-            let n = filtered_plan.len();
-            let idxs: Vec<usize> = if n == 1 {
-                vec![0]
-            } else if n == 2 {
-                vec![0, 1]
-            } else {
-                vec![0, n / 2, n - 1]
-            };
-            for idx in idxs {
-                let s = filtered_plan[idx];
-                let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
-                let lx = if idx + 1 == n && n > 1 {
-                    (sx - 34.0).max(plot_x)
-                } else if idx == 0 {
-                    plot_x
-                } else {
-                    (sx - 18.0).max(plot_x)
-                };
-                push_text(
-                    texts,
-                    &s.timestamp_label,
-                    lx,
-                    plot_y + plot_h + 6.0,
-                    48.0,
-                    14.0,
-                    TextRole::Numeric,
-                    9.5,
-                    palette.muted,
-                );
-            }
-        }
-        if let Some(hx) = ht.hover_x_dp {
-            if hx >= plot_x && hx <= plot_x + plot_w {
-                let snap_x = snap_points
-                    .iter()
-                    .min_by(|a, b| (a.0 - hx).abs().total_cmp(&(b.0 - hx).abs()))
-                    .map(|p| p.0)
-                    .unwrap_or(hx);
-                stroke_line(
-                    pm,
-                    &[
-                        (snap_x * scale, plot_y * scale),
-                        (snap_x * scale, (plot_y + plot_h) * scale),
-                    ],
-                    1.0,
-                    hex_color(palette.muted, 255),
-                );
-            }
-        }
+        crate::main_window::history_metered::draw_plan_x_ticks_and_crosshair(
+            pm,
+            texts,
+            &filtered_plan,
+            &snap_points,
+            ht.hover_x_dp,
+            plot_x,
+            plot_y,
+            plot_w,
+            plot_h,
+            scale,
+            palette,
+        );
         y += chart_h + 10.0;
     } else {
         let pts = filter_metered_points(history, ht.range);
@@ -565,6 +559,19 @@ pub fn render_history_tab(
         );
     }
 
+    if ht.account_dropdown_open && state.accounts.len() > 1 {
+        let (ax, ay, aw) = match ht.mode {
+            HistoryMode::Plans => (
+                metric_dd_x,
+                metric_dd_y + 30.0,
+                (origin_x + content_w - 62.0 - metric_dd_x).clamp(112.0, 180.0),
+            ),
+            HistoryMode::Metered => (origin_x + 152.0, metric_dd_y + 58.0, 156.0),
+        };
+        crate::main_window::history_table::draw_history_account_popup(
+            pm, texts, hits, state, ht, ax, ay, aw, scale, palette,
+        );
+    }
     (y + scroll_y) - start_y
 }
 

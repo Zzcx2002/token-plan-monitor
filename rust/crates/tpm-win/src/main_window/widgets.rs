@@ -403,9 +403,9 @@ pub fn draw_action_button(
 ) {
     let (bg, border, fg) = if active {
         (
-            hex_color(palette.info_surface, 255),
-            hex_color(palette.accent, 255),
-            palette.accent,
+            hex_color(palette.button_top, 255),
+            hex_color(palette.button_bottom, 255),
+            palette.button_text,
         )
     } else {
         (

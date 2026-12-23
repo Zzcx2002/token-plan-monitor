@@ -479,12 +479,36 @@ pub fn draw_titlebar_controls(
         draw_chrome_glyph(pixmap, bx + bw * 0.5, bh * 0.5, 10.0 * scale, kind, fg);
     }
 
-    // Left theme switch button (`28×26dp`, `4dp` radius), aligned flush with button cluster.
+    draw_theme_button_only(
+        pixmap,
+        right_x - slots * bw,
+        bh,
+        window_w,
+        scale,
+        palette,
+        is_dark,
+        theme_state,
+    );
+}
+
+/// Standalone theme switch button (`28×26dp`, `4dp` radius), usable without titlebar cluster.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_theme_button_only(
+    pixmap: &mut PixmapMut<'_>,
+    anchor_right_px: f32,
+    cluster_h_px: f32,
+    window_w_px: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+    is_dark: bool,
+    theme_state: ControlState,
+) {
+    let m = chrome_button_size((window_w_px / scale.max(0.5)) as f64);
     let tw = m.theme_width_dp as f32 * scale;
     let th = m.theme_height_dp as f32 * scale;
     let tr = m.theme_radius_dp as f32 * scale;
-    let tx = right_x - slots * bw - tw - 4.0 * scale;
-    let ty = (bh - th) * 0.5;
+    let tx = anchor_right_px - tw - 4.0 * scale;
+    let ty = (cluster_h_px - th) * 0.5;
     let t_bg = match theme_state {
         ControlState::Hover => Some(hex_color(palette.hover, 255)),
         ControlState::Pressed => Some(hex_color(palette.pressed, 255)),

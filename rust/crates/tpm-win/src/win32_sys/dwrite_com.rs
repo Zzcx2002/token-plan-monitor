@@ -227,6 +227,142 @@ pub type GetAlphaTextureBoundsFn =
     unsafe extern "system" fn(*mut c_void, u32, *mut Rect) -> Hresult;
 pub type CreateAlphaTextureFn =
     unsafe extern "system" fn(*mut c_void, u32, *const Rect, *mut u8, u32) -> Hresult;
+pub type DrawInlineObjectFn = unsafe extern "system" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    f32,
+    f32,
+    i32,
+    i32,
+    *mut c_void,
+) -> Hresult;
+
+#[repr(C)]
+struct DWriteTrimming {
+    granularity: u32,
+    delimiter: u32,
+    delimiter_count: u32,
+}
+
+const DWRITE_TRIMMING_GRANULARITY_CHARACTER: u32 = 1;
+
+/// Enable native DirectWrite ellipsis trimming (`…`) on `fmt`.
+///
+/// `IDWriteTextFormat` vtable layout (Windows SDK `dwrite.h`):
+/// - `0`: `IUnknown::QueryInterface`
+/// - `1`: `IUnknown::AddRef`
+/// - `2`: `IUnknown::Release`
+/// - `3`: `IDWriteTextFormat::SetTextAlignment`
+/// - `4`: `IDWriteTextFormat::SetParagraphAlignment`
+/// - `5`: `IDWriteTextFormat::SetWordWrapping`
+/// - `6`: `IDWriteTextFormat::SetReadingDirection`
+/// - `7`: `IDWriteTextFormat::SetFlowDirection`
+/// - `8`: `IDWriteTextFormat::SetIncrementalTabStop`
+/// - `9`: `IDWriteTextFormat::SetTrimming`
+pub(crate) fn apply_ellipsis_trimming(factory: &ComPtr, fmt: &ComPtr) {
+    let mut raw_sign: *mut c_void = std::ptr::null_mut();
+    // SAFETY: Slot 20 matches `IDWriteFactory::CreateEllipsisTrimmingSign`.
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> Hresult =
+            factory.method(20);
+        f(factory.as_ptr(), fmt.as_ptr(), &mut raw_sign)
+    };
+    if hr < 0 || raw_sign.is_null() {
+        crate::logging::log_warn(
+            "dwrite",
+            &format!("CreateEllipsisTrimmingSign failed: 0x{:08X}", hr as u32),
+        );
+        return;
+    }
+    // SAFETY: Transfers ownership of the COM trimming sign returned by DirectWrite.
+    let Some(sign) = (unsafe { ComPtr::from_raw(raw_sign) }) else {
+        return;
+    };
+    let trimming = DWriteTrimming {
+        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        delimiter: 0,
+        delimiter_count: 0,
+    };
+    // SAFETY: Slot 9 matches `IDWriteTextFormat::SetTrimming` (slots 0..=9 verified above;
+    // slot 8 is `SetIncrementalTabStop`). `trimming` and `sign` remain alive for the call.
+    let hr_trim = unsafe {
+        let f: unsafe extern "system" fn(
+            *mut c_void,
+            *const DWriteTrimming,
+            *mut c_void,
+        ) -> Hresult = fmt.method(9);
+        f(fmt.as_ptr(), &trimming, sign.as_ptr())
+    };
+    if hr_trim < 0 {
+        crate::logging::log_warn(
+            "dwrite",
+            &format!(
+                "IDWriteTextFormat::SetTrimming failed: 0x{:08X}",
+                hr_trim as u32
+            ),
+        );
+    }
+}
+
+pub(super) fn quantize_layout_dim(dim: f32) -> u32 {
+    let clamped = dim.max(1.0);
+    // 16-DIP quantization absorbs tiny drag increments while separating distinct widths.
+    ((clamped / 16.0).ceil() as u32).saturating_mul(16)
+}
+
+pub(super) fn quantize_dpi(pixels_per_dip: f32) -> u32 {
+    (pixels_per_dip.max(0.5) * 96.0).round() as u32
+}
+
+/// RAII guard for paired `SaveDC` -> `IntersectClipRect` -> `RestoreDC` on a GDI memory DC.
+pub(crate) struct GdiClipGuard {
+    hdc: Hdc,
+    saved: i32,
+}
+
+impl GdiClipGuard {
+    /// Save `hdc` and intersect its clip region with `[left, right) x [top, bottom)`.
+    /// Returns `None` if clipping failed or yielded an empty region (`NULLREGION`/`ERROR`).
+    pub(crate) fn intersect(
+        hdc: Hdc,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> Option<Self> {
+        let gdi = super::dynload::gdi32()?;
+        if hdc.is_null() || right <= left || bottom <= top {
+            return None;
+        }
+        // SAFETY: `hdc` is a valid GDI DC for the lifetime of this guard.
+        let saved = unsafe { (gdi.save_dc)(hdc) };
+        if saved == 0 {
+            return None;
+        }
+        let guard = Self { hdc, saved };
+        // SAFETY: `hdc` is valid and will be restored by `guard`'s `Drop`.
+        let rgn = unsafe { (gdi.intersect_clip_rect)(hdc, left, top, right, bottom) };
+        // `ERROR` = 0, `NULLREGION` = 1.
+        if rgn == 0 || rgn == 1 {
+            return None;
+        }
+        Some(guard)
+    }
+}
+
+impl Drop for GdiClipGuard {
+    fn drop(&mut self) {
+        if self.saved != 0 && !self.hdc.is_null() {
+            if let Some(gdi) = super::dynload::gdi32() {
+                // SAFETY: Matches the exact `saved` token returned by `SaveDC` on `self.hdc`.
+                unsafe {
+                    let _ = (gdi.restore_dc)(self.hdc, self.saved);
+                }
+            }
+        }
+    }
+}
 
 /// Semantic text role matching `win32_ui_parity_spec.md` §2.2.
 #[allow(dead_code)]

@@ -14,7 +14,9 @@ use crate::main_window::controls::{
 use crate::main_window::settings::components::{
     draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
 };
-use crate::main_window::settings::{SettingsState, EDIT_PREFS_RETENTION};
+use crate::main_window::settings::{
+    SettingsState, EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
+};
 use crate::render::canvas::{draw_card, hex_color};
 use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
@@ -101,7 +103,7 @@ pub fn render_prefs_page(
         ix,
         fy,
         iw,
-        "开机自动启动（写入 HKCU\\...\\Run）",
+        "开机自动启动",
         st.launch_at_startup,
         HitAction::SettingsToggleStartup,
         scale,
@@ -200,6 +202,27 @@ pub fn render_prefs_page(
     if expanded {
         let guide_top = y;
         let gx = origin_x + 22.0;
+        y += draw_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_PREFS_REFRESH_MINUTES,
+            "按量账单刷新间隔（分钟，5–1440）",
+            &st.prefs_refresh_minutes,
+            "15",
+            gx,
+            y,
+            240.0,
+            false,
+            false,
+            st.field_error(EDIT_PREFS_REFRESH_MINUTES),
+            st.shake_for(EDIT_PREFS_REFRESH_MINUTES),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
         y += draw_edit_field(
             pm,
             texts,

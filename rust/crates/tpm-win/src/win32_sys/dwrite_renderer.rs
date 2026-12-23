@@ -6,8 +6,8 @@ use std::ptr;
 
 use super::dwrite_com::{
     ComPtr, CreateAlphaTextureFn, CreateGlyphRunAnalysisFn, DWriteFontFeature, DWriteMatrix,
-    DWriteUnicodeRange, DrawGlyphRunBitmapFn, GetAlphaTextureBoundsFn, TextRendererVtbl,
-    DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_MEASURING_MODE_NATURAL,
+    DWriteUnicodeRange, DrawGlyphRunBitmapFn, DrawInlineObjectFn, GetAlphaTextureBoundsFn,
+    TextRendererVtbl, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_RENDERING_MODE_NATURAL, DWRITE_TEXTURE_CLEARTYPE_3X1,
 };
 use super::dynload::{Guid, Hresult, Rect};
@@ -81,47 +81,6 @@ pub(crate) fn build_mono_fallback(factory2: &ComPtr) -> Option<ComPtr> {
     finalize_fallback(&builder)
 }
 
-#[repr(C)]
-struct DWriteTrimming {
-    granularity: u32,
-    delimiter: u32,
-    delimiter_count: u32,
-}
-
-const DWRITE_TRIMMING_GRANULARITY_CHARACTER: u32 = 1;
-
-/// Enable native DirectWrite ellipsis trimming (`…`) on `fmt` using slot 20/8.
-pub(crate) fn apply_ellipsis_trimming(factory: &ComPtr, fmt: &ComPtr) {
-    let mut raw_sign: *mut c_void = ptr::null_mut();
-    // SAFETY: Slot 20 matches `IDWriteFactory::CreateEllipsisTrimmingSign`.
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> Hresult =
-            factory.method(20);
-        f(factory.as_ptr(), fmt.as_ptr(), &mut raw_sign)
-    };
-    if hr < 0 || raw_sign.is_null() {
-        return;
-    }
-    // SAFETY: Transfers ownership of the COM trimming sign returned by DirectWrite.
-    let Some(sign) = (unsafe { ComPtr::from_raw(raw_sign) }) else {
-        return;
-    };
-    let trimming = DWriteTrimming {
-        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        delimiter: 0,
-        delimiter_count: 0,
-    };
-    // SAFETY: Slot 8 matches `IDWriteTextFormat::SetTrimming`.
-    unsafe {
-        let f: unsafe extern "system" fn(
-            *mut c_void,
-            *const DWriteTrimming,
-            *mut c_void,
-        ) -> Hresult = fmt.method(8);
-        let _ = f(fmt.as_ptr(), &trimming, sign.as_ptr());
-    }
-}
-
 fn create_fallback_builder(factory2: &ComPtr) -> Option<ComPtr> {
     let mut raw: *mut c_void = ptr::null_mut();
     // `CreateFontFallbackBuilder` is slot 27 on IDWriteFactory2.
@@ -149,7 +108,7 @@ fn add_fallback_mapping(
     let loc_ptr = loc_w.as_ref().map_or(ptr::null(), |v| v.as_ptr());
     // `AddMapping` is slot 3 on IDWriteFontFallbackBuilder.
     // SAFETY: All slice and string pointers live across the synchronous call.
-    unsafe {
+    let hr = unsafe {
         let f: unsafe extern "system" fn(
             *mut c_void,
             *const DWriteUnicodeRange,
@@ -161,7 +120,7 @@ fn add_fallback_mapping(
             *const u16,
             f32,
         ) -> Hresult = builder.method(3);
-        let _ = f(
+        f(
             builder.as_ptr(),
             ranges.as_ptr(),
             ranges.len() as u32,
@@ -171,6 +130,15 @@ fn add_fallback_mapping(
             loc_ptr,
             ptr::null(),
             1.0,
+        )
+    };
+    if hr < 0 {
+        crate::logging::log_warn(
+            "dwrite",
+            &format!(
+                "IDWriteFontFallbackBuilder::AddMapping failed: 0x{:08X}",
+                hr as u32
+            ),
         );
     }
 }
@@ -195,9 +163,18 @@ fn get_system_font_fallback(factory2: &ComPtr) -> Option<ComPtr> {
 fn append_fallback_mappings(builder: &ComPtr, fallback: &ComPtr) {
     // `AddMappings` is slot 4 on IDWriteFontFallbackBuilder (per SDK dwrite_2.h).
     // SAFETY: `fallback` is a valid `IDWriteFontFallback` alive for the call.
-    unsafe {
+    let hr = unsafe {
         let f: unsafe extern "system" fn(*mut c_void, *mut c_void) -> Hresult = builder.method(4);
-        let _ = f(builder.as_ptr(), fallback.as_ptr());
+        f(builder.as_ptr(), fallback.as_ptr())
+    };
+    if hr < 0 {
+        crate::logging::log_warn(
+            "dwrite",
+            &format!(
+                "IDWriteFontFallbackBuilder::AddMappings failed: 0x{:08X}",
+                hr as u32
+            ),
+        );
     }
 }
 
@@ -223,6 +200,7 @@ pub(crate) struct TextRendererObj {
     pub(crate) vtbl: *const TextRendererVtbl,
     pub(crate) ctx: *mut c_void,
     pub(crate) pixels_per_dip: f32,
+    pub(crate) in_inline: u8,
 }
 
 pub(crate) struct ClearTypeCtx {
@@ -304,17 +282,44 @@ unsafe extern "system" fn tr_noop_deco(
 ) -> Hresult {
     0
 }
-unsafe extern "system" fn tr_noop_inline(
-    _this: *mut c_void,
-    _ctx: *mut c_void,
-    _ox: f32,
-    _oy: f32,
-    _obj: *mut c_void,
-    _sw: i32,
-    _rtl: i32,
-    _eff: *mut c_void,
+unsafe extern "system" fn tr_draw_inline_object(
+    this: *mut c_void,
+    client_ctx: *mut c_void,
+    origin_x: f32,
+    origin_y: f32,
+    inline_obj: *mut c_void,
+    is_sideways: i32,
+    is_rtl: i32,
+    effect: *mut c_void,
 ) -> Hresult {
-    0
+    if this.is_null() || inline_obj.is_null() {
+        return 0;
+    }
+    // SAFETY: `this` is a live `TextRendererObj` on the caller's stack for the duration of
+    // `IDWriteTextLayout::Draw`. `inline_obj` is borrowed from DirectWrite (caller owns its
+    // refcount, so we must NOT Release it). Slot 3 matches `IDWriteInlineObject::Draw`:
+    //   0: QueryInterface, 1: AddRef, 2: Release, 3: Draw.
+    unsafe {
+        let obj = &mut *this.cast::<TextRendererObj>();
+        if obj.in_inline != 0 {
+            return 0;
+        }
+        obj.in_inline = 1;
+        let vtbl = *(inline_obj.cast::<*const *const c_void>());
+        let draw_fn: DrawInlineObjectFn = std::mem::transmute_copy(&*vtbl.add(3));
+        let hr = draw_fn(
+            inline_obj,
+            client_ctx,
+            this,
+            origin_x,
+            origin_y,
+            is_sideways,
+            is_rtl,
+            effect,
+        );
+        obj.in_inline = 0;
+        hr
+    }
 }
 
 unsafe extern "system" fn tr_draw_glyph_cleartype(
@@ -493,7 +498,7 @@ pub(crate) static CLEARTYPE_RENDERER_VTBL: TextRendererVtbl = TextRendererVtbl {
     draw_glyph_run: tr_draw_glyph_cleartype,
     draw_underline: tr_noop_deco,
     draw_strikethrough: tr_noop_deco,
-    draw_inline_object: tr_noop_inline,
+    draw_inline_object: tr_draw_inline_object,
 };
 
 pub(crate) static GRAYSCALE_RENDERER_VTBL: TextRendererVtbl = TextRendererVtbl {
@@ -506,7 +511,7 @@ pub(crate) static GRAYSCALE_RENDERER_VTBL: TextRendererVtbl = TextRendererVtbl {
     draw_glyph_run: tr_draw_glyph_grayscale,
     draw_underline: tr_noop_deco,
     draw_strikethrough: tr_noop_deco,
-    draw_inline_object: tr_noop_inline,
+    draw_inline_object: tr_draw_inline_object,
 };
 
 pub(super) fn create_rendering_params(factory: &ComPtr) -> Result<ComPtr, String> {

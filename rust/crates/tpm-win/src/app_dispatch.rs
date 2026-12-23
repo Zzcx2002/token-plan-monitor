@@ -583,6 +583,13 @@ pub(crate) fn show_context_menu_at(
     island_vis: bool,
     renderer: &SharedRenderer,
 ) {
-    let work = crate::win32_sys::tray_sys::monitor_work_area_for_point(pt.0, pt.1);
-    let _ = menu.show_at(pt, work, state, card_vis, island_vis, renderer, true, align);
+    crate::app_drag::show_context_menu_at_rect(
+        menu,
+        (pt.0, pt.1, pt.0, pt.1),
+        align,
+        state,
+        card_vis,
+        island_vis,
+        renderer,
+    );
 }

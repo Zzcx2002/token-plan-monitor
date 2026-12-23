@@ -126,7 +126,13 @@ pub(super) fn render_island_frame(
         let lead = state.agents.first();
         let (kind, col, label) = if let Some(a) = lead {
             let (k, c) = phase_style(&a.phase, pal);
-            (k, c, format!("{} · {}", a.title, a.status_text))
+            let st = a.status_text.trim();
+            let text = if st.is_empty() || st == a.title.trim() || a.title.contains(st) {
+                a.title.clone()
+            } else {
+                format!("{} · {st}", a.title)
+            };
+            (k, c, text)
         } else {
             (
                 PhaseIconKind::Idle,

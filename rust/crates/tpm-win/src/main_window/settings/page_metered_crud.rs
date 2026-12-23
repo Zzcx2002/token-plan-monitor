@@ -38,7 +38,12 @@ pub fn render_metered_editor_card(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
-    let card_h = 204.0;
+    let err_extra = [EDIT_MET_LABEL, EDIT_MET_BASE_URL, EDIT_MET_KEY]
+        .iter()
+        .filter(|id| st.field_error(**id).is_some())
+        .count() as f32
+        * 18.0;
+    let card_h = 236.0 + err_extra;
     draw_card(
         pm,
         origin_x * scale,

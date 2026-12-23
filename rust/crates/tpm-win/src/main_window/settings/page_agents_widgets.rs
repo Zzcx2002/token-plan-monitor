@@ -74,7 +74,7 @@ pub(super) fn draw_agent_grid_2col(
         if let Some(pool) = icons {
             let _ = pool.draw_into(
                 pm,
-                entry.agent_id,
+                entry.brand_icon,
                 is_dark,
                 (cx + 18.0) * scale,
                 (y + 7.0) * scale,
@@ -223,4 +223,24 @@ pub(super) fn draw_hook_well_block(
         palette,
     );
     h
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn all_agent_catalog_entries_resolve_brand_icon() {
+        let pool = crate::render::brand_icons::BrandIconPool::global();
+        for entry in tpm_core::agent::catalog::AGENT_CATALOG {
+            assert!(
+                pool.get(entry.agent_id, false).is_some(),
+                "missing light brand icon for AGENT_CATALOG entry '{}'",
+                entry.agent_id
+            );
+            assert!(
+                pool.get(entry.agent_id, true).is_some(),
+                "missing dark brand icon for AGENT_CATALOG entry '{}'",
+                entry.agent_id
+            );
+        }
+    }
 }

@@ -533,8 +533,10 @@ pub(crate) fn materialize_agg(
     }
 
     let buckets = build_sparkline_buckets(&rollup.by_day, &rollup.by_day_model);
-    let local_now = now.with_timezone(&fixed_offset_from_sec(local_tz_offset_sec));
-    let today_ymd = (local_now.year(), local_now.month(), local_now.day());
+    // Billing day boundary (`today_ymd`) strictly follows CN billing TZ (UTC+8).
+    let _ = local_tz_offset_sec;
+    let cn_now = now.with_timezone(&fixed_offset_from_sec(8 * 3600));
+    let today_ymd = (cn_now.year(), cn_now.month(), cn_now.day());
     let models_by_range = build_windowed_token_models(&rollup.by_group_day, today_ymd);
     let metered_points = rollup
         .by_day

@@ -338,3 +338,69 @@ pub(super) fn render_metered_chart(
     }
     chart_h + 10.0
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_plan_x_ticks_and_crosshair(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    filtered_plan: &[&crate::state_m3::HistorySample],
+    snap_points: &[(f32, f32)],
+    hover_x_dp: Option<f32>,
+    plot_x: f32,
+    plot_y: f32,
+    plot_w: f32,
+    plot_h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    if !filtered_plan.is_empty() {
+        let n = filtered_plan.len();
+        let idxs: Vec<usize> = if n == 1 {
+            vec![0]
+        } else if n == 2 {
+            vec![0, 1]
+        } else {
+            vec![0, n / 2, n - 1]
+        };
+        for idx in idxs {
+            let s = filtered_plan[idx];
+            let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
+            let lx = if idx + 1 == n && n > 1 {
+                (sx - 34.0).max(plot_x)
+            } else if idx == 0 {
+                plot_x
+            } else {
+                (sx - 18.0).max(plot_x)
+            };
+            push_text(
+                texts,
+                &s.timestamp_label,
+                lx,
+                plot_y + plot_h + 6.0,
+                48.0,
+                14.0,
+                TextRole::Numeric,
+                9.5,
+                palette.muted,
+            );
+        }
+    }
+    if let Some(hx) = hover_x_dp {
+        if hx >= plot_x && hx <= plot_x + plot_w {
+            let snap_x = snap_points
+                .iter()
+                .min_by(|a, b| (a.0 - hx).abs().total_cmp(&(b.0 - hx).abs()))
+                .map(|p| p.0)
+                .unwrap_or(hx);
+            crate::render::icons::stroke_line(
+                pm,
+                &[
+                    (snap_x * scale, plot_y * scale),
+                    (snap_x * scale, (plot_y + plot_h) * scale),
+                ],
+                1.0,
+                hex_color(palette.muted, 255),
+            );
+        }
+    }
+}

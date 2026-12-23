@@ -28,14 +28,42 @@ pub(super) fn dim_palette(p: &SemanticPalette) -> [&'static str; 5] {
     ]
 }
 
-pub(super) fn model_palette(p: &SemanticPalette) -> [&'static str; 5] {
+pub(super) fn model_palette(p: &SemanticPalette) -> [&'static str; 8] {
     [
         p.metered_official,
         p.metered_cache,
         p.metered_reasoning,
         p.metered_estimate,
         p.metered_points,
+        p.accent_link,
+        p.status_waiting_dot,
+        p.status_error_dot,
     ]
+}
+
+/// Assign collision-free sequential color slots (`0..8`) across visible models.
+pub(super) fn build_model_color_map<'a>(
+    models: &[&'a TokenModelRow],
+) -> std::collections::HashMap<&'a str, usize> {
+    let mut map = std::collections::HashMap::with_capacity(models.len());
+    for (i, m) in models.iter().enumerate() {
+        map.insert(m.model_key.as_str(), i % 8);
+    }
+    map
+}
+
+/// Saturating subtraction of `session_baseline` snapshot from current `TokenDims`.
+pub(super) fn subtract_token_baseline(cur: TokenDims, base: Option<&TokenDims>) -> TokenDims {
+    let Some(b) = base else {
+        return cur;
+    };
+    TokenDims {
+        input: cur.input.saturating_sub(b.input),
+        cache_read: cur.cache_read.saturating_sub(b.cache_read),
+        cache_write: cur.cache_write.saturating_sub(b.cache_write),
+        pure_output: cur.pure_output.saturating_sub(b.pure_output),
+        reasoning: cur.reasoning.saturating_sub(b.reasoning),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -88,6 +116,7 @@ pub(super) fn render_model_share_card(
         hex_color(palette.trough, 255),
     );
     let shown: Vec<&TokenModelRow> = models.iter().copied().take(6).collect();
+    let color_map = build_model_color_map(&shown);
     let total_shown: u64 = shown.iter().map(|m| m.dims.total()).sum();
     let widths = compute_share_bar_widths(
         &shown.iter().map(|m| m.dims.total()).collect::<Vec<_>>(),
@@ -109,7 +138,11 @@ pub(super) fn render_model_share_card(
             .as_deref()
             .is_some_and(|f| f != m.model_key.as_str());
         let alpha = if is_dimmed { 96 } else { 255 };
-        let col = mod_cols[model_palette_slot(&m.model_key)];
+        let slot = color_map
+            .get(m.model_key.as_str())
+            .copied()
+            .unwrap_or_else(|| model_palette_slot(&m.model_key));
+        let col = mod_cols[slot];
         fill_rounded_rect(
             pm,
             sx * scale,
@@ -147,7 +180,11 @@ pub(super) fn render_model_share_card(
     for (i, m) in models.iter().take(6).enumerate() {
         let lx = bar_x + (i % lcols) as f32 * lcol_w;
         let ly = y + 44.0 + (i / lcols) as f32 * 14.0;
-        let col = mod_cols[model_palette_slot(&m.model_key)];
+        let slot = color_map
+            .get(m.model_key.as_str())
+            .copied()
+            .unwrap_or_else(|| model_palette_slot(&m.model_key));
+        let col = mod_cols[slot];
         fill_circle(
             pm,
             (lx + 4.0) * scale,
@@ -265,11 +302,45 @@ pub(super) fn render_sparkline_card(
         let plot_w = content_w - 12.0;
         let plot_h = 104.0 - 24.0;
         let n = m3.token_stats.buckets.len().max(1);
+        let active_models = ts.filtered_models_for_stats(&m3.token_stats);
+        let color_map = build_model_color_map(&active_models);
+        let has_filter = ts.source_id != "all" || ts.model_filter.is_some();
+        let active_keys: std::collections::HashSet<&str> =
+            active_models.iter().map(|m| m.model_key.as_str()).collect();
+        let total_raw: u64 = m3.token_stats.models.iter().map(|m| m.dims.total()).sum();
+        let total_base: u64 = if ts.session_baseline.is_empty() {
+            0
+        } else {
+            m3.token_stats
+                .models
+                .iter()
+                .map(|m| {
+                    subtract_token_baseline(m.dims, ts.session_baseline.get(&m.model_key)).total()
+                })
+                .sum()
+        };
+        let base_ratio = if !ts.session_baseline.is_empty() && total_raw > 0 {
+            (total_base as f32 / total_raw as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let bucket_scale = |b: &crate::state_m3::SparklineBucket| -> u64 {
+            let raw = if has_filter {
+                b.by_model
+                    .iter()
+                    .filter(|(mk, _)| active_keys.contains(mk.as_str()))
+                    .map(|(_, v)| *v)
+                    .sum::<u64>()
+            } else {
+                b.dims.total()
+            };
+            (raw as f32 * base_ratio).round() as u64
+        };
         let max_v = m3
             .token_stats
             .buckets
             .iter()
-            .map(|b| b.dims.total())
+            .map(bucket_scale)
             .max()
             .unwrap_or(1)
             .max(1) as f32;
@@ -283,6 +354,12 @@ pub(super) fn render_sparkline_card(
         for (i, b) in m3.token_stats.buckets.iter().enumerate() {
             let bx = plot_x + i as f32 * step;
             let mut cur_y = plot_y + plot_h;
+            let b_raw_tot = b.dims.total().max(1) as f32;
+            let filt_ratio = if has_filter {
+                bucket_scale(b) as f32 / b_raw_tot
+            } else {
+                base_ratio
+            };
             match ts.sparkline_mode {
                 SparklineMode::Dimension => {
                     let vals = [
@@ -293,7 +370,7 @@ pub(super) fn render_sparkline_card(
                         b.dims.reasoning,
                     ];
                     for (di, v) in vals.into_iter().enumerate() {
-                        let sh = (v as f32 / max_v) * plot_h;
+                        let sh = ((v as f32 * filt_ratio) / max_v) * plot_h;
                         if sh >= 0.5 {
                             cur_y -= sh;
                             fill_rounded_rect(
@@ -310,9 +387,16 @@ pub(super) fn render_sparkline_card(
                 }
                 SparklineMode::Model => {
                     for (mk, v) in &b.by_model {
-                        let sh = (*v as f32 / max_v) * plot_h;
+                        if has_filter && !active_keys.contains(mk.as_str()) {
+                            continue;
+                        }
+                        let sh = ((*v as f32 * base_ratio) / max_v) * plot_h;
                         if sh >= 0.5 {
                             cur_y -= sh;
+                            let slot = color_map
+                                .get(mk.as_str())
+                                .copied()
+                                .unwrap_or_else(|| model_palette_slot(mk));
                             fill_rounded_rect(
                                 pm,
                                 bx * scale,
@@ -320,7 +404,7 @@ pub(super) fn render_sparkline_card(
                                 bw * scale,
                                 sh * scale,
                                 1.5 * scale,
-                                hex_color(mod_cols[model_palette_slot(mk)], 255),
+                                hex_color(mod_cols[slot], 255),
                             );
                         }
                     }

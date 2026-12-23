@@ -56,7 +56,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                     tone: "normal".to_string(),
                     risk: "ok".to_string(),
                     threshold_percent: 15.0,
-                    reset_label: "2h14m 后重置".to_string(),
+                    reset_label: "2h14m".to_string(),
                 },
                 WindowQuotaView {
                     label: "本周窗口".to_string(),
@@ -64,7 +64,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                     tone: "warning".to_string(),
                     risk: "warn".to_string(),
                     threshold_percent: 10.0,
-                    reset_label: "3d06h 后重置".to_string(),
+                    reset_label: "3d06h".to_string(),
                 },
             ],
             last_error: None,
@@ -81,7 +81,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                 tone: "normal".to_string(),
                 risk: "ok".to_string(),
                 threshold_percent: 10.0,
-                reset_label: "12d 后重置".to_string(),
+                reset_label: "12d".to_string(),
             }],
             last_error: None,
             is_stale: false,
@@ -97,7 +97,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                 tone: "error".to_string(),
                 risk: "crit".to_string(),
                 threshold_percent: 10.0,
-                reset_label: "28m 后重置".to_string(),
+                reset_label: "28m".to_string(),
             }],
             last_error: None,
             is_stale: false,
@@ -525,7 +525,7 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         || {
             let mut cfg = synthetic_settings(0);
             cfg.acc_poll_interval = "3".to_string();
-            cfg.raise_validation_error(EDIT_ACC_INTERVAL, "轮询间隔需在 10–3600 秒之间");
+            cfg.raise_validation_error(EDIT_ACC_INTERVAL, "轮询间隔必须 >= 15 秒");
             cfg
         },
     );
@@ -566,6 +566,22 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         0.0,
         || synthetic_settings(4),
     );
+
+    push_main_scene(
+        &mut out,
+        "overview_agents",
+        true,
+        MainTab::Overview,
+        360.0,
+        SettingsState::default,
+    );
+    push_card_scene(&mut out, "ring_stale", true, 100, 384.0, 168.0, |st| {
+        st.card_style = CardStyle::Ring;
+        st.card_plan_mode = CardPlanMode::Single;
+        if let Some(acc) = st.accounts.first_mut() {
+            acc.is_stale = true;
+        }
+    });
 
     out
 }

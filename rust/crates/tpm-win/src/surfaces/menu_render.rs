@@ -140,6 +140,11 @@ pub(super) fn render_menu_frame(
     let accent_col = hex_rgba(pal.accent, 255);
     let track_off = hex_rgba(pal.seg_track, 255);
     let border_col = hex_rgba(pal.border, 255);
+    let radio_ring_col = if is_dark {
+        hex_rgba("#6B7385", 255)
+    } else {
+        border_col
+    };
 
     let mut text_items: Vec<TextRow> = Vec::new();
     let mut push_text = |text: String, x: f32, y: f32, mw: f32, rgb: (u8, u8, u8), bold: bool| {
@@ -164,12 +169,16 @@ pub(super) fn render_menu_frame(
         hex_rgba(pal.hud_slot, 255),
     );
     let tone = state.worst_quota_tone();
+    let active_tone = state.active_plan().map(|a| a.tone.as_str()).unwrap_or(tone);
+    let is_global_diff = active_tone != tone && tone == "error";
     let (pill_label, pill_hex) = match tone {
+        "error" if is_global_diff => ("全局危急", pal.error),
         "error" => ("危急", pal.error),
         "warning" => ("偏低", pal.warning),
         "ok" => ("正常", pal.success),
         _ => ("未配置", pal.muted),
     };
+    let pill_w = if is_global_diff { 60.0 * s } else { 44.0 * s };
     if let Some(acc) = state.active_plan() {
         renderer.icons.draw_into(
             &mut view,
@@ -180,10 +189,14 @@ pub(super) fn render_menu_frame(
             16.0 * s,
         );
         push_text(
-            acc.name.clone(),
+            crate::main_window::controls::fit_dp(
+                &acc.name,
+                ((card_w - pill_w - 42.0 * s) / s).max(40.0),
+                11.5,
+            ),
             pad + 28.0 * s,
             cy + 6.0 * s,
-            card_w - 84.0 * s,
+            (card_w - pill_w - 42.0 * s).max(40.0 * s),
             hex_rgb(pal.text),
             true,
         );
@@ -222,18 +235,18 @@ pub(super) fn render_menu_frame(
     }
     fill_rounded_rect(
         &mut view,
-        pad + card_w - 50.0 * s,
-        cy + 7.0 * s,
-        42.0 * s,
-        15.0 * s,
-        7.5 * s,
+        pad + card_w - pill_w - 8.0 * s,
+        cy + 6.0 * s,
+        pill_w,
+        17.0 * s,
+        8.5 * s,
         hex_rgba(pill_hex, 48),
     );
     push_text(
         pill_label.to_string(),
-        pad + card_w - 42.0 * s,
-        cy + 7.0 * s,
-        36.0 * s,
+        pad + card_w - pill_w - 2.0 * s,
+        cy + 6.5 * s,
+        pill_w - 10.0 * s,
         hex_rgb(pill_hex),
         true,
     );
@@ -348,7 +361,7 @@ pub(super) fn render_menu_frame(
                             s,
                             *sel,
                             accent_col,
-                            border_col,
+                            radio_ring_col,
                         );
                     }
                 }
@@ -385,8 +398,9 @@ pub(super) fn render_menu_frame(
     backing.present_layered(win, pos, 255)
 }
 
-pub(crate) fn compute_menu_pos(
-    anchor: (i32, i32),
+/// True 4-edge mirror flip positioning against an anchor `RECT (left, top, right, bottom)`.
+pub(crate) fn compute_menu_pos_rect(
+    rect: (i32, i32, i32, i32),
     size: (i32, i32),
     work_area: (i32, i32, i32, i32),
     align: super::menu::MenuAlign,
@@ -394,25 +408,76 @@ pub(crate) fn compute_menu_pos(
     let (w, h) = size;
     let (raw_x, raw_y) = match align {
         super::menu::MenuAlign::RightAbove => {
-            let above_y = anchor.1 - h - 6;
+            let above_y = rect.1 - h - 6;
             let y = if above_y < work_area.1 + 6 {
-                anchor.1 + 6
+                rect.3 + 6
             } else {
                 above_y
             };
-            (anchor.0 - w, y)
+            let right_x = rect.2 - w;
+            let x = if right_x < work_area.0 + 6 {
+                rect.0
+            } else {
+                right_x
+            };
+            (x, y)
         }
         super::menu::MenuAlign::LeftBelow => {
-            let below_y = anchor.1 + 6;
+            let below_y = rect.3 + 6;
             let y = if below_y + h > work_area.3 - 6 {
-                anchor.1 - h - 6
+                rect.1 - h - 6
             } else {
                 below_y
             };
-            (anchor.0, y)
+            let x = if rect.0 + w > work_area.2 - 6 {
+                rect.2 - w
+            } else {
+                rect.0
+            };
+            (x, y)
         }
     };
     super::clamp_to_work_area(raw_x, raw_y, w, h, work_area, 6)
+}
+
+pub(crate) fn compute_menu_pos(
+    anchor: (i32, i32),
+    size: (i32, i32),
+    work_area: (i32, i32, i32, i32),
+    align: super::menu::MenuAlign,
+) -> (i32, i32) {
+    compute_menu_pos_rect(
+        (anchor.0, anchor.1, anchor.0, anchor.1),
+        size,
+        work_area,
+        align,
+    )
+}
+
+pub(super) fn menu_total_height_dp(items: &[MenuEntry]) -> f64 {
+    let body: f64 = items
+        .iter()
+        .map(|e| match e {
+            MenuEntry::Item { .. } => ROW_H_DP,
+            MenuEntry::Separator => SEP_H_DP,
+        })
+        .sum();
+    SUMMARY_H_DP + 6.0 + body + MENU_PAD_DP * 2.0
+}
+
+pub(super) fn menu_hit_test_row(items: &[MenuEntry], scale: f64, y_px: i32) -> Option<usize> {
+    let mut cy = (MENU_PAD_DP + SUMMARY_H_DP + 6.0) * scale;
+    for (i, entry) in items.iter().enumerate() {
+        let h = match entry {
+            MenuEntry::Item { .. } => ROW_H_DP * scale,
+            MenuEntry::Separator => SEP_H_DP * scale,
+        };
+        if (y_px as f64) >= cy && (y_px as f64) < cy + h {
+            return matches!(entry, MenuEntry::Item { enabled: true, .. }).then_some(i);
+        }
+        cy += h;
+    }
+    None
 }
 
 #[cfg(test)]

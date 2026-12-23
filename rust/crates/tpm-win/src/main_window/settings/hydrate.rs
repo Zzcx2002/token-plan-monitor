@@ -29,6 +29,7 @@ impl SettingsState {
             {
                 self.prefs_retention_days = (days.clamp(7, 365)).to_string();
             }
+            self.prefs_refresh_minutes = cfg.settings.refresh_minutes.clamp(5, 1440).to_string();
         }
         if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("metered.json")) {
             let m = tpm_core::schema::metered::MeteredPreferences::from_json_tolerant(&v);

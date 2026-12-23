@@ -112,6 +112,8 @@ pub(crate) fn render_card_snapshot(
         s,
         false,
         false,
+        0,
+        false,
     );
     let mut row_hits = Vec::new();
     draw_card_body(

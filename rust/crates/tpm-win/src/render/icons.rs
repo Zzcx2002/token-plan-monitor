@@ -64,11 +64,11 @@ pub(crate) fn stroke_line(
     }
 }
 
-/// 1. Refresh icon (290° open arc + triangle head).
+/// 1. Refresh icon (290° open arc + filled triangle arrowhead).
 #[allow(dead_code)]
 pub fn draw_refresh_icon(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color: Color) {
     let r = size * 0.36;
-    if let Some(path) = arc_path(cx, cy, r, -40.0, 290.0) {
+    if let Some(path) = arc_path(cx, cy, r, -42.0, 286.0) {
         let mut paint = tiny_skia::Paint::default();
         paint.set_color(color);
         paint.anti_alias = true;
@@ -79,21 +79,37 @@ pub fn draw_refresh_icon(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32
         };
         pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
-    let tip_angle = -40.0_f32 * PI / 180.0;
+    let tip_angle = -42.0_f32 * PI / 180.0;
     let (sy, sx) = tip_angle.sin_cos();
     let ax = cx + r * sx;
     let ay = cy + r * sy;
-    let arm = size * 0.18;
-    stroke_line(
-        pixmap,
-        &[
-            (ax - arm * 0.2, ay - arm),
-            (ax, ay),
-            (ax + arm * 0.9, ay - arm * 0.2),
-        ],
-        (size * 0.12).max(1.2),
-        color,
+    // Tangent along clockwise arc end points toward (-sy, sx); outward radial is (sx, sy).
+    let (tx, ty) = (-sy, sx);
+    let head = size * 0.24;
+    let wing = size * 0.16;
+    let mut pb = PathBuilder::new();
+    pb.move_to(ax + tx * head * 0.55, ay + ty * head * 0.55);
+    pb.line_to(
+        ax - tx * head * 0.45 + sx * wing,
+        ay - ty * head * 0.45 + sy * wing,
     );
+    pb.line_to(
+        ax - tx * head * 0.45 - sx * wing,
+        ay - ty * head * 0.45 - sy * wing,
+    );
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        pixmap.fill_path(
+            &path,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
 }
 
 /// 2. Spinner frame (210° arc stepped in 24° increments).
@@ -148,16 +164,42 @@ pub fn draw_theme_icon(
             }
         }
         ThemeIconKind::Dark => {
-            if let Some(path) = arc_path(cx, cy, size * 0.34, 40.0, 250.0) {
+            // Solid crescent moon via filled outer/inner arc polygon (distinct from open-arc spinner).
+            let r_outer = size * 0.36;
+            let r_cut = size * 0.30;
+            let cut_cx = cx + size * 0.16;
+            let cut_cy = cy - size * 0.14;
+            let mut cp = PathBuilder::new();
+            let (a0, a1) = (32.0_f32 * PI / 180.0, 298.0_f32 * PI / 180.0);
+            let n = 22usize;
+            for i in 0..=n {
+                let a = a0 + (a1 - a0) * (i as f32 / n as f32);
+                let (sy, sx) = a.sin_cos();
+                let (px, py) = (cx + sx * r_outer, cy + sy * r_outer);
+                if i == 0 {
+                    cp.move_to(px, py);
+                } else {
+                    cp.line_to(px, py);
+                }
+            }
+            let (b0, b1) = (212.0_f32 * PI / 180.0, 82.0_f32 * PI / 180.0);
+            for i in 0..=n {
+                let a = b0 + (b1 - b0) * (i as f32 / n as f32);
+                let (sy, sx) = a.sin_cos();
+                cp.line_to(cut_cx + sx * r_cut, cut_cy + sy * r_cut);
+            }
+            cp.close();
+            if let Some(crescent) = cp.finish() {
                 let mut paint = tiny_skia::Paint::default();
                 paint.set_color(color);
                 paint.anti_alias = true;
-                let stroke = Stroke {
-                    width: (size * 0.13).max(1.4),
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
-                };
-                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                pixmap.fill_path(
+                    &crescent,
+                    &paint,
+                    tiny_skia::FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
         ThemeIconKind::System => {

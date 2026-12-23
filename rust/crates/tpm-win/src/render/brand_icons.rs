@@ -287,19 +287,22 @@ impl BrandIconPool {
 
     /// Resolve the theme-appropriate `Pixmap` for `brand_id`.
     pub fn get(&self, brand_id: &str, is_dark: bool) -> Option<&Pixmap> {
-        if is_dark && DARK_PAIR_IDS.contains(&brand_id) {
-            let dark_key = format!("{brand_id}_dark");
+        let key = match brand_id {
+            "mimo_code" => "xiaomi_mimo",
+            "qwen_code" => "qwen",
+            _ => brand_id,
+        };
+        if is_dark && DARK_PAIR_IDS.contains(&key) {
+            let dark_key = format!("{key}_dark");
             if let Some(idx) = self.keys.iter().position(|k| *k == dark_key) {
                 return self.pixmaps.get(idx);
             }
         }
-        let idx = self.keys.iter().position(|k| *k == brand_id)?;
+        let idx = self.keys.iter().position(|k| *k == key)?;
         self.pixmaps.get(idx)
     }
 
-    /// Draw a brand icon into `dst` at `(x, y)` with logical/physical square `size`.
-    /// Automatically draws the `openclaw` dark-mode rounded badge (`0.28 * size`,
-    /// `rgba(255,255,255,0.141)` fill, `0.180` 1px border, inner icon centered at `80%`).
+    /// Draw a brand icon into `dst` at `(x, y)` (auto-applies `openclaw` dark badge).
     pub fn draw_into(
         &self,
         dst: &mut PixmapMut<'_>,

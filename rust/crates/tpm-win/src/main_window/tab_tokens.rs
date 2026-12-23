@@ -98,13 +98,7 @@ impl TokensTabState {
     }
 
     fn sort_rows(&self, rows: &mut [&TokenModelRow]) {
-        match self.sort {
-            TokenSort::Total => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total())),
-            TokenSort::Input => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.input)),
-            TokenSort::Output => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total_output())),
-            TokenSort::CacheRead => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.cache_read)),
-            TokenSort::Recent => rows.sort_by_key(|a| std::cmp::Reverse(a.recent_epoch)),
-        }
+        crate::main_window::tokens_kpi::sort_token_rows(rows, self.sort);
     }
 
     pub fn export_csv(&self, state: &ViewState) -> String {
@@ -370,6 +364,10 @@ pub fn render_tokens_tab(
     }
 
     for m in filtered {
+        let m_dims = crate::main_window::tokens_charts::subtract_token_baseline(
+            m.dims,
+            ts.session_baseline.get(&m.model_key),
+        );
         let focused = ts.model_filter.as_deref() == Some(m.model_key.as_str());
         let card_h = 92.0_f32;
         draw_card(
@@ -441,7 +439,7 @@ pub fn render_tokens_tab(
             13.0,
             palette.text,
         );
-        let tot_str = format_tokens_compact(m.dims.total());
+        let tot_str = format_tokens_compact(m_dims.total());
         let tw = estimate_text_width_dp(&tot_str, 15.0);
         push_text(
             texts,
@@ -460,7 +458,7 @@ pub fn render_tokens_tab(
             y + 34.0,
             content_w - 24.0,
             6.0,
-            m.dims,
+            m_dims,
             scale,
             &dim_cols,
             palette,
@@ -477,24 +475,24 @@ pub fn render_tokens_tab(
         );
         let cw = (content_w - 24.0) / 4.0;
         let items = [
-            ("输入", format_tokens_compact(m.dims.input)),
+            ("输入", format_tokens_compact(m_dims.input)),
             (
                 "输出",
                 format!(
                     "{} ({})",
-                    format_tokens_compact(m.dims.total_output()),
-                    format_tokens_compact(m.dims.reasoning)
+                    format_tokens_compact(m_dims.total_output()),
+                    format_tokens_compact(m_dims.reasoning)
                 ),
             ),
             (
                 "缓存读",
                 format!(
                     "{} {:.0}%",
-                    format_tokens_compact(m.dims.cache_read),
-                    m.dims.cache_hit_rate()
+                    format_tokens_compact(m_dims.cache_read),
+                    m_dims.cache_hit_rate()
                 ),
             ),
-            ("缓存写", format_tokens_compact(m.dims.cache_write)),
+            ("缓存写", format_tokens_compact(m_dims.cache_write)),
         ];
         for (ci, (k, v)) in items.iter().enumerate() {
             let cx = origin_x + 12.0 + ci as f32 * cw;

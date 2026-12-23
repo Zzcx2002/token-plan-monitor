@@ -242,6 +242,9 @@ pub struct Gdi32 {
     pub get_text_extent_point32_w:
         unsafe extern "system" fn(Hdc, *const u16, i32, *mut Size) -> Bool,
     pub gdi_flush: unsafe extern "system" fn() -> Bool,
+    pub save_dc: unsafe extern "system" fn(Hdc) -> i32,
+    pub restore_dc: unsafe extern "system" fn(Hdc, i32) -> Bool,
+    pub intersect_clip_rect: unsafe extern "system" fn(Hdc, i32, i32, i32, i32) -> i32,
 }
 
 static GDI32: OnceLock<Option<Gdi32>> = OnceLock::new();
@@ -266,6 +269,9 @@ pub fn gdi32() -> Option<&'static Gdi32> {
                     text_out_w: load_sym(m, b"TextOutW\0")?,
                     get_text_extent_point32_w: load_sym(m, b"GetTextExtentPoint32W\0")?,
                     gdi_flush: load_sym(m, b"GdiFlush\0")?,
+                    save_dc: load_sym(m, b"SaveDC\0")?,
+                    restore_dc: load_sym(m, b"RestoreDC\0")?,
+                    intersect_clip_rect: load_sym(m, b"IntersectClipRect\0")?,
                 })
             }
         })

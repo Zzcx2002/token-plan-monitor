@@ -310,6 +310,47 @@ impl FluentMenuSurface {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn show_at_rect(
+        &mut self,
+        rect: (i32, i32, i32, i32),
+        work_area: (i32, i32, i32, i32),
+        state: &ViewState,
+        card_visible: bool,
+        island_visible: bool,
+        renderer: &SharedRenderer,
+        activate: bool,
+        align: MenuAlign,
+    ) -> Result<(), String> {
+        let anchor = (rect.2, rect.1);
+        self.last_anchor = anchor;
+        self.last_work_area = work_area;
+        self.last_align = align;
+        let dpi = crate::win32_sys::tray_sys::monitor_dpi_for_point(rect.0, rect.1);
+        self.scale = super::dpi_scale_from(dpi);
+        self.rebuild_entries(state, card_visible, island_visible);
+        self.width_dp = compute_menu_width_dp(&self.items, state);
+        self.dpi_w = dp_to_px(self.width_dp, self.scale);
+        self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
+        self.pos = super::menu_render::compute_menu_pos_rect(
+            rect,
+            (self.dpi_w, self.dpi_h),
+            work_area,
+            align,
+        );
+        self.selected_idx = self.selectable_indices().into_iter().next();
+        self.visible = true;
+        self.win
+            .set_position(self.pos.0, self.pos.1, self.dpi_w, self.dpi_h);
+        self.render(state, renderer)?;
+        self.win.show_no_activate();
+        if activate {
+            self.win.focus();
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "bench-harness"))]
+    #[allow(clippy::too_many_arguments)]
     pub fn show_at(
         &mut self,
         anchor: (i32, i32),
@@ -321,27 +362,16 @@ impl FluentMenuSurface {
         activate: bool,
         align: MenuAlign,
     ) -> Result<(), String> {
-        self.last_anchor = anchor;
-        self.last_work_area = work_area;
-        self.last_align = align;
-        let dpi = crate::win32_sys::tray_sys::monitor_dpi_for_point(anchor.0, anchor.1);
-        self.scale = super::dpi_scale_from(dpi);
-        self.rebuild_entries(state, card_visible, island_visible);
-        self.width_dp = compute_menu_width_dp(&self.items, state);
-        self.dpi_w = dp_to_px(self.width_dp, self.scale);
-        self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
-        self.pos = compute_menu_pos(anchor, (self.dpi_w, self.dpi_h), work_area, align);
-        self.selected_idx = self.selectable_indices().into_iter().next();
-        self.visible = true;
-        // Render backing buffer BEFORE showing window so first frame never flashes stale pixels.
-        self.win
-            .set_position(self.pos.0, self.pos.1, self.dpi_w, self.dpi_h);
-        self.render(state, renderer)?;
-        self.win.show_no_activate();
-        if activate {
-            self.win.focus();
-        }
-        Ok(())
+        self.show_at_rect(
+            (anchor.0, anchor.1, anchor.0, anchor.1),
+            work_area,
+            state,
+            card_visible,
+            island_visible,
+            renderer,
+            activate,
+            align,
+        )
     }
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
@@ -485,31 +515,11 @@ impl FluentMenuSurface {
     }
 
     fn total_height_dp(&self) -> f64 {
-        let body: f64 = self
-            .items
-            .iter()
-            .map(|e| match e {
-                MenuEntry::Item { .. } => ROW_H_DP,
-                MenuEntry::Separator => SEP_H_DP,
-            })
-            .sum();
-        SUMMARY_H_DP + 6.0 + body + MENU_PAD_DP * 2.0
+        super::menu_render::menu_total_height_dp(&self.items)
     }
 
     fn hit_test_row(&self, y_px: i32) -> Option<usize> {
-        let s = self.scale;
-        let mut cy = (MENU_PAD_DP + SUMMARY_H_DP + 6.0) * s;
-        for (i, entry) in self.items.iter().enumerate() {
-            let h = match entry {
-                MenuEntry::Item { .. } => ROW_H_DP * s,
-                MenuEntry::Separator => SEP_H_DP * s,
-            };
-            if (y_px as f64) >= cy && (y_px as f64) < cy + h {
-                return matches!(entry, MenuEntry::Item { enabled: true, .. }).then_some(i);
-            }
-            cy += h;
-        }
-        None
+        super::menu_render::menu_hit_test_row(&self.items, self.scale, y_px)
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
