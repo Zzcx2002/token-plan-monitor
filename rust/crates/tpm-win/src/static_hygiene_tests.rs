@@ -21,10 +21,16 @@ struct SymbolHit {
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+    let entries = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("Gate #3 failed to read dir {}: {e}", dir.display()));
+    let mut paths: Vec<PathBuf> = entries
+        .map(|e| {
+            e.unwrap_or_else(|err| {
+                panic!("Gate #3 failed to read entry in {}: {err}", dir.display())
+            })
+            .path()
+        })
+        .collect();
     paths.sort();
     for path in paths {
         if path.is_dir() {
@@ -145,6 +151,24 @@ fn scan_source(rel_path: &str, src: &str) -> Vec<SymbolHit> {
             while i < n {
                 let sc = chars[i];
                 if sc == '\\' {
+                    if let Some((decoded, next_i)) = parse_unicode_escape(&chars, i) {
+                        if cfg_test_depth.is_none() && TOFU_SYMBOLS.contains(&decoded) {
+                            let snip = lines
+                                .get(line.saturating_sub(1))
+                                .copied()
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            hits.push(SymbolHit {
+                                file: rel_path.to_string(),
+                                line,
+                                symbol: decoded,
+                                snippet: snip,
+                            });
+                        }
+                        i = next_i;
+                        continue;
+                    }
                     i += 1;
                     if i < n && chars[i] == '\n' {
                         line += 1;
@@ -269,12 +293,50 @@ fn parse_raw_string(chars: &[char], start: usize) -> Option<(usize, usize, usize
     None
 }
 
+fn parse_unicode_escape(chars: &[char], slash_idx: usize) -> Option<(char, usize)> {
+    if chars.get(slash_idx) != Some(&'\\')
+        || chars.get(slash_idx + 1) != Some(&'u')
+        || chars.get(slash_idx + 2) != Some(&'{')
+    {
+        return None;
+    }
+    let mut j = slash_idx + 3;
+    let mut hex = String::new();
+    while j < chars.len() {
+        let ch = chars[j];
+        if ch == '}' {
+            if hex.is_empty() {
+                return None;
+            }
+            let code = u32::from_str_radix(&hex, 16).ok()?;
+            return char::from_u32(code).map(|decoded| (decoded, j + 1));
+        }
+        if ch == '_' {
+            j += 1;
+            continue;
+        }
+        if ch.is_ascii_hexdigit() && hex.len() < 6 {
+            hex.push(ch);
+            j += 1;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
 fn parse_char_literal(chars: &[char], start: usize) -> Option<(char, usize)> {
     if start + 2 >= chars.len() {
         return None;
     }
     let next = chars[start + 1];
     if next == '\\' {
+        if let Some((decoded, next_i)) = parse_unicode_escape(chars, start + 1) {
+            if chars.get(next_i) == Some(&'\'') {
+                return Some((decoded, next_i + 1));
+            }
+            return None;
+        }
         let mut end = start + 2;
         while end < chars.len() && end <= start + 12 {
             if chars[end] == '\'' {
@@ -300,9 +362,8 @@ fn gate3_no_raw_tofu_symbols_in_production_sources() {
 
     let mut all_hits = Vec::new();
     for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
-            continue;
-        };
+        let content = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("Gate #3 failed to read {}: {e}", file.display()));
         let rel = file
             .strip_prefix(&src_root)
             .unwrap_or(&file)
@@ -339,6 +400,8 @@ const OK: &str = "clean text // not a comment";
 const BAD_STR: &str = "open ▾";
 const BAD_RAW: &str = r#"arrow →"#;
 const BAD_CH: char = '●';
+const BAD_ESC_STR: &str = "\u{25B8}";
+const BAD_ESC_CH: char = '\u{2713}';
 #[cfg(test)]
 mod tests {
     const ALLOWED: &str = "✓ test only";
@@ -346,5 +409,5 @@ mod tests {
 "##;
     let hits = scan_source("sample.rs", sample);
     let symbols: Vec<char> = hits.iter().map(|h| h.symbol).collect();
-    assert_eq!(symbols, vec!['▾', '→', '●']);
+    assert_eq!(symbols, vec!['▾', '→', '●', '▸', '✓']);
 }

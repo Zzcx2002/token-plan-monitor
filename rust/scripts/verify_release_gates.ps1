@@ -18,6 +18,7 @@ $Results = [ordered]@{
     exe_path = $ResolvedExe
     max_bytes = $MaxBytes
     bytes = 0
+    file_version = $null
     pe_subsystem = $null
     banned_dlls = @()
     hook_exit_code = $null
@@ -45,6 +46,12 @@ $FileBytes = (Get-Item -LiteralPath $ResolvedExe).Length
 $Results.bytes = $FileBytes
 if ($FileBytes -gt $MaxBytes) {
     Add-Failure "Binary size $FileBytes exceeds MaxBytes $MaxBytes"
+}
+
+$FileVersion = (Get-Item -LiteralPath $ResolvedExe).VersionInfo.FileVersion
+$Results.file_version = $FileVersion
+if ($FileVersion -ne "0.4.0.0") {
+    Add-Failure "Expected FileVersion '0.4.0.0', got '$FileVersion'"
 }
 
 # 2. PE Subsystem == 2 (WINDOWS_GUI).
@@ -170,19 +177,20 @@ $BestMs = [double]::MaxValue
 $LastProbe = $null
 for ($i = 0; $i -lt 5; $i++) {
     $P = Invoke-HookProbe $ResolvedExe
+    $PHex = ($P.Bytes | ForEach-Object { $_.ToString("X2") }) -join " "
     $LastProbe = $P
     if ($P.ElapsedMs -lt $BestMs) { $BestMs = $P.ElapsedMs }
+    if ($P.ExitCode -ne 0) {
+        Add-Failure "agent-hook probe #$($i + 1) exited with $($P.ExitCode)"
+    }
+    if ($PHex -ne "7B 7D 0A") {
+        Add-Failure "agent-hook probe #$($i + 1) stdout expected '7B 7D 0A', got '$PHex'"
+    }
 }
 $Hex = ($LastProbe.Bytes | ForEach-Object { $_.ToString("X2") }) -join " "
 $Results.hook_exit_code = $LastProbe.ExitCode
 $Results.hook_hex = $Hex
 $Results.hook_warm_ms = [Math]::Round($BestMs, 2)
-if ($LastProbe.ExitCode -ne 0) {
-    Add-Failure "agent-hook exited with $($LastProbe.ExitCode)"
-}
-if ($Hex -ne "7B 7D 0A") {
-    Add-Failure "agent-hook stdout expected '7B 7D 0A', got '$Hex'"
-}
 if ($BestMs -ge 15.0) {
     Add-Failure "agent-hook warm latency $([Math]::Round($BestMs, 2)) ms >= 15 ms"
 }
@@ -246,6 +254,7 @@ try {
                     $QPsi.Arguments = "--quit-running"
                     $QPsi.UseShellExecute = $false
                     $QPsi.CreateNoWindow = $true
+                    $QPsi.EnvironmentVariables["TOKEN_PLAN_MONITOR_DATA_DIR"] = $SmokeDir
                     $QP = [System.Diagnostics.Process]::Start($QPsi)
                     $QP.WaitForExit(3000) | Out-Null
                 } catch {}
