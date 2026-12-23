@@ -4,6 +4,7 @@
 //! Zero `unsafe`, zero GPU DLLs, zero GDI objects.
 
 pub mod brand_icons;
+mod brand_icons_scale;
 pub mod canvas;
 pub mod icons;
 pub mod menu_icons;

@@ -109,6 +109,59 @@ pub(super) fn handle_mouse_leave(
     }
 }
 
+impl MainWindowSurface {
+    pub fn on_mouse_down(
+        &mut self,
+        x_px: i32,
+        y_px: i32,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) {
+        let scale = self.win.dpi_scale().max(0.5) as f32;
+        let x = x_px as f32 / scale;
+        let y = y_px as f32 / scale;
+        let m = chrome_button_size(self.width_dp);
+        let bw = m.width_dp as f32;
+        let bh = m.height_dp as f32;
+        let w = self.width_dp as f32;
+        let lip = m.edge_lip_px as f32 / scale;
+        let mut changed = false;
+        if x >= w - bw && x <= w - lip && y >= lip && y <= bh {
+            self.close_state = ControlState::Pressed;
+            changed = true;
+        } else if x >= w - 2.0 * bw && x < w - bw && y >= 0.0 && y <= bh {
+            self.max_state = ControlState::Pressed;
+            changed = true;
+        } else if x >= w - 3.0 * bw && x < w - 2.0 * bw && y >= 0.0 && y <= bh {
+            self.min_state = ControlState::Pressed;
+            changed = true;
+        } else if x >= w - 3.0 * bw - m.theme_width_dp as f32 - 4.0
+            && x <= w - 3.0 * bw - 4.0
+            && y >= (bh - m.theme_height_dp as f32) * 0.5
+            && y <= (bh + m.theme_height_dp as f32) * 0.5
+        {
+            self.theme_state = ControlState::Pressed;
+            changed = true;
+        }
+        if changed && self.visible {
+            let _ = self.render(state, renderer);
+        }
+    }
+}
+
+pub(super) fn clear_pressed_chrome(mw: &mut MainWindowSurface) {
+    for st in [
+        &mut mw.min_state,
+        &mut mw.max_state,
+        &mut mw.close_state,
+        &mut mw.theme_state,
+    ] {
+        if *st == ControlState::Pressed {
+            *st = ControlState::Normal;
+        }
+    }
+}
+
 pub(super) fn is_titlebar_drag_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32) -> bool {
     if mw.win.is_maximized() {
         return false;
@@ -177,6 +230,7 @@ pub fn compute_tab_width_dp(
 }
 
 pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAction) {
+    clear_pressed_chrome(mw);
     if !matches!(
         hit,
         HitAction::TogglePlanDropdown | HitAction::SelectPlan(_)
@@ -213,6 +267,31 @@ pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAct
     ) {
         mw.history.account_dropdown_open = false;
     }
+}
+
+pub(super) fn draw_focused_edit_outline(
+    pm: &mut PixmapMut<'_>,
+    edits: &[crate::win32_sys::edit_host::EditFieldSpec],
+    focused_id: Option<u16>,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let Some(fid) = focused_id else {
+        return;
+    };
+    let Some(spec) = edits.iter().find(|s| s.id == fid && s.visible) else {
+        return;
+    };
+    crate::render::canvas::stroke_rounded_rect(
+        pm,
+        spec.x_px as f32 - 8.0 * scale,
+        spec.y_px as f32 - 5.0 * scale,
+        spec.w_px as f32 + 16.0 * scale,
+        spec.h_px as f32 + 10.0 * scale,
+        7.0 * scale,
+        1.5,
+        hex_color(palette.focus, 255),
+    );
 }
 
 /// Clip scrollable body buffers and, when on Settings, draw sticky subtabs above the clip.

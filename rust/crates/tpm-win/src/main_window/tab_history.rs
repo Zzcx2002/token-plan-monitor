@@ -478,11 +478,7 @@ pub fn render_history_tab(
                 4.0 * scale,
                 hex_color(palette.accent, 255),
             );
-            let lbl_y = if (ly - thresh_y).abs() < 16.0 {
-                (ly - 22.0).max(plot_y)
-            } else {
-                (ly - 16.0).max(plot_y)
-            };
+            let lbl_y = (ly - 20.0).max(plot_y);
             push_text(
                 texts,
                 format!("{:.0}%", last.remaining_pct),

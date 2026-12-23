@@ -268,26 +268,12 @@ pub(crate) fn drain_settings_async(
         main_win.settings.apply_probe_results(gen, map);
         dirty = true;
     }
-    if let Some(res) = mailbox.take_models() {
-        match res {
-            Ok(ids) if !ids.is_empty() => {
-                if main_win.settings.hookup_model.trim().is_empty() {
-                    main_win.settings.hookup_model = ids[0].clone();
-                }
-                let n = ids.len();
-                main_win.settings.hookup_fetched_models = ids;
-                main_win.settings.hookup_feedback =
-                    Some((format!("已获取 {n} 个可用模型。"), false));
-            }
-            Ok(_) => {
-                main_win.settings.hookup_feedback =
-                    Some(("接口未返回模型列表。".to_string(), false));
-            }
-            Err(e) => {
-                main_win.settings.hookup_feedback = Some((e, true));
-            }
-        }
-        dirty = true;
+    if let Some((gen, res)) = mailbox.take_models() {
+        dirty |= crate::main_window::settings::async_ops::apply_models_results(
+            &mut main_win.settings,
+            gen,
+            res,
+        );
     }
     if dirty && main_win.is_visible() {
         let _ = main_win.render(state, renderer);
@@ -355,8 +341,13 @@ pub(crate) fn handle_main_window_action(
             collector.trigger_refresh();
             false
         }
-        MainWindowAction::FetchModelsAsync { base_url, api_key } => {
+        MainWindowAction::FetchModelsAsync {
+            gen,
+            base_url,
+            api_key,
+        } => {
             spawn_fetch_models_async(
+                gen,
                 base_url,
                 api_key,
                 wake_hwnd_key,
@@ -480,15 +471,25 @@ pub(crate) fn handle_card_click(
             let mut n = (**state).clone();
             n.card_tab_mode = CardTabMode::Plans;
             *state = Arc::new(n);
+            persistence.appearance.extra.insert(
+                "card_tab_mode".to_string(),
+                serde_json::Value::String("plans".to_string()),
+            );
+            persistence.mark_dirty(now);
             let _ = card.render(state, renderer);
-            false
+            true
         }
         CardHitAction::ModeMetered => {
             let mut n = (**state).clone();
             n.card_tab_mode = CardTabMode::Metered;
             *state = Arc::new(n);
+            persistence.appearance.extra.insert(
+                "card_tab_mode".to_string(),
+                serde_json::Value::String("metered".to_string()),
+            );
+            persistence.mark_dirty(now);
             let _ = card.render(state, renderer);
-            false
+            true
         }
         CardHitAction::ToggleStyle => {
             toggle_card_style(state, card, persistence, renderer, now);

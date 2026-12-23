@@ -12,6 +12,7 @@ use super::{
     clear_active_rect, dp_to_px, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer,
     SurfaceBacking, TextRow,
 };
+use crate::main_window::controls::format_tokens_compact;
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{
     draw_branch_rail, draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars,
@@ -67,6 +68,8 @@ pub(super) fn render_island_frame(
     snapped: bool,
     pulse_phase: f32,
     pulse_running: bool,
+    delta_tokens: u64,
+    delta_alpha: f32,
     work_h_dp: f64,
     tick_delta_secs: u64,
     collapsed: &BTreeSet<String>,
@@ -169,6 +172,17 @@ pub(super) fn render_island_frame(
             );
         }
         if let Some(a) = lead {
+            if a.brand_id == "opencode" {
+                fill_rounded_rect(
+                    &mut view,
+                    28.5 * s,
+                    (h as f32 - 19.0 * s) * 0.5,
+                    19.0 * s,
+                    19.0 * s,
+                    4.0 * s,
+                    hex_rgba(pal.well_inset, 220),
+                );
+            }
             renderer.icons.draw_into(
                 &mut view,
                 &a.brand_id,
@@ -178,15 +192,32 @@ pub(super) fn render_island_frame(
                 16.0 * s,
             );
         }
+        let delta_reserve = if delta_tokens > 0 { 52.0_f32 } else { 0.0_f32 };
         text_items.push((
             label,
             52.0,
             8.0,
-            w_dp as f32 - 64.0,
+            (w_dp as f32 - 64.0 - delta_reserve).max(40.0),
             TextRole::Body,
             11.5,
             text_rgb,
         ));
+        if delta_tokens > 0 {
+            let dtxt = format!("+{}", format_tokens_compact(delta_tokens));
+            let dw = (dtxt.chars().count() as f32 * 6.5).clamp(28.0, 48.0);
+            let dx = w_dp as f32 - 10.0 - dw;
+            let bg_a = (delta_alpha.clamp(0.15, 1.0) * 60.0).round() as u8;
+            fill_rounded_rect(
+                &mut view,
+                (dx - 3.0) * s,
+                9.0 * s,
+                (dw + 6.0) * s,
+                16.0 * s,
+                4.0 * s,
+                hex_rgba(pal.accent, bg_a),
+            );
+            text_items.push((dtxt, dx, 10.0, dw, TextRole::NumericBold, 10.0, accent_rgb));
+        }
     } else {
         let max_rows = island_max_rows(work_h_dp);
         let mut cy_dp: f32 = 10.0;
@@ -305,6 +336,17 @@ pub(super) fn render_island_frame(
                     row_bg,
                 );
             }
+            if row.brand_id == "opencode" {
+                fill_rounded_rect(
+                    &mut view,
+                    (x_off_dp + 16.5) * s,
+                    (cy_dp + (row_h_dp - 17.0) * 0.5) * s,
+                    17.0 * s,
+                    17.0 * s,
+                    4.0 * s,
+                    hex_rgba(pal.well_inset, 220),
+                );
+            }
             renderer.icons.draw_into(
                 &mut view,
                 &row.brand_id,
@@ -314,9 +356,18 @@ pub(super) fn render_island_frame(
                 14.0 * s,
             );
             let elapsed_txt = format_elapsed(row, tick_delta_secs);
-            let elapsed_w = (elapsed_txt.chars().count() as f32 * 6.5).clamp(28.0, 52.0);
+            let elapsed_slot_w = 46.0_f32;
+            let elapsed_tw =
+                crate::main_window::controls::estimate_text_width_dp(&elapsed_txt, 10.0)
+                    .min(elapsed_slot_w);
+            let elapsed_x = w_dp as f32 - 10.0 - elapsed_tw;
+            let has_chev = !row.is_subagent && row.subagent_count > 0;
+            let chev_reserve = if has_chev { 18.0 } else { 0.0 };
+            let orca_reserve = if row.is_orca { 32.0 } else { 0.0 };
             let title_x = x_off_dp + 36.0;
-            let title_max_w = (w_dp as f32 - title_x - elapsed_w - 16.0).max(40.0);
+            let title_max_w =
+                (w_dp as f32 - title_x - elapsed_slot_w - chev_reserve - orca_reserve - 16.0)
+                    .max(40.0);
             let mut label = if row.is_subagent {
                 if row.subagent_kind.is_empty() {
                     row.title.clone()
@@ -326,16 +377,37 @@ pub(super) fn render_island_frame(
             } else {
                 row.title.clone()
             };
-            if !row.is_subagent && row.subagent_count > 0 {
+            if has_chev {
                 label.push_str(&format!(" · {} 子", row.subagent_count));
                 crate::render::icons::draw_chevron(
                     &mut view,
-                    (w_dp as f32 - 14.0 - elapsed_w) * s,
+                    (w_dp as f32 - 18.0 - elapsed_slot_w) * s,
                     (cy_dp + row_h_dp * 0.5) * s,
                     8.0 * s,
                     !collapsed.contains(&row.title),
                     hex_rgba(pal.muted, 255),
                 );
+            }
+            if row.is_orca {
+                let ox = w_dp as f32 - 12.0 - elapsed_slot_w - chev_reserve - 28.0;
+                fill_rounded_rect(
+                    &mut view,
+                    ox * s,
+                    (cy_dp + (row_h_dp - 13.0) * 0.5) * s,
+                    26.0 * s,
+                    13.0 * s,
+                    3.0 * s,
+                    hex_rgba(pal.subagent_surface, 220),
+                );
+                text_items.push((
+                    "Orca".to_string(),
+                    ox + 3.0,
+                    cy_dp + (row_h_dp - 11.0) * 0.5,
+                    22.0,
+                    TextRole::BodyBold,
+                    8.5,
+                    hex_rgb(pal.subagent),
+                ));
             }
             text_items.push((
                 label,
@@ -352,9 +424,9 @@ pub(super) fn render_island_frame(
             ));
             text_items.push((
                 elapsed_txt,
-                w_dp as f32 - 10.0 - elapsed_w,
+                elapsed_x,
                 cy_dp + 5.0,
-                elapsed_w,
+                elapsed_tw + 2.0,
                 TextRole::Numeric,
                 10.0,
                 muted_rgb,
@@ -363,8 +435,9 @@ pub(super) fn render_island_frame(
         }
 
         // Top-3 models & live tok/s summary strip when metered data exists.
+        let mut drew_top3 = false;
         if let Some(m3) = state.m3.as_ref() {
-            if !m3.metered_models.is_empty() || state.metered.live_tok_s > 0.0 {
+            if !m3.metered_models.is_empty() || state.metered.live_tok_s > 0.0 || delta_tokens > 0 {
                 let names: Vec<String> = m3
                     .metered_models
                     .iter()
@@ -376,21 +449,34 @@ pub(super) fn render_island_frame(
                 } else {
                     String::new()
                 };
+                let d_tail = if delta_tokens > 0 {
+                    format!(" +{}", format_tokens_compact(delta_tokens))
+                } else {
+                    String::new()
+                };
                 text_items.push((
-                    format!("{rate}{}", names.join(" / ")),
+                    format!("{rate}{}{d_tail}", names.join(" / ")),
                     12.0,
                     cy_dp + 1.0,
                     w_dp as f32 - 24.0,
                     TextRole::Numeric,
                     9.5,
-                    muted_rgb,
+                    if delta_tokens > 0 {
+                        accent_rgb
+                    } else {
+                        muted_rgb
+                    },
                 ));
                 cy_dp += 15.0;
+                drew_top3 = true;
             }
         }
 
         let extra_overflow = state.agent_overflow + visible_rows.len().saturating_sub(max_rows);
         if extra_overflow > 0 {
+            if drew_top3 {
+                cy_dp += 3.0;
+            }
             *footer_hit = Some((cy_dp as f64, (cy_dp + 20.0) as f64));
             let ftxt = format!("另有 {extra_overflow} 个会话 · 查看全部");
             text_items.push((

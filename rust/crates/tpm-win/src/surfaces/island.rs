@@ -26,6 +26,7 @@ pub const ISLAND_COLLAPSE_TIMER_ID: usize = 0x503;
 pub const ISLAND_EXPAND_DELAY_MS: u32 = 180;
 pub const ISLAND_COLLAPSE_DELAY_MS: u32 = 260;
 pub const ISLAND_OUTER_RADIUS_DP: f64 = 8.0;
+pub const ISLAND_DELTA_PULSE_MS: u64 = 2400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IslandHitAction {
@@ -47,6 +48,10 @@ pub struct IslandSurface {
     pos: (i32, i32),
     scale: f64,
     pulse: SharedPulseClock,
+    reduce_motion: bool,
+    last_total_tokens: Option<u64>,
+    delta_tokens: u64,
+    delta_pulse_until_ms: Option<u64>,
     timer_armed: bool,
     expand_timer_armed: bool,
     collapse_timer_armed: bool,
@@ -91,6 +96,10 @@ impl IslandSurface {
             pos: (x, y),
             scale,
             pulse,
+            reduce_motion,
+            last_total_tokens: None,
+            delta_tokens: 0,
+            delta_pulse_until_ms: None,
             timer_armed: false,
             expand_timer_armed: false,
             collapse_timer_armed: false,
@@ -119,7 +128,11 @@ impl IslandSurface {
     }
 
     pub fn set_reduce_motion(&mut self, reduce: bool, state: &ViewState) {
+        self.reduce_motion = reduce;
         self.pulse.set_reduce_motion(reduce);
+        if reduce {
+            self.delta_pulse_until_ms = None;
+        }
         self.sync_pulse_timer(state);
     }
 
@@ -147,9 +160,48 @@ impl IslandSurface {
         self.expanded
     }
 
+    pub const fn is_pinned_pub(&self) -> bool {
+        self.pinned
+    }
+
     #[cfg(test)]
     pub const fn is_pinned(&self) -> bool {
         self.pinned
+    }
+
+    #[cfg(test)]
+    pub const fn delta_tokens(&self) -> u64 {
+        self.delta_tokens
+    }
+
+    #[cfg(test)]
+    pub const fn delta_pulse_active(&self) -> bool {
+        self.delta_pulse_until_ms.is_some()
+    }
+
+    /// Observe live total tokens for the `2.4s` `+Δ` pulse (instant update if reduced motion).
+    /// Returns `true` when `delta_tokens` changed (so caller renders even under `reduce_motion`).
+    pub fn note_tokens(&mut self, total: u64, now_ms: u64, state: &ViewState) -> bool {
+        let mut changed = false;
+        if let Some(prev) = self.last_total_tokens {
+            if total > prev {
+                self.delta_tokens = total - prev;
+                changed = true;
+                if self.reduce_motion {
+                    self.delta_pulse_until_ms = None;
+                } else {
+                    self.delta_pulse_until_ms = Some(now_ms.saturating_add(ISLAND_DELTA_PULSE_MS));
+                }
+            }
+        }
+        self.last_total_tokens = Some(total);
+        self.sync_pulse_timer(state);
+        changed
+    }
+
+    pub fn restore_ui_state(&mut self, pinned: bool, expanded: bool) {
+        self.pinned = pinned;
+        self.expanded = pinned || expanded;
     }
 
     #[cfg(test)]
@@ -305,7 +357,8 @@ impl IslandSurface {
     }
 
     pub fn sync_pulse_timer(&mut self, state: &ViewState) {
-        let needs_pulse = self.visible && state.has_pulsing_agent();
+        let needs_pulse =
+            self.visible && (state.has_pulsing_agent() || self.delta_pulse_until_ms.is_some());
         if needs_pulse && !self.pulse.is_running() {
             self.pulse.subscribe();
         } else if !needs_pulse {
@@ -335,11 +388,22 @@ impl IslandSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
+        let mut delta_expired = false;
+        if let Some(until) = self.delta_pulse_until_ms {
+            if now_ms >= until {
+                self.delta_pulse_until_ms = None;
+                self.delta_tokens = 0;
+                delta_expired = true;
+            }
+        }
         self.sync_pulse_timer(state);
         if !self.timer_armed {
+            if delta_expired && self.visible {
+                self.render(state, renderer)?;
+            }
             return Ok(());
         }
-        if self.pulse.advance_to(now_ms).is_some() {
+        if self.pulse.advance_to(now_ms).is_some() || delta_expired {
             self.render(state, renderer)?;
         }
         Ok(())
@@ -412,10 +476,11 @@ impl IslandSurface {
         let visible_rows = visible_rows_with_groups(&state.agents, &self.collapsed_groups);
         let max_rows = island_max_rows(work_h_dp);
         let shown = visible_rows.len().min(max_rows);
-        let models_h = if state
-            .m3
-            .as_ref()
-            .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
+        let models_h = if self.delta_tokens > 0
+            || state
+                .m3
+                .as_ref()
+                .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
         {
             16.0
         } else {
@@ -440,6 +505,11 @@ impl IslandSurface {
         let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
         let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
         let tick_delta_secs = self.shown_at.elapsed().as_secs();
+        let delta_alpha = if self.delta_pulse_until_ms.is_some() {
+            0.35 + 0.65 * (self.pulse.phase() * std::f32::consts::TAU).sin().abs()
+        } else {
+            1.0
+        };
         render_island_frame(
             &self.win,
             &mut self.backing,
@@ -450,6 +520,8 @@ impl IslandSurface {
             self.snapped,
             self.pulse.phase(),
             self.pulse.is_running(),
+            self.delta_tokens,
+            delta_alpha,
             work_h_dp,
             tick_delta_secs,
             &self.collapsed_groups,

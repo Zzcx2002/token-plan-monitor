@@ -25,6 +25,7 @@ use crate::surfaces::hover_preview::{
 use crate::surfaces::island::{
     ISLAND_COLLAPSE_TIMER_ID, ISLAND_EXPAND_TIMER_ID, ISLAND_PULSE_TIMER_ID,
 };
+use crate::surfaces::island_menu::{handle_island_menu_event, IslandMenuSurface};
 use crate::surfaces::menu::{FluentMenuSurface, MenuAlign};
 use crate::surfaces::tray::{format_tray_tooltip, TraySurface};
 use crate::surfaces::SharedRenderer;
@@ -76,8 +77,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
 
     let (mut card, mut main_win, mut island) =
         crate::app_drag::init_resident_surfaces(data_dir, &persistence, &state, reduce_motion)?;
-    let (mut menu, mut hover, mut tray) = (
+    let (mut menu, mut island_menu, mut hover, mut tray) = (
         FluentMenuSurface::new(state.effective_is_dark())?,
+        IslandMenuSurface::new(),
         HoverPreviewSurface::new(state.effective_is_dark())?,
         TraySurface::new(card.window(), TRAY_UID),
     );
@@ -131,6 +133,18 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         let now_ms = now.saturating_duration_since(start).as_millis() as u64;
 
         for (hwnd_key, ev) in events.drain(..) {
+            if handle_island_menu_event(
+                &mut island_menu,
+                hwnd_key,
+                &ev,
+                &mut island,
+                &mut state,
+                &mut main_win,
+                &data_dir_buf,
+                &renderer,
+            ) {
+                continue;
+            }
             match ev {
                 WindowEvent::Wake => {
                     crate::app_drag::handle_wake_event(
@@ -143,6 +157,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         &mut tray,
                         &collector.alerts,
                         &settings_mailbox,
+                        now_ms,
                         &renderer,
                     );
                 }
@@ -378,15 +393,17 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             island.window().hwnd(),
                             island.pos(),
                         ));
-                    } else if hwnd_key == main_win.hwnd_key()
-                        && main_win.is_titlebar_drag_zone(x, y)
-                    {
-                        let (l, t, _, _) = main_win.rect();
-                        drag = Some(begin_drag(
-                            DragTarget::Main,
-                            main_win.window().hwnd(),
-                            (l, t),
-                        ));
+                    } else if hwnd_key == main_win.hwnd_key() {
+                        if main_win.is_titlebar_drag_zone(x, y) {
+                            let (l, t, _, _) = main_win.rect();
+                            drag = Some(begin_drag(
+                                DragTarget::Main,
+                                main_win.window().hwnd(),
+                                (l, t),
+                            ));
+                        } else {
+                            main_win.on_mouse_down(x, y, &state, &renderer);
+                        }
                     }
                 }
                 WindowEvent::MouseMove { x, y } => {
@@ -524,9 +541,10 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         }
                     }
                 }
-                WindowEvent::RButtonUp { .. }
-                    if hwnd_key == card.hwnd_key() || hwnd_key == island.hwnd_key() =>
-                {
+                WindowEvent::RButtonUp { .. } if hwnd_key == island.hwnd_key() => {
+                    let _ = island_menu.show_at(cursor_pos(), &island, &state, &renderer);
+                }
+                WindowEvent::RButtonUp { .. } if hwnd_key == card.hwnd_key() => {
                     crate::app_dispatch::show_context_menu_at(
                         &mut menu,
                         cursor_pos(),

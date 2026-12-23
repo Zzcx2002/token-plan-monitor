@@ -19,6 +19,7 @@ pub mod tab_overview;
 pub mod tab_tokens;
 mod tokens_charts;
 mod tokens_kpi;
+mod tokens_legends;
 pub mod widgets;
 
 use std::path::PathBuf;
@@ -368,7 +369,6 @@ impl MainWindowSurface {
             .map(|r| r.action.clone())
             .unwrap_or(HitAction::None);
         body_clip::dismiss_outside_dropdowns(self, &hit);
-
         let action = apply_hit_action(self, hit, y, state, renderer);
         if self.visible && !matches!(action, MainWindowAction::Hide) {
             let _ = self.render(state, renderer);
@@ -480,6 +480,15 @@ impl MainWindowSurface {
                 palette,
             ),
         };
+        if self.active_tab == MainTab::Settings {
+            body_clip::draw_focused_edit_outline(
+                &mut pmut,
+                &self.edits_buf,
+                self.edit_host.focused_field_id(),
+                scale,
+                palette,
+            );
+        }
         body_clip::finalize_body_clip(
             &mut pmut,
             &mut self.texts,

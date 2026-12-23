@@ -345,12 +345,13 @@ pub(super) fn render_history_table(
         HistoryMode::Metered => {
             let mut list = filter_metered_points(history, ht.range);
             sort_metered_rows(&mut list, ht.sort_col, ht.sort_asc);
+            let cross_ccy = ht.currency_usd && history.currency_symbol != "$";
             list.into_iter()
                 .map(|p| {
                     vec![
                         p.bucket.clone(),
                         if p.is_official { "官方" } else { "估算" }.to_string(),
-                        format!("{sym}{}", p.cost_dec.round_dp(2)),
+                        crate::surfaces::format_cost(sym, p.cost_dec, !p.is_official || cross_ccy),
                         format_tokens_compact(p.dims.total()),
                         format!("{:.1}%", p.cache_rate_pct),
                     ]

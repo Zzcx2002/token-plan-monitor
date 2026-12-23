@@ -456,7 +456,7 @@ pub fn draw_snap_indicator(pixmap: &mut PixmapMut<'_>, cx: f32, y: f32, scale: f
     fill_rounded_rect(pixmap, cx - w * 0.5, y, w, h, h * 0.5, color);
 }
 
-/// 10. Island subagent L/T branch rail (`21dp` wide, `rail_x = 8dp`, `stroke = 1.5dp`).
+/// 10. Island subagent L/T branch rail (`21dp` wide, `rail_x = 8dp`, rounded arc `r = 4dp`, `stroke = 1.5dp`).
 pub fn draw_branch_rail(
     pixmap: &mut PixmapMut<'_>,
     x: f32,
@@ -468,15 +468,33 @@ pub fn draw_branch_rail(
 ) {
     let rail_x = x + 8.0 * scale;
     let mid_y = y + row_h * 0.5;
-    let end_y = if is_last { mid_y } else { y + row_h };
+    let end_x = x + 18.0 * scale;
+    let r = (4.0 * scale)
+        .min((row_h * 0.5).max(0.5))
+        .min((end_x - rail_x).max(0.5));
     let sw = 1.5 * scale;
-    stroke_line(pixmap, &[(rail_x, y), (rail_x, end_y)], sw, color);
-    stroke_line(
-        pixmap,
-        &[(rail_x, mid_y), (x + 18.0 * scale, mid_y)],
-        sw,
-        color,
-    );
+    let mut pb = PathBuilder::new();
+    pb.move_to(rail_x, y);
+    pb.line_to(rail_x, (mid_y - r).max(y));
+    pb.quad_to(rail_x, mid_y, rail_x + r, mid_y);
+    pb.line_to(end_x, mid_y);
+    if !is_last {
+        pb.move_to(rail_x, (mid_y - r).max(y));
+        pb.line_to(rail_x, y + row_h);
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint {
+            anti_alias: true,
+            ..tiny_skia::Paint::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: sw,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
 }
 
 /// 11. Anti-aliased solid dot.

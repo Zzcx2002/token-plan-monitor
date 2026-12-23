@@ -1,6 +1,42 @@
 //! Helper utilities extracted from `edit_host.rs` to keep it under 600 LOC.
 
+use super::dynload::{gdi32, Hfont};
 use super::dynload_ui::user32_ui;
+use super::to_wide_nul;
+
+const FW_NORMAL: i32 = 400;
+const DEFAULT_CHARSET: u32 = 1;
+const OUT_DEFAULT_PRECIS: u32 = 0;
+const CLIP_DEFAULT_PRECIS: u32 = 0;
+const CLEARTYPE_QUALITY: u32 = 5;
+const DEFAULT_PITCH: u32 = 0;
+
+/// Create an owned UI `HFONT` for native borderless `EDIT` child controls.
+pub(super) fn create_edit_font(px: i32) -> Hfont {
+    let Some(gdi) = gdi32() else {
+        return std::ptr::null_mut();
+    };
+    let face = to_wide_nul("Microsoft YaHei UI");
+    // SAFETY: Standard Win32 `CreateFontW` call producing an owned `HFONT`.
+    unsafe {
+        (gdi.create_font_w)(
+            -px,
+            0,
+            0,
+            0,
+            FW_NORMAL,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            DEFAULT_PITCH,
+            face.as_ptr(),
+        )
+    }
+}
 
 /// Check if either Shift key is currently held down (for `Shift+Tab` reverse focus loop).
 pub fn is_shift_down() -> bool {

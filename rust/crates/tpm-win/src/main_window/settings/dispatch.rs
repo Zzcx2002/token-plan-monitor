@@ -28,6 +28,7 @@ pub enum SettingsEffect {
     },
     ExportConfig,
     FetchModelsAsync {
+        gen: u64,
         base_url: String,
         api_key: String,
     },
@@ -148,6 +149,8 @@ pub fn dispatch_settings_hit(
             st.met_edit_base_url.clear();
             st.met_edit_key.clear();
             st.met_edit_currency = "CNY".to_string();
+            st.met_allow_unauth_passthrough = false;
+            st.met_balance_alert_threshold.clear();
             SettingsEffect::None
         }
         HitAction::SettingsSelectMeteredAccount(i) => {
@@ -163,6 +166,9 @@ pub fn dispatch_settings_hit(
                 st.met_edit_key.clear();
                 st.met_edit_currency =
                     if acc.currency == "USD" { "USD" } else { "CNY" }.to_string();
+                st.met_allow_unauth_passthrough = acc.allow_unauthenticated_passthrough;
+                st.met_balance_alert_threshold =
+                    acc.balance_alert_threshold.clone().unwrap_or_default();
             }
             SettingsEffect::None
         }
@@ -213,6 +219,26 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsToggleMeteredAlert => {
             st.met_alert_enabled = !st.met_alert_enabled;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredOrca => {
+            st.met_orca_enabled = !st.met_orca_enabled;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredFxEnabled => {
+            st.met_fx_enabled = !st.met_fx_enabled;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredIncludeUsage => {
+            st.met_include_usage = !st.met_include_usage;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredRespectEnvProxy => {
+            st.met_proxy_respect_env_proxy = !st.met_proxy_respect_env_proxy;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleMeteredUnauthPassthrough => {
+            st.met_allow_unauth_passthrough = !st.met_allow_unauth_passthrough;
             SettingsEffect::None
         }
         HitAction::SettingsSaveMetered => {
@@ -344,6 +370,7 @@ pub fn dispatch_settings_hit(
         HitAction::SettingsSelectHookupProvider(p) => {
             st.hookup_provider = p.clone();
             st.hookup_reuse_mimo_key = false;
+            st.hookup_region_override.clear();
             st.hookup_base_url =
                 crate::main_window::settings::default_endpoint_for_provider(p).to_string();
             SettingsEffect::None
@@ -405,7 +432,9 @@ pub fn dispatch_settings_hit(
                 }
             };
             if confirm_fetch_models_action(st, owner) {
+                st.hookup_models_gen = st.hookup_models_gen.saturating_add(1);
                 SettingsEffect::FetchModelsAsync {
+                    gen: st.hookup_models_gen,
                     base_url: st.hookup_base_url.clone(),
                     api_key,
                 }
@@ -437,6 +466,16 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectHookupEffort(e) => {
             st.hookup_reasoning_effort = e.clone();
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectHookupRegion(r) => {
+            st.hookup_region_override = r.clone();
+            st.hookup_base_url =
+                crate::main_window::settings::page_hookup_adv::effective_hookup_base_url(
+                    &st.hookup_provider,
+                    r,
+                    &st.hookup_base_url,
+                );
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupModel(m) => {

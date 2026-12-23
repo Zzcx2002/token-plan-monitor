@@ -215,6 +215,8 @@ pub(crate) fn render_island_snapshot(
         snapped,
         pulse_phase,
         pulse_running,
+        0,
+        1.0,
         work_h_dp,
         18,
         &collapsed,

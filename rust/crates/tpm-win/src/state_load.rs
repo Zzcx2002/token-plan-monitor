@@ -109,6 +109,16 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
     } else {
         CardMeteredMode::Stacked
     };
+    let card_tab_mode = if appearance
+        .extra
+        .get("card_tab_mode")
+        .and_then(serde_json::Value::as_str)
+        == Some("metered")
+    {
+        CardTabMode::Metered
+    } else {
+        CardTabMode::Plans
+    };
 
     let currency_code = if metered_prefs.fx.target_currency == "USD" {
         "USD"
@@ -156,7 +166,7 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
         card_style,
         card_plan_mode,
         card_metered_mode,
-        card_tab_mode: CardTabMode::Plans,
+        card_tab_mode,
         top_most: widget.widget.topmost,
         agent_enabled,
         agent_show_island,

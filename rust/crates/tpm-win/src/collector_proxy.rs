@@ -98,6 +98,7 @@ pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
     let config_sig = compute_proxy_config_sig(
         want_port,
         prefs.proxy.inject_stream_usage,
+        prefs.proxy_respect_env_proxy,
         proxy_token.as_deref(),
         prefs,
         &secrets,
@@ -110,6 +111,7 @@ pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
             if existing.last_config_sig != config_sig {
                 if let Some(proxy) = existing.proxy.as_ref() {
                     proxy.set_inject_stream_usage(prefs.proxy.inject_stream_usage);
+                    proxy.set_respect_env_proxy(prefs.proxy_respect_env_proxy);
                     proxy.set_proxy_token(proxy_token);
                     proxy.set_pricing_overrides(pricing_overrides);
                     proxy.update_routes(&prefs.accounts, &secrets);
@@ -141,6 +143,7 @@ pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
     let events_dir = sink_dir.join("metered").join("events");
     let mut opts = ProxyOptions::default();
     opts.inject_stream_usage = prefs.proxy.inject_stream_usage;
+    opts.respect_env_proxy = prefs.proxy_respect_env_proxy;
     opts.proxy_token = proxy_token;
     opts.pricing_overrides = pricing_overrides;
     opts.spool_dir = Some(sink_dir.join("metered").join("spool"));
@@ -172,6 +175,7 @@ pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
 fn compute_proxy_config_sig(
     port: u16,
     inject_stream_usage: bool,
+    respect_env_proxy: bool,
     proxy_token: Option<&str>,
     prefs: &MeteredPreferences,
     secrets: &HashMap<String, Option<String>>,
@@ -183,6 +187,7 @@ fn compute_proxy_config_sig(
     let mut hasher = DefaultHasher::new();
     port.hash(&mut hasher);
     inject_stream_usage.hash(&mut hasher);
+    respect_env_proxy.hash(&mut hasher);
     proxy_token.hash(&mut hasher);
     for acct in &prefs.accounts {
         acct.account_id.hash(&mut hasher);
@@ -285,12 +290,12 @@ mod tests {
     fn proxy_config_sig_tracks_security_flags() {
         let mut p = sample_prefs(18765, "https://api.deepseek.com");
         let secrets = HashMap::new();
-        let s0 = compute_proxy_config_sig(18765, true, None, &p, &secrets, &[]);
+        let s0 = compute_proxy_config_sig(18765, true, true, None, &p, &secrets, &[]);
         p.accounts[0].proxy_inject_key = false;
-        let s1 = compute_proxy_config_sig(18765, true, None, &p, &secrets, &[]);
+        let s1 = compute_proxy_config_sig(18765, true, true, None, &p, &secrets, &[]);
         assert_ne!(s0, s1, "proxy_inject_key change must invalidate config sig");
         p.accounts[0].allow_unauthenticated_passthrough = true;
-        let s2 = compute_proxy_config_sig(18765, true, None, &p, &secrets, &[]);
+        let s2 = compute_proxy_config_sig(18765, true, true, None, &p, &secrets, &[]);
         assert_ne!(
             s1, s2,
             "allow_unauthenticated_passthrough change must invalidate config sig"

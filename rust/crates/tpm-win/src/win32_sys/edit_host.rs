@@ -35,13 +35,6 @@ const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_HIDEWINDOW: u32 = 0x0080;
 
-const FW_NORMAL: i32 = 400;
-const DEFAULT_CHARSET: u32 = 1;
-const OUT_DEFAULT_PRECIS: u32 = 0;
-const CLIP_DEFAULT_PRECIS: u32 = 0;
-const CLEARTYPE_QUALITY: u32 = 5;
-const DEFAULT_PITCH: u32 = 0;
-
 unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
     // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated ASCII.
     let ptr = unsafe { GetProcAddress(module, name.as_ptr().cast::<c_char>()) };
@@ -144,9 +137,9 @@ struct ManagedEdit {
     hwnd: Hwnd,
     password_masked: bool,
     last_visible: bool,
+    last_rect: (i32, i32, i32, i32),
     last_value: String,
-    /// FIFO queue of values written programmatically via `SetWindowTextW` whose
-    /// synchronous or asynchronously queued `EN_CHANGE` echoes must be ignored.
+    last_placeholder: String,
     pending_sync_echoes: VecDeque<String>,
 }
 
@@ -203,6 +196,10 @@ impl EditHost {
 
     /// Synchronize child `EDIT` HWNDs with `specs` using a single `DeferWindowPos` batch.
     pub fn sync_fields(&mut self, parent: Hwnd, specs: &[EditFieldSpec], scale: f32) {
+        if specs.is_empty() && self.controls.is_empty() {
+            self.tab_order.clear();
+            return;
+        }
         let (Some(u), Some(eu)) = (user32(), edit_user32()) else {
             return;
         };
@@ -230,7 +227,9 @@ impl EditHost {
                             hwnd,
                             password_masked: spec.password && !spec.revealed,
                             last_visible: false,
+                            last_rect: (-1, -1, -1, -1),
                             last_value: spec.value.clone(),
+                            last_placeholder: spec.placeholder.clone(),
                             pending_sync_echoes: VecDeque::new(),
                         },
                     );
@@ -262,6 +261,19 @@ impl EditHost {
                     }
                     ctrl.last_value = spec.value.clone();
                 }
+                if ctrl.last_placeholder != spec.placeholder {
+                    let ph_w = to_wide_nul(&spec.placeholder);
+                    // SAFETY: `ph_w` stays alive across synchronous `EM_SETCUEBANNER`.
+                    unsafe {
+                        let _ = (eu.send_message_w)(
+                            ctrl.hwnd,
+                            EM_SETCUEBANNER,
+                            1,
+                            ph_w.as_ptr() as isize,
+                        );
+                    }
+                    ctrl.last_placeholder = spec.placeholder.clone();
+                }
             }
         }
 
@@ -289,11 +301,7 @@ impl EditHost {
         if total == 0 {
             return;
         }
-        // SAFETY: Valid window count on UI thread.
-        let mut hdwp = unsafe { (eu.begin_defer_window_pos)(total) };
-        let use_defer = !hdwp.is_null();
-        self.stats.defer_batches_total += 1;
-
+        let mut moves = Vec::new();
         for (&id, ctrl) in &mut self.controls {
             let (x, y, w, h, flags, now_vis) = match spec_map.get(&id) {
                 Some(s) if s.visible && s.w_px > 4 && s.h_px > 4 => (
@@ -313,19 +321,33 @@ impl EditHost {
                     false,
                 ),
             };
+            if ctrl.last_visible == now_vis && ctrl.last_rect == (x, y, w, h) {
+                continue;
+            }
             if !now_vis && ctrl.last_visible {
                 self.stats.hide_ops_total += 1;
             }
             ctrl.last_visible = now_vis;
+            ctrl.last_rect = (x, y, w, h);
+            moves.push((ctrl.hwnd, x, y, w, h, flags));
+        }
+        if moves.is_empty() {
+            return;
+        }
+        // SAFETY: Valid window count on UI thread.
+        let mut hdwp = unsafe { (eu.begin_defer_window_pos)(moves.len() as i32) };
+        let use_defer = !hdwp.is_null();
+        self.stats.defer_batches_total += 1;
+        for (hwnd, x, y, w, h, flags) in moves {
             if use_defer && !hdwp.is_null() {
-                // SAFETY: Valid `hdwp` and child `ctrl.hwnd`.
+                // SAFETY: Valid `hdwp` and child `hwnd`.
                 hdwp = unsafe {
-                    (eu.defer_window_pos)(hdwp, ctrl.hwnd, ptr::null_mut(), x, y, w, h, flags)
+                    (eu.defer_window_pos)(hdwp, hwnd, ptr::null_mut(), x, y, w, h, flags)
                 };
             } else {
                 // SAFETY: Fallback when `BeginDeferWindowPos` returns null.
                 unsafe {
-                    let _ = (u.set_window_pos)(ctrl.hwnd, ptr::null_mut(), x, y, w, h, flags);
+                    let _ = (u.set_window_pos)(hwnd, ptr::null_mut(), x, y, w, h, flags);
                 }
             }
         }
@@ -347,6 +369,7 @@ impl EditHost {
                 ctrl.last_visible = false;
                 self.stats.hide_ops_total += 1;
             }
+            ctrl.last_rect = (-1, -1, -1, -1);
             // SAFETY: Valid child `EDIT` HWND owned by `self`.
             unsafe {
                 let _ = (u.set_window_pos)(
@@ -529,29 +552,7 @@ impl EditHost {
             return;
         }
         self.release_font();
-        let Some(gdi) = gdi32() else {
-            return;
-        };
-        let face = to_wide_nul("Microsoft YaHei UI");
-        // SAFETY: Standard Win32 `CreateFontW` call producing an owned `HFONT`.
-        let hfont = unsafe {
-            (gdi.create_font_w)(
-                -px,
-                0,
-                0,
-                0,
-                FW_NORMAL,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH,
-                face.as_ptr(),
-            )
-        };
+        let hfont = super::edit_host_util::create_edit_font(px);
         if !hfont.is_null() {
             self.font = hfont;
             self.font_px = px;
