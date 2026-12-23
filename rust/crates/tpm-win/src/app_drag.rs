@@ -299,3 +299,111 @@ pub(crate) fn handle_theme_changed(
         }
     }
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_tray_dblclk(
+    tray_click_armed: &mut bool,
+    suppress_next_lbuttonup: &mut bool,
+    timer_id: usize,
+    card: &crate::surfaces::card::DesktopCardSurface,
+    hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
+    main_win: &mut crate::main_window::MainWindowSurface,
+    state: &crate::state::ViewState,
+    renderer: &crate::surfaces::SharedRenderer,
+) {
+    if *tray_click_armed {
+        card.window().kill_timer(timer_id);
+        *tray_click_armed = false;
+    }
+    *suppress_next_lbuttonup = true;
+    hover.cancel_show_delay();
+    hover.hide();
+    *hover_anchor = None;
+    let _ = main_win.open_tab(crate::state_m3::MainTab::Overview, None, state, renderer);
+}
+
+pub(crate) fn handle_tray_lbuttonup(
+    tray_click_armed: &mut bool,
+    suppress_next_lbuttonup: &mut bool,
+    timer_id: usize,
+    delay_ms: u32,
+    card: &crate::surfaces::card::DesktopCardSurface,
+    hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
+) {
+    if *suppress_next_lbuttonup {
+        *suppress_next_lbuttonup = false;
+        return;
+    }
+    hover.cancel_show_delay();
+    hover.hide();
+    *hover_anchor = None;
+    if !*tray_click_armed {
+        card.window().set_timer(timer_id, delay_ms);
+        *tray_click_armed = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_dpi_changed(
+    hwnd_key: usize,
+    dpi: u32,
+    state: &crate::state::ViewState,
+    card: &mut crate::surfaces::card::DesktopCardSurface,
+    main_win: &mut crate::main_window::MainWindowSurface,
+    island: &mut crate::surfaces::island::IslandSurface,
+    hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    menu: &mut crate::surfaces::menu::FluentMenuSurface,
+    renderer: &crate::surfaces::SharedRenderer,
+) {
+    if hwnd_key == card.hwnd_key() {
+        card.on_dpi_changed(dpi, state, renderer);
+    } else if hwnd_key == main_win.hwnd_key() {
+        main_win.on_dpi_changed(dpi, state, renderer);
+    } else if hwnd_key == island.hwnd_key() {
+        island.on_dpi_changed(dpi, state, renderer);
+    } else if hwnd_key == hover.hwnd_key() {
+        hover.on_dpi_changed(dpi, state, renderer);
+    } else if hwnd_key == menu.hwnd_key() {
+        menu.on_dpi_changed(dpi, state, renderer);
+    }
+}
+
+pub(crate) fn handle_card_exit_size_move(
+    card: &mut crate::surfaces::card::DesktopCardSurface,
+    island: &mut crate::surfaces::island::IslandSurface,
+    persistence: &mut crate::state::AppPersistence,
+    state: &crate::state::ViewState,
+    renderer: &crate::surfaces::SharedRenderer,
+    now: std::time::Instant,
+) {
+    island.set_resizing(false, state);
+    let work = monitor_work_area_for_window(card.window().hwnd());
+    snap_card_to_edge(card, work);
+    card.clamp_to_work_area(work);
+    let (w_dp, h_dp) = card.sync_size_from_window();
+    let _ = card.render(state, renderer);
+    let (l, t, _, _) = card.rect();
+    persistence.widget.widget.x = Some(l);
+    persistence.widget.widget.y = Some(t);
+    persistence.widget.widget.width = w_dp.max(320);
+    persistence.widget.widget.height = h_dp.max(133);
+    persistence.mark_dirty(now);
+}
+
+pub(crate) fn cycle_card_plan(
+    delta: i16,
+    state: &mut std::sync::Arc<crate::state::ViewState>,
+    card: &mut crate::surfaces::card::DesktopCardSurface,
+    renderer: &crate::surfaces::SharedRenderer,
+) {
+    if state.accounts.len() > 1 {
+        let mut next = (**state).clone();
+        let len = next.accounts.len() as isize;
+        let step = if delta < 0 { 1 } else { -1 };
+        next.active_plan_index = (next.active_plan_index as isize + step).rem_euclid(len) as usize;
+        *state = std::sync::Arc::new(next);
+        let _ = card.render(state, renderer);
+    }
+}

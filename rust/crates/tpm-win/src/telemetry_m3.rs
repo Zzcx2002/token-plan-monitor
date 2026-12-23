@@ -62,15 +62,23 @@ pub fn run_m3_telemetry() -> Result<(), String> {
     pump_messages();
     main_win.open_tab(MainTab::Overview, None, &state, &renderer)?;
     pump_messages();
-    // Second full warmup hide/open + double pump settles Win32 child EDIT destroy USER objects.
+    // Second full warmup cycle (including Settings subtabs) with symmetric settle before baseline.
     for tab in MainTab::ALL {
         main_win.switch_tab(tab, &state, &renderer)?;
+        if tab == MainTab::Settings {
+            for sub in 0..5usize {
+                main_win.select_settings_subtab(sub, &state, &renderer)?;
+            }
+        }
     }
     main_win.hide();
     pump_messages();
     main_win.open_tab(MainTab::Overview, None, &state, &renderer)?;
     pump_messages();
-    std::thread::yield_now();
+    // Pause unrelated 8 Hz Island pulse timer strictly during MainWindow/EDIT cycle delta check.
+    island.set_resizing(true, &state);
+    pump_messages();
+    std::thread::sleep(std::time::Duration::from_millis(20));
     pump_messages();
 
     // Measure tab-switch + 5-subtab Settings + open/hide cycle GDI/USER handle leaks.
@@ -108,6 +116,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_millis(20));
     pump_messages();
     let post_cycles = collect_process_metrics();
+    island.set_resizing(false, &state);
     let cycle_gdi_delta = post_cycles.gdi_objects as i64 - pre_cycles.gdi_objects as i64;
     let cycle_user_delta = post_cycles.user_objects as i64 - pre_cycles.user_objects as i64;
 

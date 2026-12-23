@@ -25,6 +25,7 @@ pub(super) fn render_metered_overview_card(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
@@ -45,6 +46,9 @@ pub(super) fn render_metered_overview_card(
         0.0
     };
     let metered_h = 68.0 + chips_h + breakdown_h;
+    if y > viewport_bottom {
+        return metered_h + 10.0;
+    }
     draw_card(
         pm,
         origin_x * scale,

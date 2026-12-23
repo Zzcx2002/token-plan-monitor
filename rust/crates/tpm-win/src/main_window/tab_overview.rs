@@ -453,7 +453,17 @@ pub fn render_overview_tab(
 
     if show_metered {
         y += crate::main_window::overview_metered::render_metered_overview_card(
-            pm, texts, hits, state, ov, origin_x, y, content_w, scale, palette,
+            pm,
+            texts,
+            hits,
+            state,
+            ov,
+            origin_x,
+            y,
+            content_w,
+            viewport_bottom,
+            scale,
+            palette,
         );
     }
 

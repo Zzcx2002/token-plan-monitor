@@ -65,6 +65,9 @@ pub(super) fn render_agent_panel(
         panel_h += 32.0;
     }
 
+    if y > viewport_bottom {
+        return panel_h;
+    }
     draw_card(
         pm,
         origin_x * scale,

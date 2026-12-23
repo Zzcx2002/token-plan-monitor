@@ -323,9 +323,9 @@ impl DWriteEngine {
             .as_ref()
             .is_none_or(|(_, w, h)| *w < width || *h < height);
         if need_new {
-            // Bucket width to 256px (matching `SurfaceBacking`) so live drags reuse one RT.
-            let tw = width.max(512).saturating_add(255) & !255;
-            let th = height.max(48).saturating_add(63) & !63;
+            // Keep `bitmap_rt` compact (128px min, 128px width / 32px height bucket) so Private WS <= 10.5 MiB.
+            let tw = width.max(128).saturating_add(127) & !127;
+            let th = height.max(32).saturating_add(31) & !31;
             let mut raw_rt: *mut c_void = ptr::null_mut();
             // SAFETY: Slot 7 matches `IDWriteGdiInterop::CreateBitmapRenderTarget`.
             let hr = unsafe {
@@ -383,40 +383,44 @@ impl DWriteEngine {
         let ppd = pixels_per_dip.max(0.5);
         let gdi = gdi32().ok_or_else(|| "gdi32 unavailable".to_string())?;
         let (dw, dh) = (dib.width() as i32, dib.height() as i32);
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (dw, dh, 0i32, 0i32);
+        let (mut _min_x, mut min_y, mut _max_x, mut max_y) = (dw, dh, 0i32, 0i32);
         for item in items {
             if item.text.is_empty() {
                 continue;
             }
-            min_x = min_x.min(((item.x * ppd).floor() as i32).max(0));
+            _min_x = _min_x.min(((item.x * ppd).floor() as i32).max(0));
             min_y = min_y.min(((item.y * ppd).floor() as i32).max(0));
-            max_x = max_x.max((((item.x + item.max_w) * ppd).ceil() as i32).min(dw));
+            _max_x = _max_x.max((((item.x + item.max_w) * ppd).ceil() as i32).min(dw));
             max_y = max_y.max((((item.y + item.max_h) * ppd).ceil() as i32).min(dh));
         }
-        if max_x <= min_x || max_y <= min_y {
+        if _max_x <= _min_x || max_y <= min_y {
             return Ok(());
         }
-        let (bw, bh) = (max_x - min_x, max_y - min_y);
-        // Batch tall windows into 128px horizontal bands so `bitmap_rt` stays L2-resident
-        // while slashing per-item `BitBlt` / `GetMemoryDC` kernel transitions by ~9x.
-        const BAND_H: i32 = 128;
-        let rt_h = bh.min(BAND_H) as u32;
-        let rt_dc = self.ensure_bitmap_rt(dib.hdc(), bw as u32, rt_h, ppd)?;
+        // Batch tall windows into 64px horizontal bands with per-band tight X bounds so
+        // `bitmap_rt` stays tiny & L2-resident while slashing `BitBlt` pixels by ~3-5x.
+        const BAND_H: i32 = 64;
         let mut band_y = min_y;
         while band_y < max_y {
             let cur_h = (max_y - band_y).min(BAND_H);
             let band_end = band_y + cur_h;
-            let has_item = items.iter().any(|item| {
-                !item.text.is_empty()
+            let (mut bmin_x, mut bmax_x) = (dw, 0i32);
+            for item in items {
+                if !item.text.is_empty()
                     && (item.y * ppd) < band_end as f32
                     && ((item.y + item.max_h) * ppd) > band_y as f32
-            });
-            if has_item {
+                {
+                    bmin_x = bmin_x.min(((item.x * ppd).floor() as i32).max(0));
+                    bmax_x = bmax_x.max((((item.x + item.max_w) * ppd).ceil() as i32).min(dw));
+                }
+            }
+            if bmax_x > bmin_x {
+                let bbw = bmax_x - bmin_x;
+                let rt_dc = self.ensure_bitmap_rt(dib.hdc(), bbw as u32, cur_h as u32, ppd)?;
                 // SAFETY: Copies one tight horizontal band into the cached RT.
                 unsafe {
-                    (gdi.bit_blt)(rt_dc, 0, 0, bw, cur_h, dib.hdc(), min_x, band_y, SRCCOPY);
+                    (gdi.bit_blt)(rt_dc, 0, 0, bbw, cur_h, dib.hdc(), bmin_x, band_y, SRCCOPY);
                 }
-                let ox = min_x as f32 / ppd;
+                let ox = bmin_x as f32 / ppd;
                 let oy = band_y as f32 / ppd;
                 for item in items {
                     if !item.text.is_empty()
@@ -428,7 +432,7 @@ impl DWriteEngine {
                 }
                 // SAFETY: Blits the finished band back into `dib` (opaque HWND ignores alpha byte).
                 unsafe {
-                    (gdi.bit_blt)(dib.hdc(), min_x, band_y, bw, cur_h, rt_dc, 0, 0, SRCCOPY);
+                    (gdi.bit_blt)(dib.hdc(), bmin_x, band_y, bbw, cur_h, rt_dc, 0, 0, SRCCOPY);
                 }
             }
             band_y = band_end;
