@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>3</strong> 家云端套餐 · <strong>2</strong> 项本机配额探测 · <strong>5</strong> 类按量 API · <strong>14</strong> 个内置 Agent · <strong>0</strong> 遥测与用量上传
+  <strong>3</strong> 家云端套餐 · <strong>2</strong> 项本机配额探测 · <strong>5</strong> 类按量 API · <strong>14</strong> 个内置 Agent · <strong>7</strong> 项只读日志 · <strong>4</strong>-CLI 接入 · <strong>0</strong> 遥测与用量上传
 </p>
 
 | 桌面卡片 · 浅色 | 桌面卡片 · 深色 |
@@ -36,7 +36,9 @@
 | 平台 | 版本 | 下载 | 系统要求 |
 | --- | --- | --- | --- |
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
-| Windows | v0.3.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64 位 |
+| Windows | v0.3.0（公开包）；main 已合入原生 Rust v0.4.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64 位 |
+
+> **Windows 原生 Rust `v0.4.0`（`main`）实测指标**：单文件 **`5.74 MiB`**（精确 `5.7422 MiB` / `6,021,120 B`），`PrivWS 6.83–8.40 MiB`、`GDI 7 / USER 10`、`idle CPU 0.00–0.60%`、`agent-hook 8.13–8.92 ms`（热态 `7.41 ms`）、`0 GPU / VCRUNTIME140 DLL`。上方下载链接仍指向已发布的 `v0.3.0` 便携包，待 R3 正式打 tag 后替换。
 
 完整安装步骤、SHA-256 校验与 Gatekeeper / SmartScreen 首次打开说明见下方[安装](#安装)；同样的下载入口也在[产品官网下载区](https://zzcx2002.github.io/token-plan-monitor/#download)。Windows 还可以[从源码运行](#从源码运行)。
 
@@ -64,7 +66,7 @@
 - **多套餐余量与按量多余额双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口或本机无密钥配额；支持火山方舟、阿里云百炼、小米 MiMo Token Plan 多套餐与 Antigravity 2.0、Codex CLI 本机配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格，按量模式支持堆叠多账户余额卡片）。
 - **分模型 Token 统计与 Agent Island 联动**：独立「Token 统计」视图聚合 7 类本机只读日志（Claude Code、Codex、Antigravity、MiMo Code、OpenCode、Hermes `state.db`、OpenClaw `sessions/*.jsonl`）与本地代理计数，按模型拆分输入、缓存读/写、输出与思考 Token，展示缓存命中率与趋势；Agent Island 实时探测本机运行的 14 个内置 AI Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code）、自定义进程关键词与子代理（subagent）会话状态，并在悬浮浮岛中展示实时 `+Δ` 脉冲联动。
 - **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败时保留上次成功数据并明确标记过期。所有趋势与耗尽时刻都是基于本地记录的估算。
-- **可选接入 Claude Code 与 Codex CLI**：在「Agent接入」页签选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份。写入会在 `~/.claude/settings.json` 或 `~/.codex/config.toml` 中留下明文推理 Key（绝不触碰 `~/.codex/auth.json`），完整代价与权限说明见[接入 Claude Code 与 Codex CLI](#接入-claude-code)。
+- **可选 4-CLI 接入（Claude Code、Codex CLI、Hermes、OpenClaw）**：在「Agent 接入」页签选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份与回滚边界。Claude Code / Codex 写入可能在 `~/.claude/settings.json` 或 `~/.codex/config.toml` 中留下明文推理 Key（绝不触碰 `~/.codex/auth.json`）；Hermes 仅合并 `~/.hermes/config.yaml` 中 `model.{base_url,api_key/key_env,api_mode}` 且绝不读写 `.env`；OpenClaw 仅合并 `openclaw.json` / `auth-profiles.json` / 按需 `models.json`，绝不修改 OAuth profile 或无关服务商并支持逆序原子回滚。详见[接入 Claude Code 与 Codex CLI](#接入-claude-code)。
 
 **不做**：
 
@@ -77,11 +79,11 @@
 
 | | macOS | Windows |
 | --- | --- | --- |
-| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0 起），也可源码运行 |
-| 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（exe）；源码运行需 Python 3.11+ |
+| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0）；`main` 已合入原生 Rust 单文件 v0.4.0（5.74 MiB / 6,021,120 B） |
+| 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（原生 exe 零外部运行库：`0 GPU / VCRUNTIME140 DLL`）；旧版源码运行需 Python 3.11+ |
 | 服务商 | 火山方舟 + 阿里云百炼 + 小米 MiMo Token Plan + Antigravity / Codex 本机探测 + 按量计费 API，支持多套餐与多账号 | 相同 |
-| 桌面卡片 | 三列（5 小时 / 每周 / 每月）或 Bento 环形 / 按量多余额堆叠卡片，可切换悬浮卡片或桌面组件 | 三列或按量多余额卡片，可拖动、缩放、置顶或隐藏 |
-| 接入 Claude Code / Codex CLI | 有（「设置 → Agent接入」页签） | 有（「设置 → Agent接入」页签） |
+| 桌面卡片 | 三列（5 小时 / 每周 / 每月）或 Bento 环形 / 按量多余额堆叠卡片，可切换悬浮卡片或桌面组件 | D-22 悬浮卡：无最小化/最大化/关闭按钮，保留拖动、刷新、四边缩放、主题切换与 4 种布局（条形 / 环形 / 堆叠套餐 / 堆叠按量），支持置顶或隐藏 |
+| 4-CLI 接入 | Claude Code / Codex CLI / Hermes / OpenClaw（「设置 → Agent 接入」页签） | 相同（渐进披露 5 页签设置中心） |
 | Token 统计 | 有（独立「Token 统计」窗口，菜单与详情底部直达，`⌘T`） | 有（主窗口顶部「Token 统计」页签与托盘菜单直达） |
 | 低额度告警 | 系统通知中心，阈值可配置，点击通知打开详情 | 托盘气泡提示，阈值可配置；气泡点击受限（见告警一节） |
 | 用量历史与趋势 | 有（详情窗趋势行 + 用量历史窗口） | 有（详情窗趋势行 + 用量历史窗口） |
@@ -186,7 +188,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 
 容易踩的坑：
 
-- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当火山/百炼 AK/SK 用，也不能替代小米 MiMo 的 `tp-…`/`ttp-…` Token Plan Key。只有要用「Agent接入」页签的 Claude Code / Codex CLI 接入时才需要额外填推理 Key（小米 MiMo 可按提示复用同款套餐 Key）。
+- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当火山/百炼 AK/SK 用，也不能替代小米 MiMo 的 `tp-…`/`ttp-…` Token Plan Key。只有要用「Agent 接入」页签的 Claude Code / Codex CLI 接入时才需要额外填推理 Key（小米 MiMo 可按提示复用同款套餐 Key）。
 - Region：火山方舟默认 `cn-beijing`；阿里云百炼目前仅支持 `cn-beijing`（已移除海外地域支持）；小米 MiMo 支持 `cn`（中国）、`sgp`（新加坡）与 `ams`（欧洲），需与套餐购买集群一致；Antigravity 与 Codex 固定 `local`。
 - 本机系统时间要准确，签名依赖它。
 - Secret 输入框留空表示保留已保存的值，界面上不会回显原 Secret。
@@ -223,7 +225,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 
 ### 用量详情
 
-<img src="docs/images/details-ark.png" width="330" alt="用量详情窗口：三个周期的剩余容量、进度条与重置时间">
+<img src="docs/images/details-ark.png" width="560" alt="Windows 原生主窗口概览页（深色 ClearType）：各套餐剩余容量、进度条与重置时间">
 
 数字和进度条统一表示**剩余**容量，已用百分比是辅助说明；有绝对额度的套餐额外显示绝对值（火山方舟为 AFP，百炼 Coding Plan 为额度，百炼 Token Plan 只有百分比）。顶部是状态、最近成功更新和错误原因，底部操作栏固定可见，中间容量区可滚动并随窗口宽度重排；后台刷新和缩放窗口时保持滚动位置与键盘焦点。
 
@@ -231,21 +233,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 
 ### Windows
 
-Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计**」「**用量历史**」「**设置**」四栏导航。单击托盘图标打开主窗口（悬停看摘要，右键看各窗口详情、Token 统计与快捷操作）。桌面卡片**单击会打开主窗口**（拖动不会误触），悬停看摘要，右键看菜单，边缘和四角可缩放；按量模式支持堆叠多账户余额卡片与单账户视图切换。卡片默认置顶，可取消置顶或隐藏，用托盘菜单「桌面卡片」恢复。
+Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计**」「**用量历史**」「**设置**」四栏导航。单击托盘图标打开主窗口（悬停看摘要，右键看各窗口详情、Token 统计与快捷操作）。桌面悬浮卡采用 D-22 无标题栏设计（**无最小化 / 最大化 / 关闭按钮**），保留拖动、刷新状态点/旋转指示、四边与四角缩放及主题切换；支持 **4 种布局**（条形 `bar`、环形 `ring`、堆叠套餐 `stacked_plans`、堆叠按量 `stacked_metered`）。**单击打开主窗口**（拖动不会误触），默认置顶，可取消置顶或隐藏并通过托盘菜单「桌面卡片」恢复。
 
 ### 多套餐、按量多余额、Token 统计与 Agent Island
 
-- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent接入」5 个页签，分别管理多套云端与本机配额（火山方舟 / 百炼 / 小米 MiMo / Antigravity / Codex）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（14 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code 与 Codex CLI 一键配置。
+- **5 页签渐进披露设置中心**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent 接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent 接入」5 个页签，采用渐进披露折叠区块管理多套云端与本机配额（火山方舟 / 百炼 / 小米 MiMo / Antigravity / Codex）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（14 个内置 + 自定义进程关键词）与 Hook 接入，以及 **4-CLI 一键接入**（Claude Code、Codex CLI、Hermes、OpenClaw）。
 - **Token 统计与 Agent Island 联动**：独立「Token 统计」视图（macOS 菜单栏/详情按钮/`⌘T` 打开，Windows 顶部「Token 统计」标签）按模型展示输入、缓存读/写、输出与思考 Token、缓存命中率圆环及多日趋势，并与 Agent Island 实时状态和 `+Δ` 脉冲联动；Agent Island 实时监测本机 14 个内置 Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code，含 Hook 精确追踪与 5 项子代理状态）及自定义进程关键词的活跃会话，支持任务完成与等待审批提醒。
 
 ### 用量历史与低额度告警
 
 - **历史**：每次成功查询追加一行到 `history/<服务商>.<地域>.jsonl`（见下文数据目录），只含接口已报告的百分比/额度数字和 AccessKey ID 的单向指纹，不含任何凭据。数值没变化时 15 分钟内只记一条，有变化立即记录；保留 90 天、单文件上限 1 万行，超出自动轮转。切换服务商或账号**不清历史**（趋势只按当前账号和当前窗口周期计算），想删除直接删文件。 macOS 历史窗口可为当前账号的旧版记录一次性指定地域。原始文件保留。
-- **历史窗口**：托盘/菜单栏菜单「用量历史」打开独立窗口（Windows 在统一窗口切到「用量历史」标签），按当前快照里实际存在的窗口各画一张剩余%折线/面积图（固定 0–100 轴）。顶部一行时间范围选择器（24小时 / 7天 / 30天 / 90天，默认 24小时，90 天即保留上限）同步作用于全部图表。每个窗口周期一条独立线段，**重置处断开不连线**，重置位置有细线与「重置」标注（周期过密时自动省略标注）；告警阈值画成虚线参考线（剩余低于阈值即告警的位置）。悬停显示十字线与提示（数值领先：剩余%、时间，绝对值仅在接口报告过时显示）；每张图下有「数据列表」披露表格，不悬停也能读到每个采样桶的数值。只展示**当前账号**的历史；只报比例的套餐绝不显示编造的绝对额度；记录不足时如实说明。启动时从磁盘播种历史，刷新失败保留上次数据。两端图表由同一套布局数据驱动：macOS 用原生绘图，Windows 用 Tk Canvas 渲染，视觉不是像素级一致，但数据、断点、阈值线与交互行为相同。
+- **历史窗口**：托盘/菜单栏菜单「用量历史」打开独立窗口（Windows 在统一窗口切到「用量历史」标签），按当前快照里实际存在的窗口各画一张剩余%折线/面积图（固定 0–100 轴）。顶部一行时间范围选择器（24小时 / 7天 / 30天 / 90天，默认 24小时，90 天即保留上限）同步作用于全部图表。每个窗口周期一条独立线段，**重置处断开不连线**，重置位置有细线与「重置」标注（周期过密时自动省略标注）；告警阈值画成虚线参考线（剩余低于阈值即告警的位置）。悬停显示十字线与提示（数值领先：剩余%、时间，绝对值仅在接口报告过时显示）；每张图下有「数据列表」披露表格，不悬停也能读到每个采样桶的数值。只展示**当前账号**的历史；只报比例的套餐绝不显示编造的绝对额度；记录不足时如实说明。启动时从磁盘播种历史，刷新失败保留上次数据。两端图表由同一套布局数据驱动：macOS 用原生绘图，Windows 原生 Rust `v0.4.0` 使用 DirectWrite / tiny-skia 渲染（公开 `v0.3.0` 包仍为 Tk Canvas），数据、断点、阈值线与交互行为一致。
 - **告警**：设置窗「低额度告警」组可开关系统通知、设阈值（1–99%）、可选「窗口重置时提醒」。任一窗口剩余下穿阈值时通知一次；剩余回到阈值以上或窗口重置后自动重新启用，不会重复轰炸。重启应用后若仍低于阈值会再提醒一次。
 - **通知渠道**：macOS 走通知中心（首次会请求授权；被拒绝时降级为旧版通知 API，再不可用则在设置窗如实说明），点击通知打开用量详情；低额度通知为**时效性通知**，专注/勿扰模式下也可突破（需系统「允许时效性通知」开启，默认开）。ad-hoc 签名重新构建后系统可能要求重新授权。Windows 走托盘气泡提示；受 pystray 0.19.5 的能力限制，**点击气泡不会打开应用**（该库的 Windows 通知没有点击回调），请单击或右键托盘图标打开主窗口与菜单。源码运行 / `--preview` 模式不发系统通知，设置窗会说明原因。
 
-<img src="docs/images/history-ark.png" width="330" alt="用量历史窗口：24小时范围下 5 小时窗口的周期折线、重置断点与告警虚线（离线预览渲染、假数据）">
+<img src="docs/images/history-ark.png" width="560" alt="Windows 原生用量历史页（深色 ClearType）：周期折线、重置断点与告警虚线（离线预览渲染、假数据）">
 
 ## 外观
 
@@ -258,9 +260,9 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 
 <a id="接入-claude-code"></a>
 
-选好服务商后可以顺带选模型，一键把接入信息写进 **Claude Code** 或 **Codex CLI** 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Agent接入」页签，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
+选好服务商后可以顺带选模型，一键把接入信息写进 **Claude Code** 或 **Codex CLI** 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Agent 接入」页签，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
 
-<img src="docs/images/settings-claude-code.png" width="330" alt="设置窗口：顶部服务商下拉与底部 Agent接入区">
+<img src="docs/images/settings-claude-code.png" width="560" alt="Windows 原生设置中心「Agent 接入」页签（浅色 ClearType）">
 
 **写到哪里**：
 
@@ -300,7 +302,7 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 
 ## 接入 Codex CLI
 
-「设置 → Agent接入」页签里还有一个 Codex CLI 接入区，支持把火山方舟、阿里云百炼、小米 MiMo 三家兼容 Codex 的服务商一键写入本机 Codex CLI 配置，免掉手抄 Base URL、模型名与鉴权方式。
+「设置 → Agent 接入」页签里还有一个 Codex CLI 接入区，支持把火山方舟、阿里云百炼、小米 MiMo 三家兼容 Codex 的服务商一键写入本机 Codex CLI 配置，免掉手抄 Base URL、模型名与鉴权方式。
 
 **写到哪里**：`$CODEX_HOME/config.toml`；未设置 `CODEX_HOME` 时是 `~/.codex/config.toml`（Windows 上为 `%USERPROFILE%\.codex\config.toml`）。确认弹窗会显示解析后的绝对路径。
 
@@ -392,10 +394,12 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 - **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
 - **Codex 本机监测**：优先经本机 `codex app-server` 的 JSON-RPC 接口查询订阅剩余百分比，未安装或超时时只读扫描 `~/.codex/sessions/` 的限流记录；**绝不**读取或修改 `~/.codex/auth.json` 中的 ChatGPT OAuth 登录态，也不访问非公开云端接口。
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
-- 控制面 Secret 只进系统凭据库，不进配置文件、缓存或日志；唯二例外是你逐项确认过的明文写入——Claude Code 接入的 `~/.claude/settings.json` 与 Codex 直写 Token 的 `config.toml`（均带备份并收紧权限，见上两节）。百炼的控制台访问令牌只在内存中持有。
+- 控制面 Secret 只进系统凭据库，不进配置文件、缓存或日志；例外仅限你主动在 4-CLI「Agent 接入」中逐项确认的明文模式写入——Claude Code 的 `~/.claude/settings.json`、Codex 直写 Token 模式的 `config.toml`、Hermes `api_key` 模式的 `config.yaml` 以及 OpenClaw `api_key` 模式的 `auth-profiles.json`（均带时间戳备份，Codex/Hermes/OpenClaw 可改用 `env_key` 模式不写明文 Key；详见上文与下方边界说明）。百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
 - 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动点击「写入 Claude 配置」「写入 Codex 配置」或「配置 Antigravity Hook / Claude Code Hook」时，才会分别合并写入 `~/.claude/settings.json`（及 `~/.claude.json`）、`$CODEX_HOME/config.toml` 或 `~/.gemini/config/hooks.json`（均带备份与逐条确认）。
 - 点击「写入 Codex 配置」时才合并写入 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）：先显示逐条变更清单，确认后带时间戳备份、`0600` 原子写并重新解析校验；保留注释与 `notify`、`[mcp_servers.*]` 等无关小节，**绝不触碰 `~/.codex/auth.json`**。
+- **Hermes 接入边界**：仅合并 `$HERMES_HOME/config.yaml`（默认 `~/.hermes/config.yaml`）中的 `model.{base_url,api_key/key_env,api_mode}` 字段，写前保留带时间戳 `.bak.*` 备份并回读校验，**绝不读取或写入 `.env`**。
+- **OpenClaw 接入边界**：仅按三文件模型合并 `openclaw.json`、`auth-profiles.json` 与按需同步的 `models.json`，写前保留带时间戳备份并在任一写入失败时执行**逆序原子回滚**；**绝不修改 OAuth profile 或无关服务商**。
 
 ## 常见问题
 

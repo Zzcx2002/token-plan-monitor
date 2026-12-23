@@ -43,7 +43,6 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
     <section class="providers-section" id="providers" aria-labelledby="providers-title">
       <div class="container">
         <div class="section-heading providers-heading">
-          <p class="eyebrow">{content.providers.eyebrow}</p>
           <h2 id="providers-title">{content.providers.title}</h2>
           <p>{content.providers.description}</p>
         </div>
@@ -99,7 +98,6 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
     <section class="section features-section" id="features" aria-labelledby="features-title">
       <div class="container">
         <div class="section-heading">
-          <p class="eyebrow">{content.features.eyebrow}</p>
           <h2 id="features-title">{content.features.title}</h2>
           <p>{content.features.description}</p>
         </div>
@@ -118,7 +116,6 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
     <section class="section history-section" id="history" aria-labelledby="history-title">
       <div class="container history-grid">
         <div class="history-copy">
-          <p class="eyebrow">{content.history.eyebrow}</p>
           <h2 id="history-title">{content.history.title}</h2>
           <p>{content.history.description}</p>
           <ul class="check-list">{content.history.points.map((point) => <li><span><Icon name="check" size={15} /></span>{point}</li>)}</ul>
@@ -130,6 +127,8 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
                 id="history-dark-source"
                 srcset={darkHistory.srcSet.attribute}
                 sizes={historySizes}
+                width={darkHistory.attributes.width}
+                height={darkHistory.attributes.height}
                 media="(prefers-color-scheme: dark)"
                 type="image/webp"
               />
@@ -153,7 +152,6 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
     <section class="section privacy-section" id="privacy" aria-labelledby="privacy-title">
       <div class="container">
         <div class="section-heading privacy-heading">
-          <p class="eyebrow">{content.privacy.eyebrow}</p>
           <h2 id="privacy-title">{content.privacy.title}</h2>
           <p>{content.privacy.description}</p>
         </div>
