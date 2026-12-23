@@ -327,3 +327,38 @@ fn resolve_mimo_plan_account_id_prefers_selected_then_first_enabled_then_legacy(
     st.plan_accounts[2].enabled = false;
     assert_eq!(resolve_mimo_plan_account_id(&st), None);
 }
+
+#[test]
+fn mimo_reuse_disclosure_uses_overridden_region_domain() -> Result<(), String> {
+    use crate::main_window::settings::apply_hookup::{
+        mimo_reuse_disclosure, resolve_effective_hookup_url,
+    };
+
+    for (region, expected_host) in [
+        ("", "token-plan-cn.xiaomimimo.com"),
+        ("sgp", "token-plan-sgp.xiaomimimo.com"),
+        ("ams", "token-plan-ams.xiaomimimo.com"),
+    ] {
+        let st = SettingsState {
+            hookup_provider: "xiaomi_mimo".to_string(),
+            hookup_base_url: "https://token-plan-cn.xiaomimimo.com/anthropic".to_string(),
+            hookup_region_override: region.to_string(),
+            hookup_reuse_mimo_key: true,
+            ..SettingsState::default()
+        };
+        let eff_url = resolve_effective_hookup_url(&st);
+        let text = mimo_reuse_disclosure(&st, "小米 MiMo · 主号", &eff_url)
+            .ok_or_else(|| format!("expected reuse disclosure line for region={region}"))?;
+        assert!(
+            text.contains(expected_host),
+            "region={region} disclosure={text} missing {expected_host}"
+        );
+        if !region.is_empty() {
+            assert!(
+                !text.contains("token-plan-cn.xiaomimimo.com"),
+                "region={region} unexpectedly leaked CN host: {text}"
+            );
+        }
+    }
+    Ok(())
+}

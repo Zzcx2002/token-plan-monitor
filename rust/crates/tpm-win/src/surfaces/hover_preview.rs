@@ -332,8 +332,9 @@ impl HoverPreviewSurface {
                     format!("{rem:.0}%")
                 };
                 let right_w =
-                    crate::main_window::controls::estimate_text_width_dp(&right_label, 10.0)
-                        .clamp(44.0, 96.0);
+                    (crate::main_window::controls::estimate_text_width_dp(&right_label, 10.0)
+                        + 10.0)
+                        .clamp(48.0, 112.0);
                 let name_w = 64.0_f32;
                 let bar_x = pad_dp + 26.0 + name_w + 6.0;
                 let bar_w = (w_dp - pad_dp - right_w - 10.0 - bar_x).max(36.0);

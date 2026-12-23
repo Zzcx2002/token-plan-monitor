@@ -12,7 +12,7 @@ use tpm_core::schema::config::ConfigFile;
 use tpm_core::schema::metered::{MeteredAccountConfig, MeteredPreferences, DEFAULT_PROXY_PORT};
 use tpm_core::schema::{read_json_value, write_schema_json};
 
-use crate::collector_metered::{ingest_into_rollup, materialize_agg, CompactRollup};
+use crate::collector_metered::{ingest_into_rollup, materialize_agg, CompactRollup, TzContext};
 use crate::main_window::controls::HitAction;
 use crate::main_window::settings::apply::{
     delete_plan_account_with, save_metered_action, save_plan_account_with,
@@ -402,6 +402,74 @@ fn gate2_m09_windowed_token_aggregation_and_sparkline_by_model() -> Result<(), S
             ("gpt-5.3-codex".to_string(), 50),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn gate2_materialize_agg_today_ymd_matches_tz_context_across_utc_midnight() -> Result<(), String> {
+    // 2026-12-23T18:00:00Z falls on 2026-12-23 in UTC (0) and 2026-12-24 in UTC+8 (+28800).
+    let now = DateTime::parse_from_rfc3339("2026-12-23T18:00:00Z")
+        .map_err(|e| e.to_string())?
+        .with_timezone(&Utc);
+    let ev_utc_only = DateTime::parse_from_rfc3339("2026-12-23T10:00:00Z")
+        .map_err(|e| e.to_string())?
+        .with_timezone(&Utc);
+    let ev_cn_next_day = DateTime::parse_from_rfc3339("2026-12-23T17:00:00Z")
+        .map_err(|e| e.to_string())?
+        .with_timezone(&Utc);
+    let prefs = MeteredPreferences::default();
+
+    for (tz_off, expected_today, expected_today_tok, expected_7d_tok) in [
+        (0_i32, (2026, 12, 23), 300_u64, 300_u64),
+        (8 * 3600_i32, (2026, 12, 24), 200_u64, 300_u64),
+    ] {
+        let mut tz_ctx = TzContext::new(&prefs, now, tz_off);
+        let mut rollup = CompactRollup::default();
+        for (ev_dt, tok) in [(ev_utc_only, 100_u64), (ev_cn_next_day, 200_u64)] {
+            let (ev_day, today_ymd, now_ym) =
+                tz_ctx.classify("acc1", "anthropic", ev_dt.timestamp_millis());
+            assert_eq!(today_ymd, expected_today);
+            ingest_into_rollup(
+                &mut rollup,
+                "claude-opus-4-6".to_string(),
+                "acc1".to_string(),
+                "anthropic".to_string(),
+                "claude_code".to_string(),
+                TokenDims {
+                    input: tok,
+                    ..TokenDims::default()
+                },
+                1,
+                ev_dt.timestamp_millis(),
+                Decimal::ONE,
+                "USD",
+                ev_day,
+                today_ymd,
+                now_ym,
+            );
+        }
+        let agg = materialize_agg(
+            &rollup,
+            &std::collections::HashMap::new(),
+            &prefs,
+            &std::collections::HashMap::new(),
+            now,
+            tz_off,
+        );
+        assert_eq!(agg.summary.today_tokens, expected_today_tok);
+        let sum_for = |range: TokenRange| -> u64 {
+            TokensTabState {
+                range,
+                ..TokensTabState::default()
+            }
+            .filtered_models_for_stats(&agg.token_stats)
+            .iter()
+            .map(|m| m.dims.total())
+            .sum()
+        };
+        assert_eq!(sum_for(TokenRange::Today), expected_today_tok);
+        assert_eq!(sum_for(TokenRange::Days7), expected_7d_tok);
+    }
     Ok(())
 }
 

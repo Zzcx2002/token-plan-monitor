@@ -143,7 +143,8 @@ pub(super) fn draw_card_body(
                     } else {
                         format!("{rem:.0}%{}", if acc.is_stale { " (旧)" } else { "" })
                     };
-                    let sum_w = estimate_text_width_dp(&summary, 10.5).clamp(44.0, 132.0);
+                    let sum_w =
+                        (estimate_text_width_dp(&summary, 10.5) * 1.06 + 10.0).clamp(48.0, 152.0);
                     let bar_x = pad_dp + 28.0 + name_w + 6.0;
                     let bar_w = (w_dp as f32 - pad_dp - sum_w - 8.0 - bar_x).max(28.0);
                     draw_progress_bar(
@@ -417,12 +418,13 @@ pub(super) fn draw_card_body(
                                 ));
                             } else {
                                 let max_rw = (slot_w_dp - 26.0 - pct_w).max(40.0);
-                                let rw = estimate_text_width_dp(&reset_meta, 10.0).min(max_rw);
+                                let rw =
+                                    (estimate_text_width_dp(&reset_meta, 10.0) + 10.0).min(max_rw);
                                 text_items.push((
-                                    fit_dp(&reset_meta, rw, 10.0),
+                                    fit_dp(&reset_meta, max_rw, 10.0),
                                     sx_dp + slot_w_dp - 10.0 - rw,
                                     pct_y + 4.0,
-                                    rw,
+                                    max_rw,
                                     TextRole::Numeric,
                                     10.0,
                                     muted_rgb,
@@ -471,20 +473,31 @@ pub(super) fn draw_card_body(
                     text_rgb,
                 ));
                 if state.card_metered_mode == CardMeteredMode::Stacked {
-                    let row_top_dp = body_top_dp + 32.0;
-                    let avail_h = (h_dp as f32 - footer_dp as f32 - row_top_dp).max(0.0);
-                    let fit_rows = (avail_h / 20.0).floor().clamp(0.0, 4.0) as usize;
+                    let row_top_base = body_top_dp + 32.0;
+                    let avail_h = (h_dp as f32 - footer_dp as f32 - row_top_base).max(0.0);
+                    let fit_rows = (avail_h / 24.0).floor().clamp(0.0, 4.0) as usize;
                     let reserve_overflow = m.accounts.len() > fit_rows && fit_rows > 1;
                     let shown_n = if reserve_overflow {
                         fit_rows - 1
                     } else {
                         m.accounts.len().min(fit_rows)
                     };
+                    let hidden = m.accounts.len().saturating_sub(shown_n);
+                    let step_h = if shown_n > 0 && hidden == 0 {
+                        (avail_h / shown_n as f32).clamp(24.0, 32.0)
+                    } else {
+                        24.0
+                    };
+                    let row_top_dp = if hidden == 0 {
+                        row_top_base + ((avail_h - shown_n as f32 * step_h) * 0.4).max(0.0)
+                    } else {
+                        row_top_base
+                    };
                     for (i, ma) in m.accounts.iter().take(shown_n).enumerate() {
-                        let ry_dp = row_top_dp + i as f32 * 20.0;
+                        let ry_dp = row_top_dp + i as f32 * step_h;
                         row_hits.push((
                             ry_dp as f64,
-                            (ry_dp + 19.0) as f64,
+                            (ry_dp + step_h - 1.0) as f64,
                             CardHitAction::MeteredRow(i),
                         ));
                         renderer.icons.draw_into(
@@ -492,25 +505,28 @@ pub(super) fn draw_card_body(
                             &ma.brand_id,
                             is_dark,
                             (pad_dp + 6.0) * s,
-                            (ry_dp + 3.0) * s,
+                            (ry_dp + (step_h - 14.0) * 0.5) * s,
                             14.0 * s,
                         );
+                        let c_str = format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
+                        let detail = format!("{c_str} · {:.1} tok/s", ma.live_tok_s);
+                        let dw = (estimate_text_width_dp(&detail, 10.5) + 6.0).clamp(48.0, 148.0);
+                        let name_x = pad_dp + 24.0;
+                        let name_w = (w_dp as f32 - pad_dp - dw - 12.0 - name_x).max(60.0);
+                        let ty_dp = ry_dp + (step_h - 15.0) * 0.5;
                         text_items.push((
-                            fit_dp(&ma.name, 90.0, 10.5),
-                            pad_dp + 24.0,
-                            ry_dp + 2.0,
-                            90.0,
+                            fit_dp(&ma.name, name_w, 10.5),
+                            name_x,
+                            ty_dp,
+                            name_w,
                             TextRole::Body,
                             10.5,
                             sec_rgb,
                         ));
-                        let c_str = format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
-                        let detail = format!("{c_str} · {:.1} tok/s", ma.live_tok_s);
-                        let dw = estimate_text_width_dp(&detail, 10.5).clamp(48.0, 130.0);
                         text_items.push((
                             fit_dp(&detail, dw, 10.5),
-                            w_dp as f32 - pad_dp - dw - 2.0,
-                            ry_dp + 2.0,
+                            w_dp as f32 - pad_dp - dw - 4.0,
+                            ty_dp,
                             dw,
                             TextRole::Numeric,
                             10.5,
@@ -521,12 +537,11 @@ pub(super) fn draw_card_body(
                             },
                         ));
                     }
-                    let hidden = m.accounts.len().saturating_sub(shown_n);
                     if hidden > 0 {
                         text_items.push((
                             format!("+{hidden} 个按量账号"),
                             pad_dp + 4.0,
-                            row_top_dp + shown_n as f32 * 20.0 + 1.0,
+                            row_top_dp + shown_n as f32 * step_h + 1.0,
                             w_dp as f32 - pad_dp * 2.0,
                             TextRole::Body,
                             10.0,

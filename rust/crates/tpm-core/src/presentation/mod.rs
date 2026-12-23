@@ -131,8 +131,8 @@ mod tests {
         assert_eq!(DARK_PALETTE.well_inset, "#1F2229");
         assert_eq!(LIGHT_PALETTE.field, "#F8FAFC");
         assert_eq!(DARK_PALETTE.field, "#1F2229");
-        assert_eq!(LIGHT_PALETTE.field_outline, "#8B95A7");
-        assert_eq!(DARK_PALETTE.field_outline, "#5B6375");
+        assert_eq!(LIGHT_PALETTE.field_outline, "#7D8799");
+        assert_eq!(DARK_PALETTE.field_outline, "#6E778B");
         assert_eq!(LIGHT_PALETTE.border, "#D8DCE3");
         assert_eq!(DARK_PALETTE.border, "#313540");
         assert_eq!(LIGHT_PALETTE.border_subtle, "#E5E7EB");

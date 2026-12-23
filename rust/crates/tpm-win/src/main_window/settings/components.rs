@@ -9,7 +9,7 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_seam, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    draw_seam, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::icons::stroke_line;
@@ -24,6 +24,11 @@ pub enum BadgeTone {
     Error,
     Success,
     Muted,
+}
+
+/// Shared width calculation for `draw_badge_pill` so right-aligned callers match 100%.
+pub fn badge_pill_width(label: &str) -> f32 {
+    (estimate_text_width_dp(label, 10.5) + 20.0).clamp(48.0, 180.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -60,7 +65,7 @@ pub fn draw_badge_pill(
         ),
         BadgeTone::Muted => (palette.well_inset, palette.border_subtle, palette.muted),
     };
-    let w = (label.chars().count() as f32 * 10.5 + 18.0).clamp(44.0, 180.0);
+    let w = badge_pill_width(label);
     let h = 20.0;
     fill_rounded_rect(
         pm,
@@ -81,12 +86,15 @@ pub fn draw_badge_pill(
         1.0,
         hex_color(border, 255),
     );
+    let text_fit = fit_dp(label, w - 12.0, 10.5);
+    let text_w = estimate_text_width_dp(&text_fit, 10.5).min(w - 10.0);
+    let tx = x + ((w - text_w) * 0.5).max(5.0);
     push_text(
         texts,
-        fit_dp(label, w - 10.0, 10.5),
-        x + 7.0,
+        text_fit,
+        tx,
         y + 3.0,
-        w - 14.0,
+        (w - (tx - x)).max(12.0),
         14.0,
         TextRole::BodyBold,
         10.5,

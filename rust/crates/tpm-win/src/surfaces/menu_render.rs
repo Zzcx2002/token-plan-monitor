@@ -139,12 +139,7 @@ pub(super) fn render_menu_frame(
     let seam_col = hex_rgba(pal.seam, 255);
     let accent_col = hex_rgba(pal.accent, 255);
     let track_off = hex_rgba(pal.seg_track, 255);
-    let border_col = hex_rgba(pal.border, 255);
-    let radio_ring_col = if is_dark {
-        hex_rgba("#6B7385", 255)
-    } else {
-        border_col
-    };
+    let radio_ring_col = hex_rgba(pal.field_outline, 255);
 
     let mut text_items: Vec<TextRow> = Vec::new();
     let mut push_text = |text: String, x: f32, y: f32, mw: f32, rgb: (u8, u8, u8), bold: bool| {
@@ -171,13 +166,15 @@ pub(super) fn render_menu_frame(
     let tone = state.worst_quota_tone();
     let active_tone = state.active_plan().map(|a| a.tone.as_str()).unwrap_or(tone);
     let is_global_diff = active_tone != tone && (tone == "error" || tone == "warning");
-    let (pill_label, pill_hex) = match tone {
-        "error" if is_global_diff => ("全局危急", pal.error),
-        "error" => ("危急", pal.error),
-        "warning" if is_global_diff => ("全局偏低", pal.warning),
-        "warning" => ("偏低", pal.warning),
-        "ok" => ("正常", pal.success),
-        _ => ("未配置", pal.muted),
+    let (pill_label, pill_bg, pill_fg) = match tone {
+        "error" if is_global_diff => ("全局危急", pal.status_error_tint, pal.status_error_text),
+        "error" => ("危急", pal.status_error_tint, pal.status_error_text),
+        "warning" if is_global_diff => {
+            ("全局偏低", pal.status_warning_tint, pal.status_warning_text)
+        }
+        "warning" => ("偏低", pal.status_warning_tint, pal.status_warning_text),
+        "ok" => ("正常", pal.status_ok_tint, pal.status_ok_text),
+        _ => ("未配置", pal.well_inset, pal.muted),
     };
     let pill_w = if is_global_diff { 60.0 * s } else { 44.0 * s };
     if let Some(acc) = state.active_plan() {
@@ -241,14 +238,14 @@ pub(super) fn render_menu_frame(
         pill_w,
         17.0 * s,
         8.5 * s,
-        hex_rgba(pill_hex, 48),
+        hex_rgba(pill_bg, 255),
     );
     push_text(
         pill_label.to_string(),
         pad + card_w - pill_w - 2.0 * s,
         cy + 6.5 * s,
         pill_w - 10.0 * s,
-        hex_rgb(pill_hex),
+        hex_rgb(pill_fg),
         true,
     );
     let met_txt = if state.metered.enabled {

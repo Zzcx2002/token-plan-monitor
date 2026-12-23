@@ -214,23 +214,31 @@ pub fn estimate_text_width_dp(text: &str, font_dp: f32) -> f32 {
     let mut w = 0.0_f32;
     for ch in text.chars() {
         let adv = if (ch as u32) >= 0x2100 {
-            1.02
+            1.04
+        } else if ch == '%' {
+            0.90
+        } else if matches!(ch, 'M' | 'W') {
+            0.88
+        } else if matches!(ch, 'm' | 'w') {
+            0.86
         } else if ch.is_ascii_uppercase() {
-            0.66
+            0.68
         } else if ch.is_ascii_digit() {
-            0.56
+            0.60
+        } else if ch == '/' {
+            0.48
         } else if ch == ' ' {
-            0.28
-        } else if matches!(ch, 'i' | 'l' | 'I' | '.' | ',' | ':' | ';' | '!' | '|') {
             0.30
+        } else if matches!(ch, 'i' | 'l' | 'I' | '.' | ',' | ':' | ';' | '!' | '|') {
+            0.32
         } else if ch == '…' {
-            0.80
+            0.90
         } else {
-            0.54
+            0.58
         };
         w += adv * font_dp;
     }
-    w
+    w * 1.06
 }
 
 /// Pixel-width binary-search ellipsis truncation (`…`) operating on Unicode scalar boundaries.
