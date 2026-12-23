@@ -214,3 +214,295 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
         }),
     });
 }
+
+/// Scenes #35-#39 (Wave R4-C3 final UI visual contract matrix).
+pub(crate) fn push_r4c3_scenes(
+    out: &mut Vec<SnapshotScene>,
+    dark_base: ViewState,
+    light_base: ViewState,
+) {
+    use crate::state::{CardPlanMode, CardStyle, CardTabMode, PlanAccountView, WindowQuotaView};
+    use crate::state_m3::{SparklineBucket, SparklineMode, TokenDims, TokenRange};
+    use crate::surfaces::snapshot_hooks::{render_card_snapshot, render_hover_snapshot};
+
+    let make_ag_account = |name: &str, brand_id: &str, tone: &str| PlanAccountView {
+        id: format!("r4c3-{brand_id}"),
+        name: name.to_string(),
+        brand_id: brand_id.to_string(),
+        tone: tone.to_string(),
+        windows: vec![
+            WindowQuotaView {
+                label: "5h 窗口".to_string(),
+                used_percent: 62.0,
+                tone: "normal".to_string(),
+                risk: "ok".to_string(),
+                threshold_percent: 15.0,
+                reset_label: "重置 2h14m 后重置".to_string(),
+            },
+            WindowQuotaView {
+                label: "本周窗口".to_string(),
+                used_percent: 84.0,
+                tone: "warning".to_string(),
+                risk: "warn".to_string(),
+                threshold_percent: 10.0,
+                reset_label: "3d06h 后重置".to_string(),
+            },
+            WindowQuotaView {
+                label: "月度窗口".to_string(),
+                used_percent: 45.0,
+                tone: "normal".to_string(),
+                risk: "ok".to_string(),
+                threshold_percent: 10.0,
+                reset_label: "12d".to_string(),
+            },
+            WindowQuotaView {
+                label: "备用额度".to_string(),
+                used_percent: 18.0,
+                tone: "normal".to_string(),
+                risk: "ok".to_string(),
+                threshold_percent: 10.0,
+                reset_label: "重置 21d".to_string(),
+            },
+        ],
+        last_error: None,
+        is_stale: false,
+    };
+
+    // #35: main__overview_rings_banner__dark__100pct.png
+    let st35 = dark_base.clone();
+    out.push(SnapshotScene {
+        id: "main/overview_rings_banner/dark/100pct".to_string(),
+        surface: "main",
+        variant: "overview_rings_banner",
+        theme: "dark",
+        dpi_pct: 100,
+        render: Box::new(move |renderer| {
+            let mut st = st35;
+            st.card_style = CardStyle::Ring;
+            st.accounts = vec![make_ag_account(
+                "Antigravity · Pro",
+                "antigravity",
+                "warning",
+            )];
+            let ov = OverviewTabState {
+                overview_mode: 1,
+                ..OverviewTabState::default()
+            };
+            let tk = TokensTabState::default();
+            let mut ht = HistoryTabState::default();
+            let cfg = SettingsState::default();
+            let frame = render_main_window_snapshot(
+                MainSnapshotParams {
+                    state: &st,
+                    tab: MainTab::Overview,
+                    w_dp: 760.0,
+                    h_dp: 620.0,
+                    dpi_pct: 100,
+                    scroll_y: 0.0,
+                    overview: &ov,
+                    tokens: &tk,
+                    history: &mut ht,
+                    settings: &cfg,
+                },
+                renderer,
+            )?;
+            Ok((760.0, 620.0, frame))
+        }),
+    });
+
+    // #36: main__tokens_87d_compound__light__100pct.png
+    let st36 = light_base.clone();
+    out.push(SnapshotScene {
+        id: "main/tokens_87d_compound/light/100pct".to_string(),
+        surface: "main",
+        variant: "tokens_87d_compound",
+        theme: "light",
+        dpi_pct: 100,
+        render: Box::new(move |renderer| {
+            let mut st = st36;
+            let mut m3 = (*fixture_m3_view_data()).clone();
+            let start = chrono::NaiveDate::from_ymd_opt(2026, 9, 28)
+                .unwrap_or_else(|| chrono::Utc::now().date_naive());
+            let keys = [
+                "claude-opus-4-6",
+                "gpt-5.3-codex",
+                "deepseek-v4-pro",
+                "qwen3.8-max",
+            ];
+            m3.token_stats.buckets = (0..87usize)
+                .map(|i| {
+                    let day = start + chrono::Duration::days(i as i64);
+                    let base = 18_000 + (i as u64 * 11_300) % 72_000;
+                    let dims = TokenDims {
+                        input: base * 2 / 5,
+                        cache_read: base * 3 / 10,
+                        cache_write: base / 10,
+                        pure_output: base * 3 / 20,
+                        reasoning: base / 20,
+                    };
+                    let tot = dims.total();
+                    let w0 = tot * 40 / 100;
+                    let w1 = tot * 30 / 100;
+                    let w2 = tot * 20 / 100;
+                    let w3 = tot - w0 - w1 - w2;
+                    SparklineBucket {
+                        label: day.format("%Y-%m-%d").to_string(),
+                        dims,
+                        by_model: vec![
+                            (keys[0].to_string(), w0),
+                            (keys[1].to_string(), w1),
+                            (keys[2].to_string(), w2),
+                            (keys[3].to_string(), w3),
+                        ],
+                    }
+                })
+                .collect();
+            st.m3 = Some(Arc::new(m3));
+            let ov = OverviewTabState::default();
+            let tk = TokensTabState {
+                range: TokenRange::Days90,
+                sparkline_mode: SparklineMode::Model,
+                ..TokensTabState::default()
+            };
+            let mut ht = HistoryTabState::default();
+            let cfg = SettingsState::default();
+            let frame = render_main_window_snapshot(
+                MainSnapshotParams {
+                    state: &st,
+                    tab: MainTab::Tokens,
+                    w_dp: 540.0,
+                    h_dp: 672.0,
+                    dpi_pct: 100,
+                    scroll_y: 0.0,
+                    overview: &ov,
+                    tokens: &tk,
+                    history: &mut ht,
+                    settings: &cfg,
+                },
+                renderer,
+            )?;
+            Ok((540.0, 672.0, frame))
+        }),
+    });
+
+    // #37: card__ring_antigravity__light__125pct.png (`< 360dp` -> max 2 rings + "+2 窗口")
+    let st37 = light_base.clone();
+    out.push(SnapshotScene {
+        id: "card/ring_antigravity/light/125pct".to_string(),
+        surface: "card",
+        variant: "ring_antigravity",
+        theme: "light",
+        dpi_pct: 125,
+        render: Box::new(move |renderer| {
+            let mut st = st37;
+            st.card_style = CardStyle::Ring;
+            st.card_plan_mode = CardPlanMode::Single;
+            st.card_tab_mode = CardTabMode::Plans;
+            st.active_plan_index = 0;
+            st.accounts = vec![make_ag_account("Antigravity", "antigravity", "normal")];
+            let frame = render_card_snapshot(&st, renderer, 340.0, 172.0, 125)?;
+            Ok((340.0, 172.0, frame))
+        }),
+    });
+
+    // #38: card__stacked_antigravity__dark__125pct.png
+    let st38 = dark_base;
+    out.push(SnapshotScene {
+        id: "card/stacked_antigravity/dark/125pct".to_string(),
+        surface: "card",
+        variant: "stacked_antigravity",
+        theme: "dark",
+        dpi_pct: 125,
+        render: Box::new(move |renderer| {
+            let mut st = st38;
+            st.card_style = CardStyle::Bar;
+            st.card_plan_mode = CardPlanMode::Stacked;
+            st.card_tab_mode = CardTabMode::Plans;
+            st.accounts = vec![
+                make_ag_account("Antigravity", "antigravity", "normal"),
+                make_ag_account("OpenClaw", "openclaw", "warning"),
+                make_ag_account("OpenCode", "opencode", "normal"),
+                make_ag_account("OpenAI 兼容", "openai_compatible", "normal"),
+            ];
+            st.agents = vec![
+                agent_row(
+                    "Antigravity",
+                    "antigravity",
+                    AgentPhase::Running,
+                    "执行中",
+                    false,
+                    false,
+                    "42s",
+                    0,
+                    "",
+                    Some(42),
+                    true,
+                    "orca_session",
+                ),
+                agent_row(
+                    "OpenClaw",
+                    "openclaw",
+                    AgentPhase::Running,
+                    "执行中",
+                    false,
+                    false,
+                    "1m",
+                    0,
+                    "",
+                    Some(60),
+                    false,
+                    "session_log",
+                ),
+                agent_row(
+                    "OpenCode",
+                    "opencode",
+                    AgentPhase::Waiting,
+                    "等待中",
+                    false,
+                    false,
+                    "2m",
+                    0,
+                    "",
+                    Some(120),
+                    false,
+                    "hook",
+                ),
+                agent_row(
+                    "Codex",
+                    "codex",
+                    AgentPhase::WaitingApproval,
+                    "等待审批",
+                    false,
+                    false,
+                    "15s",
+                    0,
+                    "",
+                    Some(15),
+                    true,
+                    "orca_session",
+                ),
+            ];
+            let frame = render_card_snapshot(&st, renderer, 384.0, 248.0, 125)?;
+            Ok((384.0, 248.0, frame))
+        }),
+    });
+
+    // #39: hover_preview__antigravity__light__125pct.png
+    let st39 = light_base;
+    out.push(SnapshotScene {
+        id: "hover_preview/antigravity/light/125pct".to_string(),
+        surface: "hover_preview",
+        variant: "antigravity",
+        theme: "light",
+        dpi_pct: 125,
+        render: Box::new(move |renderer| {
+            let mut st = st39;
+            st.accounts = vec![
+                make_ag_account("Antigravity", "antigravity", "normal"),
+                make_ag_account("OpenAI 兼容", "openai_compatible", "normal"),
+                make_ag_account("小米 MiMo", "xiaomi_mimo", "warning"),
+            ];
+            render_hover_snapshot(&st, renderer, 125)
+        }),
+    });
+}

@@ -285,12 +285,12 @@ impl BrandIconPool {
         self.pixmaps.iter().map(|p| p.data().len()).sum()
     }
 
-    /// Resolve the theme-appropriate `Pixmap` for `brand_id`.
+    /// Resolve the theme-appropriate `Pixmap` for `brand_id` via `tpm-core::presentation::brand`.
     pub fn get(&self, brand_id: &str, is_dark: bool) -> Option<&Pixmap> {
-        let key = match brand_id {
-            "mimo_code" => "xiaomi_mimo",
-            "qwen_code" => "qwen",
-            _ => brand_id,
+        let key = match tpm_core::presentation::brand::canonical_brand_icon_id(brand_id) {
+            Some(c) => c,
+            None if brand_id.ends_with("_dark") => brand_id,
+            None => return None,
         };
         if is_dark && DARK_PAIR_IDS.contains(&key) {
             let dark_key = format!("{key}_dark");
@@ -302,7 +302,7 @@ impl BrandIconPool {
         self.pixmaps.get(idx)
     }
 
-    /// Draw a brand icon into `dst` at `(x, y)` (auto-applies `openclaw` dark badge).
+    /// Draw a brand icon into `dst` at `(x, y)` (auto-applies `brand_needs_dark_backing` badge).
     pub fn draw_into(
         &self,
         dst: &mut PixmapMut<'_>,
@@ -315,6 +315,8 @@ impl BrandIconPool {
         let Some(src) = self.get(brand_id, is_dark) else {
             return false;
         };
+        let needs_backing = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id)
+            .is_some_and(tpm_core::presentation::brand::brand_needs_dark_backing);
         let paint = PixmapPaint {
             opacity: 1.0,
             blend_mode: tiny_skia::BlendMode::SourceOver,
@@ -345,7 +347,7 @@ impl BrandIconPool {
                     let mut rv = rendered.as_mut();
                     let sx = target_px as f32 / src.width() as f32;
                     let sy = target_px as f32 / src.height() as f32;
-                    if brand_id == "openclaw" {
+                    if needs_backing {
                         draw_openclaw_into(&mut rv, src, is_dark, 0.0, 0.0, target_px as f32);
                     } else {
                         rv.draw_pixmap(
@@ -375,7 +377,7 @@ impl BrandIconPool {
                 }
             }
         }
-        if brand_id == "openclaw" {
+        if needs_backing {
             draw_openclaw_into(dst, src, is_dark, x, y, size);
             return true;
         }

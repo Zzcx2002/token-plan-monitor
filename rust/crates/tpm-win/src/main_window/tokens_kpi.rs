@@ -398,13 +398,20 @@ pub(super) fn sort_token_rows(
     sort: crate::state_m3::TokenSort,
 ) {
     use crate::state_m3::TokenSort;
-    match sort {
-        TokenSort::Total => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total())),
-        TokenSort::Input => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.input)),
-        TokenSort::Output => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total_output())),
-        TokenSort::CacheRead => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.cache_read)),
-        TokenSort::Recent => rows.sort_by_key(|a| std::cmp::Reverse(a.recent_epoch)),
-    }
+    let key = |a: &crate::state_m3::TokenModelRow| -> i64 {
+        match sort {
+            TokenSort::Total => a.dims.total() as i64,
+            TokenSort::Input => a.dims.input as i64,
+            TokenSort::Output => a.dims.total_output() as i64,
+            TokenSort::CacheRead => a.dims.cache_read as i64,
+            TokenSort::Recent => a.recent_epoch,
+        }
+    };
+    rows.sort_unstable_by(|a, b| {
+        key(b)
+            .cmp(&key(a))
+            .then_with(|| a.model_key.cmp(&b.model_key))
+    });
 }
 
 #[cfg(test)]

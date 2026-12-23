@@ -210,13 +210,13 @@ pub(crate) fn build_plan_cycles(
     let per_acc_cap = (128 / by_acc.len().max(1)).max(1);
     let mut kept = Vec::with_capacity(128);
     for (_, mut rows) in by_acc {
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         if rows.len() > per_acc_cap {
             rows.drain(0..(rows.len() - per_acc_cap));
         }
         kept.extend(rows);
     }
-    kept.sort_by(|a, b| a.4.cmp(&b.4).then_with(|| a.0.cmp(&b.0)));
+    kept.sort_unstable_by(|a, b| a.4.cmp(&b.4).then_with(|| a.0.cmp(&b.0)));
     let n = kept.len().max(2) - 1;
     let (mut cycles, mut cur, mut reset_marks_x) = (Vec::new(), Vec::new(), Vec::new());
     let mut prev: Option<(String, f64, String)> = None;

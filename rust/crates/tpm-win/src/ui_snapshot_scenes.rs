@@ -110,6 +110,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
         month_cost: dec(18690, 2),
         currency_symbol: "¥".to_string(),
         currency_code: "CNY".to_string(),
+        usd_to_cny_rate: None,
         is_estimated: false,
         today_tokens: 482_600,
         live_tok_s: 68.4,
@@ -381,9 +382,9 @@ fn push_main_scene(
     });
 }
 
-/// Build the full 31-scene matrix spanning all 4 UI surface families.
+/// Build the full 39-scene matrix spanning all 4 UI surface families.
 pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
-    let mut out = Vec::with_capacity(32);
+    let mut out = Vec::with_capacity(39);
 
     // 1. Desktop Card (10 scenes: 8 at 100% + 2 at 150% DPI incl. stretched card).
     for is_dark in [false, true] {
@@ -573,5 +574,10 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         }
     });
 
+    crate::ui_snapshot_scenes_extra::push_r4c3_scenes(
+        &mut out,
+        synthetic_state(true),
+        synthetic_state(false),
+    );
     out
 }

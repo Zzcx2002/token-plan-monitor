@@ -197,13 +197,15 @@ pub(super) fn render_island_frame(
                 );
             }
             if let Some(a) = lead {
-                renderer.icons.draw_into(
+                super::card_chrome::draw_brand_or_fallback(
                     &mut view,
+                    renderer.icons,
                     &a.brand_id,
                     is_dark,
                     pad_f + 30.0 * s,
                     pad_f + (ch as f32 - 16.0 * s) * 0.5,
                     16.0 * s,
+                    hex_rgba(pal.muted, 220),
                 );
             }
             let delta_reserve = if delta_tokens > 0 { 52.0_f32 } else { 0.0_f32 };
@@ -220,14 +222,16 @@ pub(super) fn render_island_frame(
             ));
             if collapsed_orca {
                 let ox = w_dp as f32 - 10.0 - delta_reserve - 11.0;
-                renderer.icons.draw_into(
-                    &mut view,
-                    "orca",
-                    is_dark,
-                    pad_f + ox * s,
-                    pad_f + (ch as f32 - 10.0 * s) * 0.5,
-                    10.0 * s,
-                );
+                if let Some(oid) = tpm_core::presentation::brand::canonical_brand_icon_id("orca") {
+                    renderer.icons.draw_into(
+                        &mut view,
+                        oid,
+                        is_dark,
+                        pad_f + ox * s,
+                        pad_f + (ch as f32 - 10.0 * s) * 0.5,
+                        10.0 * s,
+                    );
+                }
             }
             if delta_tokens > 0 {
                 let dtxt = format!("+{}", format_tokens_compact(delta_tokens));
@@ -365,13 +369,15 @@ pub(super) fn render_island_frame(
                         row_bg,
                     );
                 }
-                renderer.icons.draw_into(
+                super::card_chrome::draw_brand_or_fallback(
                     &mut view,
+                    renderer.icons,
                     &row.brand_id,
                     is_dark,
                     pad_f + (x_off_dp + 18.0) * s,
                     pad_f + (cy_dp + (row_h_dp - 14.0) * 0.5) * s,
                     14.0 * s,
+                    hex_rgba(pal.muted, 220),
                 );
                 let elapsed_txt = format_elapsed(row, tick_delta_secs);
                 let elapsed_slot_w = 46.0_f32;
@@ -419,14 +425,18 @@ pub(super) fn render_island_frame(
                         8.0 * s,
                         hex_rgba(pal.subagent_surface, 220),
                     );
-                    renderer.icons.draw_into(
-                        &mut view,
-                        "orca",
-                        is_dark,
-                        pad_f + (ox + 4.0) * s,
-                        pad_f + (oy + 3.0) * s,
-                        10.0 * s,
-                    );
+                    if let Some(oid) =
+                        tpm_core::presentation::brand::canonical_brand_icon_id("orca")
+                    {
+                        renderer.icons.draw_into(
+                            &mut view,
+                            oid,
+                            is_dark,
+                            pad_f + (ox + 4.0) * s,
+                            pad_f + (oy + 3.0) * s,
+                            10.0 * s,
+                        );
+                    }
                     text_items.push((
                         "Orca".to_string(),
                         ox + 16.0,

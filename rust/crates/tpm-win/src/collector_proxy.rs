@@ -7,7 +7,6 @@
 //! touching real Windows Credential Manager entries.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ use tpm_core::ledger::dual_write::upsert_events_dual_write;
 use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::pricing::PriceRule;
 use tpm_core::metered::proxy::server::{MeteredLocalProxy, ProxyOptions};
-use tpm_core::schema::metered::{MeteredPreferences, MeteredPricingFile};
+use tpm_core::schema::metered::{MeteredPreferences, ModelPriceRule};
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 pub(crate) struct LazyProxyHandle {
@@ -55,18 +54,44 @@ pub(crate) fn reconcile_lazy_proxy(
     );
 }
 
+fn parse_price_rule_value(v: &serde_json::Value) -> Option<PriceRule> {
+    let o = v.as_object()?;
+    let str_field = |k: &str| {
+        o.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let schema = ModelPriceRule {
+        rule_id: str_field("rule_id")?,
+        provider: str_field("provider")?,
+        model_prefix: str_field("model_prefix")?,
+        currency: str_field("currency")?,
+        input_per_m: str_field("input_per_m")?,
+        output_per_m: str_field("output_per_m")?,
+        cache_read_per_m: str_field("cache_read_per_m"),
+        cache_write_per_m: str_field("cache_write_per_m"),
+        reasoning_per_m: str_field("reasoning_per_m"),
+        off_peak_multiplier: str_field("off_peak_multiplier"),
+        off_peak_fn: str_field("off_peak_fn"),
+        catalog_date: str_field("catalog_date")?,
+        extra: Default::default(),
+    };
+    PriceRule::from_schema(&schema).ok()
+}
+
+#[inline(never)]
+pub(crate) fn load_pricing_overrides_from_path(path: &Path) -> Vec<PriceRule> {
+    let Ok(Some(val)) = tpm_core::schema::read_json_value(path) else {
+        return Vec::new();
+    };
+    let Some(rules) = val.get("rules").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    rules.iter().filter_map(parse_price_rule_value).collect()
+}
+
 pub(crate) fn load_pricing_overrides(data_dir: &Path) -> Vec<PriceRule> {
-    let path = data_dir.join("metered_pricing.json");
-    let Ok(bytes) = fs::read(&path) else {
-        return Vec::new();
-    };
-    let Ok(file) = serde_json::from_slice::<MeteredPricingFile>(&bytes) else {
-        return Vec::new();
-    };
-    file.rules
-        .iter()
-        .filter_map(|r| PriceRule::from_schema(r).ok())
-        .collect()
+    load_pricing_overrides_from_path(&data_dir.join("metered_pricing.json"))
 }
 
 pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
@@ -213,6 +238,7 @@ fn compute_proxy_config_sig(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tpm_core::schema::metered::MeteredAccountConfig;
 
     fn sample_prefs(port: u16, base_url: &str) -> MeteredPreferences {

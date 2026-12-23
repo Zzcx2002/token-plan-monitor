@@ -167,6 +167,9 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
             month_cost: Decimal::ZERO,
             currency_symbol,
             currency_code,
+            usd_to_cny_rate: crate::main_window::tab_tokens::chart_axis::parse_usd_to_cny_rate(
+                &metered_prefs.fx.rates,
+            ),
             is_estimated: false,
             today_tokens: 0,
             live_tok_s: 0.0,

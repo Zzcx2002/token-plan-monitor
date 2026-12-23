@@ -333,13 +333,15 @@ impl HoverPreviewSurface {
                         hex_rgba(pal.hud_slot, 255),
                         hex_rgba(pal.border_subtle, 255),
                     );
-                    renderer.icons.draw_into(
+                    super::card_chrome::draw_brand_or_fallback(
                         &mut view,
+                        renderer.icons,
                         &acc.brand_id,
                         is_dark,
                         pf + (pad_dp + 6.0) * s,
                         pf + (cy_dp + 6.0) * s,
                         15.0 * s,
+                        hex_rgba(pal.muted, 220),
                     );
                     let wq = acc.windows.first();
                     let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
@@ -469,13 +471,15 @@ impl HoverPreviewSurface {
                 ));
                 cy_dp += 20.0;
                 for ma in m.accounts.iter().take(3) {
-                    renderer.icons.draw_into(
+                    super::card_chrome::draw_brand_or_fallback(
                         &mut view,
+                        renderer.icons,
                         &ma.brand_id,
                         is_dark,
                         pf + (pad_dp + 4.0) * s,
                         pf + (cy_dp + 2.0) * s,
                         12.0 * s,
+                        hex_rgba(pal.muted, 220),
                     );
                     let mut detail =
                         super::format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);

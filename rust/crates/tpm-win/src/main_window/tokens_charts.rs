@@ -334,10 +334,12 @@ pub(super) fn render_sparkline_card(
             1.0
         };
         let bucket_scale = |b: &crate::state_m3::SparklineBucket| -> u64 {
-            let raw = if has_filter {
+            let raw = if has_filter
+                || (ts.sparkline_mode == SparklineMode::Model && !b.by_model.is_empty())
+            {
                 b.by_model
                     .iter()
-                    .filter(|(mk, _)| active_keys.contains(mk.as_str()))
+                    .filter(|(mk, _)| !has_filter || active_keys.contains(mk.as_str()))
                     .map(|(_, v)| *v)
                     .sum::<u64>()
             } else {

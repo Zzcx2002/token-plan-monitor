@@ -226,10 +226,28 @@ pub fn draw_fluent_select_popup(
     items: &[(String, bool, HitAction)],
     palette: &SemanticPalette,
 ) {
+    draw_fluent_select_popup_with_icons(pm, texts, hits, x, y, w, scale, items, None, palette);
+}
+
+/// Draw an open `FluentSelect` popup list, optionally prefixed with `14dp` brand icons.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_fluent_select_popup_with_icons(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    x: f32,
+    y: f32,
+    w: f32,
+    scale: f32,
+    items: &[(String, bool, HitAction)],
+    icon_ctx: Option<(&crate::render::brand_icons::BrandIconPool, bool, &[&str])>,
+    palette: &SemanticPalette,
+) {
     let row_h = 26.0_f32;
     let pad = 4.0_f32;
     let h = items.len() as f32 * row_h + pad * 2.0;
-    draw_popup_shadow(pm, [x, y, w, h], 8.0, scale, palette.name == "dark");
+    let is_dark = palette.name == "dark";
+    draw_popup_shadow(pm, [x, y, w, h], 8.0, scale, is_dark);
     draw_card(
         pm,
         x * scale,
@@ -240,6 +258,9 @@ pub fn draw_fluent_select_popup(
         hex_color(palette.card, 255),
         hex_color(palette.border, 255),
     );
+    let has_icons = icon_ctx.is_some();
+    let text_x = if has_icons { x + 32.0 } else { x + 14.0 };
+    let text_w = if has_icons { w - 54.0 } else { w - 36.0 };
     for (idx, (label, selected, action)) in items.iter().enumerate() {
         let ry = y + pad + idx as f32 * row_h;
         if *selected {
@@ -269,12 +290,25 @@ pub fn draw_fluent_select_popup(
                 hex_color(palette.accent, 255),
             );
         }
+        if let Some((pool, dark, ids)) = icon_ctx {
+            let bid = ids.get(idx).copied().unwrap_or("");
+            crate::main_window::tab_overview::draw_brand_icon(
+                pm,
+                pool,
+                bid,
+                x + 13.0,
+                ry + 6.0,
+                14.0,
+                scale,
+                dark,
+            );
+        }
         push_text(
             texts,
-            fit_dp(label, w - 36.0, 12.0),
-            x + 14.0,
+            fit_dp(label, text_w, 12.0),
+            text_x,
             ry + 5.0,
-            w - 36.0,
+            text_w,
             18.0,
             if *selected {
                 TextRole::BodyBold

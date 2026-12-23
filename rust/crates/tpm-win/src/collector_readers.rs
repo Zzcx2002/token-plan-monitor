@@ -32,8 +32,7 @@ use tpm_core::metered::readers::jsonl_reader::{JsonlLogKind, JsonlLogReader, MAX
 use tpm_core::metered::readers::sqlite_reader::{SqliteAgentKind, SqliteSessionTokenReader};
 use tpm_core::metered::readers::{file_mtime_ns_and_size, norm_path_key, OrcaHintIndex};
 use tpm_core::schema::metered::{
-    HermesCursorEntry, JsonlCursorEntry, LogCursorsFile, MeteredLogReaderConfig,
-    MeteredPricingFile, SqliteCursorEntry,
+    HermesCursorEntry, JsonlCursorEntry, LogCursorsFile, MeteredLogReaderConfig, SqliteCursorEntry,
 };
 use tpm_core::schema::metered_ledger::MeteredLedgerEvent;
 
@@ -171,17 +170,8 @@ impl LocalLogReaderState {
         if sig.is_none() {
             return;
         }
-        let Ok(bytes) = fs::read(&self.pricing_path) else {
-            return;
-        };
-        let Ok(file) = serde_json::from_slice::<MeteredPricingFile>(&bytes) else {
-            return;
-        };
-        for rule in &file.rules {
-            if let Ok(parsed) = PriceRule::from_schema(rule) {
-                self.pricing_overrides.push(parsed);
-            }
-        }
+        self.pricing_overrides =
+            crate::collector_proxy::load_pricing_overrides_from_path(&self.pricing_path);
     }
 
     /// Poll all enabled default host roots + optional Orca roots, dual-write new events,
@@ -460,7 +450,7 @@ impl LocalLogReaderState {
             }
         }
         let mut ranked: Vec<(String, JsonlCursorEntry)> = merged_jsonl.into_iter().collect();
-        ranked.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.mtime_ns));
+        ranked.sort_unstable_by_key(|(_, entry)| std::cmp::Reverse(entry.mtime_ns));
         ranked.truncate(MAX_TRACKED_CURSORS);
         let cursors: BTreeMap<String, JsonlCursorEntry> = ranked.into_iter().collect();
 

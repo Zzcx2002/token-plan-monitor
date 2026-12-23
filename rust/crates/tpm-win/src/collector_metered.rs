@@ -574,6 +574,9 @@ pub(crate) fn materialize_agg(
             month_cost,
             currency_symbol: currency_symbol.to_string(),
             currency_code,
+            usd_to_cny_rate: crate::main_window::tab_tokens::chart_axis::parse_usd_to_cny_rate(
+                &prefs.fx.rates,
+            ),
             is_estimated: false,
             today_tokens: rollup.total_today_tokens,
             live_tok_s: 0.0,

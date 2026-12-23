@@ -500,7 +500,7 @@ pub(super) fn render_history_table(
 
 fn sort_plan_rows(list: &mut [(usize, &crate::state_m3::HistorySample)], col: usize, asc: bool) {
     use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
-    list.sort_by(|a, b| {
+    list.sort_unstable_by(|a, b| {
         let ord = match col {
             1 => a.1.remaining_pct.total_cmp(&b.1.remaining_pct),
             2 => a.1.used_pct.total_cmp(&b.1.used_pct),
@@ -528,7 +528,7 @@ pub(super) fn sort_metered_rows(
     asc: bool,
 ) {
     use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
-    list.sort_by(|a, b| {
+    list.sort_unstable_by(|a, b| {
         let ord = match col {
             1 => a.is_official.cmp(&b.is_official),
             2 => a.cost_dec.cmp(&b.cost_dec),
