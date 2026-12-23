@@ -274,18 +274,16 @@ pub fn parse_session_row(
     })
 }
 
-/// Load sessions from `agent-session-domain.db` strictly read-only (zero text bodies).
-pub fn load_domain_sessions(
+/// Load sessions from `agent-session-domain.db` strictly read-only (`None` on open failure).
+pub fn try_load_domain_sessions(
     domain_db: &Path,
     folder_labels: &BTreeMap<String, String>,
     worktree_labels: &BTreeMap<String, String>,
-) -> Vec<OrcaSessionInfo> {
-    let Some(conn) = open_sqlite_readonly(domain_db, 300) else {
-        return Vec::new();
-    };
+) -> Option<Vec<OrcaSessionInfo>> {
+    let conn = open_sqlite_readonly(domain_db, 300)?;
     let cols = table_columns(&conn, "agent_session_records");
     if !cols.contains("session_id") || !cols.contains("record_json") {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let adopted_col = if cols.contains("adopted_native_id") {
         "adopted_native_id"
@@ -323,7 +321,16 @@ pub fn load_domain_sessions(
             }
         }
     }
-    out
+    Some(out)
+}
+
+/// Load sessions from `agent-session-domain.db` strictly read-only (zero text bodies).
+pub fn load_domain_sessions(
+    domain_db: &Path,
+    folder_labels: &BTreeMap<String, String>,
+    worktree_labels: &BTreeMap<String, String>,
+) -> Vec<OrcaSessionInfo> {
+    try_load_domain_sessions(domain_db, folder_labels, worktree_labels).unwrap_or_default()
 }
 
 /// Poll live activities from `agent-session-domain.db` (`c0a0eae` invariant #1:

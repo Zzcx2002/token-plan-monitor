@@ -57,7 +57,8 @@ const TERMINAL_STATES: &[&str] = &[
     "terminated",
 ];
 const TERMINAL_PRESENCE_EXTRA: &[&str] = &["gone", "offline", "dead", "disconnected", "exited"];
-const RECENT_WINDOW_SECONDS: i64 = 300;
+/// Recent completed-dispatch retention window (seconds).
+pub const RECENT_WINDOW_SECONDS: i64 = 300;
 
 /// Trim optional `orca_session_id:` prefix from an Orca session identifier.
 pub fn strip_orca_session_prefix(raw: &str) -> String {
@@ -315,11 +316,12 @@ fn select_worker_dispatches(
     out
 }
 
-/// Strictly read-only loader for Orca `orchestration.db`.
-pub fn load_orchestration_db(db_path: &Path, now_utc: DateTime<Utc>) -> OrcaOrchestrationSnapshot {
-    let Some(conn) = open_sqlite_readonly(db_path, 300) else {
-        return OrcaOrchestrationSnapshot::default();
-    };
+/// Strictly read-only loader for Orca `orchestration.db` (`None` on open failure).
+pub fn try_load_orchestration_db(
+    db_path: &Path,
+    now_utc: DateTime<Utc>,
+) -> Option<OrcaOrchestrationSnapshot> {
+    let conn = open_sqlite_readonly(db_path, 300)?;
     let cutoff_dt = now_utc - Duration::seconds(RECENT_WINDOW_SECONDS);
     let cutoff_ms = cutoff_dt.timestamp_millis();
     let cutoff_sec = cutoff_dt.timestamp();
@@ -533,7 +535,16 @@ pub fn load_orchestration_db(db_path: &Path, now_utc: DateTime<Utc>) -> OrcaOrch
         }
     }
 
-    OrcaOrchestrationSnapshot::from_records(dispatches, delegations, bot_requests)
+    Some(OrcaOrchestrationSnapshot::from_records(
+        dispatches,
+        delegations,
+        bot_requests,
+    ))
+}
+
+/// Strictly read-only loader for Orca `orchestration.db`.
+pub fn load_orchestration_db(db_path: &Path, now_utc: DateTime<Utc>) -> OrcaOrchestrationSnapshot {
+    try_load_orchestration_db(db_path, now_utc).unwrap_or_default()
 }
 
 /// Dual-file (db + wal) signature-cached reader for Orca `orchestration.db`.

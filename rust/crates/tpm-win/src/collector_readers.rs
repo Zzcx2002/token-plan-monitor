@@ -11,13 +11,18 @@
 //! `upsert_events_dual_write` succeeds, and rolls back in-memory cursors on
 //! persist failure. Missing or locked directories/SQLite files never panic.
 
-use std::collections::{BTreeMap, HashSet};
+#[path = "collector_roots.rs"]
+mod collector_roots;
+#[path = "collector_watchers.rs"]
+pub(crate) mod collector_watchers;
+
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tpm_core::agent::orca_discovery::load_domain_sessions;
 use tpm_core::atomic_io::{atomic_write_bytes, is_unsafe_path};
 use tpm_core::ledger::dual_write::upsert_events_dual_write;
 use tpm_core::ledger::{compute_events_dir_fingerprint, MeteredLedger};
@@ -32,7 +37,11 @@ use tpm_core::schema::metered::{
 };
 use tpm_core::schema::metered_ledger::MeteredLedgerEvent;
 
-use crate::collector_agents::default_orca_user_data_dir;
+use self::collector_roots::discover_default_roots_cached;
+use self::collector_watchers::RootWatcherSet;
+use crate::collector::collector_perf::{
+    log_err_display, root_activity_sig, OrcaSqliteCache, RootScanTierState,
+};
 
 /// Explicit scan roots (allows deterministic isolated tests without touching host home dirs).
 #[derive(Debug, Clone, Default)]
@@ -50,11 +59,11 @@ pub struct LocalLogRoots {
 /// Summary of one incremental passive log poll cycle.
 #[derive(Debug, Clone, Default)]
 pub struct ReaderPollOutcome {
-    #[cfg(test)]
     pub events_written: usize,
     #[cfg(test)]
     pub cursors_saved: bool,
     pub new_events_fingerprint: Option<String>,
+    pub ledger_error: bool,
 }
 
 /// Persistent incremental state across background collector cycles.
@@ -68,6 +77,10 @@ pub struct LocalLogReaderState {
     loaded: bool,
     last_pricing_sig: Option<(i64, u64)>,
     pricing_overrides: Vec<PriceRule>,
+    tier_state: RootScanTierState,
+    root_watchers: RootWatcherSet,
+    #[cfg(test)]
+    pub(crate) last_roots_scanned: usize,
 }
 
 impl LocalLogReaderState {
@@ -82,9 +95,19 @@ impl LocalLogReaderState {
             loaded: false,
             last_pricing_sig: None,
             pricing_overrides: Vec::new(),
+            tier_state: RootScanTierState::new(),
+            root_watchers: RootWatcherSet::new(),
+            #[cfg(test)]
+            last_roots_scanned: 0,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn watched_root_count(&self) -> usize {
+        self.root_watchers.watcher_count()
+    }
+
+    #[inline(never)]
     pub fn ensure_loaded(&mut self) {
         if self.loaded {
             return;
@@ -163,6 +186,7 @@ impl LocalLogReaderState {
 
     /// Poll all enabled default host roots + optional Orca roots, dual-write new events,
     /// and save `metered/log_cursors.json` atomically only when cursors advance.
+    #[allow(dead_code)]
     pub fn poll_and_persist(
         &mut self,
         data_dir: &Path,
@@ -171,14 +195,50 @@ impl LocalLogReaderState {
         local_proxy_ports: &[u16],
         now: DateTime<Utc>,
     ) -> ReaderPollOutcome {
+        let mut orca_cache = OrcaSqliteCache::new();
+        self.poll_and_persist_cached(
+            data_dir,
+            cfg,
+            ledger,
+            local_proxy_ports,
+            now,
+            &mut orca_cache,
+            true,
+            Instant::now(),
+        )
+    }
+
+    /// Cached, hot/cold-tiered poll sharing `OrcaSqliteCache` with `collector_agents`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn poll_and_persist_cached(
+        &mut self,
+        data_dir: &Path,
+        cfg: &MeteredLogReaderConfig,
+        ledger: &mut MeteredLedger,
+        local_proxy_ports: &[u16],
+        now: DateTime<Utc>,
+        orca_cache: &mut OrcaSqliteCache,
+        force_scan: bool,
+        now_inst: Instant,
+    ) -> ReaderPollOutcome {
         if !cfg.enabled {
             return ReaderPollOutcome::default();
         }
-        let roots = discover_default_roots(cfg.orca_enabled);
-        self.poll_with_roots(data_dir, cfg, &roots, ledger, local_proxy_ports, now)
+        let roots = discover_default_roots_cached(data_dir, cfg.orca_enabled, orca_cache, now);
+        self.poll_with_roots_tiered(
+            data_dir,
+            cfg,
+            &roots,
+            ledger,
+            local_proxy_ports,
+            now,
+            force_scan,
+            now_inst,
+        )
     }
 
     /// Poll explicit roots (used by both production and isolated unit tests).
+    #[cfg(test)]
     pub fn poll_with_roots(
         &mut self,
         data_dir: &Path,
@@ -187,6 +247,32 @@ impl LocalLogReaderState {
         ledger: &mut MeteredLedger,
         local_proxy_ports: &[u16],
         now: DateTime<Utc>,
+    ) -> ReaderPollOutcome {
+        self.poll_with_roots_tiered(
+            data_dir,
+            cfg,
+            roots,
+            ledger,
+            local_proxy_ports,
+            now,
+            true,
+            Instant::now(),
+        )
+    }
+
+    /// Poll explicit roots with hot/cold tiering (cold unchanged roots skipped until 5m/mtime/force).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn poll_with_roots_tiered(
+        &mut self,
+        data_dir: &Path,
+        cfg: &MeteredLogReaderConfig,
+        roots: &LocalLogRoots,
+        ledger: &mut MeteredLedger,
+        local_proxy_ports: &[u16],
+        now: DateTime<Utc>,
+        force_scan: bool,
+        now_inst: Instant,
     ) -> ReaderPollOutcome {
         if !cfg.enabled {
             return ReaderPollOutcome::default();
@@ -202,101 +288,108 @@ impl LocalLogReaderState {
 
         let mut events: Vec<MeteredLedgerEvent> = Vec::new();
         let mut dirty = false;
+        let mut pending_tiers: Vec<PendingTierUpdate> = Vec::new();
+        let mut _scanned_count = 0usize;
+        self.root_watchers.sync_and_poll_roots(roots, cfg);
 
-        if cfg.claude_enabled {
-            for (root, is_orca) in &roots.claude_roots {
-                let (evs, d) =
-                    self.jsonl
-                        .scan_root(root, JsonlLogKind::Claude, overrides, orca_idx, *is_orca);
+        for (enabled, items, kind) in [
+            (
+                cfg.claude_enabled,
+                &roots.claude_roots,
+                JsonlLogKind::Claude,
+            ),
+            (cfg.codex_enabled, &roots.codex_roots, JsonlLogKind::Codex),
+            (
+                cfg.antigravity_enabled,
+                &roots.antigravity_roots,
+                JsonlLogKind::Antigravity,
+            ),
+            (
+                cfg.openclaw_enabled,
+                &roots.openclaw_roots,
+                JsonlLogKind::OpenClaw,
+            ),
+        ] {
+            if !enabled {
+                continue;
+            }
+            for (root, is_orca) in items {
+                let key = norm_path_key(root);
+                let sig = root_activity_sig(root, false);
+                let watcher_dirty = self.root_watchers.is_dirty(&key);
+                if !self
+                    .tier_state
+                    .should_scan(&key, sig, force_scan || watcher_dirty, now_inst)
+                {
+                    continue;
+                }
+                _scanned_count += 1;
+                let (evs, d) = self
+                    .jsonl
+                    .scan_root(root, kind, overrides, orca_idx, *is_orca);
+                pending_tiers.push((key, sig, !evs.is_empty() || d));
                 events.extend(evs);
                 dirty |= d;
             }
         }
-        if cfg.codex_enabled {
-            for (root, is_orca) in &roots.codex_roots {
-                let (evs, d) =
-                    self.jsonl
-                        .scan_root(root, JsonlLogKind::Codex, overrides, orca_idx, *is_orca);
-                events.extend(evs);
-                dirty |= d;
+        for (enabled, items, kind) in [
+            (
+                cfg.mimocode_enabled,
+                &roots.mimocode_dbs,
+                SqliteAgentKind::MimoCode,
+            ),
+            (
+                cfg.opencode_enabled,
+                &roots.opencode_dbs,
+                SqliteAgentKind::OpenCode,
+            ),
+        ] {
+            if !enabled {
+                continue;
             }
-        }
-        if cfg.antigravity_enabled {
-            for (root, is_orca) in &roots.antigravity_roots {
-                let (evs, d) = self.jsonl.scan_root(
-                    root,
-                    JsonlLogKind::Antigravity,
-                    overrides,
-                    orca_idx,
-                    *is_orca,
-                );
-                events.extend(evs);
-                dirty |= d;
-            }
-        }
-        if cfg.openclaw_enabled {
-            for (root, is_orca) in &roots.openclaw_roots {
-                let (evs, d) = self.jsonl.scan_root(
-                    root,
-                    JsonlLogKind::OpenClaw,
-                    overrides,
-                    orca_idx,
-                    *is_orca,
-                );
-                events.extend(evs);
-                dirty |= d;
-            }
-        }
-        if cfg.mimocode_enabled {
-            for (db, is_orca) in &roots.mimocode_dbs {
-                let (evs, d) = self.sqlite.poll_db(
-                    db,
-                    SqliteAgentKind::MimoCode,
-                    overrides,
-                    orca_idx,
-                    *is_orca,
-                );
-                events.extend(evs);
-                dirty |= d;
-            }
-        }
-        if cfg.opencode_enabled {
-            for (db, is_orca) in &roots.opencode_dbs {
-                let (evs, d) = self.sqlite.poll_db(
-                    db,
-                    SqliteAgentKind::OpenCode,
-                    overrides,
-                    orca_idx,
-                    *is_orca,
-                );
+            for (db, is_orca) in items {
+                let key = norm_path_key(db);
+                let sig = root_activity_sig(db, true);
+                if !self.tier_state.should_scan(&key, sig, force_scan, now_inst) {
+                    continue;
+                }
+                _scanned_count += 1;
+                let (evs, d) = self.sqlite.poll_db(db, kind, overrides, orca_idx, *is_orca);
+                pending_tiers.push((key, sig, !evs.is_empty() || d));
                 events.extend(evs);
                 dirty |= d;
             }
         }
         if cfg.hermes_enabled {
             for (db, is_orca) in &roots.hermes_dbs {
+                let key = norm_path_key(db);
+                let sig = root_activity_sig(db, true);
+                if !self.tier_state.should_scan(&key, sig, force_scan, now_inst) {
+                    continue;
+                }
+                _scanned_count += 1;
                 let (evs, d) =
                     self.hermes
                         .poll_db(db, overrides, orca_idx, *is_orca, local_proxy_ports, now);
+                pending_tiers.push((key, sig, !evs.is_empty() || d));
                 events.extend(evs);
                 dirty |= d;
             }
         }
+        #[cfg(test)]
+        {
+            self.last_roots_scanned = _scanned_count;
+        }
 
         let deduped = dedup_events_by_rank(events);
         let events_dir = data_dir.join("metered").join("events");
-        #[cfg(test)]
         let mut events_written = 0usize;
         let mut new_events_fingerprint = None;
 
         if !deduped.is_empty() {
             match upsert_events_dual_write(ledger, &events_dir, &deduped) {
-                Ok(_n) => {
-                    #[cfg(test)]
-                    {
-                        events_written = _n;
-                    }
-                    // Refresh fingerprint after dual-write so next 30s cycle skips JSONL rescan.
+                Ok(n) => {
+                    events_written = n;
                     if let Ok(fp) = ledger.imported_jsonl_fingerprint() {
                         new_events_fingerprint = fp;
                     }
@@ -305,14 +398,14 @@ impl LocalLogReaderState {
                     }
                 }
                 Err(err) => {
-                    crate::logging::log_error(
-                        "collector_readers",
-                        &format!("upsert_events_dual_write failed: {err}"),
-                    );
+                    log_err_display("collector_readers", "upsert_events_dual_write failed", &err);
                     self.jsonl = snap_jsonl;
                     self.sqlite = snap_sqlite;
                     self.hermes = snap_hermes;
-                    return ReaderPollOutcome::default();
+                    return ReaderPollOutcome {
+                        ledger_error: true,
+                        ..ReaderPollOutcome::default()
+                    };
                 }
             }
         }
@@ -320,25 +413,30 @@ impl LocalLogReaderState {
         let _saved = if dirty {
             let ok = self.save_cursors_merged();
             if !ok {
-                // Roll back in-memory cursors so failed persistence never loses progress.
                 self.jsonl = snap_jsonl;
                 self.sqlite = snap_sqlite;
                 self.hermes = snap_hermes;
+                return ReaderPollOutcome::default();
             }
             ok
         } else {
             false
         };
 
+        for (key, sig, had_change) in pending_tiers {
+            self.tier_state.record_scan(key, sig, had_change, now_inst);
+        }
+
         ReaderPollOutcome {
-            #[cfg(test)]
             events_written,
             #[cfg(test)]
             cursors_saved: _saved,
             new_events_fingerprint,
+            ledger_error: false,
         }
     }
 
+    #[inline(never)]
     fn save_cursors_merged(&self) -> bool {
         if is_unsafe_path(&self.cursor_path) {
             return false;
@@ -366,16 +464,24 @@ impl LocalLogReaderState {
         ranked.truncate(MAX_TRACKED_CURSORS);
         let cursors: BTreeMap<String, JsonlCursorEntry> = ranked.into_iter().collect();
 
-        let sqlite_cursors = merge_opaque_cursors(
+        let sqlite_cursors = merge_cursor_maps(
             self.sqlite.dump_cursors(),
             disk_obj.and_then(|o| o.get("sqlite_cursors")),
-            |fields| SqliteCursorEntry { fields },
-        );
-        let hermes_cursors = merge_opaque_cursors(
+        )
+        .map(|m| {
+            m.into_iter()
+                .map(|(k, fields)| (k, SqliteCursorEntry { fields }))
+                .collect()
+        });
+        let hermes_cursors = merge_cursor_maps(
             self.hermes.dump_cursors(),
             disk_obj.and_then(|o| o.get("hermes_cursors")),
-            |fields| HermesCursorEntry { fields },
-        );
+        )
+        .map(|m| {
+            m.into_iter()
+                .map(|(k, fields)| (k, HermesCursorEntry { fields }))
+                .collect()
+        });
 
         let file = LogCursorsFile {
             v: 1,
@@ -384,59 +490,69 @@ impl LocalLogReaderState {
             hermes_cursors,
             extra: self.extra_top.clone(),
         };
-        let Ok(bytes) = serde_json::to_vec(&file) else {
-            return false;
+        let bytes = match serde_json::to_vec(&file) {
+            Ok(b) => b,
+            Err(err) => {
+                log_err_display("collector_readers", "cursor serialize failed", &err);
+                return false;
+            }
         };
         if let Some(parent) = self.cursor_path.parent() {
-            let _ = fs::create_dir_all(parent);
+            if let Err(err) = fs::create_dir_all(parent) {
+                log_err_display("collector_readers", "cursor mkdir failed", &err);
+                return false;
+            }
         }
-        atomic_write_bytes(&self.cursor_path, &bytes, false).is_ok()
+        match atomic_write_bytes(&self.cursor_path, &bytes, false) {
+            Ok(()) => true,
+            Err(err) => {
+                log_err_display("collector_readers", "cursor write failed", &err);
+                false
+            }
+        }
     }
 }
 
-fn merge_opaque_cursors<T, F>(
+type PendingTierUpdate = (String, Option<(i64, u64, i64, u64)>, bool);
+
+fn merge_cursor_maps(
     current: BTreeMap<String, Value>,
     disk: Option<&Value>,
-    wrap: F,
-) -> Option<BTreeMap<String, T>>
-where
-    F: Fn(BTreeMap<String, Value>) -> T,
-{
-    let mut merged: BTreeMap<String, T> = BTreeMap::new();
+) -> Option<BTreeMap<String, BTreeMap<String, Value>>> {
+    let mut merged: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     if let Some(obj) = disk.and_then(Value::as_object) {
         for (k, v) in obj {
             if let Some(map) = v.as_object() {
                 merged.insert(
                     k.clone(),
-                    wrap(
-                        map.iter()
-                            .map(|(mk, mv)| (mk.clone(), mv.clone()))
-                            .collect(),
-                    ),
+                    map.iter()
+                        .map(|(mk, mv)| (mk.clone(), mv.clone()))
+                        .collect(),
                 );
             }
         }
     }
     for (k, v) in current {
         if let Value::Object(map) = v {
-            merged.insert(k, wrap(map.into_iter().collect()));
+            merged.insert(k, map.into_iter().collect());
         }
     }
     (!merged.is_empty()).then_some(merged)
 }
 
+#[inline(never)]
 fn dedup_events_by_rank(events: Vec<MeteredLedgerEvent>) -> Vec<MeteredLedgerEvent> {
-    let mut by_id: BTreeMap<String, MeteredLedgerEvent> = BTreeMap::new();
+    let mut out: Vec<MeteredLedgerEvent> = Vec::with_capacity(events.len());
     for ev in events {
-        let rank = event_dedup_rank(&ev);
-        match by_id.get(&ev.id) {
-            Some(prev) if event_dedup_rank(prev) >= rank => {}
-            _ => {
-                by_id.insert(ev.id.clone(), ev);
+        if let Some(pos) = out.iter().position(|p| p.id == ev.id) {
+            if event_dedup_rank(&ev) > event_dedup_rank(&out[pos]) {
+                out[pos] = ev;
             }
+        } else {
+            out.push(ev);
         }
     }
-    by_id.into_values().collect()
+    out
 }
 
 fn event_dedup_rank(ev: &MeteredLedgerEvent) -> (i64, i64, i64) {
@@ -456,142 +572,4 @@ fn event_dedup_rank(ev: &MeteredLedgerEvent) -> (i64, i64, i64) {
     let total =
         u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens + reas_extra;
     (source_rank, u.output_tokens, total)
-}
-
-fn env_path(var: &str) -> Option<PathBuf> {
-    let raw = std::env::var_os(var)?;
-    let s = raw.to_string_lossy();
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(trimmed))
-    }
-}
-
-fn home_dir() -> Option<PathBuf> {
-    env_path("USERPROFILE").or_else(|| env_path("HOME"))
-}
-
-fn dedup_tagged_paths(items: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, bool)> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for (p, is_orca) in items {
-        let key = norm_path_key(&p);
-        if !key.is_empty() && seen.insert(key) {
-            out.push((p, is_orca));
-        }
-    }
-    out
-}
-
-/// Discover default passive local agent roots matching Python `core/agent_log_common.py`.
-pub fn discover_default_roots(orca_enabled: bool) -> LocalLogRoots {
-    let mut roots = LocalLogRoots::default();
-    let Some(home) = home_dir() else {
-        return roots;
-    };
-
-    let claude_base = env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
-    roots
-        .claude_roots
-        .push((claude_base.join("projects"), false));
-
-    let codex_base = env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
-    roots.codex_roots.push((codex_base.join("sessions"), false));
-
-    let agy_root = env_path("ANTIGRAVITY_BRAIN_DIR")
-        .unwrap_or_else(|| home.join(".gemini").join("antigravity").join("brain"));
-    roots.antigravity_roots.push((agy_root, false));
-
-    let openclaw_base = env_path("OPENCLAW_HOME").unwrap_or_else(|| home.join(".openclaw"));
-    roots
-        .openclaw_roots
-        .push((openclaw_base.join("agents"), false));
-
-    let xdg = env_path("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share"));
-    let mimo_dir = env_path("MIMOCODE_DATA_DIR").unwrap_or_else(|| xdg.join("mimocode"));
-    let oc_dir = env_path("OPENCODE_DATA_DIR").unwrap_or_else(|| xdg.join("opencode"));
-    roots
-        .mimocode_dbs
-        .push((mimo_dir.join("mimocode.db"), false));
-    roots.opencode_dbs.push((oc_dir.join("opencode.db"), false));
-
-    if let Some(hermes_env) = env_path("HERMES_HOME") {
-        roots.hermes_dbs.push((hermes_env.join("state.db"), false));
-    }
-    #[cfg(windows)]
-    {
-        let local_app =
-            env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"));
-        roots
-            .hermes_dbs
-            .push((local_app.join("hermes").join("state.db"), false));
-    }
-    roots
-        .hermes_dbs
-        .push((home.join(".hermes").join("state.db"), false));
-
-    if orca_enabled {
-        if let Some(orca_dir) = default_orca_user_data_dir() {
-            append_orca_roots(&orca_dir, &mut roots);
-        }
-    }
-
-    roots.claude_roots = dedup_tagged_paths(roots.claude_roots);
-    roots.codex_roots = dedup_tagged_paths(roots.codex_roots);
-    roots.antigravity_roots = dedup_tagged_paths(roots.antigravity_roots);
-    roots.openclaw_roots = dedup_tagged_paths(roots.openclaw_roots);
-    roots.mimocode_dbs = dedup_tagged_paths(roots.mimocode_dbs);
-    roots.opencode_dbs = dedup_tagged_paths(roots.opencode_dbs);
-    roots.hermes_dbs = dedup_tagged_paths(roots.hermes_dbs);
-    roots
-}
-
-fn append_orca_roots(orca_dir: &Path, roots: &mut LocalLogRoots) {
-    if is_unsafe_path(orca_dir) || !orca_dir.is_dir() {
-        return;
-    }
-    let agy_sessions = orca_dir.join("agy-sessions");
-    if !is_unsafe_path(&agy_sessions) && agy_sessions.is_dir() {
-        if let Ok(entries) = fs::read_dir(&agy_sessions) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if is_unsafe_path(&p) || !p.is_dir() {
-                    continue;
-                }
-                let brain = p.join("brain");
-                if !is_unsafe_path(&brain) && brain.is_dir() {
-                    roots.antigravity_roots.push((brain, true));
-                }
-            }
-        }
-    }
-    let codex_rt = orca_dir.join("codex-runtime-home").join("sessions");
-    if !is_unsafe_path(&codex_rt) && codex_rt.is_dir() {
-        roots.codex_roots.push((codex_rt, true));
-    }
-
-    let domain_db = orca_dir.join("agent-session-domain.db");
-    let empty_map: BTreeMap<String, String> = BTreeMap::new();
-    let sessions = if domain_db.is_file() {
-        load_domain_sessions(&domain_db, &empty_map, &empty_map)
-    } else {
-        Vec::new()
-    };
-    let mut native_entries = Vec::new();
-    let mut ws_roots = Vec::new();
-    for s in sessions {
-        if !s.workspace_path.is_empty() {
-            ws_roots.push(PathBuf::from(&s.workspace_path));
-        }
-        for nid in s.native_session_ids {
-            native_entries.push((s.agent_id.clone(), nid, s.orca_session_id.clone()));
-        }
-    }
-    roots.orca_index = Some(OrcaHintIndex::new(
-        Some(orca_dir),
-        &ws_roots,
-        &native_entries,
-    ));
 }

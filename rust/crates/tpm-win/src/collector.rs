@@ -10,7 +10,16 @@
 //!   `MeteredLocalProxy` (non-destructive `proxy_error`), and all 8 alert categories.
 //! - NEVER started in `--render-bench`, `--m2-telemetry`, `--m3-telemetry`, `agent-hook`, or `--self-check`.
 
-use std::collections::VecDeque;
+#[cfg(test)]
+#[path = "collector_audit_tests.rs"]
+mod collector_audit_tests;
+#[path = "collector_perf.rs"]
+pub(crate) mod collector_perf;
+#[cfg(test)]
+#[path = "collector_perf_tests.rs"]
+mod collector_perf_tests;
+
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -18,7 +27,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use tpm_core::ledger::{compute_events_dir_fingerprint, MeteredLedger};
+use tpm_core::ledger::compute_events_dir_fingerprint;
 use tpm_core::schema::agents::AgentsFile;
 use tpm_core::schema::config::ConfigFile;
 use tpm_core::schema::metered::MeteredPreferences;
@@ -28,9 +37,13 @@ use tpm_core::sys_win::process_spi::SpiProcessSampler;
 use tpm_core::sys_win::winhttp::WinHttpTransport;
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
+use self::collector_perf::{
+    disabled_quota_account_ids, log_err_display, resolve_local_poll_interval, OrcaSqliteCache,
+    PersistentLedgerState, ANTIGRAVITY_EXES, DEFAULT_LOCAL_POLL_SECS,
+};
 use crate::alerts::{AlertEvaluator, AlertNotification, AlertPolicy};
-use crate::collector_agents::collect_agent_views;
-use crate::collector_live::{load_plan_history_filtered, poll_plan_account};
+use crate::collector_agents::{build_candidate_exes, collect_agent_views_cached};
+use crate::collector_live::{load_plan_history_filtered, poll_plan_account_with_spi_rows};
 use crate::collector_metered::{
     fetch_metered_balances, load_metered_aggregates_cached, MeteredAggCache,
 };
@@ -136,6 +149,9 @@ pub(crate) struct CycleState {
     reader_state: LocalLogReaderState,
     last_jsonl_fp: Option<String>,
     agg_cache: MeteredAggCache,
+    rw_ledger: PersistentLedgerState,
+    orca_cache: OrcaSqliteCache,
+    poll_interval: Duration,
     next_plan_poll_at: Option<Instant>,
     cached_plan_sig: Vec<(String, String, String)>,
     cached_plan_accounts: Option<Vec<PlanAccountView>>,
@@ -148,6 +164,9 @@ impl CycleState {
             reader_state: LocalLogReaderState::new(data_dir),
             last_jsonl_fp: None,
             agg_cache: MeteredAggCache::new(),
+            rw_ledger: PersistentLedgerState::new(),
+            orca_cache: OrcaSqliteCache::new(),
+            poll_interval: Duration::from_secs(DEFAULT_LOCAL_POLL_SECS),
             next_plan_poll_at: None,
             cached_plan_sig: Vec::new(),
             cached_plan_accounts: None,
@@ -180,7 +199,8 @@ fn collector_loop(
 ) {
     let mut evaluator = AlertEvaluator::new();
     let mut spi = SpiProcessSampler::new();
-    let mut watcher = WinDirWatcher::watch(&data_dir, false, Duration::from_millis(250)).ok();
+    // Recursive watch covers `data_dir/metered/` without forcing unrelated cold external roots.
+    let mut watcher = WinDirWatcher::watch(&data_dir, true, Duration::from_millis(250)).ok();
     let mut proxy_handle: Option<LazyProxyHandle> = None;
     let mut last_proxy_error: Option<String> = None;
     let mut cycle_state = CycleState::new(&data_dir);
@@ -201,14 +221,10 @@ fn collector_loop(
         true,
     );
 
-    let poll_interval = Duration::from_secs(30);
     loop {
-        match rx.recv_timeout(poll_interval) {
+        match rx.recv_timeout(cycle_state.poll_interval) {
             Ok(CollectorCmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(CollectorCmd::RefreshNow) => {
-                if let Some(w) = watcher.as_mut() {
-                    let _ = w.poll_dirty();
-                }
                 run_one_cycle(
                     &data_dir,
                     wake_hwnd_key,
@@ -226,9 +242,6 @@ fn collector_loop(
                 );
             }
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(w) = watcher.as_mut() {
-                    let _ = w.poll_dirty();
-                }
                 run_one_cycle(
                     &data_dir,
                     wake_hwnd_key,
@@ -248,6 +261,7 @@ fn collector_loop(
         }
     }
 
+    cycle_state.rw_ledger.checkpoint_on_shutdown();
     if let Some(ph) = proxy_handle.take() {
         ph.shutdown();
     }
@@ -286,13 +300,22 @@ pub(crate) fn run_one_cycle(
         .map(|v| MeteredPreferences::from_json_tolerant(&v))
         .unwrap_or_default();
 
+    let now_inst = Instant::now();
+    // Drain `data_dir` recursive watcher; external log roots have their own recursive watchers.
+    let _dir_dirty = watcher
+        .as_mut()
+        .is_some_and(|w| w.poll_dirty().unwrap_or(false));
+    let force_scan = force_plan_poll;
+    cycle_state.poll_interval = resolve_local_poll_interval(&cfg);
+
     // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
     reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
 
-    // 2. Open/migrate `ledger.sqlite3` strictly verifying persisted DB fingerprint
-    //    (never bypassed by in-memory state if DB was externally wiped/rebuilt),
-    //    then incrementally poll all 7 passive local agent token-log readers.
-    if let Ok(mut ledger) = MeteredLedger::open_in_data_dir(data_dir) {
+    // 2. Reuse persistent RW `ledger.sqlite3`, verify persisted DB fingerprint,
+    //    then incrementally poll passive local agent token-log readers (hot/cold tiered).
+    let mut invalidate_ledger = false;
+    if let Some(ledger) = cycle_state.rw_ledger.ensure_open(data_dir) {
+        let mut writes = 0u64;
         let events_dir = data_dir.join("metered").join("events");
         if events_dir.is_dir() {
             let cur_fp = compute_events_dir_fingerprint(&events_dir).ok();
@@ -302,60 +325,94 @@ pub(crate) fn run_one_cycle(
                 cycle_state.last_jsonl_fp = cur_fp;
             } else {
                 match ledger.migrate_jsonl_dir(&events_dir) {
-                    Ok(_) => cycle_state.last_jsonl_fp = cur_fp,
+                    Ok(rep) => {
+                        cycle_state.last_jsonl_fp = cur_fp;
+                        writes = writes.saturating_add(rep.lines_read as u64);
+                    }
                     Err(err) => {
-                        crate::logging::log_error(
-                            "collector",
-                            &format!("migrate_jsonl_dir failed: {err}"),
-                        );
+                        log_err_display("collector", "migrate_jsonl_dir failed", &err);
                         cycle_state.last_jsonl_fp = None;
+                        invalidate_ledger = true;
                     }
                 }
             }
         }
-        if allow_live_credentials {
+        if allow_live_credentials && !invalidate_ledger {
             let proxy_ports: Vec<u16> = proxy_handle
                 .as_ref()
                 .map(|h| vec![h.port])
                 .unwrap_or_default();
-            let out = cycle_state.reader_state.poll_and_persist(
+            let out = cycle_state.reader_state.poll_and_persist_cached(
                 data_dir,
                 &metered_prefs.log_reader,
-                &mut ledger,
+                ledger,
                 &proxy_ports,
                 now,
+                &mut cycle_state.orca_cache,
+                force_scan,
+                now_inst,
             );
+            writes = writes.saturating_add(out.events_written as u64);
+            if out.ledger_error {
+                invalidate_ledger = true;
+            }
             if let Some(fp) = out.new_events_fingerprint {
                 cycle_state.last_jsonl_fp = Some(fp);
             }
         }
-        let _dual_write = ledger.jsonl_dual_write_compat().unwrap_or(true);
+        if invalidate_ledger {
+            cycle_state.rw_ledger.invalidate();
+        } else {
+            cycle_state.rw_ledger.record_writes(writes);
+            cycle_state.rw_ledger.maybe_checkpoint_passive(now_inst);
+        }
     }
 
-    // Consume any pending filesystem dirty marker cleanly.
-    if let Some(w) = watcher.as_mut() {
-        let _ = w.poll_dirty();
-    }
-
-    // 3. Base live ViewState + real 5-provider quota polling via WinHTTP + WinVaultKeyring.
-    let mut base = (*load_live_view_state(data_dir, system_is_dark)).clone();
-    let threshold = f64::from(cfg.settings.alert.threshold_percent);
-    if allow_live_credentials && !cfg.settings.accounts.is_empty() {
-        let enabled_sig: Vec<(String, String, String)> = cfg
-            .settings
-            .accounts
-            .iter()
-            .filter(|a| a.enabled)
-            .map(|a| (a.account_id.clone(), a.provider.clone(), a.region.clone()))
-            .collect();
-        let now_inst = Instant::now();
-        if should_poll_plans(
+    // 3. Single shared `SpiProcessSampler::poll` for both agents and Antigravity discovery.
+    let enabled_sig: Vec<(String, String, String)> = cfg
+        .settings
+        .accounts
+        .iter()
+        .filter(|a| a.enabled)
+        .map(|a| (a.account_id.clone(), a.provider.clone(), a.region.clone()))
+        .collect();
+    let do_plan_poll = allow_live_credentials
+        && !cfg.settings.accounts.is_empty()
+        && should_poll_plans(
             force_plan_poll,
             now_inst,
             cycle_state.next_plan_poll_at,
             &cycle_state.cached_plan_sig,
             &enabled_sig,
-        ) {
+        );
+    let need_agy_spi = do_plan_poll
+        && cfg
+            .settings
+            .accounts
+            .iter()
+            .any(|a| a.enabled && a.provider == "antigravity");
+    let mut combined_targets: HashSet<String> = if agents_file.agents.enabled {
+        build_candidate_exes(&agents_file.agents)
+    } else {
+        HashSet::new()
+    };
+    if need_agy_spi {
+        for exe in ANTIGRAVITY_EXES {
+            combined_targets.insert((*exe).to_string());
+        }
+    }
+    let spi_rows = if combined_targets.is_empty() {
+        Vec::new()
+    } else {
+        spi.poll(&combined_targets, Some(std::process::id()))
+            .unwrap_or_default()
+    };
+
+    // 4. Base live ViewState + real 5-provider quota polling via WinHTTP + WinVaultKeyring.
+    let mut base = (*load_live_view_state(data_dir, system_is_dark)).clone();
+    let threshold = f64::from(cfg.settings.alert.threshold_percent);
+    if allow_live_credentials && !cfg.settings.accounts.is_empty() {
+        if do_plan_poll {
             let vault = CredentialVault::new(WinVaultKeyring::production());
             let load_cred = |provider: &str, account_id: &str| {
                 vault
@@ -373,8 +430,14 @@ pub(crate) fn run_one_cycle(
             let mut polled_accounts = Vec::new();
             for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
                 let transport = WinHttpTransport::new();
-                polled_accounts.push(poll_plan_account(
-                    data_dir, acc, threshold, transport, &load_cred, now,
+                polled_accounts.push(poll_plan_account_with_spi_rows(
+                    data_dir,
+                    acc,
+                    threshold,
+                    transport,
+                    &load_cred,
+                    Some(&spi_rows),
+                    now,
                 ));
             }
             let updated_label = now.format("%H:%M").to_string();
@@ -393,12 +456,18 @@ pub(crate) fn run_one_cycle(
         }
     }
 
-    // 4. Real 14-Agent + Orca strictly read-only detection.
+    // 5. Real 14-Agent + Orca strictly read-only detection reusing shared SPI rows & Orca cache.
     base.agent_enabled = agents_file.agents.enabled;
     base.agent_show_island = agents_file.agents.show_floating_island;
     base.agent_show_on_card = agents_file.agents.show_on_card;
     base.agent_island_show_idle = agents_file.agents.island_show_idle;
-    let (flat_agents, agent_groups) = collect_agent_views(data_dir, &agents_file.agents, spi, now);
+    let (flat_agents, agent_groups) = collect_agent_views_cached(
+        data_dir,
+        &agents_file.agents,
+        &spi_rows,
+        &mut cycle_state.orca_cache,
+        now,
+    );
     base.agents = flat_agents;
 
     // 5. Real metered aggregate read-only stats + history + budget alerts.
@@ -471,7 +540,9 @@ pub(crate) fn run_one_cycle(
         notify_subagent_complete: agents_file.agents.notify_on_subagent_complete,
         agent_cooldown_secs: u64::from(agents_file.agents.notify_cooldown_seconds),
     };
-    let mut fired = evaluator.evaluate_view_state(&base, policy, now);
+    let disabled_quota = disabled_quota_account_ids(&cfg);
+    let mut fired =
+        evaluator.evaluate_view_state_with_disabled(&base, policy, &disabled_quota, now);
     fired.extend(metered_alerts);
     alerts.push_all(fired);
 

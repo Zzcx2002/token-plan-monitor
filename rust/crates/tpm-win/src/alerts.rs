@@ -10,7 +10,7 @@
 //! 7. `monthly_budget_80` / `monthly_budget_100` (once per billing-tz month; 100% suppresses 80%)
 //! 8. `spend_spike` (10m rolling >= threshold, 30m cooldown)
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 use rust_decimal::Decimal;
@@ -101,16 +101,32 @@ impl AlertEvaluator {
     }
 
     /// Evaluate quota (`low_quota`, `reset`) and agent (`agent_waiting_approval`, `agent_completed`) alerts.
+    #[cfg(test)]
     pub fn evaluate_view_state(
         &mut self,
         state: &ViewState,
         policy: AlertPolicy,
         now: DateTime<Utc>,
     ) -> Vec<AlertNotification> {
+        let none_disabled = HashSet::new();
+        self.evaluate_view_state_with_disabled(state, policy, &none_disabled, now)
+    }
+
+    /// Evaluate quota and agent alerts, suppressing quota notifications for accounts in `disabled_quota_accounts`.
+    #[inline(never)]
+    pub fn evaluate_view_state_with_disabled(
+        &mut self,
+        state: &ViewState,
+        policy: AlertPolicy,
+        disabled_quota_accounts: &HashSet<String>,
+        now: DateTime<Utc>,
+    ) -> Vec<AlertNotification> {
         let mut out = Vec::new();
         let cooldown = Duration::seconds(policy.agent_cooldown_secs.clamp(5, 600) as i64);
 
         for acc in &state.accounts {
+            let acc_quota_enabled =
+                policy.quota_enabled && !disabled_quota_accounts.contains(&acc.id);
             for w in &acc.windows {
                 let key = (acc.id.clone(), w.label.clone());
                 let remaining = (100.0 - w.used_percent).clamp(0.0, 100.0);
@@ -119,7 +135,7 @@ impl AlertEvaluator {
                 // Category 1: low_quota edge trigger.
                 if *armed && remaining < w.threshold_percent {
                     *armed = false;
-                    if policy.quota_enabled {
+                    if acc_quota_enabled {
                         out.push(AlertNotification {
                             dedup_key: format!("low_quota:{}:{}", acc.id, w.label),
                             title: format!("{} 配额偏低", acc.name),
@@ -142,7 +158,7 @@ impl AlertEvaluator {
                         && *prev_reset != w.reset_label;
                     if (reset_changed && drop >= 5.0) || (prev_reset.is_empty() && drop >= 20.0) {
                         *self.quota_armed.entry(key.clone()).or_insert(true) = true;
-                        if policy.quota_enabled && policy.notify_on_reset {
+                        if acc_quota_enabled && policy.notify_on_reset {
                             out.push(AlertNotification {
                                 dedup_key: format!("reset:{}:{}", acc.id, w.label),
                                 title: format!("{} 配额已重置", acc.name),
@@ -203,6 +219,7 @@ impl AlertEvaluator {
     }
 
     /// Evaluate metered alerts (categories 5–8): `low_balance`, `daily_budget_*`, `monthly_budget_*`, `spend_spike`.
+    #[inline(never)]
     pub fn evaluate_metered(
         &mut self,
         accounts: &[MeteredBudgetInput],
