@@ -9,9 +9,9 @@ export const en = {
     ogAlt: 'Token Plan Quota Monitor: Know what’s left, at a glance.',
     featureList: [
       'Five plan and local quota sources: Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex',
-      'Five metered APIs (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, OpenAI/Anthropic-compatible) with dual-track metering and stacked multi-balance card',
-      'Per-model Token Usage Statistics (input, cache read/write, output, reasoning) with live Agent Island linkage',
-      'One-click setup for Claude Code and Codex CLI with itemized confirmation, permission tightening, and backups',
+      'Five metered APIs with dual-track metering and D-22 desktop floating card (no min/max/close buttons, 4 layouts: bar/ring/stacked plans/stacked metered)',
+      'Per-model Token Usage Statistics (7 read-only local log sources) with live Agent Island linkage for 14 built-in Agents',
+      '4-CLI one-click setup (Claude Code, Codex CLI, Hermes, OpenClaw) with itemized review, privacy-preserving merge, backups, and atomic rollback',
     ],
   },
   brandName: 'Token Plan',
@@ -43,7 +43,7 @@ export const en = {
     primaryCta: 'Download',
     secondaryCta: 'View on GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64-bit) {winVersion}',
-    uiNote: 'The app interface is currently Chinese-only. Both macOS and Windows offer release packages, or you can run the latest version from source.',
+    uiNote: 'The app interface is currently Chinese-only. Rust native Windows single-file v0.4.0 (~5.69 MiB / 5,968,384 B, 0 GPU / VCRUNTIME140 DLL) is on main; the published Release ZIP is still v0.3.0.',
     previewCaption: 'Product UI preview · Sample data (switch tabs to explore views)',
     previewAria: 'Interactive product preview card',
   },
@@ -120,7 +120,6 @@ export const en = {
     { value: '0', label: 'telemetry or uploads' },
   ],
   providers: {
-    eyebrow: 'Supported plans',
     title: 'Multi-plan, local quotas, and metered APIs together.',
     description:
       'Monitor Volcengine Ark, Alibaba Cloud Model Studio, and Xiaomi MiMo cloud plans alongside keyless Antigravity 2.0 and Codex local quotas, plus five metered APIs and Agent Island.',
@@ -138,7 +137,7 @@ export const en = {
         mark: 'Ark',
         name: 'Volcengine Ark',
         plans: 'Agent Plan · Coding Plan',
-        detail: 'See 5-hour, weekly, and monthly windows, plus AFP or quota units when reported; supports one-click Claude Code and Codex CLI setup.',
+        detail: 'See 5-hour, weekly, and monthly windows, plus AFP or quota units when reported; supports 4-CLI setup for Claude Code, Codex CLI, Hermes, and OpenClaw.',
         tiers: [
           {
             plan: 'Agent Plan (Individual)',
@@ -164,7 +163,7 @@ export const en = {
         mark: 'MS',
         name: 'Alibaba Cloud Model Studio',
         plans: 'Token Plan (Individual) · Coding Plan',
-        detail: 'Shows remaining ratio and reset time without inventing absolute amounts; Region is locked to cn-beijing, with Claude Code and Codex CLI setup.',
+        detail: 'Shows remaining ratio and reset time without inventing absolute amounts; Region is locked to cn-beijing, with 4-CLI (Claude / Codex / Hermes / OpenClaw) setup.',
         tiers: [
           {
             plan: 'Token Plan (Individual)',
@@ -274,7 +273,6 @@ export const en = {
     pricingNote: 'Volcengine Ark and Model Studio list prices (CNY) verified on 2026-11-19; Xiaomi MiMo and Codex reflect live API or local quota data without fabricated figures.',
   },
   agentsWall: {
-    eyebrow: 'Agent Island ecosystem',
     title: '14 built-in local AI Agents, recognized out of the box.',
     description:
       'Combines Hooks, read-only SQLite queries, incremental JSONL tailing, and local process detection — with 7 proxy-free token/cost sources, 5 subagent hierarchy trackers, custom process keywords, and Orca workspace tagging.',
@@ -299,15 +297,14 @@ export const en = {
     ],
   },
   features: {
-    eyebrow: 'Core features',
     title: 'Less interruption. More certainty.',
-    description: 'It stays out of your workflow until you need a clear view of capacity or what comes next.',
+    description: 'Native Rust Windows single-file v0.4.0 measures ~5.69 MiB (PrivWS 6.83–8.40 MiB · GDI 7 / USER 10 · idle CPU 0.00–0.60% · agent-hook 8.13–8.92 ms, warm 7.64 ms · 0 GPU / VCRUNTIME140 DLL).',
     items: [
       {
         icon: 'gauge',
-        title: 'Multi-plan & stacked multi-balance card',
+        title: 'D-22 floating card (4 layouts) & 5-tab Settings',
         description:
-          'Track Volcengine Ark, Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex together, with Bento ring views and stacked metered multi-account balance cards.',
+          'Floating desktop card omits min/max/close buttons while keeping drag, refresh, edge resize, theme toggle, and 4 layouts (bar, ring, stacked plans, stacked metered), paired with a 5-tab progressive-disclosure Settings Center.',
       },
       {
         icon: 'chart',
@@ -319,18 +316,17 @@ export const en = {
         icon: 'bell',
         title: 'Agent Island & early alerts',
         description:
-          'Surface Claude Code, Codex, Antigravity, MiMo Code, Hermes, Trae, Qoder, OpenClaw, Cursor, OpenCode, Gemini CLI, Windsurf, Kiro, Qwen Code, and custom-keyword subagent activity in real time, and alert before windows run out.',
+          'Surface 14 built-in Agents and custom-keyword subagent activity in real time, and alert before windows run out; native Windows agent-hook runs in 8.13–8.92 ms (warm 7.64 ms).',
       },
       {
         icon: 'code',
-        title: 'Claude Code & Codex CLI one-click setup',
+        title: '4-CLI one-click setup & safe merges',
         description:
-          'Configure Claude Code and Codex CLI from the Agent接入 tab after an itemized review and timestamped backup, leaving OAuth auth files untouched.',
+          'Configure Claude Code, Codex CLI, Hermes, and OpenClaw from the Agent 接入 tab after itemized review and timestamped backups, preserving OAuth auth files and supporting rollback.',
       },
     ],
   },
   history: {
-    eyebrow: 'Local history',
     title: 'See the trend, not just the current number.',
     description: 'Every successful query contributes to local history. See consumption over time, where resets happen, and which window needs attention.',
     points: [
@@ -342,7 +338,6 @@ export const en = {
     caption: 'Offline UI preview with sample values; adapts automatically to light and dark appearance. App UI is Chinese-only.',
   },
   privacy: {
-    eyebrow: 'Privacy and honest data',
     title: 'Real data. Kept on your machine.',
     description:
       'Your usage does not need to become data in another cloud account. The app only contacts official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo), user-configured OpenAI / Anthropic-compatible HTTPS endpoints, and local 127.0.0.1 / CLI channels, never uploading usage data.',
@@ -366,16 +361,15 @@ export const en = {
     ],
     honesty: 'History stays on your machine for up to 90 days by default. Every trend and exhaustion time is explicitly an estimate based on local records.',
     caveat:
-      'One exception: monitoring and ~/.codex/sessions/ scanning are read-only; external writes happen only when you explicitly enable Agent setup or Hooks, merging into ~/.claude/settings.json (plaintext inference key or Hook), ~/.claude.json (onboarding flag), ~/.codex/config.toml (default direct-token / bearer mode writes a plaintext token for standard plans as well as metered proxy setup; optional env_key mode writes no token; auth.json is never touched), or ~/.gemini/config/hooks.json after itemized confirmation and backup.',
+      'One exception: monitoring and log scanning are read-only; external writes happen only when you explicitly enable Agent 接入 or Hooks, merging with timestamped backups into ~/.claude/settings.json and ~/.claude.json, ~/.codex/config.toml (default direct-token / bearer mode writes plaintext; optional env_key writes no token; auth.json is never touched), ~/.hermes/config.yaml (patches model.{base_url,api_key/key_env,api_mode} only; never reads or writes .env), ~/.openclaw/ openclaw.json / auth-profiles.json / conditional models.json (never modifies OAuth profiles or unrelated providers; reverse-order atomic rollback), or ~/.gemini/config/hooks.json.',
     caveatLink: 'Read the full security notes',
   },
   download: {
-    eyebrow: 'Download',
     title: 'Keep capacity within reach.',
     description: 'Free, MIT licensed, and no registration. Public downloads are available for both macOS and Windows.',
     comingSoonBadge: 'Coming soon',
     verified: 'Release information checked {date}',
-    versionLag: 'Note: The Windows release ({windowsVersion}) currently trails macOS ({macVersion}); run from source if you need the latest features.',
+    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust Windows single-file v0.4.0 (~5.69 MiB / 5,968,384 B; final tagged build may vary by a few KiB) is on main awaiting release tagging.',
     mac: {
       badge: 'Available',
       title: 'macOS',

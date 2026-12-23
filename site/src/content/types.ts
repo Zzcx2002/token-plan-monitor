@@ -126,7 +126,6 @@ export interface LandingContent {
   heroShowcase: HeroShowcase;
   facts: Array<{ value: string; label: string }>;
   providers: {
-    eyebrow: string;
     title: string;
     description: string;
     filterLabel: string;
@@ -148,7 +147,6 @@ export interface LandingContent {
     pricingNote: string;
   };
   agentsWall: {
-    eyebrow: string;
     title: string;
     description: string;
     tokenStatsLabel: string;
@@ -157,13 +155,11 @@ export interface LandingContent {
     items: AgentsWallItem[];
   };
   features: {
-    eyebrow: string;
     title: string;
     description: string;
     items: FeatureItem[];
   };
   history: {
-    eyebrow: string;
     title: string;
     description: string;
     points: string[];
@@ -171,7 +167,6 @@ export interface LandingContent {
     caption: string;
   };
   privacy: {
-    eyebrow: string;
     title: string;
     description: string;
     items: FeatureItem[];
@@ -180,7 +175,6 @@ export interface LandingContent {
     caveatLink: string;
   };
   download: {
-    eyebrow: string;
     title: string;
     description: string;
     comingSoonBadge: string;

@@ -9,9 +9,9 @@ export const zh = {
     ogAlt: 'Token Plan 用量监控：套餐余量，一眼看清。',
     featureList: [
       '火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0 与 Codex 五大套餐/配额来源集中监控',
-      '五类按量 API（火山方舟、百炼、DeepSeek、Xiaomi MiMo、OpenAI/Anthropic 兼容端点）双轨计量与多余额桌面卡片',
-      '分模型 Token 用量统计（输入、缓存读/写、输出、思考）与实时 Agent Island 联动',
-      'Claude Code 与 Codex CLI 一键接入配置（逐项确认、权限收紧与时间戳备份）',
+      '五类按量 API 双轨计量与 D-22 无标题栏悬浮卡（无最小化/最大化/关闭键，4 种布局：条形/环形/堆叠套餐/堆叠按量）',
+      '分模型 Token 用量统计（7 项只读本地日志）与 14 个内置 Agent 的 Agent Island 实时联动',
+      '4-CLI 一键接入（Claude Code、Codex CLI、Hermes、OpenClaw），逐项确认、隐私合并、时间戳备份与原子回滚',
     ],
   },
   brandName: 'Token Plan',
@@ -43,7 +43,7 @@ export const zh = {
     primaryCta: '立即下载',
     secondaryCta: '查看 GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64 位) {winVersion}',
-    uiNote: '应用界面目前为中文；macOS 与 Windows 均提供发行包，也可从源码运行最新开发版。',
+    uiNote: '应用界面目前为中文；Windows 原生 Rust 单文件版 v0.4.0（~5.69 MiB / 5,968,384 B，0 GPU / VCRUNTIME140 DLL）已在 main 合入，当前公开 Release 仍为 v0.3.0。',
     previewCaption: '产品界面预览 · 示例数据（切换标签查看四类视图）',
     previewAria: '产品桌面与浮岛预览面板',
   },
@@ -120,7 +120,6 @@ export const zh = {
     { value: '0', label: '遥测与用量上传' },
   ],
   providers: {
-    eyebrow: '支持范围',
     title: '多套餐、本机配额与按量双轨，放在一起看。',
     description:
       '支持火山方舟、阿里云百炼、小米 MiMo 三大云端套餐，Antigravity 2.0 与 Codex 两类本机无密钥配额，以及五类按量计费 API 与 Agent Island。',
@@ -138,7 +137,7 @@ export const zh = {
         mark: '火',
         name: '火山方舟',
         plans: 'Agent Plan · Coding Plan',
-        detail: '查看 5 小时、每周与每月窗口；接口提供时同时显示 AFP 或额度，并支持 Claude Code 与 Codex CLI 一键配置。',
+        detail: '查看 5 小时、每周与每月窗口；接口提供时同时显示 AFP 或额度，并支持 Claude Code、Codex CLI、Hermes 与 OpenClaw 4-CLI 接入。',
         tiers: [
           {
             plan: 'Agent Plan 个人版',
@@ -164,7 +163,7 @@ export const zh = {
         mark: '百',
         name: '阿里云百炼',
         plans: 'Token Plan 个人版 · Coding Plan',
-        detail: '按接口能力展示剩余比例与重置时间，不虚构绝对数字；Region 严格限定 cn-beijing，兼容 Claude Code 与 Codex CLI 接入。',
+        detail: '按接口能力展示剩余比例与重置时间，不虚构绝对数字；Region 严格限定 cn-beijing，兼容 4-CLI（Claude / Codex / Hermes / OpenClaw）接入。',
         tiers: [
           {
             plan: 'Token Plan 个人版',
@@ -274,7 +273,6 @@ export const zh = {
     pricingNote: '火山方舟与阿里云百炼目录价（原价）核实于 2026-11-19，限时优惠以各服务商官方活动页为准；小米 MiMo 与 Codex 按实际接口返回或本机配额展示。',
   },
   agentsWall: {
-    eyebrow: 'Agent Island 生态',
     title: '14 个内置本机 AI Agent，开箱识别。',
     description:
       '自动组合 Hook、SQLite 只读查询、JSONL 增量尾读与本机进程探测，覆盖 7 项免代理 Token / 费用统计与 5 项子代理层级追踪，并支持自定义进程关键词与 Orca 工作区关联。',
@@ -299,15 +297,14 @@ export const zh = {
     ],
   },
   features: {
-    eyebrow: '核心能力',
     title: '少一点打扰，多一点确定。',
-    description: '不接管你的工作流，只在需要的时候，把额度和趋势放到眼前。',
+    description: 'Windows 原生 Rust 单文件 v0.4.0 实测约 5.69 MiB（PrivWS 6.83–8.40 MiB · GDI 7 / USER 10 · 空闲 CPU 0.00–0.60% · agent-hook 8.13–8.92 ms，热态 7.64 ms · 0 GPU / VCRUNTIME140 DLL）。',
     items: [
       {
         icon: 'gauge',
-        title: '多套餐与按量多余额桌面卡片',
+        title: 'D-22 悬浮卡（4 布局）与 5 页签渐进设置',
         description:
-          '统一展示火山方舟、百炼、小米 MiMo、Antigravity 2.0 与 Codex 余量，并在桌面卡片支持按量多账户堆叠余额、今日消耗与 Bento 环形视图。',
+          '桌面悬浮卡无最小化/最大化/关闭按钮，保留拖动、刷新、四边缩放与主题切换，支持条形、环形、堆叠套餐与堆叠按量 4 种布局；设置中心采用 5 页签渐进披露（账号 / 按量 / 偏好 / Agent 监控 / Agent 接入）。',
       },
       {
         icon: 'chart',
@@ -319,18 +316,17 @@ export const zh = {
         icon: 'bell',
         title: 'Agent Island 与耗尽预警',
         description:
-          '实时追踪 Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code 及自定义进程关键词与子代理进度，低于阈值即发送系统提醒。',
+          '实时追踪 14 个内置 Agent 及自定义进程关键词与子代理进度，低于阈值即发送系统提醒；Windows 原生 agent-hook 单次触发 8.13–8.92 ms（热态 7.64 ms）。',
       },
       {
         icon: 'code',
-        title: 'Claude Code 与 Codex CLI 一键配置',
+        title: '4-CLI 一键接入与安全合并',
         description:
-          '在「Agent接入」页签选择服务商、模型与档位，逐项确认并保留时间戳备份后，安全合并写入 Claude Code 或 Codex CLI 本地配置。',
+          '在「Agent 接入」页签选择服务商、模型与档位，逐项确认并保留时间戳备份后，安全合并写入 Claude Code、Codex CLI、Hermes 或 OpenClaw 本地配置，支持权限收紧与回滚。',
       },
     ],
   },
   history: {
-    eyebrow: '本地历史',
     title: '不只看现在，也看见接下来的趋势。',
     description: '每次成功查询都会成为本机历史的一部分。用量如何变化、哪里发生重置、哪个窗口更紧张，都有迹可循。',
     points: [
@@ -342,7 +338,6 @@ export const zh = {
     caption: '离线界面预览，数值为示例数据；随系统/页面主题自动切换浅色与深色截图。',
   },
   privacy: {
-    eyebrow: '隐私与真实数据',
     title: '只显示真实数据，也只留在本机。',
     description:
       '你的用量不需要成为另一个云端账号的数据。应用只访问官方 HTTPS 地址（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo）、用户配置的 OpenAI / Anthropic 兼容 HTTPS 端点与本机 127.0.0.1 / CLI 通道，不上传任何用量到第三方。',
@@ -366,16 +361,15 @@ export const zh = {
     ],
     honesty: '历史仅保存在本机，默认保留 90 天；所有趋势与耗尽时刻都是基于本地记录的估算。',
     caveat:
-      '例外说明：界面监控与 ~/.codex/sessions/ 日志扫描均为只读；仅在您主动启用「Agent接入」或 Agent Hook 时，才会在逐项确认并备份后写入 ~/.claude/settings.json（含明文推理 Key 或 Hook）、~/.claude.json（跳过引导标志）、~/.codex/config.toml（默认直写 Token / bearer 模式会为标准套餐及按量配置写入明文 token，可选 env_key 模式不写 token；绝不触碰 auth.json）或 ~/.gemini/config/hooks.json（Antigravity Hook），并收紧文件权限或依赖目录 ACL。',
+      '例外说明：界面监控与日志扫描均为只读；仅在您主动启用「Agent 接入」或 Agent Hook 时，才会在逐项确认并带时间戳备份后合并写入 ~/.claude/settings.json 与 ~/.claude.json、~/.codex/config.toml（默认直写 token / bearer 模式写入明文，可选 env_key 不写 token；绝不触碰 auth.json）、~/.hermes/config.yaml（仅改 model.{base_url,api_key/key_env,api_mode}，绝不读写 .env）、~/.openclaw/ 下 openclaw.json / auth-profiles.json / 按需 models.json（绝不修改 OAuth profile 或无关服务商，多文件逆序原子回滚），或 ~/.gemini/config/hooks.json。',
     caveatLink: '查看完整安全说明',
   },
   download: {
-    eyebrow: '下载',
     title: '把额度，放在伸手可见的地方。',
     description: '免费、MIT 开源，不需要注册。macOS 与 Windows 均提供公开发行包。',
     comingSoonBadge: '即将发布',
     verified: '发布信息核对日期：{date}',
-    versionLag: '注：当前 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；如需最新功能可从源码运行。',
+    versionLag: '注：当前公开 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；Rust 原生 Windows 单文件 v0.4.0（~5.69 MiB / 5,968,384 B，最终发布包体积可能随收口微调）已在 main 合入，等待正式 Release 发版。',
     mac: {
       badge: '可下载',
       title: 'macOS',
