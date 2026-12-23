@@ -159,14 +159,22 @@ pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
     if active_bytes == 0 || rows == 0 {
         return;
     }
-    let px = [rgb.0, rgb.1, rgb.2, 255];
     let data = pm.data_mut();
-    for chunk in data[..active_bytes].as_chunks_mut::<4>().0 {
-        *chunk = px;
+    let (first, rest) = data.split_at_mut(stride.min(data.len()));
+    let px = [rgb.0, rgb.1, rgb.2, 255];
+    let pair = [rgb.0, rgb.1, rgb.2, 255, rgb.0, rgb.1, rgb.2, 255];
+    let (pairs, rem) = first[..active_bytes].as_chunks_mut::<8>();
+    for chunk in pairs {
+        *chunk = pair;
     }
-    for r in 1..rows {
-        let start = r * stride;
-        data.copy_within(0..active_bytes, start);
+    if rem.len() == 4 {
+        rem.copy_from_slice(&px);
+    }
+    let src = &first[..active_bytes];
+    for dst in rest.chunks_mut(stride).take(rows - 1) {
+        if dst.len() >= active_bytes {
+            dst[..active_bytes].copy_from_slice(src);
+        }
     }
 }
 
