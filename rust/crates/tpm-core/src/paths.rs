@@ -188,7 +188,7 @@ pub fn sha256_prefix12(bytes: &[u8]) -> String {
     out
 }
 
-fn home_directory() -> Option<PathBuf> {
+pub(crate) fn home_directory() -> Option<PathBuf> {
     if cfg!(windows) {
         env::var_os("USERPROFILE").map(PathBuf::from).or_else(|| {
             let drive = env::var_os("HOMEDRIVE")?;

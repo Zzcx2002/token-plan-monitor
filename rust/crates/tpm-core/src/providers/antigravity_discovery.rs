@@ -1,0 +1,167 @@
+#![forbid(unsafe_code)]
+
+//! Local Antigravity Language Server daemon-file discovery
+//! (`~/.gemini/antigravity*/daemon/*.json`; parity with `providers/antigravity_discovery.py`).
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde_json::{Map, Value};
+
+use crate::atomic_io::is_unsafe_path;
+use crate::paths::home_directory;
+use crate::providers::antigravity::LocalServerEndpoint;
+
+const MAX_DAEMON_JSON_BYTES: u64 = 65_536;
+const ANTIGRAVITY_PROCESS_STEMS: &[&str] = &[
+    "language_server",
+    "language_server_windows_x64",
+    "language_server_windows_arm64",
+    "language_server_macos_arm",
+    "language_server_macos_arm64",
+    "language_server_macos_x64",
+    "agy",
+];
+
+/// Default `~/.gemini/antigravity*/daemon` directories matching Python `antigravity_discovery.py`.
+pub fn default_daemon_dirs() -> Vec<PathBuf> {
+    let Some(home) = home_directory() else {
+        return Vec::new();
+    };
+    ["antigravity", "antigravity-ide", "antigravity-cli"]
+        .into_iter()
+        .map(|sub| home.join(".gemini").join(sub).join("daemon"))
+        .collect()
+}
+
+/// Return true if `(comm, args)` looks like a local Antigravity language server or `agy` process.
+pub fn is_antigravity_process(comm: &str, args: &str) -> bool {
+    let cleaned = comm.trim().trim_matches('"');
+    let stem = Path::new(cleaned)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !ANTIGRAVITY_PROCESS_STEMS.contains(&stem.as_str()) && !stem.starts_with("language_server_")
+    {
+        return false;
+    }
+    if stem == "agy" {
+        return true;
+    }
+    let lowered = args.trim().trim_matches('"').to_ascii_lowercase();
+    if lowered.is_empty() || lowered == cleaned.to_ascii_lowercase() {
+        return true;
+    }
+    lowered.contains("antigravity") || lowered.contains("agy") || lowered.contains("--csrf_token")
+}
+
+fn parse_valid_port(val: Option<&Value>) -> Option<u16> {
+    let v = val?;
+    let n: u64 = match v {
+        Value::Bool(_) => return None,
+        Value::Number(num) => num.as_u64()?,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            trimmed.parse().ok()?
+        }
+        _ => return None,
+    };
+    (1..=65535).contains(&n).then_some(n as u16)
+}
+
+fn extract_non_empty<'a>(obj: &'a Map<String, Value>, k1: &str, k2: &str) -> Option<&'a str> {
+    [k1, k2].into_iter().find_map(|k| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// Discover local Antigravity servers from daemon JSON files (`~/.gemini/antigravity*/daemon/*.json`).
+/// Matches `pid` against live Antigravity processes and rejects symlinks / unsafe reparse points.
+pub fn discover_daemon_file_servers(
+    live_processes: &[(u32, &str, &str)],
+    daemon_dirs: &[PathBuf],
+) -> Vec<LocalServerEndpoint> {
+    if live_processes.is_empty() {
+        return Vec::new();
+    }
+    let live_map: HashMap<u32, (&str, &str)> = live_processes
+        .iter()
+        .map(|&(pid, comm, args)| (pid, (comm, args)))
+        .collect();
+    let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for dir in daemon_dirs
+        .iter()
+        .filter(|d| !is_unsafe_path(d) && d.is_dir())
+    {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for path in entries.flatten().map(|e| e.path()) {
+            let is_json = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            if !is_json || is_unsafe_path(&path) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if meta.is_file() && (1..=MAX_DAEMON_JSON_BYTES).contains(&meta.len()) {
+                    candidates.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path));
+                }
+            }
+        }
+    }
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    let mut seen: HashSet<(u32, String, u16, String)> = HashSet::new();
+    let mut endpoints = Vec::new();
+    for (_, path) in candidates {
+        let Ok(raw) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
+        let Some(pid) = obj
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
+        else {
+            continue;
+        };
+        let Some(&(comm, args)) = live_map.get(&pid) else {
+            continue;
+        };
+        if !is_antigravity_process(comm, args) {
+            continue;
+        }
+        let Some(csrf) = extract_non_empty(&obj, "csrfToken", "csrf_token") else {
+            continue;
+        };
+        let https_port = parse_valid_port(obj.get("httpsPort"))
+            .or_else(|| parse_valid_port(obj.get("https_port")));
+        let http_port = parse_valid_port(obj.get("httpPort"))
+            .or_else(|| parse_valid_port(obj.get("http_port")));
+        for (port, scheme) in [(https_port, "https"), (http_port, "http")]
+            .into_iter()
+            .filter_map(|(p, s)| p.map(|v| (v, s)))
+        {
+            if let Ok(ep) = LocalServerEndpoint::new(pid, "127.0.0.1", port, csrf, scheme) {
+                if seen.insert((ep.pid, ep.host.clone(), ep.port, ep.scheme.clone())) {
+                    endpoints.push(ep);
+                }
+            }
+        }
+    }
+    endpoints
+}

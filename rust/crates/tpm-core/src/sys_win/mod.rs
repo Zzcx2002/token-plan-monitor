@@ -87,10 +87,21 @@ pub fn is_unsafe_reparse_point(path: &std::path::Path) -> bool {
     classify_reparse_lookup(Some(attrs_and_tag))
 }
 
-/// Read a stable Windows file fingerprint combining volume serial and file index
-/// via `GetFileInformationByHandle` (returns `None` on failure).
+/// Legacy `cfb7f03` XOR-hashed inode formula, kept strictly for cursor migration.
 #[cfg(windows)]
-pub fn file_inode_from_file(file: &std::fs::File) -> Option<u64> {
+pub fn legacy_xor_inode(file_index: u64, volume_serial: u32) -> u64 {
+    let mixed = file_index ^ (volume_serial as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    if mixed == 0 {
+        1
+    } else {
+        mixed
+    }
+}
+
+/// Read `(raw_file_index, legacy_xor_inode)` via a single `GetFileInformationByHandle` call.
+/// `raw_file_index` matches Python `os.stat().st_ino` on Windows verbatim.
+#[cfg(windows)]
+pub fn file_inodes_from_file(file: &std::fs::File) -> Option<(u64, u64)> {
     use std::mem::MaybeUninit;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
@@ -111,9 +122,22 @@ pub fn file_inode_from_file(file: &std::fs::File) -> Option<u64> {
     // SAFETY: `GetFileInformationByHandle` returned non-zero so `info` is initialized.
     let info = unsafe { info.assume_init() };
     let file_index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
-    let vol = info.dwVolumeSerialNumber as u64;
-    let mixed = file_index ^ vol.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    Some(if mixed == 0 { 1 } else { mixed })
+    let legacy = legacy_xor_inode(file_index, info.dwVolumeSerialNumber);
+    Some((file_index, legacy))
+}
+
+/// Read raw Windows `file_index` matching Python `os.stat().st_ino`
+/// via `GetFileInformationByHandle` (returns `None` on failure).
+#[cfg(windows)]
+pub fn file_inode_from_file(file: &std::fs::File) -> Option<u64> {
+    file_inodes_from_file(file).map(|(raw, _)| raw)
+}
+
+/// Read the legacy `cfb7f03` XOR-hashed inode for a file handle (returns `None` on failure).
+#[cfg(windows)]
+#[allow(dead_code)]
+pub fn file_legacy_xor_inode_from_file(file: &std::fs::File) -> Option<u64> {
+    file_inodes_from_file(file).map(|(_, legacy)| legacy)
 }
 
 #[cfg(all(test, windows))]
@@ -146,7 +170,14 @@ mod tests {
     }
 
     #[test]
-    fn file_inode_returns_stable_nonzero_value_and_differs_across_files() {
+    fn file_inode_matches_raw_file_index_and_exposes_legacy_xor() {
+        use std::mem::MaybeUninit;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+
         let dir =
             std::env::temp_dir().join(format!("tpm-inode-test-{}", uuid::Uuid::new_v4().simple()));
         let _ = std::fs::create_dir_all(&dir);
@@ -156,11 +187,32 @@ mod tests {
         let _ = std::fs::write(&p2, b"hello\n");
         let f1 = std::fs::File::open(&p1).ok();
         let f2 = std::fs::File::open(&p2).ok();
+        let pair1 = f1.as_ref().and_then(file_inodes_from_file);
         let i1 = f1.as_ref().and_then(file_inode_from_file);
         let i2 = f2.as_ref().and_then(file_inode_from_file);
         assert!(i1.is_some_and(|v| v != 0));
         assert!(i2.is_some_and(|v| v != 0));
         assert_ne!(i1, i2);
+        // Verify raw file_index parity (no XOR mixing) against Win32 directly.
+        if let (Some(file), Some((raw, legacy))) = (f1.as_ref(), pair1) {
+            let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+            // SAFETY: `file` is live and `info` is valid writable storage.
+            let ok = unsafe {
+                GetFileInformationByHandle(file.as_raw_handle() as HANDLE, info.as_mut_ptr())
+            };
+            assert_ne!(ok, 0);
+            // SAFETY: `GetFileInformationByHandle` succeeded.
+            let info = unsafe { info.assume_init() };
+            let expected_raw = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+            let expected_legacy = legacy_xor_inode(expected_raw, info.dwVolumeSerialNumber);
+            assert_eq!(i1, Some(expected_raw));
+            assert_eq!(raw, expected_raw);
+            assert_eq!(legacy, expected_legacy);
+            assert_eq!(file_legacy_xor_inode_from_file(file), Some(expected_legacy));
+            assert_ne!(raw, legacy);
+        } else {
+            panic!("expected open file and inode pair");
+        }
         drop(f1);
         drop(f2);
         let _ = std::fs::remove_dir_all(&dir);

@@ -252,3 +252,45 @@ fn antigravity_parse_endpoints_preserves_scheme_and_probes_extension_port() {
         ]
     );
 }
+
+#[test]
+fn antigravity_daemon_discovery_matches_live_pid_and_handles_http_only() {
+    use crate::providers::antigravity::{discover_daemon_file_servers, is_antigravity_process};
+
+    let dir = std::env::temp_dir().join(format!("tpm-ag-daemon-{}", uuid::Uuid::new_v4().simple()));
+    let _ = fs::create_dir_all(&dir);
+    // Live hub_*.json with httpsPort=0 and httpPort=63028 (mirrors live Antigravity standalone LS).
+    let _ = fs::write(
+        dir.join("hub_63028.json"),
+        r#"{"pid":32260,"httpsPort":0,"httpPort":63028,"csrfToken":"tok-unit-test"}"#,
+    );
+    // Stale file for non-running PID must be ignored.
+    let _ = fs::write(
+        dir.join("hub_54192.json"),
+        r#"{"pid":99999,"httpsPort":54192,"httpPort":0,"csrfToken":"tok-stale"}"#,
+    );
+    // Malformed / bool port must be ignored.
+    let _ = fs::write(
+        dir.join("hub_bad.json"),
+        r#"{"pid":32260,"httpsPort":true,"httpPort":"0","csrfToken":"tok-bad"}"#,
+    );
+
+    let live = [(
+        32260u32,
+        "language_server.exe",
+        "language_server.exe --standalone --app_data_dir antigravity --https_server_port 0 --http_server_port 0",
+    )];
+    let eps = discover_daemon_file_servers(&live, std::slice::from_ref(&dir));
+    assert_eq!(eps.len(), 1);
+    assert_eq!(eps[0].pid, 32260);
+    assert_eq!(eps[0].port, 63028);
+    assert_eq!(eps[0].scheme, "http");
+    assert_eq!(eps[0].host, "127.0.0.1");
+
+    // Non-Antigravity language server must not be matched.
+    assert!(!is_antigravity_process(
+        "language_server.exe",
+        "language_server.exe --standalone --http_server_port 63028"
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -59,6 +59,14 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         let _ = single.signal_existing();
         return Ok(());
     }
+    crate::logging::log_info(
+        "startup",
+        &format!(
+            "startup version={} pid={}",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id()
+        ),
+    );
 
     let system_is_dark = !read_system_apps_use_light_theme().unwrap_or(true);
     let reduce_motion = !client_area_animations_enabled();

@@ -4,6 +4,7 @@
 //! and request signers (Volcengine SigV4 HMAC-SHA256 + Aliyun ACS3-HMAC-SHA256).
 
 pub mod antigravity;
+pub mod antigravity_discovery;
 pub mod antigravity_parser;
 pub mod bailian;
 pub mod bailian_client;
