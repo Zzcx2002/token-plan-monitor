@@ -190,19 +190,27 @@ impl JsonlLogReader {
             return (Vec::new(), false);
         };
         #[cfg(windows)]
-        let cur_inode = crate::sys_win::file_inode_from_file(&handle).unwrap_or(0);
+        let (cur_inode, legacy_inode) =
+            crate::sys_win::file_inodes_from_file(&handle).unwrap_or((0, 0));
         #[cfg(not(windows))]
-        let cur_inode = 0u64;
+        let (cur_inode, legacy_inode) = (0u64, 0u64);
         if let Some(ref cur) = prev {
-            let inode_same = cur.inode == 0 || cur_inode == 0 || cur.inode == cur_inode;
-            if cur.mtime_ns == mtime_ns && cur.offset >= file_size && inode_same {
+            let (inode_same, needs_adopt) =
+                cursor_inode_matches(cur.inode, cur_inode, legacy_inode);
+            if cur.mtime_ns == mtime_ns && cur.offset == file_size && inode_same {
+                if needs_adopt {
+                    let mut adopted = cur.clone();
+                    adopted.inode = cur_inode;
+                    self.set_cursor(path.to_path_buf(), adopted);
+                    return (Vec::new(), true);
+                }
                 return (Vec::new(), false);
             }
         }
         let (mut start_offset, mut last_model, mut last_total, prev_inode) = match prev {
             Some(ref cur)
                 if cur.offset <= file_size
-                    && (cur.inode == 0 || cur_inode == 0 || cur.inode == cur_inode) =>
+                    && cursor_inode_matches(cur.inode, cur_inode, legacy_inode).0 =>
             {
                 (
                     cur.offset,
@@ -334,6 +342,18 @@ impl JsonlLogReader {
         );
         (events, true)
     }
+}
+
+/// Returns `(matched, needs_migration_update)` for a saved cursor inode against the live handle.
+/// Accepts exact raw `st_ino`, legacy `0`, or transient `cfb7f03` XOR-hashed inode.
+fn cursor_inode_matches(saved: u64, cur_raw: u64, cur_legacy_xor: u64) -> (bool, bool) {
+    if cur_raw == 0 || saved == cur_raw {
+        return (true, false);
+    }
+    if saved == 0 || (cur_legacy_xor != 0 && saved == cur_legacy_xor) {
+        return (true, true);
+    }
+    (false, false)
 }
 
 fn read_up_to(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -487,4 +507,80 @@ fn collect_jsonl_recursive(root: &Path) -> Vec<(PathBuf, i64, u64)> {
         }
     }
     out
+}
+
+#[cfg(all(test, windows))]
+mod inode_tests {
+    use super::*;
+
+    fn sample_line(uuid: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","uuid":"{uuid}","timestamp":"2026-12-20T01:00:00Z","message":{{"model":"claude-sonnet-4","usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#
+        ) + "\n"
+    }
+
+    #[test]
+    fn adopts_zero_and_legacy_xor_inodes_without_reset_and_resets_on_replacement() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-jsonl-inode-{}", uuid::Uuid::new_v4().simple()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("sess.jsonl");
+        let _ = fs::write(&path, sample_line("u1").as_bytes());
+        let (mtime1, size1) = file_mtime_ns_and_size(&path).unwrap_or((0, 0));
+        let (raw, legacy) = File::open(&path)
+            .ok()
+            .and_then(|f| crate::sys_win::file_inodes_from_file(&f))
+            .unwrap_or((0, 0));
+        assert!(raw != 0 && legacy != 0 && raw != legacy);
+
+        let cur = |offset, inode| JsonlFileCursor {
+            mtime_ns: mtime1,
+            offset,
+            last_model: String::new(),
+            last_total_tokens: -1,
+            inode,
+        };
+        let mut r = JsonlLogReader::new();
+
+        // (a) Legacy inode == 0 migrates to raw st_ino without re-reading.
+        r.set_cursor(path.clone(), cur(size1, 0));
+        let (evs, dirty) =
+            r.poll_file(&path, mtime1, size1, JsonlLogKind::Claude, &[], None, false);
+        assert!(evs.is_empty() && dirty);
+        assert_eq!(
+            r.get_cursor(&path).map(|c| (c.inode, c.offset)),
+            Some((raw, size1))
+        );
+
+        // (b) Transient cfb7f03 XOR inode preserves offset and migrates to raw st_ino.
+        r.set_cursor(path.clone(), cur(size1, legacy));
+        let (evs, dirty) =
+            r.poll_file(&path, mtime1, size1, JsonlLogKind::Claude, &[], None, false);
+        assert!(evs.is_empty() && dirty);
+        assert_eq!(
+            r.get_cursor(&path).map(|c| (c.inode, c.offset)),
+            Some((raw, size1))
+        );
+
+        // (c) Genuine file replacement resets offset = 0 and re-reads.
+        r.set_cursor(path.clone(), cur(size1, raw ^ 0xDEAD_BEEF));
+        let (evs, dirty) =
+            r.poll_file(&path, mtime1, size1, JsonlLogKind::Claude, &[], None, false);
+        assert_eq!(evs.len(), 1);
+        assert!(dirty);
+        assert_eq!(r.get_cursor(&path).map(|c| c.inode), Some(raw));
+
+        // (d) Legacy XOR inode with offset > file_size resets offset = 0.
+        r.set_cursor(path.clone(), cur(size1 + 100, legacy));
+        let (evs, dirty) =
+            r.poll_file(&path, mtime1, size1, JsonlLogKind::Claude, &[], None, false);
+        assert_eq!(evs.len(), 1);
+        assert!(dirty);
+        assert_eq!(
+            r.get_cursor(&path).map(|c| (c.inode, c.offset)),
+            Some((raw, size1))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

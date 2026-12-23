@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use crate::http::{
     is_loopback_host, HttpError, HttpRequest, HttpTransport, DEFAULT_MAX_RESPONSE_BYTES,
 };
+pub use crate::providers::antigravity_discovery::{
+    default_daemon_dirs, discover_daemon_file_servers, is_antigravity_process,
+};
 use crate::providers::antigravity_parser::{
     extract_antigravity_plan_name, parse_antigravity_model_configs,
     parse_antigravity_quota_summary, parse_antigravity_user_status,

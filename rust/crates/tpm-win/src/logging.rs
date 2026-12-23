@@ -90,6 +90,10 @@ pub fn install_panic_hook(data_dir: &Path) {
     }));
 }
 
+pub fn log_info(component: &str, msg: &str) {
+    write_entry("INFO", component, msg);
+}
+
 pub fn log_warn(component: &str, msg: &str) {
     write_entry("WARN", component, msg);
 }

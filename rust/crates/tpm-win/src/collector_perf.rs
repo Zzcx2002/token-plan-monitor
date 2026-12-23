@@ -20,7 +20,8 @@ use tpm_core::atomic_io::is_unsafe_path;
 use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::readers::{companion_sqlite_path, file_mtime_ns_and_size, OrcaHintIndex};
 use tpm_core::providers::antigravity::{
-    parse_csrf_and_endpoints_from_args, LocalServerEndpoint, ServerDiscovery,
+    default_daemon_dirs, discover_daemon_file_servers, parse_csrf_and_endpoints_from_args,
+    LocalServerEndpoint, ServerDiscovery,
 };
 use tpm_core::schema::config::ConfigFile;
 use tpm_core::sys_win::process_spi::SpiProcessRow;
@@ -48,19 +49,27 @@ pub(crate) struct SliceAntigravityDiscovery<'a>(pub(crate) &'a [SpiProcessRow]);
 
 impl ServerDiscovery for SliceAntigravityDiscovery<'_> {
     fn discover(&self) -> Vec<LocalServerEndpoint> {
-        let mut endpoints = Vec::new();
-        for row in self.0 {
-            let low = row.image_name.to_ascii_lowercase();
-            if !ANTIGRAVITY_EXES.contains(&low.as_str()) {
+        let live: Vec<(u32, &str, &str)> = self
+            .0
+            .iter()
+            .filter(|r| ANTIGRAVITY_EXES.contains(&r.image_name.to_ascii_lowercase().as_str()))
+            .map(|r| (r.pid, r.image_name.as_str(), r.args.as_str()))
+            .collect();
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let mut endpoints = discover_daemon_file_servers(&live, &default_daemon_dirs());
+        let daemon_pids: HashSet<u32> = endpoints.iter().map(|ep| ep.pid).collect();
+        for (pid, _name, args) in live {
+            if daemon_pids.contains(&pid) {
                 continue;
             }
-            let (csrf_opt, port_schemes) = parse_csrf_and_endpoints_from_args(&row.args);
-            let Some(csrf) = csrf_opt else {
+            let (Some(csrf), port_schemes) = parse_csrf_and_endpoints_from_args(args) else {
                 continue;
             };
             for (port, scheme) in port_schemes {
                 if let Ok(ep) =
-                    LocalServerEndpoint::new(row.pid, "127.0.0.1", port, csrf.clone(), scheme)
+                    LocalServerEndpoint::new(pid, "127.0.0.1", port, csrf.clone(), scheme)
                 {
                     endpoints.push(ep);
                 }
