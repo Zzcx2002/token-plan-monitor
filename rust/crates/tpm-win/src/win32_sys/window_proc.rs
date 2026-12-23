@@ -43,6 +43,9 @@ pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
 pub const WM_CAPTURECHANGED: u32 = 0x0215;
+pub const WM_POWERBROADCAST: u32 = 0x0218;
+pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
+pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 
@@ -349,6 +352,12 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 let id = (wparam & 0xFFFF) as u16;
                 push_window_event(hwnd as usize, WindowEvent::EditChanged { id });
                 return 0;
+            }
+        }
+        WM_POWERBROADCAST => {
+            if wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND {
+                push_window_event(hwnd as usize, WindowEvent::PowerResume);
+                return 1;
             }
         }
         WM_CAPTURECHANGED => {

@@ -7,17 +7,19 @@ use crate::error::CoreError;
 use crate::error::CoreResult;
 use crate::paths::scope_hash;
 
-/// Named Win32 Mutex and Raise Event identifiers for a given data directory.
+/// Named Win32 Mutex, Raise Event, and Quit Event identifiers for a given data directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceNames {
     pub scope_hash: String,
     pub mutex_name: String,
     pub raise_event_name: String,
+    pub quit_event_name: String,
 }
 
 impl InstanceNames {
     /// Derive `scope_hash`, `Local\TokenPlanMonitor.SingleInstance.<hash>`,
-    /// and `Local\TokenPlanMonitor.Raise.<hash>` matching Python `core/instance.py`.
+    /// `Local\TokenPlanMonitor.Raise.<hash>` (matching Python `core/instance.py`),
+    /// and `Local\TokenPlanMonitor_Quit_<hash>` for graceful shutdown signaling.
     pub fn for_data_dir(data_dir: &Path) -> CoreResult<Self> {
         let hash = scope_hash(data_dir)?;
         Ok(Self::from_scope_hash(hash))
@@ -27,10 +29,12 @@ impl InstanceNames {
     pub fn from_scope_hash(scope_hash: String) -> Self {
         let mutex_name = format!(r"Local\TokenPlanMonitor.SingleInstance.{scope_hash}");
         let raise_event_name = format!(r"Local\TokenPlanMonitor.Raise.{scope_hash}");
+        let quit_event_name = format!(r"Local\TokenPlanMonitor_Quit_{scope_hash}");
         Self {
             scope_hash,
             mutex_name,
             raise_event_name,
+            quit_event_name,
         }
     }
 }
@@ -68,6 +72,7 @@ impl SingleInstance {
             match crate::sys_win::instance::WinSingleInstance::try_acquire(
                 &self.names.mutex_name,
                 &self.names.raise_event_name,
+                &self.names.quit_event_name,
             )? {
                 Some(handle) => {
                     self.inner = Some(handle);
@@ -94,6 +99,21 @@ impl SingleInstance {
         {
             Err(CoreError::Instance(
                 "Win32 raise event is only available on Windows".to_string(),
+            ))
+        }
+    }
+
+    /// Signal an already-running primary instance to exit gracefully.
+    /// Returns `Ok(false)` cleanly if no instance has created the Quit Event.
+    pub fn signal_quit(&self) -> CoreResult<bool> {
+        #[cfg(windows)]
+        {
+            crate::sys_win::instance::signal_quit_event(&self.names.quit_event_name)
+        }
+        #[cfg(not(windows))]
+        {
+            Err(CoreError::Instance(
+                "Win32 quit event is only available on Windows".to_string(),
             ))
         }
     }
@@ -157,6 +177,50 @@ impl SingleInstance {
         }
     }
 
+    /// Check and consume a pending quit signal without blocking.
+    pub fn poll_quit_signal(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner
+                .as_ref()
+                .is_some_and(crate::sys_win::instance::WinSingleInstance::poll_quit_signal)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Zero-polling blocking wait for a quit signal with bounded timeout in milliseconds.
+    pub fn wait_quit_signal(&self, timeout_ms: u32) -> CoreResult<bool> {
+        #[cfg(windows)]
+        {
+            match self.inner.as_ref() {
+                Some(inner) => inner.wait_quit_signal(timeout_ms),
+                None => Ok(false),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = timeout_ms;
+            Ok(false)
+        }
+    }
+
+    /// Return the raw auto-reset Quit Event handle value (`usize`) for Win32 `MsgWaitForMultipleObjectsEx`.
+    pub fn quit_event_raw_handle(&self) -> Option<usize> {
+        #[cfg(windows)]
+        {
+            self.inner
+                .as_ref()
+                .and_then(crate::sys_win::instance::WinSingleInstance::quit_event_raw_handle)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
     /// Release the held handles immediately.
     pub fn release(&mut self) {
         #[cfg(windows)]
@@ -194,6 +258,40 @@ mod tests {
         assert!(secondary.acquire()?);
         secondary.release();
 
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn single_instance_quit_event_isolated_roundtrip() -> CoreResult<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-quit-event-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir)?;
+
+        let mut primary = SingleInstance::for_data_dir(&dir)?;
+        let secondary = SingleInstance::for_data_dir(&dir)?;
+        assert_eq!(
+            primary.names().quit_event_name,
+            format!(
+                r"Local\TokenPlanMonitor_Quit_{}",
+                primary.names().scope_hash
+            )
+        );
+        // No owner yet: signaling quit must return Ok(false) cleanly.
+        assert!(!secondary.signal_quit()?);
+
+        assert!(primary.acquire()?);
+        assert!(primary.quit_event_raw_handle().is_some());
+        assert!(!primary.poll_quit_signal());
+
+        assert!(secondary.signal_quit()?);
+        assert!(primary.wait_quit_signal(1000)?);
+        // Auto-reset quit event should now be cleared.
+        assert!(!primary.poll_quit_signal());
+
+        primary.release();
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

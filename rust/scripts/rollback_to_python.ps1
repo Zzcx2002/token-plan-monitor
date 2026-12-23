@@ -19,29 +19,97 @@ if (-not (Test-Path -LiteralPath $pyBackupDir -PathType Container)) {
     throw "Python 0.4.0 backup directory not found: $pyBackupDir"
 }
 
-function Stop-ProcessAtExactPathBounded([string]$ExePath, [int]$GraceMs = 1500) {
+function Invoke-QuitRunningHelper([string]$HelperExe, [string]$EnvDataDir = "", [int]$TimeoutMs = 1000) {
+    if (-not $HelperExe -or -not (Test-Path -LiteralPath $HelperExe -PathType Leaf)) {
+        return
+    }
+    $prev = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+    try {
+        if ($EnvDataDir) {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $EnvDataDir
+        }
+        $psi = [Diagnostics.ProcessStartInfo]::new($HelperExe)
+        $psi.Arguments = "--quit-running"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = [Diagnostics.Process]::Start($psi)
+        if ($null -ne $proc) {
+            if (-not $proc.WaitForExit($TimeoutMs)) {
+                try {
+                    $proc.Kill()
+                }
+                catch {
+                    # Helper already exited.
+                }
+            }
+        }
+    }
+    catch {
+        # Best-effort graceful signal; caller falls back to CloseMainWindow / Stop-Process.
+    }
+    finally {
+        if ($null -eq $prev) {
+            Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prev
+        }
+    }
+}
+
+function Stop-ProcessAtExactPathBounded([string]$ExePath, [string]$EnvDataDir = "", [int]$GraceMs = 2800) {
     $target = [System.IO.Path]::GetFullPath($ExePath)
+    $matches = @()
     foreach ($p in (Get-Process -Name "TokenPlanMonitor" -ErrorAction SilentlyContinue)) {
-        $matchesTarget = $false
         try {
             if ($p.Path -and ([System.IO.Path]::GetFullPath($p.Path) -ieq $target)) {
-                $matchesTarget = $true
+                $matches += $p
             }
         }
         catch {
             continue
         }
-        if (-not $matchesTarget) {
-            continue
-        }
+    }
+    if ($matches.Count -eq 0) {
+        return
+    }
+    # 1. Signal Rust Quit Event gracefully first (handles tray-hidden MainWindowHandle == 0).
+    Invoke-QuitRunningHelper -HelperExe $ExePath -EnvDataDir $EnvDataDir -TimeoutMs 1000
+    # 2. Also ask any visible window to close cleanly.
+    foreach ($p in $matches) {
         try {
-            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+            if (-not $p.HasExited -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
                 $null = $p.CloseMainWindow()
-                $null = $p.WaitForExit($GraceMs)
             }
-            else {
-                $null = $p.WaitForExit(200)
+        }
+        catch {
+            # Already exited.
+        }
+    }
+    # 3. Wait up to GraceMs (2.5-3.0s) for clean exit before falling back to Force kill.
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($GraceMs)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $alive = $false
+        foreach ($p in $matches) {
+            try {
+                $p.Refresh()
+                if (-not $p.HasExited) {
+                    $alive = $true
+                    break
+                }
             }
+            catch {
+                # Exited.
+            }
+        }
+        if (-not $alive) {
+            return
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    foreach ($p in $matches) {
+        try {
+            $p.Refresh()
             if (-not $p.HasExited) {
                 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
                 $null = $p.WaitForExit(1000)
@@ -49,6 +117,63 @@ function Stop-ProcessAtExactPathBounded([string]$ExePath, [int]$GraceMs = 1500) 
         }
         catch {
             # Process already exited.
+        }
+    }
+}
+
+function Start-DetachedProcess([string]$ExePath, [string]$WorkDir, [string]$EnvDataDir = "") {
+    # Prefer detached WMI Win32_Process.Create so the child survives parent Job Object close.
+    try {
+        $startup = ([wmiclass]"\\.\root\cimv2:Win32_ProcessStartup").CreateInstance()
+        $startup.ShowWindow = 1
+        $envList = [System.Collections.Generic.List[string]]::new()
+        $dict = [System.Environment]::GetEnvironmentVariables("Process")
+        foreach ($k in $dict.Keys) {
+            if ([string]::IsNullOrEmpty([string]$k)) {
+                continue
+            }
+            if ($k -ieq "TOKEN_PLAN_MONITOR_DATA_DIR") {
+                continue
+            }
+            $envList.Add("$k=$($dict[$k])")
+        }
+        if ($EnvDataDir) {
+            $envList.Add("TOKEN_PLAN_MONITOR_DATA_DIR=$EnvDataDir")
+        }
+        $startup.EnvironmentVariables = $envList.ToArray()
+        $cmdLine = '"' + $ExePath + '"'
+        $wmiProc = [wmiclass]"\\.\root\cimv2:Win32_Process"
+        $res = $wmiProc.Create($cmdLine, $WorkDir, $startup)
+        if ($null -ne $res -and [uint32]$res.ReturnValue -eq 0 -and [int]$res.ProcessId -gt 0) {
+            $proc = Get-Process -Id ([int]$res.ProcessId) -ErrorAction Stop
+            return [pscustomobject]@{
+                Process      = $proc
+                LaunchMethod = "wmi"
+            }
+        }
+        Write-Warning "WMI Win32_Process.Create returned $($res.ReturnValue); falling back to Start-Process"
+    }
+    catch {
+        Write-Warning "WMI Win32_Process.Create failed ($($_.Exception.Message)); falling back to Start-Process"
+    }
+
+    $prev = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+    try {
+        if ($EnvDataDir) {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $EnvDataDir
+        }
+        $proc = Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir -PassThru
+        return [pscustomobject]@{
+            Process      = $proc
+            LaunchMethod = "start-process"
+        }
+    }
+    finally {
+        if ($null -eq $prev) {
+            Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prev
         }
     }
 }
@@ -67,8 +192,15 @@ function Get-RelativeSubPath([string]$Child, [string]$Parent) {
 
 $rbStamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss-fff")
 
-# 1. Gracefully stop Rust exe at exact path (<= 1.5s bounded wait).
-Stop-ProcessAtExactPathBounded -ExePath $activeExe -GraceMs 1500
+# 1. Gracefully stop Rust exe via --quit-running (<= 2.8s bounded wait before Force fallback).
+$quitDataDir = $DataDir
+if (-not $quitDataDir) {
+    $portableCand = Join-Path $activeDir "data"
+    if (Test-Path -LiteralPath $portableCand -PathType Container) {
+        $quitDataDir = $portableCand
+    }
+}
+Stop-ProcessAtExactPathBounded -ExePath $activeExe -EnvDataDir $quitDataDir -GraceMs 2800
 
 # 2. Preserve portable data directory inside activeDir (O(1) same-volume rename).
 #    If stale data already exists inside TokenPlanMonitor-py-0.4.0, park it safely first so
@@ -124,33 +256,20 @@ catch {
 
 # 4. Relaunch restored Python executable (unless -NoLaunch) and confirm alive.
 $launchedPid = $null
+$launchMethod = $null
 if (-not $NoLaunch) {
     if (-not (Test-Path -LiteralPath $activeExe -PathType Leaf)) {
         throw "Restored Python executable missing: $activeExe"
     }
-    $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
-    try {
-        if ($DataDir) {
-            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $DataDir
-        }
-        $proc = Start-Process -FilePath $activeExe -WorkingDirectory $activeDir -PassThru
-        Start-Sleep -Milliseconds 300
-        $proc.Refresh()
-        if ($proc.HasExited) {
-            throw "Restored Python process exited immediately (code $($proc.ExitCode))"
-        }
-        $launchedPid = $proc.Id
+    $launch = Start-DetachedProcess -ExePath $activeExe -WorkDir $activeDir -EnvDataDir $DataDir
+    $proc = $launch.Process
+    $launchMethod = $launch.LaunchMethod
+    Start-Sleep -Milliseconds 300
+    $proc.Refresh()
+    if ($proc.HasExited) {
+        throw "Restored Python process exited immediately (code $($proc.ExitCode))"
     }
-    finally {
-        if ($DataDir) {
-            if ($null -eq $prevDataEnv) {
-                Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
-            }
-            else {
-                $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv
-            }
-        }
-    }
+    $launchedPid = $proc.Id
 }
 
 $sw.Stop()
@@ -165,4 +284,5 @@ $under5s = $elapsedMs -lt 5000
     active_exe     = $activeExe
     parked_rust    = $rsParkedDir
     launched_pid   = $launchedPid
+    launch_method  = $launchMethod
 } | ConvertTo-Json -Depth 4

@@ -221,7 +221,47 @@ public static class StubProgram {
         else { $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv }
     }
 
-    # 4. Atomic <5s rollback to Python 0.4.0.
+    # 4. Verify direct --quit-running graceful exit (exit code 0, well under 2800ms) + no-instance exit 0.
+    $qgDataDir = Join-Path $sandboxRoot "quit_graceful_data"
+    New-Item -ItemType Directory -Path $qgDataDir -Force | Out-Null
+    $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+    $gracefulQuitOk = $false
+    $gracefulQuitMs = -1
+    try {
+        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $qgDataDir
+        $qgNoop = Start-Process -FilePath $stagedExe -ArgumentList @("--quit-running") -NoNewWindow -Wait -PassThru
+        if ($qgNoop.ExitCode -ne 0) {
+            throw "--quit-running with no running instance exited $($qgNoop.ExitCode)"
+        }
+        $qgProc = Start-Process -FilePath $stagedExe -WorkingDirectory $stagedDir -PassThru
+        Start-Sleep -Milliseconds 600
+        $qgProc.Refresh()
+        if ($qgProc.HasExited) {
+            throw "Graceful-quit test Rust process exited early (code $($qgProc.ExitCode))"
+        }
+        $qgSw = [Diagnostics.Stopwatch]::StartNew()
+        $qgSig = Start-Process -FilePath $stagedExe -ArgumentList @("--quit-running") -NoNewWindow -Wait -PassThru
+        if ($qgSig.ExitCode -ne 0) {
+            throw "--quit-running signal exited $($qgSig.ExitCode)"
+        }
+        $exited = $qgProc.WaitForExit(2800)
+        $qgSw.Stop()
+        $gracefulQuitMs = [int64][math]::Round($qgSw.Elapsed.TotalMilliseconds)
+        if (-not $exited) {
+            Stop-Process -Id $qgProc.Id -Force -ErrorAction SilentlyContinue
+            throw "Rust process did not exit gracefully within 2800ms of --quit-running"
+        }
+        if ($qgProc.ExitCode -ne 0) {
+            throw "Rust process exited with non-zero code $($qgProc.ExitCode) after --quit-running"
+        }
+        $gracefulQuitOk = $true
+    }
+    finally {
+        if ($null -eq $prevDataEnv) { Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue }
+        else { $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prevDataEnv }
+    }
+
+    # 4b. Atomic <5s rollback to Python 0.4.0.
     $rbOut = (& $rollbackScript -InstallRoot $installRoot -DataDir $dataDir | Out-String)
     $rbJson = $rbOut.Trim() | ConvertFrom-Json
     if (-not $rbJson.ok -or -not $rbJson.under_5s -or ([int64]$rbJson.elapsed_ms -ge 5000)) {
@@ -439,6 +479,10 @@ public static class StubProgram {
         cutover_ws_mb            = $cutJson.working_set_mb
         cutover_gdi              = $cutJson.gdi_objects
         cutover_gpu_dlls         = $cutJson.gpu_dlls
+        cutover_launch_method    = $cutJson.launch_method
+        rollback_launch_method   = $rbJson.launch_method
+        graceful_quit_ok         = $gracefulQuitOk
+        graceful_quit_ms         = $gracefulQuitMs
         migrated_events          = $cutJson.migrated_events
         dual_write_compat        = $cutJson.dual_write_compat
         jsonl_intact             = $true

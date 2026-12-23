@@ -109,6 +109,19 @@ fn main() -> ExitCode {
         };
     }
     #[cfg(windows)]
+    if args.iter().skip(1).any(|a| a == "--quit-running") {
+        let data_dir = data_directory();
+        return match tpm_core::instance::SingleInstance::for_data_dir(&data_dir)
+            .and_then(|inst| inst.signal_quit())
+        {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("quit-running failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(windows)]
     if args.iter().skip(1).any(|a| a == "--render-bench") {
         return match bench::run_render_bench() {
             Ok(()) => ExitCode::SUCCESS,

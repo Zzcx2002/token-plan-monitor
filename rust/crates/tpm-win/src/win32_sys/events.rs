@@ -17,6 +17,7 @@ pub enum WindowEvent {
         id: usize,
     },
     ThemeChanged,
+    PowerResume,
     DpiChanged {
         dpi: u32,
         rect: (i32, i32, i32, i32),
@@ -78,6 +79,11 @@ pub fn push_window_event(hwnd_key: usize, event: WindowEvent) {
         if matches!(event, WindowEvent::Wake)
             && q.iter()
                 .any(|(k, e)| *k == hwnd_key && matches!(e, WindowEvent::Wake))
+        {
+            return;
+        }
+        if matches!(event, WindowEvent::PowerResume)
+            && q.iter().any(|(_, e)| matches!(e, WindowEvent::PowerResume))
         {
             return;
         }

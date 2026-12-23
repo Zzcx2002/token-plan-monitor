@@ -52,24 +52,152 @@ function Get-ProcessesAtExactPath([string]$ExePath) {
     return $hits
 }
 
-function Stop-ProcessAtExactPath([string]$ExePath, [int]$GraceMs = 1500) {
+function Invoke-QuitRunningHelper([string]$HelperExe, [string]$EnvDataDir = "", [int]$TimeoutMs = 1000) {
+    if (-not $HelperExe -or -not (Test-Path -LiteralPath $HelperExe -PathType Leaf)) {
+        return
+    }
+    $prev = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+    try {
+        if ($EnvDataDir) {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $EnvDataDir
+        }
+        $psi = [Diagnostics.ProcessStartInfo]::new($HelperExe)
+        $psi.Arguments = "--quit-running"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = [Diagnostics.Process]::Start($psi)
+        if ($null -ne $proc) {
+            if (-not $proc.WaitForExit($TimeoutMs)) {
+                try {
+                    $proc.Kill()
+                }
+                catch {
+                    # Helper already exited.
+                }
+            }
+        }
+    }
+    catch {
+        # Best-effort graceful signal; caller falls back to CloseMainWindow / Stop-Process.
+    }
+    finally {
+        if ($null -eq $prev) {
+            Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prev
+        }
+    }
+}
+
+function Stop-ProcessAtExactPath([string]$ExePath, [string]$EnvDataDir = "", [string]$QuitHelperExe = "", [int]$GraceMs = 2800) {
     $targets = @(Get-ProcessesAtExactPath $ExePath)
+    if ($targets.Count -eq 0) {
+        return
+    }
+    # 1. Signal Rust Quit Event gracefully first (handles tray-hidden MainWindowHandle == 0).
+    if ($QuitHelperExe) {
+        Invoke-QuitRunningHelper -HelperExe $QuitHelperExe -EnvDataDir $EnvDataDir -TimeoutMs 1000
+    }
+    # 2. Also ask any visible window to close cleanly (covers Python v0.4.0).
     foreach ($p in $targets) {
         try {
-            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+            if (-not $p.HasExited -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
                 $null = $p.CloseMainWindow()
-                $null = $p.WaitForExit($GraceMs)
-            }
-            else {
-                $null = $p.WaitForExit(250)
-            }
-            if (-not $p.HasExited) {
-                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-                $null = $p.WaitForExit(1500)
             }
         }
         catch {
             # Already exited.
+        }
+    }
+    # 3. Wait up to GraceMs (2.5-3.0s) for clean shutdown before falling back to Force kill.
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($GraceMs)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $alive = $false
+        foreach ($p in $targets) {
+            try {
+                $p.Refresh()
+                if (-not $p.HasExited) {
+                    $alive = $true
+                    break
+                }
+            }
+            catch {
+                # Exited.
+            }
+        }
+        if (-not $alive) {
+            return
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    foreach ($p in $targets) {
+        try {
+            $p.Refresh()
+            if (-not $p.HasExited) {
+                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                $null = $p.WaitForExit(1000)
+            }
+        }
+        catch {
+            # Already exited.
+        }
+    }
+}
+
+function Start-DetachedProcess([string]$ExePath, [string]$WorkDir, [string]$EnvDataDir = "") {
+    # Prefer detached WMI Win32_Process.Create so the child survives parent Job Object close.
+    try {
+        $startup = ([wmiclass]"\\.\root\cimv2:Win32_ProcessStartup").CreateInstance()
+        $startup.ShowWindow = 1
+        $envList = [System.Collections.Generic.List[string]]::new()
+        $dict = [System.Environment]::GetEnvironmentVariables("Process")
+        foreach ($k in $dict.Keys) {
+            if ([string]::IsNullOrEmpty([string]$k)) {
+                continue
+            }
+            if ($k -ieq "TOKEN_PLAN_MONITOR_DATA_DIR") {
+                continue
+            }
+            $envList.Add("$k=$($dict[$k])")
+        }
+        if ($EnvDataDir) {
+            $envList.Add("TOKEN_PLAN_MONITOR_DATA_DIR=$EnvDataDir")
+        }
+        $startup.EnvironmentVariables = $envList.ToArray()
+        $cmdLine = '"' + $ExePath + '"'
+        $wmiProc = [wmiclass]"\\.\root\cimv2:Win32_Process"
+        $res = $wmiProc.Create($cmdLine, $WorkDir, $startup)
+        if ($null -ne $res -and [uint32]$res.ReturnValue -eq 0 -and [int]$res.ProcessId -gt 0) {
+            $proc = Get-Process -Id ([int]$res.ProcessId) -ErrorAction Stop
+            return [pscustomobject]@{
+                Process      = $proc
+                LaunchMethod = "wmi"
+            }
+        }
+        Write-Warning "WMI Win32_Process.Create returned $($res.ReturnValue); falling back to Start-Process"
+    }
+    catch {
+        Write-Warning "WMI Win32_Process.Create failed ($($_.Exception.Message)); falling back to Start-Process"
+    }
+
+    $prev = $env:TOKEN_PLAN_MONITOR_DATA_DIR
+    try {
+        if ($EnvDataDir) {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $EnvDataDir
+        }
+        $proc = Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir -PassThru
+        return [pscustomobject]@{
+            Process      = $proc
+            LaunchMethod = "start-process"
+        }
+    }
+    finally {
+        if ($null -eq $prev) {
+            Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prev
         }
     }
 }
@@ -302,28 +430,18 @@ function Restore-OriginalExeIfWasRunning([bool]$WasRunning, [bool]$SkipLaunch, [
     if ($SkipLaunch -or (-not $WasRunning) -or (-not (Test-Path -LiteralPath $ExePath -PathType Leaf))) {
         return
     }
-    $prev = $env:TOKEN_PLAN_MONITOR_DATA_DIR
     try {
-        $env:TOKEN_PLAN_MONITOR_DATA_DIR = $EnvDataDir
-        $null = Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir
+        $null = Start-DetachedProcess -ExePath $ExePath -WorkDir $WorkDir -EnvDataDir $EnvDataDir
     }
     catch {
         Write-Warning "Failed to relaunch original executable after cutover abort: $($_.Exception.Message)"
-    }
-    finally {
-        if ($null -eq $prev) {
-            Remove-Item Env:TOKEN_PLAN_MONITOR_DATA_DIR -ErrorAction SilentlyContinue
-        }
-        else {
-            $env:TOKEN_PLAN_MONITOR_DATA_DIR = $prev
-        }
     }
 }
 
 # Step 2: Record whether active exe was running, then stop it FIRST so .jsonl files are quiescent.
 $wasRunning = (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)
 if ($wasRunning) {
-    Stop-ProcessAtExactPath -ExePath $activeExe -GraceMs 2000
+    Stop-ProcessAtExactPath -ExePath $activeExe -EnvDataDir $DataDir -QuitHelperExe $StagedExe -GraceMs 2800
     $stopWaitUntil = [DateTime]::UtcNow.AddMilliseconds(500)
     while (([DateTime]::UtcNow -lt $stopWaitUntil) -and (@(Get-ProcessesAtExactPath $activeExe).Count -gt 0)) {
         Start-Sleep -Milliseconds 50
@@ -423,12 +541,15 @@ $privateWsMb = 0.0
 $gdiCount = 0
 $gpuDlls = @()
 $launchedPid = $null
+$launchMethod = $null
 
 if (-not $NoLaunch) {
     $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
     try {
         $env:TOKEN_PLAN_MONITOR_DATA_DIR = $DataDir
-        $proc = Start-Process -FilePath $activeExe -WorkingDirectory $activeDir -PassThru
+        $launch = Start-DetachedProcess -ExePath $activeExe -WorkDir $activeDir -EnvDataDir $DataDir
+        $proc = $launch.Process
+        $launchMethod = $launch.LaunchMethod
         $launchedPid = $proc.Id
 
         $startUtc = [DateTime]::UtcNow
@@ -514,6 +635,7 @@ if (-not $NoLaunch) {
     dual_write_compat = [int]$migJson.dual_write_compat
     jsonl_intact      = [bool]$migJson.jsonl_intact
     launched_pid      = $launchedPid
+    launch_method     = $launchMethod
     working_set_mb    = $privateWsMb
     gdi_objects       = $gdiCount
     gpu_dlls          = $gpuDlls

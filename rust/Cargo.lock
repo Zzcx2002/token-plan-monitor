@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "tpm-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "tpm-ffi"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "tpm-core",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "tpm-oracle"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "tpm-win"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "png",
