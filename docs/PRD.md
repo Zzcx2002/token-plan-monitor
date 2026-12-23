@@ -640,7 +640,7 @@ brand_positioning:
 
 ### 9.2 `authoritative_metrics`（权威统计数字双列口径）
 
-> 核实日期：`2026-12-24` · `main @ 391b1f0`（Python Golden Oracle 冻结于 `00af3ac`，Rust `M0–M4` 已于 `391b1f0` `PROD_UPGRADE_ACCEPTED`）；`site/` 已于 Wave R3-C 同步 **14** 个内置 Agent、**7** 项本机日志源与 **4-CLI** 文案，且 Wave R4 已移除 `site/src/styles/global.css:20` `.eyebrow` uppercase。**当前漂移**：`README.md:41,82` 与 `site/src/content/{zh,en}.ts:46` 仍含 Wave R3-B 旧指标（`5.74 MiB`），待同步至 `5.85 MiB` 及公开 Windows `v0.4.0` Release。
+> 核实日期：`2026-12-24` · `main @ 391b1f0`（Python Golden Oracle 冻结于 `00af3ac`，Rust `M0–M4` 已于 `391b1f0` `PROD_UPGRADE_ACCEPTED`）；`site/` 已于 Wave R3-C 同步 **14** 个内置 Agent、**7** 项本机日志源与 **4-CLI** 文案，且 Wave R4 已移除 `site/src/styles/global.css:20` `.eyebrow` `text-transform: uppercase;`。**当前 4 项已核实文档/官网漂移**：① **`M1`**：`README.md:41,82` 与 `site/src/content/{zh,en}.ts:46` 仍含 Wave R3-B 旧指标（`5.74 MiB` / `6,021,120 B`），待同步至 `5.8491 MiB` / `6,133,248 B`；② **`M2`**：`README.md:69` 仍写 Hermes 合并 `model.{base_url,api_key/key_env,api_mode}`（实际为 Rung 3 `providers.tpm-*` + `model.{provider,default}`）；③ **`M3`**：`docs/development.md:29` 仍误称 `ui_tk/`、`macos/` 未入 `mypy` 且缺 `rust/` 4-crate 工作区说明；④ **`M4`**：`site/src/data/release.json` Windows 公开包仍滞留 `v0.3.0`（待打 tag 发布 `v0.4.0`）。
 
 | 指标键 | 指标名称 | 现网 `main @ 391b1f0` 值 | 官网 `site/` 当前口径 | 代码依据 |
 | :--- | :--- | :-: | :-: | :--- |
