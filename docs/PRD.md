@@ -12,25 +12,24 @@
 | :--- | :--- |
 | **产品名称** | Token Plan 用量监控（英文：Token Plan Quota Monitor；包名：`token-plan-monitor`） |
 | **应用版本** | `0.4.0`（单一真源：`src/token_plan_monitor/__init__.py::__version__`；macOS `CFBundleVersion="8"`；Windows 清单 `0.4.0.0`） |
-| **代码基线** | `main @ 4179f70`（Rust 原生工作区 `rust/`：`tpm-core` / `tpm-ffi` / `tpm-win` / `tpm-oracle` `0.4.0`，**`228`** `.rs` / **`78,809`** LOC / `0` 文件 `>700 LOC` / **`184`** Golden Oracle fixtures / **`68`** 内置单价规则；Python `v0.4.x` Golden Oracle 功能冻结于 `00af3ac`，MIT 许可，见 `D-19`） |
+| **代码基线** | `main @ 391b1f0`（Rust 原生工作区 `rust/`：`tpm-core` / `tpm-ffi` / `tpm-win` / `tpm-oracle` `0.4.0`，**`261`** `.rs` / **`99,617`** LOC / max **`600`** LOC / `0` 文件 `>600 LOC` / **`184`** Golden Oracle fixtures / **`68`** 内置单价规则 / **`33`** 品牌 PNG / **`39`** `ui-snapshot` 场景；Python `v0.4.x` Golden Oracle 功能冻结于 `00af3ac`，MIT 许可，见 `D-19`） |
 | **官网部署** | `https://zzcx2002.github.io/token-plan-monitor/`（`/` 中文，`/en/` 英文，Astro 静态站） |
-| **文档路径** | `docs/PRD.md`（与 `docs/development.md` 平级；当前文档版本：**`v1.7`**） |
-| **维护与审校角色** | 主编：产品经理（PM）；联合审校：架构师（Architect-Designer）、核心研发（Coder）、双端 UI/官网设计（UI Designer）；最终裁定：项目主人（Owner） |
-| **最后核验日期** | `2026-12-23` |
+| **文档路径** | `docs/PRD.md`（与 `docs/development.md` 平级；当前文档版本：**`v1.8`**） |
+| **维护与审校角色** | 5 角色治理：产品经理（`PM`）、架构师（`Architect-Designer`）、双端 UI/官网设计（`UI Designer`）、核心研发（`Coder`）、独立隔离验收（`Token-Monitor-QA`：隔离 Win32 + PNG 验收门禁）；最终裁定：项目主人（Owner） |
+| **最后核验日期** | `2026-12-24` |
 
 ### 1.2 生命周期状态图例
 
-文档内每一项功能、集成渠道、界面载体与官网口径均严格标注以下五类状态之一：
+文档内每一项功能、集成渠道、界面载体与官网口径均严格标注以下六类状态之一：
 
 | 状态标签 | 精确定义 |
 | :--- | :--- |
-| `Implemented (main)` | 已合入当前代码基线 `main @ 4179f70`（或标注具体 SHA）并可运行验证的能力。 |
+| `Implemented (main)` | 已合入当前代码基线 `main @ 391b1f0`（或标注具体 SHA）并可运行验证的能力。 |
 | `Frozen Oracle (Python v0.4.x)` | 自 `00af3ac` 起进入功能冻结维护期（仅修严重 Bug），作为 Rust 重写 6 组 Golden Oracle 的权威基准。 |
-| `In-Flight` | 已合入代码但仍存在已知回归/对等尾项，或在独立分支实施中，尚未完成最终全量验收。 |
-| `Contract Frozen` | 架构与 UI/UX 契约已获拍板冻结并排队，待按契约启动开发实施（可附工作流标签，如 `Contract Frozen (IA 收口)`）。 |
+| `Contract Frozen (Rust M0–M4)` | 架构与 UI/UX 契约已获拍板冻结，作为 `M0–M4` 实施与回归验证依据。 |
+| `In-Flight (Rust M<n>)` | 已合入代码但仍存在已知尾项，或在独立分支实施中，尚未完成最终全量验收。 |
 | `Deferred (YAGNI)` | 经决策显式暂缓的优化或延后接线项（附理由）。 |
 | `Planned` | 明确进入路线图的方向性能力，尚未冻结实施契约。 |
-| `[待确认]` | 涉及产品策略、发版节奏或商业边界的开放假设，待项目主人拍板确认。 |
 
 ### 1.3 变更日志
 
@@ -43,7 +42,8 @@
 | `v1.4` | `2026-12-22` | 基线同步至 `main @ c0a0eae`：`ad4c835`（Batch A+B 窗口 IA 收口与套餐直连）、`fdea529`（Track 1+2 Win11 原生渲染与 Orca 等待态）、`f7305a7`（Track 3 `settings_agents_page.py`）全量转为 `Implemented (main)`；按 `c0a0eae`（`1cc2e7e`）修正 `waiting` 5 阶段触发边界（移除 Orca `live+settled`、`detector` 300s 静默进程与 Hook 12s 自动降级三类误报路径，补齐 `sleptAt > reopenedAt` 与中性「等待中」兜底文案，新增 `D-18`）；校准 `mypy` 源文件数 `154 → 159`（`ui_tk/` 28 + `macos/` 5，纳入 `Perf Batch 2` 新模块后将升至 160）；新增 §6.1.1、扩充 §7.2 重载实机基线与拉伸交互 SLA，并冻结零重叠双批 `Perf Batch 1`（纯后端）+ `Perf Batch 2`（纯 UI）契约（`D-17`）。 | `main @ c0a0eae` · PM / Architect-Designer / UI Designer 三方冻结契约 |
 | `v1.5` | `2026-12-22` | 基线同步至 `main @ 00af3ac`：`Perf Batch 1`（`ecf9031`）、`Perf Batch 2`（`57f294d`）与主线程自旋/GDI 热修（`00af3ac` / `61f0a85`）全量转为 `Implemented (main @ 00af3ac)`；回填 §7.2.1–§7.2.3 实测遥测（含 PID `50664` 稳态与 PID `40324` 多面板深剖双口径及微基准）并新增 §7.2.4 Rust 原生应用目标资源红线；校准 `mypy` 源文件数 `159 → 161`（修正 `v1.4` 分包笔误，纳入 `metered/token_stats_cache.py` 与 `ui_tk/resize_coordinator.py`）；标注 `Batch 2b`（`popup_agents` `session_key` 对象池化）为 `Deferred (YAGNI)`；写入项目主人 Item 92 终局拍板 `D-19`（跳过过渡直接全量重写为 Rust 原生应用，Python `v0.4.x` 主线功能冻结维护）与 `D-20`（Windows 先行切向 Rust 原生，macOS 延后经共享核心 `C ABI` / `UniFFI` 逐步接入，阶段性放宽 `D-10`）。 | `main @ 00af3ac` · Owner 拍板（Item 92）& 四方实测对齐 |
 | `v1.6` | `2026-12-22` | 纳入 Architect-Designer Item 97 冻结契约《Rust 原生全量重写总体架构与分期交付契约（v1.0）》（`D-21`，细化并锁定 `D-19`/`D-20` 技术契约）：Windows 渲染引擎由 Direct2D 实证纠偏为 **`CreateDIBSection (32bpp 预乘 BGRA) + tiny-skia CPU AA + 纯 DirectWrite (dwrite.dll)`**（本机实测 3 窗 `2.31 MB PrivWS / 6 GDI / 0 GPU DLL`、全应用预估 `7.5–11.5 MB PrivWS`，显式否决硬件/软件 Direct2D + D3D11/DirectComposition）；锁定 `rust/` 4-crate 工作区（`tpm-core` 零 UI 依赖并下沉 `tpm-core::presentation`、`tpm-ffi` `cbindgen` 扁平 `extern "C"` ABI、`tpm-win` 第 1 行零 GUI 分发 `agent-hook`/`--self-check` 与 M3 混合 Win32 `EDIT`、`tpm-oracle` 黑盒基准 CLI）、自研 `WinVaultKeyring` 双目标兼容层（禁裸用 `keyring-rs`）、单实例 `scope_hash` 剥离 `\\?\`、百炼 `ACS3-HMAC-SHA256`、`agents.json` / `metered/log_cursors.json` 实际文件名、`ledger.sqlite3` WAL 只读不删幂等迁移 + `M4` `<5s` 原子回退 Python `v0.4.0`、6 组 Golden Oracle 门禁及 `M0–M4` 分期里程碑。 | `main @ 3243c34`（代码基线 `00af3ac`）· Architect-Designer Item 97 冻结契约 |
-| `v1.7` | `2026-12-23` | 基线同步至 **`main @ 4179f70`**（合入 Batch 1 `491c532`、Batch 2 `d114dc5`、Batch 3-A `cfb7f03`、Batch 3-B `a38ca5c` 及热修 `4179f70`/`9aba106`；Rust 工作区 `228` `.rs` / `78,809` LOC / `0` 文件 `>700 LOC` / `184` Golden fixtures / `68` 单价规则）：① `§8.1` 如实更新为 `M0–M2 Implemented (main @ 4179f70)`、`M3` / Batch 1–3 与 `M4` 为 `In-Flight`（`tpm-ffi` 领域接线 `Deferred` 至 macOS M4）；② `§7.2.4` 回填 PID `67752` **Coder-reported 实机采样**（`5.939 MiB` / `62.5 KiB` 余量、`PrivWS 6.83–8.40 MiB`、`GDI 7 / USER 10`、`idle CPU 0.00–0.60%`、`agent-hook 8.13–8.92 ms`、`0` GPU DLL、`40,944 == 40,944`）；③ 新增 **`D-22`**（Windows 悬浮卡零最小化/最大化/关闭按钮，保留刷新/拖拽/缩放/模式/翻页/主题，经 `Esc`/托盘/菜单隐藏，仅托盘退出或 `--quit-running` 退出）；④ `A-06` 已由主人拍板收口：修订 `D-11`，保留 Windows 默认关闭、绝不自动注册的手动 `HKCU\...\Run` 开机自启开关；⑤ `§5.3.3`、`§5.5`、`§6.1`、`§6.4` 补齐 Rust CLI 参数、`tiny-skia` 矢量图标铁律、固定不透明顶栏像素裁剪、托盘锚定、灵动岛显隐与 Token Stats 契约；⑥ 诚实披露全量复审遗留清单（新回归 `R-01`–`R-04`，部分/未闭环 `M-04`、`M-07`、`M-09`、`M-14`–`M-21`、`M-23`、`M-26`–`M-28` 及 `M-29` `62.5 KiB` 包体余量）。 | `main @ 4179f70` · Post-Batch 1–3 Holistic Re-Audit |
+| `v1.7` | `2026-12-23` | 基线同步至 **`4179f70`**（合入 Batch 1–3 与 `9aba106` 热修；Rust 工作区当期 `228` `.rs` / `78,809` LOC）：新增 **`D-22`**（Windows 悬浮卡零三键），收口 `A-06`（修订 `D-11` 保留默认关闭的手动 opt-in 开机自启开关），披露当期复审遗留项（现已于 Wave R1–R4 全数清零）。 | `4179f70` · 历史里程碑 |
+| `v1.8` | `2026-12-24` | 基线同步至 **`main @ 391b1f0`**（冻结 Python Golden Oracle `00af3ac`；Rust 工作区 **`261`** `.rs` / **`99,617`** LOC / max **`600`** LOC / `184` fixtures / `68` 单价 / `33` PNG / `39` 快照）：① **Wave R1–R3（`8904f40`）闭环**：清零 `v1.7` 全部遗留（`R-01..R-04`、`M-01..M-32`），移除死依赖 `taffy`，引入 `opt-level="z"` 与 SSE2，完成 Wave R3-C 官网与双语 README 刷新（Wave R4 移除 `site/src/styles/global.css:20` `.eyebrow` uppercase）；② **Wave R4（`8904f40..391b1f0`：R4-A `753d05e` / R4-B `64f445a` / R4-C1 `81a4424` / R4-C2 `09419e1` / R4-C3 `391b1f0`）**：修复主人全部实机问题 `#1–#9`（`REQ-01..REQ-18`，Gates `#1–#8`），通过独立 **`Token-Monitor-QA`** 隔离 Win32 + PNG 验收并在 **`PID 56668`** 达成 **`PROD_UPGRADE_ACCEPTED`**（`213 ms` 优雅替换前代进程 `8904f40`）；③ 更新 §7 稳态遥测（`5.8491 MiB` / `PrivWS 8.387–9.812 MiB` / `GDI 13` / `USER 12` / CPU `0.037%`）、§8 三方非阻塞 Follow-up Backlog（`AR-*` / `UI-*` / `QA-*`）与 §10 `D-23..D-26`。 | `main @ 391b1f0` · 5 角色联合治理（`PM` / `Architect-Designer` / `UI Designer` / `Coder` / `Token-Monitor-QA`） |
 
 ---
 
@@ -263,8 +263,8 @@
 - **双轨对账（`metered/reconciler.py`）**：Track A（官方余额与日账单）与 Track B（本地代理 + 本机只读日志）按 `request_id` 与时间窗口去重；同日存在官方日账单时自动以官方实付覆盖估算（桶状态：`official` / `reconciled` / `estimated`）；国内厂商统一按 `UTC+8` 账单日切分；`LOCAL_LOG_ACCOUNT_IDS` 与真实付费账本严格分离。
 - **费用估算与 FX（`metered/pricing.py`）**：内置 **68 条**模型参考单价（DeepSeek 4、MiMo 3、火山 8、百炼 11、通用国产/开源 11、Claude 12、OpenAI 12、Gemini 7），支持 `metered_pricing.json` 用户自定义覆盖；内置 DeepSeek UTC 峰谷 5 折与缓存节省额计算；未命中规则返回 `estimated_cost=None`；可选手动参考汇率（`FxConversionConfig`）跨币种汇总，强制前置 `≈` 标记。
 - **按量告警与留存**：支持 6 类告警（余额低于阈值、日预算 80%/100%、月预算 80%/100%、10 分钟消费突增带 30 分钟冷却）；明细留存 `METERED_RETENTION_DAYS = 90` 天，单月事件文件上限 `50,000` 条；套餐历史 `HISTORY_MAX_AGE_DAYS = 90` 天，单文件上限 `10,000` 行，数值无变化 `15` 分钟去重。
-- **Token Stats 与导出**：拆分输入、纯输出、思考（按 `reasoning_included_in_output` 守恒不双算）、缓存读、缓存写与缓存命中率圆环；支持 5 档时间（`本次会话` 可重置 / `今日` / `7 天` / `30 天` / `90 天`，契约要求按**事件级时间戳**真实过滤）、来源筛选（**11 类**，`TOKEN_SOURCES` 精确映射 `ledger.sqlite3` 原始 `source` 字段）、按模型筛选与 5 种排序；折线趋势 `buckets` 与 `delta_tokens` 须由真实账本汇总填充；导出 CSV（UTF-8-SIG + `sanitize_csv_cell` 防公式注入）、导出 JSON 与复制摘要均须给出**可见成功/失败 Toast 反馈**（且 `重置会话` 与 `返回全部` 相互独立）。
-  - *Rust `tpm-win @ 4179f70` 已知尾项（诚实披露）*：`collector_metered.rs:451-485` 仍按 `(model, account_id, source)` 聚合单一 `max_ep_ms`，致使 `今日`/`7 天`/`30 天`/`90 天` 对今日活跃模型返回相同累计值，`tab_tokens.rs:413-470` 模型卡片尚未扣减 `session_baseline`（**`M-09`**）；`actions.rs:312-318` 剪贴板写入失败被静默忽略仍显示 `"已复制"`（**`R-04`**）。
+- **Token Stats 与导出**：拆分输入、纯输出、思考（按 `reasoning_included_in_output` 守恒不双算）、缓存读、缓存写与缓存命中率圆环；支持 5 档时间（`本次会话` 可重置 / `今日` / `7 天` / `30 天` / `90 天`，按**事件级时间戳**真实过滤并扣减 `session_baseline`）、来源筛选（**11 类**，`TOKEN_SOURCES` 精确映射 `ledger.sqlite3` 原始 `source` 字段，覆盖 7 类 `local_*_log` + `proxy`/`official`/`orca` 归因）、按模型筛选与 5 种排序；折线趋势 `buckets` 与 `delta_tokens` 由真实账本汇总填充；`req_cost` 严格按当前筛选时间窗与来源范围计算；FX 汇率换算统一走 `usd_to_cny_rate` 并强制前置 `≈` 标记；导出 CSV（UTF-8-SIG + `sanitize_csv_cell` 防公式注入）、导出 JSON 与复制摘要均给出**可见成功/失败 Toast 反馈**（剪贴板失败绝不静默伪报成功，`重置会话` 与 `返回全部` 相互独立）。
+- **品牌图标、命名与历史过滤对等（`REQ-05`、`REQ-12`、`REQ-14`，Gate #5）**：`tpm-core::presentation::brand` 为 Rust 侧唯一单一真源（已移除 `tpm-win` 重复的 `provider_brand`/`provider_to_brand`）；统一规范名称（`阿里云百炼`、`小米 MiMo`、`OpenAI 兼容`、`Antigravity`、`Codex`、`Hermes`、`OpenClaw`）；`openai_compatible` / `openai_compat` 映射为 `None`（渲染通用地球矢量图标，严禁误标 `openai`）；`brand_needs_dark_backing` 仅对 `openclaw` 返回 `true`（已移除 `opencode` 重复底托）；按量写盘已统一 `"openai_compat" -> "openai_compatible"`；History 支持 `"5h"` / `"7d"` 窗口过滤与 `parse_timestamp_sort_key` 时间戳排序；7 份核心 JSON 配置支持无损往返（保留 macOS `desktop_mode` / `onboarding_dismissed`）。*(Wave R4-C3 复审发现 `hookup_prefs.json` 待补入 round-trip 断言，见 §8.3 `QA-L1`。)*
 
 #### 5.3.4 可测验收标准
 
@@ -329,7 +329,17 @@
 
 ### 5.5 桌面常驻载体、设置中心与运维诊断（`Implemented (main)`）
 
-- **托盘 / 菜单栏聚合规则**：严重度优先级 `error > warning > ok > unconfigured`（忽略未配置项，除非全未配置）；悬停摘要多套餐最多展示前 4 个最低窗口，超出折叠为「…另 N 个套餐」。
+- **托盘 / 菜单栏与偏好联动（`REQ-01`、`REQ-07`、`REQ-10`、`REQ-15`，Gate #1）**：
+  - **托盘所有者与回调（`REQ-01`）**：Rust `tpm-win`（`tray_ctrl.rs` / `win32_sys/tray_sys.rs`）使用独立隐藏顶层 `0×0` `WS_POPUP` 所有者 HWND（非 `HWND_MESSAGE`），`TRAY_UID = 0`、禁用 `NIF_GUID`、`NIM_SETVERSION(NOTIFYICON_VERSION_4)`、精确 `size×size` `CreateDIBSection` + 成对 `DeleteObject`、`[1, 2, 5, 15]s` 最多 4 次重试与限频日志（清零 `let _ =` 吞错），提供 `--no-tray` / `TPM_NO_TRAY=1` 开关，绝不篡改注册表 `IsPromoted`。
+  - **悬停预览（`REQ-10` / `LOW-3`）**：严格限定仅由托盘悬停 `350ms` 触发（悬浮卡本体悬停不触发）。
+  - **悬浮卡显隐与多屏钳位（`REQ-07`、`REQ-15`）**：单一 `widget.visible` 字段（标签 `显示桌面悬浮卡`）与托盘菜单双向同步；启动、显示、`WM_DISPLAYCHANGE` 与唤醒时自动按目标显示器工作区钳位，设 `WS_EX_TOPMOST`，先显示再绘制避免隐藏窗口 `BitBlt` 丢帧；`MainWindow` 启动同步执行工作区钳位。
+  - **聚合规则**：严重度优先级 `error > warning > ok > unconfigured`（忽略未配置项，除非全未配置）；悬停摘要多套餐最多展示前 4 个最低窗口，超出折叠为「…另 N 个套餐」。
+- **Wave R4 Agent/Orca 精确对等契约（`REQ-02`，Gate #2，`main @ 391b1f0`）**：
+  - 完整对齐 Frozen Oracle `00af3ac`/`c0a0eae`：只读读取 `agent-state/*.json` Hooks、`ProcessActivityTracker`/`activity_fsm`（`8.0s / 2.5s / 3.0s`）、持久化 `prev_snapshot`、`OrcaSessionIndex`（`folder:` + `embedded_subagent_parents`）、`load_profile_workspace_maps` 与 `enabled_agents` 裁剪。
+  - 精确 TTL：Orca `180s / 15s / 30s`（**零 `lease_live -> running` 伪造**，`is_info_slept`/`is_info_released` 精确剔除）；Hook `120s / 12s / 300s / 600s / 7200s`。
+  - 严格 5 阶段：`Running` / `WaitingApproval` / `Waiting` / `Completed` / `Idle`（已移除 `AgentPhase::Error`）；单行 `idle` 文案统一为 **`"等待中"`**（行内零 `"空闲"`），仅顶部 `agent_summary_pill` 在 `0` 活跃且 `0` 等待时显示 **`"空闲"`**。
+  - 概览解耦：`Overview` 固定 `include_idle=true`（`<= 1h`、`<= 10` 条，排除 `released`/slept），与 `island_show_idle` 完全解耦。
+  - 界面完整性：`agent_summary_pill`、`"主"` / `"N 子"` / 琥珀 `"N 子·审"` 徽标、`10dp` `Orca` 胶囊、6 项 `SOURCE_LABELS`、`subagent_kind`、`elapsed_label` 及折叠态 `display_phase(true)`。
 - **CLI 参数与内建探针（`src/token_plan_monitor/__main__.py`）**：
   1. 无参数：启动桌面 GUI（单实例锁保护）。
   2. `agent-hook [--agent <id>] [--event <name>] [--phase <phase>] [--detail <text>] [--data-dir <dir>] [--marker <str>]`：快速通道（早于 UI/keyring/storage 导入，失败静默退出 0；`antigravity` 恒输出 `{}`）。
@@ -352,13 +362,27 @@
 
 | 界面载体 | 精确尺寸与布局预算 | 关键交互与动效规则 |
 | :--- | :--- | :--- |
-| **桌面悬浮配额卡 + 悬停预览** | 默认 `384×133`（最小宽 `320`；Bar 最小高 Win `124` / macOS `133`；Ring `168`；Stacked 最多 4 行动态增高）；悬停预览固定宽 `304` | `350ms` 延迟弹出悬停预览；Agent 状态条按当前卡宽自适应展示 **`2–6` 芯片**再折 `+N`；**Rust `tpm-win` 遵循 `D-22` 渲染 0 个最小化/最大化/关闭按钮**（保留拖拽/缩放、矢量刷新、模式/样式/`‹ 1/N ›` 翻页与主题切换，`Esc`/托盘/菜单隐藏；Stacked 2-窗口行须展示窗口名与未截断倒计时，当前 `card_render.rs:140-147` 仍待补齐）；Win 行点击开主窗 / macOS 单击不开窗且支持「桌面组件」模式 |
-| **主详情弹窗** | Win 统一 4-Tab 主窗 `600×500`；macOS 独立详情窗 `480×520`；圆环主窗按工作区高度动态上限（`min(780, work_h - 120)`） | 顶栏三态外观快切、状态胶囊、套餐/按量切换与多套餐切换器（`<=4` 分段条，`>4` 下拉）；**Rust `tpm-win` 强制不透明固定顶栏 + `1px` 底分割线 + 像素级滚动裁剪**（严禁文字跳回顶边，下拉框点击外部收起）；全零成本有 Token 时模型条自动切 tokens 权重；底部「本地 AI Agent」默认 **`<=24` 组全展**（超 24 折叠）、子代理 `<=12` 默认全展（超 12 可点击展开），标题按容器像素宽动态省略 + 窄宽双行防挤压 |
-| **灵动岛 / 悬浮胶囊** | Win 胶囊高 `32dp`（自由拖拽 + 顶部居中磁吸）；macOS 纯黑 `#000000` 刘海双翼（`CAShapeLayer` 弹簧形变）；展开宽解耦紧凑宽，动态测量至 **`360–480dp`** | `180ms` 悬停展开、`260ms` 收起、单击固定；**Rust `tpm-win` 启动与 `Wake` 按 `agent_island_show_idle` 自动显隐、`HWND_TOPMOST` 置顶、按最近显示器真实工作区动态限高与钳位**（禁用硬编码 `1040.0`）；按屏幕工作区高度动态计算 **`6–14` 行**，保留同组全部孤儿子代理，超限底部提供可点击「另有 N 个会话 · 查看全部」直跳主弹窗；目标态含 `+Δ` `2.4s` 脉冲、Orca 微标与 Top-3 模型直跳（当前 `island_render.rs` 尚待补 `+Δ` 与 Orca 微标，见 `M-07`） |
-| **Token 统计** | Win 内嵌 Tab 最小 `520×440`；macOS 独立窗 `580×600`（`⌘T`） | 4 KPI + 模型占比条 + 5 维构成条 + 堆叠趋势图 + 分模型卡片；5 档时间、来源/模型筛选、5 排序、复制摘要与 CSV 导出 |
-| **用量历史** | Win 内嵌 Tab 最小 `480×420`；macOS 独立窗 `600×500` | 24h/7d/30d/90d；套餐折线重置处断开 + 阈值虚线；按量 3 指标（花费/Token/缓存命中）+ 官方实心/估算虚线柱 + `2s` 流式防抖 + CSV/JSON 导出 |
-| **托盘 / 菜单栏与通知** | 图标含右下配额双编码角标（颜色+形状）与左上 Agent 点 | 3 通道 10 类事件（套餐 2 / 按量 6 / Agent 2）；Win Fluent `FloatingMenu`（**Rust `tpm-win` 使用 `Shell_NotifyIconGetRect` + 检查返回值的 `GetCursorPos` 回退、处理 `WM_CONTEXTMENU`、目标屏 DPI + `WM_DPICHANGED` 重钳、`set_topmost(true)`、先渲染再 `show_no_activate()`、失焦/`Esc` 收起**；4 边显式左右翻转尚待补全）+ 8 条去重气泡；macOS `NSMenu` + `timeSensitive` 8 条缓冲通知 |
-| **设置中心 5 页签** | Win 最小 `600×260`（2×7 网格每列净宽 `245–260px`）；macOS 宽 `500pt`（每列 `216pt`，行内 `6+10+16+126+54=214pt <= 216pt`） | 首次无配置自动直达；外观实时预览，`Esc`/取消回滚；校验失败保草稿并聚焦出错字段；Win `ui_tk/settings_agents_page.py` 探测圆点采用 `tk_icons.dot_image`、`cell` 3 列 `grid`/右置 `badge`、`role_font` 像素缩放与 Hook 按钮行响应式折行防 `600px` 溢裁 |
+| **桌面悬浮配额卡 + 悬停预览** | 默认 `384×133`（最小宽 `320`；Bar 最小高 Win `124` / macOS `133`；Ring `168`；Stacked 最多 4 行动态增高）；悬停预览固定宽 `304` | 仅托盘悬停 `350ms` 触发预览（`REQ-10` / `LOW-3`，悬浮卡本体悬停不触发）；`<360dp` Ring 显 2 环 + `+N 窗口`、`>=360dp` 显 3 环；`Antigravity` 标题保底 `88dp`（`seg_w < 88dp` 或 `>4` 账号回落 `FluentSelect`）；Agent 状态条按卡宽自适应 `2–6` 芯片再折 `+N`；**Rust `tpm-win` 遵循 `D-22` 渲染 0 个最小化/最大化/关闭按钮**（保留拖拽/缩放、矢量刷新、模式/样式/`‹ 1/N ›` 翻页与主题切换，`Esc`/托盘/菜单隐藏；Stacked 2-窗口行完整展示窗口名与未截断倒计时）；Win 行点击开主窗 / macOS 单击不开窗且支持「桌面组件」模式 |
+| **主详情弹窗** | Win 统一 4-Tab 主窗 `600×500`；macOS 独立详情窗 `480×520`；圆环主窗按工作区高度动态上限（`min(780, work_h - 120)`） | 顶栏三态外观快切、状态胶囊、套餐/按量切换与多套餐切换器（`<=4` 且 `seg_w >= 88dp` 分段条，否则 `FluentSelect`）；Overview Ring `cols = floor(inner_w / 112).clamp(1, 3)` 且 `grid_top_y += banner_h`；**Rust `tpm-win` 强制不透明固定顶栏 + `1px` 底分割线 + 像素级滚动裁剪**（共享 `SETTINGS_SUBTAB_BAR_H_DP = 46.0`）；复合 `" / "` KPI `16->14.5->13dp` 且 `<420dp` 自动折行；底部「本地 AI Agent」默认 **`<=24` 组全展**（超 24 折叠）、子代理 `<=12` 默认全展 |
+| **灵动岛 / 悬浮胶囊** | Win 胶囊高 `32dp`（自由拖拽 + `margin=0` 顶部居中磁吸）；macOS 纯黑 `#000000` 刘海双翼（`CAShapeLayer` 弹簧形变）；展开宽解耦紧凑宽，动态测量至 **`360–480dp`** | `180ms` 悬停展开、`260ms` 收起、单击固定；**Rust `tpm-win`（`REQ-18`，Gate #8）** 支持 `margin=0` 视觉坐标磁吸（`160ms ease_snap` / `120ms` 淡出 + 立即 `KillTimer`、`WM_LBUTTONDOWN`/展开打断、减弱动效 `0ms`、当前屏右键 `吸附到顶部中央`、锚点锁定），视觉坐标持久化至 `agents.json` 兼容 Python `v0.4.0` 往返；`surfaces/layered_shadow.rs`（**`107 LOC`**、`#![forbid(unsafe_code)]`）以 4 层同心 `tiny-skia` 圆角矩形渲染柔影（0 模糊依赖、`pad 10/12dp`、最外 `1px alpha == 0`、`HTTRANSPARENT` 穿透点击）；按工作区高度动态 `6–14` 行，含 `+Δ` `2.4s` 脉冲、`10dp` `Orca` 微标与 Top-3 模型直跳 |
+| **Token 统计** | Win 内嵌 Tab 最小 `520×440`；macOS 独立窗 `580×600`（`⌘T`） | 4 KPI + 模型占比条 + 5 维构成条 + 堆叠趋势图 + 分模型卡片；`select_non_overlapping_x_ticks`（`2..=7` 标签、`min_edge_gap_dp >= 12.0`、`YYYY-MM-DD -> MM-DD -> M/D`）；Sparkline 含 `max_txt` 与 `SparklineMode::Model` 图例；`trailing_text_x` DWrite 右对齐；5 档时间、11 类来源/模型筛选、5 排序、复制摘要与 CSV 导出 |
+| **用量历史** | Win 内嵌 Tab 最小 `480×420`；macOS 独立窗 `600×500` | 24h/7d/30d/90d；共享 `select_non_overlapping_x_ticks`；套餐折线重置处断开 + 阈值虚线 + `"5h"`/`"7d"` 窗口筛选与 `parse_timestamp_sort_key` 排序；按量 3 指标（花费/Token/缓存命中）+ 官方实心/估算虚线柱 + `2s` 流式防抖 + CSV/JSON 导出 |
+| **托盘 / 菜单栏与通知** | 图标含右下配额双编码角标（颜色+形状）与左上 Agent 点 | 3 通道 10 类事件（套餐 2 / 按量 6 / Agent 2）；Win Fluent `FloatingMenu`（阴影环点击收起、`Shell_NotifyIconGetRect` + 返回值校验 `GetCursorPos` 回退、`WM_CONTEXTMENU`、目标屏 DPI + `WM_DPICHANGED` 重钳、`set_topmost(true)`、先渲染再显示、失焦/`Esc` 收起）+ 8 条去重气泡；macOS `NSMenu` + `timeSensitive` 8 条缓冲通知 |
+| **设置中心 5 页签** | Win 最小 `600×260`（2×7 网格每列净宽 `245–260px`）；macOS 宽 `500pt`（每列 `216pt`） | 首次无配置自动直达；外观实时预览，`Esc`/取消回滚；校验失败保草稿并聚焦出错字段；Win `tpm-win` 采用共享 `SETTINGS_SUBTAB_BAR_H_DP = 46.0`（`6dp` 呼吸间距） |
+
+#### 6.1.2 Rust `tpm-win` Win32 渲染、无边框非客户区与阴影契约（`REQ-03/04/08/09/17/18`，Gates `#3/#4/#7/#8`，`Implemented (main @ 391b1f0)`）
+
+- **缓存 DIB `WM_PAINT` 与 `EDIT` 控件零伪影（`REQ-03`、`REQ-08`、`REQ-04`、`REQ-09`）**：
+  - 全量不透明窗口实现缓存 DIB `WM_PAINT`；滚动时先执行 `DeferWindowPos`/隐藏再 `present_opaque` 防止 `WS_CLIPCHILDREN` 遗留空洞；
+  - `WM_CTLCOLOREDIT` / `WM_CTLCOLORSTATIC` 设 `BKMODE_OPAQUE`，主题切换同步执行 `RedrawWindow`；子 `EDIT` 设 `WS_CLIPSIBLINGS`，隐藏前交还单 `EDIT` 焦点；
+  - 注册标准 `IDC_ARROW` 类光标并实现 `WM_SETCURSOR`（`EDIT -> IDC_IBEAM`）；`VK_TAB` 拦截严格限定 `is_edit_host_hwnd`；窗口图标复用 `LR_SHARED` 加载的 `app.ico`。
+- **无边框 Win11 NC 与标题栏颜色（`REQ-17`，Gate #7）**：
+  - `WM_NCCALCSIZE`（非最大化返回 `0`；最大化 `IsZoomed` 经 `GetSystemMetricsForDpi` 按 DPI 对齐 `rcWork`）、`WM_NCPAINT -> 0`、`WM_NCACTIVATE`（含 `IsIconic` 回退）；
+  - 仅**只写** `DWMWA_CAPTION_COLOR (35)` BGR 色值（浅 `#F3F4F6 -> 0x00F6F4F3`、深 `#1C1E24 -> 0x00241E1C`，Win10 `E_INVALIDARG` 静默忽略，**严禁调用 `DwmGetWindowAttribute(35)`**）。
+- **四边原生阴影与分层软阴影（`REQ-18`，Gate #8 `G1–G6`）**：
+  - 不透明窗 `DwmExtendFrameIntoClientArea` 使用 **`MARGINS {0, 0, 0, 1}`** 保留 Win11 四边原生外阴影（`y=0` 与 `y=height-1` 像素保持 `alpha == 0xFF` 不透明）；
+  - 分层浮窗（DynamicIsland / HoverPreview / FluentMenu）统一使用 `surfaces/layered_shadow.rs`（**`107 LOC`**，`#![forbid(unsafe_code)]`，4 层同心 `tiny-skia` 圆角矩形，0 模糊 crate，`pad 10/12dp`，最外 `1px alpha == 0`；Island/HoverPreview 阴影区 `HTTRANSPARENT` 穿透，FluentMenu 阴影环点击收起）；
+  - 窗内卡片遵循 `D-14`：浅色 `1px Y rgba(20,23,31,11)` 微阴影，深色 `0` 阴影。
 
 #### 6.1.1 窗口拉伸流畅度与交互响应体验约束（`Implemented (main @ 00af3ac)`）
 
@@ -419,8 +443,8 @@
      - **护栏 ③（macOS `plan_label` / `ak` / `sk` / `region` 挂载层级）**：`account` 页 `plan_label` / `ak` / `sk` / `region` 控件**严禁**移入嵌套子 `FlippedView`，必须直挂 `ui.settings_body`，以守住 `tests/macos_preview/checks_settings.py:92,123` 与 `assertions.py:92-112`（`well.superview() == ui.settings_body`）。
 - **头部与展开视觉规范**：
   - 整行 `32px/pt` 可点击热区（圆角 `8px/pt`、顶 `1px seam` 分割线，支持键盘 `Space`/`Enter` 与 macOS `nextKeyView` 焦点链），左至右三段排版：`[11px 矢量披露箭头]` + `[12.5px 半粗标题]` + `[弹性留白]` + `[右对齐动态摘要]`。
-  - **矢量图形铁律（Rust `tpm-win`）**：UI 装饰与状态符号一律采用 `tiny-skia` 矢量原语绘制，**严禁在 UI 文本中裸用 `U+25B8` / `U+25BE` / `U+25B4` / `U+2713` / `U+2192` 等字体字符**（`4179f70` 已清零）。
-  - **动态摘要规则**：**仅收起态显示，展开后隐藏**。含非默认自定义值或运行态时用浅蓝/琥珀柔底胶囊（如 `运行中 :18765`、`2 项已配置 · 日 ¥50`、`已保存 3 条`、`Hook 已安装`）；纯默认/全关闭态用次要灰无底微字（`已关闭` / `默认`）。*(Rust `tpm-win @ 4179f70` 中 `settings/components.rs:189-200` 展开态仍显示静态文案，待收口 `M-16`。)*
+  - **矢量图形铁律（Rust `tpm-win`）**：UI 装饰与状态符号一律采用 `tiny-skia` 矢量原语绘制，**严禁在 UI 文本中裸用 `U+25B8` / `U+25BE` / `U+25B4` / `U+2713` / `U+2192` 等字体字符**。
+  - **动态摘要规则**：**仅收起态显示，展开后隐藏**。含非默认自定义值或运行态时用浅蓝/琥珀柔底胶囊（如 `运行中 :18765`、`2 项已配置 · 日 ¥50`、`已保存 3 条`、`Hook 已安装`）；纯默认/全关闭态用次要灰无底微字（`已关闭` / `默认`）。
   - **展开态层级**：内容左缩进 `12px/pt` 并配左侧 `2px` 引导竖线（`border_subtle`）。
 
 #### 6.4.2 5 页签标准分层精确映射与首屏减负目标
@@ -511,17 +535,19 @@
 | **窗口拉伸与交互丝滑度** | 两阶段冻结收口 | 全程 **`>= 60 FPS`**（实时拉伸 **`P95 < 5 ms`** / 120 FPS） | **`CreateDIBSection (32bpp 预乘 BGRA) + tiny-skia CPU AA + 纯 DirectWrite (dwrite.dll)`** 管线（本机原型稳态 **`0.686 ms`** / 实时拉伸 **`2.383 ms`**）：不透明窗配 `DWMWCP_ROUND 8dp + ClearType + BitBlt`，透明灵动岛/浮层配 `CreateAlphaTexture + UpdateLayeredWindow(ULW_ALPHA)` 零黑边、零 `d3d11`/`dcomp` 驱动膨胀 |
 | **全功能对等与数据兼容** | 5 大能力域、`1,680+` 自动化测试 | **5 大能力域 100% 功能对等** | 6 组 Golden Oracle 黑盒 `0 diff` + 自研 `WinVaultKeyring` 双目标兼容层（禁裸用 `keyring-rs`）+ `ledger.sqlite3` WAL 只读不删幂等迁移与 `M4` 双写 `<5s` 原子回退 Python `v0.4.0` |
 
-**Rust `tpm-win` 实机采样遥测（`main @ 4179f70`，*Coder-reported 实机采样 — PID `67752`，待独立复采确认*）**：
+**Rust `tpm-win` 生产实机验收基线（`main @ 391b1f0`，`PROD_UPGRADE_ACCEPTED` — `PID 56668`，经 `213 ms` 优雅退出替换前代 Wave R3 进程）**：
 
-| 采样项 | Coder-reported 实测值 | 对比目标红线 |
+| 采样项 | `main @ 391b1f0` 实测值 | 对比目标红线 / 状态 |
 | :--- | :--- | :--- |
-| 单文件 Release 体积 | **`5.939 MiB`**（`6,227,968 B`，余量 **`62.5 KiB`**） | `<= 6.000 MiB`（`M-29` 紧余量，须守 CI 体积门禁） |
-| 专用工作集（Private WS） | **`6.83–8.40 MiB`** | `8–15 MB`（优于红线） |
-| 总工作集（Total WS） | **`23.66–25.27 MiB`** | `18–28 MB`（达标） |
-| GDI / USER / 句柄 | **`GDI 7 / USER 10 / Handles 259`** | `< 30 GDI`（远优于红线） |
-| 空闲 CPU / 30s 采集峰值 | 空闲 **`0.00–0.60%`**；30s 峰值 **`218.8–250.0 ms`**（**`4.27–4.85%`** 单核） | 空载 `< 0.05%–0.2%`（30s 周期峰值待继续观察） |
-| `agent-hook` 热路径延迟 | **`8.13–8.92 ms`** | `< 10 ms` / `< 15 ms`（达标） |
-| 运行时依赖与账本一致性 | **`0`** GPU DLL / **`0`** `VCRUNTIME140` DLL；账本 **`40,944 == 40,944`** | `0` GPU DLL / 零误差（达标） |
+| 单文件 Release 体积 / 校验 | **`5.8491 MiB`**（`6,133,248 B`；SHA-256 `0ae143b0e37013829a86f5473480d494afe78775b393968d64f8a67dff874f5f`；`PE subsystem = 2`；`FileVersion = 0.4.0.0`） | `<= 5.85 MiB` 软红线（余量 `921.6 B`）/ `<= 6.00 MiB` 硬红线（余量 `154.5 KiB`） |
+| 专用工作集（Private WS） | **75s 15 采样稳态 `8.387–9.812 MiB`**（终值 `9.746 MiB`） | `8–15 MB`（达标） |
+| GDI / USER / 句柄 | **`GDI = 13` / `USER = 12`** 全程恒定零泄漏 | `< 30 GDI`（远优于红线） |
+| 20 核整机 CPU 均值 | **`0.037%`**（`11/14` 采样间隔 `0.00%`） | 空闲 `< 0.05%`（达标） |
+| 运行日志与托盘状态 | `app.log` **`ERROR = 0 / WARN = 0`**；`tray registered uid=0 size_px=32`；`NotifyIconSettings` delta `0` | 零错误 / 零注册表篡改（达标） |
+| `agent-hook` 热路径延迟 | 3× 热态 **`8.68 / 8.19 / 8.74 ms`**（输出 `7B 7D 0A`） | `< 10 ms`（达标） |
+| 运行时依赖与账本一致性 | **`0`** 禁用/GPU/`VCRUNTIME140` DLL；`ConsoleWindowClass = 0`；JSONL/SQLite 1:1 单调递增（`44,435 -> 44,441`） | `0` GPU DLL / 零丢失（达标） |
+| 独立隔离基准（Coder / `Token-Monitor-QA`） | `--render-bench` `all_pass = true`（`private_ws_mb = 10.262`、`resize_p95_ms = 4.166`、`drift_500_gdi_delta = 0`）；`--m2-telemetry` `all_pass = true`（`private_ws_mb = 10.109`、`idle_cpu_pct = 0.0`、`idle_spurious_wakeups = 0`、`drift_2000_gdi_delta = 0`、`drift_2000_user_delta = 0`）；`live_hwnd_` **`42/42`**（`14×3`，0 flake） | 全量 PASS |
+| 全量自动化门禁 | `cargo fmt --check` PASS；`cargo clippy --workspace --all-targets -- -D warnings` `0`；`cargo test --workspace` **`281/281`**（default）/ **`283/283`**（`ui-snapshot`）；`tpm-ffi` **`3/3`**（`4/4` 探针）+ `cl.exe /nologo /Zs /W4 /WX /Tc tpm_ffi.h`；`pytest tests/test_architecture.py` **`12/12`**；`oracle_diff.py --all` **`184/184 (0 diff)`**；**`39/39`** ClearType PNG 快照（默认 Release `0 B` 嵌入） | 全量 PASS |
 
 ### 7.3 安全与隐私不可逾越红线
 
@@ -541,28 +567,49 @@
 | **`v0.4.x` Python 全量基线 + IA 收口 + Track 1–3 + 误报修复（`main @ c0a0eae` → `00af3ac`）** | `功能冻结维护期（仅修严重 Bug，兼作 Golden Oracle 基准）` | ① 5 套餐/配额源、14 内置 Agent + `agent_discovery_probe.py`、7 项本机只读 Token 日志（11 类来源过滤）、5 类按量 API + 本地代理、4-CLI 声明式切源与官网 14 Agent 墙（`0f421be`）；<br>② **IA 收口 Batch A+B（`ad4c835`）**：双端统一 5 页签命名、统一折叠原语（`ui_tk/tk_collapsible.py` / `macos/collapsible.py`）与 L1/L2 标准分层、按量页顶 `proxy_error` 横幅、按量模型拆解直跳（Win 拆分 `popup_metered_rows.py`）、`core/hookup_presets.py` + 双端 `hookup_source_bar.py` 双向套餐直连与 3 处接入缺陷修复；<br>③ **Track 1+2（`fdea529`）与 Track 3（`f7305a7`）**：`core/orca_orchestration.py` + `agent/orca_fusion.py` 跨引擎父子树、5 阶段 `waiting` 状态机、双端 Agent 空间自适应、Win11 中性灰 + 原生 `8px`/`4px` DWM 圆角 + 矩形 Fluent 三键 + 全量 AA、`settings_agents_page.py` 3 列网格与 AA 探测点；<br>④ **误报修复（`c0a0eae`）**：移除 Orca `live+settled`、`detector` 300s、Hook 12s 三类误报 `waiting("等待输入")` 路径，修顶层 `sleptAt > reopenedAt` 与中性「等待中」兜底文案；自 `00af3ac` 起按 `D-19` 进入功能冻结维护期，仅修严重 Bug 并保留全量 `1,680+` 测试作为 Rust 重写的 Golden Oracle 基准 | `test_architecture` 12/12、`mypy` **161** 源（29 `ui_tk/` + 5 `macos/`）0 errors、`ruff` / `compileall` / Win 全量 `pytest` 全绿、独立只读盲审全通过 |
 | **Perf Batch 1（`ecf9031`）+ Perf Batch 2（`57f294d`）+ Batch 2 主线程自旋/GDI 热修（`00af3ac` / `61f0a85`）** | `Implemented (main @ 00af3ac)` | ① **Perf Batch 1（纯后端，`ecf9031`）**：新增 `metered/token_stats_cache.py` 承接历史日桶预聚合与 `TokenStatsSnapshot` 缓存，`reconciler.py` / `state_builder.py` 复用汇总消除逐秒重扫；180 个 `agy` 目录热冷分级与 `os.path.normcase` 替换 `Path.resolve()`；Orca SQL 显式 `hidden=0` 命中部分索引并增量跳过未变行 `json.loads`；`agent/detector.py` / `core/process_utils.py` O(1) 短路与单次预分词；<br>② **Perf Batch 2（纯 UI，`57f294d`）**：新增 `ui_tk/resize_coordinator.py`（per-Toplevel `LiveResizeCoordinator` + 全局唯一 `66ms SharedPulseClock`，纳入 `pyproject.toml` 使 `mypy` 达 **161 源**）；拦截 `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`/`WM_SETTINGCHANGE`/`WM_APP+1` 并设 `WS_CLIPCHILDREN`；落地 `T-01`–`T-06` 两阶段拉伸、`Shell_NotifyIconW` 异步解耦、`ui_events.py` 帧预算、几何延迟落盘、Agent 异步探测与 `60s` 缓存；<br>③ **主线程自旋与 GDI 热修（`00af3ac` / `61f0a85`）**：修复 `ensure_wake_sink` 早于 `tk.Tk()` 时的 `WM_APP_WAKE` 自激空转与 `aa_text` 秒级 `PhotoImage` GDI 泄漏 | `tests/test_architecture.py` 12/12、`mypy` **161** 源 0 errors、`test_perf_batch1_backend.py` 与 `test_perf_batch2_ui_resize.py`（含 60 次 `<Configure>` 0 `update_idletasks` / 0 新建字体与 200 次拉伸 GDI `+0`）全绿，§7.2.2–§7.2.3 实测已回填，独立只读盲审通过并已合入 `main @ 00af3ac` |
 | **Batch 2b（`popup_agents` `session_key` 对象池化）** | `Deferred (YAGNI)` | 原计划在 `popup_agents.py` 为活跃 Agent 行引入按 `session_key` 复用的行对象池；当前通过组键不变跳过重建已达成稳态 GDI `501–502` 与 200 次拉伸 `+0`，且 Python `v0.4.x` 已按 `D-19` 功能冻结，暂缓实施 | 如无严重 Python 维护回归不再重启 |
-| **Rust 原生重写 `M0–M2`（核心 + 兼容层 + Oracle + 4 常驻微载体）** | `Implemented (main @ 4179f70)` | `rust/` 4-crate 工作区（`0.4.0`，`228` `.rs` / `78,809` LOC / max `582` LOC / `0` 文件 `>700 LOC`）：`tpm-core`（零 UI 依赖、`#![forbid(unsafe_code)]` 隔离于 `sys_win/`、`WinVaultKeyring`、剥离 `\\?\` 的 `scope_hash`、百炼 `ACS3-HMAC-SHA256`、`ledger.sqlite3` 只读不删幂等迁移 + 双写去重、Antigravity 守护进程发现）、`tpm-oracle`（**`184` JSON fixtures / 6 组套件**）、`tpm-win` 4 常驻微载体（托盘菜单 / 无三键悬浮卡 `D-22` / 灵动岛 / 350ms 悬停预览）及第 1 行零 GUI 分发 `agent-hook`/`--self-check`/`--migrate-only`/`--quit-running` | `0` GPU/`keyring-rs` 依赖、`0` 非测试 `unwrap`/`expect`/`panic!`、`184` fixtures 与 **`68`** 内置单价对齐；`test_architecture.py` 12/12 |
-| **Rust `M3` 主窗/设置 + Fix Batch 1–3（`491c532` / `d114dc5` / `cfb7f03` / `a38ca5c` / `4179f70`）** | `In-Flight` | 已合入 4-Tab 主窗、5 页签混合 Win32 `EDIT` 设置、4-CLI 声明式切源、Batch 1–3 及 `9aba106` 热修；已闭环 `M-01`、`M-02`、`M-05`、`M-06`、`M-08`、`M-10`、`M-12`、`M-13`、`M-22`、`M-25`、`M-30`、`M-32`。**诚实遗留尾项（禁止宣称 100% 对等）**：新回归 **`R-01`**（HIGH：`page_metered_crud.rs:250-274` 编辑按量账号覆盖 6 字段）、**`R-02`**（MEDIUM：`dispatch.rs:341` 默认端口回退 `"18432"`）、**`R-03`**（MEDIUM：`page_account.rs:517-538` 写 `"coding"`/`"token"`）、**`R-04`**（LOW：`actions.rs:312-318` 静默吞剪贴板错误）；部分/未闭环 **`M-04`**、**`M-07`**、**`M-09`**、**`M-14`–`M-21`**、**`M-23`**、**`M-26`–`M-28`**；`tpm-ffi` 领域状态接线 **`Deferred`** 至 macOS M4（归口排期：R-01–R-03/M-04/M-09/M-18/M-19 → Batch R1；M-29 移除死依赖 taffy + opt-level="z" 释放 330–610 KiB → Batch R2；UI 残余与 M-28 → Item 114 / Batch R3） | 修复 `R-01`–`R-04` 与 `M-04`/`M-09`/`M-18` 安全与核心对等项，补齐 GUI 实机视觉、ClearType、中文 IME、混合 DPI 拖放与实网联调验收 |
-| **Rust `M4` 灰度切流与 `<5s` 原子回滚** | `In-Flight` | 已具备双写兼容、`--quit-running` 优雅退出事件与 `rollback_to_python.ps1`；Coder-reported PID `67752` 实机常驻（见 §7.2.4：`5.939 MiB` / `PrivWS 6.83–8.40 MiB` / `GDI 7` / `0` GPU DLL / `40,944 == 40,944`） | **`6.000 MiB` CI 体积门禁**（当前余量 `62.5 KiB`，`M-29`）、完整 GUI/IME/混合 DPI 签收、实测 `<5s` 回滚演练、刷新 `release.json` / `README*.md` / `site/` |
-| **macOS 真机收尾与后续 Rust 接入** | `Planned` | 按 `D-20` 阶段性放宽 `D-10` 双端同步发版约束：Python 版 macOS 真机清理 `macos/ui.py::__getattr__` 兼容垫片与历史打包回归不再阻塞 Windows Rust 原生先行；后续在 `M4` 阶段经 `tpm-ffi`（`cbindgen` 扁平 `extern "C"` ABI）逐步迁移至共享 Rust 核心 | `M4` 阶段于 macOS 14+ Apple Silicon 真机完成 `tpm-core` + `tpm-ffi`（`cbindgen extern "C"`）集成、全量验收与 DMG 发布 |
-| **Windows 公开包追平与视觉刷新** | `Planned` | 随 Windows Rust 原生先行发版（或必要时冻结维护版补发）同步刷新 `release.json`、全量双主题截图（补全 Token 统计、按量多余额、灵动岛、14 Agent 设置页、标准分层设置页）及官网 4-CLI 文案（阶段性按 `D-20` 允许 Windows 先行） | Windows 新包验收通过并完成官网 `release.json`、4-CLI 文案与全量截图刷新 |
-| **远期方向（多语言 / macOS 开机自启 / 代码签名）** | `Planned` | 已拍板（见修订后 `D-11`）：`英文界面` 与 `macOS 开机自启（Login Item）` 保持远期候选规划；`商业代码签名 / Apple 公证` 视社区规模与成本再定（Windows 默认关闭、手动 opt-in 的 `HKCU\...\Run` 开关已保留，不再列入远期延后项） | 独立立项前需评估维护成本与社区需求 |
+| **Rust 原生重写 `M0–M4`（Wave R1–R4，`main @ 391b1f0`）** | `Implemented (main)` / `PROD_UPGRADE_ACCEPTED` | `rust/` 4-crate 工作区（`0.4.0`，**`261`** `.rs` / **`99,617`** LOC / max **`600`** LOC / `0` 文件 `>600 LOC`：`tpm-core` `117/42,143`、`tpm-ffi` `2/531`、`tpm-oracle` `9/3,694`、`tpm-win` `133/53,249`）：已全面闭环 `v1.7` 遗留（`R-01..R-04`、`M-01..M-32`）、主人全部实机问题 `#1–#9`（`REQ-01..REQ-18`，Gates `#1–#8`），移除死依赖 `taffy`，完成 `layered_shadow.rs`（`107 LOC`）、DynamicIsland 磁吸、统一 `tpm-core::presentation::brand` 与 39 场景 `ui-snapshot`；独立 **`Token-Monitor-QA`** 验收通过并于 **`PID 56668`** 正式升级常驻 | `oracle_diff.py` `184/184 (0 diff)`、`cargo test --workspace` `281/281` / `283/283`、`live_hwnd_` `42/42`、`test_architecture` `12/12`、§7.2.4 75s 稳态 `ERROR=0/WARN=0`；非阻塞后续改进见 §8.3 |
+| **macOS 真机收尾与后续 Rust 接入** | `Deferred (YAGNI)` / `Planned` | 按 `D-20` 阶段性放宽 `D-10` 双端同步发版约束：`tpm-ffi`（`cbindgen extern "C"` ABI，`3/3` 单测 + `cl.exe /W4 /WX` 头文件校验已绿）领域接线暂缓至 macOS M4 阶段；Python 版 macOS 真机清理 `macos/ui.py::__getattr__` 垫片不阻塞 Windows Rust 先行 | macOS 14+ Apple Silicon 真机完成 `tpm-core` + `tpm-ffi` 集成、全量验收与 DMG 发布 |
+| **Windows 公开包追平与官网指标刷新** | `Planned` | `main @ 391b1f0` 已完成 `PROD_UPGRADE_ACCEPTED`；待打 tag 发布 Windows Rust `v0.4.0` 公开包，同步刷新 `release.json`（仍为 `v0.3.0`）、`README*.md`/`site/` 中的 Wave R3-B 旧指标（`5.74 MiB` → `5.85 MiB`）与全量 39 场景双主题截图 | 发布 tag 校验 `.sha256`、`site/` 3 项自动化门禁全绿 |
+| **远期方向（多语言 / macOS 开机自启 / 代码签名）** | `Planned` | 已拍板（见修订后 `D-11`）：`英文界面` 与 `macOS 开机自启（Login Item）` 保持远期候选规划；`商业代码签名 / Apple 公证` 视社区规模与成本再定（Windows 默认关闭、手动 opt-in 的 `HKCU\...\Run` 开关已保留） | 独立立项前需评估维护成本与社区需求 |
 
-### 8.2 既有文档与官网漂移纠偏清单（相对 `main @ 4179f70`）
+### 8.2 既有文档与官网漂移纠偏清单（相对 `main @ 391b1f0`）
 
-| # | 漂移来源与精确位置 | 当前漂移内容 | `main @ 4179f70` 已核实代码事实 | 严重度 | 状态 / 计划消化批次 |
+| # | 漂移来源与精确位置 | 当前漂移内容 | `main @ 391b1f0` 已核实代码事实 | 严重度 | 状态 / 计划消化批次 |
 | :-: | :--- | :--- | :--- | :-: | :--- |
-| 1 | `README.md:32,65,238,239` & `README.en.md` | 曾写「6 个内置 Agent」并仅列旧 6 项 | 已上线 **14 个**内置 Agent（`AGENT_CATALOG_VERSION = 2`），Batch 1 已于 `0f421be` 完成双语 README 纠偏 | 高 | **已消化（`0f421be`）** |
-| 2 | `site/src/layouts/LandingPage.astro` & `content/{zh,en}.ts` | 曾折叠 14 Agent 于二级纯文本表、10 枚 Agent 图标 0 渲染 | 已上线 `AgentsWallSection.astro` 14 Agent 墙与 Hero 多通道浮岛脚本 | 中 | **已消化（`0f421be`）** |
-| 3 | `README*.md`、`site/src/content/{zh,en}.ts` 隐私与按量节 | 曾仅列 Antigravity `brain` 与 `~/.codex/sessions/` | 已更新 7 项本机只读日志源（含 Hermes `state.db` 与 OpenClaw `sessions/*.jsonl`） | 中 | **已消化（`0f421be`）** |
-| 4 | `README.md:381` / `README.en.md:384` | Windows 凭据表仅列 `plan:<account_id>:ak` / `sk` | `core/credential_vault.py:137-143` 已双端优先原子写 `plan:<id>:credentials` JSON 对，旧键仅 Win 只读兼容 | 中 | 下次 README 修订 |
-| 5 | `README.md:354,387` & 英文对应行 | 彻底清除步骤漏提移除 `~/.claude/settings.json` 中的 **Claude Code Hook** | `agent/hook_install.py` 支持写入与移除 Claude Code Hook | 中 | 下次 README 修订 |
-| 6 | `README*.md` & `site/` | 未提及历史/按量/Token 统计 CSV/JSON 导出与「偏好 → 复制诊断摘要」 | `core/export.py` 与双端窗口均已实装 | 中 | 下轮官网/文档迭代 |
-| 7 | `docs/development.md:23-29` | 第 29 行仍误称 `ui_tk/`、`macos/` 未入 `mypy`；且**未收录 `rust/` 4-crate 工作区**构建/测试/`oracle_diff.py` 指南 | `pyproject.toml:61-109` 已纳入 **29 个 `ui_tk/` + 5 个 `macos/`**（全量 **161** 源文件）；`rust/` 工作区已合入 `main @ 4179f70` | 中 | 待下次文档同步 |
-| 8 | `README.md:196,238` vs `macos/details_plans.py:361` & `ui_tk/settings_view.py:242` | macOS 菜单文案写旧名「Agent 悬浮胶囊」；Win 环形卡片能力漏述 | macOS 代码为「Agent 灵动岛」+「灵动岛选项」；双端共享 `adaptive_ring_card_layout` | 低 | 随术语收敛统一更新 |
-| 9 | `site/src/data/release.json` & `docs/images/*.png` | 公开 Windows zip 滞后于 macOS（`v0.3.0` vs `v0.4.0`）；5 张静态截图缺新功能画面 | 源码与 Win 清单已 `0.4.0`，待双端同步发版并重拍截图 | 提示 | 下次双端发版 |
-| 10 | `README.md:238` & `site/src/content/{zh,en}.ts:14,141,167,200` | 仍写「Claude Code 与 Codex CLI」一键配置（2-CLI），未同步 Batch 2 已合入的 Hermes / OpenClaw 切源与写配置例外 | `main @ 0f421be` 已上线 **4-CLI**（Claude Code / Codex / Hermes / OpenClaw）统一声明式切源 | 中 | 下轮官网与 README 同步 |
-| 11 | `macos/settings_window.py` vs `ui_tk/settings_view.py` | 曾存在 macOS 页签 `"Agent"` / `"Agent接入"` 无空格差异 | `ad4c835` 已一次性统一双端 5 页签显示名（`套餐` / `按量` / `偏好` / `Agent 监控` / `Agent 接入`） | 低 | **已消化（`ad4c835`）** |
+| 1 | `README.md` & `README.en.md` 14 Agent / 7 日志源 / 4-CLI | 曾仅列 6 Agent 与 2-CLI | Wave R3-C 已更新为 14 Agent、7 只读日志源与 4-CLI | 高 | **已消化（`d721615`）** |
+| 2 | `site/src/styles/global.css:20` | `.eyebrow` 曾强制 `text-transform: uppercase;` | Wave R4 已移除 `text-transform: uppercase;` | 低 | **已消化（Wave R4）** |
+| 3 | `README.md:41,82` & `site/src/content/{zh,en}.ts:46` | 仍展示 Wave R3-B 旧指标 **`5.74 MiB`（`6,021,120 B`）** / `PrivWS 6.83–8.40 MiB` / `GDI 7 / USER 10` | `main @ 391b1f0` 生产基线 **`PID 56668`** 为 **`5.8491 MiB`（`6,133,248 B`）** / `PrivWS 8.387–9.812 MiB` / `GDI 13 / USER 12` / CPU `0.037%` | 中 | 待下轮官网/README 同步 |
+| 4 | `README.md:69` | 仍写 Hermes 合并 `model.{base_url,api_key/key_env,api_mode}` | 已重构为 Rung 3 具名 `providers.tpm-*` + `model.{provider,default}`（零修改 `.env`） | 低 | 下次 README 修订 |
+| 5 | `README.md` 凭据表 & 彻底清除步骤 | Windows 凭据表旧键描述及漏提 Claude Code Hook 卸载说明 | `WinVaultKeyring` 双目标兼容 `plan:<id>:credentials` JSON 对；`hook_install.py` 支持一键卸载 | 中 | 下次 README 修订 |
+| 6 | `docs/development.md:23-29` | 第 29 行仍误称 `ui_tk/`、`macos/` 未入 `mypy`；且**未收录 `rust/` 4-crate 工作区**构建/测试/`oracle_diff.py` 指南 | `pyproject.toml:61-109` 已纳入 **29 个 `ui_tk/` + 5 个 `macos/`**（全量 **161** 源文件）；`rust/` 工作区已达 `261` `.rs` / `99,617` LOC | 中 | 待下次文档同步 |
+| 7 | `site/src/data/release.json` & `docs/images/*.png` | 公开 Windows zip 滞后于 macOS（`v0.3.0` vs `v0.4.0`）；5 张静态截图缺新功能画面 | `main @ 391b1f0` 已完成 Windows Rust `v0.4.0` 实机升级，待打 tag 发版并刷新截图 | 提示 | 下次发版 |
+
+### 8.3 三方非阻塞 Follow-up Backlog（`main @ 391b1f0`）
+
+> `v1.7` 全部遗留项（`R-01..R-04`、`M-01..M-32`）已在 Wave R1–R4 清零关闭。以下为 `main @ 391b1f0` 三方验收留下的**非阻塞**后续改进项：
+
+- **Architect（`AR-*`）**：
+  - `AR-M1`：合并重复的 `format_model_display_name`（`metered/model_display.rs:365` 与 `presentation/brand.rs:400`）。
+  - `AR-M2`：`collector_proxy.rs:88-105` 补齐 `METERED_SCHEMA_VERSION` 相等校验与 `log_warn_rate_limited`。
+  - `AR-L1`：补齐 11 个内部 `unsafe fn` 的 `/// # Safety` 文档注释。
+  - `AR-L2`：扩充 Release 体积安全余量（当前距 `5.85 MiB` 软红线仅 `921.6 B`）。
+  - `AR-L3`：收敛 3 处低频小克隆（`prev_by_key`、`scope_history`、`ProcessSample`）。
+  - `AR-L4`：关注接近 `600 LOC` 红线的热文件（实测 `17` 个 `.rs` 处于 `590–600 LOC`，其中 `9+` 个在 `596–600 LOC` 区间）。
+- **UI Designer（`UI-*`）**：
+  - `UI-P2-1`：`widgets.rs:502` `draw_action_button` 居中偏左 `-6..-10px`（`* 1.06` 宽度系数偏差）。
+  - `UI-P2-2`：快照夹具 `ui_snapshot_scenes.rs:130` `"OpenAI Compatible"` 改 `"OpenAI 兼容"`。
+  - `UI-P2-3`：快照夹具 `state_m3_fixture.rs:45-50` `Completed` 行文案 `"执行中"` 改 `"已完成"`。
+  - `UI-P3-1`：`snapshot_hooks.rs:274-275` `manifest.json` 补齐 `hover_preview` 内容尺寸口径。
+  - `UI-P3-2`：`card_render.rs:373-384` Bar `reset_meta` 接入 `trailing_text_x`。
+  - `UI-P3-3`：`ui_snapshot_scenes_extra.rs:48-63` `island__waiting` `"等待输入"` vs `"等待中"` `idle` 夹具对齐。
+  - `UI-P3-4`：`menu_render.rs:44-68` 浅色关态开关轨道对比度（当前 `1.24:1`）。
+  - `UI-P3-5`：`island_render.rs:403` `"2 子"` 胶囊间距与 `hover_preview.rs:482` 动态 `name_w`。
+  - `UI-P3-6`：`tab_history.rs` 窄宽 `"全部..."` 截断优化。
+- **QA（`QA-*`）**：
+  - `QA-L1`：`live_hwnd_invariants_tests.rs:358-429` 将 `hookup_prefs.json` 纳入 JSON 往返测试。
+  - `QA-L2`：`app_drag.rs:97` 与 `island_menu.rs:327,346` 3 处 `let _ = write_schema_json(...)` 改为 `log_warn_rate_limited`。
+  - `QA-L3`：`overview_rings.rs:146-148` 测试假设 `w - 32` 与 `render_sync.rs:85` 实际 `w - 36` 对齐（`482dp` 阈值边界）。
+  - `QA-COV`：扩充 PICT 59 场景（`479/480/481dp` `FluentSelect` 切换、`OpenAiCompat` 地球图标、`150% DPI` 7× `local_*_log` 标签、真实 `300s` `idle` 灵动岛显隐切换、物理副屏 `DISPLAY2` `top=-8 @ 125% DPI` 核验）。
 
 ---
 
@@ -593,9 +640,9 @@ brand_positioning:
 
 ### 9.2 `authoritative_metrics`（权威统计数字双列口径）
 
-> 核实日期：`2026-12-23` · `main @ 4179f70`（Python Golden Oracle 冻结于 `00af3ac`，Rust `M0–M2` 已合入、`M3`/`M4` 收口中）；`site/` 已同步 **14** 个内置 Agent 与 **7** 项本机日志源，**4-CLI** 切源文案、`README*.md` 凭据/回滚说明与 Windows `v0.3.0` → `v0.4.0` `release.json` 待收口发版时同步。
+> 核实日期：`2026-12-24` · `main @ 391b1f0`（Python Golden Oracle 冻结于 `00af3ac`，Rust `M0–M4` 已于 `391b1f0` `PROD_UPGRADE_ACCEPTED`）；`site/` 已于 Wave R3-C 同步 **14** 个内置 Agent、**7** 项本机日志源与 **4-CLI** 文案，且 Wave R4 已移除 `site/src/styles/global.css:20` `.eyebrow` uppercase。**当前漂移**：`README.md:41,82` 与 `site/src/content/{zh,en}.ts:46` 仍含 Wave R3-B 旧指标（`5.74 MiB`），待同步至 `5.85 MiB` 及公开 Windows `v0.4.0` Release。
 
-| 指标键 | 指标名称 | 现网 `main @ 4179f70` 值 | 官网 `site/` 当前口径 | 代码依据 |
+| 指标键 | 指标名称 | 现网 `main @ 391b1f0` 值 | 官网 `site/` 当前口径 | 代码依据 |
 | :--- | :--- | :-: | :-: | :--- |
 | `quota_sources` | 套餐 / 配额来源总数（云端 + 本机无密钥） | **5**（3 云端 + 2 本机） | **5**（3 云端 + 2 本机） | `providers/registry.py` |
 | `metered_providers` | 按量计费 API 服务商类目 | **5** | **5** | `metered/providers.py` |
@@ -603,7 +650,7 @@ brand_positioning:
 | `subagent_tracked_agents` | 支持子代理追踪的 Agent 数 | **5**（Claude/Codex/Antigravity/Hermes/Trae） | **5** | `agent/*watchers.py` |
 | `local_token_log_sources` | 免代理本机只读 Token 日志源数 | **7**（+ Orca 宿主归属） | **7**（+ Orca） | `metered/log_sources.py` |
 | `token_stats_source_filters` | Token 统计来源筛选选项数 | **11** | **11** | `metered/token_sources.py` |
-| `cli_hookup_targets` | 支持一键切源的目标 CLI 数 | **4**（Claude Code / Codex / Hermes / OpenClaw） | **2**（待下轮官网同步至 4-CLI） | `core/hookup_targets.py` |
+| `cli_hookup_targets` | 支持一键切源的目标 CLI 数 | **4**（Claude Code / Codex / Hermes / OpenClaw） | **4**（已于 Wave R3-C 同步） | `core/hookup_targets.py` |
 | `builtin_price_rules` | 内置模型参考单价条目 | **68**（+ 自定义覆盖） | **68**（+ 自定义覆盖） | `metered/pricing.py` |
 | `telemetry_uploads` | 遥测与第三方用量上传 | **0** | **0** | 隐私架构红线 |
 
@@ -747,8 +794,12 @@ hero_showcase_scripts:
 | **D-18** | `2026-12-22` | 在 `main @ c0a0eae`（`1cc2e7e`）收紧 `waiting` 语义：移除 Orca 热租约 `live + settled → waiting("等待输入")`、`detector.py` 静默进程 `300s` 兜底与 `hooks.py`/`monitor.py` 存活 PID `completed` 满 `12s` 自动降级三类误报路径；修复顶层 `sleptAt > reopenedAt` 休眠判定并统一通用 `waiting` 回退中性「`等待中`」兜底文案。 | 消除 Orca 热租约、静默进程与已完结 Hook 持续误报「等待输入」的体验缺陷，确保仅真实协同等待子任务或显式 Hook `waiting` 才驻留等待态。 | `main @ c0a0eae`（`1cc2e7e`）实测修复 |
 | **D-19** | `2026-12-22` | **跳过 Python 瘦身过渡，直接全量重写为 Rust 原生应用**（共享核心 `tpm-core` + Windows 原生 Win32/Direct2D/DirectWrite 外壳 `tpm-win`）：锁定全态资源红线 **`8–15 MB` Private WS / `18–28 MB` Total WS / `<0.05%` 空闲与 `0.2–0.5%` 活跃单核 CPU / `<30 GDI` / `4–8 MB` 单包 / `<250 ms` 冷启动 / `>=60 FPS` 拉伸**；批准补装 `rustup` + MSVC Build Tools + Win10/11 SDK（约 `4–6 GB` 磁盘）；重写期间（预估 `4–8+ 人月`）Python `v0.4.x` 主线自 `main @ 00af3ac` 起功能冻结仅修严重 Bug 并兼作 Golden Oracle 基准；联合否决 `PyO3` 同进程混合、Electron、Tauri/WebView2、WinUI 3、PySide6 及伪瘦身 `EmptyWorkingSet`。 | 四方对 PID `50664` / PID `40324` 实测证伪了 Python+Tk 击穿 `~42–52 MB` Private WS 物理地板与 `PyO3` 同进程降内存的可行性；直接以共享 Rust 核心 + 原生 D2D/DWrite 重写可在 5 大能力域 100% 功能对等前提下一次到位达成顶级原生轻工具体验，避免双阶段返工。 | Owner 拍板（Item 92）& 四方实测对齐 |
 | **D-20** | `2026-12-22` | **允许 Windows 率先切向 Rust 原生方案，macOS 延后通过共享核心 `tpm-core`（`C ABI` / `UniFFI`）逐步接入**，阶段性放宽 `D-10`「双端同步发版」约束。 | 当前开发与实测环境以 Windows 为主且无 macOS 真机验证环境；先在 Windows 完成 `tpm-core` + `tpm-win` 闭环落地与 Golden Oracle 验收，再借 `tpm-ffi` 赋能 macOS AppKit / Swift，可在保质控险的同时不拖累主线交付节奏。 | Owner 拍板（Item 92，阶段性覆盖 `D-10`） |
-| **D-21** | `2026-12-22` | **冻结《Rust 原生全量重写总体架构与分期交付契约（v1.0）》（细化并锁定 `D-19`/`D-20` 技术契约）**：① 实证否决硬件/软件 Direct2D + D3D11/DirectComposition，锁定 **`CreateDIBSection (32bpp 预乘 BGRA) + tiny-skia CPU AA + 纯 DirectWrite (dwrite.dll)`**（不透明窗 `DWMWCP_ROUND 8dp + ClearType`，透明灵动岛 `CreateAlphaTexture + UpdateLayeredWindow`）；② 锁定 `rust/` **4-crate 工作区**（`tpm-core` 零 UI 依赖与 `tpm-core::presentation`、`tpm-ffi` **`cbindgen` 扁平 `extern "C"` ABI** 取代 `UniFFI`、`tpm-win` 第 1 行零 GUI 分发 `agent-hook`/`--self-check` 与 M3 混合 Win32 `EDIT`、`tpm-oracle`）；③ 锁定全部零回归兼容硬约束：自研 `WinVaultKeyring` 双目标兼容层（**禁裸用 `keyring-rs`**，`UTF-16LE` 无 BOM 无 NUL，保留 `xiaomi_mimo_token_plan_api_key`）、`scope_hash` 剥离 `\\?\`、百炼 **`ACS3-HMAC-SHA256`**（非旧版 POP `HMAC-SHA1`）、精确文件名 `agents.json` / `metered/log_cursors.json`、`ledger.sqlite3` WAL 只读不删幂等迁移 + `M4` 双写 `<5s` 原子回退 Python `v0.4.0`；④ 锁定 6 组 Golden Oracle `0 diff` 门禁、`M0` 最小 `x86_64-pc-windows-msvc` 工具链落盘 `E:\` 及 `M0–M4` 分期交付退出标准。 | 本机实测硬件 Direct2D 单窗即占 `12.75 MB PrivWS / 55.32 MB Commit / 61 DLL`，软件 D2D 亦占 `8.55–14.95 MB` 直接击穿 `8–15 MB` 红线；而 `CreateDIBSection + tiny-skia + 纯 DirectWrite` 3 窗并发仅 `2.31 MB PrivWS / 6 GDI / 0 GPU DLL`（稳态 `0.686 ms` / 拉伸 `2.383 ms`，全应用预估 `7.5–11.5 MB PrivWS`）；同步锁定 FFI、凭据、路径哈希、签名、SQLite 迁移与 6 组 Oracle 基准可确保全量重写零回归与可逆灰度切流。 | Architect-Designer Item 97 冻结契约 `v1.0` |
-| **D-22** | `2026-12-23` | **Windows 桌面悬浮卡采用零窗口控制键极简顶栏**：Floating Card 渲染 **0 个**最小化/最大化/关闭按钮；保留拖拽区、八方向缩放、矢量刷新按钮、模式/样式/`‹ 1/N ›` 翻页胶囊与主题切换；仅通过 **`Esc`**、托盘单击或右键菜单隐藏卡片；进程退出仅走托盘 **`退出`（`MenuAction::Exit`）** 或切流/回滚专用 **`--quit-running`** 优雅退出事件。 | 消除桌面 HUD 常驻卡片误触关闭导致退出整个常驻进程的风险，收紧顶栏视觉宽度并强化托盘常驻心智（`card_chrome.rs:223` 仅以 `show_min_max=false, show_close=false` 复用主题按钮绘制，零三键输出）。 | Owner / Batch 2 验收基线（`main @ 4179f70`） |
+| **D-21** | `2026-12-22` | **冻结《Rust 原生全量重写总体架构与分期交付契约（v1.0）》（细化并锁定 `D-19`/`D-20` 技术契约）**：① 实证否决硬件/软件 Direct2D + D3D11/DirectComposition，锁定 **`CreateDIBSection (32bpp 预乘 BGRA) + tiny-skia CPU AA + 纯 DirectWrite (dwrite.dll)`**（不透明窗 `DWMWCP_ROUND 8dp + ClearType`，透明灵动岛 `CreateAlphaTexture + UpdateLayeredWindow`）；② 锁定 `rust/` **4-crate 工作区**（`tpm-core` 零 UI 依赖与 `tpm-core::presentation`、`tpm-ffi` **`cbindgen` 扁平 `extern "C"` ABI** 取代 `UniFFI`、`tpm-win` 第 1 行零 GUI 分发 `agent-hook`/`--self-check` 与 M3 混合 Win32 `EDIT`、`tpm-oracle`）；③ 锁定全部零回归兼容硬约束：自研 `WinVaultKeyring` 双目标兼容层（**禁裸用 `keyring-rs`**，`UTF-16LE` 无 BOM 无 NUL，保留 `xiaomi_mimo_token_plan_api_key`）、`scope_hash` 剥离 `\\?\`、百炼 **`ACS3-HMAC-SHA256`**（非旧版 POP `HMAC-SHA1`）、精确文件名 `agents.json` / `metered/log_cursors.json`、`ledger.sqlite3` WAL 只读不删幂等迁移 + `M4` 双写 `<5s` 原子回退 Python `v0.4.0`；④ 锁定 6 组 Golden Oracle `0 diff` 门禁、`M0` 最小 `x86_64-pc-windows-msvc` 工具链与 `M0–M4` 分期交付退出标准。 | 本机实测硬件 Direct2D 单窗即占 `12.75 MB PrivWS / 55.32 MB Commit / 61 DLL`，软件 D2D 亦占 `8.55–14.95 MB` 直接击穿 `8–15 MB` 红线；而 `CreateDIBSection + tiny-skia + 纯 DirectWrite` 3 窗并发仅 `2.31 MB PrivWS / 6 GDI / 0 GPU DLL`（稳态 `0.686 ms` / 拉伸 `2.383 ms`，全应用预估 `7.5–11.5 MB PrivWS`）；同步锁定 FFI、凭据、路径哈希、签名、SQLite 迁移与 6 组 Oracle 基准可确保全量重写零回归与可逆灰度切流。 | Architect-Designer Item 97 冻结契约 `v1.0` |
+| **D-22** | `2026-12-23` | **Windows 桌面悬浮卡采用零窗口控制键极简顶栏**：Floating Card 渲染 **0 个**最小化/最大化/关闭按钮；保留拖拽区、八方向缩放、矢量刷新按钮、模式/样式/`‹ 1/N ›` 翻页胶囊与主题切换；仅通过 **`Esc`**、托盘单击或右键菜单隐藏卡片；进程退出仅走托盘 **`退出`（`MenuAction::Exit`）** 或切流/回滚专用 **`--quit-running`** 优雅退出事件。 | 消除桌面 HUD 常驻卡片误触关闭导致退出整个常驻进程的风险，收紧顶栏视觉宽度并强化托盘常驻心智。 | Owner / Wave R1–R4 验收基线 |
+| **D-23** | `2026-12-24` | **托盘独立隐藏所有者、悬停预览边界与单一卡片显隐开关**：使用独立隐藏顶层 `0×0` `WS_POPUP` 所有者 HWND（非 `HWND_MESSAGE`）、`TRAY_UID = 0`（禁用 `NIF_GUID`）、`NOTIFYICON_VERSION_4`、`[1,2,5,15]s` 重试与限频日志，绝不篡改注册表 `IsPromoted`；`HoverPreview`（`LOW-3`）严格限定仅由托盘悬停 `350ms` 触发；单一 `widget.visible` 字段（标签 `显示桌面悬浮卡`）双向同步托盘菜单。 | 根治托盘随隐藏/损坏卡片生命周期丢失、避免路径变更导致通知图标重复注册，杜绝悬浮卡本体误弹预览干扰交互。 | Wave R4-A（`753d05e`）验收基线 |
+| **D-24** | `2026-12-24` | **严格 5 阶段 Agent/Orca 与 Python `00af3ac`/`c0a0eae` 100% 对等**：移除 `AgentPhase::Error`；彻底禁止 `lease_live -> running` 伪造；单行 `idle` 文案统一为 **`"等待中"`**（`"空闲"` 仅用于顶部 `agent_summary_pill` 0 活跃 0 等待）；Overview 固定 `include_idle=true`（`<= 1h`、`<= 10`，排除 `released`/slept）与 `island_show_idle` 解耦。 | 消除僵尸会话、错误阶段分歧与两套状态文案打架，确保多引擎 Orca 协同与单代理体验完全一致。 | Wave R4-B（`64f445a`）验收基线 |
+| **D-25** | `2026-12-24` | **无边框 Win11 非客户区、只写标题栏色值与纯 `tiny-skia` 分层阴影**：实现 `WM_NCCALCSIZE`/`WM_NCPAINT`/`WM_NCACTIVATE`；仅只写 `DWMWA_CAPTION_COLOR (35)` BGR（严禁 `DwmGetWindowAttribute(35)`）；`MARGINS {0,0,0,1}` 保 Win11 四边原生阴影；共享 `SETTINGS_SUBTAB_BAR_H_DP = 46.0`；DynamicIsland `margin=0` 视觉坐标磁吸；`layered_shadow.rs`（`107 LOC`，4 层同心圆角矩形，0 模糊依赖，`HTTRANSPARENT`）。 | 根治顶部白条、最大化裁边、Win10/11 属性读取异常与分层透明黑边，在零 GPU 依赖与 `5.85 MiB` 包体内达成原生级阴影与磁吸手感。 | Wave R4-A/C2（`753d05e`/`09419e1`）验收基线 |
+| **D-26** | `2026-12-24` | **确立 5 角色联合治理与独立 `Token-Monitor-QA` 隔离验收门禁**：引入独立 `Token-Monitor-QA` 角色负责隔离 Win32 + PNG + 数据往返验收，未经其通过不得执行生产升级签收与 PRD/官网终版同步。 | 以独立只读/隔离视角捕捉合成 PNG 与自测无法覆盖的实机 Win32 行为偏差（如 Wave R4 全部 9 项实机回归）。 | Owner 治理规范（`main @ 391b1f0`） |
 
 ### 10.2 待确认假设清单（Open Assumptions）
 
