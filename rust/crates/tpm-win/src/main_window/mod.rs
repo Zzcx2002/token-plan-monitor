@@ -43,6 +43,7 @@ use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const MAIN_COPY_TIMER_ID: usize = 0x3041;
 pub const MAIN_SHAKE_TIMER_ID: usize = 0x3042;
+pub const MAIN_TOAST_TIMER_ID: usize = 0x3043;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MainWindowAction {
@@ -83,6 +84,7 @@ pub struct MainWindowSurface {
     pub tokens: TokensTabState,
     pub history: HistoryTabState,
     pub settings: SettingsState,
+    pub export_feedback: Option<(String, bool, Instant)>,
     pending_hotkey_refresh: bool,
     pending_hotkey_tab: Option<MainTab>,
     edit_host: EditHost,
@@ -154,6 +156,7 @@ impl MainWindowSurface {
             tokens: TokensTabState::default(),
             history: HistoryTabState::default(),
             settings: SettingsState::default(),
+            export_feedback: None,
             pending_hotkey_refresh: false,
             pending_hotkey_tab: None,
             edit_host: EditHost::new(),
@@ -377,6 +380,7 @@ impl MainWindowSurface {
             .find(|r| r.contains(x, y))
             .map(|r| r.action.clone())
             .unwrap_or(HitAction::None);
+        body_clip::dismiss_outside_dropdowns(self, &hit);
 
         let action = apply_hit_action(self, hit, y, state, renderer);
         if self.visible && !matches!(action, MainWindowAction::Hide) {
@@ -556,6 +560,16 @@ impl MainWindowSurface {
             }
         }
 
+        chrome::draw_export_toast_opt(
+            &mut pmut,
+            &mut self.texts,
+            self.export_feedback.as_ref(),
+            now,
+            w_dp,
+            h_dp,
+            scale,
+            palette,
+        );
         let pm_w = pm.width();
         dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
         chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);

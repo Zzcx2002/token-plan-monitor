@@ -193,10 +193,40 @@ pub fn render_metered_editor_card(
     card_h + 10.0
 }
 
-pub fn upsert_metered_account_in_prefs(st: &mut SettingsState, prefs: &mut MeteredPreferences) {
+pub fn upsert_metered_account_in_prefs(
+    st: &mut SettingsState,
+    prefs: &mut MeteredPreferences,
+) -> Result<Option<(String, String, Option<String>)>, String> {
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    upsert_metered_account_with(
+        st,
+        prefs,
+        |id| {
+            vault
+                .load_metered_secret(id, "api_key")
+                .map_err(|e| e.to_string())
+        },
+        |id, prov, key| {
+            vault
+                .save_metered_secret(id, "api_key", key, Some(prov))
+                .map_err(|e| e.to_string())
+        },
+    )
+}
+
+pub fn upsert_metered_account_with<FL, FS>(
+    st: &mut SettingsState,
+    prefs: &mut MeteredPreferences,
+    load_cred: FL,
+    save_cred: FS,
+) -> Result<Option<(String, String, Option<String>)>, String>
+where
+    FL: FnOnce(&str) -> Result<Option<String>, String>,
+    FS: FnOnce(&str, &str, &str) -> Result<(), String>,
+{
     let label = st.met_edit_label.trim();
     if label.is_empty() {
-        return;
+        return Ok(None);
     }
     let existing_id = st
         .metered_accounts
@@ -242,14 +272,11 @@ pub fn upsert_metered_account_in_prefs(st: &mut SettingsState, prefs: &mut Meter
         allow_unauthenticated_passthrough: false,
         extra,
     };
+    let mut rollback = None;
     if !st.met_edit_key.trim().is_empty() {
-        let vault = CredentialVault::new(WinVaultKeyring::production());
-        let _ = vault.save_metered_secret(
-            &acc_id,
-            "api_key",
-            st.met_edit_key.trim(),
-            Some(&entry.provider),
-        );
+        let prev = load_cred(&acc_id).unwrap_or(None);
+        save_cred(&acc_id, &entry.provider, st.met_edit_key.trim())?;
+        rollback = Some((acc_id.clone(), entry.provider.clone(), prev));
     }
     if let Some(pos) = prefs.accounts.iter().position(|a| a.account_id == acc_id) {
         prefs.accounts[pos] = entry;
@@ -257,6 +284,44 @@ pub fn upsert_metered_account_in_prefs(st: &mut SettingsState, prefs: &mut Meter
         prefs.accounts.push(entry);
     }
     st.metered_accounts = prefs.accounts.clone();
+    Ok(rollback)
+}
+
+pub fn rollback_metered_secret(rb: (String, String, Option<String>)) {
+    let (acc_id, prov, prev) = rb;
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    if let Some(old_key) = prev {
+        let _ = vault.save_metered_secret(&acc_id, "api_key", &old_key, Some(&prov));
+    } else {
+        let _ = vault.delete_metered_secrets(&acc_id);
+    }
+}
+
+pub fn commit_metered_prefs(
+    st: &mut SettingsState,
+    prefs: &mut MeteredPreferences,
+    data_dir: &Path,
+) -> bool {
+    let rb = match upsert_metered_account_in_prefs(st, prefs) {
+        Ok(r) => r,
+        Err(e) => {
+            st.status_feedback = Some((format!("保存按量凭据失败：{e}"), true));
+            return false;
+        }
+    };
+    match write_schema_json(&data_dir.join("metered.json"), prefs, true) {
+        Ok(()) => {
+            st.status_feedback = Some(("按量配置已保存。".to_string(), false));
+            true
+        }
+        Err(e) => {
+            if let Some(r) = rb {
+                rollback_metered_secret(r);
+            }
+            st.status_feedback = Some((format!("保存 metered.json 失败：{e}"), true));
+            false
+        }
+    }
 }
 
 pub fn delete_metered_account_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) -> bool {
@@ -276,6 +341,24 @@ pub fn delete_metered_account_action(st: &mut SettingsState, data_dir: &Path, ow
         st.status_feedback = Some(("已取消删除".to_string(), false));
         return false;
     }
+    delete_metered_account_with(st, data_dir, |id| {
+        let vault = CredentialVault::new(WinVaultKeyring::production());
+        vault.delete_metered_secrets(id).map_err(|e| e.to_string())
+    })
+}
+
+pub fn delete_metered_account_with<F>(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    delete_cred: F,
+) -> bool
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    let Some(target) = st.metered_accounts.get(st.selected_metered_idx).cloned() else {
+        st.status_feedback = Some(("未选中可删除的按量账号。".to_string(), true));
+        return false;
+    };
     let mut prefs = read_json_value(&data_dir.join("metered.json"))
         .ok()
         .flatten()
@@ -291,7 +374,11 @@ pub fn delete_metered_account_action(st: &mut SettingsState, data_dir: &Path, ow
     st.met_edit_label.clear();
     st.met_edit_base_url.clear();
     st.met_edit_key.clear();
-    st.status_feedback = Some(("已删除按量账号。".to_string(), false));
+    if let Err(e) = delete_cred(&target.account_id) {
+        st.status_feedback = Some((format!("按量账号已移除，但清理凭据失败：{e}"), true));
+    } else {
+        st.status_feedback = Some(("已删除按量账号并清理凭据。".to_string(), false));
+    }
     true
 }
 
@@ -307,5 +394,44 @@ fn infer_metered_provider(label: &str, base_url: &str) -> &'static str {
         "xiaomi_mimo"
     } else {
         "openai_compat"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metered_upsert_propagates_vault_err_and_delete_cleans_secret() -> Result<(), String> {
+        let mut st = SettingsState {
+            met_edit_label: "DeepSeek".to_string(),
+            met_edit_base_url: "https://api.deepseek.com".to_string(),
+            met_edit_key: "sk-test-err".to_string(),
+            ..SettingsState::default()
+        };
+        let mut prefs = MeteredPreferences::default();
+        let err = upsert_metered_account_with(
+            &mut st,
+            &mut prefs,
+            |_| Ok(None),
+            |_, _, _| Err("vault locked".to_string()),
+        );
+        assert_eq!(err, Err("vault locked".to_string()));
+        assert!(prefs.accounts.is_empty());
+
+        let rb = upsert_metered_account_with(&mut st, &mut prefs, |_| Ok(None), |_, _, _| Ok(()))?;
+        assert!(rb.is_some());
+        let dir =
+            std::env::temp_dir().join(format!("tpm-met-del-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        write_schema_json(&dir.join("metered.json"), &prefs, true).map_err(|e| e.to_string())?;
+        let mut deleted_id = None;
+        assert!(delete_metered_account_with(&mut st, &dir, |id| {
+            deleted_id = Some(id.to_string());
+            Ok(())
+        }));
+        assert!(deleted_id.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

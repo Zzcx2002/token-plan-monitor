@@ -206,6 +206,7 @@ pub fn render_overview_tab(
     }
 
     // 2. Quota window cards.
+    let mut hookup_anchor_y: Option<f32> = None;
     if !show_plans {
         // Hidden when overview_mode == Metered.
     } else if state.accounts.is_empty() {
@@ -252,6 +253,9 @@ pub fn render_overview_tab(
                     continue;
                 }
             }
+            if ov.hookup_menu_for == Some(idx) {
+                hookup_anchor_y = Some(y + 34.0);
+            }
             let banner_msg = acc.last_error.clone().or_else(|| {
                 if acc.is_stale {
                     Some("数据可能已过期（缓存回退）".to_string())
@@ -267,6 +271,10 @@ pub fn render_overview_tab(
                 CardStyle::Ring => 138.0_f32 + banner_h,
                 CardStyle::Bar => 48.0 + banner_h + win_count as f32 * 36.0,
             };
+            if y > viewport_bottom || y + card_h < start_y - 1.0 {
+                y += card_h + 10.0;
+                continue;
+            }
             draw_card(
                 pm,
                 origin_x * scale,
@@ -513,7 +521,7 @@ pub fn render_overview_tab(
             texts,
             hits,
             (origin_x + content_w - 150.0).max(origin_x),
-            start_y + 32.0,
+            hookup_anchor_y.unwrap_or(start_y + 32.0),
             148.0,
             scale,
             &opts,

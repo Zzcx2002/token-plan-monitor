@@ -253,9 +253,10 @@ impl IslandSurface {
         self.pos = clamp_to_work_area(self.pos.0, self.pos.1, wp, hp, work, 8);
         self.apply_pos();
         self.pulse.set_window_visible(true);
+        self.render(state, renderer)?;
         self.win.show_no_activate();
         self.sync_pulse_timer(state);
-        self.render(state, renderer)
+        Ok(())
     }
 
     /// Hide Dynamic Island, kill timers immediately, and free backing buffers.

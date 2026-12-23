@@ -401,3 +401,49 @@ pub(super) fn render_menu_frame(
     }
     backing.present_layered(win, pos, 255)
 }
+
+pub(crate) fn compute_menu_pos(
+    anchor: (i32, i32),
+    size: (i32, i32),
+    work_area: (i32, i32, i32, i32),
+    align: super::menu::MenuAlign,
+) -> (i32, i32) {
+    let (w, h) = size;
+    let (raw_x, raw_y) = match align {
+        super::menu::MenuAlign::RightAbove => {
+            let above_y = anchor.1 - h - 6;
+            let y = if above_y < work_area.1 + 6 {
+                anchor.1 + 6
+            } else {
+                above_y
+            };
+            (anchor.0 - w, y)
+        }
+        super::menu::MenuAlign::LeftBelow => {
+            let below_y = anchor.1 + 6;
+            let y = if below_y + h > work_area.3 - 6 {
+                anchor.1 - h - 6
+            } else {
+                below_y
+            };
+            (anchor.0, y)
+        }
+    };
+    super::clamp_to_work_area(raw_x, raw_y, w, h, work_area, 6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surfaces::menu::MenuAlign;
+
+    #[test]
+    fn mixed_dpi_menu_geometry_reclamps_within_work_area() {
+        let work = (1920, 0, 3840, 1080);
+        let anchor = (3830, 1060);
+        let p1 = compute_menu_pos(anchor, (260, 380), work, MenuAlign::RightAbove);
+        let p2 = compute_menu_pos(anchor, (520, 760), work, MenuAlign::RightAbove);
+        assert_eq!(p1, (3570, 674));
+        assert!(p2.0 + 520 <= work.2 - 6 && p2.1 + 760 <= work.3 - 6 && p2.1 >= work.1 + 6);
+    }
+}

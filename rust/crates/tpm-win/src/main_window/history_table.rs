@@ -459,3 +459,37 @@ fn sort_metered_rows(list: &mut [&crate::state_m3::MeteredHistoryPoint], col: us
         }
     });
 }
+
+pub(super) fn filter_plan_cycles(
+    h: &HistoryViewData,
+    filtered: &[&crate::state_m3::HistorySample],
+    window_kind: u8,
+) -> Vec<crate::state_m3::HistoryCycle> {
+    let mut keep = std::collections::HashSet::with_capacity(filtered.len());
+    for s in filtered {
+        keep.insert(*s as *const _);
+    }
+    h.cycles
+        .iter()
+        .filter_map(|c| {
+            let samples: Vec<_> = c
+                .samples
+                .iter()
+                .filter(|s| keep.contains(&(*s as *const _)))
+                .filter(|s| {
+                    let tag = match window_kind {
+                        1 => "5h",
+                        2 => "7d",
+                        _ => return true,
+                    };
+                    s.timestamp_label.to_ascii_lowercase().contains(tag)
+                        || s.absolute_label
+                            .as_deref()
+                            .is_some_and(|a| a.to_ascii_lowercase().contains(tag))
+                })
+                .cloned()
+                .collect();
+            (!samples.is_empty()).then_some(crate::state_m3::HistoryCycle { samples })
+        })
+        .collect()
+}

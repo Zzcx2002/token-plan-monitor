@@ -188,11 +188,28 @@ pub(super) fn draw_card_header_chrome(
             hex_rgba(pal.seg_track, 255),
         );
         let idx = state.active_plan_index.min(state.accounts.len() - 1) + 1;
+        let p_mid_y = (py + ph * 0.5) * s;
+        crate::render::icons::draw_chevron(
+            view,
+            (g.pager_x as f32 + 9.0) * s,
+            p_mid_y,
+            7.0 * s,
+            false,
+            hex_rgba(pal.text_secondary, 255),
+        );
+        crate::render::icons::draw_chevron(
+            view,
+            (g.pager_x as f32 + g.pager_w as f32 - 9.0) * s,
+            p_mid_y,
+            7.0 * s,
+            true,
+            hex_rgba(pal.text_secondary, 255),
+        );
         text_items.push((
-            format!("< {idx}/{} >", state.accounts.len()),
-            g.pager_x as f32 + 6.0,
+            format!("{idx}/{}", state.accounts.len()),
+            g.pager_x as f32 + 15.0,
             py + 3.0,
-            g.pager_w as f32 - 10.0,
+            (g.pager_w as f32 - 30.0).max(16.0),
             TextRole::Numeric,
             10.5,
             hex_rgb(pal.text_secondary),

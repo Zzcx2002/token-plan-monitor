@@ -173,3 +173,30 @@ pub fn client_area_animations_enabled() -> bool {
         enabled != 0
     }
 }
+
+/// Query effective DPI (`MDT_EFFECTIVE_DPI = 0`) of the monitor containing `(x, y)`.
+pub fn monitor_dpi_for_point(x: i32, y: i32) -> u32 {
+    type GetDpiForMonitorFn =
+        unsafe extern "system" fn(*mut std::ffi::c_void, u32, *mut u32, *mut u32) -> i32;
+    let Some(u) = super::dynload_ui::user32_ui() else {
+        return 96;
+    };
+    // SAFETY: Standard nearest-monitor handle lookup (`MONITOR_DEFAULTTONEAREST = 2`).
+    let hmon = unsafe { (u.monitor_from_point)(super::dynload::Point { x, y }, 2) };
+    if hmon.is_null() {
+        return 96;
+    }
+    if let Some(m) = super::dynload::load_lib("shcore.dll") {
+        // SAFETY: Exact Win32 `shcore!GetDpiForMonitor` signature; falls back to `96`.
+        let func: Option<GetDpiForMonitorFn> =
+            unsafe { super::dynload::load_sym(m, b"GetDpiForMonitor\0") };
+        if let Some(f) = func {
+            let (mut dx, mut dy) = (0u32, 0u32);
+            // SAFETY: Valid `hmon` and output pointers; `MDT_EFFECTIVE_DPI = 0`.
+            if unsafe { f(hmon, 0, &mut dx, &mut dy) } == 0 && dx >= 48 {
+                return dx;
+            }
+        }
+    }
+    96
+}

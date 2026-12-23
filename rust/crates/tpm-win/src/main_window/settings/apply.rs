@@ -268,19 +268,7 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
                 .insert(key.to_string(), serde_json::Value::String(val.to_string()));
         }
     }
-    crate::main_window::settings::page_metered_crud::upsert_metered_account_in_prefs(
-        st, &mut prefs,
-    );
-    match write_schema_json(&data_dir.join("metered.json"), &prefs, true) {
-        Ok(()) => {
-            st.status_feedback = Some(("按量配置已保存。".to_string(), false));
-            true
-        }
-        Err(e) => {
-            st.status_feedback = Some((format!("保存 metered.json 失败：{e}"), true));
-            false
-        }
-    }
+    crate::main_window::settings::page_metered_crud::commit_metered_prefs(st, &mut prefs, data_dir)
 }
 
 /// Atomically persist `appearance.json`, `widget.json`, and `config.json` (preserving unknown keys).

@@ -7,8 +7,8 @@
 
 use tpm_core::presentation::resolve_palette;
 
-use super::menu_render::{compute_menu_width_dp, render_menu_frame};
-use super::{clamp_to_work_area, dp_to_px, SharedRenderer, SurfaceBacking};
+use super::menu_render::{compute_menu_pos, compute_menu_width_dp, render_menu_frame};
+use super::{dp_to_px, SharedRenderer, SurfaceBacking};
 use crate::render::icons::ThemeIconKind;
 use crate::render::menu_icons::MenuIconKind;
 use crate::state::{CardMeteredMode, CardPlanMode, ViewState};
@@ -105,6 +105,9 @@ pub struct FluentMenuSurface {
     dpi_w: i32,
     dpi_h: i32,
     width_dp: f64,
+    last_anchor: (i32, i32),
+    last_work_area: (i32, i32, i32, i32),
+    last_align: MenuAlign,
 }
 
 impl FluentMenuSurface {
@@ -137,6 +140,9 @@ impl FluentMenuSurface {
             dpi_w: dp_to_px(252.0, scale),
             dpi_h: 280,
             width_dp: 252.0,
+            last_anchor: (0, 0),
+            last_work_area: (0, 0, 1920, 1040),
+            last_align: MenuAlign::RightAbove,
         })
     }
 
@@ -315,33 +321,16 @@ impl FluentMenuSurface {
         activate: bool,
         align: MenuAlign,
     ) -> Result<(), String> {
-        self.scale = self.win.dpi_scale();
+        self.last_anchor = anchor;
+        self.last_work_area = work_area;
+        self.last_align = align;
+        let dpi = crate::win32_sys::tray_sys::monitor_dpi_for_point(anchor.0, anchor.1);
+        self.scale = (dpi as f64 / 96.0).max(0.75);
         self.rebuild_entries(state, card_visible, island_visible);
         self.width_dp = compute_menu_width_dp(&self.items, state);
-        let total_h_dp = self.total_height_dp();
         self.dpi_w = dp_to_px(self.width_dp, self.scale);
-        self.dpi_h = dp_to_px(total_h_dp, self.scale);
-        let (raw_x, raw_y) = match align {
-            MenuAlign::RightAbove => {
-                let above_y = anchor.1 - self.dpi_h - 6;
-                let y = if above_y < work_area.1 + 6 {
-                    anchor.1 + 6
-                } else {
-                    above_y
-                };
-                (anchor.0 - self.dpi_w, y)
-            }
-            MenuAlign::LeftBelow => {
-                let below_y = anchor.1 + 6;
-                let y = if below_y + self.dpi_h > work_area.3 - 6 {
-                    anchor.1 - self.dpi_h - 6
-                } else {
-                    below_y
-                };
-                (anchor.0, y)
-            }
-        };
-        self.pos = clamp_to_work_area(raw_x, raw_y, self.dpi_w, self.dpi_h, work_area, 6);
+        self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
+        self.pos = compute_menu_pos(anchor, (self.dpi_w, self.dpi_h), work_area, align);
         self.selected_idx = self.selectable_indices().into_iter().next();
         self.visible = true;
         // Render backing buffer BEFORE showing window so first frame never flashes stale pixels.
@@ -362,6 +351,14 @@ impl FluentMenuSurface {
         if self.visible {
             self.dpi_w = dp_to_px(self.width_dp, self.scale);
             self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
+            self.pos = compute_menu_pos(
+                self.last_anchor,
+                (self.dpi_w, self.dpi_h),
+                self.last_work_area,
+                self.last_align,
+            );
+            self.win
+                .set_position(self.pos.0, self.pos.1, self.dpi_w, self.dpi_h);
             let _ = self.render(state, renderer);
         }
     }
@@ -442,8 +439,10 @@ impl FluentMenuSurface {
         let idx = self.hit_test_row(y)?;
         let action = match self.items.get(idx)? {
             MenuEntry::Item {
-                action, enabled, ..
-            } if *enabled => *action,
+                action,
+                enabled: true,
+                ..
+            } => *action,
             _ => return None,
         };
         self.hide();
@@ -458,8 +457,10 @@ impl FluentMenuSurface {
         let idx = self.selected_idx?;
         match self.items.get(idx)? {
             MenuEntry::Item {
-                action, enabled, ..
-            } if *enabled => Some(*action),
+                action,
+                enabled: true,
+                ..
+            } => Some(*action),
             _ => None,
         }
     }

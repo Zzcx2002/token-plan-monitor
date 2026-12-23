@@ -26,21 +26,36 @@ pub(crate) struct WindowDrag {
     pub(crate) dragging: bool,
 }
 
+pub(crate) fn clamp_island_pos(
+    saved: (Option<i32>, Option<i32>),
+    work: (i32, i32, i32, i32),
+    scale: f64,
+) -> (i32, i32) {
+    let s = scale.max(0.5);
+    let w = crate::surfaces::dp_to_px(248.0, s);
+    let h = crate::surfaces::dp_to_px(36.0, s);
+    let (wl, wt, wr, _) = work;
+    let default_x = wl + ((wr - wl - w).max(0) / 2);
+    let default_y = wt + 10;
+    let raw_x = saved.0.unwrap_or(default_x);
+    let raw_y = saved.1.unwrap_or(default_y);
+    crate::surfaces::clamp_to_work_area(raw_x, raw_y, w, h, work, 8)
+}
+
 pub(crate) fn load_island_pos(data_dir: &Path) -> (i32, i32) {
     let saved = tpm_core::schema::read_json_value(&data_dir.join("agents.json"))
         .ok()
         .flatten()
         .map(|v| tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v).0)
-        .map(|af| (af.agents.island_x, af.agents.island_y));
-    let work = monitor_work_area_for_point(0, 0);
-    let (wl, wt, wr, wb) = work;
-    let default_x = wl + ((wr - wl - 248).max(0) / 2);
-    let default_y = wt + 10;
-    let raw_x = saved.and_then(|s| s.0).unwrap_or(default_x);
-    let raw_y = saved.and_then(|s| s.1).unwrap_or(default_y);
-    let max_x = (wr - 8 - 248).max(wl + 8);
-    let max_y = (wb - 8 - 36).max(wt + 8);
-    (raw_x.clamp(wl + 8, max_x), raw_y.clamp(wt + 8, max_y))
+        .map(|af| (af.agents.island_x, af.agents.island_y))
+        .unwrap_or((None, None));
+    let (ref_x, ref_y) = match saved {
+        (Some(x), Some(y)) => (x, y),
+        _ => (0, 0),
+    };
+    let work = monitor_work_area_for_point(ref_x, ref_y);
+    let dpi = crate::win32_sys::tray_sys::monitor_dpi_for_point(ref_x, ref_y);
+    clamp_island_pos(saved, work, dpi as f64 / 96.0)
 }
 
 /// Edge-glide snap within `16px` of nearest monitor work-area edge.
@@ -123,6 +138,31 @@ pub(crate) fn handle_drag_move(
     true
 }
 
+#[cfg(test)]
+mod island_pos_tests {
+    use super::clamp_island_pos;
+
+    #[test]
+    fn island_pos_clamps_within_secondary_and_negative_monitors() {
+        // Negative left secondary monitor (-1920..0) at 150% DPI.
+        let sec = (-1920, 0, 0, 1040);
+        assert_eq!(
+            clamp_island_pos((Some(-1000), Some(20)), sec, 1.5),
+            (-1000, 20)
+        );
+        // Off-edge inside secondary clamps inside secondary bounds, NOT primary.
+        let clamped = clamp_island_pos((Some(-50), Some(2000)), sec, 1.5);
+        assert!(clamped.0 <= -8 - 372 && clamped.0 >= -1912);
+        assert!(clamped.1 <= 1040 - 8 - 54);
+        // Right secondary monitor (1920..3840) at 100% DPI.
+        let right = (1920, 0, 3840, 1040);
+        assert_eq!(
+            clamp_island_pos((Some(2200), Some(12)), right, 1.0),
+            (2200, 12)
+        );
+    }
+}
+
 pub(crate) fn finish_drag(
     drag: WindowDrag,
     card: &crate::surfaces::card::DesktopCardSurface,
@@ -203,5 +243,59 @@ mod tests {
             .iter()
             .any(|(h, e)| *h == win.hwnd_key() && *e == WindowEvent::Wake));
         Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shutdown_resident(
+    collector: &mut crate::collector::BackgroundCollector,
+    main_win: &mut crate::main_window::MainWindowSurface,
+    menu: &mut crate::surfaces::menu::FluentMenuSurface,
+    hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    island: &mut crate::surfaces::island::IslandSurface,
+    card: &mut crate::surfaces::card::DesktopCardSurface,
+    tray: &mut crate::surfaces::tray::TraySurface,
+    persistence: &mut crate::state::AppPersistence,
+    single: &mut tpm_core::instance::SingleInstance,
+) {
+    collector.stop_and_join();
+    let (mw, mh) = main_win.size_dp();
+    persistence.geometry.insert("main".to_string(), [mw, mh]);
+    let _ = persistence.save_all();
+    main_win.hide();
+    menu.hide();
+    hover.hide();
+    island.hide();
+    card.hide();
+    tray.remove();
+    single.release();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_theme_changed(
+    state: &mut std::sync::Arc<crate::state::ViewState>,
+    card: &mut crate::surfaces::card::DesktopCardSurface,
+    island: &mut crate::surfaces::island::IslandSurface,
+    hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    menu: &mut crate::surfaces::menu::FluentMenuSurface,
+    main_win: &mut crate::main_window::MainWindowSurface,
+    renderer: &crate::surfaces::SharedRenderer,
+) {
+    let next_dark = !crate::win32_sys::tray_sys::read_system_apps_use_light_theme().unwrap_or(true);
+    if next_dark != state.system_is_dark {
+        let mut updated = (**state).clone();
+        updated.system_is_dark = next_dark;
+        *state = std::sync::Arc::new(updated);
+        let _ = card.render(state, renderer);
+        let _ = island.render(state, renderer);
+        if hover.is_visible() {
+            let _ = hover.render(state, renderer);
+        }
+        if menu.is_visible() {
+            let _ = menu.render(state, renderer);
+        }
+        if main_win.is_visible() {
+            let _ = main_win.render(state, renderer);
+        }
     }
 }

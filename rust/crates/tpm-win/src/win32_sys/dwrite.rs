@@ -323,8 +323,8 @@ impl DWriteEngine {
             .as_ref()
             .is_none_or(|(_, w, h)| *w < width || *h < height);
         if need_new {
-            // Bucket to 128px increments to limit reallocations while keeping Private WS low.
-            let tw = width.max(256).saturating_add(127) & !127;
+            // Bucket width to 256px (matching `SurfaceBacking`) so live drags reuse one RT.
+            let tw = width.max(512).saturating_add(255) & !255;
             let th = height.max(48).saturating_add(63) & !63;
             let mut raw_rt: *mut c_void = ptr::null_mut();
             // SAFETY: Slot 7 matches `IDWriteGdiInterop::CreateBitmapRenderTarget`.
@@ -397,44 +397,41 @@ impl DWriteEngine {
             return Ok(());
         }
         let (bw, bh) = (max_x - min_x, max_y - min_y);
-        // Tall windows use tight per-item strips so `bitmap_rt` stays small and L2-resident.
-        if bh > 128 {
-            for item in items {
-                if !item.text.is_empty() {
-                    let ix = ((item.x * ppd).floor() as i32).max(0);
-                    let iy = ((item.y * ppd).floor() as i32).max(0);
-                    let ix2 = (((item.x + item.max_w) * ppd).ceil() as i32).min(dw);
-                    let iy2 = (((item.y + item.max_h) * ppd).ceil() as i32).min(dh);
-                    if ix2 > ix && iy2 > iy {
-                        let (iw, ih) = (ix2 - ix, iy2 - iy);
-                        let rt_dc = self.ensure_bitmap_rt(dib.hdc(), iw as u32, ih as u32, ppd)?;
-                        // SAFETY: Copies only this item's tight bounding strip into the cached RT.
-                        unsafe {
-                            (gdi.bit_blt)(rt_dc, 0, 0, iw, ih, dib.hdc(), ix, iy, SRCCOPY);
-                        }
-                        self.draw_one_cleartype(item, ix as f32 / ppd, iy as f32 / ppd, ppd);
-                        // SAFETY: Blits only this item's tight strip back to `dib`.
-                        unsafe {
-                            (gdi.bit_blt)(dib.hdc(), ix, iy, iw, ih, rt_dc, 0, 0, SRCCOPY);
-                        }
+        // Batch tall windows into 128px horizontal bands so `bitmap_rt` stays L2-resident
+        // while slashing per-item `BitBlt` / `GetMemoryDC` kernel transitions by ~9x.
+        const BAND_H: i32 = 128;
+        let rt_h = bh.min(BAND_H) as u32;
+        let rt_dc = self.ensure_bitmap_rt(dib.hdc(), bw as u32, rt_h, ppd)?;
+        let mut band_y = min_y;
+        while band_y < max_y {
+            let cur_h = (max_y - band_y).min(BAND_H);
+            let band_end = band_y + cur_h;
+            let has_item = items.iter().any(|item| {
+                !item.text.is_empty()
+                    && (item.y * ppd) < band_end as f32
+                    && ((item.y + item.max_h) * ppd) > band_y as f32
+            });
+            if has_item {
+                // SAFETY: Copies one tight horizontal band into the cached RT.
+                unsafe {
+                    (gdi.bit_blt)(rt_dc, 0, 0, bw, cur_h, dib.hdc(), min_x, band_y, SRCCOPY);
+                }
+                let ox = min_x as f32 / ppd;
+                let oy = band_y as f32 / ppd;
+                for item in items {
+                    if !item.text.is_empty()
+                        && (item.y * ppd) < band_end as f32
+                        && ((item.y + item.max_h) * ppd) > band_y as f32
+                    {
+                        self.draw_one_cleartype(item, ox, oy, ppd);
                     }
                 }
+                // SAFETY: Blits the finished band back into `dib` (opaque HWND ignores alpha byte).
+                unsafe {
+                    (gdi.bit_blt)(dib.hdc(), min_x, band_y, bw, cur_h, rt_dc, 0, 0, SRCCOPY);
+                }
             }
-            return Ok(());
-        }
-        let rt_dc = self.ensure_bitmap_rt(dib.hdc(), bw as u32, bh as u32, ppd)?;
-        // SAFETY: Single tight-rect background copy covering all text items.
-        unsafe {
-            (gdi.bit_blt)(rt_dc, 0, 0, bw, bh, dib.hdc(), min_x, min_y, SRCCOPY);
-        }
-        for item in items {
-            if !item.text.is_empty() {
-                self.draw_one_cleartype(item, min_x as f32 / ppd, min_y as f32 / ppd, ppd);
-            }
-        }
-        // SAFETY: Single tight-rect blit back into `dib` (opaque HWND ignores alpha byte).
-        unsafe {
-            (gdi.bit_blt)(dib.hdc(), min_x, min_y, bw, bh, rt_dc, 0, 0, SRCCOPY);
+            band_y = band_end;
         }
         Ok(())
     }

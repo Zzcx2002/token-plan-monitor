@@ -267,39 +267,9 @@ pub fn render_tokens_tab(
         HitAction::ToggleTokenCurrency,
         palette,
     );
-    if ts.range == TokenRange::Session {
-        bx -= 70.0;
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            bx,
-            y,
-            64.0,
-            26.0,
-            scale,
-            "重置会话",
-            false,
-            HitAction::ResetTokenSession,
-            palette,
-        );
-    } else if ts.model_filter.is_some() {
-        bx -= 70.0;
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            bx,
-            y,
-            64.0,
-            26.0,
-            scale,
-            "返回全部",
-            true,
-            HitAction::ClearTokenModelFilter,
-            palette,
-        );
-    }
+    y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
+        pm, texts, hits, ts, origin_x, content_w, bx, y, scale, palette,
+    );
     y += 32.0;
 
     let sort_items: Vec<(&str, HitAction)> = TokenSort::ALL

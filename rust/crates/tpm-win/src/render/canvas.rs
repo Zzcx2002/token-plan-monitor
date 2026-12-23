@@ -7,8 +7,8 @@ use std::f32::consts::PI;
 #[cfg(feature = "bench-harness")]
 use taffy::prelude::*;
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
-    PixmapMut, Point, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, Path, PathBuilder, PixmapMut,
+    Point, SpreadMode, Stroke, Transform,
 };
 use tpm_core::presentation::{
     chrome_button_size, headroom_palette, headroom_threshold_color, mix_rgb, parse_hex_rgb,
@@ -70,11 +70,21 @@ pub fn fill_rounded_rect(
     radius: f32,
     color: Color,
 ) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    if radius <= 0.01 {
+        paint.anti_alias = false;
+        if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+            pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+        return;
+    }
     let Some(path) = rounded_rect_path(x, y, w, h, radius) else {
         return;
     };
-    let mut paint = Paint::default();
-    paint.set_color(color);
     paint.anti_alias = true;
     pixmap.fill_path(
         &path,
@@ -111,14 +121,12 @@ pub fn stroke_rounded_rect(
     paint.anti_alias = true;
     let stroke = Stroke {
         width: stroke_w,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
         ..Stroke::default()
     };
     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
-/// Draw a filled rounded card with a crisp `1px` theme border.
+/// Draw a filled rounded card with a crisp `1px` theme border using a single path allocation.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_card(
     pixmap: &mut PixmapMut<'_>,
@@ -130,8 +138,29 @@ pub fn draw_card(
     fill: Color,
     border: Color,
 ) {
-    fill_rounded_rect(pixmap, x, y, w, h, radius, fill);
-    stroke_rounded_rect(pixmap, x, y, w, h, radius, 1.0, border);
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let Some(path) = rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, (radius - 0.5).max(0.0))
+    else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(fill);
+    paint.anti_alias = true;
+    pixmap.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+    paint.set_color(border);
+    let stroke = Stroke {
+        width: 1.0,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
 /// Draw a filled circle centered at `(cx, cy)`.

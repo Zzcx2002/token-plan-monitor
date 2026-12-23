@@ -379,15 +379,20 @@ pub(crate) fn handle_main_window_action(
             match resolve_export_path(main_win.window().hwnd(), &kind, ext, &exp_dir) {
                 Some(path) => match std::fs::write(&path, contents.as_bytes()) {
                     Ok(()) => {
-                        main_win.settings.status_feedback =
-                            Some((format!("已导出：{}", path.display()), false));
+                        let msg = format!("已导出：{}", path.display());
+                        main_win.settings.status_feedback = Some((msg.clone(), false));
+                        main_win.set_export_feedback(msg, false);
                     }
                     Err(e) => {
-                        main_win.settings.status_feedback = Some((format!("导出失败：{e}"), true));
+                        let msg = format!("导出失败：{e}");
+                        main_win.settings.status_feedback = Some((msg.clone(), true));
+                        main_win.set_export_feedback(msg, true);
                     }
                 },
                 None => {
-                    main_win.settings.status_feedback = Some(("已取消导出".to_string(), false));
+                    let msg = "已取消导出".to_string();
+                    main_win.settings.status_feedback = Some((msg.clone(), false));
+                    main_win.set_export_feedback(msg, false);
                 }
             }
             let _ = main_win.render(state, renderer);
@@ -527,4 +532,66 @@ pub(crate) fn handle_card_click(
         }
         CardHitAction::None => false,
     }
+}
+
+pub(crate) fn handle_hover_show_timer(
+    hover: &mut HoverPreviewSurface,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
+    menu_visible: bool,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) {
+    hover.cancel_show_delay();
+    if menu_visible {
+        return;
+    }
+    if let Some(anc) = *hover_anchor {
+        let pt = crate::win32_sys::tray_sys::cursor_pos();
+        let inside =
+            pt.0 >= anc.0 - 4 && pt.0 <= anc.2 + 4 && pt.1 >= anc.1 - 4 && pt.1 <= anc.3 + 4;
+        if inside {
+            let work = crate::win32_sys::tray_sys::monitor_work_area_for_point(pt.0, pt.1);
+            let _ = hover.show_for_anchor(anc, work, state, renderer);
+        } else {
+            *hover_anchor = None;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_tray_click_timer(
+    card: &mut DesktopCardSurface,
+    hover: &mut HoverPreviewSurface,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
+    persistence: &mut AppPersistence,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+    now: Instant,
+) {
+    hover.cancel_show_delay();
+    hover.hide();
+    *hover_anchor = None;
+    if card.is_visible() {
+        card.hide();
+        persistence.widget.widget.visible = false;
+    } else {
+        let _ = card.show(state, renderer);
+        card.window().focus();
+        persistence.widget.widget.visible = true;
+    }
+    persistence.mark_dirty(now);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_context_menu_at(
+    menu: &mut crate::surfaces::menu::FluentMenuSurface,
+    pt: (i32, i32),
+    align: crate::surfaces::menu::MenuAlign,
+    state: &ViewState,
+    card_vis: bool,
+    island_vis: bool,
+    renderer: &SharedRenderer,
+) {
+    let work = crate::win32_sys::tray_sys::monitor_work_area_for_point(pt.0, pt.1);
+    let _ = menu.show_at(pt, work, state, card_vis, island_vis, renderer, true, align);
 }

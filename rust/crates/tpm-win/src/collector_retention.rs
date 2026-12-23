@@ -64,7 +64,7 @@ pub fn prune_history_by_retention(
                 if !out.is_empty() {
                     out.push('\n');
                 }
-                if fs::write(&path, out).is_ok() {
+                if tpm_core::atomic_io::atomic_write_text(&path, &out, true).is_ok() {
                     removed += file_removed;
                 }
             }
@@ -76,7 +76,8 @@ pub fn prune_history_by_retention(
 fn parse_line_ts(line: &str) -> Option<DateTime<Utc>> {
     let v: Value = serde_json::from_str(line).ok()?;
     let raw = v
-        .get("timestamp")
+        .get("t")
+        .or_else(|| v.get("timestamp"))
         .or_else(|| v.get("ts"))
         .or_else(|| v.get("recorded_at"))
         .and_then(Value::as_str)?;
@@ -111,6 +112,38 @@ mod tests {
         let after = fs::read_to_string(&p).map_err(|e| e.to_string())?;
         assert!(after.contains(&fresh));
         assert!(!after.contains(&old));
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn prune_history_uses_t_key_and_leaves_metered_untouched() -> Result<(), String> {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-retention-t-{}", uuid::Uuid::new_v4().simple()));
+        let hdir = dir.join("history");
+        let mdir = dir.join("metered").join("events");
+        fs::create_dir_all(&hdir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&mdir).map_err(|e| e.to_string())?;
+        let now = Utc::now();
+        let old = (now - Duration::days(45)).to_rfc3339();
+        let fresh = (now - Duration::days(2)).to_rfc3339();
+        let p = hdir.join("volcengine.cn-beijing.jsonl");
+        let db = dir.join("metered").join("ledger.sqlite3");
+        let ev = mdir.join("e1.jsonl");
+        fs::write(
+            &p,
+            format!("{{\"t\":\"{old}\",\"u\":80}}\n{{\"t\":\"{fresh}\",\"u\":10}}\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(&db, b"sqlite-keep").map_err(|e| e.to_string())?;
+        fs::write(&ev, format!("{{\"t\":\"{old}\"}}\n")).map_err(|e| e.to_string())?;
+        assert_eq!(prune_history_by_retention(&dir, 30, now), 1);
+        let after = fs::read_to_string(&p).map_err(|e| e.to_string())?;
+        assert!(after.contains(&fresh) && !after.contains(&old));
+        assert_eq!(fs::read(&db).map_err(|e| e.to_string())?, b"sqlite-keep");
+        assert!(fs::read_to_string(&ev)
+            .map_err(|e| e.to_string())?
+            .contains(&old));
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

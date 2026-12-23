@@ -208,14 +208,24 @@ pub fn render_history_tab(
     };
 
     if ht.mode == HistoryMode::Plans {
-        let cur_rem = history
-            .cycles
+        let filtered_plan = filter_plan_samples(history, ht.range);
+        let filtered_cycles = crate::main_window::history_table::filter_plan_cycles(
+            history,
+            &filtered_plan,
+            ht.window_kind,
+        );
+        let active_cycles: &[crate::state_m3::HistoryCycle] =
+            if filtered_cycles.is_empty() && ht.window_kind == 0 {
+                &history.cycles
+            } else {
+                &filtered_cycles
+            };
+        let cur_rem = active_cycles
             .last()
             .and_then(|c| c.samples.last())
             .map(|s| s.remaining_pct)
             .unwrap_or(0.0);
-        let peak_used = history
-            .cycles
+        let peak_used = active_cycles
             .iter()
             .flat_map(|c| c.samples.iter())
             .map(|s| s.used_pct)
@@ -224,7 +234,10 @@ pub fn render_history_tab(
         let kpis = [
             ("当前余量", format!("{cur_rem:.0}%")),
             ("峰值已用", format!("{peak_used:.0}%")),
-            ("重置次数", history.reset_marks_x.len().to_string()),
+            (
+                "重置次数",
+                active_cycles.len().saturating_sub(1).to_string(),
+            ),
         ];
         for (i, (k, v)) in kpis.iter().enumerate() {
             let kx = origin_x + i as f32 * (kw + 8.0);
@@ -356,8 +369,8 @@ pub fn render_history_tab(
         );
 
         let mut snap_points: Vec<(f32, f32)> = Vec::new();
-        // Honest reset cycle breaks: draw each `HistoryCycle` independently!
-        for cyc in &history.cycles {
+        // Honest reset cycle breaks: draw each filtered `HistoryCycle` independently!
+        for cyc in active_cycles {
             if cyc.samples.len() == 1 {
                 let s = &cyc.samples[0];
                 let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
@@ -429,7 +442,7 @@ pub fn render_history_tab(
             }
         }
 
-        if let Some(last) = history.cycles.last().and_then(|c| c.samples.last()) {
+        if let Some(last) = active_cycles.last().and_then(|c| c.samples.last()) {
             let lx = plot_x + (last.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
             let ly = plot_y + plot_h * (1.0 - last.remaining_pct.clamp(0.0, 100.0) as f32 / 100.0);
             fill_circle(
@@ -464,7 +477,6 @@ pub fn render_history_tab(
             );
         }
         // X-axis first / middle / last date ticks.
-        let filtered_plan = filter_plan_samples(history, ht.range);
         if !filtered_plan.is_empty() {
             let n = filtered_plan.len();
             let idxs: Vec<usize> = if n == 1 {

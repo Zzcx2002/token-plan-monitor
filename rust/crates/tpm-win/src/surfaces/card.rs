@@ -136,8 +136,9 @@ impl DesktopCardSurface {
 
     pub fn show(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
         self.visible = true;
+        self.render(state, renderer)?;
         self.win.show_no_activate();
-        self.render(state, renderer)
+        Ok(())
     }
 
     /// Hide desktop card and release backing `DibSurface`/`Pixmap` buffers immediately.

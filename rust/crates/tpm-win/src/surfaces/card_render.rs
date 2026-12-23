@@ -199,6 +199,25 @@ pub(super) fn draw_card_body(
                         false,
                         false,
                     );
+                    if acc.windows.is_empty() {
+                        let msg = acc
+                            .last_error
+                            .clone()
+                            .unwrap_or_else(|| "暂无窗口配额数据".to_string());
+                        text_items.push((
+                            msg,
+                            pad_dp + 4.0,
+                            body_top_dp + body_h_dp * 0.42,
+                            w_dp as f32 - pad_dp * 2.0 - 8.0,
+                            TextRole::Body,
+                            11.0,
+                            if acc.last_error.is_some() {
+                                hex_rgb(pal.error)
+                            } else {
+                                muted_rgb
+                            },
+                        ));
+                    }
                     let total = acc.windows.len().clamp(1, 2);
                     for (i, wq) in acc.windows.iter().take(2).enumerate() {
                         let cx_dp = if total == 1 {

@@ -37,15 +37,23 @@ pub(super) fn filter_token_models_by_range_and_source<'a>(
     source_id: &str,
     model_filter: Option<&str>,
 ) -> Vec<&'a crate::state_m3::TokenModelRow> {
-    let max_epoch = all.iter().map(|m| m.recent_epoch).max().unwrap_or(0);
+    let now_utc = chrono::Utc::now();
+    let local_now = now_utc.with_timezone(&chrono::Local);
+    let today_start = local_now
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|dt| dt.and_local_timezone(chrono::Local).single())
+        .map(|dt| dt.timestamp().max(0) as u64)
+        .unwrap_or_else(|| now_utc.timestamp().max(0) as u64);
+    let now_epoch = now_utc.timestamp().max(0);
     let min_epoch = match range {
-        crate::state_m3::TokenRange::Today => max_epoch.saturating_sub(86_400),
-        crate::state_m3::TokenRange::Days7 => max_epoch.saturating_sub(7 * 86_400),
-        crate::state_m3::TokenRange::Days30 => max_epoch.saturating_sub(30 * 86_400),
+        crate::state_m3::TokenRange::Today => today_start as i64,
+        crate::state_m3::TokenRange::Days7 => now_epoch.saturating_sub(7 * 86_400),
+        crate::state_m3::TokenRange::Days30 => now_epoch.saturating_sub(30 * 86_400),
         crate::state_m3::TokenRange::Days90 | crate::state_m3::TokenRange::Session => 0,
     };
     all.iter()
-        .filter(|m| m.recent_epoch == 0 || m.recent_epoch >= min_epoch)
+        .filter(|m| min_epoch == 0 || m.recent_epoch >= min_epoch)
         .filter(|m| entry_matches_source(&m.source_id, source_id))
         .filter(|m| model_filter.is_none_or(|f| m.model_key == f))
         .collect()
@@ -91,6 +99,9 @@ pub(super) fn subtract_token_baseline(
 }
 
 pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
     let data: Vec<Vec<String>> = rows
         .iter()
         .map(|m| {
@@ -248,6 +259,64 @@ pub(super) fn render_token_kpis(
         }
     }
     4usize.div_ceil(cols) as f32 * (kh + gap) + 2.0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_token_filter_reset_buttons(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<crate::main_window::controls::HitRegion>,
+    ts: &crate::main_window::tab_tokens::TokensTabState,
+    origin_x: f32,
+    content_w: f32,
+    mut bx: f32,
+    mut y: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    if ts.range == crate::state_m3::TokenRange::Session {
+        if bx - 70.0 < origin_x + 4.0 {
+            y += 30.0;
+            bx = origin_x + content_w;
+        }
+        bx -= 70.0;
+        crate::main_window::controls::draw_action_button(
+            pm,
+            texts,
+            hits,
+            bx,
+            y,
+            64.0,
+            26.0,
+            scale,
+            "重置会话",
+            false,
+            crate::main_window::controls::HitAction::ResetTokenSession,
+            palette,
+        );
+    }
+    if ts.model_filter.is_some() {
+        if bx - 70.0 < origin_x + 4.0 {
+            y += 30.0;
+            bx = origin_x + content_w;
+        }
+        bx -= 70.0;
+        crate::main_window::controls::draw_action_button(
+            pm,
+            texts,
+            hits,
+            bx,
+            y,
+            64.0,
+            26.0,
+            scale,
+            "返回全部",
+            true,
+            crate::main_window::controls::HitAction::ClearTokenModelFilter,
+            palette,
+        );
+    }
+    y
 }
 
 #[cfg(test)]

@@ -46,6 +46,20 @@ impl MainWindowSurface {
         }
     }
 
+    pub fn set_export_feedback(&mut self, msg: String, is_err: bool) {
+        self.export_feedback = Some((msg, is_err, Instant::now() + Duration::from_millis(4000)));
+        self.win
+            .set_timer(crate::main_window::MAIN_TOAST_TIMER_ID, 4050);
+    }
+
+    pub fn on_toast_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        self.win.kill_timer(crate::main_window::MAIN_TOAST_TIMER_ID);
+        self.export_feedback = None;
+        if self.visible {
+            let _ = self.render(state, renderer);
+        }
+    }
+
     pub fn on_shake_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
         if self.settings.is_shake_active() && self.visible {
             let _ = self.render(state, renderer);

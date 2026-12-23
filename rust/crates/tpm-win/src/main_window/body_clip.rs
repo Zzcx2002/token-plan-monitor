@@ -8,7 +8,7 @@ use tiny_skia::{PixmapMut, Rect};
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::actions::update_hover_state;
-use crate::main_window::controls::{HitRegion, TextBufItem};
+use crate::main_window::controls::{HitAction, HitRegion, TextBufItem};
 use crate::main_window::MainWindowSurface;
 use crate::render::canvas::{hex_color, ControlState};
 use crate::state::ViewState;
@@ -174,6 +174,39 @@ pub fn compute_tab_width_dp(
 ) -> f64 {
     let (min_w, _) = target.min_size_dp();
     user_locked_w.map_or_else(|| cur_w.max(min_w), |l| l.max(min_w))
+}
+
+pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAction) {
+    if !matches!(
+        hit,
+        HitAction::TogglePlanDropdown | HitAction::SelectPlan(_)
+    ) {
+        mw.overview.plan_dropdown_open = false;
+    }
+    if !matches!(
+        hit,
+        HitAction::HookupMenu(_) | HitAction::HookupMenuTarget(_, _)
+    ) {
+        mw.overview.hookup_menu_for = None;
+    }
+    if !matches!(
+        hit,
+        HitAction::ToggleTokenSourceDropdown | HitAction::SelectTokenSource(_)
+    ) {
+        mw.tokens.source_dropdown_open = false;
+    }
+    if !matches!(
+        hit,
+        HitAction::ToggleTokenModelDropdown | HitAction::SelectTokenModel(_)
+    ) {
+        mw.tokens.model_dropdown_open = false;
+    }
+    if !matches!(
+        hit,
+        HitAction::ToggleHistoryMetricDropdown | HitAction::SelectHistoryMetric(_)
+    ) {
+        mw.history.metric_dropdown_open = false;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -91,6 +91,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
             }
         }
         main_win.hide();
+        pump_messages();
         assert!(
             !main_win.backing_allocated(),
             "main window backing buffer must release on hide"
@@ -101,9 +102,10 @@ pub fn run_m3_telemetry() -> Result<(), String> {
             "all child EDIT HWNDs must be destroyed on hide"
         );
         main_win.open_tab(MainTab::Overview, None, &state, &renderer)?;
+        pump_messages();
     }
     pump_messages();
-    std::thread::yield_now();
+    std::thread::sleep(std::time::Duration::from_millis(20));
     pump_messages();
     let post_cycles = collect_process_metrics();
     let cycle_gdi_delta = post_cycles.gdi_objects as i64 - pre_cycles.gdi_objects as i64;

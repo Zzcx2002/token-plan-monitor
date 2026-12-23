@@ -396,16 +396,16 @@ pub fn register_taskbar_created_msg() -> u32 {
     unsafe { (u.register_window_message_w)(name.as_ptr()) }
 }
 
-pub fn cursor_pos() -> (i32, i32) {
-    let Some(u) = user32_ui() else {
-        return (0, 0);
-    };
+pub fn cursor_pos_checked() -> Option<(i32, i32)> {
+    let u = user32_ui()?;
     let mut pt = Point::default();
     // SAFETY: `pt` is valid stack storage.
-    unsafe {
-        let _ = (u.get_cursor_pos)(&mut pt);
-    }
-    (pt.x, pt.y)
+    let ok = unsafe { (u.get_cursor_pos)(&mut pt) };
+    (ok != 0).then_some((pt.x, pt.y))
+}
+
+pub fn cursor_pos() -> (i32, i32) {
+    cursor_pos_checked().unwrap_or((0, 0))
 }
 
 /// Resolve tray right-click menu anchor via `Shell_NotifyIconGetRect` falling back to `GetCursorPos`.
@@ -493,6 +493,11 @@ pub fn monitor_work_area_for_point(x: i32, y: i32) -> (i32, i32, i32, i32) {
             (0, 0, 1920, 1040)
         }
     }
+}
+
+/// Query effective DPI (`MDT_EFFECTIVE_DPI = 0`) of the monitor containing `(x, y)`.
+pub fn monitor_dpi_for_point(x: i32, y: i32) -> u32 {
+    super::dwm::monitor_dpi_for_point(x, y)
 }
 
 pub fn monitor_work_area_for_window(hwnd: Hwnd) -> (i32, i32, i32, i32) {

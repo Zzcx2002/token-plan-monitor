@@ -141,6 +141,7 @@ impl HoverPreviewSurface {
         let ph = dp_to_px(h_dp, self.scale);
         self.pos = compute_hover_geometry(anchor, (pw, ph), work, dp_to_px(10.0, self.scale));
         self.visible = true;
+        self.render(state, renderer)?;
         self.win.show_no_activate();
         crate::win32_sys::tray_sys::track_mouse_leave(self.win.hwnd());
         if !self.poll_timer_armed {
@@ -148,7 +149,7 @@ impl HoverPreviewSurface {
                 .set_timer(HOVER_POLL_TIMER_ID, HOVER_POLL_INTERVAL_MS);
             self.poll_timer_armed = true;
         }
-        self.render(state, renderer)
+        Ok(())
     }
 
     /// Hide preview overlay, kill hover timers, and immediately release backing buffers.

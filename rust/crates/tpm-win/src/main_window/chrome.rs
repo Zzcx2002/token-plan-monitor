@@ -43,6 +43,64 @@ pub(super) fn draw_main_texts(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_export_toast_opt(
+    pmut: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    fb: Option<&(String, bool, std::time::Instant)>,
+    now: std::time::Instant,
+    w_dp: f32,
+    h_dp: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let Some((msg, is_err, until)) = fb else {
+        return;
+    };
+    if now >= *until {
+        return;
+    }
+    let tw = (w_dp - 48.0).clamp(160.0, 460.0);
+    let tx = (w_dp - tw) * 0.5;
+    let ty = (h_dp - 42.0).max(60.0);
+    let bg = palette.card;
+    let bd = if *is_err {
+        palette.error
+    } else {
+        palette.accent
+    };
+    fill_rounded_rect(
+        pmut,
+        tx * scale,
+        ty * scale,
+        tw * scale,
+        28.0 * scale,
+        8.0 * scale,
+        hex_color(bg, 255),
+    );
+    crate::render::canvas::stroke_rounded_rect(
+        pmut,
+        tx * scale,
+        ty * scale,
+        tw * scale,
+        28.0 * scale,
+        8.0 * scale,
+        1.0,
+        hex_color(bd, 255),
+    );
+    push_text(
+        texts,
+        crate::main_window::controls::fit_dp(msg, tw - 20.0, 11.5),
+        tx + 10.0,
+        ty + 6.0,
+        tw - 20.0,
+        16.0,
+        TextRole::Body,
+        11.5,
+        if *is_err { palette.error } else { palette.text },
+    );
+}
+
 /// Build a sanitized JSON configuration snapshot (ZERO API keys / tokens / passwords).
 pub(super) fn build_sanitized_export_json(st: &SettingsState, data_dir: Option<&Path>) -> String {
     let plan_accounts: Vec<serde_json::Value> = st
@@ -144,26 +202,15 @@ pub(super) fn draw_titlebar_and_nav(
     let bw = cm.width_dp as f32;
     let bh = cm.height_dp as f32;
     let body_y = bh + 48.0;
-    // 100% opaque solid theme backdrop for the fixed titlebar + 4-tab navigation strip
-    // plus crisp 1px bottom divider line so scrolled body content never bleeds through.
-    fill_rounded_rect(
-        pmut,
-        0.0,
-        0.0,
-        w_dp * scale,
-        body_y * scale,
-        0.0,
-        hex_color(palette.surface, 255),
-    );
-    fill_rounded_rect(
-        pmut,
-        0.0,
-        (body_y * scale - 1.0).max(0.0),
-        w_dp * scale,
-        1.0,
-        0.0,
-        hex_color(palette.border, 255),
-    );
+    // Top [0..body_y] is already filled with 100% opaque `palette.surface` by `clip_body_buffers`;
+    // paint crisp 1px bottom divider line so scrolled body content never bleeds through.
+    if let Some(div) =
+        tiny_skia::Rect::from_xywh(0.0, (body_y * scale - 1.0).max(0.0), w_dp * scale, 1.0)
+    {
+        let mut p = tiny_skia::Paint::default();
+        p.set_color(hex_color(palette.border, 255));
+        pmut.fill_rect(div, &p, tiny_skia::Transform::identity(), None);
+    }
     draw_titlebar_controls(
         pmut,
         w_dp * scale,
@@ -283,9 +330,13 @@ mod tests {
             ..SettingsState::default()
         };
         let mut prefs = tpm_core::schema::metered::MeteredPreferences::default();
-        crate::main_window::settings::page_metered_crud::upsert_metered_account_in_prefs(
-            &mut st, &mut prefs,
-        );
+        crate::main_window::settings::page_metered_crud::upsert_metered_account_with(
+            &mut st,
+            &mut prefs,
+            |_| Ok(None),
+            |_, _, _| Ok(()),
+        )
+        .unwrap_or(None);
         assert_eq!(prefs.accounts.len(), 1);
         let out = build_sanitized_export_json(&st, None);
         assert!(out.contains("\"sanitized\": true"));
@@ -321,8 +372,10 @@ mod tests {
         let mut st = (*crate::state::fixture_m3_view_state(true)).clone();
         let m3 = st.m3.as_mut().map(std::sync::Arc::make_mut);
         if let Some(d) = m3 {
-            d.token_stats.models[0].recent_epoch = 1_000_000;
-            d.token_stats.models[1].recent_epoch = 1_000_000 - 10 * 86_400;
+            let now_ep = chrono::Utc::now().timestamp();
+            d.token_stats.models[0].recent_epoch = now_ep;
+            d.token_stats.models[1].recent_epoch = now_ep - 10 * 86_400;
+            d.token_stats.models[2].recent_epoch = 0;
             let mut ts = crate::main_window::tab_tokens::TokensTabState {
                 range: crate::state_m3::TokenRange::Today,
                 ..Default::default()
@@ -330,6 +383,9 @@ mod tests {
             let today = ts.filtered_models(&d.token_stats.models);
             assert!(today.iter().any(|m| m.model_key == "claude-opus-4-6"));
             assert!(!today.iter().any(|m| m.model_key == "gpt-5.3-codex"));
+            assert!(!today
+                .iter()
+                .any(|m| m.model_key == d.token_stats.models[2].model_key));
             ts.range = crate::state_m3::TokenRange::Days30;
             assert!(ts.filtered_models(&d.token_stats.models).len() >= 2);
             let h24 = crate::main_window::history_table::filter_plan_samples(

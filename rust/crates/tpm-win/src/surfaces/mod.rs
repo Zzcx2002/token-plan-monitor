@@ -149,15 +149,19 @@ impl SurfaceBacking {
 /// Fill the active `(w, h)` rows of a strided premultiplied RGBA `Pixmap` with a solid color.
 pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
     let stride = pm.width() as usize * 4;
-    let active_px = w.min(pm.width()) as usize;
+    let active_bytes = (w.min(pm.width()) as usize) * 4;
     let rows = h.min(pm.height()) as usize;
+    if active_bytes == 0 || rows == 0 {
+        return;
+    }
     let px = [rgb.0, rgb.1, rgb.2, 255];
     let data = pm.data_mut();
-    for r in 0..rows {
+    for chunk in data[..active_bytes].as_chunks_mut::<4>().0 {
+        *chunk = px;
+    }
+    for r in 1..rows {
         let start = r * stride;
-        for chunk in data[start..start + active_px * 4].as_chunks_mut::<4>().0 {
-            *chunk = px;
-        }
+        data.copy_within(0..active_bytes, start);
     }
 }
 
