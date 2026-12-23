@@ -25,6 +25,7 @@ pub(super) fn render_metered_chart(
     history: &HistoryViewData,
     pts: &[&MeteredHistoryPoint],
     ht: &HistoryTabState,
+    usd_to_cny_rate: Option<rust_decimal::Decimal>,
     origin_x: f32,
     y: f32,
     content_w: f32,
@@ -50,10 +51,11 @@ pub(super) fn render_metered_chart(
     let step = plot_w / n as f32;
     let bar_w = (step * 0.66).clamp(3.0, 28.0);
     let (fx_one, sym, fx_approx) =
-        crate::main_window::tab_tokens::chart_axis::convert_display_amount(
+        crate::main_window::tab_tokens::chart_axis::convert_display_amount_with_rate(
             rust_decimal::Decimal::ONE,
             &history.currency_symbol,
             ht.currency_usd,
+            usd_to_cny_rate,
         );
     let fx_f64 = fx_one.to_string().parse::<f64>().unwrap_or(1.0);
     let approx_pfx = if fx_approx { "≈" } else { "" };
@@ -140,11 +142,12 @@ pub(super) fn render_metered_chart(
                             } else {
                                 "实时估算"
                             },
-                            crate::main_window::tab_tokens::chart_axis::format_display_cost(
+                            crate::main_window::tab_tokens::chart_axis::format_display_cost_with_rate(
                                 p.cost_dec,
                                 &history.currency_symbol,
                                 ht.currency_usd,
                                 !p.is_official,
+                                usd_to_cny_rate,
                             )
                         ),
                     ]),

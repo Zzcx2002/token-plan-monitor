@@ -398,13 +398,20 @@ pub(super) fn sort_token_rows(
     sort: crate::state_m3::TokenSort,
 ) {
     use crate::state_m3::TokenSort;
-    match sort {
-        TokenSort::Total => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total())),
-        TokenSort::Input => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.input)),
-        TokenSort::Output => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total_output())),
-        TokenSort::CacheRead => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.cache_read)),
-        TokenSort::Recent => rows.sort_by_key(|a| std::cmp::Reverse(a.recent_epoch)),
-    }
+    rows.sort_unstable_by(|a, b| {
+        let primary = match sort {
+            TokenSort::Total => b.dims.total().cmp(&a.dims.total()),
+            TokenSort::Input => b.dims.input.cmp(&a.dims.input),
+            TokenSort::Output => b.dims.total_output().cmp(&a.dims.total_output()),
+            TokenSort::CacheRead => b.dims.cache_read.cmp(&a.dims.cache_read),
+            TokenSort::Recent => b.recent_epoch.cmp(&a.recent_epoch),
+        };
+        primary
+            .then_with(|| a.model_key.cmp(&b.model_key))
+            .then_with(|| a.source_id.cmp(&b.source_id))
+            .then_with(|| a.source_label.cmp(&b.source_label))
+            .then_with(|| a.requests.cmp(&b.requests))
+    });
 }
 
 #[cfg(test)]

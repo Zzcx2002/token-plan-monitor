@@ -10,15 +10,29 @@ use crate::main_window::controls::estimate_text_width_dp;
 pub(crate) const DEFAULT_USD_TO_CNY_STR: &str = "7.25";
 pub(crate) const DEFAULT_MIN_EDGE_GAP_DP: f32 = 12.0;
 
-/// Convert a monetary `Decimal` between USD (`"$"`) and CNY (`"¥"`) using real FX rate.
-/// Returns `(converted_amount, display_symbol, is_fx_approx)`.
-pub(crate) fn convert_display_amount(
+/// Extract a positive USD->CNY conversion rate from `prefs.fx.rates`.
+pub(crate) fn parse_usd_to_cny_rate(
+    rates: &std::collections::BTreeMap<String, String>,
+) -> Option<Decimal> {
+    rates
+        .get("USD")
+        .or_else(|| rates.get("usd"))
+        .and_then(|s| s.trim().parse::<Decimal>().ok())
+        .filter(|&r| r > Decimal::ZERO)
+}
+
+/// Convert a monetary `Decimal` between USD (`"$"`) and CNY (`"¥"`) using `rate_override`
+/// (from `prefs.fx.rates`) or `DEFAULT_USD_TO_CNY_STR` (`"7.25"`).
+pub(crate) fn convert_display_amount_with_rate(
     amount: Decimal,
     from_symbol: &str,
     want_usd: bool,
+    rate_override: Option<Decimal>,
 ) -> (Decimal, &'static str, bool) {
-    let rate =
-        Decimal::from_str_exact(DEFAULT_USD_TO_CNY_STR).unwrap_or_else(|_| Decimal::new(725, 2));
+    let rate = rate_override
+        .filter(|&r| r > Decimal::ZERO)
+        .or_else(|| Decimal::from_str_exact(DEFAULT_USD_TO_CNY_STR).ok())
+        .unwrap_or_else(|| Decimal::new(725, 2));
     let from_is_usd = from_symbol.trim() == "$";
     if want_usd && !from_is_usd {
         (amount / rate, "$", true)
@@ -31,31 +45,43 @@ pub(crate) fn convert_display_amount(
     }
 }
 
-/// Format model cost aligned to the active Token range/source and display currency.
+/// Format model cost aligned to the active Token range/source and display currency,
+/// aggregating all `metered_models` entries sharing `model_key` and applying `prefs.fx.rates`.
 pub(crate) fn format_scoped_model_cost(
     state: &crate::state::ViewState,
     ts: &crate::main_window::tab_tokens::TokensTabState,
     model_key: &str,
     scoped_tokens: u64,
 ) -> String {
-    state
-        .m3
-        .as_ref()
-        .and_then(|d| d.metered_models.iter().find(|mm| mm.model_key == model_key))
-        .filter(|mm| mm.tokens > 0 && scoped_tokens > 0)
-        .map(|mm| {
-            let scaled = if scoped_tokens == mm.tokens && ts.source_id == "all" {
-                mm.cost
-            } else {
-                mm.cost * Decimal::from(scoped_tokens) / Decimal::from(mm.tokens)
-            };
-            let est = ts.range != crate::state_m3::TokenRange::Days90 || ts.source_id != "all";
-            format!(
-                " · {}",
-                format_display_cost(scaled, &state.metered.currency_symbol, ts.currency_usd, est)
-            )
-        })
-        .unwrap_or_default()
+    let Some(d) = state.m3.as_ref() else {
+        return String::new();
+    };
+    let (total_cost, total_tokens) = d
+        .metered_models
+        .iter()
+        .filter(|mm| mm.model_key == model_key)
+        .fold((Decimal::ZERO, 0u64), |(c, t), mm| {
+            (c + mm.cost, t.saturating_add(mm.tokens))
+        });
+    if total_tokens == 0 || scoped_tokens == 0 {
+        return String::new();
+    }
+    let scaled = if scoped_tokens == total_tokens && ts.source_id == "all" {
+        total_cost
+    } else {
+        total_cost * Decimal::from(scoped_tokens) / Decimal::from(total_tokens)
+    };
+    let est = ts.range != crate::state_m3::TokenRange::Days90 || ts.source_id != "all";
+    format!(
+        " · {}",
+        format_display_cost_with_rate(
+            scaled,
+            &state.metered.currency_symbol,
+            ts.currency_usd,
+            est,
+            state.metered.usd_to_cny_rate,
+        )
+    )
 }
 
 /// Build `(x, width, options)` for the active Token source/model dropdown popup clamped to `content_w`.
@@ -103,15 +129,28 @@ pub(crate) fn build_token_dropdown_popup(
     (pop_x, pop_w, opts)
 }
 
-/// Format a monetary amount with real USD/CNY conversion and mandatory `≈` prefix when converted.
+/// Format a monetary amount with optional FX rate override and `≈` prefix when converted.
+pub(crate) fn format_display_cost_with_rate(
+    amount: Decimal,
+    from_symbol: &str,
+    want_usd: bool,
+    estimated: bool,
+    rate_override: Option<Decimal>,
+) -> String {
+    let (converted, sym, approx) =
+        convert_display_amount_with_rate(amount, from_symbol, want_usd, rate_override);
+    crate::surfaces::format_cost(sym, converted, estimated || approx)
+}
+
+/// Format a monetary amount with default USD/CNY conversion and `≈` prefix when converted.
+#[cfg(test)]
 pub(crate) fn format_display_cost(
     amount: Decimal,
     from_symbol: &str,
     want_usd: bool,
     estimated: bool,
 ) -> String {
-    let (converted, sym, approx) = convert_display_amount(amount, from_symbol, want_usd);
-    crate::surfaces::format_cost(sym, converted, estimated || approx)
+    format_display_cost_with_rate(amount, from_symbol, want_usd, estimated, None)
 }
 
 /// Shorten date labels progressively: level 0 (`YYYY-MM-DD`) -> 1 (`MM-DD`) -> 2 (`M/D`).
@@ -412,6 +451,63 @@ mod tests {
 
         assert_eq!(format_display_cost(cny, "¥", false, false), "¥72.50");
         assert_eq!(format_display_cost(usd, "$", true, false), "$10.00");
+    }
+
+    #[test]
+    fn scoped_model_cost_aggregates_multi_account_and_uses_custom_fx_rate() {
+        use crate::state_m3::{M3ViewData, MeteredModelRowView, TokenRange};
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        let mut st = (*crate::state::fixture_view_state(false, false)).clone();
+        let mut rates = BTreeMap::new();
+        rates.insert("USD".to_string(), "8.00".to_string());
+        st.metered.currency_symbol = "¥".to_string();
+        st.metered.usd_to_cny_rate = parse_usd_to_cny_rate(&rates);
+        assert_eq!(st.metered.usd_to_cny_rate, Some(Decimal::new(800, 2)));
+
+        let m3 = M3ViewData {
+            metered_models: vec![
+                MeteredModelRowView {
+                    model_key: "deepseek-v4".to_string(),
+                    display_name: "DeepSeek V4".to_string(),
+                    brand_id: "deepseek".to_string(),
+                    cost: Decimal::new(400, 2), // ¥4.00 for 100k tok
+                    tokens: 100_000,
+                    share_pct: 25.0,
+                },
+                MeteredModelRowView {
+                    model_key: "deepseek-v4".to_string(),
+                    display_name: "DeepSeek V4".to_string(),
+                    brand_id: "deepseek".to_string(),
+                    cost: Decimal::new(2000, 2), // ¥20.00 for 300k tok
+                    tokens: 300_000,
+                    share_pct: 75.0,
+                },
+            ],
+            ..Default::default()
+        };
+        st.m3 = Some(Arc::new(m3));
+        let mut ts = crate::main_window::tab_tokens::TokensTabState {
+            range: TokenRange::Days90,
+            ..Default::default()
+        };
+        // Full aggregate: ¥24.00 across 400k tokens (not ¥4.00 * 4 = ¥16.00 from `.find()`).
+        assert_eq!(
+            format_scoped_model_cost(&st, &ts, "deepseek-v4", 400_000),
+            " · ¥24.00"
+        );
+        // Custom FX rate 8.00: ¥24.00 -> ≈$3.00 (not 24/7.25 = ≈$3.31).
+        ts.currency_usd = true;
+        assert_eq!(
+            format_scoped_model_cost(&st, &ts, "deepseek-v4", 400_000),
+            " · ≈$3.00"
+        );
+        // Scoped half-tokens: ¥12.00 -> ≈$1.50.
+        assert_eq!(
+            format_scoped_model_cost(&st, &ts, "deepseek-v4", 200_000),
+            " · ≈$1.50"
+        );
     }
 
     #[test]

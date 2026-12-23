@@ -414,7 +414,7 @@ pub(crate) fn build_sparkline_buckets(
                 .get(day_key)
                 .map(|mm| mm.iter().map(|(k, &v)| (k.clone(), v)).collect())
                 .unwrap_or_default();
-            by_model.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            by_model.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             crate::state_m3::SparklineBucket {
                 label: format!("{m:02}-{d:02}"),
                 dims: *dims,

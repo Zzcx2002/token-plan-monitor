@@ -24,7 +24,7 @@ use serde_json::Value;
 use tpm_core::atomic_io::atomic_write_bytes;
 use tpm_core::http::HttpTransport;
 use tpm_core::presentation::brand::{brand_display_name, canonical_brand_icon_id};
-use tpm_core::providers::antigravity::{AntigravityClient, LocalServerEndpoint, ServerDiscovery};
+use tpm_core::providers::antigravity::AntigravityClient;
 use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
 use tpm_core::providers::mimo::XiaomiMiMoClient;
@@ -126,6 +126,7 @@ where
     }
 }
 
+#[inline(never)]
 fn query_provider<T: HttpTransport>(
     provider: &str,
     region: &str,
@@ -145,34 +146,25 @@ fn query_provider<T: HttpTransport>(
     }
 }
 
-struct SpiAntigravityDiscovery;
-
-impl ServerDiscovery for SpiAntigravityDiscovery {
-    fn discover(&self) -> Vec<LocalServerEndpoint> {
-        let mut spi = SpiProcessSampler::new();
-        let targets: HashSet<String> = ANTIGRAVITY_EXES.iter().map(|s| (*s).to_string()).collect();
-        let Ok(rows) = spi.poll(&targets, Some(std::process::id())) else {
-            return Vec::new();
-        };
-        SliceAntigravityDiscovery(&rows).discover()
-    }
-}
-
 /// Poll local Antigravity language server via Connect loopback RPC (never reads `auth.json`).
+#[inline(never)]
 fn query_antigravity_local<T: HttpTransport>(
     transport: T,
     spi_rows: Option<&[SpiProcessRow]>,
     now: DateTime<Utc>,
 ) -> Option<UsageSnapshot> {
-    if let Some(rows) = spi_rows {
-        AntigravityClient::new(transport, SliceAntigravityDiscovery(rows))
-            .query(now)
-            .ok()
+    let owned_rows;
+    let rows = if let Some(r) = spi_rows {
+        r
     } else {
-        AntigravityClient::new(transport, SpiAntigravityDiscovery)
-            .query(now)
-            .ok()
-    }
+        let mut spi = SpiProcessSampler::new();
+        let targets: HashSet<String> = ANTIGRAVITY_EXES.iter().map(|s| (*s).to_string()).collect();
+        owned_rows = spi.poll(&targets, Some(std::process::id())).ok()?;
+        &owned_rows
+    };
+    AntigravityClient::new(transport, SliceAntigravityDiscovery(rows))
+        .query(now)
+        .ok()
 }
 
 struct CodexSessionOnlyRpc;
@@ -187,6 +179,7 @@ impl CodexRpcSource for CodexSessionOnlyRpc {
 }
 
 /// Poll local Codex rate limits from session JSONL fallback (NEVER reads `~/.codex/auth.json`).
+#[inline(never)]
 fn query_codex_local(now: DateTime<Utc>) -> Option<UsageSnapshot> {
     let sessions_root = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
@@ -291,6 +284,7 @@ pub(crate) fn persist_snapshot_and_history(
     write_history_row_if_needed(&hist_path, &acc.account_id, snap);
 }
 
+#[inline(never)]
 fn resolve_cached_snapshot_json(
     data_dir: &Path,
     acc: &PlanAccountConfig,
@@ -347,6 +341,7 @@ fn extract_snapshot_windows(raw: &Value) -> Option<&Vec<Value>> {
     raw.get("windows").and_then(Value::as_array)
 }
 
+#[inline(never)]
 pub(crate) fn load_cached_snapshot(
     data_dir: &Path,
     acc: &PlanAccountConfig,
@@ -393,6 +388,7 @@ pub(crate) fn load_cached_snapshot(
     })
 }
 
+#[inline(never)]
 fn snapshot_to_view(
     account_id: &str,
     name: &str,

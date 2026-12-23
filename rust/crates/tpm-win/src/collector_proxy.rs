@@ -7,7 +7,6 @@
 //! touching real Windows Credential Manager entries.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ use tpm_core::ledger::dual_write::upsert_events_dual_write;
 use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::pricing::PriceRule;
 use tpm_core::metered::proxy::server::{MeteredLocalProxy, ProxyOptions};
-use tpm_core::schema::metered::{MeteredPreferences, MeteredPricingFile};
+use tpm_core::schema::metered::{MeteredPreferences, ModelPriceRule};
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 pub(crate) struct LazyProxyHandle {
@@ -55,18 +54,59 @@ pub(crate) fn reconcile_lazy_proxy(
     );
 }
 
+fn parse_price_rule_value(v: &serde_json::Value) -> Option<PriceRule> {
+    let o = v.as_object()?;
+    let req_str = |k: &str| {
+        o.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let opt_str = |k: &str| -> Option<Option<String>> {
+        match o.get(k) {
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(serde_json::Value::String(s)) => Some(Some(s.clone())),
+            Some(_) => None,
+        }
+    };
+    let schema = ModelPriceRule {
+        rule_id: req_str("rule_id")?,
+        provider: req_str("provider")?,
+        model_prefix: req_str("model_prefix")?,
+        currency: req_str("currency")?,
+        input_per_m: req_str("input_per_m")?,
+        output_per_m: req_str("output_per_m")?,
+        cache_read_per_m: opt_str("cache_read_per_m")?,
+        cache_write_per_m: opt_str("cache_write_per_m")?,
+        reasoning_per_m: opt_str("reasoning_per_m")?,
+        off_peak_multiplier: opt_str("off_peak_multiplier")?,
+        off_peak_fn: opt_str("off_peak_fn")?,
+        catalog_date: req_str("catalog_date")?,
+        extra: Default::default(),
+    };
+    PriceRule::from_schema(&schema).ok()
+}
+
+fn parse_pricing_overrides_value(val: &serde_json::Value) -> Option<Vec<PriceRule>> {
+    let obj = val.as_object()?;
+    let ver = obj.get("schema_version")?.as_u64()?;
+    let _ = u32::try_from(ver).ok()?;
+    let Some(rules_val) = obj.get("rules") else {
+        return Some(Vec::new());
+    };
+    let rules = rules_val.as_array()?;
+    rules.iter().map(parse_price_rule_value).collect()
+}
+
+#[inline(never)]
+pub(crate) fn load_pricing_overrides_from_path(path: &Path) -> Vec<PriceRule> {
+    let Ok(Some(val)) = tpm_core::schema::read_json_value(path) else {
+        return Vec::new();
+    };
+    parse_pricing_overrides_value(&val).unwrap_or_default()
+}
+
 pub(crate) fn load_pricing_overrides(data_dir: &Path) -> Vec<PriceRule> {
-    let path = data_dir.join("metered_pricing.json");
-    let Ok(bytes) = fs::read(&path) else {
-        return Vec::new();
-    };
-    let Ok(file) = serde_json::from_slice::<MeteredPricingFile>(&bytes) else {
-        return Vec::new();
-    };
-    file.rules
-        .iter()
-        .filter_map(|r| PriceRule::from_schema(r).ok())
-        .collect()
+    load_pricing_overrides_from_path(&data_dir.join("metered_pricing.json"))
 }
 
 pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
@@ -213,6 +253,7 @@ fn compute_proxy_config_sig(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tpm_core::schema::metered::MeteredAccountConfig;
 
     fn sample_prefs(port: u16, base_url: &str) -> MeteredPreferences {
@@ -300,5 +341,51 @@ mod tests {
             s1, s2,
             "allow_unauthenticated_passthrough change must invalidate config sig"
         );
+    }
+
+    #[test]
+    fn pricing_overrides_strict_validation_matches_schema() {
+        let good_rule = serde_json::json!({
+            "rule_id": "r1",
+            "provider": "deepseek",
+            "model_prefix": "deepseek-chat",
+            "currency": "CNY",
+            "input_per_m": "2.0",
+            "output_per_m": "8.0",
+            "cache_read_per_m": null,
+            "catalog_date": "2026-12-01"
+        });
+        let valid = serde_json::json!({ "schema_version": 1, "rules": [good_rule.clone()] });
+        assert_eq!(
+            parse_pricing_overrides_value(&valid).map(|v| v.len()),
+            Some(1)
+        );
+
+        for bad_ver in [
+            serde_json::json!({ "rules": [] }),
+            serde_json::json!({ "schema_version": -1, "rules": [] }),
+            serde_json::json!({ "schema_version": 1.5, "rules": [] }),
+            serde_json::json!({ "schema_version": "1", "rules": [] }),
+            serde_json::json!({ "schema_version": u64::from(u32::MAX) + 1, "rules": [] }),
+        ] {
+            assert!(parse_pricing_overrides_value(&bad_ver).is_none());
+        }
+
+        let mut bad_opt = good_rule.clone();
+        bad_opt["off_peak_multiplier"] = serde_json::json!(0.5);
+        assert!(parse_pricing_overrides_value(
+            &serde_json::json!({ "schema_version": 1, "rules": [bad_opt.clone()] })
+        )
+        .is_none());
+
+        let mut bad_fn = good_rule.clone();
+        bad_fn["off_peak_fn"] = serde_json::json!(["deepseek_utc"]);
+        assert!(parse_pricing_overrides_value(
+            &serde_json::json!({ "schema_version": 1, "rules": [bad_fn] })
+        )
+        .is_none());
+
+        let mixed = serde_json::json!({ "schema_version": 1, "rules": [good_rule, bad_opt] });
+        assert!(parse_pricing_overrides_value(&mixed).is_none());
     }
 }

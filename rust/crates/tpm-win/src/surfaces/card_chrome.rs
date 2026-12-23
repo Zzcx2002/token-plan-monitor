@@ -264,13 +264,16 @@ pub(super) fn draw_brand_or_fallback(
     size_px: f32,
     fallback_col: tiny_skia::Color,
 ) {
-    if !icons.draw_into(view, brand_id, is_dark, x_px, y_px, size_px) {
-        let r = size_px * 0.42;
-        let cx = x_px + size_px * 0.5;
-        let cy = y_px + size_px * 0.5;
-        stroke_rounded_rect(view, cx - r, cy - r, r * 2.0, r * 2.0, r, 1.2, fallback_col);
-        fill_circle(view, cx, cy, (r * 0.34).max(1.2), fallback_col);
+    if let Some(canon) = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id) {
+        if icons.draw_into(view, canon, is_dark, x_px, y_px, size_px) {
+            return;
+        }
     }
+    let r = size_px * 0.42;
+    let cx = x_px + size_px * 0.5;
+    let cy = y_px + size_px * 0.5;
+    stroke_rounded_rect(view, cx - r, cy - r, r * 2.0, r * 2.0, r, 1.2, fallback_col);
+    fill_circle(view, cx, cy, (r * 0.34).max(1.2), fallback_col);
 }
 
 /// Draw desktop card Ring mode using `adaptive_ring_card_layout` (`slot_top`/`slot_height`),
@@ -538,15 +541,17 @@ pub(super) fn draw_agent_chips_footer(
             muted_rgb,
         ));
         if ag.is_orca {
-            let ox = cx + chip_w - 13.0;
-            let _ = icons.draw_into(
-                view,
-                "orca",
-                pal.name != "light",
-                ox * s,
-                (fy_dp + 4.5) * s,
-                9.0 * s,
-            );
+            if let Some(oid) = tpm_core::presentation::brand::canonical_brand_icon_id("orca") {
+                let ox = cx + chip_w - 13.0;
+                let _ = icons.draw_into(
+                    view,
+                    oid,
+                    pal.name != "light",
+                    ox * s,
+                    (fy_dp + 4.5) * s,
+                    9.0 * s,
+                );
+            }
         }
     }
     let overflow = state.agents.len().saturating_sub(chip_count);

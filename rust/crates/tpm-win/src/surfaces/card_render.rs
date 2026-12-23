@@ -131,13 +131,15 @@ pub(super) fn draw_card_body(
                         hex_rgba(pal.hud_slot, 255),
                         hex_rgba(pal.border_subtle, 255),
                     );
-                    renderer.icons.draw_into(
+                    super::card_chrome::draw_brand_or_fallback(
                         view,
+                        renderer.icons,
                         &acc.brand_id,
                         is_dark,
                         (pad_dp + 8.0) * s,
                         (ry_dp + 6.0) * s,
                         16.0 * s,
+                        hex_rgba(pal.muted, 220),
                     );
                     let wq = acc.windows.first();
                     let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
@@ -454,13 +456,15 @@ pub(super) fn draw_card_body(
                             (ry_dp + step_h - 1.0) as f64,
                             CardHitAction::MeteredRow(i),
                         ));
-                        renderer.icons.draw_into(
+                        super::card_chrome::draw_brand_or_fallback(
                             view,
+                            renderer.icons,
                             &ma.brand_id,
                             is_dark,
                             (pad_dp + 6.0) * s,
                             (ry_dp + (step_h - 14.0) * 0.5) * s,
                             14.0 * s,
+                            hex_rgba(pal.muted, 220),
                         );
                         let c_str = format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
                         let detail = format!("{c_str} · {:.1} tok/s", ma.live_tok_s);

@@ -3,7 +3,7 @@
 //! Tab 2 (`Token 统计`) renderer (charts live in `tokens_charts.rs`).
 
 #[path = "chart_axis.rs"]
-pub(super) mod chart_axis;
+pub(crate) mod chart_axis;
 
 use std::time::Instant;
 
@@ -216,7 +216,18 @@ pub fn render_tokens_tab(
         HitAction::ToggleTokenSourceDropdown,
         palette,
     );
-    let model_label = ts.model_filter.as_deref().unwrap_or("全部模型");
+    let model_label = ts
+        .model_filter
+        .as_deref()
+        .map(|k| {
+            let formatted = tpm_core::presentation::brand::format_model_display_name(k);
+            if formatted.is_empty() {
+                k.to_string()
+            } else {
+                formatted
+            }
+        })
+        .unwrap_or_else(|| "全部模型".to_string());
     draw_fluent_select(
         pm,
         texts,
@@ -226,7 +237,7 @@ pub fn render_tokens_tab(
         sel_w,
         26.0,
         scale,
-        model_label,
+        &model_label,
         ts.model_dropdown_open,
         false,
         HitAction::ToggleTokenModelDropdown,

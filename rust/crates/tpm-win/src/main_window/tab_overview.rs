@@ -153,7 +153,9 @@ pub fn render_overview_tab(
 
     // 1. Multi-plan switcher: `<=4` and `seg_w >= 88dp` -> SegmentedBar; otherwise "全部" + FluentSelect.
     let use_plan_select = overview_rings::should_use_plan_select(state.accounts.len(), content_w);
+    let mut plan_dd_y = y + 30.0;
     if show_plans && !state.accounts.is_empty() {
+        plan_dd_y = y + 30.0;
         if !use_plan_select {
             let mut items: Vec<(String, HitAction)> = Vec::with_capacity(state.accounts.len() + 1);
             items.push((
@@ -252,7 +254,7 @@ pub fn render_overview_tab(
     } else {
         let mut order: Vec<usize> = (0..state.accounts.len()).collect();
         if ov.sort_by_headroom {
-            order.sort_by(|&a, &b| {
+            order.sort_unstable_by(|&a, &b| {
                 let min_rem = |i: usize| {
                     state.accounts[i]
                         .windows
@@ -260,7 +262,7 @@ pub fn render_overview_tab(
                         .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
                         .fold(100.0_f64, f64::min)
                 };
-                min_rem(a).total_cmp(&min_rem(b))
+                min_rem(a).total_cmp(&min_rem(b)).then(a.cmp(&b))
             });
         }
         for idx in order {
@@ -482,15 +484,17 @@ pub fn render_overview_tab(
                 )
             })
             .collect();
-        draw_fluent_select_popup(
+        let brand_ids: Vec<&str> = state.accounts.iter().map(|a| a.brand_id.as_str()).collect();
+        crate::main_window::widgets::draw_fluent_select_popup_with_icons(
             pm,
             texts,
             hits,
             origin_x + 82.0,
-            start_y - scroll_y + 30.0,
+            plan_dd_y,
             (content_w - 82.0).max(160.0),
             scale,
             &opts,
+            Some((icons, is_dark, &brand_ids)),
             palette,
         );
     }

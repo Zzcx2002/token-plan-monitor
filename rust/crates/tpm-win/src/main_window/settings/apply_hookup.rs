@@ -188,6 +188,7 @@ pub(crate) fn mimo_reuse_disclosure(
 }
 
 /// Confirm dialogs #1, #2, #4 + real comment-preserving `tpm_core::hookup::*` writers.
+#[inline(never)]
 pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) {
     if !st.validate_hookup_key() {
         return;
@@ -439,6 +440,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
 }
 
 /// Confirm dialogs #3 & #5 + real restore defaults (Claude omitted by matrix).
+#[inline(never)]
 pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) {
     let home = user_home();
     let ts = now_secs();

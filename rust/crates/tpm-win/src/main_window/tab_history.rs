@@ -508,12 +508,33 @@ pub fn render_history_tab(
     } else {
         let pts = filter_metered_points(history, ht.range);
         y += render_metered_chart(
-            pm, texts, hits, history, &pts, ht, origin_x, y, content_w, scale, palette,
+            pm,
+            texts,
+            hits,
+            history,
+            &pts,
+            ht,
+            state.metered.usd_to_cny_rate,
+            origin_x,
+            y,
+            content_w,
+            scale,
+            palette,
         );
     }
 
     y += render_history_table(
-        pm, texts, hits, history, ht, origin_x, y, content_w, scale, palette,
+        pm,
+        texts,
+        hits,
+        history,
+        ht,
+        state.metered.usd_to_cny_rate,
+        origin_x,
+        y,
+        content_w,
+        scale,
+        palette,
     );
 
     if ht.metric_dropdown_open && ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
