@@ -234,9 +234,11 @@ function Invoke-GuiCli {
         $proc.StandardInput.Write($StdinText)
         $proc.StandardInput.Close()
     }
-    $stdout = $proc.StandardOutput.ReadToEnd()
-    $stderr = $proc.StandardError.ReadToEnd()
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
     $proc.WaitForExit()
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $stderr = $errTask.GetAwaiter().GetResult()
     return [pscustomobject]@{
         ExitCode = $proc.ExitCode
         StdOut   = $stdout

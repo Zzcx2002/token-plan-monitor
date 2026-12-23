@@ -61,16 +61,30 @@ pub fn install_panic_hook(data_dir: &Path) {
         };
         let redacted = redact_log_message(raw_msg);
         if let Some(dir) = LOG_DIR.get() {
-            write_rotated_line(
-                dir,
-                "fatal.log",
-                &format!(
-                    "{} [FATAL] panic at {loc}: {redacted}\n",
-                    Utc::now().to_rfc3339()
-                ),
-                MAX_LOG_BYTES,
-                MAX_LOG_BACKUPS,
+            let entry = format!(
+                "{} [FATAL] panic at {loc}: {redacted}\n",
+                Utc::now().to_rfc3339()
             );
+            // Use try_lock so panicking while LOG_LOCK is held on this thread never deadlocks.
+            if let Ok(_guard) = LOG_LOCK.try_lock() {
+                write_rotated_line_unlocked(
+                    dir,
+                    "fatal.log",
+                    &entry,
+                    MAX_LOG_BYTES,
+                    MAX_LOG_BACKUPS,
+                );
+            } else {
+                let _ = fs::create_dir_all(dir);
+                if let Ok(mut f) = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("fatal.log"))
+                {
+                    let _ = f.write_all(entry.as_bytes());
+                    let _ = f.flush();
+                }
+            }
         }
         prev(info);
     }));
@@ -105,6 +119,16 @@ pub fn write_rotated_line(
     max_backups: usize,
 ) {
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write_rotated_line_unlocked(dir, filename, line, max_bytes, max_backups);
+}
+
+fn write_rotated_line_unlocked(
+    dir: &Path,
+    filename: &str,
+    line: &str,
+    max_bytes: u64,
+    max_backups: usize,
+) {
     let _ = fs::create_dir_all(dir);
     let path = dir.join(filename);
     let cur_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -160,6 +184,20 @@ pub fn redact_log_message(raw: &str) -> String {
     ] {
         s = mask_key_value(&s, key);
     }
+    for json_key in [
+        "\"api_key\":",
+        "\"apikey\":",
+        "\"secret\":",
+        "\"access_key\":",
+        "\"access_key_id\":",
+        "\"secret_access_key\":",
+        "\"token\":",
+        "\"csrf_token\":",
+        "\"password\":",
+        "\"authorization\":",
+    ] {
+        s = mask_key_value(&s, json_key);
+    }
     let mut out = String::new();
     for (idx, ch) in s.chars().enumerate() {
         if idx >= MAX_LINE_CHARS {
@@ -202,14 +240,25 @@ fn mask_key_value(input: &str, key_lower: &str) -> String {
             .find(|c: char| !c.is_whitespace())
             .unwrap_or(after.len());
         out.push_str(&after[..trimmed_ws]);
-        out.push_str("[REDACTED]");
         let val_tail = &after[trimmed_ws..];
-        let val_len = val_tail
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, ',' | ';' | '&' | '"' | '\'' | ')' | '}')
-            })
-            .unwrap_or(val_tail.len());
-        cursor = val_start + trimmed_ws + val_len;
+        let (quote_ch, inner) = match val_tail.chars().next() {
+            Some(q @ ('"' | '\'')) => (Some(q), &val_tail[q.len_utf8()..]),
+            _ => (None, val_tail),
+        };
+        if let Some(q) = quote_ch {
+            out.push(q);
+            out.push_str("[REDACTED]");
+            let val_len = inner.find([q, '\r', '\n']).unwrap_or(inner.len());
+            cursor = val_start + trimmed_ws + q.len_utf8() + val_len;
+        } else {
+            out.push_str("[REDACTED]");
+            let val_len = val_tail
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | ';' | '&' | '"' | '\'' | ')' | '}')
+                })
+                .unwrap_or(val_tail.len());
+            cursor = val_start + trimmed_ws + val_len;
+        }
     }
     out.push_str(&input[cursor..]);
     out
@@ -221,13 +270,15 @@ mod tests {
 
     #[test]
     fn redact_masks_tokens_keys_and_bearer_secrets() {
-        let raw =
-            "auth failed Bearer eyJabc.def.ghi sk-1234567890 tp-secretkey api_key=abc123\nnext";
+        let raw = "auth failed Bearer eyJabc.def.ghi sk-1234567890 tp-secretkey api_key=abc123 {\"token\":\"tokjson99\",\"api_key\": \"akjson88\",\"authorization\":\"rawauth77\"}\nnext";
         let clean = redact_log_message(raw);
         assert!(!clean.contains("eyJabc"));
         assert!(!clean.contains("1234567890"));
         assert!(!clean.contains("secretkey"));
         assert!(!clean.contains("abc123"));
+        assert!(!clean.contains("tokjson99"));
+        assert!(!clean.contains("akjson88"));
+        assert!(!clean.contains("rawauth77"));
         assert!(!clean.contains('\n'));
         assert!(clean.contains("[REDACTED]"));
     }

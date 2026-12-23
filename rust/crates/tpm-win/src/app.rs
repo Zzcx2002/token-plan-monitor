@@ -311,7 +311,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     _ => {}
                 },
                 WindowEvent::KeyDown { vk } if hwnd_key == main_win.hwnd_key() => {
-                    let _ = main_win.on_key_down(vk);
+                    if main_win.on_key_down(vk) {
+                        let _ = main_win.render(&state, &renderer);
+                    }
                 }
                 WindowEvent::EditChanged { id } if hwnd_key == main_win.hwnd_key() => {
                     main_win.on_edit_changed(id);
@@ -525,6 +527,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         &renderer,
                         true,
                     );
+                }
+                WindowEvent::CaptureChanged => {
+                    drag = None;
                 }
                 WindowEvent::Close if hwnd_key == main_win.hwnd_key() => {
                     main_win.hide();

@@ -561,13 +561,19 @@ impl MainWindowSurface {
             let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_items, scale);
         } else {
             for item in &self.texts {
+                let bold = matches!(
+                    item.role,
+                    crate::win32_sys::dwrite::TextRole::BodyBold
+                        | crate::win32_sys::dwrite::TextRole::NumericBold
+                        | crate::win32_sys::dwrite::TextRole::SubheadLatin
+                );
                 dib.draw_gdi_fallback_text(
                     &item.text,
                     (item.x * scale).round() as i32,
                     (item.y * scale).round() as i32,
                     (item.font_dp * scale).round() as i32,
                     item.rgb,
-                    false,
+                    bold,
                 );
             }
         }

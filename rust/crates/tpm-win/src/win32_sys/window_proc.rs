@@ -42,6 +42,7 @@ pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 
@@ -349,6 +350,10 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 push_window_event(hwnd as usize, WindowEvent::EditChanged { id });
                 return 0;
             }
+        }
+        WM_CAPTURECHANGED => {
+            push_window_event(hwnd as usize, WindowEvent::CaptureChanged);
+            return 0;
         }
         WM_CLOSE => {
             push_window_event(hwnd as usize, WindowEvent::Close);

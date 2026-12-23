@@ -289,3 +289,41 @@ fn mimo_reuse_key_guards_official_https_and_claude_hook_parses_entries() -> Resu
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn resolve_mimo_plan_account_id_prefers_selected_then_first_enabled_then_legacy() {
+    use crate::main_window::settings::apply_hookup::resolve_mimo_plan_account_id;
+    use tpm_core::schema::config::PlanAccountConfig;
+
+    let mut st = SettingsState::default();
+    assert_eq!(resolve_mimo_plan_account_id(&st), None);
+
+    let mk_acc = |id: &str, prov: &str, enabled: bool| PlanAccountConfig {
+        account_id: id.to_string(),
+        provider: prov.to_string(),
+        region: "cn".to_string(),
+        label: id.to_string(),
+        enabled,
+        plan_scope: "all".to_string(),
+        extra: BTreeMap::new(),
+    };
+    st.plan_accounts = vec![
+        mk_acc("default_volcengine", "volcengine", true),
+        mk_acc("xiaomi_mimo_abcd1234", "xiaomi_mimo", true),
+        mk_acc("xiaomi_mimo_efgh5678", "xiaomi_mimo", true),
+    ];
+    st.selected_plan_idx = 0;
+    assert_eq!(
+        resolve_mimo_plan_account_id(&st).as_deref(),
+        Some("xiaomi_mimo_abcd1234")
+    );
+    st.selected_plan_idx = 2;
+    assert_eq!(
+        resolve_mimo_plan_account_id(&st).as_deref(),
+        Some("xiaomi_mimo_efgh5678")
+    );
+    st.selected_plan_idx = 0;
+    st.plan_accounts[1].enabled = false;
+    st.plan_accounts[2].enabled = false;
+    assert_eq!(resolve_mimo_plan_account_id(&st), None);
+}

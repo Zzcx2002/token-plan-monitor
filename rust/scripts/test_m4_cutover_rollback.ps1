@@ -176,9 +176,12 @@ public static class StubProgram {
         $scPsi.RedirectStandardOutput = $true
         $scPsi.RedirectStandardError = $true
         $scP = [Diagnostics.Process]::Start($scPsi)
-        $scOut = $scP.StandardOutput.ReadToEnd()
+        $scOutTask = $scP.StandardOutput.ReadToEndAsync()
+        $scErrTask = $scP.StandardError.ReadToEndAsync()
         $scP.WaitForExit()
-        if ($scP.ExitCode -ne 0) { throw "Post-cutover --self-check failed: $scOut" }
+        $scOut = $scOutTask.GetAwaiter().GetResult()
+        $scErr = $scErrTask.GetAwaiter().GetResult()
+        if ($scP.ExitCode -ne 0) { throw "Post-cutover --self-check failed (exit=$($scP.ExitCode)): $scOut $scErr" }
         $scJson = $scOut.Trim() | ConvertFrom-Json
         if (-not $scJson.ok -or -not $scJson.dual_write_compat) {
             throw "Post-cutover --self-check JSON invalid: $scOut"
@@ -190,17 +193,27 @@ public static class StubProgram {
         $hkPsi.RedirectStandardInput = $true
         $hkPsi.RedirectStandardOutput = $true
         $hkPsi.RedirectStandardError = $true
-        $w = [Diagnostics.Process]::Start($hkPsi); $w.StandardInput.Write("{}"); $w.StandardInput.Close(); $null = $w.StandardOutput.ReadToEnd(); $w.WaitForExit()
+        $w = [Diagnostics.Process]::Start($hkPsi)
+        $w.StandardInput.Write("{}")
+        $w.StandardInput.Close()
+        $wOutTask = $w.StandardOutput.ReadToEndAsync()
+        $wErrTask = $w.StandardError.ReadToEndAsync()
+        $w.WaitForExit()
+        $null = $wOutTask.GetAwaiter().GetResult()
+        $null = $wErrTask.GetAwaiter().GetResult()
         $hookSw = [Diagnostics.Stopwatch]::StartNew()
         $hp = [Diagnostics.Process]::Start($hkPsi)
         $hp.StandardInput.Write("{}")
         $hp.StandardInput.Close()
-        $hookOut = $hp.StandardOutput.ReadToEnd()
+        $hOutTask = $hp.StandardOutput.ReadToEndAsync()
+        $hErrTask = $hp.StandardError.ReadToEndAsync()
         $hp.WaitForExit()
+        $hookOut = $hOutTask.GetAwaiter().GetResult()
+        $hookErr = $hErrTask.GetAwaiter().GetResult()
         $hookSw.Stop()
         $hookMs = [math]::Round($hookSw.Elapsed.TotalMilliseconds, 2)
         if ($hp.ExitCode -ne 0 -or $hookOut.Trim() -ne "{}" -or $hookMs -ge 15.0) {
-            throw "Post-cutover agent-hook check failed (exit=$($hp.ExitCode), ms=$hookMs, out='$hookOut')"
+            throw "Post-cutover agent-hook check failed (exit=$($hp.ExitCode), ms=$hookMs, out='$hookOut', err='$hookErr')"
         }
     }
     finally {

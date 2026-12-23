@@ -127,21 +127,8 @@ where
     } else {
         cfg.settings.accounts.push(entry);
     }
-    if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
-        st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
-        return false;
-    }
-    if let Some(pos) = cfg
-        .settings
-        .accounts
-        .iter()
-        .position(|a| a.account_id == acc_id)
-    {
-        st.selected_plan_idx = pos;
-    }
-    st.plan_accounts = cfg.settings.accounts;
 
-    // Secrets strictly go to WinVaultKeyring (zero plaintext fallback).
+    // Secrets strictly go to WinVaultKeyring BEFORE committing config.json (zero orphan account).
     if !st.acc_key.trim().is_empty() && !matches!(st.acc_provider.as_str(), "antigravity" | "codex")
     {
         let (ak, sk) = if matches!(st.acc_provider.as_str(), "volcengine" | "bailian") {
@@ -156,6 +143,19 @@ where
             return false;
         }
     }
+    if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
+        st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
+        return false;
+    }
+    if let Some(pos) = cfg
+        .settings
+        .accounts
+        .iter()
+        .position(|a| a.account_id == acc_id)
+    {
+        st.selected_plan_idx = pos;
+    }
+    st.plan_accounts = cfg.settings.accounts;
     st.status_feedback = Some(("账号配置与凭据已安全保存。".to_string(), false));
     true
 }
@@ -519,9 +519,14 @@ mod tests {
             .status_feedback
             .as_ref()
             .is_some_and(|(m, err)| *err && m.contains("vault locked")));
-        let cfg_text =
-            std::fs::read_to_string(dir.join("config.json")).map_err(|e| e.to_string())?;
-        assert!(!cfg_text.contains("tp-secret-should-not-hit-disk"));
+        assert!(
+            st.plan_accounts.is_empty(),
+            "vault failure must not commit account to in-memory state"
+        );
+        assert!(
+            !dir.join("config.json").exists(),
+            "vault failure must not commit orphan account to config.json"
+        );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

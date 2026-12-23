@@ -77,16 +77,30 @@ fn resolve_codex_wire_api(provider: &str, base_url: &str) -> String {
         .unwrap_or_else(|_| "responses".to_string())
 }
 
+/// Resolve the target `xiaomi_mimo` plan account ID (selected -> first enabled -> legacy `None`).
+pub fn resolve_mimo_plan_account_id(st: &SettingsState) -> Option<String> {
+    if let Some(sel) = st.plan_accounts.get(st.selected_plan_idx) {
+        if sel.provider == "xiaomi_mimo" {
+            return Some(sel.account_id.clone());
+        }
+    }
+    st.plan_accounts
+        .iter()
+        .find(|a| a.provider == "xiaomi_mimo" && a.enabled)
+        .map(|a| a.account_id.clone())
+}
+
 /// Confirm dialogs #1, #2, #4 + real comment-preserving `tpm_core::hookup::*` writers.
 pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) {
     if !st.validate_hookup_key() {
         return;
     }
+    let mimo_account_id = resolve_mimo_plan_account_id(st);
     let effective_key = match resolve_hookup_api_key_with(st, || {
         let vault =
             tpm_core::vault::CredentialVault::new(tpm_core::vault::WinVaultKeyring::production());
         vault
-            .load_plan_credentials("xiaomi_mimo", None)
+            .load_plan_credentials("xiaomi_mimo", mimo_account_id.as_deref())
             .map(|opt| opt.map(|c| c.secret_access_key))
             .map_err(|e| e.to_string())
     }) {

@@ -190,6 +190,8 @@ fn compute_proxy_config_sig(
         acct.enabled.hash(&mut hasher);
         acct.base_url.hash(&mut hasher);
         acct.currency.hash(&mut hasher);
+        acct.proxy_inject_key.hash(&mut hasher);
+        acct.allow_unauthenticated_passthrough.hash(&mut hasher);
         secrets.get(&acct.account_id).hash(&mut hasher);
     }
     for rule in pricing_overrides {
@@ -277,5 +279,21 @@ mod tests {
             h.shutdown();
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proxy_config_sig_tracks_security_flags() {
+        let mut p = sample_prefs(18765, "https://api.deepseek.com");
+        let secrets = HashMap::new();
+        let s0 = compute_proxy_config_sig(18765, true, None, &p, &secrets, &[]);
+        p.accounts[0].proxy_inject_key = false;
+        let s1 = compute_proxy_config_sig(18765, true, None, &p, &secrets, &[]);
+        assert_ne!(s0, s1, "proxy_inject_key change must invalidate config sig");
+        p.accounts[0].allow_unauthenticated_passthrough = true;
+        let s2 = compute_proxy_config_sig(18765, true, None, &p, &secrets, &[]);
+        assert_ne!(
+            s1, s2,
+            "allow_unauthenticated_passthrough change must invalidate config sig"
+        );
     }
 }
