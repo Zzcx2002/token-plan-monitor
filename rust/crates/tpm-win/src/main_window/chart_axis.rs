@@ -45,15 +45,6 @@ pub(crate) fn convert_display_amount_with_rate(
     }
 }
 
-/// Convert a monetary `Decimal` between USD (`"$"`) and CNY (`"¥"`) using default FX rate.
-pub(crate) fn convert_display_amount(
-    amount: Decimal,
-    from_symbol: &str,
-    want_usd: bool,
-) -> (Decimal, &'static str, bool) {
-    convert_display_amount_with_rate(amount, from_symbol, want_usd, None)
-}
-
 /// Format model cost aligned to the active Token range/source and display currency,
 /// aggregating all `metered_models` entries sharing `model_key` and applying `prefs.fx.rates`.
 pub(crate) fn format_scoped_model_cost(
@@ -152,6 +143,7 @@ pub(crate) fn format_display_cost_with_rate(
 }
 
 /// Format a monetary amount with default USD/CNY conversion and `≈` prefix when converted.
+#[cfg(test)]
 pub(crate) fn format_display_cost(
     amount: Decimal,
     from_symbol: &str,

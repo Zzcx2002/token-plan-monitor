@@ -398,19 +398,19 @@ pub(super) fn sort_token_rows(
     sort: crate::state_m3::TokenSort,
 ) {
     use crate::state_m3::TokenSort;
-    let key = |a: &crate::state_m3::TokenModelRow| -> i64 {
-        match sort {
-            TokenSort::Total => a.dims.total() as i64,
-            TokenSort::Input => a.dims.input as i64,
-            TokenSort::Output => a.dims.total_output() as i64,
-            TokenSort::CacheRead => a.dims.cache_read as i64,
-            TokenSort::Recent => a.recent_epoch,
-        }
-    };
     rows.sort_unstable_by(|a, b| {
-        key(b)
-            .cmp(&key(a))
+        let primary = match sort {
+            TokenSort::Total => b.dims.total().cmp(&a.dims.total()),
+            TokenSort::Input => b.dims.input.cmp(&a.dims.input),
+            TokenSort::Output => b.dims.total_output().cmp(&a.dims.total_output()),
+            TokenSort::CacheRead => b.dims.cache_read.cmp(&a.dims.cache_read),
+            TokenSort::Recent => b.recent_epoch.cmp(&a.recent_epoch),
+        };
+        primary
             .then_with(|| a.model_key.cmp(&b.model_key))
+            .then_with(|| a.source_id.cmp(&b.source_id))
+            .then_with(|| a.source_label.cmp(&b.source_label))
+            .then_with(|| a.requests.cmp(&b.requests))
     });
 }
 

@@ -128,7 +128,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             },
             MeteredAccountView {
                 name: "OpenAI Compatible".to_string(),
-                brand_id: "openai".to_string(),
+                brand_id: "openai_compatible".to_string(),
                 today_cost: dec(505, 2),
                 today_tokens: 184_600,
                 live_tok_s: 26.3,

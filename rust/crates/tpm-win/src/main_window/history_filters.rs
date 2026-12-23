@@ -222,6 +222,65 @@ pub(super) fn scope_history<'a>(
     }
 }
 
+pub(super) fn sort_plan_rows(
+    list: &mut [(usize, &crate::state_m3::HistorySample)],
+    col: usize,
+    asc: bool,
+) {
+    use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
+    list.sort_unstable_by(|a, b| {
+        let ord = match col {
+            1 => a.1.remaining_pct.total_cmp(&b.1.remaining_pct),
+            2 => a.1.used_pct.total_cmp(&b.1.used_pct),
+            3 => {
+                a.1.absolute_label
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.1.absolute_label.as_deref().unwrap_or(""))
+            }
+            _ => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| {
+            parse_timestamp_sort_key(&a.1.timestamp_label)
+                .cmp(&parse_timestamp_sort_key(&b.1.timestamp_label))
+        })
+        .then(a.0.cmp(&b.0));
+        if asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
+pub(super) fn sort_metered_rows(
+    list: &mut [&crate::state_m3::MeteredHistoryPoint],
+    col: usize,
+    asc: bool,
+) {
+    use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
+    list.sort_unstable_by(|a, b| {
+        let ord = match col {
+            1 => a.is_official.cmp(&b.is_official),
+            2 => a.cost_dec.cmp(&b.cost_dec),
+            3 => a.dims.total().cmp(&b.dims.total()),
+            4 => a.cache_rate_pct.total_cmp(&b.cache_rate_pct),
+            _ => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| parse_timestamp_sort_key(&a.bucket).cmp(&parse_timestamp_sort_key(&b.bucket)))
+        .then_with(|| a.bucket.cmp(&b.bucket))
+        .then_with(|| a.is_official.cmp(&b.is_official))
+        .then_with(|| a.cost_dec.cmp(&b.cost_dec))
+        .then_with(|| a.dims.total().cmp(&b.dims.total()))
+        .then_with(|| a.cache_rate_pct.total_cmp(&b.cache_rate_pct));
+        if asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -257,6 +257,7 @@ pub(super) fn render_history_table(
     hits: &mut Vec<HitRegion>,
     history: &HistoryViewData,
     ht: &mut HistoryTabState,
+    usd_to_cny_rate: Option<rust_decimal::Decimal>,
     origin_x: f32,
     mut y: f32,
     content_w: f32,
@@ -345,11 +346,12 @@ pub(super) fn render_history_table(
                     vec![
                         p.bucket.clone(),
                         if p.is_official { "官方" } else { "估算" }.to_string(),
-                        crate::main_window::tab_tokens::chart_axis::format_display_cost(
+                        crate::main_window::tab_tokens::chart_axis::format_display_cost_with_rate(
                             p.cost_dec,
                             &history.currency_symbol,
                             ht.currency_usd,
                             !p.is_official,
+                            usd_to_cny_rate,
                         ),
                         format_tokens_compact(p.dims.total()),
                         format!("{:.1}%", p.cache_rate_pct),
@@ -498,51 +500,7 @@ pub(super) fn render_history_table(
     y + th + 20.0 - start_y
 }
 
-fn sort_plan_rows(list: &mut [(usize, &crate::state_m3::HistorySample)], col: usize, asc: bool) {
-    use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
-    list.sort_unstable_by(|a, b| {
-        let ord = match col {
-            1 => a.1.remaining_pct.total_cmp(&b.1.remaining_pct),
-            2 => a.1.used_pct.total_cmp(&b.1.used_pct),
-            3 => {
-                a.1.absolute_label
-                    .as_deref()
-                    .unwrap_or("")
-                    .cmp(b.1.absolute_label.as_deref().unwrap_or(""))
-            }
-            _ => parse_timestamp_sort_key(&a.1.timestamp_label)
-                .cmp(&parse_timestamp_sort_key(&b.1.timestamp_label))
-                .then(a.0.cmp(&b.0)),
-        };
-        if asc {
-            ord
-        } else {
-            ord.reverse()
-        }
-    });
-}
-
-pub(super) fn sort_metered_rows(
-    list: &mut [&crate::state_m3::MeteredHistoryPoint],
-    col: usize,
-    asc: bool,
-) {
-    use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
-    list.sort_unstable_by(|a, b| {
-        let ord = match col {
-            1 => a.is_official.cmp(&b.is_official),
-            2 => a.cost_dec.cmp(&b.cost_dec),
-            3 => a.dims.total().cmp(&b.dims.total()),
-            4 => a.cache_rate_pct.total_cmp(&b.cache_rate_pct),
-            _ => parse_timestamp_sort_key(&a.bucket).cmp(&parse_timestamp_sort_key(&b.bucket)),
-        };
-        if asc {
-            ord
-        } else {
-            ord.reverse()
-        }
-    });
-}
+pub(super) use crate::main_window::history_filters::{sort_metered_rows, sort_plan_rows};
 
 fn sample_matches_window_kind(s: &crate::state_m3::HistorySample, window_kind: u8) -> bool {
     let ts = s.timestamp_label.to_ascii_lowercase();

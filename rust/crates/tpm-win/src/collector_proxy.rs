@@ -56,27 +56,45 @@ pub(crate) fn reconcile_lazy_proxy(
 
 fn parse_price_rule_value(v: &serde_json::Value) -> Option<PriceRule> {
     let o = v.as_object()?;
-    let str_field = |k: &str| {
+    let req_str = |k: &str| {
         o.get(k)
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
     };
+    let opt_str = |k: &str| -> Option<Option<String>> {
+        match o.get(k) {
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(serde_json::Value::String(s)) => Some(Some(s.clone())),
+            Some(_) => None,
+        }
+    };
     let schema = ModelPriceRule {
-        rule_id: str_field("rule_id")?,
-        provider: str_field("provider")?,
-        model_prefix: str_field("model_prefix")?,
-        currency: str_field("currency")?,
-        input_per_m: str_field("input_per_m")?,
-        output_per_m: str_field("output_per_m")?,
-        cache_read_per_m: str_field("cache_read_per_m"),
-        cache_write_per_m: str_field("cache_write_per_m"),
-        reasoning_per_m: str_field("reasoning_per_m"),
-        off_peak_multiplier: str_field("off_peak_multiplier"),
-        off_peak_fn: str_field("off_peak_fn"),
-        catalog_date: str_field("catalog_date")?,
+        rule_id: req_str("rule_id")?,
+        provider: req_str("provider")?,
+        model_prefix: req_str("model_prefix")?,
+        currency: req_str("currency")?,
+        input_per_m: req_str("input_per_m")?,
+        output_per_m: req_str("output_per_m")?,
+        cache_read_per_m: opt_str("cache_read_per_m")?,
+        cache_write_per_m: opt_str("cache_write_per_m")?,
+        reasoning_per_m: opt_str("reasoning_per_m")?,
+        off_peak_multiplier: opt_str("off_peak_multiplier")?,
+        off_peak_fn: opt_str("off_peak_fn")?,
+        catalog_date: req_str("catalog_date")?,
         extra: Default::default(),
     };
     PriceRule::from_schema(&schema).ok()
+}
+
+fn parse_pricing_overrides_value(val: &serde_json::Value) -> Option<Vec<PriceRule>> {
+    let obj = val.as_object()?;
+    let ver = obj.get("schema_version")?.as_u64()?;
+    let _ = u32::try_from(ver).ok()?;
+    let Some(rules_val) = obj.get("rules") else {
+        return Some(Vec::new());
+    };
+    let rules = rules_val.as_array()?;
+    rules.iter().map(parse_price_rule_value).collect()
 }
 
 #[inline(never)]
@@ -84,10 +102,7 @@ pub(crate) fn load_pricing_overrides_from_path(path: &Path) -> Vec<PriceRule> {
     let Ok(Some(val)) = tpm_core::schema::read_json_value(path) else {
         return Vec::new();
     };
-    let Some(rules) = val.get("rules").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
-    rules.iter().filter_map(parse_price_rule_value).collect()
+    parse_pricing_overrides_value(&val).unwrap_or_default()
 }
 
 pub(crate) fn load_pricing_overrides(data_dir: &Path) -> Vec<PriceRule> {
@@ -326,5 +341,51 @@ mod tests {
             s1, s2,
             "allow_unauthenticated_passthrough change must invalidate config sig"
         );
+    }
+
+    #[test]
+    fn pricing_overrides_strict_validation_matches_schema() {
+        let good_rule = serde_json::json!({
+            "rule_id": "r1",
+            "provider": "deepseek",
+            "model_prefix": "deepseek-chat",
+            "currency": "CNY",
+            "input_per_m": "2.0",
+            "output_per_m": "8.0",
+            "cache_read_per_m": null,
+            "catalog_date": "2026-12-01"
+        });
+        let valid = serde_json::json!({ "schema_version": 1, "rules": [good_rule.clone()] });
+        assert_eq!(
+            parse_pricing_overrides_value(&valid).map(|v| v.len()),
+            Some(1)
+        );
+
+        for bad_ver in [
+            serde_json::json!({ "rules": [] }),
+            serde_json::json!({ "schema_version": -1, "rules": [] }),
+            serde_json::json!({ "schema_version": 1.5, "rules": [] }),
+            serde_json::json!({ "schema_version": "1", "rules": [] }),
+            serde_json::json!({ "schema_version": u64::from(u32::MAX) + 1, "rules": [] }),
+        ] {
+            assert!(parse_pricing_overrides_value(&bad_ver).is_none());
+        }
+
+        let mut bad_opt = good_rule.clone();
+        bad_opt["off_peak_multiplier"] = serde_json::json!(0.5);
+        assert!(parse_pricing_overrides_value(
+            &serde_json::json!({ "schema_version": 1, "rules": [bad_opt.clone()] })
+        )
+        .is_none());
+
+        let mut bad_fn = good_rule.clone();
+        bad_fn["off_peak_fn"] = serde_json::json!(["deepseek_utc"]);
+        assert!(parse_pricing_overrides_value(
+            &serde_json::json!({ "schema_version": 1, "rules": [bad_fn] })
+        )
+        .is_none());
+
+        let mixed = serde_json::json!({ "schema_version": 1, "rules": [good_rule, bad_opt] });
+        assert!(parse_pricing_overrides_value(&mixed).is_none());
     }
 }
