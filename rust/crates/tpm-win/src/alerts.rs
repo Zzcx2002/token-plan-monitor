@@ -113,6 +113,7 @@ impl AlertEvaluator {
     }
 
     /// Evaluate quota and agent alerts, suppressing quota notifications for accounts in `disabled_quota_accounts`.
+    #[inline(never)]
     pub fn evaluate_view_state_with_disabled(
         &mut self,
         state: &ViewState,
@@ -218,6 +219,7 @@ impl AlertEvaluator {
     }
 
     /// Evaluate metered alerts (categories 5–8): `low_balance`, `daily_budget_*`, `monthly_budget_*`, `spend_spike`.
+    #[inline(never)]
     pub fn evaluate_metered(
         &mut self,
         accounts: &[MeteredBudgetInput],

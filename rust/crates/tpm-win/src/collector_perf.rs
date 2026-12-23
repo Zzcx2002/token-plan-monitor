@@ -3,7 +3,7 @@
 //! Performance caches, persistent ledger/Orca/tier state, and `LOW-11` settings helpers
 //! shared across `collector.rs`, `collector_agents.rs`, `collector_live.rs`, and `collector_readers.rs`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -12,9 +12,9 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use tpm_core::agent::orca_discovery::{
-    load_domain_sessions, poll_live_activities_from_db, OrcaLiveActivity, OrcaSessionIndex,
+    poll_live_activities_from_db, try_load_domain_sessions, OrcaLiveActivity, OrcaSessionIndex,
 };
-use tpm_core::agent::orca_orchestration::load_orchestration_db;
+use tpm_core::agent::orca_orchestration::{try_load_orchestration_db, RECENT_WINDOW_SECONDS};
 use tpm_core::agent::{OrcaOrchestrationSnapshot, OrcaSessionInfo};
 use tpm_core::atomic_io::is_unsafe_path;
 use tpm_core::ledger::MeteredLedger;
@@ -93,6 +93,11 @@ pub(crate) fn sqlite_triple_signature(db_path: &Path) -> TripleFileSig {
     }
 }
 
+/// WAL safety note (M2): we intentionally keep `?mode=ro` + `PRAGMA query_only = ON`
+/// (NEVER `immutable=1`, which is unsafe against live writable Orca WAL DBs). On Windows,
+/// opening a cleanly closed WAL DB with `?mode=ro` may materialize `-shm` (32 KB) and an
+/// empty 0-byte `-wal`; this helper accepts those sidecars only when `.db` and non-empty
+/// `-wal` contents did not change mid-read.
 fn sig_allows_post_open(pre: &TripleFileSig, post: &TripleFileSig) -> bool {
     pre.db == post.db
         && (pre.wal == post.wal || (pre.wal.is_none() && post.wal.is_some_and(|(_, sz)| sz == 0)))
@@ -105,7 +110,6 @@ pub(crate) struct OrcaSqliteCache {
     orca_dir: Option<PathBuf>,
     domain_sig: Option<TripleFileSig>,
     domain_infos: Vec<OrcaSessionInfo>,
-    session_index: Option<OrcaSessionIndex>,
     hint_index: Option<OrcaHintIndex>,
     live_acts: Vec<OrcaLiveActivity>,
     orch_sig: Option<TripleFileSig>,
@@ -121,12 +125,17 @@ impl OrcaSqliteCache {
         Self::default()
     }
 
-    pub(crate) fn refresh_domain(&mut self, orca_dir: &Path, now: DateTime<Utc>) {
+    fn prepare_orca_dir(&mut self, orca_dir: &Path) -> bool {
         if self.orca_dir.as_deref() != Some(orca_dir) {
             self.clear();
             self.orca_dir = Some(orca_dir.to_path_buf());
         }
-        if is_unsafe_path(orca_dir) || !orca_dir.is_dir() {
+        !is_unsafe_path(orca_dir) && orca_dir.is_dir()
+    }
+
+    #[inline(never)]
+    pub(crate) fn refresh_domain(&mut self, orca_dir: &Path, now: DateTime<Utc>) {
+        if !self.prepare_orca_dir(orca_dir) {
             self.clear_domain();
             return;
         }
@@ -141,7 +150,13 @@ impl OrcaSqliteCache {
             return;
         }
         let empty = BTreeMap::new();
-        let infos = load_domain_sessions(&domain_db, &empty, &empty);
+        let Some(infos) = try_load_domain_sessions(&domain_db, &empty, &empty) else {
+            crate::logging::log_warn(
+                "collector",
+                "orca domain db read failed; retaining cached state",
+            );
+            return;
+        };
         #[cfg(test)]
         {
             self.domain_open_count += 1;
@@ -176,7 +191,6 @@ impl OrcaSqliteCache {
             Vec::new()
         };
         self.domain_infos = infos;
-        self.session_index = Some(idx);
         self.hint_index = Some(hint);
         self.live_acts = live_acts;
         // Adopt post-open `-shm` / empty 0-byte `-wal` created by RO open only when DB data didn't change mid-read.
@@ -188,12 +202,9 @@ impl OrcaSqliteCache {
         });
     }
 
+    #[inline(never)]
     pub(crate) fn refresh_orchestration(&mut self, orca_dir: &Path, now: DateTime<Utc>) {
-        if self.orca_dir.as_deref() != Some(orca_dir) {
-            self.clear();
-            self.orca_dir = Some(orca_dir.to_path_buf());
-        }
-        if is_unsafe_path(orca_dir) || !orca_dir.is_dir() {
+        if !self.prepare_orca_dir(orca_dir) {
             self.orch_snapshot = None;
             self.orch_sig = None;
             return;
@@ -208,7 +219,13 @@ impl OrcaSqliteCache {
         if self.orch_sig.as_ref() == Some(&sig) {
             return;
         }
-        let snap = load_orchestration_db(&orch_db, now);
+        let Some(snap) = try_load_orchestration_db(&orch_db, now) else {
+            crate::logging::log_warn(
+                "collector",
+                "orca orchestration db read failed; retaining cached state",
+            );
+            return;
+        };
         #[cfg(test)]
         {
             self.orch_open_count += 1;
@@ -231,7 +248,37 @@ impl OrcaSqliteCache {
         &self.domain_infos
     }
 
+    /// Age out completed dispatches past `RECENT_WINDOW_SECONDS` in place against `now`.
+    #[inline(never)]
+    pub(crate) fn prune_orch_at(&mut self, now: DateTime<Utc>) {
+        let Some(ref mut snap) = self.orch_snapshot else {
+            return;
+        };
+        let cutoff_ms = now.timestamp_millis() - RECENT_WINDOW_SECONDS * 1000;
+        let stale = |d: &tpm_core::agent::OrcaDispatchRecord| {
+            d.completed_at_ms > 0 && d.completed_at_ms < cutoff_ms
+        };
+        if !snap.dispatches.iter().any(stale) {
+            return;
+        }
+        snap.dispatches.retain(|d| !stale(d));
+        snap.by_assignee_session.retain(|_, d| !stale(d));
+        snap.children_by_creator_session.retain(|_, v| {
+            v.retain(|d| !stale(d));
+            !v.is_empty()
+        });
+    }
+
     pub(crate) fn orch_snapshot(&self) -> Option<&OrcaOrchestrationSnapshot> {
+        self.orch_snapshot.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn orch_snapshot_at(
+        &mut self,
+        now: DateTime<Utc>,
+    ) -> Option<&OrcaOrchestrationSnapshot> {
+        self.prune_orch_at(now);
         self.orch_snapshot.as_ref()
     }
 
@@ -248,7 +295,6 @@ impl OrcaSqliteCache {
 
     fn clear_domain(&mut self) {
         self.domain_infos.clear();
-        self.session_index = None;
         self.hint_index = None;
         self.live_acts.clear();
         self.domain_sig = None;
@@ -280,6 +326,7 @@ impl PersistentLedgerState {
         Self::default()
     }
 
+    #[inline(never)]
     pub(crate) fn ensure_open(&mut self, data_dir: &Path) -> Option<&mut MeteredLedger> {
         let db_path = data_dir.join("metered").join("ledger.sqlite3");
         let needs_reopen = self.ledger.is_none()
@@ -298,10 +345,7 @@ impl PersistentLedgerState {
                     }
                 }
                 Err(err) => {
-                    crate::logging::log_error(
-                        "collector",
-                        &format!("open persistent ledger failed: {err}"),
-                    );
+                    log_err_display("collector", "open persistent ledger failed", &err);
                     self.invalidate();
                     return None;
                 }
@@ -333,10 +377,7 @@ impl PersistentLedgerState {
             return;
         };
         if let Err(err) = ledger.checkpoint_passive() {
-            crate::logging::log_warn(
-                "collector",
-                &format!("wal_checkpoint(PASSIVE) failed: {err}"),
-            );
+            log_warn_display("collector", "wal_checkpoint(PASSIVE) failed", &err);
         } else {
             #[cfg(test)]
             {
@@ -350,10 +391,7 @@ impl PersistentLedgerState {
     pub(crate) fn checkpoint_on_shutdown(&mut self) {
         if let Some(ledger) = self.ledger.take() {
             if let Err(err) = ledger.checkpoint_passive() {
-                crate::logging::log_warn(
-                    "collector",
-                    &format!("shutdown wal_checkpoint(PASSIVE) failed: {err}"),
-                );
+                log_warn_display("collector", "shutdown wal_checkpoint(PASSIVE) failed", &err);
             } else {
                 #[cfg(test)]
                 {
@@ -382,11 +420,24 @@ struct RootTierEntry {
     last_active: Option<Instant>,
 }
 
+/// Shared non-generic error logger keeping release `.text` compact.
+#[inline(never)]
+pub(crate) fn log_err_display(component: &str, op: &str, err: &dyn std::fmt::Display) {
+    crate::logging::log_error(component, &format!("{op}: {err}"));
+}
+
+/// Shared non-generic warning logger keeping release `.text` compact.
+#[inline(never)]
+pub(crate) fn log_warn_display(component: &str, op: &str, err: &dyn std::fmt::Display) {
+    crate::logging::log_warn(component, &format!("{op}: {err}"));
+}
+
 /// Hot/cold tiered root scan tracker: active/changed roots scan every tick,
 /// cold unchanged historical roots scan every 5m (or immediately on mtime/wake/force).
+/// Uses flat `Vec` storage (~6–16 roots) to avoid `HashMap<String, RootTierEntry>` bloat.
 #[derive(Debug, Default)]
 pub(crate) struct RootScanTierState {
-    entries: HashMap<String, RootTierEntry>,
+    entries: Vec<(String, RootTierEntry)>,
 }
 
 impl RootScanTierState {
@@ -394,6 +445,7 @@ impl RootScanTierState {
         Self::default()
     }
 
+    #[inline(never)]
     pub(crate) fn should_scan(
         &self,
         key: &str,
@@ -404,7 +456,7 @@ impl RootScanTierState {
         if force {
             return true;
         }
-        let Some(entry) = self.entries.get(key) else {
+        let Some((_, entry)) = self.entries.iter().find(|(k, _)| k == key) else {
             return true;
         };
         if entry.last_sig != sig {
@@ -419,6 +471,7 @@ impl RootScanTierState {
         now.saturating_duration_since(entry.last_scanned) >= COLD_ROOT_SCAN_INTERVAL
     }
 
+    #[inline(never)]
     pub(crate) fn record_scan(
         &mut self,
         key: String,
@@ -426,16 +479,22 @@ impl RootScanTierState {
         had_change: bool,
         now: Instant,
     ) {
-        let entry = self.entries.entry(key).or_insert(RootTierEntry {
-            last_scanned: now,
-            last_sig: sig,
-            last_active: None,
-        });
-        entry.last_scanned = now;
-        entry.last_sig = sig;
-        if had_change {
-            entry.last_active = Some(now);
+        if let Some((_, entry)) = self.entries.iter_mut().find(|(k, _)| k == &key) {
+            entry.last_scanned = now;
+            entry.last_sig = sig;
+            if had_change {
+                entry.last_active = Some(now);
+            }
+            return;
         }
+        self.entries.push((
+            key,
+            RootTierEntry {
+                last_scanned: now,
+                last_sig: sig,
+                last_active: had_change.then_some(now),
+            },
+        ));
     }
 }
 
@@ -498,7 +557,7 @@ pub(crate) fn disabled_quota_account_ids(cfg: &ConfigFile) -> HashSet<String> {
         .collect()
 }
 
-/// Parse an optional positive `Decimal` string from JSON preferences.
+/// Parse an optional finite `Decimal` string (`<= 0` disables alert override in `alerts.rs`).
 pub(crate) fn parse_opt_decimal(raw: Option<&str>) -> Option<Decimal> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())

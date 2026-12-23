@@ -12,7 +12,7 @@ use tpm_core::metered::readers::norm_path_key;
 
 use super::LocalLogRoots;
 use crate::collector::collector_perf::OrcaSqliteCache;
-use crate::collector_agents::default_orca_user_data_dir;
+use crate::collector_agents::resolve_orca_db_dir;
 
 fn env_path(var: &str) -> Option<PathBuf> {
     let raw = std::env::var_os(var)?;
@@ -42,7 +42,9 @@ fn dedup_tagged_paths(items: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, bool)> {
 }
 
 /// Discover default passive local agent roots sharing `OrcaSqliteCache`.
+#[inline(never)]
 pub(crate) fn discover_default_roots_cached(
+    data_dir: &Path,
     orca_enabled: bool,
     orca_cache: &mut OrcaSqliteCache,
     now: DateTime<Utc>,
@@ -86,7 +88,7 @@ pub(crate) fn discover_default_roots_cached(
         .hermes_dbs
         .push((home.join(".hermes").join("state.db"), false));
     if orca_enabled {
-        if let Some(orca_dir) = default_orca_user_data_dir() {
+        if let Some(orca_dir) = resolve_orca_db_dir(data_dir) {
             append_orca_roots_cached(&orca_dir, &mut roots, orca_cache, now);
         }
     }
@@ -100,6 +102,7 @@ pub(crate) fn discover_default_roots_cached(
     roots
 }
 
+#[inline(never)]
 fn append_orca_roots_cached(
     orca_dir: &Path,
     roots: &mut LocalLogRoots,

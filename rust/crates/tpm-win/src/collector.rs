@@ -10,6 +10,9 @@
 //!   `MeteredLocalProxy` (non-destructive `proxy_error`), and all 8 alert categories.
 //! - NEVER started in `--render-bench`, `--m2-telemetry`, `--m3-telemetry`, `agent-hook`, or `--self-check`.
 
+#[cfg(test)]
+#[path = "collector_audit_tests.rs"]
+mod collector_audit_tests;
 #[path = "collector_perf.rs"]
 pub(crate) mod collector_perf;
 #[cfg(test)]
@@ -35,7 +38,7 @@ use tpm_core::sys_win::winhttp::WinHttpTransport;
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 use self::collector_perf::{
-    disabled_quota_account_ids, resolve_local_poll_interval, OrcaSqliteCache,
+    disabled_quota_account_ids, log_err_display, resolve_local_poll_interval, OrcaSqliteCache,
     PersistentLedgerState, ANTIGRAVITY_EXES, DEFAULT_LOCAL_POLL_SECS,
 };
 use crate::alerts::{AlertEvaluator, AlertNotification, AlertPolicy};
@@ -196,7 +199,8 @@ fn collector_loop(
 ) {
     let mut evaluator = AlertEvaluator::new();
     let mut spi = SpiProcessSampler::new();
-    let mut watcher = WinDirWatcher::watch(&data_dir, false, Duration::from_millis(250)).ok();
+    // Recursive watch covers `data_dir/metered/` without forcing unrelated cold external roots.
+    let mut watcher = WinDirWatcher::watch(&data_dir, true, Duration::from_millis(250)).ok();
     let mut proxy_handle: Option<LazyProxyHandle> = None;
     let mut last_proxy_error: Option<String> = None;
     let mut cycle_state = CycleState::new(&data_dir);
@@ -297,10 +301,11 @@ pub(crate) fn run_one_cycle(
         .unwrap_or_default();
 
     let now_inst = Instant::now();
-    let dir_dirty = watcher
+    // Drain `data_dir` recursive watcher; external log roots have their own recursive watchers.
+    let _dir_dirty = watcher
         .as_mut()
         .is_some_and(|w| w.poll_dirty().unwrap_or(false));
-    let force_scan = force_plan_poll || dir_dirty;
+    let force_scan = force_plan_poll;
     cycle_state.poll_interval = resolve_local_poll_interval(&cfg);
 
     // 1. Lazy loopback proxy (ONLY spawns tokio when enabled in `metered.json`).
@@ -325,10 +330,7 @@ pub(crate) fn run_one_cycle(
                         writes = writes.saturating_add(rep.lines_read as u64);
                     }
                     Err(err) => {
-                        crate::logging::log_error(
-                            "collector",
-                            &format!("migrate_jsonl_dir failed: {err}"),
-                        );
+                        log_err_display("collector", "migrate_jsonl_dir failed", &err);
                         cycle_state.last_jsonl_fp = None;
                         invalidate_ledger = true;
                     }

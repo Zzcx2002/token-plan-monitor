@@ -13,6 +13,8 @@
 
 #[path = "collector_roots.rs"]
 mod collector_roots;
+#[path = "collector_watchers.rs"]
+pub(crate) mod collector_watchers;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -36,7 +38,10 @@ use tpm_core::schema::metered::{
 use tpm_core::schema::metered_ledger::MeteredLedgerEvent;
 
 use self::collector_roots::discover_default_roots_cached;
-use crate::collector::collector_perf::{root_activity_sig, OrcaSqliteCache, RootScanTierState};
+use self::collector_watchers::RootWatcherSet;
+use crate::collector::collector_perf::{
+    log_err_display, root_activity_sig, OrcaSqliteCache, RootScanTierState,
+};
 
 /// Explicit scan roots (allows deterministic isolated tests without touching host home dirs).
 #[derive(Debug, Clone, Default)]
@@ -73,6 +78,7 @@ pub struct LocalLogReaderState {
     last_pricing_sig: Option<(i64, u64)>,
     pricing_overrides: Vec<PriceRule>,
     tier_state: RootScanTierState,
+    root_watchers: RootWatcherSet,
     #[cfg(test)]
     pub(crate) last_roots_scanned: usize,
 }
@@ -90,11 +96,18 @@ impl LocalLogReaderState {
             last_pricing_sig: None,
             pricing_overrides: Vec::new(),
             tier_state: RootScanTierState::new(),
+            root_watchers: RootWatcherSet::new(),
             #[cfg(test)]
             last_roots_scanned: 0,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn watched_root_count(&self) -> usize {
+        self.root_watchers.watcher_count()
+    }
+
+    #[inline(never)]
     pub fn ensure_loaded(&mut self) {
         if self.loaded {
             return;
@@ -211,7 +224,7 @@ impl LocalLogReaderState {
         if !cfg.enabled {
             return ReaderPollOutcome::default();
         }
-        let roots = discover_default_roots_cached(cfg.orca_enabled, orca_cache, now);
+        let roots = discover_default_roots_cached(data_dir, cfg.orca_enabled, orca_cache, now);
         self.poll_with_roots_tiered(
             data_dir,
             cfg,
@@ -248,6 +261,7 @@ impl LocalLogReaderState {
     }
 
     /// Poll explicit roots with hot/cold tiering (cold unchanged roots skipped until 5m/mtime/force).
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn poll_with_roots_tiered(
         &mut self,
@@ -276,6 +290,7 @@ impl LocalLogReaderState {
         let mut dirty = false;
         let mut pending_tiers: Vec<PendingTierUpdate> = Vec::new();
         let mut _scanned_count = 0usize;
+        self.root_watchers.sync_and_poll_roots(roots, cfg);
 
         for (enabled, items, kind) in [
             (
@@ -301,7 +316,11 @@ impl LocalLogReaderState {
             for (root, is_orca) in items {
                 let key = norm_path_key(root);
                 let sig = root_activity_sig(root, false);
-                if !self.tier_state.should_scan(&key, sig, force_scan, now_inst) {
+                let watcher_dirty = self.root_watchers.is_dirty(&key);
+                if !self
+                    .tier_state
+                    .should_scan(&key, sig, force_scan || watcher_dirty, now_inst)
+                {
                     continue;
                 }
                 _scanned_count += 1;
@@ -379,10 +398,7 @@ impl LocalLogReaderState {
                     }
                 }
                 Err(err) => {
-                    crate::logging::log_error(
-                        "collector_readers",
-                        &format!("upsert_events_dual_write failed: {err}"),
-                    );
+                    log_err_display("collector_readers", "upsert_events_dual_write failed", &err);
                     self.jsonl = snap_jsonl;
                     self.sqlite = snap_sqlite;
                     self.hermes = snap_hermes;
@@ -420,6 +436,7 @@ impl LocalLogReaderState {
         }
     }
 
+    #[inline(never)]
     fn save_cursors_merged(&self) -> bool {
         if is_unsafe_path(&self.cursor_path) {
             return false;
@@ -447,16 +464,24 @@ impl LocalLogReaderState {
         ranked.truncate(MAX_TRACKED_CURSORS);
         let cursors: BTreeMap<String, JsonlCursorEntry> = ranked.into_iter().collect();
 
-        let sqlite_cursors = merge_opaque_cursors(
+        let sqlite_cursors = merge_cursor_maps(
             self.sqlite.dump_cursors(),
             disk_obj.and_then(|o| o.get("sqlite_cursors")),
-            |fields| SqliteCursorEntry { fields },
-        );
-        let hermes_cursors = merge_opaque_cursors(
+        )
+        .map(|m| {
+            m.into_iter()
+                .map(|(k, fields)| (k, SqliteCursorEntry { fields }))
+                .collect()
+        });
+        let hermes_cursors = merge_cursor_maps(
             self.hermes.dump_cursors(),
             disk_obj.and_then(|o| o.get("hermes_cursors")),
-            |fields| HermesCursorEntry { fields },
-        );
+        )
+        .map(|m| {
+            m.into_iter()
+                .map(|(k, fields)| (k, HermesCursorEntry { fields }))
+                .collect()
+        });
 
         let file = LogCursorsFile {
             v: 1,
@@ -468,29 +493,20 @@ impl LocalLogReaderState {
         let bytes = match serde_json::to_vec(&file) {
             Ok(b) => b,
             Err(err) => {
-                crate::logging::log_error(
-                    "collector_readers",
-                    &format!("cursor serialize failed: {err}"),
-                );
+                log_err_display("collector_readers", "cursor serialize failed", &err);
                 return false;
             }
         };
         if let Some(parent) = self.cursor_path.parent() {
             if let Err(err) = fs::create_dir_all(parent) {
-                crate::logging::log_error(
-                    "collector_readers",
-                    &format!("cursor mkdir failed: {err}"),
-                );
+                log_err_display("collector_readers", "cursor mkdir failed", &err);
                 return false;
             }
         }
         match atomic_write_bytes(&self.cursor_path, &bytes, false) {
             Ok(()) => true,
             Err(err) => {
-                crate::logging::log_error(
-                    "collector_readers",
-                    &format!("cursor write failed: {err}"),
-                );
+                log_err_display("collector_readers", "cursor write failed", &err);
                 false
             }
         }
@@ -499,49 +515,44 @@ impl LocalLogReaderState {
 
 type PendingTierUpdate = (String, Option<(i64, u64, i64, u64)>, bool);
 
-fn merge_opaque_cursors<T, F>(
+fn merge_cursor_maps(
     current: BTreeMap<String, Value>,
     disk: Option<&Value>,
-    wrap: F,
-) -> Option<BTreeMap<String, T>>
-where
-    F: Fn(BTreeMap<String, Value>) -> T,
-{
-    let mut merged: BTreeMap<String, T> = BTreeMap::new();
+) -> Option<BTreeMap<String, BTreeMap<String, Value>>> {
+    let mut merged: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     if let Some(obj) = disk.and_then(Value::as_object) {
         for (k, v) in obj {
             if let Some(map) = v.as_object() {
                 merged.insert(
                     k.clone(),
-                    wrap(
-                        map.iter()
-                            .map(|(mk, mv)| (mk.clone(), mv.clone()))
-                            .collect(),
-                    ),
+                    map.iter()
+                        .map(|(mk, mv)| (mk.clone(), mv.clone()))
+                        .collect(),
                 );
             }
         }
     }
     for (k, v) in current {
         if let Value::Object(map) = v {
-            merged.insert(k, wrap(map.into_iter().collect()));
+            merged.insert(k, map.into_iter().collect());
         }
     }
     (!merged.is_empty()).then_some(merged)
 }
 
+#[inline(never)]
 fn dedup_events_by_rank(events: Vec<MeteredLedgerEvent>) -> Vec<MeteredLedgerEvent> {
-    let mut by_id: BTreeMap<String, MeteredLedgerEvent> = BTreeMap::new();
+    let mut out: Vec<MeteredLedgerEvent> = Vec::with_capacity(events.len());
     for ev in events {
-        let rank = event_dedup_rank(&ev);
-        match by_id.get(&ev.id) {
-            Some(prev) if event_dedup_rank(prev) >= rank => {}
-            _ => {
-                by_id.insert(ev.id.clone(), ev);
+        if let Some(pos) = out.iter().position(|p| p.id == ev.id) {
+            if event_dedup_rank(&ev) > event_dedup_rank(&out[pos]) {
+                out[pos] = ev;
             }
+        } else {
+            out.push(ev);
         }
     }
-    by_id.into_values().collect()
+    out
 }
 
 fn event_dedup_rank(ev: &MeteredLedgerEvent) -> (i64, i64, i64) {

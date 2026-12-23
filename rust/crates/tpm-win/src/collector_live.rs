@@ -7,7 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::collector::collector_perf::{SliceAntigravityDiscovery, ANTIGRAVITY_EXES};
+use crate::collector::collector_perf::{
+    log_err_display, SliceAntigravityDiscovery, ANTIGRAVITY_EXES,
+};
 
 use crate::collector_history_io::{
     append_jsonl_line_repair_tail, format_reset_countdown, row_matches_account,
@@ -185,6 +187,7 @@ fn query_codex_local(now: DateTime<Utc>) -> Option<UsageSnapshot> {
         .ok()
 }
 
+#[inline(never)]
 fn write_history_row_if_needed(hist_path: &Path, account_key: &str, snap: &UsageSnapshot) {
     let mut windows_map = serde_json::Map::new();
     for w in &snap.windows {
@@ -203,45 +206,32 @@ fn write_history_row_if_needed(hist_path: &Path, account_key: &str, snap: &Usage
     match serde_json::to_string(&hist_row) {
         Ok(line) => {
             if let Err(err) = append_jsonl_line_repair_tail(hist_path, &line) {
-                crate::logging::log_error(
-                    "collector_live",
-                    &format!("history append failed: {err}"),
-                );
+                log_err_display("collector_live", "history append failed", &err);
             }
         }
-        Err(err) => {
-            crate::logging::log_error(
-                "collector_live",
-                &format!("history serialize failed: {err}"),
-            );
-        }
+        Err(err) => log_err_display("collector_live", "history serialize failed", &err),
     }
 }
 
+#[inline(never)]
 fn write_snapshot_json(path: &Path, val: &Value, label: &str) {
     if let Some(parent) = path.parent() {
         if let Err(err) = fs::create_dir_all(parent) {
-            crate::logging::log_error("collector_live", &format!("{label} mkdir failed: {err}"));
+            log_err_display("collector_live", label, &err);
+            return;
         }
     }
     match serde_json::to_vec_pretty(val) {
         Ok(bytes) => {
             if let Err(err) = atomic_write_bytes(path, &bytes, true) {
-                crate::logging::log_error(
-                    "collector_live",
-                    &format!("{label} write failed: {err}"),
-                );
+                log_err_display("collector_live", label, &err);
             }
         }
-        Err(err) => {
-            crate::logging::log_error(
-                "collector_live",
-                &format!("{label} serialize failed: {err}"),
-            );
-        }
+        Err(err) => log_err_display("collector_live", label, &err),
     }
 }
 
+#[inline(never)]
 pub(crate) fn persist_snapshot_and_history(
     data_dir: &Path,
     acc: &PlanAccountConfig,
@@ -495,6 +485,7 @@ pub fn load_plan_history(data_dir: &Path, cfg: &ConfigFile) -> HistoryViewData {
     load_plan_history_filtered(data_dir, cfg, &HashMap::new())
 }
 
+#[inline(never)]
 pub fn load_plan_history_filtered(
     data_dir: &Path,
     cfg: &ConfigFile,

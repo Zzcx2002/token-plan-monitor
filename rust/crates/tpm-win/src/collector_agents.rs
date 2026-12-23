@@ -159,6 +159,7 @@ pub(crate) fn collect_agent_views_cached(
         if let Some(orca_dir) = resolve_orca_db_dir(data_dir) {
             orca_cache.refresh_domain(&orca_dir, now);
             orca_cache.refresh_orchestration(&orca_dir, now);
+            orca_cache.prune_orch_at(now);
             let infos = orca_cache.domain_infos();
             let orch = orca_cache.orch_snapshot();
             fuse_orca_infos_with_orchestration(infos, orch, &mut merged, now);
