@@ -1,0 +1,133 @@
+#![forbid(unsafe_code)]
+
+//! Default passive local agent log-root discovery sharing `OrcaSqliteCache`.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use tpm_core::atomic_io::is_unsafe_path;
+use tpm_core::metered::readers::norm_path_key;
+
+use super::LocalLogRoots;
+use crate::collector::collector_perf::OrcaSqliteCache;
+use crate::collector_agents::default_orca_user_data_dir;
+
+fn env_path(var: &str) -> Option<PathBuf> {
+    let raw = std::env::var_os(var)?;
+    let s = raw.to_string_lossy();
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    env_path("USERPROFILE").or_else(|| env_path("HOME"))
+}
+
+fn dedup_tagged_paths(items: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, bool)> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (p, is_orca) in items {
+        let key = norm_path_key(&p);
+        if !key.is_empty() && seen.insert(key) {
+            out.push((p, is_orca));
+        }
+    }
+    out
+}
+
+/// Discover default passive local agent roots sharing `OrcaSqliteCache`.
+pub(crate) fn discover_default_roots_cached(
+    orca_enabled: bool,
+    orca_cache: &mut OrcaSqliteCache,
+    now: DateTime<Utc>,
+) -> LocalLogRoots {
+    let mut roots = LocalLogRoots::default();
+    let Some(home) = home_dir() else {
+        return roots;
+    };
+    let claude_base = env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
+    roots
+        .claude_roots
+        .push((claude_base.join("projects"), false));
+    let codex_base = env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
+    roots.codex_roots.push((codex_base.join("sessions"), false));
+    let agy_root = env_path("ANTIGRAVITY_BRAIN_DIR")
+        .unwrap_or_else(|| home.join(".gemini").join("antigravity").join("brain"));
+    roots.antigravity_roots.push((agy_root, false));
+    let openclaw_base = env_path("OPENCLAW_HOME").unwrap_or_else(|| home.join(".openclaw"));
+    roots
+        .openclaw_roots
+        .push((openclaw_base.join("agents"), false));
+    let xdg = env_path("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share"));
+    let mimo_dir = env_path("MIMOCODE_DATA_DIR").unwrap_or_else(|| xdg.join("mimocode"));
+    let oc_dir = env_path("OPENCODE_DATA_DIR").unwrap_or_else(|| xdg.join("opencode"));
+    roots
+        .mimocode_dbs
+        .push((mimo_dir.join("mimocode.db"), false));
+    roots.opencode_dbs.push((oc_dir.join("opencode.db"), false));
+    if let Some(hermes_env) = env_path("HERMES_HOME") {
+        roots.hermes_dbs.push((hermes_env.join("state.db"), false));
+    }
+    #[cfg(windows)]
+    {
+        let local_app =
+            env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"));
+        roots
+            .hermes_dbs
+            .push((local_app.join("hermes").join("state.db"), false));
+    }
+    roots
+        .hermes_dbs
+        .push((home.join(".hermes").join("state.db"), false));
+    if orca_enabled {
+        if let Some(orca_dir) = default_orca_user_data_dir() {
+            append_orca_roots_cached(&orca_dir, &mut roots, orca_cache, now);
+        }
+    }
+    roots.claude_roots = dedup_tagged_paths(roots.claude_roots);
+    roots.codex_roots = dedup_tagged_paths(roots.codex_roots);
+    roots.antigravity_roots = dedup_tagged_paths(roots.antigravity_roots);
+    roots.openclaw_roots = dedup_tagged_paths(roots.openclaw_roots);
+    roots.mimocode_dbs = dedup_tagged_paths(roots.mimocode_dbs);
+    roots.opencode_dbs = dedup_tagged_paths(roots.opencode_dbs);
+    roots.hermes_dbs = dedup_tagged_paths(roots.hermes_dbs);
+    roots
+}
+
+fn append_orca_roots_cached(
+    orca_dir: &Path,
+    roots: &mut LocalLogRoots,
+    orca_cache: &mut OrcaSqliteCache,
+    now: DateTime<Utc>,
+) {
+    if is_unsafe_path(orca_dir) || !orca_dir.is_dir() {
+        return;
+    }
+    let agy_sessions = orca_dir.join("agy-sessions");
+    if !is_unsafe_path(&agy_sessions) && agy_sessions.is_dir() {
+        if let Ok(entries) = fs::read_dir(&agy_sessions) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if is_unsafe_path(&p) || !p.is_dir() {
+                    continue;
+                }
+                let brain = p.join("brain");
+                if !is_unsafe_path(&brain) && brain.is_dir() {
+                    roots.antigravity_roots.push((brain, true));
+                }
+            }
+        }
+    }
+    let codex_rt = orca_dir.join("codex-runtime-home").join("sessions");
+    if !is_unsafe_path(&codex_rt) && codex_rt.is_dir() {
+        roots.codex_roots.push((codex_rt, true));
+    }
+    orca_cache.refresh_domain(orca_dir, now);
+    roots.orca_index = orca_cache.hint_index().cloned();
+}

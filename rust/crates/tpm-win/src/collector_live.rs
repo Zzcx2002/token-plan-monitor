@@ -4,9 +4,10 @@
 //! and plan history cycle loader. Metered exact-`Decimal` aggregation lives in `collector_metered.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
+
+use crate::collector::collector_perf::{SliceAntigravityDiscovery, ANTIGRAVITY_EXES};
 
 use crate::collector_history_io::{
     append_jsonl_line_repair_tail, format_reset_countdown, row_matches_account,
@@ -20,9 +21,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tpm_core::atomic_io::atomic_write_bytes;
 use tpm_core::http::HttpTransport;
-use tpm_core::providers::antigravity::{
-    parse_csrf_and_endpoints_from_args, AntigravityClient, LocalServerEndpoint, ServerDiscovery,
-};
+use tpm_core::providers::antigravity::{AntigravityClient, LocalServerEndpoint, ServerDiscovery};
 use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
 use tpm_core::providers::mimo::XiaomiMiMoClient;
@@ -32,17 +31,42 @@ use tpm_core::providers::models::{
 use tpm_core::providers::volcengine::VolcengineClient;
 use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
 use tpm_core::schema::read_json_value;
-use tpm_core::sys_win::process_spi::SpiProcessSampler;
+use tpm_core::sys_win::process_spi::{SpiProcessRow, SpiProcessSampler};
 
 use crate::state::{PlanAccountView, WindowQuotaView};
 use crate::state_m3::{HistoryCycle, HistorySample, HistoryViewData};
 
+#[allow(dead_code)]
 pub fn poll_plan_account<T, F>(
     data_dir: &Path,
     acc: &PlanAccountConfig,
     threshold_pct: f64,
     transport: T,
     load_cred: &F,
+    now: DateTime<Utc>,
+) -> PlanAccountView
+where
+    T: HttpTransport,
+    F: Fn(&str, &str) -> Option<Credentials>,
+{
+    poll_plan_account_with_spi_rows(
+        data_dir,
+        acc,
+        threshold_pct,
+        transport,
+        load_cred,
+        None,
+        now,
+    )
+}
+
+pub(crate) fn poll_plan_account_with_spi_rows<T, F>(
+    data_dir: &Path,
+    acc: &PlanAccountConfig,
+    threshold_pct: f64,
+    transport: T,
+    load_cred: &F,
+    spi_rows: Option<&[SpiProcessRow]>,
     now: DateTime<Utc>,
 ) -> PlanAccountView
 where
@@ -57,7 +81,7 @@ where
     let brand_id = provider_brand(&acc.provider).to_string();
     let mut account_hash = quota_account_hash(&acc.provider, None);
     let snap_opt = match acc.provider.as_str() {
-        "antigravity" => query_antigravity_local(transport, now),
+        "antigravity" => query_antigravity_local(transport, spi_rows, now),
         "codex" => query_codex_local(now),
         _ => match load_cred(&acc.provider, &acc.account_id) {
             Some(creds) => {
@@ -114,43 +138,29 @@ struct SpiAntigravityDiscovery;
 impl ServerDiscovery for SpiAntigravityDiscovery {
     fn discover(&self) -> Vec<LocalServerEndpoint> {
         let mut spi = SpiProcessSampler::new();
-        let mut targets = HashSet::new();
-        for name in [
-            "language_server.exe",
-            "language_server_windows_x64.exe",
-            "antigravity.exe",
-        ] {
-            targets.insert(name.to_string());
-        }
+        let targets: HashSet<String> = ANTIGRAVITY_EXES.iter().map(|s| (*s).to_string()).collect();
         let Ok(rows) = spi.poll(&targets, Some(std::process::id())) else {
             return Vec::new();
         };
-        let mut endpoints = Vec::new();
-        for row in rows {
-            let (csrf_opt, port_schemes) = parse_csrf_and_endpoints_from_args(&row.args);
-            let Some(csrf) = csrf_opt else {
-                continue;
-            };
-            for (port, scheme) in port_schemes {
-                if let Ok(ep) =
-                    LocalServerEndpoint::new(row.pid, "127.0.0.1", port, csrf.clone(), scheme)
-                {
-                    endpoints.push(ep);
-                }
-            }
-        }
-        endpoints
+        SliceAntigravityDiscovery(&rows).discover()
     }
 }
 
 /// Poll local Antigravity language server via Connect loopback RPC (never reads `auth.json`).
 fn query_antigravity_local<T: HttpTransport>(
     transport: T,
+    spi_rows: Option<&[SpiProcessRow]>,
     now: DateTime<Utc>,
 ) -> Option<UsageSnapshot> {
-    AntigravityClient::new(transport, SpiAntigravityDiscovery)
-        .query(now)
-        .ok()
+    if let Some(rows) = spi_rows {
+        AntigravityClient::new(transport, SliceAntigravityDiscovery(rows))
+            .query(now)
+            .ok()
+    } else {
+        AntigravityClient::new(transport, SpiAntigravityDiscovery)
+            .query(now)
+            .ok()
+    }
 }
 
 struct CodexSessionOnlyRpc;
@@ -175,6 +185,63 @@ fn query_codex_local(now: DateTime<Utc>) -> Option<UsageSnapshot> {
         .ok()
 }
 
+fn write_history_row_if_needed(hist_path: &Path, account_key: &str, snap: &UsageSnapshot) {
+    let mut windows_map = serde_json::Map::new();
+    for w in &snap.windows {
+        windows_map.insert(w.kind.clone(), w.to_json_value());
+    }
+    if !should_append_history_row(hist_path, account_key, snap, &windows_map) {
+        return;
+    }
+    let hist_row = serde_json::json!({
+        "v": 1,
+        "t": datetime_to_iso(snap.queried_at),
+        "account": account_key,
+        "plan_type": snap.plan_type,
+        "windows": Value::Object(windows_map),
+    });
+    match serde_json::to_string(&hist_row) {
+        Ok(line) => {
+            if let Err(err) = append_jsonl_line_repair_tail(hist_path, &line) {
+                crate::logging::log_error(
+                    "collector_live",
+                    &format!("history append failed: {err}"),
+                );
+            }
+        }
+        Err(err) => {
+            crate::logging::log_error(
+                "collector_live",
+                &format!("history serialize failed: {err}"),
+            );
+        }
+    }
+}
+
+fn write_snapshot_json(path: &Path, val: &Value, label: &str) {
+    if let Some(parent) = path.parent() {
+        if let Err(err) = fs::create_dir_all(parent) {
+            crate::logging::log_error("collector_live", &format!("{label} mkdir failed: {err}"));
+        }
+    }
+    match serde_json::to_vec_pretty(val) {
+        Ok(bytes) => {
+            if let Err(err) = atomic_write_bytes(path, &bytes, true) {
+                crate::logging::log_error(
+                    "collector_live",
+                    &format!("{label} write failed: {err}"),
+                );
+            }
+        }
+        Err(err) => {
+            crate::logging::log_error(
+                "collector_live",
+                &format!("{label} serialize failed: {err}"),
+            );
+        }
+    }
+}
+
 pub(crate) fn persist_snapshot_and_history(
     data_dir: &Path,
     acc: &PlanAccountConfig,
@@ -184,9 +251,6 @@ pub(crate) fn persist_snapshot_and_history(
     let snap_val = snap.to_json_value();
     if let Some(hash) = account_hash {
         let snap_path = nested_snapshot_path(data_dir, &acc.provider, &acc.region, hash);
-        if let Some(parent) = snap_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let mut snapshots_map = serde_json::Map::new();
         if let Ok(Some(existing)) = read_json_value(&snap_path) {
             let src_ok = existing
@@ -208,69 +272,23 @@ pub(crate) fn persist_snapshot_and_history(
         snapshots_map.insert(snap.plan_type.clone(), snap_val.clone());
         let envelope = serde_json::json!({
             "schema_version": 1,
-            "source": {
-                "provider": acc.provider,
-                "region": acc.region,
-                "account": hash,
-            },
+            "source": { "provider": acc.provider, "region": acc.region, "account": hash },
             "snapshot": snap_val,
             "snapshots": Value::Object(snapshots_map),
         });
-        if let Ok(bytes) = serde_json::to_vec_pretty(&envelope) {
-            if let Err(err) = atomic_write_bytes(&snap_path, &bytes, true) {
-                crate::logging::log_error(
-                    "collector_live",
-                    &format!("snapshot write failed: {err}"),
-                );
-            }
-        }
-
+        write_snapshot_json(&snap_path, &envelope, "snapshot");
         let hist_path = nested_history_path(data_dir, &acc.provider, &acc.region);
-        let mut windows_map = serde_json::Map::new();
-        for w in &snap.windows {
-            windows_map.insert(w.kind.clone(), w.to_json_value());
-        }
-        if should_append_history_row(&hist_path, hash, snap, &windows_map) {
-            let hist_row = serde_json::json!({
-                "v": 1,
-                "t": datetime_to_iso(snap.queried_at),
-                "account": hash,
-                "plan_type": snap.plan_type,
-                "windows": Value::Object(windows_map),
-            });
-            if let Ok(line) = serde_json::to_string(&hist_row) {
-                if let Err(err) = append_jsonl_line_repair_tail(&hist_path, &line) {
-                    crate::logging::log_error(
-                        "collector_live",
-                        &format!("history append failed: {err}"),
-                    );
-                }
-            }
-        }
+        write_history_row_if_needed(&hist_path, hash, snap);
         return;
     }
-
-    // Legacy fallback when no account hash can be derived.
-    let snap_dir = data_dir.join("snapshots");
-    let hist_dir = data_dir.join("history");
-    let _ = fs::create_dir_all(&snap_dir);
-    let _ = fs::create_dir_all(&hist_dir);
-    if let Ok(bytes) = serde_json::to_vec_pretty(&snap_val) {
-        let _ = atomic_write_bytes(
-            &snap_dir.join(format!("{}.json", acc.account_id)),
-            &bytes,
-            true,
-        );
-    }
-    if let Ok(line) = serde_json::to_string(&snap_val) {
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(hist_dir.join(format!("{}.jsonl", acc.account_id)))
-        {
-            let _ = writeln!(f, "{line}");
-        }
-    }
+    let snap_path = data_dir
+        .join("snapshots")
+        .join(format!("{}.json", acc.account_id));
+    write_snapshot_json(&snap_path, &snap_val, "legacy snapshot");
+    let hist_path = data_dir
+        .join("history")
+        .join(format!("{}.jsonl", acc.account_id));
+    write_history_row_if_needed(&hist_path, &acc.account_id, snap);
 }
 
 fn resolve_cached_snapshot_json(

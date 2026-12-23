@@ -123,6 +123,14 @@ impl MeteredLedger {
         }
     }
 
+    /// Run non-blocking `PRAGMA wal_checkpoint(PASSIVE)` to flush WAL pages.
+    pub fn checkpoint_passive(&self) -> CoreResult<(i64, i64, i64)> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?)
+    }
     /// Borrow the underlying SQLite connection.
     pub fn conn(&self) -> &Connection {
         &self.conn
@@ -509,19 +517,20 @@ mod tests {
         let db_path = tmp.join("ledger.sqlite3");
         let mut ledger = MeteredLedger::open(&db_path)?;
         let report = ledger.migrate_jsonl_dir(&events_dir)?;
-        assert_eq!(report.lines_skipped, 0);
-        assert_eq!(report.totals.distinct_count, 3);
-        assert_eq!(report.totals.sum_total_tokens, 75);
-
-        let months: Vec<String> = {
-            let mut stmt = ledger
-                .conn
-                .prepare("SELECT utc_month FROM events ORDER BY event_id")?;
-            let mapped = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
+        assert_eq!(
+            (
+                report.lines_skipped,
+                report.totals.distinct_count,
+                report.totals.sum_total_tokens
+            ),
+            (0, 3, 75)
+        );
+        let months: Vec<String> = ledger
+            .conn
+            .prepare("SELECT utc_month FROM events ORDER BY event_id")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(months, vec!["2026-12", "2026-12", "2026-12"]);
-
         drop(ledger);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
@@ -536,28 +545,19 @@ mod tests {
         let events_dir = tmp.join("events");
         fs::create_dir_all(&events_dir)?;
         let db_path = tmp.join("ledger.sqlite3");
-
         let jsonl = events_dir.join("local_claude_log.2026-12.jsonl");
-        {
-            let mut f = File::create(&jsonl)?;
-            writeln!(
-                f,
-                r#"{{"v":1,"id":"ev-1","t":"2026-12-01T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":50,"requests":1}},"estimated_cost":"0.1","currency":"CNY","source":"local_log"}}"#
-            )?;
-        }
-
+        writeln!(
+            File::create(&jsonl)?,
+            r#"{{"v":1,"id":"ev-1","t":"2026-12-01T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":50,"requests":1}},"estimated_cost":"0.1","currency":"CNY","source":"local_log"}}"#
+        )?;
         let mut ledger = MeteredLedger::open(&db_path)?;
-        // Seed DB with a strictly higher-rank local_proxy row for ev-1.
         ledger.conn.execute(
             "INSERT INTO events (event_id, ts_utc, ts_epoch_ms, utc_month, account_id, provider, model, input_tokens, output_tokens, requests, estimated_cost_dec, currency, source)
              VALUES ('ev-1', '2026-12-01T00:00:01Z', 1796083201000, '2026-12', 'ds_1', 'deepseek', 'deepseek-chat', 100, 60, 1, '0.125', 'CNY', 'local_proxy')",
             [],
         )?;
-
-        // Case 1: Re-running lower-rank JSONL must NOT fail and must keep higher-rank DB row.
         let r1 = ledger.migrate_jsonl_dir(&events_dir)?;
-        assert!(r1.verified);
-        assert_eq!(r1.totals.sum_total_tokens, 160);
+        assert!(r1.verified && r1.totals.sum_total_tokens == 160);
         assert_eq!(
             r1.totals
                 .per_currency_cost_decimal

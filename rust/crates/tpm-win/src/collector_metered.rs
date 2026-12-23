@@ -21,6 +21,7 @@ use crate::collector_metered_balance::{
 };
 
 use crate::alerts::MeteredBudgetInput;
+use crate::collector::collector_perf::{parse_extra_decimal, parse_opt_decimal};
 use crate::collector_live::provider_brand;
 use crate::state::{MeteredAccountView, MeteredSummaryView};
 use crate::state_m3::{
@@ -498,6 +499,9 @@ pub(crate) fn materialize_agg(
         });
     }
 
+    let default_daily = parse_extra_decimal(&prefs.extra, "default_daily_budget");
+    let default_monthly = parse_extra_decimal(&prefs.extra, "default_monthly_budget");
+    let default_spike = parse_extra_decimal(&prefs.extra, "default_spike_10m_threshold");
     let mut accounts = Vec::new();
     let mut budget_inputs = Vec::new();
     for acc in prefs.accounts.iter().filter(|a| a.enabled) {
@@ -534,21 +538,16 @@ pub(crate) fn materialize_agg(
             label: lbl,
             currency_symbol: currency_symbol.to_string(),
             balance: balances.get(&acc.account_id).copied(),
-            balance_threshold: acc
-                .balance_alert_threshold
-                .as_deref()
-                .and_then(|s| s.parse().ok()),
+            balance_threshold: parse_opt_decimal(acc.balance_alert_threshold.as_deref()),
             billing_day: nl.format("%Y-%m-%d").to_string(),
             billing_month: nl.format("%Y-%m").to_string(),
             daily_spend: daily,
-            daily_budget: acc.daily_budget.as_deref().and_then(|s| s.parse().ok()),
+            daily_budget: parse_opt_decimal(acc.daily_budget.as_deref()).or(default_daily),
             monthly_spend: monthly,
-            monthly_budget: acc.monthly_budget.as_deref().and_then(|s| s.parse().ok()),
+            monthly_budget: parse_opt_decimal(acc.monthly_budget.as_deref()).or(default_monthly),
             spend_10m: s10m,
-            spike_10m_threshold: acc
-                .spike_10m_threshold
-                .as_deref()
-                .and_then(|s| s.parse().ok()),
+            spike_10m_threshold: parse_opt_decimal(acc.spike_10m_threshold.as_deref())
+                .or(default_spike),
         });
     }
 

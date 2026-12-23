@@ -7,18 +7,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use tpm_core::agent::orca_discovery::{
-    load_domain_sessions, poll_live_activities_from_db, OrcaSessionIndex,
-};
-use tpm_core::agent::orca_orchestration::load_orchestration_db;
 use tpm_core::agent::{
     agent_display_label, group_agent_sessions, match_process, merge_orca_sessions,
     resolve_authoritative_orca_parent, AgentActivitySnapshot, AgentCatalogEntry, AgentSession,
     OrcaOrchestrationSnapshot, OrcaSessionInfo, ProcessSample, AGENT_CATALOG,
 };
 use tpm_core::schema::agents::AgentPreferences;
-use tpm_core::sys_win::process_spi::SpiProcessSampler;
+use tpm_core::sys_win::process_spi::{SpiProcessRow, SpiProcessSampler};
 
+use crate::collector::collector_perf::OrcaSqliteCache;
 use crate::state::{AgentPhase, AgentRowView};
 use crate::state_m3::AgentGroupView;
 
@@ -77,7 +74,7 @@ pub fn default_orca_user_data_dir() -> Option<PathBuf> {
 }
 
 /// Prefer `data_dir` when it directly contains Orca DBs (tests/overrides), otherwise OS default.
-fn resolve_orca_db_dir(data_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_orca_db_dir(data_dir: &Path) -> Option<PathBuf> {
     if data_dir.join("agent-session-domain.db").is_file()
         || data_dir.join("orchestration.db").is_file()
     {
@@ -87,6 +84,7 @@ fn resolve_orca_db_dir(data_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Detect active agents using real `SpiProcessSampler`, `AGENT_CATALOG`, and strictly RO Orca SQLite.
+#[allow(dead_code)]
 pub fn collect_agent_views(
     data_dir: &Path,
     prefs: &AgentPreferences,
@@ -97,6 +95,24 @@ pub fn collect_agent_views(
         return (Vec::new(), Vec::new());
     }
     let candidates = build_candidate_exes(prefs);
+    let rows = spi
+        .poll(&candidates, Some(std::process::id()))
+        .unwrap_or_default();
+    let mut cache = OrcaSqliteCache::new();
+    collect_agent_views_cached(data_dir, prefs, &rows, &mut cache, now)
+}
+
+/// Detect active agents reusing shared `SpiProcessRow` results and `OrcaSqliteCache`.
+pub(crate) fn collect_agent_views_cached(
+    data_dir: &Path,
+    prefs: &AgentPreferences,
+    spi_rows: &[SpiProcessRow],
+    orca_cache: &mut OrcaSqliteCache,
+    now: DateTime<Utc>,
+) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
+    if !prefs.enabled {
+        return (Vec::new(), Vec::new());
+    }
     let enabled_set: HashSet<&str> = prefs.enabled_agents.iter().map(String::as_str).collect();
     let enabled_entries: Vec<&AgentCatalogEntry> = AGENT_CATALOG
         .iter()
@@ -104,78 +120,56 @@ pub fn collect_agent_views(
         .collect();
     let mut merged: BTreeMap<String, AgentSession> = BTreeMap::new();
 
-    if let Ok(rows) = spi.poll(&candidates, Some(std::process::id())) {
-        for r in rows {
-            let sample = ProcessSample {
-                pid: r.pid,
-                ppid: r.ppid,
-                cpu_percent: r.cpu_percent,
-                comm: r.image_name.clone(),
-                args: r.args.clone(),
-            };
-            if let Some(m) = match_process(&sample, &enabled_entries, &prefs.custom_agents) {
-                let key = format!("{}:pid:{}", m.agent_id, r.pid);
-                if let Ok(sess) = AgentSession::try_new(
-                    &m.agent_id,
-                    &m.label,
-                    "running",
-                    "process",
-                    &key,
-                    "运行中",
-                    Some(now),
-                    now,
-                    Some(r.pid),
-                    false,
-                    None,
-                    None,
-                    "",
-                    "",
-                    "",
-                    None,
-                    None,
-                ) {
-                    merged.insert(key, sess);
-                }
+    for r in spi_rows {
+        let sample = ProcessSample {
+            pid: r.pid,
+            ppid: r.ppid,
+            cpu_percent: r.cpu_percent,
+            comm: r.image_name.clone(),
+            args: r.args.clone(),
+        };
+        if let Some(m) = match_process(&sample, &enabled_entries, &prefs.custom_agents) {
+            let key = format!("{}:pid:{}", m.agent_id, r.pid);
+            if let Ok(sess) = AgentSession::try_new(
+                &m.agent_id,
+                &m.label,
+                "running",
+                "process",
+                &key,
+                "运行中",
+                Some(now),
+                now,
+                Some(r.pid),
+                false,
+                None,
+                None,
+                "",
+                "",
+                "",
+                None,
+                None,
+            ) {
+                merged.insert(key, sess);
             }
         }
     }
 
-    // Strictly read-only Orca DB discovery (`?mode=ro` + `PRAGMA query_only=ON`, zero text bodies).
+    // Strictly read-only cached Orca DB discovery (`?mode=ro` + `PRAGMA query_only=ON`, zero text bodies).
     if prefs.monitor_orca_sessions {
         if let Some(orca_dir) = resolve_orca_db_dir(data_dir) {
-            let domain_db = orca_dir.join("agent-session-domain.db");
-            let orch_db = orca_dir.join("orchestration.db");
-            let empty_map = BTreeMap::new();
-            let infos = if domain_db.is_file() {
-                load_domain_sessions(&domain_db, &empty_map, &empty_map)
-            } else {
-                Vec::new()
-            };
-            let orch = orch_db
-                .is_file()
-                .then(|| load_orchestration_db(&orch_db, now));
-            if domain_db.is_file() && !infos.is_empty() {
-                let mut idx = OrcaSessionIndex::new(
-                    infos.clone(),
-                    Some(orca_dir.clone()),
-                    Vec::new(),
-                    BTreeMap::new(),
-                    BTreeMap::new(),
-                );
-                let live_acts =
-                    poll_live_activities_from_db(&domain_db, &mut idx, now, 3600.0, 300.0);
-                fuse_orca_infos_with_orchestration(&infos, orch.as_ref(), &mut merged, now);
-                for act in live_acts {
-                    let key = format!("orca:{}", act.orca_session_id);
-                    if let Some(sess) = merged.get_mut(&key) {
-                        sess.phase = act.phase;
-                        if !act.detail.is_empty() {
-                            sess.detail = act.detail;
-                        }
+            orca_cache.refresh_domain(&orca_dir, now);
+            orca_cache.refresh_orchestration(&orca_dir, now);
+            let infos = orca_cache.domain_infos();
+            let orch = orca_cache.orch_snapshot();
+            fuse_orca_infos_with_orchestration(infos, orch, &mut merged, now);
+            for act in orca_cache.live_activities(now) {
+                let key = format!("orca:{}", act.orca_session_id);
+                if let Some(sess) = merged.get_mut(&key) {
+                    sess.phase = act.phase.clone();
+                    if !act.detail.is_empty() {
+                        sess.detail = act.detail.clone();
                     }
                 }
-            } else {
-                fuse_orca_infos_with_orchestration(&infos, orch.as_ref(), &mut merged, now);
             }
         }
     }
