@@ -12,6 +12,8 @@ pub mod island;
 mod island_render;
 pub mod menu;
 mod menu_render;
+#[cfg(feature = "ui-snapshot")]
+pub(crate) mod snapshot_hooks;
 pub mod tray;
 
 use std::cell::RefCell;
