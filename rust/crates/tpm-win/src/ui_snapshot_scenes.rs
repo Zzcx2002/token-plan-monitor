@@ -15,8 +15,8 @@ use crate::main_window::tab_history::HistoryTabState;
 use crate::main_window::tab_overview::OverviewTabState;
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::state::{
-    AgentPhase, AgentRowView, CardMeteredMode, CardPlanMode, CardStyle, CardTabMode,
-    MeteredAccountView, MeteredSummaryView, PlanAccountView, ViewState, WindowQuotaView,
+    AgentPhase, CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, MeteredAccountView,
+    MeteredSummaryView, PlanAccountView, ViewState, WindowQuotaView,
 };
 use crate::state_m3::MainTab;
 use crate::state_m3_fixture::fixture_m3_view_data;
@@ -140,58 +140,62 @@ fn synthetic_state(is_dark: bool) -> ViewState {
     };
 
     let agents = vec![
-        AgentRowView {
-            title: "token-plan-monitor · 渲染审查".to_string(),
-            brand_id: "claude_code".to_string(),
-            phase: AgentPhase::Running,
-            status_text: "运行中".to_string(),
-            is_subagent: false,
-            is_last_child: false,
-            elapsed_label: "2m14s".to_string(),
-            subagent_count: 2,
-            subagent_kind: String::new(),
-            elapsed_base_secs: Some(134),
-            is_orca: true,
-        },
-        AgentRowView {
-            title: "worker-a · Snapshot PNG".to_string(),
-            brand_id: "codex".to_string(),
-            phase: AgentPhase::Running,
-            status_text: "运行中".to_string(),
-            is_subagent: true,
-            is_last_child: false,
-            elapsed_label: "48s".to_string(),
-            subagent_count: 0,
-            subagent_kind: "Worker".to_string(),
-            elapsed_base_secs: Some(48),
-            is_orca: true,
-        },
-        AgentRowView {
-            title: "worker-b · Release Gate".to_string(),
-            brand_id: "antigravity".to_string(),
-            phase: AgentPhase::Waiting,
-            status_text: "等待子任务".to_string(),
-            is_subagent: true,
-            is_last_child: true,
-            elapsed_label: "19s".to_string(),
-            subagent_count: 0,
-            subagent_kind: "Explore".to_string(),
-            elapsed_base_secs: Some(19),
-            is_orca: false,
-        },
-        AgentRowView {
-            title: "docs-sync · Waiting Approval".to_string(),
-            brand_id: "opencode".to_string(),
-            phase: AgentPhase::WaitingApproval,
-            status_text: "等待审批".to_string(),
-            is_subagent: false,
-            is_last_child: false,
-            elapsed_label: "3m05s".to_string(),
-            subagent_count: 0,
-            subagent_kind: String::new(),
-            elapsed_base_secs: Some(185),
-            is_orca: false,
-        },
+        crate::ui_snapshot_scenes_extra::agent_row(
+            "token-plan-monitor · 渲染审查",
+            "claude_code",
+            AgentPhase::Running,
+            "执行中",
+            false,
+            false,
+            "2m14s",
+            2,
+            "",
+            Some(134),
+            true,
+            "orca_session",
+        ),
+        crate::ui_snapshot_scenes_extra::agent_row(
+            "worker-a · Snapshot PNG",
+            "codex",
+            AgentPhase::Running,
+            "执行中",
+            true,
+            false,
+            "48s",
+            0,
+            "Worker",
+            Some(48),
+            true,
+            "orca_session",
+        ),
+        crate::ui_snapshot_scenes_extra::agent_row(
+            "worker-b · Release Gate",
+            "antigravity",
+            AgentPhase::Waiting,
+            "等待子任务",
+            true,
+            true,
+            "19s",
+            0,
+            "Explore",
+            Some(19),
+            false,
+            "session_log",
+        ),
+        crate::ui_snapshot_scenes_extra::agent_row(
+            "docs-sync · Waiting Approval",
+            "opencode",
+            AgentPhase::WaitingApproval,
+            "等待审批",
+            false,
+            false,
+            "3m05s",
+            0,
+            "",
+            Some(185),
+            false,
+            "hook",
+        ),
     ];
 
     ViewState {
@@ -219,38 +223,14 @@ fn synthetic_state(is_dark: bool) -> ViewState {
 
 fn waiting_only_state(is_dark: bool) -> ViewState {
     let mut st = synthetic_state(is_dark);
-    st.agents = vec![AgentRowView {
-        title: "release-check · 等待输入".to_string(),
-        brand_id: "claude_code".to_string(),
-        phase: AgentPhase::Waiting,
-        status_text: "等待输入".to_string(),
-        is_subagent: false,
-        is_last_child: false,
-        elapsed_label: "1m12s".to_string(),
-        subagent_count: 0,
-        subagent_kind: String::new(),
-        elapsed_base_secs: Some(72),
-        is_orca: false,
-    }];
+    st.agents = crate::ui_snapshot_scenes_extra::waiting_only_agents();
     st.agent_overflow = 0;
     st
 }
 
 fn openclaw_state(is_dark: bool) -> ViewState {
     let mut st = synthetic_state(is_dark);
-    st.agents = vec![AgentRowView {
-        title: "openclaw · 文档巡检".to_string(),
-        brand_id: "openclaw".to_string(),
-        phase: AgentPhase::Running,
-        status_text: "运行中".to_string(),
-        is_subagent: false,
-        is_last_child: false,
-        elapsed_label: "54s".to_string(),
-        subagent_count: 0,
-        subagent_kind: String::new(),
-        elapsed_base_secs: Some(54),
-        is_orca: false,
-    }];
+    st.agents = crate::ui_snapshot_scenes_extra::openclaw_agents();
     st.agent_overflow = 0;
     st
 }
@@ -580,6 +560,10 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         MainTab::Overview,
         360.0,
         SettingsState::default,
+    );
+    crate::ui_snapshot_scenes_extra::push_overview_agents_orca_full(
+        &mut out,
+        synthetic_state(true),
     );
     push_card_scene(&mut out, "ring_stale", true, 100, 384.0, 168.0, |st| {
         st.card_style = CardStyle::Ring;

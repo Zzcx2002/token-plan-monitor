@@ -5,8 +5,8 @@
 //!
 //! Enforces `c0a0eae` invariant #6: parent-child effective phase aggregates
 //! `min(parent, *children)` by `phase_priority`, and default group labels match Python.
-
-use std::collections::{BTreeMap, HashSet};
+//! Uses flat `Vec` lookups instead of 10+ local `BTreeMap`/`HashSet` monomorphizations
+//! to keep release `.text` compact.
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,8 @@ use crate::agent::models::{is_active_phase, phase_priority, AgentActivitySnapsho
 use crate::agent::notifications::id_matches;
 
 pub use crate::agent::grouping_format::{
-    format_elapsed, phase_label, session_status_text, subagent_display_role, PHASE_LABELS,
-    PHASE_TONE_ROLES, SOURCE_LABELS,
+    agent_summary_pill, format_elapsed, phase_label, session_status_text, source_label,
+    subagent_display_role, PHASE_LABELS, PHASE_TONE_ROLES, SOURCE_LABELS,
 };
 
 /// Hierarchical group pairing one main session with its subagents (or one orphan subagent).
@@ -82,6 +82,7 @@ impl AgentTreeGroup {
     }
 }
 
+#[inline(never)]
 pub fn visible_hud_sessions(
     snapshot: Option<&AgentActivitySnapshot>,
     include_idle: bool,
@@ -95,23 +96,20 @@ pub fn visible_hud_sessions(
     if include_idle {
         return snap.sessions.clone();
     }
-    let mut active_sub_parents: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
-    let mut active_sub_parent_orca_ids: HashSet<&str> = HashSet::new();
+    let mut active_sub_parents: Vec<(&str, &str)> = Vec::new();
+    let mut active_sub_parent_orca_ids: Vec<&str> = Vec::new();
     for s in &snap.sessions {
         if s.is_subagent && is_active_phase(&s.phase) {
             if let Some(ref pid) = s.parent_session_id {
                 let p = pid.trim();
                 if !p.is_empty() {
-                    active_sub_parents
-                        .entry(s.agent_id.as_str())
-                        .or_default()
-                        .insert(p);
+                    active_sub_parents.push((s.agent_id.as_str(), p));
                 }
             }
             if let Some(ref poid) = s.parent_orca_session_id {
                 let p = poid.trim();
-                if !p.is_empty() {
-                    active_sub_parent_orca_ids.insert(p);
+                if !p.is_empty() && !active_sub_parent_orca_ids.contains(&p) {
+                    active_sub_parent_orca_ids.push(p);
                 }
             }
         }
@@ -125,23 +123,40 @@ pub fn visible_hud_sessions(
         if !s.is_subagent && !matches!(s.source.as_str(), "process" | "process_active") {
             if s.orca_session_id
                 .as_deref()
-                .is_some_and(|oid| active_sub_parent_orca_ids.contains(oid))
+                .is_some_and(|oid| active_sub_parent_orca_ids.contains(&oid))
             {
                 kept.push(s.clone());
                 continue;
             }
-            if let Some(sub_pids) = active_sub_parents.get(s.agent_id.as_str()) {
-                let root_id = s.key_suffix();
-                if sub_pids.contains(root_id) || sub_pids.iter().any(|&p| id_matches(p, root_id)) {
-                    kept.push(s.clone());
-                }
+            let root_id = s.key_suffix();
+            if active_sub_parents
+                .iter()
+                .any(|&(aid, p)| aid == s.agent_id && (p == root_id || id_matches(p, root_id)))
+            {
+                kept.push(s.clone());
             }
         }
     }
     kept
 }
 
+fn time_key_for(sessions: &[&AgentSession], eff_phase: &str) -> f64 {
+    if matches!(eff_phase, "running" | "waiting_approval") {
+        sessions
+            .iter()
+            .filter(|s| matches!(s.phase.as_str(), "running" | "waiting_approval"))
+            .filter_map(|s| s.started_at.map(dt_secs))
+            .fold(f64::INFINITY, f64::min)
+    } else {
+        -sessions
+            .iter()
+            .map(|s| dt_secs(s.updated_at))
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+}
+
 /// Group flat sessions into parent -> subagent hierarchy plus orphan subagents.
+#[inline(never)]
 pub fn group_agent_sessions(
     snapshot: Option<&AgentActivitySnapshot>,
     include_idle: bool,
@@ -154,71 +169,65 @@ pub fn group_agent_sessions(
     let mains: Vec<&AgentSession> = sessions.iter().filter(|s| !s.is_subagent).collect();
     let subs: Vec<&AgentSession> = sessions.iter().filter(|s| s.is_subagent).collect();
 
-    let mut children_by_main_key: BTreeMap<&str, Vec<&AgentSession>> = mains
-        .iter()
-        .map(|m| (m.session_key.as_str(), Vec::new()))
-        .collect();
-    let mut mains_by_agent: BTreeMap<&str, Vec<&AgentSession>> = BTreeMap::new();
-    let mut mains_by_orca_id: BTreeMap<&str, &AgentSession> = BTreeMap::new();
-    let mut exact_lookup: BTreeMap<(&str, String), &AgentSession> = BTreeMap::new();
-
-    for &m in &mains {
-        mains_by_agent
-            .entry(m.agent_id.as_str())
-            .or_default()
-            .push(m);
-        let root_id = m.key_suffix();
-        exact_lookup.insert((m.agent_id.as_str(), root_id.to_string()), m);
-        if let Some(pid) = m.pid {
-            exact_lookup.insert((m.agent_id.as_str(), format!("pid:{pid}")), m);
-        }
-        if let Some(ref oid) = m.orca_session_id {
-            if !oid.is_empty() {
-                mains_by_orca_id.insert(oid.as_str(), m);
-            }
-        } else if m.source == "orca_session" && !root_id.is_empty() {
-            mains_by_orca_id.entry(root_id).or_insert(m);
+    let mut children: Vec<Vec<&AgentSession>> = vec![Vec::new(); mains.len()];
+    let mut main_orca_ids: Vec<&str> = Vec::with_capacity(mains.len());
+    for m in &mains {
+        let oid = m.orca_session_id.as_deref().unwrap_or("");
+        if !oid.is_empty() {
+            main_orca_ids.push(oid);
+        } else if m.source == "orca_session" {
+            main_orca_ids.push(m.key_suffix());
+        } else {
+            main_orca_ids.push("");
         }
     }
 
+    let find_main_by_orca = |oid: &str| -> Option<usize> {
+        if oid.is_empty() {
+            return None;
+        }
+        main_orca_ids.iter().rposition(|&x| x == oid)
+    };
+    let find_main_exact = |agent_id: &str, key: &str| -> Option<usize> {
+        mains.iter().rposition(|m| {
+            if m.agent_id != agent_id {
+                return false;
+            }
+            if m.key_suffix() == key {
+                return true;
+            }
+            m.pid.is_some_and(|p| format!("pid:{p}") == key)
+        })
+    };
+
     let mut unmatched_subs: Vec<&AgentSession> = Vec::new();
-    let mut unmatched_parent_ids_by_agent: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
+    let mut unmatched_parent_ids: Vec<(&str, &str)> = Vec::new();
     for &sub in &subs {
-        let mut matched: Option<&AgentSession> = None;
         let parent_orca = sub.parent_orca_session_id.as_deref().unwrap_or("").trim();
-        if !parent_orca.is_empty() {
-            matched = mains_by_orca_id.get(parent_orca).copied();
-        }
         let parent_sid = sub.parent_session_id.as_deref().unwrap_or("").trim();
-        if matched.is_none() && !parent_sid.is_empty() {
-            matched = mains_by_orca_id.get(parent_sid).copied();
+        let mut matched = find_main_by_orca(parent_orca);
+        if matched.is_none() {
+            matched = find_main_by_orca(parent_sid);
         }
         if matched.is_none() && !parent_sid.is_empty() {
-            matched = exact_lookup
-                .get(&(sub.agent_id.as_str(), parent_sid.to_string()))
-                .copied();
+            matched = find_main_exact(&sub.agent_id, parent_sid);
             if matched.is_none() && parent_sid.chars().count() >= 8 {
-                if let Some(cands) = mains_by_agent.get(sub.agent_id.as_str()) {
-                    matched = cands
-                        .iter()
-                        .copied()
-                        .find(|c| id_matches(c.key_suffix(), parent_sid));
-                }
+                matched = mains.iter().position(|c| {
+                    c.agent_id == sub.agent_id && id_matches(c.key_suffix(), parent_sid)
+                });
             }
         }
-        if let Some(m) = matched {
-            if let Some(list) = children_by_main_key.get_mut(m.session_key.as_str()) {
-                list.push(sub);
-            }
+        if let Some(mi) = matched {
+            children[mi].push(sub);
         } else {
             unmatched_subs.push(sub);
             if !parent_sid.is_empty()
                 && !GENERIC_CONV_IDS.contains(&parent_sid.to_lowercase().as_str())
+                && !unmatched_parent_ids
+                    .iter()
+                    .any(|&(a, p)| a == sub.agent_id && p == parent_sid)
             {
-                unmatched_parent_ids_by_agent
-                    .entry(sub.agent_id.as_str())
-                    .or_default()
-                    .insert(parent_sid);
+                unmatched_parent_ids.push((sub.agent_id.as_str(), parent_sid));
             }
         }
     }
@@ -226,68 +235,59 @@ pub fn group_agent_sessions(
     let mut orphans: Vec<&AgentSession> = Vec::new();
     for sub in unmatched_subs {
         let parent_sid = sub.parent_session_id.as_deref().unwrap_or("").trim();
-        let same_agent_mains = mains_by_agent
-            .get(sub.agent_id.as_str())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let distinct_unmatched = unmatched_parent_ids_by_agent
-            .get(sub.agent_id.as_str())
-            .map(HashSet::len)
-            .unwrap_or(0);
-        if same_agent_mains.len() == 1
+        let mut same_count = 0usize;
+        let mut same_idx = 0usize;
+        for (i, m) in mains.iter().enumerate() {
+            if m.agent_id == sub.agent_id {
+                same_count += 1;
+                same_idx = i;
+            }
+        }
+        let distinct_unmatched = unmatched_parent_ids
+            .iter()
+            .filter(|&&(a, _)| a == sub.agent_id)
+            .count();
+        if same_count == 1
             && distinct_unmatched <= 1
             && (parent_sid.is_empty()
                 || matches!(
-                    same_agent_mains[0].source.as_str(),
+                    mains[same_idx].source.as_str(),
                     "process" | "process_active"
                 ))
         {
-            if let Some(list) =
-                children_by_main_key.get_mut(same_agent_mains[0].session_key.as_str())
-            {
-                list.push(sub);
-            }
+            children[same_idx].push(sub);
         } else {
             orphans.push(sub);
         }
     }
 
-    let mut orphan_buckets: BTreeMap<(&str, &str), Vec<&AgentSession>> = BTreeMap::new();
+    let mut orphan_buckets: Vec<(&str, &str, Vec<&AgentSession>)> = Vec::new();
     let mut bare_orphans: Vec<&AgentSession> = Vec::new();
     for sub in orphans {
         let parent_sid = sub.parent_session_id.as_deref().unwrap_or("").trim();
         if !parent_sid.is_empty() && !GENERIC_CONV_IDS.contains(&parent_sid.to_lowercase().as_str())
         {
-            orphan_buckets
-                .entry((sub.agent_id.as_str(), parent_sid))
-                .or_default()
-                .push(sub);
+            if let Some(b) = orphan_buckets
+                .iter_mut()
+                .find(|(a, p, _)| *a == sub.agent_id && *p == parent_sid)
+            {
+                b.2.push(sub);
+            } else {
+                orphan_buckets.push((sub.agent_id.as_str(), parent_sid, vec![sub]));
+            }
         } else {
             bare_orphans.push(sub);
         }
     }
 
     let mut groups: Vec<((u8, u8, f64, String), AgentTreeGroup)> = Vec::new();
-    for m in mains {
-        let mut child_refs = children_by_main_key
-            .remove(m.session_key.as_str())
-            .unwrap_or_default();
-        child_refs.sort_by(|a, b| cmp_subagent(a, b));
+    for (mi, m) in mains.into_iter().enumerate() {
+        let mut child_refs = std::mem::take(&mut children[mi]);
+        child_refs.sort_unstable_by(|a, b| cmp_subagent(a, b));
         let mut all_in_group = vec![m];
         all_in_group.extend(child_refs.iter().copied());
         let eff_phase = best_phase(&all_in_group);
-        let time_key = if matches!(eff_phase.as_str(), "running" | "waiting_approval") {
-            all_in_group
-                .iter()
-                .filter(|s| matches!(s.phase.as_str(), "running" | "waiting_approval"))
-                .filter_map(|s| s.started_at.map(dt_secs))
-                .fold(f64::INFINITY, f64::min)
-        } else {
-            -all_in_group
-                .iter()
-                .map(|s| dt_secs(s.updated_at))
-                .fold(f64::NEG_INFINITY, f64::max)
-        };
+        let time_key = time_key_for(&all_in_group, &eff_phase);
         let waiting_subs = matches!(m.phase.as_str(), "completed" | "waiting" | "idle")
             && child_refs
                 .iter()
@@ -339,22 +339,11 @@ pub fn group_agent_sessions(
         ));
     }
 
-    for ((agent_id, parent_sid), mut bucket) in orphan_buckets {
-        bucket.sort_by(|a, b| cmp_subagent(a, b));
+    for (agent_id, parent_sid, mut bucket) in orphan_buckets {
+        bucket.sort_unstable_by(|a, b| cmp_subagent(a, b));
         if bucket.len() >= 2 {
             let eff_phase = best_phase(&bucket);
-            let time_key = if matches!(eff_phase.as_str(), "running" | "waiting_approval") {
-                bucket
-                    .iter()
-                    .filter(|s| matches!(s.phase.as_str(), "running" | "waiting_approval"))
-                    .filter_map(|s| s.started_at.map(dt_secs))
-                    .fold(f64::INFINITY, f64::min)
-            } else {
-                -bucket
-                    .iter()
-                    .map(|s| dt_secs(s.updated_at))
-                    .fold(f64::NEG_INFINITY, f64::max)
-            };
+            let time_key = time_key_for(&bucket, &eff_phase);
             let latest_upd = bucket
                 .iter()
                 .map(|s| s.updated_at)
@@ -450,7 +439,7 @@ pub fn group_agent_sessions(
         ));
     }
 
-    groups.sort_by(|a, b| {
+    groups.sort_unstable_by(|a, b| {
         a.0 .0
             .cmp(&b.0 .0)
             .then_with(|| a.0 .1.cmp(&b.0 .1))
@@ -459,26 +448,31 @@ pub fn group_agent_sessions(
     });
     let mut ordered: Vec<AgentTreeGroup> = groups.into_iter().map(|(_, g)| g).collect();
 
-    let mut conv_ids_by_agent: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut conv_ids_by_agent: Vec<(String, Vec<String>)> = Vec::new();
     for g in &ordered {
-        if !g.conversation_id.is_empty() {
-            conv_ids_by_agent
-                .entry(g.agent_id.clone())
-                .or_default()
-                .push(g.conversation_id.clone());
+        if g.conversation_id.is_empty() {
+            continue;
+        }
+        if let Some((_, list)) = conv_ids_by_agent
+            .iter_mut()
+            .find(|(aid, _)| aid == &g.agent_id)
+        {
+            list.push(g.conversation_id.clone());
+        } else {
+            conv_ids_by_agent.push((g.agent_id.clone(), vec![g.conversation_id.clone()]));
         }
     }
-    let tags_by_agent: BTreeMap<String, BTreeMap<String, String>> = conv_ids_by_agent
-        .into_iter()
-        .filter(|(_, cids)| cids.len() >= 2)
-        .map(|(aid, cids)| (aid, short_conversation_tags(&cids)))
-        .collect();
-    for g in &mut ordered {
-        if let Some(tag) = tags_by_agent
-            .get(&g.agent_id)
-            .and_then(|m| m.get(&g.conversation_id))
-        {
-            g.conversation_tag = tag.clone();
+    for (aid, cids) in conv_ids_by_agent {
+        if cids.len() < 2 {
+            continue;
+        }
+        let tags = short_conversation_tags(&cids);
+        for g in &mut ordered {
+            if g.agent_id == aid {
+                if let Some(tag) = tags.get(&g.conversation_id) {
+                    g.conversation_tag = tag.clone();
+                }
+            }
         }
     }
     ordered

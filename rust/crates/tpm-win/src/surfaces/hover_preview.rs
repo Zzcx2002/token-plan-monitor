@@ -456,7 +456,12 @@ impl HoverPreviewSurface {
         }
 
         if state.agent_enabled {
-            if let Some(a) = state.agents.first() {
+            let active_agents: Vec<_> = state
+                .agents
+                .iter()
+                .filter(|a| a.phase != AgentPhase::Idle)
+                .collect();
+            if let Some(a) = active_agents.first() {
                 let (kind, col) = match a.phase {
                     AgentPhase::Waiting => (
                         PhaseIconKind::Waiting,
@@ -471,9 +476,6 @@ impl HoverPreviewSurface {
                     }
                     AgentPhase::Completed => {
                         (PhaseIconKind::Completed, hex_rgba(pal.status_ok_dot, 255))
-                    }
-                    AgentPhase::Error => {
-                        (PhaseIconKind::Error, hex_rgba(pal.status_error_dot, 255))
                     }
                     AgentPhase::Idle => (PhaseIconKind::Idle, hex_rgba(pal.status_muted_dot, 255)),
                 };
@@ -499,7 +501,7 @@ impl HoverPreviewSurface {
                     format!(
                         "Agent：{}（共 {}）",
                         a.title,
-                        state.agents.len() + state.agent_overflow
+                        active_agents.len() + state.agent_overflow
                     ),
                     pad_dp + 21.0,
                     cy_dp + 3.0,

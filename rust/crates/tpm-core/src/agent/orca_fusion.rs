@@ -29,6 +29,7 @@ pub struct OrcaParentResolution {
 
 /// Resolve authoritative parent-child attribution from Orca DBs.
 /// Priority: `orchestration.db` > `journal_item_subagent_names` / embedded metadata.
+#[inline(never)]
 pub fn resolve_authoritative_orca_parent(
     orca_session_id: Option<&str>,
     agent_id: &str,

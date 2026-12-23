@@ -11,10 +11,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::Value;
-use tpm_core::agent::orca_discovery::{
-    poll_live_activities_from_db, try_load_domain_sessions, OrcaLiveActivity, OrcaSessionIndex,
-};
-use tpm_core::agent::orca_orchestration::{try_load_orchestration_db, RECENT_WINDOW_SECONDS};
+use tpm_core::agent::orca_discovery::{OrcaLiveActivity, OrcaSessionIndex};
+use tpm_core::agent::orca_orchestration::RECENT_WINDOW_SECONDS;
 use tpm_core::agent::{OrcaOrchestrationSnapshot, OrcaSessionInfo};
 use tpm_core::atomic_io::is_unsafe_path;
 use tpm_core::ledger::MeteredLedger;
@@ -25,6 +23,11 @@ use tpm_core::providers::antigravity::{
 };
 use tpm_core::schema::config::ConfigFile;
 use tpm_core::sys_win::process_spi::SpiProcessRow;
+
+use crate::collector_orca_agents::{
+    load_orca_domain_bundle, load_orca_profile_maps, resolve_profile_db_path, ProfileWorkspaceMaps,
+    ORCA_COMPLETED_TTL_SECS, ORCA_LIVE_LOOKBACK_SECS,
+};
 
 pub(crate) const ANTIGRAVITY_EXES: &[&str] = &[
     "language_server.exe",
@@ -41,8 +44,6 @@ pub(crate) const COLD_ROOT_SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60)
 pub(crate) const DEFAULT_LOCAL_POLL_SECS: u64 = 30;
 pub(crate) const MIN_LOCAL_POLL_SECS: u64 = 5;
 pub(crate) const MAX_LOCAL_POLL_SECS: u64 = 300;
-const ORCA_LIVE_LOOKBACK_SECS: f64 = 3600.0;
-const ORCA_COMPLETED_TTL_SECS: f64 = 300.0;
 
 /// Reuse already-polled `SpiProcessRow` entries for Antigravity loopback discovery.
 pub(crate) struct SliceAntigravityDiscovery<'a>(pub(crate) &'a [SpiProcessRow]);
@@ -118,8 +119,11 @@ fn sig_allows_post_open(pre: &TripleFileSig, post: &TripleFileSig) -> bool {
 pub(crate) struct OrcaSqliteCache {
     orca_dir: Option<PathBuf>,
     domain_sig: Option<TripleFileSig>,
+    profile_sig: Option<TripleFileSig>,
+    profile_maps: ProfileWorkspaceMaps,
     domain_infos: Vec<OrcaSessionInfo>,
     hint_index: Option<OrcaHintIndex>,
+    session_index: Option<OrcaSessionIndex>,
     live_acts: Vec<OrcaLiveActivity>,
     orch_sig: Option<TripleFileSig>,
     orch_snapshot: Option<OrcaOrchestrationSnapshot>,
@@ -155,11 +159,17 @@ impl OrcaSqliteCache {
             self.domain_sig = Some(sig);
             return;
         }
-        if self.domain_sig.as_ref() == Some(&sig) {
+        let prof_sig = resolve_profile_db_path(orca_dir).map(|p| sqlite_triple_signature(&p));
+        let profile_changed = self.profile_sig != prof_sig;
+        if !profile_changed && self.domain_sig.as_ref() == Some(&sig) {
             return;
         }
-        let empty = BTreeMap::new();
-        let Some(infos) = try_load_domain_sessions(&domain_db, &empty, &empty) else {
+        if profile_changed {
+            self.profile_maps = load_orca_profile_maps(orca_dir);
+            self.profile_sig = prof_sig;
+        }
+        let Some(bundle) = load_orca_domain_bundle(orca_dir, &domain_db, &self.profile_maps, now)
+        else {
             crate::logging::log_warn(
                 "collector",
                 "orca domain db read failed; retaining cached state",
@@ -170,38 +180,10 @@ impl OrcaSqliteCache {
         {
             self.domain_open_count += 1;
         }
-        let mut native_entries = Vec::new();
-        let mut ws_roots = Vec::new();
-        for s in &infos {
-            if !s.workspace_path.is_empty() {
-                ws_roots.push(PathBuf::from(&s.workspace_path));
-            }
-            for nid in &s.native_session_ids {
-                native_entries.push((s.agent_id.clone(), nid.clone(), s.orca_session_id.clone()));
-            }
-        }
-        let hint = OrcaHintIndex::new(Some(orca_dir), &ws_roots, &native_entries);
-        let mut idx = OrcaSessionIndex::new(
-            infos.clone(),
-            Some(orca_dir.to_path_buf()),
-            Vec::new(),
-            BTreeMap::new(),
-            BTreeMap::new(),
-        );
-        let live_acts = if !infos.is_empty() {
-            poll_live_activities_from_db(
-                &domain_db,
-                &mut idx,
-                now,
-                ORCA_LIVE_LOOKBACK_SECS,
-                ORCA_COMPLETED_TTL_SECS,
-            )
-        } else {
-            Vec::new()
-        };
-        self.domain_infos = infos;
-        self.hint_index = Some(hint);
-        self.live_acts = live_acts;
+        self.domain_infos = bundle.infos;
+        self.hint_index = Some(bundle.hint_index);
+        self.session_index = Some(bundle.session_index);
+        self.live_acts = bundle.live_acts;
         // Adopt post-open `-shm` / empty 0-byte `-wal` created by RO open only when DB data didn't change mid-read.
         let post_sig = sqlite_triple_signature(&domain_db);
         self.domain_sig = Some(if sig_allows_post_open(&sig, &post_sig) {
@@ -228,7 +210,9 @@ impl OrcaSqliteCache {
         if self.orch_sig.as_ref() == Some(&sig) {
             return;
         }
-        let Some(snap) = try_load_orchestration_db(&orch_db, now) else {
+        let Some(snap) =
+            tpm_core::agent::orca_orchestration::try_load_orchestration_db(&orch_db, now)
+        else {
             crate::logging::log_warn(
                 "collector",
                 "orca orchestration db read failed; retaining cached state",
@@ -251,6 +235,10 @@ impl OrcaSqliteCache {
 
     pub(crate) fn hint_index(&self) -> Option<&OrcaHintIndex> {
         self.hint_index.as_ref()
+    }
+
+    pub(crate) fn session_index(&self) -> Option<&OrcaSessionIndex> {
+        self.session_index.as_ref()
     }
 
     pub(crate) fn domain_infos(&self) -> &[OrcaSessionInfo] {
@@ -291,22 +279,36 @@ impl OrcaSqliteCache {
         self.orch_snapshot.as_ref()
     }
 
-    /// Return cached live activities, expiring `completed` rows in memory by TTL without reopening SQLite.
+    /// Return cached live activities, expiring ALL phases against `180s` / `15s` TTLs.
     pub(crate) fn live_activities(&self, now: DateTime<Utc>) -> Vec<&OrcaLiveActivity> {
+        let comp_ttl_ms = (ORCA_COMPLETED_TTL_SECS * 1000.0) as i64;
+        let lookback_ms = (ORCA_LIVE_LOOKBACK_SECS * 1000.0) as i64;
         self.live_acts
             .iter()
             .filter(|act| {
-                act.phase != "completed"
-                    || (now - act.updated_at).num_seconds() <= ORCA_COMPLETED_TTL_SECS as i64
+                let age_ms = (now - act.updated_at).num_milliseconds();
+                if act.phase == "completed" {
+                    (0..=comp_ttl_ms).contains(&age_ms)
+                } else {
+                    age_ms <= lookback_ms
+                }
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_live_acts_for_test(&mut self, acts: Vec<OrcaLiveActivity>) {
+        self.live_acts = acts;
     }
 
     fn clear_domain(&mut self) {
         self.domain_infos.clear();
         self.hint_index = None;
+        self.session_index = None;
         self.live_acts.clear();
         self.domain_sig = None;
+        self.profile_sig = None;
+        self.profile_maps = (BTreeMap::new(), BTreeMap::new(), Vec::new());
     }
 
     pub(crate) fn clear(&mut self) {

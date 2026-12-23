@@ -94,7 +94,6 @@ pub enum AgentPhase {
     Waiting,
     Completed,
     Idle,
-    Error,
 }
 
 impl AgentPhase {
@@ -105,12 +104,11 @@ impl AgentPhase {
     #[allow(dead_code)]
     pub const fn status_label(&self) -> &'static str {
         match self {
-            Self::Running => "运行中",
+            Self::Running => "执行中",
             Self::WaitingApproval => "等待审批",
             Self::Waiting => "等待中",
             Self::Completed => "已完成",
-            Self::Idle => "空闲",
-            Self::Error => "异常",
+            Self::Idle => "等待中",
         }
     }
 }
@@ -128,6 +126,7 @@ pub struct AgentRowView {
     pub subagent_kind: String,
     pub elapsed_base_secs: Option<u64>,
     pub is_orca: bool,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -333,6 +332,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             subagent_kind: String::new(),
             elapsed_base_secs: Some(42),
             is_orca: false,
+            source: "session_log".to_string(),
         }]
     } else {
         vec![
@@ -348,6 +348,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(78),
                 is_orca: false,
+                source: "hook".to_string(),
             },
             AgentRowView {
                 title: "Codex Reviewer".to_string(),
@@ -361,6 +362,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: "Explore".to_string(),
                 elapsed_base_secs: Some(24),
                 is_orca: false,
+                source: "orca_session".to_string(),
             },
             AgentRowView {
                 title: "OpenClaw".to_string(),
@@ -374,6 +376,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: "Plan".to_string(),
                 elapsed_base_secs: Some(9),
                 is_orca: false,
+                source: "hook".to_string(),
             },
             AgentRowView {
                 title: "Antigravity".to_string(),
@@ -387,6 +390,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(180),
                 is_orca: false,
+                source: "session_log".to_string(),
             },
         ]
     };

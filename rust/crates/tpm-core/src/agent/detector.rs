@@ -4,8 +4,10 @@
 //! Exact parity with `src/token_plan_monitor/agent/detector.py` and `core/process_utils.py`.
 //!
 //! Enforces `c0a0eae` invariant #3: quiet/idle processes **never** synthesize `waiting`.
+//! Uses flat `Vec` storage instead of multiple `HashMap`/`BTreeMap` instantiations to
+//! keep the release binary `.text` compact while staying faster on small process sets.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 
@@ -35,7 +37,7 @@ struct PidActivityState {
 /// Two-sample smoothed EMA tracker converting raw active processes into `AgentSession`s.
 #[derive(Debug, Default)]
 pub struct ProcessActivityTracker {
-    pids: HashMap<u32, PidActivityState>,
+    pids: Vec<(u32, PidActivityState)>,
 }
 
 impl ProcessActivityTracker {
@@ -43,6 +45,7 @@ impl ProcessActivityTracker {
         Self::default()
     }
 
+    #[inline(never)]
     pub fn evaluate(
         &mut self,
         samples: &[ProcessSample],
@@ -63,156 +66,131 @@ impl ProcessActivityTracker {
         let (cand_exes, custom_prefixes) =
             build_match_candidates(&enabled_entries, &prefs.custom_agents);
 
-        let mut sample_by_pid: HashMap<u32, &ProcessSample> = HashMap::new();
-        let mut children_by_ppid: HashMap<u32, Vec<&ProcessSample>> = HashMap::new();
-        let mut matched_by_pid: BTreeMap<u32, (&ProcessSample, MatchResult)> = BTreeMap::new();
-
+        let mut matched: Vec<(&ProcessSample, MatchResult)> = Vec::new();
         for sample in samples {
-            sample_by_pid.insert(sample.pid, sample);
-            children_by_ppid
-                .entry(sample.ppid)
-                .or_default()
-                .push(sample);
-            if let Some(matched) = match_process_with_candidates(
+            if let Some(m) = match_process_with_candidates(
                 sample,
                 &enabled_entries,
                 &prefs.custom_agents,
                 &cand_exes,
                 &custom_prefixes,
             ) {
-                matched_by_pid.insert(sample.pid, (sample, matched));
+                matched.push((sample, m));
             }
         }
+        matched.sort_unstable_by_key(|(s, _)| s.pid);
 
         // Promote python -I -c ... acp spawned directly by cmd.exe /c hermes.cmd acp.
         if enabled_entries.iter().any(|e| e.agent_id == "hermes") {
-            let cmd_pids: Vec<(u32, MatchResult)> = matched_by_pid
+            let cmd_pids: Vec<(u32, MatchResult)> = matched
                 .iter()
-                .filter(|(_, (s, m))| {
-                    m.agent_id == "hermes" && normalize_exe_name(&s.comm) == "cmd"
-                })
-                .map(|(&pid, (_, m))| (pid, m.clone()))
+                .filter(|(s, m)| m.agent_id == "hermes" && normalize_exe_name(&s.comm) == "cmd")
+                .map(|(s, m)| (s.pid, m.clone()))
                 .collect();
             for (cmd_pid, m) in cmd_pids {
-                if let Some(children) = children_by_ppid.get(&cmd_pid) {
-                    for child in children {
-                        let c_exe = normalize_exe_name(&child.comm);
-                        let c_args = if child.args.is_empty() {
-                            child.comm.to_lowercase()
-                        } else {
-                            child.args.to_lowercase()
-                        };
-                        if matches!(c_exe.as_str(), "python" | "python3")
-                            && split_cmdline_tokens(&c_args).iter().any(|t| t == "acp")
-                            && !is_gateway_daemon(&c_args, None)
-                        {
-                            matched_by_pid.insert(
-                                child.pid,
-                                (
-                                    child,
-                                    MatchResult {
-                                        is_ide_host: false,
-                                        ..m
-                                    },
-                                ),
-                            );
-                            matched_by_pid.remove(&cmd_pid);
-                            break;
-                        }
+                if let Some(child) = samples.iter().find(|c| {
+                    if c.ppid != cmd_pid {
+                        return false;
                     }
+                    let c_exe = normalize_exe_name(&c.comm);
+                    let c_args = sample_args_lower(c);
+                    matches!(c_exe.as_str(), "python" | "python3")
+                        && split_cmdline_tokens(&c_args).iter().any(|t| t == "acp")
+                        && !is_gateway_daemon(&c_args, None)
+                }) {
+                    matched.retain(|(s, _)| s.pid != cmd_pid && s.pid != child.pid);
+                    matched.push((
+                        child,
+                        MatchResult {
+                            is_ide_host: false,
+                            ..m
+                        },
+                    ));
                 }
             }
+            matched.sort_unstable_by_key(|(s, _)| s.pid);
         }
 
         // Deduplicate parent-child same-agent wrapper chains while keeping explicit subagent CLIs.
-        let mut suppressed: HashSet<u32> = HashSet::new();
-        let mut subagent_parent_by_pid: HashMap<u32, u32> = HashMap::new();
-        for (&pid, (sample, matched)) in &matched_by_pid {
-            if matched.is_ide_host {
+        let mut suppressed: Vec<u32> = Vec::new();
+        let mut subagent_parent: Vec<(u32, u32)> = Vec::new();
+        let mut visited: Vec<u32> = Vec::new();
+        for (sample, m) in &matched {
+            if m.is_ide_host {
                 continue;
             }
-            let args_lower = if sample.args.is_empty() {
-                sample.comm.to_lowercase()
-            } else {
-                sample.args.to_lowercase()
-            };
-            let is_explicit_sub = is_explicit_subagent_cli(&matched.agent_id, &args_lower);
+            let args_lower = sample_args_lower(sample);
+            let is_explicit_sub = is_explicit_subagent_cli(&m.agent_id, &args_lower);
             let mut cur_ppid = sample.ppid;
-            let mut visited: HashSet<u32> = HashSet::new();
-            visited.insert(pid);
-            while cur_ppid > 1 && visited.insert(cur_ppid) {
-                if let Some((anc_sample, anc_match)) = matched_by_pid.get(&cur_ppid) {
-                    if anc_match.agent_id == matched.agent_id {
-                        let anc_args = if anc_sample.args.is_empty() {
-                            anc_sample.comm.to_lowercase()
+            visited.clear();
+            visited.push(sample.pid);
+            while cur_ppid > 1 && !visited.contains(&cur_ppid) {
+                visited.push(cur_ppid);
+                if let Some((anc_sample, anc_match)) =
+                    matched.iter().find(|(s, _)| s.pid == cur_ppid)
+                {
+                    if anc_match.agent_id == m.agent_id {
+                        let anc_args = sample_args_lower(anc_sample);
+                        if is_explicit_sub && !is_explicit_subagent_cli(&m.agent_id, &anc_args) {
+                            subagent_parent.push((sample.pid, cur_ppid));
                         } else {
-                            anc_sample.args.to_lowercase()
-                        };
-                        if is_explicit_sub
-                            && !is_explicit_subagent_cli(&matched.agent_id, &anc_args)
-                        {
-                            subagent_parent_by_pid.insert(pid, cur_ppid);
-                        } else {
-                            suppressed.insert(pid);
+                            suppressed.push(sample.pid);
                         }
                         break;
                     }
                 }
-                let Some(parent_s) = sample_by_pid.get(&cur_ppid) else {
+                let Some(parent_s) = samples.iter().find(|s| s.pid == cur_ppid) else {
                     break;
                 };
                 cur_ppid = parent_s.ppid;
             }
         }
 
-        let active_matched: BTreeMap<u32, (&ProcessSample, &MatchResult)> = matched_by_pid
+        let active_matched: Vec<(&ProcessSample, &MatchResult)> = matched
             .iter()
-            .filter(|(pid, _)| !suppressed.contains(pid))
-            .map(|(&pid, (s, m))| (pid, (*s, m)))
+            .filter(|(s, _)| !suppressed.contains(&s.pid))
+            .map(|(s, m)| (*s, m))
             .collect();
 
-        let subtree_cpu = |root_pid: u32, root_cpu: f64| -> f64 {
-            let mut total = root_cpu;
-            let mut stack: Vec<(u32, u32)> = vec![(root_pid, 0)];
-            let mut visited: HashSet<u32> = HashSet::new();
-            visited.insert(root_pid);
-            while let Some((cur_pid, depth)) = stack.pop() {
-                if depth >= 6 {
-                    continue;
-                }
-                if let Some(children) = children_by_ppid.get(&cur_pid) {
-                    for child in children {
-                        if active_matched.contains_key(&child.pid) || !visited.insert(child.pid) {
-                            continue;
-                        }
-                        total += child.cpu_percent;
-                        stack.push((child.pid, depth + 1));
-                    }
-                }
-            }
-            total
-        };
+        let mut best_per_key: Vec<(String, AgentSession, f64)> = Vec::new();
+        let mut seen_pids: Vec<u32> = Vec::with_capacity(active_matched.len());
+        let mut stack: Vec<(u32, u32)> = Vec::new();
 
-        let mut best_per_key: BTreeMap<String, (AgentSession, f64)> = BTreeMap::new();
-        let mut seen_pids: HashSet<u32> = HashSet::new();
-
-        for (&pid, &(sample, matched)) in &active_matched {
-            seen_pids.insert(pid);
-            let eff_cpu = if matched.is_ide_host {
+        for &(sample, m) in &active_matched {
+            let pid = sample.pid;
+            seen_pids.push(pid);
+            let eff_cpu = if m.is_ide_host {
                 sample.cpu_percent
             } else {
-                subtree_cpu(pid, sample.cpu_percent)
+                subtree_cpu(
+                    pid,
+                    sample.cpu_percent,
+                    samples,
+                    &active_matched,
+                    &mut stack,
+                    &mut visited,
+                )
             };
-            let state = self.pids.entry(pid).or_insert_with(|| PidActivityState {
-                ema_cpu: eff_cpu,
-                active_streak: 0,
-                quiet_streak: 0,
-                is_active: false,
-            });
+            let state = match self.pids.iter_mut().find(|(p, _)| *p == pid) {
+                Some((_, st)) => st,
+                None => {
+                    self.pids.push((
+                        pid,
+                        PidActivityState {
+                            ema_cpu: eff_cpu,
+                            active_streak: 0,
+                            quiet_streak: 0,
+                            is_active: false,
+                        },
+                    ));
+                    let idx = self.pids.len() - 1;
+                    &mut self.pids[idx].1
+                }
+            };
             if state.active_streak > 0 || state.quiet_streak > 0 {
                 state.ema_cpu = 0.6 * eff_cpu + 0.4 * state.ema_cpu;
             }
-            if state.ema_cpu >= matched.cpu_threshold {
+            if state.ema_cpu >= m.cpu_threshold {
                 state.active_streak += 1;
                 state.quiet_streak = 0;
                 if state.active_streak >= 2 {
@@ -231,76 +209,114 @@ impl ProcessActivityTracker {
                 continue;
             }
 
-            let args_lower = if sample.args.is_empty() {
-                sample.comm.to_lowercase()
-            } else {
-                sample.args.to_lowercase()
-            };
-            let host_app = detect_host_app(pid, &args_lower, &sample_by_pid);
-            let (session_key, candidate) =
-                if let Some(&parent_pid) = subagent_parent_by_pid.get(&pid) {
-                    let key = format!("proc:{}:pid:{parent_pid}:sub:{pid}", matched.agent_id);
-                    let s = AgentSession {
-                        agent_id: matched.agent_id.clone(),
-                        label: matched.label.clone(),
-                        phase: "running".to_string(),
-                        source: "process_active".to_string(),
-                        session_key: key.clone(),
-                        detail: "子进程活跃".to_string(),
-                        started_at: None,
-                        updated_at: now,
-                        pid: Some(pid),
-                        is_subagent: true,
-                        parent_session_id: Some(format!("pid:{parent_pid}")),
-                        subagent_id: Some(format!("pid:{pid}")),
-                        subagent_type: "CLI".to_string(),
-                        host_app: host_app.to_string(),
-                        workspace_label: String::new(),
-                        orca_session_id: None,
-                        parent_orca_session_id: None,
-                    }
-                    .normalized();
-                    (key, s)
-                } else {
-                    let key = if matched.is_ide_host {
-                        format!("proc:{}", matched.agent_id)
-                    } else {
-                        format!("proc:{}:{}", matched.agent_id, pid)
-                    };
-                    let s = AgentSession {
-                        agent_id: matched.agent_id.clone(),
-                        label: matched.label.clone(),
-                        phase: "running".to_string(),
-                        source: "process_active".to_string(),
-                        session_key: key.clone(),
-                        detail: "进程活跃".to_string(),
-                        started_at: None,
-                        updated_at: now,
-                        pid: Some(pid),
-                        is_subagent: false,
-                        parent_session_id: None,
-                        subagent_id: None,
-                        subagent_type: String::new(),
-                        host_app: host_app.to_string(),
-                        workspace_label: String::new(),
-                        orca_session_id: None,
-                        parent_orca_session_id: None,
-                    }
-                    .normalized();
-                    (key, s)
-                };
+            let args_lower = sample_args_lower(sample);
+            let host_app = detect_host_app(pid, &args_lower, samples);
+            let parent_pid = subagent_parent
+                .iter()
+                .find(|(cp, _)| *cp == pid)
+                .map(|(_, pp)| *pp);
+            let (session_key, candidate) = build_proc_session(m, pid, parent_pid, host_app, now);
             let ema = state.ema_cpu;
-            let replace = match best_per_key.get(&session_key) {
-                None => true,
-                Some((_, prev_ema)) => ema > *prev_ema,
-            };
-            if replace {
-                best_per_key.insert(session_key, (candidate, ema));
+            if let Some(slot) = best_per_key.iter_mut().find(|(k, _, _)| k == &session_key) {
+                if ema > slot.2 {
+                    slot.1 = candidate;
+                    slot.2 = ema;
+                }
+            } else {
+                best_per_key.push((session_key, candidate, ema));
             }
         }
 
-        self.pids.retain(|pid, _| seen_pids.contains(pid));
-        let sessions = best_per_key.into_values().map(|(s, _)| s).collect();
+        self.pids.retain(|(pid, _)| seen_pids.contains(pid));
+        best_per_key.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let sessions = best_per_key.into_iter().map(|(_, s, _)| s).collect();
         (sessions, alive_pids)
     }
+}
+
+fn sample_args_lower(s: &ProcessSample) -> String {
+    if s.args.is_empty() {
+        s.comm.to_lowercase()
+    } else {
+        s.args.to_lowercase()
+    }
+}
+
+fn subtree_cpu(
+    root_pid: u32,
+    root_cpu: f64,
+    samples: &[ProcessSample],
+    active_matched: &[(&ProcessSample, &MatchResult)],
+    stack: &mut Vec<(u32, u32)>,
+    visited: &mut Vec<u32>,
+) -> f64 {
+    let mut total = root_cpu;
+    stack.clear();
+    visited.clear();
+    stack.push((root_pid, 0));
+    visited.push(root_pid);
+    while let Some((cur_pid, depth)) = stack.pop() {
+        if depth >= 6 {
+            continue;
+        }
+        for child in samples {
+            if child.ppid != cur_pid
+                || active_matched.iter().any(|(s, _)| s.pid == child.pid)
+                || visited.contains(&child.pid)
+            {
+                continue;
+            }
+            visited.push(child.pid);
+            total += child.cpu_percent;
+            stack.push((child.pid, depth + 1));
+        }
+    }
+    total
+}
+
+fn build_proc_session(
+    m: &MatchResult,
+    pid: u32,
+    parent_pid: Option<u32>,
+    host_app: &str,
+    now: DateTime<Utc>,
+) -> (String, AgentSession) {
+    let (key, detail, is_sub, parent_sid, sub_id, sub_type) = if let Some(pp) = parent_pid {
+        (
+            format!("proc:{}:pid:{pp}:sub:{pid}", m.agent_id),
+            "子进程活跃",
+            true,
+            Some(format!("pid:{pp}")),
+            Some(format!("pid:{pid}")),
+            "CLI".to_string(),
+        )
+    } else {
+        let k = if m.is_ide_host {
+            format!("proc:{}", m.agent_id)
+        } else {
+            format!("proc:{}:{pid}", m.agent_id)
+        };
+        (k, "进程活跃", false, None, None, String::new())
+    };
+    let s = AgentSession {
+        agent_id: m.agent_id.clone(),
+        label: m.label.clone(),
+        phase: "running".to_string(),
+        source: "process_active".to_string(),
+        session_key: key.clone(),
+        detail: detail.to_string(),
+        started_at: None,
+        updated_at: now,
+        pid: Some(pid),
+        is_subagent: is_sub,
+        parent_session_id: parent_sid,
+        subagent_id: sub_id,
+        subagent_type: sub_type,
+        host_app: host_app.to_string(),
+        workspace_label: String::new(),
+        orca_session_id: None,
+        parent_orca_session_id: None,
+    }
+    .normalized();
+    (key, s)
 }

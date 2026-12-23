@@ -6,9 +6,11 @@
 //! Enforces `c0a0eae` invariant #4: Hook `completed` (`completed_dwell=8.0s`,
 //! `exit_grace=2.5s`, `pidless_completed_cooldown=3.0s`) decays monotonically
 //! to `idle` and **never** bounces back to `waiting`.
+//! Uses flat `Vec` lookup helpers instead of redundant `HashSet`/`BTreeMap`
+//! instantiations to keep release `.text` compact.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -64,11 +66,13 @@ fn cmp_sessions(a: &AgentSession, b: &AgentSession) -> Ordering {
 
 fn match_subagent_candidate<'a>(
     candidates: &[&'a AgentSession],
-    exact: &BTreeMap<(&str, &str), &'a AgentSession>,
     agent_id: &str,
     h_sid: &str,
 ) -> Option<&'a AgentSession> {
-    if let Some(&hit) = exact.get(&(agent_id, h_sid)) {
+    if let Some(&hit) = candidates
+        .iter()
+        .find(|c| c.agent_id == agent_id && c.subagent_id.as_deref() == Some(h_sid))
+    {
         return Some(hit);
     }
     if h_sid.chars().count() < 8 {
@@ -82,13 +86,11 @@ fn match_subagent_candidate<'a>(
     })
 }
 
-fn matches_main_log(
-    log_mains: &[(&str, &str)],
-    exact_mains: &HashSet<(&str, &str)>,
-    agent_id: &str,
-    h_sid: &str,
-) -> bool {
-    if exact_mains.contains(&(agent_id, h_sid)) {
+fn matches_main_log(log_mains: &[(&str, &str)], agent_id: &str, h_sid: &str) -> bool {
+    if log_mains
+        .iter()
+        .any(|&(ma, ms)| ma == agent_id && ms == h_sid)
+    {
         return true;
     }
     if h_sid.chars().count() < 8 {
@@ -99,16 +101,16 @@ fn matches_main_log(
         .any(|&(m_agent, m_sid)| m_agent == agent_id && id_matches(m_sid, h_sid))
 }
 
+#[inline(never)]
 fn promote_hook_subagents(
     hooks: &[AgentSession],
     logs: &[AgentSession],
     prev_by_key: &BTreeMap<String, AgentSession>,
-) -> (Vec<AgentSession>, HashSet<String>) {
+) -> (Vec<AgentSession>, Vec<String>) {
     let log_subs: Vec<&AgentSession> = logs
         .iter()
         .filter(|s| s.is_subagent && s.subagent_id.is_some())
         .collect();
-    let log_mains: Vec<&AgentSession> = logs.iter().filter(|s| !s.is_subagent).collect();
     let prev_hook_subs: Vec<&AgentSession> = prev_by_key
         .values()
         .filter(|p| {
@@ -119,32 +121,20 @@ fn promote_hook_subagents(
         .collect();
 
     if log_subs.is_empty() && prev_hook_subs.is_empty() {
-        return (hooks.to_vec(), HashSet::new());
+        return (hooks.to_vec(), Vec::new());
     }
 
-    let mut exact_log: BTreeMap<(&str, &str), &AgentSession> = BTreeMap::new();
-    for &s in &log_subs {
-        if let Some(ref sid) = s.subagent_id {
-            exact_log.insert((s.agent_id.as_str(), sid.as_str()), s);
-        }
-    }
-    let mut exact_prev: BTreeMap<(&str, &str), &AgentSession> = BTreeMap::new();
-    for &p in &prev_hook_subs {
-        if let Some(ref sid) = p.subagent_id {
-            exact_prev.insert((p.agent_id.as_str(), sid.as_str()), p);
-        }
-    }
-    let main_pairs: Vec<(&str, &str)> = log_mains
+    let main_pairs: Vec<(&str, &str)> = logs
         .iter()
+        .filter(|s| !s.is_subagent)
         .filter_map(|m| {
             let sid = m.key_suffix();
             (!sid.is_empty() && sid != "default").then_some((m.agent_id.as_str(), sid))
         })
         .collect();
-    let exact_mains: HashSet<(&str, &str)> = main_pairs.iter().copied().collect();
 
     let mut promoted_hooks: Vec<AgentSession> = Vec::with_capacity(hooks.len());
-    let mut promoted_hook_keys: HashSet<String> = HashSet::new();
+    let mut promoted_hook_keys: Vec<String> = Vec::new();
 
     for h in hooks {
         if h.is_subagent {
@@ -155,17 +145,15 @@ fn promote_hook_subagents(
         let mut matched: Option<&AgentSession> = None;
         let mut demoted_prev: Option<&AgentSession> = None;
         if !h_sid.is_empty() && h_sid != "default" {
-            matched = match_subagent_candidate(&log_subs, &exact_log, &h.agent_id, h_sid);
+            matched = match_subagent_candidate(&log_subs, &h.agent_id, h_sid);
             if matched.is_none() {
-                if matches_main_log(&main_pairs, &exact_mains, &h.agent_id, h_sid) {
-                    demoted_prev =
-                        match_subagent_candidate(&prev_hook_subs, &exact_prev, &h.agent_id, h_sid);
+                if matches_main_log(&main_pairs, &h.agent_id, h_sid) {
+                    demoted_prev = match_subagent_candidate(&prev_hook_subs, &h.agent_id, h_sid);
                     if let Some(dp) = demoted_prev {
-                        promoted_hook_keys.insert(dp.session_key.clone());
+                        promoted_hook_keys.push(dp.session_key.clone());
                     }
                 } else {
-                    matched =
-                        match_subagent_candidate(&prev_hook_subs, &exact_prev, &h.agent_id, h_sid);
+                    matched = match_subagent_candidate(&prev_hook_subs, &h.agent_id, h_sid);
                 }
             }
         }
@@ -185,7 +173,7 @@ fn promote_hook_subagents(
             continue;
         };
 
-        promoted_hook_keys.insert(h.session_key.clone());
+        promoted_hook_keys.push(h.session_key.clone());
         let started_at = h.started_at.or_else(|| {
             prev_by_key
                 .get(&h.session_key)
@@ -238,6 +226,7 @@ fn promote_hook_subagents(
     (promoted_hooks, promoted_hook_keys)
 }
 
+#[inline(never)]
 fn merge_hook_sessions(
     hooks: &[AgentSession],
     prev_by_key: &BTreeMap<String, AgentSession>,
@@ -264,19 +253,16 @@ fn merge_hook_sessions(
             } else {
                 existing
             };
-            let mut starts: Vec<DateTime<Utc>> = Vec::new();
+            let mut min_start: Option<DateTime<Utc>> = winner.started_at;
             for s in [existing, &candidate] {
                 if let Some(st) = s.started_at {
                     if matches!(s.phase.as_str(), "running" | "waiting_approval") {
-                        starts.push(st);
+                        min_start = Some(min_start.map_or(st, |m| m.min(st)));
                     }
                 }
             }
-            if let Some(st) = winner.started_at {
-                starts.push(st);
-            }
             let mut next = winner.clone();
-            next.started_at = starts.into_iter().min();
+            next.started_at = min_start;
             merged.insert(session.session_key.clone(), next);
         } else {
             merged.insert(session.session_key.clone(), candidate);
@@ -304,21 +290,24 @@ fn should_suppress_hook(
         || session.updated_at <= matched_hook.updated_at + flush_skew
 }
 
+#[inline(never)]
 fn merge_log_sessions(
     logs: &[AgentSession],
-    hook_by_sid: &BTreeMap<(String, String), AgentSession>,
-    hook_by_sub_id: &BTreeMap<(String, String), AgentSession>,
-    hook_has_default_sid: &HashSet<String>,
+    hook_by_sid: &[(String, String, AgentSession)],
+    hook_by_sub_id: &[(String, String, AgentSession)],
+    hook_has_default_sid: &[String],
     prev_by_key: &BTreeMap<String, AgentSession>,
     merged: &mut BTreeMap<String, AgentSession>,
 ) {
     let flush_skew = Duration::milliseconds((POST_HOOK_FLUSH_SKEW_SECONDS * 1000.0) as i64);
     for session in logs {
         if session.is_subagent {
-            let matched = session
-                .subagent_id
-                .as_ref()
-                .and_then(|sid| hook_by_sub_id.get(&(session.agent_id.clone(), sid.clone())));
+            let matched = session.subagent_id.as_deref().and_then(|sid| {
+                hook_by_sub_id
+                    .iter()
+                    .find(|(ha, hs, _)| ha == &session.agent_id && hs == sid)
+                    .map(|(_, _, s)| s)
+            });
             if let Some(mh) = matched {
                 if should_suppress_hook(merged, mh, session, flush_skew) {
                     continue;
@@ -326,18 +315,21 @@ fn merge_log_sessions(
             }
         } else {
             let sid = session.key_suffix();
-            let mut matched = hook_by_sid.get(&(session.agent_id.clone(), sid.to_string()));
+            let mut matched = hook_by_sid
+                .iter()
+                .find(|(ha, hs, _)| ha == &session.agent_id && hs == sid)
+                .map(|(_, _, s)| s);
             if matched.is_none() && sid.chars().count() >= 8 {
                 matched = hook_by_sid
                     .iter()
-                    .find(|((ha, hs), _)| ha == &session.agent_id && id_matches(sid, hs))
-                    .map(|(_, s)| s);
+                    .find(|(ha, hs, _)| ha == &session.agent_id && id_matches(sid, hs))
+                    .map(|(_, _, s)| s);
             }
             if let Some(mh) = matched {
                 if should_suppress_hook(merged, mh, session, flush_skew) {
                     continue;
                 }
-            } else if hook_has_default_sid.contains(&session.agent_id) {
+            } else if hook_has_default_sid.iter().any(|a| a == &session.agent_id) {
                 continue;
             }
         }
@@ -379,7 +371,14 @@ fn merge_log_sessions(
     }
 }
 
+fn push_unique(list: &mut Vec<String>, val: &str) {
+    if !list.iter().any(|x| x == val) {
+        list.push(val.to_string());
+    }
+}
+
 /// Fuse hook/state-file, session-log, Orca, and process signals with hysteresis and dwell.
+#[inline(never)]
 pub fn merge_agent_signals(
     hook_sessions: &[AgentSession],
     process_sessions: &[AgentSession],
@@ -407,21 +406,18 @@ pub fn merge_agent_signals(
         .filter(|s| is_enabled(&s.agent_id, prefs))
         .cloned()
         .collect();
-    let logs: Vec<AgentSession> = log_sessions
-        .iter()
-        .filter(|s| is_enabled(&s.agent_id, prefs))
-        .cloned()
-        .collect();
-    let native_logs: Vec<AgentSession> = logs
-        .iter()
-        .filter(|s| s.source != "orca_session")
-        .cloned()
-        .collect();
-    let orca_sessions: Vec<AgentSession> = logs
-        .iter()
-        .filter(|s| s.source == "orca_session")
-        .cloned()
-        .collect();
+    let mut native_logs: Vec<AgentSession> = Vec::new();
+    let mut orca_sessions: Vec<AgentSession> = Vec::new();
+    for s in log_sessions {
+        if !is_enabled(&s.agent_id, prefs) {
+            continue;
+        }
+        if s.source == "orca_session" {
+            orca_sessions.push(s.clone());
+        } else {
+            native_logs.push(s.clone());
+        }
+    }
     let procs: Vec<AgentSession> = process_sessions
         .iter()
         .filter(|s| is_enabled(&s.agent_id, prefs))
@@ -432,22 +428,24 @@ pub fn merge_agent_signals(
         promote_hook_subagents(&hooks_raw, &native_logs, &prev_by_key);
     let mut merged = merge_hook_sessions(&hooks, &prev_by_key);
 
-    let hook_pids: HashSet<u32> = hooks.iter().filter_map(|s| s.pid).collect();
-    let mut hook_by_sid: BTreeMap<(String, String), AgentSession> = BTreeMap::new();
-    let mut hook_has_default_sid: HashSet<String> = HashSet::new();
-    let mut hook_by_sub_id: BTreeMap<(String, String), AgentSession> = BTreeMap::new();
+    let hook_pids: Vec<u32> = hooks.iter().filter_map(|s| s.pid).collect();
+    let mut hook_by_sid: Vec<(String, String, AgentSession)> = Vec::new();
+    let mut hook_has_default_sid: Vec<String> = Vec::new();
+    let mut hook_by_sub_id: Vec<(String, String, AgentSession)> = Vec::new();
     for s in merged.values() {
         if !is_active_phase(&s.phase) {
             continue;
         }
         if !s.is_subagent {
             let sid = s.key_suffix();
-            hook_by_sid.insert((s.agent_id.clone(), sid.to_string()), s.clone());
+            hook_by_sid.retain(|(a, k, _)| !(a == &s.agent_id && k == sid));
+            hook_by_sid.push((s.agent_id.clone(), sid.to_string(), s.clone()));
             if sid == "default" || sid == s.agent_id {
-                hook_has_default_sid.insert(s.agent_id.clone());
+                push_unique(&mut hook_has_default_sid, &s.agent_id);
             }
         } else if let Some(ref sub_id) = s.subagent_id {
-            hook_by_sub_id.insert((s.agent_id.clone(), sub_id.clone()), s.clone());
+            hook_by_sub_id.retain(|(a, k, _)| !(a == &s.agent_id && k == sub_id));
+            hook_by_sub_id.push((s.agent_id.clone(), sub_id.clone(), s.clone()));
         }
     }
 
@@ -461,58 +459,52 @@ pub fn merge_agent_signals(
     );
     merge_orca_sessions(&orca_sessions, &prev_by_key, &mut merged);
 
-    let ide_hosts: HashSet<&str> = AGENT_CATALOG
-        .iter()
-        .filter(|e| e.is_ide_host)
-        .map(|e| e.agent_id)
-        .collect();
-    let merged_pids: HashSet<u32> = merged.values().filter_map(|s| s.pid).collect();
-    let mut auth_pidless_working = HashSet::new();
-    let mut auth_pidless_completed = HashSet::new();
-    let mut auth_pidless_completed_recent = HashSet::new();
-    let mut auth_pidless_waiting = HashSet::new();
-    let mut merged_subagent_pids = HashSet::new();
-    let mut merged_pidless_active_sub_agents = HashSet::new();
+    let merged_pids: Vec<u32> = merged.values().filter_map(|s| s.pid).collect();
+    let mut auth_pidless_working: Vec<String> = Vec::new();
+    let mut auth_pidless_completed: Vec<String> = Vec::new();
+    let mut auth_pidless_completed_recent: Vec<String> = Vec::new();
+    let mut auth_pidless_waiting: Vec<String> = Vec::new();
+    let mut merged_subagent_pids: Vec<(String, u32)> = Vec::new();
+    let mut merged_pidless_active_sub_agents: Vec<String> = Vec::new();
 
     for s in merged.values() {
         if s.is_subagent {
             if let Some(p) = s.pid {
-                merged_subagent_pids.insert((s.agent_id.clone(), p));
+                merged_subagent_pids.push((s.agent_id.clone(), p));
             } else if matches!(s.source.as_str(), "session_log" | "hook" | "state_file")
                 && matches!(s.phase.as_str(), "running" | "waiting_approval")
             {
-                merged_pidless_active_sub_agents.insert(s.agent_id.clone());
+                push_unique(&mut merged_pidless_active_sub_agents, &s.agent_id);
             }
             continue;
         }
-        let pidless_or_ide = s.pid.is_none() || ide_hosts.contains(s.agent_id.as_str());
-        if pidless_or_ide {
+        let is_ide = AGENT_CATALOG
+            .iter()
+            .any(|e| e.is_ide_host && e.agent_id == s.agent_id);
+        if s.pid.is_none() || is_ide {
             match s.phase.as_str() {
                 "running" | "waiting_approval" => {
-                    auth_pidless_working.insert(s.agent_id.clone());
+                    push_unique(&mut auth_pidless_working, &s.agent_id)
                 }
-                "completed" => {
-                    auth_pidless_completed.insert(s.agent_id.clone());
-                }
-                "waiting" => {
-                    auth_pidless_waiting.insert(s.agent_id.clone());
-                }
+                "completed" => push_unique(&mut auth_pidless_completed, &s.agent_id),
+                "waiting" => push_unique(&mut auth_pidless_waiting, &s.agent_id),
                 _ => {}
             }
         }
         if s.phase == "completed" && s.pid.is_none() {
             let age = elapsed_secs(now_utc, s.updated_at);
             if (-5.0..=PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS).contains(&age) {
-                auth_pidless_completed_recent.insert(s.agent_id.clone());
+                push_unique(&mut auth_pidless_completed_recent, &s.agent_id);
             }
         }
     }
-    let pidless_auth_active_agents: HashSet<String> = auth_pidless_working
+    let mut pidless_auth_active_agents: Vec<String> = auth_pidless_working.clone();
+    for a in auth_pidless_completed
         .iter()
-        .chain(auth_pidless_completed.iter())
         .chain(auth_pidless_waiting.iter())
-        .cloned()
-        .collect();
+    {
+        push_unique(&mut pidless_auth_active_agents, a);
+    }
 
     merge_process_sessions(
         &procs,
@@ -546,7 +538,7 @@ pub fn merge_agent_signals(
     );
 
     let mut ordered: Vec<AgentSession> = merged.into_values().collect();
-    ordered.sort_by(cmp_sessions);
+    ordered.sort_unstable_by(cmp_sessions);
     AgentActivitySnapshot {
         sessions: ordered,
         observed_at: Some(now_utc),

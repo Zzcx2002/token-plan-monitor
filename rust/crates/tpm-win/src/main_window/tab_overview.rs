@@ -31,6 +31,7 @@ pub struct OverviewTabState {
     pub metered_expanded: bool,
     pub agents_expand_all: bool,
     pub expanded_subagents: BTreeSet<String>,
+    pub collapsed_groups: BTreeSet<String>,
     pub feedback: Option<(String, std::time::Instant)>,
 }
 

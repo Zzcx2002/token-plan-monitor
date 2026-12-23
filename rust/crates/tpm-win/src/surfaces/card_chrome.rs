@@ -346,7 +346,6 @@ pub(super) fn draw_agent_chips_footer(
             ),
             AgentPhase::Running => (PhaseIconKind::Running, hex_rgba(pal.status_info_dot, 255)),
             AgentPhase::Completed => (PhaseIconKind::Completed, hex_rgba(pal.status_ok_dot, 255)),
-            AgentPhase::Error => (PhaseIconKind::Error, hex_rgba(pal.status_error_dot, 255)),
             AgentPhase::Idle => (PhaseIconKind::Idle, hex_rgba(pal.status_muted_dot, 255)),
         };
         draw_phase_icon(
@@ -358,7 +357,8 @@ pub(super) fn draw_agent_chips_footer(
             col,
             hex_rgba(chip_bg, 255),
         );
-        let inner_w = (chip_w - 20.0).max(12.0);
+        let orca_reserve = if ag.is_orca { 13.0 } else { 0.0 };
+        let inner_w = (chip_w - 20.0 - orca_reserve).max(12.0);
         text_items.push((
             fit_dp(&ag.title, inner_w, 9.5),
             cx + 15.0,
@@ -368,6 +368,17 @@ pub(super) fn draw_agent_chips_footer(
             9.5,
             muted_rgb,
         ));
+        if ag.is_orca {
+            let ox = cx + chip_w - 13.0;
+            let _ = crate::render::brand_icons::BrandIconPool::global().draw_into(
+                view,
+                "orca",
+                pal.name != "light",
+                ox * s,
+                (fy_dp + 4.5) * s,
+                9.0 * s,
+            );
+        }
     }
     let overflow = state.agents.len().saturating_sub(chip_count);
     if overflow > 0 {

@@ -77,6 +77,7 @@ pub fn waiting_detail_label(raw: &str, waiting_for_subagents: bool) -> String {
 pub struct AgentGroupView {
     pub id: String,
     pub parent: AgentRowView,
+    pub collapsed_phase: AgentPhase,
     pub raw_status: String,
     pub waiting_for_subagents: bool,
     pub subagents: Vec<AgentRowView>,
@@ -334,6 +335,8 @@ pub struct HistoryViewData {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct M3ViewData {
     pub agent_groups: Vec<AgentGroupView>,
+    pub agent_summary_text: String,
+    pub agent_summary_tone: String,
     pub metered_models: Vec<MeteredModelRowView>,
     pub token_stats: TokenStatsViewData,
     pub history: HistoryViewData,

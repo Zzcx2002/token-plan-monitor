@@ -200,6 +200,8 @@ fn classify_hit_action(act: &HitAction) -> &'static str {
         HitAction::SettingsSelectHookupPlanAccount(_) => "hk_plan",
         HitAction::SettingsSelectHookupOpenclawAgent(_) => "hk_oc",
         HitAction::SettingsOpenHookupConfigDir => "hk_dir",
+        HitAction::ToggleGroupCollapse(_) => "grp_col",
+        HitAction::OpenAgentsSettings => "open_ag_cfg",
         HitAction::ScrollbarTrack => "scroll",
     }
 }

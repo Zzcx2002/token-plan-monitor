@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Agent session panel for Tab 1 (`概览`) extracted to keep `tab_overview.rs <= 450 LOC`.
+//! Agent session panel for Tab 1 (`概览`) aligned with Python `00af3ac` & UI contract `v1.5-frozen` §4.
+//! Row renderers live in `overview_agents_rows.rs` to keep every file strictly `<= 600 LOC`.
 
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
@@ -8,12 +9,12 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::controls::{
     draw_seam, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::tab_overview::{draw_brand_icon, OverviewTabState};
+use crate::main_window::overview_agents_rows::{draw_pill, render_child_row, render_parent_row};
+use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_card, hex_color};
-use crate::render::icons::{draw_branch_rail, draw_phase_icon, PhaseIconKind};
 use crate::state::{AgentPhase, ViewState};
-use crate::state_m3::{POPUP_MAX_DEFAULT_GROUPS, POPUP_MAX_DEFAULT_SUBAGENTS};
+use crate::state_m3::{M3ViewData, POPUP_MAX_DEFAULT_GROUPS, POPUP_MAX_DEFAULT_SUBAGENTS};
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
@@ -41,21 +42,24 @@ pub(super) fn render_agent_panel(
     } else {
         total_groups.min(POPUP_MAX_DEFAULT_GROUPS)
     };
-    let parent_wrap = content_w < 380.0;
-    let sub_wrap = content_w < 360.0;
+    let parent_wrap = content_w < 430.0;
+    let sub_wrap = content_w < 400.0;
 
-    let mut panel_h = 38.0_f32;
+    let mut panel_h = 40.0_f32;
     for grp in m3.agent_groups.iter().take(shown_groups) {
-        panel_h += if parent_wrap { 46.0 } else { 32.0 };
-        let sub_total = grp.subagents.len();
-        let sub_shown = if ov.expanded_subagents.contains(&grp.id) {
-            sub_total
-        } else {
-            sub_total.min(POPUP_MAX_DEFAULT_SUBAGENTS)
-        };
-        panel_h += sub_shown as f32 * if sub_wrap { 38.0 } else { 26.0 };
-        if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
-            panel_h += 24.0;
+        let is_collapsed = ov.collapsed_groups.contains(&grp.id);
+        panel_h += if parent_wrap { 48.0 } else { 32.0 };
+        if !is_collapsed {
+            let sub_total = grp.subagents.len();
+            let sub_shown = if ov.expanded_subagents.contains(&grp.id) {
+                sub_total
+            } else {
+                sub_total.min(POPUP_MAX_DEFAULT_SUBAGENTS)
+            };
+            panel_h += sub_shown as f32 * if sub_wrap { 38.0 } else { 26.0 };
+            if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
+                panel_h += 24.0;
+            }
         }
     }
     if total_groups > POPUP_MAX_DEFAULT_GROUPS {
@@ -66,7 +70,7 @@ pub(super) fn render_agent_panel(
     }
 
     if y > viewport_bottom {
-        return panel_h;
+        return panel_h + 12.0;
     }
     draw_card(
         pm,
@@ -78,18 +82,85 @@ pub(super) fn render_agent_panel(
         hex_color(palette.card, 255),
         hex_color(palette.border, 255),
     );
+
+    let header_title = format!("Agent 会话 ({total_groups})");
+    let header_tw = estimate_text_width_dp(&header_title, 13.0);
     push_text(
         texts,
-        format!("Agent 会话 ({total_groups})"),
+        header_title,
         origin_x + 14.0,
         y + 10.0,
-        180.0,
+        header_tw + 8.0,
         18.0,
         TextRole::BodyBold,
         13.0,
         palette.text,
     );
-    let mut ay = y + 34.0;
+    let (pill_txt, pill_tone) = resolve_summary_pill(m3);
+    let (pill_bg, pill_fg) = tone_pill_colors(palette, &pill_tone);
+    let pill_w = (estimate_text_width_dp(&pill_txt, 10.5) + 16.0).clamp(44.0, 168.0);
+    let pill_x = origin_x + 14.0 + header_tw + 8.0;
+    if pill_x + pill_w < origin_x + content_w - 68.0 {
+        draw_pill(
+            pm,
+            pill_x,
+            y + 9.0,
+            pill_w,
+            20.0,
+            10.0,
+            pill_bg,
+            None,
+            scale,
+        );
+        push_text(
+            texts,
+            fit_dp(&pill_txt, pill_w - 10.0, 10.5),
+            pill_x + 8.0,
+            y + 11.0,
+            pill_w - 10.0,
+            16.0,
+            TextRole::BodyBold,
+            10.5,
+            pill_fg,
+        );
+    }
+
+    let cfg_w = 54.0_f32;
+    let cfg_x = origin_x + content_w - 14.0 - cfg_w;
+    let cfg_y = y + 7.0;
+    draw_pill(
+        pm,
+        cfg_x,
+        cfg_y,
+        cfg_w,
+        24.0,
+        6.0,
+        palette.card,
+        Some(palette.border),
+        scale,
+    );
+    let cfg_tw = estimate_text_width_dp("配置…", 11.0);
+    push_text(
+        texts,
+        "配置…",
+        cfg_x + (cfg_w - cfg_tw) * 0.5,
+        cfg_y + 4.5,
+        cfg_tw + 4.0,
+        15.0,
+        TextRole::Body,
+        11.0,
+        palette.text_secondary,
+    );
+    hits.push(HitRegion {
+        x: cfg_x,
+        y: cfg_y,
+        w: cfg_w,
+        h: 24.0,
+        action: HitAction::OpenAgentsSettings,
+        tooltip: Some(vec!["打开 Agent 监控设置".to_string()]),
+    });
+
+    let mut ay = y + 36.0;
     draw_seam(
         pm,
         origin_x + 12.0,
@@ -114,10 +185,13 @@ pub(super) fn render_agent_panel(
     }
 
     for grp in m3.agent_groups.iter().take(shown_groups) {
-        let row_h = if parent_wrap { 46.0 } else { 32.0 };
+        let is_collapsed = ov.collapsed_groups.contains(&grp.id);
+        let row_h = if parent_wrap { 48.0 } else { 32.0 };
         let sub_total = grp.subagents.len();
         let is_sub_exp = ov.expanded_subagents.contains(&grp.id);
-        let sub_shown = if is_sub_exp {
+        let sub_shown = if is_collapsed {
+            0
+        } else if is_sub_exp {
             sub_total
         } else {
             sub_total.min(POPUP_MAX_DEFAULT_SUBAGENTS)
@@ -125,7 +199,7 @@ pub(super) fn render_agent_panel(
         let sub_h = if sub_wrap { 38.0 } else { 26.0 };
         let group_h = row_h
             + sub_shown as f32 * sub_h
-            + if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
+            + if !is_collapsed && sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
                 24.0
             } else {
                 0.0
@@ -135,213 +209,76 @@ pub(super) fn render_agent_panel(
             continue;
         }
         if ay + row_h >= 20.0 && ay <= viewport_bottom + 16.0 {
-            let (dot_hex, text_hex) = phase_dot_text(palette, grp.parent.phase);
-            // Static blue-gray hollow ring for `waiting`, zero pulse.
-            draw_phase_icon(
+            render_parent_row(
                 pm,
-                (origin_x + 18.0) * scale,
-                (ay + 15.0) * scale,
-                10.0 * scale,
-                phase_icon_kind(grp.parent.phase),
-                hex_color(dot_hex, 255),
-                hex_color(palette.card, 255),
-            );
-            draw_brand_icon(
-                pm,
+                texts,
+                hits,
+                grp,
                 icons,
-                &grp.parent.brand_id,
-                origin_x + 30.0,
-                ay + 8.0,
-                15.0,
+                origin_x,
+                ay,
+                content_w,
+                parent_wrap,
+                is_collapsed,
+                sub_total,
                 scale,
                 is_dark,
+                palette,
             );
-            let status_txt = grp.display_status();
-            let title_max = if parent_wrap {
-                content_w - 64.0
-            } else {
-                (content_w - 176.0).max(80.0)
-            };
-            push_text(
-                texts,
-                fit_dp(&grp.parent.title, title_max, 12.0),
-                origin_x + 50.0,
-                ay + 7.0,
-                title_max,
-                18.0,
-                TextRole::BodyBold,
-                12.0,
-                palette.text,
-            );
-            if parent_wrap {
-                push_text(
-                    texts,
-                    fit_dp(&status_txt, content_w - 64.0, 11.0),
-                    origin_x + 50.0,
-                    ay + 25.0,
-                    content_w - 64.0,
-                    16.0,
-                    TextRole::Body,
-                    11.0,
-                    text_hex,
-                );
-            } else {
-                let sw = estimate_text_width_dp(&status_txt, 11.0);
-                push_text(
-                    texts,
-                    fit_dp(&status_txt, 112.0, 11.0),
-                    origin_x + content_w - 14.0 - sw.min(112.0),
-                    ay + 8.0,
-                    112.0,
-                    16.0,
-                    TextRole::Body,
-                    11.0,
-                    text_hex,
-                );
-            }
         }
         ay += row_h;
 
-        for (si, sub) in grp.subagents.iter().take(sub_shown).enumerate() {
-            let sh = sub_h;
-            if ay > viewport_bottom + 16.0 || ay + sh < 20.0 {
-                ay += sh;
-                continue;
+        if !is_collapsed {
+            for (si, sub) in grp.subagents.iter().take(sub_shown).enumerate() {
+                if ay > viewport_bottom + 16.0 || ay + sub_h < 20.0 {
+                    ay += sub_h;
+                    continue;
+                }
+                let is_last = si + 1 == sub_shown && sub_total <= POPUP_MAX_DEFAULT_SUBAGENTS;
+                render_child_row(
+                    pm, texts, sub, icons, origin_x, ay, content_w, sub_h, sub_wrap, is_last,
+                    scale, is_dark, palette,
+                );
+                ay += sub_h;
             }
-            let is_last = si + 1 == sub_shown && sub_total <= POPUP_MAX_DEFAULT_SUBAGENTS;
-            draw_branch_rail(
-                pm,
-                (origin_x + 22.0) * scale,
-                ay * scale,
-                sh * scale,
-                scale,
-                is_last,
-                hex_color(palette.subagent_rail, 255),
-            );
-            let (sdot_hex, stext_hex) = phase_dot_text(palette, sub.phase);
-            draw_phase_icon(
-                pm,
-                (origin_x + 48.0) * scale,
-                (ay + 13.0) * scale,
-                8.5 * scale,
-                phase_icon_kind(sub.phase),
-                hex_color(sdot_hex, 255),
-                hex_color(palette.card, 255),
-            );
-            draw_brand_icon(
-                pm,
-                icons,
-                &sub.brand_id,
-                origin_x + 58.0,
-                ay + 6.0,
-                14.0,
-                scale,
-                is_dark,
-            );
-            let mut sx = origin_x + 76.0;
-            if !sub.subagent_kind.is_empty() {
-                let role_w =
-                    (estimate_text_width_dp(&sub.subagent_kind, 9.5) + 8.0).clamp(28.0, 64.0);
-                crate::render::canvas::fill_rounded_rect(
-                    pm,
-                    sx * scale,
-                    (ay + 6.0) * scale,
-                    role_w * scale,
-                    14.0 * scale,
-                    4.0 * scale,
-                    hex_color(palette.subagent_surface, 255),
-                );
-                push_text(
-                    texts,
-                    fit_dp(&sub.subagent_kind, role_w - 6.0, 9.5),
-                    sx + 4.0,
-                    ay + 6.5,
-                    role_w - 6.0,
-                    13.0,
-                    TextRole::BodyBold,
-                    9.5,
-                    palette.subagent,
-                );
-                sx += role_w + 5.0;
+            if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
+                if ay <= viewport_bottom + 16.0 && ay + 24.0 >= 20.0 {
+                    let rem = sub_total - POPUP_MAX_DEFAULT_SUBAGENTS;
+                    let lbl = if is_sub_exp {
+                        "收起子代理".to_string()
+                    } else {
+                        format!("展开其余 {rem} 个子代理")
+                    };
+                    crate::render::icons::draw_chevron_vertical(
+                        pm,
+                        (origin_x + 40.0) * scale,
+                        (ay + 12.0) * scale,
+                        9.0 * scale,
+                        is_sub_exp,
+                        hex_color(palette.accent, 255),
+                    );
+                    push_text(
+                        texts,
+                        lbl,
+                        origin_x + 48.0,
+                        ay + 4.0,
+                        content_w - 64.0,
+                        16.0,
+                        TextRole::BodyBold,
+                        11.5,
+                        palette.accent,
+                    );
+                    hits.push(HitRegion {
+                        x: origin_x + 42.0,
+                        y: ay,
+                        w: content_w - 56.0,
+                        h: 22.0,
+                        action: HitAction::ToggleSubagentExpand(grp.id.clone()),
+                        tooltip: None,
+                    });
+                }
+                ay += 24.0;
             }
-            let right_reserve = if sub_wrap { 12.0 } else { 56.0 };
-            let smax = (origin_x + content_w - sx - right_reserve).max(40.0);
-            push_text(
-                texts,
-                fit_dp(&sub.title, smax, 11.5),
-                sx,
-                ay + 5.0,
-                smax,
-                16.0,
-                TextRole::Body,
-                11.5,
-                palette.text_secondary,
-            );
-            if sub_wrap {
-                push_text(
-                    texts,
-                    &sub.status_text,
-                    origin_x + 76.0,
-                    ay + 20.0,
-                    content_w - 88.0,
-                    14.0,
-                    TextRole::Body,
-                    10.5,
-                    stext_hex,
-                );
-            } else {
-                let ew = estimate_text_width_dp(&sub.elapsed_label, 10.5);
-                push_text(
-                    texts,
-                    &sub.elapsed_label,
-                    origin_x + content_w - 14.0 - ew,
-                    ay + 6.0,
-                    ew + 6.0,
-                    14.0,
-                    TextRole::Numeric,
-                    10.5,
-                    palette.muted,
-                );
-            }
-            ay += sh;
-        }
-        if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
-            if ay <= viewport_bottom + 16.0 && ay + 24.0 >= 20.0 {
-                let rem = sub_total - POPUP_MAX_DEFAULT_SUBAGENTS;
-                let lbl = if is_sub_exp {
-                    "收起子代理".to_string()
-                } else {
-                    format!("展开其余 {rem} 个子代理")
-                };
-                crate::render::icons::draw_chevron_vertical(
-                    pm,
-                    (origin_x + 40.0) * scale,
-                    (ay + 12.0) * scale,
-                    9.0 * scale,
-                    is_sub_exp,
-                    hex_color(palette.accent, 255),
-                );
-                push_text(
-                    texts,
-                    lbl,
-                    origin_x + 48.0,
-                    ay + 4.0,
-                    content_w - 64.0,
-                    16.0,
-                    TextRole::BodyBold,
-                    11.5,
-                    palette.accent,
-                );
-                hits.push(HitRegion {
-                    x: origin_x + 42.0,
-                    y: ay,
-                    w: content_w - 56.0,
-                    h: 22.0,
-                    action: HitAction::ToggleSubagentExpand(grp.id.clone()),
-                    tooltip: None,
-                });
-            }
-            ay += 24.0;
         }
     }
     if total_groups > POPUP_MAX_DEFAULT_GROUPS {
@@ -375,24 +312,71 @@ pub(super) fn render_agent_panel(
     panel_h + 12.0
 }
 
-fn phase_dot_text(palette: &SemanticPalette, phase: AgentPhase) -> (&'static str, &'static str) {
-    match phase {
-        AgentPhase::Running => (palette.status_info_dot, palette.status_info_text),
-        AgentPhase::WaitingApproval => (palette.status_warning_dot, palette.status_warning_text),
-        AgentPhase::Waiting => (palette.status_waiting_dot, palette.status_waiting_text),
-        AgentPhase::Completed => (palette.status_ok_dot, palette.status_ok_text),
-        AgentPhase::Idle => (palette.status_muted_dot, palette.status_muted_text),
-        AgentPhase::Error => (palette.status_error_dot, palette.status_error_text),
+#[inline(never)]
+fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
+    if !m3.agent_summary_text.is_empty() {
+        return (m3.agent_summary_text.clone(), m3.agent_summary_tone.clone());
     }
+    let (mut w_m, mut w_s, mut r_m, mut r_s, mut c_m, mut c_s, mut standby) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for g in &m3.agent_groups {
+        match g.parent.phase {
+            AgentPhase::WaitingApproval => w_m += 1,
+            AgentPhase::Running => r_m += 1,
+            AgentPhase::Completed => c_m += 1,
+            AgentPhase::Waiting => standby += 1,
+            AgentPhase::Idle => {}
+        }
+        for s in &g.subagents {
+            match s.phase {
+                AgentPhase::WaitingApproval => w_s += 1,
+                AgentPhase::Running => r_s += 1,
+                AgentPhase::Completed => c_s += 1,
+                AgentPhase::Waiting => standby += 1,
+                AgentPhase::Idle => {}
+            }
+        }
+    }
+    if w_m + w_s > 0 {
+        let msg = if w_m == 0 {
+            format!("{w_s} 个子代理待审批")
+        } else if w_s > 0 {
+            format!("{w_m} 主 · {w_s} 子待审批")
+        } else {
+            format!("{w_m} 个待审批")
+        };
+        return (msg, "warning".to_string());
+    }
+    if r_m + r_s > 0 {
+        return if r_s == 0 {
+            (format!("{r_m} 个活跃"), "info".to_string())
+        } else if r_m > 0 {
+            (format!("{r_m} 主 · {r_s} 子活跃"), "info".to_string())
+        } else {
+            (format!("{r_s} 个子代理活跃"), "subagent".to_string())
+        };
+    }
+    if c_m + c_s > 0 {
+        let lbl = if c_m == 0 {
+            "子代理已完成"
+        } else {
+            "刚刚完成"
+        };
+        return (lbl.to_string(), "ok".to_string());
+    }
+    if standby > 0 {
+        return (format!("{standby} 个等待中"), "waiting".to_string());
+    }
+    ("空闲".to_string(), "muted".to_string())
 }
 
-fn phase_icon_kind(phase: AgentPhase) -> PhaseIconKind {
-    match phase {
-        AgentPhase::Running => PhaseIconKind::Running,
-        AgentPhase::WaitingApproval => PhaseIconKind::WaitingApproval,
-        AgentPhase::Waiting => PhaseIconKind::Waiting,
-        AgentPhase::Completed => PhaseIconKind::Completed,
-        AgentPhase::Idle => PhaseIconKind::Idle,
-        AgentPhase::Error => PhaseIconKind::Error,
+fn tone_pill_colors<'a>(palette: &'a SemanticPalette, tone: &str) -> (&'a str, &'a str) {
+    match tone {
+        "warning" => (palette.warning_surface, palette.status_warning_text),
+        "info" => (palette.well_inset, palette.status_info_text),
+        "subagent" => (palette.subagent_surface, palette.subagent),
+        "ok" => (palette.well_inset, palette.status_ok_text),
+        "waiting" => (palette.well_inset, palette.status_waiting_text),
+        _ => (palette.well_inset, palette.status_muted_text),
     }
 }
