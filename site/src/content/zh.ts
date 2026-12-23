@@ -43,7 +43,7 @@ export const zh = {
     primaryCta: '立即下载',
     secondaryCta: '查看 GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64 位) {winVersion}',
-    uiNote: '应用界面目前为中文；Windows 原生 Rust 单文件版 v0.4.0（~5.69 MiB / 5,968,384 B，0 GPU / VCRUNTIME140 DLL）已在 main 合入，当前公开 Release 仍为 v0.3.0。',
+    uiNote: '应用界面目前为中文；Windows 原生 Rust 单文件版 v0.4.0（5.74 MiB / 6,021,120 B，0 GPU / VCRUNTIME140 DLL）已在 main 合入，当前公开 Release 仍为 v0.3.0。',
     previewCaption: '产品界面预览 · 示例数据（切换标签查看四类视图）',
     previewAria: '产品桌面与浮岛预览面板',
   },
@@ -298,7 +298,7 @@ export const zh = {
   },
   features: {
     title: '少一点打扰，多一点确定。',
-    description: 'Windows 原生 Rust 单文件 v0.4.0 实测约 5.69 MiB（PrivWS 6.83–8.40 MiB · GDI 7 / USER 10 · 空闲 CPU 0.00–0.60% · agent-hook 8.13–8.92 ms，热态 7.64 ms · 0 GPU / VCRUNTIME140 DLL）。',
+    description: 'Windows 原生 Rust 单文件 v0.4.0 实测 5.74 MiB（精确 5.7422 MiB / 6,021,120 B · PrivWS 6.83–8.40 MiB · GDI 7 / USER 10 · 空闲 CPU 0.00–0.60% · agent-hook 8.13–8.92 ms，热态 7.41 ms · 0 GPU / VCRUNTIME140 DLL）。',
     items: [
       {
         icon: 'gauge',
@@ -316,7 +316,7 @@ export const zh = {
         icon: 'bell',
         title: 'Agent Island 与耗尽预警',
         description:
-          '实时追踪 14 个内置 Agent 及自定义进程关键词与子代理进度，低于阈值即发送系统提醒；Windows 原生 agent-hook 单次触发 8.13–8.92 ms（热态 7.64 ms）。',
+          '实时追踪 14 个内置 Agent 及自定义进程关键词与子代理进度，低于阈值即发送系统提醒；Windows 原生 agent-hook 单次触发 8.13–8.92 ms（热态 7.41 ms）。',
       },
       {
         icon: 'code',
@@ -369,7 +369,7 @@ export const zh = {
     description: '免费、MIT 开源，不需要注册。macOS 与 Windows 均提供公开发行包。',
     comingSoonBadge: '即将发布',
     verified: '发布信息核对日期：{date}',
-    versionLag: '注：当前公开 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；Rust 原生 Windows 单文件 v0.4.0（~5.69 MiB / 5,968,384 B，最终发布包体积可能随收口微调）已在 main 合入，等待正式 Release 发版。',
+    versionLag: '注：当前公开 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；Rust 原生 Windows 单文件 v0.4.0（5.74 MiB / 6,021,120 B）已在 main 合入，等待正式 Release 发版。',
     mac: {
       badge: '可下载',
       title: 'macOS',

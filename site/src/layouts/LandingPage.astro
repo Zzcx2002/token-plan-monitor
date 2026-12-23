@@ -127,6 +127,8 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
                 id="history-dark-source"
                 srcset={darkHistory.srcSet.attribute}
                 sizes={historySizes}
+                width={darkHistory.attributes.width}
+                height={darkHistory.attributes.height}
                 media="(prefers-color-scheme: dark)"
                 type="image/webp"
               />

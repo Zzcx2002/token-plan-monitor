@@ -40,7 +40,7 @@ Three cloud plan providers today — **Volcengine Ark (火山方舟)** (Agent Pl
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0 (published); native Rust v0.4.0 on `main` | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64-bit |
 
-> **Native Rust Windows `v0.4.0` (`main`) measured footprint**: single-file `~5.69 MiB` (`5,968,384 B`; final R3 release size may vary slightly), `PrivWS 6.83–8.40 MiB`, `GDI 7 / USER 10`, `idle CPU 0.00–0.60%`, `agent-hook 8.13–8.92 ms` (warm `7.64 ms`), `0 GPU / VCRUNTIME140 DLL`. The download link above still points to the published `v0.3.0` portable ZIP pending the R3 release tag.
+> **Native Rust Windows `v0.4.0` (`main`) measured footprint**: single-file **`5.74 MiB`** (exact `5.7422 MiB` / `6,021,120 B`), `PrivWS 6.83–8.40 MiB`, `GDI 7 / USER 10`, `idle CPU 0.00–0.60%`, `agent-hook 8.13–8.92 ms` (warm `7.41 ms`), `0 GPU / VCRUNTIME140 DLL`. The download link above still points to the published `v0.3.0` portable ZIP pending the R3 release tag.
 
 Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch guidance are under [Install](#install); the [product site download section](https://zzcx2002.github.io/token-plan-monitor/en/#download) links to the same files. Windows can also [run from source](#run-from-source).
 
@@ -82,7 +82,7 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 | | macOS | Windows |
 | --- | --- | --- |
-| Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (`v0.3.0`); native Rust single-file `v0.4.0` on `main` (`~5.69 MiB` / `5,968,384 B`) |
+| Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (`v0.3.0`); native Rust single-file `v0.4.0` on `main` (`5.74 MiB` / `6,021,120 B`) |
 | Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (native exe, `0 GPU / VCRUNTIME140 DLL`); Python 3.11+ for legacy source runs |
 | Providers | Volcengine Ark + Model Studio + Xiaomi MiMo Token Plan + local Antigravity / Codex probes + Metered APIs (multi-plan & multi-account) | same |
 | Desktop card | three columns, Bento rings, or stacked metered multi-balance card; floating card or desktop component | D-22 floating card: no min/max/close buttons; keeps drag, refresh, edge resize, theme toggle, and 4 layouts (`bar`, `ring`, `stacked_plans`, `stacked_metered`) |
@@ -228,7 +228,7 @@ The card shows remaining capacity for 5-hour / weekly / monthly in three columns
 
 ### Usage details
 
-<img src="docs/images/details-ark.png" width="330" alt="Usage details window: three windows of remaining capacity, progress bars and reset times">
+<img src="docs/images/details-ark.png" width="560" alt="Native Windows main window Overview tab (dark ClearType): remaining capacity, progress bars and reset times">
 
 Numbers and progress bars always mean **remaining** capacity; the used percentage is secondary. Plans with absolute amounts show them too (AFP for Volcengine Ark, quota units for Model Studio Coding Plan; Model Studio Token Plan reports percentages only). The header holds status, last successful update and the error reason, the footer action bar stays pinned, and the middle section scrolls and re-flows with window width. Scroll position and keyboard focus survive background refreshes and resizing.
 
@@ -250,7 +250,7 @@ Windows uses a unified main window with four top navigation tabs: **概览 (Over
 - **Alerts**: the Settings "低额度告警" group toggles system notifications, sets the threshold (1–99%) and optionally reminds on window resets. A window notifies once per downward crossing; recovery above the threshold or a window reset re-arms it, so there is no repeat spam. Restarting the app while still low reminds once more.
 - **Channels**: macOS uses Notification Center (authorization is requested once; if denied it falls back to the legacy notification API, and if that is unavailable the Settings window says so honestly); clicking a notification opens the details window. Low-quota notifications are **time-sensitive**, so they can break through Focus/Do Not Disturb (requires the system "Allow Time-Sensitive Notifications" toggle, on by default). After an ad-hoc-signed rebuild macOS may ask for authorization again. Windows uses a tray balloon toast. Because pystray 0.19.5 exposes no notification-click callback on Windows, **clicking the toast does not open the app**; single-click or right-click the tray icon to open the main window and menu instead. Source runs and `--preview` never send system notifications; the Settings window explains why.
 
-<img src="docs/images/history-ark.png" width="330" alt="Usage history window: five-hour cycle lines over 24 hours with reset breaks and the dashed alert threshold (offline preview render, fake data)">
+<img src="docs/images/history-ark.png" width="560" alt="Native Windows Usage History tab (dark ClearType): cycle lines with reset breaks and dashed alert threshold (offline preview render, fake data)">
 
 ## Appearance
 
@@ -265,7 +265,7 @@ The Settings body scrolls; Tab, Enter to save, Esc to cancel, and native text-ed
 
 After picking a provider you can also pick a model and write the connection details into **Claude Code** or **Codex CLI** local config in one click — no hand-copying Base URLs, pasting keys or editing model names. The entry point is the **Agent 接入** tab in Settings; the desktop card has none. The settings, write rules and confirmation flow are identical on macOS and Windows.
 
-<img src="docs/images/settings-claude-code.png" width="330" alt="Settings window: provider pop-up at the top, Agent 接入 section at the bottom">
+<img src="docs/images/settings-claude-code.png" width="560" alt="Native Windows Settings Center Agent 接入 tab (light ClearType)">
 
 **Where it writes**:
 
@@ -397,7 +397,7 @@ Switching providers never reads or overwrites the other provider's credentials, 
 - **Local Antigravity monitoring**: queries only the local `127.0.0.1` loopback port of the running Antigravity Language Server or incrementally reads `PLANNER_RESPONSE` token counts from `~/.gemini/antigravity/brain`; it **never** reads Google OAuth credentials, **never** contacts `cloudcode-pa.googleapis.com`, and never reads or stores prompts or code.
 - **Local Codex monitoring**: first queries subscription percentages through the local `codex app-server` JSON-RPC interface, and when it is unavailable or times out, only read-only scans the rate-limit records under `~/.codex/sessions/`; it **never** reads or modifies the ChatGPT OAuth login state in `~/.codex/auth.json` and contacts no non-public cloud endpoints.
 - **Local metered proxy**: the optional metered forwarding proxy binds only to `127.0.0.1` loopback, recording only request and token-count metadata without storing prompts or code.
-- Control-plane secrets go only into the OS credential store, never into config files, caches or logs; the only two exceptions are the plaintext writes you explicitly confirm item by item — `~/.claude/settings.json` for the Claude Code hookup and `config.toml` for a Codex direct token (both backed up and permission-tightened, see the sections above). The Model Studio console access token is memory-only.
+- Control-plane secrets go only into the OS credential store, never into config files, caches or logs. Exceptions are limited to plaintext 4-CLI hookup writes you explicitly confirm item by item: `~/.claude/settings.json` (Claude Code), `config.toml` in Codex direct-token mode, `config.yaml` in Hermes `api_key` mode, and `auth-profiles.json` in OpenClaw `api_key` mode (all backed up with timestamps; Codex, Hermes, and OpenClaw also support `env_key` mode without writing plaintext keys — see boundaries above and below). The Model Studio console access token is memory-only.
 - Usage data is displayed and cached locally only; nothing is uploaded to any third party. History files contain only the percentages/amounts the API reported and a one-way fingerprint of the AccessKey ID (first 12 hex chars of sha256) — no Secret, no inference key, nothing credential-recoverable.
 - Reading usage requires no write access to external tools; external writes only happen on explicit user action: clicking "Write Claude config" (merges `~/.claude/settings.json` and `~/.claude.json`), "Write Codex config" (merges `$CODEX_HOME/config.toml`) or "Configure Antigravity Hook / Claude Code Hook" (merges `~/.gemini/config/hooks.json` or `~/.claude/settings.json`), all with backups and itemized confirmation.
 - Clicking 写入 Codex 配置 (Write Codex config) merges into `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`): an itemized change list is shown first, and after confirmation the file is backed up with a timestamp, atomically rewritten with mode `0600` and re-parsed for verification. Comments and unrelated sections such as `notify` and `[mcp_servers.*]` are preserved, and `~/.codex/auth.json` is **never** touched.

@@ -54,3 +54,126 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 }
+
+/* Pre-2024 browser fallback for CSS light-dark() */
+@supports not (color: light-dark(#000, #fff)) {
+  :root,
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --page: #F3F4F6;
+    --surface: #FFFFFF;
+    --surface-subtle: #EAECEF;
+    --ink: #14171F;
+    --muted: #3D4452;
+    --faint: #5B6372;
+    --border: #D8DCE3;
+    --border-subtle: #E5E7EB;
+    --border-strong: #8B95A7;
+    --seam: #E2E5EC;
+    --accent: #007AFF;
+    --accent-hover: #0062CC;
+    --accent-link: #0060C7;
+    --accent-soft: #E7F1FF;
+    --accent-track: #E2E7F0;
+    --button-bg: #0073E6;
+    --button-hover: #006BDA;
+    --button-text: #FFFFFF;
+    --success: #1E7A34;
+    --success-soft: #E6F5EC;
+    --warning: #9E4A00;
+    --warning-soft: #FFF3E2;
+    --danger: #C92A39;
+    --danger-soft: #FDECEC;
+    --stage: #EAECEF;
+    --privacy: #E7F1FF;
+    --history-frame-bg: #E9EBEE;
+    --history-frame-border: #D8DCE3;
+    --history-img-bg: #F3F4F6;
+    --history-img-border: #E2E5EC;
+    --closing-bg: #171B23;
+    --closing-border: transparent;
+    --shadow-primary: rgba(30, 48, 75, 0.14);
+    --shadow-hairline: rgba(30, 48, 75, 0.05);
+    --shadow-soft-color: rgba(30, 48, 75, 0.06);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --page: #1C1E24;
+      --surface: #252830;
+      --surface-subtle: #1F2229;
+      --ink: #F5F7FA;
+      --muted: #BCC4D2;
+      --faint: #8A93A4;
+      --border: #313540;
+      --border-subtle: #2D313B;
+      --border-strong: #5B6375;
+      --seam: #2D313B;
+      --accent: #409CFF;
+      --accent-hover: #70BEFF;
+      --accent-link: #85C2FF;
+      --accent-soft: #203249;
+      --accent-track: #333845;
+      --button-bg: #006CE0;
+      --button-hover: #0062CC;
+      --button-text: #FFFFFF;
+      --success: #68D391;
+      --success-soft: #1A3326;
+      --warning: #FFB75E;
+      --warning-soft: #382C20;
+      --danger: #FF8791;
+      --danger-soft: #3C2226;
+      --stage: #1F2229;
+      --privacy: #203249;
+      --history-frame-bg: #23272E;
+      --history-frame-border: #313540;
+      --history-img-bg: #1E2127;
+      --history-img-border: #2D313B;
+      --closing-bg: #1F242D;
+      --closing-border: #313540;
+      --shadow-primary: rgba(0, 0, 0, 0.30);
+      --shadow-hairline: rgba(0, 0, 0, 0.18);
+      --shadow-soft-color: rgba(0, 0, 0, 0.18);
+    }
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #1C1E24;
+    --surface: #252830;
+    --surface-subtle: #1F2229;
+    --ink: #F5F7FA;
+    --muted: #BCC4D2;
+    --faint: #8A93A4;
+    --border: #313540;
+    --border-subtle: #2D313B;
+    --border-strong: #5B6375;
+    --seam: #2D313B;
+    --accent: #409CFF;
+    --accent-hover: #70BEFF;
+    --accent-link: #85C2FF;
+    --accent-soft: #203249;
+    --accent-track: #333845;
+    --button-bg: #006CE0;
+    --button-hover: #0062CC;
+    --button-text: #FFFFFF;
+    --success: #68D391;
+    --success-soft: #1A3326;
+    --warning: #FFB75E;
+    --warning-soft: #382C20;
+    --danger: #FF8791;
+    --danger-soft: #3C2226;
+    --stage: #1F2229;
+    --privacy: #203249;
+    --history-frame-bg: #23272E;
+    --history-frame-border: #313540;
+    --history-img-bg: #1E2127;
+    --history-img-border: #2D313B;
+    --closing-bg: #1F242D;
+    --closing-border: #313540;
+    --shadow-primary: rgba(0, 0, 0, 0.30);
+    --shadow-hairline: rgba(0, 0, 0, 0.18);
+    --shadow-soft-color: rgba(0, 0, 0, 0.18);
+  }
+}

@@ -38,7 +38,7 @@
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0（公开包）；main 已合入原生 Rust v0.4.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64 位 |
 
-> **Windows 原生 Rust `v0.4.0`（`main`）实测指标**：单文件约 `5.69 MiB`（`5,968,384 B`，最终 R3 发版体积可能微调），`PrivWS 6.83–8.40 MiB`、`GDI 7 / USER 10`、`idle CPU 0.00–0.60%`、`agent-hook 8.13–8.92 ms`（热态 `7.64 ms`）、`0 GPU / VCRUNTIME140 DLL`。上方下载链接仍指向已发布的 `v0.3.0` 便携包，待 R3 正式打 tag 后替换。
+> **Windows 原生 Rust `v0.4.0`（`main`）实测指标**：单文件 **`5.74 MiB`**（精确 `5.7422 MiB` / `6,021,120 B`），`PrivWS 6.83–8.40 MiB`、`GDI 7 / USER 10`、`idle CPU 0.00–0.60%`、`agent-hook 8.13–8.92 ms`（热态 `7.41 ms`）、`0 GPU / VCRUNTIME140 DLL`。上方下载链接仍指向已发布的 `v0.3.0` 便携包，待 R3 正式打 tag 后替换。
 
 完整安装步骤、SHA-256 校验与 Gatekeeper / SmartScreen 首次打开说明见下方[安装](#安装)；同样的下载入口也在[产品官网下载区](https://zzcx2002.github.io/token-plan-monitor/#download)。Windows 还可以[从源码运行](#从源码运行)。
 
@@ -79,7 +79,7 @@
 
 | | macOS | Windows |
 | --- | --- | --- |
-| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0）；`main` 已合入原生 Rust 单文件 v0.4.0（~5.69 MiB / 5,968,384 B） |
+| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0）；`main` 已合入原生 Rust 单文件 v0.4.0（5.74 MiB / 6,021,120 B） |
 | 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（原生 exe 零外部运行库：`0 GPU / VCRUNTIME140 DLL`）；旧版源码运行需 Python 3.11+ |
 | 服务商 | 火山方舟 + 阿里云百炼 + 小米 MiMo Token Plan + Antigravity / Codex 本机探测 + 按量计费 API，支持多套餐与多账号 | 相同 |
 | 桌面卡片 | 三列（5 小时 / 每周 / 每月）或 Bento 环形 / 按量多余额堆叠卡片，可切换悬浮卡片或桌面组件 | D-22 悬浮卡：无最小化/最大化/关闭按钮，保留拖动、刷新、四边缩放、主题切换与 4 种布局（条形 / 环形 / 堆叠套餐 / 堆叠按量），支持置顶或隐藏 |
@@ -225,7 +225,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 
 ### 用量详情
 
-<img src="docs/images/details-ark.png" width="330" alt="用量详情窗口：三个周期的剩余容量、进度条与重置时间">
+<img src="docs/images/details-ark.png" width="560" alt="Windows 原生主窗口概览页（深色 ClearType）：各套餐剩余容量、进度条与重置时间">
 
 数字和进度条统一表示**剩余**容量，已用百分比是辅助说明；有绝对额度的套餐额外显示绝对值（火山方舟为 AFP，百炼 Coding Plan 为额度，百炼 Token Plan 只有百分比）。顶部是状态、最近成功更新和错误原因，底部操作栏固定可见，中间容量区可滚动并随窗口宽度重排；后台刷新和缩放窗口时保持滚动位置与键盘焦点。
 
@@ -247,7 +247,7 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 - **告警**：设置窗「低额度告警」组可开关系统通知、设阈值（1–99%）、可选「窗口重置时提醒」。任一窗口剩余下穿阈值时通知一次；剩余回到阈值以上或窗口重置后自动重新启用，不会重复轰炸。重启应用后若仍低于阈值会再提醒一次。
 - **通知渠道**：macOS 走通知中心（首次会请求授权；被拒绝时降级为旧版通知 API，再不可用则在设置窗如实说明），点击通知打开用量详情；低额度通知为**时效性通知**，专注/勿扰模式下也可突破（需系统「允许时效性通知」开启，默认开）。ad-hoc 签名重新构建后系统可能要求重新授权。Windows 走托盘气泡提示；受 pystray 0.19.5 的能力限制，**点击气泡不会打开应用**（该库的 Windows 通知没有点击回调），请单击或右键托盘图标打开主窗口与菜单。源码运行 / `--preview` 模式不发系统通知，设置窗会说明原因。
 
-<img src="docs/images/history-ark.png" width="330" alt="用量历史窗口：24小时范围下 5 小时窗口的周期折线、重置断点与告警虚线（离线预览渲染、假数据）">
+<img src="docs/images/history-ark.png" width="560" alt="Windows 原生用量历史页（深色 ClearType）：周期折线、重置断点与告警虚线（离线预览渲染、假数据）">
 
 ## 外观
 
@@ -262,7 +262,7 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 
 选好服务商后可以顺带选模型，一键把接入信息写进 **Claude Code** 或 **Codex CLI** 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Agent 接入」页签，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
 
-<img src="docs/images/settings-claude-code.png" width="330" alt="设置窗口：顶部服务商下拉与底部 Agent 接入区">
+<img src="docs/images/settings-claude-code.png" width="560" alt="Windows 原生设置中心「Agent 接入」页签（浅色 ClearType）">
 
 **写到哪里**：
 
@@ -394,7 +394,7 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 - **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
 - **Codex 本机监测**：优先经本机 `codex app-server` 的 JSON-RPC 接口查询订阅剩余百分比，未安装或超时时只读扫描 `~/.codex/sessions/` 的限流记录；**绝不**读取或修改 `~/.codex/auth.json` 中的 ChatGPT OAuth 登录态，也不访问非公开云端接口。
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
-- 控制面 Secret 只进系统凭据库，不进配置文件、缓存或日志；唯二例外是你逐项确认过的明文写入——Claude Code 接入的 `~/.claude/settings.json` 与 Codex 直写 Token 的 `config.toml`（均带备份并收紧权限，见上两节）。百炼的控制台访问令牌只在内存中持有。
+- 控制面 Secret 只进系统凭据库，不进配置文件、缓存或日志；例外仅限你主动在 4-CLI「Agent 接入」中逐项确认的明文模式写入——Claude Code 的 `~/.claude/settings.json`、Codex 直写 Token 模式的 `config.toml`、Hermes `api_key` 模式的 `config.yaml` 以及 OpenClaw `api_key` 模式的 `auth-profiles.json`（均带时间戳备份，Codex/Hermes/OpenClaw 可改用 `env_key` 模式不写明文 Key；详见上文与下方边界说明）。百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
 - 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动点击「写入 Claude 配置」「写入 Codex 配置」或「配置 Antigravity Hook / Claude Code Hook」时，才会分别合并写入 `~/.claude/settings.json`（及 `~/.claude.json`）、`$CODEX_HOME/config.toml` 或 `~/.gemini/config/hooks.json`（均带备份与逐条确认）。
 - 点击「写入 Codex 配置」时才合并写入 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）：先显示逐条变更清单，确认后带时间戳备份、`0600` 原子写并重新解析校验；保留注释与 `notify`、`[mcp_servers.*]` 等无关小节，**绝不触碰 `~/.codex/auth.json`**。

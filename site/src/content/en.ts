@@ -43,7 +43,7 @@ export const en = {
     primaryCta: 'Download',
     secondaryCta: 'View on GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64-bit) {winVersion}',
-    uiNote: 'The app interface is currently Chinese-only. Rust native Windows single-file v0.4.0 (~5.69 MiB / 5,968,384 B, 0 GPU / VCRUNTIME140 DLL) is on main; the published Release ZIP is still v0.3.0.',
+    uiNote: 'The app interface is currently Chinese-only. Rust native Windows single-file v0.4.0 (5.74 MiB / 6,021,120 B, 0 GPU / VCRUNTIME140 DLL) is on main; the published Release ZIP is still v0.3.0.',
     previewCaption: 'Product UI preview · Sample data (switch tabs to explore views)',
     previewAria: 'Interactive product preview card',
   },
@@ -298,7 +298,7 @@ export const en = {
   },
   features: {
     title: 'Less interruption. More certainty.',
-    description: 'Native Rust Windows single-file v0.4.0 measures ~5.69 MiB (PrivWS 6.83–8.40 MiB · GDI 7 / USER 10 · idle CPU 0.00–0.60% · agent-hook 8.13–8.92 ms, warm 7.64 ms · 0 GPU / VCRUNTIME140 DLL).',
+    description: 'Native Rust Windows single-file v0.4.0 measures 5.74 MiB (exact 5.7422 MiB / 6,021,120 B · PrivWS 6.83–8.40 MiB · GDI 7 / USER 10 · idle CPU 0.00–0.60% · agent-hook 8.13–8.92 ms, warm 7.41 ms · 0 GPU / VCRUNTIME140 DLL).',
     items: [
       {
         icon: 'gauge',
@@ -316,7 +316,7 @@ export const en = {
         icon: 'bell',
         title: 'Agent Island & early alerts',
         description:
-          'Surface 14 built-in Agents and custom-keyword subagent activity in real time, and alert before windows run out; native Windows agent-hook runs in 8.13–8.92 ms (warm 7.64 ms).',
+          'Surface 14 built-in Agents and custom-keyword subagent activity in real time, and alert before windows run out; native Windows agent-hook runs in 8.13–8.92 ms (warm 7.41 ms).',
       },
       {
         icon: 'code',
@@ -369,7 +369,7 @@ export const en = {
     description: 'Free, MIT licensed, and no registration. Public downloads are available for both macOS and Windows.',
     comingSoonBadge: 'Coming soon',
     verified: 'Release information checked {date}',
-    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust Windows single-file v0.4.0 (~5.69 MiB / 5,968,384 B; final tagged build may vary by a few KiB) is on main awaiting release tagging.',
+    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust Windows single-file v0.4.0 (5.74 MiB / 6,021,120 B) is on main awaiting release tagging.',
     mac: {
       badge: 'Available',
       title: 'macOS',
