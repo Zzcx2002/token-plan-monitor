@@ -11,6 +11,7 @@ mod apply_tests;
 pub mod async_ops;
 pub mod components;
 pub mod dispatch;
+pub mod hookup_probe;
 mod hydrate;
 pub mod page_account;
 pub mod page_agents;
@@ -18,6 +19,7 @@ mod page_agents_widgets;
 pub mod page_hookup;
 mod page_hookup_models;
 pub mod page_metered;
+pub mod page_metered_crud;
 pub mod page_prefs;
 pub mod security;
 
@@ -54,6 +56,9 @@ pub const EDIT_MET_PORT: u16 = 2001;
 pub const EDIT_MET_BUDGET_DAY: u16 = 2002;
 pub const EDIT_MET_BUDGET_MON: u16 = 2003;
 pub const EDIT_MET_SPIKE: u16 = 2004;
+pub const EDIT_MET_LABEL: u16 = 2005;
+pub const EDIT_MET_BASE_URL: u16 = 2006;
+pub const EDIT_MET_KEY: u16 = 2007;
 pub const EDIT_PREFS_RETENTION: u16 = 3001;
 pub const EDIT_AGENT_COOLDOWN: u16 = 4001;
 pub const EDIT_AGENT_KEYWORDS: u16 = 4002;
@@ -85,6 +90,8 @@ pub struct SettingsState {
     pub plan_accounts: Vec<PlanAccountConfig>,
     pub selected_plan_idx: usize,
     pub acc_provider: String,
+    pub acc_region: String,
+    pub acc_plan_scope: String,
     pub acc_remark: String,
     pub acc_key: String,
     pub acc_sk: String,
@@ -94,6 +101,11 @@ pub struct SettingsState {
     pub acc_notify_enabled: bool,
     // Page 2 — Metered
     pub metered_accounts: Vec<MeteredAccountConfig>,
+    pub selected_metered_idx: usize,
+    pub met_edit_label: String,
+    pub met_edit_base_url: String,
+    pub met_edit_key: String,
+    pub met_edit_currency: String,
     pub met_proxy_enabled: bool,
     pub met_proxy_port: String,
     pub met_log_sources: [bool; 7],
@@ -135,6 +147,7 @@ pub struct SettingsState {
     pub hookup_auth_style: String,
     pub hookup_reasoning_effort: String,
     pub hookup_env_key: String,
+    pub hookup_openclaw_agent_id: String,
     pub hookup_status_badge: String,
     pub hookup_feedback: Option<(String, bool)>,
     pub hookup_fetched_models: Vec<String>,
@@ -157,6 +170,8 @@ impl Default for SettingsState {
             plan_accounts: Vec::new(),
             selected_plan_idx: 0,
             acc_provider: "volcengine".to_string(),
+            acc_region: "cn-beijing".to_string(),
+            acc_plan_scope: "all".to_string(),
             acc_remark: String::new(),
             acc_key: String::new(),
             acc_sk: String::new(),
@@ -165,6 +180,11 @@ impl Default for SettingsState {
             acc_alert_threshold: "10".to_string(),
             acc_notify_enabled: true,
             metered_accounts: Vec::new(),
+            selected_metered_idx: 0,
+            met_edit_label: String::new(),
+            met_edit_base_url: String::new(),
+            met_edit_key: String::new(),
+            met_edit_currency: "CNY".to_string(),
             met_proxy_enabled: false,
             met_proxy_port: tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string(),
             met_log_sources: [true; 7],
@@ -203,7 +223,10 @@ impl Default for SettingsState {
             hookup_auth_style: "api_key".to_string(),
             hookup_reasoning_effort: String::new(),
             hookup_env_key: String::new(),
-            hookup_status_badge: "原生默认".to_string(),
+            hookup_openclaw_agent_id: "default".to_string(),
+            hookup_status_badge: crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(
+                "claude",
+            ),
             hookup_feedback: None,
             hookup_fetched_models: Vec::new(),
             status_feedback: None,
@@ -319,6 +342,9 @@ impl SettingsState {
             EDIT_MET_BUDGET_DAY => self.met_daily_budget = value,
             EDIT_MET_BUDGET_MON => self.met_monthly_budget = value,
             EDIT_MET_SPIKE => self.met_spike_10m = value,
+            EDIT_MET_LABEL => self.met_edit_label = value,
+            EDIT_MET_BASE_URL => self.met_edit_base_url = value,
+            EDIT_MET_KEY => self.met_edit_key = value,
             EDIT_PREFS_RETENTION => self.prefs_retention_days = value,
             EDIT_AGENT_COOLDOWN => self.agent_cooldown_secs = value,
             EDIT_AGENT_KEYWORDS => self.agent_custom_keywords = value,

@@ -2,44 +2,58 @@
 
 //! Fluent Right-Click Context Menu (`WS_EX_LAYERED` + `UpdateLayeredWindow(ULW_ALPHA)`).
 //! Track 2 locked: `8dp` outer radius, 100% opaque `card` fill, `1px` `border`,
-//! ZERO `DWMWCP_ROUND`/`SetWindowRgn`, keyboard (`Up`/`Down`/`Enter`/`Esc`) + mouse hover/click,
-//! `WA_INACTIVE` dismiss, and immediate backing buffer release on hide.
+//! keyboard (`Up`/`Down`/`Home`/`End`/`Enter`/`Space`/`Esc`), `Right/Above` & `Left/Below`
+//! anchor alignment, adaptive width `252..=296dp`, and immediate backing release on hide.
 
-use tiny_skia::PixmapMut;
 use tpm_core::presentation::resolve_palette;
 
-use super::{
-    clamp_to_work_area, clear_active_rect, dp_to_px, hex_rgba, SharedRenderer, SurfaceBacking,
-};
-use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
-use crate::render::icons::{draw_checkmark, draw_theme_icon, ThemeIconKind};
-use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
-use crate::state::ViewState;
-use crate::win32_sys::dwrite::TextRole;
+use super::menu_render::{compute_menu_pos, compute_menu_width_dp, render_menu_frame};
+use super::{dp_to_px, SharedRenderer, SurfaceBacking};
+use crate::render::icons::ThemeIconKind;
+use crate::render::menu_icons::MenuIconKind;
+use crate::state::{CardMeteredMode, CardPlanMode, ViewState};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const VK_RETURN: u16 = 0x0D;
 pub const VK_ESCAPE: u16 = 0x1B;
+pub const VK_SPACE: u16 = 0x20;
+pub const VK_END: u16 = 0x23;
+pub const VK_HOME: u16 = 0x24;
 pub const VK_UP: u16 = 0x26;
 pub const VK_DOWN: u16 = 0x28;
 
-const MENU_WIDTH_DP: f64 = 252.0;
-const MENU_PAD_DP: f64 = 6.0;
-const SUMMARY_H_DP: f64 = 44.0;
-const ROW_H_DP: f64 = 30.0;
-const SEP_H_DP: f64 = 9.0;
-const OUTER_RADIUS_DP: f64 = 8.0;
-const HOVER_RADIUS_DP: f64 = 6.0;
+pub(super) const MENU_PAD_DP: f64 = 6.0;
+pub(super) const SUMMARY_H_DP: f64 = 58.0;
+pub(super) const ROW_H_DP: f64 = 29.0;
+pub(super) const SEP_H_DP: f64 = 8.0;
+pub(super) const OUTER_RADIUS_DP: f64 = 8.0;
+pub(super) const HOVER_RADIUS_DP: f64 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAlign {
+    RightAbove,
+    LeftBelow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuIndicator {
+    None,
+    Toggle(bool),
+    Radio(bool),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Refresh,
+    SelectPlan(usize),
     OpenDetails,
     OpenMetered,
     OpenHistory,
     ToggleCard,
     ToggleIsland,
     ToggleTopmost,
+    ToggleCardPlanMode,
+    ToggleCardMeteredMode,
     SetThemeSystem,
     SetThemeLight,
     SetThemeDark,
@@ -48,15 +62,36 @@ pub enum MenuAction {
 }
 
 #[derive(Debug, Clone)]
-enum MenuEntry {
+pub(super) enum MenuEntry {
     Item {
         action: MenuAction,
         icon: MenuIconKind,
-        label: &'static str,
-        checked: bool,
+        label: String,
+        indicator: MenuIndicator,
         theme_icon: Option<ThemeIconKind>,
+        brand_id: Option<String>,
+        enabled: bool,
+        danger: bool,
     },
     Separator,
+}
+
+fn item(
+    action: MenuAction,
+    icon: MenuIconKind,
+    label: impl Into<String>,
+    indicator: MenuIndicator,
+) -> MenuEntry {
+    MenuEntry::Item {
+        action,
+        icon,
+        label: label.into(),
+        indicator,
+        theme_icon: None,
+        brand_id: None,
+        enabled: true,
+        danger: false,
+    }
 }
 
 pub struct FluentMenuSurface {
@@ -69,6 +104,10 @@ pub struct FluentMenuSurface {
     selected_idx: Option<usize>,
     dpi_w: i32,
     dpi_h: i32,
+    width_dp: f64,
+    last_anchor: (i32, i32),
+    last_work_area: (i32, i32, i32, i32),
+    last_align: MenuAlign,
 }
 
 impl FluentMenuSurface {
@@ -78,7 +117,7 @@ impl FluentMenuSurface {
             title: "TPM Fluent Menu",
             x: 0,
             y: 0,
-            width: MENU_WIDTH_DP as i32,
+            width: 252,
             height: 280,
             layered: true,
             tool_window: true,
@@ -88,6 +127,7 @@ impl FluentMenuSurface {
             border_rgb: super::hex_rgb(pal.border),
             small_round: false,
         })?;
+        win.set_topmost(true);
         let scale = win.dpi_scale();
         Ok(Self {
             win,
@@ -97,8 +137,12 @@ impl FluentMenuSurface {
             scale,
             items: Vec::new(),
             selected_idx: None,
-            dpi_w: dp_to_px(MENU_WIDTH_DP, scale),
+            dpi_w: dp_to_px(252.0, scale),
             dpi_h: 280,
+            width_dp: 252.0,
+            last_anchor: (0, 0),
+            last_work_area: (0, 0, 1920, 1040),
+            last_align: MenuAlign::RightAbove,
         })
     }
 
@@ -110,105 +154,159 @@ impl FluentMenuSurface {
         self.visible
     }
 
+    #[cfg(any(test, feature = "bench-harness"))]
     pub const fn backing_allocated(&self) -> bool {
         self.backing.is_allocated()
     }
 
+    #[cfg(test)]
+    pub fn width_dp(&self) -> f64 {
+        self.width_dp
+    }
+
+    #[cfg(test)]
+    pub const fn pos(&self) -> (i32, i32) {
+        self.pos
+    }
+
     fn rebuild_entries(&mut self, state: &ViewState, card_visible: bool, island_visible: bool) {
-        self.items = vec![
-            MenuEntry::Item {
-                action: MenuAction::Refresh,
-                icon: MenuIconKind::Refresh,
-                label: if state.is_refreshing {
-                    "正在刷新…"
-                } else {
-                    "立即刷新"
-                },
-                checked: false,
-                theme_icon: None,
+        let mut entries = vec![MenuEntry::Item {
+            action: MenuAction::Refresh,
+            icon: MenuIconKind::Refresh,
+            label: if state.is_refreshing {
+                "正在刷新…".to_string()
+            } else {
+                "立即刷新".to_string()
             },
-            MenuEntry::Separator,
-            MenuEntry::Item {
-                action: MenuAction::OpenDetails,
-                icon: MenuIconKind::Details,
-                label: "打开主窗口 / 详情",
-                checked: false,
-                theme_icon: None,
+            indicator: MenuIndicator::None,
+            theme_icon: None,
+            brand_id: None,
+            enabled: !state.is_refreshing,
+            danger: false,
+        }];
+        if state.accounts.len() > 1 {
+            entries.push(MenuEntry::Separator);
+            for (idx, acc) in state.accounts.iter().take(4).enumerate() {
+                entries.push(MenuEntry::Item {
+                    action: MenuAction::SelectPlan(idx),
+                    icon: MenuIconKind::Switch,
+                    label: acc.name.clone(),
+                    indicator: MenuIndicator::Radio(idx == state.active_plan_index),
+                    theme_icon: None,
+                    brand_id: Some(acc.brand_id.clone()),
+                    enabled: true,
+                    danger: false,
+                });
+            }
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(item(
+            MenuAction::OpenDetails,
+            MenuIconKind::Details,
+            "打开主窗口 / 概览",
+            MenuIndicator::None,
+        ));
+        entries.push(item(
+            MenuAction::OpenMetered,
+            MenuIconKind::Metered,
+            "按量消费",
+            MenuIndicator::None,
+        ));
+        entries.push(item(
+            MenuAction::OpenHistory,
+            MenuIconKind::History,
+            "用量历史",
+            MenuIndicator::None,
+        ));
+        entries.push(MenuEntry::Separator);
+        entries.push(item(
+            MenuAction::ToggleCard,
+            MenuIconKind::Card,
+            "桌面悬浮卡",
+            MenuIndicator::Toggle(card_visible),
+        ));
+        entries.push(item(
+            MenuAction::ToggleIsland,
+            MenuIconKind::Island,
+            "Agent 灵动岛",
+            MenuIndicator::Toggle(island_visible),
+        ));
+        entries.push(item(
+            MenuAction::ToggleTopmost,
+            MenuIconKind::Pin,
+            "悬浮卡置顶",
+            MenuIndicator::Toggle(state.top_most),
+        ));
+        entries.push(item(
+            MenuAction::ToggleCardPlanMode,
+            MenuIconKind::Switch,
+            if state.card_plan_mode == CardPlanMode::Stacked {
+                "套餐卡片：堆叠多账号"
+            } else {
+                "套餐卡片：单账号详情"
             },
-            MenuEntry::Item {
-                action: MenuAction::OpenMetered,
-                icon: MenuIconKind::Metered,
-                label: "Token 统计",
-                checked: false,
-                theme_icon: None,
+            MenuIndicator::Toggle(state.card_plan_mode == CardPlanMode::Stacked),
+        ));
+        entries.push(item(
+            MenuAction::ToggleCardMeteredMode,
+            MenuIconKind::Metered,
+            if state.card_metered_mode == CardMeteredMode::Stacked {
+                "按量卡片：展开明细"
+            } else {
+                "按量卡片：仅看汇总"
             },
-            MenuEntry::Item {
-                action: MenuAction::OpenHistory,
-                icon: MenuIconKind::History,
-                label: "用量历史",
-                checked: false,
-                theme_icon: None,
-            },
-            MenuEntry::Separator,
-            MenuEntry::Item {
-                action: MenuAction::ToggleCard,
-                icon: MenuIconKind::Card,
-                label: "桌面悬浮卡",
-                checked: card_visible,
-                theme_icon: None,
-            },
-            MenuEntry::Item {
-                action: MenuAction::ToggleIsland,
-                icon: MenuIconKind::Island,
-                label: "Agent 灵动岛",
-                checked: island_visible,
-                theme_icon: None,
-            },
-            MenuEntry::Item {
-                action: MenuAction::ToggleTopmost,
-                icon: MenuIconKind::Pin,
-                label: "悬浮卡置顶",
-                checked: state.top_most,
-                theme_icon: None,
-            },
-            MenuEntry::Separator,
-            MenuEntry::Item {
-                action: MenuAction::SetThemeSystem,
+            MenuIndicator::Toggle(state.card_metered_mode == CardMeteredMode::Stacked),
+        ));
+        entries.push(MenuEntry::Separator);
+        for (act, lbl, tk, checked) in [
+            (
+                MenuAction::SetThemeSystem,
+                "主题：跟随系统",
+                ThemeIconKind::System,
+                state.theme_pref == "system",
+            ),
+            (
+                MenuAction::SetThemeLight,
+                "主题：浅色",
+                ThemeIconKind::Light,
+                state.theme_pref == "light",
+            ),
+            (
+                MenuAction::SetThemeDark,
+                "主题：深色",
+                ThemeIconKind::Dark,
+                state.theme_pref == "dark",
+            ),
+        ] {
+            entries.push(MenuEntry::Item {
+                action: act,
                 icon: MenuIconKind::Tune,
-                label: "主题：跟随系统",
-                checked: state.theme_pref == "system",
-                theme_icon: Some(ThemeIconKind::System),
-            },
-            MenuEntry::Item {
-                action: MenuAction::SetThemeLight,
-                icon: MenuIconKind::Tune,
-                label: "主题：浅色",
-                checked: state.theme_pref == "light",
-                theme_icon: Some(ThemeIconKind::Light),
-            },
-            MenuEntry::Item {
-                action: MenuAction::SetThemeDark,
-                icon: MenuIconKind::Tune,
-                label: "主题：深色",
-                checked: state.theme_pref == "dark",
-                theme_icon: Some(ThemeIconKind::Dark),
-            },
-            MenuEntry::Item {
-                action: MenuAction::OpenSettings,
-                icon: MenuIconKind::Settings,
-                label: "设置…",
-                checked: false,
-                theme_icon: None,
-            },
-            MenuEntry::Separator,
-            MenuEntry::Item {
-                action: MenuAction::Exit,
-                icon: MenuIconKind::Exit,
-                label: "退出",
-                checked: false,
-                theme_icon: None,
-            },
-        ];
+                label: lbl.to_string(),
+                indicator: MenuIndicator::Radio(checked),
+                theme_icon: Some(tk),
+                brand_id: None,
+                enabled: true,
+                danger: false,
+            });
+        }
+        entries.push(item(
+            MenuAction::OpenSettings,
+            MenuIconKind::Settings,
+            "设置…",
+            MenuIndicator::None,
+        ));
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Item {
+            action: MenuAction::Exit,
+            icon: MenuIconKind::Exit,
+            label: "退出".to_string(),
+            indicator: MenuIndicator::None,
+            theme_icon: None,
+            brand_id: None,
+            enabled: true,
+            danger: true,
+        });
+        self.items = entries;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -221,20 +319,48 @@ impl FluentMenuSurface {
         island_visible: bool,
         renderer: &SharedRenderer,
         activate: bool,
+        align: MenuAlign,
     ) -> Result<(), String> {
-        self.scale = self.win.dpi_scale();
+        self.last_anchor = anchor;
+        self.last_work_area = work_area;
+        self.last_align = align;
+        let dpi = crate::win32_sys::tray_sys::monitor_dpi_for_point(anchor.0, anchor.1);
+        self.scale = (dpi as f64 / 96.0).max(0.75);
         self.rebuild_entries(state, card_visible, island_visible);
-        let total_h_dp = self.total_height_dp();
-        self.dpi_w = dp_to_px(MENU_WIDTH_DP, self.scale);
-        self.dpi_h = dp_to_px(total_h_dp, self.scale);
-        self.pos = clamp_to_work_area(anchor.0, anchor.1, self.dpi_w, self.dpi_h, work_area, 6);
-        self.selected_idx = Some(0);
+        self.width_dp = compute_menu_width_dp(&self.items, state);
+        self.dpi_w = dp_to_px(self.width_dp, self.scale);
+        self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
+        self.pos = compute_menu_pos(anchor, (self.dpi_w, self.dpi_h), work_area, align);
+        self.selected_idx = self.selectable_indices().into_iter().next();
         self.visible = true;
+        // Render backing buffer BEFORE showing window so first frame never flashes stale pixels.
+        self.win
+            .set_position(self.pos.0, self.pos.1, self.dpi_w, self.dpi_h);
+        self.render(state, renderer)?;
         self.win.show_no_activate();
         if activate {
             self.win.focus();
         }
-        self.render(state, renderer)
+        Ok(())
+    }
+
+    pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
+        if dpi >= 48 {
+            self.scale = (dpi as f64 / 96.0).max(0.75);
+        }
+        if self.visible {
+            self.dpi_w = dp_to_px(self.width_dp, self.scale);
+            self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
+            self.pos = compute_menu_pos(
+                self.last_anchor,
+                (self.dpi_w, self.dpi_h),
+                self.last_work_area,
+                self.last_align,
+            );
+            self.win
+                .set_position(self.pos.0, self.pos.1, self.dpi_w, self.dpi_h);
+            let _ = self.render(state, renderer);
+        }
     }
 
     /// Hide menu and immediately free backing `DibSurface`/`Pixmap` buffers.
@@ -271,10 +397,20 @@ impl FluentMenuSurface {
                 let _ = self.render(state, renderer);
                 None
             }
-            VK_RETURN => {
-                let action = self.selected_action();
+            VK_HOME => {
+                self.selected_idx = self.selectable_indices().into_iter().next();
+                let _ = self.render(state, renderer);
+                None
+            }
+            VK_END => {
+                self.selected_idx = self.selectable_indices().into_iter().last();
+                let _ = self.render(state, renderer);
+                None
+            }
+            VK_RETURN | VK_SPACE => {
+                let action = self.selected_action()?;
                 self.hide();
-                action
+                Some(action)
             }
             _ => None,
         }
@@ -302,8 +438,12 @@ impl FluentMenuSurface {
         }
         let idx = self.hit_test_row(y)?;
         let action = match self.items.get(idx)? {
-            MenuEntry::Item { action, .. } => *action,
-            MenuEntry::Separator => return None,
+            MenuEntry::Item {
+                action,
+                enabled: true,
+                ..
+            } => *action,
+            _ => return None,
         };
         self.hide();
         Some(action)
@@ -316,18 +456,25 @@ impl FluentMenuSurface {
     pub fn selected_action(&self) -> Option<MenuAction> {
         let idx = self.selected_idx?;
         match self.items.get(idx)? {
-            MenuEntry::Item { action, .. } => Some(*action),
-            MenuEntry::Separator => None,
+            MenuEntry::Item {
+                action,
+                enabled: true,
+                ..
+            } => Some(*action),
+            _ => None,
         }
     }
 
-    fn move_selection(&mut self, delta: i32) {
-        let selectable: Vec<usize> = self
-            .items
+    fn selectable_indices(&self) -> Vec<usize> {
+        self.items
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| matches!(e, MenuEntry::Item { .. }).then_some(i))
-            .collect();
+            .filter_map(|(i, e)| matches!(e, MenuEntry::Item { enabled: true, .. }).then_some(i))
+            .collect()
+    }
+
+    fn move_selection(&mut self, delta: i32) {
+        let selectable = self.selectable_indices();
         if selectable.is_empty() {
             self.selected_idx = None;
             return;
@@ -362,7 +509,7 @@ impl FluentMenuSurface {
                 MenuEntry::Separator => SEP_H_DP * s,
             };
             if (y_px as f64) >= cy && (y_px as f64) < cy + h {
-                return matches!(entry, MenuEntry::Item { .. }).then_some(i);
+                return matches!(entry, MenuEntry::Item { enabled: true, .. }).then_some(i);
             }
             cy += h;
         }
@@ -373,189 +520,18 @@ impl FluentMenuSurface {
         if !self.visible {
             return Ok(());
         }
-        let pal = resolve_palette(state.effective_is_dark());
-        let (w, h) = (self.dpi_w.max(1) as u32, self.dpi_h.max(1) as u32);
-        let s = self.scale as f32;
-        let (dib, pm) = self.backing.ensure(w, h)?;
-        clear_active_rect(pm, w, h);
-
-        let mut view: PixmapMut<'_> = pm.as_mut();
-        let radius = (OUTER_RADIUS_DP as f32) * s;
-        // Track 2 hard lock: 100% opaque `card` fill + 1px `border`, 8dp radius.
-        fill_rounded_rect(
-            &mut view,
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            radius,
-            hex_rgba(pal.card, 255),
-        );
-        stroke_rounded_rect(
-            &mut view,
-            0.5,
-            0.5,
-            w as f32 - 1.0,
-            h as f32 - 1.0,
-            radius,
-            1.0,
-            hex_rgba(pal.border, 255),
-        );
-
-        let pad = (MENU_PAD_DP as f32) * s;
-        let mut cy = pad;
-        let icon_color = hex_rgba(pal.text_secondary, 255);
-        let hover_bg = hex_rgba(pal.hover, 255);
-        let seam_col = hex_rgba(pal.seam, 255);
-        let accent_col = hex_rgba(pal.accent, 255);
-
-        type MenuTextRow = (String, f32, f32, f32, (u8, u8, u8), bool);
-        let mut text_items: Vec<MenuTextRow> = Vec::new();
-        // Top status summary card matching `win32_ui_parity_spec.md` §3.1.
-        let sum_h = (SUMMARY_H_DP as f32) * s;
-        fill_rounded_rect(
-            &mut view,
-            pad,
-            cy,
-            w as f32 - pad * 2.0,
-            sum_h,
-            6.0 * s,
-            hex_rgba(pal.hud_slot, 255),
-        );
-        let sum_title = format!(
-            "Token Plan Monitor · {}",
-            match state.worst_quota_tone() {
-                "error" => "危急",
-                "warning" => "偏低",
-                "ok" => "正常",
-                _ => "未配置",
-            }
-        );
-        let sum_sub = format!(
-            "套餐 {} · Agent {} · {}",
-            state.accounts.len(),
-            state.agents.len() + state.agent_overflow,
-            state.updated_label
-        );
-        text_items.push((
-            sum_title,
-            pad + 10.0 * s,
-            cy + 6.0 * s,
-            w as f32 - pad * 2.0 - 20.0 * s,
-            super::hex_rgb(pal.text),
-            true,
-        ));
-        text_items.push((
-            sum_sub,
-            pad + 10.0 * s,
-            cy + 23.0 * s,
-            w as f32 - pad * 2.0 - 20.0 * s,
-            super::hex_rgb(pal.muted),
-            false,
-        ));
-        cy += sum_h + 6.0 * s;
-
-        for (i, entry) in self.items.iter().enumerate() {
-            match entry {
-                MenuEntry::Separator => {
-                    let sh = (SEP_H_DP as f32) * s;
-                    fill_rounded_rect(
-                        &mut view,
-                        pad + 6.0 * s,
-                        cy + sh * 0.5,
-                        w as f32 - (pad + 6.0 * s) * 2.0,
-                        1.0,
-                        0.0,
-                        seam_col,
-                    );
-                    cy += sh;
-                }
-                MenuEntry::Item {
-                    icon,
-                    label,
-                    checked,
-                    theme_icon,
-                    ..
-                } => {
-                    let rh = (ROW_H_DP as f32) * s;
-                    if self.selected_idx == Some(i) {
-                        fill_rounded_rect(
-                            &mut view,
-                            pad,
-                            cy,
-                            w as f32 - pad * 2.0,
-                            rh,
-                            (HOVER_RADIUS_DP as f32) * s,
-                            hover_bg,
-                        );
-                    }
-                    let ix = pad + 16.0 * s;
-                    let iy = cy + rh * 0.5;
-                    if let Some(tk) = theme_icon {
-                        draw_theme_icon(&mut view, ix, iy, 14.0 * s, *tk, icon_color);
-                    } else {
-                        draw_menu_icon(&mut view, ix, iy, 15.0 * s, *icon, icon_color);
-                    }
-                    if *checked {
-                        draw_checkmark(
-                            &mut view,
-                            w as f32 - pad - 14.0 * s,
-                            iy,
-                            12.0 * s,
-                            accent_col,
-                        );
-                    }
-                    text_items.push((
-                        (*label).to_string(),
-                        pad + 32.0 * s,
-                        cy + 7.0 * s,
-                        w as f32 - pad * 2.0 - 50.0 * s,
-                        super::hex_rgb(pal.text),
-                        false,
-                    ));
-                    cy += rh;
-                }
-            }
-        }
-
-        let (pw, ph) = (pm.width(), pm.height());
-        if let Some(dw) = renderer.dwrite.as_ref() {
-            let ppd = self.scale as f32;
-            for (text, x, y, mw, rgb, bold) in &text_items {
-                let _ = dw.draw_text_grayscale_dpi(
-                    pm.data_mut(),
-                    pw,
-                    ph,
-                    text,
-                    *x / ppd,
-                    *y / ppd,
-                    *mw / ppd,
-                    22.0,
-                    if *bold {
-                        TextRole::BodyBold
-                    } else {
-                        TextRole::Body
-                    },
-                    12.0,
-                    ppd,
-                    (rgb.0, rgb.1, rgb.2, 255),
-                );
-            }
-            dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-        } else {
-            dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-            for (text, x, y, _, rgb, bold) in &text_items {
-                let _ = dib.draw_gdi_fallback_text_alpha(
-                    text,
-                    *x as i32,
-                    *y as i32,
-                    (12.0 * s).round() as i32,
-                    (rgb.0, rgb.1, rgb.2, 255),
-                    *bold,
-                );
-            }
-        }
-        self.backing.present_layered(&self.win, self.pos, 255)
+        render_menu_frame(
+            &self.win,
+            &mut self.backing,
+            self.pos,
+            self.scale,
+            self.dpi_w,
+            self.dpi_h,
+            &self.items,
+            self.selected_idx,
+            state,
+            renderer,
+        )
     }
 }
 
@@ -565,31 +541,36 @@ mod tests {
     use crate::state::fixture_view_state;
 
     #[test]
-    fn menu_keyboard_navigation_and_release_on_hide() -> Result<(), String> {
+    fn menu_keyboard_navigation_disables_refresh_and_releases_on_hide() -> Result<(), String> {
         let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let renderer = SharedRenderer::new();
-        let state = fixture_view_state(true, false);
+        let mut state = (*fixture_view_state(true, false)).clone();
+        state.is_refreshing = true;
         let mut menu = FluentMenuSurface::new(true)?;
         assert!(!menu.backing_allocated());
         menu.show_at(
-            (100, 100),
+            (400, 600),
             (0, 0, 1920, 1040),
             &state,
             true,
             true,
             &renderer,
             false,
+            MenuAlign::RightAbove,
         )?;
         assert!(menu.is_visible());
         assert!(menu.backing_allocated());
-        assert_eq!(menu.selected_action(), Some(MenuAction::Refresh));
-        menu.on_key(VK_DOWN, &state, &renderer);
-        assert_eq!(menu.selected_action(), Some(MenuAction::OpenDetails));
-        menu.on_key(VK_UP, &state, &renderer);
-        assert_eq!(menu.selected_action(), Some(MenuAction::Refresh));
-        menu.on_key(VK_ESCAPE, &state, &renderer);
+        assert!((252.0..=296.0).contains(&menu.width_dp()));
+        // Disabled refresh skipped -> first selectable is SelectPlan(0)
+        assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
+        menu.on_key(VK_END, &state, &renderer);
+        assert_eq!(menu.selected_action(), Some(MenuAction::Exit));
+        menu.on_key(VK_HOME, &state, &renderer);
+        assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
+        let act = menu.on_key(VK_SPACE, &state, &renderer);
+        assert_eq!(act, Some(MenuAction::SelectPlan(0)));
         assert!(!menu.is_visible());
         assert!(!menu.backing_allocated());
         Ok(())

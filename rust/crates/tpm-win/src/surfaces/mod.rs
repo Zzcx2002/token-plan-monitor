@@ -5,10 +5,13 @@
 //! and release backing `DibSurface`/`Pixmap` buffers immediately when hidden.
 
 pub mod card;
+mod card_chrome;
 mod card_render;
 pub mod hover_preview;
 pub mod island;
+mod island_render;
 pub mod menu;
+mod menu_render;
 pub mod tray;
 
 use std::cell::RefCell;
@@ -25,6 +28,7 @@ use crate::win32_sys::window::Win32Window;
 /// Shared rendering resources reused across every micro-surface to keep `Private WS <= 12 MB`.
 pub struct SharedRenderer {
     pub dwrite: Option<DWriteEngine>,
+    #[cfg(feature = "bench-harness")]
     pub engine_name: &'static str,
     pub icons: &'static BrandIconPool,
     #[allow(dead_code)]
@@ -33,13 +37,14 @@ pub struct SharedRenderer {
 
 impl SharedRenderer {
     pub fn new() -> Self {
-        let (dwrite, engine_name) = match DWriteEngine::try_new() {
+        let (dwrite, _engine_name) = match DWriteEngine::try_new() {
             Ok(dw) => (Some(dw), "gdi_dib_dwrite"),
             Err(_) => (None, "gdi_dib_gdi"),
         };
         Self {
             dwrite,
-            engine_name,
+            #[cfg(feature = "bench-harness")]
+            engine_name: _engine_name,
             icons: BrandIconPool::global(),
             taffy: RefCell::new(TaffyTree::new()),
         }
@@ -68,6 +73,7 @@ impl SurfaceBacking {
         }
     }
 
+    #[cfg(any(test, feature = "bench-harness"))]
     pub const fn is_allocated(&self) -> bool {
         self.buf.is_some()
     }
@@ -143,15 +149,19 @@ impl SurfaceBacking {
 /// Fill the active `(w, h)` rows of a strided premultiplied RGBA `Pixmap` with a solid color.
 pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
     let stride = pm.width() as usize * 4;
-    let active_px = w.min(pm.width()) as usize;
+    let active_bytes = (w.min(pm.width()) as usize) * 4;
     let rows = h.min(pm.height()) as usize;
+    if active_bytes == 0 || rows == 0 {
+        return;
+    }
     let px = [rgb.0, rgb.1, rgb.2, 255];
     let data = pm.data_mut();
-    for r in 0..rows {
+    for chunk in data[..active_bytes].as_chunks_mut::<4>().0 {
+        *chunk = px;
+    }
+    for r in 1..rows {
         let start = r * stride;
-        for chunk in data[start..start + active_px * 4].as_chunks_mut::<4>().0 {
-            *chunk = px;
-        }
+        data.copy_within(0..active_bytes, start);
     }
 }
 
@@ -192,4 +202,39 @@ pub fn clamp_to_work_area(
     let max_x = (wr - margin - w).max(wl + margin);
     let max_y = (wb - margin - h).max(wt + margin);
     (x.clamp(wl + margin, max_x), y.clamp(wt + margin, max_y))
+}
+
+/// Format an unsigned integer with ASCII thousands separators (e.g. `1,234,567`).
+pub fn format_int_commas(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+/// Format a monetary `Decimal` with 2 fractional digits, thousands separators, and optional `≈`.
+pub fn format_cost(sym: &str, amount: rust_decimal::Decimal, estimated: bool) -> String {
+    let rounded = amount.round_dp(2);
+    let neg = rounded.is_sign_negative();
+    let abs = rounded.abs();
+    let raw = format!("{abs:.2}");
+    let (int_part, frac_part) = raw.split_once('.').unwrap_or((raw.as_str(), "00"));
+    let int_fmt = match int_part.parse::<u64>() {
+        Ok(v) => format_int_commas(v),
+        Err(_) => int_part.to_string(),
+    };
+    let prefix = if estimated { "≈" } else { "" };
+    let sign = if neg && abs != rust_decimal::Decimal::ZERO {
+        "-"
+    } else {
+        ""
+    };
+    format!("{prefix}{sign}{sym}{int_fmt}.{frac_part}")
 }

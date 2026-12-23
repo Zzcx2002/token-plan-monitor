@@ -65,6 +65,9 @@ pub(super) fn render_agent_panel(
         panel_h += 32.0;
     }
 
+    if y > viewport_bottom {
+        return panel_h;
+    }
     draw_card(
         pm,
         origin_x * scale,
@@ -273,10 +276,18 @@ pub(super) fn render_agent_panel(
             if ay <= viewport_bottom + 16.0 && ay + 24.0 >= 20.0 {
                 let rem = sub_total - POPUP_MAX_DEFAULT_SUBAGENTS;
                 let lbl = if is_sub_exp {
-                    "收起子代理 ▴".to_string()
+                    "收起子代理".to_string()
                 } else {
-                    format!("展开其余 {rem} 个子代理 ▾")
+                    format!("展开其余 {rem} 个子代理")
                 };
+                crate::render::icons::draw_chevron_vertical(
+                    pm,
+                    (origin_x + 40.0) * scale,
+                    (ay + 12.0) * scale,
+                    9.0 * scale,
+                    is_sub_exp,
+                    hex_color(palette.accent, 255),
+                );
                 push_text(
                     texts,
                     lbl,

@@ -8,7 +8,7 @@ use tiny_skia::{PixmapMut, Rect};
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::actions::update_hover_state;
-use crate::main_window::controls::{HitRegion, TextBufItem};
+use crate::main_window::controls::{HitAction, HitRegion, TextBufItem};
 use crate::main_window::MainWindowSurface;
 use crate::render::canvas::{hex_color, ControlState};
 use crate::state::ViewState;
@@ -44,6 +44,8 @@ pub(super) fn handle_mouse_move(
     let w = mw.width_dp as f32;
     let lip = m.edge_lip_px as f32 / scale;
     let in_close = x >= w - bw && x <= w - lip && y >= lip && y <= bh;
+    let in_max = x >= w - 2.0 * bw && x < w - bw && y >= 0.0 && y <= bh;
+    let in_min = x >= w - 3.0 * bw && x < w - 2.0 * bw && y >= 0.0 && y <= bh;
     let in_theme = x >= w - 3.0 * bw - m.theme_width_dp as f32 - 4.0
         && x <= w - 3.0 * bw - 4.0
         && y >= (bh - m.theme_height_dp as f32) * 0.5
@@ -53,13 +55,28 @@ pub(super) fn handle_mouse_move(
     } else {
         ControlState::Normal
     };
+    let next_max = if in_max {
+        ControlState::Hover
+    } else {
+        ControlState::Normal
+    };
+    let next_min = if in_min {
+        ControlState::Hover
+    } else {
+        ControlState::Normal
+    };
     let next_theme = if in_theme {
         ControlState::Hover
     } else {
         ControlState::Normal
     };
-    let changed = next_close != mw.close_state || next_theme != mw.theme_state;
+    let changed = next_close != mw.close_state
+        || next_max != mw.max_state
+        || next_min != mw.min_state
+        || next_theme != mw.theme_state;
     mw.close_state = next_close;
+    mw.max_state = next_max;
+    mw.min_state = next_min;
     mw.theme_state = next_theme;
     let dirty = update_hover_state(mw, x, y, prev_pos) || changed;
     if dirty && mw.visible {
@@ -78,8 +95,12 @@ pub(super) fn handle_mouse_leave(
     let had_hover = h0
         || h1
         || h2
+        || mw.min_state != ControlState::Normal
+        || mw.max_state != ControlState::Normal
         || mw.close_state != ControlState::Normal
         || mw.theme_state != ControlState::Normal;
+    mw.min_state = ControlState::Normal;
+    mw.max_state = ControlState::Normal;
     mw.close_state = ControlState::Normal;
     mw.theme_state = ControlState::Normal;
     mw.scroll_dragging = false;
@@ -116,6 +137,78 @@ pub(super) fn handle_on_size(
     }
 }
 
+pub(super) fn try_scroll_history_table(
+    mw: &mut MainWindowSurface,
+    delta: i16,
+    max_scroll: f32,
+    state: &ViewState,
+) -> bool {
+    let Some(m3) = state.m3.as_ref() else {
+        return false;
+    };
+    let total = if mw.history.mode == crate::state_m3::HistoryMode::Plans {
+        m3.history
+            .cycles
+            .iter()
+            .map(|c| c.samples.len())
+            .sum::<usize>()
+    } else {
+        m3.history.metered_points.len()
+    };
+    let in_tbl = mw
+        .hover_pos
+        .zip(mw.history.table_bounds_y)
+        .is_some_and(|((_, hy), (ty, tb))| hy >= ty && hy <= tb);
+    if (in_tbl || max_scroll <= 1.0) && total > 8 {
+        let next = mw.history.table_scroll_row as isize + if delta < 0 { 1 } else { -1 };
+        mw.history.table_scroll_row = next.clamp(0, total.saturating_sub(8) as isize) as usize;
+        return true;
+    }
+    false
+}
+
+pub fn compute_tab_width_dp(
+    cur_w: f64,
+    user_locked_w: Option<f64>,
+    target: crate::state_m3::MainTab,
+) -> f64 {
+    let (min_w, _) = target.min_size_dp();
+    user_locked_w.map_or_else(|| cur_w.max(min_w), |l| l.max(min_w))
+}
+
+pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAction) {
+    if !matches!(
+        hit,
+        HitAction::TogglePlanDropdown | HitAction::SelectPlan(_)
+    ) {
+        mw.overview.plan_dropdown_open = false;
+    }
+    if !matches!(
+        hit,
+        HitAction::HookupMenu(_) | HitAction::HookupMenuTarget(_, _)
+    ) {
+        mw.overview.hookup_menu_for = None;
+    }
+    if !matches!(
+        hit,
+        HitAction::ToggleTokenSourceDropdown | HitAction::SelectTokenSource(_)
+    ) {
+        mw.tokens.source_dropdown_open = false;
+    }
+    if !matches!(
+        hit,
+        HitAction::ToggleTokenModelDropdown | HitAction::SelectTokenModel(_)
+    ) {
+        mw.tokens.model_dropdown_open = false;
+    }
+    if !matches!(
+        hit,
+        HitAction::ToggleHistoryMetricDropdown | HitAction::SelectHistoryMetric(_)
+    ) {
+        mw.history.metric_dropdown_open = false;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn clip_body_buffers(
     pm: &mut PixmapMut<'_>,
@@ -149,18 +242,11 @@ pub(super) fn clip_body_buffers(
 
     texts.retain_mut(|item| {
         let item_bot = item.y + item.max_h;
-        if item_bot <= body_y || item.y >= viewport_bottom {
+        // Drop any text straddling the fixed header boundary cleanly (zero jump-to-top flicker).
+        if item.y < body_y - 1.0 || item.y >= viewport_bottom {
             return false;
         }
-        if item.y < body_y {
-            let delta = body_y - item.y;
-            if delta >= item.max_h * 0.6 {
-                return false;
-            }
-            item.y = body_y;
-            item.max_h = (item.max_h - delta).max(1.0);
-        }
-        if item.y + item.max_h > viewport_bottom {
+        if item_bot > viewport_bottom {
             let avail = viewport_bottom - item.y;
             if avail < item.font_dp * 0.6 {
                 return false;

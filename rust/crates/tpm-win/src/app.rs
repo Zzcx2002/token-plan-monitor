@@ -1,13 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Live M2-B runtime coordinator:
-//! - `SingleInstance` (secondary signals Raise Event & exits `0` without GUI init),
-//! - zero-polling `MsgWaitForMultipleObjectsEx` event loop on the Raise Event handle,
-//! - honest live `tpm-core` `data_dir` loading (ZERO fixture data in live mode),
-//! - `Arc<ViewState>` wake delivery via `PostMessageW(wake_hwnd, WM_APP_WAKE, 0, 0)`,
-//! - `WM_QUIT` propagation from `PostQuitMessage(0)`,
-//! - `AppsUseLightTheme` + `WM_SETTINGCHANGE("ImmersiveColorSet")` & `WM_DPICHANGED`,
-//! - debounced atomic `data_dir` persistence (`widget.json`, `appearance.json`, `window_geometry.json`).
+//! Live resident runtime coordinator (`SingleInstance`, zero-polling wakeups, tray/card/island/menu).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,28 +8,35 @@ use std::time::Instant;
 
 use tpm_core::instance::SingleInstance;
 
-use crate::app_dispatch::{apply_theme, dispatch_menu_action, next_theme};
+use crate::app_dispatch::{
+    dispatch_menu_action, handle_card_click, handle_island_click, sync_island_visibility,
+};
 use crate::app_drag::{
     begin_drag, finish_drag, handle_drag_move, load_island_pos, DragTarget, WindowDrag,
 };
 use crate::collector::BackgroundCollector;
 use crate::main_window::settings::async_ops::{spawn_agent_probe_async, SettingsAsyncMailbox};
-use crate::main_window::{MainWindowSurface, MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID};
-use crate::state::{AppPersistence, CardStyle, CardTabMode, SharedStateHandle, ViewState};
+use crate::main_window::{
+    MainWindowSurface, MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID, MAIN_TOAST_TIMER_ID,
+};
+use crate::state::{AppPersistence, SharedStateHandle, ViewState};
 use crate::state_load::load_live_view_state;
 use crate::state_m3::MainTab;
 use crate::surfaces::card::{CardHitAction, DesktopCardSurface};
-use crate::surfaces::hover_preview::HoverPreviewSurface;
-use crate::surfaces::island::{IslandSurface, ISLAND_PULSE_TIMER_ID};
-use crate::surfaces::menu::FluentMenuSurface;
-use crate::surfaces::tray::TraySurface;
+use crate::surfaces::hover_preview::{
+    HoverPreviewSurface, HOVER_POLL_TIMER_ID, HOVER_SHOW_TIMER_ID,
+};
+use crate::surfaces::island::{
+    IslandSurface, ISLAND_COLLAPSE_TIMER_ID, ISLAND_EXPAND_TIMER_ID, ISLAND_PULSE_TIMER_ID,
+};
+use crate::surfaces::menu::{FluentMenuSurface, MenuAlign};
+use crate::surfaces::tray::{format_tray_tooltip, TraySurface};
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::dwm::client_area_animations_enabled;
 use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
-    cursor_pos, monitor_work_area_for_point, monitor_work_area_for_window,
-    read_system_apps_use_light_theme, track_mouse_leave, wait_for_messages_or_events,
-    WaitEventsOutcome,
+    cursor_pos, read_system_apps_use_light_theme, set_system_cursor, track_mouse_leave,
+    tray_anchor_point, wait_for_messages_or_events, WaitEventsOutcome,
 };
 use crate::win32_sys::window::{post_quit_message, pump_messages};
 
@@ -45,10 +45,10 @@ const WM_LBUTTONUP_MSG: u32 = 0x0202;
 const WM_LBUTTONDBLCLK_MSG: u32 = 0x0203;
 const WM_RBUTTONUP_MSG: u32 = 0x0205;
 const TRAY_UID: u32 = 1;
+const TRAY_CLICK_TIMER_ID: usize = 0x603;
+const TRAY_CLICK_DELAY_MS: u32 = 280;
 const PERSIST_WAIT_INFINITE: u32 = u32::MAX;
 
-/// Run the live M2-B resident application bound to `data_dir`.
-/// Returns immediately with `Ok(())` on secondary launch after signaling the primary Raise Event.
 pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let mut single = SingleInstance::for_data_dir(data_dir)
         .map_err(|e| format!("single-instance init failed: {e}"))?;
@@ -66,15 +66,11 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let renderer = SharedRenderer::new();
     let mailbox = Arc::new(SharedStateHandle::new());
     let settings_mailbox = Arc::new(SettingsAsyncMailbox::default());
-
-    // Live mode strictly loads from `tpm-core` `data_dir` — never `fixture_view_state`.
     let mut state: Arc<ViewState> = load_live_view_state(data_dir, system_is_dark);
 
-    let card_x = persistence.widget.widget.x.unwrap_or(120);
-    let card_y = persistence.widget.widget.y.unwrap_or(120);
     let mut card = DesktopCardSurface::new(
-        card_x,
-        card_y,
+        persistence.widget.widget.x.unwrap_or(120),
+        persistence.widget.widget.y.unwrap_or(120),
         persistence.widget.widget.width,
         persistence.widget.widget.height,
         state.effective_is_dark(),
@@ -98,15 +94,15 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     let mut hover = HoverPreviewSurface::new(state.effective_is_dark())?;
     let mut tray = TraySurface::new(card.window(), TRAY_UID);
     let mut hover_anchor: Option<(i32, i32, i32, i32)> = None;
+    let mut tray_click_armed = false;
+    let mut suppress_next_tray_lbuttonup = false;
     let mut drag: Option<WindowDrag> = None;
 
     if persistence.widget.widget.visible {
         card.show(&state, &renderer)?;
     }
-    if state.agent_enabled && state.agent_show_island && !state.agents.is_empty() {
-        island.show(&state, &renderer)?;
-    }
-    let _ = tray.sync(&state, "Token Plan Monitor", true);
+    sync_island_visibility(&mut island, &state, &renderer);
+    let _ = tray.sync(&state, &format_tray_tooltip(&state), true);
 
     let start = Instant::now();
     let mut events = Vec::with_capacity(64);
@@ -139,101 +135,114 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
             WaitEventsOutcome::MessagesReady | WaitEventsOutcome::Timeout => {}
             WaitEventsOutcome::Failed => break,
         }
-
         if pump_messages() {
             break;
         }
         events.clear();
         drain_window_events(&mut events);
-
         let now = Instant::now();
         let now_ms = now.saturating_duration_since(start).as_millis() as u64;
 
         for (hwnd_key, ev) in events.drain(..) {
             match ev {
                 WindowEvent::Wake => {
-                    if let Some(next) = mailbox.take_latest() {
-                        state = next;
-                        if card.is_visible() {
-                            let _ = card.render(&state, &renderer);
-                        }
-                        if island.is_visible() {
-                            let _ = island.render(&state, &renderer);
-                        }
-                        if hover.is_visible() {
-                            let _ = hover.render(&state, &renderer);
-                        }
-                        if main_win.is_visible() {
-                            let _ = main_win.render(&state, &renderer);
-                        }
-                        for alert in collector.alerts.drain_all() {
-                            if let Err(err) = tray.push_alert(
-                                &alert.dedup_key,
-                                &alert.title,
-                                &alert.body,
-                                alert.warning,
-                            ) {
-                                crate::logging::log_warn(
-                                    "tray",
-                                    &format!("push_alert failed: {err}"),
-                                );
-                            }
-                        }
-                        let _ = tray.sync(&state, "Token Plan Monitor", false);
-                    }
-                    if main_win.is_visible() {
-                        crate::app_dispatch::drain_settings_async(
-                            &settings_mailbox,
-                            &mut main_win,
-                            &state,
-                            &renderer,
-                        );
-                    }
+                    crate::app_drag::handle_wake_event(
+                        &mailbox,
+                        &mut state,
+                        &mut card,
+                        &mut island,
+                        &mut hover,
+                        &mut main_win,
+                        &mut tray,
+                        &collector.alerts,
+                        &settings_mailbox,
+                        &renderer,
+                    );
                 }
                 WindowEvent::ThemeChanged => {
-                    let next_dark = !read_system_apps_use_light_theme().unwrap_or(true);
-                    if next_dark != state.system_is_dark {
-                        let mut updated = (*state).clone();
-                        updated.system_is_dark = next_dark;
-                        state = Arc::new(updated);
-                        let _ = card.render(&state, &renderer);
-                        let _ = island.render(&state, &renderer);
-                        if hover.is_visible() {
-                            let _ = hover.render(&state, &renderer);
-                        }
-                        if menu.is_visible() {
-                            let _ = menu.render(&state, &renderer);
-                        }
-                        if main_win.is_visible() {
-                            let _ = main_win.render(&state, &renderer);
-                        }
-                    }
+                    crate::app_drag::handle_theme_changed(
+                        &mut state,
+                        &mut card,
+                        &mut island,
+                        &mut hover,
+                        &mut menu,
+                        &mut main_win,
+                        &renderer,
+                    );
                 }
                 WindowEvent::PowerResume => {
                     collector.trigger_refresh();
                 }
                 WindowEvent::TaskbarCreated => {
-                    let _ = tray.on_taskbar_created(&state, "Token Plan Monitor");
+                    let _ = tray.on_taskbar_created(&state, &format_tray_tooltip(&state));
                 }
                 WindowEvent::DpiChanged { dpi, .. } => {
-                    if hwnd_key == card.hwnd_key() {
-                        card.on_dpi_changed(dpi, &state, &renderer);
-                    } else if hwnd_key == main_win.hwnd_key() {
-                        main_win.on_dpi_changed(dpi, &state, &renderer);
-                    } else if hwnd_key == island.hwnd_key() {
-                        let _ = island.render(&state, &renderer);
-                    }
+                    crate::app_drag::handle_dpi_changed(
+                        hwnd_key,
+                        dpi,
+                        &state,
+                        &mut card,
+                        &mut main_win,
+                        &mut island,
+                        &mut hover,
+                        &mut menu,
+                        &renderer,
+                    );
                 }
                 WindowEvent::Timer { id } if id == ISLAND_PULSE_TIMER_ID => {
                     let _ = island.on_timer_tick(now_ms, &state, &renderer);
                 }
+                WindowEvent::Timer { id } if id == ISLAND_EXPAND_TIMER_ID => {
+                    island.on_expand_timer(&state, &renderer);
+                }
+                WindowEvent::Timer { id } if id == ISLAND_COLLAPSE_TIMER_ID => {
+                    island.on_collapse_timer(&state, &renderer);
+                }
+                WindowEvent::Timer { id } if id == HOVER_SHOW_TIMER_ID => {
+                    crate::app_dispatch::handle_hover_show_timer(
+                        &mut hover,
+                        &mut hover_anchor,
+                        menu.is_visible(),
+                        &state,
+                        &renderer,
+                    );
+                }
+                WindowEvent::Timer { id } if id == TRAY_CLICK_TIMER_ID => {
+                    card.window().kill_timer(TRAY_CLICK_TIMER_ID);
+                    tray_click_armed = false;
+                    crate::app_dispatch::handle_tray_click_timer(
+                        &mut card,
+                        &mut hover,
+                        &mut hover_anchor,
+                        &mut persistence,
+                        &state,
+                        &renderer,
+                        now,
+                    );
+                    pending_save = true;
+                }
+                WindowEvent::Timer { id } if id == HOVER_POLL_TIMER_ID => {
+                    if let Some(anc) = hover_anchor {
+                        if hover.should_auto_dismiss(cursor_pos(), anc) {
+                            hover.hide();
+                            hover_anchor = None;
+                        }
+                    } else {
+                        hover.hide();
+                    }
+                }
                 WindowEvent::Timer { id } if id == MAIN_COPY_TIMER_ID => {
                     main_win.on_copy_timer(&state, &renderer);
+                }
+                WindowEvent::Timer { id } if id == MAIN_TOAST_TIMER_ID => {
+                    main_win.on_toast_timer(&state, &renderer);
                 }
                 WindowEvent::Timer { id } if id == MAIN_SHAKE_TIMER_ID => {
                     main_win.on_shake_timer(&state, &renderer);
                 }
                 WindowEvent::EnterSizeMove if hwnd_key == card.hwnd_key() => {
+                    hover.hide();
+                    hover_anchor = None;
                     island.set_resizing(true, &state);
                 }
                 WindowEvent::ExitSizeMove if hwnd_key == main_win.hwnd_key() => {
@@ -246,82 +255,95 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 WindowEvent::MouseWheel { delta } if hwnd_key == main_win.hwnd_key() => {
                     main_win.on_mouse_wheel(delta, &state, &renderer);
                 }
+                WindowEvent::MouseWheel { delta } if hwnd_key == card.hwnd_key() => {
+                    crate::app_drag::cycle_card_plan(delta, &mut state, &mut card, &renderer);
+                }
                 WindowEvent::Size { width, height } if hwnd_key == main_win.hwnd_key() => {
                     main_win.on_size(width, height, &state, &renderer);
                 }
+                WindowEvent::Size { width, height } if hwnd_key == card.hwnd_key() => {
+                    card.on_size(width, height, &state, &renderer);
+                }
                 WindowEvent::ExitSizeMove if hwnd_key == card.hwnd_key() => {
-                    island.set_resizing(false, &state);
-                    let work = monitor_work_area_for_window(card.window().hwnd());
-                    card.clamp_to_work_area(work);
-                    let (w_dp, h_dp) = card.sync_size_from_window();
-                    let (l, t, _, _) = card.rect();
-                    persistence.widget.widget.x = Some(l);
-                    persistence.widget.widget.y = Some(t);
-                    persistence.widget.widget.width = w_dp.max(320);
-                    persistence.widget.widget.height = h_dp.max(133);
-                    persistence.mark_dirty(now);
+                    crate::app_drag::handle_card_exit_size_move(
+                        &mut card,
+                        &mut island,
+                        &mut persistence,
+                        &state,
+                        &renderer,
+                        now,
+                    );
                     pending_save = true;
                 }
                 WindowEvent::TrayCallback { msg } => match msg {
-                    WM_RBUTTONUP_MSG => {
-                        let pt = cursor_pos();
-                        let work = monitor_work_area_for_point(pt.0, pt.1);
+                    WM_RBUTTONUP_MSG | 0x007B => {
+                        hover.cancel_show_delay();
                         hover.hide();
                         hover_anchor = None;
-                        let _ = menu.show_at(
+                        let pt = tray_anchor_point(card.window().hwnd(), TRAY_UID);
+                        crate::app_dispatch::show_context_menu_at(
+                            &mut menu,
                             pt,
-                            work,
+                            MenuAlign::RightAbove,
                             &state,
                             card.is_visible(),
                             island.is_visible(),
                             &renderer,
-                            true,
                         );
                     }
                     WM_LBUTTONDBLCLK_MSG => {
-                        hover.hide();
-                        hover_anchor = None;
-                        let _ = card.show(&state, &renderer);
-                        card.window().focus();
-                        persistence.widget.widget.visible = true;
-                        persistence.mark_dirty(now);
-                        pending_save = true;
+                        crate::app_drag::handle_tray_dblclk(
+                            &mut tray_click_armed,
+                            &mut suppress_next_tray_lbuttonup,
+                            TRAY_CLICK_TIMER_ID,
+                            &card,
+                            &mut hover,
+                            &mut hover_anchor,
+                            &mut main_win,
+                            &state,
+                            &renderer,
+                        );
                     }
                     WM_LBUTTONUP_MSG => {
-                        hover.hide();
-                        hover_anchor = None;
-                        if card.is_visible() {
-                            card.hide();
-                            persistence.widget.widget.visible = false;
-                        } else {
-                            let _ = card.show(&state, &renderer);
-                            card.window().focus();
-                            persistence.widget.widget.visible = true;
-                        }
-                        persistence.mark_dirty(now);
-                        pending_save = true;
+                        crate::app_drag::handle_tray_lbuttonup(
+                            &mut tray_click_armed,
+                            &mut suppress_next_tray_lbuttonup,
+                            TRAY_CLICK_TIMER_ID,
+                            TRAY_CLICK_DELAY_MS,
+                            &card,
+                            &mut hover,
+                            &mut hover_anchor,
+                        );
                     }
                     WM_MOUSEMOVE_MSG if !menu.is_visible() => {
                         let pt = cursor_pos();
-                        if hover.is_visible() {
-                            if let Some(anc) = hover_anchor {
-                                if hover.should_auto_dismiss(pt, anc) {
-                                    hover.hide();
-                                    hover_anchor = None;
-                                }
-                            }
-                        } else {
-                            let anc = (pt.0 - 16, pt.1 - 16, pt.0 + 16, pt.1 + 16);
-                            let work = monitor_work_area_for_point(pt.0, pt.1);
-                            hover_anchor = Some(anc);
-                            let _ = hover.show_for_anchor(anc, work, &state, &renderer);
+                        hover_anchor = Some((pt.0 - 16, pt.1 - 16, pt.0 + 16, pt.1 + 16));
+                        if !hover.is_visible() {
+                            hover.arm_show_delay();
                         }
                     }
                     _ => {}
                 },
+                WindowEvent::KeyDown { vk } if hwnd_key == card.hwnd_key() && vk == 0x1B => {
+                    crate::app_drag::hide_card_and_hover(
+                        &mut card,
+                        &mut hover,
+                        &mut hover_anchor,
+                        &mut persistence,
+                        now,
+                    );
+                    pending_save = true;
+                }
                 WindowEvent::KeyDown { vk } if hwnd_key == main_win.hwnd_key() => {
                     if main_win.on_key_down(vk) {
-                        let _ = main_win.render(&state, &renderer);
+                        if main_win.take_hotkey_refresh() {
+                            collector.trigger_refresh();
+                        }
+                        if let Some(tab) = main_win.take_hotkey_tab() {
+                            let _ = main_win.switch_tab(tab, &state, &renderer);
+                        } else {
+                            let _ = main_win.render(&state, &renderer);
+                        }
                     }
                 }
                 WindowEvent::EditChanged { id } if hwnd_key == main_win.hwnd_key() => {
@@ -335,6 +357,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             &mut main_win,
                             &mut card,
                             &mut island,
+                            &mut hover,
                             &mut persistence,
                             &renderer,
                             &collector,
@@ -346,9 +369,11 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     }
                 }
                 WindowEvent::LButtonDown { x, y } => {
-                    if hwnd_key == card.hwnd_key() && card.hit_test(x, y) == CardHitAction::None {
-                        let (l, t, _, _) = card.rect();
-                        drag = Some(begin_drag(DragTarget::Card, card.window().hwnd(), (l, t)));
+                    if hwnd_key == card.hwnd_key() {
+                        if card.hit_test(x, y) == CardHitAction::None {
+                            let (l, t, _, _) = card.rect();
+                            drag = Some(begin_drag(DragTarget::Card, card.window().hwnd(), (l, t)));
+                        }
                     } else if hwnd_key == island.hwnd_key() {
                         drag = Some(begin_drag(
                             DragTarget::Island,
@@ -377,19 +402,34 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     } else if hwnd_key == main_win.hwnd_key() {
                         track_mouse_leave(main_win.window().hwnd());
                         main_win.on_mouse_move(x, y, &state, &renderer);
-                    } else if hwnd_key == card.hwnd_key() && card.set_hover(x, y) {
-                        let _ = card.render(&state, &renderer);
-                    } else if hwnd_key == hover.hwnd_key() {
-                        if let Some(anc) = hover_anchor {
-                            if hover.should_auto_dismiss(cursor_pos(), anc) {
-                                hover.hide();
-                                hover_anchor = None;
-                            }
+                    } else if hwnd_key == card.hwnd_key() {
+                        track_mouse_leave(card.window().hwnd());
+                        if let Some(idc) = card.resize_cursor_at(x, y) {
+                            set_system_cursor(idc);
                         }
+                        if card.set_hover(x, y) {
+                            let _ = card.render(&state, &renderer);
+                        }
+                        if !menu.is_visible() && !hover.is_visible() {
+                            hover_anchor = Some(card.rect());
+                            hover.arm_show_delay();
+                        }
+                    } else if hwnd_key == island.hwnd_key() {
+                        track_mouse_leave(island.window().hwnd());
+                        island.on_hover_enter();
                     }
                 }
                 WindowEvent::MouseLeave if hwnd_key == main_win.hwnd_key() => {
                     main_win.on_mouse_leave(&state, &renderer);
+                }
+                WindowEvent::MouseLeave if hwnd_key == card.hwnd_key() => {
+                    hover.cancel_show_delay();
+                    if card.clear_hover() {
+                        let _ = card.render(&state, &renderer);
+                    }
+                }
+                WindowEvent::MouseLeave if hwnd_key == island.hwnd_key() => {
+                    island.on_hover_leave();
                 }
                 WindowEvent::MouseLeave if hwnd_key == hover.hwnd_key() => {
                     hover.hide();
@@ -422,6 +462,7 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                                 &mut main_win,
                                 &mut card,
                                 &mut island,
+                                &mut hover,
                                 &mut persistence,
                                 &renderer,
                                 &collector,
@@ -433,12 +474,13 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         }
                     } else if hwnd_key == main_win.hwnd_key() {
                         let act = main_win.on_click(x, y, &state, &renderer);
-                        crate::app_dispatch::handle_main_window_action(
+                        let dirty = crate::app_dispatch::handle_main_window_action(
                             act,
                             &mut state,
                             &mut main_win,
                             &mut card,
                             &mut island,
+                            &mut hover,
                             &mut persistence,
                             &renderer,
                             &collector,
@@ -447,7 +489,9 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             &data_dir_buf,
                             now,
                         );
-                        pending_save = true;
+                        if dirty {
+                            pending_save = true;
+                        }
                         if main_win.is_visible()
                             && main_win.active_tab == MainTab::Settings
                             && main_win.settings.active_subtab == 3
@@ -461,117 +505,79 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             }
                         }
                     } else if hwnd_key == island.hwnd_key() {
-                        let _ = island.set_expanded(!island.is_expanded(), &state, &renderer);
+                        handle_island_click(
+                            island.hit_test_click(x, y),
+                            &mut island,
+                            &mut main_win,
+                            &state,
+                            &renderer,
+                        );
                     } else if hwnd_key == card.hwnd_key() {
-                        match card.hit_test(x, y) {
-                            CardHitAction::Close => {
-                                card.hide();
-                                persistence.widget.widget.visible = false;
-                                persistence.mark_dirty(now);
-                                pending_save = true;
-                            }
-                            CardHitAction::ThemeToggle => {
-                                apply_theme(
-                                    next_theme(&state.theme_pref),
-                                    &mut state,
-                                    &mut persistence,
-                                    &mut main_win,
-                                    &mut card,
-                                    &mut island,
-                                    &renderer,
-                                    now,
-                                );
-                                pending_save = true;
-                            }
-                            CardHitAction::ModePlans => {
-                                let mut next = (*state).clone();
-                                next.card_tab_mode = CardTabMode::Plans;
-                                state = Arc::new(next);
-                                let _ = card.render(&state, &renderer);
-                            }
-                            CardHitAction::ModeMetered => {
-                                let mut next = (*state).clone();
-                                next.card_tab_mode = CardTabMode::Metered;
-                                state = Arc::new(next);
-                                let _ = card.render(&state, &renderer);
-                            }
-                            CardHitAction::ToggleStyle => {
-                                let mut next = (*state).clone();
-                                next.card_style = match next.card_style {
-                                    CardStyle::Bar => CardStyle::Ring,
-                                    CardStyle::Ring => CardStyle::Bar,
-                                };
-                                state = Arc::new(next);
-                                persistence.appearance.quota_style =
-                                    if state.card_style == CardStyle::Ring {
-                                        "ring"
-                                    } else {
-                                        "default"
-                                    }
-                                    .to_string();
-                                persistence.mark_dirty(now);
-                                pending_save = true;
-                                let _ = card.render(&state, &renderer);
-                            }
-                            CardHitAction::AgentFooter => {
-                                if island.is_visible() {
-                                    island.hide();
-                                } else {
-                                    let _ = island.show(&state, &renderer);
-                                }
-                            }
-                            CardHitAction::None => {}
+                        let hit = card.hit_test(x, y);
+                        if handle_card_click(
+                            hit,
+                            &mut state,
+                            &mut main_win,
+                            &mut card,
+                            &mut island,
+                            &mut hover,
+                            &mut persistence,
+                            &renderer,
+                            &collector,
+                            now,
+                        ) {
+                            pending_save = true;
                         }
                     }
                 }
-                WindowEvent::RButtonUp { .. } if hwnd_key == card.hwnd_key() => {
-                    let pt = cursor_pos();
-                    let work = monitor_work_area_for_point(pt.0, pt.1);
-                    let _ = menu.show_at(
-                        pt,
-                        work,
+                WindowEvent::RButtonUp { .. }
+                    if hwnd_key == card.hwnd_key() || hwnd_key == island.hwnd_key() =>
+                {
+                    crate::app_dispatch::show_context_menu_at(
+                        &mut menu,
+                        cursor_pos(),
+                        MenuAlign::LeftBelow,
                         &state,
                         card.is_visible(),
                         island.is_visible(),
                         &renderer,
-                        true,
                     );
                 }
                 WindowEvent::CaptureChanged => {
-                    drag = None;
+                    if drag.as_ref().is_some_and(|d| d.hwnd_key == hwnd_key) {
+                        drag = None;
+                    }
                 }
-                WindowEvent::Close if hwnd_key == main_win.hwnd_key() => {
-                    main_win.hide();
-                }
+                WindowEvent::Close if hwnd_key == main_win.hwnd_key() => main_win.hide(),
                 WindowEvent::Close if hwnd_key == card.hwnd_key() => {
-                    card.hide();
-                    persistence.widget.widget.visible = false;
-                    persistence.mark_dirty(now);
+                    crate::app_drag::hide_card_and_hover(
+                        &mut card,
+                        &mut hover,
+                        &mut hover_anchor,
+                        &mut persistence,
+                        now,
+                    );
                     pending_save = true;
                 }
-                WindowEvent::Close if hwnd_key == island.hwnd_key() => {
-                    island.hide();
-                }
-                WindowEvent::Close => {}
+                WindowEvent::Close if hwnd_key == island.hwnd_key() => island.hide(),
                 _ => {}
             }
         }
-
         if pending_save && persistence.flush_if_due(now).unwrap_or(false) {
             pending_save = false;
         }
     }
 
-    collector.stop_and_join();
-    let (mw, mh) = main_win.size_dp();
-    persistence.geometry.insert("main".to_string(), [mw, mh]);
-    let _ = persistence.save_all();
-    main_win.hide();
-    menu.hide();
-    hover.hide();
-    island.hide();
-    card.hide();
-    tray.remove();
-    single.release();
+    crate::app_drag::shutdown_resident(
+        &mut collector,
+        &mut main_win,
+        &mut menu,
+        &mut hover,
+        &mut island,
+        &mut card,
+        &mut tray,
+        &mut persistence,
+        &mut single,
+    );
     Ok(())
 }

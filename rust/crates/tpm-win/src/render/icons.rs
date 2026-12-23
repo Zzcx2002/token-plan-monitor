@@ -282,6 +282,48 @@ pub fn draw_chevron(
     stroke_line(pixmap, &pts, 1.5, color);
 }
 
+/// Draw a vertical vector chevron (`up == true` -> `^`, `false` -> `v`).
+pub fn draw_chevron_vertical(
+    pixmap: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    up: bool,
+    color: Color,
+) {
+    let h = size * 0.28;
+    let pts = if up {
+        [
+            (cx - h, cy + h * 0.55),
+            (cx, cy - h * 0.65),
+            (cx + h, cy + h * 0.55),
+        ]
+    } else {
+        [
+            (cx - h, cy - h * 0.55),
+            (cx, cy + h * 0.65),
+            (cx + h, cy - h * 0.55),
+        ]
+    };
+    stroke_line(pixmap, &pts, 1.4, color);
+}
+
+/// Draw a crisp right-pointing vector arrow (`->`) replacing Unicode `→`.
+pub fn draw_arrow_right(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color: Color) {
+    let s = size * 0.36;
+    stroke_line(pixmap, &[(cx - s, cy), (cx + s, cy)], 1.3, color);
+    stroke_line(
+        pixmap,
+        &[
+            (cx + s * 0.2, cy - s * 0.65),
+            (cx + s, cy),
+            (cx + s * 0.2, cy + s * 0.65),
+        ],
+        1.3,
+        color,
+    );
+}
+
 /// 7. Win11 titlebar chrome glyphs (`10dp` nominal, crisp `1px` line weight).
 pub fn draw_chrome_glyph(
     pixmap: &mut PixmapMut<'_>,

@@ -257,6 +257,7 @@ pub(crate) fn build_agent_views(
             Some(p) => (p.agent_id.clone(), p.detail.clone()),
             None => (g.agent_id.clone(), String::new()),
         };
+        let sub_len = g.subagents.len();
         let parent_row = AgentRowView {
             title: g.parent_title(false),
             brand_id,
@@ -265,10 +266,12 @@ pub(crate) fn build_agent_views(
             is_subagent: false,
             is_last_child: false,
             elapsed_label: String::new(),
+            subagent_count: sub_len,
+            subagent_kind: String::new(),
+            elapsed_base_secs: None,
         };
         flat.push(parent_row.clone());
         let waiting_for_subagents = g.has_waiting_subagent();
-        let sub_len = g.subagents.len();
         let subs: Vec<AgentRowView> = g
             .subagents
             .into_iter()
@@ -281,6 +284,9 @@ pub(crate) fn build_agent_views(
                 is_subagent: true,
                 is_last_child: si + 1 == sub_len,
                 elapsed_label: String::new(),
+                subagent_count: 0,
+                subagent_kind: String::new(),
+                elapsed_base_secs: None,
             })
             .collect();
         view_groups.push(AgentGroupView {

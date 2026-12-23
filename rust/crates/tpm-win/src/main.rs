@@ -13,9 +13,9 @@ mod app;
 mod app_dispatch;
 #[cfg(windows)]
 mod app_drag;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "bench-harness"))]
 mod bench;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "bench-harness"))]
 mod bench_scenes;
 mod cli_ops;
 #[cfg(windows)]
@@ -36,6 +36,8 @@ mod collector_metered_balance;
 mod collector_proxy;
 #[cfg(windows)]
 mod collector_readers;
+#[cfg(windows)]
+mod collector_retention;
 #[cfg(all(test, windows))]
 mod collector_streaming_tests;
 #[cfg(all(test, windows))]
@@ -52,13 +54,13 @@ mod state;
 mod state_load;
 #[cfg(windows)]
 mod state_m3;
-#[cfg(windows)]
+#[cfg(all(windows, any(test, feature = "bench-harness")))]
 mod state_m3_fixture;
 #[cfg(windows)]
 mod surfaces;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "bench-harness"))]
 mod telemetry;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "bench-harness"))]
 mod telemetry_m3;
 #[cfg(windows)]
 mod win32_sys;
@@ -121,7 +123,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "bench-harness"))]
     if args.iter().skip(1).any(|a| a == "--render-bench") {
         return match bench::run_render_bench() {
             Ok(()) => ExitCode::SUCCESS,
@@ -131,7 +133,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "bench-harness"))]
     if args.iter().skip(1).any(|a| a == "--m2-telemetry") {
         return match telemetry::run_m2_telemetry() {
             Ok(()) => ExitCode::SUCCESS,
@@ -141,7 +143,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "bench-harness"))]
     if args.iter().skip(1).any(|a| a == "--m3-telemetry") {
         return match telemetry_m3::run_m3_telemetry() {
             Ok(()) => ExitCode::SUCCESS,

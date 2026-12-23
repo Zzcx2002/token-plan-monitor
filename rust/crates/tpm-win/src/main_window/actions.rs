@@ -11,7 +11,9 @@ use crate::state::ViewState;
 use crate::state_m3::{HistoryMode, MainTab};
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::clipboard::set_clipboard_text;
-use crate::win32_sys::edit_host::{is_shift_down, EditHostStats};
+use crate::win32_sys::edit_host::is_shift_down;
+#[cfg(feature = "bench-harness")]
+use crate::win32_sys::edit_host::EditHostStats;
 
 impl MainWindowSurface {
     pub fn set_data_dir(&mut self, dir: std::path::PathBuf) {
@@ -19,6 +21,7 @@ impl MainWindowSurface {
         self.data_dir = Some(dir);
     }
 
+    #[cfg(feature = "bench-harness")]
     pub fn edit_host_stats(&self) -> EditHostStats {
         self.edit_host.stats()
     }
@@ -40,6 +43,20 @@ impl MainWindowSurface {
     pub fn on_edit_changed(&mut self, id: u16) {
         if let Some(val) = self.edit_host.read_text(id) {
             self.settings.update_edit_value(id, val);
+        }
+    }
+
+    pub fn set_export_feedback(&mut self, msg: String, is_err: bool) {
+        self.export_feedback = Some((msg, is_err, Instant::now() + Duration::from_millis(4000)));
+        self.win
+            .set_timer(crate::main_window::MAIN_TOAST_TIMER_ID, 4050);
+    }
+
+    pub fn on_toast_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        self.win.kill_timer(crate::main_window::MAIN_TOAST_TIMER_ID);
+        self.export_feedback = None;
+        if self.visible {
+            let _ = self.render(state, renderer);
         }
     }
 
@@ -101,6 +118,19 @@ impl MainWindowSurface {
     }
 
     pub fn on_key_down(&mut self, vk: u16) -> bool {
+        // Global shortcuts: F5 (0x74) / Ctrl+R (0x52) refresh, Ctrl+1..4 switch tab.
+        let ctrl_down = crate::win32_sys::edit_host::is_ctrl_down();
+        if vk == 0x74 || (ctrl_down && vk == 0x52) {
+            self.pending_hotkey_refresh = true;
+            return true;
+        }
+        if ctrl_down && (0x31..=0x34).contains(&vk) {
+            let idx = (vk - 0x31) as usize;
+            if let Some(&tab) = MainTab::ALL.get(idx) {
+                self.pending_hotkey_tab = Some(tab);
+                return true;
+            }
+        }
         if vk == 0x09 && self.active_tab == MainTab::Settings {
             let backwards = is_shift_down();
             if let Some(cur_id) = self.edit_host.focused_field_id() {
@@ -159,6 +189,36 @@ pub(super) fn apply_hit_action(
         HitAction::SelectPlan(p) => {
             mw.overview.selected_plan = p;
             mw.overview.plan_dropdown_open = false;
+            mw.overview.hookup_menu_for = None;
+            MainWindowAction::None
+        }
+        HitAction::SelectOverviewMode(m) => {
+            mw.overview.overview_mode = m;
+            MainWindowAction::None
+        }
+        HitAction::ToggleOverviewSort => {
+            mw.overview.sort_by_headroom = !mw.overview.sort_by_headroom;
+            MainWindowAction::None
+        }
+        HitAction::RefreshNow => MainWindowAction::RefreshNow,
+        HitAction::CopyDiagnostics => {
+            let diag = format!(
+                "Token Plan Monitor | plans={} | metered={} | agents={} | updated={} | tab={}",
+                state.accounts.len(),
+                state.metered.accounts.len(),
+                state.agents.len() + state.agent_overflow,
+                state.updated_label,
+                mw.active_tab.id(),
+            );
+            let ok = set_clipboard_text(mw.win.hwnd(), &diag).is_ok();
+            mw.overview.feedback = Some((
+                if ok {
+                    "已复制脱敏诊断摘要".to_string()
+                } else {
+                    "复制诊断摘要失败".to_string()
+                },
+                Instant::now() + Duration::from_millis(2000),
+            ));
             MainWindowAction::None
         }
         HitAction::TogglePlanDropdown => {
@@ -166,9 +226,19 @@ pub(super) fn apply_hit_action(
             MainWindowAction::None
         }
         HitAction::HookupMenu(idx) => {
+            mw.overview.hookup_menu_for = if mw.overview.hookup_menu_for == Some(idx) {
+                None
+            } else {
+                Some(idx)
+            };
+            MainWindowAction::None
+        }
+        HitAction::HookupMenuTarget(idx, cli) => {
+            mw.overview.hookup_menu_for = None;
             if let Some(acc) = state.accounts.get(idx) {
-                mw.settings.apply_plan_to_hookup(&acc.brand_id, None);
+                mw.settings.apply_plan_to_hookup(&acc.brand_id, Some(&cli));
             }
+            mw.scroll_y = 0.0;
             MainWindowAction::HookupMenu(idx)
         }
         HitAction::ToggleMeteredBreakdown => {
@@ -191,6 +261,10 @@ pub(super) fn apply_hit_action(
         }
         HitAction::SelectTokenRange(r) => {
             mw.tokens.range = r;
+            MainWindowAction::None
+        }
+        HitAction::ToggleTokenCurrency => {
+            mw.tokens.currency_usd = !mw.tokens.currency_usd;
             MainWindowAction::None
         }
         HitAction::ToggleTokenSourceDropdown => {
@@ -226,8 +300,6 @@ pub(super) fn apply_hit_action(
                     .map(|m| (m.model_key.clone(), m.dims))
                     .collect();
             }
-            mw.tokens.model_filter = None;
-            mw.tokens.source_id = "all".to_string();
             MainWindowAction::None
         }
         HitAction::ClearTokenModelFilter => {
@@ -259,6 +331,16 @@ pub(super) fn apply_hit_action(
         }
         HitAction::SelectHistoryRange(r) => {
             mw.history.range = r;
+            mw.history.table_scroll_row = 0;
+            MainWindowAction::None
+        }
+        HitAction::SelectHistoryWindowKind(wk) => {
+            mw.history.window_kind = wk;
+            mw.history.table_scroll_row = 0;
+            MainWindowAction::None
+        }
+        HitAction::ToggleHistoryCurrency => {
+            mw.history.currency_usd = !mw.history.currency_usd;
             MainWindowAction::None
         }
         HitAction::ToggleHistoryMetricDropdown => {
@@ -294,6 +376,14 @@ pub(super) fn apply_hit_action(
         HitAction::ToggleCardStyle => MainWindowAction::ToggleCardStyle,
         HitAction::ToggleTopmost => MainWindowAction::ToggleTopmost,
         HitAction::ScrollbarTrack => {
+            let vh = mw.viewport_h().max(1.0);
+            let max_s = (mw.content_h - vh).max(0.0);
+            let body_y =
+                tpm_core::presentation::chrome_button_size(mw.width_dp).height_dp as f32 + 48.0;
+            if max_s > 0.0 {
+                let frac = ((y_dp - body_y) / vh).clamp(0.0, 1.0);
+                mw.scroll_y = (frac * max_s).clamp(0.0, max_s);
+            }
             mw.scroll_dragging = true;
             mw.scroll_drag_anchor_y = y_dp;
             mw.scroll_drag_start_y = mw.scroll_y;
@@ -319,15 +409,16 @@ pub(super) fn apply_hit_action(
                     SettingsEffect::ProbeAgentsAsync { gen } => {
                         MainWindowAction::ProbeAgentsAsync { gen }
                     }
-                    SettingsEffect::ExportConfig => MainWindowAction::ExportReady {
-                        kind: "config_snapshot.json".to_string(),
-                        contents: serde_json::json!({
-                            "plan_accounts": mw.settings.plan_accounts.len(),
-                            "metered_accounts": mw.settings.metered_accounts.len(),
-                            "agent_enabled": mw.settings.agent_enabled,
-                        })
-                        .to_string(),
-                    },
+                    SettingsEffect::ExportConfig => {
+                        let contents = crate::main_window::chrome::build_sanitized_export_json(
+                            &mw.settings,
+                            mw.data_dir.as_deref(),
+                        );
+                        MainWindowAction::ExportReady {
+                            kind: "config_snapshot.json".to_string(),
+                            contents,
+                        }
+                    }
                     SettingsEffect::None => MainWindowAction::None,
                 }
             } else {
@@ -336,131 +427,6 @@ pub(super) fn apply_hit_action(
             }
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_titlebar_and_nav(
-    pmut: &mut tiny_skia::PixmapMut<'_>,
-    texts: &mut Vec<crate::main_window::controls::TextBufItem>,
-    hits: &mut Vec<crate::main_window::controls::HitRegion>,
-    width_dp: f64,
-    w_dp: f32,
-    scale: f32,
-    palette: &tpm_core::presentation::SemanticPalette,
-    is_dark: bool,
-    active_tab: MainTab,
-    close_state: crate::render::canvas::ControlState,
-    theme_state: crate::render::canvas::ControlState,
-    focused_chrome: Option<&HitAction>,
-    is_maximized: bool,
-) -> (f32, f32) {
-    use crate::main_window::controls::{draw_segmented_bar, push_text, HitRegion};
-    use crate::render::canvas::{draw_titlebar_controls, fill_rounded_rect, hex_color};
-    use crate::render::icons::{draw_chrome_glyph, ChromeGlyphKind};
-    use crate::win32_sys::dwrite::TextRole;
-    use tpm_core::presentation::chrome_button_size;
-
-    let cm = chrome_button_size(width_dp);
-    let bw = cm.width_dp as f32;
-    let bh = cm.height_dp as f32;
-    draw_titlebar_controls(
-        pmut,
-        w_dp * scale,
-        scale,
-        palette,
-        is_dark,
-        close_state,
-        theme_state,
-    );
-    if is_maximized {
-        let bx = w_dp - 2.0 * bw;
-        fill_rounded_rect(
-            pmut,
-            bx * scale,
-            0.0,
-            bw * scale,
-            bh * scale,
-            0.0,
-            hex_color(palette.surface, 255),
-        );
-        draw_chrome_glyph(
-            pmut,
-            (bx + bw * 0.5) * scale,
-            bh * 0.5 * scale,
-            10.0 * scale,
-            ChromeGlyphKind::Restore,
-            hex_color(palette.text, 255),
-        );
-    }
-    let chrome_regions = [
-        (w_dp - bw, 0.0, bw, bh, HitAction::ChromeClose),
-        (w_dp - 2.0 * bw, 0.0, bw, bh, HitAction::ChromeMaximize),
-        (w_dp - 3.0 * bw, 0.0, bw, bh, HitAction::ChromeMinimize),
-        (
-            w_dp - 3.0 * bw - cm.theme_width_dp as f32 - 4.0,
-            (bh - cm.theme_height_dp as f32) * 0.5,
-            cm.theme_width_dp as f32,
-            cm.theme_height_dp as f32,
-            HitAction::ChromeTheme,
-        ),
-    ];
-    for (cx, cy, cw, ch, act) in chrome_regions {
-        if focused_chrome == Some(&act) {
-            fill_rounded_rect(
-                pmut,
-                (cx + cw * 0.30) * scale,
-                (cy + ch - 3.0) * scale,
-                (cw * 0.40) * scale,
-                2.0 * scale,
-                1.0,
-                hex_color(palette.focus, 255),
-            );
-        }
-        hits.push(HitRegion {
-            x: cx,
-            y: cy,
-            w: cw,
-            h: ch,
-            action: act,
-            tooltip: None,
-        });
-    }
-    push_text(
-        texts,
-        "Token Plan Monitor",
-        16.0,
-        (bh - 18.0) * 0.5,
-        (w_dp - 3.0 * bw - 64.0).max(80.0),
-        18.0,
-        TextRole::SubheadLatin,
-        13.0,
-        palette.text,
-    );
-    let nav_y = bh + 6.0;
-    let nav_items: Vec<(&str, HitAction)> = MainTab::ALL
-        .iter()
-        .map(|t| (t.label(), HitAction::SwitchTab(*t)))
-        .collect();
-    let active_idx = MainTab::ALL
-        .iter()
-        .position(|t| *t == active_tab)
-        .unwrap_or(0);
-    draw_segmented_bar(
-        pmut,
-        texts,
-        hits,
-        16.0,
-        nav_y,
-        (w_dp - 32.0).max(160.0),
-        32.0,
-        10.0,
-        scale,
-        &nav_items,
-        active_idx,
-        None,
-        palette,
-    );
-    (nav_y + 42.0, (w_dp - 36.0).max(180.0))
 }
 
 /// Update tooltip & chart crosshair hover state; returns `true` when repaint is needed.

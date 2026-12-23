@@ -56,6 +56,8 @@ pub struct PlanAccountView {
     pub brand_id: String,
     pub tone: String,
     pub windows: Vec<WindowQuotaView>,
+    pub last_error: Option<String>,
+    pub is_stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,13 +67,20 @@ pub struct MeteredAccountView {
     pub today_cost: Decimal,
     pub today_tokens: u64,
     pub live_tok_s: f64,
+    pub balance: Option<Decimal>,
+    pub balance_alert: bool,
+    pub points_balance: Option<Decimal>,
+    pub is_estimated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeteredSummaryView {
     pub enabled: bool,
     pub today_cost: Decimal,
+    pub month_cost: Decimal,
     pub currency_symbol: String,
+    pub currency_code: String,
+    pub is_estimated: bool,
     pub today_tokens: u64,
     pub live_tok_s: f64,
     pub accounts: Vec<MeteredAccountView>,
@@ -115,6 +124,9 @@ pub struct AgentRowView {
     pub is_subagent: bool,
     pub is_last_child: bool,
     pub elapsed_label: String,
+    pub subagent_count: usize,
+    pub subagent_kind: String,
+    pub elapsed_base_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +148,7 @@ pub struct ViewState {
     pub agent_enabled: bool,
     pub agent_show_island: bool,
     pub agent_show_on_card: bool,
+    pub agent_island_show_idle: bool,
     pub m3: Option<Arc<crate::state_m3::M3ViewData>>,
 }
 
@@ -296,6 +309,7 @@ impl AppPersistence {
 }
 
 /// Offline fixture `ViewState` for `--m2-telemetry` (zero network/WinCred/`%LOCALAPPDATA%`).
+#[cfg(any(test, feature = "bench-harness"))]
 pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewState> {
     let agents = if waiting_only {
         vec![AgentRowView {
@@ -306,6 +320,9 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             is_subagent: false,
             is_last_child: false,
             elapsed_label: "42s".to_string(),
+            subagent_count: 0,
+            subagent_kind: String::new(),
+            elapsed_base_secs: Some(42),
         }]
     } else {
         vec![
@@ -317,6 +334,9 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_subagent: false,
                 is_last_child: false,
                 elapsed_label: "1m18s".to_string(),
+                subagent_count: 2,
+                subagent_kind: String::new(),
+                elapsed_base_secs: Some(78),
             },
             AgentRowView {
                 title: "Codex Reviewer".to_string(),
@@ -326,6 +346,9 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_subagent: true,
                 is_last_child: false,
                 elapsed_label: "24s".to_string(),
+                subagent_count: 0,
+                subagent_kind: "Explore".to_string(),
+                elapsed_base_secs: Some(24),
             },
             AgentRowView {
                 title: "OpenClaw".to_string(),
@@ -335,6 +358,9 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_subagent: true,
                 is_last_child: true,
                 elapsed_label: "9s".to_string(),
+                subagent_count: 0,
+                subagent_kind: "Plan".to_string(),
+                elapsed_base_secs: Some(9),
             },
             AgentRowView {
                 title: "Antigravity".to_string(),
@@ -344,6 +370,9 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_subagent: false,
                 is_last_child: false,
                 elapsed_label: "3m".to_string(),
+                subagent_count: 0,
+                subagent_kind: String::new(),
+                elapsed_base_secs: Some(180),
             },
         ]
     };
@@ -373,6 +402,8 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                         reset_label: "3d05h".to_string(),
                     },
                 ],
+                last_error: None,
+                is_stale: false,
             },
             PlanAccountView {
                 id: "fixture-kimi".to_string(),
@@ -387,13 +418,18 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                     threshold_percent: 10.0,
                     reset_label: "48m".to_string(),
                 }],
+                last_error: None,
+                is_stale: false,
             },
         ],
         active_plan_index: 0,
         metered: MeteredSummaryView {
             enabled: true,
             today_cost: Decimal::from_i128_with_scale(485, 2),
+            month_cost: Decimal::from_i128_with_scale(4210, 2),
             currency_symbol: "¥".to_string(),
+            currency_code: "CNY".to_string(),
+            is_estimated: false,
             today_tokens: 1_284_600,
             live_tok_s: 46.8,
             accounts: vec![
@@ -403,6 +439,10 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                     today_cost: Decimal::from_i128_with_scale(295, 2),
                     today_tokens: 820_400,
                     live_tok_s: 31.2,
+                    balance: Some(Decimal::from_i128_with_scale(1850, 2)),
+                    balance_alert: false,
+                    points_balance: None,
+                    is_estimated: false,
                 },
                 MeteredAccountView {
                     name: "Bailian".to_string(),
@@ -410,6 +450,10 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                     today_cost: Decimal::from_i128_with_scale(190, 2),
                     today_tokens: 464_200,
                     live_tok_s: 15.6,
+                    balance: Some(Decimal::from_i128_with_scale(650, 2)),
+                    balance_alert: true,
+                    points_balance: Some(Decimal::from(1200)),
+                    is_estimated: true,
                 },
             ],
         },
@@ -427,11 +471,13 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
         agent_enabled: true,
         agent_show_island: true,
         agent_show_on_card: true,
+        agent_island_show_idle: false,
         m3: None,
     })
 }
 
 /// Offline M3-A fixture `ViewState` for `--m3-telemetry` (zero network/WinCred/`%LOCALAPPDATA%`).
+#[cfg(any(test, feature = "bench-harness"))]
 pub fn fixture_m3_view_state(system_is_dark: bool) -> Arc<ViewState> {
     let mut base = (*fixture_view_state(system_is_dark, false)).clone();
     base.m3 = Some(crate::state_m3_fixture::fixture_m3_view_data());

@@ -5,13 +5,17 @@
 use std::ptr;
 
 use super::dib::DibSurface;
-use super::dynload::{GetCurrentProcess, Hicon, Hwnd, Point};
+use super::dynload::{Hicon, Hwnd, Point};
 use super::dynload_ui::{
-    advapi32, gdi32_ui, shell32, user32_ui, FileTime, GetProcessTimes, IconInfo, MonitorInfo,
-    NotifyIconDataW, TrackMouseEventInfo,
+    advapi32, gdi32_ui, shell32, user32_ui, IconInfo, MonitorInfo, NotifyIconDataW,
+    TrackMouseEventInfo,
 };
 use super::to_wide_nul;
 use super::window::WM_APP_WAKE;
+
+#[cfg(feature = "bench-harness")]
+pub use super::tray_extra::process_cpu_time_100ns;
+pub use super::tray_extra::{set_system_cursor, small_icon_size_px, tray_anchor_point};
 
 const NIM_ADD: u32 = 0x0000_0000;
 const NIM_MODIFY: u32 = 0x0000_0001;
@@ -231,6 +235,29 @@ impl Win32TrayHandle {
         Ok(())
     }
 
+    pub fn update_tip(&mut self, tip: &str) -> Result<(), String> {
+        if !self.added {
+            return Ok(());
+        }
+        let sh = shell32().ok_or_else(|| "failed to load shell32.dll".to_string())?;
+        let mut data = NotifyIconDataW {
+            hwnd: self.hwnd,
+            u_id: self.uid,
+            u_flags: NIF_TIP,
+            ..NotifyIconDataW::default()
+        };
+        copy_utf16_truncated(&mut data.sz_tip, tip);
+        // SAFETY: `data` has valid `hwnd`, `uid`, and NUL-terminated UTF-16 `sz_tip`.
+        let ok = unsafe { (sh.shell_notify_icon_w)(NIM_MODIFY, &data) };
+        if ok == 0 {
+            return Err(format!(
+                "Shell_NotifyIconW(NIM_MODIFY NIF_TIP) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
     pub fn mark_taskbar_recreated(&mut self) {
         self.added = false;
     }
@@ -298,6 +325,7 @@ pub fn read_system_apps_use_light_theme() -> Option<bool> {
 }
 
 /// Outcome of a zero-polling `MsgWaitForMultipleObjectsEx` wait.
+#[cfg(any(test, feature = "bench-harness"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitOutcome {
     EventSignaled,
@@ -317,6 +345,7 @@ pub enum WaitEventsOutcome {
 }
 
 /// Zero-polling wait for either Win32 window messages or the SingleInstance Raise Event.
+#[cfg(any(test, feature = "bench-harness"))]
 pub fn wait_for_messages_or_event(event_handle: Option<usize>, timeout_ms: u32) -> WaitOutcome {
     let Some(u) = user32_ui() else {
         return WaitOutcome::Failed;
@@ -430,16 +459,16 @@ pub fn register_taskbar_created_msg() -> u32 {
     unsafe { (u.register_window_message_w)(name.as_ptr()) }
 }
 
-pub fn cursor_pos() -> (i32, i32) {
-    let Some(u) = user32_ui() else {
-        return (0, 0);
-    };
+pub fn cursor_pos_checked() -> Option<(i32, i32)> {
+    let u = user32_ui()?;
     let mut pt = Point::default();
     // SAFETY: `pt` is valid stack storage.
-    unsafe {
-        let _ = (u.get_cursor_pos)(&mut pt);
-    }
-    (pt.x, pt.y)
+    let ok = unsafe { (u.get_cursor_pos)(&mut pt) };
+    (ok != 0).then_some((pt.x, pt.y))
+}
+
+pub fn cursor_pos() -> (i32, i32) {
+    cursor_pos_checked().unwrap_or((0, 0))
 }
 
 pub fn capture_mouse(hwnd: Hwnd) {
@@ -484,6 +513,11 @@ pub fn monitor_work_area_for_point(x: i32, y: i32) -> (i32, i32, i32, i32) {
     }
 }
 
+/// Query effective DPI (`MDT_EFFECTIVE_DPI = 0`) of the monitor containing `(x, y)`.
+pub fn monitor_dpi_for_point(x: i32, y: i32) -> u32 {
+    super::dwm::monitor_dpi_for_point(x, y)
+}
+
 pub fn monitor_work_area_for_window(hwnd: Hwnd) -> (i32, i32, i32, i32) {
     let Some(u) = user32_ui() else {
         return (0, 0, 1920, 1040);
@@ -521,20 +555,4 @@ pub fn track_mouse_leave(hwnd: Hwnd) {
             let _ = (u.track_mouse_event)(&mut tme);
         }
     }
-}
-
-/// Return cumulative process CPU time (`kernel + user`) in 100ns units via `GetProcessTimes`.
-pub fn process_cpu_time_100ns() -> Option<u64> {
-    let mut c = FileTime::default();
-    let mut e = FileTime::default();
-    let mut k = FileTime::default();
-    let mut u = FileTime::default();
-    // SAFETY: Queries CPU times for current process pseudo-handle into stack structs.
-    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
-    if ok == 0 {
-        return None;
-    }
-    let ft_to_u64 =
-        |ft: FileTime| ((ft.dw_high_date_time as u64) << 32) | ft.dw_low_date_time as u64;
-    Some(ft_to_u64(k).saturating_add(ft_to_u64(u)))
 }

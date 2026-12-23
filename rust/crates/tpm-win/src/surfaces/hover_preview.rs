@@ -17,6 +17,10 @@ use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const HOVER_WIDTH_DP: f64 = 304.0;
+pub const HOVER_SHOW_TIMER_ID: usize = 0x601;
+pub const HOVER_POLL_TIMER_ID: usize = 0x602;
+pub const HOVER_SHOW_DELAY_MS: u32 = 350;
+pub const HOVER_POLL_INTERVAL_MS: u32 = 150;
 const HOVER_RADIUS_DP: f64 = 8.0;
 
 /// Compute clamped `(x, y)` centered above `anchor`, flipping below if near top work edge.
@@ -45,6 +49,8 @@ pub struct HoverPreviewSurface {
     visible: bool,
     pos: (i32, i32),
     scale: f64,
+    show_timer_armed: bool,
+    poll_timer_armed: bool,
 }
 
 impl HoverPreviewSurface {
@@ -64,6 +70,7 @@ impl HoverPreviewSurface {
             border_rgb: hex_rgb(pal.border),
             small_round: false,
         })?;
+        win.set_topmost(true);
         let scale = win.dpi_scale();
         Ok(Self {
             win,
@@ -71,7 +78,40 @@ impl HoverPreviewSurface {
             visible: false,
             pos: (0, 0),
             scale,
+            show_timer_armed: false,
+            poll_timer_armed: false,
         })
+    }
+
+    pub fn arm_show_delay(&mut self) {
+        if !self.show_timer_armed {
+            self.win.set_timer(HOVER_SHOW_TIMER_ID, HOVER_SHOW_DELAY_MS);
+            self.show_timer_armed = true;
+        }
+    }
+
+    pub fn cancel_show_delay(&mut self) {
+        if self.show_timer_armed {
+            self.win.kill_timer(HOVER_SHOW_TIMER_ID);
+            self.show_timer_armed = false;
+        }
+    }
+
+    #[cfg(feature = "bench-harness")]
+    pub fn cancel_poll_timer(&mut self) {
+        if self.poll_timer_armed {
+            self.win.kill_timer(HOVER_POLL_TIMER_ID);
+            self.poll_timer_armed = false;
+        }
+    }
+
+    pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
+        if dpi >= 48 {
+            self.scale = (dpi as f64 / 96.0).max(0.75);
+        }
+        if self.visible {
+            let _ = self.render(state, renderer);
+        }
     }
 
     pub fn hwnd_key(&self) -> usize {
@@ -94,19 +134,31 @@ impl HoverPreviewSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
+        self.cancel_show_delay();
         self.scale = self.win.dpi_scale();
         let h_dp = self.height_dp(state);
         let pw = dp_to_px(HOVER_WIDTH_DP, self.scale);
         let ph = dp_to_px(h_dp, self.scale);
         self.pos = compute_hover_geometry(anchor, (pw, ph), work, dp_to_px(10.0, self.scale));
         self.visible = true;
+        self.render(state, renderer)?;
         self.win.show_no_activate();
         crate::win32_sys::tray_sys::track_mouse_leave(self.win.hwnd());
-        self.render(state, renderer)
+        if !self.poll_timer_armed {
+            self.win
+                .set_timer(HOVER_POLL_TIMER_ID, HOVER_POLL_INTERVAL_MS);
+            self.poll_timer_armed = true;
+        }
+        Ok(())
     }
 
-    /// Hide preview overlay and immediately release backing `DibSurface`/`Pixmap` buffers.
+    /// Hide preview overlay, kill hover timers, and immediately release backing buffers.
     pub fn hide(&mut self) {
+        self.cancel_show_delay();
+        if self.poll_timer_armed {
+            self.win.kill_timer(HOVER_POLL_TIMER_ID);
+            self.poll_timer_armed = false;
+        }
         if self.visible {
             self.win.hide();
             self.visible = false;
@@ -128,9 +180,19 @@ impl HoverPreviewSurface {
 
     fn height_dp(&self, state: &ViewState) -> f64 {
         let acc_rows = state.accounts.len().clamp(1, 4);
-        let metered_h = if state.metered.enabled { 28.0 } else { 0.0 };
-        let agent_h = if state.agents.is_empty() { 0.0 } else { 24.0 };
-        36.0 + acc_rows as f64 * 32.0 + metered_h + agent_h + 16.0
+        let overflow_h = if state.accounts.len() > 4 { 18.0 } else { 0.0 };
+        let metered_rows = state.metered.accounts.len().min(3);
+        let metered_h = if state.metered.enabled {
+            24.0 + metered_rows as f64 * 18.0
+        } else {
+            0.0
+        };
+        let agent_h = if state.agent_enabled && !state.agents.is_empty() {
+            26.0
+        } else {
+            0.0
+        };
+        36.0 + acc_rows as f64 * 34.0 + overflow_h + metered_h + agent_h + 14.0
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
@@ -188,123 +250,253 @@ impl HoverPreviewSurface {
         ));
 
         let mut cy_dp = 34.0;
-        for acc in state.accounts.iter().take(4) {
-            draw_card(
-                &mut view,
-                pad_dp * s,
-                cy_dp * s,
-                (w_dp - pad_dp * 2.0) * s,
-                26.0 * s,
-                6.0 * s,
-                hex_rgba(pal.hud_slot, 255),
-                hex_rgba(pal.border_subtle, 255),
-            );
-            renderer.icons.draw_into(
-                &mut view,
-                &acc.brand_id,
-                is_dark,
-                (pad_dp + 6.0) * s,
-                (cy_dp + 5.0) * s,
-                15.0 * s,
-            );
-            let wq = acc.windows.first();
-            let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
-            let rem = display_remaining(used);
-            let lvl = headroom_level(used, &acc.tone, "", 10.0);
-            draw_progress_bar(
-                &mut view,
-                (pad_dp + 96.0) * s,
-                (cy_dp + 10.0) * s,
-                110.0 * s,
-                5.0 * s,
-                rem,
-                10.0,
-                lvl,
-                pal,
-            );
-            text_items.push((
-                acc.name.clone(),
-                pad_dp + 26.0,
-                cy_dp + 5.0,
-                66.0,
-                TextRole::BodyBold,
-                11.0,
-                text_rgb,
-            ));
-            let right_label = match wq {
-                Some(x) => format!("{rem:.0}% · {}", x.reset_label),
-                None => format!("{rem:.0}%"),
+        let is_empty =
+            state.accounts.is_empty() && !state.metered.enabled && state.agents.is_empty();
+        if is_empty {
+            let msg = if state.is_refreshing {
+                "正在拉取配额与用量…"
+            } else {
+                "暂未配置套餐或按量账号"
             };
             text_items.push((
-                right_label,
-                pad_dp + 212.0,
-                cy_dp + 5.0,
-                72.0,
-                TextRole::Numeric,
-                10.5,
-                sec_rgb,
+                msg.to_string(),
+                pad_dp,
+                cy_dp + 6.0,
+                w_dp - pad_dp * 2.0,
+                TextRole::Body,
+                11.0,
+                muted_rgb,
             ));
-            cy_dp += 32.0;
+            cy_dp += 30.0;
+        } else if state.accounts.is_empty() {
+            let msg = if state.is_refreshing {
+                "正在加载套餐配额…"
+            } else {
+                "暂无套餐账号"
+            };
+            text_items.push((
+                msg.to_string(),
+                pad_dp,
+                cy_dp + 6.0,
+                w_dp - pad_dp * 2.0,
+                TextRole::Body,
+                11.0,
+                muted_rgb,
+            ));
+            cy_dp += 30.0;
+        } else {
+            for acc in state.accounts.iter().take(4) {
+                draw_card(
+                    &mut view,
+                    pad_dp * s,
+                    cy_dp * s,
+                    (w_dp - pad_dp * 2.0) * s,
+                    28.0 * s,
+                    6.0 * s,
+                    hex_rgba(pal.hud_slot, 255),
+                    hex_rgba(pal.border_subtle, 255),
+                );
+                renderer.icons.draw_into(
+                    &mut view,
+                    &acc.brand_id,
+                    is_dark,
+                    (pad_dp + 6.0) * s,
+                    (cy_dp + 6.0) * s,
+                    15.0 * s,
+                );
+                let wq = acc.windows.first();
+                let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
+                let thresh = wq.map(|x| x.threshold_percent).unwrap_or(10.0);
+                let rem = display_remaining(used);
+                let lvl = headroom_level(
+                    used,
+                    &acc.tone,
+                    wq.map(|x| x.risk.as_str()).unwrap_or(""),
+                    thresh,
+                );
+                draw_progress_bar(
+                    &mut view,
+                    (pad_dp + 96.0) * s,
+                    (cy_dp + 11.0) * s,
+                    104.0 * s,
+                    5.0 * s,
+                    rem,
+                    thresh,
+                    lvl,
+                    pal,
+                );
+                text_items.push((
+                    acc.name.clone(),
+                    pad_dp + 26.0,
+                    cy_dp + 6.0,
+                    66.0,
+                    TextRole::BodyBold,
+                    11.0,
+                    text_rgb,
+                ));
+                let right_label = if let Some(err) = acc.last_error.as_deref() {
+                    format!("异常 · {}", err.chars().take(6).collect::<String>())
+                } else if acc.is_stale {
+                    format!("{rem:.0}% · 旧")
+                } else if let Some(x) = wq {
+                    if let Some(w2) = acc.windows.get(1) {
+                        let rem2 = display_remaining(w2.used_percent);
+                        format!("{rem:.0}% / {rem2:.0}%")
+                    } else {
+                        format!("{rem:.0}% · {}", x.reset_label)
+                    }
+                } else {
+                    format!("{rem:.0}%")
+                };
+                let right_col = if acc.last_error.is_some() {
+                    hex_rgb(pal.error)
+                } else if acc.is_stale {
+                    hex_rgb(pal.warning)
+                } else {
+                    sec_rgb
+                };
+                text_items.push((
+                    right_label,
+                    pad_dp + 206.0,
+                    cy_dp + 6.0,
+                    78.0,
+                    TextRole::Numeric,
+                    10.0,
+                    right_col,
+                ));
+                cy_dp += 34.0;
+            }
+            if state.accounts.len() > 4 {
+                text_items.push((
+                    format!("+{} 个套餐账号", state.accounts.len() - 4),
+                    pad_dp,
+                    cy_dp - 2.0,
+                    w_dp - pad_dp * 2.0,
+                    TextRole::Body,
+                    10.0,
+                    muted_rgb,
+                ));
+                cy_dp += 16.0;
+            }
         }
 
         if state.metered.enabled {
             let m = &state.metered;
+            let cost_str = super::format_cost(&m.currency_symbol, m.today_cost, m.is_estimated);
             text_items.push((
                 format!(
-                    "今日按量：{}{:.2} · {:.1}k tok",
-                    m.currency_symbol,
-                    m.today_cost,
+                    "今日按量：{cost_str} · {:.1}k tok",
                     m.today_tokens as f64 / 1000.0
                 ),
                 pad_dp,
-                cy_dp + 4.0,
+                cy_dp + 2.0,
                 w_dp - pad_dp * 2.0,
                 TextRole::Numeric,
                 11.0,
                 sec_rgb,
             ));
-            cy_dp += 26.0;
+            cy_dp += 20.0;
+            for ma in m.accounts.iter().take(3) {
+                renderer.icons.draw_into(
+                    &mut view,
+                    &ma.brand_id,
+                    is_dark,
+                    (pad_dp + 4.0) * s,
+                    (cy_dp + 2.0) * s,
+                    12.0 * s,
+                );
+                let mut detail =
+                    super::format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
+                if let Some(pts) = ma.points_balance {
+                    detail.push_str(&format!(" · {}pts", pts.round_dp(0)));
+                } else if let Some(bal) = ma.balance {
+                    detail.push_str(&format!(
+                        " · 余{}",
+                        super::format_cost(&m.currency_symbol, bal, false)
+                    ));
+                }
+                let col = if ma.balance_alert {
+                    hex_rgb(pal.warning)
+                } else {
+                    muted_rgb
+                };
+                text_items.push((
+                    ma.name.clone(),
+                    pad_dp + 20.0,
+                    cy_dp,
+                    86.0,
+                    TextRole::Body,
+                    10.0,
+                    sec_rgb,
+                ));
+                text_items.push((
+                    detail,
+                    pad_dp + 110.0,
+                    cy_dp,
+                    w_dp - pad_dp * 2.0 - 110.0,
+                    TextRole::Numeric,
+                    10.0,
+                    col,
+                ));
+                cy_dp += 18.0;
+            }
+            cy_dp += 4.0;
         }
 
-        if let Some(a) = state.agents.first() {
-            let (kind, col) = match a.phase {
-                AgentPhase::Waiting => (
-                    PhaseIconKind::Waiting,
-                    hex_rgba(pal.status_waiting_dot, 255),
-                ),
-                AgentPhase::WaitingApproval => (
-                    PhaseIconKind::WaitingApproval,
-                    hex_rgba(pal.status_warning_dot, 255),
-                ),
-                AgentPhase::Running => (PhaseIconKind::Running, hex_rgba(pal.status_info_dot, 255)),
-                AgentPhase::Completed => {
-                    (PhaseIconKind::Completed, hex_rgba(pal.status_ok_dot, 255))
-                }
-                AgentPhase::Error => (PhaseIconKind::Error, hex_rgba(pal.status_error_dot, 255)),
-                AgentPhase::Idle => (PhaseIconKind::Idle, hex_rgba(pal.status_muted_dot, 255)),
-            };
-            draw_phase_icon(
-                &mut view,
-                (pad_dp + 6.0) * s,
-                (cy_dp + 9.0) * s,
-                9.0 * s,
-                kind,
-                col,
-                card_bg,
-            );
-            text_items.push((
-                format!(
-                    "Agent：{}（共 {}）",
-                    a.title,
-                    state.agents.len() + state.agent_overflow
-                ),
-                pad_dp + 18.0,
-                cy_dp + 2.0,
-                w_dp - pad_dp * 2.0 - 20.0,
-                TextRole::Body,
-                11.0,
-                muted_rgb,
-            ));
+        if state.agent_enabled {
+            if let Some(a) = state.agents.first() {
+                let (kind, col) = match a.phase {
+                    AgentPhase::Waiting => (
+                        PhaseIconKind::Waiting,
+                        hex_rgba(pal.status_waiting_dot, 255),
+                    ),
+                    AgentPhase::WaitingApproval => (
+                        PhaseIconKind::WaitingApproval,
+                        hex_rgba(pal.status_warning_dot, 255),
+                    ),
+                    AgentPhase::Running => {
+                        (PhaseIconKind::Running, hex_rgba(pal.status_info_dot, 255))
+                    }
+                    AgentPhase::Completed => {
+                        (PhaseIconKind::Completed, hex_rgba(pal.status_ok_dot, 255))
+                    }
+                    AgentPhase::Error => {
+                        (PhaseIconKind::Error, hex_rgba(pal.status_error_dot, 255))
+                    }
+                    AgentPhase::Idle => (PhaseIconKind::Idle, hex_rgba(pal.status_muted_dot, 255)),
+                };
+                fill_rounded_rect(
+                    &mut view,
+                    pad_dp * s,
+                    cy_dp * s,
+                    (w_dp - pad_dp * 2.0) * s,
+                    20.0 * s,
+                    5.0 * s,
+                    hex_rgba(pal.hud_slot, 255),
+                );
+                draw_phase_icon(
+                    &mut view,
+                    (pad_dp + 9.0) * s,
+                    (cy_dp + 10.0) * s,
+                    9.0 * s,
+                    kind,
+                    col,
+                    hex_rgba(pal.hud_slot, 255),
+                );
+                text_items.push((
+                    format!(
+                        "Agent：{}（共 {}）",
+                        a.title,
+                        state.agents.len() + state.agent_overflow
+                    ),
+                    pad_dp + 21.0,
+                    cy_dp + 3.0,
+                    w_dp - pad_dp * 2.0 - 26.0,
+                    TextRole::Body,
+                    10.5,
+                    sec_rgb,
+                ));
+            }
         }
 
         let (pw, ph) = (pm.width(), pm.height());

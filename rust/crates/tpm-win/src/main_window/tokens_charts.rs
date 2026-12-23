@@ -43,7 +43,7 @@ pub(super) fn render_model_share_card(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
-    all_models: &[TokenModelRow],
+    models: &[&TokenModelRow],
     sum: TokenDims,
     ts: &TokensTabState,
     origin_x: f32,
@@ -87,7 +87,7 @@ pub(super) fn render_model_share_card(
         5.0 * scale,
         hex_color(palette.trough, 255),
     );
-    let shown: Vec<&TokenModelRow> = all_models.iter().take(6).collect();
+    let shown: Vec<&TokenModelRow> = models.iter().copied().take(6).collect();
     let total_shown: u64 = shown.iter().map(|m| m.dims.total()).sum();
     let widths = compute_share_bar_widths(
         &shown.iter().map(|m| m.dims.total()).collect::<Vec<_>>(),
@@ -144,7 +144,7 @@ pub(super) fn render_model_share_card(
 
     let lcols = if content_w >= 420.0 { 3usize } else { 2usize };
     let lcol_w = bar_w / lcols as f32;
-    for (i, m) in all_models.iter().take(6).enumerate() {
+    for (i, m) in models.iter().take(6).enumerate() {
         let lx = bar_x + (i % lcols) as f32 * lcol_w;
         let ly = y + 44.0 + (i / lcols) as f32 * 14.0;
         let col = mod_cols[model_palette_slot(&m.model_key)];
@@ -326,11 +326,14 @@ pub(super) fn render_sparkline_card(
                     }
                 }
             }
-            if i == 0 || i + 1 == n || i % 4 == 0 {
+            let is_last = i + 1 == n;
+            let show_tick = i == 0 || is_last || (i % 4 == 0 && i + 2 < n);
+            if show_tick {
+                let lx = if is_last { (bx - 24.0).max(plot_x) } else { bx };
                 push_text(
                     texts,
                     &b.label,
-                    bx,
+                    lx,
                     plot_y + plot_h + 3.0,
                     36.0,
                     14.0,

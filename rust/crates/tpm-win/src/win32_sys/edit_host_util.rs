@@ -11,6 +11,15 @@ pub fn is_shift_down() -> bool {
     false
 }
 
+/// Check if either Control key is currently held down (for `Ctrl+1..4` / `Ctrl+R`).
+pub fn is_ctrl_down() -> bool {
+    if let Some(u) = user32_ui() {
+        // SAFETY: `GetAsyncKeyState(VK_CONTROL)` is read-only and safe on any thread.
+        return unsafe { ((u.get_async_key_state)(0x11) as u16) & 0x8000 != 0 };
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;

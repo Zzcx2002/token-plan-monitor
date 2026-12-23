@@ -1,3 +1,4 @@
+#![cfg_attr(not(any(test, feature = "bench-harness")), allow(dead_code))]
 //! Lazy runtime DLL loader keeping zero GUI DLLs in the PE static import table.
 
 use std::ffi::{c_char, c_void};
@@ -183,7 +184,7 @@ extern "system" {
 /// `module` must be a valid module handle from `LoadLibraryW`/`GetModuleHandleW`,
 /// `name` must be a NUL-terminated ASCII symbol name, and `T` must match the
 /// target function pointer ABI exactly.
-unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
+pub(super) unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
     // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated ASCII.
     let ptr = unsafe { GetProcAddress(module, name.as_ptr().cast::<c_char>()) };
     if ptr.is_null() {
@@ -193,7 +194,7 @@ unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
     Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) })
 }
 
-fn load_lib(name: &str) -> Option<Hmodule> {
+pub(super) fn load_lib(name: &str) -> Option<Hmodule> {
     let wide = to_wide_nul(name);
     // SAFETY: `wide` is a valid NUL-terminated UTF-16 DLL name.
     let module = unsafe { LoadLibraryW(wide.as_ptr()) };

@@ -29,14 +29,20 @@ pub enum HitAction {
     SwitchTab(MainTab),
     // Overview
     SelectPlan(Option<usize>),
+    SelectOverviewMode(u8), // 0=Both, 1=Plan, 2=Metered
+    ToggleOverviewSort,
+    CopyDiagnostics,
+    RefreshNow,
     TogglePlanDropdown,
     HookupMenu(usize),
+    HookupMenuTarget(usize, String),
     ToggleMeteredBreakdown,
     JumpModelTokens(String),
     ToggleAgentExpandAll,
     ToggleSubagentExpand(String),
     // Tokens
     SelectTokenRange(TokenRange),
+    ToggleTokenCurrency,
     ToggleTokenSourceDropdown,
     SelectTokenSource(String),
     ToggleTokenModelDropdown,
@@ -50,6 +56,8 @@ pub enum HitAction {
     // History
     SelectHistoryMode(HistoryMode),
     SelectHistoryRange(HistoryRange),
+    SelectHistoryWindowKind(u8), // 0=all, 1=5h, 2=7d
+    ToggleHistoryCurrency,
     ToggleHistoryMetricDropdown,
     SelectHistoryMetric(MeteredMetric),
     ToggleHistoryTable,
@@ -65,11 +73,18 @@ pub enum HitAction {
     SettingsAddPlanAccount,
     SettingsSelectPlanAccount(usize),
     SettingsSelectAccountProvider(String),
+    SettingsSelectAccountRegion(String),
+    SettingsSelectAccountScope(String),
+    SettingsTestAccountConnectivity,
     SettingsSaveAccount,
     SettingsDeletePlanAccount,
     SettingsToggleAccountNotify,
     SettingsPushPlanToHookup(usize),
     SettingsRefreshBalances,
+    SettingsAddMeteredAccount,
+    SettingsSelectMeteredAccount(usize),
+    SettingsDeleteMeteredAccount,
+    SettingsToggleMeteredCurrency,
     SettingsToggleMeteredAccount(usize),
     SettingsToggleProxy,
     SettingsCopyProxyToken,
@@ -107,6 +122,9 @@ pub enum HitAction {
     SettingsSelectHookupAuthStyle(String),
     SettingsSelectHookupEffort(String),
     SettingsSelectHookupModel(String),
+    SettingsSelectHookupPlanAccount(usize),
+    SettingsSelectHookupOpenclawAgent(String),
+    SettingsOpenHookupConfigDir,
     // Scrollbar thumb
     ScrollbarTrack,
 }
@@ -248,7 +266,9 @@ pub fn fit_dp(text: &str, max_width_dp: f32, font_dp: f32) -> String {
 }
 
 pub fn format_tokens_compact(n: u64) -> String {
-    if n >= 1_000_000 {
+    if n >= 1_000_000_000 {
+        format!("{:.2}B", n as f64 / 1_000_000_000.0)
+    } else if n >= 1_000_000 {
         format!("{:.2}M", n as f64 / 1_000_000.0)
     } else if n >= 1_000 {
         format!("{:.1}K", n as f64 / 1_000.0)

@@ -97,6 +97,16 @@ impl SettingsState {
     /// Populate non-secret plan account editor fields and clear secret inputs.
     pub fn sync_plan_account_fields(&mut self, acc: &PlanAccountConfig) {
         self.acc_provider = acc.provider.clone();
+        self.acc_region = if acc.region.is_empty() {
+            tpm_core::schema::config::default_region_for_provider(&acc.provider).to_string()
+        } else {
+            acc.region.clone()
+        };
+        self.acc_plan_scope = if acc.plan_scope.is_empty() {
+            "all".to_string()
+        } else {
+            acc.plan_scope.clone()
+        };
         self.acc_remark = acc.label.clone();
         self.acc_key.clear();
         self.acc_sk.clear();

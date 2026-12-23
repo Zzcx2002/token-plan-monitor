@@ -270,6 +270,7 @@ impl BrandIconPool {
         }
     }
 
+    #[cfg(any(test, feature = "bench-harness"))]
     pub fn len(&self) -> usize {
         self.pixmaps.len()
     }
@@ -279,6 +280,7 @@ impl BrandIconPool {
         self.pixmaps.is_empty()
     }
 
+    #[cfg(any(test, feature = "bench-harness"))]
     pub fn decoded_bytes(&self) -> usize {
         self.pixmaps.iter().map(|p| p.data().len()).sum()
     }
@@ -404,6 +406,41 @@ impl BrandIconPool {
                     return true;
                 }
             }
+        }
+        if brand_id == "openclaw" && is_dark {
+            let pad = 0.5;
+            let radius = (size * 0.28).round();
+            fill_rounded_rect(
+                dst,
+                x + pad,
+                y + pad,
+                size - pad * 2.0,
+                size - pad * 2.0,
+                radius,
+                Color::from_rgba8(255, 255, 255, 36),
+            );
+            stroke_rounded_rect(
+                dst,
+                x + pad,
+                y + pad,
+                size - pad * 2.0,
+                size - pad * 2.0,
+                radius,
+                1.0,
+                Color::from_rgba8(255, 255, 255, 46),
+            );
+            let inner = size * 0.80;
+            let off = (size - inner) * 0.5;
+            dst.draw_pixmap(
+                0,
+                0,
+                src.as_ref(),
+                &paint,
+                Transform::from_scale(inner / src.width() as f32, inner / src.height() as f32)
+                    .post_translate(x + off, y + off),
+                None,
+            );
+            return true;
         }
         let sx = size / src.width() as f32;
         let sy = size / src.height() as f32;

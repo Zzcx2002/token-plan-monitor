@@ -52,6 +52,9 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     is_subagent: true,
                     is_last_child: s == 13,
                     elapsed_label: format!("{}s", 12 + s * 7),
+                    subagent_count: 0,
+                    subagent_kind: "Explore".to_string(),
+                    elapsed_base_secs: Some((12 + s * 7) as u64),
                 });
             }
         }
@@ -65,6 +68,9 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 is_subagent: false,
                 is_last_child: false,
                 elapsed_label: format!("{}m", i + 1),
+                subagent_count: subagents.len(),
+                subagent_kind: String::new(),
+                elapsed_base_secs: Some(((i + 1) * 60) as u64),
             },
             raw_status: raw_status.to_string(),
             waiting_for_subagents: i == 1,
@@ -72,6 +78,15 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
         });
     }
 
+    let base_ep = {
+        let now_u = chrono::Utc::now();
+        let loc = now_u.with_timezone(&chrono::Local);
+        loc.date_naive()
+            .and_hms_opt(0, 1, 0)
+            .and_then(|dt| dt.and_local_timezone(chrono::Local).single())
+            .map(|dt| dt.timestamp())
+            .unwrap_or_else(|| now_u.timestamp())
+    };
     let models = vec![
         TokenModelRow {
             model_key: "claude-opus-4-6".to_string(),
@@ -87,7 +102,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 pure_output: 38_000,
                 reasoning: 22_000,
             },
-            recent_epoch: 1000,
+            recent_epoch: base_ep + 30,
             active_live: true,
         },
         TokenModelRow {
@@ -104,7 +119,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 pure_output: 26_000,
                 reasoning: 14_000,
             },
-            recent_epoch: 980,
+            recent_epoch: base_ep + 20,
             active_live: false,
         },
         TokenModelRow {
@@ -121,7 +136,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 pure_output: 19_000,
                 reasoning: 11_000,
             },
-            recent_epoch: 940,
+            recent_epoch: base_ep + 10,
             active_live: false,
         },
         TokenModelRow {
@@ -138,7 +153,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 pure_output: 12_000,
                 reasoning: 6_000,
             },
-            recent_epoch: 900,
+            recent_epoch: base_ep,
             active_live: false,
         },
     ];

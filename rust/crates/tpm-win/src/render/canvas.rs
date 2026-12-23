@@ -4,10 +4,11 @@
 
 use std::f32::consts::PI;
 
+#[cfg(feature = "bench-harness")]
 use taffy::prelude::*;
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
-    PixmapMut, Point, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, Path, PathBuilder, PixmapMut,
+    Point, SpreadMode, Stroke, Transform,
 };
 use tpm_core::presentation::{
     chrome_button_size, headroom_palette, headroom_threshold_color, mix_rgb, parse_hex_rgb,
@@ -69,11 +70,21 @@ pub fn fill_rounded_rect(
     radius: f32,
     color: Color,
 ) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    if radius <= 0.01 {
+        paint.anti_alias = false;
+        if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+            pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+        return;
+    }
     let Some(path) = rounded_rect_path(x, y, w, h, radius) else {
         return;
     };
-    let mut paint = Paint::default();
-    paint.set_color(color);
     paint.anti_alias = true;
     pixmap.fill_path(
         &path,
@@ -110,14 +121,12 @@ pub fn stroke_rounded_rect(
     paint.anti_alias = true;
     let stroke = Stroke {
         width: stroke_w,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
         ..Stroke::default()
     };
     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
-/// Draw a filled rounded card with a crisp `1px` theme border.
+/// Draw a filled rounded card with a crisp `1px` theme border using a single path allocation.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_card(
     pixmap: &mut PixmapMut<'_>,
@@ -129,8 +138,29 @@ pub fn draw_card(
     fill: Color,
     border: Color,
 ) {
-    fill_rounded_rect(pixmap, x, y, w, h, radius, fill);
-    stroke_rounded_rect(pixmap, x, y, w, h, radius, 1.0, border);
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let Some(path) = rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, (radius - 0.5).max(0.0))
+    else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(fill);
+    paint.anti_alias = true;
+    pixmap.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+    paint.set_color(border);
+    let stroke = Stroke {
+        width: 1.0,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
 /// Draw a filled circle centered at `(cx, cy)`.
@@ -395,13 +425,18 @@ pub enum ControlState {
     Pressed,
 }
 
-/// Render Track 2 titlebar control cluster (Minimize / Maximize / Close + Theme button).
+/// Render Track 2 titlebar control cluster (optional Close / Minimize / Maximize + Theme button).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_titlebar_controls(
     pixmap: &mut PixmapMut<'_>,
     window_w: f32,
     scale: f32,
     palette: &SemanticPalette,
     is_dark: bool,
+    show_min_max: bool,
+    show_close: bool,
+    min_state: ControlState,
+    max_state: ControlState,
     close_state: ControlState,
     theme_state: ControlState,
 ) {
@@ -409,11 +444,16 @@ pub fn draw_titlebar_controls(
     let bw = m.width_dp as f32 * scale;
     let bh = m.height_dp as f32 * scale;
     let right_x = window_w;
-    let glyphs = [
-        (ChromeGlyphKind::Close, close_state, true),
-        (ChromeGlyphKind::Maximize, ControlState::Normal, false),
-        (ChromeGlyphKind::Minimize, ControlState::Normal, false),
-    ];
+    let glyphs: Vec<(ChromeGlyphKind, ControlState, bool)> = match (show_close, show_min_max) {
+        (true, true) => vec![
+            (ChromeGlyphKind::Close, close_state, true),
+            (ChromeGlyphKind::Maximize, max_state, false),
+            (ChromeGlyphKind::Minimize, min_state, false),
+        ],
+        (true, false) => vec![(ChromeGlyphKind::Close, close_state, true)],
+        (false, _) => Vec::new(),
+    };
+    let slots = glyphs.len() as f32;
     for (idx, (kind, state, is_close)) in glyphs.into_iter().enumerate() {
         let bx = right_x - (idx as f32 + 1.0) * bw;
         let (bg, fg) = match (is_close, state) {
@@ -441,11 +481,11 @@ pub fn draw_titlebar_controls(
         draw_chrome_glyph(pixmap, bx + bw * 0.5, bh * 0.5, 10.0 * scale, kind, fg);
     }
 
-    // Left theme switch button (`28×26dp`, `4dp` radius).
+    // Left theme switch button (`28×26dp`, `4dp` radius), aligned flush with button cluster.
     let tw = m.theme_width_dp as f32 * scale;
     let th = m.theme_height_dp as f32 * scale;
     let tr = m.theme_radius_dp as f32 * scale;
-    let tx = right_x - 3.0 * bw - tw - 4.0 * scale;
+    let tx = right_x - slots * bw - tw - 4.0 * scale;
     let ty = (bh - th) * 0.5;
     let t_bg = match theme_state {
         ControlState::Hover => Some(hex_color(palette.hover, 255)),
@@ -470,6 +510,7 @@ pub fn draw_titlebar_controls(
 }
 
 /// Computed rectangle in physical or logical pixels from `taffy`.
+#[cfg(feature = "bench-harness")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutBox {
     pub x: f32,
@@ -479,6 +520,7 @@ pub struct LayoutBox {
 }
 
 /// Compute stacked vertical card rows via `taffy` Flexbox layout.
+#[cfg(feature = "bench-harness")]
 pub fn compute_card_stack_layout(
     width: f32,
     padding: f32,

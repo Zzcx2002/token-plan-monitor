@@ -65,6 +65,28 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectAccountProvider(p) => {
             st.acc_provider = p.clone();
+            st.acc_region = tpm_core::schema::config::default_region_for_provider(p).to_string();
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectAccountRegion(r) => {
+            st.acc_region = r.clone();
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectAccountScope(sc) => {
+            st.acc_plan_scope = sc.clone();
+            SettingsEffect::None
+        }
+        HitAction::SettingsTestAccountConnectivity => {
+            let local = matches!(st.acc_provider.as_str(), "antigravity" | "codex");
+            if !local
+                && st.acc_key.trim().is_empty()
+                && st.selected_plan_idx >= st.plan_accounts.len()
+            {
+                st.status_feedback = Some(("请先填写 API Key 再测试连通性。".to_string(), true));
+            } else {
+                st.status_feedback = Some((format!("正在测试 {} 连通性…", st.acc_provider), false));
+                return Some(SettingsEffect::RefreshNow);
+            }
             SettingsEffect::None
         }
         HitAction::SettingsSaveAccount => {
@@ -109,6 +131,53 @@ pub fn dispatch_settings_hit(
             SettingsEffect::ResetScroll
         }
         HitAction::SettingsRefreshBalances => SettingsEffect::RefreshNow,
+        HitAction::SettingsAddMeteredAccount => {
+            st.selected_metered_idx = st.metered_accounts.len();
+            st.met_edit_label.clear();
+            st.met_edit_base_url.clear();
+            st.met_edit_key.clear();
+            st.met_edit_currency = "CNY".to_string();
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectMeteredAccount(i) => {
+            if let Some(acc) = st.metered_accounts.get(*i) {
+                st.selected_metered_idx = *i;
+                st.met_edit_label = acc.label.clone();
+                st.met_edit_base_url = acc
+                    .extra
+                    .get("base_url")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                st.met_edit_key.clear();
+                st.met_edit_currency =
+                    if acc.currency == "USD" { "USD" } else { "CNY" }.to_string();
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsDeleteMeteredAccount => {
+            let ok = if let Some(dir) = data_dir {
+                crate::main_window::settings::page_metered_crud::delete_metered_account_action(
+                    st, dir, owner,
+                )
+            } else {
+                false
+            };
+            if ok {
+                SettingsEffect::RefreshNow
+            } else {
+                SettingsEffect::None
+            }
+        }
+        HitAction::SettingsToggleMeteredCurrency => {
+            st.met_edit_currency = if st.met_edit_currency == "USD" {
+                "CNY"
+            } else {
+                "USD"
+            }
+            .to_string();
+            SettingsEffect::None
+        }
         HitAction::SettingsToggleMeteredAccount(i) => {
             if let Some(acc) = st.metered_accounts.get_mut(*i) {
                 acc.enabled = !acc.enabled;
@@ -120,7 +189,7 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsCopyProxyToken => {
-            copy_proxy_token_action(owner);
+            copy_proxy_token_action(st, owner);
             SettingsEffect::None
         }
         HitAction::SettingsToggleLogSource(id) => {
@@ -216,11 +285,11 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsCopyAntigravityHook => {
-            copy_hook_command_action(owner, "antigravity");
+            copy_hook_command_action(st, owner, "antigravity");
             SettingsEffect::None
         }
         HitAction::SettingsCopyGenericHook => {
-            copy_hook_command_action(owner, "codex");
+            copy_hook_command_action(st, owner, "codex");
             SettingsEffect::None
         }
         HitAction::SettingsProbeAgentsNow => {
@@ -242,6 +311,8 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectHookupCli(cli) => {
             st.hookup_cli = cli.clone();
+            st.hookup_status_badge =
+                crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(cli);
             st.hookup_feedback = None;
             let caps = crate::main_window::settings::page_hookup::cli_capabilities(cli);
             if !caps.api_modes.is_empty() && !caps.api_modes.contains(&st.hookup_api_mode.as_str())
@@ -263,6 +334,36 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectHookupSource(s) => {
             st.hookup_source_kind = s.clone();
+            if s == "proxy" {
+                let port = st.met_proxy_port.trim();
+                let p = if port.is_empty() { "18432" } else { port };
+                st.hookup_base_url = format!("http://127.0.0.1:{p}");
+                st.hookup_feedback =
+                    Some((format!("已填入本地代理地址：{}", st.hookup_base_url), false));
+            } else if s == "plan" {
+                if let Some(acc) = st.plan_accounts.first().cloned() {
+                    st.apply_plan_to_hookup(&acc.provider, Some(&st.hookup_cli.clone()));
+                }
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectHookupPlanAccount(i) => {
+            if let Some(acc) = st.plan_accounts.get(*i).cloned() {
+                st.apply_plan_to_hookup(&acc.provider, Some(&st.hookup_cli.clone()));
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectHookupOpenclawAgent(id) => {
+            st.hookup_openclaw_agent_id = id.clone();
+            SettingsEffect::None
+        }
+        HitAction::SettingsOpenHookupConfigDir => {
+            match crate::main_window::settings::hookup_probe::open_cli_config_dir(&st.hookup_cli) {
+                Ok(dir) => {
+                    st.hookup_feedback = Some((format!("已打开配置目录：{}", dir.display()), false))
+                }
+                Err(e) => st.hookup_feedback = Some((e, true)),
+            }
             SettingsEffect::None
         }
         HitAction::SettingsToggleMimoReuse => {
