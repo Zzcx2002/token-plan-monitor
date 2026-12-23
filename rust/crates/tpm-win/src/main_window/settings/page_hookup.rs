@@ -27,81 +27,9 @@ use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
-pub const HOOKUP_CLIS: [(&str, &str); 4] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("hermes", "Hermes"),
-    ("openclaw", "OpenClaw"),
-];
-
-pub const HOOKUP_PROVIDERS: [(&str, &str); 4] = [
-    ("volcengine", "火山方舟"),
-    ("bailian", "阿里百炼"),
-    ("xiaomi_mimo", "小米 MiMo"),
-    ("custom", "自定义"),
-];
-
-/// Exact 4-CLI capability matrix matching `win32_ui_parity_spec.md` §4.4 F.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CliCapabilities {
-    pub id: &'static str,
-    pub display_name: &'static str,
-    pub has_restore: bool,
-    pub has_reasoning_effort: bool,
-    pub api_modes: &'static [&'static str],
-    pub auth_styles: &'static [&'static str],
-    pub primary_btn: &'static str,
-    pub restore_btn: &'static str,
-}
-
-pub fn cli_capabilities(cli_id: &str) -> CliCapabilities {
-    match cli_id {
-        "codex" => CliCapabilities {
-            id: "codex",
-            display_name: "Codex",
-            has_restore: true,
-            has_reasoning_effort: true,
-            api_modes: &[],
-            auth_styles: &["bearer", "env_key"],
-            primary_btn: "写入 Codex 配置",
-            restore_btn: "恢复 OpenAI 默认",
-        },
-        "hermes" => CliCapabilities {
-            id: "hermes",
-            display_name: "Hermes",
-            has_restore: true,
-            has_reasoning_effort: true,
-            api_modes: &["chat_completions", "codex_responses", "anthropic_messages"],
-            auth_styles: &["api_key", "env_key"],
-            primary_btn: "写入 Hermes 配置",
-            restore_btn: "恢复 Hermes 默认",
-        },
-        "openclaw" => CliCapabilities {
-            id: "openclaw",
-            display_name: "OpenClaw",
-            has_restore: true,
-            has_reasoning_effort: false,
-            api_modes: &[
-                "openai-completions",
-                "openai-responses",
-                "anthropic-messages",
-            ],
-            auth_styles: &["api_key", "env_key"],
-            primary_btn: "写入 OpenClaw 配置",
-            restore_btn: "恢复 OpenClaw 默认",
-        },
-        _ => CliCapabilities {
-            id: "claude",
-            display_name: "Claude Code",
-            has_restore: false, // Claude strictly omits Restore Default
-            has_reasoning_effort: false,
-            api_modes: &[],
-            auth_styles: &[],
-            primary_btn: "写入 Claude 配置",
-            restore_btn: "",
-        },
-    }
-}
+pub use crate::main_window::settings::hookup_probe::{
+    cli_capabilities, HOOKUP_CLIS, HOOKUP_PROVIDERS,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_hookup_page(
@@ -277,7 +205,10 @@ pub fn render_hookup_page(
             palette,
         );
     }
-    y += sb_h + 12.0;
+    y += sb_h + 8.0;
+    y += crate::main_window::settings::hookup_probe::render_hookup_context_pickers(
+        pm, texts, hits, st, origin_x, y, content_w, scale, palette,
+    ) + 4.0;
 
     // L1 Core Hookup Form (dynamic card height so validation errors / model chips never overflow).
     let form_y = y;
@@ -417,6 +348,23 @@ pub fn render_hookup_page(
             palette,
         );
     }
+    let dir_x = ix + if caps.has_restore { 300.0 } else { 150.0 };
+    if dir_x + 96.0 <= ix + iw {
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            dir_x,
+            fy + 6.0,
+            96.0,
+            28.0,
+            scale,
+            "打开配置目录",
+            false,
+            HitAction::SettingsOpenHookupConfigDir,
+            palette,
+        );
+    }
     y = form_y + form_h + 12.0;
 
     // L2 CLI Advanced parameters (`api_modes`, `auth_styles`, `reasoning_effort`, `env_key`)
@@ -456,7 +404,12 @@ pub fn render_hookup_page(
             let m_items: Vec<(&str, HitAction)> = caps
                 .api_modes
                 .iter()
-                .map(|m| (*m, HitAction::SettingsSelectHookupApiMode((*m).to_string())))
+                .map(|m| {
+                    (
+                        crate::main_window::settings::hookup_probe::friendly_api_mode(m),
+                        HitAction::SettingsSelectHookupApiMode((*m).to_string()),
+                    )
+                })
                 .collect();
             let m_idx = caps
                 .api_modes

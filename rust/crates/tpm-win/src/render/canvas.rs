@@ -4,6 +4,7 @@
 
 use std::f32::consts::PI;
 
+#[cfg(feature = "bench-harness")]
 use taffy::prelude::*;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
@@ -395,13 +396,18 @@ pub enum ControlState {
     Pressed,
 }
 
-/// Render Track 2 titlebar control cluster (Minimize / Maximize / Close + Theme button).
+/// Render Track 2 titlebar control cluster (optional Close / Minimize / Maximize + Theme button).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_titlebar_controls(
     pixmap: &mut PixmapMut<'_>,
     window_w: f32,
     scale: f32,
     palette: &SemanticPalette,
     is_dark: bool,
+    show_min_max: bool,
+    show_close: bool,
+    min_state: ControlState,
+    max_state: ControlState,
     close_state: ControlState,
     theme_state: ControlState,
 ) {
@@ -409,11 +415,16 @@ pub fn draw_titlebar_controls(
     let bw = m.width_dp as f32 * scale;
     let bh = m.height_dp as f32 * scale;
     let right_x = window_w;
-    let glyphs = [
-        (ChromeGlyphKind::Close, close_state, true),
-        (ChromeGlyphKind::Maximize, ControlState::Normal, false),
-        (ChromeGlyphKind::Minimize, ControlState::Normal, false),
-    ];
+    let glyphs: Vec<(ChromeGlyphKind, ControlState, bool)> = match (show_close, show_min_max) {
+        (true, true) => vec![
+            (ChromeGlyphKind::Close, close_state, true),
+            (ChromeGlyphKind::Maximize, max_state, false),
+            (ChromeGlyphKind::Minimize, min_state, false),
+        ],
+        (true, false) => vec![(ChromeGlyphKind::Close, close_state, true)],
+        (false, _) => Vec::new(),
+    };
+    let slots = glyphs.len() as f32;
     for (idx, (kind, state, is_close)) in glyphs.into_iter().enumerate() {
         let bx = right_x - (idx as f32 + 1.0) * bw;
         let (bg, fg) = match (is_close, state) {
@@ -441,11 +452,11 @@ pub fn draw_titlebar_controls(
         draw_chrome_glyph(pixmap, bx + bw * 0.5, bh * 0.5, 10.0 * scale, kind, fg);
     }
 
-    // Left theme switch button (`28×26dp`, `4dp` radius).
+    // Left theme switch button (`28×26dp`, `4dp` radius), aligned flush with button cluster.
     let tw = m.theme_width_dp as f32 * scale;
     let th = m.theme_height_dp as f32 * scale;
     let tr = m.theme_radius_dp as f32 * scale;
-    let tx = right_x - 3.0 * bw - tw - 4.0 * scale;
+    let tx = right_x - slots * bw - tw - 4.0 * scale;
     let ty = (bh - th) * 0.5;
     let t_bg = match theme_state {
         ControlState::Hover => Some(hex_color(palette.hover, 255)),
@@ -470,6 +481,7 @@ pub fn draw_titlebar_controls(
 }
 
 /// Computed rectangle in physical or logical pixels from `taffy`.
+#[cfg(feature = "bench-harness")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutBox {
     pub x: f32,
@@ -479,6 +491,7 @@ pub struct LayoutBox {
 }
 
 /// Compute stacked vertical card rows via `taffy` Flexbox layout.
+#[cfg(feature = "bench-harness")]
 pub fn compute_card_stack_layout(
     width: f32,
     padding: f32,

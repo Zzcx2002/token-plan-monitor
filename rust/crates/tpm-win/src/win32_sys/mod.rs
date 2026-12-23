@@ -35,6 +35,8 @@ mod edit_host_util;
 #[cfg(windows)]
 pub mod events;
 #[cfg(windows)]
+pub mod file_dialog;
+#[cfg(windows)]
 pub mod metrics;
 #[cfg(windows)]
 pub mod startup;

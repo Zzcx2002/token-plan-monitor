@@ -310,6 +310,17 @@ impl Win32Window {
         (rc.left, rc.top, rc.right, rc.bottom)
     }
 
+    pub fn get_client_size(&self) -> (i32, i32) {
+        let mut rc = Rect::default();
+        if let Some(u) = user32() {
+            // SAFETY: Queries client rect for valid `hwnd`.
+            unsafe {
+                let _ = (u.get_client_rect)(self.hwnd, &mut rc);
+            }
+        }
+        ((rc.right - rc.left).max(0), (rc.bottom - rc.top).max(0))
+    }
+
     #[allow(dead_code)]
     pub fn is_visible(&self) -> bool {
         if let Some(u) = user32_ui() {
@@ -531,7 +542,7 @@ fn ensure_class_registered(class_name: &str) -> Result<(), String> {
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     let wc = WndClassExW {
         cb_size: std::mem::size_of::<WndClassExW>() as u32,
-        style: 0,
+        style: 0x0008, // CS_DBLCLKS
         lpfn_wnd_proc: Some(wnd_proc),
         cb_cls_extra: 0,
         cb_wnd_extra: 0,

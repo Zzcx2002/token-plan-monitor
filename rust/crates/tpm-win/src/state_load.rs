@@ -58,6 +58,8 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
                 brand_id: provider_to_brand(&a.provider).to_string(),
                 tone: "unconfigured".to_string(),
                 windows: Vec::new(),
+                last_error: None,
+                is_stale: false,
             }
         })
         .collect();
@@ -78,6 +80,10 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
                 today_cost: Decimal::ZERO,
                 today_tokens: 0,
                 live_tok_s: 0.0,
+                balance: None,
+                balance_alert: false,
+                points_balance: None,
+                is_estimated: false,
             }
         })
         .collect();
@@ -104,13 +110,15 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
         CardMeteredMode::Stacked
     };
 
-    let currency_symbol = match metered_prefs.fx.target_currency.as_str() {
-        "USD" => "$",
-        _ => "¥",
+    let currency_code = if metered_prefs.fx.target_currency == "USD" {
+        "USD"
+    } else {
+        "CNY"
     }
     .to_string();
+    let currency_symbol = if currency_code == "USD" { "$" } else { "¥" }.to_string();
 
-    let (agent_enabled, agent_show_island, agent_show_on_card) =
+    let (agent_enabled, agent_show_island, agent_show_on_card, agent_island_show_idle) =
         read_json_value(&data_dir.join("agents.json"))
             .ok()
             .flatten()
@@ -120,9 +128,10 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
                     af.agents.enabled,
                     af.agents.show_floating_island,
                     af.agents.show_on_card,
+                    af.agents.island_show_idle,
                 )
             })
-            .unwrap_or((true, true, true));
+            .unwrap_or((true, true, true, false));
 
     Arc::new(ViewState {
         accounts,
@@ -130,7 +139,10 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
         metered: MeteredSummaryView {
             enabled: !metered_accounts.is_empty(),
             today_cost: Decimal::ZERO,
+            month_cost: Decimal::ZERO,
             currency_symbol,
+            currency_code,
+            is_estimated: false,
             today_tokens: 0,
             live_tok_s: 0.0,
             accounts: metered_accounts,
@@ -149,6 +161,7 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
         agent_enabled,
         agent_show_island,
         agent_show_on_card,
+        agent_island_show_idle,
         m3: None,
     })
 }

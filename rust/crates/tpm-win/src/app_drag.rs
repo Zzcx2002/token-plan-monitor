@@ -20,23 +20,54 @@ pub(crate) enum DragTarget {
 
 pub(crate) struct WindowDrag {
     pub(crate) target: DragTarget,
+    pub(crate) hwnd_key: usize,
     pub(crate) start_cursor: (i32, i32),
     pub(crate) start_pos: (i32, i32),
     pub(crate) dragging: bool,
 }
 
 pub(crate) fn load_island_pos(data_dir: &Path) -> (i32, i32) {
-    tpm_core::schema::read_json_value(&data_dir.join("agents.json"))
+    let saved = tpm_core::schema::read_json_value(&data_dir.join("agents.json"))
         .ok()
         .flatten()
         .map(|v| tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v).0)
-        .map(|af| {
-            (
-                af.agents.island_x.unwrap_or(400),
-                af.agents.island_y.unwrap_or(10),
-            )
-        })
-        .unwrap_or((400, 10))
+        .map(|af| (af.agents.island_x, af.agents.island_y));
+    let work = monitor_work_area_for_point(0, 0);
+    let (wl, wt, wr, wb) = work;
+    let default_x = wl + ((wr - wl - 248).max(0) / 2);
+    let default_y = wt + 10;
+    let raw_x = saved.and_then(|s| s.0).unwrap_or(default_x);
+    let raw_y = saved.and_then(|s| s.1).unwrap_or(default_y);
+    let max_x = (wr - 8 - 248).max(wl + 8);
+    let max_y = (wb - 8 - 36).max(wt + 8);
+    (raw_x.clamp(wl + 8, max_x), raw_y.clamp(wt + 8, max_y))
+}
+
+/// Edge-glide snap within `16px` of nearest monitor work-area edge.
+pub(crate) fn snap_card_to_edge(
+    card: &crate::surfaces::card::DesktopCardSurface,
+    work: (i32, i32, i32, i32),
+) {
+    const SNAP_PX: i32 = 16;
+    let (l, t, r, b) = card.rect();
+    let w = (r - l).max(1);
+    let h = (b - t).max(1);
+    let (wl, wt, wr, wb) = work;
+    let mut nx = l;
+    let mut ny = t;
+    if (l - (wl + 8)).abs() <= SNAP_PX {
+        nx = wl + 8;
+    } else if ((wr - 8) - r).abs() <= SNAP_PX {
+        nx = wr - 8 - w;
+    }
+    if (t - (wt + 8)).abs() <= SNAP_PX {
+        ny = wt + 8;
+    } else if ((wb - 8) - b).abs() <= SNAP_PX {
+        ny = wb - 8 - h;
+    }
+    if nx != l || ny != t {
+        card.move_to(nx, ny);
+    }
 }
 
 pub(crate) fn persist_island_pos(data_dir: &Path, x: i32, y: i32) {
@@ -59,6 +90,7 @@ pub(crate) fn begin_drag(
     capture_mouse(hwnd);
     WindowDrag {
         target,
+        hwnd_key: hwnd as usize,
         start_cursor: cursor_pos(),
         start_pos,
         dragging: false,
@@ -107,6 +139,7 @@ pub(crate) fn finish_drag(
     match drag.target {
         DragTarget::Card => {
             let work = monitor_work_area_for_window(card.window().hwnd());
+            snap_card_to_edge(card, work);
             card.clamp_to_work_area(work);
             let (l, t, _, _) = card.rect();
             persistence.widget.widget.x = Some(l);

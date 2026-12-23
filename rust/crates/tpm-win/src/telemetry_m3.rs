@@ -103,6 +103,8 @@ pub fn run_m3_telemetry() -> Result<(), String> {
         main_win.open_tab(MainTab::Overview, None, &state, &renderer)?;
     }
     pump_messages();
+    std::thread::yield_now();
+    pump_messages();
     let post_cycles = collect_process_metrics();
     let cycle_gdi_delta = post_cycles.gdi_objects as i64 - pre_cycles.gdi_objects as i64;
     let cycle_user_delta = post_cycles.user_objects as i64 - pre_cycles.user_objects as i64;

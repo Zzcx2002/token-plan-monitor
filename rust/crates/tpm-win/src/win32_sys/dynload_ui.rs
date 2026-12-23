@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "bench-harness"), allow(dead_code))]
 //! Lazy runtime DLL loaders for M2-B UI, Shell tray, Registry theme, and event-loop APIs.
 //! Keeps zero static PE imports of `shell32.dll`, `advapi32.dll`, `user32.dll`, `gdi32.dll`.
 
@@ -219,6 +220,9 @@ pub struct User32Ui {
     pub is_iconic: unsafe extern "system" fn(Hwnd) -> Bool,
     pub get_parent: unsafe extern "system" fn(Hwnd) -> Hwnd,
     pub post_quit_message: unsafe extern "system" fn(i32),
+    pub get_system_metrics: unsafe extern "system" fn(i32) -> i32,
+    pub load_cursor_w: unsafe extern "system" fn(*mut c_void, *const u16) -> *mut c_void,
+    pub set_cursor: unsafe extern "system" fn(*mut c_void) -> *mut c_void,
 }
 
 static USER32_UI: OnceLock<Option<User32Ui>> = OnceLock::new();
@@ -254,6 +258,9 @@ pub fn user32_ui() -> Option<&'static User32Ui> {
                     is_iconic: load_sym(m, b"IsIconic\0")?,
                     get_parent: load_sym(m, b"GetParent\0")?,
                     post_quit_message: load_sym(m, b"PostQuitMessage\0")?,
+                    get_system_metrics: load_sym(m, b"GetSystemMetrics\0")?,
+                    load_cursor_w: load_sym(m, b"LoadCursorW\0")?,
+                    set_cursor: load_sym(m, b"SetCursor\0")?,
                 })
             }
         })

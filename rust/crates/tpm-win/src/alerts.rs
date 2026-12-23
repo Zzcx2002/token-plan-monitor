@@ -345,6 +345,8 @@ mod tests {
                 threshold_percent: 10.0,
                 reset_label: "1h".to_string(),
             }],
+            last_error: None,
+            is_stale: false,
         }];
         let first = ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), now);
         assert_eq!(first.len(), 1);
@@ -381,6 +383,8 @@ mod tests {
                 threshold_percent: 10.0,
                 reset_label: "1h".to_string(),
             }],
+            last_error: None,
+            is_stale: false,
         }];
         s.agents = vec![AgentRowView {
             title: "Claude Code".to_string(),
@@ -390,6 +394,9 @@ mod tests {
             is_subagent: false,
             is_last_child: false,
             elapsed_label: "1s".to_string(),
+            subagent_count: 0,
+            subagent_kind: String::new(),
+            elapsed_base_secs: Some(1),
         }];
         let mut policy = AlertPolicy::all_enabled(30);
         policy.notify_on_reset = false;
@@ -424,6 +431,9 @@ mod tests {
             is_subagent: false,
             is_last_child: false,
             elapsed_label: "1s".to_string(),
+            subagent_count: 0,
+            subagent_kind: String::new(),
+            elapsed_base_secs: Some(1),
         }];
         assert_eq!(
             ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)

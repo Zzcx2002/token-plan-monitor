@@ -162,6 +162,7 @@ pub(super) fn consume_programmatic_echo(queue: &mut VecDeque<String>, observed: 
 }
 
 /// Telemetry snapshot for `--m3-telemetry` verification.
+#[cfg_attr(not(feature = "bench-harness"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EditHostStats {
     pub active_hwnds: usize,
@@ -192,6 +193,7 @@ impl EditHost {
         }
     }
 
+    #[cfg(feature = "bench-harness")]
     pub fn stats(&self) -> EditHostStats {
         let mut s = self.stats;
         s.active_hwnds = self.controls.len();
@@ -590,4 +592,4 @@ impl Drop for EditHost {
     }
 }
 
-pub use super::edit_host_util::is_shift_down;
+pub use super::edit_host_util::{is_ctrl_down, is_shift_down};

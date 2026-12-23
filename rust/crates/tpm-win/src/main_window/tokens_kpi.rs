@@ -11,6 +11,127 @@ use crate::render::canvas::{draw_card, hex_color};
 use crate::state_m3::TokenDims;
 use crate::win32_sys::dwrite::TextRole;
 
+fn entry_matches_source(row_source: &str, ui_source: &str) -> bool {
+    if ui_source == "all" || row_source == ui_source {
+        return true;
+    }
+    let rs = row_source.to_ascii_lowercase();
+    match ui_source {
+        "proxy" => rs.contains("proxy"),
+        "official" => rs.contains("official") || rs.contains("bss") || rs.contains("bill"),
+        "claude_code" => rs.contains("claude") || rs == "local_log",
+        "codex" => rs.contains("codex"),
+        "antigravity" => rs.contains("antigravity"),
+        "mimo_code" => rs.contains("mimo"),
+        "opencode" => rs.contains("opencode"),
+        "hermes" => rs.contains("hermes"),
+        "openclaw" => rs.contains("openclaw"),
+        "orca" => rs.contains("orca"),
+        _ => false,
+    }
+}
+
+pub(super) fn filter_token_models_by_range_and_source<'a>(
+    all: &'a [crate::state_m3::TokenModelRow],
+    range: crate::state_m3::TokenRange,
+    source_id: &str,
+    model_filter: Option<&str>,
+) -> Vec<&'a crate::state_m3::TokenModelRow> {
+    let max_epoch = all.iter().map(|m| m.recent_epoch).max().unwrap_or(0);
+    let min_epoch = match range {
+        crate::state_m3::TokenRange::Today => max_epoch.saturating_sub(86_400),
+        crate::state_m3::TokenRange::Days7 => max_epoch.saturating_sub(7 * 86_400),
+        crate::state_m3::TokenRange::Days30 => max_epoch.saturating_sub(30 * 86_400),
+        crate::state_m3::TokenRange::Days90 | crate::state_m3::TokenRange::Session => 0,
+    };
+    all.iter()
+        .filter(|m| m.recent_epoch == 0 || m.recent_epoch >= min_epoch)
+        .filter(|m| entry_matches_source(&m.source_id, source_id))
+        .filter(|m| model_filter.is_none_or(|f| m.model_key == f))
+        .collect()
+}
+
+pub(super) fn sum_token_dims(rows: &[&crate::state_m3::TokenModelRow]) -> TokenDims {
+    rows.iter().fold(TokenDims::default(), |mut o, r| {
+        o.input = o.input.saturating_add(r.dims.input);
+        o.cache_read = o.cache_read.saturating_add(r.dims.cache_read);
+        o.cache_write = o.cache_write.saturating_add(r.dims.cache_write);
+        o.pure_output = o.pure_output.saturating_add(r.dims.pure_output);
+        o.reasoning = o.reasoning.saturating_add(r.dims.reasoning);
+        o
+    })
+}
+
+pub(super) fn subtract_token_baseline(
+    rows: &[&crate::state_m3::TokenModelRow],
+    is_session: bool,
+    baseline: &std::collections::BTreeMap<String, TokenDims>,
+) -> TokenDims {
+    let raw = sum_token_dims(rows);
+    if !is_session || baseline.is_empty() {
+        return raw;
+    }
+    rows.iter().fold(TokenDims::default(), |mut o, r| {
+        let b = baseline.get(&r.model_key).copied().unwrap_or_default();
+        o.input = o.input.saturating_add(r.dims.input.saturating_sub(b.input));
+        o.cache_read = o
+            .cache_read
+            .saturating_add(r.dims.cache_read.saturating_sub(b.cache_read));
+        o.cache_write = o
+            .cache_write
+            .saturating_add(r.dims.cache_write.saturating_sub(b.cache_write));
+        o.pure_output = o
+            .pure_output
+            .saturating_add(r.dims.pure_output.saturating_sub(b.pure_output));
+        o.reasoning = o
+            .reasoning
+            .saturating_add(r.dims.reasoning.saturating_sub(b.reasoning));
+        o
+    })
+}
+
+pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> String {
+    let data: Vec<Vec<String>> = rows
+        .iter()
+        .map(|m| {
+            vec![
+                m.display_name.clone(),
+                m.source_label.clone(),
+                m.requests.to_string(),
+                m.dims.input.to_string(),
+                m.dims.cache_read.to_string(),
+                m.dims.cache_write.to_string(),
+                m.dims.pure_output.to_string(),
+                m.dims.reasoning.to_string(),
+                m.dims.total().to_string(),
+            ]
+        })
+        .collect();
+    crate::main_window::controls::format_safe_csv(
+        &[
+            "模型",
+            "来源",
+            "请求数",
+            "输入",
+            "缓存读",
+            "缓存写",
+            "纯输出",
+            "推理",
+            "总量",
+        ],
+        &data,
+    )
+}
+
+pub(super) fn format_tokens_summary(range_label: &str, sum: TokenDims) -> String {
+    format!(
+        "Token 统计 ({range_label}) — 总计 {} | 输入 {} | 输出 {} (推理 {}) | 缓存读 {} (命中 {:.1}%) | 缓存写 {}",
+        format_tokens_compact(sum.total()), format_tokens_compact(sum.input),
+        format_tokens_compact(sum.total_output()), format_tokens_compact(sum.reasoning),
+        format_tokens_compact(sum.cache_read), sum.cache_hit_rate(), format_tokens_compact(sum.cache_write),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_token_kpis(
     pm: &mut PixmapMut<'_>,

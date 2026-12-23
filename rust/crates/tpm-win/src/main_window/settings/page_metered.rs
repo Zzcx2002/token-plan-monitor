@@ -114,23 +114,23 @@ pub fn render_metered_page(
             origin_x * scale,
             y * scale,
             content_w * scale,
-            48.0 * scale,
+            40.0 * scale,
             10.0 * scale,
             hex_color(palette.card, 255),
             hex_color(palette.border, 255),
         );
         push_text(
             texts,
-            "暂无按量账号（可在 metered.json 中添加或启用本地日志采集）。",
+            "暂无按量账号，可在下方新增或启用本地日志采集。",
             origin_x + 14.0,
-            y + 15.0,
+            y + 11.0,
             content_w - 28.0,
             18.0,
             TextRole::Body,
             11.5,
             palette.muted,
         );
-        y += 58.0;
+        y += 48.0;
     } else {
         for (i, acc) in st.metered_accounts.iter().enumerate() {
             let ch = 46.0;
@@ -186,6 +186,14 @@ pub fn render_metered_page(
                 10.5,
                 palette.muted,
             );
+            hits.push(HitRegion {
+                x: origin_x,
+                y,
+                w: (content_w - 170.0).max(80.0),
+                h: ch,
+                action: HitAction::SettingsSelectMeteredAccount(i),
+                tooltip: None,
+            });
             draw_badge_pill(
                 pm,
                 texts,
@@ -221,6 +229,21 @@ pub fn render_metered_page(
             y += ch + 8.0;
         }
     }
+
+    y += crate::main_window::settings::page_metered_crud::render_metered_editor_card(
+        pm,
+        texts,
+        hits,
+        edits,
+        st,
+        origin_x,
+        y,
+        content_w,
+        viewport_top,
+        viewport_bot,
+        scale,
+        palette,
+    );
 
     // L2 `metered:pipeline` — forced auto-expand + "代理启动失败" warning pill when proxy_error exists
     let pipe_expanded = proxy_error.is_some() || st.is_expanded("metered:pipeline");

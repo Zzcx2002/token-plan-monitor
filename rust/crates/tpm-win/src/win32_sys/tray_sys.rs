@@ -5,11 +5,15 @@
 use std::ptr;
 
 use super::dib::DibSurface;
-use super::dynload::{GetCurrentProcess, Hicon, Hwnd, Point};
+#[cfg(feature = "bench-harness")]
+use super::dynload::GetCurrentProcess;
+use super::dynload::{Hicon, Hwnd, Point};
 use super::dynload_ui::{
-    advapi32, gdi32_ui, shell32, user32_ui, FileTime, GetProcessTimes, IconInfo, MonitorInfo,
-    NotifyIconDataW, TrackMouseEventInfo,
+    advapi32, gdi32_ui, shell32, user32_ui, IconInfo, MonitorInfo, NotifyIconDataW,
+    TrackMouseEventInfo,
 };
+#[cfg(feature = "bench-harness")]
+use super::dynload_ui::{FileTime, GetProcessTimes};
 use super::to_wide_nul;
 use super::window::WM_APP_WAKE;
 
@@ -231,6 +235,29 @@ impl Win32TrayHandle {
         Ok(())
     }
 
+    pub fn update_tip(&mut self, tip: &str) -> Result<(), String> {
+        if !self.added {
+            return Ok(());
+        }
+        let sh = shell32().ok_or_else(|| "failed to load shell32.dll".to_string())?;
+        let mut data = NotifyIconDataW {
+            hwnd: self.hwnd,
+            u_id: self.uid,
+            u_flags: NIF_TIP,
+            ..NotifyIconDataW::default()
+        };
+        copy_utf16_truncated(&mut data.sz_tip, tip);
+        // SAFETY: `data` has valid `hwnd`, `uid`, and NUL-terminated UTF-16 `sz_tip`.
+        let ok = unsafe { (sh.shell_notify_icon_w)(NIM_MODIFY, &data) };
+        if ok == 0 {
+            return Err(format!(
+                "Shell_NotifyIconW(NIM_MODIFY NIF_TIP) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
     pub fn mark_taskbar_recreated(&mut self) {
         self.added = false;
     }
@@ -381,6 +408,51 @@ pub fn cursor_pos() -> (i32, i32) {
     (pt.x, pt.y)
 }
 
+/// Resolve tray right-click menu anchor via `Shell_NotifyIconGetRect` falling back to `GetCursorPos`.
+pub fn tray_anchor_point(hwnd: Hwnd, uid: u32) -> (i32, i32) {
+    #[repr(C)]
+    struct NotifyIconIdentifier {
+        cb_size: u32,
+        hwnd: Hwnd,
+        u_id: u32,
+        guid: [u8; 16],
+    }
+    #[repr(C)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    type GetRectFn = unsafe extern "system" fn(*const NotifyIconIdentifier, *mut WinRect) -> i32;
+
+    if let Some(m) = super::dynload::load_lib("shell32.dll") {
+        // SAFETY: Exact Win32 `Shell_NotifyIconGetRect` signature; falls back to cursor pos if absent/failed.
+        let func: Option<GetRectFn> =
+            unsafe { super::dynload::load_sym(m, b"Shell_NotifyIconGetRect\0") };
+        if let Some(f) = func {
+            let id = NotifyIconIdentifier {
+                cb_size: std::mem::size_of::<NotifyIconIdentifier>() as u32,
+                hwnd,
+                u_id: uid,
+                guid: [0u8; 16],
+            };
+            let mut rc = WinRect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            // SAFETY: Valid initialized identifier and output rect.
+            let hr = unsafe { f(&id, &mut rc) };
+            if hr == 0 && rc.right > rc.left && rc.bottom > rc.top {
+                return (rc.right, rc.top);
+            }
+        }
+    }
+    cursor_pos()
+}
+
 pub fn capture_mouse(hwnd: Hwnd) {
     if let Some(u) = user32_ui() {
         // SAFETY: Valid `hwnd` owned by UI thread.
@@ -462,7 +534,37 @@ pub fn track_mouse_leave(hwnd: Hwnd) {
     }
 }
 
+/// DPI-aware small icon dimension (`GetSystemMetrics(SM_CXSMICON)`), clamped to `16..=64`.
+pub fn small_icon_size_px() -> u32 {
+    const SM_CXSMICON: i32 = 49;
+    let Some(u) = user32_ui() else {
+        return 32;
+    };
+    // SAFETY: Standard Win32 system metric query.
+    let raw = unsafe { (u.get_system_metrics)(SM_CXSMICON) };
+    if raw <= 0 {
+        32
+    } else {
+        raw.clamp(16, 64) as u32
+    }
+}
+
+/// Set the current thread's cursor to a standard Win32 `IDC_*` system cursor.
+pub fn set_system_cursor(idc: u16) {
+    let Some(u) = user32_ui() else {
+        return;
+    };
+    // SAFETY: Standard `MAKEINTRESOURCEW(idc)` passed to `LoadCursorW(NULL, ...)`, then `SetCursor`.
+    unsafe {
+        let cur = (u.load_cursor_w)(ptr::null_mut(), idc as usize as *const u16);
+        if !cur.is_null() {
+            let _ = (u.set_cursor)(cur);
+        }
+    }
+}
+
 /// Return cumulative process CPU time (`kernel + user`) in 100ns units via `GetProcessTimes`.
+#[cfg(feature = "bench-harness")]
 pub fn process_cpu_time_100ns() -> Option<u64> {
     let mut c = FileTime::default();
     let mut e = FileTime::default();

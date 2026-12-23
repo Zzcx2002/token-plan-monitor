@@ -97,16 +97,24 @@ where
         "notify_enabled".to_string(),
         serde_json::Value::Bool(st.acc_notify_enabled),
     );
-    let region = existing
-        .map(|e| e.region.clone())
-        .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| {
-            tpm_core::schema::config::default_region_for_provider(&st.acc_provider).to_string()
-        });
-    let plan_scope = existing
-        .map(|e| e.plan_scope.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "all".to_string());
+    let region = if !st.acc_region.trim().is_empty() {
+        st.acc_region.trim().to_string()
+    } else {
+        existing
+            .map(|e| e.region.clone())
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| {
+                tpm_core::schema::config::default_region_for_provider(&st.acc_provider).to_string()
+            })
+    };
+    let plan_scope = if !st.acc_plan_scope.trim().is_empty() {
+        st.acc_plan_scope.trim().to_string()
+    } else {
+        existing
+            .map(|e| e.plan_scope.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "all".to_string())
+    };
     let enabled = existing.map(|e| e.enabled).unwrap_or(true);
     let entry = PlanAccountConfig {
         account_id: acc_id.clone(),
@@ -260,6 +268,9 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
                 .insert(key.to_string(), serde_json::Value::String(val.to_string()));
         }
     }
+    crate::main_window::settings::page_metered_crud::upsert_metered_account_in_prefs(
+        st, &mut prefs,
+    );
     match write_schema_json(&data_dir.join("metered.json"), &prefs, true) {
         Ok(()) => {
             st.status_feedback = Some(("按量配置已保存。".to_string(), false));
@@ -413,19 +424,35 @@ pub fn toggle_startup_action(st: &mut SettingsState) {
     }
 }
 
-pub fn copy_proxy_token_action(hwnd: Hwnd) {
+pub fn copy_proxy_token_action(st: &mut SettingsState, hwnd: Hwnd) {
     let vault = CredentialVault::new(WinVaultKeyring::production());
-    if let Ok(Some(tok)) = vault.load_metered_proxy_token() {
-        let _ = set_clipboard_text(hwnd, &tok);
+    match vault.load_metered_proxy_token() {
+        Ok(Some(tok)) if !tok.is_empty() => {
+            if set_clipboard_text(hwnd, &tok).is_ok() {
+                st.status_feedback = Some(("已复制本地代理令牌。".to_string(), false));
+            } else {
+                st.status_feedback = Some(("写入剪贴板失败。".to_string(), true));
+            }
+        }
+        _ => {
+            st.status_feedback = Some((
+                "尚未生成本地代理令牌，请先启用并保存代理。".to_string(),
+                true,
+            ));
+        }
     }
 }
 
-pub fn copy_hook_command_action(hwnd: Hwnd, agent: &str) {
+pub fn copy_hook_command_action(st: &mut SettingsState, hwnd: Hwnd, agent: &str) {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "TokenPlanMonitor.exe".to_string());
     let cmd = format!("\"{exe}\" agent-hook --agent {agent}");
-    let _ = set_clipboard_text(hwnd, &cmd);
+    if set_clipboard_text(hwnd, &cmd).is_ok() {
+        st.status_feedback = Some((format!("已复制 {agent} Hook 命令。"), false));
+    } else {
+        st.status_feedback = Some(("写入剪贴板失败。".to_string(), true));
+    }
 }
 
 /// Confirm dialog #7 — genuinely install Claude Code Hook into `settings.json` (atomic merge).

@@ -15,6 +15,28 @@ use tpm_core::metered::readers::content_fingerprint;
 use tpm_core::schema::metered::{FxConversionConfig, MeteredAccountConfig, MeteredPreferences};
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
+/// Compute non-reasoning `pure_output` matching `ledger/ddl.rs` so reasoning is never double-counted.
+pub(crate) fn compute_pure_output(
+    output_tokens: u64,
+    reasoning_tokens: u64,
+    reasoning_included_in_output: Option<bool>,
+) -> u64 {
+    match reasoning_included_in_output {
+        Some(true) => output_tokens.saturating_sub(reasoning_tokens),
+        Some(false) => output_tokens,
+        None if reasoning_tokens > output_tokens => output_tokens,
+        None => output_tokens.saturating_sub(reasoning_tokens),
+    }
+}
+
+pub(crate) fn add_token_dims(acc: &mut crate::state_m3::TokenDims, d: crate::state_m3::TokenDims) {
+    acc.input = acc.input.saturating_add(d.input);
+    acc.cache_read = acc.cache_read.saturating_add(d.cache_read);
+    acc.cache_write = acc.cache_write.saturating_add(d.cache_write);
+    acc.pure_output = acc.pure_output.saturating_add(d.pure_output);
+    acc.reasoning = acc.reasoning.saturating_add(d.reasoning);
+}
+
 /// Deterministic digest over metered preferences affecting rollup/cache validity.
 pub(crate) fn compute_prefs_digest(prefs: &MeteredPreferences) -> String {
     let mut raw = String::with_capacity(256);

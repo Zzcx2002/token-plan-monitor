@@ -144,16 +144,19 @@ pub fn render_account_page(
             action: HitAction::SettingsSelectPlanAccount(i),
             tooltip: None,
         });
-        draw_badge_pill(
+        let badge_lbl = if acc.enabled {
+            "已启用"
+        } else {
+            "已停用"
+        };
+        let bw = draw_badge_pill(
             pm,
             texts,
-            origin_x + content_w - 166.0,
+            origin_x + content_w
+                - 104.0
+                - (badge_lbl.chars().count() as f32 * 9.5 + 24.0).clamp(52.0, 100.0),
             y + 13.0,
-            if acc.enabled {
-                "已启用"
-            } else {
-                "已停用"
-            },
+            badge_lbl,
             if acc.enabled {
                 BadgeTone::Success
             } else {
@@ -162,6 +165,7 @@ pub fn render_account_page(
             scale,
             palette,
         );
+        let _ = bw;
         draw_action_button(
             pm,
             texts,
@@ -171,10 +175,18 @@ pub fn render_account_page(
             94.0,
             26.0,
             scale,
-            "应用到 CLI ▾",
+            "应用到 CLI  ",
             false,
             HitAction::SettingsPushPlanToHookup(i),
             palette,
+        );
+        crate::render::icons::draw_chevron_vertical(
+            pm,
+            (origin_x + content_w - 20.0) * scale,
+            (y + 23.0) * scale,
+            8.0 * scale,
+            false,
+            hex_color(palette.text_secondary, 255),
         );
         y += ch + 8.0;
     }
@@ -347,6 +359,20 @@ pub fn render_account_page(
         HitAction::SettingsDeletePlanAccount,
         palette,
     );
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        inner_x + 222.0,
+        fy + 4.0,
+        84.0,
+        28.0,
+        scale,
+        "测试连通性",
+        false,
+        HitAction::SettingsTestAccountConnectivity,
+        palette,
+    );
     y = card_y + fields_h + 12.0;
 
     // L2 `account:advanced` CollapsibleSection
@@ -436,6 +462,97 @@ pub fn render_account_page(
             palette,
         );
         y += h1.max(h2);
+        push_text(
+            texts,
+            "区域",
+            gx,
+            y + 5.0,
+            36.0,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+        let reg_items = [
+            (
+                "北京",
+                HitAction::SettingsSelectAccountRegion("cn-beijing".to_string()),
+            ),
+            (
+                "上海",
+                HitAction::SettingsSelectAccountRegion("cn-shanghai".to_string()),
+            ),
+            (
+                "新加坡",
+                HitAction::SettingsSelectAccountRegion("ap-southeast-1".to_string()),
+            ),
+        ];
+        let reg_idx = match st.acc_region.as_str() {
+            "cn-shanghai" => 1,
+            "ap-southeast-1" => 2,
+            _ => 0,
+        };
+        draw_segmented_bar(
+            pm,
+            texts,
+            hits,
+            gx + 40.0,
+            y,
+            (half - 44.0).max(120.0),
+            24.0,
+            6.0,
+            scale,
+            &reg_items,
+            reg_idx,
+            None,
+            palette,
+        );
+        push_text(
+            texts,
+            "套餐",
+            gx + half + 12.0,
+            y + 5.0,
+            36.0,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+        let sc_items = [
+            (
+                "全部",
+                HitAction::SettingsSelectAccountScope("all".to_string()),
+            ),
+            (
+                "Coding",
+                HitAction::SettingsSelectAccountScope("coding".to_string()),
+            ),
+            (
+                "Token",
+                HitAction::SettingsSelectAccountScope("token".to_string()),
+            ),
+        ];
+        let sc_idx = match st.acc_plan_scope.as_str() {
+            "coding" => 1,
+            "token" => 2,
+            _ => 0,
+        };
+        draw_segmented_bar(
+            pm,
+            texts,
+            hits,
+            gx + half + 52.0,
+            y,
+            (half - 52.0).max(120.0),
+            24.0,
+            6.0,
+            scale,
+            &sc_items,
+            sc_idx,
+            None,
+            palette,
+        );
+        y += 32.0;
         y += draw_toggle_switch(
             pm,
             texts,

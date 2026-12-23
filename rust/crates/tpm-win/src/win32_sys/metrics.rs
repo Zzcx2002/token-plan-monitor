@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "bench-harness"), allow(dead_code))]
 //! Process memory, GDI/USER object count, and loaded DLL inspection utilities.
 
 use std::ffi::c_void;

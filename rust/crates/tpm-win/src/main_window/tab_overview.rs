@@ -13,27 +13,26 @@ use tpm_core::presentation::{headroom_level, SemanticPalette};
 
 use crate::main_window::controls::{
     draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_segmented_bar,
-    estimate_text_width_dp, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion,
-    TextBufItem,
+    estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::overview_agents::render_agent_panel;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{
-    draw_card, draw_progress_bar, draw_quota_ring, fill_rounded_rect, hex_color,
-};
+use crate::render::canvas::{draw_card, draw_progress_bar, draw_quota_ring, hex_color};
 use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
 #[derive(Debug, Default)]
 pub struct OverviewTabState {
     pub selected_plan: Option<usize>,
+    pub overview_mode: u8, // 0=Both, 1=Plan, 2=Metered
+    pub sort_by_headroom: bool,
     pub plan_dropdown_open: bool,
+    pub hookup_menu_for: Option<usize>,
     pub metered_expanded: bool,
     pub agents_expand_all: bool,
     pub expanded_subagents: BTreeSet<String>,
+    pub feedback: Option<(String, std::time::Instant)>,
 }
-
-const BREAKDOWN_COLORS: [usize; 5] = [0, 1, 2, 3, 4];
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_overview_tab(
@@ -54,8 +53,102 @@ pub fn render_overview_tab(
     let mut y = start_y - scroll_y;
     let is_dark = state.effective_is_dark();
 
+    // 0. Top action bar: overview_mode + sort + Refresh + Copy Diagnostics.
+    let mode_w = 156.0_f32.min((content_w - 154.0).max(120.0));
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        origin_x,
+        y,
+        mode_w,
+        24.0,
+        6.0,
+        scale,
+        &[
+            ("全部", HitAction::SelectOverviewMode(0)),
+            ("套餐", HitAction::SelectOverviewMode(1)),
+            ("按量", HitAction::SelectOverviewMode(2)),
+        ],
+        ov.overview_mode.min(2) as usize,
+        None,
+        palette,
+    );
+    let mut rbx = origin_x + content_w;
+    rbx -= 46.0;
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        rbx,
+        y,
+        46.0,
+        24.0,
+        scale,
+        "刷新",
+        state.is_refreshing,
+        HitAction::RefreshNow,
+        palette,
+    );
+    rbx -= 62.0;
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        rbx,
+        y,
+        56.0,
+        24.0,
+        scale,
+        "诊断",
+        false,
+        HitAction::CopyDiagnostics,
+        palette,
+    );
+    if content_w >= 340.0 {
+        rbx -= 64.0;
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            rbx,
+            y,
+            58.0,
+            24.0,
+            scale,
+            if ov.sort_by_headroom {
+                "按余量"
+            } else {
+                "默认序"
+            },
+            ov.sort_by_headroom,
+            HitAction::ToggleOverviewSort,
+            palette,
+        );
+    }
+    y += 30.0;
+    if let Some((ref msg, until)) = ov.feedback {
+        if std::time::Instant::now() < until {
+            push_text(
+                texts,
+                msg,
+                origin_x + 4.0,
+                y,
+                content_w - 8.0,
+                16.0,
+                TextRole::Body,
+                11.0,
+                palette.accent,
+            );
+            y += 18.0;
+        }
+    }
+
+    let show_plans = ov.overview_mode != 2;
+    let show_metered = ov.overview_mode != 1;
+
     // 1. Multi-plan switcher: <=4 -> SegmentedBar; >4 -> "全部" toggle + FluentSelect.
-    if !state.accounts.is_empty() {
+    if show_plans && !state.accounts.is_empty() {
         if state.accounts.len() <= 4 {
             let mut items: Vec<(String, HitAction)> = Vec::with_capacity(state.accounts.len() + 1);
             items.push((
@@ -113,7 +206,9 @@ pub fn render_overview_tab(
     }
 
     // 2. Quota window cards.
-    if state.accounts.is_empty() {
+    if !show_plans {
+        // Hidden when overview_mode == Metered.
+    } else if state.accounts.is_empty() {
         draw_card(
             pm,
             origin_x * scale,
@@ -137,16 +232,40 @@ pub fn render_overview_tab(
         );
         y += 74.0;
     } else {
-        for (idx, acc) in state.accounts.iter().enumerate() {
+        let mut order: Vec<usize> = (0..state.accounts.len()).collect();
+        if ov.sort_by_headroom {
+            order.sort_by(|&a, &b| {
+                let min_rem = |i: usize| {
+                    state.accounts[i]
+                        .windows
+                        .iter()
+                        .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
+                        .fold(100.0_f64, f64::min)
+                };
+                min_rem(a).total_cmp(&min_rem(b))
+            });
+        }
+        for idx in order {
+            let acc = &state.accounts[idx];
             if let Some(sel) = ov.selected_plan {
                 if sel != idx {
                     continue;
                 }
             }
+            let banner_msg = acc.last_error.clone().or_else(|| {
+                if acc.is_stale {
+                    Some("数据可能已过期（缓存回退）".to_string())
+                } else if acc.tone == "warning" {
+                    Some("配额剩余低于告警阈值".to_string())
+                } else {
+                    None
+                }
+            });
+            let banner_h = if banner_msg.is_some() { 20.0 } else { 0.0 };
             let win_count = acc.windows.len().max(1);
             let card_h = match state.card_style {
-                CardStyle::Ring => 138.0_f32,
-                CardStyle::Bar => 48.0 + win_count as f32 * 36.0,
+                CardStyle::Ring => 138.0_f32 + banner_h,
+                CardStyle::Bar => 48.0 + banner_h + win_count as f32 * 36.0,
             };
             draw_card(
                 pm,
@@ -188,15 +307,41 @@ pub fn render_overview_tab(
                 90.0,
                 24.0,
                 scale,
-                "接入 Agent ▾",
+                "接入 Agent  ",
                 false,
                 HitAction::HookupMenu(idx),
                 palette,
             );
+            crate::render::icons::draw_chevron_vertical(
+                pm,
+                (origin_x + content_w - 22.0) * scale,
+                (y + 20.0) * scale,
+                8.0 * scale,
+                false,
+                hex_color(palette.text_secondary, 255),
+            );
 
+            if let Some(ref bmsg) = banner_msg {
+                let bcol = if acc.last_error.is_some() {
+                    palette.error
+                } else {
+                    palette.warning
+                };
+                push_text(
+                    texts,
+                    fit_dp(bmsg, content_w - 28.0, 10.5),
+                    origin_x + 14.0,
+                    y + 36.0,
+                    content_w - 28.0,
+                    15.0,
+                    TextRole::Body,
+                    10.5,
+                    bcol,
+                );
+            }
             match state.card_style {
                 CardStyle::Bar => {
-                    let mut wy = y + 40.0;
+                    let mut wy = y + 40.0 + banner_h;
                     for w in &acc.windows {
                         let rem = (100.0 - w.used_percent).clamp(0.0, 100.0);
                         let lvl =
@@ -298,164 +443,11 @@ pub fn render_overview_tab(
         }
     }
 
-    // 3. Metered overview card with collapsible model breakdown & 8dp StackedBreakdownBar.
-    let m3_models = state
-        .m3
-        .as_ref()
-        .map(|m| m.metered_models.as_slice())
-        .unwrap_or(&[]);
-    let model_n = m3_models.len();
-    let breakdown_h = if ov.metered_expanded && model_n > 0 {
-        22.0 + model_n as f32 * 26.0
-    } else {
-        0.0
-    };
-    let metered_h = 74.0 + breakdown_h;
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        metered_h * scale,
-        14.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
-    );
-    push_text(
-        texts,
-        "按量消费概览",
-        origin_x + 14.0,
-        y + 11.0,
-        140.0,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
-    let today_str = format!(
-        "{}{:.2}  ·  {} Tokens",
-        state.metered.currency_symbol,
-        state.metered.today_cost,
-        format_tokens_compact(state.metered.today_tokens)
-    );
-    push_text(
-        texts,
-        today_str,
-        origin_x + 14.0,
-        y + 34.0,
-        content_w - 28.0,
-        22.0,
-        TextRole::NumericBold,
-        16.0,
-        palette.text,
-    );
-    if model_n > 0 {
-        let toggle_lbl = if ov.metered_expanded {
-            format!("▾ 收起模型拆解 ({model_n})")
-        } else {
-            format!("▸ 按模型拆解 ({model_n})")
-        };
-        let bw = (estimate_text_width_dp(&toggle_lbl, 11.5) + 18.0).min(content_w - 130.0);
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            origin_x + content_w - bw - 12.0,
-            y + 9.0,
-            bw,
-            24.0,
-            scale,
-            &toggle_lbl,
-            ov.metered_expanded,
-            HitAction::ToggleMeteredBreakdown,
-            palette,
+    if show_metered {
+        y += crate::main_window::overview_metered::render_metered_overview_card(
+            pm, texts, hits, state, ov, origin_x, y, content_w, scale, palette,
         );
     }
-    if ov.metered_expanded && model_n > 0 {
-        let bar_x = origin_x + 14.0;
-        let bar_y = y + 66.0;
-        let bar_w = content_w - 28.0;
-        let total_tok: u64 = m3_models.iter().map(|m| m.tokens).sum::<u64>().max(1);
-        let dim_hex = [
-            palette.metered_official,
-            palette.metered_cache,
-            palette.metered_estimate,
-            palette.metered_reasoning,
-            palette.metered_points,
-        ];
-        fill_rounded_rect(
-            pm,
-            bar_x * scale,
-            bar_y * scale,
-            bar_w * scale,
-            8.0 * scale,
-            4.0 * scale,
-            hex_color(palette.trough, 255),
-        );
-        let mut sx = bar_x;
-        for (i, m) in m3_models.iter().enumerate() {
-            let sw = (m.tokens as f32 / total_tok as f32 * bar_w).max(2.0);
-            fill_rounded_rect(
-                pm,
-                sx * scale,
-                bar_y * scale,
-                sw.min(bar_x + bar_w - sx) * scale,
-                8.0 * scale,
-                3.0 * scale,
-                hex_color(dim_hex[BREAKDOWN_COLORS[i % 5]], 255),
-            );
-            sx += sw;
-        }
-        let mut ry = bar_y + 18.0;
-        for (i, m) in m3_models.iter().enumerate() {
-            fill_rounded_rect(
-                pm,
-                (origin_x + 14.0) * scale,
-                (ry + 7.0) * scale,
-                8.0 * scale,
-                8.0 * scale,
-                4.0 * scale,
-                hex_color(dim_hex[BREAKDOWN_COLORS[i % 5]], 255),
-            );
-            push_text(
-                texts,
-                fit_dp(&m.display_name, content_w - 190.0, 12.0),
-                origin_x + 28.0,
-                ry + 3.0,
-                content_w - 190.0,
-                18.0,
-                TextRole::SubheadLatin,
-                12.0,
-                palette.text,
-            );
-            let right_meta = format!("{} · {:.0}%", format_tokens_compact(m.tokens), m.share_pct);
-            let rmw = estimate_text_width_dp(&right_meta, 11.5);
-            push_text(
-                texts,
-                right_meta,
-                origin_x + content_w - 14.0 - rmw,
-                ry + 3.0,
-                rmw + 6.0,
-                18.0,
-                TextRole::Numeric,
-                11.5,
-                palette.muted,
-            );
-            hits.push(HitRegion {
-                x: origin_x + 10.0,
-                y: ry,
-                w: content_w - 20.0,
-                h: 24.0,
-                action: HitAction::JumpModelTokens(m.model_key.clone()),
-                tooltip: Some(vec![
-                    m.display_name.clone(),
-                    "点击跳转 Token 统计并筛选此模型".to_string(),
-                ]),
-            });
-            ry += 26.0;
-        }
-    }
-    y += metered_h + 10.0;
 
     // 4. Agent panel.
     y += render_agent_panel(
@@ -493,6 +485,36 @@ pub fn render_overview_tab(
             origin_x + 82.0,
             start_y - scroll_y + 30.0,
             (content_w - 82.0).max(160.0),
+            scale,
+            &opts,
+            palette,
+        );
+    }
+
+    if let Some(acc_idx) = ov.hookup_menu_for {
+        let targets = [
+            ("claude", "Claude Code"),
+            ("codex", "Codex CLI"),
+            ("openclaw", "OpenClaw"),
+            ("hermes", "Hermes"),
+        ];
+        let opts: Vec<(String, bool, HitAction)> = targets
+            .into_iter()
+            .map(|(cli, lbl)| {
+                (
+                    lbl.to_string(),
+                    false,
+                    HitAction::HookupMenuTarget(acc_idx, cli.to_string()),
+                )
+            })
+            .collect();
+        draw_fluent_select_popup(
+            pm,
+            texts,
+            hits,
+            (origin_x + content_w - 150.0).max(origin_x),
+            start_y + 32.0,
+            148.0,
             scale,
             &opts,
             palette,

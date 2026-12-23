@@ -11,9 +11,7 @@ use crate::main_window::controls::{
     HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::history_metered::render_metered_chart;
-use crate::main_window::history_table::{
-    export_history_csv, export_history_json, render_history_table,
-};
+use crate::main_window::history_table::render_history_table;
 use crate::render::canvas::{draw_card, fill_circle, hex_color};
 use crate::render::icons::stroke_line;
 use crate::state::ViewState;
@@ -26,43 +24,8 @@ pub const RESET_CAPTION_MIN_GAP_DP: f32 = 44.0;
 pub const TABLE_ROW_HEIGHT_DP: f32 = 28.0;
 pub const TABLE_MAX_VISIBLE_ROWS: usize = 8;
 
-pub struct HistoryTabState {
-    pub mode: HistoryMode,
-    pub range: HistoryRange,
-    pub metric: MeteredMetric,
-    pub metric_dropdown_open: bool,
-    pub table_open: bool,
-    pub sort_col: usize,
-    pub sort_asc: bool,
-    pub table_scroll_row: usize,
-    pub hover_x_dp: Option<f32>,
-}
-
-impl Default for HistoryTabState {
-    fn default() -> Self {
-        Self {
-            mode: HistoryMode::Plans,
-            range: HistoryRange::Days7,
-            metric: MeteredMetric::Cost,
-            metric_dropdown_open: false,
-            table_open: true,
-            sort_col: 0,
-            sort_asc: true,
-            table_scroll_row: 0,
-            hover_x_dp: None,
-        }
-    }
-}
-
-impl HistoryTabState {
-    pub fn export_csv(&self, state: &ViewState) -> String {
-        export_history_csv(self, state)
-    }
-
-    pub fn export_json(&self, state: &ViewState) -> String {
-        export_history_json(self, state)
-    }
-}
+pub use crate::main_window::history_table::HistoryTabState;
+pub(super) use crate::main_window::history_table::{filter_metered_points, filter_plan_samples};
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_history_tab(
@@ -70,7 +33,7 @@ pub fn render_history_tab(
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
     state: &ViewState,
-    ht: &HistoryTabState,
+    ht: &mut HistoryTabState,
     origin_x: f32,
     start_y: f32,
     content_w: f32,
@@ -106,7 +69,11 @@ pub fn render_history_tab(
         .iter()
         .position(|r| *r == ht.range)
         .unwrap_or(1);
-    let rw = (content_w - 118.0).clamp(160.0, 240.0);
+    let rw = if ht.mode == HistoryMode::Metered {
+        (content_w - 118.0 - 96.0).clamp(120.0, 240.0)
+    } else {
+        (content_w - 118.0 - 54.0).clamp(120.0, 240.0)
+    };
     draw_segmented_bar(
         pm,
         texts,
@@ -122,10 +89,10 @@ pub fn render_history_tab(
         None,
         palette,
     );
-    let metric_dd_x = origin_x + 116.0 + rw + 8.0;
+    let metric_dd_x = origin_x + 116.0 + rw + 6.0;
     let metric_dd_w = (origin_x + content_w - metric_dd_x).max(0.0);
     let metric_dd_y = y;
-    if ht.mode == HistoryMode::Metered && metric_dd_w >= 82.0 {
+    if ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
         draw_fluent_select(
             pm,
             texts,
@@ -141,8 +108,79 @@ pub fn render_history_tab(
             HitAction::ToggleHistoryMetricDropdown,
             palette,
         );
+    } else if ht.mode == HistoryMode::Plans && metric_dd_w >= 46.0 {
+        crate::main_window::controls::draw_action_button(
+            pm,
+            texts,
+            hits,
+            metric_dd_x,
+            y,
+            metric_dd_w,
+            28.0,
+            scale,
+            "刷新",
+            false,
+            HitAction::RefreshNow,
+            palette,
+        );
     }
-    y += 38.0;
+    y += 34.0;
+    if ht.mode == HistoryMode::Plans {
+        draw_segmented_bar(
+            pm,
+            texts,
+            hits,
+            origin_x,
+            y,
+            168.0,
+            22.0,
+            6.0,
+            scale,
+            &[
+                ("全部窗口", HitAction::SelectHistoryWindowKind(0)),
+                ("5h", HitAction::SelectHistoryWindowKind(1)),
+                ("7d", HitAction::SelectHistoryWindowKind(2)),
+            ],
+            ht.window_kind as usize,
+            None,
+            palette,
+        );
+        y += 28.0;
+    } else {
+        crate::main_window::controls::draw_action_button(
+            pm,
+            texts,
+            hits,
+            origin_x,
+            y,
+            84.0,
+            22.0,
+            scale,
+            if ht.currency_usd {
+                "币种: USD"
+            } else {
+                "币种: CNY"
+            },
+            ht.currency_usd,
+            HitAction::ToggleHistoryCurrency,
+            palette,
+        );
+        crate::main_window::controls::draw_action_button(
+            pm,
+            texts,
+            hits,
+            origin_x + 90.0,
+            y,
+            52.0,
+            22.0,
+            scale,
+            "刷新",
+            false,
+            HitAction::RefreshNow,
+            palette,
+        );
+        y += 28.0;
+    }
 
     let Some(history) = state.m3.as_ref().map(|m| &m.history) else {
         draw_card(
@@ -309,7 +347,7 @@ pub fn render_history_tab(
             texts,
             format!("告警线 · 剩余 {:.0}%", history.threshold_pct),
             plot_x + 6.0,
-            thresh_y - 14.0,
+            (thresh_y - 14.0).max(plot_y + 2.0),
             130.0,
             13.0,
             TextRole::Body,
@@ -317,9 +355,24 @@ pub fn render_history_tab(
             palette.warning,
         );
 
+        let mut snap_points: Vec<(f32, f32)> = Vec::new();
         // Honest reset cycle breaks: draw each `HistoryCycle` independently!
         for cyc in &history.cycles {
-            if cyc.samples.len() < 2 {
+            if cyc.samples.len() == 1 {
+                let s = &cyc.samples[0];
+                let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
+                let sy = plot_y + plot_h * (1.0 - s.remaining_pct.clamp(0.0, 100.0) as f32 / 100.0);
+                fill_circle(
+                    pm,
+                    sx * scale,
+                    sy * scale,
+                    4.0 * scale,
+                    hex_color(palette.accent, 255),
+                );
+                snap_points.push((sx, sy));
+                continue;
+            }
+            if cyc.samples.is_empty() {
                 continue;
             }
             let mut area_pb = PathBuilder::new();
@@ -327,6 +380,7 @@ pub fn render_history_tab(
             for (i, s) in cyc.samples.iter().enumerate() {
                 let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
                 let sy = plot_y + plot_h * (1.0 - s.remaining_pct.clamp(0.0, 100.0) as f32 / 100.0);
+                snap_points.push((sx, sy));
                 if i == 0 {
                     area_pb.move_to(sx * scale, (plot_y + plot_h) * scale);
                     area_pb.line_to(sx * scale, sy * scale);
@@ -347,9 +401,9 @@ pub fn render_history_tab(
                     lines.push(abs.clone());
                 }
                 hits.push(HitRegion {
-                    x: sx - 12.0,
+                    x: sx - 8.0,
                     y: plot_y,
-                    w: 24.0,
+                    w: 16.0,
                     h: plot_h,
                     action: HitAction::None,
                     tooltip: Some(lines),
@@ -409,13 +463,52 @@ pub fn render_history_tab(
                 palette.accent,
             );
         }
+        // X-axis first / middle / last date ticks.
+        let filtered_plan = filter_plan_samples(history, ht.range);
+        if !filtered_plan.is_empty() {
+            let n = filtered_plan.len();
+            let idxs: Vec<usize> = if n == 1 {
+                vec![0]
+            } else if n == 2 {
+                vec![0, 1]
+            } else {
+                vec![0, n / 2, n - 1]
+            };
+            for idx in idxs {
+                let s = filtered_plan[idx];
+                let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
+                let lx = if idx + 1 == n && n > 1 {
+                    (sx - 34.0).max(plot_x)
+                } else if idx == 0 {
+                    plot_x
+                } else {
+                    (sx - 18.0).max(plot_x)
+                };
+                push_text(
+                    texts,
+                    &s.timestamp_label,
+                    lx,
+                    plot_y + plot_h + 6.0,
+                    48.0,
+                    14.0,
+                    TextRole::Numeric,
+                    9.5,
+                    palette.muted,
+                );
+            }
+        }
         if let Some(hx) = ht.hover_x_dp {
             if hx >= plot_x && hx <= plot_x + plot_w {
+                let snap_x = snap_points
+                    .iter()
+                    .min_by(|a, b| (a.0 - hx).abs().total_cmp(&(b.0 - hx).abs()))
+                    .map(|p| p.0)
+                    .unwrap_or(hx);
                 stroke_line(
                     pm,
                     &[
-                        (hx * scale, plot_y * scale),
-                        (hx * scale, (plot_y + plot_h) * scale),
+                        (snap_x * scale, plot_y * scale),
+                        (snap_x * scale, (plot_y + plot_h) * scale),
                     ],
                     1.0,
                     hex_color(palette.muted, 255),
@@ -424,8 +517,9 @@ pub fn render_history_tab(
         }
         y += chart_h + 10.0;
     } else {
+        let pts = filter_metered_points(history, ht.range);
         y += render_metered_chart(
-            pm, hits, history, ht, origin_x, y, content_w, scale, palette,
+            pm, texts, hits, history, &pts, ht, origin_x, y, content_w, scale, palette,
         );
     }
 
@@ -433,7 +527,7 @@ pub fn render_history_tab(
         pm, texts, hits, history, ht, origin_x, y, content_w, scale, palette,
     );
 
-    if ht.metric_dropdown_open && ht.mode == HistoryMode::Metered && metric_dd_w >= 82.0 {
+    if ht.metric_dropdown_open && ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
         let opts: Vec<(String, bool, HitAction)> = MeteredMetric::ALL
             .iter()
             .map(|m| {

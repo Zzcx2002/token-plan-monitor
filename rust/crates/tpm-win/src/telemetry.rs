@@ -52,6 +52,7 @@ pub fn run_m2_telemetry() -> Result<(), String> {
             true,
             &renderer,
             false,
+            crate::surfaces::menu::MenuAlign::LeftBelow,
         )?;
         menu.hide();
     }
@@ -133,6 +134,9 @@ pub fn run_m2_telemetry() -> Result<(), String> {
     island.render(&waiting, &renderer)?;
     let waiting_timer_armed = island.timer_armed();
     let pulse_autostop_ok = active_timer_armed && !waiting_timer_armed;
+    // Hover preview's 150ms auto-dismiss poll timer is only active while preview is shown from tray/card;
+    // disarm it before the 10s idle zero-timer sleep check.
+    preview.cancel_poll_timer();
 
     // Genuine MsgWaitForMultipleObjectsEx idle loop >= 10.0s with pulse stopped (KillTimer)
     // and zero polling timers, avoiding 15.625ms GetProcessTimes quantization false positives.

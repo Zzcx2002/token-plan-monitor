@@ -30,7 +30,7 @@ use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 use crate::alerts::{AlertEvaluator, AlertNotification, AlertPolicy};
 use crate::collector_agents::collect_agent_views;
-use crate::collector_live::{load_plan_history, poll_plan_account};
+use crate::collector_live::{load_plan_history_filtered, poll_plan_account};
 use crate::collector_metered::{
     fetch_metered_balances, load_metered_aggregates_cached, MeteredAggCache,
 };
@@ -397,13 +397,38 @@ pub(crate) fn run_one_cycle(
     base.agent_enabled = agents_file.agents.enabled;
     base.agent_show_island = agents_file.agents.show_floating_island;
     base.agent_show_on_card = agents_file.agents.show_on_card;
+    base.agent_island_show_idle = agents_file.agents.island_show_idle;
     let (flat_agents, agent_groups) = collect_agent_views(data_dir, &agents_file.agents, spi, now);
     base.agents = flat_agents;
 
     // 5. Real metered aggregate read-only stats + history + budget alerts.
+    let retention_days = crate::collector_retention::load_retention_days(data_dir);
+    let _ = crate::collector_retention::prune_history_by_retention(data_dir, retention_days, now);
+    let mut account_hashes = std::collections::HashMap::new();
+    if allow_live_credentials {
+        let vault = CredentialVault::new(WinVaultKeyring::production());
+        for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+            let creds = vault
+                .load_plan_credentials(&acc.provider, Some(&acc.account_id))
+                .ok()
+                .flatten()
+                .and_then(|c| {
+                    tpm_core::providers::models::Credentials::new(
+                        &c.access_key_id,
+                        &c.secret_access_key,
+                    )
+                    .ok()
+                });
+            if let Some(h) =
+                crate::collector_history_io::quota_account_hash(&acc.provider, creds.as_ref())
+            {
+                account_hashes.insert(acc.account_id.clone(), h);
+            }
+        }
+    }
     let mut m3 = M3ViewData {
         agent_groups,
-        history: load_plan_history(data_dir, &cfg),
+        history: load_plan_history_filtered(data_dir, &cfg, &account_hashes),
         ..M3ViewData::default()
     };
     let mut metered_alerts = Vec::new();

@@ -87,6 +87,8 @@ where
         brand_id,
         tone: "unconfigured".to_string(),
         windows: Vec::new(),
+        last_error: Some("无法获取配额数据".to_string()),
+        is_stale: false,
     }
 }
 
@@ -370,6 +372,8 @@ pub(crate) fn load_cached_snapshot(
         brand_id: brand_id.to_string(),
         tone: worst.to_string(),
         windows,
+        last_error: None,
+        is_stale: true,
     })
 }
 
@@ -407,6 +411,8 @@ fn snapshot_to_view(
         brand_id: brand_id.to_string(),
         tone: worst.to_string(),
         windows,
+        last_error: None,
+        is_stale: false,
     }
 }
 
@@ -473,6 +479,7 @@ fn infer_single_snapshot_hash(data_dir: &Path, acc: &PlanAccountConfig) -> Optio
     (stems.len() == 1).then(|| stems[0].clone())
 }
 
+#[cfg(test)]
 pub fn load_plan_history(data_dir: &Path, cfg: &ConfigFile) -> HistoryViewData {
     load_plan_history_filtered(data_dir, cfg, &HashMap::new())
 }

@@ -361,6 +361,7 @@ impl DWriteEngine {
     }
 
     /// Draw a batch of ClearType text items onto an opaque DIB with a single tight-rect `BitBlt`.
+    #[cfg(feature = "bench-harness")]
     pub fn draw_text_cleartype_batch(
         &self,
         dib: &mut DibSurface,
@@ -485,6 +486,7 @@ impl DWriteEngine {
 
     /// Draw Grayscale premultiplied-alpha text into a `tiny-skia` RGBA buffer (`pixels_per_dip = 1.0`).
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "bench-harness")]
     pub fn draw_text_grayscale(
         &self,
         pixels_rgba: &mut [u8],

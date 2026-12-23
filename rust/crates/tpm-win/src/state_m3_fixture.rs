@@ -52,6 +52,9 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     is_subagent: true,
                     is_last_child: s == 13,
                     elapsed_label: format!("{}s", 12 + s * 7),
+                    subagent_count: 0,
+                    subagent_kind: "Explore".to_string(),
+                    elapsed_base_secs: Some((12 + s * 7) as u64),
                 });
             }
         }
@@ -65,6 +68,9 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 is_subagent: false,
                 is_last_child: false,
                 elapsed_label: format!("{}m", i + 1),
+                subagent_count: subagents.len(),
+                subagent_kind: String::new(),
+                elapsed_base_secs: Some(((i + 1) * 60) as u64),
             },
             raw_status: raw_status.to_string(),
             waiting_for_subagents: i == 1,

@@ -84,7 +84,19 @@ fn draw_main_skia(pm: &mut Pixmap, aw: u32, ah: u32, icons: &BrandIconPool, fram
     } else {
         ControlState::Normal
     };
-    draw_titlebar_controls(&mut view, w, 1.0, pal, true, close_st, ControlState::Normal);
+    draw_titlebar_controls(
+        &mut view,
+        w,
+        1.0,
+        pal,
+        true,
+        true,
+        true,
+        ControlState::Normal,
+        ControlState::Normal,
+        close_st,
+        ControlState::Normal,
+    );
     let boxes = compute_card_stack_layout(w, 12.0, 10.0, &[104.0, (h - 170.0).max(160.0)]);
     if let Some(top) = boxes.first() {
         let ty = top.y + 34.0;

@@ -30,24 +30,7 @@ use crate::state_m3::{
 
 const ROLLING_10M_MS: i64 = 600_000;
 
-/// Compute non-reasoning `pure_output` matching `ledger/ddl.rs` so reasoning is never double-counted.
-pub(crate) fn compute_pure_output(
-    output_tokens: u64,
-    reasoning_tokens: u64,
-    reasoning_included_in_output: Option<bool>,
-) -> u64 {
-    match reasoning_included_in_output {
-        Some(true) => output_tokens.saturating_sub(reasoning_tokens),
-        Some(false) => output_tokens,
-        None => {
-            if reasoning_tokens > output_tokens {
-                output_tokens
-            } else {
-                output_tokens.saturating_sub(reasoning_tokens)
-            }
-        }
-    }
-}
+pub(crate) use crate::collector_metered_balance::compute_pure_output;
 
 pub struct MeteredLedgerAgg {
     pub summary: MeteredSummaryView,
@@ -426,7 +409,7 @@ pub(crate) fn ingest_into_rollup(
     if grp.provider.is_empty() {
         grp.provider = provider;
     }
-    add_dims(&mut grp.dims, d);
+    crate::collector_metered_balance::add_token_dims(&mut grp.dims, d);
     grp.requests = grp.requests.saturating_add(requests);
     grp.max_ep_ms = grp.max_ep_ms.max(ts_epoch_ms);
     add_currency_amount(&mut grp.cost, currency, estimated_cost);
@@ -447,7 +430,7 @@ pub(crate) fn ingest_into_rollup(
         .entry(ev_day)
         .or_insert_with(|| (BTreeMap::new(), TokenDims::default()));
     add_currency_amount(&mut bd.0, currency, estimated_cost);
-    add_dims(&mut bd.1, d);
+    crate::collector_metered_balance::add_token_dims(&mut bd.1, d);
 }
 
 pub(crate) fn materialize_agg(
@@ -522,22 +505,29 @@ pub(crate) fn materialize_agg(
         } else {
             acc.label.clone()
         };
+        let bal = balances.get(&acc.account_id).copied();
+        let bal_thresh = acc
+            .balance_alert_threshold
+            .as_deref()
+            .and_then(|s| s.parse::<Decimal>().ok());
+        let balance_alert = matches!((bal, bal_thresh), (Some(b), Some(t)) if b <= t);
         accounts.push(MeteredAccountView {
             name: lbl.clone(),
             brand_id: provider_brand(&acc.provider).to_string(),
             today_cost: daily,
             today_tokens: ttok,
             live_tok_s: 0.0,
+            balance: bal,
+            balance_alert,
+            points_balance: None,
+            is_estimated: false,
         });
         budget_inputs.push(MeteredBudgetInput {
             account_id: acc.account_id.clone(),
             label: lbl,
             currency_symbol: currency_symbol.to_string(),
-            balance: balances.get(&acc.account_id).copied(),
-            balance_threshold: acc
-                .balance_alert_threshold
-                .as_deref()
-                .and_then(|s| s.parse().ok()),
+            balance: bal,
+            balance_threshold: bal_thresh,
             billing_day: nl.format("%Y-%m-%d").to_string(),
             billing_month: nl.format("%Y-%m").to_string(),
             daily_spend: daily,
@@ -552,6 +542,15 @@ pub(crate) fn materialize_agg(
         });
     }
 
+    let buckets: Vec<SparklineBucket> = rollup
+        .by_day
+        .iter()
+        .map(|(&(_, m, d), (_, dims))| SparklineBucket {
+            label: format!("{m:02}-{d:02}"),
+            dims: *dims,
+            by_model: Vec::new(),
+        })
+        .collect();
     let metered_points = rollup
         .by_day
         .iter()
@@ -568,11 +567,21 @@ pub(crate) fn materialize_agg(
         })
         .collect();
 
+    let currency_code = if prefs.fx.target_currency == "USD" {
+        "USD"
+    } else {
+        "CNY"
+    }
+    .to_string();
+    let month_cost: Decimal = budget_inputs.iter().map(|b| b.monthly_spend).sum();
     MeteredLedgerAgg {
         summary: MeteredSummaryView {
             enabled: !accounts.is_empty() || rollup.total_tokens > 0,
             today_cost: convert_currency_map(&rollup.total_today_cost, &prefs.fx),
+            month_cost,
             currency_symbol: currency_symbol.to_string(),
+            currency_code,
+            is_estimated: false,
             today_tokens: rollup.total_today_tokens,
             live_tok_s: 0.0,
             accounts,
@@ -580,18 +589,10 @@ pub(crate) fn materialize_agg(
         models,
         token_stats: TokenStatsViewData {
             models: token_models,
-            buckets: Vec::<SparklineBucket>::new(),
-            delta_tokens: 0,
+            buckets,
+            delta_tokens: rollup.total_today_tokens,
         },
         metered_points,
         budget_inputs,
     }
-}
-
-fn add_dims(acc: &mut TokenDims, d: TokenDims) {
-    acc.input = acc.input.saturating_add(d.input);
-    acc.cache_read = acc.cache_read.saturating_add(d.cache_read);
-    acc.cache_write = acc.cache_write.saturating_add(d.cache_write);
-    acc.pure_output = acc.pure_output.saturating_add(d.pure_output);
-    acc.reasoning = acc.reasoning.saturating_add(d.reasoning);
 }

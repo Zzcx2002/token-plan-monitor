@@ -161,17 +161,13 @@ pub fn draw_collapsible_header(
             hex_color(palette.well_inset, 110),
         );
     }
-    let arrow = if expanded { "▾" } else { "▸" };
-    push_text(
-        texts,
-        arrow,
-        x + 8.0,
-        hy + 8.0,
-        16.0,
-        18.0,
-        TextRole::BodyBold,
-        12.0,
-        palette.muted,
+    crate::render::icons::draw_chevron(
+        pm,
+        (x + 14.0) * scale,
+        (hy + hh * 0.5) * scale,
+        11.0 * scale,
+        expanded,
+        hex_color(palette.muted, 255),
     );
     push_text(
         texts,

@@ -9,8 +9,8 @@ use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
     draw_action_button, draw_card_well, draw_fluent_select, draw_fluent_select_popup,
-    draw_segmented_bar, estimate_text_width_dp, fit_dp, format_safe_csv, format_tokens_compact,
-    push_text, HitAction, HitRegion, TextBufItem,
+    draw_segmented_bar, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
+    HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_overview::draw_brand_icon;
 use crate::main_window::tokens_charts::{
@@ -34,6 +34,7 @@ pub struct TokensTabState {
     pub sparkline_mode: SparklineMode,
     pub source_dropdown_open: bool,
     pub model_dropdown_open: bool,
+    pub currency_usd: bool,
     pub copied_until: Option<Instant>,
     pub hover_x_dp: Option<f32>,
     pub session_baseline: std::collections::BTreeMap<String, TokenDims>,
@@ -49,6 +50,7 @@ impl Default for TokensTabState {
             sparkline_mode: SparklineMode::Dimension,
             source_dropdown_open: false,
             model_dropdown_open: false,
+            currency_usd: false,
             copied_until: None,
             hover_x_dp: None,
             session_baseline: std::collections::BTreeMap::new(),
@@ -62,15 +64,12 @@ impl TokensTabState {
     }
 
     pub fn filtered_models<'a>(&self, all: &'a [TokenModelRow]) -> Vec<&'a TokenModelRow> {
-        let mut rows: Vec<&'a TokenModelRow> = all
-            .iter()
-            .filter(|m| self.source_id == "all" || m.source_id == self.source_id)
-            .filter(|m| {
-                self.model_filter
-                    .as_deref()
-                    .is_none_or(|f| m.model_key == f)
-            })
-            .collect();
+        let mut rows = crate::main_window::tokens_kpi::filter_token_models_by_range_and_source(
+            all,
+            self.range,
+            &self.source_id,
+            self.model_filter.as_deref(),
+        );
         match self.sort {
             TokenSort::Total => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.total())),
             TokenSort::Input => rows.sort_by_key(|a| std::cmp::Reverse(a.dims.input)),
@@ -82,98 +81,31 @@ impl TokensTabState {
     }
 
     pub fn export_csv(&self, state: &ViewState) -> String {
-        let empty: &[TokenModelRow] = &[];
         let all = state
             .m3
             .as_ref()
             .map(|m| m.token_stats.models.as_slice())
-            .unwrap_or(empty);
-        let rows: Vec<Vec<String>> = self
-            .filtered_models(all)
-            .into_iter()
-            .map(|m| {
-                vec![
-                    m.display_name.clone(),
-                    m.source_label.clone(),
-                    m.requests.to_string(),
-                    m.dims.input.to_string(),
-                    m.dims.cache_read.to_string(),
-                    m.dims.cache_write.to_string(),
-                    m.dims.pure_output.to_string(),
-                    m.dims.reasoning.to_string(),
-                    m.dims.total().to_string(),
-                ]
-            })
-            .collect();
-        format_safe_csv(
-            &[
-                "模型",
-                "来源",
-                "请求数",
-                "输入",
-                "缓存读",
-                "缓存写",
-                "纯输出",
-                "推理",
-                "总量",
-            ],
-            &rows,
-        )
+            .unwrap_or(&[]);
+        crate::main_window::tokens_kpi::export_tokens_csv(&self.filtered_models(all))
     }
 
     pub fn summary_text(&self, state: &ViewState) -> String {
-        let empty: &[TokenModelRow] = &[];
         let all = state
             .m3
             .as_ref()
             .map(|m| m.token_stats.models.as_slice())
-            .unwrap_or(empty);
+            .unwrap_or(&[]);
         let sum = subtract_baseline(&self.filtered_models(all), self);
-        format!(
-            "Token 统计 ({}) — 总计 {} | 输入 {} | 输出 {} (推理 {}) | 缓存读 {} (命中 {:.1}%) | 缓存写 {}",
-            self.range.label(), format_tokens_compact(sum.total()), format_tokens_compact(sum.input),
-            format_tokens_compact(sum.total_output()), format_tokens_compact(sum.reasoning),
-            format_tokens_compact(sum.cache_read), sum.cache_hit_rate(), format_tokens_compact(sum.cache_write),
-        )
+        crate::main_window::tokens_kpi::format_tokens_summary(self.range.label(), sum)
     }
 }
 
-fn sum_dims(rows: &[&TokenModelRow]) -> TokenDims {
-    rows.iter().fold(TokenDims::default(), |mut o, r| {
-        o.input = o.input.saturating_add(r.dims.input);
-        o.cache_read = o.cache_read.saturating_add(r.dims.cache_read);
-        o.cache_write = o.cache_write.saturating_add(r.dims.cache_write);
-        o.pure_output = o.pure_output.saturating_add(r.dims.pure_output);
-        o.reasoning = o.reasoning.saturating_add(r.dims.reasoning);
-        o
-    })
-}
 fn subtract_baseline(rows: &[&TokenModelRow], ts: &TokensTabState) -> TokenDims {
-    let raw = sum_dims(rows);
-    if ts.range != TokenRange::Session || ts.session_baseline.is_empty() {
-        return raw;
-    }
-    rows.iter().fold(TokenDims::default(), |mut o, r| {
-        let b = ts
-            .session_baseline
-            .get(&r.model_key)
-            .copied()
-            .unwrap_or_default();
-        o.input = o.input.saturating_add(r.dims.input.saturating_sub(b.input));
-        o.cache_read = o
-            .cache_read
-            .saturating_add(r.dims.cache_read.saturating_sub(b.cache_read));
-        o.cache_write = o
-            .cache_write
-            .saturating_add(r.dims.cache_write.saturating_sub(b.cache_write));
-        o.pure_output = o
-            .pure_output
-            .saturating_add(r.dims.pure_output.saturating_sub(b.pure_output));
-        o.reasoning = o
-            .reasoning
-            .saturating_add(r.dims.reasoning.saturating_sub(b.reasoning));
-        o
-    })
+    crate::main_window::tokens_kpi::subtract_token_baseline(
+        rows,
+        ts.range == TokenRange::Session,
+        &ts.session_baseline,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -229,7 +161,12 @@ pub fn render_tokens_tab(
     );
     y += 34.0;
 
-    let sel_w = ((content_w - 236.0) * 0.5).clamp(96.0, 160.0);
+    let narrow = content_w < 560.0;
+    let sel_w = if narrow {
+        ((content_w - 6.0) * 0.5).clamp(96.0, 220.0)
+    } else {
+        ((content_w - 290.0) * 0.5).clamp(96.0, 160.0)
+    };
     let src_label = TOKEN_SOURCES
         .iter()
         .find(|(id, _)| *id == ts.source_id)
@@ -267,15 +204,18 @@ pub fn render_tokens_tab(
         HitAction::ToggleTokenModelDropdown,
         palette,
     );
+    if narrow {
+        y += 32.0;
+    }
     let mut bx = origin_x + content_w;
-    bx -= 74.0;
+    bx -= 70.0;
     draw_action_button(
         pm,
         texts,
         hits,
         bx,
         y,
-        74.0,
+        70.0,
         26.0,
         scale,
         "导出 CSV",
@@ -283,34 +223,59 @@ pub fn render_tokens_tab(
         HitAction::ExportTokenCsv,
         palette,
     );
-    bx -= 80.0;
+    bx -= 76.0;
+    let copied = ts.is_copied(now);
     draw_action_button(
         pm,
         texts,
         hits,
         bx,
         y,
-        74.0,
+        70.0,
         26.0,
         scale,
-        if ts.is_copied(now) {
-            "✓ 已复制"
+        if copied {
+            "  已复制"
         } else {
             "复制摘要"
         },
-        ts.is_copied(now),
+        copied,
         HitAction::CopyTokenSummary,
         palette,
     );
+    if copied {
+        crate::render::icons::draw_checkmark(
+            pm,
+            (bx + 12.0) * scale,
+            (y + 13.0) * scale,
+            9.0 * scale,
+            hex_color(palette.accent, 255),
+        );
+    }
+    bx -= 54.0;
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        bx,
+        y,
+        48.0,
+        26.0,
+        scale,
+        if ts.currency_usd { "USD" } else { "CNY" },
+        ts.currency_usd,
+        HitAction::ToggleTokenCurrency,
+        palette,
+    );
     if ts.range == TokenRange::Session {
-        bx -= 72.0;
+        bx -= 70.0;
         draw_action_button(
             pm,
             texts,
             hits,
             bx,
             y,
-            66.0,
+            64.0,
             26.0,
             scale,
             "重置会话",
@@ -319,14 +284,14 @@ pub fn render_tokens_tab(
             palette,
         );
     } else if ts.model_filter.is_some() {
-        bx -= 72.0;
+        bx -= 70.0;
         draw_action_button(
             pm,
             texts,
             hits,
             bx,
             y,
-            66.0,
+            64.0,
             26.0,
             scale,
             "返回全部",
@@ -372,11 +337,36 @@ pub fn render_tokens_tab(
     );
 
     y += render_model_share_card(
-        pm, texts, hits, all_models, sum, ts, origin_x, y, content_w, scale, palette,
+        pm, texts, hits, &filtered, sum, ts, origin_x, y, content_w, scale, palette,
     );
     y += render_sparkline_card(
         pm, texts, hits, state, ts, origin_x, y, content_w, scale, palette,
     );
+
+    if filtered.is_empty() {
+        draw_card(
+            pm,
+            origin_x * scale,
+            y * scale,
+            content_w * scale,
+            56.0 * scale,
+            12.0 * scale,
+            hex_color(palette.card, 255),
+            hex_color(palette.border, 255),
+        );
+        push_text(
+            texts,
+            "当前筛选范围内无 Token 用量记录",
+            origin_x + 14.0,
+            y + 19.0,
+            content_w - 28.0,
+            18.0,
+            TextRole::Body,
+            12.5,
+            palette.muted,
+        );
+        y += 64.0;
+    }
 
     for m in filtered {
         let focused = ts.model_filter.as_deref() == Some(m.model_key.as_str());
@@ -398,7 +388,7 @@ pub fn render_tokens_tab(
                 255,
             ),
         );
-        if m.active_live {
+        let icon_x = if m.active_live {
             fill_circle(
                 pm,
                 (origin_x + 16.0) * scale,
@@ -406,26 +396,48 @@ pub fn render_tokens_tab(
                 4.0 * scale,
                 hex_color(palette.success, 255),
             );
-        }
+            origin_x + 26.0
+        } else {
+            origin_x + 12.0
+        };
         draw_brand_icon(
             pm,
             icons,
             &m.brand_id,
-            origin_x + 26.0,
+            icon_x,
             y + 10.0,
             16.0,
             scale,
             is_dark,
         );
+        let sym = if ts.currency_usd {
+            "$"
+        } else {
+            &state.metered.currency_symbol
+        };
+        let req_cost = state
+            .m3
+            .as_ref()
+            .and_then(|d| {
+                d.metered_models
+                    .iter()
+                    .find(|mm| mm.model_key == m.model_key)
+            })
+            .map(|mm| format!(" · {sym}{}", mm.cost.round_dp(2)))
+            .unwrap_or_default();
         push_text(
             texts,
-            fit_dp(&m.display_name, content_w - 200.0, 13.5),
-            origin_x + 48.0,
+            fit_dp(
+                &format!("{} · {}次{req_cost}", m.display_name, m.requests),
+                content_w - 170.0,
+                13.0,
+            ),
+            icon_x + 22.0,
             y + 9.0,
-            content_w - 200.0,
+            content_w - 170.0,
             18.0,
             TextRole::SubheadLatin,
-            13.5,
+            13.0,
             palette.text,
         );
         let tot_str = format_tokens_compact(m.dims.total());

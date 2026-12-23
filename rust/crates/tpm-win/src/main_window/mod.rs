@@ -6,10 +6,12 @@
 
 pub mod actions;
 mod body_clip;
+mod chrome;
 pub mod controls;
 mod history_metered;
 mod history_table;
 mod overview_agents;
+mod overview_metered;
 pub mod settings;
 pub mod tab_history;
 pub mod tab_overview;
@@ -23,7 +25,8 @@ use std::time::Instant;
 
 use tpm_core::presentation::{chrome_button_size, resolve_palette};
 
-use crate::main_window::actions::{apply_hit_action, draw_titlebar_and_nav};
+use crate::main_window::actions::apply_hit_action;
+use crate::main_window::chrome::draw_titlebar_and_nav;
 use crate::main_window::controls::{
     draw_fluent_scrollbar, draw_hover_tooltip, HitAction, HitRegion, TextBufItem,
 };
@@ -35,7 +38,6 @@ use crate::render::canvas::ControlState;
 use crate::state::ViewState;
 use crate::state_m3::{MainTab, MAIN_INITIAL_HEIGHT_DP, MAIN_INITIAL_WIDTH_DP};
 use crate::surfaces::{fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking};
-use crate::win32_sys::dwrite::TextDrawItem;
 use crate::win32_sys::edit_host::{EditFieldSpec, EditHost};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
@@ -72,13 +74,17 @@ pub struct MainWindowSurface {
     scroll_drag_anchor_y: f32,
     scroll_drag_start_y: f32,
     focused_chrome: Option<HitAction>,
+    min_state: ControlState,
+    max_state: ControlState,
     close_state: ControlState,
     theme_state: ControlState,
     last_chrome_dark: Option<bool>,
-    overview: OverviewTabState,
-    tokens: TokensTabState,
-    history: HistoryTabState,
+    pub overview: OverviewTabState,
+    pub tokens: TokensTabState,
+    pub history: HistoryTabState,
     pub settings: SettingsState,
+    pending_hotkey_refresh: bool,
+    pending_hotkey_tab: Option<MainTab>,
     edit_host: EditHost,
     edits_buf: Vec<EditFieldSpec>,
     data_dir: Option<PathBuf>,
@@ -139,6 +145,8 @@ impl MainWindowSurface {
             scroll_drag_anchor_y: 0.0,
             scroll_drag_start_y: 0.0,
             focused_chrome: None,
+            min_state: ControlState::Normal,
+            max_state: ControlState::Normal,
             close_state: ControlState::Normal,
             theme_state: ControlState::Normal,
             last_chrome_dark: Some(is_dark),
@@ -146,6 +154,8 @@ impl MainWindowSurface {
             tokens: TokensTabState::default(),
             history: HistoryTabState::default(),
             settings: SettingsState::default(),
+            pending_hotkey_refresh: false,
+            pending_hotkey_tab: None,
             edit_host: EditHost::new(),
             edits_buf: Vec::with_capacity(16),
             data_dir: None,
@@ -167,6 +177,7 @@ impl MainWindowSurface {
         self.visible
     }
 
+    #[cfg(feature = "bench-harness")]
     pub const fn backing_allocated(&self) -> bool {
         self.backing.is_allocated()
     }
@@ -291,6 +302,7 @@ impl MainWindowSurface {
     }
 
     /// Honest resize including `SetWindowPos`, returning total elapsed frame ms.
+    #[cfg(feature = "bench-harness")]
     pub fn resize_px(
         &mut self,
         width_px: u32,
@@ -309,27 +321,16 @@ impl MainWindowSurface {
 
     pub fn on_mouse_wheel(&mut self, delta: i16, state: &ViewState, renderer: &SharedRenderer) {
         let max_scroll = (self.content_h - self.viewport_h()).max(0.0);
-        let step = -(delta as f32 / 120.0) * 44.0;
-        self.scroll_y = (self.scroll_y + step).clamp(0.0, max_scroll);
-        if self.active_tab == MainTab::History && self.history.table_open {
-            if let Some(m3) = state.m3.as_ref() {
-                let total = match self.history.mode {
-                    crate::state_m3::HistoryMode::Plans => m3
-                        .history
-                        .cycles
-                        .iter()
-                        .map(|c| c.samples.len())
-                        .sum::<usize>(),
-                    crate::state_m3::HistoryMode::Metered => m3.history.metered_points.len(),
-                };
-                if max_scroll <= 1.0 && total > 8 {
-                    let next =
-                        self.history.table_scroll_row as isize + if delta < 0 { 1 } else { -1 };
-                    self.history.table_scroll_row =
-                        next.clamp(0, total.saturating_sub(8) as isize) as usize;
-                }
+        if self.active_tab == MainTab::History
+            && self.history.table_open
+            && body_clip::try_scroll_history_table(self, delta, max_scroll, state)
+        {
+            if self.visible {
+                let _ = self.render(state, renderer);
             }
+            return;
         }
+        self.scroll_y = (self.scroll_y - (delta as f32 / 120.0) * 44.0).clamp(0.0, max_scroll);
         if self.visible {
             let _ = self.render(state, renderer);
         }
@@ -463,7 +464,7 @@ impl MainWindowSurface {
                 &mut self.texts,
                 &mut self.hits,
                 state,
-                &self.history,
+                &mut self.history,
                 16.0,
                 body_y,
                 content_w,
@@ -510,6 +511,8 @@ impl MainWindowSurface {
             palette,
             is_dark,
             self.active_tab,
+            self.min_state,
+            self.max_state,
             self.close_state,
             self.theme_state,
             self.focused_chrome.as_ref(),
@@ -555,28 +558,7 @@ impl MainWindowSurface {
 
         let pm_w = pm.width();
         dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
-        if let Some(dw) = renderer.dwrite.as_ref() {
-            let draw_items: Vec<TextDrawItem<'_>> =
-                self.texts.iter().map(TextBufItem::as_draw_item).collect();
-            let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_items, scale);
-        } else {
-            for item in &self.texts {
-                let bold = matches!(
-                    item.role,
-                    crate::win32_sys::dwrite::TextRole::BodyBold
-                        | crate::win32_sys::dwrite::TextRole::NumericBold
-                        | crate::win32_sys::dwrite::TextRole::SubheadLatin
-                );
-                dib.draw_gdi_fallback_text(
-                    &item.text,
-                    (item.x * scale).round() as i32,
-                    (item.y * scale).round() as i32,
-                    (item.font_dp * scale).round() as i32,
-                    item.rgb,
-                    bold,
-                );
-            }
-        }
+        chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);
         let res = self.backing.present_opaque(&self.win);
         if self.active_tab == MainTab::Settings && self.visible {
             if let Some(fid) = self.sync_settings_edits_and_shake(body_y, scale) {
@@ -588,12 +570,17 @@ impl MainWindowSurface {
         }
         res
     }
+    pub fn take_hotkey_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.pending_hotkey_refresh)
+    }
+
+    pub fn take_hotkey_tab(&mut self) -> Option<MainTab> {
+        self.pending_hotkey_tab.take()
+    }
+
     pub(super) fn viewport_h(&self) -> f32 {
         let cm = chrome_button_size(self.width_dp);
         (self.height_dp as f32 - (cm.height_dp as f32 + 48.0) - 8.0).max(40.0)
     }
 }
-pub fn compute_tab_width_dp(cur_w: f64, user_locked_w: Option<f64>, target: MainTab) -> f64 {
-    let (min_w, _) = target.min_size_dp();
-    user_locked_w.map_or_else(|| cur_w.max(min_w), |l| l.max(min_w))
-}
+pub use crate::main_window::body_clip::compute_tab_width_dp;

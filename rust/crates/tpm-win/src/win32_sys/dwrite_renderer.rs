@@ -34,10 +34,18 @@ pub(crate) fn build_ui_fallback(factory2: &ComPtr) -> Option<ComPtr> {
     let cjk_name = to_wide_nul("Microsoft YaHei UI");
     let sym_name = to_wide_nul("Segoe UI Symbol");
     let emoji_name = to_wide_nul("Segoe UI Emoji");
+    let fluent_name = to_wide_nul("Segoe Fluent Icons");
+    let mdl2_name = to_wide_nul("Segoe MDL2 Assets");
     add_fallback_mapping(
         &builder,
         &cjk_range,
-        &[cjk_name.as_ptr(), sym_name.as_ptr(), emoji_name.as_ptr()],
+        &[
+            cjk_name.as_ptr(),
+            sym_name.as_ptr(),
+            emoji_name.as_ptr(),
+            fluent_name.as_ptr(),
+            mdl2_name.as_ptr(),
+        ],
         Some("zh-CN"),
     );
 
