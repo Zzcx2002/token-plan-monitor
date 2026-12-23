@@ -31,6 +31,7 @@ pub mod dynload;
 pub mod dynload_ui;
 #[cfg(windows)]
 pub mod edit_host;
+mod edit_host_util;
 #[cfg(windows)]
 pub mod events;
 #[cfg(windows)]

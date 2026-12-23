@@ -127,11 +127,11 @@ pub(super) fn render_agent_panel(
             } else {
                 0.0
             };
-        if ay > viewport_bottom + 16.0 || ay + group_h < -16.0 {
+        if ay > viewport_bottom + 16.0 || ay + group_h < 20.0 {
             ay += group_h;
             continue;
         }
-        if ay + row_h >= -16.0 && ay <= viewport_bottom + 16.0 {
+        if ay + row_h >= 20.0 && ay <= viewport_bottom + 16.0 {
             let (dot_hex, text_hex) = phase_dot_text(palette, grp.parent.phase);
             // Static blue-gray hollow ring for `waiting`, zero pulse.
             draw_phase_icon(
@@ -201,7 +201,7 @@ pub(super) fn render_agent_panel(
 
         for (si, sub) in grp.subagents.iter().take(sub_shown).enumerate() {
             let sh = sub_h;
-            if ay > viewport_bottom + 16.0 || ay + sh < -16.0 {
+            if ay > viewport_bottom + 16.0 || ay + sh < 20.0 {
                 ay += sh;
                 continue;
             }
@@ -270,7 +270,7 @@ pub(super) fn render_agent_panel(
             ay += sh;
         }
         if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
-            if ay <= viewport_bottom + 16.0 && ay + 24.0 >= -16.0 {
+            if ay <= viewport_bottom + 16.0 && ay + 24.0 >= 20.0 {
                 let rem = sub_total - POPUP_MAX_DEFAULT_SUBAGENTS;
                 let lbl = if is_sub_exp {
                     "收起子代理 ▴".to_string()

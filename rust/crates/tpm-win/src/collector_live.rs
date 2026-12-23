@@ -9,10 +9,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::collector_history_io::{
-    append_jsonl_line_repair_tail, row_matches_account, should_append_history_row,
+    append_jsonl_line_repair_tail, format_reset_countdown, row_matches_account,
+    should_append_history_row,
 };
 pub(crate) use crate::collector_history_io::{
-    nested_history_path, nested_snapshot_path, quota_account_hash,
+    nested_history_path, nested_snapshot_path, provider_brand, quota_account_hash,
 };
 
 use chrono::{DateTime, Utc};
@@ -20,7 +21,7 @@ use serde_json::Value;
 use tpm_core::atomic_io::atomic_write_bytes;
 use tpm_core::http::HttpTransport;
 use tpm_core::providers::antigravity::{
-    parse_csrf_and_ports_from_args, AntigravityClient, LocalServerEndpoint, ServerDiscovery,
+    parse_csrf_and_endpoints_from_args, AntigravityClient, LocalServerEndpoint, ServerDiscovery,
 };
 use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
@@ -126,13 +127,13 @@ impl ServerDiscovery for SpiAntigravityDiscovery {
         };
         let mut endpoints = Vec::new();
         for row in rows {
-            let (csrf_opt, ports) = parse_csrf_and_ports_from_args(&row.args);
+            let (csrf_opt, port_schemes) = parse_csrf_and_endpoints_from_args(&row.args);
             let Some(csrf) = csrf_opt else {
                 continue;
             };
-            for port in ports {
+            for (port, scheme) in port_schemes {
                 if let Ok(ep) =
-                    LocalServerEndpoint::new(row.pid, "127.0.0.1", port, csrf.clone(), "http")
+                    LocalServerEndpoint::new(row.pid, "127.0.0.1", port, csrf.clone(), scheme)
                 {
                     endpoints.push(ep);
                 }
@@ -216,7 +217,12 @@ pub(crate) fn persist_snapshot_and_history(
             "snapshots": Value::Object(snapshots_map),
         });
         if let Ok(bytes) = serde_json::to_vec_pretty(&envelope) {
-            let _ = atomic_write_bytes(&snap_path, &bytes, true);
+            if let Err(err) = atomic_write_bytes(&snap_path, &bytes, true) {
+                crate::logging::log_error(
+                    "collector_live",
+                    &format!("snapshot write failed: {err}"),
+                );
+            }
         }
 
         let hist_path = nested_history_path(data_dir, &acc.provider, &acc.region);
@@ -233,7 +239,12 @@ pub(crate) fn persist_snapshot_and_history(
                 "windows": Value::Object(windows_map),
             });
             if let Ok(line) = serde_json::to_string(&hist_row) {
-                let _ = append_jsonl_line_repair_tail(&hist_path, &line);
+                if let Err(err) = append_jsonl_line_repair_tail(&hist_path, &line) {
+                    crate::logging::log_error(
+                        "collector_live",
+                        &format!("history append failed: {err}"),
+                    );
+                }
             }
         }
         return;
@@ -558,38 +569,5 @@ pub fn load_plan_history_filtered(
         reset_marks_x,
         threshold_pct: f64::from(cfg.settings.alert.threshold_percent),
         ..HistoryViewData::default()
-    }
-}
-
-fn format_reset_countdown(secs: i64) -> String {
-    if secs <= 0 {
-        return "即将重置".to_string();
-    }
-    let (h, m) = (secs / 3600, (secs % 3600) / 60);
-    if h >= 24 {
-        format!("{}d{}h", h / 24, h % 24)
-    } else if h > 0 {
-        format!("{h}h{m:02}m")
-    } else {
-        format!("{m}m")
-    }
-}
-
-pub(crate) fn provider_brand(provider: &str) -> &'static str {
-    let p = provider.to_ascii_lowercase();
-    if p.contains("claude") || p.contains("anthropic") {
-        "claude"
-    } else if p.contains("kimi") {
-        "kimi"
-    } else if p.contains("mimo") || p.contains("xiaomi") {
-        "xiaomi_mimo"
-    } else if p.contains("bailian") || p.contains("qwen") {
-        "bailian"
-    } else if p.contains("deepseek") {
-        "deepseek"
-    } else if p.contains("volc") || p.contains("ark") {
-        "volcengine"
-    } else {
-        "openai"
     }
 }

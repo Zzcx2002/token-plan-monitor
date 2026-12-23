@@ -158,6 +158,22 @@ pub fn spec_confirm_fetch_models(cli_id: &str, provider: &str, origin: &str) -> 
     }
 }
 
+/// Confirmation dialog for deleting a plan account and clearing its vault credentials.
+pub fn spec_confirm_delete_plan_account(provider: &str, label: &str) -> ConfirmDialogSpec {
+    let display = if label.trim().is_empty() {
+        provider
+    } else {
+        label
+    };
+    ConfirmDialogSpec {
+        title: "删除套餐账号？".to_string(),
+        body: format!(
+            "确定要移除账号「{display}」（{provider}）并清理其在 Windows 凭据管理器中的凭据吗？"
+        ),
+        warning: true,
+    }
+}
+
 /// #7 — Install Claude Code Hook (reuses Claude write confirmation contract).
 pub fn spec_confirm_claude_hook_install(
     settings_path: &str,

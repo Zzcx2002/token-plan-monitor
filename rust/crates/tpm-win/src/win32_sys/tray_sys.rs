@@ -164,6 +164,7 @@ impl Win32TrayHandle {
             // SAFETY: Same valid `NotifyIconDataW` payload retried with `NIM_ADD`.
             ok = unsafe { (sh.shell_notify_icon_w)(NIM_ADD, &data) };
             if ok == 0 {
+                self.added = false;
                 return Err(format!(
                     "Shell_NotifyIconW(NIM_MODIFY + NIM_ADD recovery) failed: {}",
                     std::io::Error::last_os_error()
@@ -378,6 +379,24 @@ pub fn cursor_pos() -> (i32, i32) {
         let _ = (u.get_cursor_pos)(&mut pt);
     }
     (pt.x, pt.y)
+}
+
+pub fn capture_mouse(hwnd: Hwnd) {
+    if let Some(u) = user32_ui() {
+        // SAFETY: Valid `hwnd` owned by UI thread.
+        unsafe {
+            let _ = (u.set_capture)(hwnd);
+        }
+    }
+}
+
+pub fn release_mouse_capture() {
+    if let Some(u) = user32_ui() {
+        // SAFETY: Releases mouse capture owned by UI thread.
+        unsafe {
+            let _ = (u.release_capture)();
+        }
+    }
 }
 
 pub fn monitor_work_area_for_point(x: i32, y: i32) -> (i32, i32, i32, i32) {

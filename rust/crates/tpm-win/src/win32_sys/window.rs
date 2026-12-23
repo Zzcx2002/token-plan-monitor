@@ -224,6 +224,14 @@ impl Win32Window {
         false
     }
 
+    pub fn is_minimized(&self) -> bool {
+        if let Some(u) = user32_ui() {
+            // SAFETY: Valid `hwnd` owned by `self`.
+            return unsafe { (u.is_iconic)(self.hwnd) != 0 };
+        }
+        false
+    }
+
     pub fn set_min_track_size(&self, min_w_px: i32, min_h_px: i32) {
         if !self.state_ptr.is_null() {
             // SAFETY: `self.state_ptr` is uniquely owned by `self` on the UI thread.
@@ -448,6 +456,19 @@ pub fn pump_messages() -> bool {
         while (u.peek_message_w)(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
             if msg.message == WM_QUIT {
                 return true;
+            }
+            // Intercept VK_TAB on child EDIT controls and forward to parent surface.
+            if msg.message == 0x0100 && (msg.wparam & 0xFFFF) == 0x09 {
+                if let Some(ui) = user32_ui() {
+                    let parent = (ui.get_parent)(msg.hwnd);
+                    if !parent.is_null() {
+                        super::events::push_window_event(
+                            parent as usize,
+                            super::events::WindowEvent::KeyDown { vk: 0x09 },
+                        );
+                        continue;
+                    }
+                }
             }
             (u.translate_message)(&msg);
             (u.dispatch_message_w)(&msg);

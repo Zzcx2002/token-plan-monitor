@@ -25,7 +25,8 @@ use crate::main_window::settings::security::{
 use crate::main_window::settings::{AgentProbeEntry, SettingsState};
 use crate::win32_sys::clipboard::set_clipboard_text;
 use crate::win32_sys::confirm_dialog::{
-    confirm_modal, spec_confirm_claude_hook_install, spec_confirm_fetch_models,
+    confirm_modal, spec_confirm_claude_hook_install, spec_confirm_delete_plan_account,
+    spec_confirm_fetch_models,
 };
 use crate::win32_sys::dynload::Hwnd;
 use crate::win32_sys::startup::set_launch_at_startup;
@@ -37,22 +38,22 @@ fn user_home() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
-pub fn save_plan_account_action(st: &mut SettingsState, data_dir: &Path) {
+pub fn save_plan_account_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     save_plan_account_with(st, data_dir, |prov, ak, sk, id| {
         let vault = CredentialVault::new(WinVaultKeyring::production());
         let creds = VaultCredentials::new(ak, sk).map_err(|e| e.to_string())?;
         vault
             .save_plan_credentials(prov, &creds, Some(id))
             .map_err(|e| e.to_string())
-    });
+    })
 }
 
-pub fn save_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, save_cred: F)
+pub fn save_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, save_cred: F) -> bool
 where
     F: FnOnce(&str, &str, &str, &str) -> Result<(), String>,
 {
     if !st.validate_account() {
-        return;
+        return false;
     }
     let mut cfg = read_json_value(&data_dir.join("config.json"))
         .ok()
@@ -62,19 +63,59 @@ where
     if let Ok(th) = st.acc_alert_threshold.trim().parse::<u8>() {
         cfg.settings.alert.threshold_percent = th.min(100);
     }
-    let acc_id = if let Some(existing) = st.plan_accounts.get(st.selected_plan_idx) {
-        existing.account_id.clone()
+    let existing = st.plan_accounts.get(st.selected_plan_idx);
+    let acc_id = if let Some(ex) = existing {
+        ex.account_id.clone()
     } else {
-        format!("default_{}", st.acc_provider)
+        let default_id = format!("default_{}", st.acc_provider);
+        if cfg
+            .settings
+            .accounts
+            .iter()
+            .any(|a| a.account_id == default_id)
+        {
+            let suffix = uuid::Uuid::new_v4().simple().to_string();
+            format!("{}_{}", st.acc_provider, &suffix[..8])
+        } else {
+            default_id
+        }
     };
+    let mut extra = existing.map(|e| e.extra.clone()).unwrap_or_default();
+    let base_url = st.acc_base_url.trim();
+    if base_url.is_empty() {
+        extra.remove("base_url");
+    } else {
+        extra.insert("base_url".to_string(), serde_json::json!(base_url));
+    }
+    if let Ok(interval) = st.acc_poll_interval.trim().parse::<u32>() {
+        extra.insert(
+            "poll_interval_seconds".to_string(),
+            serde_json::json!(interval.max(15)),
+        );
+    }
+    extra.insert(
+        "notify_enabled".to_string(),
+        serde_json::Value::Bool(st.acc_notify_enabled),
+    );
+    let region = existing
+        .map(|e| e.region.clone())
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| {
+            tpm_core::schema::config::default_region_for_provider(&st.acc_provider).to_string()
+        });
+    let plan_scope = existing
+        .map(|e| e.plan_scope.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "all".to_string());
+    let enabled = existing.map(|e| e.enabled).unwrap_or(true);
     let entry = PlanAccountConfig {
         account_id: acc_id.clone(),
         provider: st.acc_provider.clone(),
-        region: "cn-beijing".to_string(),
+        region,
         label: st.acc_remark.trim().to_string(),
-        enabled: true,
-        plan_scope: "all".to_string(),
-        extra: Default::default(),
+        enabled,
+        plan_scope,
+        extra,
     };
     if let Some(pos) = cfg
         .settings
@@ -88,32 +129,49 @@ where
     }
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
         st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
-        return;
+        return false;
+    }
+    if let Some(pos) = cfg
+        .settings
+        .accounts
+        .iter()
+        .position(|a| a.account_id == acc_id)
+    {
+        st.selected_plan_idx = pos;
     }
     st.plan_accounts = cfg.settings.accounts;
 
     // Secrets strictly go to WinVaultKeyring (zero plaintext fallback).
     if !st.acc_key.trim().is_empty() && !matches!(st.acc_provider.as_str(), "antigravity" | "codex")
     {
-        let sk = if matches!(st.acc_provider.as_str(), "volcengine" | "bailian") {
-            st.acc_sk.trim()
+        let (ak, sk) = if matches!(st.acc_provider.as_str(), "volcengine" | "bailian") {
+            (st.acc_key.trim(), st.acc_sk.trim())
         } else {
-            st.acc_key.trim()
-        };
-        let ak = if matches!(st.acc_provider.as_str(), "volcengine" | "bailian") {
-            st.acc_key.trim()
-        } else {
-            ""
+            // Single-key providers (e.g. xiaomi_mimo) store the key in `secret_access_key`
+            // with a non-empty marker in `access_key_id` so Credentials::new succeeds.
+            ("token_plan", st.acc_key.trim())
         };
         if let Err(e) = save_cred(&st.acc_provider, ak, sk, &acc_id) {
             st.status_feedback = Some((format!("保存凭据至 Windows 凭据管理器失败：{e}"), true));
-            return;
+            return false;
         }
     }
     st.status_feedback = Some(("账号配置与凭据已安全保存。".to_string(), false));
+    true
 }
 
-pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path) {
+pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) -> bool {
+    let Some(target) = st.plan_accounts.get(st.selected_plan_idx).cloned() else {
+        st.status_feedback = Some(("未选中可删除的套餐账号。".to_string(), true));
+        return false;
+    };
+    if !confirm_modal(
+        owner,
+        &spec_confirm_delete_plan_account(&target.provider, &target.label),
+    ) {
+        st.status_feedback = Some(("已取消删除".to_string(), false));
+        return false;
+    }
     delete_plan_account_with(st, data_dir, |prov, id| {
         let vault = CredentialVault::new(WinVaultKeyring::production());
         let include_legacy = id == format!("default_{prov}");
@@ -121,6 +179,7 @@ pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path) {
             .delete_plan_credentials(prov, id, include_legacy)
             .map_err(|e| e.to_string())
     });
+    true
 }
 
 pub fn delete_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, delete_cred: F)
@@ -152,9 +211,9 @@ where
     st.status_feedback = Some(("已删除套餐账号并清理凭据。".to_string(), false));
 }
 
-pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) {
+pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_metered() {
-        return;
+        return false;
     }
     let mut prefs = read_json_value(&data_dir.join("metered.json"))
         .ok()
@@ -166,21 +225,65 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) {
         prefs.proxy.port = p;
     }
     prefs.alert_enabled = st.met_alert_enabled;
+    for ui_acc in &st.metered_accounts {
+        if let Some(dst) = prefs
+            .accounts
+            .iter_mut()
+            .find(|a| a.account_id == ui_acc.account_id)
+        {
+            dst.enabled = ui_acc.enabled;
+        }
+    }
     for (i, (id, _)) in LOG_SOURCES.iter().enumerate() {
         let on = st.met_log_sources.get(i).copied().unwrap_or(false);
-        prefs
-            .log_reader
-            .extra
-            .insert((*id).to_string(), serde_json::Value::Bool(on));
+        match *id {
+            "claude_code" => prefs.log_reader.claude_enabled = on,
+            "codex" => prefs.log_reader.codex_enabled = on,
+            "antigravity" => prefs.log_reader.antigravity_enabled = on,
+            "mimo_code" => prefs.log_reader.mimocode_enabled = on,
+            "opencode" => prefs.log_reader.opencode_enabled = on,
+            "hermes" => prefs.log_reader.hermes_enabled = on,
+            "openclaw" => prefs.log_reader.openclaw_enabled = on,
+            _ => {}
+        }
+    }
+    for (key, val) in [
+        ("default_daily_budget", st.met_daily_budget.trim()),
+        ("default_monthly_budget", st.met_monthly_budget.trim()),
+        ("default_spike_10m_threshold", st.met_spike_10m.trim()),
+    ] {
+        if val.is_empty() {
+            prefs.extra.remove(key);
+        } else {
+            prefs
+                .extra
+                .insert(key.to_string(), serde_json::Value::String(val.to_string()));
+        }
     }
     match write_schema_json(&data_dir.join("metered.json"), &prefs, true) {
-        Ok(()) => st.status_feedback = Some(("按量配置已保存。".to_string(), false)),
-        Err(e) => st.status_feedback = Some((format!("保存 metered.json 失败：{e}"), true)),
+        Ok(()) => {
+            st.status_feedback = Some(("按量配置已保存。".to_string(), false));
+            true
+        }
+        Err(e) => {
+            st.status_feedback = Some((format!("保存 metered.json 失败：{e}"), true));
+            false
+        }
     }
 }
 
 /// Atomically persist `appearance.json`, `widget.json`, and `config.json` (preserving unknown keys).
-pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) {
+pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
+    if !st.validate_prefs() {
+        return false;
+    }
+    let retention_days = match st.prefs_retention_days.trim().parse::<u32>() {
+        Ok(d) if (7..=365).contains(&d) => d,
+        _ => {
+            st.status_feedback = Some(("保留天数必须在 7–365 之间。".to_string(), true));
+            return false;
+        }
+    };
     let mut app_obj = read_json_value(&data_dir.join("appearance.json"))
         .ok()
         .flatten()
@@ -188,7 +291,7 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) {
         .unwrap_or_default();
     app_obj.insert(
         "retention_days".to_string(),
-        serde_json::json!(st.prefs_retention_days.trim().parse::<u32>().unwrap_or(90)),
+        serde_json::json!(retention_days),
     );
     if let Err(e) = write_schema_json(
         &data_dir.join("appearance.json"),
@@ -196,7 +299,7 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) {
         true,
     ) {
         st.status_feedback = Some((format!("保存 appearance.json 失败：{e}"), true));
-        return;
+        return false;
     }
     let mut widget_obj = read_json_value(&data_dir.join("widget.json"))
         .ok()
@@ -218,7 +321,7 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) {
         true,
     ) {
         st.status_feedback = Some((format!("保存 widget.json 失败：{e}"), true));
-        return;
+        return false;
     }
     let cfg = read_json_value(&data_dir.join("config.json"))
         .ok()
@@ -227,14 +330,15 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) {
         .unwrap_or_default();
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
         st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
-        return;
+        return false;
     }
     st.status_feedback = Some(("偏好设置已保存。".to_string(), false));
+    true
 }
 
-pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) {
+pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_agents() {
-        return;
+        return false;
     }
     let mut af = read_json_value(&data_dir.join("agents.json"))
         .ok()
@@ -246,6 +350,7 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) {
     af.agents.show_on_card = st.agent_show_on_card;
     af.agents.notify_on_complete = st.agent_notify_complete;
     af.agents.notify_on_subagent_complete = st.agent_notify_subagent;
+    af.agents.notify_on_approval = st.agent_notify_approval;
     af.agents.island_show_idle = st.agent_island_show_idle;
     af.agents.monitor_orca_sessions = st.agent_monitor_orca;
     if let Ok(cd) = st.agent_cooldown_secs.trim().parse::<u32>() {
@@ -253,22 +358,39 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) {
     }
     af.agents.enabled_agents = st.enabled_agents.iter().cloned().collect();
     af.agents.enabled_agents.sort();
-    af.agents.custom_agents = st
+    let prev_custom = std::mem::take(&mut af.agents.custom_agents);
+    let mut next_custom = Vec::new();
+    for (i, pat) in st
         .agent_custom_keywords
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .enumerate()
-        .map(|(i, pat)| CustomAgentSpec {
-            agent_id: format!("custom_{i}"),
-            label: pat.to_string(),
-            pattern: pat.to_string(),
-            extra: Default::default(),
-        })
-        .collect();
+    {
+        if let Some(ex) = prev_custom
+            .iter()
+            .find(|c| c.pattern.eq_ignore_ascii_case(pat))
+        {
+            next_custom.push(ex.clone());
+        } else {
+            next_custom.push(CustomAgentSpec {
+                agent_id: format!("custom_{i}"),
+                label: pat.to_string(),
+                pattern: pat.to_string(),
+                extra: Default::default(),
+            });
+        }
+    }
+    af.agents.custom_agents = next_custom;
     match write_schema_json(&data_dir.join("agents.json"), &af, true) {
-        Ok(()) => st.status_feedback = Some(("Agent 监控设置已保存。".to_string(), false)),
-        Err(e) => st.status_feedback = Some((format!("保存 agents.json 失败：{e}"), true)),
+        Ok(()) => {
+            st.status_feedback = Some(("Agent 监控设置已保存。".to_string(), false));
+            true
+        }
+        Err(e) => {
+            st.status_feedback = Some((format!("保存 agents.json 失败：{e}"), true));
+            false
+        }
     }
 }
 

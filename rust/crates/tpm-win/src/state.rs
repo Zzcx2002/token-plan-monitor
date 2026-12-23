@@ -133,6 +133,9 @@ pub struct ViewState {
     pub card_metered_mode: CardMeteredMode,
     pub card_tab_mode: CardTabMode,
     pub top_most: bool,
+    pub agent_enabled: bool,
+    pub agent_show_island: bool,
+    pub agent_show_on_card: bool,
     pub m3: Option<Arc<crate::state_m3::M3ViewData>>,
 }
 
@@ -421,6 +424,9 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
         card_metered_mode: CardMeteredMode::Stacked,
         card_tab_mode: CardTabMode::Plans,
         top_most: true,
+        agent_enabled: true,
+        agent_show_island: true,
+        agent_show_on_card: true,
         m3: None,
     })
 }

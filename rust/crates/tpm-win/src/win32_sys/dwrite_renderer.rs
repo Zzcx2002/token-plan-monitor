@@ -32,7 +32,14 @@ pub(crate) fn build_ui_fallback(factory2: &ComPtr) -> Option<ComPtr> {
         last: 0x10_FFFF,
     }];
     let cjk_name = to_wide_nul("Microsoft YaHei UI");
-    add_fallback_mapping(&builder, &cjk_range, &[cjk_name.as_ptr()], Some("zh-CN"));
+    let sym_name = to_wide_nul("Segoe UI Symbol");
+    let emoji_name = to_wide_nul("Segoe UI Emoji");
+    add_fallback_mapping(
+        &builder,
+        &cjk_range,
+        &[cjk_name.as_ptr(), sym_name.as_ptr(), emoji_name.as_ptr()],
+        Some("zh-CN"),
+    );
 
     finalize_fallback(&builder)
 }
@@ -46,13 +53,62 @@ pub(crate) fn build_mono_fallback(factory2: &ComPtr) -> Option<ComPtr> {
     let f1 = to_wide_nul("Cascadia Mono");
     let f2 = to_wide_nul("Consolas");
     let f3 = to_wide_nul("Microsoft YaHei UI");
+    let f4 = to_wide_nul("Segoe UI Symbol");
+    let f5 = to_wide_nul("Segoe UI Emoji");
     add_fallback_mapping(
         &builder,
         &all_range,
-        &[f1.as_ptr(), f2.as_ptr(), f3.as_ptr()],
+        &[
+            f1.as_ptr(),
+            f2.as_ptr(),
+            f3.as_ptr(),
+            f4.as_ptr(),
+            f5.as_ptr(),
+        ],
         None,
     );
     finalize_fallback(&builder)
+}
+
+#[repr(C)]
+struct DWriteTrimming {
+    granularity: u32,
+    delimiter: u32,
+    delimiter_count: u32,
+}
+
+const DWRITE_TRIMMING_GRANULARITY_CHARACTER: u32 = 1;
+
+/// Enable native DirectWrite ellipsis trimming (`…`) on `fmt` using slot 20/8.
+pub(crate) fn apply_ellipsis_trimming(factory: &ComPtr, fmt: &ComPtr) {
+    let mut raw_sign: *mut c_void = ptr::null_mut();
+    // SAFETY: Slot 20 matches `IDWriteFactory::CreateEllipsisTrimmingSign`.
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> Hresult =
+            factory.method(20);
+        f(factory.as_ptr(), fmt.as_ptr(), &mut raw_sign)
+    };
+    if hr < 0 || raw_sign.is_null() {
+        return;
+    }
+    // SAFETY: Transfers ownership of the COM trimming sign returned by DirectWrite.
+    let Some(sign) = (unsafe { ComPtr::from_raw(raw_sign) }) else {
+        return;
+    };
+    let trimming = DWriteTrimming {
+        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        delimiter: 0,
+        delimiter_count: 0,
+    };
+    // SAFETY: Slot 8 matches `IDWriteTextFormat::SetTrimming`.
+    unsafe {
+        let f: unsafe extern "system" fn(
+            *mut c_void,
+            *const DWriteTrimming,
+            *mut c_void,
+        ) -> Hresult = fmt.method(8);
+        let _ = f(fmt.as_ptr(), &trimming, sign.as_ptr());
+    }
 }
 
 fn create_fallback_builder(factory2: &ComPtr) -> Option<ComPtr> {
@@ -146,6 +202,10 @@ pub(crate) struct GrayscaleCtx<'a> {
     pub(crate) height: u32,
     pub(crate) pixels_per_dip: f32,
     pub(crate) color: (u8, u8, u8, u8),
+    pub(crate) clip_x_min: i32,
+    pub(crate) clip_x_max: i32,
+    pub(crate) clip_y_min: i32,
+    pub(crate) clip_y_max: i32,
 }
 
 unsafe extern "system" fn tr_qi(
@@ -321,6 +381,12 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             tw as usize,
             th as usize,
             ctx.alpha_scratch,
+            (
+                ctx.clip_x_min,
+                ctx.clip_x_max,
+                ctx.clip_y_min,
+                ctx.clip_y_max,
+            ),
         );
         0
     }
@@ -336,18 +402,23 @@ fn blend_grayscale_premul(
     tw: usize,
     th: usize,
     alpha_rgb: &[u8],
+    clip: (i32, i32, i32, i32),
 ) {
     let (cr, cg, cb, ca) = color;
     let src_a_norm = ca as f32 / 255.0;
     let (w, h) = (width as i32, height as i32);
+    let x_min = clip.0.max(0);
+    let x_max = clip.1.min(w);
+    let y_min = clip.2.max(0);
+    let y_max = clip.3.min(h);
     for ry in 0..th {
         let dy = bounds.top + ry as i32;
-        if dy < 0 || dy >= h {
+        if dy < y_min || dy >= y_max {
             continue;
         }
         for rx in 0..tw {
             let dx = bounds.left + rx as i32;
-            if dx < 0 || dx >= w {
+            if dx < x_min || dx >= x_max {
                 continue;
             }
             let ti = (ry * tw + rx) * 3;

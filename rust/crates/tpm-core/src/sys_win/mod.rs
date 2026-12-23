@@ -87,6 +87,35 @@ pub fn is_unsafe_reparse_point(path: &std::path::Path) -> bool {
     classify_reparse_lookup(Some(attrs_and_tag))
 }
 
+/// Read a stable Windows file fingerprint combining volume serial and file index
+/// via `GetFileInformationByHandle` (returns `None` on failure).
+#[cfg(windows)]
+pub fn file_inode_from_file(file: &std::fs::File) -> Option<u64> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let handle = file.as_raw_handle() as HANDLE;
+    if handle.is_null() {
+        return None;
+    }
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File` and `info` is valid writable storage.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: `GetFileInformationByHandle` returned non-zero so `info` is initialized.
+    let info = unsafe { info.assume_init() };
+    let file_index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    let vol = info.dwVolumeSerialNumber as u64;
+    let mixed = file_index ^ vol.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    Some(if mixed == 0 { 1 } else { mixed })
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -114,5 +143,26 @@ mod tests {
         assert!(is_unsafe_reparse_point(std::path::Path::new(
             r"C:\__tpm_nonexistent_reparse_probe_99999__"
         )));
+    }
+
+    #[test]
+    fn file_inode_returns_stable_nonzero_value_and_differs_across_files() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-inode-test-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p1 = dir.join("a.jsonl");
+        let p2 = dir.join("b.jsonl");
+        let _ = std::fs::write(&p1, b"hello\n");
+        let _ = std::fs::write(&p2, b"hello\n");
+        let f1 = std::fs::File::open(&p1).ok();
+        let f2 = std::fs::File::open(&p2).ok();
+        let i1 = f1.as_ref().and_then(file_inode_from_file);
+        let i2 = f2.as_ref().and_then(file_inode_from_file);
+        assert!(i1.is_some_and(|v| v != 0));
+        assert!(i2.is_some_and(|v| v != 0));
+        assert_ne!(i1, i2);
+        drop(f1);
+        drop(f2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

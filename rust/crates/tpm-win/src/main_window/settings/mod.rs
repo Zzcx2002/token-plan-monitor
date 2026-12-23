@@ -6,19 +6,22 @@
 
 pub mod apply;
 pub mod apply_hookup;
+#[cfg(all(test, windows))]
+mod apply_tests;
 pub mod async_ops;
 pub mod components;
 pub mod dispatch;
+mod hydrate;
 pub mod page_account;
 pub mod page_agents;
 mod page_agents_widgets;
 pub mod page_hookup;
+mod page_hookup_models;
 pub mod page_metered;
 pub mod page_prefs;
 pub mod security;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use tiny_skia::PixmapMut;
@@ -163,7 +166,7 @@ impl Default for SettingsState {
             acc_notify_enabled: true,
             metered_accounts: Vec::new(),
             met_proxy_enabled: false,
-            met_proxy_port: "18789".to_string(),
+            met_proxy_port: tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string(),
             met_log_sources: [true; 7],
             met_daily_budget: "50".to_string(),
             met_monthly_budget: "500".to_string(),
@@ -217,6 +220,13 @@ impl SettingsState {
     pub fn toggle_section(&mut self, key: &str) {
         if !self.expanded_sections.remove(key) {
             self.expanded_sections.insert(key.to_string());
+        }
+        if self
+            .validation_error
+            .as_ref()
+            .is_some_and(|e| ancestor_section_for(e.field_id) == Some(key))
+        {
+            self.validation_error = None;
         }
     }
 
@@ -370,6 +380,41 @@ impl SettingsState {
             self.raise_validation_error(EDIT_MET_PORT, "代理端口必须在 1024–65535 之间");
             return false;
         }
+        let checks = [
+            (EDIT_MET_BUDGET_DAY, self.met_daily_budget.clone(), "日预算"),
+            (
+                EDIT_MET_BUDGET_MON,
+                self.met_monthly_budget.clone(),
+                "月预算",
+            ),
+            (
+                EDIT_MET_SPIKE,
+                self.met_spike_10m.clone(),
+                "10 分钟飙升阈值",
+            ),
+        ];
+        for (field_id, raw, label) in checks {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                match trimmed.parse::<rust_decimal::Decimal>() {
+                    Ok(v) if v >= rust_decimal::Decimal::ZERO => {}
+                    _ => {
+                        self.raise_validation_error(field_id, format!("{label}必须为非负数字"));
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Validate preferences retention days (`7..=365`).
+    pub fn validate_prefs(&mut self) -> bool {
+        let days = self.prefs_retention_days.trim().parse::<u32>().unwrap_or(0);
+        if !(7..=365).contains(&days) {
+            self.raise_validation_error(EDIT_PREFS_RETENTION, "保留天数必须在 7–365 之间");
+            return false;
+        }
         true
     }
 
@@ -408,37 +453,6 @@ impl SettingsState {
             self.agent_probe_cache = results;
             self.probe_in_flight = false;
             self.probe_last_at = Some(Instant::now());
-        }
-    }
-
-    /// Load settings snapshot from `data_dir` tolerantly (never reads secrets from plaintext JSON).
-    pub fn hydrate_from_data_dir(&mut self, data_dir: &Path) {
-        self.launch_at_startup = crate::win32_sys::startup::is_launch_at_startup_enabled();
-        if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("config.json")) {
-            let cfg = tpm_core::schema::config::ConfigFile::from_json_tolerant(&v);
-            self.plan_accounts = cfg.settings.accounts;
-            self.acc_alert_threshold = cfg.settings.alert.threshold_percent.to_string();
-        }
-        if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("metered.json")) {
-            let m = tpm_core::schema::metered::MeteredPreferences::from_json_tolerant(&v);
-            self.metered_accounts = m.accounts;
-            self.met_proxy_enabled = m.proxy.enabled;
-            self.met_proxy_port = m.proxy.port.to_string();
-            self.met_alert_enabled = m.alert_enabled;
-        }
-        if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("agents.json")) {
-            let (a, _) = tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v);
-            self.agent_enabled = a.agents.enabled;
-            self.agent_show_island = a.agents.show_floating_island;
-            self.agent_show_on_card = a.agents.show_on_card;
-            self.agent_notify_complete = a.agents.notify_on_complete;
-            self.agent_notify_subagent = a.agents.notify_on_subagent_complete;
-            self.agent_island_show_idle = a.agents.island_show_idle;
-            self.agent_cooldown_secs = a.agents.notify_cooldown_seconds.to_string();
-            self.agent_monitor_orca = a.agents.monitor_orca_sessions;
-            if !a.agents.enabled_agents.is_empty() {
-                self.enabled_agents = a.agents.enabled_agents.into_iter().collect();
-            }
         }
     }
 }

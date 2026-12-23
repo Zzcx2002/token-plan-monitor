@@ -1,0 +1,265 @@
+#![forbid(unsafe_code)]
+
+//! Lightweight redacted rolling file logger (`logs/app.log`, 2 MiB x 2 backups)
+//! and panic hook (`logs/fatal.log`) aligned with Python log path resolution:
+//! portable `<exe_dir>/logs` if writable, otherwise `<data_dir>/logs`.
+//!
+//! Security invariant: NEVER logs API keys, tokens, CSRF values, cookies, or message bodies.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use chrono::Utc;
+use tpm_core::paths::dir_is_writable;
+
+pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_LOG_BACKUPS: usize = 2;
+const MAX_LINE_CHARS: usize = 512;
+
+static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+static LOG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Resolve log directory aligned with Python: portable `<exe_dir>/logs` if writable,
+/// otherwise `<data_dir>/logs`.
+pub fn resolve_log_dir(exe_dir: Option<&Path>, data_dir: &Path) -> PathBuf {
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join("logs");
+        if dir_is_writable(&candidate) {
+            return candidate;
+        }
+    }
+    data_dir.join("logs")
+}
+
+/// Initialize the global log directory (idempotent) for resident mode.
+pub fn init_for_data_dir(data_dir: &Path) {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let resolved = resolve_log_dir(exe_dir.as_deref(), data_dir);
+    let _ = LOG_DIR.set(resolved);
+}
+
+/// Install a panic hook writing redacted panic summary (location + truncated message)
+/// to `<log_dir>/fatal.log` without dumping environment or raw arbitrary buffers.
+pub fn install_panic_hook(data_dir: &Path) {
+    init_for_data_dir(data_dir);
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let raw_msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            *s
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.as_str()
+        } else {
+            "non-string panic payload"
+        };
+        let redacted = redact_log_message(raw_msg);
+        if let Some(dir) = LOG_DIR.get() {
+            write_rotated_line(
+                dir,
+                "fatal.log",
+                &format!(
+                    "{} [FATAL] panic at {loc}: {redacted}\n",
+                    Utc::now().to_rfc3339()
+                ),
+                MAX_LOG_BYTES,
+                MAX_LOG_BACKUPS,
+            );
+        }
+        prev(info);
+    }));
+}
+
+pub fn log_warn(component: &str, msg: &str) {
+    write_entry("WARN", component, msg);
+}
+
+pub fn log_error(component: &str, msg: &str) {
+    write_entry("ERROR", component, msg);
+}
+
+fn write_entry(level: &str, component: &str, msg: &str) {
+    let Some(dir) = LOG_DIR.get() else {
+        return;
+    };
+    let clean = redact_log_message(msg);
+    let line = format!(
+        "{} [{level}] [{component}] {clean}\n",
+        Utc::now().to_rfc3339()
+    );
+    write_rotated_line(dir, "app.log", &line, MAX_LOG_BYTES, MAX_LOG_BACKUPS);
+}
+
+/// Write one log line to `<dir>/<filename>`, rotating up to `max_backups` when size exceeds `max_bytes`.
+pub fn write_rotated_line(
+    dir: &Path,
+    filename: &str,
+    line: &str,
+    max_bytes: u64,
+    max_backups: usize,
+) {
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = fs::create_dir_all(dir);
+    let path = dir.join(filename);
+    let cur_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if cur_len > 0 && cur_len.saturating_add(line.len() as u64) > max_bytes {
+        rotate_files(dir, filename, max_backups);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(line.as_bytes());
+        let _ = f.flush();
+    }
+}
+
+fn rotate_files(dir: &Path, filename: &str, max_backups: usize) {
+    if max_backups == 0 {
+        let _ = fs::remove_file(dir.join(filename));
+        return;
+    }
+    let oldest = dir.join(format!("{filename}.{max_backups}"));
+    let _ = fs::remove_file(&oldest);
+    for i in (1..max_backups).rev() {
+        let src = dir.join(format!("{filename}.{i}"));
+        let dst = dir.join(format!("{filename}.{}", i + 1));
+        if src.exists() {
+            let _ = fs::rename(&src, &dst);
+        }
+    }
+    let active = dir.join(filename);
+    if active.exists() {
+        let _ = fs::rename(&active, dir.join(format!("{filename}.1")));
+    }
+}
+
+/// Redact common credential/token/key patterns and flatten/truncate log messages.
+pub fn redact_log_message(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    for prefix in ["sk-", "ttp-", "tp-", "Bearer ", "bearer "] {
+        s = mask_after_prefix(&s, prefix);
+    }
+    for key in [
+        "api_key=",
+        "apikey=",
+        "secret=",
+        "access_key=",
+        "access_key_id=",
+        "secret_access_key=",
+        "token=",
+        "csrf_token=",
+        "password=",
+        "authorization:",
+    ] {
+        s = mask_key_value(&s, key);
+    }
+    let mut out = String::new();
+    for (idx, ch) in s.chars().enumerate() {
+        if idx >= MAX_LINE_CHARS {
+            out.push_str("...(truncated)");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn mask_after_prefix(input: &str, prefix: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(prefix) {
+        out.push_str(&rest[..pos + prefix.len()]);
+        out.push_str("[REDACTED]");
+        let after = &rest[pos + prefix.len()..];
+        let skip = after
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')' | '}' | '&')
+            })
+            .unwrap_or(after.len());
+        rest = &after[skip..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn mask_key_value(input: &str, key_lower: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find(key_lower) {
+        let start = cursor + rel;
+        let val_start = start + key_lower.len();
+        out.push_str(&input[cursor..val_start]);
+        let after = &input[val_start..];
+        let trimmed_ws = after
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(after.len());
+        out.push_str(&after[..trimmed_ws]);
+        out.push_str("[REDACTED]");
+        let val_tail = &after[trimmed_ws..];
+        let val_len = val_tail
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '&' | '"' | '\'' | ')' | '}')
+            })
+            .unwrap_or(val_tail.len());
+        cursor = val_start + trimmed_ws + val_len;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_masks_tokens_keys_and_bearer_secrets() {
+        let raw =
+            "auth failed Bearer eyJabc.def.ghi sk-1234567890 tp-secretkey api_key=abc123\nnext";
+        let clean = redact_log_message(raw);
+        assert!(!clean.contains("eyJabc"));
+        assert!(!clean.contains("1234567890"));
+        assert!(!clean.contains("secretkey"));
+        assert!(!clean.contains("abc123"));
+        assert!(!clean.contains('\n'));
+        assert!(clean.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn rotation_keeps_bounded_backups() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-log-rot-{}", uuid::Uuid::new_v4().simple()));
+        let line = "2026-12-23T00:00:00Z [ERROR] [test] payload-bytes-1234567890\n";
+        for _ in 0..8 {
+            write_rotated_line(&dir, "app.log", line, 60, 2);
+        }
+        assert!(dir.join("app.log").is_file());
+        assert!(dir.join("app.log.1").is_file());
+        assert!(dir.join("app.log.2").is_file());
+        assert!(!dir.join("app.log.3").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_log_dir_prefers_writable_exe_dir_else_data_dir() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-log-dir-{}", uuid::Uuid::new_v4().simple()));
+        let exe_dir = dir.join("exe");
+        let data_dir = dir.join("data");
+        let _ = fs::create_dir_all(&exe_dir);
+        let _ = fs::create_dir_all(&data_dir);
+        assert_eq!(
+            resolve_log_dir(Some(&exe_dir), &data_dir),
+            exe_dir.join("logs")
+        );
+        assert_eq!(resolve_log_dir(None, &data_dir), data_dir.join("logs"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

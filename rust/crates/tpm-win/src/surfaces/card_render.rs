@@ -310,7 +310,9 @@ pub(super) fn draw_card_body(
 
     let fy_dp = h_dp as f32 - 22.0;
     let bg_color = hex_rgba(pal.surface, 255);
-    if let Some(first_agent) = state.agents.first() {
+    if !state.agent_enabled || !state.agent_show_on_card {
+        // Agent footer disabled by user preference.
+    } else if let Some(first_agent) = state.agents.first() {
         let (kind, col) = match first_agent.phase {
             AgentPhase::Waiting => (
                 PhaseIconKind::Waiting,

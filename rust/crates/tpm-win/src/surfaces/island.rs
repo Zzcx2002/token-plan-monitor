@@ -208,6 +208,22 @@ impl IslandSurface {
         );
         self.snapped = eval.engaged;
         self.pos = (eval.display_x, eval.display_y);
+        self.apply_pos();
+    }
+
+    pub const fn window(&self) -> &Win32Window {
+        &self.win
+    }
+
+    pub fn pos(&self) -> (i32, i32) {
+        self.pos
+    }
+
+    pub fn apply_pos(&self) {
+        let (l, t, r, b) = self.win.get_rect();
+        let w = (r - l).max(1);
+        let h = (b - t).max(1);
+        self.win.set_position(self.pos.0, self.pos.1, w, h);
     }
 
     fn target_size_dp(&self, agent_count: usize, work_h_dp: f64) -> (f64, f64) {

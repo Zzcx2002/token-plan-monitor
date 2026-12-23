@@ -304,7 +304,11 @@ impl LocalLogReaderState {
                         new_events_fingerprint = compute_events_dir_fingerprint(&events_dir).ok();
                     }
                 }
-                Err(_) => {
+                Err(err) => {
+                    crate::logging::log_error(
+                        "collector_readers",
+                        &format!("upsert_events_dual_write failed: {err}"),
+                    );
                     self.jsonl = snap_jsonl;
                     self.sqlite = snap_sqlite;
                     self.hermes = snap_hermes;

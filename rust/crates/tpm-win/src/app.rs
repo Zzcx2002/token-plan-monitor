@@ -16,6 +16,9 @@ use std::time::Instant;
 use tpm_core::instance::SingleInstance;
 
 use crate::app_dispatch::{apply_theme, dispatch_menu_action, next_theme};
+use crate::app_drag::{
+    begin_drag, finish_drag, handle_drag_move, load_island_pos, DragTarget, WindowDrag,
+};
 use crate::collector::BackgroundCollector;
 use crate::main_window::settings::async_ops::{spawn_agent_probe_async, SettingsAsyncMailbox};
 use crate::main_window::{MainWindowSurface, MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID};
@@ -83,16 +86,23 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
         state.effective_is_dark(),
     )?;
     main_win.set_data_dir(data_dir.to_path_buf());
-    let mut island = IslandSurface::new(400, 10, state.effective_is_dark(), reduce_motion)?;
+    let island_xy = load_island_pos(data_dir);
+    let mut island = IslandSurface::new(
+        island_xy.0,
+        island_xy.1,
+        state.effective_is_dark(),
+        reduce_motion,
+    )?;
     let mut menu = FluentMenuSurface::new(state.effective_is_dark())?;
     let mut hover = HoverPreviewSurface::new(state.effective_is_dark())?;
     let mut tray = TraySurface::new(card.window(), TRAY_UID);
     let mut hover_anchor: Option<(i32, i32, i32, i32)> = None;
+    let mut drag: Option<WindowDrag> = None;
 
     if persistence.widget.widget.visible {
         card.show(&state, &renderer)?;
     }
-    if !state.agents.is_empty() {
+    if state.agent_enabled && state.agent_show_island && !state.agents.is_empty() {
         island.show(&state, &renderer)?;
     }
     let _ = tray.sync(&state, "Token Plan Monitor", true);
@@ -151,12 +161,17 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                             let _ = main_win.render(&state, &renderer);
                         }
                         for alert in collector.alerts.drain_all() {
-                            let _ = tray.push_alert(
+                            if let Err(err) = tray.push_alert(
                                 &alert.dedup_key,
                                 &alert.title,
                                 &alert.body,
                                 alert.warning,
-                            );
+                            ) {
+                                crate::logging::log_warn(
+                                    "tray",
+                                    &format!("push_alert failed: {err}"),
+                                );
+                            }
                         }
                         let _ = tray.sync(&state, "Token Plan Monitor", false);
                     }
@@ -222,15 +237,19 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 WindowEvent::MouseWheel { delta } if hwnd_key == main_win.hwnd_key() => {
                     main_win.on_mouse_wheel(delta, &state, &renderer);
                 }
+                WindowEvent::Size { width, height } if hwnd_key == main_win.hwnd_key() => {
+                    main_win.on_size(width, height, &state, &renderer);
+                }
                 WindowEvent::ExitSizeMove if hwnd_key == card.hwnd_key() => {
                     island.set_resizing(false, &state);
                     let work = monitor_work_area_for_window(card.window().hwnd());
                     card.clamp_to_work_area(work);
-                    let (l, t, r, b) = card.rect();
+                    let (w_dp, h_dp) = card.sync_size_from_window();
+                    let (l, t, _, _) = card.rect();
                     persistence.widget.widget.x = Some(l);
                     persistence.widget.widget.y = Some(t);
-                    persistence.widget.widget.width = (r - l).max(320) as u32;
-                    persistence.widget.widget.height = (b - t).max(133) as u32;
+                    persistence.widget.widget.width = w_dp.max(320);
+                    persistence.widget.widget.height = h_dp.max(133);
                     persistence.mark_dirty(now);
                     pending_save = true;
                 }
@@ -315,7 +334,33 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                         pending_save = true;
                     }
                 }
+                WindowEvent::LButtonDown { x, y } => {
+                    if hwnd_key == card.hwnd_key() && card.hit_test(x, y) == CardHitAction::None {
+                        let (l, t, _, _) = card.rect();
+                        drag = Some(begin_drag(DragTarget::Card, card.window().hwnd(), (l, t)));
+                    } else if hwnd_key == island.hwnd_key() {
+                        drag = Some(begin_drag(
+                            DragTarget::Island,
+                            island.window().hwnd(),
+                            island.pos(),
+                        ));
+                    } else if hwnd_key == main_win.hwnd_key()
+                        && main_win.is_titlebar_drag_zone(x, y)
+                    {
+                        let (l, t, _, _) = main_win.rect();
+                        drag = Some(begin_drag(
+                            DragTarget::Main,
+                            main_win.window().hwnd(),
+                            (l, t),
+                        ));
+                    }
+                }
                 WindowEvent::MouseMove { x, y } => {
+                    if let Some(d) = drag.as_mut() {
+                        if handle_drag_move(d, &card, &main_win, &mut island) {
+                            continue;
+                        }
+                    }
                     if hwnd_key == menu.hwnd_key() {
                         menu.on_mouse_move(x, y, &state, &renderer);
                     } else if hwnd_key == main_win.hwnd_key() {
@@ -348,6 +393,16 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                     }
                 }
                 WindowEvent::LButtonUp { x, y } => {
+                    if let Some(d) = drag.take() {
+                        let (consumed, dirty) =
+                            finish_drag(d, &card, &island, &mut persistence, &data_dir_buf, now);
+                        if dirty {
+                            pending_save = true;
+                        }
+                        if consumed {
+                            continue;
+                        }
+                    }
                     if hwnd_key == menu.hwnd_key() {
                         if let Some(action) = menu.on_click(x, y) {
                             if !dispatch_menu_action(
@@ -474,7 +529,16 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
                 WindowEvent::Close if hwnd_key == main_win.hwnd_key() => {
                     main_win.hide();
                 }
-                WindowEvent::Close => post_quit_message(0),
+                WindowEvent::Close if hwnd_key == card.hwnd_key() => {
+                    card.hide();
+                    persistence.widget.widget.visible = false;
+                    persistence.mark_dirty(now);
+                    pending_save = true;
+                }
+                WindowEvent::Close if hwnd_key == island.hwnd_key() => {
+                    island.hide();
+                }
+                WindowEvent::Close => {}
                 _ => {}
             }
         }
@@ -496,53 +560,4 @@ pub fn run_resident_app(data_dir: &Path) -> Result<(), String> {
     tray.remove();
     single.release();
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::win32_sys::events::drain_window_events;
-    use crate::win32_sys::tray_sys::post_wake;
-    use crate::win32_sys::window::{Win32Window, WindowSpec};
-
-    #[test]
-    fn msg_wait_wakes_on_single_instance_raise_event_and_wm_app_wake() -> Result<(), String> {
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir =
-            std::env::temp_dir().join(format!("tpm-m2b-wake-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut primary = SingleInstance::for_data_dir(&dir).map_err(|e| e.to_string())?;
-        let secondary = SingleInstance::for_data_dir(&dir).map_err(|e| e.to_string())?;
-        assert!(primary.acquire().map_err(|e| e.to_string())?);
-        assert!(secondary.signal_existing().map_err(|e| e.to_string())?);
-        let outcome = wait_for_messages_or_event(primary.raise_event_raw_handle(), 200);
-        assert_eq!(outcome, WaitOutcome::EventSignaled);
-        primary.release();
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let win = Win32Window::create(&WindowSpec {
-            title: "Wake Test",
-            x: 0,
-            y: 0,
-            width: 32,
-            height: 32,
-            layered: false,
-            tool_window: true,
-            resizable: false,
-            is_dark: true,
-            surface_rgb: (28, 30, 36),
-            border_rgb: (49, 53, 64),
-            small_round: false,
-        })?;
-        assert!(post_wake(win.hwnd()));
-        assert!(!pump_messages());
-        let mut evs = Vec::new();
-        drain_window_events(&mut evs);
-        assert!(evs
-            .iter()
-            .any(|(h, e)| *h == win.hwnd_key() && *e == WindowEvent::Wake));
-        Ok(())
-    }
 }

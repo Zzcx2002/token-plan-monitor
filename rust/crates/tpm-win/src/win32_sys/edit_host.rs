@@ -153,7 +153,7 @@ struct ManagedEdit {
 const MAX_PENDING_ECHOES: usize = 8;
 
 /// Pure per-field echo matcher handling both sync and async queued `EN_CHANGE` notifications.
-fn consume_programmatic_echo(queue: &mut VecDeque<String>, observed: &str) -> bool {
+pub(super) fn consume_programmatic_echo(queue: &mut VecDeque<String>, observed: &str) -> bool {
     if let Some(pos) = queue.iter().position(|expected| expected == observed) {
         queue.drain(..=pos);
         return true;
@@ -427,6 +427,35 @@ impl EditHost {
         self.focus_field(self.tab_order[next_idx])
     }
 
+    /// Force immediate repaint of all existing child `EDIT` controls (e.g. after theme change).
+    pub fn invalidate_all(&self) {
+        let Some(eu) = edit_user32() else {
+            return;
+        };
+        for ctrl in self.controls.values() {
+            if !ctrl.hwnd.is_null() {
+                // SAFETY: Valid child `EDIT` HWND owned by `self`.
+                unsafe {
+                    let _ = (eu.invalidate_rect)(ctrl.hwnd, ptr::null(), 1);
+                }
+            }
+        }
+    }
+
+    /// Return the currently focused `EDIT` field ID, if any.
+    pub fn focused_field_id(&self) -> Option<u16> {
+        let eu = edit_user32()?;
+        // SAFETY: `GetFocus` takes no parameters on the UI thread.
+        let cur = unsafe { (eu.get_focus)() };
+        if cur.is_null() {
+            return None;
+        }
+        self.controls
+            .iter()
+            .find(|(_, c)| c.hwnd == cur)
+            .map(|(&id, _)| id)
+    }
+
     /// Destroy ALL child `EDIT` HWNDs and RAII `HFONT` (called whenever Main Window hides).
     pub fn destroy_all(&mut self) {
         if let Some(u) = user32() {
@@ -561,28 +590,4 @@ impl Drop for EditHost {
     }
 }
 
-/// Check if either Shift key is currently held down (for `Shift+Tab` reverse focus loop).
-pub fn is_shift_down() -> bool {
-    if let Some(u) = super::dynload_ui::user32_ui() {
-        // SAFETY: `GetAsyncKeyState(VK_SHIFT)` is read-only and safe on any thread.
-        return unsafe { ((u.get_async_key_state)(0x10) as u16) & 0x8000 != 0 };
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn programmatic_en_change_echo_queue_suppresses_sync_and_async_without_dropping_user_input() {
-        let mut q = VecDeque::new();
-        q.push_back("alpha".to_string());
-        q.push_back("beta".to_string());
-        // Delayed async echo for the second programmatic write clears both queued echoes.
-        assert!(consume_programmatic_echo(&mut q, "beta"));
-        assert!(q.is_empty());
-        // Real user IME edit arrives right afterward and must NOT be dropped.
-        assert!(!consume_programmatic_echo(&mut q, "你好"));
-    }
-}
+pub use super::edit_host_util::is_shift_down;

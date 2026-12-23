@@ -249,38 +249,52 @@ pub fn render_account_page(
         palette,
     );
 
-    let key_label = if needs_ak_sk {
-        "Access Key ID（仅存 Windows 凭据管理器，绝不落盘明文）"
-    } else if st.acc_provider == "xiaomi_mimo" {
-        "MiMo Token Plan API Key（tp- / ttp- 前缀，仅存凭据库）"
+    let is_local_rpc = matches!(st.acc_provider.as_str(), "antigravity" | "codex");
+    if is_local_rpc {
+        push_text(
+            texts,
+            "本地 RPC 自动发现（无需填写 API Key / 密码）",
+            inner_x,
+            fy + 4.0,
+            inner_w,
+            18.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+        fy += 28.0;
     } else {
-        "本地 RPC 自动发现（无需凭据）"
-    };
-    fy += draw_edit_field(
-        pm,
-        texts,
-        hits,
-        edits,
-        EDIT_ACC_KEY,
-        key_label,
-        &st.acc_key,
-        if st.acc_provider == "xiaomi_mimo" {
-            "tp-..."
+        let key_label = if needs_ak_sk {
+            "Access Key ID（仅存 Windows 凭据管理器，绝不落盘明文）"
         } else {
-            "AK..."
-        },
-        inner_x,
-        fy,
-        inner_w,
-        true,
-        st.is_revealed(EDIT_ACC_KEY),
-        st.field_error(EDIT_ACC_KEY),
-        st.shake_for(EDIT_ACC_KEY),
-        viewport_top,
-        viewport_bot,
-        scale,
-        palette,
-    );
+            "MiMo Token Plan API Key（tp- / ttp- 前缀，仅存凭据库）"
+        };
+        fy += draw_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_ACC_KEY,
+            key_label,
+            &st.acc_key,
+            if st.acc_provider == "xiaomi_mimo" {
+                "tp-..."
+            } else {
+                "AK..."
+            },
+            inner_x,
+            fy,
+            inner_w,
+            true,
+            st.is_revealed(EDIT_ACC_KEY),
+            st.field_error(EDIT_ACC_KEY),
+            st.shake_for(EDIT_ACC_KEY),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
+    }
     if needs_ak_sk {
         fy += draw_edit_field(
             pm,

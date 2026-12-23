@@ -216,6 +216,34 @@ if ($stagedInfo.Length -gt $maxBytes) {
     throw "Staged executable exceeds 6.0 MB limit: $($stagedInfo.Length) bytes"
 }
 
+function Invoke-GuiCli {
+    param(
+        [string]$ExePath,
+        [string[]]$ArgList,
+        [string]$StdinText = $null
+    )
+    $psi = [Diagnostics.ProcessStartInfo]::new($ExePath)
+    $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = ($null -ne $StdinText)
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    if ($null -ne $StdinText) {
+        $proc.StandardInput.Write($StdinText)
+        $proc.StandardInput.Close()
+    }
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    return [pscustomobject]@{
+        ExitCode = $proc.ExitCode
+        StdOut   = $stdout
+        StdErr   = $stderr
+    }
+}
+
 $prevDataEnv = $env:TOKEN_PLAN_MONITOR_DATA_DIR
 $preflightDir = Join-Path $env:TEMP ("tpm-cutover-preflight-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $preflightDir -Force | Out-Null
@@ -225,13 +253,13 @@ try {
     if ($SkipVault) {
         $scArgs += "--skip-vault"
     }
-    $scOut = (& $StagedExe @scArgs 2>&1) -join "`n"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Pre-flight --self-check failed (exit $LASTEXITCODE): $scOut"
+    $scRes = Invoke-GuiCli -ExePath $StagedExe -ArgList $scArgs
+    if ($scRes.ExitCode -ne 0) {
+        throw "Pre-flight --self-check failed (exit $($scRes.ExitCode)): $($scRes.StdOut) $($scRes.StdErr)"
     }
-    $hookOut = ("{}" | & $StagedExe agent-hook --agent antigravity 2>&1) -join "`n"
-    if ($LASTEXITCODE -ne 0 -or $hookOut.Trim() -ne "{}") {
-        throw "Pre-flight agent-hook failed (exit $LASTEXITCODE): '$hookOut'"
+    $hookRes = Invoke-GuiCli -ExePath $StagedExe -ArgList @("agent-hook", "--agent", "antigravity") -StdinText "{}"
+    if ($hookRes.ExitCode -ne 0 -or $hookRes.StdOut.Trim() -ne "{}") {
+        throw "Pre-flight agent-hook failed (exit $($hookRes.ExitCode)): '$($hookRes.StdOut)'"
     }
 }
 finally {
@@ -313,10 +341,11 @@ try {
     Copy-DirectoryExcludingBackups -Source $DataDir -Dest $backupDir
 
     $env:TOKEN_PLAN_MONITOR_DATA_DIR = $DataDir
-    $migOut = (& $StagedExe --migrate-only 2>&1) -join "`n"
-    $migExit = $LASTEXITCODE
+    $migRes = Invoke-GuiCli -ExePath $StagedExe -ArgList @("--migrate-only")
+    $migExit = $migRes.ExitCode
+    $migOut = $migRes.StdOut
     if ($migExit -ne 0) {
-        throw "--migrate-only failed (exit $migExit): $migOut"
+        throw "--migrate-only failed (exit $migExit): $migOut $($migRes.StdErr)"
     }
     $migJson = $migOut.Trim() | ConvertFrom-Json
     if (-not $migJson.ok -or -not $migJson.jsonl_intact) {

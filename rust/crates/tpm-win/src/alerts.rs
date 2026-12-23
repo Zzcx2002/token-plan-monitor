@@ -42,6 +42,32 @@ pub struct MeteredBudgetInput {
     pub spike_10m_threshold: Option<Decimal>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlertPolicy {
+    pub quota_enabled: bool,
+    pub notify_on_reset: bool,
+    pub agent_enabled: bool,
+    pub notify_on_complete: bool,
+    pub notify_on_approval: bool,
+    pub notify_subagent_complete: bool,
+    pub agent_cooldown_secs: u64,
+}
+
+impl AlertPolicy {
+    #[cfg(test)]
+    pub fn all_enabled(agent_cooldown_secs: u64) -> Self {
+        Self {
+            quota_enabled: true,
+            notify_on_reset: true,
+            agent_enabled: true,
+            notify_on_complete: true,
+            notify_on_approval: true,
+            notify_subagent_complete: true,
+            agent_cooldown_secs,
+        }
+    }
+}
+
 /// Stateful 8-category alert evaluator owning armed flags, daily/monthly markers, and cooldowns.
 pub struct AlertEvaluator {
     quota_armed: BTreeMap<(String, String), bool>,
@@ -78,12 +104,11 @@ impl AlertEvaluator {
     pub fn evaluate_view_state(
         &mut self,
         state: &ViewState,
-        agent_cooldown_secs: u64,
-        notify_subagent_complete: bool,
+        policy: AlertPolicy,
         now: DateTime<Utc>,
     ) -> Vec<AlertNotification> {
         let mut out = Vec::new();
-        let cooldown = Duration::seconds(agent_cooldown_secs.clamp(5, 600) as i64);
+        let cooldown = Duration::seconds(policy.agent_cooldown_secs.clamp(5, 600) as i64);
 
         for acc in &state.accounts {
             for w in &acc.windows {
@@ -94,15 +119,17 @@ impl AlertEvaluator {
                 // Category 1: low_quota edge trigger.
                 if *armed && remaining < w.threshold_percent {
                     *armed = false;
-                    out.push(AlertNotification {
-                        dedup_key: format!("low_quota:{}:{}", acc.id, w.label),
-                        title: format!("{} 配额偏低", acc.name),
-                        body: format!(
-                            "{} 窗口剩余 {:.0}%（阈值 {:.0}%）",
-                            w.label, remaining, w.threshold_percent
-                        ),
-                        warning: true,
-                    });
+                    if policy.quota_enabled {
+                        out.push(AlertNotification {
+                            dedup_key: format!("low_quota:{}:{}", acc.id, w.label),
+                            title: format!("{} 配额偏低", acc.name),
+                            body: format!(
+                                "{} 窗口剩余 {:.0}%（阈值 {:.0}%）",
+                                w.label, remaining, w.threshold_percent
+                            ),
+                            warning: true,
+                        });
+                    }
                 } else if !*armed && remaining >= w.threshold_percent {
                     *armed = true;
                 }
@@ -115,12 +142,14 @@ impl AlertEvaluator {
                         && *prev_reset != w.reset_label;
                     if (reset_changed && drop >= 5.0) || (prev_reset.is_empty() && drop >= 20.0) {
                         *self.quota_armed.entry(key.clone()).or_insert(true) = true;
-                        out.push(AlertNotification {
-                            dedup_key: format!("reset:{}:{}", acc.id, w.label),
-                            title: format!("{} 配额已重置", acc.name),
-                            body: format!("{} 窗口已恢复至 {:.0}%", w.label, remaining),
-                            warning: false,
-                        });
+                        if policy.quota_enabled && policy.notify_on_reset {
+                            out.push(AlertNotification {
+                                dedup_key: format!("reset:{}:{}", acc.id, w.label),
+                                title: format!("{} 配额已重置", acc.name),
+                                body: format!("{} 窗口已恢复至 {:.0}%", w.label, remaining),
+                                warning: false,
+                            });
+                        }
                     }
                 }
                 self.prev_window_used
@@ -134,9 +163,17 @@ impl AlertEvaluator {
             if prev == Some(row.phase) {
                 continue;
             }
+            if !policy.agent_enabled {
+                continue;
+            }
             let cat = match row.phase {
-                AgentPhase::WaitingApproval => Some(("agent_waiting_approval", "等待审批", true)),
-                AgentPhase::Completed if !row.is_subagent || notify_subagent_complete => {
+                AgentPhase::WaitingApproval if policy.notify_on_approval => {
+                    Some(("agent_waiting_approval", "等待审批", true))
+                }
+                AgentPhase::Completed
+                    if policy.notify_on_complete
+                        && (!row.is_subagent || policy.notify_subagent_complete) =>
+                {
                     Some(("agent_completed", "任务已完成", false))
                 }
                 _ => None,
@@ -309,19 +346,69 @@ mod tests {
                 reset_label: "1h".to_string(),
             }],
         }];
-        let first = ev.evaluate_view_state(&s, 30, true, now);
+        let first = ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), now);
         assert_eq!(first.len(), 1);
         assert!(first[0].dedup_key.starts_with("low_quota:"));
 
         // Same reading stays disarmed.
-        assert!(ev.evaluate_view_state(&s, 30, true, now).is_empty());
+        assert!(ev
+            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), now)
+            .is_empty());
 
         // Reset triggers reset alert and re-arms.
         s.accounts[0].windows[0].used_percent = 5.0;
         s.accounts[0].windows[0].reset_label = "5h".to_string();
-        let reset_ev = ev.evaluate_view_state(&s, 30, true, now);
+        let reset_ev = ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), now);
         assert_eq!(reset_ev.len(), 1);
         assert!(reset_ev[0].dedup_key.starts_with("reset:"));
+    }
+
+    #[test]
+    fn alert_policy_suppresses_disabled_categories() {
+        let mut ev = AlertEvaluator::new();
+        let now = Utc::now();
+        let mut s = (*fixture_view_state(true, true)).clone();
+        s.accounts = vec![PlanAccountView {
+            id: "a1".to_string(),
+            name: "Volc".to_string(),
+            brand_id: "volcengine".to_string(),
+            tone: "warning".to_string(),
+            windows: vec![WindowQuotaView {
+                label: "5h".to_string(),
+                used_percent: 95.0,
+                tone: "warning".to_string(),
+                risk: String::new(),
+                threshold_percent: 10.0,
+                reset_label: "1h".to_string(),
+            }],
+        }];
+        s.agents = vec![AgentRowView {
+            title: "Claude Code".to_string(),
+            brand_id: "claude_code".to_string(),
+            phase: AgentPhase::WaitingApproval,
+            status_text: "等待审批".to_string(),
+            is_subagent: false,
+            is_last_child: false,
+            elapsed_label: "1s".to_string(),
+        }];
+        let mut policy = AlertPolicy::all_enabled(30);
+        policy.notify_on_reset = false;
+        policy.notify_on_approval = false;
+        policy.notify_on_complete = false;
+        let first = ev.evaluate_view_state(&s, policy, now);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].dedup_key.starts_with("low_quota:"));
+
+        // Reset with notify_on_reset=false must be suppressed.
+        s.accounts[0].windows[0].used_percent = 5.0;
+        s.accounts[0].windows[0].reset_label = "5h".to_string();
+        s.agents[0].phase = AgentPhase::Completed;
+        assert!(ev.evaluate_view_state(&s, policy, now).is_empty());
+
+        // Disabling quota_enabled suppresses low_quota too.
+        policy.quota_enabled = false;
+        s.accounts[0].windows[0].used_percent = 95.0;
+        assert!(ev.evaluate_view_state(&s, policy, now).is_empty());
     }
 
     #[test]
@@ -338,22 +425,28 @@ mod tests {
             is_last_child: false,
             elapsed_label: "1s".to_string(),
         }];
-        assert_eq!(ev.evaluate_view_state(&s, 30, true, t0).len(), 1);
+        assert_eq!(
+            ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)
+                .len(),
+            1
+        );
         s.agents[0].phase = AgentPhase::Running;
-        assert!(ev.evaluate_view_state(&s, 30, true, t0).is_empty());
+        assert!(ev
+            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)
+            .is_empty());
         s.agents[0].phase = AgentPhase::WaitingApproval;
         // Still within 30s cooldown.
         assert!(ev
-            .evaluate_view_state(&s, 30, true, t0 + Duration::seconds(10))
+            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0 + Duration::seconds(10))
             .is_empty());
         // Transition again after cooldown expires: fires.
         s.agents[0].phase = AgentPhase::Running;
         assert!(ev
-            .evaluate_view_state(&s, 30, true, t0 + Duration::seconds(20))
+            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0 + Duration::seconds(20))
             .is_empty());
         s.agents[0].phase = AgentPhase::WaitingApproval;
         assert_eq!(
-            ev.evaluate_view_state(&s, 30, true, t0 + Duration::seconds(31))
+            ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0 + Duration::seconds(31))
                 .len(),
             1
         );

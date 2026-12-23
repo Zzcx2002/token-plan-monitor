@@ -214,6 +214,13 @@ pub fn append_events_jsonl(events_dir: &Path, events: &[MeteredLedgerEvent]) -> 
         by_path.entry(path).or_default().push(line);
     }
 
+    write_grouped_jsonl_atomic(events_dir, by_path)
+}
+
+fn write_grouped_jsonl_atomic(
+    events_dir: &Path,
+    by_path: BTreeMap<PathBuf, Vec<String>>,
+) -> CoreResult<usize> {
     if is_unsafe_path(events_dir) {
         return Err(CoreError::Validation(
             "refusing unsafe metered events directory".to_string(),
@@ -222,31 +229,88 @@ pub fn append_events_jsonl(events_dir: &Path, events: &[MeteredLedgerEvent]) -> 
     fs::create_dir_all(events_dir)?;
 
     let mut written = 0usize;
+    let mut touched: Vec<(PathBuf, u64)> = Vec::new();
     for (path, lines) in by_path {
         if is_unsafe_path(&path) {
+            rollback_jsonl_files(&touched);
             return Err(CoreError::Validation(format!(
                 "refusing unsafe metered event file: {}",
                 path.display()
             )));
         }
-        let mut opts = OpenOptions::new();
-        opts.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut handle = opts.open(&path)?;
         let mut chunk = String::new();
         for line in &lines {
             chunk.push_str(line);
             chunk.push('\n');
         }
-        handle.write_all(chunk.as_bytes())?;
-        handle.flush()?;
-        written += lines.len();
+        match append_chunk_repair_tail(&path, chunk.as_bytes()) {
+            Ok(orig_len) => {
+                touched.push((path, orig_len));
+                written += lines.len();
+            }
+            Err(err) => {
+                rollback_jsonl_files(&touched);
+                return Err(CoreError::Io(err));
+            }
+        }
     }
     Ok(written)
+}
+
+fn append_chunk_repair_tail(path: &Path, chunk: &[u8]) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut handle = opts.open(path)?;
+    let orig_len = handle.seek(SeekFrom::End(0))?;
+    let write_res = (|| -> std::io::Result<()> {
+        if orig_len > 0 {
+            handle.seek(SeekFrom::End(-1))?;
+            let mut last = [0u8; 1];
+            if handle.read(&mut last)? == 1 && last[0] != b'\n' {
+                handle.write_all(b"\n")?;
+            }
+        }
+        handle.seek(SeekFrom::End(0))?;
+        handle.write_all(chunk)?;
+        handle.flush()
+    })();
+    if let Err(err) = write_res {
+        let _ = handle.set_len(orig_len);
+        return Err(err);
+    }
+    Ok(orig_len)
+}
+
+fn rollback_jsonl_files(touched: &[(PathBuf, u64)]) {
+    for (path, orig_len) in touched {
+        if let Ok(file) = OpenOptions::new().write(true).open(path) {
+            let _ = file.set_len(*orig_len);
+        }
+    }
+}
+
+fn append_normalized_events_jsonl(
+    events_dir: &Path,
+    rows: &[NormalizedLedgerRow],
+) -> CoreResult<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut by_path: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        let safe_id = validate_metered_account_id(&row.event.account_id)?;
+        let path = events_dir.join(format!("{safe_id}.{}.jsonl", row.utc_month));
+        let line = serde_json::to_string(&row.event)
+            .map_err(|e| CoreError::Validation(format!("serialize ledger event: {e}")))?;
+        by_path.entry(path).or_default().push(line);
+    }
+    write_grouped_jsonl_atomic(events_dir, by_path)
 }
 
 /// Upsert new events into `ledger.sqlite3` and dual-write them to `events/*.jsonl`
@@ -304,9 +368,7 @@ pub fn upsert_events_dual_write(
     tx.commit()?;
 
     if ledger.jsonl_dual_write_compat()? {
-        let normalized_events: Vec<MeteredLedgerEvent> =
-            normalized.into_iter().map(|r| r.event).collect();
-        append_events_jsonl(events_dir, &normalized_events)?;
+        append_normalized_events_jsonl(events_dir, &normalized)?;
         let fp = compute_events_dir_fingerprint(events_dir)?;
         ledger.set_imported_jsonl_fingerprint(&fp)?;
     }
@@ -508,6 +570,28 @@ mod tests {
         assert_eq!(parsed["cache_saved_cost"].as_str(), db.saved.as_deref());
 
         drop(ledger);
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn append_events_jsonl_repairs_torn_tail_without_corrupting_lines() -> CoreResult<()> {
+        let tmp = std::env::temp_dir().join(format!(
+            "tpm-dual-write-tail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let events_dir = tmp.join("events");
+        fs::create_dir_all(&events_dir)?;
+        let path = events_dir.join("ds_main.2026-12.jsonl");
+        fs::write(&path, br#"{"id":"torn"}"#)?;
+        let ev = sample_event("ev-after-torn", "2026-12-15T10:00:00Z");
+        append_events_jsonl(&events_dir, &[ev])?;
+        let text = fs::read_to_string(&path)?;
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], r#"{"id":"torn"}"#);
+        let parsed: serde_json::Value = serde_json::from_str(lines[1])?;
+        assert_eq!(parsed["id"], "ev-after-torn");
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }

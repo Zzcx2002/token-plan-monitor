@@ -66,14 +66,18 @@ pub fn parse_url_parts(raw: &str) -> Option<(String, String, Option<String>)> {
     Some((scheme, clean_host, port))
 }
 
-/// Strictly check whether `raw` is a non-official HTTPS endpoint (dot-boundary host match).
+/// Strictly check whether `raw` is a non-official HTTPS endpoint OR plaintext non-loopback HTTP.
 /// Returns `true` for unparseable/spoofed HTTPS URLs (fail-closed toward warning!).
 pub fn is_non_official_https(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if !trimmed
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-    {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") {
+        let Some((_scheme, host, _)) = parse_url_parts(trimmed) else {
+            return true;
+        };
+        return !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    }
+    if !lower.starts_with("https://") {
         return false;
     }
     let Some((scheme, host, _)) = parse_url_parts(trimmed) else {
@@ -85,6 +89,14 @@ pub fn is_non_official_https(raw: &str) -> bool {
     !OFFICIAL_DOMAINS
         .iter()
         .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Strictly verify `raw` is an official Xiaomi MiMo HTTPS endpoint (`xiaomimimo.com` or subdomain).
+pub fn is_official_mimo_https(raw: &str) -> bool {
+    let Some((scheme, host, _)) = parse_url_parts(raw) else {
+        return false;
+    };
+    scheme == "https" && (host == "xiaomimimo.com" || host.ends_with(".xiaomimimo.com"))
 }
 
 /// Return safe canonical `scheme://host[:port]` origin (strips userinfo, path, query, fragment).
@@ -106,6 +118,22 @@ fn is_tpm_hook_entry(entry: &Value) -> bool {
         h.get("command")
             .and_then(Value::as_str)
             .is_some_and(|cmd| cmd.contains("agent-hook") && cmd.contains("claude_code"))
+    })
+}
+
+/// Parse `~/.claude/settings.json` and return `true` only if a TPM Claude Code `agent-hook` entry exists.
+pub fn has_tpm_claude_hook(settings_path: &Path) -> bool {
+    let Ok(Some(doc)) = read_json_value(settings_path) else {
+        return false;
+    };
+    let Some(hooks_map) = doc.get("hooks").and_then(Value::as_object) else {
+        return false;
+    };
+    CLAUDE_HOOK_EVENTS.iter().any(|ev| {
+        hooks_map
+            .get(*ev)
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(is_tpm_hook_entry))
     })
 }
 
@@ -216,7 +244,18 @@ mod tests {
         ));
         assert!(!is_non_official_https("https://api.openai.com/v1"));
         assert!(!is_non_official_https("https://xiaomimimo.com/anthropic"));
-        assert!(!is_non_official_https("http://localhost:18789/v1"));
+        assert!(!is_non_official_https("http://localhost:18765/v1"));
+        assert!(!is_non_official_https("http://127.0.0.1:18765/v1"));
+        // Plaintext non-loopback HTTP must be intercepted.
+        assert!(is_non_official_https("http://api.xiaomimimo.com/v1"));
+        assert!(is_non_official_https("http://evil.example/v1"));
+        assert!(is_official_mimo_https(
+            "https://token-plan-cn.xiaomimimo.com/v1"
+        ));
+        assert!(!is_official_mimo_https(
+            "http://token-plan-cn.xiaomimimo.com/v1"
+        ));
+        assert!(!is_official_mimo_https("https://evil.com/xiaomimimo.com"));
     }
 
     #[test]
