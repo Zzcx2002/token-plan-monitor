@@ -9,13 +9,11 @@ use tpm_core::presentation::{
 };
 
 use super::card::CardHitAction;
-use super::{format_cost, hex_rgb, hex_rgba, SharedRenderer};
+use super::{format_cost, hex_rgb, hex_rgba, SharedRenderer, TextRow};
 use crate::render::canvas::{draw_card, draw_progress_bar, draw_quota_ring, fill_rounded_rect};
 use crate::render::icons::{draw_phase_icon, PhaseIconKind};
 use crate::state::{AgentPhase, CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
-
-pub(super) type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
 
 /// Return the index of the most constrained / lowest-headroom window slot.
 pub(crate) fn lowest_headroom_index(windows: &[crate::state::WindowQuotaView]) -> usize {

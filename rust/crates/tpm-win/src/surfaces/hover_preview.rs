@@ -7,8 +7,8 @@
 use tpm_core::presentation::{display_remaining, headroom_level, resolve_palette};
 
 use super::{
-    clamp_to_work_area, clear_active_rect, dp_to_px, hex_rgb, hex_rgba, SharedRenderer,
-    SurfaceBacking,
+    clamp_to_work_area, clear_active_rect, dp_to_px, dpi_scale_from, flush_text_rows_alpha,
+    hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking, TextRow,
 };
 use crate::render::canvas::{draw_card, draw_progress_bar, fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{draw_phase_icon, PhaseIconKind};
@@ -107,7 +107,7 @@ impl HoverPreviewSurface {
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
         if dpi >= 48 {
-            self.scale = (dpi as f64 / 96.0).max(0.75);
+            self.scale = dpi_scale_from(dpi);
         }
         if self.visible {
             let _ = self.render(state, renderer);
@@ -159,11 +159,7 @@ impl HoverPreviewSurface {
             self.win.kill_timer(HOVER_POLL_TIMER_ID);
             self.poll_timer_armed = false;
         }
-        if self.visible {
-            self.win.hide();
-            self.visible = false;
-        }
-        self.backing.release();
+        self.backing.hide_surface(&self.win, &mut self.visible);
     }
 
     /// True when screen `cursor` left both the preview bounds and its tray/card `anchor` (with 4px grace).
@@ -223,7 +219,6 @@ impl HoverPreviewSurface {
             hex_rgba(pal.border, 255),
         );
 
-        type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
         let mut text_items: Vec<TextRow> = Vec::new();
         let text_rgb = hex_rgb(pal.text);
         let sec_rgb = hex_rgb(pal.text_secondary);
@@ -499,38 +494,16 @@ impl HoverPreviewSurface {
             }
         }
 
-        let (pw, ph) = (pm.width(), pm.height());
-        if let Some(dw) = renderer.dwrite.as_ref() {
-            for (text, x, y, mw, role, font_px, rgb) in &text_items {
-                let _ = dw.draw_text_grayscale_dpi(
-                    pm.data_mut(),
-                    pw,
-                    ph,
-                    text,
-                    *x,
-                    *y,
-                    *mw,
-                    20.0,
-                    *role,
-                    *font_px,
-                    s,
-                    (rgb.0, rgb.1, rgb.2, 255),
-                );
-            }
-            dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-        } else {
-            dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-            for (text, x, y, _, _, font_px, rgb) in &text_items {
-                let _ = dib.draw_gdi_fallback_text_alpha(
-                    text,
-                    (*x * s) as i32,
-                    (*y * s) as i32,
-                    (*font_px * s).round() as i32,
-                    (rgb.0, rgb.1, rgb.2, 255),
-                    false,
-                );
-            }
-        }
+        flush_text_rows_alpha(
+            dib,
+            pm,
+            w,
+            h,
+            renderer.dwrite.as_ref(),
+            &text_items,
+            20.0,
+            s,
+        );
         self.backing.present_layered(&self.win, self.pos, 255)
     }
 }

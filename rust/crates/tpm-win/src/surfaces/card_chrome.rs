@@ -6,8 +6,7 @@
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::{chrome_button_size, SemanticPalette};
 
-use super::card_render::TextRow;
-use super::{hex_rgb, hex_rgba};
+use super::{hex_rgb, hex_rgba, TextRow};
 use crate::render::canvas::{draw_titlebar_controls, fill_circle, fill_rounded_rect, ControlState};
 use crate::render::icons::draw_refresh_icon;
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, ViewState};

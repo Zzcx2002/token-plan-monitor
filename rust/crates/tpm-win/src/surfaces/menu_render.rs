@@ -9,7 +9,10 @@ use super::menu::{
     MenuEntry, MenuIndicator, HOVER_RADIUS_DP, MENU_PAD_DP, OUTER_RADIUS_DP, ROW_H_DP, SEP_H_DP,
     SUMMARY_H_DP,
 };
-use super::{clear_active_rect, hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking};
+use super::{
+    clear_active_rect, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking,
+    TextRow,
+};
 use crate::render::canvas::{
     draw_progress_bar, fill_circle, fill_rounded_rect, stroke_rounded_rect,
 };
@@ -138,8 +141,15 @@ pub(super) fn render_menu_frame(
     let track_off = hex_rgba(pal.seg_track, 255);
     let border_col = hex_rgba(pal.border, 255);
 
-    type MenuTextRow = (String, f32, f32, f32, (u8, u8, u8), bool);
-    let mut text_items: Vec<MenuTextRow> = Vec::new();
+    let mut text_items: Vec<TextRow> = Vec::new();
+    let mut push_text = |text: String, x: f32, y: f32, mw: f32, rgb: (u8, u8, u8), bold: bool| {
+        let role = if bold {
+            TextRole::BodyBold
+        } else {
+            TextRole::Body
+        };
+        text_items.push((text, x / s, y / s, mw / s, role, 11.5, rgb));
+    };
 
     // Rich top summary card: brand icon + status pill + quota bar + metered & Agent lines.
     let sum_h = (SUMMARY_H_DP as f32) * s;
@@ -169,14 +179,14 @@ pub(super) fn render_menu_frame(
             cy + 8.0 * s,
             16.0 * s,
         );
-        text_items.push((
+        push_text(
             acc.name.clone(),
             pad + 28.0 * s,
             cy + 6.0 * s,
             card_w - 84.0 * s,
             hex_rgb(pal.text),
             true,
-        ));
+        );
         if let Some(wq) = acc.windows.first() {
             let rem = display_remaining(wq.used_percent);
             let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
@@ -191,24 +201,24 @@ pub(super) fn render_menu_frame(
                 lvl,
                 pal,
             );
-            text_items.push((
+            push_text(
                 format!("{rem:.0}%"),
                 pad + card_w - 48.0 * s,
                 cy + 22.0 * s,
                 40.0 * s,
                 hex_rgb(pal.text_secondary),
                 false,
-            ));
+            );
         }
     } else {
-        text_items.push((
+        push_text(
             "Token Plan Monitor".to_string(),
             pad + 10.0 * s,
             cy + 6.0 * s,
             card_w - 68.0 * s,
             hex_rgb(pal.text),
             true,
-        ));
+        );
     }
     fill_rounded_rect(
         &mut view,
@@ -219,14 +229,14 @@ pub(super) fn render_menu_frame(
         7.5 * s,
         hex_rgba(pill_hex, 48),
     );
-    text_items.push((
+    push_text(
         pill_label.to_string(),
         pad + card_w - 42.0 * s,
         cy + 7.0 * s,
         36.0 * s,
         hex_rgb(pill_hex),
         true,
-    ));
+    );
     let met_txt = if state.metered.enabled {
         format!(
             "按量 {} · ",
@@ -244,14 +254,14 @@ pub(super) fn render_menu_frame(
         state.agents.len() + state.agent_overflow,
         state.updated_label
     );
-    text_items.push((
+    push_text(
         sum_sub,
         pad + 10.0 * s,
         cy + 40.0 * s,
         card_w - 20.0 * s,
         hex_rgb(pal.muted),
         false,
-    ));
+    );
     cy += sum_h + 6.0 * s;
 
     for (i, entry) in items.iter().enumerate() {
@@ -349,56 +359,29 @@ pub(super) fn render_menu_frame(
                 } else {
                     hex_rgb(pal.text)
                 };
-                text_items.push((
+                push_text(
                     label.clone(),
                     pad + 32.0 * s,
                     cy + 7.0 * s,
                     card_w - 64.0 * s,
                     text_rgb,
                     false,
-                ));
+                );
                 cy += rh;
             }
         }
     }
 
-    let (pw, ph) = (pm.width(), pm.height());
-    if let Some(dw) = renderer.dwrite.as_ref() {
-        let ppd = scale as f32;
-        for (text, x, y, mw, rgb, bold) in &text_items {
-            let _ = dw.draw_text_grayscale_dpi(
-                pm.data_mut(),
-                pw,
-                ph,
-                text,
-                *x / ppd,
-                *y / ppd,
-                *mw / ppd,
-                22.0,
-                if *bold {
-                    TextRole::BodyBold
-                } else {
-                    TextRole::Body
-                },
-                11.5,
-                ppd,
-                (rgb.0, rgb.1, rgb.2, 255),
-            );
-        }
-        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-    } else {
-        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
-        for (text, x, y, _, rgb, bold) in &text_items {
-            let _ = dib.draw_gdi_fallback_text_alpha(
-                text,
-                *x as i32,
-                *y as i32,
-                (11.5 * s).round() as i32,
-                (rgb.0, rgb.1, rgb.2, 255),
-                *bold,
-            );
-        }
-    }
+    flush_text_rows_alpha(
+        dib,
+        pm,
+        w,
+        h,
+        renderer.dwrite.as_ref(),
+        &text_items,
+        22.0,
+        s,
+    );
     backing.present_layered(win, pos, 255)
 }
 
