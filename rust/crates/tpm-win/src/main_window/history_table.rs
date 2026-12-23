@@ -318,11 +318,6 @@ pub(super) fn render_history_table(
         return y - start_y;
     }
 
-    let sym = if ht.currency_usd {
-        "$"
-    } else {
-        &history.currency_symbol
-    };
     let rows: Vec<Vec<String>> = match ht.mode {
         HistoryMode::Plans => {
             let mut list: Vec<(usize, &crate::state_m3::HistorySample)> =
@@ -345,13 +340,17 @@ pub(super) fn render_history_table(
         HistoryMode::Metered => {
             let mut list = filter_metered_points(history, ht.range);
             sort_metered_rows(&mut list, ht.sort_col, ht.sort_asc);
-            let cross_ccy = ht.currency_usd && history.currency_symbol != "$";
             list.into_iter()
                 .map(|p| {
                     vec![
                         p.bucket.clone(),
                         if p.is_official { "官方" } else { "估算" }.to_string(),
-                        crate::surfaces::format_cost(sym, p.cost_dec, !p.is_official || cross_ccy),
+                        crate::main_window::tab_tokens::chart_axis::format_display_cost(
+                            p.cost_dec,
+                            &history.currency_symbol,
+                            ht.currency_usd,
+                            !p.is_official,
+                        ),
                         format_tokens_compact(p.dims.total()),
                         format!("{:.1}%", p.cache_rate_pct),
                     ]
@@ -500,6 +499,7 @@ pub(super) fn render_history_table(
 }
 
 fn sort_plan_rows(list: &mut [(usize, &crate::state_m3::HistorySample)], col: usize, asc: bool) {
+    use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
     list.sort_by(|a, b| {
         let ord = match col {
             1 => a.1.remaining_pct.total_cmp(&b.1.remaining_pct),
@@ -510,11 +510,9 @@ fn sort_plan_rows(list: &mut [(usize, &crate::state_m3::HistorySample)], col: us
                     .unwrap_or("")
                     .cmp(b.1.absolute_label.as_deref().unwrap_or(""))
             }
-            _ => {
-                a.1.timestamp_label
-                    .cmp(&b.1.timestamp_label)
-                    .then(a.0.cmp(&b.0))
-            }
+            _ => parse_timestamp_sort_key(&a.1.timestamp_label)
+                .cmp(&parse_timestamp_sort_key(&b.1.timestamp_label))
+                .then(a.0.cmp(&b.0)),
         };
         if asc {
             ord
@@ -524,14 +522,19 @@ fn sort_plan_rows(list: &mut [(usize, &crate::state_m3::HistorySample)], col: us
     });
 }
 
-fn sort_metered_rows(list: &mut [&crate::state_m3::MeteredHistoryPoint], col: usize, asc: bool) {
+pub(super) fn sort_metered_rows(
+    list: &mut [&crate::state_m3::MeteredHistoryPoint],
+    col: usize,
+    asc: bool,
+) {
+    use crate::main_window::tab_tokens::chart_axis::parse_timestamp_sort_key;
     list.sort_by(|a, b| {
         let ord = match col {
             1 => a.is_official.cmp(&b.is_official),
             2 => a.cost_dec.cmp(&b.cost_dec),
             3 => a.dims.total().cmp(&b.dims.total()),
             4 => a.cache_rate_pct.total_cmp(&b.cache_rate_pct),
-            _ => a.bucket.cmp(&b.bucket),
+            _ => parse_timestamp_sort_key(&a.bucket).cmp(&parse_timestamp_sort_key(&b.bucket)),
         };
         if asc {
             ord
@@ -539,6 +542,28 @@ fn sort_metered_rows(list: &mut [&crate::state_m3::MeteredHistoryPoint], col: us
             ord.reverse()
         }
     });
+}
+
+fn sample_matches_window_kind(s: &crate::state_m3::HistorySample, window_kind: u8) -> bool {
+    let ts = s.timestamp_label.to_ascii_lowercase();
+    let ab = s
+        .absolute_label
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match window_kind {
+        1 => {
+            ts.contains("5h") || ab.contains("5h") || ab.contains("5 小时") || ab.contains("5小时")
+        }
+        2 => {
+            ts.contains("7d")
+                || ab.contains("7d")
+                || ab.contains("7 天")
+                || ab.contains("7天")
+                || ab.contains("weekly")
+        }
+        _ => true,
+    }
 }
 
 pub(super) fn filter_plan_cycles(
@@ -550,6 +575,10 @@ pub(super) fn filter_plan_cycles(
     for s in filtered {
         keep.insert(*s as *const _);
     }
+    let has_any_window_tag = window_kind != 0
+        && filtered
+            .iter()
+            .any(|s| sample_matches_window_kind(s, 1) || sample_matches_window_kind(s, 2));
     h.cycles
         .iter()
         .filter_map(|c| {
@@ -557,17 +586,7 @@ pub(super) fn filter_plan_cycles(
                 .samples
                 .iter()
                 .filter(|s| keep.contains(&(*s as *const _)))
-                .filter(|s| {
-                    let tag = match window_kind {
-                        1 => "5h",
-                        2 => "7d",
-                        _ => return true,
-                    };
-                    s.timestamp_label.to_ascii_lowercase().contains(tag)
-                        || s.absolute_label
-                            .as_deref()
-                            .is_some_and(|a| a.to_ascii_lowercase().contains(tag))
-                })
+                .filter(|s| !has_any_window_tag || sample_matches_window_kind(s, window_kind))
                 .cloned()
                 .collect();
             (!samples.is_empty()).then_some(crate::state_m3::HistoryCycle {

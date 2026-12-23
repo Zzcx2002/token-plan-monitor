@@ -4,9 +4,16 @@
 //! Mirrors `src/token_plan_monitor/core/appearance.py`, `core/presentation.py`,
 //! `core/island_snap.py`, and `ui_tk/motion_core.py`.
 
+pub mod brand;
 pub mod layout;
 pub mod motion;
 pub mod palette;
+
+pub use brand::{
+    brand_display_name, brand_needs_dark_backing, canonical_brand_icon_id,
+    format_model_display_name, metered_account_brand_icon, model_brand_icon_id,
+    token_source_display_name,
+};
 
 pub use layout::{
     adaptive_ring_card_layout, chrome_button_size, clamp_island_position,

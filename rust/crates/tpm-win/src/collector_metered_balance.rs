@@ -310,6 +310,43 @@ pub(crate) fn build_metered_points_by_account(
     out
 }
 
+pub(crate) fn account_display_label(label: &str, provider: &str) -> String {
+    if !label.trim().is_empty() {
+        return label.to_string();
+    }
+    let bn = tpm_core::presentation::brand::brand_display_name(provider);
+    if !bn.is_empty() {
+        bn.into()
+    } else {
+        provider.to_string()
+    }
+}
+
+pub(crate) fn format_model_group_meta(
+    model: &str,
+    provider: &str,
+    acc_id: &str,
+    src: &str,
+) -> (String, String, String) {
+    use tpm_core::presentation::brand::{
+        format_model_display_name, metered_account_brand_icon, model_brand_icon_id,
+        token_source_display_name,
+    };
+    let brand_id = model_brand_icon_id(model)
+        .or_else(|| metered_account_brand_icon(provider, Some(acc_id)))
+        .unwrap_or("")
+        .to_string();
+    let f = format_model_display_name(model);
+    let display_name = if f.is_empty() { model.to_string() } else { f };
+    let s = token_source_display_name(src);
+    let src_lbl = if s.is_empty() {
+        src.to_string()
+    } else {
+        s.into()
+    };
+    (brand_id, display_name, src_lbl)
+}
+
 /// Build per-window `[Today, 7d, 30d, 90d]` `TokenModelRow` aggregates from daily rollups.
 pub(crate) fn build_windowed_token_models(
     by_group_day: &BTreeMap<(DayKey, GroupKey), GroupDayAgg>,
@@ -342,14 +379,15 @@ pub(crate) fn build_windowed_token_models(
     }
     maps.map(|m| {
         m.into_iter()
-            .map(|((model, _acc_id, src), grp)| {
-                let brand_id = crate::collector_live::provider_brand(&grp.provider).to_string();
+            .map(|((model, acc_id, src), grp)| {
+                let (brand_id, display_name, src_lbl) =
+                    format_model_group_meta(model, &grp.provider, acc_id, src);
                 crate::state_m3::TokenModelRow {
                     model_key: model.clone(),
-                    display_name: model.clone(),
+                    display_name,
                     brand_id,
                     source_id: src.clone(),
-                    source_label: src.clone(),
+                    source_label: src_lbl,
                     requests: grp.requests,
                     dims: grp.dims,
                     recent_epoch: if grp.max_ep_ms == i64::MIN {

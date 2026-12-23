@@ -9,7 +9,8 @@ use crate::main_window::controls::{
     draw_action_button, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
     HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::tab_overview::OverviewTabState;
+use crate::main_window::tab_overview::{draw_brand_icon, OverviewTabState};
+use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
 use crate::state::ViewState;
 use crate::surfaces::format_cost;
@@ -22,6 +23,8 @@ pub(super) fn render_metered_overview_card(
     hits: &mut Vec<HitRegion>,
     state: &ViewState,
     ov: &OverviewTabState,
+    icons: &BrandIconPool,
+    is_dark: bool,
     origin_x: f32,
     y: f32,
     content_w: f32,
@@ -209,22 +212,23 @@ pub(super) fn render_metered_overview_card(
             sx += sw;
         }
         let mut ry = bar_y + 16.0;
-        for (i, m) in m3_models.iter().enumerate() {
-            fill_rounded_rect(
+        for m in m3_models.iter() {
+            draw_brand_icon(
                 pm,
-                (origin_x + 14.0) * scale,
-                (ry + 7.0) * scale,
-                8.0 * scale,
-                8.0 * scale,
-                4.0 * scale,
-                hex_color(dim_hex[i % 5], 255),
+                icons,
+                &m.brand_id,
+                origin_x + 14.0,
+                ry + 4.0,
+                14.0,
+                scale,
+                is_dark,
             );
             push_text(
                 texts,
-                fit_dp(&m.display_name, content_w - 190.0, 12.0),
-                origin_x + 28.0,
+                fit_dp(&m.display_name, content_w - 196.0, 12.0),
+                origin_x + 34.0,
                 ry + 3.0,
-                content_w - 190.0,
+                content_w - 196.0,
                 18.0,
                 TextRole::SubheadLatin,
                 12.0,

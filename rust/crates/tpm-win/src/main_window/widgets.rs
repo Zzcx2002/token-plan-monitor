@@ -13,6 +13,32 @@ use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, rgb_color};
 use crate::render::icons::{draw_checkmark, draw_chevron};
 use crate::win32_sys::dwrite::TextRole;
 
+fn draw_popup_shadow(
+    pm: &mut PixmapMut<'_>,
+    rect: [f32; 4],
+    radius: f32,
+    scale: f32,
+    is_dark: bool,
+) {
+    let [x, y, w, h] = rect;
+    let (rgb, layers): ((u8, u8, u8), [(f32, u8); 3]) = if is_dark {
+        ((0, 0, 0), [(5.0, 20), (3.0, 26), (1.5, 31)])
+    } else {
+        ((20, 23, 31), [(5.0, 6), (2.5, 9), (1.0, 12)])
+    };
+    for (spread, alpha) in layers {
+        fill_rounded_rect(
+            pm,
+            (x - spread) * scale,
+            (y + 2.0 - spread * 0.6) * scale,
+            (w + spread * 2.0) * scale,
+            (h + spread * 2.0) * scale,
+            (radius + spread * 0.6) * scale,
+            rgb_color(rgb, alpha),
+        );
+    }
+}
+
 /// Draw a `SegmentedBar` (`32dp` height, `10dp` radius for nav) and push hit regions/labels.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_segmented_bar(
@@ -51,6 +77,17 @@ pub fn draw_segmented_bar(
         let sx = x + pad + idx as f32 * seg_w;
         let sy = y + pad;
         if idx == active_idx {
+            if palette.name != "dark" {
+                fill_rounded_rect(
+                    pm,
+                    (sx - 0.5) * scale,
+                    (sy + 1.0) * scale,
+                    (seg_w + 1.0) * scale,
+                    inner_h * scale,
+                    thumb_r * scale,
+                    rgb_color((20, 23, 31), 13),
+                );
+            }
             draw_card(
                 pm,
                 sx * scale,
@@ -192,6 +229,7 @@ pub fn draw_fluent_select_popup(
     let row_h = 26.0_f32;
     let pad = 4.0_f32;
     let h = items.len() as f32 * row_h + pad * 2.0;
+    draw_popup_shadow(pm, [x, y, w, h], 8.0, scale, palette.name == "dark");
     draw_card(
         pm,
         x * scale,
@@ -355,6 +393,7 @@ pub fn draw_hover_tooltip(
     if ty < 8.0 {
         ty = (anchor_y + 14.0).min((win_h - th - 8.0).max(8.0));
     }
+    draw_popup_shadow(pm, [tx, ty, tw, th], 4.0, scale, palette.name == "dark");
     draw_card(
         pm,
         tx * scale,

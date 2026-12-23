@@ -8,6 +8,9 @@
 
 use std::collections::BTreeSet;
 
+#[path = "overview_rings.rs"]
+pub(super) mod overview_rings;
+
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::{headroom_level, SemanticPalette};
 
@@ -17,7 +20,7 @@ use crate::main_window::controls::{
 };
 use crate::main_window::overview_agents::render_agent_panel;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, draw_progress_bar, draw_quota_ring, hex_color};
+use crate::render::canvas::{draw_card, draw_progress_bar, hex_color};
 use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -148,9 +151,10 @@ pub fn render_overview_tab(
     let show_plans = ov.overview_mode != 2;
     let show_metered = ov.overview_mode != 1;
 
-    // 1. Multi-plan switcher: <=4 -> SegmentedBar; >4 -> "全部" toggle + FluentSelect.
+    // 1. Multi-plan switcher: `<=4` and `seg_w >= 88dp` -> SegmentedBar; otherwise "全部" + FluentSelect.
+    let use_plan_select = overview_rings::should_use_plan_select(state.accounts.len(), content_w);
     if show_plans && !state.accounts.is_empty() {
-        if state.accounts.len() <= 4 {
+        if !use_plan_select {
             let mut items: Vec<(String, HitAction)> = Vec::with_capacity(state.accounts.len() + 1);
             items.push((
                 format!("全部 ({})", state.accounts.len()),
@@ -182,11 +186,11 @@ pub fn render_overview_tab(
                 HitAction::SelectPlan(None),
                 palette,
             );
-            let cur_label = ov
-                .selected_plan
-                .and_then(|i| state.accounts.get(i))
-                .map(|a| a.name.as_str())
-                .unwrap_or("选择套餐…");
+            let sel_acc = ov.selected_plan.and_then(|i| state.accounts.get(i));
+            let cur_label = match sel_acc {
+                Some(a) => format!("     {}", a.name),
+                None => "选择套餐…".to_string(),
+            };
             draw_fluent_select(
                 pm,
                 texts,
@@ -196,12 +200,24 @@ pub fn render_overview_tab(
                 (content_w - 82.0).max(120.0),
                 28.0,
                 scale,
-                cur_label,
+                &cur_label,
                 ov.plan_dropdown_open,
                 false,
                 HitAction::TogglePlanDropdown,
                 palette,
             );
+            if let Some(a) = sel_acc {
+                draw_brand_icon(
+                    pm,
+                    icons,
+                    &a.brand_id,
+                    origin_x + 90.0,
+                    y + 7.0,
+                    14.0,
+                    scale,
+                    is_dark,
+                );
+            }
             y += 36.0;
         }
     }
@@ -269,7 +285,9 @@ pub fn render_overview_tab(
             let banner_h = if banner_msg.is_some() { 20.0 } else { 0.0 };
             let win_count = acc.windows.len().max(1);
             let card_h = match state.card_style {
-                CardStyle::Ring => 138.0_f32 + banner_h,
+                CardStyle::Ring => {
+                    overview_rings::compute_ring_grid(content_w, win_count, banner_h).card_h
+                }
                 CardStyle::Bar => 48.0 + banner_h + win_count as f32 * 36.0,
             };
             if y > viewport_bottom || y + card_h < start_y - 1.0 {
@@ -400,54 +418,17 @@ pub fn render_overview_tab(
                     }
                 }
                 CardStyle::Ring => {
-                    let col_w = (content_w - 28.0) / win_count as f32;
-                    for (wi, w) in acc.windows.iter().enumerate() {
-                        let rem = (100.0 - w.used_percent).clamp(0.0, 100.0);
-                        let lvl =
-                            headroom_level(w.used_percent, &w.tone, &w.risk, w.threshold_percent);
-                        let cx = origin_x + 14.0 + col_w * (wi as f32 + 0.5);
-                        draw_quota_ring(
-                            pm,
-                            cx * scale,
-                            (y + 72.0) * scale,
-                            56.0 * scale,
-                            5.0 * scale,
-                            rem,
-                            w.threshold_percent,
-                            lvl,
-                            palette,
-                        );
-                        let pct_str = format!("{:.0}%", rem);
-                        let pw = estimate_text_width_dp(&pct_str, 13.0);
-                        push_text(
-                            texts,
-                            pct_str,
-                            cx - pw * 0.5,
-                            y + 64.0,
-                            pw + 6.0,
-                            18.0,
-                            TextRole::NumericBold,
-                            13.0,
-                            palette.text,
-                        );
-                        let lbl = if w.reset_label.is_empty() {
-                            w.label.clone()
-                        } else {
-                            format!("{} · {}", w.label, w.reset_label)
-                        };
-                        let lw = estimate_text_width_dp(&lbl, 11.0);
-                        push_text(
-                            texts,
-                            lbl,
-                            cx - lw * 0.5,
-                            y + 106.0,
-                            col_w - 6.0,
-                            16.0,
-                            TextRole::Numeric,
-                            11.0,
-                            palette.muted,
-                        );
-                    }
+                    overview_rings::render_ring_grid(
+                        pm,
+                        texts,
+                        &acc.windows,
+                        origin_x,
+                        y,
+                        banner_h,
+                        content_w,
+                        scale,
+                        palette,
+                    );
                 }
             }
             y += card_h + 10.0;
@@ -461,6 +442,8 @@ pub fn render_overview_tab(
             hits,
             state,
             ov,
+            icons,
+            is_dark,
             origin_x,
             y,
             content_w,
@@ -486,7 +469,7 @@ pub fn render_overview_tab(
         palette,
     );
 
-    if ov.plan_dropdown_open && state.accounts.len() > 4 {
+    if ov.plan_dropdown_open && use_plan_select {
         let opts: Vec<(String, bool, HitAction)> = state
             .accounts
             .iter()
@@ -556,5 +539,34 @@ pub fn draw_brand_icon(
     scale: f32,
     is_dark: bool,
 ) {
-    let _ = icons.draw_into(pm, brand_id, is_dark, x * scale, y * scale, size_dp * scale);
+    if let Some(id) = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id) {
+        if icons.draw_into(pm, id, is_dark, x * scale, y * scale, size_dp * scale) {
+            return;
+        }
+    }
+    // Generic globe/network fallback when icon ID is `None` (e.g. `openai_compatible` or unknown).
+    let (cx, cy, r) = (
+        (x + size_dp * 0.5) * scale,
+        (y + size_dp * 0.5) * scale,
+        (size_dp * 0.42).max(3.0) * scale,
+    );
+    let col = if is_dark {
+        tiny_skia::Color::from_rgba8(156, 163, 175, 220)
+    } else {
+        tiny_skia::Color::from_rgba8(107, 114, 128, 220)
+    };
+    let stroke = tiny_skia::Stroke {
+        width: (1.1 * scale).max(1.0),
+        ..tiny_skia::Stroke::default()
+    };
+    let mut paint = tiny_skia::Paint {
+        anti_alias: true,
+        ..tiny_skia::Paint::default()
+    };
+    paint.set_color(col);
+    if let Some(p) = tiny_skia::PathBuilder::from_circle(cx, cy, r) {
+        pm.stroke_path(&p, &paint, &stroke, tiny_skia::Transform::identity(), None);
+    }
+    crate::render::icons::stroke_line(pm, &[(cx - r, cy), (cx + r, cy)], stroke.width, col);
+    crate::render::icons::stroke_line(pm, &[(cx, cy - r), (cx, cy + r)], stroke.width, col);
 }

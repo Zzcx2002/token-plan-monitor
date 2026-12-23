@@ -25,7 +25,7 @@ use crate::win32_sys::edit_host::EditFieldSpec;
 
 pub const PLAN_PROVIDERS: [(&str, &str); 5] = [
     ("volcengine", "火山方舟"),
-    ("bailian", "阿里百炼"),
+    ("bailian", "阿里云百炼"),
     ("xiaomi_mimo", "小米 MiMo"),
     ("antigravity", "Antigravity"),
     ("codex", "Codex"),
@@ -116,17 +116,25 @@ pub fn render_account_page(
             ),
         );
         if let Some(pool) = icons {
-            let _ = pool.draw_into(
+            crate::main_window::tab_overview::draw_brand_icon(
                 pm,
+                pool,
                 &acc.provider,
+                origin_x + 12.0,
+                y + 13.0,
+                20.0,
+                scale,
                 is_dark,
-                (origin_x + 12.0) * scale,
-                (y + 13.0) * scale,
-                20.0 * scale,
             );
         }
-        let title = if acc.label.trim().is_empty() {
+        let bn = tpm_core::presentation::brand::brand_display_name(&acc.provider);
+        let prov_label = if !bn.is_empty() {
+            bn
+        } else {
             acc.provider.as_str()
+        };
+        let title = if acc.label.trim().is_empty() {
+            prov_label
         } else {
             acc.label.as_str()
         };
@@ -141,7 +149,12 @@ pub fn render_account_page(
             12.5,
             palette.text,
         );
-        let sub = format!("{} · {}", acc.provider, acc.region);
+        let region_label = if acc.region.eq_ignore_ascii_case("local") {
+            "本机"
+        } else {
+            acc.region.as_str()
+        };
+        let sub = format!("{prov_label} · {region_label}");
         push_text(
             texts,
             sub,

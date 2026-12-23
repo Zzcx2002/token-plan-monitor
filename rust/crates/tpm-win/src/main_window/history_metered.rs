@@ -49,11 +49,14 @@ pub(super) fn render_metered_chart(
     let n = pts.len().max(1);
     let step = plot_w / n as f32;
     let bar_w = (step * 0.66).clamp(3.0, 28.0);
-    let sym = if ht.currency_usd {
-        "$"
-    } else {
-        &history.currency_symbol
-    };
+    let (fx_one, sym, fx_approx) =
+        crate::main_window::tab_tokens::chart_axis::convert_display_amount(
+            rust_decimal::Decimal::ONE,
+            &history.currency_symbol,
+            ht.currency_usd,
+        );
+    let fx_f64 = fx_one.to_string().parse::<f64>().unwrap_or(1.0);
+    let approx_pfx = if fx_approx { "≈" } else { "" };
 
     for frac in [0.0_f32, 0.5, 1.0] {
         let gy = plot_y + plot_h * (1.0 - frac);
@@ -85,16 +88,17 @@ pub(super) fn render_metered_chart(
 
     match ht.metric {
         MeteredMetric::Cost => {
+            let conv_budget = history.daily_budget.map(|b| b * fx_f64);
             let max_c = pts
                 .iter()
-                .map(|p| p.cost)
-                .chain(history.daily_budget.filter(|&b| b > 0.0))
+                .map(|p| p.cost * fx_f64)
+                .chain(conv_budget.filter(|&b| b > 0.0))
                 .fold(1.0_f64, f64::max) as f32;
-            y_tick(0.0, format!("{sym}0"), texts);
-            y_tick(0.5, format!("{sym}{:.1}", max_c * 0.5), texts);
-            y_tick(1.0, format!("{sym}{:.1}", max_c), texts);
+            y_tick(0.0, format!("{approx_pfx}{sym}0"), texts);
+            y_tick(0.5, format!("{approx_pfx}{sym}{:.1}", max_c * 0.5), texts);
+            y_tick(1.0, format!("{approx_pfx}{sym}{:.1}", max_c), texts);
             for (i, p) in pts.iter().enumerate() {
-                let bh = (p.cost as f32 / max_c * plot_h).max(2.0);
+                let bh = ((p.cost * fx_f64) as f32 / max_c * plot_h).max(2.0);
                 let bx = plot_x + i as f32 * step + (step - bar_w) * 0.5;
                 let by = plot_y + plot_h - bh;
                 if p.is_official {
@@ -130,18 +134,23 @@ pub(super) fn render_metered_chart(
                     tooltip: Some(vec![
                         p.bucket.clone(),
                         format!(
-                            "{} · {sym}{}",
+                            "{} · {}",
                             if p.is_official {
                                 "官方账单"
                             } else {
                                 "实时估算"
                             },
-                            p.cost_dec.round_dp(2)
+                            crate::main_window::tab_tokens::chart_axis::format_display_cost(
+                                p.cost_dec,
+                                &history.currency_symbol,
+                                ht.currency_usd,
+                                !p.is_official,
+                            )
                         ),
                     ]),
                 });
             }
-            if let Some(budget) = history.daily_budget.filter(|&b| b > 0.0) {
+            if let Some(budget) = conv_budget.filter(|&b| b > 0.0) {
                 let by = plot_y + plot_h * (1.0 - (budget as f32 / max_c).clamp(0.0, 1.0));
                 draw_dashed_line(
                     pm,
@@ -155,7 +164,7 @@ pub(super) fn render_metered_chart(
                 );
                 push_text(
                     texts,
-                    format!("日预算 {sym}{budget:.0}"),
+                    format!("日预算 {approx_pfx}{sym}{budget:.0}"),
                     plot_x + 4.0,
                     (by - 13.0).max(plot_y + 2.0),
                     110.0,
@@ -288,30 +297,23 @@ pub(super) fn render_metered_chart(
         }
     }
 
-    // X-axis first / middle / last bucket labels.
+    // Non-overlapping adaptive X-axis ticks anchored to `[plot_x, plot_x + plot_w]`.
     if !pts.is_empty() {
-        let idxs: Vec<usize> = if pts.len() == 1 {
-            vec![0]
-        } else if pts.len() == 2 {
-            vec![0, 1]
-        } else {
-            vec![0, pts.len() / 2, pts.len() - 1]
-        };
-        for idx in idxs {
-            let cx = plot_x + idx as f32 * step + step * 0.5;
-            let lx = if idx + 1 == pts.len() && pts.len() > 1 {
-                (cx - 40.0).max(plot_x)
-            } else if idx == 0 {
-                plot_x
-            } else {
-                (cx - 20.0).max(plot_x)
-            };
+        let labels: Vec<String> = pts.iter().map(|p| p.bucket.clone()).collect();
+        let ticks = crate::main_window::tab_tokens::chart_axis::select_non_overlapping_x_ticks(
+            &labels,
+            plot_x,
+            plot_w,
+            9.5,
+            crate::main_window::tab_tokens::chart_axis::DEFAULT_MIN_EDGE_GAP_DP,
+        );
+        for tk in ticks {
             push_text(
                 texts,
-                &pts[idx].bucket,
-                lx,
+                tk.label,
+                tk.x_dp,
                 plot_y + plot_h + 6.0,
-                56.0,
+                tk.w_dp + 4.0,
                 14.0,
                 TextRole::Numeric,
                 9.5,
@@ -354,30 +356,29 @@ pub(super) fn draw_plan_x_ticks_and_crosshair(
     palette: &SemanticPalette,
 ) {
     if !filtered_plan.is_empty() {
-        let n = filtered_plan.len();
-        let idxs: Vec<usize> = if n == 1 {
-            vec![0]
-        } else if n == 2 {
-            vec![0, 1]
-        } else {
-            vec![0, n / 2, n - 1]
-        };
-        for idx in idxs {
-            let s = filtered_plan[idx];
-            let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
-            let lx = if idx + 1 == n && n > 1 {
-                (sx - 34.0).max(plot_x)
-            } else if idx == 0 {
-                plot_x
-            } else {
-                (sx - 18.0).max(plot_x)
-            };
+        let labels: Vec<String> = filtered_plan
+            .iter()
+            .map(|s| s.timestamp_label.clone())
+            .collect();
+        let xs_norm: Vec<f32> = filtered_plan
+            .iter()
+            .map(|s| s.x_norm.clamp(0.0, 1.0) as f32)
+            .collect();
+        let ticks = crate::main_window::tab_tokens::chart_axis::select_non_overlapping_x_ticks_at_x(
+            &labels,
+            &xs_norm,
+            plot_x,
+            plot_w,
+            9.5,
+            crate::main_window::tab_tokens::chart_axis::DEFAULT_MIN_EDGE_GAP_DP,
+        );
+        for tk in ticks {
             push_text(
                 texts,
-                &s.timestamp_label,
-                lx,
+                tk.label,
+                tk.x_dp,
                 plot_y + plot_h + 6.0,
-                48.0,
+                tk.w_dp + 4.0,
                 14.0,
                 TextRole::Numeric,
                 9.5,

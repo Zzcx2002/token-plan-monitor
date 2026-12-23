@@ -2,6 +2,9 @@
 
 //! Tab 2 (`Token 统计`) renderer (charts live in `tokens_charts.rs`).
 
+#[path = "chart_axis.rs"]
+pub(super) mod chart_axis;
+
 use std::time::Instant;
 
 use tiny_skia::PixmapMut;
@@ -188,9 +191,9 @@ pub fn render_tokens_tab(
 
     let narrow = content_w < 560.0;
     let sel_w = if narrow {
-        ((content_w - 6.0) * 0.5).clamp(96.0, 220.0)
+        ((content_w - 6.0) * 0.5).clamp(80.0, 220.0)
     } else {
-        ((content_w - 290.0) * 0.5).clamp(96.0, 160.0)
+        ((content_w - 290.0) * 0.5).clamp(80.0, 160.0)
     };
     let src_label = TOKEN_SOURCES
         .iter()
@@ -409,21 +412,8 @@ pub fn render_tokens_tab(
             scale,
             is_dark,
         );
-        let sym = if ts.currency_usd {
-            "$"
-        } else {
-            &state.metered.currency_symbol
-        };
-        let req_cost = state
-            .m3
-            .as_ref()
-            .and_then(|d| {
-                d.metered_models
-                    .iter()
-                    .find(|mm| mm.model_key == m.model_key)
-            })
-            .map(|mm| format!(" · {sym}{}", mm.cost.round_dp(2)))
-            .unwrap_or_default();
+        let req_cost =
+            chart_axis::format_scoped_model_cost(state, ts, &m.model_key, m_dims.total());
         push_text(
             texts,
             fit_dp(
@@ -546,48 +536,16 @@ pub fn render_tokens_tab(
         y += card_h + 8.0;
     }
 
-    if ts.source_dropdown_open {
-        let opts: Vec<(String, bool, HitAction)> = TOKEN_SOURCES
-            .iter()
-            .map(|(id, lbl)| {
-                (
-                    (*lbl).to_string(),
-                    ts.source_id == *id,
-                    HitAction::SelectTokenSource((*id).to_string()),
-                )
-            })
-            .collect();
+    if ts.source_dropdown_open || ts.model_dropdown_open {
+        let (pop_x, pop_w, opts) =
+            chart_axis::build_token_dropdown_popup(ts, all_models, origin_x, content_w, sel_w);
         draw_fluent_select_popup(
             pm,
             texts,
             hits,
-            origin_x,
+            pop_x,
             src_dd_y + 28.0,
-            sel_w.max(140.0),
-            scale,
-            &opts,
-            palette,
-        );
-    } else if ts.model_dropdown_open {
-        let mut opts = vec![(
-            "全部模型".to_string(),
-            ts.model_filter.is_none(),
-            HitAction::SelectTokenModel(None),
-        )];
-        for m in all_models {
-            opts.push((
-                m.display_name.clone(),
-                ts.model_filter.as_deref() == Some(m.model_key.as_str()),
-                HitAction::SelectTokenModel(Some(m.model_key.clone())),
-            ));
-        }
-        draw_fluent_select_popup(
-            pm,
-            texts,
-            hits,
-            origin_x + sel_w + 6.0,
-            src_dd_y + 28.0,
-            sel_w.max(160.0),
+            pop_w,
             scale,
             &opts,
             palette,

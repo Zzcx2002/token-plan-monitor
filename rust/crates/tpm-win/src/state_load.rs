@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rust_decimal::Decimal;
+use tpm_core::presentation::brand::{brand_display_name, canonical_brand_icon_id};
 use tpm_core::schema::config::{AppearancePreferences, ConfigFile, WidgetFile};
 use tpm_core::schema::metered::MeteredPreferences;
 use tpm_core::schema::read_json_value;
@@ -50,12 +51,19 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
             let name = if !a.label.trim().is_empty() {
                 a.label.trim().to_string()
             } else {
-                a.provider.clone()
+                let bn = brand_display_name(&a.provider);
+                if !bn.is_empty() {
+                    bn.to_string()
+                } else {
+                    a.provider.clone()
+                }
             };
             PlanAccountView {
                 id: a.account_id.clone(),
                 name,
-                brand_id: provider_to_brand(&a.provider).to_string(),
+                brand_id: canonical_brand_icon_id(&a.provider)
+                    .unwrap_or("")
+                    .to_string(),
                 tone: "unconfigured".to_string(),
                 windows: Vec::new(),
                 last_error: None,
@@ -72,11 +80,18 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
             let name = if !a.label.trim().is_empty() {
                 a.label.trim().to_string()
             } else {
-                a.provider.clone()
+                let bn = brand_display_name(&a.provider);
+                if !bn.is_empty() {
+                    bn.to_string()
+                } else {
+                    a.provider.clone()
+                }
             };
             MeteredAccountView {
                 name,
-                brand_id: provider_to_brand(&a.provider).to_string(),
+                brand_id: canonical_brand_icon_id(&a.provider)
+                    .unwrap_or("")
+                    .to_string(),
                 today_cost: Decimal::ZERO,
                 today_tokens: 0,
                 live_tok_s: 0.0,
@@ -174,31 +189,6 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
         agent_island_show_idle,
         m3: None,
     })
-}
-
-fn provider_to_brand(provider: &str) -> &'static str {
-    let p = provider.to_ascii_lowercase();
-    if p.contains("claude") || p.contains("anthropic") {
-        "claude"
-    } else if p.contains("kimi") || p.contains("moonshot") {
-        "kimi"
-    } else if p.contains("mimo") || p.contains("xiaomi") {
-        "xiaomi_mimo"
-    } else if p.contains("bailian") || p.contains("qwen") || p.contains("dashscope") {
-        "bailian"
-    } else if p.contains("deepseek") {
-        "deepseek"
-    } else if p.contains("volc") || p.contains("ark") || p.contains("doubao") {
-        "volcengine"
-    } else if p.contains("glm") || p.contains("zhipu") {
-        "glm"
-    } else if p.contains("minimax") {
-        "minimax"
-    } else if p.contains("gemini") {
-        "gemini"
-    } else {
-        "openai"
-    }
 }
 
 #[cfg(test)]

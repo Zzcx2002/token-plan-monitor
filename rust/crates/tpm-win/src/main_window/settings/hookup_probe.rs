@@ -20,7 +20,7 @@ pub const HOOKUP_CLIS: [(&str, &str); 4] = [
 
 pub const HOOKUP_PROVIDERS: [(&str, &str); 4] = [
     ("volcengine", "火山方舟"),
-    ("bailian", "阿里百炼"),
+    ("bailian", "阿里云百炼"),
     ("xiaomi_mimo", "小米 MiMo"),
     ("custom", "自定义"),
 ];

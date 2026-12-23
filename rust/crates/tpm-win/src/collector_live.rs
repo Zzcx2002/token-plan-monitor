@@ -16,13 +16,14 @@ use crate::collector_history_io::{
     should_append_history_row,
 };
 pub(crate) use crate::collector_history_io::{
-    nested_history_path, nested_snapshot_path, provider_brand, quota_account_hash,
+    nested_history_path, nested_snapshot_path, quota_account_hash,
 };
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tpm_core::atomic_io::atomic_write_bytes;
 use tpm_core::http::HttpTransport;
+use tpm_core::presentation::brand::{brand_display_name, canonical_brand_icon_id};
 use tpm_core::providers::antigravity::{AntigravityClient, LocalServerEndpoint, ServerDiscovery};
 use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
@@ -78,9 +79,16 @@ where
     let name = if !acc.label.trim().is_empty() {
         acc.label.trim().to_string()
     } else {
-        acc.provider.clone()
+        let bn = brand_display_name(&acc.provider);
+        if !bn.is_empty() {
+            bn.to_string()
+        } else {
+            acc.provider.clone()
+        }
     };
-    let brand_id = provider_brand(&acc.provider).to_string();
+    let brand_id = canonical_brand_icon_id(&acc.provider)
+        .unwrap_or("")
+        .to_string();
     let mut account_hash = quota_account_hash(&acc.provider, None);
     let snap_opt = match acc.provider.as_str() {
         "antigravity" => query_antigravity_local(transport, spi_rows, now),

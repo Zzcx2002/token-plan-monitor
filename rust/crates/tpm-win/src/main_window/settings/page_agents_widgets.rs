@@ -81,13 +81,16 @@ pub(super) fn draw_agent_grid_2col(
                 16.0 * scale,
             );
         }
+        let badge_w = crate::main_window::settings::components::badge_pill_width(channel);
+        let badge_x = cx + col_w - badge_w - 4.0;
+        let check_w = (badge_x - (cx + 38.0) - 6.0).max(40.0);
         draw_checkbox(
             pm,
             texts,
             hits,
             cx + 38.0,
             y + 3.0,
-            (col_w - 94.0).max(40.0),
+            check_w,
             entry.label,
             enabled,
             HitAction::SettingsToggleAgentItem(entry.agent_id.to_string()),
@@ -97,7 +100,7 @@ pub(super) fn draw_agent_grid_2col(
         draw_badge_pill(
             pm,
             texts,
-            cx + col_w - 52.0,
+            badge_x,
             y + 5.0,
             channel,
             if detected {

@@ -87,8 +87,8 @@ pub fn draw_badge_pill(
         hex_color(border, 255),
     );
     let text_fit = fit_dp(label, w - 12.0, 10.5);
-    let text_w = estimate_text_width_dp(&text_fit, 10.5).min(w - 10.0);
-    let tx = x + ((w - text_w) * 0.5).max(5.0);
+    let text_w = (estimate_text_width_dp(&text_fit, 10.5) / 1.06).min(w - 10.0);
+    let tx = x + ((w - text_w) * 0.5).max(4.0);
     push_text(
         texts,
         text_fit,

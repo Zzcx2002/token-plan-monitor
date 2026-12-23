@@ -140,17 +140,29 @@ pub fn render_metered_page(
                 hex_color(palette.border, 255),
             );
             if let Some(pool) = icons {
-                let _ = pool.draw_into(
-                    pm,
+                let icon_id = tpm_core::presentation::brand::metered_account_brand_icon(
                     &acc.provider,
+                    Some(&acc.account_id),
+                )
+                .unwrap_or("");
+                crate::main_window::tab_overview::draw_brand_icon(
+                    pm,
+                    pool,
+                    icon_id,
+                    origin_x + 12.0,
+                    y + 13.0,
+                    20.0,
+                    scale,
                     is_dark,
-                    (origin_x + 12.0) * scale,
-                    (y + 13.0) * scale,
-                    20.0 * scale,
                 );
             }
             let title = if acc.label.trim().is_empty() {
-                acc.provider.as_str()
+                let n = tpm_core::presentation::brand::brand_display_name(&acc.provider);
+                if !n.is_empty() {
+                    n
+                } else {
+                    acc.provider.as_str()
+                }
             } else {
                 acc.label.as_str()
             };
