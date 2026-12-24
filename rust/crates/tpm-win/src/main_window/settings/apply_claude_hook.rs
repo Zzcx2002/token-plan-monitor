@@ -16,6 +16,7 @@ use crate::win32_sys::confirm_dialog::{
 use crate::win32_sys::dynload::Hwnd;
 
 /// Confirm dialog #7 — genuinely install Claude Code Hook into `settings.json` (atomic merge).
+#[inline(never)]
 pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
     let home = user_home();
     let path = resolve_settings_path(None, &home);
@@ -48,6 +49,7 @@ pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
 }
 
 /// Genuinely remove TPM Claude Code Hook entries from `settings.json` (atomic merge).
+#[inline(never)]
 pub fn remove_claude_hook_action(st: &mut SettingsState) {
     let home = user_home();
     let path = resolve_settings_path(None, &home);
@@ -64,6 +66,7 @@ pub fn remove_claude_hook_action(st: &mut SettingsState) {
 }
 
 /// Confirm dialog #6 (on non-official origin) -> returns `true` when caller should launch async fetch.
+#[inline(never)]
 pub fn confirm_fetch_models_action(st: &mut SettingsState, owner: Hwnd) -> bool {
     let origin = safe_url_origin(&st.hookup_base_url);
     if origin.is_empty() {

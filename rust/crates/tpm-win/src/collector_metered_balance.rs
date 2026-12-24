@@ -130,6 +130,7 @@ pub(crate) fn add_currency_amount(
 }
 
 /// Fetch live metered account balances via `tpm_core::metered::clients` + `WinVaultKeyring`.
+#[inline(never)]
 pub fn fetch_metered_balances<T: HttpTransport>(
     prefs: &MeteredPreferences,
     transport: &T,

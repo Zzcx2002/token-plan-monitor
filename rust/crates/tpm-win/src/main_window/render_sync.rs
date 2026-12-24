@@ -283,12 +283,6 @@ impl MainWindowSurface {
         } else {
             None
         };
-        crate::main_window::controls::recenter_action_button_texts(
-            &mut self.texts,
-            &self.hits,
-            renderer.dwrite.as_ref(),
-            scale,
-        );
         if let Some((dib, _)) = self.backing.dib_mut() {
             chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);
         }

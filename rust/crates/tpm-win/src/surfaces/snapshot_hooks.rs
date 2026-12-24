@@ -139,6 +139,7 @@ pub(crate) fn render_card_snapshot(
             role: *role,
             font_px: *fp,
             rgb: *rgb,
+            centered: false,
         })
         .collect();
     if let Some(dw) = renderer.dwrite.as_ref() {

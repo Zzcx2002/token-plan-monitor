@@ -8,8 +8,8 @@ use super::dwrite::{DWriteEngine, MAX_LAYOUT_CACHE_ENTRIES};
 use super::dwrite_com::{
     quantize_dpi, quantize_layout_dim, ComPtr, DWriteTextRange, TextRole,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_WORD_WRAPPING_NO_WRAP,
-    IID_IDWRITE_TEXT_FORMAT1,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, IID_IDWRITE_TEXT_FORMAT1,
 };
 use super::dwrite_renderer::latin_tnum_ranges;
 use super::dynload::Hresult;
@@ -23,6 +23,7 @@ pub(super) struct LayoutCacheKey {
     pub(super) max_w_q: u32,
     pub(super) max_h_q: u32,
     pub(super) dpi_q: u32,
+    pub(super) centered: bool,
 }
 
 impl LayoutCacheKey {
@@ -33,6 +34,7 @@ impl LayoutCacheKey {
         max_w_q: u32,
         max_h_q: u32,
         dpi_q: u32,
+        centered: bool,
     ) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -42,9 +44,11 @@ impl LayoutCacheKey {
         max_w_q.hash(&mut h);
         max_h_q.hash(&mut h);
         dpi_q.hash(&mut h);
+        centered.hash(&mut h);
         h.finish()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn matches(
         &self,
         text: &str,
@@ -53,12 +57,14 @@ impl LayoutCacheKey {
         max_w_q: u32,
         max_h_q: u32,
         dpi_q: u32,
+        centered: bool,
     ) -> bool {
         self.role == role
             && self.font_dip_bits == font_dip_bits
             && self.max_w_q == max_w_q
             && self.max_h_q == max_h_q
             && self.dpi_q == dpi_q
+            && self.centered == centered
             && self.text == text
     }
 }
@@ -108,6 +114,7 @@ impl LayoutLruCache {
             k.max_w_q,
             k.max_h_q,
             k.dpi_q,
+            k.centered,
         );
         let mut cur = self.buckets.get(&hash).copied().unwrap_or(NONE_SLOT);
         while cur != NONE_SLOT {
@@ -120,6 +127,7 @@ impl LayoutLruCache {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn lookup_promote(
         &mut self,
         text: &str,
@@ -128,14 +136,28 @@ impl LayoutLruCache {
         max_w_q: u32,
         max_h_q: u32,
         dpi_q: u32,
+        centered: bool,
     ) -> Result<usize, u64> {
-        let hash = LayoutCacheKey::hash_parts(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q);
+        let hash = LayoutCacheKey::hash_parts(
+            text,
+            role,
+            font_dip_bits,
+            max_w_q,
+            max_h_q,
+            dpi_q,
+            centered,
+        );
         let mut cur = self.buckets.get(&hash).copied().unwrap_or(NONE_SLOT);
         while cur != NONE_SLOT {
-            if self.slots[cur]
-                .key
-                .matches(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q)
-            {
+            if self.slots[cur].key.matches(
+                text,
+                role,
+                font_dip_bits,
+                max_w_q,
+                max_h_q,
+                dpi_q,
+                centered,
+            ) {
                 if cur != self.head {
                     self.detach_lru(cur);
                     self.push_lru_head(cur);
@@ -247,9 +269,10 @@ impl DWriteEngine {
         &self,
         role: TextRole,
         font_dip: f32,
+        centered: bool,
     ) -> Result<ComPtr, String> {
         let size = font_dip.max(6.0);
-        let key = (role, size.to_bits());
+        let key = (role, size.to_bits(), centered);
         if let Some(cached) = self.format_cache.borrow().get(&key) {
             if let Some(cloned) = Self::clone_com(cached) {
                 return Ok(cloned);
@@ -297,8 +320,13 @@ impl DWriteEngine {
         // SAFETY: Transfers ownership of `raw_fmt`.
         let fmt = unsafe { ComPtr::from_raw(raw_fmt) }
             .ok_or_else(|| "CreateTextFormat returned null".to_string())?;
-        // SAFETY: Slot 5 (`SetWordWrapping`) disables wrapping for crisp single-line HUD layout.
+        // SAFETY: Slot 5 (`SetWordWrapping`) disables wrapping; slot 3 (`SetTextAlignment`)
+        // centers action-button labels natively inside DirectWrite (Windows SDK `dwrite.h`).
         unsafe {
+            if centered {
+                let align: unsafe extern "system" fn(*mut c_void, u32) -> Hresult = fmt.method(3);
+                let _ = align(fmt.as_ptr(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
             let f: unsafe extern "system" fn(*mut c_void, u32) -> Hresult = fmt.method(5);
             let _ = f(fmt.as_ptr(), DWRITE_WORD_WRAPPING_NO_WRAP);
         }
@@ -346,7 +374,7 @@ impl DWriteEngine {
         let dpi_q = quantize_dpi(ppd.max(0.5));
         let hit = {
             let mut cache = self.layout_cache.borrow_mut();
-            match cache.lookup_promote(text, role, font_bits, max_w_q, max_h_q, dpi_q) {
+            match cache.lookup_promote(text, role, font_bits, max_w_q, max_h_q, dpi_q, false) {
                 Ok(idx) => {
                     let slot = &mut cache.slots[idx];
                     if let Some(w) = slot.width_dp {
@@ -364,18 +392,29 @@ impl DWriteEngine {
             return hit;
         }
         let l = self
-            .create_layout(text, role, font_dip, clamped_w, clamped_h, ppd.max(0.5))
+            .create_layout(
+                text,
+                role,
+                font_dip,
+                clamped_w,
+                clamped_h,
+                ppd.max(0.5),
+                false,
+            )
             .ok()?;
         let measured = super::dwrite_com::measure_layout_width(&l);
         if let Some(w) = measured {
             let mut cache = self.layout_cache.borrow_mut();
-            if let Ok(idx) = cache.lookup_promote(text, role, font_bits, max_w_q, max_h_q, dpi_q) {
+            if let Ok(idx) =
+                cache.lookup_promote(text, role, font_bits, max_w_q, max_h_q, dpi_q, false)
+            {
                 cache.slots[idx].width_dp = Some(w);
             }
         }
         measured
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn create_layout(
         &self,
         text: &str,
@@ -384,6 +423,7 @@ impl DWriteEngine {
         max_w: f32,
         max_h: f32,
         pixels_per_dip: f32,
+        centered: bool,
     ) -> Result<ComPtr, String> {
         let clamped_w = max_w.max(1.0);
         let clamped_h = max_h.max(1.0);
@@ -393,18 +433,27 @@ impl DWriteEngine {
         let dpi_q = quantize_dpi(pixels_per_dip);
         let hash = {
             let mut cache = self.layout_cache.borrow_mut();
-            match cache.lookup_promote(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q) {
+            match cache.lookup_promote(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q, centered)
+            {
                 Ok(idx) => {
                     if let Some(cloned) = Self::clone_com(&cache.slots[idx].layout) {
                         return Ok(cloned);
                     }
-                    LayoutCacheKey::hash_parts(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q)
+                    LayoutCacheKey::hash_parts(
+                        text,
+                        role,
+                        font_dip_bits,
+                        max_w_q,
+                        max_h_q,
+                        dpi_q,
+                        centered,
+                    )
                 }
                 Err(h) => h,
             }
         };
 
-        let fmt = self.get_or_create_format(role, font_dip)?;
+        let fmt = self.get_or_create_format(role, font_dip, centered)?;
         let utf16: Vec<u16> = text.encode_utf16().collect();
         let mut raw_layout: *mut c_void = ptr::null_mut();
         // SAFETY: Slot 18 matches `IDWriteFactory::CreateTextLayout`.
@@ -462,6 +511,7 @@ impl DWriteEngine {
                 max_w_q,
                 max_h_q,
                 dpi_q,
+                centered,
             };
             self.layout_cache
                 .borrow_mut()

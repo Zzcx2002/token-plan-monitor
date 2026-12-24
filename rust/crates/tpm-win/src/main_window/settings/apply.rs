@@ -34,6 +34,7 @@ pub(super) fn user_home() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+#[inline(never)]
 pub fn save_plan_account_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     save_plan_account_with(st, data_dir, |prov, ak, sk, id| {
         let vault = CredentialVault::new(WinVaultKeyring::production());
@@ -166,6 +167,7 @@ where
     true
 }
 
+#[inline(never)]
 pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) -> bool {
     let Some(target) = st.plan_accounts.get(st.selected_plan_idx).cloned() else {
         st.status_feedback = Some(("未选中可删除的套餐账号。".to_string(), true));
@@ -217,6 +219,7 @@ where
     true
 }
 
+#[inline(never)]
 pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_metered() {
         return false;
@@ -271,6 +274,7 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
 
 /// Atomically persist `widget.json` (`visible`) and `config.json` (`retention_days`),
 /// preserving unknown keys. `retention_days` is never written to `appearance.json`.
+#[inline(never)]
 pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_prefs() {
         return false;
@@ -335,6 +339,7 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     true
 }
 
+#[inline(never)]
 pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_agents() {
         return false;
@@ -393,6 +398,7 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     }
 }
 
+#[inline(never)]
 pub fn toggle_startup_action(st: &mut SettingsState) {
     let next = !st.launch_at_startup;
     match set_launch_at_startup(next) {
@@ -412,6 +418,7 @@ pub fn toggle_startup_action(st: &mut SettingsState) {
     }
 }
 
+#[inline(never)]
 pub fn copy_proxy_token_action(st: &mut SettingsState, hwnd: Hwnd) {
     let vault = CredentialVault::new(WinVaultKeyring::production());
     match vault.load_metered_proxy_token() {
@@ -431,6 +438,7 @@ pub fn copy_proxy_token_action(st: &mut SettingsState, hwnd: Hwnd) {
     }
 }
 
+#[inline(never)]
 pub fn copy_hook_command_action(st: &mut SettingsState, hwnd: Hwnd, agent: &str) {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())

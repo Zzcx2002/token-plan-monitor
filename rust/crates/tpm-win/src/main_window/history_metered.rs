@@ -18,6 +18,7 @@ use crate::state_m3::{HistoryViewData, MeteredHistoryPoint, MeteredMetric};
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_metered_chart(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

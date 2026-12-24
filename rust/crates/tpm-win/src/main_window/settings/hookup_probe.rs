@@ -151,6 +151,7 @@ pub fn open_cli_config_dir(cli_id: &str) -> Result<PathBuf, String> {
 
 /// Render optional plan-account selector (when `source_kind == "plan"`) and OpenClaw `agent_id`.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn render_hookup_context_pickers(
     pm: &mut tiny_skia::PixmapMut<'_>,
     texts: &mut Vec<crate::main_window::controls::TextBufItem>,
@@ -206,6 +207,7 @@ pub fn render_hookup_context_pickers(
             &refs,
             0,
             None,
+            None,
             palette,
         );
         y += 30.0;
@@ -249,6 +251,7 @@ pub fn render_hookup_context_pickers(
             scale,
             &ids,
             idx,
+            None,
             None,
             palette,
         );

@@ -84,6 +84,7 @@ pub struct MainWindowSurface {
 }
 
 impl MainWindowSurface {
+    #[inline(never)]
     pub fn new(
         x: i32,
         y: i32,
@@ -205,6 +206,22 @@ impl MainWindowSurface {
             self.win.show_activate();
         }
         self.win.focus();
+        self.render(state, renderer)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "bench-harness")]
+    pub fn open_tab_no_activate(
+        &mut self,
+        tab: MainTab,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> Result<(), String> {
+        self.switch_tab(tab, state, renderer)?;
+        if !self.visible {
+            self.visible = true;
+            self.win.show_no_activate();
+        }
         self.render(state, renderer)?;
         Ok(())
     }

@@ -32,6 +32,7 @@ impl LazyProxyHandle {
     }
 }
 
+#[inline(never)]
 pub(crate) fn reconcile_lazy_proxy(
     data_dir: &Path,
     prefs: &MeteredPreferences,

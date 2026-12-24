@@ -344,6 +344,7 @@ pub(super) fn draw_titlebar_and_nav(
         &nav_items,
         active_idx,
         None,
+        None,
         palette,
     );
     (nav_y + 42.0, (w_dp - 36.0).max(180.0))

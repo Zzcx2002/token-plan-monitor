@@ -37,6 +37,36 @@ pub(super) const MAX_LAYOUT_CACHE_ENTRIES: usize = 512;
 #[cfg(test)]
 pub use super::dwrite_renderer::latin_tnum_ranges;
 
+#[cfg(all(test, feature = "ui-snapshot"))]
+thread_local! {
+    static TEST_TEXT_CAPTURE: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+#[cfg(all(test, feature = "ui-snapshot"))]
+pub(crate) fn begin_test_text_capture() {
+    TEST_TEXT_CAPTURE.with(|c| {
+        *c.borrow_mut() = Some(Vec::new());
+    });
+}
+
+#[cfg(all(test, feature = "ui-snapshot"))]
+pub(crate) fn take_test_text_capture() -> Vec<String> {
+    TEST_TEXT_CAPTURE
+        .with(|c| c.borrow_mut().take())
+        .unwrap_or_default()
+}
+
+#[cfg(all(test, feature = "ui-snapshot"))]
+fn record_test_text(text: &str) {
+    if !text.is_empty() {
+        TEST_TEXT_CAPTURE.with(|c| {
+            if let Some(buf) = c.borrow_mut().as_mut() {
+                buf.push(text.to_string());
+            }
+        });
+    }
+}
+
 /// Shared DirectWrite renderer (zero `d2d1`/`d3d11`/`dxgi` dependency).
 pub struct DWriteEngine {
     pub(super) factory: ComPtr,
@@ -45,7 +75,7 @@ pub struct DWriteEngine {
     pub(super) typography_tnum: ComPtr,
     pub(super) fallback_ui: Option<ComPtr>,
     pub(super) fallback_mono: Option<ComPtr>,
-    pub(super) format_cache: RefCell<HashMap<(TextRole, u32), ComPtr>>,
+    pub(super) format_cache: RefCell<HashMap<(TextRole, u32, bool), ComPtr>>,
     pub(super) layout_cache: RefCell<super::dwrite_cache::LayoutLruCache>,
     bitmap_rt: RefCell<Option<(ComPtr, u32, u32)>>,
     alpha_scratch: RefCell<Vec<u8>>,
@@ -183,6 +213,10 @@ impl DWriteEngine {
         if items.is_empty() {
             return Ok(());
         }
+        #[cfg(all(test, feature = "ui-snapshot"))]
+        for raw in items {
+            record_test_text(map(raw).text);
+        }
         let ppd = pixels_per_dip.max(0.5);
         let gdi = gdi32().ok_or_else(|| "gdi32 unavailable".to_string())?;
         let (dw, dh) = (dib.width() as i32, dib.height() as i32);
@@ -295,6 +329,7 @@ impl DWriteEngine {
             item.max_w,
             item.max_h,
             ppd,
+            item.centered,
         ) else {
             return;
         };
@@ -381,8 +416,10 @@ impl DWriteEngine {
         if text.is_empty() || width == 0 || height == 0 {
             return Ok(());
         }
+        #[cfg(all(test, feature = "ui-snapshot"))]
+        record_test_text(text);
         let ppd = pixels_per_dip.max(0.5);
-        let layout = self.create_layout(text, role, font_dip, max_w, max_h, ppd)?;
+        let layout = self.create_layout(text, role, font_dip, max_w, max_h, ppd, false)?;
         let mut scratch = self.alpha_scratch.borrow_mut();
         let mut ctx = GrayscaleCtx {
             factory_ptr: self.factory.as_ptr(),

@@ -37,6 +37,7 @@ pub(super) fn card_style_segment_actions(current: CardStyle) -> [(&'static str, 
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn render_prefs_page(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -105,6 +106,7 @@ pub fn render_prefs_page(
         scale,
         &theme_items,
         t_idx,
+        None,
         None,
         palette,
     );
@@ -178,6 +180,7 @@ pub fn render_prefs_page(
         scale,
         &style_items,
         style_idx,
+        None,
         None,
         palette,
     );

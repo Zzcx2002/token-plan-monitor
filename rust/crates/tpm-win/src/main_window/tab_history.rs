@@ -74,6 +74,7 @@ pub fn render_history_tab(
             28.0,
             scale,
             ht.metric.label(),
+            None,
             ht.metric_dropdown_open,
             false,
             HitAction::ToggleHistoryMetricDropdown,
@@ -133,6 +134,7 @@ pub fn render_history_tab(
                 ("7d", HitAction::SelectHistoryWindowKind(2)),
             ],
             ht.window_kind as usize,
+            None,
             None,
             palette,
         );
@@ -483,7 +485,7 @@ pub fn render_history_tab(
             scale,
             palette,
         );
-    } else if !ht.table_open {
+    } else {
         ht.table_bounds_y = None;
     }
     y = flow.y;

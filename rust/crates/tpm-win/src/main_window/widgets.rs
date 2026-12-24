@@ -7,7 +7,8 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
 use crate::main_window::controls::{
-    estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    estimate_text_width_dp, fit_dp, push_text, push_text_centered, HitAction, HitRegion,
+    TextBufItem,
 };
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, rgb_color};
 use crate::render::icons::{draw_checkmark, draw_chevron_vertical};
@@ -16,32 +17,10 @@ use crate::win32_sys::dwrite::TextRole;
 
 use crate::main_window::controls::draw_popup_shadow;
 
-/// Draw a `SegmentedBar` (`32dp` height, `10dp` radius for nav) and push hit regions/labels.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_segmented_bar(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    radius: f32,
-    scale: f32,
-    items: &[(&str, HitAction)],
-    active_idx: usize,
-    hover_idx: Option<usize>,
-    palette: &SemanticPalette,
-) {
-    draw_segmented_bar_with_icons(
-        pm, texts, hits, x, y, w, h, radius, scale, items, active_idx, hover_idx, None, palette,
-    );
-}
-
-/// Draw a `SegmentedBar` with optional `14dp` leading brand icons per segment.
+/// Draw a `SegmentedBar` (`32dp` height, `10dp` radius for nav) with optional `14dp` leading brand icons.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub fn draw_segmented_bar_with_icons(
+pub fn draw_segmented_bar(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
@@ -173,32 +152,10 @@ pub fn draw_segmented_bar_with_icons(
     }
 }
 
-/// Draw a `FluentSelect` trigger box (`field` / `field_outline`, focus ring when open).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_fluent_select(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    label: &str,
-    open: bool,
-    hovered: bool,
-    action: HitAction,
-    palette: &SemanticPalette,
-) {
-    draw_fluent_select_with_icon(
-        pm, texts, hits, x, y, w, h, scale, label, None, open, hovered, action, palette,
-    );
-}
-
 /// Draw a `FluentSelect` trigger box with downward `▾` (`▴` when open) and optional `14dp` leading icon.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub fn draw_fluent_select_with_icon(
+pub fn draw_fluent_select(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
@@ -280,26 +237,11 @@ pub fn draw_fluent_select_with_icon(
     });
 }
 
-/// Draw an open `FluentSelect` popup list with `info_surface` selected row + `3×14dp` `accent` bar + checkmark.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_fluent_select_popup(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    x: f32,
-    y: f32,
-    w: f32,
-    scale: f32,
-    items: &[(String, bool, HitAction)],
-    palette: &SemanticPalette,
-) {
-    draw_fluent_select_popup_with_icons(pm, texts, hits, x, y, w, scale, items, None, palette);
-}
-
-/// Draw an open `FluentSelect` popup list, optionally prefixed with `14dp` brand icons.
+/// Draw an open `FluentSelect` popup list with `info_surface` selected row + `3×14dp` `accent` bar + checkmark,
+/// optionally prefixed with `14dp` brand icons.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub fn draw_fluent_select_popup_with_icons(
+pub fn draw_fluent_select_popup(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
@@ -528,6 +470,7 @@ pub fn draw_hover_tooltip(
 }
 
 /// Draw a small secondary action pill button.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_action_button(
     pm: &mut PixmapMut<'_>,
@@ -567,13 +510,12 @@ pub fn draw_action_button(
         border,
     );
     let clipped = fit_dp(label, w - 10.0, 11.5);
-    let tw = estimate_text_width_dp(&clipped, 11.5);
-    push_text(
+    push_text_centered(
         texts,
         clipped,
-        x + ((w - tw) * 0.5).max(4.0),
+        x + 3.0,
         y + ((h - 15.0) * 0.5).max(1.0),
-        w - 6.0,
+        (w - 6.0).max(4.0),
         16.0,
         TextRole::Body,
         11.5,

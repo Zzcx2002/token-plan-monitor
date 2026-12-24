@@ -64,6 +64,7 @@ pub(super) fn subtract_token_baseline(cur: TokenDims, base: Option<&TokenDims>) 
 pub(super) use crate::main_window::tokens_share::render_model_share_card;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_sparkline_card(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -131,12 +132,10 @@ pub(super) fn render_sparkline_card(
             let ew = crate::main_window::controls::estimate_text_width_dp(&extra, 9.5);
             if lx + ew + 4.0 > max_lx && !legend_items.is_empty() {
                 if let Some((last_x, last_y, ..)) = legend_items.pop() {
-                    overflow_badge = Some((
-                        last_x,
-                        last_y,
-                        ew,
-                        format!("+{}", active_models.len() - (placed - 1)),
-                    ));
+                    let next_extra = format!("+{}", active_models.len() - (placed - 1));
+                    let next_ew =
+                        crate::main_window::controls::estimate_text_width_dp(&next_extra, 9.5);
+                    overflow_badge = Some((last_x, last_y, next_ew, next_extra));
                 }
             } else {
                 overflow_badge = Some((lx, ly, ew, extra));
@@ -195,6 +194,7 @@ pub(super) fn render_sparkline_card(
         } else {
             1
         },
+        None,
         None,
         palette,
     );

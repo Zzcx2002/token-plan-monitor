@@ -163,6 +163,7 @@ pub(super) fn format_tokens_summary(range_label: &str, sum: TokenDims) -> String
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_token_kpis(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

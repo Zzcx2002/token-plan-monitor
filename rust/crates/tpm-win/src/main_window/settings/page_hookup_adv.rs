@@ -58,6 +58,7 @@ pub fn effective_hookup_base_url(provider: &str, region_override: &str, fallback
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_hookup_advanced_section(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -153,6 +154,7 @@ pub(super) fn render_hookup_advanced_section(
             &m_items,
             m_idx,
             None,
+            None,
             palette,
         );
         y += 34.0;
@@ -201,6 +203,7 @@ pub(super) fn render_hookup_advanced_section(
             &a_items,
             a_idx,
             None,
+            None,
             palette,
         );
         y += 34.0;
@@ -244,6 +247,7 @@ pub(super) fn render_hookup_advanced_section(
             &e_items,
             e_idx,
             None,
+            None,
             palette,
         );
         y += 34.0;
@@ -283,6 +287,7 @@ pub(super) fn render_hookup_advanced_section(
             scale,
             &r_items,
             r_idx,
+            None,
             None,
             palette,
         );

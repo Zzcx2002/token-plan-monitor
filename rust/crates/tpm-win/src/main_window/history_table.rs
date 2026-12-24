@@ -107,7 +107,7 @@ pub(super) fn draw_history_account_select(
         HistoryMode::Metered => Some(id),
     });
     let icon_ctx = leading_brand.map(|bid| (icons, is_dark, bid));
-    crate::main_window::controls::draw_fluent_select_with_icon(
+    crate::main_window::controls::draw_fluent_select(
         pm,
         texts,
         hits,
@@ -168,7 +168,7 @@ pub(super) fn draw_history_account_popup(
             HitAction::SelectHistoryAccount(Some(oid.clone())),
         ));
     }
-    crate::main_window::controls::draw_fluent_select_popup_with_icons(
+    crate::main_window::controls::draw_fluent_select_popup(
         pm,
         texts,
         hits,
@@ -293,6 +293,7 @@ pub(super) fn export_history_json(ht: &HistoryTabState, state: &ViewState) -> St
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_history_table(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

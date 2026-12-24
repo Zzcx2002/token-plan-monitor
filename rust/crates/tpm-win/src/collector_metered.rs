@@ -131,6 +131,7 @@ pub fn load_metered_aggregates(
 
 /// Cached read-only exact `Decimal` streaming scan keyed by
 /// `(ledger_row_count, max_rowid, billing_today_ymd)`. Skips full table scan when unchanged.
+#[inline(never)]
 pub fn load_metered_aggregates_cached(
     data_dir: &Path,
     prefs: &MeteredPreferences,

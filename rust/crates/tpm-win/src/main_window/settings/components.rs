@@ -152,6 +152,7 @@ pub fn draw_feedback_banner(
 /// Draw a `CollapsibleSection` header (`HairlineSeam` + `>=32dp` clickable row + badge).
 /// Returns `(content_start_y, guide_x)`. Call [`draw_collapsible_guide`] after drawing body.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn draw_collapsible_header(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -256,6 +257,7 @@ pub fn draw_collapsible_guide(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn draw_toggle_switch(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -321,6 +323,7 @@ pub fn draw_toggle_switch(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn draw_checkbox(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -402,6 +405,7 @@ pub fn draw_checkbox(
 /// control, optional password eye toggle (narrowing `EDIT` right edge), and `FieldError` label.
 /// Returns total row height consumed (in `dp`).
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn draw_edit_field(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

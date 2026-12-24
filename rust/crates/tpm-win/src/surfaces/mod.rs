@@ -428,6 +428,7 @@ pub(super) fn flush_text_rows(
                 role: *role,
                 font_px: *fp,
                 rgb: *rgb,
+                centered: false,
             })
             .collect();
         let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_list, scale);

@@ -17,6 +17,7 @@ use crate::surfaces::format_cost;
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_metered_overview_card(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

@@ -16,6 +16,7 @@ use crate::state_m3::{HistoryCycle, HistoryMode, HistorySample, HistoryViewData,
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn draw_plan_cycles_and_last_dot(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -149,6 +150,7 @@ pub(super) fn draw_plan_cycles_and_last_dot(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn draw_history_popups(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -190,6 +192,7 @@ pub(super) fn draw_history_popups(
             mw,
             scale,
             &opts,
+            None,
             palette,
         );
     }
