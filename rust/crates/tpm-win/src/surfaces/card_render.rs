@@ -110,7 +110,7 @@ pub(crate) fn bar_slot_vertical_geom(slot_top: f32, slot_h: f32) -> (f32, f32, f
     } else {
         slot_top + slot_h - 14.0
     };
-    let show_compact_reset = bar_y - (pct_y + HERO_BAR_KPI_H_DP) >= 13.0;
+    let show_compact_reset = bar_y - (pct_y + HERO_BAR_KPI_H_DP) >= 15.0;
     (label_y, pct_y, bar_y, show_compact_reset)
 }
 
@@ -512,15 +512,16 @@ mod tests {
         assert_eq!(display_window_label("本周窗口", true), "周");
         assert_eq!(display_window_label("5h", false), "5h 窗口");
         assert_eq!(display_window_label("7d", false), "本周窗口");
-        // 320x124 no agents -> slot_h = 64; 320x148 with agents -> slot_h = 66.
-        for slot_h in [64.0_f32, 66.0_f32, 96.0_f32] {
+        // 320x124 no agents -> slot_h = 64; 320x148 with agents -> slot_h = 66 (reset hidden for pace-tick clearance).
+        for slot_h in [64.0_f32, 66.0_f32, 68.0_f32, 96.0_f32] {
             let (ly, py, by, show_r) = bar_slot_vertical_geom(52.0, slot_h);
             assert!(ly + 12.0 <= py && py + HERO_BAR_KPI_H_DP <= by);
             if show_r {
-                assert!(by - (py + HERO_BAR_KPI_H_DP) >= 13.0);
+                assert!(by - (py + HERO_BAR_KPI_H_DP) >= 15.0);
             }
         }
         assert!(!bar_slot_vertical_geom(52.0, 64.0).3);
-        assert!(bar_slot_vertical_geom(52.0, 66.0).3);
+        assert!(!bar_slot_vertical_geom(52.0, 66.0).3);
+        assert!(bar_slot_vertical_geom(52.0, 68.0).3);
     }
 }
