@@ -28,6 +28,8 @@ use crate::surfaces::SharedRenderer;
 
 #[path = "ui_snapshot_scenes_r5.rs"]
 mod ui_snapshot_scenes_r5;
+#[path = "ui_snapshot_scenes_r6.rs"]
+mod ui_snapshot_scenes_r6;
 
 pub(crate) type SceneRenderFn =
     Box<dyn FnOnce(&SharedRenderer) -> Result<(f64, f64, RawSurfaceFrame), String>>;
@@ -385,9 +387,9 @@ fn push_main_scene(
     });
 }
 
-/// Build the full 44-scene matrix spanning all 4 UI surface families.
+/// Build the full 56-scene matrix spanning all 4 UI surface families.
 pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
-    let mut out = Vec::with_capacity(44);
+    let mut out = Vec::with_capacity(56);
 
     // 1. Desktop Card (10 scenes: 8 at 100% + 2 at 150% DPI incl. stretched card).
     for is_dark in [false, true] {
@@ -396,7 +398,7 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
             st.card_plan_mode = CardPlanMode::Single;
             st.card_tab_mode = CardTabMode::Plans;
         });
-        push_card_scene(&mut out, "ring", is_dark, 100, 384.0, 168.0, |st| {
+        push_card_scene(&mut out, "ring", is_dark, 100, 384.0, 192.0, |st| {
             st.card_style = CardStyle::Ring;
             st.card_plan_mode = CardPlanMode::Single;
             st.card_tab_mode = CardTabMode::Plans;
@@ -420,7 +422,7 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
             is_dark,
             100,
             384.0,
-            228.0,
+            144.0,
             |st| {
                 st.card_tab_mode = CardTabMode::Metered;
                 st.card_metered_mode = CardMeteredMode::Stacked;
@@ -432,7 +434,7 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         st.card_plan_mode = CardPlanMode::Single;
         st.card_tab_mode = CardTabMode::Plans;
     });
-    push_card_scene(&mut out, "ring", false, 150, 384.0, 168.0, |st| {
+    push_card_scene(&mut out, "ring", false, 150, 384.0, 192.0, |st| {
         st.card_style = CardStyle::Ring;
         st.card_plan_mode = CardPlanMode::Single;
         st.card_tab_mode = CardTabMode::Plans;
@@ -569,7 +571,7 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         &mut out,
         synthetic_state(true),
     );
-    push_card_scene(&mut out, "ring_stale", true, 100, 384.0, 168.0, |st| {
+    push_card_scene(&mut out, "ring_stale", true, 100, 384.0, 192.0, |st| {
         st.card_style = CardStyle::Ring;
         st.card_plan_mode = CardPlanMode::Single;
         if let Some(acc) = st.accounts.first_mut() {
@@ -583,5 +585,6 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         synthetic_state(false),
     );
     ui_snapshot_scenes_r5::push_r5_scenes(&mut out, synthetic_state(true), synthetic_state(false));
+    ui_snapshot_scenes_r6::push_r6_scenes(&mut out, synthetic_state(true), synthetic_state(false));
     out
 }

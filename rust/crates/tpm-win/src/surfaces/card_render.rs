@@ -5,6 +5,7 @@
 #[path = "card_render_metered.rs"]
 mod card_render_metered;
 
+use std::borrow::Cow;
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::layout::{compute_card_layout_spec, CardDensity, CardLayoutMode};
 use tpm_core::presentation::{display_remaining, headroom_level, SemanticPalette, CARD_BAR_HEIGHT};
@@ -18,7 +19,7 @@ use super::card_chrome::draw_ring_card_body;
 use super::{hex_rgb, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::canvas::draw_progress_bar;
-use crate::render::layout_kit::TypeTier;
+use crate::render::layout_kit::{format_pct_rounded, push_u64_dec, TypeTier};
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, PlanAccountView, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -45,22 +46,22 @@ pub(crate) fn format_reset_after(raw: &str) -> String {
 }
 
 /// Compact window display label (`"5h 窗口"` -> `"5h"`, `"本周窗口"` -> `"周"`).
-pub(crate) fn short_window_label(label: &str) -> String {
+pub(crate) fn short_window_label(label: &str) -> Cow<'_, str> {
     let s = label.trim();
     if s.contains('周') || s.contains("7d") || s.contains("7D") {
-        "周".to_string()
+        Cow::Borrowed("周")
     } else if s.contains('月') || s.contains("30d") {
-        "月".to_string()
+        Cow::Borrowed("月")
     } else if let Some(rest) = s.strip_suffix("窗口") {
-        rest.trim().to_string()
+        Cow::Borrowed(rest.trim())
     } else {
-        s.to_string()
+        Cow::Borrowed(s)
     }
 }
 
 pub(crate) fn display_window_label(label: &str, compact: bool) -> String {
     if compact {
-        return short_window_label(label);
+        return short_window_label(label).into_owned();
     }
     let s = label.trim();
     if s.contains('周') || s.eq_ignore_ascii_case("7d") {
@@ -113,26 +114,59 @@ pub(crate) fn bar_slot_vertical_geom(slot_top: f32, slot_h: f32) -> (f32, f32, f
     (label_y, pct_y, bar_y, show_compact_reset)
 }
 
-#[cfg(feature = "ui-snapshot")]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_card_body(
-    view: &mut PixmapMut<'_>,
-    text_items: &mut Vec<TextRow>,
-    row_hits: &mut Vec<(f64, f64, CardHitAction)>,
-    state: &ViewState,
-    renderer: &SharedRenderer,
-    pal: &SemanticPalette,
-    is_dark: bool,
-    w_dp: f64,
-    h_dp: f64,
-    s: f32,
-) {
-    let mut mask = 0u64;
-    draw_card_body_centered(
-        view, text_items, &mut mask, row_hits, state, renderer, pal, is_dark, w_dp, h_dp, s,
-    );
+/// Format a single-line plan account summary shared by Stacked Plans and HoverPreview.
+#[inline(never)]
+pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_window_labels: bool) -> String {
+    if let Some(err) = acc.last_error.as_deref() {
+        let mut s = String::from("异常 · ");
+        let cap = if with_window_labels { 5 } else { 6 };
+        s.extend(err.chars().take(cap));
+        return s;
+    }
+    let wq = acc.windows.first();
+    let rem = display_remaining(wq.map_or(0.0, |x| x.used_percent))
+        .round()
+        .max(0.0) as u64;
+    let mut out = String::with_capacity(28);
+    if let Some(w1) = wq.filter(|_| with_window_labels) {
+        let has_w2 = acc.windows.get(1).is_some();
+        let clean_r = normalize_reset_label(&w1.reset_label);
+        if has_w2 || !clean_r.is_empty() {
+            out.push_str(&short_window_label(&w1.label));
+            out.push(' ');
+        }
+    }
+    push_u64_dec(&mut out, rem);
+    out.push('%');
+    if !with_window_labels && acc.is_stale {
+        out.push_str(" · 旧");
+        return out;
+    }
+    if let Some(w2) = acc.windows.get(1) {
+        out.push_str(if with_window_labels { " · " } else { " / " });
+        if with_window_labels {
+            out.push_str(&short_window_label(&w2.label));
+            out.push(' ');
+        }
+        push_u64_dec(
+            &mut out,
+            display_remaining(w2.used_percent).round().max(0.0) as u64,
+        );
+        out.push('%');
+    } else if let Some(w1) = wq {
+        let clean_r = normalize_reset_label(&w1.reset_label);
+        if !clean_r.is_empty() {
+            out.push_str(" · ");
+            out.push_str(clean_r);
+        }
+    }
+    if with_window_labels && acc.is_stale {
+        out.push_str(" (旧)");
+    }
+    out
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_card_body_centered(
     view: &mut PixmapMut<'_>,
@@ -272,6 +306,7 @@ pub(super) fn draw_card_body_centered(
     }
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_bar_card_body(
     view: &mut PixmapMut<'_>,
@@ -384,7 +419,7 @@ fn draw_bar_card_body(
             body_dp,
             sec_rgb,
         ));
-        let pct_txt = format!("{rem:.0}%");
+        let pct_txt = format_pct_rounded(rem);
         let pct_w = estimate_text_width_dp(&pct_txt, hero_dp);
         text_items.push((
             pct_txt,

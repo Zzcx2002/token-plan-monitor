@@ -400,8 +400,8 @@ pub(crate) fn push_r4c3_scenes(
             st.card_tab_mode = CardTabMode::Plans;
             st.active_plan_index = 0;
             st.accounts = vec![make_ag_account("Antigravity", "antigravity", "normal")];
-            let frame = render_card_snapshot(&st, renderer, 340.0, 172.0, 125)?;
-            Ok((340.0, 172.0, frame))
+            let frame = render_card_snapshot(&st, renderer, 340.0, 192.0, 125)?;
+            Ok((340.0, 192.0, frame))
         }),
     });
 

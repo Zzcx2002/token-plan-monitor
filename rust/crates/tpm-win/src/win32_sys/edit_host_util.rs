@@ -31,8 +31,130 @@ pub(super) struct EditUser32 {
     pub(super) set_window_text_w: unsafe extern "system" fn(Hwnd, *const u16) -> Bool,
     pub(super) set_focus: unsafe extern "system" fn(Hwnd) -> Hwnd,
     pub(super) get_focus: unsafe extern "system" fn() -> Hwnd,
+    pub(super) get_foreground_window: unsafe extern "system" fn() -> Hwnd,
+    pub(super) get_window_thread_pid: unsafe extern "system" fn(Hwnd, *mut u32) -> u32,
     pub(super) send_message_w: unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult,
     pub(super) invalidate_rect: unsafe extern "system" fn(Hwnd, *const c_void, Bool) -> Bool,
+}
+
+/// Decide whether `SetFocus(target)` is permitted under `no_activate_test_mode`.
+pub(super) fn allow_set_focus(
+    no_activate: bool,
+    fg: Hwnd,
+    target: Hwnd,
+    fg_pid: u32,
+    my_pid: u32,
+) -> bool {
+    if !no_activate {
+        return true;
+    }
+    !fg.is_null() && (fg == target || fg_pid == my_pid)
+}
+
+#[cfg(test)]
+thread_local! {
+    static MOCK_FOCUS_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MOCK_FOCUS_HWND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOCK_SET_FOCUS_CALLS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) struct MockFocusGuard;
+
+#[cfg(test)]
+impl MockFocusGuard {
+    pub(crate) fn new() -> Self {
+        MOCK_FOCUS_ENABLED.with(|f| f.set(true));
+        MOCK_FOCUS_HWND.with(|h| h.set(0));
+        MOCK_SET_FOCUS_CALLS.with(|c| c.borrow_mut().clear());
+        Self
+    }
+
+    pub(crate) fn focused_hwnd(&self) -> Hwnd {
+        MOCK_FOCUS_HWND.with(|h| h.get() as Hwnd)
+    }
+
+    pub(crate) fn take_calls(&self) -> Vec<usize> {
+        MOCK_SET_FOCUS_CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    }
+}
+
+#[cfg(test)]
+impl Drop for MockFocusGuard {
+    fn drop(&mut self) {
+        MOCK_FOCUS_ENABLED.with(|f| f.set(false));
+        MOCK_FOCUS_HWND.with(|h| h.set(0));
+        MOCK_SET_FOCUS_CALLS.with(|c| c.borrow_mut().clear());
+    }
+}
+
+impl EditUser32 {
+    /// Query current keyboard focus (uses thread-local mock when `MockFocusGuard` is active).
+    pub(super) fn query_focus(&self) -> Hwnd {
+        #[cfg(test)]
+        if MOCK_FOCUS_ENABLED.with(std::cell::Cell::get) {
+            return MOCK_FOCUS_HWND.with(|h| h.get() as Hwnd);
+        }
+        // SAFETY: `GetFocus` takes no parameters on the UI thread.
+        unsafe { (self.get_focus)() }
+    }
+
+    /// Apply keyboard focus (recorded in mock without calling Win32 `SetFocus` during tests).
+    pub(super) fn apply_focus(&self, target: Hwnd) {
+        #[cfg(test)]
+        if MOCK_FOCUS_ENABLED.with(std::cell::Cell::get) {
+            MOCK_FOCUS_HWND.with(|h| h.set(target as usize));
+            MOCK_SET_FOCUS_CALLS.with(|c| c.borrow_mut().push(target as usize));
+            return;
+        }
+        if self.can_set_focus(target) {
+            // SAFETY: Caller guarantees `target` is a valid owned HWND on the UI thread.
+            unsafe {
+                let _ = (self.set_focus)(target);
+            }
+        }
+    }
+
+    /// Return whether `SetFocus(target)` is permitted under `no_activate_test_mode()`.
+    pub(super) fn can_set_focus(&self, target: Hwnd) -> bool {
+        let no_act = super::window::no_activate_test_mode();
+        let (fg, fg_pid) = if no_act {
+            // SAFETY: Read-only foreground query for current process check.
+            let fg = unsafe { (self.get_foreground_window)() };
+            let mut pid = 0u32;
+            if !fg.is_null() {
+                // SAFETY: Queries owning PID of `fg`.
+                unsafe {
+                    let _ = (self.get_window_thread_pid)(fg, &mut pid);
+                }
+            }
+            (fg, pid)
+        } else {
+            (ptr::null_mut(), 0)
+        };
+        allow_set_focus(no_act, fg, target, fg_pid, std::process::id())
+    }
+}
+
+#[cfg(test)]
+mod focus_guard_tests {
+    use super::*;
+
+    #[test]
+    fn allow_set_focus_preserves_prod_and_blocks_foreign_fg_in_test_mode() {
+        let a = 0x10usize as Hwnd;
+        let b = 0x20usize as Hwnd;
+        let null = ptr::null_mut();
+        // Production (`no_activate == false`): 100% unchanged, always allows `SetFocus`.
+        assert!(allow_set_focus(false, null, a, 0, 100));
+        assert!(allow_set_focus(false, b, a, 999, 100));
+        // Test/bench (`no_activate == true`): never steals null or foreign-PID foreground.
+        assert!(!allow_set_focus(true, null, a, 0, 100));
+        assert!(!allow_set_focus(true, b, a, 999, 100));
+        // Allows same-target or same-process foreground.
+        assert!(allow_set_focus(true, a, a, 999, 100));
+        assert!(allow_set_focus(true, b, a, 100, 100));
+    }
 }
 
 static EDIT_USER32: OnceLock<Option<EditUser32>> = OnceLock::new();
@@ -52,6 +174,8 @@ pub(super) fn edit_user32() -> Option<&'static EditUser32> {
                     set_window_text_w: load_sym(m, b"SetWindowTextW\0")?,
                     set_focus: load_sym(m, b"SetFocus\0")?,
                     get_focus: load_sym(m, b"GetFocus\0")?,
+                    get_foreground_window: load_sym(m, b"GetForegroundWindow\0")?,
+                    get_window_thread_pid: load_sym(m, b"GetWindowThreadProcessId\0")?,
                     send_message_w: load_sym(m, b"SendMessageW\0")?,
                     invalidate_rect: load_sym(m, b"InvalidateRect\0")?,
                 })

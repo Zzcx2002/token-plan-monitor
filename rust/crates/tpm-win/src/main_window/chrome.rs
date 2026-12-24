@@ -47,10 +47,10 @@ pub(super) fn draw_main_texts(
     let clip_guard = ViewportClipGuard::take();
     let clip_bot_dp = clip_guard.0;
     if let Some(dw) = dwrite {
-        let _ = dw.draw_text_cleartype_batch_mapped_dpi(
+        let _ = dw.draw_text_cleartype_batch_indexed_dpi(
             dib,
-            texts,
-            TextBufItem::as_draw_item,
+            texts.len(),
+            &|i| TextBufItem::as_draw_item(&texts[i]),
             scale,
             clip_bot_dp,
         );

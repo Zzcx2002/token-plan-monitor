@@ -148,6 +148,106 @@ pub fn draw_hairline(
     pm.fill_rect(rect, &paint, Transform::identity(), None);
 }
 
+/// Fill and stroke a rounded rectangle with a single non-inlined concrete helper.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_bordered_rounded_rect(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    stroke_w: f32,
+    fill: Color,
+    border: Color,
+) {
+    super::canvas::fill_rounded_rect(pm, x, y, w, h, r, fill);
+    super::canvas::stroke_rounded_rect(pm, x, y, w, h, r, stroke_w, border);
+}
+
+/// Append an unsigned integer in base 10 without pulling in `core::fmt` landing pads.
+#[inline(never)]
+pub fn push_u64_dec(out: &mut String, mut n: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for &b in &buf[i..] {
+        out.push(b as char);
+    }
+}
+
+/// Append a zero-padded 2-digit decimal (`00..99`).
+#[inline(never)]
+pub fn push_u64_dec2(out: &mut String, n: u64) {
+    let v = n % 100;
+    out.push((b'0' + (v / 10) as u8) as char);
+    out.push((b'0' + (v % 10) as u8) as char);
+}
+
+/// Format rounded percentage (`{rem:.0}%`) without `core::fmt`.
+#[inline(never)]
+pub fn format_pct_rounded(rem: f64) -> String {
+    let mut out = String::with_capacity(5);
+    let r = if rem.is_finite() { rem.round() } else { 0.0 };
+    if r < 0.0 {
+        out.push('-');
+        push_u64_dec(&mut out, (-r) as u64);
+    } else {
+        push_u64_dec(&mut out, r as u64);
+    }
+    out.push('%');
+    out
+}
+
+/// Format `+{n}{suffix}` without `core::fmt`.
+#[inline(never)]
+pub fn format_plus_count(n: usize, suffix: &str) -> String {
+    let mut out = String::with_capacity(6 + suffix.len());
+    out.push('+');
+    push_u64_dec(&mut out, n as u64);
+    out.push_str(suffix);
+    out
+}
+
+/// Format `{a}/{b}` without `core::fmt`.
+#[inline(never)]
+pub fn format_ratio_pair(a: usize, b: usize) -> String {
+    let mut out = String::with_capacity(8);
+    push_u64_dec(&mut out, a as u64);
+    out.push('/');
+    push_u64_dec(&mut out, b as u64);
+    out
+}
+
+/// Format elapsed duration (`XhYYm`, `XmYYs`, or `Xs`) without `core::fmt`.
+#[inline(never)]
+pub fn format_elapsed_compact(total: u64) -> String {
+    let mut out = String::with_capacity(8);
+    if total >= 3600 {
+        push_u64_dec(&mut out, total / 3600);
+        out.push('h');
+        push_u64_dec2(&mut out, (total % 3600) / 60);
+        out.push('m');
+    } else if total >= 60 {
+        push_u64_dec(&mut out, total / 60);
+        out.push('m');
+        push_u64_dec2(&mut out, total % 60);
+        out.push('s');
+    } else {
+        push_u64_dec(&mut out, total);
+        out.push('s');
+    }
+    out
+}
+
 /// Canonical icon reference shared across Main Window and resident micro-surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconRef<'a> {

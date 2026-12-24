@@ -94,6 +94,7 @@ pub fn is_unsafe_path(path: &Path) -> bool {
 }
 
 /// Reject symlinks, Windows junctions, or uninspectable ancestors on `path`.
+#[inline(never)]
 pub fn guard_safe_config_path(path: &Path) -> CoreResult<()> {
     let abs = absolute_lexical_path(path)?;
     let mut cur: Option<&Path> = Some(abs.as_path());
@@ -111,6 +112,7 @@ pub fn guard_safe_config_path(path: &Path) -> CoreResult<()> {
 
 /// Compute the external config lock file path compatible with Python `core/atomic_io.py`:
 /// `<data_dir>/locks/.{filename}.{sha256(lower(abs_path))[:16]}.lock`.
+#[inline(never)]
 pub fn external_lock_file_path(data_dir: &Path, target: &Path) -> CoreResult<PathBuf> {
     let abs = absolute_lexical_path(target)?;
     let normalized = normalize_scope_path_str(&abs.to_string_lossy());
@@ -156,6 +158,7 @@ impl Drop for ExclusiveFileLock {
 /// Acquire a fail-closed cross-thread and cross-process exclusive lock for `target`
 /// under `<data_dir>/locks/.{filename}.{sha256(lower(abs_path))[:16]}.lock`,
 /// after verifying `target` and its ancestors against symlinks / junctions.
+#[inline(never)]
 pub fn acquire_external_config_lock(
     data_dir: &Path,
     target: &Path,
@@ -167,6 +170,7 @@ pub fn acquire_external_config_lock(
 }
 
 /// Acquire a fail-closed exclusive lock directly on `lock_path`.
+#[inline(never)]
 pub fn acquire_lock_on_path(
     lock_path: PathBuf,
     timeout: Duration,
@@ -229,6 +233,7 @@ where
 }
 
 /// Atomically replace `dst` with `src`, retrying transient Windows sharing violations.
+#[inline(never)]
 pub fn atomic_replace(src: &Path, dst: &Path, retries: usize) -> CoreResult<()> {
     let attempts = retries.max(1);
     for attempt in 0..attempts {
@@ -250,6 +255,7 @@ pub fn atomic_replace(src: &Path, dst: &Path, retries: usize) -> CoreResult<()> 
 
 /// Write `data` to a sibling temp file, optionally `fsync`, and atomically replace `path`.
 /// Refuses symlink / reparse point targets and ancestors.
+#[inline(never)]
 pub fn atomic_write_bytes(path: &Path, data: &[u8], fsync: bool) -> CoreResult<()> {
     guard_safe_config_path(path)?;
     let parent = path
@@ -309,6 +315,7 @@ pub const BACKUP_KEEP_COUNT: usize = 5;
 pub const MAX_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Read a file safely with a hard byte-size limit (`max_bytes`).
+#[inline(never)]
 pub fn read_file_bounded(path: &Path, max_bytes: u64) -> CoreResult<Vec<u8>> {
     let meta = fs::metadata(path)?;
     if meta.len() > max_bytes {
@@ -346,6 +353,7 @@ fn backup_sort_key(base_name: &str, candidate: &Path) -> Option<(u64, u64)> {
     }
 }
 
+#[inline(never)]
 fn prune_old_backups(path: &Path, keep_count: usize) {
     let Some(parent) = path.parent() else {
         return;
@@ -371,6 +379,7 @@ fn prune_old_backups(path: &Path, keep_count: usize) {
 
 /// Copy `path` aside to `<name>.bak.<ts>[.<seq>]` and prune backups beyond `keep_count`.
 /// Matches Python `core/atomic_io.py::backup_file`.
+#[inline(never)]
 pub fn backup_file(
     path: &Path,
     now_secs: f64,
@@ -423,6 +432,7 @@ pub fn backup_file(
     Ok(Some(target))
 }
 
+#[inline(never)]
 fn absolute_lexical_path(path: &Path) -> CoreResult<PathBuf> {
     let abs = if path.is_absolute() {
         path.to_path_buf()

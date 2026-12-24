@@ -51,6 +51,7 @@ pub fn confirm_modal(owner: Hwnd, spec: &ConfirmDialogSpec) -> bool {
 }
 
 /// #1 — Write Claude Code configuration (`settings.json`).
+#[inline(never)]
 pub fn spec_confirm_claude_write(config_path: &str, changes: &[String]) -> ConfirmDialogSpec {
     let mut body = format!("目标文件：{config_path}");
     for c in changes {
@@ -65,6 +66,7 @@ pub fn spec_confirm_claude_write(config_path: &str, changes: &[String]) -> Confi
 }
 
 /// #2 — Write Codex configuration (`config.toml`).
+#[inline(never)]
 pub fn spec_confirm_codex_write(
     config_path: &str,
     reuse_note: Option<&str>,
@@ -87,6 +89,7 @@ pub fn spec_confirm_codex_write(
 }
 
 /// #3 — Restore Codex OpenAI default (`config.toml`).
+#[inline(never)]
 pub fn spec_confirm_codex_restore(config_path: &str) -> ConfirmDialogSpec {
     ConfirmDialogSpec {
         title: "恢复 Codex OpenAI 默认？".to_string(),
@@ -98,6 +101,7 @@ pub fn spec_confirm_codex_restore(config_path: &str) -> ConfirmDialogSpec {
 }
 
 /// #4 — Write Hermes / OpenClaw configuration.
+#[inline(never)]
 pub fn spec_confirm_hookup_write(
     display_name: &str,
     config_path: &str,
@@ -120,6 +124,7 @@ pub fn spec_confirm_hookup_write(
 }
 
 /// #5 — Restore Hermes / OpenClaw default.
+#[inline(never)]
 pub fn spec_confirm_hookup_restore(display_name: &str, config_path: &str) -> ConfirmDialogSpec {
     ConfirmDialogSpec {
         title: format!("恢复 {display_name} 默认？"),
@@ -131,6 +136,7 @@ pub fn spec_confirm_hookup_restore(display_name: &str, config_path: &str) -> Con
 }
 
 /// #6 — Fetch online model catalog from a third-party / custom origin.
+#[inline(never)]
 pub fn spec_confirm_fetch_models(cli_id: &str, provider: &str, origin: &str) -> ConfirmDialogSpec {
     if cli_id == "claude" {
         ConfirmDialogSpec {
@@ -148,6 +154,7 @@ pub fn spec_confirm_fetch_models(cli_id: &str, provider: &str, origin: &str) -> 
 }
 
 /// Confirmation dialog for deleting a plan account and clearing its vault credentials.
+#[inline(never)]
 pub fn spec_confirm_delete_plan_account(provider: &str, label: &str) -> ConfirmDialogSpec {
     let display = if label.trim().is_empty() {
         provider

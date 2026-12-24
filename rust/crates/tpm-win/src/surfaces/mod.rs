@@ -415,28 +415,35 @@ const fn is_bold_role(role: TextRole) -> bool {
 }
 
 /// Flush ClearType text rows into an already-blitted opaque `DibSurface`.
+#[inline(never)]
 pub(super) fn flush_text_rows(
     dib: &mut DibSurface,
     dw: Option<&DWriteEngine>,
     rows: &[TextRow],
+    centered_mask: u64,
     scale: f32,
 ) {
     if let Some(dw) = dw {
-        let draw_list: Vec<TextDrawItem<'_>> = rows
-            .iter()
-            .map(|(t, x, y, mw, role, fp, rgb)| TextDrawItem {
-                text: t,
-                x: *x,
-                y: *y,
-                max_w: *mw,
-                max_h: text_box_max_h_dp(*fp),
-                role: *role,
-                font_px: *fp,
-                rgb: *rgb,
-                centered: false,
-            })
-            .collect();
-        let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_list, scale);
+        let _ = dw.draw_text_cleartype_batch_indexed_dpi(
+            dib,
+            rows.len(),
+            &|i| {
+                let (t, x, y, mw, role, fp, rgb) = &rows[i];
+                TextDrawItem {
+                    text: t,
+                    x: *x,
+                    y: *y,
+                    max_w: *mw,
+                    max_h: text_box_max_h_dp(*fp),
+                    role: *role,
+                    font_px: *fp,
+                    rgb: *rgb,
+                    centered: i < 64 && ((centered_mask >> i) & 1) != 0,
+                }
+            },
+            scale,
+            f32::INFINITY,
+        );
     } else {
         for (text, x, y, _, role, fp, rgb) in rows {
             dib.draw_gdi_fallback_text(
@@ -451,25 +458,10 @@ pub(super) fn flush_text_rows(
     }
 }
 
-/// Flush grayscale text rows into a premultiplied-alpha `Pixmap` and sync active `(w, h)` to `dib`.
-#[inline]
+/// Flush grayscale text rows with a `centered_mask` bitmask (bit `i` = row `i`) and dynamic `max_h`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_text_rows_alpha(
-    dib: &mut DibSurface,
-    pm: &mut Pixmap,
-    w: u32,
-    h: u32,
-    dw: Option<&DWriteEngine>,
-    rows: &[TextRow],
-    max_h: f32,
-    scale: f32,
-) {
-    flush_text_rows_alpha_centered(dib, pm, w, h, dw, rows, max_h, 0, scale);
-}
-
-/// Flush grayscale text rows with a `centered_mask` bitmask (bit `i` = row `i`) and dynamic `max_h`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn flush_text_rows_alpha_centered(
     dib: &mut DibSurface,
     pm: &mut Pixmap,
     w: u32,
@@ -485,7 +477,7 @@ pub(super) fn flush_text_rows_alpha_centered(
         for (i, (text, x, y, mw, role, font_px, rgb)) in rows.iter().enumerate() {
             let is_centered = i < 64 && ((centered_mask >> i) & 1) != 0;
             let row_max_h = text_box_max_h_dp(*font_px).max(max_h);
-            let _ = dw.draw_text_grayscale_aligned_dpi(
+            let _ = dw.draw_text_grayscale_dpi(
                 pm.data_mut(),
                 pw,
                 ph,
@@ -553,10 +545,15 @@ pub fn clamp_to_work_area(
 }
 
 /// Format an unsigned integer with ASCII thousands separators (e.g. `1,234,567`).
+#[inline(never)]
 pub fn format_int_commas(n: u64) -> String {
-    let s = n.to_string();
-    let bytes = s.as_bytes();
+    let mut raw = String::with_capacity(20);
+    crate::render::layout_kit::push_u64_dec(&mut raw, n);
+    let bytes = raw.as_bytes();
     let len = bytes.len();
+    if len <= 3 {
+        return raw;
+    }
     let mut out = String::with_capacity(len + len / 3);
     for (i, &b) in bytes.iter().enumerate() {
         if i > 0 && (len - i).is_multiple_of(3) {
@@ -568,21 +565,26 @@ pub fn format_int_commas(n: u64) -> String {
 }
 
 /// Format a monetary `Decimal` with 2 fractional digits, thousands separators, and optional `≈`.
+#[inline(never)]
 pub fn format_cost(sym: &str, amount: rust_decimal::Decimal, estimated: bool) -> String {
     let rounded = amount.round_dp(2);
     let neg = rounded.is_sign_negative();
     let abs = rounded.abs();
     let raw = format!("{abs:.2}");
     let (int_part, frac_part) = raw.split_once('.').unwrap_or((raw.as_str(), "00"));
-    let int_fmt = match int_part.parse::<u64>() {
-        Ok(v) => format_int_commas(v),
-        Err(_) => int_part.to_string(),
-    };
-    let prefix = if estimated { "≈" } else { "" };
-    let sign = if neg && abs != rust_decimal::Decimal::ZERO {
-        "-"
-    } else {
-        ""
-    };
-    format!("{prefix}{sign}{sym}{int_fmt}.{frac_part}")
+    let mut out = String::with_capacity(sym.len() + raw.len() + 6);
+    if estimated {
+        out.push('≈');
+    }
+    if neg && abs != rust_decimal::Decimal::ZERO {
+        out.push('-');
+    }
+    out.push_str(sym);
+    match int_part.parse::<u64>() {
+        Ok(v) => out.push_str(&format_int_commas(v)),
+        Err(_) => out.push_str(int_part),
+    }
+    out.push('.');
+    out.push_str(frac_part);
+    out
 }

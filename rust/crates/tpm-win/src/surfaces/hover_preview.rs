@@ -14,7 +14,6 @@ use super::{
     clamp_to_work_area, clear_active_rect, dp_to_px, dpi_scale_from, flush_text_rows_alpha,
     hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, SurfaceBacking, TextRow,
 };
-use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
@@ -253,9 +252,7 @@ impl HoverPreviewSurface {
                     popup_shadow_spec(false)
                 },
             );
-            let card_bg = hex_rgba(pal.card, 255);
-            fill_rounded_rect(&mut view, pf, pf, cw as f32, ch as f32, radius, card_bg);
-            stroke_rounded_rect(
+            crate::render::layout_kit::draw_bordered_rounded_rect(
                 &mut view,
                 pf,
                 pf,
@@ -263,6 +260,7 @@ impl HoverPreviewSurface {
                 ch as f32,
                 radius,
                 1.0,
+                hex_rgba(pal.card, 255),
                 hex_rgba(pal.border, 255),
             );
 
@@ -391,6 +389,7 @@ impl HoverPreviewSurface {
                 renderer.dwrite.as_ref(),
                 &text_items,
                 20.0,
+                0,
                 s,
             );
         })?;

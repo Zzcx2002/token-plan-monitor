@@ -305,6 +305,7 @@ impl IslandMenuSurface {
                 renderer.dwrite.as_ref(),
                 &text_items,
                 20.0,
+                0,
                 s,
             );
         })?;

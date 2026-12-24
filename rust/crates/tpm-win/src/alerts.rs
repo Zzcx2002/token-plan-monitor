@@ -136,15 +136,22 @@ impl AlertEvaluator {
                 if *armed && remaining < w.threshold_percent {
                     *armed = false;
                     if acc_quota_enabled {
-                        out.push(AlertNotification {
-                            dedup_key: format!("low_quota:{}:{}", acc.id, w.label),
-                            title: format!("{} 配额偏低", acc.name),
-                            body: format!(
+                        let mut dk = String::with_capacity(acc.id.len() + 1 + w.label.len());
+                        dk.push_str(&acc.id);
+                        dk.push(':');
+                        dk.push_str(&w.label);
+                        push_alert(
+                            &mut out,
+                            "low_quota",
+                            &dk,
+                            &acc.name,
+                            " 配额偏低",
+                            &format!(
                                 "{} 窗口剩余 {:.0}%（阈值 {:.0}%）",
                                 w.label, remaining, w.threshold_percent
                             ),
-                            warning: true,
-                        });
+                            true,
+                        );
                     }
                 } else if !*armed && remaining >= w.threshold_percent {
                     *armed = true;
@@ -159,12 +166,19 @@ impl AlertEvaluator {
                     if (reset_changed && drop >= 5.0) || (prev_reset.is_empty() && drop >= 20.0) {
                         *self.quota_armed.entry(key.clone()).or_insert(true) = true;
                         if acc_quota_enabled && policy.notify_on_reset {
-                            out.push(AlertNotification {
-                                dedup_key: format!("reset:{}:{}", acc.id, w.label),
-                                title: format!("{} 配额已重置", acc.name),
-                                body: format!("{} 窗口已恢复至 {:.0}%", w.label, remaining),
-                                warning: false,
-                            });
+                            let mut dk = String::with_capacity(acc.id.len() + 1 + w.label.len());
+                            dk.push_str(&acc.id);
+                            dk.push(':');
+                            dk.push_str(&w.label);
+                            push_alert(
+                                &mut out,
+                                "reset",
+                                &dk,
+                                &acc.name,
+                                " 配额已重置",
+                                &format!("{} 窗口已恢复至 {:.0}%", w.label, remaining),
+                                false,
+                            );
                         }
                     }
                 }
@@ -202,16 +216,17 @@ impl AlertEvaluator {
                     .is_none_or(|ts| now - *ts >= cooldown);
                 if cooled {
                     self.agent_cooldown.insert(ckey, now);
-                    out.push(AlertNotification {
-                        dedup_key: format!("{cat_id}:{}", row.title),
-                        title: format!("{} {label}", row.title),
-                        body: if row.status_text.is_empty() {
-                            label.to_string()
-                        } else {
-                            row.status_text.clone()
-                        },
-                        warning,
-                    });
+                    let mut sfx = String::with_capacity(1 + label.len());
+                    sfx.push(' ');
+                    sfx.push_str(label);
+                    let body = if row.status_text.is_empty() {
+                        label
+                    } else {
+                        row.status_text.as_str()
+                    };
+                    push_alert(
+                        &mut out, cat_id, &row.title, &row.title, &sfx, body, warning,
+                    );
                 }
             }
         }
@@ -237,15 +252,17 @@ impl AlertEvaluator {
                     .or_insert(true);
                 if *armed && bal < thresh {
                     *armed = false;
-                    out.push(AlertNotification {
-                        dedup_key: format!("low_balance:{}", acc.account_id),
-                        title: format!("{} 余额偏低", acc.label),
-                        body: format!(
+                    push_metered_alert(
+                        &mut out,
+                        "low_balance",
+                        &acc.account_id,
+                        &acc.label,
+                        " 余额偏低",
+                        &format!(
                             "当前余额 {}{bal}，低于阈值 {}{thresh}",
                             acc.currency_symbol, acc.currency_symbol
                         ),
-                        warning: true,
-                    });
+                    );
                 } else if !*armed && bal >= thresh {
                     *armed = true;
                 }
@@ -259,26 +276,26 @@ impl AlertEvaluator {
                 if pct >= Decimal::from(100) && !self.daily_fired.contains(&k100) {
                     self.daily_fired.insert(k100);
                     self.daily_fired.insert(k80);
-                    out.push(AlertNotification {
-                        dedup_key: format!("daily_budget_100:{}", acc.account_id),
-                        title: format!("{} 日预算已用尽", acc.label),
-                        body: format!(
-                            "今日已消费 {}{} / 预算 {}{budget}",
-                            acc.currency_symbol, acc.daily_spend, acc.currency_symbol
-                        ),
-                        warning: true,
-                    });
+                    push_budget_alert(
+                        &mut out,
+                        "daily_budget_100",
+                        " 日预算已用尽",
+                        "今日",
+                        acc,
+                        acc.daily_spend,
+                        budget,
+                    );
                 } else if pct >= Decimal::from(80) && !self.daily_fired.contains(&k80) {
                     self.daily_fired.insert(k80);
-                    out.push(AlertNotification {
-                        dedup_key: format!("daily_budget_80:{}", acc.account_id),
-                        title: format!("{} 日预算达到 80%", acc.label),
-                        body: format!(
-                            "今日已消费 {}{} / 预算 {}{budget}",
-                            acc.currency_symbol, acc.daily_spend, acc.currency_symbol
-                        ),
-                        warning: true,
-                    });
+                    push_budget_alert(
+                        &mut out,
+                        "daily_budget_80",
+                        " 日预算达到 80%",
+                        "今日",
+                        acc,
+                        acc.daily_spend,
+                        budget,
+                    );
                 }
             }
 
@@ -290,26 +307,26 @@ impl AlertEvaluator {
                 if pct >= Decimal::from(100) && !self.monthly_fired.contains(&k100) {
                     self.monthly_fired.insert(k100);
                     self.monthly_fired.insert(k80);
-                    out.push(AlertNotification {
-                        dedup_key: format!("monthly_budget_100:{}", acc.account_id),
-                        title: format!("{} 月预算已用尽", acc.label),
-                        body: format!(
-                            "本月已消费 {}{} / 预算 {}{budget}",
-                            acc.currency_symbol, acc.monthly_spend, acc.currency_symbol
-                        ),
-                        warning: true,
-                    });
+                    push_budget_alert(
+                        &mut out,
+                        "monthly_budget_100",
+                        " 月预算已用尽",
+                        "本月",
+                        acc,
+                        acc.monthly_spend,
+                        budget,
+                    );
                 } else if pct >= Decimal::from(80) && !self.monthly_fired.contains(&k80) {
                     self.monthly_fired.insert(k80);
-                    out.push(AlertNotification {
-                        dedup_key: format!("monthly_budget_80:{}", acc.account_id),
-                        title: format!("{} 月预算达到 80%", acc.label),
-                        body: format!(
-                            "本月已消费 {}{} / 预算 {}{budget}",
-                            acc.currency_symbol, acc.monthly_spend, acc.currency_symbol
-                        ),
-                        warning: true,
-                    });
+                    push_budget_alert(
+                        &mut out,
+                        "monthly_budget_80",
+                        " 月预算达到 80%",
+                        "本月",
+                        acc,
+                        acc.monthly_spend,
+                        budget,
+                    );
                 }
             }
 
@@ -322,21 +339,83 @@ impl AlertEvaluator {
                         .is_none_or(|ts| now - *ts >= spike_cd);
                     if cooled {
                         self.spike_cooldown.insert(acc.account_id.clone(), now);
-                        out.push(AlertNotification {
-                            dedup_key: format!("spend_spike:{}", acc.account_id),
-                            title: format!("{} 消费短时飙升", acc.label),
-                            body: format!(
+                        push_metered_alert(
+                            &mut out,
+                            "spend_spike",
+                            &acc.account_id,
+                            &acc.label,
+                            " 消费短时飙升",
+                            &format!(
                                 "近 10 分钟消费 {}{}（阈值 {}{thresh}）",
                                 acc.currency_symbol, acc.spend_10m, acc.currency_symbol
                             ),
-                            warning: true,
-                        });
+                        );
                     }
                 }
             }
         }
         out
     }
+}
+
+#[inline(never)]
+fn push_alert(
+    out: &mut Vec<AlertNotification>,
+    kind: &str,
+    id: &str,
+    label: &str,
+    title_sfx: &str,
+    body: &str,
+    warning: bool,
+) {
+    let mut dedup_key = String::with_capacity(kind.len() + 1 + id.len());
+    dedup_key.push_str(kind);
+    dedup_key.push(':');
+    dedup_key.push_str(id);
+    let mut title = String::with_capacity(label.len() + title_sfx.len());
+    title.push_str(label);
+    title.push_str(title_sfx);
+    out.push(AlertNotification {
+        dedup_key,
+        title,
+        body: body.to_string(),
+        warning,
+    });
+}
+
+#[inline(never)]
+fn push_metered_alert(
+    out: &mut Vec<AlertNotification>,
+    kind: &str,
+    id: &str,
+    label: &str,
+    title_sfx: &str,
+    body: &str,
+) {
+    push_alert(out, kind, id, label, title_sfx, body, true);
+}
+
+#[inline(never)]
+fn push_budget_alert(
+    out: &mut Vec<AlertNotification>,
+    kind: &str,
+    title_sfx: &str,
+    period: &str,
+    acc: &MeteredBudgetInput,
+    spend: Decimal,
+    budget: Decimal,
+) {
+    push_metered_alert(
+        out,
+        kind,
+        &acc.account_id,
+        &acc.label,
+        title_sfx,
+        &format!(
+            "{period}已消费 {}{spend} / 预算 {}{budget}",
+            acc.currency_symbol, acc.currency_symbol
+        ),
+    );
 }
 
 #[cfg(test)]

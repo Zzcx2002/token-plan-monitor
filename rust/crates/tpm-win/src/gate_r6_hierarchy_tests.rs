@@ -1,0 +1,320 @@
+#![forbid(unsafe_code)]
+
+//! Wave R6 automated hierarchy, contrast, typography, and 56-scene pixel gates (R6-1/2/3).
+
+use tpm_core::presentation::{mix_rgb, parse_hex_rgb, DARK_PALETTE, LIGHT_PALETTE};
+
+use crate::render::layout_kit::TypeTier;
+use crate::surfaces::island_geom::ISLAND_DARK;
+use crate::win32_sys::dwrite::text_box_max_h_dp;
+
+fn srgb_to_lin(c: u8) -> f64 {
+    let v = f64::from(c) / 255.0;
+    if v <= 0.03928 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn rel_luminance(rgb: (u8, u8, u8)) -> f64 {
+    0.2126 * srgb_to_lin(rgb.0) + 0.7152 * srgb_to_lin(rgb.1) + 0.0722 * srgb_to_lin(rgb.2)
+}
+
+fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let (la, lb) = (rel_luminance(a), rel_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn hex(s: &str) -> (u8, u8, u8) {
+    parse_hex_rgb(s).unwrap_or((0, 0, 0))
+}
+
+const fn arr_to_tup(c: [u8; 3]) -> (u8, u8, u8) {
+    (c[0], c[1], c[2])
+}
+
+fn blend_over(fg: (u8, u8, u8), bg: (u8, u8, u8), alpha: u8) -> (u8, u8, u8) {
+    let a = f64::from(alpha) / 255.0;
+    let ch = |f: u8, b: u8| -> u8 { (f64::from(f) * a + f64::from(b) * (1.0 - a)).round() as u8 };
+    (ch(fg.0, bg.0), ch(fg.1, bg.1), ch(fg.2, bg.2))
+}
+
+#[test]
+fn gate_r6_1_palette_wcag_aa_hierarchy_contrasts() {
+    let light_l0_l1 = contrast_ratio(hex(LIGHT_PALETTE.surface), hex(LIGHT_PALETTE.card));
+    assert!(light_l0_l1 >= 1.10, "Light L0->L1={light_l0_l1:.3}");
+
+    let dark_l0_l1 = contrast_ratio(hex(DARK_PALETTE.surface), hex(DARK_PALETTE.card));
+    assert!(dark_l0_l1 >= 1.13, "Dark L0->L1={dark_l0_l1:.3}");
+
+    let dark_br = hex(DARK_PALETTE.border);
+    for (name, fill_hex, dot_hex) in [
+        (
+            "steady",
+            DARK_PALETTE.hud_slot_active,
+            DARK_PALETTE.status_info_dot,
+        ),
+        (
+            "tight",
+            DARK_PALETTE.status_warning_tint,
+            DARK_PALETTE.status_warning_dot,
+        ),
+        (
+            "critical",
+            DARK_PALETTE.status_error_tint,
+            DARK_PALETTE.status_error_dot,
+        ),
+    ] {
+        let rim = mix_rgb(dark_br, hex(dot_hex), 0.40);
+        let cr = contrast_ratio(rim, hex(fill_hex));
+        assert!(cr >= 1.20, "Dark L1 Active ({name}) border CR={cr:.3}");
+    }
+
+    let shell = arr_to_tup(ISLAND_DARK.shell);
+    let border = arr_to_tup(ISLAND_DARK.border);
+    let shell_cr = contrast_ratio(shell, border);
+    assert!(
+        shell_cr >= 1.36,
+        "ISLAND_DARK shell/border CR={shell_cr:.3}"
+    );
+
+    let parent_row = arr_to_tup(ISLAND_DARK.parent_row);
+    let parent_border = arr_to_tup(ISLAND_DARK.parent_border);
+    let parent_fill_cr = contrast_ratio(shell, parent_row);
+    let parent_rim_cr = contrast_ratio(parent_row, parent_border);
+    assert!(
+        parent_fill_cr >= 1.17,
+        "ISLAND_DARK parent fill CR={parent_fill_cr:.3}"
+    );
+    assert!(
+        parent_rim_cr >= 1.34,
+        "ISLAND_DARK parent border CR={parent_rim_cr:.3}"
+    );
+
+    let appr_cr = contrast_ratio(
+        arr_to_tup(ISLAND_DARK.approval_pill),
+        arr_to_tup(ISLAND_DARK.approval_pill_text),
+    );
+    assert!(appr_cr >= 4.5, "Approval pill CR={appr_cr:.3}");
+
+    let delta_cr = contrast_ratio(
+        arr_to_tup(ISLAND_DARK.delta_bg),
+        arr_to_tup(ISLAND_DARK.delta_text),
+    );
+    assert!(delta_cr >= 4.5, "+Delta CR={delta_cr:.3}");
+
+    let ov_cr = contrast_ratio(shell, arr_to_tup(ISLAND_DARK.overflow_link));
+    assert!(ov_cr >= 4.5, "Island overflow link CR={ov_cr:.3}");
+
+    let light_link_cr = contrast_ratio(hex(LIGHT_PALETTE.card), hex(LIGHT_PALETTE.accent_link));
+    assert!(
+        light_link_cr >= 4.5,
+        "Light accent_link CR={light_link_cr:.3}"
+    );
+
+    let openclaw_bg = blend_over((255, 255, 255), shell, ISLAND_DARK.openclaw_backing_alpha);
+    let openclaw_cr = contrast_ratio(openclaw_bg, shell);
+    assert!(
+        openclaw_cr >= 3.0,
+        "openclaw 35% backing CR={openclaw_cr:.3}"
+    );
+}
+
+fn strip_rust_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        if block_depth > 0 {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth += 1;
+                i += 2;
+            } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            block_depth = 1;
+            i += 2;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn find_fractional_font_after_role(src: &str) -> Option<&'static str> {
+    let stripped = strip_rust_comments(src);
+    let compact: String = stripped
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let mut rest = compact.as_str();
+    while let Some(pos) = rest.find("TextRole::") {
+        let after = &rest[pos + "TextRole::".len()..];
+        if let Some(comma) = after.find(',') {
+            let val = &after[comma + 1..];
+            for pat in ["9.5", "10.5", "11.5", "14.5"] {
+                if let Some(tail) = val.strip_prefix(pat) {
+                    if tail.starts_with([',', ')', ';']) {
+                        return Some(pat);
+                    }
+                }
+            }
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+#[test]
+fn gate_r6_2_pure_integer_typography_and_max_h_zero_clip() {
+    let tiers = [
+        TypeTier::HeroBar,
+        TypeTier::HeroRing,
+        TypeTier::HeroRingCompact,
+        TypeTier::HeroMetered,
+        TypeTier::Title,
+        TypeTier::Body,
+        TypeTier::Meta,
+    ];
+    for t in tiers {
+        let dp = t.font_dp();
+        assert!(dp >= 10.0, "TypeTier {t:?} below 10dp floor: {dp}");
+        assert!(
+            dp.fract().abs() < 1e-6,
+            "TypeTier {t:?} is non-integer: {dp}"
+        );
+        let mh = text_box_max_h_dp(dp);
+        assert!(
+            mh >= 18.0 && mh >= dp * 1.45 - 1e-4,
+            "TypeTier {t:?} max_h={mh} clips font_dp={dp}"
+        );
+    }
+
+    // Scanner self-test: catches multi-line tuple fractional font literal while ignoring comments.
+    assert_eq!(
+        find_fractional_font_after_role("(\n  TextRole::Body,\n  10.5,\n)"),
+        Some("10.5")
+    );
+    assert_eq!(
+        find_fractional_font_after_role("// TextRole::Body, 10.5,\n(TextRole::Body,\n 11.0,)"),
+        None
+    );
+
+    // Verify zero `.5` font_dp literals remain in Card / Island / HoverPreview renderers.
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/surfaces");
+    for name in [
+        "card_chips.rs",
+        "card_chrome.rs",
+        "card_render.rs",
+        "card_render_metered.rs",
+        "hover_render.rs",
+        "island_geom.rs",
+        "island_render.rs",
+        "island_render_expanded.rs",
+    ] {
+        let src = std::fs::read_to_string(manifest.join(name)).unwrap_or_default();
+        if let Some(pat) = find_fractional_font_after_role(&src) {
+            panic!("{name}: fractional font literal {pat} after TextRole");
+        }
+    }
+}
+
+#[cfg(feature = "ui-snapshot")]
+#[test]
+fn gate_r6_3_all_56_scenes_alpha_and_obsidian_island() -> Result<(), String> {
+    use crate::surfaces::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
+    use crate::surfaces::SharedRenderer;
+    use crate::ui_snapshot_scenes::build_snapshot_scenes;
+
+    let _gui_guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let renderer = SharedRenderer::new();
+    let scenes = build_snapshot_scenes();
+    assert_eq!(scenes.len(), 56, "expected 56 scenes, got {}", scenes.len());
+
+    let mut light_islands = 0usize;
+    for scene in scenes {
+        let (_w_dp, h_dp, frame) = (scene.render)(&renderer)?;
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        assert!(w > 0 && h > 0, "{} has zero dimensions", scene.id);
+        let alpha_at = |x: usize, y: usize| frame.bgra[(y * w + x) * 4 + 3];
+        let bgr_at = |x: usize, y: usize| {
+            let off = (y * w + x) * 4;
+            (frame.bgra[off + 2], frame.bgra[off + 1], frame.bgra[off])
+        };
+
+        if frame.opaque {
+            assert!(
+                scene.surface == "card" || scene.surface == "main",
+                "{} unexpected opaque surface",
+                scene.id
+            );
+            for x in 0..w {
+                assert_eq!(alpha_at(x, 0), 255, "{} top alpha at x={x}", scene.id);
+                assert_eq!(
+                    alpha_at(x, h - 1),
+                    255,
+                    "{} bottom alpha at x={x}",
+                    scene.id
+                );
+            }
+        } else {
+            let mut outer_max = 0u8;
+            for x in 0..w {
+                outer_max = outer_max.max(alpha_at(x, 0)).max(alpha_at(x, h - 1));
+            }
+            for y in 0..h {
+                outer_max = outer_max.max(alpha_at(0, y)).max(alpha_at(w - 1, y));
+            }
+            assert_eq!(
+                outer_max, 0,
+                "{} layered outer 1px max alpha={outer_max}",
+                scene.id
+            );
+
+            if scene.surface == "island" && scene.theme == "light" {
+                light_islands += 1;
+                let scale = (f64::from(scene.dpi_pct) / 100.0).max(0.5);
+                let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, scale) as usize;
+                let inner_w = w.saturating_sub(pad * 2);
+                let inner_h = h.saturating_sub(pad * 2);
+                // Sample inside top-center Obsidian shell rim (away from text/icons/border).
+                let sy = pad + (3.0 * scale).round().max(2.0) as usize;
+                let sx = pad + inner_w / 2;
+                assert!(sy < pad + inner_h, "{} bad sample y", scene.id);
+                let (r, g, b) = bgr_at(sx, sy);
+                let (tr, tg, tb) = arr_to_tup(ISLAND_DARK.shell);
+                assert!(
+                    (i32::from(r) - i32::from(tr)).abs() <= 4
+                        && (i32::from(g) - i32::from(tg)).abs() <= 4
+                        && (i32::from(b) - i32::from(tb)).abs() <= 4,
+                    "{} expected Obsidian #14161B at ({sx},{sy}), got ({r},{g},{b}) (h_dp={h_dp})",
+                    scene.id
+                );
+            }
+        }
+    }
+    assert!(
+        light_islands >= 5,
+        "expected >=5 island__*__light* scenes, got {light_islands}"
+    );
+    Ok(())
+}

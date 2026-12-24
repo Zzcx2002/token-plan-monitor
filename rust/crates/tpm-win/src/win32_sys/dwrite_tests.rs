@@ -96,6 +96,7 @@ fn grayscale_pixels_per_dip_scales_proportionally() -> Result<(), String> {
             14.0,
             ppd,
             (255, 255, 255, 255),
+            false,
         )?;
         let (mut min_x, mut max_x) = (cw, 0u32);
         for y in 0..ch {
@@ -166,6 +167,7 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
             12.0,
             1.0,
             (255, 255, 255, 255),
+            false,
         )?;
         assert!(
             super::dwrite_com::INLINE_DRAW_HITS.load(std::sync::atomic::Ordering::Relaxed) >= 1,
@@ -265,6 +267,7 @@ fn trailing_text_x_reuses_single_layout_cache_entry() -> Result<(), String> {
         10.5,
         1.0,
         (255, 255, 255, 255),
+        false,
     )?;
     assert_eq!(dw.layout_cache.borrow().len() - before, 1);
     Ok(())
@@ -288,6 +291,7 @@ fn cjk_grayscale_waiting_input_renders_clean_strokes() -> Result<(), String> {
         24.0,
         1.0,
         (255, 255, 255, 255),
+        false,
     )?;
     for ppd in [1.0_f32, 2.0_f32] {
         let (cw, ch) = ((220.0 * ppd).ceil() as u32, (30.0 * ppd).ceil() as u32);
@@ -305,6 +309,7 @@ fn cjk_grayscale_waiting_input_renders_clean_strokes() -> Result<(), String> {
             11.5,
             ppd,
             (255, 255, 255, 255),
+            false,
         )?;
         let (mut ink_rows, mut crisp_px, mut faint_px, mut max_alpha) =
             (0usize, 0usize, 0usize, 0u8);

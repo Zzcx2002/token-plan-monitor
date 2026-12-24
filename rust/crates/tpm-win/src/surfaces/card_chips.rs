@@ -9,16 +9,17 @@ use tpm_core::presentation::{HeadroomLevel, SemanticPalette};
 
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
-use crate::render::canvas::{draw_card, fill_rounded_rect, stroke_rounded_rect};
+use crate::render::canvas::draw_card;
 use crate::render::icons::draw_phase_icon;
 use crate::render::layout_kit::{
-    draw_hairline, draw_resolved_icon_dp, mix_rgb, phase_visual, IconRef, TypeTier,
+    draw_bordered_rounded_rect, draw_hairline, draw_resolved_icon_dp, format_plus_count, mix_rgb,
+    phase_visual, IconRef, TypeTier,
 };
 use crate::state::{
     CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, PlanAccountView, ViewState,
     WindowQuotaView,
 };
-use crate::win32_sys::dwrite::{text_box_max_h_dp, DWriteEngine, TextDrawItem, TextRole};
+use crate::win32_sys::dwrite::TextRole;
 
 /// Inner module radius strictly `<= 8dp` Win11 outer frame (`D-31`).
 pub(super) const CARD_INNER_RADIUS_DP: f32 = 6.0;
@@ -114,37 +115,7 @@ pub(crate) fn resolve_mode_transition_height(
     }
 }
 
-pub(super) fn flush_text_rows_centered(
-    dib: &mut crate::win32_sys::dib::DibSurface,
-    dw: Option<&DWriteEngine>,
-    rows: &[TextRow],
-    centered_mask: u64,
-    scale: f32,
-) {
-    if let Some(dw) = dw {
-        let draw_list: Vec<TextDrawItem<'_>> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, (t, x, y, mw, role, fp, rgb))| TextDrawItem {
-                text: t,
-                x: *x,
-                y: *y,
-                max_w: *mw,
-                max_h: text_box_max_h_dp(*fp),
-                role: *role,
-                font_px: *fp,
-                rgb: *rgb,
-                centered: i < 64 && ((centered_mask >> i) & 1) != 0,
-            })
-            .collect();
-        let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_list, scale);
-    } else {
-        super::flush_text_rows(dib, None, rows, scale);
-    }
-}
-
 /// Draw a filled+stroked rounded box (`1px` border, `0` shadow).
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_bordered_box(
     view: &mut PixmapMut<'_>,
@@ -157,8 +128,7 @@ pub(super) fn draw_bordered_box(
     border: tiny_skia::Color,
     s: f32,
 ) {
-    fill_rounded_rect(view, x_dp * s, y_dp * s, w_dp * s, h_dp * s, r_dp * s, fill);
-    stroke_rounded_rect(
+    draw_bordered_rounded_rect(
         view,
         x_dp * s,
         y_dp * s,
@@ -166,6 +136,7 @@ pub(super) fn draw_bordered_box(
         h_dp * s,
         r_dp * s,
         1.0,
+        fill,
         border,
     );
 }
@@ -294,7 +265,7 @@ pub(super) fn draw_card_account_subheader(
         },
     ));
     if extra_win > 0 {
-        let ptxt = format!("+{extra_win} 窗口");
+        let ptxt = format_plus_count(extra_win, " 窗口");
         let pw = (estimate_text_width_dp(&ptxt, meta_dp) + 12.0).clamp(40.0, 56.0);
         let px = w_dp as f32 - pad_dp - pw;
         draw_bordered_box(
@@ -461,7 +432,7 @@ pub(super) fn draw_agent_chips_footer(
             text_items,
             centered_mask,
             (
-                format!("+{overflow}"),
+                format_plus_count(overflow, ""),
                 ox + 2.0,
                 fy_dp + 3.0,
                 24.0,

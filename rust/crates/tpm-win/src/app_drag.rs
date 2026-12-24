@@ -392,6 +392,7 @@ pub(crate) fn handle_card_exit_size_move(
     snap_card_to_edge(card, work);
     card.clamp_to_work_area(work);
     let spec = crate::surfaces::card::card_min_size_for(state);
+    card.invalidate_min_track_cache();
     let (min_w_px, min_h_px, _) = card.apply_min_track_for(spec);
     let (cw, ch) = card.window().get_client_size();
     let work_w = (work.2 - work.0).max(1);

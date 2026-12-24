@@ -307,6 +307,7 @@ pub fn handle_display_change(
     renderer: &SharedRenderer,
 ) {
     let c_work = monitor_work_area_for_window(card.window().hwnd());
+    card.invalidate_min_track_cache();
     card.clamp_to_work_area(c_work);
     let m_work = monitor_work_area_for_window(main_win.window().hwnd());
     main_win.clamp_to_work_area(m_work);

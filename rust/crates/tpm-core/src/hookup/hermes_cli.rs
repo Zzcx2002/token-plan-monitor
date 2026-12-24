@@ -258,6 +258,7 @@ fn patch_providers_block(
 
 /// Produce patched `config.yaml` text preserving comments, indentation, and line endings
 /// (exact parity with `core/hermes_cli.py::plan_hermes_patch`).
+#[inline(never)]
 pub fn plan_hermes_patch(current_text: &str, request: &HermesApplyRequest) -> CoreResult<String> {
     validate_request(request)?;
     let nl = if current_text.contains("\r\n") {
@@ -330,6 +331,7 @@ pub fn plan_hermes_patch(current_text: &str, request: &HermesApplyRequest) -> Co
 }
 
 /// Produce restored `config.yaml` removing all `tpm-*` managed providers and `model.provider`.
+#[inline(never)]
 pub fn plan_hermes_restore_default(current_text: &str) -> CoreResult<String> {
     let nl = if current_text.contains("\r\n") {
         "\r\n"
@@ -420,6 +422,7 @@ fn read_hermes_bytes(path: &Path) -> CoreResult<(String, Vec<u8>, String)> {
     Ok((clean.to_string(), raw.clone(), sha256_hex(&raw)))
 }
 
+#[inline(never)]
 pub fn apply_hermes_config(
     data_dir: &Path,
     config_path: &Path,
@@ -460,6 +463,7 @@ pub fn apply_hermes_config(
     })
 }
 
+#[inline(never)]
 pub fn restore_hermes_default(
     data_dir: &Path,
     config_path: &Path,
