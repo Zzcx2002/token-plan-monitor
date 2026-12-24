@@ -28,32 +28,33 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
         let raw_status = match i {
             1 => "等待子任务",
             6 => "等待输入",
-            11 => "等待 Rate Limit",
+            11 => "触发限流，等待重试",
             _ => "",
         };
         let mut subagents = Vec::new();
         if i == 0 {
             for s in 0..14usize {
+                let sub_phase = if s < 3 {
+                    AgentPhase::Running
+                } else if s == 3 {
+                    AgentPhase::Waiting
+                } else {
+                    AgentPhase::Completed
+                };
                 subagents.push(AgentRowView {
-                    title: format!("worker-{s:02} · 审查模块"),
+                    title: format!("执行任务 {s:02} · 审查模块"),
                     brand_id: brands[(s + 1) % brands.len()].to_string(),
-                    phase: if s < 3 {
-                        AgentPhase::Running
-                    } else if s == 3 {
-                        AgentPhase::Waiting
-                    } else {
-                        AgentPhase::Completed
-                    },
+                    phase: sub_phase,
                     status_text: if s == 3 {
                         "等待输入".to_string()
                     } else {
-                        "执行中".to_string()
+                        sub_phase.status_label().to_string()
                     },
                     is_subagent: true,
                     is_last_child: s == 13,
                     elapsed_label: format!("{}s", 12 + s * 7),
                     subagent_count: 0,
-                    subagent_kind: "Explore".to_string(),
+                    subagent_kind: "探索".to_string(),
                     elapsed_base_secs: Some((12 + s * 7) as u64),
                     is_orca: s % 3 == 0,
                     source: if s % 3 == 0 {
@@ -68,7 +69,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
         agent_groups.push(AgentGroupView {
             id: format!("grp-{i:02}"),
             parent: AgentRowView {
-                title: format!("Session #{i:02} · token-plan-monitor"),
+                title: format!("会话 #{i:02} · 监控项目"),
                 brand_id: brands[i % brands.len()].to_string(),
                 phase,
                 status_text: phase.status_label().to_string(),
@@ -102,10 +103,11 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             .map(|dt| dt.timestamp())
             .unwrap_or_else(|| now_u.timestamp())
     };
+    let fmt_model = tpm_core::presentation::brand::format_model_display_name;
     let models = vec![
         TokenModelRow {
             model_key: "claude-opus-4-6".to_string(),
-            display_name: "claude-opus-4-6".to_string(),
+            display_name: fmt_model("claude-opus-4-6"),
             brand_id: "claude".to_string(),
             source_id: "claude_code".to_string(),
             source_label: "Claude Code".to_string(),
@@ -113,7 +115,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             dims: TokenDims {
                 input: 120_000,
                 cache_read: 410_000,
-                cache_write: 45_000,
+                cache_write: 0,
                 pure_output: 38_000,
                 reasoning: 22_000,
             },
@@ -122,15 +124,15 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
         },
         TokenModelRow {
             model_key: "gpt-5.3-codex".to_string(),
-            display_name: "gpt-5.3-codex".to_string(),
-            brand_id: "openai".to_string(),
+            display_name: fmt_model("gpt-5.3-codex"),
+            brand_id: "codex".to_string(),
             source_id: "codex".to_string(),
             source_label: "Codex".to_string(),
             requests: 31,
             dims: TokenDims {
                 input: 95_000,
                 cache_read: 210_000,
-                cache_write: 20_000,
+                cache_write: 0,
                 pure_output: 26_000,
                 reasoning: 14_000,
             },
@@ -139,7 +141,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
         },
         TokenModelRow {
             model_key: "deepseek-v4-pro".to_string(),
-            display_name: "deepseek-v4-pro".to_string(),
+            display_name: fmt_model("deepseek-v4-pro"),
             brand_id: "deepseek".to_string(),
             source_id: "proxy".to_string(),
             source_label: "本地代理".to_string(),
@@ -147,7 +149,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             dims: TokenDims {
                 input: 62_000,
                 cache_read: 145_000,
-                cache_write: 10_000,
+                cache_write: 0,
                 pure_output: 19_000,
                 reasoning: 11_000,
             },
@@ -156,15 +158,15 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
         },
         TokenModelRow {
             model_key: "qwen3.8-max".to_string(),
-            display_name: "qwen3.8-max".to_string(),
-            brand_id: "bailian".to_string(),
+            display_name: fmt_model("qwen3.8-max"),
+            brand_id: "qwen".to_string(),
             source_id: "official".to_string(),
             source_label: "官方账单".to_string(),
             requests: 19,
             dims: TokenDims {
                 input: 38_000,
                 cache_read: 80_000,
-                cache_write: 8_000,
+                cache_write: 0,
                 pure_output: 12_000,
                 reasoning: 6_000,
             },
@@ -199,7 +201,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 dims: TokenDims {
                     input: base * 2 / 5,
                     cache_read: base * 2,
-                    cache_write: base / 6,
+                    cache_write: 0,
                     pure_output: base / 4,
                     reasoning: base / 7,
                 },
@@ -286,7 +288,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 dims: TokenDims {
                     input: base,
                     cache_read: base * 2,
-                    cache_write: base / 5,
+                    cache_write: 0,
                     pure_output: base / 2,
                     reasoning: base / 4,
                 },

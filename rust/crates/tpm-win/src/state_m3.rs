@@ -168,11 +168,11 @@ impl TokenSort {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Total => "按总量",
-            Self::Input => "按输入",
-            Self::Output => "按输出",
-            Self::CacheRead => "按缓存读",
-            Self::Recent => "按最近活跃",
+            Self::Total => "总计",
+            Self::Input => "输入",
+            Self::Output => "输出",
+            Self::CacheRead => "缓存",
+            Self::Recent => "最近",
         }
     }
 }
@@ -267,10 +267,10 @@ impl HistoryRange {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Hours24 => "24小时",
-            Self::Days7 => "7天",
-            Self::Days30 => "30天",
-            Self::Days90 => "90天",
+            Self::Hours24 => "24 小时",
+            Self::Days7 => "7 天",
+            Self::Days30 => "30 天",
+            Self::Days90 => "90 天",
         }
     }
 }

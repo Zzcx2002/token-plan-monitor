@@ -314,7 +314,9 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 Ok(_) => {
                     let was_reuse = st.hookup_reuse_mimo_key;
                     st.hookup_reuse_mimo_key = false;
-                    st.hookup_status_badge = format!("已托管 · {}", req.provider_id);
+                    let prov_label =
+                        crate::main_window::settings::friendly_provider_label(&st.hookup_provider);
+                    st.hookup_status_badge = format!("已托管 · {prov_label}");
                     let tail = if was_reuse { reuse_cleared_suffix } else { "" };
                     st.hookup_feedback = Some((format!("已写入 Codex 配置。{tail}"), false));
                 }

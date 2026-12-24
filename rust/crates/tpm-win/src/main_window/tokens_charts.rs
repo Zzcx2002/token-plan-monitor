@@ -10,23 +10,17 @@ use crate::main_window::controls::{
     draw_segmented_bar, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_tokens::TokensTabState;
-pub(super) use crate::main_window::tokens_legends::{
-    draw_cache_hit_ring, draw_dim_legend, draw_four_segment_bar,
-};
-use crate::render::canvas::{draw_card, fill_circle, fill_rounded_rect, hex_color, rgb_color};
+pub(super) use crate::main_window::tokens_legends::{draw_cache_hit_ring, fold_three_dims};
+use crate::render::brand_icons::BrandIconPool;
+use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, rgb_color};
 use crate::render::icons::stroke_line;
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::ViewState;
 use crate::state_m3::{model_palette_slot, SparklineMode, TokenDims, TokenModelRow};
 use crate::win32_sys::dwrite::TextRole;
 
-pub(super) fn dim_palette(p: &SemanticPalette) -> [&'static str; 5] {
-    [
-        p.metered_official,
-        p.metered_cache,
-        p.metered_points,
-        p.metered_estimate,
-        p.metered_reasoning,
-    ]
+pub(super) fn dim_palette(p: &SemanticPalette) -> [&'static str; 3] {
+    [p.metered_official, p.metered_estimate, p.metered_cache]
 }
 
 pub(super) fn model_palette(p: &SemanticPalette) -> [&'static str; 8] {
@@ -76,15 +70,85 @@ pub(super) fn render_sparkline_card(
     hits: &mut Vec<HitRegion>,
     state: &ViewState,
     ts: &TokensTabState,
+    icons: &BrandIconPool,
+    is_dark: bool,
     origin_x: f32,
     y: f32,
     content_w: f32,
+    body_y: f32,
+    viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
     let dim_cols = dim_palette(palette);
     let mod_cols = model_palette(palette);
-    let spark_h = 152.0_f32;
+    let plot_x = origin_x + 6.0;
+    let plot_y = y + 32.0;
+    let plot_w = content_w - 12.0;
+    let plot_h = 104.0 - 24.0;
+    // Pre-layout adaptive multi-row flex-wrap model legend (max 2 rows + "+N" overflow badge).
+    let active_models = state
+        .m3
+        .as_ref()
+        .map(|m| ts.filtered_models_for_stats(&m.token_stats))
+        .unwrap_or_default();
+    let mut legend_items: Vec<(f32, f32, f32, String, &str, &str)> = Vec::new();
+    let mut overflow_badge: Option<(f32, f32, f32, String)> = None;
+    let mut legend_rows = 1usize;
+    if ts.sparkline_mode == SparklineMode::Model && !active_models.is_empty() {
+        let color_map = build_model_color_map(&active_models);
+        let row_h = 15.0_f32;
+        let max_rows = 2usize;
+        let base_lx = origin_x + 12.0;
+        let base_ly = plot_y + plot_h + 19.0;
+        let max_lx = origin_x + content_w - 12.0;
+        let mut lx = base_lx;
+        let mut ly = base_ly;
+        let mut row = 0usize;
+        let mut placed = 0usize;
+        for m in &active_models {
+            let slot = color_map
+                .get(m.model_key.as_str())
+                .copied()
+                .unwrap_or_else(|| model_palette_slot(&m.model_key));
+            let lbl = fit_dp(&m.display_name, 88.0, 9.5);
+            let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 9.5);
+            let item_w = 24.0 + lw;
+            if lx > base_lx && lx + item_w > max_lx {
+                if row + 1 >= max_rows {
+                    break;
+                }
+                row += 1;
+                lx = base_lx;
+                ly += row_h;
+            }
+            legend_items.push((lx, ly, lw, lbl, mod_cols[slot], m.brand_id.as_str()));
+            lx += item_w + 6.0;
+            placed += 1;
+        }
+        if active_models.len() > placed {
+            let extra = format!("+{}", active_models.len() - placed);
+            let ew = crate::main_window::controls::estimate_text_width_dp(&extra, 9.5);
+            if lx + ew + 4.0 > max_lx && !legend_items.is_empty() {
+                if let Some((last_x, last_y, ..)) = legend_items.pop() {
+                    overflow_badge = Some((
+                        last_x,
+                        last_y,
+                        ew,
+                        format!("+{}", active_models.len() - (placed - 1)),
+                    ));
+                }
+            } else {
+                overflow_badge = Some((lx, ly, ew, extra));
+            }
+        }
+        legend_rows = row + 1;
+    }
+    let spark_h = 152.0_f32 + (legend_rows.saturating_sub(1) as f32) * 15.0;
+    let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
+    if flow.alloc(spark_h, 10.0).is_none() {
+        return spark_h + 10.0;
+    }
     draw_card(
         pm,
         origin_x * scale,
@@ -135,10 +199,6 @@ pub(super) fn render_sparkline_card(
         palette,
     );
     if let Some(m3) = state.m3.as_ref() {
-        let plot_x = origin_x + 6.0;
-        let plot_y = y + 32.0;
-        let plot_w = content_w - 12.0;
-        let plot_h = 104.0 - 24.0;
         let all_buckets = m3.token_stats.buckets.as_slice();
         let keep_n = match ts.range {
             crate::state_m3::TokenRange::Today => 1,
@@ -212,9 +272,17 @@ pub(super) fn render_sparkline_card(
         } else {
             (step * 0.22).clamp(1.0, 4.0)
         };
-        let bw = (step - gap_b).max(1.0);
+        let bw = if n == 1 {
+            (plot_w * 0.25).clamp(24.0, 48.0)
+        } else {
+            (step - gap_b).max(1.0)
+        };
         for (i, b) in buckets.iter().enumerate() {
-            let bx = plot_x + i as f32 * step;
+            let bx = if n == 1 {
+                plot_x + (plot_w - bw) * 0.5
+            } else {
+                plot_x + i as f32 * step
+            };
             let mut cur_y = plot_y + plot_h;
             let b_raw_tot = b.dims.total().max(1) as f32;
             let filt_ratio = if has_filter {
@@ -222,15 +290,10 @@ pub(super) fn render_sparkline_card(
             } else {
                 base_ratio
             };
+            let (d_in, d_out, d_cr) = fold_three_dims(b.dims);
             match ts.sparkline_mode {
                 SparklineMode::Dimension => {
-                    let vals = [
-                        b.dims.input,
-                        b.dims.cache_read,
-                        b.dims.cache_write,
-                        b.dims.pure_output,
-                        b.dims.reasoning,
-                    ];
+                    let vals = [d_in, d_out, d_cr];
                     for (di, v) in vals.into_iter().enumerate() {
                         let sh = ((v as f32 * filt_ratio) / max_v) * plot_h;
                         if sh >= 0.5 {
@@ -275,38 +338,41 @@ pub(super) fn render_sparkline_card(
             hits.push(HitRegion {
                 x: bx,
                 y: plot_y,
-                w: step,
+                w: if n == 1 { bw } else { step },
                 h: plot_h,
                 action: HitAction::None,
                 tooltip: Some(vec![
                     b.label.clone(),
-                    format!("总计 {} Tokens", format_tokens_compact(b.dims.total())),
+                    format!("总计 {} Token", format_tokens_compact(b.dims.total())),
                     format!(
-                        "输入 {} · 缓存读 {}",
-                        format_tokens_compact(b.dims.input),
-                        format_tokens_compact(b.dims.cache_read)
+                        "输入 {} · 输出 {} · 缓存读 {}",
+                        format_tokens_compact(d_in),
+                        format_tokens_compact(d_out),
+                        format_tokens_compact(d_cr)
                     ),
                 ]),
             });
         }
-        // Top-left backed max_txt pill
+        // Top-left backed max_txt pill anchored clear of centered single bucket bar.
         let max_txt = format_tokens_compact(max_v as u64);
         let mw =
             (crate::main_window::controls::estimate_text_width_dp(&max_txt, 9.5) + 10.0).max(28.0);
+        let pill_x = plot_x + 2.0;
+        let pill_y = plot_y + 2.0;
         fill_rounded_rect(
             pm,
-            (plot_x + 2.0) * scale,
-            (plot_y + 2.0) * scale,
+            pill_x * scale,
+            pill_y * scale,
             mw * scale,
             15.0 * scale,
             4.0 * scale,
-            hex_color(palette.well_inset, 230),
+            hex_color(palette.well_inset, 238),
         );
         push_text(
             texts,
             max_txt,
-            plot_x + 7.0,
-            plot_y + 3.0,
+            pill_x + 5.0,
+            pill_y + 1.0,
             mw - 6.0,
             13.0,
             TextRole::Numeric,
@@ -350,43 +416,33 @@ pub(super) fn render_sparkline_card(
                 );
             }
         }
-        if ts.sparkline_mode == SparklineMode::Dimension {
-            draw_dim_legend(
-                pm,
-                texts,
-                origin_x + 12.0,
-                plot_y + plot_h + 19.0,
-                content_w - 24.0,
-                scale,
-                &dim_cols,
-                palette,
-            );
-        } else {
-            let mut lx = origin_x + 12.0;
-            let ly = plot_y + plot_h + 19.0;
-            let max_lx = origin_x + content_w - 12.0;
-            let shown = active_models.len().min(4);
-            for m in active_models.iter().take(shown) {
-                let slot = color_map
-                    .get(m.model_key.as_str())
-                    .copied()
-                    .unwrap_or_else(|| model_palette_slot(&m.model_key));
-                let lbl = fit_dp(&m.display_name, 92.0, 9.5);
-                let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 9.5);
-                if lx + 12.0 + lw > max_lx {
-                    break;
-                }
-                fill_circle(
+        // Dimension legend lives once in `render_model_share_card` (no duplicate row).
+        // Model mode renders true multi-row flex-wrapped items with 12dp brand icons + "+N" badge.
+        if ts.sparkline_mode == SparklineMode::Model {
+            for (lx, ly, lw, lbl, col_hex, brand_id) in legend_items {
+                fill_rounded_rect(
                     pm,
-                    (lx + 3.5) * scale,
-                    (ly + 6.5) * scale,
-                    3.0 * scale,
-                    hex_color(mod_cols[slot], 255),
+                    lx * scale,
+                    (ly + 3.0) * scale,
+                    4.0 * scale,
+                    7.0 * scale,
+                    2.0 * scale,
+                    hex_color(col_hex, 255),
+                );
+                draw_resolved_icon_dp(
+                    pm,
+                    icons,
+                    IconRef::resolve(brand_id),
+                    lx + 6.0,
+                    ly + 0.5,
+                    12.0,
+                    scale,
+                    is_dark,
                 );
                 push_text(
                     texts,
                     lbl,
-                    lx + 10.0,
+                    lx + 20.0,
                     ly,
                     lw + 4.0,
                     13.0,
@@ -394,24 +450,28 @@ pub(super) fn render_sparkline_card(
                     9.5,
                     palette.muted,
                 );
-                lx += 16.0 + lw;
             }
-            if active_models.len() > shown {
-                let extra = format!("+{}", active_models.len() - shown);
-                let ew = crate::main_window::controls::estimate_text_width_dp(&extra, 9.5);
-                if lx + ew <= max_lx {
-                    push_text(
-                        texts,
-                        extra,
-                        lx,
-                        ly,
-                        ew + 4.0,
-                        13.0,
-                        TextRole::Numeric,
-                        9.5,
-                        palette.muted,
-                    );
-                }
+            if let Some((ox, oy, ow, extra)) = overflow_badge {
+                fill_rounded_rect(
+                    pm,
+                    ox * scale,
+                    oy * scale,
+                    (ow + 6.0) * scale,
+                    13.0 * scale,
+                    4.0 * scale,
+                    hex_color(palette.well_inset, 255),
+                );
+                push_text(
+                    texts,
+                    extra,
+                    ox + 3.0,
+                    oy,
+                    ow + 4.0,
+                    13.0,
+                    TextRole::Numeric,
+                    9.5,
+                    palette.muted,
+                );
             }
         }
     }

@@ -15,7 +15,7 @@ use crate::main_window::settings::components::{
 };
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
+use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
@@ -55,40 +55,27 @@ pub(super) fn draw_agent_grid_2col(
         let probe = st.agent_probe_cache.get(entry.agent_id);
         let detected = probe.is_some_and(|p| p.detected);
         let channel = probe.map(|p| p.channel.as_str()).unwrap_or("进程");
-        let dot_hex = if detected {
-            palette.success
-        } else {
-            palette.muted
-        };
-        // 6dp AA status dot
-        fill_rounded_rect(
-            pm,
-            (cx + 8.0) * scale,
-            (y + 12.0) * scale,
-            6.0 * scale,
-            6.0 * scale,
-            3.0 * scale,
-            hex_color(dot_hex, 255),
-        );
         let enabled = st.enabled_agents.contains(entry.agent_id);
         if let Some(pool) = icons {
-            let _ = pool.draw_into(
+            crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
-                entry.brand_icon,
+                pool,
+                crate::render::layout_kit::IconRef::resolve(entry.brand_icon),
+                cx + 10.0,
+                y + 7.0,
+                16.0,
+                scale,
                 is_dark,
-                (cx + 18.0) * scale,
-                (y + 7.0) * scale,
-                16.0 * scale,
             );
         }
         let badge_w = crate::main_window::settings::components::badge_pill_width(channel);
         let badge_x = cx + col_w - badge_w - 4.0;
-        let check_w = (badge_x - (cx + 38.0) - 6.0).max(40.0);
+        let check_w = (badge_x - (cx + 30.0) - 6.0).max(40.0);
         draw_checkbox(
             pm,
             texts,
             hits,
-            cx + 38.0,
+            cx + 30.0,
             y + 3.0,
             check_w,
             entry.label,

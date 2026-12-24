@@ -9,7 +9,7 @@ use crate::main_window::controls::{
     draw_action_button, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
     HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::tab_overview::{draw_brand_icon, OverviewTabState};
+use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
 use crate::state::ViewState;
@@ -28,6 +28,7 @@ pub(super) fn render_metered_overview_card(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    body_y: f32,
     viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
@@ -49,7 +50,7 @@ pub(super) fn render_metered_overview_card(
         0.0
     };
     let metered_h = 68.0 + chips_h + breakdown_h;
-    if y > viewport_bottom {
+    if y > viewport_bottom || y + metered_h < body_y - 1.0 {
         return metered_h + 10.0;
     }
     draw_card(
@@ -101,12 +102,12 @@ pub(super) fn render_metered_overview_card(
         for ma in m.accounts.iter().take(4) {
             let bal_txt = if let Some(b) = ma.balance {
                 format!(
-                    "{} 余{}",
+                    "{} 余额 {}",
                     ma.name,
                     format_cost(&m.currency_symbol, b, false)
                 )
             } else if let Some(p) = ma.points_balance {
-                format!("{} {}pts", ma.name, p.round_dp(0))
+                format!("{} {} 积分", ma.name, p.round_dp(0))
             } else {
                 format!(
                     "{} {}",
@@ -114,7 +115,9 @@ pub(super) fn render_metered_overview_card(
                     format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated)
                 )
             };
-            let cw = (estimate_text_width_dp(&bal_txt, 10.0) + 12.0).min(content_w - 28.0);
+            let icon_dp = 12.0_f32;
+            let cw =
+                (estimate_text_width_dp(&bal_txt, 10.0) + icon_dp + 16.0).min(content_w - 28.0);
             if cx + cw > origin_x + content_w - 10.0 {
                 break;
             }
@@ -127,12 +130,22 @@ pub(super) fn render_metered_overview_card(
                 5.0 * scale,
                 hex_color(palette.hud_slot, 255),
             );
+            crate::render::layout_kit::draw_resolved_icon_dp(
+                pm,
+                icons,
+                crate::render::layout_kit::IconRef::resolve(&ma.brand_id),
+                cx + 5.0,
+                y + 60.5,
+                icon_dp,
+                scale,
+                is_dark,
+            );
             push_text(
                 texts,
-                bal_txt,
-                cx + 6.0,
+                fit_dp(&bal_txt, (cw - icon_dp - 13.0).max(16.0), 10.0),
+                cx + icon_dp + 9.0,
                 y + 59.0,
-                cw - 8.0,
+                (cw - icon_dp - 11.0).max(16.0),
                 15.0,
                 TextRole::Numeric,
                 10.0,
@@ -213,10 +226,10 @@ pub(super) fn render_metered_overview_card(
         }
         let mut ry = bar_y + 16.0;
         for m in m3_models.iter() {
-            draw_brand_icon(
+            crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
                 icons,
-                &m.brand_id,
+                crate::render::layout_kit::IconRef::resolve(&m.brand_id),
                 origin_x + 14.0,
                 ry + 4.0,
                 14.0,

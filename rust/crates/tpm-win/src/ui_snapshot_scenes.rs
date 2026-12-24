@@ -26,6 +26,9 @@ use crate::surfaces::snapshot_hooks::{
 };
 use crate::surfaces::SharedRenderer;
 
+#[path = "ui_snapshot_scenes_r5.rs"]
+mod ui_snapshot_scenes_r5;
+
 pub(crate) type SceneRenderFn =
     Box<dyn FnOnce(&SharedRenderer) -> Result<(f64, f64, RawSurfaceFrame), String>>;
 
@@ -46,7 +49,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
     let accounts = vec![
         PlanAccountView {
             id: "demo-volc".to_string(),
-            name: "火山方舟 · Demo".to_string(),
+            name: "火山方舟 · 示例".to_string(),
             brand_id: "volcengine".to_string(),
             tone: "warning".to_string(),
             windows: vec![
@@ -72,7 +75,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
         },
         PlanAccountView {
             id: "demo-bailian".to_string(),
-            name: "阿里云百炼 · Demo".to_string(),
+            name: "阿里云百炼 · 示例".to_string(),
             brand_id: "bailian".to_string(),
             tone: "normal".to_string(),
             windows: vec![WindowQuotaView {
@@ -88,7 +91,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
         },
         PlanAccountView {
             id: "demo-mimo".to_string(),
-            name: "小米 MiMo · Demo".to_string(),
+            name: "小米 MiMo · 示例".to_string(),
             brand_id: "xiaomi_mimo".to_string(),
             tone: "error".to_string(),
             windows: vec![WindowQuotaView {
@@ -127,7 +130,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                 is_estimated: false,
             },
             MeteredAccountView {
-                name: "OpenAI Compatible".to_string(),
+                name: "OpenAI 兼容".to_string(),
                 brand_id: "openai_compatible".to_string(),
                 today_cost: dec(505, 2),
                 today_tokens: 184_600,
@@ -142,7 +145,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
 
     let agents = vec![
         crate::ui_snapshot_scenes_extra::agent_row(
-            "token-plan-monitor · 渲染审查",
+            "监控项目 · 渲染审查",
             "claude_code",
             AgentPhase::Running,
             "执行中",
@@ -156,7 +159,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             "orca_session",
         ),
         crate::ui_snapshot_scenes_extra::agent_row(
-            "worker-a · Snapshot PNG",
+            "子任务 A · 快照导出",
             "codex",
             AgentPhase::Running,
             "执行中",
@@ -164,13 +167,13 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             false,
             "48s",
             0,
-            "Worker",
+            "执行",
             Some(48),
             true,
             "orca_session",
         ),
         crate::ui_snapshot_scenes_extra::agent_row(
-            "worker-b · Release Gate",
+            "子任务 B · 发布门禁",
             "antigravity",
             AgentPhase::Waiting,
             "等待子任务",
@@ -178,13 +181,13 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             true,
             "19s",
             0,
-            "Explore",
+            "探索",
             Some(19),
             false,
             "session_log",
         ),
         crate::ui_snapshot_scenes_extra::agent_row(
-            "docs-sync · Waiting Approval",
+            "文档同步 · 待审批",
             "opencode",
             AgentPhase::WaitingApproval,
             "等待审批",
@@ -245,7 +248,7 @@ fn synthetic_settings(subtab: usize) -> SettingsState {
                 account_id: "demo-volc".to_string(),
                 provider: "volcengine".to_string(),
                 region: "cn-beijing".to_string(),
-                label: "火山方舟 · Demo".to_string(),
+                label: "火山方舟 · 示例".to_string(),
                 enabled: true,
                 plan_scope: "all".to_string(),
                 extra: BTreeMap::new(),
@@ -254,20 +257,20 @@ fn synthetic_settings(subtab: usize) -> SettingsState {
                 account_id: "demo-bailian".to_string(),
                 provider: "bailian".to_string(),
                 region: "cn-beijing".to_string(),
-                label: "阿里云百炼 · Demo".to_string(),
+                label: "阿里云百炼 · 示例".to_string(),
                 enabled: true,
                 plan_scope: "all".to_string(),
                 extra: BTreeMap::new(),
             },
         ],
-        acc_remark: "Demo Plan Account".to_string(),
+        acc_remark: "示例套餐账号".to_string(),
         acc_key: "demo-placeholder-key-not-real".to_string(),
         acc_poll_interval: "60".to_string(),
         acc_alert_threshold: "15".to_string(),
         metered_accounts: vec![MeteredAccountConfig {
             account_id: "met-demo-ds".to_string(),
             provider: "deepseek".to_string(),
-            label: "DeepSeek Demo".to_string(),
+            label: "DeepSeek 示例".to_string(),
             enabled: true,
             region: "global".to_string(),
             base_url: "https://api.example.invalid/v1".to_string(),
@@ -282,7 +285,7 @@ fn synthetic_settings(subtab: usize) -> SettingsState {
             allow_unauthenticated_passthrough: false,
             extra: BTreeMap::new(),
         }],
-        met_edit_label: "DeepSeek Demo".to_string(),
+        met_edit_label: "DeepSeek 示例".to_string(),
         met_edit_base_url: "https://api.example.invalid/v1".to_string(),
         met_edit_key: "demo-metered-placeholder".to_string(),
         met_proxy_enabled: true,
@@ -382,9 +385,9 @@ fn push_main_scene(
     });
 }
 
-/// Build the full 39-scene matrix spanning all 4 UI surface families.
+/// Build the full 44-scene matrix spanning all 4 UI surface families.
 pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
-    let mut out = Vec::with_capacity(39);
+    let mut out = Vec::with_capacity(44);
 
     // 1. Desktop Card (10 scenes: 8 at 100% + 2 at 150% DPI incl. stretched card).
     for is_dark in [false, true] {
@@ -579,5 +582,6 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         synthetic_state(true),
         synthetic_state(false),
     );
+    ui_snapshot_scenes_r5::push_r5_scenes(&mut out, synthetic_state(true), synthetic_state(false));
     out
 }

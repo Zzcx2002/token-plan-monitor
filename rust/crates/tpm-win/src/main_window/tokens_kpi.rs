@@ -121,15 +121,15 @@ pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> Str
     let data: Vec<Vec<String>> = rows
         .iter()
         .map(|m| {
+            let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(m.dims);
             vec![
                 m.display_name.clone(),
                 m.source_label.clone(),
                 m.requests.to_string(),
-                m.dims.input.to_string(),
-                m.dims.cache_read.to_string(),
-                m.dims.cache_write.to_string(),
-                m.dims.pure_output.to_string(),
+                d_in.to_string(),
+                d_out.to_string(),
                 m.dims.reasoning.to_string(),
+                d_cr.to_string(),
                 m.dims.total().to_string(),
             ]
         })
@@ -140,10 +140,9 @@ pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> Str
             "来源",
             "请求数",
             "输入",
-            "缓存读",
-            "缓存写",
-            "纯输出",
+            "输出",
             "推理",
+            "缓存读",
             "总量",
         ],
         &data,
@@ -151,11 +150,15 @@ pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> Str
 }
 
 pub(super) fn format_tokens_summary(range_label: &str, sum: TokenDims) -> String {
+    let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(sum);
     format!(
-        "Token 统计 ({range_label}) — 总计 {} | 输入 {} | 输出 {} (推理 {}) | 缓存读 {} (命中 {:.1}%) | 缓存写 {}",
-        format_tokens_compact(sum.total()), format_tokens_compact(sum.input),
-        format_tokens_compact(sum.total_output()), format_tokens_compact(sum.reasoning),
-        format_tokens_compact(sum.cache_read), sum.cache_hit_rate(), format_tokens_compact(sum.cache_write),
+        "Token 统计 ({range_label}) — 总计 {} | 输入 {} | 输出 {}（含推理 {}）| 缓存读 {}（命中 {:.1}%）",
+        format_tokens_compact(sum.total()),
+        format_tokens_compact(d_in),
+        format_tokens_compact(d_out),
+        format_tokens_compact(sum.reasoning),
+        format_tokens_compact(d_cr),
+        sum.cache_hit_rate(),
     )
 }
 
@@ -168,6 +171,8 @@ pub(super) fn render_token_kpis(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    body_y: f32,
+    viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
@@ -175,6 +180,12 @@ pub(super) fn render_token_kpis(
     let gap = 8.0_f32;
     let kw = (content_w - gap * (cols as f32 - 1.0)) / cols as f32;
     let kh = 68.0_f32;
+    let total_h = 4usize.div_ceil(cols) as f32 * (kh + gap) + 2.0;
+    let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
+    if flow.alloc(total_h, 0.0).is_none() {
+        return total_h;
+    }
+    let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(sum);
     let kpis = [
         (
             "总 Token",
@@ -189,29 +200,15 @@ pub(super) fn render_token_kpis(
             "输入 / 输出",
             format!(
                 "{} / {}",
-                format_tokens_compact(sum.input),
-                format_tokens_compact(sum.total_output())
+                format_tokens_compact(d_in),
+                format_tokens_compact(d_out)
             ),
-            format!("推理 {}", format_tokens_compact(sum.reasoning)),
+            format!("含推理 {}", format_tokens_compact(sum.reasoning)),
         ),
         (
-            "缓存读 / 写",
-            format!(
-                "{} / {}",
-                format_tokens_compact(sum.cache_read),
-                format_tokens_compact(sum.cache_write)
-            ),
-            {
-                let cw_tot = sum.cache_read.saturating_add(sum.cache_write);
-                if cw_tot > 0 {
-                    format!(
-                        "读占比 {:.0}%",
-                        sum.cache_read as f64 / cw_tot as f64 * 100.0
-                    )
-                } else {
-                    String::new()
-                }
-            },
+            "缓存读",
+            format_tokens_compact(d_cr),
+            format!("命中率 {:.1}%", sum.cache_hit_rate()),
         ),
         (
             "缓存命中率",
@@ -332,7 +329,7 @@ pub(super) fn render_token_kpis(
             );
         }
     }
-    4usize.div_ceil(cols) as f32 * (kh + gap) + 2.0
+    total_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -401,7 +398,9 @@ pub(super) fn sort_token_rows(
     rows.sort_unstable_by(|a, b| {
         let primary = match sort {
             TokenSort::Total => b.dims.total().cmp(&a.dims.total()),
-            TokenSort::Input => b.dims.input.cmp(&a.dims.input),
+            TokenSort::Input => crate::main_window::tokens_legends::fold_three_dims(b.dims)
+                .0
+                .cmp(&crate::main_window::tokens_legends::fold_three_dims(a.dims).0),
             TokenSort::Output => b.dims.total_output().cmp(&a.dims.total_output()),
             TokenSort::CacheRead => b.dims.cache_read.cmp(&a.dims.cache_read),
             TokenSort::Recent => b.recent_epoch.cmp(&a.recent_epoch),
@@ -441,7 +440,38 @@ mod tests {
         assert!(ts.summary_text(&state).contains("总计 0"));
         let csv = ts.export_csv(&state);
         assert!(csv.starts_with('\u{FEFF}'));
-        assert!(csv.contains("claude-opus-4-6"));
+        let expected_name =
+            tpm_core::presentation::brand::format_model_display_name("claude-opus-4-6");
+        assert!(csv.contains(&expected_name), "csv was: {csv}");
+        assert!(!csv.contains("缓存写"));
+        // Verify `TokenSort::Input` sorts by folded `display_in` (`input + cache_write`).
+        let a = crate::state_m3::TokenModelRow {
+            model_key: "a".to_string(),
+            display_name: "A".to_string(),
+            brand_id: "claude".to_string(),
+            source_id: "claude_code".to_string(),
+            source_label: "Claude Code".to_string(),
+            requests: 1,
+            dims: crate::state_m3::TokenDims {
+                input: 100,
+                cache_write: 50,
+                ..Default::default()
+            },
+            recent_epoch: 1,
+            active_live: false,
+        };
+        let b = crate::state_m3::TokenModelRow {
+            model_key: "b".to_string(),
+            dims: crate::state_m3::TokenDims {
+                input: 120,
+                cache_write: 0,
+                ..Default::default()
+            },
+            ..a.clone()
+        };
+        let mut pair = [&b, &a];
+        super::sort_token_rows(&mut pair, TokenSort::Input);
+        assert_eq!(pair[0].model_key, "a");
     }
 
     #[test]

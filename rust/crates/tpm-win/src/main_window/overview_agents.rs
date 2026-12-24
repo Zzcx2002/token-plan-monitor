@@ -28,6 +28,7 @@ pub(super) fn render_agent_panel(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    body_y: f32,
     viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
@@ -69,7 +70,7 @@ pub(super) fn render_agent_panel(
         panel_h += 32.0;
     }
 
-    if y > viewport_bottom {
+    if y > viewport_bottom || y + panel_h < body_y - 1.0 {
         return panel_h + 12.0;
     }
     draw_card(
@@ -204,11 +205,11 @@ pub(super) fn render_agent_panel(
             } else {
                 0.0
             };
-        if ay > viewport_bottom + 16.0 || ay + group_h < 20.0 {
+        if ay > viewport_bottom + 16.0 || ay + group_h < body_y - 16.0 {
             ay += group_h;
             continue;
         }
-        if ay + row_h >= 20.0 && ay <= viewport_bottom + 16.0 {
+        if ay + row_h >= body_y - 16.0 && ay <= viewport_bottom + 16.0 {
             render_parent_row(
                 pm,
                 texts,
@@ -230,7 +231,7 @@ pub(super) fn render_agent_panel(
 
         if !is_collapsed {
             for (si, sub) in grp.subagents.iter().take(sub_shown).enumerate() {
-                if ay > viewport_bottom + 16.0 || ay + sub_h < 20.0 {
+                if ay > viewport_bottom + 16.0 || ay + sub_h < body_y - 16.0 {
                     ay += sub_h;
                     continue;
                 }
@@ -242,7 +243,7 @@ pub(super) fn render_agent_panel(
                 ay += sub_h;
             }
             if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
-                if ay <= viewport_bottom + 16.0 && ay + 24.0 >= 20.0 {
+                if ay <= viewport_bottom + 16.0 && ay + 24.0 >= body_y - 16.0 {
                     let rem = sub_total - POPUP_MAX_DEFAULT_SUBAGENTS;
                     let lbl = if is_sub_exp {
                         "收起子代理".to_string()

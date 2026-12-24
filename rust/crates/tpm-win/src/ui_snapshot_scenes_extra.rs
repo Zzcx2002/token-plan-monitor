@@ -47,10 +47,10 @@ pub(crate) fn agent_row(
 
 pub(crate) fn waiting_only_agents() -> Vec<AgentRowView> {
     vec![agent_row(
-        "release-check · 等待输入",
+        "发布检查 · 等待中",
         "claude_code",
         AgentPhase::Waiting,
-        "等待输入",
+        "等待中",
         false,
         false,
         "1m12s",
@@ -123,7 +123,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             is_last_child: false,
                             elapsed_label: "00:48".to_string(),
                             subagent_count: 0,
-                            subagent_kind: "Worker".to_string(),
+                            subagent_kind: "执行".to_string(),
                             elapsed_base_secs: Some(48),
                             is_orca: true,
                             source: "orca_session".to_string(),
@@ -137,7 +137,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             is_last_child: true,
                             elapsed_label: "01:05".to_string(),
                             subagent_count: 0,
-                            subagent_kind: "Explore".to_string(),
+                            subagent_kind: "探索".to_string(),
                             elapsed_base_secs: Some(65),
                             is_orca: true,
                             source: "orca_session".to_string(),
@@ -150,7 +150,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         title: "OpenCode · bot-ws".to_string(),
                         brand_id: "opencode".to_string(),
                         phase: AgentPhase::WaitingApproval,
-                        status_text: "等待审批 · Shell".to_string(),
+                        status_text: "等待审批 · 命令".to_string(),
                         is_subagent: false,
                         is_last_child: false,
                         elapsed_label: "03:05".to_string(),
@@ -161,7 +161,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         source: "hook".to_string(),
                     },
                     collapsed_phase: AgentPhase::WaitingApproval,
-                    raw_status: "等待审批 · Shell".to_string(),
+                    raw_status: "等待审批 · 命令".to_string(),
                     waiting_for_subagents: false,
                     subagents: Vec::new(),
                 },
@@ -237,7 +237,7 @@ pub(crate) fn push_r4c3_scenes(
                 tone: "normal".to_string(),
                 risk: "ok".to_string(),
                 threshold_percent: 15.0,
-                reset_label: "重置 2h14m 后重置".to_string(),
+                reset_label: "2h14m".to_string(),
             },
             WindowQuotaView {
                 label: "本周窗口".to_string(),
@@ -336,7 +336,7 @@ pub(crate) fn push_r4c3_scenes(
                     let dims = TokenDims {
                         input: base * 2 / 5,
                         cache_read: base * 3 / 10,
-                        cache_write: base / 10,
+                        cache_write: 0,
                         pure_output: base * 3 / 20,
                         reasoning: base / 20,
                     };

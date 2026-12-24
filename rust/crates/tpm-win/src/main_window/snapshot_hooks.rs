@@ -64,7 +64,8 @@ pub(crate) fn render_main_window_snapshot(
 
     let cm = chrome_button_size(params.w_dp);
     let body_y = cm.height_dp as f32 + 48.0;
-    let content_w = (w_dp - 36.0).max(180.0);
+    let pad_x = crate::render::layout_kit::Space::CONTENT_PAD_X_DP;
+    let content_w = (w_dp - 2.0 * pad_x).max(180.0);
     let viewport_bottom = (h_dp - 8.0).max(body_y + 40.0);
 
     let content_h = match params.tab {
@@ -75,7 +76,7 @@ pub(crate) fn render_main_window_snapshot(
             params.state,
             params.overview,
             renderer.icons,
-            16.0,
+            pad_x,
             body_y,
             content_w,
             viewport_bottom,
@@ -90,9 +91,10 @@ pub(crate) fn render_main_window_snapshot(
             params.state,
             params.tokens,
             renderer.icons,
-            16.0,
+            pad_x,
             body_y,
             content_w,
+            viewport_bottom,
             params.scroll_y,
             scale,
             palette,
@@ -104,9 +106,11 @@ pub(crate) fn render_main_window_snapshot(
             &mut hits,
             params.state,
             params.history,
-            16.0,
+            renderer.icons,
+            pad_x,
             body_y,
             content_w,
+            viewport_bottom,
             params.scroll_y,
             scale,
             palette,
@@ -119,7 +123,7 @@ pub(crate) fn render_main_window_snapshot(
             params.state,
             params.settings,
             Some(renderer.icons),
-            16.0,
+            pad_x,
             body_y,
             content_w,
             params.scroll_y,
@@ -205,6 +209,12 @@ pub(crate) fn render_main_window_snapshot(
 
     let pm_w = pm.width();
     dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
+    crate::main_window::controls::recenter_action_button_texts(
+        &mut texts,
+        &hits,
+        renderer.dwrite.as_ref(),
+        scale,
+    );
     chrome::draw_main_texts(dib, &texts, renderer.dwrite.as_ref(), scale);
 
     let stride = dib.stride_bytes();

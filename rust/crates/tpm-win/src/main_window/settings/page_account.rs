@@ -31,9 +31,9 @@ pub fn is_keyless_provider(provider: &str) -> bool {
 
 pub fn region_options_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
     match provider {
-        "xiaomi_mimo" => &[("cn", "中国"), ("sgp", "SGP"), ("ams", "AMS")],
+        "xiaomi_mimo" => &[("cn", "中国"), ("sgp", "新加坡"), ("ams", "阿姆斯特丹")],
         "bailian" => &[("cn-beijing", "北京")],
-        "antigravity" | "codex" => &[("local", "local")],
+        "antigravity" | "codex" => &[("local", "本机")],
         _ => &[
             ("cn-beijing", "北京"),
             ("cn-shanghai", "上海"),
@@ -110,10 +110,10 @@ pub fn render_account_page(
             ),
         );
         if let Some(pool) = icons {
-            crate::main_window::tab_overview::draw_brand_icon(
+            crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
                 pool,
-                &acc.provider,
+                crate::render::layout_kit::IconRef::resolve(&acc.provider),
                 origin_x + 12.0,
                 y + 13.0,
                 20.0,
@@ -121,14 +121,9 @@ pub fn render_account_page(
                 is_dark,
             );
         }
-        let bn = tpm_core::presentation::brand::brand_display_name(&acc.provider);
-        let prov_label = if !bn.is_empty() {
-            bn
-        } else {
-            acc.provider.as_str()
-        };
+        let prov_label = crate::main_window::settings::friendly_provider_label(&acc.provider);
         let title = if acc.label.trim().is_empty() {
-            prov_label
+            prov_label.as_str()
         } else {
             acc.label.as_str()
         };
@@ -143,11 +138,7 @@ pub fn render_account_page(
             12.5,
             palette.text,
         );
-        let region_label = if acc.region.eq_ignore_ascii_case("local") {
-            "本机"
-        } else {
-            acc.region.as_str()
-        };
+        let region_label = tpm_core::presentation::labels::region_display_name(&acc.region);
         let sub = format!("{prov_label} · {region_label}");
         push_text(
             texts,
@@ -250,7 +241,9 @@ pub fn render_account_page(
         .iter()
         .position(|(id, _)| *id == st.acc_provider)
         .unwrap_or(0);
-    draw_segmented_bar(
+    let prov_icon_ids: Vec<&str> = PLAN_PROVIDERS.iter().map(|(id, _)| *id).collect();
+    let prov_icon_ctx = icons.map(|pool| (pool, is_dark, prov_icon_ids.as_slice()));
+    crate::main_window::controls::draw_segmented_bar_with_icons(
         pm,
         texts,
         hits,
@@ -263,6 +256,7 @@ pub fn render_account_page(
         &prov_items,
         prov_idx,
         None,
+        prov_icon_ctx,
         palette,
     );
     fy += 34.0;
@@ -342,7 +336,7 @@ pub fn render_account_page(
         fy += 28.0;
     } else {
         let key_label = if needs_ak_sk {
-            "Access Key ID（仅存 Windows 凭据管理器，绝不落盘明文）"
+            "Access Key ID（仅存 Windows 凭据管理器，不落盘明文）"
         } else {
             "MiMo Token Plan API Key（tp- / ttp- 前缀，仅存凭据库）"
         };

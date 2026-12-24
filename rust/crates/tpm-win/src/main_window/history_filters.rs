@@ -130,6 +130,8 @@ pub(super) fn draw_history_account_popup_for_layout(
     state: &ViewState,
     history: &HistoryViewData,
     ht: &HistoryTabState,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    is_dark: bool,
     origin_x: f32,
     content_w: f32,
     metric_dd_x: f32,
@@ -152,8 +154,82 @@ pub(super) fn draw_history_account_popup_for_layout(
         HistoryMode::Metered => (origin_x + 152.0, metric_dd_y + 58.0, 156.0),
     };
     crate::main_window::history_table::draw_history_account_popup(
-        pm, texts, hits, state, history, ht, ax, ay, aw, scale, palette,
+        pm, texts, hits, state, history, ht, icons, is_dark, ax, ay, aw, scale, palette,
     );
+}
+
+/// Compute a lightweight fingerprint over slice lengths plus boundary timestamps/values
+/// so same-length refreshes never hit a stale cached `Arc<HistoryViewData>`.
+fn history_data_fingerprint(h: &HistoryViewData) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    h.cycles.len().hash(&mut hasher);
+    if let Some(c) = h.cycles.first() {
+        c.account_id.hash(&mut hasher);
+        c.samples.len().hash(&mut hasher);
+        if let Some(s) = c.samples.first() {
+            s.timestamp_label.hash(&mut hasher);
+            s.remaining_pct.to_bits().hash(&mut hasher);
+            s.used_pct.to_bits().hash(&mut hasher);
+        }
+    }
+    if let Some(c) = h.cycles.last() {
+        c.account_id.hash(&mut hasher);
+        c.samples.len().hash(&mut hasher);
+        if let Some(s) = c.samples.last() {
+            s.timestamp_label.hash(&mut hasher);
+            s.remaining_pct.to_bits().hash(&mut hasher);
+            s.used_pct.to_bits().hash(&mut hasher);
+        }
+    }
+    h.metered_points.len().hash(&mut hasher);
+    for p in [h.metered_points.first(), h.metered_points.last()]
+        .into_iter()
+        .flatten()
+    {
+        p.bucket.hash(&mut hasher);
+        p.cost_dec.mantissa().hash(&mut hasher);
+        p.cost_dec.scale().hash(&mut hasher);
+        p.dims.total().hash(&mut hasher);
+        p.cache_rate_pct.to_bits().hash(&mut hasher);
+    }
+    h.metered_points_by_account.len().hash(&mut hasher);
+    h.threshold_pct.to_bits().hash(&mut hasher);
+    h.daily_budget.map(f64::to_bits).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Return a cached `Arc<HistoryViewData>` when an account filter is active,
+/// eliminating per-scroll-frame cloning of `HistoryViewData`.
+pub(super) fn scope_history_cached(
+    h: &HistoryViewData,
+    ht: &mut HistoryTabState,
+) -> Option<std::sync::Arc<HistoryViewData>> {
+    let filtered = match ht.mode {
+        HistoryMode::Plans => ht.account_filter.is_some(),
+        HistoryMode::Metered => ht.metered_account_filter.is_some(),
+    };
+    if !filtered {
+        ht.cached_scoped_key = None;
+        ht.cached_scoped_data = None;
+        return None;
+    }
+    let key = (
+        ht.mode,
+        ht.account_filter.clone(),
+        ht.metered_account_filter.clone(),
+        history_data_fingerprint(h),
+    );
+    if ht.cached_scoped_key.as_ref() == Some(&key) {
+        if let Some(ref arc) = ht.cached_scoped_data {
+            return Some(std::sync::Arc::clone(arc));
+        }
+    }
+    let owned = scope_history(h, ht).into_owned();
+    let arc = std::sync::Arc::new(owned);
+    ht.cached_scoped_key = Some(key);
+    ht.cached_scoped_data = Some(std::sync::Arc::clone(&arc));
+    Some(arc)
 }
 
 /// Scope `HistoryViewData` to the selected account when `account_filter` is `Some`,
@@ -400,5 +476,43 @@ mod tests {
         let met_json = ht.export_json(&state);
         assert!(met_json.contains("\"official\""));
         assert!(met_json.contains("\"estimated\""));
+    }
+
+    #[test]
+    fn scope_history_cached_invalidates_on_same_length_update() {
+        let mut h = HistoryViewData {
+            cycles: vec![HistoryCycle {
+                account_id: Some("a1".to_string()),
+                samples: vec![crate::state_m3::HistorySample {
+                    timestamp_label: "10:00".to_string(),
+                    x_norm: 0.0,
+                    remaining_pct: 80.0,
+                    used_pct: 20.0,
+                    absolute_label: None,
+                }],
+            }],
+            ..HistoryViewData::default()
+        };
+        let mut ht = HistoryTabState {
+            account_filter: Some("a1".to_string()),
+            ..HistoryTabState::default()
+        };
+        let first = scope_history_cached(&h, &mut ht);
+        let second = scope_history_cached(&h, &mut ht);
+        assert!(matches!(
+            (first.as_ref(), second.as_ref()),
+            (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b)
+        ));
+        // Mutate value in-place keeping slice length identical.
+        h.cycles[0].samples[0].remaining_pct = 55.0;
+        let third = scope_history_cached(&h, &mut ht);
+        assert!(matches!(
+            (first.as_ref(), third.as_ref()),
+            (Some(a), Some(c)) if !std::sync::Arc::ptr_eq(a, c)
+        ));
+        assert_eq!(
+            third.as_ref().map(|d| d.cycles[0].samples[0].remaining_pct),
+            Some(55.0)
+        );
     }
 }

@@ -33,6 +33,8 @@ pub(super) fn render_metered_advanced_sections(
     edits: &mut Vec<EditFieldSpec>,
     st: &SettingsState,
     proxy_error: Option<&str>,
+    icons: Option<&crate::render::brand_icons::BrandIconPool>,
+    is_dark: bool,
     origin_x: f32,
     mut y: f32,
     content_w: f32,
@@ -121,7 +123,7 @@ pub(super) fn render_metered_advanced_sections(
             gx,
             y,
             gw,
-            "流式请求自动注入 include_usage",
+            "流式请求自动补全用量统计",
             st.met_include_usage,
             HitAction::SettingsToggleMeteredIncludeUsage,
             scale,
@@ -134,7 +136,7 @@ pub(super) fn render_metered_advanced_sections(
             gx,
             y,
             gw,
-            "尊重环境变量代理 (HTTPS_PROXY / HTTP_PROXY)",
+            "遵循系统代理环境变量",
             st.met_proxy_respect_env_proxy,
             HitAction::SettingsToggleMeteredRespectEnvProxy,
             scale,
@@ -148,12 +150,12 @@ pub(super) fn render_metered_advanced_sections(
             gx,
             y,
             gw,
-            "允许未鉴权透传（allow_unauthenticated_passthrough）",
+            "允许未鉴权透传",
             st.met_allow_unauth_passthrough,
             HitAction::SettingsToggleMeteredUnauthPassthrough,
             scale,
             palette,
-        );
+        ) + 8.0;
         push_text(
             texts,
             fit_dp(
@@ -169,7 +171,7 @@ pub(super) fn render_metered_advanced_sections(
             10.0,
             palette.danger_text,
         );
-        y += 18.0;
+        y += 28.0;
 
         push_text(
             texts,
@@ -182,18 +184,30 @@ pub(super) fn render_metered_advanced_sections(
             11.5,
             palette.text,
         );
-        y += 20.0;
+        y += 22.0;
         let col_w = (gw - 12.0) * 0.5;
         for (i, (id, lbl)) in LOG_SOURCES.iter().enumerate() {
             let cx = if i % 2 == 0 { gx } else { gx + col_w + 12.0 };
             let checked = st.met_log_sources.get(i).copied().unwrap_or(false);
+            if let Some(pool) = icons {
+                crate::render::layout_kit::draw_resolved_icon_dp(
+                    pm,
+                    pool,
+                    crate::render::layout_kit::IconRef::resolve(id),
+                    cx,
+                    y + 5.0,
+                    14.0,
+                    scale,
+                    is_dark,
+                );
+            }
             draw_checkbox(
                 pm,
                 texts,
                 hits,
-                cx,
+                cx + 18.0,
                 y,
-                col_w,
+                (col_w - 18.0).max(40.0),
                 lbl,
                 checked,
                 HitAction::SettingsToggleLogSource((*id).to_string()),
@@ -204,15 +218,27 @@ pub(super) fn render_metered_advanced_sections(
                 y += 26.0;
             }
         }
-        // Pair 7th log source with `orca_enabled` checkbox in the 2-column grid.
+        // Pair 7th log source with `Orca` checkbox in the 2-column grid.
+        if let Some(pool) = icons {
+            crate::render::layout_kit::draw_resolved_icon_dp(
+                pm,
+                pool,
+                crate::render::layout_kit::IconRef::resolve("orca"),
+                gx + col_w + 12.0,
+                y + 5.0,
+                14.0,
+                scale,
+                is_dark,
+            );
+        }
         draw_checkbox(
             pm,
             texts,
             hits,
-            gx + col_w + 12.0,
+            gx + col_w + 30.0,
             y,
-            col_w,
-            "Orca 会话日志 (orca_enabled)",
+            (col_w - 18.0).max(40.0),
+            "Orca 会话日志",
             st.met_orca_enabled,
             HitAction::SettingsToggleMeteredOrca,
             scale,
@@ -359,7 +385,7 @@ pub(super) fn render_metered_advanced_sections(
             gx,
             y,
             gw,
-            "启用汇率换算（fx.enabled）",
+            "启用汇率换算",
             st.met_fx_enabled,
             HitAction::SettingsToggleMeteredFxEnabled,
             scale,

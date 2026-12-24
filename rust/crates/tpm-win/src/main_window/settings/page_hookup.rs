@@ -51,35 +51,34 @@ pub fn render_hookup_page(
     let caps = cli_capabilities(&st.hookup_cli);
 
     // Top 4-CLI switcher with 16px brand icons + status pill
-    let cli_items: Vec<(&str, &str, HitAction)> = HOOKUP_CLIS
+    let cli_labels: Vec<(&str, HitAction)> = HOOKUP_CLIS
         .iter()
-        .map(|(id, lbl)| {
-            let brand = if *id == "claude" { "claude_code" } else { *id };
-            (
-                brand,
-                *lbl,
-                HitAction::SettingsSelectHookupCli((*id).to_string()),
-            )
-        })
+        .map(|(id, lbl)| (*lbl, HitAction::SettingsSelectHookupCli((*id).to_string())))
+        .collect();
+    let cli_brands: Vec<&str> = HOOKUP_CLIS
+        .iter()
+        .map(|(id, _)| if *id == "claude" { "claude_code" } else { *id })
         .collect();
     let cli_idx = HOOKUP_CLIS
         .iter()
         .position(|(id, _)| *id == st.hookup_cli)
         .unwrap_or(0);
     let badge_w = badge_pill_width(&st.hookup_status_badge);
-    crate::main_window::settings::page_hookup_adv::draw_cli_segmented_bar_with_icons(
+    let cli_icon_ctx = icons.map(|pool| (pool, is_dark, cli_brands.as_slice()));
+    crate::main_window::controls::draw_segmented_bar_with_icons(
         pm,
         texts,
         hits,
-        icons,
-        is_dark,
         origin_x,
         y,
         (content_w - badge_w - 10.0).max(200.0),
         30.0,
+        8.0,
         scale,
-        &cli_items,
+        &cli_labels,
         cli_idx,
+        None,
+        cli_icon_ctx,
         palette,
     );
     draw_badge_pill(
@@ -141,7 +140,18 @@ pub fn render_hookup_page(
         .iter()
         .position(|(id, _)| *id == st.hookup_provider)
         .unwrap_or(0);
-    draw_segmented_bar(
+    let prov_icon_ids: Vec<&str> = HOOKUP_PROVIDERS
+        .iter()
+        .map(|(id, _)| {
+            if *id == "custom" {
+                "openai_compatible"
+            } else {
+                *id
+            }
+        })
+        .collect();
+    let prov_icon_ctx = icons.map(|pool| (pool, is_dark, prov_icon_ids.as_slice()));
+    crate::main_window::controls::draw_segmented_bar_with_icons(
         pm,
         texts,
         hits,
@@ -154,6 +164,7 @@ pub fn render_hookup_page(
         &prov_items,
         prov_idx,
         None,
+        prov_icon_ctx,
         palette,
     );
     push_text(

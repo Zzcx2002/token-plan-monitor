@@ -335,7 +335,7 @@ pub fn commit_metered_prefs(
             if let Some(r) = rb {
                 rollback_metered_secret(r);
             }
-            st.status_feedback = Some((format!("保存 metered.json 失败：{e}"), true));
+            st.status_feedback = Some((format!("保存按量配置失败：{e}"), true));
             false
         }
     }
@@ -349,8 +349,9 @@ pub fn delete_metered_account_action(st: &mut SettingsState, data_dir: &Path, ow
     let spec = ConfirmDialogSpec {
         title: "删除按量账号？".to_string(),
         body: format!(
-            "将移除按量账号「{}」（{} / {}）。",
-            target.label, target.provider, target.account_id
+            "将移除按量账号「{}」（{}）。",
+            target.label,
+            tpm_core::presentation::labels::sanitize_display_label(&target.provider)
         ),
         warning: true,
     };

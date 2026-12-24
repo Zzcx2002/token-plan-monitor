@@ -113,6 +113,7 @@ impl<'a> IconRef<'a> {
 }
 
 /// Draw a resolved brand icon or generic vector globe fallback (`OpenAI 兼容` / unknown).
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_resolved_icon_dp(
     pm: &mut PixmapMut<'_>,

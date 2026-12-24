@@ -10,10 +10,10 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::controls::{
     estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::tab_overview::draw_brand_icon;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
-use crate::render::icons::{draw_branch_rail, draw_chevron, draw_phase_icon, PhaseIconKind};
+use crate::render::icons::{draw_branch_rail, draw_chevron, draw_phase_icon};
+use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::state::{AgentPhase, AgentRowView};
 use crate::state_m3::AgentGroupView;
 use crate::win32_sys::dwrite::TextRole;
@@ -41,7 +41,8 @@ pub(super) fn render_parent_row(
     } else {
         grp.parent.phase
     };
-    let (dot_hex, text_hex) = phase_dot_text(palette, eff_phase);
+    let pv = phase_visual(eff_phase, palette);
+    let (dot_hex, text_hex) = (pv.color_hex, pv.text_hex);
     let mut cx = origin_x + 10.0;
     if sub_total > 0 {
         draw_chevron(
@@ -67,15 +68,15 @@ pub(super) fn render_parent_row(
         (cx + 4.0) * scale,
         (ay + 16.0) * scale,
         10.0 * scale,
-        phase_icon_kind(eff_phase),
+        pv.icon,
         hex_color(dot_hex, 255),
         hex_color(palette.card, 255),
     );
     cx += 13.0;
-    draw_brand_icon(
+    draw_resolved_icon_dp(
         pm,
         icons,
-        &grp.parent.brand_id,
+        IconRef::resolve(&grp.parent.brand_id),
         cx,
         ay + 9.0,
         14.0,
@@ -85,18 +86,11 @@ pub(super) fn render_parent_row(
     cx += 19.0;
 
     let elapsed_txt = &grp.parent.elapsed_label;
-    let elapsed_w = if elapsed_txt.is_empty() {
-        0.0
-    } else {
-        estimate_text_width_dp(elapsed_txt, 10.5) + 8.0
-    };
+    // Fixed right columns align status & elapsed cleanly across every row.
+    let elapsed_col_w = if parent_wrap { 0.0 } else { 42.0 };
     let status_txt = grp.display_status();
-    let status_w = if parent_wrap {
-        0.0
-    } else {
-        estimate_text_width_dp(&status_txt, 11.0).min(104.0) + 10.0
-    };
-    let right_edge = origin_x + content_w - 14.0 - elapsed_w - status_w;
+    let status_col_w = if parent_wrap { 0.0 } else { 96.0 };
+    let right_edge = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
 
     let main_badge_w = 20.0_f32;
     let has_waiting_sub = grp
@@ -114,7 +108,12 @@ pub(super) fn render_parent_row(
         0.0
     };
     let orca_w = if grp.parent.is_orca { 44.0 } else { 0.0 };
-    let src_txt = source_label(&grp.parent.source);
+    // Avoid redundant `"Orca 会话"` chip when the `Orca` brand badge is already shown.
+    let src_txt = if grp.parent.is_orca && grp.parent.source == "orca_session" {
+        ""
+    } else {
+        source_label(&grp.parent.source)
+    };
     let src_w = if !parent_wrap && !src_txt.is_empty() {
         (estimate_text_width_dp(src_txt, 9.5) + 10.0).min(64.0)
     } else {
@@ -231,13 +230,15 @@ pub(super) fn render_parent_row(
             text_hex,
         );
     } else {
-        let sx = origin_x + content_w - 14.0 - elapsed_w - (status_w - 10.0);
+        let sx = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
+        let st_fit = fit_dp(&status_txt, status_col_w - 6.0, 11.0);
+        let st_w = estimate_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
         push_text(
             texts,
-            fit_dp(&status_txt, 104.0, 11.0),
-            sx,
+            st_fit,
+            sx + (status_col_w - 6.0 - st_w).max(0.0),
             ay + 8.5,
-            106.0,
+            status_col_w,
             16.0,
             TextRole::Body,
             11.0,
@@ -286,20 +287,21 @@ pub(super) fn render_child_row(
         is_last,
         hex_color(palette.subagent_rail, 255),
     );
-    let (sdot_hex, stext_hex) = phase_dot_text(palette, sub.phase);
+    let spv = phase_visual(sub.phase, palette);
+    let (sdot_hex, stext_hex) = (spv.color_hex, spv.text_hex);
     draw_phase_icon(
         pm,
         (origin_x + 56.0) * scale,
         (ay + 13.0) * scale,
         8.5 * scale,
-        phase_icon_kind(sub.phase),
+        spv.icon,
         hex_color(sdot_hex, 255),
         hex_color(palette.card, 255),
     );
-    draw_brand_icon(
+    draw_resolved_icon_dp(
         pm,
         icons,
-        &sub.brand_id,
+        IconRef::resolve(&sub.brand_id),
         origin_x + 66.0,
         ay + 7.0,
         12.0,
@@ -307,12 +309,8 @@ pub(super) fn render_child_row(
         is_dark,
     );
     let mut sx = origin_x + 82.0;
-    let role_txt = if sub.subagent_kind.is_empty() {
-        "子代理"
-    } else {
-        sub.subagent_kind.as_str()
-    };
-    let role_w = (estimate_text_width_dp(role_txt, 9.5) + 10.0).clamp(32.0, 68.0);
+    let role_txt = tpm_core::presentation::labels::format_subagent_role_zh(&sub.subagent_kind);
+    let role_w = (estimate_text_width_dp(&role_txt, 9.5) + 10.0).clamp(32.0, 68.0);
     draw_pill(
         pm,
         sx,
@@ -326,7 +324,7 @@ pub(super) fn render_child_row(
     );
     push_text(
         texts,
-        fit_dp(role_txt, role_w - 8.0, 9.5),
+        fit_dp(&role_txt, role_w - 8.0, 9.5),
         sx + 5.0,
         ay + 6.0,
         role_w - 6.0,
@@ -342,20 +340,12 @@ pub(super) fn render_child_row(
         sx += 48.0;
     }
 
-    let ew = if sub.elapsed_label.is_empty() {
-        0.0
-    } else {
-        estimate_text_width_dp(&sub.elapsed_label, 10.5)
-    };
-    let status_w = if sub_wrap || sub.status_text.is_empty() {
-        0.0
-    } else {
-        estimate_text_width_dp(&sub.status_text, 10.5).min(88.0) + 10.0
-    };
+    let elapsed_col_w = if sub_wrap { 0.0 } else { 42.0 };
+    let status_col_w = if sub_wrap { 0.0 } else { 96.0 };
     let right_reserve = if sub_wrap {
         14.0
     } else {
-        14.0 + if ew > 0.0 { ew + 8.0 } else { 0.0 } + status_w
+        14.0 + elapsed_col_w + status_col_w
     };
     let smax = (origin_x + content_w - sx - right_reserve).max(40.0);
     push_text(
@@ -383,23 +373,23 @@ pub(super) fn render_child_row(
         );
     } else {
         if !sub.status_text.is_empty() {
-            let stx = origin_x + content_w
-                - 14.0
-                - if ew > 0.0 { ew + 8.0 } else { 0.0 }
-                - (status_w - 10.0);
+            let stx = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
+            let st_fit = fit_dp(&sub.status_text, status_col_w - 6.0, 10.5);
+            let st_w = estimate_text_width_dp(&st_fit, 10.5).min(status_col_w - 6.0);
             push_text(
                 texts,
-                fit_dp(&sub.status_text, 88.0, 10.5),
-                stx,
+                st_fit,
+                stx + (status_col_w - 6.0 - st_w).max(0.0),
                 ay + 6.0,
-                90.0,
+                status_col_w,
                 14.0,
                 TextRole::Body,
                 10.5,
                 stext_hex,
             );
         }
-        if ew > 0.0 {
+        if !sub.elapsed_label.is_empty() {
+            let ew = estimate_text_width_dp(&sub.elapsed_label, 10.5);
             push_text(
                 texts,
                 &sub.elapsed_label,
@@ -438,7 +428,16 @@ fn draw_orca_pill(
         None,
         scale,
     );
-    draw_brand_icon(pm, icons, "orca", x + 4.0, y + 3.0, 10.0, scale, is_dark);
+    draw_resolved_icon_dp(
+        pm,
+        icons,
+        IconRef::resolve("orca"),
+        x + 4.0,
+        y + 3.0,
+        10.0,
+        scale,
+        is_dark,
+    );
     push_text(
         texts,
         "Orca",
@@ -485,25 +484,5 @@ pub(super) fn draw_pill(
             1.0,
             hex_color(bhex, 255),
         );
-    }
-}
-
-fn phase_dot_text(palette: &SemanticPalette, phase: AgentPhase) -> (&'static str, &'static str) {
-    match phase {
-        AgentPhase::Running => (palette.status_info_dot, palette.status_info_text),
-        AgentPhase::WaitingApproval => (palette.status_warning_dot, palette.status_warning_text),
-        AgentPhase::Waiting => (palette.status_waiting_dot, palette.status_waiting_text),
-        AgentPhase::Completed => (palette.status_ok_dot, palette.status_ok_text),
-        AgentPhase::Idle => (palette.status_muted_dot, palette.status_muted_text),
-    }
-}
-
-fn phase_icon_kind(phase: AgentPhase) -> PhaseIconKind {
-    match phase {
-        AgentPhase::Running => PhaseIconKind::Running,
-        AgentPhase::WaitingApproval => PhaseIconKind::WaitingApproval,
-        AgentPhase::Waiting => PhaseIconKind::Waiting,
-        AgentPhase::Completed => PhaseIconKind::Completed,
-        AgentPhase::Idle => PhaseIconKind::Idle,
     }
 }

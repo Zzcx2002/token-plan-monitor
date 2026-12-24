@@ -43,6 +43,12 @@ pub(crate) fn compute_ring_grid(
     let inner_w = (content_w - 28.0).max(80.0);
     let cols = if win_count <= 2 {
         n
+    } else if win_count == 4 {
+        if inner_w >= 448.0 {
+            4
+        } else {
+            2
+        }
     } else {
         (inner_w / 112.0).floor().clamp(1.0, 3.0) as usize
     };
@@ -136,17 +142,24 @@ mod tests {
 
     #[test]
     fn narrow_window_segmented_bar_fallback_boundary() {
-        // Window widths 479 / 480 / 481dp with 32dp horizontal padding -> content_w 447 / 448 / 449dp
-        // With 4 accounts (5 segments): inner_w = content_w - 6
-        assert!(!should_use_plan_select(4, 479.0 - 32.0)); // 441 / 5 = 88.2 >= 88.0
-        assert!(!should_use_plan_select(4, 448.0)); // 442 / 5 = 88.4 >= 88.0
+        let pad = 2.0 * crate::render::layout_kit::Space::CONTENT_PAD_X_DP;
+        assert!((pad - 32.0).abs() < f32::EPSILON);
+        // Window widths 479 / 480 / 481dp with 2 * CONTENT_PAD_X_DP = 32dp padding -> content_w 447 / 448 / 449dp.
+        assert!(!should_use_plan_select(4, 479.0 - pad)); // 441 / 5 = 88.2 >= 88.0
+        assert!(!should_use_plan_select(4, 480.0 - pad)); // 442 / 5 = 88.4 >= 88.0
+        assert!(!should_use_plan_select(4, 481.0 - pad)); // 443 / 5 = 88.6 >= 88.0
         assert!(should_use_plan_select(4, 445.0)); // 439 / 5 = 87.8 < 88.0
                                                    // 5+ accounts ALWAYS fall back to FluentSelect across 479 / 480 / 481dp
         for w in [479.0, 480.0, 481.0] {
-            assert!(should_use_plan_select(5, w - 32.0));
-            assert!(should_use_plan_select(6, w - 32.0));
+            assert!(should_use_plan_select(5, w - pad));
+            assert!(should_use_plan_select(6, w - pad));
+            // 4 rings in narrow windows stay symmetric 2x2 (no 3+1 orphan).
+            let g4 = compute_ring_grid(w - pad, 4, 0.0);
+            assert_eq!((g4.cols, g4.rows), (2, 2));
         }
-        assert!(!should_use_plan_select(2, 481.0 - 32.0)); // 443 / 3 = 147.6 >= 88
+        // Wide window lays out 4 rings in symmetric 4x1.
+        let g4_wide = compute_ring_grid(520.0, 4, 0.0);
+        assert_eq!((g4_wide.cols, g4_wide.rows), (4, 1));
     }
 
     #[test]

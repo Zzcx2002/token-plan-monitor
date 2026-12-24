@@ -22,6 +22,20 @@ use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
+/// Build idempotent `"悬浮卡形态"` segment actions: active segment is a no-op (`HitAction::None`).
+pub(super) fn card_style_segment_actions(current: CardStyle) -> [(&'static str, HitAction); 2] {
+    match current {
+        CardStyle::Bar => [
+            ("条形进度", HitAction::None),
+            ("环形进度", HitAction::ToggleCardStyle),
+        ],
+        CardStyle::Ring => [
+            ("条形进度", HitAction::ToggleCardStyle),
+            ("环形进度", HitAction::None),
+        ],
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_prefs_page(
     pm: &mut PixmapMut<'_>,
@@ -147,29 +161,35 @@ pub fn render_prefs_page(
         12.0,
         palette.text,
     );
-    draw_action_button(
+    let style_items = card_style_segment_actions(view_state.card_style);
+    let style_idx = match view_state.card_style {
+        CardStyle::Bar => 0,
+        CardStyle::Ring => 1,
+    };
+    draw_segmented_bar(
         pm,
         texts,
         hits,
         ix + 100.0,
-        fy,
-        118.0,
-        28.0,
+        fy - 1.0,
+        (iw - 100.0).clamp(140.0, 200.0),
+        26.0,
+        7.0,
         scale,
-        match view_state.card_style {
-            CardStyle::Bar => "当前：条形进度",
-            CardStyle::Ring => "当前：环形进度",
-        },
-        false,
-        HitAction::ToggleCardStyle,
+        &style_items,
+        style_idx,
+        None,
         palette,
     );
+
+    y += card_h + 10.0;
+    // Tidy bottom save bar aligned cleanly with card outer edges.
     draw_action_button(
         pm,
         texts,
         hits,
-        ix + iw - 116.0,
-        fy,
+        origin_x + content_w - 116.0,
+        y,
         116.0,
         28.0,
         scale,
@@ -178,8 +198,7 @@ pub fn render_prefs_page(
         HitAction::SettingsSavePrefs,
         palette,
     );
-
-    y += card_h + 12.0;
+    y += 38.0;
 
     // L2 `prefs:advanced`
     let expanded = st.is_expanded("prefs:advanced");
@@ -263,4 +282,19 @@ pub fn render_prefs_page(
     }
 
     y - start_y + 12.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_style_segmented_bar_is_idempotent() {
+        let bar = card_style_segment_actions(CardStyle::Bar);
+        assert_eq!(bar[0].1, HitAction::None);
+        assert_eq!(bar[1].1, HitAction::ToggleCardStyle);
+        let ring = card_style_segment_actions(CardStyle::Ring);
+        assert_eq!(ring[0].1, HitAction::ToggleCardStyle);
+        assert_eq!(ring[1].1, HitAction::None);
+    }
 }
