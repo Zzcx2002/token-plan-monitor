@@ -295,7 +295,7 @@ pub(super) fn draw_openclaw_shaped_into(
             size - pad * 2.0,
             size - pad * 2.0,
             radius,
-            Color::from_rgba8(255, 255, 255, 51),
+            Color::from_rgba8(255, 255, 255, 89),
         );
         stroke_rounded_rect(
             dst,
@@ -305,7 +305,7 @@ pub(super) fn draw_openclaw_shaped_into(
             size - pad * 2.0,
             radius,
             1.0,
-            Color::from_rgba8(255, 255, 255, 56),
+            Color::from_rgba8(255, 255, 255, 72),
         );
         let inn = size * 0.80;
         (inn, (size - inn) * 0.5)
@@ -340,4 +340,46 @@ pub(super) fn draw_openclaw_shaped_into(
             .post_translate(x + off, y + off),
         None,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn srgb_lin(c: u8) -> f64 {
+        let v = c as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+        let lum = |c: (u8, u8, u8)| {
+            0.2126 * srgb_lin(c.0) + 0.7152 * srgb_lin(c.1) + 0.0722 * srgb_lin(c.2)
+        };
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn openclaw_dark_backing_meets_wcag_3_to_1_on_l0_and_l1() {
+        let Some(src) = Pixmap::new(16, 16) else {
+            return;
+        };
+        for bg in [(0x1C, 0x1E, 0x24), (0x25, 0x28, 0x30)] {
+            let Some(mut pm) = Pixmap::new(40, 40) else {
+                return;
+            };
+            pm.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+            draw_openclaw_shaped_into(&mut pm.as_mut(), &src, true, false, 0.0, 0.0, 40.0);
+            let sample = pm.pixel(2, 20);
+            assert!(sample.is_some(), "backing sample pixel in bounds");
+            if let Some(px) = sample {
+                let cr = contrast_ratio((px.red(), px.green(), px.blue()), bg);
+                assert!(cr >= 3.0, "openclaw dark backing CR={cr:.3} on {bg:?}");
+            }
+        }
+    }
 }
