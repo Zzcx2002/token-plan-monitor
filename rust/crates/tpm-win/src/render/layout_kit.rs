@@ -6,7 +6,7 @@
 
 use tiny_skia::{Color, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::brand::canonical_brand_icon_id;
-use tpm_core::presentation::SemanticPalette;
+use tpm_core::presentation::{mix_rgb as mix_rgb_tuple, parse_hex_rgb, SemanticPalette};
 
 use super::brand_icons::BrandIconPool;
 use super::icons::{stroke_line, PhaseIconKind};
@@ -64,6 +64,88 @@ impl VFlow {
     pub fn elapsed_from(&self, origin_y: f32) -> f32 {
         (self.y - origin_y).max(0.0)
     }
+}
+
+/// Visual surface layering tier shared by Desktop Card and Dynamic Island (`D-31`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceTier {
+    Canvas,
+    Module,
+    Inset,
+    Pill,
+}
+
+/// Pure-integer 4-tier typographic scale in DIPs (`D-32`; zero `.5dp` steps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeTier {
+    HeroBar,
+    HeroRing,
+    HeroRingCompact,
+    HeroMetered,
+    Title,
+    Body,
+    Meta,
+}
+
+impl TypeTier {
+    pub const fn font_dp(self) -> f32 {
+        match self {
+            Self::HeroBar => 18.0,
+            Self::HeroRing => 15.0,
+            Self::HeroRingCompact | Self::HeroMetered => 14.0,
+            Self::Title => 12.0,
+            Self::Body => 11.0,
+            Self::Meta => 10.0,
+        }
+    }
+}
+
+/// Concentric nested corner radius clamped to `>= 4.0dp`.
+pub const fn nested_radius_dp(outer_r: f32, pad: f32) -> f32 {
+    let r = outer_r - pad;
+    if r < 4.0 {
+        4.0
+    } else {
+        r
+    }
+}
+
+/// Linear RGB interpolation between `[u8; 3]` colors clamped to `t` in `[0.0, 1.0]`.
+pub fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let (r, g, bl) = mix_rgb_tuple((a[0], a[1], a[2]), (b[0], b[1], b[2]), t);
+    [r, g, bl]
+}
+
+/// Parse `#RRGGBB` into a `tiny_skia::Color` with explicit `alpha` (fallback mid-gray).
+pub fn hex_rgba(hex: &str, alpha: u8) -> Color {
+    let (r, g, b) = parse_hex_rgb(hex).unwrap_or((128, 128, 128));
+    Color::from_rgba8(r, g, b, alpha)
+}
+
+/// Draw a crisp 1px horizontal hairline divider (`pal.seam`) between `x1_dp` and `x2_dp`.
+pub fn draw_hairline(
+    pm: &mut PixmapMut<'_>,
+    x1_dp: f32,
+    x2_dp: f32,
+    y_dp: f32,
+    scale: f32,
+    color: Color,
+) {
+    let x1 = (x1_dp * scale).round();
+    let x2 = (x2_dp * scale).round();
+    if x2 <= x1 {
+        return;
+    }
+    let y = (y_dp * scale).round();
+    let Some(rect) = tiny_skia::Rect::from_xywh(x1, y, x2 - x1, 1.0) else {
+        return;
+    };
+    let mut paint = Paint {
+        anti_alias: false,
+        ..Paint::default()
+    };
+    paint.set_color(color);
+    pm.fill_rect(rect, &paint, Transform::identity(), None);
 }
 
 /// Canonical icon reference shared across Main Window and resident micro-surfaces.
@@ -212,5 +294,30 @@ mod tests {
             "等待审批"
         );
         assert_eq!(phase_visual(AgentPhase::Completed, pal).label, "已完成");
+        assert_eq!(
+            (
+                TypeTier::HeroBar.font_dp(),
+                TypeTier::HeroRing.font_dp(),
+                TypeTier::HeroRingCompact.font_dp(),
+                TypeTier::HeroMetered.font_dp(),
+                TypeTier::Title.font_dp(),
+                TypeTier::Body.font_dp(),
+                TypeTier::Meta.font_dp(),
+            ),
+            (18.0, 15.0, 14.0, 14.0, 12.0, 11.0, 10.0)
+        );
+        assert!((nested_radius_dp(20.0, 12.0) - 8.0).abs() < f32::EPSILON);
+        assert!((nested_radius_dp(6.0, 4.0) - 4.0).abs() < f32::EPSILON);
+        assert_eq!(mix_rgb([0, 100, 200], [100, 200, 200], 0.5), [50, 150, 200]);
+        assert_eq!(
+            hex_rgba("#14161B", 255),
+            Color::from_rgba8(0x14, 0x16, 0x1B, 255)
+        );
+        let _ = (
+            SurfaceTier::Canvas,
+            SurfaceTier::Module,
+            SurfaceTier::Inset,
+            SurfaceTier::Pill,
+        );
     }
 }
