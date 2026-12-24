@@ -16,7 +16,7 @@ use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
 use crate::state::ViewState;
 use crate::state_m3::{HistoryMode, HistoryRange, HistoryViewData, MeteredMetric};
 
-pub type ScopedHistoryKey = (HistoryMode, Option<String>, Option<String>, usize, usize);
+pub type ScopedHistoryKey = (HistoryMode, Option<String>, Option<String>, u64);
 
 pub struct HistoryTabState {
     pub mode: HistoryMode,

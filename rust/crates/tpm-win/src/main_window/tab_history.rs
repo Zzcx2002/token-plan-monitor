@@ -235,6 +235,7 @@ pub fn render_history_tab(
         return 120.0;
     }
 
+    let mut flow = crate::render::layout_kit::VFlow::new(y, start_y - 1.0, viewport_bottom);
     if ht.mode == HistoryMode::Plans {
         let filtered_plan = filter_plan_samples(history, ht.range);
         let filtered_cycles = crate::main_window::history_table::filter_plan_cycles(
@@ -267,206 +268,225 @@ pub fn render_history_tab(
                 active_cycles.len().saturating_sub(1).to_string(),
             ),
         ];
-        for (i, (k, v)) in kpis.iter().enumerate() {
-            let kx = origin_x + i as f32 * (kw + 8.0);
+        if let Some(kpi_top) = flow.alloc(56.0, 10.0) {
+            for (i, (k, v)) in kpis.iter().enumerate() {
+                let kx = origin_x + i as f32 * (kw + 8.0);
+                draw_card(
+                    pm,
+                    kx * scale,
+                    kpi_top * scale,
+                    kw * scale,
+                    56.0 * scale,
+                    12.0 * scale,
+                    hex_color(palette.card, 255),
+                    hex_color(palette.border, 255),
+                );
+                push_text(
+                    texts,
+                    *k,
+                    kx + 12.0,
+                    kpi_top + 8.0,
+                    kw - 24.0,
+                    14.0,
+                    TextRole::Body,
+                    11.0,
+                    palette.muted,
+                );
+                push_text(
+                    texts,
+                    v,
+                    kx + 12.0,
+                    kpi_top + 25.0,
+                    kw - 24.0,
+                    22.0,
+                    TextRole::NumericBold,
+                    18.0,
+                    palette.text,
+                );
+            }
+        }
+
+        let chart_h = PLOT_HEIGHT_DP + 34.0;
+        if let Some(chart_top) = flow.alloc(chart_h, 10.0) {
             draw_card(
                 pm,
-                kx * scale,
-                y * scale,
-                kw * scale,
-                56.0 * scale,
+                origin_x * scale,
+                chart_top * scale,
+                content_w * scale,
+                chart_h * scale,
                 12.0 * scale,
                 hex_color(palette.card, 255),
                 hex_color(palette.border, 255),
             );
-            push_text(
-                texts,
-                *k,
-                kx + 12.0,
-                y + 8.0,
-                kw - 24.0,
-                14.0,
-                TextRole::Body,
-                11.0,
-                palette.muted,
-            );
-            push_text(
-                texts,
-                v,
-                kx + 12.0,
-                y + 25.0,
-                kw - 24.0,
-                22.0,
-                TextRole::NumericBold,
-                18.0,
-                palette.text,
-            );
-        }
-        y += 66.0;
+            let plot_x = origin_x + 36.0;
+            let plot_y = chart_top + 12.0;
+            let plot_w = (content_w - 50.0).max(80.0);
+            let plot_h = PLOT_HEIGHT_DP;
 
-        let chart_h = PLOT_HEIGHT_DP + 34.0;
-        draw_card(
-            pm,
-            origin_x * scale,
-            y * scale,
-            content_w * scale,
-            chart_h * scale,
-            12.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(palette.border, 255),
-        );
-        let plot_x = origin_x + 36.0;
-        let plot_y = y + 12.0;
-        let plot_w = (content_w - 50.0).max(80.0);
-        let plot_h = PLOT_HEIGHT_DP;
-
-        for pct in [0, 25, 50, 75, 100] {
-            let gy = plot_y + plot_h * (1.0 - pct as f32 / 100.0);
-            stroke_line(
-                pm,
-                &[
-                    (plot_x * scale, gy * scale),
-                    ((plot_x + plot_w) * scale, gy * scale),
-                ],
-                1.0,
-                hex_color(palette.chart_grid, 255),
-            );
-            push_text(
-                texts,
-                format!("{pct}%"),
-                origin_x + 6.0,
-                gy - 6.0,
-                28.0,
-                12.0,
-                TextRole::Numeric,
-                10.0,
-                palette.muted,
-            );
-        }
-
-        let mut last_cap_x = -1000.0_f32;
-        for &rx_norm in history.reset_marks_x.iter().take(MAX_RESET_MARKS) {
-            let rx = plot_x + (rx_norm.clamp(0.0, 1.0) as f32) * plot_w;
-            stroke_line(
-                pm,
-                &[
-                    (rx * scale, plot_y * scale),
-                    (rx * scale, (plot_y + plot_h) * scale),
-                ],
-                1.0,
-                hex_color(palette.chart_grid, 255),
-            );
-            if rx - last_cap_x >= RESET_CAPTION_MIN_GAP_DP {
-                crate::render::canvas::fill_rounded_rect(
+            for pct in [0, 25, 50, 75, 100] {
+                let gy = plot_y + plot_h * (1.0 - pct as f32 / 100.0);
+                stroke_line(
                     pm,
-                    (rx + 2.0) * scale,
-                    (plot_y + 1.0) * scale,
-                    28.0 * scale,
-                    14.0 * scale,
-                    3.0 * scale,
-                    hex_color(palette.card, 232),
+                    &[
+                        (plot_x * scale, gy * scale),
+                        ((plot_x + plot_w) * scale, gy * scale),
+                    ],
+                    1.0,
+                    hex_color(palette.chart_grid, 255),
                 );
                 push_text(
                     texts,
-                    "重置",
-                    rx + 5.0,
-                    plot_y + 2.0,
-                    30.0,
-                    13.0,
-                    TextRole::Body,
+                    format!("{pct}%"),
+                    origin_x + 6.0,
+                    gy - 6.0,
+                    28.0,
+                    12.0,
+                    TextRole::Numeric,
                     10.0,
                     palette.muted,
                 );
-                last_cap_x = rx;
             }
+
+            let mut last_cap_x = -1000.0_f32;
+            for &rx_norm in history.reset_marks_x.iter().take(MAX_RESET_MARKS) {
+                let rx = plot_x + (rx_norm.clamp(0.0, 1.0) as f32) * plot_w;
+                stroke_line(
+                    pm,
+                    &[
+                        (rx * scale, plot_y * scale),
+                        (rx * scale, (plot_y + plot_h) * scale),
+                    ],
+                    1.0,
+                    hex_color(palette.chart_grid, 255),
+                );
+                if rx - last_cap_x >= RESET_CAPTION_MIN_GAP_DP {
+                    crate::render::canvas::fill_rounded_rect(
+                        pm,
+                        (rx + 2.0) * scale,
+                        (plot_y + 1.0) * scale,
+                        28.0 * scale,
+                        14.0 * scale,
+                        3.0 * scale,
+                        hex_color(palette.card, 232),
+                    );
+                    push_text(
+                        texts,
+                        "重置",
+                        rx + 5.0,
+                        plot_y + 2.0,
+                        30.0,
+                        13.0,
+                        TextRole::Body,
+                        10.0,
+                        palette.muted,
+                    );
+                    last_cap_x = rx;
+                }
+            }
+
+            let thresh_y =
+                plot_y + plot_h * (1.0 - history.threshold_pct.clamp(0.0, 100.0) as f32 / 100.0);
+            draw_dashed_line(
+                pm,
+                plot_x * scale,
+                thresh_y * scale,
+                (plot_x + plot_w) * scale,
+                thresh_y * scale,
+                1.0,
+                [5.0 * scale, 4.0 * scale],
+                hex_color(palette.warning, 255),
+            );
+            let thresh_lbl = format!("告警线 · 剩余 {:.0}%", history.threshold_pct);
+            let thresh_w =
+                (crate::main_window::controls::estimate_text_width_dp(&thresh_lbl, 10.0) + 8.0)
+                    .clamp(68.0, 136.0);
+            let thresh_ly = (thresh_y - 15.0).max(plot_y + 2.0);
+            crate::render::canvas::fill_rounded_rect(
+                pm,
+                (plot_x + 4.0) * scale,
+                thresh_ly * scale,
+                thresh_w * scale,
+                14.0 * scale,
+                3.0 * scale,
+                hex_color(palette.card, 232),
+            );
+            push_text(
+                texts,
+                thresh_lbl,
+                plot_x + 8.0,
+                thresh_ly + 1.0,
+                thresh_w - 4.0,
+                13.0,
+                TextRole::Body,
+                10.0,
+                palette.warning,
+            );
+
+            // Honest reset cycle breaks: draw each filtered `HistoryCycle` independently!
+            crate::main_window::history_plan::draw_plan_cycles_and_last_dot(
+                pm,
+                texts,
+                hits,
+                active_cycles,
+                &filtered_plan,
+                ht.hover_x_dp,
+                plot_x,
+                plot_y,
+                plot_w,
+                plot_h,
+                scale,
+                palette,
+            );
         }
-
-        let thresh_y =
-            plot_y + plot_h * (1.0 - history.threshold_pct.clamp(0.0, 100.0) as f32 / 100.0);
-        draw_dashed_line(
-            pm,
-            plot_x * scale,
-            thresh_y * scale,
-            (plot_x + plot_w) * scale,
-            thresh_y * scale,
-            1.0,
-            [5.0 * scale, 4.0 * scale],
-            hex_color(palette.warning, 255),
-        );
-        let thresh_lbl = format!("告警线 · 剩余 {:.0}%", history.threshold_pct);
-        let thresh_w = (crate::main_window::controls::estimate_text_width_dp(&thresh_lbl, 10.0)
-            + 8.0)
-            .clamp(68.0, 136.0);
-        let thresh_ly = (thresh_y - 15.0).max(plot_y + 2.0);
-        crate::render::canvas::fill_rounded_rect(
-            pm,
-            (plot_x + 4.0) * scale,
-            thresh_ly * scale,
-            thresh_w * scale,
-            14.0 * scale,
-            3.0 * scale,
-            hex_color(palette.card, 232),
-        );
-        push_text(
-            texts,
-            thresh_lbl,
-            plot_x + 8.0,
-            thresh_ly + 1.0,
-            thresh_w - 4.0,
-            13.0,
-            TextRole::Body,
-            10.0,
-            palette.warning,
-        );
-
-        // Honest reset cycle breaks: draw each filtered `HistoryCycle` independently!
-        crate::main_window::history_plan::draw_plan_cycles_and_last_dot(
-            pm,
-            texts,
-            hits,
-            active_cycles,
-            &filtered_plan,
-            ht.hover_x_dp,
-            plot_x,
-            plot_y,
-            plot_w,
-            plot_h,
-            scale,
-            palette,
-        );
-        y += chart_h + 10.0;
     } else {
-        let pts = filter_metered_points(history, ht.range);
-        y += render_metered_chart(
+        let metered_h = PLOT_HEIGHT_DP + 38.0;
+        if let Some(chart_top) = flow.alloc(metered_h, 10.0) {
+            let pts = filter_metered_points(history, ht.range);
+            let _ = render_metered_chart(
+                pm,
+                texts,
+                hits,
+                history,
+                &pts,
+                ht,
+                state.metered.usd_to_cny_rate,
+                origin_x,
+                chart_top,
+                content_w,
+                scale,
+                palette,
+            );
+        }
+    }
+
+    let est_rows = match ht.mode {
+        HistoryMode::Plans => filter_plan_samples(history, ht.range).len(),
+        HistoryMode::Metered => filter_metered_points(history, ht.range).len(),
+    };
+    let est_table_h = 32.0
+        + if ht.table_open {
+            TABLE_ROW_HEIGHT_DP * (est_rows.min(TABLE_MAX_VISIBLE_ROWS) as f32 + 1.0) + 20.0
+        } else {
+            0.0
+        };
+    if let Some(tbl_top) = flow.alloc(est_table_h, 0.0) {
+        let _ = render_history_table(
             pm,
             texts,
             hits,
             history,
-            &pts,
             ht,
             state.metered.usd_to_cny_rate,
             origin_x,
-            y,
+            tbl_top,
             content_w,
             scale,
             palette,
         );
+    } else if !ht.table_open {
+        ht.table_bounds_y = None;
     }
-
-    y += render_history_table(
-        pm,
-        texts,
-        hits,
-        history,
-        ht,
-        state.metered.usd_to_cny_rate,
-        origin_x,
-        y,
-        content_w,
-        scale,
-        palette,
-    );
-    let _ = viewport_bottom;
+    y = flow.y;
 
     crate::main_window::history_plan::draw_history_popups(
         pm,

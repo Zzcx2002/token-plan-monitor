@@ -171,6 +171,8 @@ pub(super) fn render_token_kpis(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    body_y: f32,
+    viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
@@ -178,6 +180,11 @@ pub(super) fn render_token_kpis(
     let gap = 8.0_f32;
     let kw = (content_w - gap * (cols as f32 - 1.0)) / cols as f32;
     let kh = 68.0_f32;
+    let total_h = 4usize.div_ceil(cols) as f32 * (kh + gap) + 2.0;
+    let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
+    if flow.alloc(total_h, 0.0).is_none() {
+        return total_h;
+    }
     let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(sum);
     let kpis = [
         (
@@ -322,7 +329,7 @@ pub(super) fn render_token_kpis(
             );
         }
     }
-    4usize.div_ceil(cols) as f32 * (kh + gap) + 2.0
+    total_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -391,7 +398,9 @@ pub(super) fn sort_token_rows(
     rows.sort_unstable_by(|a, b| {
         let primary = match sort {
             TokenSort::Total => b.dims.total().cmp(&a.dims.total()),
-            TokenSort::Input => b.dims.input.cmp(&a.dims.input),
+            TokenSort::Input => crate::main_window::tokens_legends::fold_three_dims(b.dims)
+                .0
+                .cmp(&crate::main_window::tokens_legends::fold_three_dims(a.dims).0),
             TokenSort::Output => b.dims.total_output().cmp(&a.dims.total_output()),
             TokenSort::CacheRead => b.dims.cache_read.cmp(&a.dims.cache_read),
             TokenSort::Recent => b.recent_epoch.cmp(&a.recent_epoch),
@@ -435,6 +444,34 @@ mod tests {
             tpm_core::presentation::brand::format_model_display_name("claude-opus-4-6");
         assert!(csv.contains(&expected_name), "csv was: {csv}");
         assert!(!csv.contains("缓存写"));
+        // Verify `TokenSort::Input` sorts by folded `display_in` (`input + cache_write`).
+        let a = crate::state_m3::TokenModelRow {
+            model_key: "a".to_string(),
+            display_name: "A".to_string(),
+            brand_id: "claude".to_string(),
+            source_id: "claude_code".to_string(),
+            source_label: "Claude Code".to_string(),
+            requests: 1,
+            dims: crate::state_m3::TokenDims {
+                input: 100,
+                cache_write: 50,
+                ..Default::default()
+            },
+            recent_epoch: 1,
+            active_live: false,
+        };
+        let b = crate::state_m3::TokenModelRow {
+            model_key: "b".to_string(),
+            dims: crate::state_m3::TokenDims {
+                input: 120,
+                cache_write: 0,
+                ..Default::default()
+            },
+            ..a.clone()
+        };
+        let mut pair = [&b, &a];
+        super::sort_token_rows(&mut pair, TokenSort::Input);
+        assert_eq!(pair[0].model_key, "a");
     }
 
     #[test]

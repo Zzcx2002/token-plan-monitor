@@ -9,7 +9,7 @@ use crate::main_window::controls::{
     draw_action_button, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
     HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::tab_overview::{draw_brand_icon, OverviewTabState};
+use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
 use crate::state::ViewState;
@@ -226,10 +226,10 @@ pub(super) fn render_metered_overview_card(
         }
         let mut ry = bar_y + 16.0;
         for m in m3_models.iter() {
-            draw_brand_icon(
+            crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
                 icons,
-                &m.brand_id,
+                crate::render::layout_kit::IconRef::resolve(&m.brand_id),
                 origin_x + 14.0,
                 ry + 4.0,
                 14.0,

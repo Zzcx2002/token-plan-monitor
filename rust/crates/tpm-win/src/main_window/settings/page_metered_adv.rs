@@ -155,7 +155,7 @@ pub(super) fn render_metered_advanced_sections(
             HitAction::SettingsToggleMeteredUnauthPassthrough,
             scale,
             palette,
-        );
+        ) + 8.0;
         push_text(
             texts,
             fit_dp(

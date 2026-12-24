@@ -22,6 +22,20 @@ use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
+/// Build idempotent `"悬浮卡形态"` segment actions: active segment is a no-op (`HitAction::None`).
+pub(super) fn card_style_segment_actions(current: CardStyle) -> [(&'static str, HitAction); 2] {
+    match current {
+        CardStyle::Bar => [
+            ("条形进度", HitAction::None),
+            ("环形进度", HitAction::ToggleCardStyle),
+        ],
+        CardStyle::Ring => [
+            ("条形进度", HitAction::ToggleCardStyle),
+            ("环形进度", HitAction::None),
+        ],
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_prefs_page(
     pm: &mut PixmapMut<'_>,
@@ -147,10 +161,7 @@ pub fn render_prefs_page(
         12.0,
         palette.text,
     );
-    let style_items = [
-        ("条形进度", HitAction::ToggleCardStyle),
-        ("环形进度", HitAction::ToggleCardStyle),
-    ];
+    let style_items = card_style_segment_actions(view_state.card_style);
     let style_idx = match view_state.card_style {
         CardStyle::Bar => 0,
         CardStyle::Ring => 1,
@@ -271,4 +282,19 @@ pub fn render_prefs_page(
     }
 
     y - start_y + 12.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_style_segmented_bar_is_idempotent() {
+        let bar = card_style_segment_actions(CardStyle::Bar);
+        assert_eq!(bar[0].1, HitAction::None);
+        assert_eq!(bar[1].1, HitAction::ToggleCardStyle);
+        let ring = card_style_segment_actions(CardStyle::Ring);
+        assert_eq!(ring[0].1, HitAction::ToggleCardStyle);
+        assert_eq!(ring[1].1, HitAction::None);
+    }
 }

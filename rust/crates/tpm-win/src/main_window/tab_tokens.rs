@@ -358,59 +358,97 @@ pub fn render_tokens_tab(
         .map(|m| m.token_stats.delta_tokens)
         .unwrap_or(0);
     y += render_token_kpis(
-        pm, texts, sum, delta, origin_x, y, content_w, scale, palette,
+        pm,
+        texts,
+        sum,
+        delta,
+        origin_x,
+        y,
+        content_w,
+        start_y,
+        viewport_bottom,
+        scale,
+        palette,
     );
 
     y += render_model_share_card(
-        pm, texts, hits, &filtered, sum, ts, icons, is_dark, origin_x, y, content_w, scale, palette,
+        pm,
+        texts,
+        hits,
+        &filtered,
+        sum,
+        ts,
+        icons,
+        is_dark,
+        origin_x,
+        y,
+        content_w,
+        start_y,
+        viewport_bottom,
+        scale,
+        palette,
     );
     y += render_sparkline_card(
-        pm, texts, hits, state, ts, icons, is_dark, origin_x, y, content_w, scale, palette,
+        pm,
+        texts,
+        hits,
+        state,
+        ts,
+        icons,
+        is_dark,
+        origin_x,
+        y,
+        content_w,
+        start_y,
+        viewport_bottom,
+        scale,
+        palette,
     );
 
+    let mut card_flow = crate::render::layout_kit::VFlow::new(y, start_y - 1.0, viewport_bottom);
     if filtered.is_empty() {
-        draw_card(
-            pm,
-            origin_x * scale,
-            y * scale,
-            content_w * scale,
-            56.0 * scale,
-            12.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(palette.border, 255),
-        );
-        push_text(
-            texts,
-            "当前筛选范围内无 Token 用量记录",
-            origin_x + 14.0,
-            y + 19.0,
-            content_w - 28.0,
-            18.0,
-            TextRole::Body,
-            12.5,
-            palette.muted,
-        );
-        y += 64.0;
+        if let Some(top) = card_flow.alloc(56.0, 8.0) {
+            draw_card(
+                pm,
+                origin_x * scale,
+                top * scale,
+                content_w * scale,
+                56.0 * scale,
+                12.0 * scale,
+                hex_color(palette.card, 255),
+                hex_color(palette.border, 255),
+            );
+            push_text(
+                texts,
+                "当前筛选范围内无 Token 用量记录",
+                origin_x + 14.0,
+                top + 19.0,
+                content_w - 28.0,
+                18.0,
+                TextRole::Body,
+                12.5,
+                palette.muted,
+            );
+        }
     }
 
     for m in filtered {
+        let Some(card_top) = card_flow.alloc(92.0, 8.0) else {
+            continue;
+        };
         let m_dims = crate::main_window::tokens_charts::subtract_token_baseline(
             m.dims,
             ts.session_baseline.get(&m.model_key),
         );
         let focused = ts.model_filter.as_deref() == Some(m.model_key.as_str());
-        let card_h = 92.0_f32;
-        if y > viewport_bottom || y + card_h < start_y - 1.0 {
-            y += card_h + 8.0;
-            continue;
-        }
         let req_cost =
             chart_axis::format_scoped_model_cost(state, ts, &m.model_key, m_dims.total());
-        y += crate::main_window::tokens_legends::render_token_model_card(
-            pm, texts, hits, m, m_dims, &req_cost, focused, icons, is_dark, origin_x, y, content_w,
-            scale, &dim_cols, palette,
+        let _ = crate::main_window::tokens_legends::render_token_model_card(
+            pm, texts, hits, m, m_dims, &req_cost, focused, icons, is_dark, origin_x, card_top,
+            content_w, scale, &dim_cols, palette,
         );
     }
+    y = card_flow.y;
 
     if ts.source_dropdown_open || ts.model_dropdown_open {
         let (pop_x, pop_w, opts) =

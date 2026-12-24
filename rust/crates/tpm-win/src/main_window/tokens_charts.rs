@@ -75,12 +75,80 @@ pub(super) fn render_sparkline_card(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    body_y: f32,
+    viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
     let dim_cols = dim_palette(palette);
     let mod_cols = model_palette(palette);
-    let spark_h = 152.0_f32;
+    let plot_x = origin_x + 6.0;
+    let plot_y = y + 32.0;
+    let plot_w = content_w - 12.0;
+    let plot_h = 104.0 - 24.0;
+    // Pre-layout adaptive multi-row flex-wrap model legend (max 2 rows + "+N" overflow badge).
+    let active_models = state
+        .m3
+        .as_ref()
+        .map(|m| ts.filtered_models_for_stats(&m.token_stats))
+        .unwrap_or_default();
+    let mut legend_items: Vec<(f32, f32, f32, String, &str, &str)> = Vec::new();
+    let mut overflow_badge: Option<(f32, f32, f32, String)> = None;
+    let mut legend_rows = 1usize;
+    if ts.sparkline_mode == SparklineMode::Model && !active_models.is_empty() {
+        let color_map = build_model_color_map(&active_models);
+        let row_h = 15.0_f32;
+        let max_rows = 2usize;
+        let base_lx = origin_x + 12.0;
+        let base_ly = plot_y + plot_h + 19.0;
+        let max_lx = origin_x + content_w - 12.0;
+        let mut lx = base_lx;
+        let mut ly = base_ly;
+        let mut row = 0usize;
+        let mut placed = 0usize;
+        for m in &active_models {
+            let slot = color_map
+                .get(m.model_key.as_str())
+                .copied()
+                .unwrap_or_else(|| model_palette_slot(&m.model_key));
+            let lbl = fit_dp(&m.display_name, 88.0, 9.5);
+            let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 9.5);
+            let item_w = 24.0 + lw;
+            if lx > base_lx && lx + item_w > max_lx {
+                if row + 1 >= max_rows {
+                    break;
+                }
+                row += 1;
+                lx = base_lx;
+                ly += row_h;
+            }
+            legend_items.push((lx, ly, lw, lbl, mod_cols[slot], m.brand_id.as_str()));
+            lx += item_w + 6.0;
+            placed += 1;
+        }
+        if active_models.len() > placed {
+            let extra = format!("+{}", active_models.len() - placed);
+            let ew = crate::main_window::controls::estimate_text_width_dp(&extra, 9.5);
+            if lx + ew + 4.0 > max_lx && !legend_items.is_empty() {
+                if let Some((last_x, last_y, ..)) = legend_items.pop() {
+                    overflow_badge = Some((
+                        last_x,
+                        last_y,
+                        ew,
+                        format!("+{}", active_models.len() - (placed - 1)),
+                    ));
+                }
+            } else {
+                overflow_badge = Some((lx, ly, ew, extra));
+            }
+        }
+        legend_rows = row + 1;
+    }
+    let spark_h = 152.0_f32 + (legend_rows.saturating_sub(1) as f32) * 15.0;
+    let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
+    if flow.alloc(spark_h, 10.0).is_none() {
+        return spark_h + 10.0;
+    }
     draw_card(
         pm,
         origin_x * scale,
@@ -131,10 +199,6 @@ pub(super) fn render_sparkline_card(
         palette,
     );
     if let Some(m3) = state.m3.as_ref() {
-        let plot_x = origin_x + 6.0;
-        let plot_y = y + 32.0;
-        let plot_w = content_w - 12.0;
-        let plot_h = 104.0 - 24.0;
         let all_buckets = m3.token_stats.buckets.as_slice();
         let keep_n = match ts.range {
             crate::state_m3::TokenRange::Today => 1,
@@ -353,23 +417,9 @@ pub(super) fn render_sparkline_card(
             }
         }
         // Dimension legend lives once in `render_model_share_card` (no duplicate row).
-        // Model mode renders an adaptive flex-wrapping row with 12dp brand icons.
+        // Model mode renders true multi-row flex-wrapped items with 12dp brand icons + "+N" badge.
         if ts.sparkline_mode == SparklineMode::Model {
-            let mut lx = origin_x + 12.0;
-            let ly = plot_y + plot_h + 19.0;
-            let max_lx = origin_x + content_w - 12.0;
-            let shown = active_models.len().min(6);
-            for m in active_models.iter().take(shown) {
-                let slot = color_map
-                    .get(m.model_key.as_str())
-                    .copied()
-                    .unwrap_or_else(|| model_palette_slot(&m.model_key));
-                let lbl = fit_dp(&m.display_name, 88.0, 9.5);
-                let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 9.5);
-                let item_w = 24.0 + lw;
-                if lx > origin_x + 12.0 && lx + item_w > max_lx {
-                    break;
-                }
+            for (lx, ly, lw, lbl, col_hex, brand_id) in legend_items {
                 fill_rounded_rect(
                     pm,
                     lx * scale,
@@ -377,12 +427,12 @@ pub(super) fn render_sparkline_card(
                     4.0 * scale,
                     7.0 * scale,
                     2.0 * scale,
-                    hex_color(mod_cols[slot], 255),
+                    hex_color(col_hex, 255),
                 );
                 draw_resolved_icon_dp(
                     pm,
                     icons,
-                    IconRef::resolve(&m.brand_id),
+                    IconRef::resolve(brand_id),
                     lx + 6.0,
                     ly + 0.5,
                     12.0,
@@ -400,7 +450,28 @@ pub(super) fn render_sparkline_card(
                     9.5,
                     palette.muted,
                 );
-                lx += item_w + 6.0;
+            }
+            if let Some((ox, oy, ow, extra)) = overflow_badge {
+                fill_rounded_rect(
+                    pm,
+                    ox * scale,
+                    oy * scale,
+                    (ow + 6.0) * scale,
+                    13.0 * scale,
+                    4.0 * scale,
+                    hex_color(palette.well_inset, 255),
+                );
+                push_text(
+                    texts,
+                    extra,
+                    ox + 3.0,
+                    oy,
+                    ow + 4.0,
+                    13.0,
+                    TextRole::Numeric,
+                    9.5,
+                    palette.muted,
+                );
             }
         }
     }

@@ -145,10 +145,10 @@ pub fn render_metered_page(
                     Some(&acc.account_id),
                 )
                 .unwrap_or("");
-                crate::main_window::tab_overview::draw_brand_icon(
+                crate::render::layout_kit::draw_resolved_icon_dp(
                     pm,
                     pool,
-                    icon_id,
+                    crate::render::layout_kit::IconRef::resolve(icon_id),
                     origin_x + 12.0,
                     y + 13.0,
                     20.0,
@@ -156,13 +156,10 @@ pub fn render_metered_page(
                     is_dark,
                 );
             }
+            let fallback_title =
+                crate::main_window::settings::friendly_provider_label(&acc.provider);
             let title = if acc.label.trim().is_empty() {
-                let n = tpm_core::presentation::brand::brand_display_name(&acc.provider);
-                if !n.is_empty() {
-                    n
-                } else {
-                    acc.provider.as_str()
-                }
+                fallback_title.as_str()
             } else {
                 acc.label.as_str()
             };

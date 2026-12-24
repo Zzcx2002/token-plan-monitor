@@ -110,10 +110,10 @@ pub fn render_account_page(
             ),
         );
         if let Some(pool) = icons {
-            crate::main_window::tab_overview::draw_brand_icon(
+            crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
                 pool,
-                &acc.provider,
+                crate::render::layout_kit::IconRef::resolve(&acc.provider),
                 origin_x + 12.0,
                 y + 13.0,
                 20.0,
@@ -121,14 +121,9 @@ pub fn render_account_page(
                 is_dark,
             );
         }
-        let bn = tpm_core::presentation::brand::brand_display_name(&acc.provider);
-        let prov_label = if !bn.is_empty() {
-            bn
-        } else {
-            acc.provider.as_str()
-        };
+        let prov_label = crate::main_window::settings::friendly_provider_label(&acc.provider);
         let title = if acc.label.trim().is_empty() {
-            prov_label
+            prov_label.as_str()
         } else {
             acc.label.as_str()
         };

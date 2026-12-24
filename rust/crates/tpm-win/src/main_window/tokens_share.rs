@@ -34,6 +34,8 @@ pub(super) fn render_model_share_card(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    body_y: f32,
+    viewport_bottom: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
@@ -65,6 +67,10 @@ pub(super) fn render_model_share_card(
     };
     let legend_y = bar_y + 12.0;
     let share_card_h = (legend_y - y) + 18.0;
+    let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
+    if flow.alloc(share_card_h, 10.0).is_none() {
+        return share_card_h + 10.0;
+    }
     draw_card(
         pm,
         origin_x * scale,

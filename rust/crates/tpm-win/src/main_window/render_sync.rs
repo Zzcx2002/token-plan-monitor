@@ -241,6 +241,7 @@ impl MainWindowSurface {
             palette,
         );
         // Handle pending focus scrolling BEFORE copying pixels to the DIB (eliminates redundant blit).
+        let mut focus_after_refocus = None;
         let mut needs_refocus = false;
         if allow_refocus && self.active_tab == MainTab::Settings && self.visible {
             if let Some(fid) = self.settings.pending_focus_field {
@@ -258,13 +259,20 @@ impl MainWindowSurface {
                     if (next_scroll - self.scroll_y).abs() > 0.5 {
                         self.scroll_y = next_scroll;
                         needs_refocus = true;
+                        focus_after_refocus = self.settings.pending_focus_field.take();
                     }
                 }
             }
         }
         if needs_refocus {
             let _ = (dib, pm);
-            return self.render_inner(state, renderer, false);
+            let res = self.render_inner(state, renderer, false);
+            if res.is_ok() {
+                if let Some(fid) = focus_after_refocus {
+                    let _ = self.edit_host.focus_field(fid);
+                }
+            }
+            return res;
         }
         let pm_w = pm.width();
         dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);

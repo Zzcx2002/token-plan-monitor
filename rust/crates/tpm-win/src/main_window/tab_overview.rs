@@ -224,10 +224,10 @@ pub fn render_overview_tab(
                 palette,
             );
             if let Some(a) = sel_acc {
-                draw_brand_icon(
+                crate::render::layout_kit::draw_resolved_icon_dp(
                     pm,
                     icons,
-                    &a.brand_id,
+                    crate::render::layout_kit::IconRef::resolve(&a.brand_id),
                     origin_x + 90.0,
                     y + 7.0,
                     14.0,
@@ -321,10 +321,10 @@ pub fn render_overview_tab(
                 hex_color(palette.card, 255),
                 hex_color(palette.border, 255),
             );
-            draw_brand_icon(
+            crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
                 icons,
-                &acc.brand_id,
+                crate::render::layout_kit::IconRef::resolve(&acc.brand_id),
                 origin_x + 12.0,
                 y + 12.0,
                 16.0,
@@ -547,27 +547,4 @@ pub fn render_overview_tab(
     }
 
     (y + scroll_y) - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw_brand_icon(
-    pm: &mut PixmapMut<'_>,
-    icons: &BrandIconPool,
-    brand_id: &str,
-    x: f32,
-    y: f32,
-    size_dp: f32,
-    scale: f32,
-    is_dark: bool,
-) {
-    crate::render::layout_kit::draw_resolved_icon_dp(
-        pm,
-        icons,
-        crate::render::layout_kit::IconRef::resolve(brand_id),
-        x,
-        y,
-        size_dp,
-        scale,
-        is_dark,
-    );
 }

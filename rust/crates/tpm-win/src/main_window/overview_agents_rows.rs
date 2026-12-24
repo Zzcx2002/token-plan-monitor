@@ -10,10 +10,10 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::controls::{
     estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::tab_overview::draw_brand_icon;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
-use crate::render::icons::{draw_branch_rail, draw_chevron, draw_phase_icon, PhaseIconKind};
+use crate::render::icons::{draw_branch_rail, draw_chevron, draw_phase_icon};
+use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::state::{AgentPhase, AgentRowView};
 use crate::state_m3::AgentGroupView;
 use crate::win32_sys::dwrite::TextRole;
@@ -41,7 +41,8 @@ pub(super) fn render_parent_row(
     } else {
         grp.parent.phase
     };
-    let (dot_hex, text_hex) = phase_dot_text(palette, eff_phase);
+    let pv = phase_visual(eff_phase, palette);
+    let (dot_hex, text_hex) = (pv.color_hex, pv.text_hex);
     let mut cx = origin_x + 10.0;
     if sub_total > 0 {
         draw_chevron(
@@ -67,15 +68,15 @@ pub(super) fn render_parent_row(
         (cx + 4.0) * scale,
         (ay + 16.0) * scale,
         10.0 * scale,
-        phase_icon_kind(eff_phase),
+        pv.icon,
         hex_color(dot_hex, 255),
         hex_color(palette.card, 255),
     );
     cx += 13.0;
-    draw_brand_icon(
+    draw_resolved_icon_dp(
         pm,
         icons,
-        &grp.parent.brand_id,
+        IconRef::resolve(&grp.parent.brand_id),
         cx,
         ay + 9.0,
         14.0,
@@ -286,20 +287,21 @@ pub(super) fn render_child_row(
         is_last,
         hex_color(palette.subagent_rail, 255),
     );
-    let (sdot_hex, stext_hex) = phase_dot_text(palette, sub.phase);
+    let spv = phase_visual(sub.phase, palette);
+    let (sdot_hex, stext_hex) = (spv.color_hex, spv.text_hex);
     draw_phase_icon(
         pm,
         (origin_x + 56.0) * scale,
         (ay + 13.0) * scale,
         8.5 * scale,
-        phase_icon_kind(sub.phase),
+        spv.icon,
         hex_color(sdot_hex, 255),
         hex_color(palette.card, 255),
     );
-    draw_brand_icon(
+    draw_resolved_icon_dp(
         pm,
         icons,
-        &sub.brand_id,
+        IconRef::resolve(&sub.brand_id),
         origin_x + 66.0,
         ay + 7.0,
         12.0,
@@ -426,7 +428,16 @@ fn draw_orca_pill(
         None,
         scale,
     );
-    draw_brand_icon(pm, icons, "orca", x + 4.0, y + 3.0, 10.0, scale, is_dark);
+    draw_resolved_icon_dp(
+        pm,
+        icons,
+        IconRef::resolve("orca"),
+        x + 4.0,
+        y + 3.0,
+        10.0,
+        scale,
+        is_dark,
+    );
     push_text(
         texts,
         "Orca",
@@ -473,25 +484,5 @@ pub(super) fn draw_pill(
             1.0,
             hex_color(bhex, 255),
         );
-    }
-}
-
-fn phase_dot_text(palette: &SemanticPalette, phase: AgentPhase) -> (&'static str, &'static str) {
-    match phase {
-        AgentPhase::Running => (palette.status_info_dot, palette.status_info_text),
-        AgentPhase::WaitingApproval => (palette.status_warning_dot, palette.status_warning_text),
-        AgentPhase::Waiting => (palette.status_waiting_dot, palette.status_waiting_text),
-        AgentPhase::Completed => (palette.status_ok_dot, palette.status_ok_text),
-        AgentPhase::Idle => (palette.status_muted_dot, palette.status_muted_text),
-    }
-}
-
-fn phase_icon_kind(phase: AgentPhase) -> PhaseIconKind {
-    match phase {
-        AgentPhase::Running => PhaseIconKind::Running,
-        AgentPhase::WaitingApproval => PhaseIconKind::WaitingApproval,
-        AgentPhase::Waiting => PhaseIconKind::Waiting,
-        AgentPhase::Completed => PhaseIconKind::Completed,
-        AgentPhase::Idle => PhaseIconKind::Idle,
     }
 }
