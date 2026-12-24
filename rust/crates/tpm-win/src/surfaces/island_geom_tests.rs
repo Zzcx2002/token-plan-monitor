@@ -2,7 +2,7 @@ use super::*;
 use crate::surfaces::layered_shadow::{draw_layered_shadow, island_shadow_spec};
 use crate::win32_sys::window_proc_nc::{hit_test_layered_pad, HTCLIENT, HTTRANSPARENT};
 use tiny_skia::Pixmap;
-use tpm_core::presentation::DARK_PALETTE;
+use tpm_core::presentation::{parse_hex_rgb, DARK_PALETTE};
 
 fn sample_agent(phase: AgentPhase, title: &str, status_text: &str) -> AgentRowView {
     AgentRowView {
@@ -23,29 +23,33 @@ fn sample_agent(phase: AgentPhase, title: &str, status_text: &str) -> AgentRowVi
 
 #[test]
 fn island_dark_theme_matches_frozen_obsidian_tokens() {
-    assert_eq!(ISLAND_DARK.shell, "#14161B");
-    assert_eq!(ISLAND_DARK.shell, DARK_PALETTE.island_surface);
-    assert_eq!(ISLAND_DARK.border, "#2B303C");
-    assert_eq!(ISLAND_DARK.border, DARK_PALETTE.island_border);
+    let hex = |s: &str| {
+        let (r, g, b) = parse_hex_rgb(s).unwrap_or((0, 0, 0));
+        [r, g, b]
+    };
+    assert_eq!(ISLAND_DARK.shell, hex("#14161B"));
+    assert_eq!(ISLAND_DARK.shell, hex(DARK_PALETTE.island_surface));
+    assert_eq!(ISLAND_DARK.border, hex("#2B303C"));
+    assert_eq!(ISLAND_DARK.border, hex(DARK_PALETTE.island_border));
     assert!((ISLAND_DARK.shadow_max_alpha - 0.34).abs() < f32::EPSILON);
-    assert_eq!(ISLAND_DARK.parent_row, "#21252F");
-    assert_eq!(ISLAND_DARK.parent_border, "#343A48");
-    assert_eq!(ISLAND_DARK.subagent_row, "#1E192B");
+    assert_eq!(ISLAND_DARK.parent_row, hex("#21252F"));
+    assert_eq!(ISLAND_DARK.parent_border, hex("#343A48"));
+    assert_eq!(ISLAND_DARK.subagent_row, hex("#1E192B"));
     assert_eq!(ISLAND_DARK.subagent_border, [197, 176, 232, 66]);
-    assert_eq!(ISLAND_DARK.subagent_tag, "#312748");
-    assert_eq!(ISLAND_DARK.subagent_tag_text, "#CFB3FF");
-    assert_eq!(ISLAND_DARK.subagent_title, "#BCC4D2");
-    assert_eq!(ISLAND_DARK.approval_row, "#2A2015");
+    assert_eq!(ISLAND_DARK.subagent_tag, hex("#312748"));
+    assert_eq!(ISLAND_DARK.subagent_tag_text, hex("#CFB3FF"));
+    assert_eq!(ISLAND_DARK.subagent_title, hex("#BCC4D2"));
+    assert_eq!(ISLAND_DARK.approval_row, hex("#2A2015"));
     assert_eq!(ISLAND_DARK.approval_border, [245, 158, 11, 102]);
-    assert_eq!(ISLAND_DARK.approval_bar, "#F59E0B");
-    assert_eq!(ISLAND_DARK.approval_pill, "#463118");
-    assert_eq!(ISLAND_DARK.approval_pill_text, "#FFC878");
-    assert_eq!(ISLAND_DARK.model_well, "#0E1015");
-    assert_eq!(ISLAND_DARK.model_well_border, "#242936");
-    assert_eq!(ISLAND_DARK.model_well_muted, "#939BA9");
-    assert_eq!(ISLAND_DARK.delta_bg, "#182B44");
-    assert_eq!(ISLAND_DARK.delta_text, "#85C2FF");
-    assert_eq!(ISLAND_DARK.overflow_link, "#409CFF");
+    assert_eq!(ISLAND_DARK.approval_bar, hex("#F59E0B"));
+    assert_eq!(ISLAND_DARK.approval_pill, hex("#463118"));
+    assert_eq!(ISLAND_DARK.approval_pill_text, hex("#FFC878"));
+    assert_eq!(ISLAND_DARK.model_well, hex("#0E1015"));
+    assert_eq!(ISLAND_DARK.model_well_border, hex("#242936"));
+    assert_eq!(ISLAND_DARK.model_well_muted, hex("#939BA9"));
+    assert_eq!(ISLAND_DARK.delta_bg, hex("#182B44"));
+    assert_eq!(ISLAND_DARK.delta_text, hex("#85C2FF"));
+    assert_eq!(ISLAND_DARK.overflow_link, hex("#409CFF"));
     assert_eq!(ISLAND_DARK.openclaw_backing_alpha, 89);
     assert_eq!(ISLAND_DARK.openclaw_border_alpha, 72);
 }

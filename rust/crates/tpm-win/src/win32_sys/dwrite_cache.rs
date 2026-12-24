@@ -264,6 +264,7 @@ impl LayoutLruCache {
     }
 }
 
+#[inline]
 const fn canonical_cache_role(role: TextRole) -> TextRole {
     match role {
         TextRole::Numeric => TextRole::Body,
@@ -288,11 +289,11 @@ impl DWriteEngine {
             }
         }
         let (family, weight, use_mono) = match role {
-            TextRole::Body => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
-            TextRole::BodyBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false),
+            TextRole::Body | TextRole::Numeric => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
+            TextRole::BodyBold | TextRole::NumericBold => {
+                ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false)
+            }
             TextRole::SubheadLatin => ("Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, false),
-            TextRole::Numeric => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
-            TextRole::NumericBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false),
             TextRole::Mono => ("Cascadia Mono", DWRITE_FONT_WEIGHT_NORMAL, true),
         };
         let fam_w = to_wide_nul(family);

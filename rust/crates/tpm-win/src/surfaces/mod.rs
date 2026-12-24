@@ -406,6 +406,7 @@ pub fn dp_to_px(dp: f64, scale: f64) -> i32 {
     (dp * scale).round().max(1.0) as i32
 }
 
+#[inline]
 const fn is_bold_role(role: TextRole) -> bool {
     matches!(
         role,
@@ -451,6 +452,7 @@ pub(super) fn flush_text_rows(
 }
 
 /// Flush grayscale text rows into a premultiplied-alpha `Pixmap` and sync active `(w, h)` to `dib`.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_text_rows_alpha(
     dib: &mut DibSurface,
@@ -462,10 +464,10 @@ pub(super) fn flush_text_rows_alpha(
     max_h: f32,
     scale: f32,
 ) {
-    flush_text_rows_alpha_centered(dib, pm, w, h, dw, rows, max_h, &[], scale);
+    flush_text_rows_alpha_centered(dib, pm, w, h, dw, rows, max_h, 0, scale);
 }
 
-/// Flush grayscale text rows with per-row native `centered` flags and dynamic `max_h`.
+/// Flush grayscale text rows with a `centered_mask` bitmask (bit `i` = row `i`) and dynamic `max_h`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_text_rows_alpha_centered(
     dib: &mut DibSurface,
@@ -475,13 +477,14 @@ pub(super) fn flush_text_rows_alpha_centered(
     dw: Option<&DWriteEngine>,
     rows: &[TextRow],
     max_h: f32,
-    centered: &[bool],
+    centered_mask: u64,
     scale: f32,
 ) {
     let (pw, ph) = (pm.width(), pm.height());
     if let Some(dw) = dw {
         for (i, (text, x, y, mw, role, font_px, rgb)) in rows.iter().enumerate() {
-            let is_centered = centered.get(i).copied().unwrap_or(false);
+            let is_centered = i < 64 && ((centered_mask >> i) & 1) != 0;
+            let row_max_h = text_box_max_h_dp(*font_px).max(max_h);
             let _ = dw.draw_text_grayscale_aligned_dpi(
                 pm.data_mut(),
                 pw,
@@ -490,7 +493,7 @@ pub(super) fn flush_text_rows_alpha_centered(
                 *x,
                 *y,
                 *mw,
-                max_h.max(text_box_max_h_dp(*font_px)),
+                row_max_h,
                 *role,
                 *font_px,
                 scale,
