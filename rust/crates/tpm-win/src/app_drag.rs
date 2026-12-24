@@ -391,13 +391,33 @@ pub(crate) fn handle_card_exit_size_move(
     let work = monitor_work_area_for_window(card.window().hwnd());
     snap_card_to_edge(card, work);
     card.clamp_to_work_area(work);
+    let spec = crate::surfaces::card::card_min_size_for(state);
+    let (min_w_px, min_h_px, _) = card.apply_min_track_for(spec);
+    let (cw, ch) = card.window().get_client_size();
+    let work_w = (work.2 - work.0).max(1);
+    let work_h = (work.3 - work.1).max(1);
+    if cw > 0 && ch > 0 && (cw < min_w_px || ch < min_h_px) {
+        card.window()
+            .resize(cw.max(min_w_px).min(work_w), ch.max(min_h_px).min(work_h));
+        card.clamp_to_work_area(work);
+    }
     let (w_dp, h_dp) = card.sync_size_from_window();
     let _ = card.render(state, renderer);
     let (l, t, _, _) = card.rect();
+    let max_w_dp = (work_w as f64 / card.window().dpi_scale().max(0.5))
+        .floor()
+        .max(1.0) as u32;
+    let max_h_dp = (work_h as f64 / card.window().dpi_scale().max(0.5))
+        .floor()
+        .max(1.0) as u32;
     persistence.widget.widget.x = Some(l);
     persistence.widget.widget.y = Some(t);
-    persistence.widget.widget.width = w_dp.max(tpm_core::presentation::CARD_MIN_WIDTH as u32);
-    persistence.widget.widget.height = h_dp.max(tpm_core::presentation::CARD_MIN_HEIGHT as u32);
+    persistence.widget.widget.width = w_dp
+        .max(spec.min_w_dp.ceil() as u32)
+        .min(max_w_dp.max(spec.min_w_dp.ceil() as u32));
+    persistence.widget.widget.height = h_dp
+        .max(spec.min_h_dp.ceil() as u32)
+        .min(max_h_dp.max(spec.min_h_dp.ceil() as u32));
     persistence.mark_dirty(now);
 }
 
