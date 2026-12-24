@@ -231,7 +231,6 @@ pub(super) fn render_island_frame(
 
         let mut view: PixmapMut<'_> = pm.as_mut();
         let radius = island_corner_radius_dp(expanded, h_dp as f32) * s;
-        let stroke_radius = (radius - 0.5).max(0.0);
         draw_layered_shadow(
             &mut view,
             cw,
@@ -252,11 +251,11 @@ pub(super) fn render_island_frame(
         );
         stroke_rounded_rect(
             &mut view,
-            pad_f + 0.5,
-            pad_f + 0.5,
-            cw as f32 - 1.0,
-            ch as f32 - 1.0,
-            stroke_radius,
+            pad_f,
+            pad_f,
+            cw as f32,
+            ch as f32,
+            radius,
             1.0,
             Color::from_rgba8(border_rgb.0, border_rgb.1, border_rgb.2, 255),
         );
@@ -403,11 +402,11 @@ pub(super) fn render_island_frame(
                     );
                     stroke_rounded_rect(
                         &mut view,
-                        pad_f + px * s + 0.5,
-                        pad_f + py * s + 0.5,
-                        pw * s - 1.0,
-                        ph * s - 1.0,
-                        (ph * 0.5) * s - 0.5,
+                        pad_f + px * s,
+                        pad_f + py * s,
+                        pw * s,
+                        ph * s,
+                        (ph * 0.5) * s,
                         1.0,
                         pill_border_color(a.phase, pal, is_approval),
                     );

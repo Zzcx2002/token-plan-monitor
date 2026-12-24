@@ -257,11 +257,11 @@ impl HoverPreviewSurface {
             fill_rounded_rect(&mut view, pf, pf, cw as f32, ch as f32, radius, card_bg);
             stroke_rounded_rect(
                 &mut view,
-                pf + 0.5,
-                pf + 0.5,
-                cw as f32 - 1.0,
-                ch as f32 - 1.0,
-                (radius - 0.5).max(0.0),
+                pf,
+                pf,
+                cw as f32,
+                ch as f32,
+                radius,
                 1.0,
                 hex_rgba(pal.border, 255),
             );

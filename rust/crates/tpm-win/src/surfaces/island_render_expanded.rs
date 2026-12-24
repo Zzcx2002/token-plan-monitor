@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use tiny_skia::PixmapMut;
 use tpm_core::metered::model_display::format_model_display_name;
 use tpm_core::presentation::labels::sanitize_display_label;
-use tpm_core::presentation::{island_max_rows, SemanticPalette};
+use tpm_core::presentation::{island_max_rows, SemanticPalette, DARK_PALETTE};
 
 use super::island_geom::{
     approval_bar_rect_dp, draw_island_brand_icon, expanded_row_height_dp, has_models_strip,
@@ -22,7 +22,7 @@ use super::island_render::{
     tone_colors, visible_rows_with_groups,
 };
 use super::{hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
-use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
+use crate::main_window::controls::{estimate_text_width_dp, fit_dp, fit_label_text};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{draw_branch_rail, draw_chevron};
 use crate::render::layout_kit::{draw_hairline, draw_resolved_icon_dp, phase_visual, IconRef};
@@ -41,7 +41,7 @@ pub(super) fn render_island_expanded(
     footer_hit: &mut Option<(f64, f64)>,
     state: &ViewState,
     renderer: &SharedRenderer,
-    pal: &SemanticPalette,
+    _pal: &SemanticPalette,
     _is_dark: bool,
     wf: f32,
     pad_f: f32,
@@ -55,6 +55,7 @@ pub(super) fn render_island_expanded(
     tick_delta_secs: u64,
     collapsed: &BTreeSet<String>,
 ) {
+    let pal = &DARK_PALETTE;
     let (text_rgb, muted_rgb) = (hex_rgb(pal.text), hex_rgb(pal.muted));
     let pad_dp = pad_f / s;
     let max_rows = island_max_rows(work_h_dp);
@@ -183,11 +184,11 @@ pub(super) fn render_island_expanded(
         );
         stroke_rounded_rect(
             view,
-            pad_f + x_off_dp * s + 0.5,
-            pad_f + cy_dp * s + 0.5,
-            row_w_dp * s - 1.0,
-            row_h_dp * s - 1.0,
-            (8.0 * s - 0.5).max(0.0),
+            pad_f + x_off_dp * s,
+            pad_f + cy_dp * s,
+            row_w_dp * s,
+            row_h_dp * s,
+            8.0 * s,
             1.0,
             row_border,
         );
@@ -294,11 +295,11 @@ pub(super) fn render_island_expanded(
         );
         stroke_rounded_rect(
             view,
-            pad_f + st_x * s + 0.5,
-            pad_f + (r_mid - 8.5) * s + 0.5,
-            st_w * s - 1.0,
-            17.0 * s - 1.0,
-            8.0 * s,
+            pad_f + st_x * s,
+            pad_f + (r_mid - 8.5) * s,
+            st_w * s,
+            17.0 * s,
+            8.5 * s,
             1.0,
             pill_border_color(row.phase, pal, is_approval),
         );
@@ -439,11 +440,11 @@ pub(super) fn render_island_expanded(
         );
         stroke_rounded_rect(
             view,
-            pad_f + outer_pad * s + 0.5,
-            pad_f + cy_dp * s + 0.5,
-            well_w * s - 1.0,
-            well_h * s - 1.0,
-            (8.0 * s - 0.5).max(0.0),
+            pad_f + outer_pad * s,
+            pad_f + cy_dp * s,
+            well_w * s,
+            well_h * s,
+            8.0 * s,
             1.0,
             rgb_color(ISLAND_DARK.model_well_border, 255),
         );
@@ -484,6 +485,8 @@ pub(super) fn render_island_expanded(
             let models: Vec<_> = m3.metered_models.iter().take(3).collect();
             let mut labels = Vec::with_capacity(models.len());
             let mut desired = [0.0_f32; 3];
+            let mut measured = [0.0_f32; 3];
+            let dw = renderer.dwrite.as_ref();
             for (i, m) in models.iter().enumerate() {
                 let raw_name = if m.model_key.is_empty() {
                     m.display_name.as_str()
@@ -491,13 +494,12 @@ pub(super) fn render_island_expanded(
                     m.model_key.as_str()
                 };
                 let mlabel = sanitize_display_label(&format_model_display_name(raw_name));
-                let tw = renderer
-                    .dwrite
-                    .as_ref()
+                let tw = dw
                     .and_then(|d| {
                         d.measure_text_width_dp(&mlabel, TextRole::Body, 10.0, 200.0, 16.0, s)
                     })
                     .unwrap_or_else(|| estimate_text_width_dp(&mlabel, 10.0));
+                measured[i] = tw;
                 desired[i] = 15.0 + tw + 1.0;
                 labels.push(mlabel);
             }
@@ -518,8 +520,18 @@ pub(super) fn render_island_expanded(
                     true,
                 );
                 let avail = (slots[i] - 15.0).min(m_right - mx - 15.0).max(16.0);
+                let fitted = if measured[i] <= avail {
+                    labels[i].clone()
+                } else {
+                    fit_label_text(&labels[i], avail, |cand| {
+                        dw.and_then(|d| {
+                            d.measure_text_width_dp(cand, TextRole::Body, 10.0, 200.0, 16.0, s)
+                        })
+                        .unwrap_or_else(|| estimate_text_width_dp(cand, 10.0))
+                    })
+                };
                 text_items.push((
-                    fit_dp(&labels[i], avail, 10.0),
+                    fitted,
                     mx + 15.0,
                     m_mid - 6.5,
                     avail,
