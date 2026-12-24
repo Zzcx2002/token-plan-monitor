@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use tpm_core::presentation::{
-    clamp_island_position, resolve_palette, SharedPulseClock, PULSE_INTERVAL_MS,
+    clamp_island_position, SharedPulseClock, DARK_PALETTE, PULSE_INTERVAL_MS,
 };
 
 #[cfg(test)]
@@ -75,8 +75,8 @@ pub struct IslandSurface {
 
 impl IslandSurface {
     #[inline(never)]
-    pub fn new(x: i32, y: i32, is_dark: bool, reduce_motion: bool) -> Result<Self, String> {
-        let pal = resolve_palette(is_dark);
+    pub fn new(x: i32, y: i32, _is_dark: bool, reduce_motion: bool) -> Result<Self, String> {
+        let pal = &DARK_PALETTE;
         let win = Win32Window::create(&WindowSpec {
             title: "TPM Dynamic Island",
             x,
@@ -86,7 +86,7 @@ impl IslandSurface {
             layered: true,
             tool_window: true,
             resizable: false,
-            is_dark,
+            is_dark: true,
             surface_rgb: hex_rgb(pal.island_surface),
             border_rgb: hex_rgb(pal.island_border),
             small_round: false,
@@ -461,10 +461,9 @@ impl IslandSurface {
         let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
         let cw = dp_to_px(w_dp, self.scale);
         let ch = dp_to_px(h_dp, self.scale);
-        let size_changed = (cw, ch) != self.last_content_px;
         self.last_content_px = (cw, ch);
         let render_pos = clamp_island_frame_pos(self.pos, (cw, ch), work);
-        if self.snap.slide.is_none() && (render_pos != self.pos || size_changed) {
+        if self.snap.slide.is_none() && render_pos != self.pos {
             self.pos = render_pos;
         }
         set_layered_hit_pad(

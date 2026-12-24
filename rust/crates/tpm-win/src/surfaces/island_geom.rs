@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use tiny_skia::PixmapMut;
+use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::brand::{brand_needs_dark_backing, canonical_brand_icon_id};
 use tpm_core::presentation::labels::{format_subagent_role_zh, sanitize_display_label};
 use tpm_core::presentation::{
@@ -17,6 +17,7 @@ use super::island_render::visible_rows_with_groups;
 use super::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
 use crate::main_window::controls::{estimate_text_width_dp, format_tokens_compact};
 use crate::render::brand_icons::BrandIconPool;
+use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::window_proc_nc::LayeredHitPad;
@@ -32,10 +33,63 @@ pub const ISLAND_OUTER_RADIUS_DP: f64 = ISLAND_EXPANDED_RADIUS_DP;
 pub const ISLAND_PAD_DP: f64 = 12.0;
 pub const ISLAND_HEADER_H_DP: f64 = 22.0;
 pub const ISLAND_ROW_GAP_DP: f64 = 8.0;
+pub const ISLAND_GROUP_GAP_DP: f64 = 4.0;
+pub const ISLAND_ELAPSED_COL_W_DP: f32 = 38.0;
 pub const ISLAND_MAIN_ROW_H_DP: f64 = 30.0;
 pub const ISLAND_SUB_ROW_H_DP: f64 = 26.0;
-pub const ISLAND_MODELS_H_DP: f64 = 18.0;
+pub const ISLAND_MODELS_H_DP: f64 = 24.0;
 pub const ISLAND_FOOTER_H_DP: f64 = 20.0;
+
+pub(super) const fn island_row_gap_dp(is_subagent: bool) -> f64 {
+    if is_subagent {
+        ISLAND_GROUP_GAP_DP
+    } else {
+        ISLAND_ROW_GAP_DP
+    }
+}
+
+pub(super) const fn rgb_tuple(rgb: [u8; 3]) -> (u8, u8, u8) {
+    (rgb[0], rgb[1], rgb[2])
+}
+
+pub(super) fn rgb_color(rgb: [u8; 3], a: u8) -> Color {
+    Color::from_rgba8(rgb[0], rgb[1], rgb[2], a)
+}
+
+pub(super) fn rgba_color(rgba: [u8; 4]) -> Color {
+    Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3])
+}
+
+/// Center `[8dp ring + 5dp gap + text_w_dp]` horizontally inside `island__idle_compact`.
+pub(super) fn idle_compact_layout_dp(text_w_dp: f32) -> (f32, f32) {
+    let group_w = 8.0 + 5.0 + text_w_dp.max(0.0);
+    let start_x = ((ISLAND_IDLE_COMPACT_W_DP as f32 - group_w) * 0.5).max(8.0);
+    (start_x + 4.0, start_x + 13.0)
+}
+
+/// Inset approval left accent bar `(y_dp, h_dp)` so rounded corners never protrude.
+pub(super) fn approval_bar_rect_dp(row_y_dp: f32, row_h_dp: f32) -> (f32, f32) {
+    (row_y_dp + 5.0, (row_h_dp - 10.0).max(4.0))
+}
+
+/// Allocate up to 3 model footer slot widths proportionally from measured desired widths.
+pub(super) fn layout_model_slots_dp(desired: &[f32], avail_w: f32, gap_dp: f32) -> [f32; 3] {
+    let mut out = [0.0_f32; 3];
+    let n = desired.len().min(3);
+    if n == 0 {
+        return out;
+    }
+    let usable = (avail_w - gap_dp * (n.saturating_sub(1) as f32)).max(0.0);
+    let sum: f32 = desired[..n].iter().copied().map(|w| w.max(0.0)).sum();
+    if sum <= 0.0 || usable <= 0.0 {
+        return out;
+    }
+    let scale = if sum > usable { usable / sum } else { 1.0 };
+    for i in 0..n {
+        out[i] = desired[i].max(0.0) * scale;
+    }
+    out
+}
 
 /// Single corner-radius function shared by island rendering, shadow, and `HTTRANSPARENT` hit pad.
 /// Collapsed state is a true capsule (`r = h / 2`: `34/17dp` active, `28/14dp` idle compact);
@@ -169,8 +223,9 @@ pub(super) fn has_models_strip(state: &ViewState, delta_tokens: u64) -> bool {
             .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
 }
 
-/// Draw a brand icon in Dynamic Island offset by `pad_dp` (matching capsule/row shadow pad),
-/// using circular 20% backing for `openclaw` dark mode and `draw_resolved_icon_dp` otherwise.
+/// Draw a brand icon in Dynamic Island offset by `pad_dp` (matching capsule/row shadow pad).
+/// Always uses dark-theme assets and the `35%` circular backing (`alpha=89`, border `72`) for
+/// `openclaw` so light desktop themes keep crisp contrast on Obsidian `#14161B`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_island_brand_icon(
@@ -182,21 +237,38 @@ pub(super) fn draw_island_brand_icon(
     y_dp: f32,
     size_dp: f32,
     s: f32,
-    is_dark: bool,
+    _is_dark: bool,
 ) {
     let px_dp = pad_dp + x_dp;
     let py_dp = pad_dp + y_dp;
-    if canonical_brand_icon_id(brand_id).is_some_and(brand_needs_dark_backing)
-        && icons.draw_into_shaped(
+    if canonical_brand_icon_id(brand_id).is_some_and(brand_needs_dark_backing) {
+        let (x, y, sz) = (px_dp * s, py_dp * s, size_dp * s);
+        let pad = 0.5_f32;
+        let d = (sz - pad * 2.0).max(1.0);
+        let r = d * 0.5;
+        fill_rounded_rect(
             view,
-            brand_id,
-            is_dark,
-            true,
-            px_dp * s,
-            py_dp * s,
-            size_dp * s,
-        )
-    {
+            x + pad,
+            y + pad,
+            d,
+            d,
+            r,
+            Color::from_rgba8(255, 255, 255, ISLAND_DARK.openclaw_backing_alpha),
+        );
+        stroke_rounded_rect(
+            view,
+            x + pad,
+            y + pad,
+            d,
+            d,
+            r,
+            1.0,
+            Color::from_rgba8(255, 255, 255, ISLAND_DARK.openclaw_border_alpha),
+        );
+        let inn = sz * 0.80;
+        let off = (sz - inn) * 0.5;
+        // Pass `is_dark = false` so `brand_icons_scale` omits its legacy 20% backing.
+        let _ = icons.draw_into(view, brand_id, false, x + off, y + off, inn);
         return;
     }
     draw_resolved_icon_dp(
@@ -207,7 +279,7 @@ pub(super) fn draw_island_brand_icon(
         py_dp,
         size_dp,
         s,
-        is_dark,
+        true,
     );
 }
 
@@ -230,12 +302,12 @@ pub(super) fn island_target_size_dp(
             ISLAND_COLLAPSED_MAX_WIDTH_DP as f64
         };
         let (title_w, pill_w, orca_w) = if let Some(lead) = state.agents.first() {
-            let tw = estimate_text_width_dp(&island_clean_title(&lead.title), 11.5) as f64;
+            let tw = estimate_text_width_dp(&island_clean_title(&lead.title), 12.0) as f64;
             let pw = (estimate_text_width_dp(status_pill_label(lead), 10.0) + 12.0) as f64;
             let ow = if lead.is_orca { 14.0 } else { 0.0 };
             (tw, pw, ow)
         } else {
-            (estimate_text_width_dp("等待中", 11.5) as f64, 0.0, 0.0)
+            (estimate_text_width_dp("等待中", 12.0) as f64, 0.0, 0.0)
         };
         let delta_w = if delta_tokens > 0 {
             delta_badge_width_dp(delta_tokens) as f64 + 6.0
@@ -255,7 +327,7 @@ pub(super) fn island_target_size_dp(
     let mut rows_h = 0.0_f64;
     for (i, (row, _)) in shown.iter().enumerate() {
         if i > 0 {
-            rows_h += ISLAND_ROW_GAP_DP;
+            rows_h += island_row_gap_dp(row.is_subagent);
         }
         rows_h += expanded_row_height_dp(row.is_subagent);
     }
@@ -380,7 +452,6 @@ impl super::island::IslandSurface {
 }
 
 /// All-day Obsidian-Graphite Dynamic Island palette tokens (`D-31`, `L2` isolation, packed RGB/RGBA).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct IslandTheme {
     pub shell: [u8; 3],
@@ -408,7 +479,6 @@ pub(crate) struct IslandTheme {
     pub openclaw_border_alpha: u8,
 }
 
-#[allow(dead_code)]
 pub(crate) const ISLAND_DARK: IslandTheme = IslandTheme {
     shell: [0x14, 0x16, 0x1B],
     border: [0x2B, 0x30, 0x3C],

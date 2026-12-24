@@ -8,7 +8,7 @@ use tpm_core::presentation::resolve_palette;
 
 use super::layered_shadow::{
     draw_layered_shadow, pad_px as shadow_pad_px, popup_shadow_spec, window_pos_from_content,
-    POPUP_SHADOW_PAD_DP,
+    ShadowSpec, POPUP_SHADOW_PAD_DP,
 };
 use super::{
     clamp_to_work_area, clear_active_rect, dp_to_px, dpi_scale_from, flush_text_rows_alpha,
@@ -244,16 +244,23 @@ impl HoverPreviewSurface {
                 pad,
                 radius,
                 s,
-                popup_shadow_spec(is_dark),
+                if is_dark {
+                    ShadowSpec {
+                        y_off_dp: 3.0,
+                        max_alpha: 0.28,
+                    }
+                } else {
+                    popup_shadow_spec(false)
+                },
             );
             let card_bg = hex_rgba(pal.card, 255);
             fill_rounded_rect(&mut view, pf, pf, cw as f32, ch as f32, radius, card_bg);
             stroke_rounded_rect(
                 &mut view,
-                pf + 0.5,
-                pf + 0.5,
-                cw as f32 - 1.0,
-                ch as f32 - 1.0,
+                pf,
+                pf,
+                cw as f32,
+                ch as f32,
                 radius,
                 1.0,
                 hex_rgba(pal.border, 255),
@@ -285,7 +292,7 @@ impl HoverPreviewSurface {
                 upd_w,
                 20.0,
                 s,
-                w_dp - 8.0,
+                w_dp - pad_dp,
             );
             text_items.push((upd_fit, ux, 11.0, umw, TextRole::Body, 11.0, muted_rgb));
 

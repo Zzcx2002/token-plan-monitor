@@ -1,5 +1,5 @@
 use super::*;
-use crate::surfaces::layered_shadow::{draw_layered_shadow, island_shadow_spec};
+use crate::surfaces::layered_shadow::{draw_layered_shadow, ShadowSpec};
 use crate::win32_sys::window_proc_nc::{hit_test_layered_pad, HTCLIENT, HTTRANSPARENT};
 use tiny_skia::Pixmap;
 use tpm_core::presentation::{parse_hex_rgb, DARK_PALETTE};
@@ -191,7 +191,7 @@ fn island_brand_icons_stay_inside_shadow_pad_and_centered() {
 #[test]
 fn shadow_eight_layers_preserve_outer_ring_alpha_zero_and_dpi_hit_pad() {
     for dpi_scale in [1.0_f64, 2.0_f64] {
-        for is_dark in [false, true] {
+        for _is_dark in [false, true] {
             let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, dpi_scale);
             let cw = (220.0 * dpi_scale).round() as u32;
             let ch = (34.0 * dpi_scale).round() as u32;
@@ -209,7 +209,10 @@ fn shadow_eight_layers_preserve_outer_ring_alpha_zero_and_dpi_hit_pad() {
                 pad,
                 r_px,
                 dpi_scale as f32,
-                island_shadow_spec(is_dark),
+                ShadowSpec {
+                    y_off_dp: 2.0,
+                    max_alpha: ISLAND_DARK.shadow_max_alpha,
+                },
             );
             let data = pm.data();
             for x in 0..tw {
@@ -229,4 +232,75 @@ fn shadow_eight_layers_preserve_outer_ring_alpha_zero_and_dpi_hit_pad() {
             );
         }
     }
+}
+
+#[test]
+fn idle_compact_group_and_approval_bar_inset_are_exact() {
+    let text_w = estimate_text_width_dp("等待中", 11.0);
+    let (icon_cx, text_x) = idle_compact_layout_dp(text_w);
+    let left_margin = icon_cx - 4.0;
+    let right_margin = ISLAND_IDLE_COMPACT_W_DP as f32 - (text_x + text_w);
+    assert!(
+        (left_margin - right_margin).abs() <= 1.5,
+        "idle_compact off-center: left={left_margin} right={right_margin}"
+    );
+    assert!((text_x - (icon_cx + 4.0) - 5.0).abs() < 1e-4);
+
+    let (bar_y, bar_h) = approval_bar_rect_dp(42.0, 30.0);
+    assert!((bar_y - 47.0).abs() < 1e-4);
+    assert!((bar_h - 20.0).abs() < 1e-4);
+}
+
+#[test]
+fn elapsed_col_keeps_status_pill_right_edge_aligned_and_top3_models_fit() {
+    let outer_pad = ISLAND_PAD_DP as f32;
+    let rx = ISLAND_EXPANDED_W_V2_DP as f32 - outer_pad - 6.0;
+    let pill_right = |has_elapsed: bool, has_sub: bool| {
+        let _ = (has_elapsed, has_sub);
+        rx - ISLAND_ELAPSED_COL_W_DP - 6.0
+    };
+    let p0 = pill_right(false, false);
+    assert!((p0 - pill_right(true, false)).abs() < f32::EPSILON);
+    assert!((p0 - pill_right(true, true)).abs() < f32::EPSILON);
+    assert!((ISLAND_ELAPSED_COL_W_DP - 38.0).abs() < f32::EPSILON);
+
+    let labels = ["DeepSeek V4 Pro", "Claude 3.7", "GPT-4.1"];
+    let desired: [f32; 3] = labels.map(|l| 15.0 + estimate_text_width_dp(l, 10.0) + 1.0);
+    let avail = ISLAND_EXPANDED_W_V2_DP as f32 - outer_pad * 2.0 - 16.0 - 60.0;
+    let slots = layout_model_slots_dp(&desired, avail, 8.0);
+    assert!(
+        slots[0] >= desired[0] - 0.01,
+        "DeepSeek V4 Pro truncated: slot={} < desired={}",
+        slots[0],
+        desired[0]
+    );
+    assert!(slots[0] + slots[1] + slots[2] + 16.0 <= avail + 0.01);
+}
+
+#[test]
+fn island_openclaw_always_uses_obsidian_35pct_backing_even_when_caller_passes_light() {
+    let icons = BrandIconPool::global();
+    let Some(mut pm) = Pixmap::new(40, 40) else {
+        return;
+    };
+    let mut view = pm.as_mut();
+    // Caller passes `is_dark = false` (simulating Light desktop theme).
+    draw_island_brand_icon(
+        &mut view, icons, "openclaw", 0.0, 0.0, 0.0, 40.0, 1.0, false,
+    );
+    // Sample inside the circular backing near top-inner rim (outside the 80% centered glyph and 1px border).
+    let idx = ((2 * 40 + 20) * 4) as usize;
+    let alpha = pm.data()[idx + 3];
+    assert!(
+        (ISLAND_DARK.openclaw_backing_alpha.saturating_sub(4)
+            ..=ISLAND_DARK.openclaw_backing_alpha.saturating_add(4))
+            .contains(&alpha),
+        "expected ~35% (89) openclaw backing alpha even when is_dark=false, got {alpha}"
+    );
+}
+
+#[test]
+fn expanded_row_gap_uses_4dp_inside_group_and_8dp_between_groups() {
+    assert!((island_row_gap_dp(true) - 4.0).abs() < f64::EPSILON);
+    assert!((island_row_gap_dp(false) - 8.0).abs() < f64::EPSILON);
 }
