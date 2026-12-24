@@ -7,16 +7,17 @@ use std::collections::BTreeSet;
 
 use tpm_core::presentation::resolve_palette;
 
-use super::card_chrome::{card_chrome_layout, draw_card_header_chrome};
-use super::card_render::draw_card_body;
+use super::card_chrome::{card_chrome_layout, draw_card_header_chrome_centered};
+use super::card_render::draw_card_body_centered;
 use super::hover_preview::HoverPreviewSurface;
 use super::island_geom::{island_target_size_dp, ISLAND_COLLAPSED_H_V2_DP};
 use super::island_render::render_island_frame;
 use super::menu::FluentMenuSurface;
 use super::menu_render::render_menu_frame;
-use super::{dp_to_px, fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking, TextRow};
+use super::{
+    dp_to_px, fill_active_rect, flush_text_rows, hex_rgb, SharedRenderer, SurfaceBacking, TextRow,
+};
 use crate::state::ViewState;
-use crate::win32_sys::dwrite::TextDrawItem;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 /// Raw BGRA DIB frame captured from an offscreen `SurfaceBacking`.
@@ -98,10 +99,12 @@ pub(crate) fn render_card_snapshot(
     fill_active_rect(pm, w, h, hex_rgb(pal.surface));
     let mut view = pm.as_mut();
     let mut text_items: Vec<TextRow> = Vec::new();
+    let mut centered_mask = 0u64;
     let g = card_chrome_layout(w_dp, h_dp, scale);
-    let _has_pager = draw_card_header_chrome(
+    let _has_pager = draw_card_header_chrome_centered(
         &mut view,
         &mut text_items,
+        &mut centered_mask,
         &g,
         state,
         pal,
@@ -114,9 +117,10 @@ pub(crate) fn render_card_snapshot(
         false,
     );
     let mut row_hits = Vec::new();
-    draw_card_body(
+    draw_card_body_centered(
         &mut view,
         &mut text_items,
+        &mut centered_mask,
         &mut row_hits,
         state,
         renderer,
@@ -128,34 +132,7 @@ pub(crate) fn render_card_snapshot(
     );
 
     dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
-    let draw_list: Vec<TextDrawItem<'_>> = text_items
-        .iter()
-        .map(|(t, x, y, mw, role, fp, rgb)| TextDrawItem {
-            text: t,
-            x: *x,
-            y: *y,
-            max_w: *mw,
-            max_h: 26.0,
-            role: *role,
-            font_px: *fp,
-            rgb: *rgb,
-            centered: false,
-        })
-        .collect();
-    if let Some(dw) = renderer.dwrite.as_ref() {
-        let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_list, s);
-    } else {
-        for (text, x, y, _, _, fp, rgb) in &text_items {
-            dib.draw_gdi_fallback_text(
-                text,
-                (*x * s) as i32,
-                (*y * s) as i32,
-                (*fp * s).round() as i32,
-                *rgb,
-                false,
-            );
-        }
-    }
+    flush_text_rows(dib, renderer.dwrite.as_ref(), &text_items, centered_mask, s);
     extract_frame(&backing, true)
 }
 
@@ -168,11 +145,24 @@ pub(crate) fn render_island_snapshot(
     snapped: bool,
     dpi_pct: u32,
 ) -> Result<(f64, f64, RawSurfaceFrame), String> {
+    render_island_snapshot_delta(state, renderer, expanded, pinned, snapped, dpi_pct, 0)
+}
+
+/// Render `DynamicIsland` offscreen with an explicit `+Δ` token pulse badge count.
+pub(crate) fn render_island_snapshot_delta(
+    state: &ViewState,
+    renderer: &SharedRenderer,
+    expanded: bool,
+    pinned: bool,
+    snapped: bool,
+    dpi_pct: u32,
+    delta_tokens: u64,
+) -> Result<(f64, f64, RawSurfaceFrame), String> {
     let scale = (f64::from(dpi_pct) / 100.0).max(0.5);
-    let is_dark = state.effective_is_dark();
+    let is_dark = true; // All-day Obsidian L2 (`D-31`, `LOW-1` fix).
     let work_h_dp = 960.0;
     let collapsed = BTreeSet::new();
-    let (w_dp, h_dp) = island_target_size_dp(expanded, &collapsed, 0, state, work_h_dp);
+    let (w_dp, h_dp) = island_target_size_dp(expanded, &collapsed, delta_tokens, state, work_h_dp);
 
     let win = create_hidden_layered_window("TPM Snapshot Island", is_dark)?;
     let mut backing = SurfaceBacking::new();
@@ -191,7 +181,7 @@ pub(crate) fn render_island_snapshot(
         if snapped { 1.0 } else { 0.0 },
         pulse_phase,
         pulse_running,
-        0,
+        delta_tokens,
         1.0,
         work_h_dp,
         18,

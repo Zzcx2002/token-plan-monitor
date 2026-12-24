@@ -23,7 +23,7 @@ use super::island_render::{
 };
 use super::{hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, fit_label_text};
-use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
+use crate::render::canvas::fill_rounded_rect;
 use crate::render::icons::{draw_branch_rail, draw_chevron};
 use crate::render::layout_kit::{draw_hairline, draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
@@ -173,16 +173,7 @@ pub(super) fn render_island_expanded(
                 parent_key.clone().unwrap_or_default(),
             ));
         }
-        fill_rounded_rect(
-            view,
-            pad_f + x_off_dp * s,
-            pad_f + cy_dp * s,
-            row_w_dp * s,
-            row_h_dp * s,
-            8.0 * s,
-            row_bg,
-        );
-        stroke_rounded_rect(
+        crate::render::layout_kit::draw_bordered_rounded_rect(
             view,
             pad_f + x_off_dp * s,
             pad_f + cy_dp * s,
@@ -190,6 +181,7 @@ pub(super) fn render_island_expanded(
             row_h_dp * s,
             8.0 * s,
             1.0,
+            row_bg,
             row_border,
         );
         if is_approval {
@@ -284,16 +276,7 @@ pub(super) fn render_island_expanded(
                 TextRole::Body,
             )
         };
-        fill_rounded_rect(
-            view,
-            pad_f + st_x * s,
-            pad_f + (r_mid - 8.5) * s,
-            st_w * s,
-            17.0 * s,
-            8.5 * s,
-            st_bg,
-        );
-        stroke_rounded_rect(
+        crate::render::layout_kit::draw_bordered_rounded_rect(
             view,
             pad_f + st_x * s,
             pad_f + (r_mid - 8.5) * s,
@@ -301,6 +284,7 @@ pub(super) fn render_island_expanded(
             17.0 * s,
             8.5 * s,
             1.0,
+            st_bg,
             pill_border_color(row.phase, pal, is_approval),
         );
         push_centered_text(
@@ -330,7 +314,9 @@ pub(super) fn render_island_expanded(
                 hex_rgba(pal.muted, 255),
             );
             rx -= 4.0;
-            let sub_lbl = format!("{} 子", row.subagent_count);
+            let mut sub_lbl = String::with_capacity(8);
+            crate::render::layout_kit::push_u64_dec(&mut sub_lbl, row.subagent_count as u64);
+            sub_lbl.push_str(" 子");
             let sw = estimate_text_width_dp(&sub_lbl, 10.0) + 10.0;
             let sx = rx - sw;
             fill_rounded_rect(
@@ -429,16 +415,7 @@ pub(super) fn render_island_expanded(
         }
         let well_h = ISLAND_MODELS_H_DP as f32;
         let well_w = wf - outer_pad * 2.0;
-        fill_rounded_rect(
-            view,
-            pad_f + outer_pad * s,
-            pad_f + cy_dp * s,
-            well_w * s,
-            well_h * s,
-            8.0 * s,
-            rgb_color(ISLAND_DARK.model_well, 255),
-        );
-        stroke_rounded_rect(
+        crate::render::layout_kit::draw_bordered_rounded_rect(
             view,
             pad_f + outer_pad * s,
             pad_f + cy_dp * s,
@@ -446,6 +423,7 @@ pub(super) fn render_island_expanded(
             well_h * s,
             8.0 * s,
             1.0,
+            rgb_color(ISLAND_DARK.model_well, 255),
             rgb_color(ISLAND_DARK.model_well_border, 255),
         );
         let well_muted = rgb_tuple(ISLAND_DARK.model_well_muted);
@@ -482,12 +460,13 @@ pub(super) fn render_island_expanded(
             m_right -= 8.0;
         }
         if let Some(m3) = state.m3.as_ref() {
-            let models: Vec<_> = m3.metered_models.iter().take(3).collect();
-            let mut labels = Vec::with_capacity(models.len());
+            let mut models = [None; 3];
+            let mut labels: [String; 3] = [String::new(), String::new(), String::new()];
             let mut desired = [0.0_f32; 3];
             let mut measured = [0.0_f32; 3];
+            let mut count = 0usize;
             let dw = renderer.dwrite.as_ref();
-            for (i, m) in models.iter().enumerate() {
+            for (i, m) in m3.metered_models.iter().take(3).enumerate() {
                 let raw_name = if m.model_key.is_empty() {
                     m.display_name.as_str()
                 } else {
@@ -501,10 +480,13 @@ pub(super) fn render_island_expanded(
                     .unwrap_or_else(|| estimate_text_width_dp(&mlabel, 10.0));
                 measured[i] = tw;
                 desired[i] = 15.0 + tw + 1.0;
-                labels.push(mlabel);
+                labels[i] = mlabel;
+                models[i] = Some(m);
+                count += 1;
             }
-            let slots = layout_model_slots_dp(&desired[..models.len()], m_right - mx, 8.0);
-            for (i, m) in models.iter().enumerate() {
+            let slots = layout_model_slots_dp(&desired[..count], m_right - mx, 8.0);
+            for i in 0..count {
+                let Some(m) = models[i] else { break };
                 if slots[i] < 20.0 || mx + 18.0 > m_right {
                     break;
                 }
@@ -549,8 +531,12 @@ pub(super) fn render_island_expanded(
     if extra_overflow > 0 {
         cy_dp += 6.0;
         *footer_hit = Some((cy_dp as f64, (cy_dp + ISLAND_FOOTER_H_DP as f32) as f64));
+        let mut ov_txt = String::with_capacity(28);
+        ov_txt.push_str("另有 ");
+        crate::render::layout_kit::push_u64_dec(&mut ov_txt, extra_overflow as u64);
+        ov_txt.push_str(" 个会话 · 查看全部");
         text_items.push((
-            format!("另有 {extra_overflow} 个会话 · 查看全部"),
+            ov_txt,
             outer_pad,
             cy_dp + 3.0,
             wf - outer_pad * 2.0,

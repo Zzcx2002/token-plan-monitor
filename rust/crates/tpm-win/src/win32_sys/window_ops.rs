@@ -77,6 +77,9 @@ impl Win32Window {
     }
 
     pub fn focus(&self) {
+        if super::window::no_activate_test_mode() {
+            return;
+        }
         if let Some(u) = user32_ui() {
             // SAFETY: Requests foreground activation for valid `hwnd`.
             unsafe {

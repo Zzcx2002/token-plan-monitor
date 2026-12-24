@@ -183,6 +183,7 @@ fn render_provider_section(
 
 /// Apply `request` to `original_text` while preserving comments and unrelated tables
 /// (exact parity with `core/codex_cli.py::patch_codex_toml`).
+#[inline(never)]
 pub fn patch_codex_toml(original_text: &str, request: &CodexApplyRequest) -> CoreResult<String> {
     if !VALID_WIRE_APIS.contains(&request.wire_api.as_str()) {
         return Err(CoreError::Validation(format!(
@@ -297,6 +298,7 @@ pub fn patch_codex_toml(original_text: &str, request: &CodexApplyRequest) -> Cor
 }
 
 /// Remove top-level `model_provider` (and custom `model` if managed) while preserving all sections.
+#[inline(never)]
 pub fn patch_restore_openai_default(original_text: &str) -> CoreResult<String> {
     let parsed: toml::Table = if original_text.trim().is_empty() {
         toml::Table::new()
@@ -359,6 +361,7 @@ fn read_codex_bytes(path: &Path) -> CoreResult<(toml::Table, String, Vec<u8>, St
     Ok((parsed, text.to_string(), raw, digest))
 }
 
+#[inline(never)]
 pub fn apply_codex_request(
     data_dir: &Path,
     config_path: &Path,
@@ -399,6 +402,7 @@ pub fn apply_codex_request(
     })
 }
 
+#[inline(never)]
 pub fn restore_codex_openai_default(
     data_dir: &Path,
     config_path: &Path,

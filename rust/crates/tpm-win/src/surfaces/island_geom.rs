@@ -17,8 +17,9 @@ use super::island_render::visible_rows_with_groups;
 use super::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
 use crate::main_window::controls::{estimate_text_width_dp, format_tokens_compact};
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
-use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
+use crate::render::layout_kit::{
+    draw_bordered_rounded_rect, draw_resolved_icon_dp, push_u64_dec, IconRef,
+};
 use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::window_proc_nc::LayeredHitPad;
 
@@ -176,19 +177,47 @@ pub(super) fn island_summary_pill(agents: &[AgentRowView]) -> (String, &'static 
         }
     }
     if wait_m + wait_s > 0 {
-        let txt = match (wait_m, wait_s) {
-            (0, s) => format!("{s} 个子代理待审批"),
-            (m, 0) => format!("{m} 个待审批"),
-            (m, s) => format!("{m} 主 · {s} 子待审批"),
-        };
+        let mut txt = String::with_capacity(24);
+        match (wait_m, wait_s) {
+            (0, s) => {
+                push_u64_dec(&mut txt, s as u64);
+                txt.push_str(" 个子代理待审批");
+            }
+            (m, 0) => {
+                push_u64_dec(&mut txt, m as u64);
+                txt.push_str(" 个待审批");
+            }
+            (m, s) => {
+                push_u64_dec(&mut txt, m as u64);
+                txt.push_str(" 主 · ");
+                push_u64_dec(&mut txt, s as u64);
+                txt.push_str(" 子待审批");
+            }
+        }
         return (txt, "warning");
     }
     if run_m + run_s > 0 {
-        return match (has_sub, run_m, run_s) {
-            (false, _, _) | (_, _, 0) => (format!("{} 个活跃", run_m + run_s), "info"),
-            (_, m, s) if m > 0 => (format!("{m} 主 · {s} 子活跃"), "info"),
-            (_, _, s) => (format!("{s} 个子代理活跃"), "subagent"),
+        let mut txt = String::with_capacity(24);
+        let tone = match (has_sub, run_m, run_s) {
+            (false, _, _) | (_, _, 0) => {
+                push_u64_dec(&mut txt, (run_m + run_s) as u64);
+                txt.push_str(" 个活跃");
+                "info"
+            }
+            (_, m, s) if m > 0 => {
+                push_u64_dec(&mut txt, m as u64);
+                txt.push_str(" 主 · ");
+                push_u64_dec(&mut txt, s as u64);
+                txt.push_str(" 子活跃");
+                "info"
+            }
+            (_, _, s) => {
+                push_u64_dec(&mut txt, s as u64);
+                txt.push_str(" 个子代理活跃");
+                "subagent"
+            }
         };
+        return (txt, tone);
     }
     if done_m + done_s > 0 {
         let lbl = if done_m == 0 {
@@ -199,7 +228,10 @@ pub(super) fn island_summary_pill(agents: &[AgentRowView]) -> (String, &'static 
         return (lbl.to_string(), "ok");
     }
     if standby > 0 {
-        (format!("{standby} 个等待中"), "waiting")
+        let mut txt = String::with_capacity(16);
+        push_u64_dec(&mut txt, standby as u64);
+        txt.push_str(" 个等待中");
+        (txt, "waiting")
     } else {
         ("空闲".to_string(), "muted")
     }
@@ -210,7 +242,9 @@ pub(super) fn delta_badge_width_dp(delta_tokens: u64) -> f32 {
     if delta_tokens == 0 {
         return 0.0;
     }
-    let dtxt = format!("+{}", format_tokens_compact(delta_tokens));
+    let mut dtxt = String::with_capacity(12);
+    dtxt.push('+');
+    dtxt.push_str(&format_tokens_compact(delta_tokens));
     (estimate_text_width_dp(&dtxt, 10.0) + 12.0).clamp(36.0, 56.0)
 }
 
@@ -246,16 +280,7 @@ pub(super) fn draw_island_brand_icon(
         let pad = 0.5_f32;
         let d = (sz - pad * 2.0).max(1.0);
         let r = d * 0.5;
-        fill_rounded_rect(
-            view,
-            x + pad,
-            y + pad,
-            d,
-            d,
-            r,
-            Color::from_rgba8(255, 255, 255, ISLAND_DARK.openclaw_backing_alpha),
-        );
-        stroke_rounded_rect(
+        draw_bordered_rounded_rect(
             view,
             x + pad,
             y + pad,
@@ -263,6 +288,7 @@ pub(super) fn draw_island_brand_icon(
             d,
             r,
             1.0,
+            Color::from_rgba8(255, 255, 255, ISLAND_DARK.openclaw_backing_alpha),
             Color::from_rgba8(255, 255, 255, ISLAND_DARK.openclaw_border_alpha),
         );
         let inn = sz * 0.80;

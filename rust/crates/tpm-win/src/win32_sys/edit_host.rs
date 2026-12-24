@@ -190,7 +190,10 @@ impl EditHost {
             let sid = self.stale_ids_buf[i];
             if let Some(removed) = self.controls.remove(&sid) {
                 if !removed.hwnd.is_null() {
-                    if !focused_hwnd.is_null() && removed.hwnd == focused_hwnd {
+                    if !focused_hwnd.is_null()
+                        && removed.hwnd == focused_hwnd
+                        && eu.can_set_focus(parent)
+                    {
                         // SAFETY: Return focus to parent HWND before destroying focused child EDIT.
                         unsafe {
                             let _ = (eu.set_focus)(parent);
@@ -233,7 +236,8 @@ impl EditHost {
                 continue;
             }
             if !now_vis && ctrl.last_visible {
-                if !focused_hwnd.is_null() && ctrl.hwnd == focused_hwnd {
+                if !focused_hwnd.is_null() && ctrl.hwnd == focused_hwnd && eu.can_set_focus(parent)
+                {
                     // SAFETY: Return focus to parent HWND before hiding focused child EDIT.
                     unsafe {
                         let _ = (eu.set_focus)(parent);
@@ -288,7 +292,7 @@ impl EditHost {
             if let (Some(ui), Some(eu)) = (super::dynload_ui::user32_ui(), edit_user32()) {
                 // SAFETY: Queries parent of focused child `EDIT` and returns focus before hiding.
                 let parent = unsafe { (ui.get_parent)(focused) };
-                if !parent.is_null() {
+                if !parent.is_null() && eu.can_set_focus(parent) {
                     // SAFETY: Valid parent HWND owned by UI thread.
                     unsafe {
                         let _ = (eu.set_focus)(parent);
@@ -359,9 +363,11 @@ impl EditHost {
         let Some(ctrl) = self.controls.get(&id) else {
             return false;
         };
-        // SAFETY: Valid visible child `EDIT` HWND.
-        unsafe {
-            let _ = (eu.set_focus)(ctrl.hwnd);
+        if eu.can_set_focus(ctrl.hwnd) {
+            // SAFETY: Valid visible child `EDIT` HWND.
+            unsafe {
+                let _ = (eu.set_focus)(ctrl.hwnd);
+            }
         }
         true
     }

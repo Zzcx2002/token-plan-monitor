@@ -448,6 +448,7 @@ pub(super) fn render_menu_frame(
             renderer.dwrite.as_ref(),
             &text_items,
             22.0,
+            0,
             s,
         );
     })?;

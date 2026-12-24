@@ -14,7 +14,7 @@ use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::fit_dp;
 use crate::render::canvas::{draw_theme_button_only, fill_circle, fill_rounded_rect, ControlState};
 use crate::render::icons::{draw_refresh_icon, draw_spinner_frame};
-use crate::render::layout_kit::TypeTier;
+use crate::render::layout_kit::{format_pct_rounded, format_ratio_pair, TypeTier};
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -79,40 +79,7 @@ pub(crate) const fn ring_max_count(w_dp: f64) -> usize {
 
 pub(crate) use super::card_render::{format_reset_after, normalize_reset_label};
 
-#[cfg(feature = "ui-snapshot")]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_card_header_chrome(
-    view: &mut PixmapMut<'_>,
-    text_items: &mut Vec<TextRow>,
-    g: &CardChromeLayout,
-    state: &ViewState,
-    pal: &SemanticPalette,
-    is_dark: bool,
-    w_px: u32,
-    s: f32,
-    hovered_refresh: bool,
-    hovered_theme: bool,
-    spinner_frame: usize,
-    reduce_motion: bool,
-) -> bool {
-    let mut mask = 0u64;
-    draw_card_header_chrome_centered(
-        view,
-        text_items,
-        &mut mask,
-        g,
-        state,
-        pal,
-        is_dark,
-        w_px,
-        s,
-        hovered_refresh,
-        hovered_theme,
-        spinner_frame,
-        reduce_motion,
-    )
-}
-
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_card_header_chrome_centered(
     view: &mut PixmapMut<'_>,
@@ -300,7 +267,7 @@ pub(super) fn draw_card_header_chrome_centered(
             text_items,
             centered_mask,
             (
-                format!("{idx}/{}", state.accounts.len()),
+                format_ratio_pair(idx, state.accounts.len()),
                 tx,
                 py + 3.0,
                 tw,
@@ -448,7 +415,7 @@ pub(super) fn draw_ring_card_body(
             lvl,
             pal,
         );
-        let pct_txt = format!("{rem:.0}%");
+        let pct_txt = format_pct_rounded(rem);
         push_centered(
             text_items,
             centered_mask,

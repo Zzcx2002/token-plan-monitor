@@ -18,27 +18,22 @@ use super::layered_shadow::{
     ShadowSpec, ISLAND_SHADOW_PAD_DP,
 };
 use super::{
-    clear_active_rect, dp_to_px, flush_text_rows_alpha_centered, hex_rgb, hex_rgba, SharedRenderer,
+    clear_active_rect, dp_to_px, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer,
     SurfaceBacking, TextRow,
 };
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
-use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars};
-use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
+use crate::render::layout_kit::{
+    draw_bordered_rounded_rect, draw_resolved_icon_dp, format_elapsed_compact, phase_visual,
+    IconRef,
+};
 use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::Win32Window;
 
 pub(super) fn format_elapsed(row: &AgentRowView, tick_delta_secs: u64) -> String {
     if let Some(base) = row.elapsed_base_secs {
-        let total = base.saturating_add(tick_delta_secs);
-        if total >= 3600 {
-            format!("{}h{:02}m", total / 3600, (total % 3600) / 60)
-        } else if total >= 60 {
-            format!("{}m{:02}s", total / 60, total % 60)
-        } else {
-            format!("{total}s")
-        }
+        format_elapsed_compact(base.saturating_add(tick_delta_secs))
     } else {
         row.elapsed_label.clone()
     }
@@ -104,13 +99,15 @@ pub(super) fn draw_delta_badge(
     if delta_tokens == 0 {
         return 0.0;
     }
-    let dtxt = format!("+{}", format_tokens_compact(delta_tokens));
+    let mut dtxt = String::with_capacity(12);
+    dtxt.push('+');
+    dtxt.push_str(&format_tokens_compact(delta_tokens));
     let dw = delta_badge_width_dp(delta_tokens);
     let dx = right_x_dp - dw;
     let ph = 18.0_f32;
     let py = center_y_dp - ph * 0.5;
     let bg_a = (delta_alpha.clamp(0.55, 1.0) * 255.0).round() as u8;
-    fill_rounded_rect(
+    crate::render::canvas::fill_rounded_rect(
         view,
         pad_f + dx * s,
         pad_f + py * s,
@@ -246,10 +243,7 @@ pub(super) fn render_island_frame(
         let sa = snap_alpha.clamp(0.0, 1.0);
         let border_rgb = mix_rgb(rgb_tuple(ISLAND_DARK.border), hex_rgb(pal.accent), sa);
         let bg_col = rgb_color(ISLAND_DARK.shell, 255);
-        fill_rounded_rect(
-            &mut view, pad_f, pad_f, cw as f32, ch as f32, radius, bg_col,
-        );
-        stroke_rounded_rect(
+        draw_bordered_rounded_rect(
             &mut view,
             pad_f,
             pad_f,
@@ -257,6 +251,7 @@ pub(super) fn render_island_frame(
             ch as f32,
             radius,
             1.0,
+            bg_col,
             Color::from_rgba8(border_rgb.0, border_rgb.1, border_rgb.2, 255),
         );
         if sa > 0.01 {
@@ -391,16 +386,7 @@ pub(super) fn render_island_frame(
                             TextRole::Body,
                         )
                     };
-                    fill_rounded_rect(
-                        &mut view,
-                        pad_f + px * s,
-                        pad_f + py * s,
-                        pw * s,
-                        ph * s,
-                        (ph * 0.5) * s,
-                        pill_bg,
-                    );
-                    stroke_rounded_rect(
+                    draw_bordered_rounded_rect(
                         &mut view,
                         pad_f + px * s,
                         pad_f + py * s,
@@ -408,6 +394,7 @@ pub(super) fn render_island_frame(
                         ph * s,
                         (ph * 0.5) * s,
                         1.0,
+                        pill_bg,
                         pill_border_color(a.phase, pal, is_approval),
                     );
                     push_centered_text(
@@ -469,7 +456,7 @@ pub(super) fn render_island_frame(
             item.1 += pad_dp;
             item.2 += pad_dp;
         }
-        flush_text_rows_alpha_centered(
+        flush_text_rows_alpha(
             dib,
             pm,
             w,

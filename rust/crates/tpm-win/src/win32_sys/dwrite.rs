@@ -192,30 +192,38 @@ impl DWriteEngine {
     }
 
     /// DPI-aware ClearType batch draw (`font_px` / positions are logical DIPs scaled by `pixels_per_dip`).
+    #[cfg(any(test, feature = "bench-harness"))]
     pub fn draw_text_cleartype_batch_dpi(
         &self,
         dib: &mut DibSurface,
         items: &[TextDrawItem<'_>],
         pixels_per_dip: f32,
     ) -> Result<(), String> {
-        self.draw_text_cleartype_batch_mapped_dpi(dib, items, |i| *i, pixels_per_dip, f32::INFINITY)
+        self.draw_text_cleartype_batch_indexed_dpi(
+            dib,
+            items.len(),
+            &|i| items[i],
+            pixels_per_dip,
+            f32::INFINITY,
+        )
     }
 
-    /// Zero-allocation ClearType batch draw with an optional viewport bottom clip (in DIPs).
-    pub(crate) fn draw_text_cleartype_batch_mapped_dpi<T>(
+    /// Zero-allocation, single-monomorphization ClearType batch draw with viewport bottom clip (DIPs).
+    #[inline(never)]
+    pub(crate) fn draw_text_cleartype_batch_indexed_dpi<'a>(
         &self,
         dib: &mut DibSurface,
-        items: &[T],
-        map: impl Fn(&T) -> TextDrawItem<'_>,
+        len: usize,
+        map: &dyn Fn(usize) -> TextDrawItem<'a>,
         pixels_per_dip: f32,
         clip_bot_dp: f32,
     ) -> Result<(), String> {
-        if items.is_empty() {
+        if len == 0 {
             return Ok(());
         }
         #[cfg(all(test, feature = "ui-snapshot"))]
-        for raw in items {
-            record_test_text(map(raw).text);
+        for i in 0..len {
+            record_test_text(map(i).text);
         }
         let ppd = pixels_per_dip.max(0.5);
         let gdi = gdi32().ok_or_else(|| "gdi32 unavailable".to_string())?;
@@ -226,8 +234,8 @@ impl DWriteEngine {
             dh
         };
         let (mut _min_x, mut min_y, mut _max_x, mut max_y) = (dw, dh, 0i32, 0i32);
-        for raw in items {
-            let item = map(raw);
+        for i in 0..len {
+            let item = map(i);
             if item.text.is_empty() {
                 continue;
             }
@@ -246,8 +254,8 @@ impl DWriteEngine {
             let cur_h = (max_y - band_y).min(BAND_H);
             let band_end = band_y + cur_h;
             let (mut bmin_x, mut bmax_x) = (dw, 0i32);
-            for raw in items {
-                let item = map(raw);
+            for i in 0..len {
+                let item = map(i);
                 if !item.text.is_empty()
                     && (item.y * ppd) < band_end as f32
                     && ((item.y + item.max_h) * ppd) > band_y as f32
@@ -265,8 +273,8 @@ impl DWriteEngine {
                 }
                 let ox = bmin_x as f32 / ppd;
                 let oy = band_y as f32 / ppd;
-                for raw in items {
-                    let item = map(raw);
+                for i in 0..len {
+                    let item = map(i);
                     if !item.text.is_empty()
                         && (item.y * ppd) < band_end as f32
                         && ((item.y + item.max_h) * ppd) > band_y as f32
@@ -393,48 +401,14 @@ impl DWriteEngine {
             font_dip,
             1.0,
             rgba,
-        )
-    }
-
-    /// DPI-aware Grayscale premultiplied-alpha text rendering via `CreateAlphaTexture`.
-    #[inline]
-    #[allow(clippy::too_many_arguments, dead_code)]
-    pub fn draw_text_grayscale_dpi(
-        &self,
-        pixels_rgba: &mut [u8],
-        width: u32,
-        height: u32,
-        text: &str,
-        x: f32,
-        y: f32,
-        max_w: f32,
-        max_h: f32,
-        role: TextRole,
-        font_dip: f32,
-        pixels_per_dip: f32,
-        rgba: (u8, u8, u8, u8),
-    ) -> Result<(), String> {
-        self.draw_text_grayscale_aligned_dpi(
-            pixels_rgba,
-            width,
-            height,
-            text,
-            x,
-            y,
-            max_w,
-            max_h,
-            role,
-            font_dip,
-            pixels_per_dip,
-            rgba,
             false,
         )
     }
 
-    /// DPI-aware Grayscale premultiplied-alpha text rendering with native horizontal centering.
+    /// DPI-aware Grayscale premultiplied-alpha text rendering via `CreateAlphaTexture`.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_text_grayscale_aligned_dpi(
+    pub fn draw_text_grayscale_dpi(
         &self,
         pixels_rgba: &mut [u8],
         width: u32,

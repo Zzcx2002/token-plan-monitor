@@ -258,6 +258,7 @@ pub fn compute_env_patch(
     }
 }
 
+#[inline(never)]
 pub fn merge_settings(document: &Map<String, Value>, patch: &EnvPatch) -> Map<String, Value> {
     let mut merged = document.clone();
     let mut env = merged
@@ -287,6 +288,7 @@ pub fn merge_settings(document: &Map<String, Value>, patch: &EnvPatch) -> Map<St
 }
 
 /// Remove `//` and `/* */` comments and trailing commas from JSONC, preserving string literals.
+#[inline(never)]
 pub fn strip_jsonc(text: &str) -> CoreResult<String> {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
@@ -461,6 +463,7 @@ fn encode_pretty_json(doc: &Map<String, Value>) -> CoreResult<Vec<u8>> {
 }
 
 /// Read -> validate -> patch -> backup -> atomic write for `settings.json`.
+#[inline(never)]
 pub fn apply_claude_request(
     data_dir: &Path,
     request: &ClaudeApplyRequest,

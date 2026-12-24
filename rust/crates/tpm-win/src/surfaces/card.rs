@@ -3,6 +3,7 @@
 //! Desktop Floating Card (`WS_EX_LAYERED`-free opaque `HWND` + `DWMWCP_ROUND` + `BitBlt`).
 //! Single shared chrome geometry source for `hit_test`, `set_hover`, and `render_inner`.
 
+use std::cell::Cell;
 use tpm_core::presentation::layout::{
     card_min_size_dp, card_min_track_px, CardLayoutMode, CardLayoutSpec,
 };
@@ -12,14 +13,13 @@ pub const CARD_SPINNER_TIMER_ID: usize = 0x511;
 
 pub(crate) use super::card_chips::card_min_size_for;
 use super::card_chips::{
-    card_has_agents, card_layout_mode_for, flush_text_rows_centered, is_single_card_mode,
-    resolve_mode_transition_height,
+    card_has_agents, card_layout_mode_for, is_single_card_mode, resolve_mode_transition_height,
 };
 use super::card_chrome::{card_chrome_layout, draw_card_header_chrome_centered};
 use super::card_render::draw_card_body_centered;
 use super::{
-    clamp_to_work_area, dp_to_px, dpi_scale_from, fill_active_rect, hex_rgb, SharedRenderer,
-    SurfaceBacking, TextRow,
+    clamp_to_work_area, dp_to_px, dpi_scale_from, fill_active_rect, flush_text_rows, hex_rgb,
+    SharedRenderer, SurfaceBacking, TextRow,
 };
 use crate::state::{CardPlanMode, CardTabMode, ViewState};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
@@ -38,6 +38,8 @@ pub enum CardHitAction {
     MeteredRow(usize),
     AgentFooter,
 }
+
+type MinTrackCache = (CardLayoutMode, bool, u64, i32, i32, (i32, i32, i32, i32));
 
 pub struct DesktopCardSurface {
     win: Win32Window,
@@ -58,6 +60,7 @@ pub struct DesktopCardSurface {
     spinner_frame: usize,
     spinner_timer_armed: bool,
     reduce_motion: bool,
+    min_track_cache: Cell<Option<MinTrackCache>>,
 }
 
 impl DesktopCardSurface {
@@ -129,6 +132,7 @@ impl DesktopCardSurface {
             spinner_frame: 0,
             spinner_timer_armed: false,
             reduce_motion: false,
+            min_track_cache: Cell::new(None),
         })
     }
 
@@ -160,9 +164,8 @@ impl DesktopCardSurface {
 
     pub fn move_to(&self, x: i32, y: i32) {
         let (l, t, r, b) = self.win.get_rect();
-        let w = (r - l).max(1);
-        let h = (b - t).max(1);
-        self.win.set_position(x, y, w, h);
+        self.win.set_position(x, y, (r - l).max(1), (b - t).max(1));
+        self.min_track_cache.set(None);
     }
 
     /// Apply dynamic `WM_GETMINMAXINFO` minimum track size clamped to monitor work area.
@@ -189,27 +192,28 @@ impl DesktopCardSurface {
         i32,
         (i32, i32, i32, i32),
     ) {
-        self.scale = self.win.dpi_scale().max(0.5);
         let mode = card_layout_mode_for(state);
+        let has_agents = card_has_agents(state);
+        let scale_bits = self.scale.max(0.5).to_bits();
         self.can_page = state.card_tab_mode == CardTabMode::Plans
             && state.card_plan_mode == CardPlanMode::Single
             && state.accounts.len() > 1;
-        let spec = card_min_size_dp(mode, card_has_agents(state));
-        let (min_w, min_h, work) = self.apply_min_track_for(spec);
-        (mode, spec, min_w, min_h, work)
+        let spec = card_min_size_dp(mode, has_agents);
+        if let Some((cm, ca, cb, mw, mh, w)) = self.min_track_cache.get() {
+            if cm == mode && ca == has_agents && cb == scale_bits {
+                return (mode, spec, mw, mh, w);
+            }
+        }
+        self.scale = self.win.dpi_scale().max(0.5);
+        let (mw, mh, w) = self.apply_min_track_for(spec);
+        self.min_track_cache
+            .set(Some((mode, has_agents, self.scale.to_bits(), mw, mh, w)));
+        (mode, spec, mw, mh, w)
     }
 
     pub fn sync_size_from_window(&mut self) -> (u32, u32) {
-        let (cw, ch) = self.win.get_client_size();
-        let (w_px, h_px) = if cw > 0 && ch > 0 {
-            (cw, ch)
-        } else {
-            let (l, t, r, b) = self.win.get_rect();
-            ((r - l).max(1), (b - t).max(1))
-        };
-        let scale = self.scale.max(0.5);
-        self.width_dp = w_px as f64 / scale;
-        self.height_dp = h_px as f64 / scale;
+        let (l, t, r, b) = self.win.get_rect();
+        self.sync_client_dp((r - l).max(1), (b - t).max(1));
         (self.width_dp.round() as u32, self.height_dp.round() as u32)
     }
 
@@ -348,6 +352,7 @@ impl DesktopCardSurface {
         if dpi >= 48 {
             self.scale = dpi_scale_from(dpi);
         }
+        self.min_track_cache.set(None);
         let spec = card_min_size_for(state);
         let (_, _, work) = self.apply_min_track_for(spec);
         self.clamp_to_work_area(work);
@@ -517,7 +522,7 @@ impl DesktopCardSurface {
                 s,
             );
             dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
-            flush_text_rows_centered(dib, renderer.dwrite.as_ref(), &text_items, centered_mask, s);
+            flush_text_rows(dib, renderer.dwrite.as_ref(), &text_items, centered_mask, s);
             footer
         })?;
         self.has_agent_footer = has_agent_footer;

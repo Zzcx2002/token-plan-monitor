@@ -7,10 +7,12 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::layout::{compute_card_layout_spec, CardLayoutMode};
 use tpm_core::presentation::{display_remaining, headroom_level, SemanticPalette, CARD_BAR_HEIGHT};
 
-use super::{normalize_reset_label, short_window_label};
+use super::format_plan_summary;
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
 use crate::render::canvas::draw_progress_bar;
-use crate::render::layout_kit::{draw_hairline, draw_resolved_icon_dp, IconRef, TypeTier};
+use crate::render::layout_kit::{
+    draw_hairline, draw_resolved_icon_dp, format_plus_count, IconRef, TypeTier,
+};
 use crate::state::{CardMeteredMode, ViewState};
 use crate::surfaces::card::CardHitAction;
 use crate::surfaces::card_chips::{draw_l1_module, push_centered};
@@ -53,6 +55,7 @@ pub(crate) fn stacked_plan_row_geom(
     }
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_stacked_plans_body(
     view: &mut PixmapMut<'_>,
@@ -123,33 +126,7 @@ pub(super) fn draw_stacked_plans_body(
             wq.map(|x| x.risk.as_str()).unwrap_or(""),
             thresh,
         );
-        let stale = if acc.is_stale { " (旧)" } else { "" };
-        let summary = if let Some(err) = acc.last_error.as_deref() {
-            let mut s = String::from("异常 · ");
-            for ch in err.chars().take(5) {
-                s.push(ch);
-            }
-            s
-        } else if let Some(w2) = acc.windows.get(1) {
-            let w1_lbl = wq.map(|x| short_window_label(&x.label)).unwrap_or_default();
-            format!(
-                "{w1_lbl} {rem:.0}% · {} {:.0}%{stale}",
-                short_window_label(&w2.label),
-                display_remaining(w2.used_percent)
-            )
-        } else if let Some(w1) = wq {
-            let clean_r = normalize_reset_label(&w1.reset_label);
-            if clean_r.is_empty() {
-                format!("{rem:.0}%{stale}")
-            } else {
-                format!(
-                    "{} {rem:.0}% · {clean_r}{stale}",
-                    short_window_label(&w1.label)
-                )
-            }
-        } else {
-            format!("{rem:.0}%{stale}")
-        };
+        let summary = format_plan_summary(acc, true);
         let sum_w = (estimate_text_width_dp(&summary, body_dp) * 1.04 + 8.0).clamp(48.0, 148.0);
         let (name_x, name_w, bar_opt, _) = stacked_plan_row_geom(card_w, pad_dp, sum_w);
         if let Some((bar_x, bar_w)) = bar_opt {
@@ -208,7 +185,7 @@ pub(super) fn draw_stacked_plans_body(
             text_items,
             centered_mask,
             (
-                format!("+{overflow} 个套餐账号"),
+                format_plus_count(overflow, " 个套餐账号"),
                 pad_dp + 4.0,
                 oy.min(body_top_dp + body_h_dp - 15.0),
                 card_w - 8.0,
@@ -220,6 +197,7 @@ pub(super) fn draw_stacked_plans_body(
     }
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_metered_card_body(
     view: &mut PixmapMut<'_>,
@@ -417,7 +395,7 @@ pub(super) fn draw_metered_card_body(
             text_items,
             centered_mask,
             (
-                format!("+{hidden} 个按量账号"),
+                format_plus_count(hidden, " 个按量账号"),
                 pad_dp + 4.0,
                 oy + 1.5,
                 card_w - 8.0,

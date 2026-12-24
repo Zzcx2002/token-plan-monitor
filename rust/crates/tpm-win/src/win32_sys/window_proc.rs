@@ -38,6 +38,9 @@ pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
 pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 
+const WM_MOUSEACTIVATE: u32 = 0x0021;
+const MA_NOACTIVATE: Lresult = 3;
+
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 
 pub(crate) unsafe extern "system" fn wnd_proc(
@@ -59,6 +62,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
     }
 
     match msg {
+        WM_MOUSEACTIVATE if super::window::no_activate_test_mode() => {
+            return MA_NOACTIVATE;
+        }
         WM_NCCALCSIZE => {
             // SAFETY: Valid `hwnd`, `wparam`, `lparam` from Win32 `WM_NCCALCSIZE`.
             return unsafe { handle_wm_nccalcsize(hwnd, wparam, lparam) };

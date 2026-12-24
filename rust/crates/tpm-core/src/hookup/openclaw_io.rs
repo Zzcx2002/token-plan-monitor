@@ -129,6 +129,7 @@ fn commit_openclaw_writes(
     Ok(backups)
 }
 
+#[inline(never)]
 pub fn apply_openclaw_config(
     data_dir: &Path,
     paths: &OpenClawPaths,
@@ -199,6 +200,7 @@ pub fn apply_openclaw_config(
     )
 }
 
+#[inline(never)]
 pub fn restore_openclaw_default(
     data_dir: &Path,
     paths: &OpenClawPaths,

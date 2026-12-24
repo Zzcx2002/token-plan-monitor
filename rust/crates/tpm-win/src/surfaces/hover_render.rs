@@ -102,6 +102,7 @@ pub(super) fn draw_hover_agent_row(
     ));
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_hover_plan_accounts(
     view: &mut PixmapMut<'_>,
@@ -155,25 +156,7 @@ pub(super) fn draw_hover_plan_accounts(
             wq.map(|x| x.risk.as_str()).unwrap_or(""),
             thresh,
         );
-        let right_label = if let Some(err) = acc.last_error.as_deref() {
-            format!("异常 · {}", err.chars().take(6).collect::<String>())
-        } else if acc.is_stale {
-            format!("{rem:.0}% · 旧")
-        } else if let Some(x) = wq {
-            if let Some(w2) = acc.windows.get(1) {
-                let rem2 = display_remaining(w2.used_percent);
-                format!("{rem:.0}% / {rem2:.0}%")
-            } else {
-                let clean_r = super::card_chrome::normalize_reset_label(&x.reset_label);
-                if clean_r.is_empty() {
-                    format!("{rem:.0}%")
-                } else {
-                    format!("{rem:.0}% · {clean_r}")
-                }
-            }
-        } else {
-            format!("{rem:.0}%")
-        };
+        let right_label = super::card_render::format_plan_summary(acc, false);
         let right_w = (crate::main_window::controls::estimate_text_width_dp(&right_label, 10.0)
             + 10.0)
             .clamp(48.0, 112.0);
@@ -243,7 +226,7 @@ pub(super) fn draw_hover_plan_accounts(
     }
     if state.accounts.len() > 4 {
         text_items.push((
-            format!("+{} 个套餐账号", state.accounts.len() - 4),
+            crate::render::layout_kit::format_plus_count(state.accounts.len() - 4, " 个套餐账号"),
             pad_dp,
             *cy_dp - 2.0,
             w_dp - pad_dp * 2.0,
@@ -255,6 +238,7 @@ pub(super) fn draw_hover_plan_accounts(
     }
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_hover_metered_section(
     view: &mut PixmapMut<'_>,

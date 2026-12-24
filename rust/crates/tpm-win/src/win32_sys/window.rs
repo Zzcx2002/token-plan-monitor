@@ -41,6 +41,34 @@ const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
+const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+
+/// Single source of truth for non-activating, non-focus-stealing test/bench/snapshot windows.
+pub(crate) fn no_activate_test_mode() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var_os("TPM_TEST_NO_ACTIVATE").is_some_and(|v| v == "1")
+                || std::env::args().skip(1).any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "--no-activate"
+                            | "--m2-telemetry"
+                            | "--scroll-bench"
+                            | "--render-bench"
+                            | "--ui-snapshot"
+                            | "--export-ui-snapshots"
+                            | "--no-tray"
+                    )
+                })
+        })
+    }
+}
 
 const CLASS_NAME: &str = "TokenPlanMonitorNativeWindow";
 const CLASS_NAME_MAIN: &str = "TokenPlanMonitorMainWindow";
@@ -113,6 +141,9 @@ impl Win32Window {
         }
         if spec.layered {
             ex_style |= WS_EX_LAYERED;
+        }
+        if no_activate_test_mode() {
+            ex_style |= WS_EX_NOACTIVATE;
         }
 
         let hwnd = super::window_class::create_raw_hwnd(
@@ -294,9 +325,14 @@ impl Win32Window {
 
     pub fn show_activate(&self) {
         if let Some(u) = user32() {
+            let cmd = if no_activate_test_mode() {
+                SW_SHOWNOACTIVATE
+            } else {
+                SW_SHOWNORMAL
+            };
             // SAFETY: Valid `hwnd` owned by `self`.
             unsafe {
-                (u.show_window)(self.hwnd, SW_SHOWNORMAL);
+                (u.show_window)(self.hwnd, cmd);
             }
         }
     }
@@ -312,6 +348,22 @@ impl Win32Window {
 
     pub fn maximize(&self) {
         if let Some(u) = user32() {
+            if no_activate_test_mode() {
+                let (l, t, r, b) = super::tray_sys::monitor_work_area_for_window(self.hwnd);
+                // SAFETY: Non-activating maximize fallback sizing strictly to `rcWork`.
+                unsafe {
+                    let _ = (u.set_window_pos)(
+                        self.hwnd,
+                        ptr::null_mut(),
+                        l,
+                        t,
+                        (r - l).max(1),
+                        (b - t).max(1),
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                return;
+            }
             // SAFETY: Valid `hwnd` owned by `self`.
             unsafe {
                 (u.show_window)(self.hwnd, SW_SHOWMAXIMIZED);
@@ -321,9 +373,14 @@ impl Win32Window {
 
     pub fn restore(&self) {
         if let Some(u) = user32() {
+            let cmd = if no_activate_test_mode() {
+                SW_SHOWNOACTIVATE
+            } else {
+                SW_RESTORE
+            };
             // SAFETY: Valid `hwnd` owned by `self`.
             unsafe {
-                (u.show_window)(self.hwnd, SW_RESTORE);
+                (u.show_window)(self.hwnd, cmd);
             }
         }
     }

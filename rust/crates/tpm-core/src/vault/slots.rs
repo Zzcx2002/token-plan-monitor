@@ -222,6 +222,25 @@ impl<B: SecretBackend> CredentialVault<B> {
         Ok(())
     }
 
+    #[inline(never)]
+    fn slot_key(prefix: &str, id: &str, suffix: &str) -> String {
+        let mut s = String::with_capacity(prefix.len() + id.len() + suffix.len());
+        s.push_str(prefix);
+        s.push_str(id);
+        s.push_str(suffix);
+        s
+    }
+
+    #[inline(never)]
+    fn metered_slot_key(safe_id: &str, kind: &str) -> String {
+        let mut s = String::with_capacity(9 + safe_id.len() + kind.len());
+        s.push_str("metered:");
+        s.push_str(safe_id);
+        s.push(':');
+        s.push_str(kind);
+        s
+    }
+
     /// Delete scoped (and optionally legacy) plan credential slots.
     pub fn delete_plan_credentials(
         &self,
@@ -234,13 +253,13 @@ impl<B: SecretBackend> CredentialVault<B> {
         let safe_id = validate_plan_account_id(account_id)?;
         let _ = self
             .backend
-            .delete_password(&format!("plan:{safe_id}:credentials"))?;
+            .delete_password(&Self::slot_key("plan:", &safe_id, ":credentials"))?;
         let _ = self
             .backend
-            .delete_password(&format!("plan:{safe_id}:ak"))?;
+            .delete_password(&Self::slot_key("plan:", &safe_id, ":ak"))?;
         let _ = self
             .backend
-            .delete_password(&format!("plan:{safe_id}:sk"))?;
+            .delete_password(&Self::slot_key("plan:", &safe_id, ":sk"))?;
         if include_legacy && safe_id == default_plan_account_id(provider)? {
             if let Some((legacy_ak, legacy_sk)) = slots {
                 let _ = self.backend.delete_password(legacy_ak)?;
@@ -266,7 +285,7 @@ impl<B: SecretBackend> CredentialVault<B> {
             let safe_id = validate_plan_account_id(raw_id)?;
             if let Some(val) = self
                 .backend
-                .get_password(&format!("plan_inference:{safe_id}"))?
+                .get_password(&Self::slot_key("plan_inference:", &safe_id, ""))?
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
             {
@@ -306,7 +325,9 @@ impl<B: SecretBackend> CredentialVault<B> {
             guard_mimo_plan_key(secret)?;
         }
         let slot = match account_id {
-            Some(raw_id) => format!("plan_inference:{}", validate_plan_account_id(raw_id)?),
+            Some(raw_id) => {
+                Self::slot_key("plan_inference:", &validate_plan_account_id(raw_id)?, "")
+            }
             None => legacy_slot.to_string(),
         };
         self.backend.set_password(&slot, secret)
@@ -316,7 +337,7 @@ impl<B: SecretBackend> CredentialVault<B> {
     pub fn load_metered_secret(&self, account_id: &str, kind: &str) -> CoreResult<Option<String>> {
         let safe_id = validate_metered_account_id(account_id)?;
         validate_metered_secret_kind(kind)?;
-        let slot = format!("metered:{safe_id}:{kind}");
+        let slot = Self::metered_slot_key(&safe_id, kind);
         Ok(self
             .backend
             .get_password(&slot)?
@@ -344,7 +365,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         if provider == Some("xiaomi_mimo") && kind == "api_key" {
             guard_mimo_metered_key(secret)?;
         }
-        let slot = format!("metered:{safe_id}:{kind}");
+        let slot = Self::metered_slot_key(&safe_id, kind);
         self.backend.set_password(&slot, secret)
     }
 
@@ -352,7 +373,7 @@ impl<B: SecretBackend> CredentialVault<B> {
     pub fn delete_metered_secrets(&self, account_id: &str) -> CoreResult<()> {
         let safe_id = validate_metered_account_id(account_id)?;
         for kind in ["api_key", "access_key_id", "secret_access_key"] {
-            let slot = format!("metered:{safe_id}:{kind}");
+            let slot = Self::metered_slot_key(&safe_id, kind);
             let _ = self.backend.delete_password(&slot)?;
         }
         Ok(())
@@ -379,9 +400,9 @@ impl<B: SecretBackend> CredentialVault<B> {
     }
 
     fn load_scoped_plan_credentials(&self, safe_id: &str) -> CoreResult<Option<Credentials>> {
-        if let Some(raw_json) = self
-            .backend
-            .get_password(&format!("plan:{safe_id}:credentials"))?
+        if let Some(raw_json) =
+            self.backend
+                .get_password(&Self::slot_key("plan:", safe_id, ":credentials"))?
         {
             let parsed: CredentialPairJson = serde_json::from_str(&raw_json).map_err(|err| {
                 CoreError::Vault(format!("corrupt credential JSON payload: {err}"))
@@ -391,8 +412,12 @@ impl<B: SecretBackend> CredentialVault<B> {
             }
             return Credentials::new(parsed.ak, parsed.sk).map(Some);
         }
-        let ak = self.backend.get_password(&format!("plan:{safe_id}:ak"))?;
-        let sk = self.backend.get_password(&format!("plan:{safe_id}:sk"))?;
+        let ak = self
+            .backend
+            .get_password(&Self::slot_key("plan:", safe_id, ":ak"))?;
+        let sk = self
+            .backend
+            .get_password(&Self::slot_key("plan:", safe_id, ":sk"))?;
         match (ak, sk) {
             (Some(a), Some(s)) if !a.trim().is_empty() && !s.trim().is_empty() => {
                 Credentials::new(a, s).map(Some)
@@ -412,7 +437,7 @@ impl<B: SecretBackend> CredentialVault<B> {
         };
         let encoded = serde_json::to_string(&pair)?;
         self.backend
-            .set_password(&format!("plan:{safe_id}:credentials"), &encoded)
+            .set_password(&Self::slot_key("plan:", safe_id, ":credentials"), &encoded)
     }
 
     fn save_legacy_plan_credentials(
