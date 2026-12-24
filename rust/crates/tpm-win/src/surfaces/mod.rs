@@ -27,12 +27,12 @@ pub mod tray;
 use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
-use tiny_skia::{Color, Pixmap};
+use tiny_skia::Pixmap;
 use tpm_core::presentation::parse_hex_rgb;
 
 use crate::render::brand_icons::BrandIconPool;
 use crate::win32_sys::dib::{align_up_64, DibSurface};
-use crate::win32_sys::dwrite::{DWriteEngine, TextDrawItem, TextRole};
+use crate::win32_sys::dwrite::{text_box_max_h_dp, DWriteEngine, TextDrawItem, TextRole};
 use crate::win32_sys::window::Win32Window;
 use crate::win32_sys::window_proc_paint::PaintBacking;
 
@@ -396,10 +396,7 @@ pub fn hex_rgb(hex: &str) -> (u8, u8, u8) {
     parse_hex_rgb(hex).unwrap_or((128, 128, 128))
 }
 
-pub fn hex_rgba(hex: &str, alpha: u8) -> Color {
-    let (r, g, b) = hex_rgb(hex);
-    Color::from_rgba8(r, g, b, alpha)
-}
+pub use crate::render::layout_kit::hex_rgba;
 
 pub fn dpi_scale_from(dpi: u32) -> f64 {
     (dpi as f64 / 96.0).max(0.75)
@@ -407,6 +404,14 @@ pub fn dpi_scale_from(dpi: u32) -> f64 {
 
 pub fn dp_to_px(dp: f64, scale: f64) -> i32 {
     (dp * scale).round().max(1.0) as i32
+}
+
+#[inline]
+const fn is_bold_role(role: TextRole) -> bool {
+    matches!(
+        role,
+        TextRole::BodyBold | TextRole::NumericBold | TextRole::SubheadLatin
+    )
 }
 
 /// Flush ClearType text rows into an already-blitted opaque `DibSurface`.
@@ -424,7 +429,7 @@ pub(super) fn flush_text_rows(
                 x: *x,
                 y: *y,
                 max_w: *mw,
-                max_h: 26.0,
+                max_h: text_box_max_h_dp(*fp),
                 role: *role,
                 font_px: *fp,
                 rgb: *rgb,
@@ -433,20 +438,21 @@ pub(super) fn flush_text_rows(
             .collect();
         let _ = dw.draw_text_cleartype_batch_dpi(dib, &draw_list, scale);
     } else {
-        for (text, x, y, _, _, fp, rgb) in rows {
+        for (text, x, y, _, role, fp, rgb) in rows {
             dib.draw_gdi_fallback_text(
                 text,
                 (*x * scale) as i32,
                 (*y * scale) as i32,
                 (*fp * scale).round() as i32,
                 *rgb,
-                false,
+                is_bold_role(*role),
             );
         }
     }
 }
 
 /// Flush grayscale text rows into a premultiplied-alpha `Pixmap` and sync active `(w, h)` to `dib`.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_text_rows_alpha(
     dib: &mut DibSurface,
@@ -458,10 +464,28 @@ pub(super) fn flush_text_rows_alpha(
     max_h: f32,
     scale: f32,
 ) {
+    flush_text_rows_alpha_centered(dib, pm, w, h, dw, rows, max_h, 0, scale);
+}
+
+/// Flush grayscale text rows with a `centered_mask` bitmask (bit `i` = row `i`) and dynamic `max_h`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn flush_text_rows_alpha_centered(
+    dib: &mut DibSurface,
+    pm: &mut Pixmap,
+    w: u32,
+    h: u32,
+    dw: Option<&DWriteEngine>,
+    rows: &[TextRow],
+    max_h: f32,
+    centered_mask: u64,
+    scale: f32,
+) {
     let (pw, ph) = (pm.width(), pm.height());
     if let Some(dw) = dw {
-        for (text, x, y, mw, role, font_px, rgb) in rows {
-            let _ = dw.draw_text_grayscale_dpi(
+        for (i, (text, x, y, mw, role, font_px, rgb)) in rows.iter().enumerate() {
+            let is_centered = i < 64 && ((centered_mask >> i) & 1) != 0;
+            let row_max_h = text_box_max_h_dp(*font_px).max(max_h);
+            let _ = dw.draw_text_grayscale_aligned_dpi(
                 pm.data_mut(),
                 pw,
                 ph,
@@ -469,11 +493,12 @@ pub(super) fn flush_text_rows_alpha(
                 *x,
                 *y,
                 *mw,
-                max_h,
+                row_max_h,
                 *role,
                 *font_px,
                 scale,
                 (rgb.0, rgb.1, rgb.2, 255),
+                is_centered,
             );
         }
         dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
@@ -486,7 +511,7 @@ pub(super) fn flush_text_rows_alpha(
                 (*y * scale) as i32,
                 (*font_px * scale).round() as i32,
                 (rgb.0, rgb.1, rgb.2, 255),
-                matches!(role, TextRole::BodyBold),
+                is_bold_role(*role),
             );
         }
     }

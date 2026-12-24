@@ -1,7 +1,7 @@
 //! Pure `dwrite.dll` text engine:
 //! - Shared `IDWriteFactory` + custom `IDWriteFontFallbackBuilder`
 //!   (`< 0x2100`: `Segoe UI + tnum`, `>= 0x2100`: `Microsoft YaHei UI`,
-//!   `subhead_latin`: `Segoe UI Semibold`, `mono`: `Cascadia Mono -> Consolas -> Microsoft YaHei UI`).
+//!   `subhead_latin`: `Segoe UI` SemiBold `600`, `mono`: `Cascadia Mono -> Consolas -> Microsoft YaHei UI`).
 //! - Bounded O(1) LRU `IDWriteTextLayout` cache (cap `512`) keyed by `(text, role, font_dip, max_w_q, max_h_q, dpi_q)`.
 //! - Opaque DIB path: batched tight-rect `IDWriteBitmapRenderTarget::DrawGlyphRun` (ClearType).
 //! - Layered transparent overlay path: `IDWriteGlyphRunAnalysis::CreateAlphaTexture` (Grayscale premul alpha).
@@ -397,7 +397,8 @@ impl DWriteEngine {
     }
 
     /// DPI-aware Grayscale premultiplied-alpha text rendering via `CreateAlphaTexture`.
-    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub fn draw_text_grayscale_dpi(
         &self,
         pixels_rgba: &mut [u8],
@@ -413,13 +414,49 @@ impl DWriteEngine {
         pixels_per_dip: f32,
         rgba: (u8, u8, u8, u8),
     ) -> Result<(), String> {
+        self.draw_text_grayscale_aligned_dpi(
+            pixels_rgba,
+            width,
+            height,
+            text,
+            x,
+            y,
+            max_w,
+            max_h,
+            role,
+            font_dip,
+            pixels_per_dip,
+            rgba,
+            false,
+        )
+    }
+
+    /// DPI-aware Grayscale premultiplied-alpha text rendering with native horizontal centering.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_grayscale_aligned_dpi(
+        &self,
+        pixels_rgba: &mut [u8],
+        width: u32,
+        height: u32,
+        text: &str,
+        x: f32,
+        y: f32,
+        max_w: f32,
+        max_h: f32,
+        role: TextRole,
+        font_dip: f32,
+        pixels_per_dip: f32,
+        rgba: (u8, u8, u8, u8),
+        centered: bool,
+    ) -> Result<(), String> {
         if text.is_empty() || width == 0 || height == 0 {
             return Ok(());
         }
         #[cfg(all(test, feature = "ui-snapshot"))]
         record_test_text(text);
         let ppd = pixels_per_dip.max(0.5);
-        let layout = self.create_layout(text, role, font_dip, max_w, max_h, ppd, false)?;
+        let layout = self.create_layout(text, role, font_dip, max_w, max_h, ppd, centered)?;
         let mut scratch = self.alpha_scratch.borrow_mut();
         let mut ctx = GrayscaleCtx {
             factory_ptr: self.factory.as_ptr(),
@@ -463,4 +500,10 @@ impl DWriteEngine {
             Ok(())
         }
     }
+}
+
+/// Dynamic DirectWrite text box height in DIPs preventing Hero font clipping.
+#[inline]
+pub fn text_box_max_h_dp(font_dp: f32) -> f32 {
+    (font_dp * 1.45).ceil().max(18.0)
 }

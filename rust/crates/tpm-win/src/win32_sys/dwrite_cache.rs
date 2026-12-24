@@ -264,6 +264,15 @@ impl LayoutLruCache {
     }
 }
 
+#[inline]
+const fn canonical_cache_role(role: TextRole) -> TextRole {
+    match role {
+        TextRole::Numeric => TextRole::Body,
+        TextRole::NumericBold => TextRole::BodyBold,
+        other => other,
+    }
+}
+
 impl DWriteEngine {
     pub(super) fn get_or_create_format(
         &self,
@@ -271,6 +280,7 @@ impl DWriteEngine {
         font_dip: f32,
         centered: bool,
     ) -> Result<ComPtr, String> {
+        let role = canonical_cache_role(role);
         let size = font_dip.max(6.0);
         let key = (role, size.to_bits(), centered);
         if let Some(cached) = self.format_cache.borrow().get(&key) {
@@ -279,11 +289,11 @@ impl DWriteEngine {
             }
         }
         let (family, weight, use_mono) = match role {
-            TextRole::Body => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
-            TextRole::BodyBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false),
-            TextRole::SubheadLatin => ("Segoe UI Semibold", DWRITE_FONT_WEIGHT_SEMI_BOLD, false),
-            TextRole::Numeric => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
-            TextRole::NumericBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false),
+            TextRole::Body | TextRole::Numeric => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
+            TextRole::BodyBold | TextRole::NumericBold => {
+                ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false)
+            }
+            TextRole::SubheadLatin => ("Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, false),
             TextRole::Mono => ("Cascadia Mono", DWRITE_FONT_WEIGHT_NORMAL, true),
         };
         let fam_w = to_wide_nul(family);
@@ -366,6 +376,7 @@ impl DWriteEngine {
         max_h: f32,
         ppd: f32,
     ) -> Option<f32> {
+        let role = canonical_cache_role(role);
         let clamped_w = max_w.max(1.0);
         let clamped_h = max_h.max(1.0);
         let font_bits = font_dip.max(6.0).to_bits();
@@ -425,6 +436,7 @@ impl DWriteEngine {
         pixels_per_dip: f32,
         centered: bool,
     ) -> Result<ComPtr, String> {
+        let role = canonical_cache_role(role);
         let clamped_w = max_w.max(1.0);
         let clamped_h = max_h.max(1.0);
         let font_dip_bits = font_dip.max(6.0).to_bits();

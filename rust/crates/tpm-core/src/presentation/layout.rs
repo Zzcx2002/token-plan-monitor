@@ -352,3 +352,224 @@ pub fn resolve_dropped_position(
         clamp_island_position(raw_compact_x, clamped_y, compact_w, compact_h, work_area);
     (clamped_x, clamped_y, compact_x, anchor_cx, anchor_top)
 }
+
+/// Responsive width density tier for the desktop widget card (`D-30`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardDensity {
+    Compact,
+    Standard,
+    Spacious,
+}
+
+/// Desktop card layout mode driving dynamic `MinTrack` and overflow math (`D-30`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardLayoutMode {
+    Bar { windows: usize },
+    Ring { windows: usize, has_risk: bool },
+    StackedPlans { count: usize },
+    StackedMetered { count: usize },
+    MeteredSummary,
+    Empty,
+}
+
+/// Computed minimum dimensions, width density, and visible row budget for a desktop card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardLayoutSpec {
+    pub min_w_dp: f64,
+    pub min_h_dp: f64,
+    pub density: CardDensity,
+    pub visible_rows: usize,
+    pub overflow_count: usize,
+    pub footer_h_dp: f64,
+}
+
+const fn card_density_for_width(w_dp: f64) -> CardDensity {
+    if w_dp < 348.0 {
+        CardDensity::Compact
+    } else if w_dp < 440.0 {
+        CardDensity::Standard
+    } else {
+        CardDensity::Spacious
+    }
+}
+
+fn fit_rows(count: usize, avail_dp: f64, row_dp: f64, gap_dp: f64, cap: usize) -> (usize, usize) {
+    let calc = |b: f64| {
+        if b < row_dp {
+            0
+        } else {
+            (((b + gap_dp) / (row_dp + gap_dp)).floor() as usize).min(cap)
+        }
+    };
+    if count <= calc(avail_dp) {
+        (count, 0)
+    } else {
+        let vis = calc((avail_dp - 16.0).max(0.0)).min(count.saturating_sub(1));
+        (vis, count.saturating_sub(vis))
+    }
+}
+
+/// Single source of truth for desktop card minimum dimensions (`D-30`).
+pub fn card_min_size_dp(mode: CardLayoutMode, has_agents: bool) -> CardLayoutSpec {
+    let footer_h_dp = if has_agents { 30.0 } else { 8.0 };
+    let res = if has_agents { 34.0 } else { 12.0 };
+    let (min_h_dp, visible_rows, overflow_count) = match mode {
+        CardLayoutMode::Bar { windows } => (
+            if has_agents { 148.0 } else { 124.0 },
+            windows.min(2),
+            windows.saturating_sub(2),
+        ),
+        CardLayoutMode::Empty => (if has_agents { 148.0 } else { 124.0 }, 0, 0),
+        CardLayoutMode::Ring { windows, .. } => (
+            if has_agents { 192.0 } else { 168.0 },
+            windows.min(2),
+            windows.saturating_sub(2),
+        ),
+        CardLayoutMode::StackedPlans { count } => {
+            let n = count.min(4);
+            let ov = if count > 4 { 16.0 } else { 0.0 };
+            let raw = 34.0 + (n as f64) * 32.0 + (n.saturating_sub(1) as f64) * 6.0 + ov + res;
+            (
+                raw.max(if has_agents { 138.0 } else { 124.0 }),
+                n,
+                count.saturating_sub(n),
+            )
+        }
+        CardLayoutMode::StackedMetered { count } => {
+            let m = count.min(4);
+            let raw = 62.0 + (m as f64) * 24.0 + if count > 4 { 16.0 } else { 0.0 } + res;
+            (raw.max(CARD_MIN_HEIGHT as f64), m, count.saturating_sub(m))
+        }
+        CardLayoutMode::MeteredSummary => (if has_agents { 138.0 } else { 124.0 }, 0, 0),
+    };
+    CardLayoutSpec {
+        min_w_dp: CARD_MIN_WIDTH as f64,
+        min_h_dp,
+        density: CardDensity::Compact,
+        visible_rows,
+        overflow_count,
+        footer_h_dp,
+    }
+}
+
+/// Compute responsive density and overflow-safe visible row budget for `(w_dp, h_dp)`.
+pub fn compute_card_layout_spec(
+    mode: CardLayoutMode,
+    has_agents: bool,
+    w_dp: f64,
+    h_dp: f64,
+) -> CardLayoutSpec {
+    let mut spec = card_min_size_dp(mode, has_agents);
+    spec.density = card_density_for_width(w_dp);
+    let res = if has_agents { 34.0 } else { 12.0 };
+    let (vis, ov) = match mode {
+        CardLayoutMode::Bar { windows } => (windows.min(2), windows.saturating_sub(2)),
+        CardLayoutMode::Ring { windows, .. } => {
+            let cap = if w_dp < 360.0 {
+                2
+            } else if w_dp < 460.0 {
+                3
+            } else {
+                4
+            };
+            (windows.min(cap), windows.saturating_sub(cap))
+        }
+        CardLayoutMode::StackedPlans { count } => {
+            fit_rows(count, (h_dp - 34.0 - res).max(0.0), 32.0, 6.0, 4)
+        }
+        CardLayoutMode::StackedMetered { count } => {
+            fit_rows(count, (h_dp - 62.0 - res).max(0.0), 24.0, 0.0, 6)
+        }
+        CardLayoutMode::MeteredSummary | CardLayoutMode::Empty => (0, 0),
+    };
+    spec.visible_rows = vis;
+    spec.overflow_count = ov;
+    spec
+}
+
+/// Ceil-rounded pixel minimum track size preventing subpixel underflow across DPIs.
+pub fn card_min_track_px(min_dp: f64, scale: f64) -> i32 {
+    (min_dp * scale).ceil() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::WidgetPreferences;
+
+    fn check(mode: CardLayoutMode, has_agents: bool, n: usize, exp_h: f64, fh: f64) {
+        let ms = card_min_size_dp(mode, has_agents);
+        assert_eq!(
+            (ms.min_w_dp, ms.min_h_dp, ms.footer_h_dp),
+            (320.0, exp_h, fh)
+        );
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            assert!((card_min_track_px(ms.min_w_dp, s) as f64) >= ms.min_w_dp * s - 1e-9);
+            assert!((card_min_track_px(ms.min_h_dp, s) as f64) >= ms.min_h_dp * s - 1e-9);
+        }
+        for w in [320.0, 348.0, 440.0] {
+            let t = compute_card_layout_spec(mode, has_agents, w, 124.0);
+            if matches!(mode, CardLayoutMode::MeteredSummary | CardLayoutMode::Empty) {
+                assert_eq!((t.visible_rows, t.overflow_count), (0, 0));
+            } else {
+                assert_eq!(t.visible_rows + t.overflow_count, n);
+                assert!(n <= t.visible_rows || t.overflow_count > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn card_min_sizes_dp_dpi_matrix_and_overflow_invariants() {
+        use CardLayoutMode::*;
+        let p0 = [124.0, 124.0, 124.0, 154.0, 192.0, 208.0, 208.0];
+        let p1 = [138.0, 138.0, 138.0, 176.0, 214.0, 230.0, 230.0];
+        let m0 = [124.0, 124.0, 124.0, 146.0, 170.0, 186.0, 186.0];
+        let m1 = [124.0, 124.0, 144.0, 168.0, 192.0, 208.0, 208.0];
+        for (a, fh, bh, rh, sh, pl, mt) in [
+            (false, 8.0, 124.0, 168.0, 124.0, p0, m0),
+            (true, 30.0, 148.0, 192.0, 138.0, p1, m1),
+        ] {
+            for n in 0..=6usize {
+                check(Bar { windows: n }, a, n, bh, fh);
+                check(
+                    Ring {
+                        windows: n,
+                        has_risk: n % 2 == 1,
+                    },
+                    a,
+                    n,
+                    rh,
+                    fh,
+                );
+                check(StackedPlans { count: n }, a, n, pl[n], fh);
+                check(StackedMetered { count: n }, a, n, mt[n], fh);
+                check(MeteredSummary, a, n, sh, fh);
+                check(Empty, a, n, bh, fh);
+            }
+        }
+        assert_eq!(card_density_for_width(347.9), CardDensity::Compact);
+        assert_eq!(card_density_for_width(348.0), CardDensity::Standard);
+        assert_eq!(card_density_for_width(439.9), CardDensity::Standard);
+        assert_eq!(card_density_for_width(440.0), CardDensity::Spacious);
+        let po = compute_card_layout_spec(StackedPlans { count: 3 }, false, 320.0, 124.0);
+        let mo = compute_card_layout_spec(StackedMetered { count: 3 }, false, 320.0, 124.0);
+        assert_eq!(
+            (
+                po.visible_rows,
+                po.overflow_count,
+                mo.visible_rows,
+                mo.overflow_count
+            ),
+            (1, 2, 1, 2)
+        );
+    }
+
+    #[test]
+    fn widget_preferences_height_124_round_trips() -> Result<(), serde_json::Error> {
+        let j = serde_json::json!({ "width": 320, "height": 124 });
+        let p = WidgetPreferences::from_json_tolerant(Some(&j));
+        let r = WidgetPreferences::from_json_tolerant(Some(&serde_json::to_value(&p)?));
+        assert_eq!((p.width, p.height, r.width, r.height), (320, 124, 320, 124));
+        Ok(())
+    }
+}
