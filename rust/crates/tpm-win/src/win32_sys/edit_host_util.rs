@@ -51,7 +51,70 @@ pub(super) fn allow_set_focus(
     !fg.is_null() && (fg == target || fg_pid == my_pid)
 }
 
+#[cfg(test)]
+thread_local! {
+    static MOCK_FOCUS_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MOCK_FOCUS_HWND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOCK_SET_FOCUS_CALLS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) struct MockFocusGuard;
+
+#[cfg(test)]
+impl MockFocusGuard {
+    pub(crate) fn new() -> Self {
+        MOCK_FOCUS_ENABLED.with(|f| f.set(true));
+        MOCK_FOCUS_HWND.with(|h| h.set(0));
+        MOCK_SET_FOCUS_CALLS.with(|c| c.borrow_mut().clear());
+        Self
+    }
+
+    pub(crate) fn focused_hwnd(&self) -> Hwnd {
+        MOCK_FOCUS_HWND.with(|h| h.get() as Hwnd)
+    }
+
+    pub(crate) fn take_calls(&self) -> Vec<usize> {
+        MOCK_SET_FOCUS_CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    }
+}
+
+#[cfg(test)]
+impl Drop for MockFocusGuard {
+    fn drop(&mut self) {
+        MOCK_FOCUS_ENABLED.with(|f| f.set(false));
+        MOCK_FOCUS_HWND.with(|h| h.set(0));
+        MOCK_SET_FOCUS_CALLS.with(|c| c.borrow_mut().clear());
+    }
+}
+
 impl EditUser32 {
+    /// Query current keyboard focus (uses thread-local mock when `MockFocusGuard` is active).
+    pub(super) fn query_focus(&self) -> Hwnd {
+        #[cfg(test)]
+        if MOCK_FOCUS_ENABLED.with(std::cell::Cell::get) {
+            return MOCK_FOCUS_HWND.with(|h| h.get() as Hwnd);
+        }
+        // SAFETY: `GetFocus` takes no parameters on the UI thread.
+        unsafe { (self.get_focus)() }
+    }
+
+    /// Apply keyboard focus (recorded in mock without calling Win32 `SetFocus` during tests).
+    pub(super) fn apply_focus(&self, target: Hwnd) {
+        #[cfg(test)]
+        if MOCK_FOCUS_ENABLED.with(std::cell::Cell::get) {
+            MOCK_FOCUS_HWND.with(|h| h.set(target as usize));
+            MOCK_SET_FOCUS_CALLS.with(|c| c.borrow_mut().push(target as usize));
+            return;
+        }
+        if self.can_set_focus(target) {
+            // SAFETY: Caller guarantees `target` is a valid owned HWND on the UI thread.
+            unsafe {
+                let _ = (self.set_focus)(target);
+            }
+        }
+    }
+
     /// Return whether `SetFocus(target)` is permitted under `no_activate_test_mode()`.
     pub(super) fn can_set_focus(&self, target: Hwnd) -> bool {
         let no_act = super::window::no_activate_test_mode();

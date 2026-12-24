@@ -35,10 +35,6 @@ fn get_user32_hwnd(sym: &std::ffi::CStr) -> Hwnd {
     }
 }
 
-fn get_focus_hwnd() -> Hwnd {
-    get_user32_hwnd(c"GetFocus")
-}
-
 fn get_foreground_hwnd() -> Hwnd {
     get_user32_hwnd(c"GetForegroundWindow")
 }
@@ -67,6 +63,7 @@ fn single_edit_scroll_hide_returns_focus_to_parent() -> Result<(), String> {
     win.show_no_activate();
     assert_eq!(get_foreground_hwnd(), fg_before);
     assert_ne!(get_foreground_hwnd(), win.hwnd());
+    let mock_focus = crate::win32_sys::edit_host::MockFocusGuard::new();
     let mut host = EditHost::new();
     let mut spec = EditFieldSpec {
         id: 101,
@@ -85,43 +82,38 @@ fn single_edit_scroll_hide_returns_focus_to_parent() -> Result<(), String> {
     assert!(host.focus_field(101));
     let edit_hwnd = host.child_hwnd(101).ok_or("missing child EDIT")?;
     let ui = user32_ui().ok_or("user32_ui missing")?;
-    let active_focus = get_focus_hwnd() == edit_hwnd;
-    // In `no_activate_test_mode`, `SetFocus` is suppressed when another process holds foreground.
-    if active_focus {
-        assert_eq!(get_focus_hwnd(), edit_hwnd);
-    }
+    assert_eq!(mock_focus.focused_hwnd(), edit_hwnd);
+    assert_eq!(mock_focus.take_calls(), vec![edit_hwnd as usize]);
     // SAFETY: Queries visibility of owned child EDIT HWND.
     assert_ne!(unsafe { (ui.is_window_visible)(edit_hwnd) }, 0);
 
-    // Hide ONLY this single EDIT (simulating scroll out of viewport) — focus must return to parent.
+    // Hide ONLY this single EDIT (simulating scroll out of viewport) — focus MUST return to parent.
     spec.visible = false;
     host.sync_fields(win.hwnd(), std::slice::from_ref(&spec), 1.0);
     // SAFETY: Queries visibility of owned child EDIT HWND.
     assert_eq!(unsafe { (ui.is_window_visible)(edit_hwnd) }, 0);
-    if active_focus {
-        assert_eq!(get_focus_hwnd(), win.hwnd());
-    }
+    assert_eq!(mock_focus.focused_hwnd(), win.hwnd());
+    assert_eq!(mock_focus.take_calls(), vec![win.hwnd() as usize]);
 
-    // Re-show and focus child EDIT, then call hide_all() — focus must return to parent BEFORE hide.
+    // Re-show and focus child EDIT, then call hide_all() — focus MUST return to parent BEFORE hide.
     spec.visible = true;
     host.sync_fields(win.hwnd(), &[spec], 1.0);
     assert!(host.focus_field(101));
-    if active_focus {
-        assert_eq!(get_focus_hwnd(), edit_hwnd);
-    }
+    assert_eq!(mock_focus.focused_hwnd(), edit_hwnd);
+    assert_eq!(mock_focus.take_calls(), vec![edit_hwnd as usize]);
     host.hide_all();
     // SAFETY: Queries visibility of owned child EDIT HWND.
     assert_eq!(unsafe { (ui.is_window_visible)(edit_hwnd) }, 0);
-    if active_focus {
-        assert_eq!(
-            get_focus_hwnd(),
-            win.hwnd(),
-            "hide_all must restore focus to parent"
-        );
-    }
+    assert_eq!(
+        mock_focus.focused_hwnd(),
+        win.hwnd(),
+        "hide_all must restore focus to parent"
+    );
+    assert_eq!(mock_focus.take_calls(), vec![win.hwnd() as usize]);
     host.destroy_all();
     assert!(host.child_hwnd(101).is_none());
     assert_eq!(get_foreground_hwnd(), fg_before);
+    assert_ne!(get_foreground_hwnd(), win.hwnd());
     Ok(())
 }
 
@@ -298,6 +290,10 @@ fn gate7_nc_top_zero_caption_color_ncactivate_and_zoom_inset() -> Result<(), Str
     let fg_before = get_foreground_hwnd();
     mw.window().maximize();
     let _ = pump_messages();
+    assert!(
+        mw.window().is_maximized(),
+        "non-activating maximize() must keep IsZoomed == true"
+    );
     assert_eq!(get_foreground_hwnd(), fg_before);
     assert_ne!(get_foreground_hwnd(), mw.window().hwnd());
     let work = monitor_work_area_for_window(mw.window().hwnd());
@@ -323,6 +319,10 @@ fn gate7_nc_top_zero_caption_color_ncactivate_and_zoom_inset() -> Result<(), Str
     );
     mw.window().restore();
     let _ = pump_messages();
+    assert!(
+        !mw.window().is_maximized(),
+        "non-activating restore() must clear IsZoomed"
+    );
     assert_eq!(get_foreground_hwnd(), fg_before);
     assert_ne!(get_foreground_hwnd(), mw.window().hwnd());
 
@@ -445,10 +445,12 @@ fn live_hwnd_no_activate_never_steals_foreground() -> Result<(), String> {
 
     mw.window().maximize();
     let _ = pump_messages();
+    assert!(mw.window().is_maximized());
     check_fg("maximize");
 
     mw.window().restore();
     let _ = pump_messages();
+    assert!(!mw.window().is_maximized());
     check_fg("restore");
 
     card.show(&state, &renderer)?;

@@ -122,6 +122,66 @@ fn gate_r6_1_palette_wcag_aa_hierarchy_contrasts() {
     );
 }
 
+fn strip_rust_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        if block_depth > 0 {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth += 1;
+                i += 2;
+            } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            block_depth = 1;
+            i += 2;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn find_fractional_font_after_role(src: &str) -> Option<&'static str> {
+    let stripped = strip_rust_comments(src);
+    let compact: String = stripped
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let mut rest = compact.as_str();
+    while let Some(pos) = rest.find("TextRole::") {
+        let after = &rest[pos + "TextRole::".len()..];
+        if let Some(comma) = after.find(',') {
+            let val = &after[comma + 1..];
+            for pat in ["9.5", "10.5", "11.5", "14.5"] {
+                if let Some(tail) = val.strip_prefix(pat) {
+                    if tail.starts_with([',', ')', ';']) {
+                        return Some(pat);
+                    }
+                }
+            }
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
 #[test]
 fn gate_r6_2_pure_integer_typography_and_max_h_zero_clip() {
     let tiers = [
@@ -147,6 +207,16 @@ fn gate_r6_2_pure_integer_typography_and_max_h_zero_clip() {
         );
     }
 
+    // Scanner self-test: catches multi-line tuple fractional font literal while ignoring comments.
+    assert_eq!(
+        find_fractional_font_after_role("(\n  TextRole::Body,\n  10.5,\n)"),
+        Some("10.5")
+    );
+    assert_eq!(
+        find_fractional_font_after_role("// TextRole::Body, 10.5,\n(TextRole::Body,\n 11.0,)"),
+        None
+    );
+
     // Verify zero `.5` font_dp literals remain in Card / Island / HoverPreview renderers.
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/surfaces");
     for name in [
@@ -160,13 +230,8 @@ fn gate_r6_2_pure_integer_typography_and_max_h_zero_clip() {
         "island_render_expanded.rs",
     ] {
         let src = std::fs::read_to_string(manifest.join(name)).unwrap_or_default();
-        for pat in ["9.5", "10.5", "11.5", "14.5"] {
-            for (ln, line) in src.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                if code.contains("TextRole") && code.contains(pat) {
-                    panic!("{name}:{}: fractional font literal {pat}: {line}", ln + 1);
-                }
-            }
+        if let Some(pat) = find_fractional_font_after_role(&src) {
+            panic!("{name}: fractional font literal {pat} after TextRole");
         }
     }
 }

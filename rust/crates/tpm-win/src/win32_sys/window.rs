@@ -18,6 +18,7 @@ use super::{rgb_to_colorref, to_wide_nul};
 pub use super::window_class::{post_quit_message, pump_messages};
 pub const WM_APP_WAKE: u32 = 0x8000 + 0x41;
 pub(crate) const GWLP_USERDATA: i32 = -21;
+const GWL_STYLE: i32 = -16;
 const GWL_EXSTYLE: i32 = -20;
 
 const SW_HIDE: i32 = 0;
@@ -37,6 +38,7 @@ const RDW_UPDATENOW: u32 = 0x0100;
 
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_MAXIMIZE: u32 = 0x0100_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
@@ -83,6 +85,7 @@ pub(crate) struct WindowState {
     pub(crate) dpi_scale: f64,
     pub(crate) min_w_px: i32,
     pub(crate) min_h_px: i32,
+    pub(crate) normal_rect: Cell<Option<(i32, i32, i32, i32)>>,
 }
 
 /// Configuration for creating a Win32 host window.
@@ -184,6 +187,7 @@ impl Win32Window {
             dpi_scale: dpi_scale_for_window(hwnd),
             min_w_px: 0,
             min_h_px: 0,
+            normal_rect: Cell::new(None),
         });
         let state_ptr = Box::into_raw(state);
         // SAFETY: Stores owned `WindowState` pointer in `GWLP_USERDATA` (freed in `Drop`).
@@ -238,6 +242,7 @@ impl Win32Window {
             dpi_scale: dpi_scale_for_window(hwnd),
             min_w_px: 0,
             min_h_px: 0,
+            normal_rect: Cell::new(None),
         });
         let state_ptr = Box::into_raw(state);
         // SAFETY: Stores owned `WindowState` pointer cleared in `Drop`.
@@ -349,17 +354,37 @@ impl Win32Window {
     pub fn maximize(&self) {
         if let Some(u) = user32() {
             if no_activate_test_mode() {
-                let (l, t, r, b) = super::tray_sys::monitor_work_area_for_window(self.hwnd);
-                // SAFETY: Non-activating maximize fallback sizing strictly to `rcWork`.
+                // SAFETY: Valid owned `hwnd`; set `WS_MAXIMIZE` and size with OS resize-frame bleed
+                // so `IsZoomed` is `true` and `WM_NCCALCSIZE` insets client strictly to `rcWork`
+                // without calling `SW_SHOWMAXIMIZED` (which can activate on some Windows builds).
                 unsafe {
+                    let style = (u.get_window_long_ptr_w)(self.hwnd, GWL_STYLE);
+                    if (style & WS_MAXIMIZE as isize) == 0 && !self.state_ptr.is_null() {
+                        (*self.state_ptr).normal_rect.set(Some(self.get_rect()));
+                    }
+                    let (l, t, r, b) = super::tray_sys::monitor_work_area_for_window(self.hwnd);
+                    let dpi = super::dwm::dpi_for_window(self.hwnd);
+                    let (fx, fy) = user32_ui().map_or((0, 0), |ui| {
+                        let m = |id: i32| match ui.get_system_metrics_for_dpi {
+                            Some(f) => f(id, dpi),
+                            None => (ui.get_system_metrics)(id),
+                        };
+                        let pad = m(92).max(0);
+                        (m(32).max(0) + pad, m(33).max(0) + pad)
+                    });
+                    let _ = (u.set_window_long_ptr_w)(
+                        self.hwnd,
+                        GWL_STYLE,
+                        style | WS_MAXIMIZE as isize,
+                    );
                     let _ = (u.set_window_pos)(
                         self.hwnd,
                         ptr::null_mut(),
-                        l,
-                        t,
-                        (r - l).max(1),
-                        (b - t).max(1),
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        l - fx,
+                        t - fy,
+                        (r - l + fx * 2).max(1),
+                        (b - t + fy * 2).max(1),
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     );
                 }
                 return;
@@ -373,14 +398,34 @@ impl Win32Window {
 
     pub fn restore(&self) {
         if let Some(u) = user32() {
-            let cmd = if no_activate_test_mode() {
-                SW_SHOWNOACTIVATE
-            } else {
-                SW_RESTORE
-            };
+            if no_activate_test_mode() {
+                // SAFETY: Valid owned `hwnd`; clear `WS_MAXIMIZE` and restore saved rect without activating.
+                unsafe {
+                    let style = (u.get_window_long_ptr_w)(self.hwnd, GWL_STYLE);
+                    let _ = (u.set_window_long_ptr_w)(
+                        self.hwnd,
+                        GWL_STYLE,
+                        style & !(WS_MAXIMIZE as isize),
+                    );
+                    if !self.state_ptr.is_null() {
+                        if let Some((l, t, r, b)) = (*self.state_ptr).normal_rect.take() {
+                            let _ = (u.set_window_pos)(
+                                self.hwnd,
+                                ptr::null_mut(),
+                                l,
+                                t,
+                                (r - l).max(1),
+                                (b - t).max(1),
+                                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        }
+                    }
+                }
+                return;
+            }
             // SAFETY: Valid `hwnd` owned by `self`.
             unsafe {
-                (u.show_window)(self.hwnd, cmd);
+                (u.show_window)(self.hwnd, SW_RESTORE);
             }
         }
     }

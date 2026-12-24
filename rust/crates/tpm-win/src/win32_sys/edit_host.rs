@@ -28,6 +28,8 @@ const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_HIDEWINDOW: u32 = 0x0080;
 
 pub(crate) use super::edit_host_util::edit_gdi32_set_bk_color;
+#[cfg(test)]
+pub(crate) use super::edit_host_util::MockFocusGuard;
 
 struct ManagedEdit {
     hwnd: Hwnd,
@@ -106,8 +108,7 @@ impl EditHost {
 
         self.tab_order.clear();
         // Query focus ONCE per sync pass (never inside per-field loop).
-        // SAFETY: `GetFocus` takes no parameters on the UI thread.
-        let focused_hwnd = unsafe { (eu.get_focus)() };
+        let focused_hwnd = eu.query_focus();
 
         for spec in specs {
             if spec.visible {
@@ -190,14 +191,8 @@ impl EditHost {
             let sid = self.stale_ids_buf[i];
             if let Some(removed) = self.controls.remove(&sid) {
                 if !removed.hwnd.is_null() {
-                    if !focused_hwnd.is_null()
-                        && removed.hwnd == focused_hwnd
-                        && eu.can_set_focus(parent)
-                    {
-                        // SAFETY: Return focus to parent HWND before destroying focused child EDIT.
-                        unsafe {
-                            let _ = (eu.set_focus)(parent);
-                        }
+                    if !focused_hwnd.is_null() && removed.hwnd == focused_hwnd {
+                        eu.apply_focus(parent);
                     }
                     super::edit_host_util::unregister_edit_hwnd(removed.hwnd as usize);
                     // SAFETY: Child HWND created by `self` and destroyed once here.
@@ -236,12 +231,8 @@ impl EditHost {
                 continue;
             }
             if !now_vis && ctrl.last_visible {
-                if !focused_hwnd.is_null() && ctrl.hwnd == focused_hwnd && eu.can_set_focus(parent)
-                {
-                    // SAFETY: Return focus to parent HWND before hiding focused child EDIT.
-                    unsafe {
-                        let _ = (eu.set_focus)(parent);
-                    }
+                if !focused_hwnd.is_null() && ctrl.hwnd == focused_hwnd {
+                    eu.apply_focus(parent);
                 }
                 self.stats.hide_ops_total += 1;
             }
@@ -285,18 +276,14 @@ impl EditHost {
             return;
         };
         let focused = edit_user32()
-            // SAFETY: `GetFocus` takes no parameters on the UI thread.
-            .map(|eu| unsafe { (eu.get_focus)() })
+            .map(|eu| eu.query_focus())
             .unwrap_or(ptr::null_mut());
         if !focused.is_null() && self.controls.values().any(|c| c.hwnd == focused) {
             if let (Some(ui), Some(eu)) = (super::dynload_ui::user32_ui(), edit_user32()) {
                 // SAFETY: Queries parent of focused child `EDIT` and returns focus before hiding.
                 let parent = unsafe { (ui.get_parent)(focused) };
-                if !parent.is_null() && eu.can_set_focus(parent) {
-                    // SAFETY: Valid parent HWND owned by UI thread.
-                    unsafe {
-                        let _ = (eu.set_focus)(parent);
-                    }
+                if !parent.is_null() {
+                    eu.apply_focus(parent);
                 }
             }
         }
@@ -363,12 +350,7 @@ impl EditHost {
         let Some(ctrl) = self.controls.get(&id) else {
             return false;
         };
-        if eu.can_set_focus(ctrl.hwnd) {
-            // SAFETY: Valid visible child `EDIT` HWND.
-            unsafe {
-                let _ = (eu.set_focus)(ctrl.hwnd);
-            }
-        }
+        eu.apply_focus(ctrl.hwnd);
         true
     }
 
@@ -380,8 +362,7 @@ impl EditHost {
         let Some(eu) = edit_user32() else {
             return false;
         };
-        // SAFETY: `GetFocus` takes no parameters on the UI thread.
-        let cur = unsafe { (eu.get_focus)() };
+        let cur = eu.query_focus();
         let cur_idx = self
             .tab_order
             .iter()
@@ -399,8 +380,7 @@ impl EditHost {
     /// Return the currently focused `EDIT` field ID, if any.
     pub fn focused_field_id(&self) -> Option<u16> {
         let eu = edit_user32()?;
-        // SAFETY: `GetFocus` takes no parameters on the UI thread.
-        let cur = unsafe { (eu.get_focus)() };
+        let cur = eu.query_focus();
         if cur.is_null() {
             return None;
         }

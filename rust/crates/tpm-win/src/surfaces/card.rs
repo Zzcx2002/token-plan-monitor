@@ -40,6 +40,13 @@ pub enum CardHitAction {
 }
 
 type MinTrackCache = (CardLayoutMode, bool, u64, i32, i32, (i32, i32, i32, i32));
+type MinTrackSync = (
+    CardLayoutMode,
+    CardLayoutSpec,
+    i32,
+    i32,
+    (i32, i32, i32, i32),
+);
 
 pub struct DesktopCardSurface {
     win: Win32Window,
@@ -168,33 +175,27 @@ impl DesktopCardSurface {
         self.min_track_cache.set(None);
     }
 
+    pub fn invalidate_min_track_cache(&mut self) {
+        self.min_track_cache.set(None);
+    }
+
     /// Apply dynamic `WM_GETMINMAXINFO` minimum track size clamped to monitor work area.
     pub(crate) fn apply_min_track_for(
         &self,
         spec: CardLayoutSpec,
     ) -> (i32, i32, (i32, i32, i32, i32)) {
         let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
-        let work_w = (work.2 - work.0).max(1);
-        let work_h = (work.3 - work.1).max(1);
-        let min_w = card_min_track_px(spec.min_w_dp, self.scale).min(work_w);
-        let min_h = card_min_track_px(spec.min_h_dp, self.scale).min(work_h);
+        let min_w = card_min_track_px(spec.min_w_dp, self.scale).min((work.2 - work.0).max(1));
+        let min_h = card_min_track_px(spec.min_h_dp, self.scale).min((work.3 - work.1).max(1));
         self.win.set_min_track_size(min_w, min_h);
         (min_w, min_h, work)
     }
 
-    pub(crate) fn sync_min_track_for_state(
-        &mut self,
-        state: &ViewState,
-    ) -> (
-        CardLayoutMode,
-        CardLayoutSpec,
-        i32,
-        i32,
-        (i32, i32, i32, i32),
-    ) {
+    pub(crate) fn sync_min_track_for_state(&mut self, state: &ViewState) -> MinTrackSync {
+        self.scale = self.win.dpi_scale().max(0.5);
         let mode = card_layout_mode_for(state);
         let has_agents = card_has_agents(state);
-        let scale_bits = self.scale.max(0.5).to_bits();
+        let scale_bits = self.scale.to_bits();
         self.can_page = state.card_tab_mode == CardTabMode::Plans
             && state.card_plan_mode == CardPlanMode::Single
             && state.accounts.len() > 1;
@@ -204,10 +205,9 @@ impl DesktopCardSurface {
                 return (mode, spec, mw, mh, w);
             }
         }
-        self.scale = self.win.dpi_scale().max(0.5);
         let (mw, mh, w) = self.apply_min_track_for(spec);
         self.min_track_cache
-            .set(Some((mode, has_agents, self.scale.to_bits(), mw, mh, w)));
+            .set(Some((mode, has_agents, scale_bits, mw, mh, w)));
         (mode, spec, mw, mh, w)
     }
 
@@ -217,12 +217,12 @@ impl DesktopCardSurface {
         (self.width_dp.round() as u32, self.height_dp.round() as u32)
     }
 
-    fn sync_client_dp(&mut self, fallback_w: i32, fallback_h: i32) -> (u32, u32) {
+    fn sync_client_dp(&mut self, fw: i32, fh: i32) -> (u32, u32) {
         let (cw, ch) = self.win.get_client_size();
         let (rw, rh) = if cw > 0 && ch > 0 {
             (cw, ch)
         } else {
-            (fallback_w.max(1), fallback_h.max(1))
+            (fw.max(1), fh.max(1))
         };
         let scale = self.scale.max(0.5);
         self.width_dp = rw as f64 / scale;
@@ -232,6 +232,7 @@ impl DesktopCardSurface {
 
     pub fn show(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
         self.visible = true;
+        self.invalidate_min_track_cache();
         self.sync_theme(state.effective_is_dark());
         let (mode, spec, min_w, min_h, work) = self.sync_min_track_for_state(state);
         let (work_w, work_h) = ((work.2 - work.0).max(1), (work.3 - work.1).max(1));
@@ -256,6 +257,7 @@ impl DesktopCardSurface {
     pub fn hide(&mut self) {
         self.hovered_theme = false;
         self.hovered_refresh = false;
+        self.invalidate_min_track_cache();
         self.sync_spinner_timer(false);
         self.backing.hide_surface(&self.win, &mut self.visible);
     }
@@ -352,7 +354,7 @@ impl DesktopCardSurface {
         if dpi >= 48 {
             self.scale = dpi_scale_from(dpi);
         }
-        self.min_track_cache.set(None);
+        self.invalidate_min_track_cache();
         let spec = card_min_size_for(state);
         let (_, _, work) = self.apply_min_track_for(spec);
         self.clamp_to_work_area(work);
@@ -557,23 +559,15 @@ mod tests {
         assert!(!card.has_live_pager());
         state.card_tab_mode = CardTabMode::Metered;
         card.render(&state, &renderer)?;
-        let s = card.scale;
+        let (s, sc) = (card.scale, card.scale);
+        let px = move |v: f64| (v * sc).round() as i32;
         let g = card_chrome_layout(card.width_dp, card.height_dp, s);
-        let px = |v: f64| (v * s).round() as i32;
-        assert_eq!(
-            card.hit_test(px(g.theme_left + 4.0), px(14.0)),
-            CardHitAction::ThemeToggle
-        );
-        assert_eq!(card.hit_test(px(14.0), px(14.0)), CardHitAction::Refresh);
+        let h = |x, y| card.hit_test(px(x), px(y));
+        assert_eq!(h(g.theme_left + 4.0, 14.0), CardHitAction::ThemeToggle);
+        assert_eq!(h(14.0, 14.0), CardHitAction::Refresh);
+        assert_eq!(h(card.width_dp - 2.0, 12.0), CardHitAction::None);
+        assert_eq!(h(card.width_dp - 8.0, 12.0), CardHitAction::ThemeToggle);
         assert!(card.set_hover(px(14.0), px(14.0)) && card.clear_hover());
-        assert_eq!(
-            card.hit_test(px(card.width_dp - 2.0), px(12.0)),
-            CardHitAction::None
-        );
-        assert_eq!(
-            card.hit_test(px(card.width_dp - 8.0), px(12.0)),
-            CardHitAction::ThemeToggle
-        );
         card.on_size(px(280.0), px(140.0), &state, &renderer);
         assert!((card.width_dp - 280.0).abs() < 2.0);
         card.on_size(px(620.0), px(260.0), &state, &renderer);
@@ -586,6 +580,17 @@ mod tests {
         );
         card.hide();
         assert!(!card.is_visible() && !card.backing_allocated());
+        assert!(card.min_track_cache.get().is_none());
+        let _ = card.sync_min_track_for_state(&state);
+        let old = card.min_track_cache.get().map(|c| c.2);
+        if let Some((m, a, _, mw, mh, w)) = card.min_track_cache.get() {
+            let stale = 2.0_f64.to_bits();
+            card.min_track_cache.set(Some((m, a, stale, mw, mh, w)));
+        }
+        let _ = card.sync_min_track_for_state(&state);
+        assert_eq!(card.min_track_cache.get().map(|c| c.2), old);
+        card.invalidate_min_track_cache();
+        assert!(card.min_track_cache.get().is_none());
         Ok(())
     }
 }
