@@ -5,9 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::Utc;
 use tiny_skia::PixmapMut;
-use tpm_core::agent::{agent_summary_pill, AgentActivitySnapshot, AgentSession};
 use tpm_core::presentation::brand::{brand_needs_dark_backing, canonical_brand_icon_id};
 use tpm_core::presentation::labels::{format_subagent_role_zh, sanitize_display_label};
 use tpm_core::presentation::{
@@ -91,6 +89,7 @@ pub(super) fn localized_subagent_role(kind: &str) -> String {
 }
 
 /// Sanitize display titles inside Dynamic Island to eliminate raw underscores.
+#[inline(never)]
 pub(super) fn island_clean_title(raw: &str) -> String {
     let cleaned = sanitize_display_label(raw);
     if cleaned.eq_ignore_ascii_case("waiting rate limit") {
@@ -100,46 +99,56 @@ pub(super) fn island_clean_title(raw: &str) -> String {
     }
 }
 
-/// Compute top-bar summary pill strictly from `state.agents` (`island_rows`), never mixing `ov_snap`.
+/// Compute top-bar summary pill strictly from `state.agents` (`island_rows`) with zero intermediate
+/// `Vec`/`AgentSession`/`Utc::now()` allocations, matching `D-24`/`D-27` and `agent_summary_pill`.
 #[inline(never)]
 pub(super) fn island_summary_pill(agents: &[AgentRowView]) -> (String, &'static str) {
-    let now = Utc::now();
-    let mut sessions = Vec::with_capacity(agents.len());
+    let ((mut wait_m, mut wait_s), (mut run_m, mut run_s)) = ((0usize, 0usize), (0usize, 0usize));
+    let (mut done_m, mut done_s, mut standby, mut has_sub) = (0usize, 0usize, 0usize, false);
     for row in agents {
-        let phase = match row.phase {
-            AgentPhase::WaitingApproval => "waiting_approval",
-            AgentPhase::Running => "running",
-            AgentPhase::Completed => "completed",
-            AgentPhase::Waiting => "waiting",
-            AgentPhase::Idle => "idle",
-        };
-        if let Ok(sess) = AgentSession::try_new(
-            "agent",
-            "",
-            phase,
-            "process",
-            "",
-            "",
-            None,
-            now,
-            None,
-            row.is_subagent,
-            None,
-            None,
-            "",
-            "",
-            "",
-            None,
-            None,
-        ) {
-            sessions.push(sess);
+        let sub = row.is_subagent;
+        if sub && row.phase != AgentPhase::Idle {
+            has_sub = true;
+        }
+        match (row.phase, sub) {
+            (AgentPhase::WaitingApproval, false) => wait_m += 1,
+            (AgentPhase::WaitingApproval, true) => wait_s += 1,
+            (AgentPhase::Running, false) => run_m += 1,
+            (AgentPhase::Running, true) => run_s += 1,
+            (AgentPhase::Completed, false) => done_m += 1,
+            (AgentPhase::Completed, true) => done_s += 1,
+            (AgentPhase::Waiting, _) => standby += 1,
+            (AgentPhase::Idle, _) => {}
         }
     }
-    let snap = AgentActivitySnapshot {
-        sessions,
-        observed_at: Some(now),
-    };
-    agent_summary_pill(Some(&snap))
+    if wait_m + wait_s > 0 {
+        let txt = match (wait_m, wait_s) {
+            (0, s) => format!("{s} 个子代理待审批"),
+            (m, 0) => format!("{m} 个待审批"),
+            (m, s) => format!("{m} 主 · {s} 子待审批"),
+        };
+        return (txt, "warning");
+    }
+    if run_m + run_s > 0 {
+        return match (has_sub, run_m, run_s) {
+            (false, _, _) | (_, _, 0) => (format!("{} 个活跃", run_m + run_s), "info"),
+            (_, m, s) if m > 0 => (format!("{m} 主 · {s} 子活跃"), "info"),
+            (_, _, s) => (format!("{s} 个子代理活跃"), "subagent"),
+        };
+    }
+    if done_m + done_s > 0 {
+        let lbl = if done_m == 0 {
+            "子代理已完成"
+        } else {
+            "刚刚完成"
+        };
+        return (lbl.to_string(), "ok");
+    }
+    if standby > 0 {
+        (format!("{standby} 个等待中"), "waiting")
+    } else {
+        ("空闲".to_string(), "muted")
+    }
 }
 
 /// Compute the pill width for a `+Δ` token pulse badge.
@@ -160,28 +169,31 @@ pub(super) fn has_models_strip(state: &ViewState, delta_tokens: u64) -> bool {
             .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
 }
 
-/// Draw a brand icon in Dynamic Island using circular 20% backing for `openclaw` dark mode
-/// and `layout_kit::draw_resolved_icon_dp` for all other brands / globe fallback.
+/// Draw a brand icon in Dynamic Island offset by `pad_dp` (matching capsule/row shadow pad),
+/// using circular 20% backing for `openclaw` dark mode and `draw_resolved_icon_dp` otherwise.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_island_brand_icon(
     view: &mut PixmapMut<'_>,
     icons: &BrandIconPool,
     brand_id: &str,
+    pad_dp: f32,
     x_dp: f32,
     y_dp: f32,
     size_dp: f32,
     s: f32,
     is_dark: bool,
 ) {
+    let px_dp = pad_dp + x_dp;
+    let py_dp = pad_dp + y_dp;
     if canonical_brand_icon_id(brand_id).is_some_and(brand_needs_dark_backing)
         && icons.draw_into_shaped(
             view,
             brand_id,
             is_dark,
             true,
-            x_dp * s,
-            y_dp * s,
+            px_dp * s,
+            py_dp * s,
             size_dp * s,
         )
     {
@@ -191,8 +203,8 @@ pub(super) fn draw_island_brand_icon(
         view,
         icons,
         IconRef::resolve(brand_id),
-        x_dp,
-        y_dp,
+        px_dp,
+        py_dp,
         size_dp,
         s,
         is_dark,
@@ -435,14 +447,94 @@ mod tests {
 
     #[test]
     fn summary_pill_uses_only_state_agents_and_zero_brackets() {
-        assert_eq!(island_summary_pill(&[]).0, "空闲");
+        assert_eq!(island_summary_pill(&[]), ("空闲".to_string(), "muted"));
+        let mut sub_run = sample_agent(AgentPhase::Running, "S", "执行中");
+        sub_run.is_subagent = true;
         let rows = vec![sample_agent(AgentPhase::WaitingApproval, "A", "待审批")];
         assert_eq!(
             island_summary_pill(&rows),
             ("1 个待审批".to_string(), "warning")
         );
+        assert_eq!(
+            island_summary_pill(&[
+                sample_agent(AgentPhase::WaitingApproval, "A", "待审批"),
+                sub_run.clone(),
+            ]),
+            ("1 个待审批".to_string(), "warning")
+        );
+        assert_eq!(
+            island_summary_pill(&[sample_agent(AgentPhase::Running, "A", "执行中"), sub_run]),
+            ("1 主 · 1 子活跃".to_string(), "info")
+        );
+        assert_eq!(
+            island_summary_pill(&[sample_agent(AgentPhase::Completed, "A", "已完成")]),
+            ("刚刚完成".to_string(), "ok")
+        );
+        assert_eq!(
+            island_summary_pill(&[sample_agent(AgentPhase::Waiting, "A", "等待输入")]),
+            ("1 个等待中".to_string(), "waiting")
+        );
+        assert_eq!(
+            island_summary_pill(&[sample_agent(AgentPhase::Idle, "A", "idle")]),
+            ("空闲".to_string(), "muted")
+        );
         assert_eq!(localized_subagent_role("Worker"), "执行");
         assert_eq!(localized_subagent_role("Explore"), "探索");
+    }
+
+    #[test]
+    fn island_brand_icons_stay_inside_shadow_pad_and_centered() {
+        let icons = BrandIconPool::global();
+        for dpi_scale in [1.0_f64, 2.0_f64] {
+            let s = dpi_scale as f32;
+            let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, dpi_scale);
+            let pad_dp = pad as f32 / s;
+            let cw = (240.0 * dpi_scale).round() as u32;
+            let ch = (34.0 * dpi_scale).round() as u32;
+            let tw = cw + (pad as u32) * 2;
+            let th = ch + (pad as u32) * 2;
+            for (brand_id, x_dp, size_dp, is_dark) in [
+                ("claude", 30.0_f32, 16.0_f32, true),
+                ("openclaw", 30.0_f32, 16.0_f32, true),
+                ("claude", 33.0_f32, 14.0_f32, true),
+                ("codex", 12.0_f32, 12.0_f32, false),
+            ] {
+                let Some(mut pm) = Pixmap::new(tw, th) else {
+                    return;
+                };
+                let y_dp = 17.0 - size_dp * 0.5;
+                let mut view = pm.as_mut();
+                draw_island_brand_icon(
+                    &mut view, icons, brand_id, pad_dp, x_dp, y_dp, size_dp, s, is_dark,
+                );
+                let data = pm.data();
+                let (mut min_x, mut max_x, mut min_y, mut max_y) = (tw, 0u32, th, 0u32);
+                let mut found = false;
+                for y in 0..th {
+                    for x in 0..tw {
+                        if data[((y * tw + x) * 4 + 3) as usize] > 8 {
+                            found = true;
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                        }
+                    }
+                }
+                assert!(found, "expected non-empty pixels for {brand_id}");
+                let p = pad as u32;
+                assert!(
+                    min_x >= p && max_x < p + cw && min_y >= p && max_y < p + ch,
+                    "{brand_id}@{dpi_scale}x escaped capsule: ({min_x},{min_y})..({max_x},{max_y}) vs pad={p} ({cw}x{ch})"
+                );
+                let cy = (min_y + max_y) as f32 * 0.5;
+                let expected_cy = pad as f32 + 17.0 * s;
+                assert!(
+                    (cy - expected_cy).abs() <= 2.0 * s,
+                    "{brand_id}@{dpi_scale}x off-center vertically: {cy} vs {expected_cy}"
+                );
+            }
+        }
     }
 
     #[test]

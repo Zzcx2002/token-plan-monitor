@@ -113,17 +113,17 @@ pub(super) fn draw_agent_chips_footer(
             muted_rgb,
         ));
         if ag.is_orca {
-            if let Some(oid) = tpm_core::presentation::brand::canonical_brand_icon_id("orca") {
-                let ox = cx + chip_w - 13.0;
-                let _ = icons.draw_into(
-                    view,
-                    oid,
-                    pal.name != "light",
-                    ox * s,
-                    (fy_dp + 4.5) * s,
-                    9.0 * s,
-                );
-            }
+            let ox = cx + chip_w - 13.0;
+            draw_resolved_icon_dp(
+                view,
+                icons,
+                IconRef::Brand("orca"),
+                ox,
+                fy_dp + 4.5,
+                9.0,
+                s,
+                pal.name != "light",
+            );
         }
     }
     let overflow = state.agents.len().saturating_sub(chip_count);

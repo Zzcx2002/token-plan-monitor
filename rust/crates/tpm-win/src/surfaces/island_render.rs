@@ -5,7 +5,6 @@
 use std::collections::BTreeSet;
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::brand::canonical_brand_icon_id;
 use tpm_core::presentation::{mix_rgb, resolve_palette, SemanticPalette};
 
 use super::island_geom::{
@@ -24,7 +23,7 @@ use super::{
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars};
-use crate::render::layout_kit::phase_visual;
+use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::Win32Window;
@@ -304,6 +303,7 @@ pub(super) fn render_island_frame(
                         &mut view,
                         renderer.icons,
                         &a.brand_id,
+                        pad_dp,
                         30.0,
                         mid_y - 8.0,
                         16.0,
@@ -329,16 +329,16 @@ pub(super) fn render_island_frame(
                 }
                 if lead.is_some_and(|a| a.is_orca) {
                     rx -= 10.0;
-                    if let Some(oid) = canonical_brand_icon_id("orca") {
-                        renderer.icons.draw_into(
-                            &mut view,
-                            oid,
-                            is_dark,
-                            pad_f + rx * s,
-                            pad_f + (mid_y - 5.0) * s,
-                            10.0 * s,
-                        );
-                    }
+                    draw_resolved_icon_dp(
+                        &mut view,
+                        renderer.icons,
+                        IconRef::Brand("orca"),
+                        pad_dp + rx,
+                        pad_dp + mid_y - 5.0,
+                        10.0,
+                        s,
+                        is_dark,
+                    );
                     rx -= 4.0;
                 }
                 if let Some(a) = lead {

@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 
 use tiny_skia::PixmapMut;
 use tpm_core::metered::model_display::format_model_display_name;
-use tpm_core::presentation::brand::canonical_brand_icon_id;
 use tpm_core::presentation::labels::sanitize_display_label;
 use tpm_core::presentation::{island_max_rows, SemanticPalette};
 
@@ -23,7 +22,7 @@ use super::{hex_rgb, hex_rgba, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::icons::{draw_branch_rail, draw_chevron};
-use crate::render::layout_kit::phase_visual;
+use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
@@ -54,6 +53,7 @@ pub(super) fn render_island_expanded(
 ) {
     let (text_rgb, muted_rgb, accent_rgb) =
         (hex_rgb(pal.text), hex_rgb(pal.muted), hex_rgb(pal.accent));
+    let pad_dp = pad_f / s;
     let max_rows = island_max_rows(work_h_dp);
     let outer_pad = ISLAND_PAD_DP as f32;
     let mut cy_dp = outer_pad;
@@ -184,6 +184,7 @@ pub(super) fn render_island_expanded(
             view,
             renderer.icons,
             &row.brand_id,
+            pad_dp,
             x_off_dp + 21.0,
             r_mid - 7.0,
             14.0,
@@ -267,16 +268,16 @@ pub(super) fn render_island_expanded(
         }
         if row.is_orca {
             rx -= 14.0;
-            if let Some(oid) = canonical_brand_icon_id("orca") {
-                renderer.icons.draw_into(
-                    view,
-                    oid,
-                    is_dark,
-                    pad_f + rx * s,
-                    pad_f + (r_mid - 5.5) * s,
-                    11.0 * s,
-                );
-            }
+            draw_resolved_icon_dp(
+                view,
+                renderer.icons,
+                IconRef::Brand("orca"),
+                pad_dp + rx,
+                pad_dp + r_mid - 5.5,
+                11.0,
+                s,
+                is_dark,
+            );
             rx -= 4.0;
         }
 
@@ -372,6 +373,7 @@ pub(super) fn render_island_expanded(
                     view,
                     renderer.icons,
                     &m.brand_id,
+                    pad_dp,
                     mx,
                     m_mid - 6.0,
                     12.0,

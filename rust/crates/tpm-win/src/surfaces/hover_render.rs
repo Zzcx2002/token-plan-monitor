@@ -80,17 +80,17 @@ pub(super) fn draw_hover_agent_row(
     );
     let orca_reserve = if a.is_orca { 15.0 } else { 0.0 };
     if a.is_orca {
-        if let Some(oid) = tpm_core::presentation::brand::canonical_brand_icon_id("orca") {
-            let ox = w_dp - pad_dp - 15.0;
-            renderer.icons.draw_into(
-                view,
-                oid,
-                is_dark,
-                pf + ox * s,
-                pf + (cy_dp + 5.0) * s,
-                10.0 * s,
-            );
-        }
+        let ox = w_dp - pad_dp - 15.0;
+        draw_resolved_icon_dp(
+            view,
+            renderer.icons,
+            IconRef::Brand("orca"),
+            pdp + ox,
+            pdp + cy_dp + 5.0,
+            10.0,
+            s,
+            is_dark,
+        );
     }
     let tx = pad_dp + 33.0;
     let tw = (w_dp - pad_dp - tx - 4.0 - orca_reserve).max(40.0);
