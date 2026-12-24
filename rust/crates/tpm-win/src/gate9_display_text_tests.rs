@@ -475,6 +475,9 @@ fn gate9_all_44_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String
     use crate::ui_snapshot_scenes::build_snapshot_scenes;
     use crate::win32_sys::dwrite::{begin_test_text_capture, take_test_text_capture};
 
+    let _gui_guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let renderer = SharedRenderer::new();
     assert!(
         renderer.dwrite.is_some(),
