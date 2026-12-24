@@ -29,6 +29,7 @@ use crate::win32_sys::edit_host::EditFieldSpec;
 pub const PROBE_CACHE_TTL_SECS: u64 = 60;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn render_agents_page(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

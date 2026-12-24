@@ -392,6 +392,7 @@ pub(super) fn draw_settings_subtab_bar(
         &items,
         active_subtab.min(4),
         None,
+        None,
         palette,
     );
 }
@@ -484,6 +485,7 @@ mod tests {
                 role: TextRole::Body,
                 font_dp: 12.0,
                 rgb: (255, 255, 255),
+                centered: false,
             },
             TextBufItem {
                 text: "inside".to_string(),
@@ -494,6 +496,7 @@ mod tests {
                 role: TextRole::Body,
                 font_dp: 12.0,
                 rgb: (255, 255, 255),
+                centered: false,
             },
             TextBufItem {
                 text: "below".to_string(),
@@ -504,6 +507,7 @@ mod tests {
                 role: TextRole::Body,
                 font_dp: 12.0,
                 rgb: (255, 255, 255),
+                centered: false,
             },
         ];
         let mut hits = vec![

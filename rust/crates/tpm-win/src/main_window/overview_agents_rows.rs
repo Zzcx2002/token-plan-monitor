@@ -11,7 +11,7 @@ use crate::main_window::controls::{
     estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
+use crate::render::canvas::{fill_rounded_rect, hex_color};
 use crate::render::icons::{draw_branch_rail, draw_chevron, draw_phase_icon};
 use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::state::{AgentPhase, AgentRowView};
@@ -464,25 +464,26 @@ pub(super) fn draw_pill(
     border_hex: Option<&str>,
     scale: f32,
 ) {
-    fill_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        r * scale,
-        hex_color(bg_hex, 255),
-    );
     if let Some(bhex) = border_hex {
-        stroke_rounded_rect(
+        crate::render::canvas::draw_card(
             pm,
             x * scale,
             y * scale,
             w * scale,
             h * scale,
             r * scale,
-            1.0,
+            hex_color(bg_hex, 255),
             hex_color(bhex, 255),
+        );
+    } else {
+        fill_rounded_rect(
+            pm,
+            x * scale,
+            y * scale,
+            w * scale,
+            h * scale,
+            r * scale,
+            hex_color(bg_hex, 255),
         );
     }
 }

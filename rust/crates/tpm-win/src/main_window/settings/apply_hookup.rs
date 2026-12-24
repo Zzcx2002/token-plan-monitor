@@ -187,6 +187,25 @@ pub(crate) fn mimo_reuse_disclosure(
     })
 }
 
+#[inline(never)]
+fn finish_hookup_apply(st: &mut SettingsState, badge: String, cli_label: &str) {
+    let was_reuse = st.hookup_reuse_mimo_key;
+    st.hookup_reuse_mimo_key = false;
+    st.hookup_status_badge = badge;
+    let tail = if was_reuse {
+        "（出于安全，已自动关闭监控 Key 复用）"
+    } else {
+        ""
+    };
+    st.hookup_feedback = Some((format!("已写入 {cli_label} 配置。{tail}"), false));
+}
+
+#[inline(never)]
+fn finish_hookup_restore(st: &mut SettingsState, cli_label: &str) {
+    st.hookup_status_badge = "原生默认".to_string();
+    st.hookup_feedback = Some((format!("已恢复 {cli_label} 默认。"), false));
+}
+
 /// Confirm dialogs #1, #2, #4 + real comment-preserving `tpm_core::hookup::*` writers.
 #[inline(never)]
 pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) {
@@ -216,7 +235,6 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
         })
         .unwrap_or_else(|| "小米 MiMo".to_string());
     let reuse_disclosure = mimo_reuse_disclosure(st, &mimo_label, &st_effective_url);
-    let reuse_cleared_suffix = "（出于安全，已自动关闭监控 Key 复用）";
 
     match st.hookup_cli.as_str() {
         "claude" => {
@@ -258,13 +276,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 subagent_model: st.hookup_subagent_model.trim().to_string(),
             };
             match apply_claude_request(data_dir, &req, &path, ts, None) {
-                Ok(_) => {
-                    let was_reuse = st.hookup_reuse_mimo_key;
-                    st.hookup_reuse_mimo_key = false;
-                    st.hookup_status_badge = "已切源".to_string();
-                    let tail = if was_reuse { reuse_cleared_suffix } else { "" };
-                    st.hookup_feedback = Some((format!("已写入 Claude Code 配置。{tail}"), false));
-                }
+                Ok(_) => finish_hookup_apply(st, "已切源".to_string(), "Claude Code"),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -312,13 +324,9 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             };
             match apply_codex_request(data_dir, &path, &req, ts, None) {
                 Ok(_) => {
-                    let was_reuse = st.hookup_reuse_mimo_key;
-                    st.hookup_reuse_mimo_key = false;
                     let prov_label =
                         crate::main_window::settings::friendly_provider_label(&st.hookup_provider);
-                    st.hookup_status_badge = format!("已托管 · {prov_label}");
-                    let tail = if was_reuse { reuse_cleared_suffix } else { "" };
-                    st.hookup_feedback = Some((format!("已写入 Codex 配置。{tail}"), false));
+                    finish_hookup_apply(st, format!("已托管 · {prov_label}"), "Codex");
                 }
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
@@ -367,13 +375,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 base_url_verified: true,
             };
             match apply_hermes_config(data_dir, &path, &req, ts, None) {
-                Ok(_) => {
-                    let was_reuse = st.hookup_reuse_mimo_key;
-                    st.hookup_reuse_mimo_key = false;
-                    st.hookup_status_badge = format!("已托管 · {slug}");
-                    let tail = if was_reuse { reuse_cleared_suffix } else { "" };
-                    st.hookup_feedback = Some((format!("已写入 Hermes 配置。{tail}"), false));
-                }
+                Ok(_) => finish_hookup_apply(st, format!("已托管 · {slug}"), "Hermes"),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -427,13 +429,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 base_url_verified: true,
             };
             match apply_openclaw_config(data_dir, &paths, &req, ts, None) {
-                Ok(_) => {
-                    let was_reuse = st.hookup_reuse_mimo_key;
-                    st.hookup_reuse_mimo_key = false;
-                    st.hookup_status_badge = format!("已托管 · {pid}");
-                    let tail = if was_reuse { reuse_cleared_suffix } else { "" };
-                    st.hookup_feedback = Some((format!("已写入 OpenClaw 配置。{tail}"), false));
-                }
+                Ok(_) => finish_hookup_apply(st, format!("已托管 · {pid}"), "OpenClaw"),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -457,10 +453,7 @@ pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwn
                 return;
             }
             match restore_codex_openai_default(data_dir, &path, ts, None) {
-                Ok(_) => {
-                    st.hookup_status_badge = "原生默认".to_string();
-                    st.hookup_feedback = Some(("已恢复 Codex OpenAI 默认。".to_string(), false));
-                }
+                Ok(_) => finish_hookup_restore(st, "Codex OpenAI"),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -475,10 +468,7 @@ pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwn
                 return;
             }
             match restore_hermes_default(data_dir, &path, ts, None) {
-                Ok(_) => {
-                    st.hookup_status_badge = "原生默认".to_string();
-                    st.hookup_feedback = Some(("已恢复 Hermes 默认。".to_string(), false));
-                }
+                Ok(_) => finish_hookup_restore(st, "Hermes"),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -499,10 +489,7 @@ pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwn
                 return;
             }
             match restore_openclaw_default(data_dir, &paths, ts, None) {
-                Ok(_) => {
-                    st.hookup_status_badge = "原生默认".to_string();
-                    st.hookup_feedback = Some(("已恢复 OpenClaw 默认。".to_string(), false));
-                }
+                Ok(_) => finish_hookup_restore(st, "OpenClaw"),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }

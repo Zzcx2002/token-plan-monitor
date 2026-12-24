@@ -42,49 +42,8 @@ pub(super) fn draw_popup_shadow(
 
 pub use crate::main_window::widgets::{
     draw_action_button, draw_fluent_scrollbar, draw_fluent_select, draw_fluent_select_popup,
-    draw_fluent_select_popup_with_icons, draw_fluent_select_with_icon, draw_hover_tooltip,
-    draw_segmented_bar, draw_segmented_bar_with_icons,
+    draw_hover_tooltip, draw_segmented_bar,
 };
-
-/// Re-center `draw_action_button` labels using exact DWrite `IDWriteTextLayout::GetMetrics`,
-/// eliminating `estimate_text_width_dp` CJK `-6..-10px` leftward drift (`UI-P2-1`).
-#[inline(never)]
-pub(crate) fn recenter_action_button_texts(
-    texts: &mut [TextBufItem],
-    hits: &[HitRegion],
-    dwrite: Option<&crate::win32_sys::dwrite::DWriteEngine>,
-    scale: f32,
-) {
-    let Some(dw) = dwrite else {
-        return;
-    };
-    for item in texts.iter_mut() {
-        if item.role != TextRole::Body || (item.font_dp - 11.5).abs() > 0.01 {
-            continue;
-        }
-        let Some(hit) = hits.iter().find(|h| {
-            !matches!(h.action, HitAction::None | HitAction::ScrollbarTrack)
-                && h.h >= 20.0
-                && h.h <= 34.0
-                && (item.max_w - (h.w - 6.0)).abs() < 0.05
-                && (item.y - (h.y + ((h.h - 15.0) * 0.5).max(1.0))).abs() < 0.5
-                && item.x >= h.x
-                && item.x <= h.x + h.w
-        }) else {
-            continue;
-        };
-        if let Some(measured) = dw.measure_text_width_dp(
-            &item.text,
-            item.role,
-            item.font_dp,
-            item.max_w,
-            item.max_h,
-            scale,
-        ) {
-            item.x = hit.x + ((hit.w - measured) * 0.5).max(2.0);
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HitAction {
@@ -233,6 +192,7 @@ pub struct TextBufItem {
     pub role: TextRole,
     pub font_dp: f32,
     pub rgb: (u8, u8, u8),
+    pub centered: bool,
 }
 
 impl TextBufItem {
@@ -246,8 +206,40 @@ impl TextBufItem {
             role: self.role,
             font_px: self.font_dp,
             rgb: self.rgb,
+            centered: self.centered,
         }
     }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn push_text_owned(
+    texts: &mut Vec<TextBufItem>,
+    text: String,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    max_h: f32,
+    role: TextRole,
+    font_dp: f32,
+    hex: &str,
+    centered: bool,
+) {
+    if max_w <= 1.0 || max_h <= 1.0 {
+        return;
+    }
+    let rgb = parse_hex_rgb(hex).unwrap_or((200, 200, 200));
+    texts.push(TextBufItem {
+        text,
+        x,
+        y,
+        max_w,
+        max_h,
+        role,
+        font_dp,
+        rgb,
+        centered,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -262,20 +254,44 @@ pub fn push_text(
     font_dp: f32,
     hex: &str,
 ) {
-    if max_w <= 1.0 || max_h <= 1.0 {
-        return;
-    }
-    let rgb = parse_hex_rgb(hex).unwrap_or((200, 200, 200));
-    texts.push(TextBufItem {
-        text: text.into(),
+    push_text_owned(
+        texts,
+        text.into(),
         x,
         y,
         max_w,
         max_h,
         role,
         font_dp,
-        rgb,
-    });
+        hex,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn push_text_centered(
+    texts: &mut Vec<TextBufItem>,
+    text: impl Into<String>,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    max_h: f32,
+    role: TextRole,
+    font_dp: f32,
+    hex: &str,
+) {
+    push_text_owned(
+        texts,
+        text.into(),
+        x,
+        y,
+        max_w,
+        max_h,
+        role,
+        font_dp,
+        hex,
+        true,
+    );
 }
 
 /// Deterministic DIP width estimate separating Latin (`< 0x2100`) and CJK (`>= 0x2100`) glyphs.

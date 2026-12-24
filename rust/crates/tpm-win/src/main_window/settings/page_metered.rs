@@ -28,6 +28,7 @@ pub const LOG_SOURCES: [(&str, &str); 7] = [
 ];
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn render_metered_page(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

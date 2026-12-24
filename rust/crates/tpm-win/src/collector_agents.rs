@@ -93,6 +93,7 @@ pub(crate) fn collect_agent_bundle_cached(
     build_agent_bundle(&merged_snap, alive_opt, prefs.island_show_idle, now)
 }
 
+#[inline(never)]
 pub(crate) fn sync_and_collect_agents(
     data_dir: &Path,
     prefs: &AgentPreferences,

@@ -20,6 +20,7 @@ use crate::state::{
 
 /// Build an honest initial `ViewState` from persisted `tpm-core` config files in `data_dir`.
 /// Returns an empty/unconfigured state when `data_dir` is fresh or lacks configured accounts.
+#[inline(never)]
 pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewState> {
     let config = read_json_value(&data_dir.join("config.json"))
         .ok()

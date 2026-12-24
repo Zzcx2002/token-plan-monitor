@@ -43,6 +43,7 @@ pub fn region_options_for_provider(provider: &str) -> &'static [(&'static str, &
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn render_account_page(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -243,7 +244,7 @@ pub fn render_account_page(
         .unwrap_or(0);
     let prov_icon_ids: Vec<&str> = PLAN_PROVIDERS.iter().map(|(id, _)| *id).collect();
     let prov_icon_ctx = icons.map(|pool| (pool, is_dark, prov_icon_ids.as_slice()));
-    crate::main_window::controls::draw_segmented_bar_with_icons(
+    crate::main_window::controls::draw_segmented_bar(
         pm,
         texts,
         hits,
@@ -293,6 +294,7 @@ pub fn render_account_page(
         scale,
         &reg_items,
         reg_idx,
+        None,
         None,
         palette,
     );

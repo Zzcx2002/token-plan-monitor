@@ -74,6 +74,7 @@ pub struct IslandSurface {
 }
 
 impl IslandSurface {
+    #[inline(never)]
     pub fn new(x: i32, y: i32, is_dark: bool, reduce_motion: bool) -> Result<Self, String> {
         let pal = resolve_palette(is_dark);
         let win = Win32Window::create(&WindowSpec {

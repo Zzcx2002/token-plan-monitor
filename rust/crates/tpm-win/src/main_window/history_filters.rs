@@ -86,6 +86,7 @@ pub(super) fn draw_history_mode_and_range_bars(
         ],
         if ht.mode == HistoryMode::Plans { 0 } else { 1 },
         None,
+        None,
         palette,
     );
     let range_items: Vec<(&str, HitAction)> = HistoryRange::ALL
@@ -113,6 +114,7 @@ pub(super) fn draw_history_mode_and_range_bars(
         scale,
         &range_items,
         r_idx,
+        None,
         None,
         palette,
     );
@@ -164,28 +166,43 @@ fn history_data_fingerprint(h: &HistoryViewData) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     h.cycles.len().hash(&mut hasher);
-    if let Some(c) = h.cycles.first() {
+    for c in [
+        h.cycles.first(),
+        (h.cycles.len() > 2)
+            .then(|| h.cycles.get(h.cycles.len() / 2))
+            .flatten(),
+        h.cycles.last(),
+    ]
+    .into_iter()
+    .flatten()
+    {
         c.account_id.hash(&mut hasher);
         c.samples.len().hash(&mut hasher);
-        if let Some(s) = c.samples.first() {
-            s.timestamp_label.hash(&mut hasher);
-            s.remaining_pct.to_bits().hash(&mut hasher);
-            s.used_pct.to_bits().hash(&mut hasher);
-        }
-    }
-    if let Some(c) = h.cycles.last() {
-        c.account_id.hash(&mut hasher);
-        c.samples.len().hash(&mut hasher);
-        if let Some(s) = c.samples.last() {
+        for s in [
+            c.samples.first(),
+            (c.samples.len() > 2)
+                .then(|| c.samples.get(c.samples.len() / 2))
+                .flatten(),
+            c.samples.last(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             s.timestamp_label.hash(&mut hasher);
             s.remaining_pct.to_bits().hash(&mut hasher);
             s.used_pct.to_bits().hash(&mut hasher);
         }
     }
     h.metered_points.len().hash(&mut hasher);
-    for p in [h.metered_points.first(), h.metered_points.last()]
-        .into_iter()
-        .flatten()
+    for p in [
+        h.metered_points.first(),
+        (h.metered_points.len() > 2)
+            .then(|| h.metered_points.get(h.metered_points.len() / 2))
+            .flatten(),
+        h.metered_points.last(),
+    ]
+    .into_iter()
+    .flatten()
     {
         p.bucket.hash(&mut hasher);
         p.cost_dec.mantissa().hash(&mut hasher);

@@ -10,11 +10,6 @@ use tpm_core::presentation::SemanticPalette;
 
 use super::brand_icons::BrandIconPool;
 use super::icons::{stroke_line, PhaseIconKind};
-#[allow(unused_imports)]
-pub use super::layout_kit_draw::{
-    draw_entity_label, draw_kv_row, draw_pill_badge, draw_section_header, draw_surface_card,
-    TextPush,
-};
 use crate::state::AgentPhase;
 
 /// Shared spacing grid and control-height tokens for Design System 2.0.
@@ -36,30 +31,6 @@ impl Space {
     pub const ICON_COMPACT_DP: f32 = 12.0;
     pub const ICON_STD_DP: f32 = 14.0;
     pub const ICON_PROMINENT_DP: f32 = 16.0;
-}
-
-/// Horizontal column allocation helper for balanced single-row layouts.
-#[derive(Debug, Clone, Copy)]
-pub struct RowCols {
-    pub x: f32,
-    pub w: f32,
-    pub gap: f32,
-}
-
-impl RowCols {
-    pub const fn new(x: f32, w: f32, gap: f32) -> Self {
-        Self { x, w, gap }
-    }
-
-    /// Return `(col_x, col_w)` for `index` of `count` equal-width columns.
-    pub fn equal(&self, index: usize, count: usize) -> (f32, f32) {
-        if count == 0 {
-            return (self.x, 0.0);
-        }
-        let n = count as f32;
-        let col_w = ((self.w - self.gap * (n - 1.0)) / n).max(0.0);
-        (self.x + index as f32 * (col_w + self.gap), col_w)
-    }
 }
 
 /// Vertical flow cursor with bidirectional `(body_y, viewport_bottom)` culling.

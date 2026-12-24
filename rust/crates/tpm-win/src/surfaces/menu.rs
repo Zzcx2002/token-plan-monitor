@@ -114,6 +114,7 @@ pub struct FluentMenuSurface {
 }
 
 impl FluentMenuSurface {
+    #[inline(never)]
     pub fn new(is_dark: bool) -> Result<Self, String> {
         let pal = resolve_palette(is_dark);
         let win = Win32Window::create(&WindowSpec {

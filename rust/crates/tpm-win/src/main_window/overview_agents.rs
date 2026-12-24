@@ -18,6 +18,7 @@ use crate::state_m3::{M3ViewData, POPUP_MAX_DEFAULT_GROUPS, POPUP_MAX_DEFAULT_SU
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_agent_panel(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

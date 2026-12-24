@@ -31,6 +31,7 @@ pub use crate::main_window::settings::hookup_probe::{
 };
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn render_hookup_page(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -65,7 +66,7 @@ pub fn render_hookup_page(
         .unwrap_or(0);
     let badge_w = badge_pill_width(&st.hookup_status_badge);
     let cli_icon_ctx = icons.map(|pool| (pool, is_dark, cli_brands.as_slice()));
-    crate::main_window::controls::draw_segmented_bar_with_icons(
+    crate::main_window::controls::draw_segmented_bar(
         pm,
         texts,
         hits,
@@ -151,7 +152,7 @@ pub fn render_hookup_page(
         })
         .collect();
     let prov_icon_ctx = icons.map(|pool| (pool, is_dark, prov_icon_ids.as_slice()));
-    crate::main_window::controls::draw_segmented_bar_with_icons(
+    crate::main_window::controls::draw_segmented_bar(
         pm,
         texts,
         hits,
@@ -209,6 +210,7 @@ pub fn render_hookup_page(
         scale,
         &src_items,
         src_idx,
+        None,
         None,
         palette,
     );

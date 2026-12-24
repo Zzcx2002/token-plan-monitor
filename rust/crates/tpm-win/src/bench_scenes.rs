@@ -197,6 +197,7 @@ fn draw_main_text(slot: &mut SurfaceSlot, w: f32, h: f32, dwrite: Option<&DWrite
                 role,
                 font_px,
                 rgb,
+                centered: false,
             });
         };
         push(
@@ -325,6 +326,7 @@ fn render_card_frame(
                 role: TextRole::BodyBold,
                 font_px: 12.0,
                 rgb: text_rgb,
+                centered: false,
             }],
         );
     } else {

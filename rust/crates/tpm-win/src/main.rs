@@ -53,6 +53,8 @@ mod collector_streaming_tests;
 #[cfg(all(test, windows))]
 mod collector_tests;
 #[cfg(all(test, windows))]
+mod gate9_display_text_tests;
+#[cfg(all(test, windows))]
 mod live_hwnd_invariants_tests;
 #[cfg(all(test, windows))]
 mod live_hwnd_tray_tests;

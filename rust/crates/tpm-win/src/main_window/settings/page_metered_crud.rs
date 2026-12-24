@@ -24,6 +24,7 @@ use crate::win32_sys::dynload::Hwnd;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub fn render_metered_editor_card(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,

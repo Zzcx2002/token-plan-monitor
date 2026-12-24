@@ -54,6 +54,7 @@ pub struct DesktopCardSurface {
 }
 
 impl DesktopCardSurface {
+    #[inline(never)]
     pub fn new(
         x: i32,
         y: i32,

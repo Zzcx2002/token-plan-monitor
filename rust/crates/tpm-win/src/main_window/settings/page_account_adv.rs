@@ -19,6 +19,7 @@ use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(super) fn render_account_advanced_section(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -162,6 +163,7 @@ pub(super) fn render_account_advanced_section(
             scale,
             &sc_items,
             sc_idx,
+            None,
             None,
             palette,
         );

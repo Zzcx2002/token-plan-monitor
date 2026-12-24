@@ -26,6 +26,7 @@ pub fn load_retention_days(data_dir: &Path) -> u32 {
 
 /// Remove JSONL history lines older than `retention_days` from `data_dir/history/`.
 /// Preserves malformed lines and never panics on missing directories.
+#[inline(never)]
 pub fn prune_history_by_retention(
     data_dir: &Path,
     retention_days: u32,

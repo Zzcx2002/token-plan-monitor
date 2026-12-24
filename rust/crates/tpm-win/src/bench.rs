@@ -262,7 +262,7 @@ pub fn run_scroll_bench() -> Result<(), String> {
     let renderer = SharedRenderer::new();
     let state = fixture_m3_view_state(true);
     let mut mw = MainWindowSurface::new(40, 40, None, true)?;
-    mw.open_tab(MainTab::Overview, None, &state, &renderer)?;
+    mw.open_tab_no_activate(MainTab::Overview, &state, &renderer)?;
     let _ = pump_messages();
 
     let tabs = [
@@ -287,8 +287,18 @@ pub fn run_scroll_bench() -> Result<(), String> {
             mw.on_mouse_wheel(-120, &state, &renderer);
         }
     }
+    // Warm up the exact Settings subtab matching `measure_pass` exit (`59 % tabs.len()`) so
+    // `edit_host` holds the same child EDIT HWND set at `pre` and `post`, then settle delayed
+    // Win32 window/caret/IME teardown messages before sampling the `pre` USER handle baseline.
+    let (end_tab, end_sub) = tabs[59 % tabs.len()];
+    let _ = mw.switch_tab(end_tab, &state, &renderer);
+    if let Some(si) = end_sub {
+        let _ = mw.select_settings_subtab(si, &state, &renderer);
+    }
     let _ = mw.switch_tab(MainTab::Overview, &state, &renderer);
-    let _ = pump_messages();
+    for _ in 0..8 {
+        let _ = pump_messages();
+    }
 
     let pre = collect_process_metrics();
     let mut measure_pass = |w_px: u32, h_px: u32| -> Result<Vec<f64>, String> {
@@ -315,7 +325,9 @@ pub fn run_scroll_bench() -> Result<(), String> {
     let mut ms_100 = measure_pass(600, 600)?;
     let mut ms_200 = measure_pass(1200, 1200)?;
     let _ = mw.switch_tab(MainTab::Overview, &state, &renderer);
-    let _ = pump_messages();
+    for _ in 0..8 {
+        let _ = pump_messages();
+    }
     let post = collect_process_metrics();
     mw.hide();
 

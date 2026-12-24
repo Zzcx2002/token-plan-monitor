@@ -76,6 +76,7 @@ pub fn render_overview_tab(
         ],
         ov.overview_mode.min(2) as usize,
         None,
+        None,
         palette,
     );
     let mut rbx = origin_x + content_w;
@@ -171,7 +172,7 @@ pub fn render_overview_tab(
             let refs: Vec<(&str, HitAction)> =
                 items.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
             let active_idx = ov.selected_plan.map(|i| i + 1).unwrap_or(0);
-            crate::main_window::controls::draw_segmented_bar_with_icons(
+            crate::main_window::controls::draw_segmented_bar(
                 pm,
                 texts,
                 hits,
@@ -218,6 +219,7 @@ pub fn render_overview_tab(
                 28.0,
                 scale,
                 &cur_label,
+                None,
                 ov.plan_dropdown_open,
                 false,
                 HitAction::TogglePlanDropdown,
@@ -502,7 +504,7 @@ pub fn render_overview_tab(
             })
             .collect();
         let brand_ids: Vec<&str> = state.accounts.iter().map(|a| a.brand_id.as_str()).collect();
-        crate::main_window::widgets::draw_fluent_select_popup_with_icons(
+        crate::main_window::widgets::draw_fluent_select_popup(
             pm,
             texts,
             hits,
@@ -542,6 +544,7 @@ pub fn render_overview_tab(
             148.0,
             scale,
             &opts,
+            None,
             palette,
         );
     }

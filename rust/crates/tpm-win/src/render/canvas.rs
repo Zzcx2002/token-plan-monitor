@@ -26,6 +26,7 @@ pub fn rgb_color(rgb: (u8, u8, u8), alpha: u8) -> Color {
 }
 
 /// Build an anti-aliased rounded rectangle path using cubic bezier corner arcs.
+#[inline(never)]
 pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
     if w <= 0.0 || h <= 0.0 {
         return None;
@@ -59,6 +60,7 @@ pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<
     pb.finish()
 }
 
+#[inline(never)]
 pub fn fill_rounded_rect(
     pixmap: &mut PixmapMut<'_>,
     x: f32,
@@ -93,6 +95,7 @@ pub fn fill_rounded_rect(
     );
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn stroke_rounded_rect(
     pixmap: &mut PixmapMut<'_>,
@@ -125,6 +128,7 @@ pub fn stroke_rounded_rect(
 }
 
 /// Draw a filled rounded card with a crisp `1px` theme border using a single path allocation.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_card(
     pixmap: &mut PixmapMut<'_>,

@@ -13,23 +13,55 @@ fn latin_tnum_ranges_split_at_0x2100_boundary() {
 #[test]
 fn layout_cache_separates_max_w_and_evicts_lru_bounded() -> Result<(), String> {
     let dw = DWriteEngine::try_new()?;
-    let a = dw.create_layout("Token 82%", TextRole::Numeric, 12.0, 100.0, 20.0, 1.0)?;
-    let b = dw.create_layout("Token 82%", TextRole::Numeric, 12.0, 200.0, 20.0, 1.0)?;
+    let a = dw.create_layout(
+        "Token 82%",
+        TextRole::Numeric,
+        12.0,
+        100.0,
+        20.0,
+        1.0,
+        false,
+    )?;
+    let b = dw.create_layout(
+        "Token 82%",
+        TextRole::Numeric,
+        12.0,
+        200.0,
+        20.0,
+        1.0,
+        false,
+    )?;
     assert_ne!(
         a.as_ptr(),
         b.as_ptr(),
         "distinct max_w must cache separately"
     );
-    let a2 = dw.create_layout("Token 82%", TextRole::Numeric, 12.0, 100.0, 20.0, 1.0)?;
+    let a2 = dw.create_layout(
+        "Token 82%",
+        TextRole::Numeric,
+        12.0,
+        100.0,
+        20.0,
+        1.0,
+        false,
+    )?;
     assert_eq!(a.as_ptr(), a2.as_ptr(), "same key must hit cached layout");
 
     for i in 0..560usize {
-        let _ = dw.create_layout(&format!("item-{i}"), TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
+        let _ = dw.create_layout(
+            &format!("item-{i}"),
+            TextRole::Body,
+            12.0,
+            120.0,
+            20.0,
+            1.0,
+            false,
+        )?;
     }
     assert_eq!(dw.layout_cache.borrow().len(), MAX_LAYOUT_CACHE_ENTRIES);
     // Newly inserted hot item must be cached and reused on immediate lookup.
-    let hot1 = dw.create_layout("item-559", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
-    let hot2 = dw.create_layout("item-559", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
+    let hot1 = dw.create_layout("item-559", TextRole::Body, 12.0, 120.0, 20.0, 1.0, false)?;
+    let hot2 = dw.create_layout("item-559", TextRole::Body, 12.0, 120.0, 20.0, 1.0, false)?;
     assert_eq!(hot1.as_ptr(), hot2.as_ptr());
     // Oldest item should have been evicted.
     let oldest_key = LayoutCacheKey {
@@ -39,6 +71,7 @@ fn layout_cache_separates_max_w_and_evicts_lru_bounded() -> Result<(), String> {
         max_w_q: quantize_layout_dim(120.0),
         max_h_q: quantize_layout_dim(20.0),
         dpi_q: quantize_dpi(1.0),
+        centered: false,
     };
     assert!(!dw.layout_cache.borrow().contains_key(&oldest_key));
     Ok(())
@@ -174,6 +207,7 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
             role: TextRole::Body,
             font_px: 12.0,
             rgb: (255, 255, 255),
+            centered: false,
         };
         dw.draw_text_cleartype_batch_dpi(&mut dib, &[item], 1.0)?;
         assert!(

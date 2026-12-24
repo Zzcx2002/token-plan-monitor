@@ -209,12 +209,6 @@ pub(crate) fn render_main_window_snapshot(
 
     let pm_w = pm.width();
     dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
-    crate::main_window::controls::recenter_action_button_texts(
-        &mut texts,
-        &hits,
-        renderer.dwrite.as_ref(),
-        scale,
-    );
     chrome::draw_main_texts(dib, &texts, renderer.dwrite.as_ref(), scale);
 
     let stride = dib.stride_bytes();

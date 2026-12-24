@@ -58,7 +58,7 @@ pub fn phase_label(phase: &str) -> &str {
         .iter()
         .find(|&&(k, _)| k == phase)
         .map(|&(_, v)| v)
-        .unwrap_or(phase)
+        .unwrap_or(if phase.contains('_') { "未知" } else { phase })
 }
 
 /// Return concise status text without redundant phase prefixes.
@@ -159,7 +159,7 @@ pub fn session_status_text(
 }
 
 pub fn subagent_display_role(session: &AgentSession) -> &str {
-    if session.subagent_type.is_empty() {
+    if session.subagent_type.is_empty() || session.subagent_type.contains('_') {
         "子代理"
     } else {
         &session.subagent_type

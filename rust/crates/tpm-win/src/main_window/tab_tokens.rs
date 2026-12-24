@@ -11,8 +11,8 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_action_button, draw_fluent_select_popup_with_icons, draw_fluent_select_with_icon,
-    draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_segmented_bar,
+    push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tokens_charts::{
     dim_palette, render_model_share_card, render_sparkline_card,
@@ -187,6 +187,7 @@ pub fn render_tokens_tab(
         &range_items,
         range_idx,
         None,
+        None,
         palette,
     );
     let mut bx = origin_x + content_w;
@@ -260,7 +261,7 @@ pub fn render_tokens_tab(
         .unwrap_or("全部来源");
     let src_dd_y = y;
     let src_icon = (ts.source_id != "all").then_some((icons, is_dark, ts.source_id.as_str()));
-    draw_fluent_select_with_icon(
+    draw_fluent_select(
         pm,
         texts,
         hits,
@@ -295,7 +296,7 @@ pub fn render_tokens_tab(
         })
         .unwrap_or_else(|| "全部模型".to_string());
     let model_icon = selected_model_brand.map(|bid| (icons, is_dark, bid));
-    draw_fluent_select_with_icon(
+    draw_fluent_select(
         pm,
         texts,
         hits,
@@ -333,6 +334,7 @@ pub fn render_tokens_tab(
         scale,
         &sort_items,
         sort_idx,
+        None,
         None,
         palette,
     );
@@ -466,7 +468,7 @@ pub fn render_tokens_tab(
             }
             ids
         };
-        draw_fluent_select_popup_with_icons(
+        draw_fluent_select_popup(
             pm,
             texts,
             hits,
