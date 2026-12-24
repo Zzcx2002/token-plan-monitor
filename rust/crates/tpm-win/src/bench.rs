@@ -248,6 +248,139 @@ pub fn run_render_bench() -> Result<(), String> {
     }
 }
 
+/// Scroll latency, wheel-coalescing, and handle-drift benchmark (`tpm-win.exe --scroll-bench`).
+/// Covers all 4 Main Tabs (`Overview`, `Tokens`, `History`, `Settings` subtabs `0..5`) at 100%
+/// and 200% equivalent pixel dimensions (`scroll_frames = 60`).
+pub fn run_scroll_bench() -> Result<(), String> {
+    use crate::app_events::coalesce_events;
+    use crate::main_window::MainWindowSurface;
+    use crate::state::fixture_m3_view_state;
+    use crate::state_m3::MainTab;
+    use crate::surfaces::SharedRenderer;
+    use crate::win32_sys::events::WindowEvent;
+
+    let renderer = SharedRenderer::new();
+    let state = fixture_m3_view_state(true);
+    let mut mw = MainWindowSurface::new(40, 40, None, true)?;
+    mw.open_tab(MainTab::Overview, None, &state, &renderer)?;
+    let _ = pump_messages();
+
+    let tabs = [
+        (MainTab::Overview, None),
+        (MainTab::Tokens, None),
+        (MainTab::History, None),
+        (MainTab::Settings, Some(0usize)),
+        (MainTab::Settings, Some(1usize)),
+        (MainTab::Settings, Some(2usize)),
+        (MainTab::Settings, Some(3usize)),
+        (MainTab::Settings, Some(4usize)),
+    ];
+
+    // Warm up all tabs, Settings child EDIT pool, and DWrite layout cache at both sizes.
+    for (ww, wh) in [(600u32, 600u32), (1200, 1200)] {
+        mw.resize_px(ww, wh, &state, &renderer)?;
+        for &(tab, sub) in &tabs {
+            let _ = mw.switch_tab(tab, &state, &renderer);
+            if let Some(si) = sub {
+                let _ = mw.select_settings_subtab(si, &state, &renderer);
+            }
+            mw.on_mouse_wheel(-120, &state, &renderer);
+        }
+    }
+    let _ = mw.switch_tab(MainTab::Overview, &state, &renderer);
+    let _ = pump_messages();
+
+    let pre = collect_process_metrics();
+    let mut measure_pass = |w_px: u32, h_px: u32| -> Result<Vec<f64>, String> {
+        mw.resize_px(w_px, h_px, &state, &renderer)?;
+        let mut samples = Vec::with_capacity(60);
+        for i in 0..60usize {
+            let (tab, sub) = tabs[i % tabs.len()];
+            let _ = mw.switch_tab(tab, &state, &renderer);
+            if let Some(si) = sub {
+                let _ = mw.select_settings_subtab(si, &state, &renderer);
+            }
+            let delta = if (i / 10).is_multiple_of(2) {
+                -120
+            } else {
+                120
+            };
+            let t0 = Instant::now();
+            mw.on_mouse_wheel(delta, &state, &renderer);
+            samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        Ok(samples)
+    };
+
+    let mut ms_100 = measure_pass(600, 600)?;
+    let mut ms_200 = measure_pass(1200, 1200)?;
+    let _ = mw.switch_tab(MainTab::Overview, &state, &renderer);
+    let _ = pump_messages();
+    let post = collect_process_metrics();
+    mw.hide();
+
+    // 20-burst WM_MOUSEWHEEL coalescing check.
+    let mut burst: Vec<(usize, WindowEvent)> = (0..20)
+        .map(|_| (mw.hwnd_key(), WindowEvent::MouseWheel { delta: -120 }))
+        .collect();
+    coalesce_events(&mut burst);
+    let wheel_burst_renders = burst
+        .iter()
+        .filter(|(_, e)| matches!(e, WindowEvent::MouseWheel { .. }))
+        .count();
+
+    let (avg_100, p95_100) = avg_and_p95(&mut ms_100);
+    let (avg_200, p95_200) = avg_and_p95(&mut ms_200);
+    let gdi_delta = post.gdi_objects as i64 - pre.gdi_objects as i64;
+    let user_delta = post.user_objects as i64 - pre.user_objects as i64;
+    let private_ws_mb = post.private_ws_bytes as f64 / (1024.0 * 1024.0);
+    let gpu_dlls = find_gpu_dlls(&post.loaded_modules);
+
+    let pass_100 = p95_100 <= 8.0;
+    let pass_200 = p95_200 <= 16.0;
+    let pass_burst = wheel_burst_renders <= 3;
+    let pass_gdi = gdi_delta == 0;
+    let pass_user = user_delta == 0;
+    let pass_gpu = gpu_dlls.is_empty();
+    let all_pass = pass_100 && pass_200 && pass_burst && pass_gdi && pass_user && pass_gpu;
+
+    println!(
+        "{}",
+        json!({
+            "bench": "scroll-bench",
+            "scroll_frames": 60,
+            "tabs_covered": 4,
+            "settings_subtabs_covered": 5,
+            "scroll_100_avg_ms": round3(avg_100),
+            "scroll_100_p95_ms": round3(p95_100),
+            "scroll_200_avg_ms": round3(avg_200),
+            "scroll_200_p95_ms": round3(p95_200),
+            "wheel_burst_in": 20,
+            "wheel_burst_renders": wheel_burst_renders,
+            "scroll_drift_gdi_delta": gdi_delta,
+            "scroll_drift_user_delta": user_delta,
+            "private_ws_mb": round3(private_ws_mb),
+            "gdi_objects": post.gdi_objects,
+            "user_objects": post.user_objects,
+            "gpu_dlls": gpu_dlls,
+            "assertions": {
+                "dpi_100_p95_le_8ms": pass_100,
+                "dpi_200_p95_le_16ms": pass_200,
+                "wheel_burst_le_3": pass_burst,
+                "scroll_drift_gdi_zero": pass_gdi,
+                "scroll_drift_user_zero": pass_user,
+                "zero_gpu_dlls": pass_gpu,
+                "all_pass": all_pass
+            }
+        })
+    );
+    if all_pass {
+        Ok(())
+    } else {
+        Err("scroll-bench assertion failed".to_string())
+    }
+}
+
 fn avg_and_p95(samples: &mut [f64]) -> (f64, f64) {
     if samples.is_empty() {
         return (0.0, 0.0);

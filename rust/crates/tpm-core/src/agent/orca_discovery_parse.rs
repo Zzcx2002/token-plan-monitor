@@ -3,7 +3,7 @@
 //! Orca `agent-session-domain.db` session row parsing and metadata types
 //! (extracted from `orca_discovery.rs` to keep both files under 520 LOC).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value as SqlValue;
@@ -32,6 +32,24 @@ pub struct OrcaSessionInfo {
     pub lease_claim_status: String,
     pub owner_pid: Option<u32>,
     pub lease_slept_at_ms: i64,
+    #[serde(default)]
+    pub is_bot: bool,
+    #[serde(default)]
+    pub is_background: bool,
+    #[serde(default)]
+    pub lease_last_renewed_at_ms: i64,
+}
+
+/// Effective real activity timestamp excluding Orca's 30s lease heartbeat renewals.
+/// Returns `0` when no real turn or non-heartbeat update timestamp is known.
+pub fn effective_activity_ms(info: &OrcaSessionInfo) -> i64 {
+    if info.last_turn_at_ms > 0 {
+        info.last_turn_at_ms
+    } else if info.updated_at_ms > 0 && info.updated_at_ms != info.lease_last_renewed_at_ms {
+        info.updated_at_ms
+    } else {
+        0
+    }
 }
 
 /// Parse one row from `agent-session-domain.db`'s `sessions` table.
@@ -41,6 +59,25 @@ pub fn parse_session_row(
     rec_json: &str,
     folder_labels: &BTreeMap<String, String>,
     worktree_labels: &BTreeMap<String, String>,
+) -> Option<OrcaSessionInfo> {
+    parse_session_row_with_bots(
+        sid,
+        adopted,
+        rec_json,
+        folder_labels,
+        worktree_labels,
+        &HashSet::new(),
+    )
+}
+
+/// Parse one row from `agent-session-domain.db` with `bot_folder_ws_ids` bot detection.
+pub fn parse_session_row_with_bots(
+    sid: &str,
+    adopted: Option<&str>,
+    rec_json: &str,
+    folder_labels: &BTreeMap<String, String>,
+    worktree_labels: &BTreeMap<String, String>,
+    bot_folder_ws_ids: &HashSet<String>,
 ) -> Option<OrcaSessionInfo> {
     let rec: Value = serde_json::from_str(rec_json).ok()?;
     if !rec.is_object() {
@@ -71,6 +108,23 @@ pub fn parse_session_row(
         .map(timestamp_ms_from_raw)
         .unwrap_or(0);
     let updated_at_ms = rec.get("updatedAt").map(timestamp_ms_from_raw).unwrap_or(0);
+    let has_bot_ctx = match rec.get("botContextKeys") {
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(m)) => !m.is_empty(),
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        _ => false,
+    };
+    let ws_trimmed = ws_id.trim();
+    let is_bot_ws = !ws_trimmed.is_empty()
+        && (bot_folder_ws_ids.contains(ws_trimmed)
+            || ws_trimmed
+                .strip_prefix("folder:")
+                .is_some_and(|raw| bot_folder_ws_ids.contains(raw)));
+    let is_bot = has_bot_ctx || sid.trim().starts_with("bot-") || is_bot_ws;
+    let is_background = rec
+        .get("agent_session_background")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Some(OrcaSessionInfo {
         orca_session_id: sid.to_string(),
         agent_id,
@@ -86,6 +140,9 @@ pub fn parse_session_row(
         lease_claim_status: lease.claim_status,
         owner_pid: lease.owner_pid,
         lease_slept_at_ms: lease.slept_at_ms,
+        is_bot,
+        is_background,
+        lease_last_renewed_at_ms: lease.last_renewed_at_ms,
     })
 }
 
@@ -94,6 +151,16 @@ pub fn try_load_domain_sessions(
     domain_db: &Path,
     folder_labels: &BTreeMap<String, String>,
     worktree_labels: &BTreeMap<String, String>,
+) -> Option<Vec<OrcaSessionInfo>> {
+    try_load_domain_sessions_with_bots(domain_db, folder_labels, worktree_labels, &HashSet::new())
+}
+
+/// Load sessions from `agent-session-domain.db` strictly read-only with bot folder IDs.
+pub fn try_load_domain_sessions_with_bots(
+    domain_db: &Path,
+    folder_labels: &BTreeMap<String, String>,
+    worktree_labels: &BTreeMap<String, String>,
+    bot_folder_ws_ids: &HashSet<String>,
 ) -> Option<Vec<OrcaSessionInfo>> {
     let conn = open_sqlite_readonly(domain_db, 300)?;
     let cols = table_columns(&conn, "agent_session_records");
@@ -124,12 +191,13 @@ pub fn try_load_domain_sessions(
                 let Some(rec_json) = rec_opt else {
                     continue;
                 };
-                if let Some(info) = parse_session_row(
+                if let Some(info) = parse_session_row_with_bots(
                     &sid,
                     adopted.as_deref(),
                     &rec_json,
                     folder_labels,
                     worktree_labels,
+                    bot_folder_ws_ids,
                 ) {
                     out.push(info);
                 }

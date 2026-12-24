@@ -41,9 +41,6 @@ const ACTIVE_WORKER: &[&str] = &[
     "in_progress",
     "live",
 ];
-const ACTIVE_PRESENCE: &[&str] = &[
-    "working", "running", "active", "waiting", "live", "online", "busy", "starting",
-];
 const TERMINAL_STATES: &[&str] = &[
     "completed",
     "succeeded",
@@ -59,6 +56,8 @@ const TERMINAL_STATES: &[&str] = &[
 const TERMINAL_PRESENCE_EXTRA: &[&str] = &["gone", "offline", "dead", "disconnected", "exited"];
 /// Recent completed-dispatch retention window (seconds).
 pub const RECENT_WINDOW_SECONDS: i64 = 300;
+/// Orphan dispatch staleness ceiling (seconds) before stopping parent keepalive.
+pub const ORCA_DISPATCH_STALE_SECS: i64 = 3600;
 
 /// Trim optional `orca_session_id:` prefix from an Orca session identifier.
 pub fn strip_orca_session_prefix(raw: &str) -> String {
@@ -108,8 +107,15 @@ impl OrcaDispatchRecord {
         }
         ACTIVE_DISPATCH.contains(&st.as_str())
             || ACTIVE_WORKER.contains(&ws.as_str())
-            || ACTIVE_PRESENCE.contains(&pr.as_str())
             || (st.is_empty() && ws.is_empty() && pr.is_empty())
+    }
+
+    pub fn is_active_at(&self, now_ms: i64) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        let last_ms = self.last_heartbeat_at_ms.max(self.dispatched_at_ms);
+        last_ms > 0 && now_ms.saturating_sub(last_ms) <= ORCA_DISPATCH_STALE_SECS * 1000
     }
 
     pub fn role_label(&self) -> &str {
@@ -219,7 +225,7 @@ impl OrcaOrchestrationSnapshot {
         let now_ms = now_utc.timestamp_millis();
         let grace_ms = (grace_seconds * 1000.0) as i64;
         children.iter().any(|r| {
-            r.is_active()
+            r.is_active_at(now_ms)
                 || (r.completed_at_ms > 0
                     && now_ms >= r.completed_at_ms
                     && (now_ms - r.completed_at_ms) <= grace_ms)

@@ -1,10 +1,9 @@
 //! Native Win32 modal confirmation dialog (`MessageBoxW`, lazily loaded — zero static imports)
 //! plus pure spec builders for all 7 exact titles/bodies in `win32_ui_parity_spec.md` §4.4 F.
 
-use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
 
-use super::dynload::{GetProcAddress, Hwnd, LoadLibraryW};
+use super::dynload::{load_lib, load_sym, Hwnd};
 use super::to_wide_nul;
 
 const MB_OKCANCEL: u32 = 0x0000_0001;
@@ -20,19 +19,9 @@ static MESSAGE_BOX_W: OnceLock<Option<MessageBoxWFn>> = OnceLock::new();
 
 fn message_box_w() -> Option<MessageBoxWFn> {
     *MESSAGE_BOX_W.get_or_init(|| {
-        let wide = to_wide_nul("user32.dll");
-        // SAFETY: Valid NUL-terminated UTF-16 DLL name.
-        let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-        if m.is_null() {
-            return None;
-        }
+        let m = load_lib("user32.dll")?;
         // SAFETY: Exact Win32 `MessageBoxW` export signature.
-        let p = unsafe { GetProcAddress(m, c"MessageBoxW".as_ptr().cast::<c_char>()) };
-        if p.is_null() {
-            return None;
-        }
-        // SAFETY: Matches `MessageBoxWFn` ABI.
-        Some(unsafe { std::mem::transmute_copy::<*mut c_void, MessageBoxWFn>(&p) })
+        unsafe { load_sym::<MessageBoxWFn>(m, b"MessageBoxW\0") }
     })
 }
 

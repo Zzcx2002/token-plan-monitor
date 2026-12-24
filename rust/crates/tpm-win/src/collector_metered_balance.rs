@@ -318,7 +318,7 @@ pub(crate) fn account_display_label(label: &str, provider: &str) -> String {
     if !bn.is_empty() {
         bn.into()
     } else {
-        provider.to_string()
+        tpm_core::presentation::labels::sanitize_display_label(provider)
     }
 }
 
@@ -337,10 +337,14 @@ pub(crate) fn format_model_group_meta(
         .unwrap_or("")
         .to_string();
     let f = format_model_display_name(model);
-    let display_name = if f.is_empty() { model.to_string() } else { f };
+    let display_name = if f.is_empty() {
+        tpm_core::presentation::labels::format_model_label_ui(model)
+    } else {
+        f
+    };
     let s = token_source_display_name(src);
     let src_lbl = if s.is_empty() {
-        src.to_string()
+        tpm_core::presentation::labels::sanitize_display_label(src)
     } else {
         s.into()
     };

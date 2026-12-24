@@ -2,6 +2,7 @@
 
 //! Titlebar/navigation rendering and sanitized config export snapshot for `MainWindowSurface`.
 
+use std::cell::Cell;
 use std::path::Path;
 
 use tpm_core::presentation::SemanticPalette;
@@ -15,16 +16,44 @@ use crate::render::icons::{draw_chrome_glyph, ChromeGlyphKind};
 use crate::state_m3::MainTab;
 use crate::win32_sys::dwrite::TextRole;
 
+thread_local! {
+    static LAST_VIEWPORT_BOTTOM_DP: Cell<f32> = const { Cell::new(f32::INFINITY) };
+}
+
+struct ViewportClipGuard(f32);
+
+impl ViewportClipGuard {
+    fn take() -> Self {
+        Self(LAST_VIEWPORT_BOTTOM_DP.with(|c| c.replace(f32::INFINITY)))
+    }
+}
+
+impl Drop for ViewportClipGuard {
+    fn drop(&mut self) {
+        LAST_VIEWPORT_BOTTOM_DP.with(|c| c.set(f32::INFINITY));
+    }
+}
+
+pub(super) fn set_body_clip_bottom(viewport_bottom_dp: f32) {
+    LAST_VIEWPORT_BOTTOM_DP.with(|c| c.set(viewport_bottom_dp));
+}
+
 pub(super) fn draw_main_texts(
     dib: &mut crate::win32_sys::dib::DibSurface,
     texts: &[TextBufItem],
     dwrite: Option<&crate::win32_sys::dwrite::DWriteEngine>,
     scale: f32,
 ) {
+    let clip_guard = ViewportClipGuard::take();
+    let clip_bot_dp = clip_guard.0;
     if let Some(dw) = dwrite {
-        let items: Vec<crate::win32_sys::dwrite::TextDrawItem<'_>> =
-            texts.iter().map(TextBufItem::as_draw_item).collect();
-        let _ = dw.draw_text_cleartype_batch_dpi(dib, &items, scale);
+        let _ = dw.draw_text_cleartype_batch_mapped_dpi(
+            dib,
+            texts,
+            TextBufItem::as_draw_item,
+            scale,
+            clip_bot_dp,
+        );
     } else {
         for item in texts {
             let bold = matches!(

@@ -442,10 +442,12 @@ pub fn format_model_display_name(model: &str) -> String {
 /// Format a model ID for compact capsules and legend chips.
 pub fn format_short_model_label(model: &str, max_len: usize) -> String {
     let raw = model.trim();
-    let base = if raw.is_empty() { "unknown" } else { raw };
-    let mut formatted = format_model_display_name(base);
+    if raw.is_empty() {
+        return "未知模型".to_string();
+    }
+    let mut formatted = format_model_display_name(raw);
     if formatted.is_empty() {
-        formatted = base.to_string();
+        formatted = "未知模型".to_string();
     }
     while let Some(remainder) = formatted.strip_prefix("Claude ") {
         if remainder.is_empty() {

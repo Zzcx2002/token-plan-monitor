@@ -417,21 +417,6 @@ pub(super) fn measure_layout_width(layout: &ComPtr) -> Option<f32> {
 
 const _: () = assert!(std::mem::size_of::<DWriteTextMetrics>() == 36);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct LayoutCacheKey {
-    pub(super) text: String,
-    pub(super) role: TextRole,
-    pub(super) font_dip_bits: u32,
-    pub(super) max_w_q: u32,
-    pub(super) max_h_q: u32,
-    pub(super) dpi_q: u32,
-}
-
-pub(super) struct CachedLayout {
-    pub(super) layout: ComPtr,
-    pub(super) last_used: u64,
-}
-
 /// One text draw call for batched ClearType rendering onto an opaque DIB (coordinates in DIPs).
 #[derive(Clone, Copy)]
 pub struct TextDrawItem<'a> {

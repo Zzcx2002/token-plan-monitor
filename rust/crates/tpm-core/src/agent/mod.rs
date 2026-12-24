@@ -49,16 +49,20 @@ pub use models::{
 };
 pub use notifications::{evaluate_agent_notifications, id_matches};
 pub use orca_discovery::{
-    OrcaDiscoveredRoots, OrcaDiscoveryCache, OrcaLiveActivity, OrcaSessionIndex, OrcaSessionInfo,
+    effective_activity_ms, OrcaDiscoveredRoots, OrcaDiscoveryCache, OrcaLiveActivity,
+    OrcaSessionIndex, OrcaSessionInfo, ORCA_OPEN_WITHOUT_WORK_MAX_SECS,
 };
 pub use orca_fusion::{
     merge_orca_sessions, resolve_authoritative_orca_parent, OrcaParentResolution,
 };
 pub use orca_orchestration::{
     strip_orca_session_prefix, OrcaBotRequestMeta, OrcaDelegationLink, OrcaDispatchRecord,
-    OrcaOrchestrationCache, OrcaOrchestrationSnapshot,
+    OrcaOrchestrationCache, OrcaOrchestrationSnapshot, ORCA_DISPATCH_STALE_SECS,
 };
-pub use orca_profile::{load_profile_workspace_maps, read_active_profile_id};
+pub use orca_profile::{
+    load_profile_workspace_maps, load_profile_workspace_maps_with_bots, read_active_profile_id,
+    OrcaProfileMaps,
+};
 pub use orca_sqlite::{
     extract_account_home, extract_lease_meta, extract_native_ids, extract_workspace_info,
     norm_path_key, normalize_orca_provider, sanitize_label, timestamp_from_raw,

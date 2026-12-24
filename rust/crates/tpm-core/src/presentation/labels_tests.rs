@@ -48,6 +48,11 @@ fn region_role_and_adversarial_slugs_zero_underscore() {
         }
     }
     assert_eq!(sanitize_display_label("local_claude_log"), "Claude Code");
+    assert_eq!(sanitize_display_label("___"), "未知");
     assert_eq!(api_mode_display_name("codex_responses"), "Responses 协议");
     assert_eq!(format_model_label_ui(""), "未知模型");
+    assert_eq!(
+        crate::metered::model_display::format_short_model_label("", 12),
+        "未知模型"
+    );
 }

@@ -94,7 +94,14 @@ pub(crate) fn persist_island_pos_opt(data_dir: &Path, x: Option<i32>, y: Option<
         .unwrap_or_default();
     af.agents.island_x = x;
     af.agents.island_y = y;
-    let _ = tpm_core::schema::write_schema_json(&path, &af, true);
+    if let Err(err) = tpm_core::schema::write_schema_json(&path, &af, true) {
+        crate::logging::log_warn_rate_limited(
+            "island",
+            "persist_pos",
+            std::time::Duration::from_secs(60),
+            &format!("persist island position failed: {err}"),
+        );
+    }
 }
 
 pub(crate) fn begin_drag(

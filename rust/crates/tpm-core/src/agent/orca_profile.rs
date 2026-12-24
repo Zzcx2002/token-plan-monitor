@@ -3,7 +3,7 @@
 //! Read-only Orca profile metadata loader (`orca-profile-index.json` + `profile-state.db`).
 //! Exact parity with `src/token_plan_monitor/core/orca_sqlite.py:264-357`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +42,15 @@ pub fn read_active_profile_id(base_dir: &Path) -> String {
     "local-default".to_string()
 }
 
+/// Parsed Orca `profile-state.db` workspace maps including bot folder workspace IDs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrcaProfileMaps {
+    pub folder_labels: BTreeMap<String, String>,
+    pub worktree_labels: BTreeMap<String, String>,
+    pub ws_paths: Vec<PathBuf>,
+    pub bot_folder_ws_ids: HashSet<String>,
+}
+
 /// Return `(folder_ws_id -> label, worktree_id -> label, workspace_paths)` from `profile-state.db`.
 pub fn load_profile_workspace_maps(
     profile_db: &Path,
@@ -50,15 +59,22 @@ pub fn load_profile_workspace_maps(
     BTreeMap<String, String>,
     Vec<PathBuf>,
 ) {
+    let maps = load_profile_workspace_maps_with_bots(profile_db);
+    (maps.folder_labels, maps.worktree_labels, maps.ws_paths)
+}
+
+/// Load `profile-state.db` workspace labels, workspace paths, and `bot_folder_ws_ids`.
+pub fn load_profile_workspace_maps_with_bots(profile_db: &Path) -> OrcaProfileMaps {
     let mut folder_labels = BTreeMap::new();
     let mut worktree_labels = BTreeMap::new();
     let mut ws_paths = Vec::new();
+    let mut bot_folder_ws_ids = HashSet::new();
 
     if is_unsafe_path(profile_db) || !profile_db.is_file() {
-        return (folder_labels, worktree_labels, ws_paths);
+        return OrcaProfileMaps::default();
     }
     let Some(conn) = open_sqlite_readonly(profile_db, 300) else {
-        return (folder_labels, worktree_labels, ws_paths);
+        return OrcaProfileMaps::default();
     };
 
     let mut docs: Vec<(String, Value)> = Vec::new();
@@ -127,13 +143,15 @@ pub fn load_profile_workspace_maps(
             else {
                 continue;
             };
+            let key = format!("folder:{fw_id}");
+            bot_folder_ws_ids.insert(key.clone());
             let bname = obj
                 .get("name")
                 .and_then(Value::as_str)
                 .map(|s| sanitize_label(s, 32))
                 .unwrap_or_default();
             if !bname.is_empty() {
-                folder_labels.insert(format!("folder:{fw_id}"), bname);
+                folder_labels.insert(key, bname);
             }
         }
     }
@@ -181,5 +199,10 @@ pub fn load_profile_workspace_maps(
         }
     }
 
-    (folder_labels, worktree_labels, ws_paths)
+    OrcaProfileMaps {
+        folder_labels,
+        worktree_labels,
+        ws_paths,
+        bot_folder_ws_ids,
+    }
 }

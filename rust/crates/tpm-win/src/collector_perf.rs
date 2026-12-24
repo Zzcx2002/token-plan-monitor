@@ -308,7 +308,7 @@ impl OrcaSqliteCache {
         self.live_acts.clear();
         self.domain_sig = None;
         self.profile_sig = None;
-        self.profile_maps = (BTreeMap::new(), BTreeMap::new(), Vec::new());
+        self.profile_maps = ProfileWorkspaceMaps::default();
     }
 
     pub(crate) fn clear(&mut self) {

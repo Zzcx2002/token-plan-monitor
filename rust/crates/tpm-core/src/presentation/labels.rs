@@ -75,7 +75,12 @@ pub fn sanitize_display_label(raw: &str) -> String {
     if !known.is_empty() && !known.contains('_') {
         return known.to_string();
     }
-    humanize_display_label(trimmed)
+    let humanized = humanize_display_label(trimmed);
+    if humanized.is_empty() {
+        "未知".to_string()
+    } else {
+        humanized
+    }
 }
 
 /// Map region slugs to Simplified Chinese labels without leaking raw underscores or codes.

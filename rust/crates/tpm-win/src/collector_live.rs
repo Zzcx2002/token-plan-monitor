@@ -83,7 +83,7 @@ where
         if !bn.is_empty() {
             bn.to_string()
         } else {
-            acc.provider.clone()
+            tpm_core::presentation::labels::sanitize_display_label(&acc.provider)
         }
     };
     let brand_id = canonical_brand_icon_id(&acc.provider)
@@ -405,7 +405,12 @@ fn snapshot_to_view(
             let rem = w.remaining_percent().clamp(0.0, 100.0);
             let tone = classify_tone(rem, threshold_pct, &mut worst);
             WindowQuotaView {
-                label: w.label.clone().unwrap_or_else(|| w.kind.clone()),
+                label: w.label.clone().unwrap_or_else(|| match w.kind.as_str() {
+                    "five_hour" => "5 小时".to_string(),
+                    "weekly" | "seven_day" => "每周".to_string(),
+                    "monthly" => "每月".to_string(),
+                    other => tpm_core::presentation::labels::sanitize_display_label(other),
+                }),
                 used_percent: w.used_percent,
                 tone: tone.to_string(),
                 risk: String::new(),

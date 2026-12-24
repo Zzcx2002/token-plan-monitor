@@ -5,7 +5,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
 
-use super::dynload::{load_sym, LoadLibraryW};
+use super::dynload::{load_lib, load_sym};
 use super::to_wide_nul;
 
 const HKEY_CURRENT_USER: isize = -0x7FFF_FFFFisize;
@@ -45,12 +45,7 @@ static STARTUP_ADVAPI: OnceLock<Option<StartupAdvapi>> = OnceLock::new();
 fn advapi() -> Option<&'static StartupAdvapi> {
     STARTUP_ADVAPI
         .get_or_init(|| {
-            let wide = to_wide_nul("advapi32.dll");
-            // SAFETY: Valid NUL-terminated UTF-16 DLL name.
-            let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-            if m.is_null() {
-                return None;
-            }
+            let m = load_lib("advapi32.dll")?;
             // SAFETY: Exact `advapi32.dll` registry export signatures.
             unsafe {
                 Some(StartupAdvapi {

@@ -26,7 +26,7 @@ pub const PHASE_TONE_ROLES: &[(&str, &str)] = &[
 ];
 
 pub const SOURCE_LABELS: &[(&str, &str)] = &[
-    ("hook", "Hook 精确"),
+    ("hook", "Hook"),
     ("state_file", "状态上报"),
     ("session_log", "会话日志"),
     ("orca_session", "Orca 会话"),
@@ -257,12 +257,17 @@ pub(crate) fn short_conversation_tags(conv_ids: &[String]) -> BTreeMap<String, S
 }
 
 /// Return localized source chip label matching `SOURCE_LABELS` (6 categories).
+/// Never leaks raw snake_case identifiers into UI text.
 pub fn source_label(source: &str) -> &str {
     SOURCE_LABELS
         .iter()
         .find(|&&(k, _)| k == source)
         .map(|&(_, v)| v)
-        .unwrap_or(source)
+        .unwrap_or(if source.contains('_') {
+            "其他"
+        } else {
+            source
+        })
 }
 
 /// Return `(pill_text, tone_role)` for the details/overview header pill

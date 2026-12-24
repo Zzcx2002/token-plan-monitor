@@ -15,12 +15,16 @@ use rusqlite::types::Value as SqlValue;
 use serde::{Deserialize, Serialize};
 
 pub use crate::agent::orca_discovery_parse::{
-    load_domain_sessions, parse_session_row, try_load_domain_sessions, OrcaSessionInfo,
+    effective_activity_ms, load_domain_sessions, parse_session_row, parse_session_row_with_bots,
+    try_load_domain_sessions, try_load_domain_sessions_with_bots, OrcaSessionInfo,
 };
 use crate::agent::orca_sqlite::{
     norm_path_key, open_sqlite_readonly, query_journal_activity_rows, read_journal_subagent_links,
     sanitize_label, sqlite_cache_key, timestamp_from_sql, SqliteCacheKey,
 };
+
+/// Max transitional window (seconds) to show `lastTurn.state == "open"` without live journal work.
+pub const ORCA_OPEN_WITHOUT_WORK_MAX_SECS: i64 = 120;
 
 const GENERIC_APPROVAL_DETAILS: &[&str] = &["等待审批", "等待确认", "等待权限确认"];
 
@@ -212,6 +216,7 @@ pub fn poll_live_activities_from_db(
     let now_ts = now_utc.timestamp() as f64 + f64::from(now_utc.timestamp_subsec_nanos()) * 1e-9;
     let now_ms = (now_ts * 1000.0) as i64;
     let cutoff_ms = now_ms - (lookback_seconds * 1000.0) as i64;
+    let open_without_work_cutoff_ms = now_ms - ORCA_OPEN_WITHOUT_WORK_MAX_SECS * 1000;
 
     let live_or_open: Vec<&OrcaSessionInfo> = index
         .sessions_by_id
@@ -225,14 +230,20 @@ pub fn poll_live_activities_from_db(
     let mut recent_other: Vec<&OrcaSessionInfo> = index
         .sessions_by_id
         .values()
-        .filter(|s| !live_ids.contains(s.orca_session_id.as_str()) && s.updated_at_ms >= cutoff_ms)
+        .filter(|s| {
+            !live_ids.contains(s.orca_session_id.as_str()) && effective_activity_ms(s) >= cutoff_ms
+        })
         .collect();
-    recent_other.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
+    recent_other.sort_by_key(|s| std::cmp::Reverse(effective_activity_ms(s)));
     recent_other.truncate(128);
 
     let mut candidates = live_or_open;
     candidates.sort_by_key(|s| {
-        std::cmp::Reverse((s.lease_live, s.last_turn_state == "open", s.updated_at_ms))
+        std::cmp::Reverse((
+            s.lease_live,
+            s.last_turn_state == "open",
+            effective_activity_ms(s),
+        ))
     });
     candidates.extend(recent_other);
     if candidates.is_empty() {
@@ -294,7 +305,18 @@ pub fn poll_live_activities_from_db(
             })
             .collect();
 
-        let fallback_upd = epoch_ms_to_utc(s.updated_at_ms).unwrap_or(now_utc);
+        let eff_ms = effective_activity_ms(s);
+        let eff_dt = epoch_ms_to_utc(eff_ms).unwrap_or(DateTime::UNIX_EPOCH);
+        let live_work = !approvals.is_empty()
+            || !questions.is_empty()
+            || !running_tools.is_empty()
+            || !running_turns.is_empty();
+        // Long-running live turns remain fresh at poll time; transitional/no-work uses real activity.
+        let fallback_upd = if live_work && s.lease_live {
+            now_utc
+        } else {
+            eff_dt
+        };
         let (phase, detail, started_at, updated_at) = if let Some(top) = approvals.first() {
             let hint_raw = if !top.body_display.is_empty() {
                 &top.body_display
@@ -307,10 +329,10 @@ pub fn poll_live_activities_from_db(
             } else {
                 "等待审批".to_string()
             };
-            let start = timestamp_from_sql(&top.started_at).or(Some(fallback_upd));
+            let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
             ("waiting_approval", det, start, fallback_upd)
         } else if let Some(top) = questions.first() {
-            let start = timestamp_from_sql(&top.started_at).or(Some(fallback_upd));
+            let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
             (
                 "waiting_approval",
                 "等待回答问题".to_string(),
@@ -329,16 +351,16 @@ pub fn poll_live_activities_from_db(
             } else {
                 format!("执行 {tname}")
             };
-            let start = timestamp_from_sql(&top.started_at).or(Some(fallback_upd));
+            let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
             ("running", det, start, fallback_upd)
         } else if !running_turns.is_empty()
-            || (s.last_turn_state == "open" && (s.lease_live || s.updated_at_ms >= cutoff_ms))
+            || (s.last_turn_state == "open" && eff_ms > 0 && eff_ms >= open_without_work_cutoff_ms)
         {
             let start = running_turns
                 .first()
                 .and_then(|r| timestamp_from_sql(&r.started_at))
                 .or_else(|| epoch_ms_to_utc(s.last_turn_at_ms))
-                .or(Some(fallback_upd));
+                .or(Some(eff_dt));
             ("running", "思考中".to_string(), start, fallback_upd)
         } else if let Some(top) = completed_turns.first() {
             let comp_dt = if matches!(top.turn_completed_at, SqlValue::Null) {

@@ -256,7 +256,7 @@ pub fn merge_orca_sessions(
                     } else if !matched_target.subagent_type.is_empty() {
                         matched_target.subagent_type.clone()
                     } else {
-                        "Worker".to_string()
+                        "执行".to_string()
                     }
                 } else {
                     matched_target.subagent_type.clone()

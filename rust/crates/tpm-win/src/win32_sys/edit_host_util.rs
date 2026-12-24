@@ -7,8 +7,8 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use super::dynload::{
-    gdi32, load_sym, user32, Bool, GetModuleHandleW, Hdc, Hfont, Hwnd, LoadLibraryW, Lparam,
-    Lresult, Wparam,
+    gdi32, load_lib, load_sym, user32, Bool, GetModuleHandleW, Hdc, Hfont, Hwnd, Lparam, Lresult,
+    Wparam,
 };
 use super::dynload_ui::user32_ui;
 use super::to_wide_nul;
@@ -40,12 +40,7 @@ static EDIT_USER32: OnceLock<Option<EditUser32>> = OnceLock::new();
 pub(super) fn edit_user32() -> Option<&'static EditUser32> {
     EDIT_USER32
         .get_or_init(|| {
-            let wide = to_wide_nul("user32.dll");
-            // SAFETY: Valid NUL-terminated UTF-16 DLL name.
-            let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-            if m.is_null() {
-                return None;
-            }
+            let m = load_lib("user32.dll")?;
             // SAFETY: Exact Win32 `user32.dll` export signatures.
             unsafe {
                 Some(EditUser32 {
@@ -123,12 +118,7 @@ static EDIT_GDI32: OnceLock<Option<EditGdi32>> = OnceLock::new();
 
 pub(crate) fn edit_gdi32_set_bk_color(hdc: Hdc, colorref: u32) {
     let api = EDIT_GDI32.get_or_init(|| {
-        let wide = to_wide_nul("gdi32.dll");
-        // SAFETY: Valid NUL-terminated UTF-16 DLL name.
-        let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-        if m.is_null() {
-            return None;
-        }
+        let m = load_lib("gdi32.dll")?;
         // SAFETY: Exact Win32 `gdi32.dll` `SetBkColor` signature.
         unsafe {
             Some(EditGdi32 {

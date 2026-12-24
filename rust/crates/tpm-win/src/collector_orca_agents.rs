@@ -8,26 +8,27 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use tpm_core::agent::orca_discovery::{
-    poll_live_activities_from_db, try_load_domain_sessions, OrcaLiveActivity, OrcaSessionIndex,
+    effective_activity_ms, poll_live_activities_from_db, try_load_domain_sessions_with_bots,
+    OrcaLiveActivity, OrcaSessionIndex,
 };
 use tpm_core::agent::{
-    agent_display_label, load_profile_workspace_maps, merge_orca_sessions, read_active_profile_id,
-    resolve_authoritative_orca_parent, sanitize_id, AgentSession, OrcaOrchestrationSnapshot,
-    OrcaSessionInfo, AGENT_CATALOG,
+    agent_display_label, load_profile_workspace_maps_with_bots, merge_orca_sessions,
+    read_active_profile_id, resolve_authoritative_orca_parent, sanitize_id, AgentSession,
+    OrcaOrchestrationSnapshot, OrcaProfileMaps, OrcaSessionInfo, AGENT_CATALOG,
 };
 use tpm_core::atomic_io::is_unsafe_path;
 use tpm_core::metered::readers::OrcaHintIndex;
 use tpm_core::schema::agents::AgentPreferences;
 
+#[cfg(test)]
+#[path = "collector_orca_tests.rs"]
+mod collector_orca_tests;
+
 pub(crate) const ORCA_LIVE_LOOKBACK_SECS: f64 = 180.0;
 pub(crate) const ORCA_COMPLETED_TTL_SECS: f64 = 15.0;
 pub(crate) const ORCA_PARENT_GRACE_SECS: f64 = 30.0;
 
-pub(crate) type ProfileWorkspaceMaps = (
-    BTreeMap<String, String>,
-    BTreeMap<String, String>,
-    Vec<PathBuf>,
-);
+pub(crate) type ProfileWorkspaceMaps = OrcaProfileMaps;
 
 pub(crate) struct OrcaDomainBundle {
     pub(crate) infos: Vec<OrcaSessionInfo>,
@@ -51,13 +52,13 @@ pub(crate) fn resolve_profile_db_path(orca_dir: &Path) -> Option<PathBuf> {
     (!is_unsafe_path(&profile_db)).then_some(profile_db)
 }
 
-/// Load Orca profile workspace maps (`folder:` + `worktreeMeta`) strictly read-only.
+/// Load Orca profile workspace maps (`folder:` + `worktreeMeta` + `bot_folder_ws_ids`) strictly read-only.
 #[inline(never)]
 pub(crate) fn load_orca_profile_maps(orca_dir: &Path) -> ProfileWorkspaceMaps {
     let Some(profile_db) = resolve_profile_db_path(orca_dir) else {
-        return (BTreeMap::new(), BTreeMap::new(), Vec::new());
+        return OrcaProfileMaps::default();
     };
-    load_profile_workspace_maps(&profile_db)
+    load_profile_workspace_maps_with_bots(&profile_db)
 }
 
 /// Load `agent-session-domain.db` sessions, `OrcaHintIndex`, full `OrcaSessionIndex`
@@ -69,10 +70,14 @@ pub(crate) fn load_orca_domain_bundle(
     profile_maps: &ProfileWorkspaceMaps,
     now: DateTime<Utc>,
 ) -> Option<OrcaDomainBundle> {
-    let (folder_labels, worktree_labels, ws_paths) = profile_maps;
-    let infos = try_load_domain_sessions(domain_db, folder_labels, worktree_labels)?;
+    let infos = try_load_domain_sessions_with_bots(
+        domain_db,
+        &profile_maps.folder_labels,
+        &profile_maps.worktree_labels,
+        &profile_maps.bot_folder_ws_ids,
+    )?;
     let mut native_entries = Vec::new();
-    let mut ws_roots = ws_paths.clone();
+    let mut ws_roots = profile_maps.ws_paths.clone();
     let mut ws_labels_by_path = BTreeMap::new();
     for s in &infos {
         if !s.workspace_path.is_empty() {
@@ -199,7 +204,7 @@ pub(crate) fn is_info_released(info: &OrcaSessionInfo) -> bool {
 }
 
 fn info_updated_utc(info: &OrcaSessionInfo) -> DateTime<Utc> {
-    let ms = info.last_turn_at_ms.max(info.updated_at_ms);
+    let ms = effective_activity_ms(info);
     if ms > 0 {
         DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::UNIX_EPOCH)
     } else {
@@ -315,13 +320,19 @@ pub(crate) fn fuse_orca_infos_full(
                     parent_orca = Some(po.clone());
                     if role_hint.is_empty() {
                         role_hint = if a.subagent_group_key.is_empty() {
-                            "Subagent".to_string()
+                            "子代理".to_string()
                         } else {
                             a.subagent_group_key.clone()
                         };
                     }
                 }
             }
+        }
+        // D-27: dormant Orca bots & zero-turn warm-pool shells stay completely hidden unless
+        // they have live activity (or keep active/grace children alive in the loop below).
+        if act.is_none() && (info.is_bot || info.is_background || effective_activity_ms(info) == 0)
+        {
+            continue;
         }
         // Invariant #1: `lease_live == true` defaults to `idle` ("等待中") with its REAL timestamp.
         let (phase, detail, started_at, updated_at, owner_pid) = if let Some(a) = act {

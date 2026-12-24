@@ -29,6 +29,10 @@ pub(crate) struct GrayscaleCtx<'a> {
     pub(crate) clip_y_max: i32,
 }
 
+/// # Safety
+/// `this` must be a valid `TextRendererObj` whose `ctx` points to a live `GrayscaleCtx`
+/// for the synchronous duration of `IDWriteTextLayout::Draw`, and `glyph_run` (when non-null)
+/// must be a valid DirectWrite `DWRITE_GLYPH_RUN`.
 unsafe extern "system" fn tr_draw_glyph_grayscale(
     this: *mut c_void,
     _client_ctx: *mut c_void,
@@ -76,6 +80,10 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             return 0;
         }
         let buf_len = (tw as usize).saturating_mul(th as usize).saturating_mul(3);
+        let Ok(buf_len_u32) = u32::try_from(buf_len) else {
+            return 0;
+        };
+        ctx.alpha_scratch.clear();
         ctx.alpha_scratch.resize(buf_len, 0);
         let create_tex: CreateAlphaTextureFn = analysis.method(4);
         if create_tex(
@@ -83,7 +91,7 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             DWRITE_TEXTURE_CLEARTYPE_3X1,
             &bounds,
             ctx.alpha_scratch.as_mut_ptr(),
-            buf_len as u32,
+            buf_len_u32,
         ) < 0
         {
             return 0;
@@ -138,9 +146,9 @@ fn blend_grayscale_premul(
                 continue;
             }
             let ti = (ry * tw + rx) * 3;
-            let cov =
-                (alpha_rgb[ti] as u32 + alpha_rgb[ti + 1] as u32 + alpha_rgb[ti + 2] as u32 + 1)
-                    / 3;
+            // ClearType 3x1 offsets R/B horizontally by +-1/3px, causing adjacent CJK strokes
+            // to smear together when averaged; sample the centered G channel for clean grayscale.
+            let cov = u32::from(alpha_rgb[ti + 1]);
             if cov == 0 {
                 continue;
             }
