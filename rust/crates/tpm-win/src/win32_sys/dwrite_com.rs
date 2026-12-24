@@ -13,7 +13,7 @@ pub const DWRITE_FONT_STYLE_NORMAL: u32 = 0;
 pub const DWRITE_FONT_STRETCH_NORMAL: u32 = 5;
 pub const DWRITE_WORD_WRAPPING_NO_WRAP: u32 = 1;
 pub const DWRITE_MEASURING_MODE_NATURAL: u32 = 0;
-pub const DWRITE_RENDERING_MODE_NATURAL: u32 = 4;
+pub const DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC: u32 = 5;
 pub const DWRITE_TEXTURE_CLEARTYPE_3X1: u32 = 1;
 
 /// OpenType `tnum` (tabular figures) tag (`DWRITE_MAKE_OPENTYPE_TAG('t','n','u','m')`).
@@ -416,21 +416,6 @@ pub(super) fn measure_layout_width(layout: &ComPtr) -> Option<f32> {
 }
 
 const _: () = assert!(std::mem::size_of::<DWriteTextMetrics>() == 36);
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct LayoutCacheKey {
-    pub(super) text: String,
-    pub(super) role: TextRole,
-    pub(super) font_dip_bits: u32,
-    pub(super) max_w_q: u32,
-    pub(super) max_h_q: u32,
-    pub(super) dpi_q: u32,
-}
-
-pub(super) struct CachedLayout {
-    pub(super) layout: ComPtr,
-    pub(super) last_used: u64,
-}
 
 /// One text draw call for batched ClearType rendering onto an opaque DIB (coordinates in DIPs).
 #[derive(Clone, Copy)]

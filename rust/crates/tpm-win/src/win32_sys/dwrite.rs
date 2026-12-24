@@ -2,11 +2,11 @@
 //! - Shared `IDWriteFactory` + custom `IDWriteFontFallbackBuilder`
 //!   (`< 0x2100`: `Segoe UI + tnum`, `>= 0x2100`: `Microsoft YaHei UI`,
 //!   `subhead_latin`: `Segoe UI Semibold`, `mono`: `Cascadia Mono -> Consolas -> Microsoft YaHei UI`).
-//! - Bounded LRU `IDWriteTextLayout` cache (cap `256`) keyed by `(text, role, font_dip, max_w_q, max_h_q, dpi_q)`.
+//! - Bounded O(1) LRU `IDWriteTextLayout` cache (cap `512`) keyed by `(text, role, font_dip, max_w_q, max_h_q, dpi_q)`.
 //! - Opaque DIB path: batched tight-rect `IDWriteBitmapRenderTarget::DrawGlyphRun` (ClearType).
 //! - Layered transparent overlay path: `IDWriteGlyphRunAnalysis::CreateAlphaTexture` (Grayscale premul alpha).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
@@ -26,11 +26,13 @@ use super::dynload::{dwrite_lib, gdi32, Hdc, Hresult};
 use super::rgb_to_colorref;
 
 #[cfg(test)]
-pub(super) use super::dwrite_com::{quantize_dpi, quantize_layout_dim, LayoutCacheKey};
+pub(super) use super::dwrite_cache::LayoutCacheKey;
+#[cfg(test)]
+pub(super) use super::dwrite_com::{quantize_dpi, quantize_layout_dim};
 pub(crate) use super::dwrite_com::{TextDrawItem, TextRole};
 
 const SRCCOPY: u32 = 0x00CC_0020;
-pub(super) const MAX_LAYOUT_CACHE_ENTRIES: usize = 256;
+pub(super) const MAX_LAYOUT_CACHE_ENTRIES: usize = 512;
 
 #[cfg(test)]
 pub use super::dwrite_renderer::latin_tnum_ranges;
@@ -44,9 +46,7 @@ pub struct DWriteEngine {
     pub(super) fallback_ui: Option<ComPtr>,
     pub(super) fallback_mono: Option<ComPtr>,
     pub(super) format_cache: RefCell<HashMap<(TextRole, u32), ComPtr>>,
-    pub(super) layout_cache:
-        RefCell<HashMap<super::dwrite_com::LayoutCacheKey, super::dwrite_com::CachedLayout>>,
-    lru_clock: Cell<u64>,
+    pub(super) layout_cache: RefCell<super::dwrite_cache::LayoutLruCache>,
     bitmap_rt: RefCell<Option<(ComPtr, u32, u32)>>,
     alpha_scratch: RefCell<Vec<u8>>,
 }
@@ -86,17 +86,12 @@ impl DWriteEngine {
             fallback_ui,
             fallback_mono,
             format_cache: RefCell::new(HashMap::new()),
-            layout_cache: RefCell::new(HashMap::new()),
-            lru_clock: Cell::new(0),
+            layout_cache: RefCell::new(super::dwrite_cache::LayoutLruCache::new(
+                MAX_LAYOUT_CACHE_ENTRIES,
+            )),
             bitmap_rt: RefCell::new(None),
             alpha_scratch: RefCell::new(Vec::with_capacity(4096)),
         })
-    }
-
-    pub(super) fn next_stamp(&self) -> u64 {
-        let next = self.lru_clock.get().wrapping_add(1);
-        self.lru_clock.set(next);
-        next
     }
 
     pub(super) fn clone_com(ptr_wrap: &ComPtr) -> Option<ComPtr> {
@@ -173,21 +168,39 @@ impl DWriteEngine {
         items: &[TextDrawItem<'_>],
         pixels_per_dip: f32,
     ) -> Result<(), String> {
+        self.draw_text_cleartype_batch_mapped_dpi(dib, items, |i| *i, pixels_per_dip, f32::INFINITY)
+    }
+
+    /// Zero-allocation ClearType batch draw with an optional viewport bottom clip (in DIPs).
+    pub(crate) fn draw_text_cleartype_batch_mapped_dpi<T>(
+        &self,
+        dib: &mut DibSurface,
+        items: &[T],
+        map: impl Fn(&T) -> TextDrawItem<'_>,
+        pixels_per_dip: f32,
+        clip_bot_dp: f32,
+    ) -> Result<(), String> {
         if items.is_empty() {
             return Ok(());
         }
         let ppd = pixels_per_dip.max(0.5);
         let gdi = gdi32().ok_or_else(|| "gdi32 unavailable".to_string())?;
         let (dw, dh) = (dib.width() as i32, dib.height() as i32);
+        let max_y_clip = if clip_bot_dp.is_finite() {
+            ((clip_bot_dp * ppd).ceil() as i32).min(dh)
+        } else {
+            dh
+        };
         let (mut _min_x, mut min_y, mut _max_x, mut max_y) = (dw, dh, 0i32, 0i32);
-        for item in items {
+        for raw in items {
+            let item = map(raw);
             if item.text.is_empty() {
                 continue;
             }
             _min_x = _min_x.min(((item.x * ppd).floor() as i32).max(0));
             min_y = min_y.min(((item.y * ppd).floor() as i32).max(0));
             _max_x = _max_x.max((((item.x + item.max_w) * ppd).ceil() as i32).min(dw));
-            max_y = max_y.max((((item.y + item.max_h) * ppd).ceil() as i32).min(dh));
+            max_y = max_y.max((((item.y + item.max_h) * ppd).ceil() as i32).min(max_y_clip));
         }
         if _max_x <= _min_x || max_y <= min_y {
             return Ok(());
@@ -199,7 +212,8 @@ impl DWriteEngine {
             let cur_h = (max_y - band_y).min(BAND_H);
             let band_end = band_y + cur_h;
             let (mut bmin_x, mut bmax_x) = (dw, 0i32);
-            for item in items {
+            for raw in items {
+                let item = map(raw);
                 if !item.text.is_empty()
                     && (item.y * ppd) < band_end as f32
                     && ((item.y + item.max_h) * ppd) > band_y as f32
@@ -217,12 +231,20 @@ impl DWriteEngine {
                 }
                 let ox = bmin_x as f32 / ppd;
                 let oy = band_y as f32 / ppd;
-                for item in items {
+                for raw in items {
+                    let item = map(raw);
                     if !item.text.is_empty()
                         && (item.y * ppd) < band_end as f32
                         && ((item.y + item.max_h) * ppd) > band_y as f32
                     {
-                        self.draw_one_cleartype(rt_dc, (bbw, cur_h), item, (ox, oy), ppd);
+                        self.draw_one_cleartype(
+                            rt_dc,
+                            (bbw, cur_h),
+                            &item,
+                            (ox, oy),
+                            ppd,
+                            clip_bot_dp,
+                        );
                     }
                 }
                 // SAFETY: Blits the finished band back into `dib` (opaque HWND ignores alpha byte).
@@ -242,13 +264,20 @@ impl DWriteEngine {
         item: &TextDrawItem<'_>,
         origin: (f32, f32),
         ppd: f32,
+        clip_bot_dp: f32,
     ) {
         let (bbw, cur_h) = band_size;
         let (ox, oy) = origin;
         let clip_l = (((item.x - ox) * ppd).floor() as i32).max(0);
         let clip_t = (((item.y - oy) * ppd).floor() as i32).max(0);
         let clip_r = (((item.x - ox + item.max_w.max(0.0)) * ppd).ceil() as i32).min(bbw);
-        let clip_b = (((item.y - oy + item.max_h.max(0.0)) * ppd).ceil() as i32).min(cur_h);
+        let item_bot_px = ((item.y - oy + item.max_h.max(0.0)) * ppd).ceil() as i32;
+        let vp_bot_px = if clip_bot_dp.is_finite() {
+            ((clip_bot_dp - oy) * ppd).ceil() as i32
+        } else {
+            cur_h
+        };
+        let clip_b = item_bot_px.min(vp_bot_px).min(cur_h);
         let Some(_clip) =
             super::dwrite_com::GdiClipGuard::intersect(rt_dc, clip_l, clip_t, clip_r, clip_b)
         else {

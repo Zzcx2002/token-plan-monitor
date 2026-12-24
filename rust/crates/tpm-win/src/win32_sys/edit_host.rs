@@ -10,7 +10,6 @@ use std::collections::{HashMap, VecDeque};
 use std::ptr;
 
 use super::dynload::{gdi32, user32, Hfont, Hgdiobj, Hwnd};
-use super::to_wide_nul;
 
 pub const WM_SETFONT: u32 = 0x0030;
 pub const WM_COMMAND: u32 = 0x0111;
@@ -46,6 +45,9 @@ const MAX_PENDING_ECHOES: usize = 8;
 pub struct EditHost {
     controls: HashMap<u16, ManagedEdit>,
     tab_order: Vec<u16>,
+    wide_buf: Vec<u16>,
+    stale_ids_buf: Vec<u16>,
+    moves_buf: Vec<(Hwnd, i32, i32, i32, i32, u32)>,
     font: Hfont,
     font_px: i32,
     stats: EditHostStats,
@@ -56,6 +58,9 @@ impl EditHost {
         Self {
             controls: HashMap::new(),
             tab_order: Vec::new(),
+            wide_buf: Vec::with_capacity(128),
+            stale_ids_buf: Vec::with_capacity(16),
+            moves_buf: Vec::with_capacity(16),
             font: ptr::null_mut(),
             font_px: 0,
             stats: EditHostStats::default(),
@@ -100,6 +105,9 @@ impl EditHost {
         self.ensure_font(target_font_px);
 
         self.tab_order.clear();
+        // Query focus ONCE per sync pass (never inside per-field loop).
+        // SAFETY: `GetFocus` takes no parameters on the UI thread.
+        let focused_hwnd = unsafe { (eu.get_focus)() };
 
         for spec in specs {
             if spec.visible {
@@ -138,29 +146,32 @@ impl EditHost {
                     ctrl.password_masked = want_mask;
                 }
                 // Sync programmatic value changes without fighting active IME composition.
-                // SAFETY: Valid child `EDIT` HWND queried on UI thread.
-                let focused = unsafe { (eu.get_focus)() } == ctrl.hwnd;
+                let focused = !focused_hwnd.is_null() && focused_hwnd == ctrl.hwnd;
                 if ctrl.last_value != spec.value && !focused {
                     if ctrl.pending_sync_echoes.len() >= MAX_PENDING_ECHOES {
                         ctrl.pending_sync_echoes.pop_front();
                     }
                     ctrl.pending_sync_echoes.push_back(spec.value.clone());
-                    let w = to_wide_nul(&spec.value);
-                    // SAFETY: `w` is NUL-terminated UTF-16.
+                    self.wide_buf.clear();
+                    self.wide_buf.extend(spec.value.encode_utf16());
+                    self.wide_buf.push(0);
+                    // SAFETY: `self.wide_buf` is NUL-terminated UTF-16.
                     unsafe {
-                        let _ = (eu.set_window_text_w)(ctrl.hwnd, w.as_ptr());
+                        let _ = (eu.set_window_text_w)(ctrl.hwnd, self.wide_buf.as_ptr());
                     }
                     ctrl.last_value = spec.value.clone();
                 }
                 if ctrl.last_placeholder != spec.placeholder {
-                    let ph_w = to_wide_nul(&spec.placeholder);
-                    // SAFETY: `ph_w` stays alive across synchronous `EM_SETCUEBANNER`.
+                    self.wide_buf.clear();
+                    self.wide_buf.extend(spec.placeholder.encode_utf16());
+                    self.wide_buf.push(0);
+                    // SAFETY: `self.wide_buf` stays alive across synchronous `EM_SETCUEBANNER`.
                     unsafe {
                         let _ = (eu.send_message_w)(
                             ctrl.hwnd,
                             EM_SETCUEBANNER,
                             1,
-                            ph_w.as_ptr() as isize,
+                            self.wide_buf.as_ptr() as isize,
                         );
                     }
                     ctrl.last_placeholder = spec.placeholder.clone();
@@ -168,17 +179,15 @@ impl EditHost {
             }
         }
 
-        let spec_map: HashMap<u16, &EditFieldSpec> = specs.iter().map(|s| (s.id, s)).collect();
-        // SAFETY: `GetFocus` takes no parameters on the UI thread.
-        let focused_hwnd = unsafe { (eu.get_focus)() };
         // Destroy EDIT HWNDs that are no longer part of the active subtab to keep GDI/USER handles minimal.
-        let stale_ids: Vec<u16> = self
-            .controls
-            .keys()
-            .copied()
-            .filter(|id| !spec_map.contains_key(id))
-            .collect();
-        for sid in stale_ids {
+        self.stale_ids_buf.clear();
+        for &id in self.controls.keys() {
+            if !specs.iter().any(|s| s.id == id) {
+                self.stale_ids_buf.push(id);
+            }
+        }
+        for i in 0..self.stale_ids_buf.len() {
+            let sid = self.stale_ids_buf[i];
             if let Some(removed) = self.controls.remove(&sid) {
                 if !removed.hwnd.is_null() {
                     if !focused_hwnd.is_null() && removed.hwnd == focused_hwnd {
@@ -197,13 +206,12 @@ impl EditHost {
             }
         }
         // Batch reposition / show / hide remaining child HWNDs in one DeferWindowPos pass.
-        let total = self.controls.len() as i32;
-        if total == 0 {
+        if self.controls.is_empty() {
             return;
         }
-        let mut moves = Vec::new();
+        self.moves_buf.clear();
         for (&id, ctrl) in &mut self.controls {
-            let (x, y, w, h, flags, now_vis) = match spec_map.get(&id) {
+            let (x, y, w, h, flags, now_vis) = match specs.iter().find(|s| s.id == id) {
                 Some(s) if s.visible && s.w_px > 4 && s.h_px > 4 => (
                     s.x_px,
                     s.y_px,
@@ -235,16 +243,16 @@ impl EditHost {
             }
             ctrl.last_visible = now_vis;
             ctrl.last_rect = (x, y, w, h);
-            moves.push((ctrl.hwnd, x, y, w, h, flags));
+            self.moves_buf.push((ctrl.hwnd, x, y, w, h, flags));
         }
-        if moves.is_empty() {
+        if self.moves_buf.is_empty() {
             return;
         }
         // SAFETY: Valid window count on UI thread.
-        let mut hdwp = unsafe { (eu.begin_defer_window_pos)(moves.len() as i32) };
+        let mut hdwp = unsafe { (eu.begin_defer_window_pos)(self.moves_buf.len() as i32) };
         let use_defer = !hdwp.is_null();
         self.stats.defer_batches_total += 1;
-        for (hwnd, x, y, w, h, flags) in moves {
+        for &(hwnd, x, y, w, h, flags) in &self.moves_buf {
             if use_defer && !hdwp.is_null() {
                 // SAFETY: Valid `hdwp` and child `hwnd`.
                 hdwp = unsafe {
@@ -320,12 +328,18 @@ impl EditHost {
         let s = if len <= 0 {
             String::new()
         } else {
-            let mut buf = vec![0u16; (len as usize) + 1];
-            // SAFETY: `buf` holds `len + 1` UTF-16 code units.
-            let written =
-                unsafe { (eu.get_window_text_w)(ctrl.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            self.wide_buf.clear();
+            self.wide_buf.resize((len as usize) + 1, 0);
+            // SAFETY: `self.wide_buf` holds `len + 1` UTF-16 code units.
+            let written = unsafe {
+                (eu.get_window_text_w)(
+                    ctrl.hwnd,
+                    self.wide_buf.as_mut_ptr(),
+                    self.wide_buf.len() as i32,
+                )
+            };
             if written > 0 {
-                String::from_utf16_lossy(&buf[..written as usize])
+                String::from_utf16_lossy(&self.wide_buf[..written as usize])
             } else {
                 String::new()
             }

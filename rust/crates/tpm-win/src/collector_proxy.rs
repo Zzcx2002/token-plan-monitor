@@ -89,7 +89,19 @@ fn parse_price_rule_value(v: &serde_json::Value) -> Option<PriceRule> {
 fn parse_pricing_overrides_value(val: &serde_json::Value) -> Option<Vec<PriceRule>> {
     let obj = val.as_object()?;
     let ver = obj.get("schema_version")?.as_u64()?;
-    let _ = u32::try_from(ver).ok()?;
+    let ver_u32 = u32::try_from(ver).ok()?;
+    if ver_u32 != tpm_core::schema::METERED_SCHEMA_VERSION {
+        crate::logging::log_warn_rate_limited(
+            "pricing",
+            "schema_version_mismatch",
+            std::time::Duration::from_secs(300),
+            &format!(
+                "metered_pricing.json schema_version={ver_u32} != expected {}",
+                tpm_core::schema::METERED_SCHEMA_VERSION
+            ),
+        );
+        return None;
+    }
     let Some(rules_val) = obj.get("rules") else {
         return Some(Vec::new());
     };
@@ -99,8 +111,18 @@ fn parse_pricing_overrides_value(val: &serde_json::Value) -> Option<Vec<PriceRul
 
 #[inline(never)]
 pub(crate) fn load_pricing_overrides_from_path(path: &Path) -> Vec<PriceRule> {
-    let Ok(Some(val)) = tpm_core::schema::read_json_value(path) else {
-        return Vec::new();
+    let val = match tpm_core::schema::read_json_value(path) {
+        Ok(Some(v)) => v,
+        Ok(None) => return Vec::new(),
+        Err(err) => {
+            crate::logging::log_warn_rate_limited(
+                "pricing",
+                "read_failed",
+                std::time::Duration::from_secs(300),
+                &format!("metered_pricing.json read failed: {err}"),
+            );
+            return Vec::new();
+        }
     };
     parse_pricing_overrides_value(&val).unwrap_or_default()
 }

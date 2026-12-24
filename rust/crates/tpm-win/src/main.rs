@@ -164,6 +164,16 @@ fn main() -> ExitCode {
         };
     }
     #[cfg(all(windows, feature = "bench-harness"))]
+    if args.iter().skip(1).any(|a| a == "--scroll-bench") {
+        return match bench::run_scroll_bench() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("scroll-bench failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(all(windows, feature = "bench-harness"))]
     if args.iter().skip(1).any(|a| a == "--m2-telemetry") {
         return match telemetry::run_m2_telemetry() {
             Ok(()) => ExitCode::SUCCESS,

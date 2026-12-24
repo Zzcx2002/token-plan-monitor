@@ -6,14 +6,241 @@ use std::ptr;
 
 use super::dwrite::{DWriteEngine, MAX_LAYOUT_CACHE_ENTRIES};
 use super::dwrite_com::{
-    quantize_dpi, quantize_layout_dim, CachedLayout, ComPtr, DWriteTextRange, LayoutCacheKey,
-    TextRole, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    quantize_dpi, quantize_layout_dim, ComPtr, DWriteTextRange, TextRole,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_WORD_WRAPPING_NO_WRAP,
     IID_IDWRITE_TEXT_FORMAT1,
 };
 use super::dwrite_renderer::latin_tnum_ranges;
 use super::dynload::Hresult;
 use super::to_wide_nul;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct LayoutCacheKey {
+    pub(super) text: String,
+    pub(super) role: TextRole,
+    pub(super) font_dip_bits: u32,
+    pub(super) max_w_q: u32,
+    pub(super) max_h_q: u32,
+    pub(super) dpi_q: u32,
+}
+
+impl LayoutCacheKey {
+    pub(super) fn hash_parts(
+        text: &str,
+        role: TextRole,
+        font_dip_bits: u32,
+        max_w_q: u32,
+        max_h_q: u32,
+        dpi_q: u32,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        role.hash(&mut h);
+        font_dip_bits.hash(&mut h);
+        max_w_q.hash(&mut h);
+        max_h_q.hash(&mut h);
+        dpi_q.hash(&mut h);
+        h.finish()
+    }
+
+    pub(super) fn matches(
+        &self,
+        text: &str,
+        role: TextRole,
+        font_dip_bits: u32,
+        max_w_q: u32,
+        max_h_q: u32,
+        dpi_q: u32,
+    ) -> bool {
+        self.role == role
+            && self.font_dip_bits == font_dip_bits
+            && self.max_w_q == max_w_q
+            && self.max_h_q == max_h_q
+            && self.dpi_q == dpi_q
+            && self.text == text
+    }
+}
+
+const NONE_SLOT: usize = usize::MAX;
+
+pub(super) struct LruSlot {
+    key: LayoutCacheKey,
+    hash: u64,
+    pub(super) layout: ComPtr,
+    pub(super) width_dp: Option<f32>,
+    lru_prev: usize,
+    lru_next: usize,
+    bucket_prev: usize,
+    bucket_next: usize,
+}
+
+/// Zero-allocation-on-hit O(1) intrusive doubly-linked LRU layout cache.
+pub(super) struct LayoutLruCache {
+    pub(super) slots: Vec<LruSlot>,
+    buckets: std::collections::HashMap<u64, usize>,
+    head: usize,
+    tail: usize,
+}
+
+impl LayoutLruCache {
+    pub(super) fn new(cap: usize) -> Self {
+        Self {
+            slots: Vec::with_capacity(cap.min(64)),
+            buckets: std::collections::HashMap::with_capacity(cap.min(64)),
+            head: NONE_SLOT,
+            tail: NONE_SLOT,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains_key(&self, k: &LayoutCacheKey) -> bool {
+        let hash = LayoutCacheKey::hash_parts(
+            &k.text,
+            k.role,
+            k.font_dip_bits,
+            k.max_w_q,
+            k.max_h_q,
+            k.dpi_q,
+        );
+        let mut cur = self.buckets.get(&hash).copied().unwrap_or(NONE_SLOT);
+        while cur != NONE_SLOT {
+            let s = &self.slots[cur];
+            if s.key == *k {
+                return true;
+            }
+            cur = s.bucket_next;
+        }
+        false
+    }
+
+    pub(super) fn lookup_promote(
+        &mut self,
+        text: &str,
+        role: TextRole,
+        font_dip_bits: u32,
+        max_w_q: u32,
+        max_h_q: u32,
+        dpi_q: u32,
+    ) -> Result<usize, u64> {
+        let hash = LayoutCacheKey::hash_parts(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q);
+        let mut cur = self.buckets.get(&hash).copied().unwrap_or(NONE_SLOT);
+        while cur != NONE_SLOT {
+            if self.slots[cur]
+                .key
+                .matches(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q)
+            {
+                if cur != self.head {
+                    self.detach_lru(cur);
+                    self.push_lru_head(cur);
+                }
+                return Ok(cur);
+            }
+            cur = self.slots[cur].bucket_next;
+        }
+        Err(hash)
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        key: LayoutCacheKey,
+        hash: u64,
+        layout: ComPtr,
+        cap: usize,
+    ) -> usize {
+        let idx = if self.slots.len() < cap.max(1) {
+            let id = self.slots.len();
+            self.slots.push(LruSlot {
+                key,
+                hash,
+                layout,
+                width_dp: None,
+                lru_prev: NONE_SLOT,
+                lru_next: NONE_SLOT,
+                bucket_prev: NONE_SLOT,
+                bucket_next: NONE_SLOT,
+            });
+            id
+        } else {
+            let victim = self.tail;
+            self.unlink_bucket(victim);
+            self.detach_lru(victim);
+            let slot = &mut self.slots[victim];
+            slot.key = key;
+            slot.hash = hash;
+            slot.layout = layout;
+            slot.width_dp = None;
+            victim
+        };
+        self.link_bucket_head(idx, hash);
+        self.push_lru_head(idx);
+        idx
+    }
+
+    fn detach_lru(&mut self, idx: usize) {
+        let (prev, next) = (self.slots[idx].lru_prev, self.slots[idx].lru_next);
+        if prev != NONE_SLOT {
+            self.slots[prev].lru_next = next;
+        } else {
+            self.head = next;
+        }
+        if next != NONE_SLOT {
+            self.slots[next].lru_prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        self.slots[idx].lru_prev = NONE_SLOT;
+        self.slots[idx].lru_next = NONE_SLOT;
+    }
+
+    fn push_lru_head(&mut self, idx: usize) {
+        let old_head = self.head;
+        self.slots[idx].lru_prev = NONE_SLOT;
+        self.slots[idx].lru_next = old_head;
+        if old_head != NONE_SLOT {
+            self.slots[old_head].lru_prev = idx;
+        } else {
+            self.tail = idx;
+        }
+        self.head = idx;
+    }
+
+    fn unlink_bucket(&mut self, idx: usize) {
+        let (hash, prev, next) = (
+            self.slots[idx].hash,
+            self.slots[idx].bucket_prev,
+            self.slots[idx].bucket_next,
+        );
+        if prev != NONE_SLOT {
+            self.slots[prev].bucket_next = next;
+        } else if next != NONE_SLOT {
+            self.buckets.insert(hash, next);
+        } else {
+            self.buckets.remove(&hash);
+        }
+        if next != NONE_SLOT {
+            self.slots[next].bucket_prev = prev;
+        }
+        self.slots[idx].bucket_prev = NONE_SLOT;
+        self.slots[idx].bucket_next = NONE_SLOT;
+    }
+
+    fn link_bucket_head(&mut self, idx: usize, hash: u64) {
+        let old_head = self.buckets.get(&hash).copied().unwrap_or(NONE_SLOT);
+        self.slots[idx].bucket_prev = NONE_SLOT;
+        self.slots[idx].bucket_next = old_head;
+        if old_head != NONE_SLOT {
+            self.slots[old_head].bucket_prev = idx;
+        }
+        self.buckets.insert(hash, idx);
+    }
+}
 
 impl DWriteEngine {
     pub(super) fn get_or_create_format(
@@ -100,7 +327,7 @@ impl DWriteEngine {
         Ok(fmt)
     }
 
-    /// Measure exact rendered text width in DIPs via `IDWriteTextLayout::GetMetrics`.
+    /// Measure exact rendered text width in DIPs via cached `IDWriteTextLayout::GetMetrics`.
     #[allow(clippy::too_many_arguments)]
     pub fn measure_text_width_dp(
         &self,
@@ -111,10 +338,42 @@ impl DWriteEngine {
         max_h: f32,
         ppd: f32,
     ) -> Option<f32> {
+        let clamped_w = max_w.max(1.0);
+        let clamped_h = max_h.max(1.0);
+        let font_bits = font_dip.max(6.0).to_bits();
+        let max_w_q = quantize_layout_dim(clamped_w);
+        let max_h_q = quantize_layout_dim(clamped_h);
+        let dpi_q = quantize_dpi(ppd.max(0.5));
+        let hit = {
+            let mut cache = self.layout_cache.borrow_mut();
+            match cache.lookup_promote(text, role, font_bits, max_w_q, max_h_q, dpi_q) {
+                Ok(idx) => {
+                    let slot = &mut cache.slots[idx];
+                    if let Some(w) = slot.width_dp {
+                        Some(w)
+                    } else {
+                        let w = super::dwrite_com::measure_layout_width(&slot.layout);
+                        slot.width_dp = w;
+                        w
+                    }
+                }
+                Err(_) => None,
+            }
+        };
+        if hit.is_some() {
+            return hit;
+        }
         let l = self
-            .create_layout(text, role, font_dip, max_w, max_h, ppd.max(0.5))
+            .create_layout(text, role, font_dip, clamped_w, clamped_h, ppd.max(0.5))
             .ok()?;
-        super::dwrite_com::measure_layout_width(&l)
+        let measured = super::dwrite_com::measure_layout_width(&l);
+        if let Some(w) = measured {
+            let mut cache = self.layout_cache.borrow_mut();
+            if let Ok(idx) = cache.lookup_promote(text, role, font_bits, max_w_q, max_h_q, dpi_q) {
+                cache.slots[idx].width_dp = Some(w);
+            }
+        }
+        measured
     }
 
     pub(super) fn create_layout(
@@ -128,20 +387,22 @@ impl DWriteEngine {
     ) -> Result<ComPtr, String> {
         let clamped_w = max_w.max(1.0);
         let clamped_h = max_h.max(1.0);
-        let key = LayoutCacheKey {
-            text: text.to_string(),
-            role,
-            font_dip_bits: font_dip.max(6.0).to_bits(),
-            max_w_q: quantize_layout_dim(clamped_w),
-            max_h_q: quantize_layout_dim(clamped_h),
-            dpi_q: quantize_dpi(pixels_per_dip),
-        };
-        if let Some(entry) = self.layout_cache.borrow_mut().get_mut(&key) {
-            entry.last_used = self.next_stamp();
-            if let Some(cloned) = Self::clone_com(&entry.layout) {
-                return Ok(cloned);
+        let font_dip_bits = font_dip.max(6.0).to_bits();
+        let max_w_q = quantize_layout_dim(clamped_w);
+        let max_h_q = quantize_layout_dim(clamped_h);
+        let dpi_q = quantize_dpi(pixels_per_dip);
+        let hash = {
+            let mut cache = self.layout_cache.borrow_mut();
+            match cache.lookup_promote(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q) {
+                Ok(idx) => {
+                    if let Some(cloned) = Self::clone_com(&cache.slots[idx].layout) {
+                        return Ok(cloned);
+                    }
+                    LayoutCacheKey::hash_parts(text, role, font_dip_bits, max_w_q, max_h_q, dpi_q)
+                }
+                Err(h) => h,
             }
-        }
+        };
 
         let fmt = self.get_or_create_format(role, font_dip)?;
         let utf16: Vec<u16> = text.encode_utf16().collect();
@@ -194,26 +455,17 @@ impl DWriteEngine {
         }
 
         if let Some(cached) = Self::clone_com(&layout) {
-            let stamp = self.next_stamp();
-            let mut cache = self.layout_cache.borrow_mut();
-            while cache.len() >= MAX_LAYOUT_CACHE_ENTRIES {
-                if let Some(evict_key) = cache
-                    .iter()
-                    .min_by_key(|(_, e)| e.last_used)
-                    .map(|(k, _)| k.clone())
-                {
-                    cache.remove(&evict_key);
-                } else {
-                    break;
-                }
-            }
-            cache.insert(
-                key,
-                CachedLayout {
-                    layout: cached,
-                    last_used: stamp,
-                },
-            );
+            let key = LayoutCacheKey {
+                text: text.to_string(),
+                role,
+                font_dip_bits,
+                max_w_q,
+                max_h_q,
+                dpi_q,
+            };
+            self.layout_cache
+                .borrow_mut()
+                .insert(key, hash, cached, MAX_LAYOUT_CACHE_ENTRIES);
         }
         Ok(layout)
     }

@@ -269,6 +269,8 @@ pub struct LeaseMeta {
     pub lease_live: bool,
     pub owner_pid: Option<u32>,
     pub slept_at_ms: i64,
+    #[serde(default)]
+    pub last_renewed_at_ms: i64,
 }
 
 fn is_empty_slept(raw: Option<&Value>) -> bool {
@@ -310,11 +312,16 @@ pub fn extract_lease_meta(rec: &Value) -> LeaseMeta {
         .unwrap_or(0);
     let is_slept = slept_ms > 0 && slept_ms > reopened_ms;
     let lease_live = claim_status == "live" && !is_slept;
+    let last_renewed_at_ms = lease
+        .and_then(|l| l.get("lastRenewedAt"))
+        .map(timestamp_ms_from_raw)
+        .unwrap_or(0);
     LeaseMeta {
         claim_status,
         lease_live,
         owner_pid,
         slept_at_ms: slept_ms,
+        last_renewed_at_ms,
     }
 }
 

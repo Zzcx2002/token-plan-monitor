@@ -436,7 +436,9 @@ pub(crate) fn build_agent_views_from_snapshot(
                     is_last_child: si + 1 == sub_len,
                     elapsed_label: el,
                     subagent_count: 0,
-                    subagent_kind: subagent_display_role(&s).to_string(),
+                    subagent_kind: tpm_core::presentation::labels::format_subagent_role_zh(
+                        subagent_display_role(&s),
+                    ),
                     elapsed_base_secs: eb,
                     is_orca: is_orca_session(&s),
                     source: s.source,

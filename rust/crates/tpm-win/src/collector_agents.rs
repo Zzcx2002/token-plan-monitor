@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(groups[0].parent.phase, AgentPhase::Waiting);
         assert_eq!(groups[0].parent.status_text, "等待子任务");
         assert_eq!(groups[0].subagents.len(), 1);
-        assert_eq!(groups[0].subagents[0].subagent_kind, "Explore");
+        assert_eq!(groups[0].subagents[0].subagent_kind, "探索");
         assert!(groups[0].subagents[0].is_orca);
         let (pill, tone) = agent_summary_pill(Some(&snap));
         assert_eq!(pill, "1 个子代理活跃");
@@ -516,9 +516,12 @@ mod tests {
             .is_ok());
         drop(conn);
 
-        let (folder_labels, _, _) = crate::collector_orca_agents::load_orca_profile_maps(&dir.0);
+        let profile_maps = crate::collector_orca_agents::load_orca_profile_maps(&dir.0);
         assert_eq!(
-            folder_labels.get("folder:fw-1").map(String::as_str),
+            profile_maps
+                .folder_labels
+                .get("folder:fw-1")
+                .map(String::as_str),
             Some("Elkhorn Bot")
         );
 

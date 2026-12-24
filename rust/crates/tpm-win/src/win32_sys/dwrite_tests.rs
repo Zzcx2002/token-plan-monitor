@@ -23,13 +23,13 @@ fn layout_cache_separates_max_w_and_evicts_lru_bounded() -> Result<(), String> {
     let a2 = dw.create_layout("Token 82%", TextRole::Numeric, 12.0, 100.0, 20.0, 1.0)?;
     assert_eq!(a.as_ptr(), a2.as_ptr(), "same key must hit cached layout");
 
-    for i in 0..320usize {
+    for i in 0..560usize {
         let _ = dw.create_layout(&format!("item-{i}"), TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
     }
     assert_eq!(dw.layout_cache.borrow().len(), MAX_LAYOUT_CACHE_ENTRIES);
     // Newly inserted hot item must be cached and reused on immediate lookup.
-    let hot1 = dw.create_layout("item-319", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
-    let hot2 = dw.create_layout("item-319", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
+    let hot1 = dw.create_layout("item-559", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
+    let hot2 = dw.create_layout("item-559", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
     assert_eq!(hot1.as_ptr(), hot2.as_ptr());
     // Oldest item should have been evicted.
     let oldest_key = LayoutCacheKey {
@@ -233,5 +233,84 @@ fn trailing_text_x_reuses_single_layout_cache_entry() -> Result<(), String> {
         (255, 255, 255, 255),
     )?;
     assert_eq!(dw.layout_cache.borrow().len() - before, 1);
+    Ok(())
+}
+
+#[test]
+fn cjk_grayscale_waiting_input_renders_clean_strokes() -> Result<(), String> {
+    let dw = DWriteEngine::try_new()?;
+    // Pollute `alpha_scratch` with a larger glyph run first to catch stale-buffer bleed.
+    let mut scratch_prime = vec![0u8; 320 * 64 * 4];
+    dw.draw_text_grayscale_dpi(
+        &mut scratch_prime,
+        320,
+        64,
+        "████████████████",
+        0.0,
+        0.0,
+        320.0,
+        64.0,
+        TextRole::BodyBold,
+        24.0,
+        1.0,
+        (255, 255, 255, 255),
+    )?;
+    for ppd in [1.0_f32, 2.0_f32] {
+        let (cw, ch) = ((220.0 * ppd).ceil() as u32, (30.0 * ppd).ceil() as u32);
+        let mut px = vec![0u8; (cw * ch * 4) as usize];
+        dw.draw_text_grayscale_dpi(
+            &mut px,
+            cw,
+            ch,
+            "release-check · 等待输入",
+            8.0,
+            6.0,
+            200.0,
+            18.0,
+            TextRole::Body,
+            11.5,
+            ppd,
+            (255, 255, 255, 255),
+        )?;
+        let (mut ink_rows, mut crisp_px, mut faint_px, mut max_alpha) =
+            (0usize, 0usize, 0usize, 0u8);
+        let clip_top = (6.0 * ppd).floor() as u32;
+        let clip_bot = (24.0 * ppd).ceil() as u32;
+        for y in 0..ch {
+            let mut row_ink = 0usize;
+            for x in 0..cw {
+                let a = px[((y * cw + x) * 4 + 3) as usize];
+                if a > 0 {
+                    assert!(
+                        y >= clip_top && y < clip_bot,
+                        "ppd={ppd} leaked pixel vertically at y={y}"
+                    );
+                    row_ink += 1;
+                    max_alpha = max_alpha.max(a);
+                    if a >= 192 {
+                        crisp_px += 1;
+                    } else if a < 64 {
+                        faint_px += 1;
+                    }
+                }
+            }
+            if row_ink > 0 {
+                ink_rows += 1;
+            }
+        }
+        let expected_h = (8.0 * ppd) as usize..(18.0 * ppd) as usize;
+        assert!(
+            expected_h.contains(&ink_rows),
+            "ppd={ppd} unexpected CJK ink height {ink_rows}"
+        );
+        assert!(
+            max_alpha >= 220,
+            "ppd={ppd} CJK strokes too faint: {max_alpha}"
+        );
+        assert!(
+            crisp_px > faint_px / 2,
+            "ppd={ppd} expected crisp G-channel strokes (crisp={crisp_px}, faint={faint_px})"
+        );
+    }
     Ok(())
 }

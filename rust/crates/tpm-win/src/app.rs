@@ -126,8 +126,11 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
         }
         events.clear();
         drain_window_events(&mut events);
+        crate::app_events::coalesce_events(&mut events);
         let now = Instant::now();
         let now_ms = now.saturating_duration_since(start).as_millis() as u64;
+        let mut pending_main_wheel: i32 = 0;
+        let mut pending_card_wheel: i32 = 0;
 
         for (hwnd_key, ev) in events.drain(..) {
             if handle_island_menu_event(
@@ -283,10 +286,10 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                     pending_save = true;
                 }
                 WindowEvent::MouseWheel { delta } if hwnd_key == main_win.hwnd_key() => {
-                    main_win.on_mouse_wheel(delta, &state, &renderer);
+                    pending_main_wheel = pending_main_wheel.saturating_add(i32::from(delta));
                 }
                 WindowEvent::MouseWheel { delta } if hwnd_key == card.hwnd_key() => {
-                    crate::app_drag::cycle_card_plan(delta, &mut state, &mut card, &renderer);
+                    pending_card_wheel = pending_card_wheel.saturating_add(i32::from(delta));
                 }
                 WindowEvent::Size { width, height } if hwnd_key == main_win.hwnd_key() => {
                     main_win.on_size(width, height, &state, &renderer);
@@ -477,6 +480,14 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                 }
                 _ => {}
             }
+        }
+        if pending_main_wheel != 0 {
+            let clamped = pending_main_wheel.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            main_win.on_mouse_wheel(clamped, &state, &renderer);
+        }
+        if pending_card_wheel != 0 {
+            let clamped = pending_card_wheel.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            crate::app_drag::cycle_card_plan(clamped, &mut state, &mut card, &renderer);
         }
         if pending_save && persistence.flush_if_due(now).unwrap_or(false) {
             pending_save = false;

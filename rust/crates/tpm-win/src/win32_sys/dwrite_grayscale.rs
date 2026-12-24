@@ -6,7 +6,7 @@ use std::ptr;
 
 use super::dwrite_com::{
     ComPtr, CreateAlphaTextureFn, CreateGlyphRunAnalysisFn, GetAlphaTextureBoundsFn,
-    TextRendererVtbl, DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL,
+    TextRendererVtbl, DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
     DWRITE_TEXTURE_CLEARTYPE_3X1,
 };
 use super::dwrite_renderer::{
@@ -54,7 +54,7 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             glyph_run,
             ctx.pixels_per_dip.max(0.5),
             ptr::null(),
-            DWRITE_RENDERING_MODE_NATURAL,
+            DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
             DWRITE_MEASURING_MODE_NATURAL,
             baseline_x,
             baseline_y,
@@ -76,6 +76,7 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             return 0;
         }
         let buf_len = (tw as usize).saturating_mul(th as usize).saturating_mul(3);
+        ctx.alpha_scratch.clear();
         ctx.alpha_scratch.resize(buf_len, 0);
         let create_tex: CreateAlphaTextureFn = analysis.method(4);
         if create_tex(
@@ -138,9 +139,9 @@ fn blend_grayscale_premul(
                 continue;
             }
             let ti = (ry * tw + rx) * 3;
-            let cov =
-                (alpha_rgb[ti] as u32 + alpha_rgb[ti + 1] as u32 + alpha_rgb[ti + 2] as u32 + 1)
-                    / 3;
+            // ClearType 3x1 offsets R/B horizontally by +-1/3px, causing adjacent CJK strokes
+            // to smear together when averaged; sample the centered G channel for clean grayscale.
+            let cov = u32::from(alpha_rgb[ti + 1]);
             if cov == 0 {
                 continue;
             }

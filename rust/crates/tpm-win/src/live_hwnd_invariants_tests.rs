@@ -419,7 +419,30 @@ fn cross_version_json_roundtrip_all_7_files() -> Result<(), String> {
     assert_eq!(geom.get("main"), Some(&[600.0, 500.0]));
     assert_eq!(geom.get("widget"), Some(&[320.0, 140.0]));
 
-    // 7. log_cursors.json (schema passthrough via serde_json::Value)
+    // 7. hookup_prefs.json (7-JSON roundtrip preserving future unknown keys)
+    let hp_in = json!({
+        "schema_version": 1,
+        "targets": {
+            "claude_code": {
+                "volcengine": { "model": "doubao-pro", "api_mode": "anthropic_messages", "extra_t": 9 }
+            }
+        },
+        "extra_root": "keep"
+    });
+    let hp: tpm_core::schema::hookup::HookupPrefsFile =
+        serde_json::from_value(hp_in).map_err(|e| e.to_string())?;
+    let hp_path = dir.join("hookup_prefs.json");
+    tpm_core::schema::write_schema_json(&hp_path, &hp, true).map_err(|e| e.to_string())?;
+    let hp_out: Value =
+        serde_json::from_slice(&std::fs::read(&hp_path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(hp_out["extra_root"], json!("keep"));
+    assert_eq!(
+        hp_out["targets"]["claude_code"]["volcengine"]["extra_t"],
+        json!(9)
+    );
+
+    // 8. log_cursors.json (schema passthrough via serde_json::Value)
     let cur_in = json!({ "v": 2, "cursors": { "a.jsonl": { "offset": 128 } }, "extra_k": true });
     let cur_path = dir.join("log_cursors.json");
     std::fs::write(&cur_path, cur_in.to_string()).map_err(|e| e.to_string())?;

@@ -427,19 +427,18 @@ pub(super) fn clip_body_buffers(
         }
     }
 
-    texts.retain_mut(|item| {
+    crate::main_window::chrome::set_body_clip_bottom(viewport_bottom);
+    texts.retain(|item| {
         let item_bot = item.y + item.max_h;
         // Drop any text straddling the fixed header boundary cleanly (zero jump-to-top flicker).
         if item.y < body_y - 1.0 || item.y >= viewport_bottom {
             return false;
         }
-        if item_bot > viewport_bottom {
-            let avail = viewport_bottom - item.y;
-            if avail < item.font_dp * 0.6 {
-                return false;
-            }
-            item.max_h = avail.max(1.0);
+        if item_bot > viewport_bottom && (viewport_bottom - item.y) < item.font_dp * 0.6 {
+            return false;
         }
+        // Preserve `item.max_h` so scrolling does not thrash DWrite's layout LRU cache;
+        // pixel clipping at `viewport_bottom` is handled by `GdiClipGuard::intersect`.
         true
     });
 
