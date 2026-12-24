@@ -5,14 +5,21 @@
 //! `core/island_snap.py`, and `ui_tk/motion_core.py`.
 
 pub mod brand;
+pub mod labels;
 pub mod layout;
 pub mod motion;
 pub mod palette;
 
 pub use brand::{
     brand_display_name, brand_needs_dark_backing, canonical_brand_icon_id,
-    format_model_display_name, metered_account_brand_icon, model_brand_icon_id,
-    token_source_display_name,
+    format_model_display_name, format_short_model_label, metered_account_brand_icon,
+    model_brand_icon_id, token_source_display_name,
+};
+pub use labels::{
+    api_mode_display_name, auth_style_display_name, format_model_label_ui, format_subagent_role_zh,
+    humanize_display_label, openclaw_agent_slot_label, plan_scope_display_name,
+    provider_error_category_label, reasoning_effort_display_name, region_display_name,
+    sanitize_display_label,
 };
 
 pub use layout::{

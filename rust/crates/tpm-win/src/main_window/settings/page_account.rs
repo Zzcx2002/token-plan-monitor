@@ -11,14 +11,8 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::settings::components::{
-    draw_badge_pill, draw_collapsible_guide, draw_collapsible_header, draw_edit_field,
-    draw_toggle_switch, BadgeTone,
-};
-use crate::main_window::settings::{
-    SettingsState, EDIT_ACC_BASE_URL, EDIT_ACC_INTERVAL, EDIT_ACC_KEY, EDIT_ACC_REMARK,
-    EDIT_ACC_SK, EDIT_ACC_THRESH,
-};
+use crate::main_window::settings::components::{draw_badge_pill, draw_edit_field, BadgeTone};
+use crate::main_window::settings::{SettingsState, EDIT_ACC_KEY, EDIT_ACC_REMARK, EDIT_ACC_SK};
 use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
@@ -447,153 +441,20 @@ pub fn render_account_page(
     y = card_y + fields_h + 12.0;
 
     // L2 `account:advanced` CollapsibleSection
-    let expanded = st.is_expanded("account:advanced");
-    let body_y = draw_collapsible_header(
+    y += super::page_account_adv::render_account_advanced_section(
         pm,
         texts,
         hits,
-        "account:advanced",
+        edits,
+        st,
         origin_x,
         y,
         content_w,
-        "高级项",
-        Some("自定义端点 · 轮询 · 告警"),
-        None,
-        expanded,
+        viewport_top,
+        viewport_bot,
         scale,
         palette,
     );
-    y = body_y;
-    if expanded {
-        let guide_top = y;
-        let gx = origin_x + 22.0;
-        let gw = content_w - 26.0;
-        y += draw_edit_field(
-            pm,
-            texts,
-            hits,
-            edits,
-            EDIT_ACC_BASE_URL,
-            "自定义接口 Base URL（留空使用官方）",
-            &st.acc_base_url,
-            "https://...",
-            gx,
-            y,
-            gw,
-            false,
-            false,
-            st.field_error(EDIT_ACC_BASE_URL),
-            st.shake_for(EDIT_ACC_BASE_URL),
-            viewport_top,
-            viewport_bot,
-            scale,
-            palette,
-        );
-        let half = (gw - 12.0) * 0.5;
-        let h1 = draw_edit_field(
-            pm,
-            texts,
-            hits,
-            edits,
-            EDIT_ACC_INTERVAL,
-            "轮询间隔（秒，>= 15）",
-            &st.acc_poll_interval,
-            "60",
-            gx,
-            y,
-            half,
-            false,
-            false,
-            st.field_error(EDIT_ACC_INTERVAL),
-            st.shake_for(EDIT_ACC_INTERVAL),
-            viewport_top,
-            viewport_bot,
-            scale,
-            palette,
-        );
-        let h2 = draw_edit_field(
-            pm,
-            texts,
-            hits,
-            edits,
-            EDIT_ACC_THRESH,
-            "低余量告警阈值（%）",
-            &st.acc_alert_threshold,
-            "10",
-            gx + half + 12.0,
-            y,
-            half,
-            false,
-            false,
-            st.field_error(EDIT_ACC_THRESH),
-            st.shake_for(EDIT_ACC_THRESH),
-            viewport_top,
-            viewport_bot,
-            scale,
-            palette,
-        );
-        y += h1.max(h2);
-        push_text(
-            texts,
-            "套餐",
-            gx,
-            y + 5.0,
-            36.0,
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
-        let sc_items = [
-            (
-                "全部",
-                HitAction::SettingsSelectAccountScope("all".to_string()),
-            ),
-            (
-                "Coding",
-                HitAction::SettingsSelectAccountScope("coding_plan".to_string()),
-            ),
-            (
-                "Token",
-                HitAction::SettingsSelectAccountScope("token_plan".to_string()),
-            ),
-        ];
-        let sc_idx = match st.acc_plan_scope.as_str() {
-            "coding_plan" | "coding" => 1,
-            "token_plan" | "token" => 2,
-            _ => 0,
-        };
-        draw_segmented_bar(
-            pm,
-            texts,
-            hits,
-            gx + 40.0,
-            y,
-            (gw - 44.0).max(140.0),
-            24.0,
-            6.0,
-            scale,
-            &sc_items,
-            sc_idx,
-            None,
-            palette,
-        );
-        y += 32.0;
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "启用低余量与重置通知",
-            st.acc_notify_enabled,
-            HitAction::SettingsToggleAccountNotify,
-            scale,
-            palette,
-        ) + 6.0;
-        draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
-    }
 
     y - start_y + 12.0
 }

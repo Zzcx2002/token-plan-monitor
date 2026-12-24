@@ -1,0 +1,171 @@
+#![forbid(unsafe_code)]
+
+//! Claude Code Hook confirm/install/remove & model-fetch confirmation dialogs
+//! (extracted from `settings/apply.rs` to keep both files well under 520 LOC).
+
+use tpm_core::hookup::claude_code::resolve_settings_path;
+
+use super::apply::user_home;
+use super::security::{
+    install_claude_hook_file, is_non_official_https, remove_claude_hook_file, safe_url_origin,
+};
+use super::{AgentProbeEntry, SettingsState};
+use crate::win32_sys::confirm_dialog::{
+    confirm_modal, spec_confirm_claude_hook_install, spec_confirm_fetch_models,
+};
+use crate::win32_sys::dynload::Hwnd;
+
+/// Confirm dialog #7 — genuinely install Claude Code Hook into `settings.json` (atomic merge).
+pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
+    let home = user_home();
+    let path = resolve_settings_path(None, &home);
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "TokenPlanMonitor.exe".to_string());
+    let cmd = format!("\"{exe}\" agent-hook --agent claude_code");
+    let spec = spec_confirm_claude_hook_install(
+        &path.display().to_string(),
+        &[format!("hooks.UserPromptSubmit/Stop/Notification -> {cmd}")],
+    );
+    if !confirm_modal(owner, &spec) {
+        st.status_feedback = Some(("已取消安装".to_string(), false));
+        return;
+    }
+    match install_claude_hook_file(&path, &cmd) {
+        Ok(()) => {
+            st.claude_hook_installed = true;
+            st.agent_probe_cache.insert(
+                "claude_code".to_string(),
+                AgentProbeEntry {
+                    detected: true,
+                    channel: "Hook".to_string(),
+                },
+            );
+            st.status_feedback = Some(("已写入 Claude Code Hook 配置。".to_string(), false));
+        }
+        Err(e) => st.status_feedback = Some((e, true)),
+    }
+}
+
+/// Genuinely remove TPM Claude Code Hook entries from `settings.json` (atomic merge).
+pub fn remove_claude_hook_action(st: &mut SettingsState) {
+    let home = user_home();
+    let path = resolve_settings_path(None, &home);
+    match remove_claude_hook_file(&path) {
+        Ok(_) => {
+            st.claude_hook_installed = false;
+            if let Some(entry) = st.agent_probe_cache.get_mut("claude_code") {
+                entry.channel = "进程".to_string();
+            }
+            st.status_feedback = Some(("已移除 Claude Code Hook 配置。".to_string(), false));
+        }
+        Err(e) => st.status_feedback = Some((e, true)),
+    }
+}
+
+/// Confirm dialog #6 (on non-official origin) -> returns `true` when caller should launch async fetch.
+pub fn confirm_fetch_models_action(st: &mut SettingsState, owner: Hwnd) -> bool {
+    let origin = safe_url_origin(&st.hookup_base_url);
+    if origin.is_empty() {
+        st.hookup_feedback = Some(("请先填写 Base URL".to_string(), true));
+        return false;
+    }
+    if is_non_official_https(&st.hookup_base_url) {
+        let spec = spec_confirm_fetch_models(&st.hookup_cli, &st.hookup_provider, &origin);
+        if !confirm_modal(owner, &spec) {
+            st.hookup_feedback = Some(("已取消拉取模型".to_string(), false));
+            return false;
+        }
+    }
+    st.hookup_feedback = Some((format!("正在拉取模型列表：{origin}…"), false));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tpm_core::schema::read_json_value;
+
+    use super::super::apply::{
+        delete_plan_account_with, save_plan_account_with, save_prefs_action,
+    };
+    use super::super::SettingsState;
+
+    #[test]
+    fn vault_failure_surfaces_error_and_never_writes_plaintext() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-settings-vault-err-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut st = SettingsState {
+            acc_provider: "xiaomi_mimo".to_string(),
+            acc_remark: "Test".to_string(),
+            acc_key: "tp-secret-should-not-hit-disk".to_string(),
+            ..SettingsState::default()
+        };
+        save_plan_account_with(&mut st, &dir, |_p, _a, _s, _i| {
+            Err("vault locked".to_string())
+        });
+        assert!(st
+            .status_feedback
+            .as_ref()
+            .is_some_and(|(m, err)| *err && m.contains("vault locked")));
+        assert!(
+            st.plan_accounts.is_empty(),
+            "vault failure must not commit account to in-memory state"
+        );
+        assert!(
+            !dir.join("config.json").exists(),
+            "vault failure must not commit orphan account to config.json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn delete_plan_account_and_save_prefs_preserve_unknown_keys() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-settings-save-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(
+            dir.join("appearance.json"),
+            json!({ "future_key": "keep" }).to_string(),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut st = SettingsState {
+            default_show_card: false,
+            prefs_retention_days: "120".to_string(),
+            ..SettingsState::default()
+        };
+        assert!(save_prefs_action(&mut st, &dir));
+        let app = read_json_value(&dir.join("appearance.json"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(app["future_key"], "keep");
+        assert!(app.get("retention_days").is_none());
+        let cfg = read_json_value(&dir.join("config.json"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(cfg["settings"]["retention_days"], 120);
+        let wid = read_json_value(&dir.join("widget.json"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        assert_eq!(wid["widget"]["visible"], false);
+
+        st.acc_provider = "volcengine".to_string();
+        save_plan_account_with(&mut st, &dir, |_p, _a, _s, _i| Ok(()));
+        assert_eq!(st.plan_accounts.len(), 1);
+        let mut deleted_id = String::new();
+        assert!(delete_plan_account_with(&mut st, &dir, |_p, id| {
+            deleted_id = id.to_string();
+            Ok(())
+        }));
+        assert!(st.plan_accounts.is_empty());
+        assert_eq!(deleted_id, "default_volcengine");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

@@ -3,19 +3,19 @@
 //! Tab 3 (`用量历史`) renderer (`HistoryChart` with honest reset cycle breaks,
 //! `MeteredChartCanvas` in `history_metered.rs`, collapsible virtualized table in `history_table.rs`).
 
-use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_dashed_line, draw_fluent_select, draw_fluent_select_popup, draw_segmented_bar, push_text,
-    HitAction, HitRegion, TextBufItem,
+    draw_dashed_line, draw_fluent_select, draw_segmented_bar, push_text, HitAction, HitRegion,
+    TextBufItem,
 };
 use crate::main_window::history_metered::render_metered_chart;
 use crate::main_window::history_table::render_history_table;
-use crate::render::canvas::{draw_card, fill_circle, hex_color};
+use crate::render::canvas::{draw_card, hex_color};
 use crate::render::icons::stroke_line;
 use crate::state::ViewState;
-use crate::state_m3::{HistoryMode, MeteredMetric};
+use crate::state_m3::HistoryMode;
 use crate::win32_sys::dwrite::TextRole;
 
 pub const PLOT_HEIGHT_DP: f32 = 160.0;
@@ -387,115 +387,13 @@ pub fn render_history_tab(
             palette.warning,
         );
 
-        let mut snap_points: Vec<(f32, f32)> = Vec::new();
         // Honest reset cycle breaks: draw each filtered `HistoryCycle` independently!
-        for cyc in active_cycles {
-            if cyc.samples.len() == 1 {
-                let s = &cyc.samples[0];
-                let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
-                let sy = plot_y + plot_h * (1.0 - s.remaining_pct.clamp(0.0, 100.0) as f32 / 100.0);
-                fill_circle(
-                    pm,
-                    sx * scale,
-                    sy * scale,
-                    4.0 * scale,
-                    hex_color(palette.accent, 255),
-                );
-                snap_points.push((sx, sy));
-                continue;
-            }
-            if cyc.samples.is_empty() {
-                continue;
-            }
-            let mut area_pb = PathBuilder::new();
-            let mut line_pb = PathBuilder::new();
-            for (i, s) in cyc.samples.iter().enumerate() {
-                let sx = plot_x + (s.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
-                let sy = plot_y + plot_h * (1.0 - s.remaining_pct.clamp(0.0, 100.0) as f32 / 100.0);
-                snap_points.push((sx, sy));
-                if i == 0 {
-                    area_pb.move_to(sx * scale, (plot_y + plot_h) * scale);
-                    area_pb.line_to(sx * scale, sy * scale);
-                    line_pb.move_to(sx * scale, sy * scale);
-                } else {
-                    area_pb.line_to(sx * scale, sy * scale);
-                    line_pb.line_to(sx * scale, sy * scale);
-                }
-                if i + 1 == cyc.samples.len() {
-                    area_pb.line_to(sx * scale, (plot_y + plot_h) * scale);
-                    area_pb.close();
-                }
-                let mut lines = vec![
-                    s.timestamp_label.clone(),
-                    format!("剩余 {:.1}% · 已用 {:.1}%", s.remaining_pct, s.used_pct),
-                ];
-                if let Some(ref abs) = s.absolute_label {
-                    lines.push(abs.clone());
-                }
-                hits.push(HitRegion {
-                    x: sx - 8.0,
-                    y: plot_y,
-                    w: 16.0,
-                    h: plot_h,
-                    action: HitAction::None,
-                    tooltip: Some(lines),
-                });
-            }
-            if let Some(ap) = area_pb.finish() {
-                let mut paint = Paint::default();
-                paint.set_color(hex_color(palette.chart_area, 180));
-                pm.fill_path(&ap, &paint, FillRule::Winding, Transform::identity(), None);
-            }
-            if let Some(lp) = line_pb.finish() {
-                let mut paint = Paint {
-                    anti_alias: true,
-                    ..Paint::default()
-                };
-                paint.set_color(hex_color(palette.accent, 255));
-                let stroke = Stroke {
-                    width: 2.0 * scale,
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
-                };
-                pm.stroke_path(&lp, &paint, &stroke, Transform::identity(), None);
-            }
-        }
-
-        if let Some(last) = active_cycles.last().and_then(|c| c.samples.last()) {
-            let lx = plot_x + (last.x_norm.clamp(0.0, 1.0) as f32) * plot_w;
-            let ly = plot_y + plot_h * (1.0 - last.remaining_pct.clamp(0.0, 100.0) as f32 / 100.0);
-            fill_circle(
-                pm,
-                lx * scale,
-                ly * scale,
-                6.0 * scale,
-                hex_color(palette.card, 255),
-            );
-            fill_circle(
-                pm,
-                lx * scale,
-                ly * scale,
-                4.0 * scale,
-                hex_color(palette.accent, 255),
-            );
-            let lbl_y = (ly - 20.0).max(plot_y);
-            push_text(
-                texts,
-                format!("{:.0}%", last.remaining_pct),
-                (lx - 26.0).max(plot_x),
-                lbl_y,
-                34.0,
-                14.0,
-                TextRole::NumericBold,
-                11.0,
-                palette.accent,
-            );
-        }
-        crate::main_window::history_metered::draw_plan_x_ticks_and_crosshair(
+        crate::main_window::history_plan::draw_plan_cycles_and_last_dot(
             pm,
             texts,
+            hits,
+            active_cycles,
             &filtered_plan,
-            &snap_points,
             ht.hover_x_dp,
             plot_x,
             plot_y,
@@ -537,48 +435,22 @@ pub fn render_history_tab(
         palette,
     );
 
-    if ht.metric_dropdown_open && ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
-        let opts: Vec<(String, bool, HitAction)> = MeteredMetric::ALL
-            .iter()
-            .map(|m| {
-                (
-                    m.label().to_string(),
-                    ht.metric == *m,
-                    HitAction::SelectHistoryMetric(*m),
-                )
-            })
-            .collect();
-        let mw = metric_dd_w.max(120.0);
-        let mx = metric_dd_x.min(origin_x + content_w - mw);
-        draw_fluent_select_popup(
-            pm,
-            texts,
-            hits,
-            mx,
-            metric_dd_y + 30.0,
-            mw,
-            scale,
-            &opts,
-            palette,
-        );
-    }
-
-    if ht.account_dropdown_open && acc_opts_len > 1 {
-        crate::main_window::history_filters::draw_history_account_popup_for_layout(
-            pm,
-            texts,
-            hits,
-            state,
-            history,
-            ht,
-            origin_x,
-            content_w,
-            metric_dd_x,
-            metric_dd_y,
-            plans_acc_inline,
-            scale,
-            palette,
-        );
-    }
+    crate::main_window::history_plan::draw_history_popups(
+        pm,
+        texts,
+        hits,
+        state,
+        history,
+        ht,
+        origin_x,
+        content_w,
+        metric_dd_x,
+        metric_dd_y,
+        metric_dd_w,
+        acc_opts_len,
+        plans_acc_inline,
+        scale,
+        palette,
+    );
     (y + scroll_y) - start_y
 }

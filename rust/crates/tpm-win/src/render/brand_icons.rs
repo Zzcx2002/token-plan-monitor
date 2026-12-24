@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
-use super::brand_icons_scale::draw_openclaw_into;
+use super::brand_icons_scale::{decode_png_premul, draw_openclaw_shaped_into, EMBEDDED_ICONS};
 
 /// The 8 brand icon IDs that ship separate light and dark PNG assets.
 pub const DARK_PAIR_IDS: &[&str] = &[
@@ -25,169 +25,30 @@ pub const DARK_PAIR_IDS: &[&str] = &[
     "windsurf",
 ];
 
-struct EmbeddedBrandIcon {
-    key: &'static str,
-    png_bytes: &'static [u8],
-}
-
-const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
-    EmbeddedBrandIcon {
-        key: "antigravity",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/antigravity.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "bailian",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/bailian.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "claude",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/claude.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "claude_code",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/claude_code.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "codex",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/codex.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "cursor",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/cursor.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "cursor_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/cursor_dark.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "deepseek",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/deepseek.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "doubao",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/doubao.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "gemini",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/gemini.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "gemini_cli",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/gemini_cli.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "glm",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/glm.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "hermes",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/hermes.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "hermes_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/hermes_dark.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "kimi",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/kimi.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "kimi_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/kimi_dark.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "kiro",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/kiro.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "minimax",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/minimax.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "openai",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/openai.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "openai_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/openai_dark.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "openclaw",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/openclaw.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "opencode",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/opencode.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "opencode_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/opencode_dark.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "orca",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/orca.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "orca_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/orca_dark.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "qoder",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/qoder.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "qwen",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/qwen.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "trae",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/trae.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "volcengine",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/volcengine.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "windsurf",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/windsurf.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "windsurf_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/windsurf_dark.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "xiaomi_mimo",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/xiaomi_mimo.png"),
-    },
-    EmbeddedBrandIcon {
-        key: "xiaomi_mimo_dark",
-        png_bytes: include_bytes!("../../../../../assets/brand_icons/xiaomi_mimo_dark.png"),
-    },
-];
-
 /// Explicit memory budget for `BrandIconPool::scaled_cache`.
 pub const SCALED_CACHE_MAX_BYTES: usize = 256 * 1024;
 /// Maximum icon dimension eligible for caching in `scaled_cache`.
 pub const SCALED_CACHE_MAX_DIM: u32 = 96;
 
+type ScaledCacheKey = (&'static str, bool, u32);
+
 #[derive(Default)]
 struct ScaledCache {
-    entries: HashMap<(String, bool, u32), Pixmap>,
-    order: Vec<(String, bool, u32)>,
+    entries: HashMap<ScaledCacheKey, Pixmap>,
+    order: Vec<ScaledCacheKey>,
     total_bytes: usize,
 }
 
 impl ScaledCache {
-    /// Look up `key` and promote it to most-recently-used on cache hit (true LRU).
-    fn get_lru(&mut self, key: &(String, bool, u32)) -> Option<&Pixmap> {
+    fn get_lru(&mut self, key: &ScaledCacheKey) -> Option<&Pixmap> {
         if self.entries.contains_key(key) {
             self.order.retain(|k| k != key);
-            self.order.push(key.clone());
+            self.order.push(*key);
         }
         self.entries.get(key)
     }
 
-    fn insert(&mut self, key: (String, bool, u32), pixmap: Pixmap) {
+    fn insert(&mut self, key: ScaledCacheKey, pixmap: Pixmap) {
         let bytes = pixmap.data().len();
         if bytes > SCALED_CACHE_MAX_BYTES {
             return;
@@ -199,7 +60,7 @@ impl ScaledCache {
         while self.total_bytes.saturating_add(bytes) > SCALED_CACHE_MAX_BYTES
             || self.entries.len() >= 128
         {
-            if let Some(oldest) = self.order.first().cloned() {
+            if let Some(oldest) = self.order.first().copied() {
                 self.order.remove(0);
                 if let Some(evicted) = self.entries.remove(&oldest) {
                     self.total_bytes = self.total_bytes.saturating_sub(evicted.data().len());
@@ -209,7 +70,7 @@ impl ScaledCache {
             }
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.order.push(key.clone());
+        self.order.push(key);
         self.entries.insert(key, pixmap);
     }
 
@@ -312,11 +173,32 @@ impl BrandIconPool {
         y: f32,
         size: f32,
     ) -> bool {
+        self.draw_into_shaped(dst, brand_id, is_dark, false, x, y, size)
+    }
+
+    /// Draw a brand icon using optional circular dark backing (e.g. Dynamic Island).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_into_shaped(
+        &self,
+        dst: &mut PixmapMut<'_>,
+        brand_id: &str,
+        is_dark: bool,
+        circular_backing: bool,
+        x: f32,
+        y: f32,
+        size: f32,
+    ) -> bool {
         let Some(src) = self.get(brand_id, is_dark) else {
             return false;
         };
-        let needs_backing = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id)
-            .is_some_and(tpm_core::presentation::brand::brand_needs_dark_backing);
+        let canonical = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id);
+        let needs_backing =
+            canonical.is_some_and(tpm_core::presentation::brand::brand_needs_dark_backing);
+        let cache_id: Option<&'static str> = if needs_backing && circular_backing {
+            Some("openclaw_circle")
+        } else {
+            canonical.or_else(|| self.keys.iter().copied().find(|&k| k == brand_id))
+        };
         let paint = PixmapPaint {
             opacity: 1.0,
             blend_mode: tiny_skia::BlendMode::SourceOver,
@@ -324,11 +206,11 @@ impl BrandIconPool {
         };
         let target_px = (size.round() as u32).clamp(1, 256);
         let cacheable = target_px <= SCALED_CACHE_MAX_DIM;
-        let cache_key = (brand_id.to_string(), is_dark, target_px);
-        if cacheable {
+        if let (true, Some(cid)) = (cacheable, cache_id) {
+            let cache_key = (cid, is_dark, target_px);
             if let Ok(mut cache) = self.scaled_cache.lock() {
                 if let Some(cached) = cache.get_lru(&cache_key) {
-                    let blit_paint = PixmapPaint {
+                    let blit = PixmapPaint {
                         opacity: 1.0,
                         blend_mode: tiny_skia::BlendMode::SourceOver,
                         quality: FilterQuality::Nearest,
@@ -337,7 +219,7 @@ impl BrandIconPool {
                         x.round() as i32,
                         y.round() as i32,
                         cached.as_ref(),
-                        &blit_paint,
+                        &blit,
                         Transform::identity(),
                         None,
                     );
@@ -348,7 +230,15 @@ impl BrandIconPool {
                     let sx = target_px as f32 / src.width() as f32;
                     let sy = target_px as f32 / src.height() as f32;
                     if needs_backing {
-                        draw_openclaw_into(&mut rv, src, is_dark, 0.0, 0.0, target_px as f32);
+                        draw_openclaw_shaped_into(
+                            &mut rv,
+                            src,
+                            is_dark,
+                            circular_backing,
+                            0.0,
+                            0.0,
+                            target_px as f32,
+                        );
                     } else {
                         rv.draw_pixmap(
                             0,
@@ -359,7 +249,7 @@ impl BrandIconPool {
                             None,
                         );
                     }
-                    let blit_paint = PixmapPaint {
+                    let blit = PixmapPaint {
                         opacity: 1.0,
                         blend_mode: tiny_skia::BlendMode::SourceOver,
                         quality: FilterQuality::Nearest,
@@ -368,7 +258,7 @@ impl BrandIconPool {
                         x.round() as i32,
                         y.round() as i32,
                         rendered.as_ref(),
-                        &blit_paint,
+                        &blit,
                         Transform::identity(),
                         None,
                     );
@@ -378,7 +268,7 @@ impl BrandIconPool {
             }
         }
         if needs_backing {
-            draw_openclaw_into(dst, src, is_dark, x, y, size);
+            draw_openclaw_shaped_into(dst, src, is_dark, circular_backing, x, y, size);
             return true;
         }
         let sx = size / src.width() as f32;
@@ -393,71 +283,6 @@ impl BrandIconPool {
         );
         true
     }
-}
-
-fn decode_png_premul(bytes: &[u8]) -> Option<Pixmap> {
-    let mut decoder = png::Decoder::new(bytes);
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let data = &buf[..info.buffer_size()];
-    let mut pm = Pixmap::new(info.width, info.height)?;
-    let out = pm.data_mut();
-    match info.color_type {
-        png::ColorType::Rgba => {
-            for (d, s) in out
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(data.as_chunks::<4>().0.iter())
-            {
-                let a = s[3] as u16;
-                d[0] = ((s[0] as u16 * a + 127) / 255) as u8;
-                d[1] = ((s[1] as u16 * a + 127) / 255) as u8;
-                d[2] = ((s[2] as u16 * a + 127) / 255) as u8;
-                d[3] = s[3];
-            }
-        }
-        png::ColorType::Rgb => {
-            for (d, s) in out
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(data.as_chunks::<3>().0.iter())
-            {
-                d[0] = s[0];
-                d[1] = s[1];
-                d[2] = s[2];
-                d[3] = 255;
-            }
-        }
-        png::ColorType::GrayscaleAlpha => {
-            for (d, s) in out
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(data.as_chunks::<2>().0.iter())
-            {
-                let a = s[1] as u16;
-                let g = ((s[0] as u16 * a + 127) / 255) as u8;
-                d[0] = g;
-                d[1] = g;
-                d[2] = g;
-                d[3] = s[1];
-            }
-        }
-        png::ColorType::Grayscale => {
-            for (d, &g) in out.as_chunks_mut::<4>().0.iter_mut().zip(data.iter()) {
-                d[0] = g;
-                d[1] = g;
-                d[2] = g;
-                d[3] = 255;
-            }
-        }
-        png::ColorType::Indexed => return None,
-    }
-    Some(pm)
 }
 
 #[cfg(test)]
@@ -511,16 +336,18 @@ mod tests {
 
     #[test]
     fn scaled_cache_evicts_least_recently_used() {
+        const KEYS: &[&str] = &[
+            "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11", "k12", "k13",
+            "k14", "k15",
+        ];
         let mut cache = ScaledCache::default();
-        // 16 icons of 64x64 RGBA = 256 KB exact capacity.
-        let mk = |id: &str| (id.to_string(), false, 64u32);
-        for i in 0..16 {
+        let mk = |id: &'static str| (id, false, 64u32);
+        for &k in KEYS {
             if let Some(pm) = Pixmap::new(64, 64) {
-                cache.insert(mk(&format!("k{i}")), pm);
+                cache.insert(mk(k), pm);
             }
         }
         assert_eq!(cache.byte_len(), SCALED_CACHE_MAX_BYTES);
-        // Touch k0 so k1 becomes the LRU victim.
         assert!(cache.get_lru(&mk("k0")).is_some());
         if let Some(pm) = Pixmap::new(64, 64) {
             cache.insert(mk("k16"), pm);

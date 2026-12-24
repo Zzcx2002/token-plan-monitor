@@ -60,7 +60,7 @@ strip = true
 opt-level = 3
 
 [profile.release.package.tiny-skia-path]
-opt-level = 3
+opt-level = "s"
 
 [profile.release.package.tpm-win]
 opt-level = "z"

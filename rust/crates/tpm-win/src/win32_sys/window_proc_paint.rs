@@ -47,6 +47,9 @@ pub(crate) fn clear_cached_brush(brush: &mut Hbrush) {
 }
 
 /// Fill `rc` on `hdc` using the zero-allocation stock `DC_BRUSH` (0 GDI handles allocated).
+///
+/// # Safety
+/// `hdc` must be a valid GDI device context handle and `rc` a valid initialized `Rect`.
 unsafe fn fill_surface_rect(u: &User32, hdc: Hdc, rc: &Rect, colorref: u32) {
     let Some(gdi) = gdi32() else {
         return;
@@ -62,6 +65,9 @@ unsafe fn fill_surface_rect(u: &User32, hdc: Hdc, rc: &Rect, colorref: u32) {
 }
 
 /// Handle `WM_PAINT`: `BeginPaint` -> `BitBlt` `ps.rc_paint` from cached DIB -> `EndPaint`.
+///
+/// # Safety
+/// `hwnd` must be valid and `state_ptr`, if non-null, must point to a live mutable `WindowState`.
 pub(crate) unsafe fn handle_wm_paint(
     hwnd: Hwnd,
     u: &User32,
@@ -123,6 +129,10 @@ pub(crate) unsafe fn handle_wm_paint(
 }
 
 /// Handle `WM_ERASEBKGND` using zero-allocation stock `DC_BRUSH` to suppress white resize flash.
+///
+/// # Safety
+/// `hwnd` must be valid, `wparam` must be a valid `HDC`, and `state_ptr` must be a live non-null
+/// pointer to `WindowState`.
 pub(crate) unsafe fn handle_wm_erasebkgnd(
     hwnd: Hwnd,
     wparam: Wparam,
@@ -148,6 +158,9 @@ pub(crate) unsafe fn handle_wm_erasebkgnd(
 }
 
 /// Handle `WM_CTLCOLOREDIT` / `WM_CTLCOLORSTATIC` with explicit `OPAQUE` background mode.
+///
+/// # Safety
+/// `wparam` must be a valid `HDC` and `state_ptr` must be a live non-null pointer to `WindowState`.
 pub(crate) unsafe fn handle_wm_ctlcolor(
     wparam: Wparam,
     state_ptr: *mut WindowState,

@@ -10,10 +10,12 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use tpm_core::presentation::{
-    clamp_island_position, island_max_rows, resolve_palette, SharedPulseClock,
-    ISLAND_COLLAPSED_HEIGHT_DP, ISLAND_EXPANDED_MIN_WIDTH_DP, PULSE_INTERVAL_MS,
+    clamp_island_position, resolve_palette, SharedPulseClock, ISLAND_COLLAPSED_HEIGHT_DP,
+    PULSE_INTERVAL_MS,
 };
 
+use super::island_geom::island_hit_pad;
+pub use super::island_geom::ISLAND_OUTER_RADIUS_DP;
 use super::island_render::{render_island_frame, visible_rows_with_groups};
 use super::island_snap::IslandSnapState;
 pub use super::island_snap::{ISLAND_SNAP_ANIM_TIMER_ID, ISLAND_SNAP_FADE_TIMER_ID};
@@ -24,14 +26,13 @@ use super::{dp_to_px, hex_rgb, SharedRenderer, SurfaceBacking};
 use crate::state::ViewState;
 use crate::win32_sys::tray_sys::monitor_work_area_for_window;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
-use crate::win32_sys::window_proc_nc::{set_layered_hit_pad, LayeredHitPad};
+use crate::win32_sys::window_proc_nc::set_layered_hit_pad;
 
 pub const ISLAND_PULSE_TIMER_ID: usize = 0x501;
 pub const ISLAND_EXPAND_TIMER_ID: usize = 0x502;
 pub const ISLAND_COLLAPSE_TIMER_ID: usize = 0x503;
 pub const ISLAND_EXPAND_DELAY_MS: u32 = 180;
 pub const ISLAND_COLLAPSE_DELAY_MS: u32 = 260;
-pub const ISLAND_OUTER_RADIUS_DP: f64 = 8.0;
 pub const ISLAND_DELTA_PULSE_MS: u64 = 2400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +50,7 @@ pub struct IslandSurface {
     manually_hidden: bool,
     last_island_cfg: Option<(bool, bool)>,
     pub(super) expanded: bool,
-    pinned: bool,
+    pub(super) pinned: bool,
     pub(super) snapped: bool,
     pub(super) snap: IslandSnapState,
     pub(super) snap_anim_armed: bool,
@@ -63,8 +64,8 @@ pub struct IslandSurface {
     delta_tokens: u64,
     delta_pulse_until_ms: Option<u64>,
     timer_armed: bool,
-    expand_timer_armed: bool,
-    collapse_timer_armed: bool,
+    pub(super) expand_timer_armed: bool,
+    pub(super) collapse_timer_armed: bool,
     pub(super) collapsed_groups: BTreeSet<String>,
     row_hits: Vec<(f64, f64, String)>,
     pin_hit: (f64, f64, f64, f64),
@@ -286,87 +287,20 @@ impl IslandSurface {
         }
     }
 
-    pub fn on_hover_enter(&mut self) {
-        if self.collapse_timer_armed {
-            self.win.kill_timer(ISLAND_COLLAPSE_TIMER_ID);
-            self.collapse_timer_armed = false;
-        }
-        if !self.expanded && !self.expand_timer_armed && self.visible {
-            self.win
-                .set_timer(ISLAND_EXPAND_TIMER_ID, ISLAND_EXPAND_DELAY_MS);
-            self.expand_timer_armed = true;
-        }
-    }
-
-    pub fn on_hover_leave(&mut self) {
-        if self.expand_timer_armed {
-            self.win.kill_timer(ISLAND_EXPAND_TIMER_ID);
-            self.expand_timer_armed = false;
-        }
-        if self.expanded && !self.pinned && !self.collapse_timer_armed && self.visible {
-            self.win
-                .set_timer(ISLAND_COLLAPSE_TIMER_ID, ISLAND_COLLAPSE_DELAY_MS);
-            self.collapse_timer_armed = true;
-        }
-    }
-
-    pub fn on_expand_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        self.win.kill_timer(ISLAND_EXPAND_TIMER_ID);
-        self.expand_timer_armed = false;
-        if self.visible && !self.expanded {
-            self.cancel_snap_anim();
-            self.apply_anchored_expand(true, state);
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    pub fn on_collapse_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        self.win.kill_timer(ISLAND_COLLAPSE_TIMER_ID);
-        self.collapse_timer_armed = false;
-        if self.visible && self.expanded && !self.pinned {
-            self.cancel_snap_anim();
-            self.apply_anchored_expand(false, state);
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    fn cancel_morph_timers(&mut self) {
-        if self.expand_timer_armed {
-            self.win.kill_timer(ISLAND_EXPAND_TIMER_ID);
-            self.expand_timer_armed = false;
-        }
-        if self.collapse_timer_armed {
-            self.win.kill_timer(ISLAND_COLLAPSE_TIMER_ID);
-            self.collapse_timer_armed = false;
-        }
-    }
-
     pub fn hit_test_click(&self, x_px: i32, y_px: i32) -> IslandHitAction {
         if !self.expanded {
             return IslandHitAction::ToggleExpand;
         }
         let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, self.scale);
         let (cx, cy) = content_hit_pt((x_px, y_px), pad);
-        let x_dp = cx as f64 / self.scale;
-        let y_dp = cy as f64 / self.scale;
-        if x_dp >= self.pin_hit.0
-            && x_dp <= self.pin_hit.2
-            && y_dp >= self.pin_hit.1
-            && y_dp <= self.pin_hit.3
-        {
-            return IslandHitAction::TogglePin;
-        }
-        if let Some((ft, fb)) = self.footer_hit {
-            if y_dp >= ft && y_dp <= fb {
-                return IslandHitAction::FooterViewAll;
-            }
-        }
-        for (top, bot, key) in &self.row_hits {
-            if y_dp >= *top && y_dp <= *bot {
-                return IslandHitAction::ToggleGroup(key.clone());
-            }
-        }
-        IslandHitAction::ToggleExpand
+        super::island_geom::island_hit_test_dp(
+            self.expanded,
+            cx as f64 / self.scale,
+            cy as f64 / self.scale,
+            self.pin_hit,
+            self.footer_hit,
+            &self.row_hits,
+        )
     }
 
     pub fn toggle_group(&mut self, key: &str) {
@@ -489,44 +423,35 @@ impl IslandSurface {
     }
 
     pub fn apply_pos(&self) {
+        let h_dp = self.last_content_px.1 as f64 / self.scale.max(0.5);
         let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, self.scale);
         let (wx, wy) = window_pos_from_content(self.pos, pad);
         let w = (self.last_content_px.0 + pad * 2).max(1);
         let h = (self.last_content_px.1 + pad * 2).max(1);
         set_layered_hit_pad(
             self.win.hwnd_key(),
-            Some(LayeredHitPad {
-                pad_px: pad,
-                radius_px: (ISLAND_OUTER_RADIUS_DP as f32) * self.scale as f32,
-            }),
+            Some(super::island_geom::island_hit_pad(
+                self.expanded,
+                h_dp,
+                self.scale,
+            )),
         );
         self.win.set_position(wx, wy, w, h);
     }
 
     pub(super) fn target_size_dp(&self, state: &ViewState, work_h_dp: f64) -> (f64, f64) {
-        if !self.expanded {
-            return (248.0, ISLAND_COLLAPSED_HEIGHT_DP as f64);
-        }
-        let visible_rows = visible_rows_with_groups(&state.agents, &self.collapsed_groups);
-        let max_rows = island_max_rows(work_h_dp);
-        let shown = visible_rows.len().min(max_rows);
-        let models_h = if self.delta_tokens > 0
-            || state
-                .m3
-                .as_ref()
-                .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
-        {
-            16.0
+        let count = if self.expanded {
+            visible_rows_with_groups(&state.agents, &self.collapsed_groups).len()
         } else {
-            0.0
+            0
         };
-        let overflow_h = if state.agent_overflow > 0 || visible_rows.len() > max_rows {
-            22.0
-        } else {
-            4.0
-        };
-        let h_dp = 32.0 + shown as f64 * 26.0 + models_h + overflow_h + 6.0;
-        (ISLAND_EXPANDED_MIN_WIDTH_DP as f64, h_dp.max(92.0))
+        super::island_geom::island_target_size_dp(
+            self.expanded,
+            count,
+            self.delta_tokens,
+            state,
+            work_h_dp,
+        )
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
@@ -541,13 +466,9 @@ impl IslandSurface {
         let cw = dp_to_px(w_dp, self.scale);
         let ch = dp_to_px(h_dp, self.scale);
         self.last_content_px = (cw, ch);
-        let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, self.scale);
         set_layered_hit_pad(
             self.win.hwnd_key(),
-            Some(LayeredHitPad {
-                pad_px: pad,
-                radius_px: (ISLAND_OUTER_RADIUS_DP as f32) * self.scale as f32,
-            }),
+            Some(island_hit_pad(self.expanded, h_dp, self.scale)),
         );
         let tick_delta_secs = self.shown_at.elapsed().as_secs();
         let delta_alpha = if self.delta_pulse_until_ms.is_some() {

@@ -1,0 +1,325 @@
+#![forbid(unsafe_code)]
+
+//! Single background polling cycle extracted from `collector.rs`
+//! (keeps both `collector.rs` and `collector_cycle.rs` well under 520 LOC).
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use chrono::Utc;
+use tpm_core::ledger::compute_events_dir_fingerprint;
+use tpm_core::schema::agents::AgentsFile;
+use tpm_core::schema::config::ConfigFile;
+use tpm_core::schema::metered::MeteredPreferences;
+use tpm_core::schema::read_json_value;
+use tpm_core::sys_win::dir_watch::WinDirWatcher;
+use tpm_core::sys_win::process_spi::SpiProcessSampler;
+use tpm_core::sys_win::winhttp::WinHttpTransport;
+use tpm_core::vault::{CredentialVault, WinVaultKeyring};
+
+use crate::alerts::{AlertEvaluator, AlertPolicy};
+use crate::collector::collector_perf::{
+    disabled_quota_account_ids, log_err_display, resolve_local_poll_interval, ANTIGRAVITY_EXES,
+};
+use crate::collector::{plan_poll_interval, should_poll_plans, AlertMailbox, CycleState};
+use crate::collector_agents::{build_candidate_exes, sync_and_collect_agents};
+use crate::collector_live::{load_plan_history_for_account, poll_plan_account_with_spi_rows};
+use crate::collector_metered::{fetch_metered_balances, load_metered_aggregates_cached};
+use crate::collector_proxy::{reconcile_lazy_proxy, LazyProxyHandle};
+use crate::state::SharedStateHandle;
+use crate::state_load::load_live_view_state;
+use crate::state_m3::M3ViewData;
+use crate::win32_sys::tray_sys::post_wake_key;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_one_cycle(
+    data_dir: &Path,
+    wake_hwnd_key: usize,
+    mailbox: &SharedStateHandle,
+    alerts: &AlertMailbox,
+    evaluator: &mut AlertEvaluator,
+    spi: &mut SpiProcessSampler,
+    watcher: &mut Option<WinDirWatcher>,
+    proxy_handle: &mut Option<LazyProxyHandle>,
+    last_proxy_error: &mut Option<String>,
+    cycle_state: &mut CycleState,
+    system_is_dark: bool,
+    allow_live_credentials: bool,
+    force_plan_poll: bool,
+) {
+    let now = Utc::now();
+    let cfg = read_json_value(&data_dir.join("config.json"))
+        .ok()
+        .flatten()
+        .map(|v| ConfigFile::from_json_tolerant(&v))
+        .unwrap_or_default();
+    let agents_file = read_json_value(&data_dir.join("agents.json"))
+        .ok()
+        .flatten()
+        .map(|v| AgentsFile::from_json_with_migration(&v).0)
+        .unwrap_or_default();
+    let metered_prefs = read_json_value(&data_dir.join("metered.json"))
+        .ok()
+        .flatten()
+        .map(|v| MeteredPreferences::from_json_tolerant(&v))
+        .unwrap_or_default();
+
+    let now_inst = Instant::now();
+    let _dir_dirty = watcher
+        .as_mut()
+        .is_some_and(|w| w.poll_dirty().unwrap_or(false));
+    let force_scan = force_plan_poll;
+    cycle_state.poll_interval = resolve_local_poll_interval(&cfg);
+
+    reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
+
+    let mut invalidate_ledger = false;
+    if let Some(ledger) = cycle_state.rw_ledger.ensure_open(data_dir) {
+        let mut writes = 0u64;
+        let events_dir = data_dir.join("metered").join("events");
+        if events_dir.is_dir() {
+            let cur_fp = compute_events_dir_fingerprint(&events_dir).ok();
+            let db_fp = ledger.imported_jsonl_fingerprint().ok().flatten();
+            let unchanged = cur_fp.is_some() && cur_fp == db_fp;
+            if unchanged {
+                cycle_state.last_jsonl_fp = cur_fp;
+            } else {
+                match ledger.migrate_jsonl_dir(&events_dir) {
+                    Ok(rep) => {
+                        cycle_state.last_jsonl_fp = cur_fp;
+                        writes = writes.saturating_add(rep.lines_read as u64);
+                    }
+                    Err(err) => {
+                        log_err_display("collector", "migrate_jsonl_dir failed", &err);
+                        cycle_state.last_jsonl_fp = None;
+                        invalidate_ledger = true;
+                    }
+                }
+            }
+        }
+        if allow_live_credentials && !invalidate_ledger {
+            let proxy_ports: Vec<u16> = proxy_handle
+                .as_ref()
+                .map(|h| vec![h.port])
+                .unwrap_or_default();
+            let out = cycle_state.reader_state.poll_and_persist_cached(
+                data_dir,
+                &metered_prefs.log_reader,
+                ledger,
+                &proxy_ports,
+                now,
+                &mut cycle_state.orca_cache,
+                force_scan,
+                now_inst,
+            );
+            writes = writes.saturating_add(out.events_written as u64);
+            if out.ledger_error {
+                invalidate_ledger = true;
+            }
+            if let Some(fp) = out.new_events_fingerprint {
+                cycle_state.last_jsonl_fp = Some(fp);
+            }
+        }
+        if invalidate_ledger {
+            cycle_state.rw_ledger.invalidate();
+        } else {
+            cycle_state.rw_ledger.record_writes(writes);
+            cycle_state.rw_ledger.maybe_checkpoint_passive(now_inst);
+        }
+    }
+
+    let enabled_sig: Vec<(String, String, String)> = cfg
+        .settings
+        .accounts
+        .iter()
+        .filter(|a| a.enabled)
+        .map(|a| (a.account_id.clone(), a.provider.clone(), a.region.clone()))
+        .collect();
+    let do_plan_poll = allow_live_credentials
+        && !cfg.settings.accounts.is_empty()
+        && should_poll_plans(
+            force_plan_poll,
+            now_inst,
+            cycle_state.next_plan_poll_at,
+            &cycle_state.cached_plan_sig,
+            &enabled_sig,
+        );
+    let need_agy_spi = do_plan_poll
+        && cfg
+            .settings
+            .accounts
+            .iter()
+            .any(|a| a.enabled && a.provider == "antigravity");
+    let mut combined_targets: HashSet<String> = if agents_file.agents.enabled {
+        build_candidate_exes(&agents_file.agents)
+    } else {
+        HashSet::new()
+    };
+    if need_agy_spi {
+        for exe in ANTIGRAVITY_EXES {
+            combined_targets.insert((*exe).to_string());
+        }
+    }
+    let spi_rows = if combined_targets.is_empty() {
+        Vec::new()
+    } else {
+        spi.poll(&combined_targets, Some(std::process::id()))
+            .unwrap_or_default()
+    };
+
+    let mut base = (*load_live_view_state(data_dir, system_is_dark)).clone();
+    let threshold = f64::from(cfg.settings.alert.threshold_percent);
+    if allow_live_credentials && !cfg.settings.accounts.is_empty() {
+        if do_plan_poll {
+            let vault = CredentialVault::new(WinVaultKeyring::production());
+            let load_cred = |provider: &str, account_id: &str| {
+                vault
+                    .load_plan_credentials(provider, Some(account_id))
+                    .ok()
+                    .flatten()
+                    .and_then(|c| {
+                        tpm_core::providers::models::Credentials::new(
+                            &c.access_key_id,
+                            &c.secret_access_key,
+                        )
+                        .ok()
+                    })
+            };
+            let mut polled_accounts = Vec::new();
+            for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+                let transport = WinHttpTransport::new();
+                polled_accounts.push(poll_plan_account_with_spi_rows(
+                    data_dir,
+                    acc,
+                    threshold,
+                    transport,
+                    &load_cred,
+                    Some(&spi_rows),
+                    now,
+                ));
+            }
+            let updated_label = now.format("%H:%M").to_string();
+            cycle_state.cached_plan_accounts = Some(polled_accounts.clone());
+            cycle_state.cached_plan_updated_label = Some(updated_label.clone());
+            cycle_state.cached_plan_sig = enabled_sig;
+            cycle_state.next_plan_poll_at =
+                Some(now_inst + plan_poll_interval(cfg.settings.refresh_minutes));
+            base.accounts = polled_accounts;
+            base.updated_label = updated_label;
+        } else if let Some(cached) = cycle_state.cached_plan_accounts.as_ref() {
+            base.accounts = cached.clone();
+            if let Some(ref lbl) = cycle_state.cached_plan_updated_label {
+                base.updated_label = lbl.clone();
+            }
+        }
+    }
+
+    let agent_bundle = sync_and_collect_agents(
+        data_dir,
+        &agents_file.agents,
+        &spi_rows,
+        &mut cycle_state.orca_cache,
+        &mut cycle_state.agent_signals,
+        &mut base,
+        now,
+    );
+
+    let retention_days = crate::collector_retention::load_retention_days(data_dir);
+    let _ = crate::collector_retention::prune_history_by_retention(data_dir, retention_days, now);
+    let mut account_hashes = cycle_state.cached_account_hashes.clone();
+    if allow_live_credentials {
+        account_hashes.clear();
+        let vault = CredentialVault::new(WinVaultKeyring::production());
+        for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+            let creds = vault
+                .load_plan_credentials(&acc.provider, Some(&acc.account_id))
+                .ok()
+                .flatten()
+                .and_then(|c| {
+                    tpm_core::providers::models::Credentials::new(
+                        &c.access_key_id,
+                        &c.secret_access_key,
+                    )
+                    .ok()
+                });
+            if let Some(h) =
+                crate::collector_history_io::quota_account_hash(&acc.provider, creds.as_ref())
+            {
+                account_hashes.insert(acc.account_id.clone(), h);
+            }
+        }
+        cycle_state.cached_account_hashes = account_hashes.clone();
+    }
+    if let Some(ref sel) = cycle_state.selected_history_account {
+        let still_enabled = cfg
+            .settings
+            .accounts
+            .iter()
+            .any(|a| a.enabled && a.account_id == *sel);
+        if !still_enabled {
+            cycle_state.selected_history_account = None;
+        }
+    }
+    let mut m3 = M3ViewData {
+        agent_groups: agent_bundle.overview_groups,
+        agent_summary_text: agent_bundle.summary_pill_text,
+        agent_summary_tone: agent_bundle.summary_pill_tone,
+        history: load_plan_history_for_account(
+            data_dir,
+            &cfg,
+            &account_hashes,
+            cycle_state.selected_history_account.as_deref(),
+        ),
+        ..M3ViewData::default()
+    };
+    let mut metered_alerts = Vec::new();
+    let metered_balances = if allow_live_credentials && !metered_prefs.accounts.is_empty() {
+        let transport = WinHttpTransport::new();
+        fetch_metered_balances(&metered_prefs, &transport, now)
+    } else {
+        std::collections::HashMap::new()
+    };
+    if let Some(agg) = load_metered_aggregates_cached(
+        data_dir,
+        &metered_prefs,
+        &metered_balances,
+        now,
+        &mut cycle_state.agg_cache,
+    ) {
+        base.metered = agg.summary;
+        m3.metered_models = agg.models;
+        m3.token_stats = agg.token_stats;
+        m3.history.metered_points = agg.metered_points;
+        m3.history.metered_points_by_account = agg.metered_points_by_account;
+        m3.history.metered_account_options = agg.metered_account_options;
+        m3.history.currency_symbol = base.metered.currency_symbol.clone();
+        if metered_prefs.alert_enabled {
+            metered_alerts = evaluator.evaluate_metered(&agg.budget_inputs, now);
+        }
+    }
+
+    if let Some(ref err) = last_proxy_error {
+        m3.proxy_error = Some(err.clone());
+    }
+    base.m3 = Some(Arc::new(m3));
+
+    let policy = AlertPolicy {
+        quota_enabled: cfg.settings.alert.enabled,
+        notify_on_reset: cfg.settings.alert.notify_on_reset,
+        agent_enabled: agents_file.agents.enabled,
+        notify_on_complete: agents_file.agents.notify_on_complete,
+        notify_on_approval: agents_file.agents.notify_on_approval,
+        notify_subagent_complete: agents_file.agents.notify_on_subagent_complete,
+        agent_cooldown_secs: u64::from(agents_file.agents.notify_cooldown_seconds),
+    };
+    let disabled_quota = disabled_quota_account_ids(&cfg);
+    let mut fired =
+        evaluator.evaluate_view_state_with_disabled(&base, policy, &disabled_quota, now);
+    fired.extend(metered_alerts);
+    alerts.push_all(fired);
+
+    mailbox.publish(Arc::new(base));
+    let _ = post_wake_key(wake_hwnd_key);
+}

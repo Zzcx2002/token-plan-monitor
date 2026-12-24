@@ -7,14 +7,9 @@
 //! - Lazily loads all extra `user32.dll` / `gdi32.dll` APIs (zero static PE imports).
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::{c_char, c_void};
 use std::ptr;
-use std::sync::OnceLock;
 
-use super::dynload::{
-    gdi32, user32, Bool, GetModuleHandleW, GetProcAddress, Hfont, Hgdiobj, Hmodule, Hwnd,
-    LoadLibraryW, Lparam, Lresult, Wparam,
-};
+use super::dynload::{gdi32, user32, Hfont, Hgdiobj, Hwnd};
 use super::to_wide_nul;
 
 pub const WM_SETFONT: u32 = 0x0030;
@@ -25,73 +20,13 @@ pub const EN_CHANGE: u16 = 0x0300;
 pub const EM_SETCUEBANNER: u32 = 0x1501;
 pub const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 
-use super::edit_host_util::consume_programmatic_echo;
+use super::edit_host_util::{consume_programmatic_echo, create_edit_child_hwnd, edit_user32};
 pub use super::edit_host_util::{EditFieldSpec, EditHostStats};
-
-const WS_CHILD: u32 = 0x4000_0000;
-const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
-const WS_TABSTOP: u32 = 0x0001_0000;
-const ES_AUTOHSCROLL: u32 = 0x0080;
-const ES_PASSWORD: u32 = 0x0020;
 
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_HIDEWINDOW: u32 = 0x0080;
-
-unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
-    // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated ASCII.
-    let ptr = unsafe { GetProcAddress(module, name.as_ptr().cast::<c_char>()) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: Caller guarantees `T` matches exported Win32 function pointer signature.
-    Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) })
-}
-
-struct EditUser32 {
-    begin_defer_window_pos: unsafe extern "system" fn(i32) -> *mut c_void,
-    defer_window_pos:
-        unsafe extern "system" fn(*mut c_void, Hwnd, Hwnd, i32, i32, i32, i32, u32) -> *mut c_void,
-    end_defer_window_pos: unsafe extern "system" fn(*mut c_void) -> Bool,
-    get_window_text_length_w: unsafe extern "system" fn(Hwnd) -> i32,
-    get_window_text_w: unsafe extern "system" fn(Hwnd, *mut u16, i32) -> i32,
-    set_window_text_w: unsafe extern "system" fn(Hwnd, *const u16) -> Bool,
-    set_focus: unsafe extern "system" fn(Hwnd) -> Hwnd,
-    get_focus: unsafe extern "system" fn() -> Hwnd,
-    send_message_w: unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult,
-    invalidate_rect: unsafe extern "system" fn(Hwnd, *const c_void, Bool) -> Bool,
-}
-
-static EDIT_USER32: OnceLock<Option<EditUser32>> = OnceLock::new();
-
-fn edit_user32() -> Option<&'static EditUser32> {
-    EDIT_USER32
-        .get_or_init(|| {
-            let wide = to_wide_nul("user32.dll");
-            // SAFETY: Valid NUL-terminated UTF-16 DLL name.
-            let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-            if m.is_null() {
-                return None;
-            }
-            // SAFETY: Exact Win32 `user32.dll` export signatures.
-            unsafe {
-                Some(EditUser32 {
-                    begin_defer_window_pos: load_sym(m, b"BeginDeferWindowPos\0")?,
-                    defer_window_pos: load_sym(m, b"DeferWindowPos\0")?,
-                    end_defer_window_pos: load_sym(m, b"EndDeferWindowPos\0")?,
-                    get_window_text_length_w: load_sym(m, b"GetWindowTextLengthW\0")?,
-                    get_window_text_w: load_sym(m, b"GetWindowTextW\0")?,
-                    set_window_text_w: load_sym(m, b"SetWindowTextW\0")?,
-                    set_focus: load_sym(m, b"SetFocus\0")?,
-                    get_focus: load_sym(m, b"GetFocus\0")?,
-                    send_message_w: load_sym(m, b"SendMessageW\0")?,
-                    invalidate_rect: load_sym(m, b"InvalidateRect\0")?,
-                })
-            }
-        })
-        .as_ref()
-}
 
 pub(crate) use super::edit_host_util::edit_gdi32_set_bk_color;
 
@@ -476,50 +411,7 @@ impl EditHost {
     }
 
     fn create_edit_child(&self, parent: Hwnd, spec: &EditFieldSpec) -> Option<Hwnd> {
-        let (u, eu) = (user32()?, edit_user32()?);
-        let class_w = to_wide_nul("EDIT");
-        let text_w = to_wide_nul(&spec.value);
-        // SAFETY: Current exe module handle.
-        let hinst = unsafe { GetModuleHandleW(ptr::null()) };
-        let mut style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL;
-        if spec.password && !spec.revealed {
-            style |= ES_PASSWORD;
-        }
-        // Zero WS_BORDER / Zero WS_EX_CLIENTEDGE — tiny-skia paints the 7dp rounded 1px frame.
-        // SAFETY: Valid parent HWND, NUL-terminated UTF-16 class/text, numeric control ID as hMenu.
-        let hwnd = unsafe {
-            (u.create_window_ex_w)(
-                0,
-                class_w.as_ptr(),
-                text_w.as_ptr(),
-                style,
-                spec.x_px,
-                spec.y_px,
-                spec.w_px.max(4),
-                spec.h_px.max(4),
-                parent,
-                spec.id as usize as *mut c_void,
-                hinst,
-                ptr::null_mut(),
-            )
-        };
-        if hwnd.is_null() {
-            return None;
-        }
-        if !self.font.is_null() {
-            // SAFETY: Valid `EDIT` HWND and live RAII `self.font`.
-            unsafe {
-                let _ = (eu.send_message_w)(hwnd, WM_SETFONT, self.font as usize, 1);
-            }
-        }
-        if !spec.placeholder.is_empty() {
-            let ph_w = to_wide_nul(&spec.placeholder);
-            // SAFETY: `ph_w` stays alive across synchronous `EM_SETCUEBANNER`.
-            unsafe {
-                let _ = (eu.send_message_w)(hwnd, EM_SETCUEBANNER, 1, ph_w.as_ptr() as isize);
-            }
-        }
-        Some(hwnd)
+        create_edit_child_hwnd(parent, spec, self.font)
     }
 
     fn ensure_font(&mut self, px: i32) {

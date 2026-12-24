@@ -16,6 +16,7 @@ mod grouping_format;
 pub mod models;
 pub mod notifications;
 pub mod orca_discovery;
+pub mod orca_discovery_parse;
 pub mod orca_fusion;
 pub mod orca_orchestration;
 pub mod orca_profile;
