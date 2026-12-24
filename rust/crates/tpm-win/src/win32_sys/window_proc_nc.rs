@@ -163,6 +163,10 @@ pub(crate) const fn inset_maximized_rect(
 
 /// Handle `WM_NCCALCSIZE`: keep `client_rect == window_rect` (`NC.top == 0`) on normal frameless
 /// windows, and inset maximized windows by `SM_CXSIZEFRAME + SM_CXPADDEDBORDER` clamped to `rcWork`.
+///
+/// # Safety
+/// `hwnd` must be a valid window handle; when `wparam != 0`, `lparam` must point to a valid
+/// mutable `NCCALCSIZE_PARAMS` struct provided by Win32.
 pub(crate) unsafe fn handle_wm_nccalcsize(hwnd: Hwnd, wparam: Wparam, lparam: Lparam) -> Lresult {
     if wparam != 0 && lparam != 0 {
         let zoomed = user32_ui()
@@ -201,6 +205,9 @@ pub(crate) unsafe fn handle_wm_nccalcsize(hwnd: Hwnd, wparam: Wparam, lparam: Lp
 
 /// Handle `WM_NCACTIVATE`: suppress classic NC bar repaint when non-minimized (`return 1`),
 /// while delegating minimized windows (`IsIconic != 0`) back to `DefWindowProcW`.
+///
+/// # Safety
+/// `hwnd` must be a valid Win32 window handle for the duration of the call.
 pub(crate) unsafe fn handle_wm_ncactivate(hwnd: Hwnd) -> Option<Lresult> {
     let iconic = user32_ui()
         // SAFETY: Queries iconic state for valid `hwnd`.
@@ -213,6 +220,9 @@ pub(crate) unsafe fn handle_wm_ncactivate(hwnd: Hwnd) -> Option<Lresult> {
 }
 
 /// Handle `WM_SETCURSOR`: reset cursor to `IDC_ARROW` when pointer enters `HTCLIENT`.
+///
+/// # Safety
+/// `hwnd` must be a valid Win32 window handle and `wparam`/`lparam` must come from `WM_SETCURSOR`.
 pub(crate) unsafe fn handle_wm_setcursor(
     hwnd: Hwnd,
     wparam: Wparam,
@@ -234,6 +244,10 @@ pub(crate) unsafe fn handle_wm_setcursor(
 }
 
 /// Handle `WM_GETMINMAXINFO` using per-window DPI-scaled min track sizes.
+///
+/// # Safety
+/// `state_ptr` must be a valid non-null `WindowState` pointer and `lparam` must point to a valid
+/// mutable `MINMAXINFO` struct provided by Win32.
 pub(crate) unsafe fn handle_wm_getminmaxinfo(
     state_ptr: *mut WindowState,
     lparam: Lparam,
@@ -256,6 +270,10 @@ pub(crate) unsafe fn handle_wm_getminmaxinfo(
 }
 
 /// Handle `WM_DPICHANGED`: update cached DPI scale, resize to Windows' suggested rect, emit event.
+///
+/// # Safety
+/// `hwnd` must be valid, `lparam` must point to a valid `RECT`, and `state_ptr`, if non-null,
+/// must point to a live mutable `WindowState`.
 pub(crate) unsafe fn handle_wm_dpichanged(
     hwnd: Hwnd,
     wparam: Wparam,
@@ -296,6 +314,9 @@ pub(crate) unsafe fn handle_wm_dpichanged(
 }
 
 /// Handle `WM_NCHITTEST` with 8-way DPI-scaled resize borders and 2px top-right lip.
+///
+/// # Safety
+/// `hwnd` must be valid and `state_ptr` must be a valid non-null pointer to `WindowState`.
 pub(crate) unsafe fn handle_wm_nchittest(
     hwnd: Hwnd,
     lparam: Lparam,

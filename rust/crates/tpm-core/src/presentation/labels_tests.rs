@@ -1,0 +1,53 @@
+#![forbid(unsafe_code)]
+
+use super::*;
+
+#[test]
+fn region_role_and_adversarial_slugs_zero_underscore() {
+    for (k, exp) in [
+        ("local", "本机"),
+        ("cn", "中国"),
+        ("cn-beijing", "北京"),
+        ("cn-shanghai", "上海"),
+        ("sgp", "新加坡"),
+        ("ap-southeast-1", "新加坡"),
+        ("ams", "阿姆斯特丹"),
+    ] {
+        assert_eq!(region_display_name(k), exp);
+    }
+    for (k, exp) in [
+        ("explore", "探索"),
+        ("Worker", "执行"),
+        ("researcher", "调研"),
+        ("plan", "规划"),
+        ("", "子代理"),
+        ("mystery_kind", "Mystery Kind"),
+    ] {
+        assert_eq!(format_subagent_role_zh(k), exp);
+    }
+    for s in [
+        "allow_unauthenticated_passthrough",
+        "local_claude_log",
+        "WAITING_APPROVAL",
+        "codex_responses",
+        "custom_unknown_region",
+        "provider_timeout_err",
+    ] {
+        for out in [
+            humanize_display_label(s),
+            sanitize_display_label(s),
+            region_display_name(s),
+            plan_scope_display_name(s),
+            auth_style_display_name(s),
+            reasoning_effort_display_name(s),
+            provider_error_category_label(s),
+            openclaw_agent_slot_label(s),
+            api_mode_display_name(s),
+        ] {
+            assert!(!out.contains('_'), "{s} -> {out}");
+        }
+    }
+    assert_eq!(sanitize_display_label("local_claude_log"), "Claude Code");
+    assert_eq!(api_mode_display_name("codex_responses"), "Responses 协议");
+    assert_eq!(format_model_label_ui(""), "未知模型");
+}

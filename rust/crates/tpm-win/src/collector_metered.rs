@@ -13,21 +13,17 @@ use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::reconciler_dedup::{billing_tz_offset_for_provider, fixed_offset_from_sec};
-use tpm_core::presentation::brand::metered_account_brand_icon;
 use tpm_core::schema::metered::MeteredPreferences;
 
+pub(crate) use crate::collector_metered_agg::{ingest_into_rollup, materialize_agg, TzContext};
 pub use crate::collector_metered_balance::fetch_metered_balances;
 use crate::collector_metered_balance::{
-    add_currency_amount, build_sparkline_buckets, build_windowed_token_models,
-    compute_prefs_digest, convert_currency_map, DayKey, GroupAgg, GroupDayAgg, GroupKey,
+    add_currency_amount, compute_prefs_digest, DayKey, GroupAgg, GroupDayAgg, GroupKey,
 };
 
 use crate::alerts::MeteredBudgetInput;
-use crate::collector::collector_perf::{parse_extra_decimal, parse_opt_decimal};
-use crate::state::{MeteredAccountView, MeteredSummaryView};
-use crate::state_m3::{
-    MeteredHistoryPoint, MeteredModelRowView, TokenDims, TokenModelRow, TokenStatsViewData,
-};
+use crate::state::MeteredSummaryView;
+use crate::state_m3::{MeteredHistoryPoint, MeteredModelRowView, TokenDims, TokenStatsViewData};
 
 const ROLLING_10M_MS: i64 = 600_000;
 
@@ -74,24 +70,24 @@ impl MeteredAggCache {
 }
 
 #[derive(Default, Clone)]
-struct AccWindow {
-    daily_spend: BTreeMap<String, Decimal>,
-    monthly_spend: BTreeMap<String, Decimal>,
-    today_tokens: u64,
+pub(crate) struct AccWindow {
+    pub(crate) daily_spend: BTreeMap<String, Decimal>,
+    pub(crate) monthly_spend: BTreeMap<String, Decimal>,
+    pub(crate) today_tokens: u64,
 }
 
 /// Compact O(days + models + accounts) rollup accumulated strictly row-by-row.
 #[derive(Default, Clone)]
 pub(crate) struct CompactRollup {
-    by_group: BTreeMap<GroupKey, GroupAgg>,
-    by_group_day: BTreeMap<(DayKey, GroupKey), GroupDayAgg>,
-    by_day_model: BTreeMap<DayKey, BTreeMap<String, u64>>,
-    by_acc: HashMap<String, AccWindow>,
-    by_day: BTreeMap<DayKey, (BTreeMap<String, Decimal>, TokenDims)>,
-    by_acc_day: BTreeMap<(String, DayKey), (BTreeMap<String, Decimal>, TokenDims)>,
-    total_today_cost: BTreeMap<String, Decimal>,
-    total_today_tokens: u64,
-    total_tokens: u64,
+    pub(crate) by_group: BTreeMap<GroupKey, GroupAgg>,
+    pub(crate) by_group_day: BTreeMap<(DayKey, GroupKey), GroupDayAgg>,
+    pub(crate) by_day_model: BTreeMap<DayKey, BTreeMap<String, u64>>,
+    pub(crate) by_acc: HashMap<String, AccWindow>,
+    pub(crate) by_day: BTreeMap<DayKey, (BTreeMap<String, Decimal>, TokenDims)>,
+    pub(crate) by_acc_day: BTreeMap<(String, DayKey), (BTreeMap<String, Decimal>, TokenDims)>,
+    pub(crate) total_today_cost: BTreeMap<String, Decimal>,
+    pub(crate) total_today_tokens: u64,
+    pub(crate) total_tokens: u64,
 }
 
 fn billing_days_key(
@@ -305,294 +301,4 @@ fn stream_rollup_from_conn(
         );
     }
     Some(rollup)
-}
-
-pub(crate) struct TzContext {
-    now: DateTime<Utc>,
-    local_tz_offset_sec: i32,
-    by_acc: HashMap<String, i32>,
-    by_off: HashMap<i32, (chrono::FixedOffset, DayKey, (i32, u32))>,
-}
-
-impl TzContext {
-    pub(crate) fn new(
-        prefs: &MeteredPreferences,
-        now: DateTime<Utc>,
-        local_tz_offset_sec: i32,
-    ) -> Self {
-        let by_acc = prefs
-            .accounts
-            .iter()
-            .map(|a| {
-                (
-                    a.account_id.clone(),
-                    billing_tz_offset_for_provider(&a.provider).unwrap_or(local_tz_offset_sec),
-                )
-            })
-            .collect();
-        Self {
-            now,
-            local_tz_offset_sec,
-            by_acc,
-            by_off: HashMap::new(),
-        }
-    }
-
-    pub(crate) fn classify(
-        &mut self,
-        account_id: &str,
-        provider: &str,
-        ts_epoch_ms: i64,
-    ) -> (DayKey, DayKey, (i32, u32)) {
-        let off = self
-            .by_acc
-            .get(account_id)
-            .copied()
-            .or_else(|| billing_tz_offset_for_provider(provider))
-            .unwrap_or(self.local_tz_offset_sec);
-        let (fo, today_ymd, now_ym) = *self.by_off.entry(off).or_insert_with(|| {
-            let fo = fixed_offset_from_sec(off);
-            let nl = self.now.with_timezone(&fo);
-            (
-                fo,
-                (nl.year(), nl.month(), nl.day()),
-                (nl.year(), nl.month()),
-            )
-        });
-        let ev_dt = DateTime::<Utc>::from_timestamp_millis(ts_epoch_ms)
-            .unwrap_or(self.now)
-            .with_timezone(&fo);
-        let ev_day = (ev_dt.year(), ev_dt.month(), ev_dt.day());
-        (ev_day, today_ymd, now_ym)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn ingest_into_rollup(
-    rollup: &mut CompactRollup,
-    model: String,
-    account_id: String,
-    provider: String,
-    source: String,
-    d: TokenDims,
-    requests: u64,
-    ts_epoch_ms: i64,
-    estimated_cost: Decimal,
-    currency: &str,
-    ev_day: DayKey,
-    today_ymd: DayKey,
-    now_ym: (i32, u32),
-) {
-    let dt_tok = d.total();
-    rollup.total_tokens = rollup.total_tokens.saturating_add(dt_tok);
-
-    let key = (model.clone(), account_id.clone(), source);
-    let grp = rollup.by_group.entry(key.clone()).or_default();
-    if grp.provider.is_empty() {
-        grp.provider = provider.clone();
-    }
-    crate::collector_metered_balance::add_token_dims(&mut grp.dims, d);
-    grp.requests = grp.requests.saturating_add(requests);
-    grp.max_ep_ms = grp.max_ep_ms.max(ts_epoch_ms);
-    add_currency_amount(&mut grp.cost, currency, estimated_cost);
-    let gday = rollup.by_group_day.entry((ev_day, key)).or_default();
-    if gday.provider.is_empty() {
-        gday.provider = provider;
-    }
-    crate::collector_metered_balance::add_token_dims(&mut gday.dims, d);
-    gday.requests = gday.requests.saturating_add(requests);
-    gday.max_ep_ms = gday.max_ep_ms.max(ts_epoch_ms);
-    *rollup
-        .by_day_model
-        .entry(ev_day)
-        .or_default()
-        .entry(model)
-        .or_insert(0) += dt_tok;
-
-    let aw = rollup.by_acc.entry(account_id.clone()).or_default();
-    if ev_day == today_ymd {
-        add_currency_amount(&mut aw.daily_spend, currency, estimated_cost);
-        aw.today_tokens = aw.today_tokens.saturating_add(dt_tok);
-        add_currency_amount(&mut rollup.total_today_cost, currency, estimated_cost);
-        rollup.total_today_tokens = rollup.total_today_tokens.saturating_add(dt_tok);
-    }
-    if (ev_day.0, ev_day.1) == now_ym {
-        add_currency_amount(&mut aw.monthly_spend, currency, estimated_cost);
-    }
-
-    let bd = rollup
-        .by_day
-        .entry(ev_day)
-        .or_insert_with(|| (BTreeMap::new(), TokenDims::default()));
-    add_currency_amount(&mut bd.0, currency, estimated_cost);
-    crate::collector_metered_balance::add_token_dims(&mut bd.1, d);
-    let bad = rollup
-        .by_acc_day
-        .entry((account_id, ev_day))
-        .or_insert_with(|| (BTreeMap::new(), TokenDims::default()));
-    add_currency_amount(&mut bad.0, currency, estimated_cost);
-    crate::collector_metered_balance::add_token_dims(&mut bad.1, d);
-}
-
-pub(crate) fn materialize_agg(
-    rollup: &CompactRollup,
-    spend_10m_by_acc: &HashMap<String, BTreeMap<String, Decimal>>,
-    prefs: &MeteredPreferences,
-    balances: &HashMap<String, Decimal>,
-    now: DateTime<Utc>,
-    local_tz_offset_sec: i32,
-) -> MeteredLedgerAgg {
-    let currency_symbol = if prefs.fx.target_currency.eq_ignore_ascii_case("USD") {
-        "$"
-    } else {
-        "¥"
-    };
-
-    let mut token_models = Vec::with_capacity(rollup.by_group.len());
-    let mut models = Vec::with_capacity(rollup.by_group.len());
-    for ((model, acc_id, src), grp) in &rollup.by_group {
-        let tok = grp.dims.total();
-        let (brand_id, display_name, src_lbl) =
-            crate::collector_metered_balance::format_model_group_meta(
-                model,
-                &grp.provider,
-                acc_id,
-                src,
-            );
-        models.push(MeteredModelRowView {
-            model_key: model.clone(),
-            display_name: display_name.clone(),
-            brand_id: brand_id.clone(),
-            cost: convert_currency_map(&grp.cost, &prefs.fx),
-            tokens: tok,
-            share_pct: if rollup.total_tokens == 0 {
-                0.0
-            } else {
-                tok as f64 / rollup.total_tokens as f64 * 100.0
-            },
-        });
-        token_models.push(TokenModelRow {
-            model_key: model.clone(),
-            display_name,
-            brand_id,
-            source_id: src.clone(),
-            source_label: src_lbl,
-            requests: grp.requests,
-            dims: grp.dims,
-            recent_epoch: if grp.max_ep_ms == i64::MIN {
-                0
-            } else {
-                grp.max_ep_ms / 1000
-            },
-            active_live: false,
-        });
-    }
-
-    let default_daily = parse_extra_decimal(&prefs.extra, "default_daily_budget");
-    let default_monthly = parse_extra_decimal(&prefs.extra, "default_monthly_budget");
-    let default_spike = parse_extra_decimal(&prefs.extra, "default_spike_10m_threshold");
-    let mut accounts = Vec::new();
-    let mut budget_inputs = Vec::new();
-    for acc in prefs.accounts.iter().filter(|a| a.enabled) {
-        let aw = rollup.by_acc.get(&acc.account_id);
-        let (daily, monthly, ttok) = aw
-            .map(|a| {
-                (
-                    convert_currency_map(&a.daily_spend, &prefs.fx),
-                    convert_currency_map(&a.monthly_spend, &prefs.fx),
-                    a.today_tokens,
-                )
-            })
-            .unwrap_or((Decimal::ZERO, Decimal::ZERO, 0));
-        let s10m = spend_10m_by_acc
-            .get(&acc.account_id)
-            .map(|m| convert_currency_map(m, &prefs.fx))
-            .unwrap_or(Decimal::ZERO);
-        let off = billing_tz_offset_for_provider(&acc.provider).unwrap_or(local_tz_offset_sec);
-        let nl = now.with_timezone(&fixed_offset_from_sec(off));
-        let lbl =
-            crate::collector_metered_balance::account_display_label(&acc.label, &acc.provider);
-        let bal = balances.get(&acc.account_id).copied();
-        let bal_thresh = parse_opt_decimal(acc.balance_alert_threshold.as_deref());
-        let balance_alert = matches!((bal, bal_thresh), (Some(b), Some(t)) if b <= t);
-        let aid_icon = metered_account_brand_icon(&acc.provider, Some(&acc.account_id));
-        accounts.push(MeteredAccountView {
-            name: lbl.clone(),
-            brand_id: aid_icon.unwrap_or("").to_string(),
-            today_cost: daily,
-            today_tokens: ttok,
-            live_tok_s: 0.0,
-            balance: bal,
-            balance_alert,
-            points_balance: None,
-            is_estimated: false,
-        });
-        budget_inputs.push(MeteredBudgetInput {
-            account_id: acc.account_id.clone(),
-            label: lbl,
-            currency_symbol: currency_symbol.to_string(),
-            balance: bal,
-            balance_threshold: bal_thresh,
-            billing_day: nl.format("%Y-%m-%d").to_string(),
-            billing_month: nl.format("%Y-%m").to_string(),
-            daily_spend: daily,
-            daily_budget: parse_opt_decimal(acc.daily_budget.as_deref()).or(default_daily),
-            monthly_spend: monthly,
-            monthly_budget: parse_opt_decimal(acc.monthly_budget.as_deref()).or(default_monthly),
-            spend_10m: s10m,
-            spike_10m_threshold: parse_opt_decimal(acc.spike_10m_threshold.as_deref())
-                .or(default_spike),
-        });
-    }
-
-    let buckets = build_sparkline_buckets(&rollup.by_day, &rollup.by_day_model);
-    let local_now = now.with_timezone(&fixed_offset_from_sec(local_tz_offset_sec));
-    let today_ymd = (local_now.year(), local_now.month(), local_now.day());
-    let models_by_range = build_windowed_token_models(&rollup.by_group_day, today_ymd);
-    let metered_points =
-        crate::collector_metered_balance::build_metered_history_points(&rollup.by_day, &prefs.fx);
-    let metered_points_by_account =
-        crate::collector_metered_balance::build_metered_points_by_account(
-            &rollup.by_acc_day,
-            &prefs.fx,
-        );
-    let metered_account_options: Vec<(String, String)> = budget_inputs
-        .iter()
-        .map(|b| (b.account_id.clone(), b.label.clone()))
-        .collect();
-    let currency_code = if prefs.fx.target_currency == "USD" {
-        "USD"
-    } else {
-        "CNY"
-    }
-    .to_string();
-    let month_cost: Decimal = budget_inputs.iter().map(|b| b.monthly_spend).sum();
-    MeteredLedgerAgg {
-        summary: MeteredSummaryView {
-            enabled: !accounts.is_empty() || rollup.total_tokens > 0,
-            today_cost: convert_currency_map(&rollup.total_today_cost, &prefs.fx),
-            month_cost,
-            currency_symbol: currency_symbol.to_string(),
-            currency_code,
-            usd_to_cny_rate: crate::main_window::tab_tokens::chart_axis::parse_usd_to_cny_rate(
-                &prefs.fx.rates,
-            ),
-            is_estimated: false,
-            today_tokens: rollup.total_today_tokens,
-            live_tok_s: 0.0,
-            accounts,
-        },
-        models,
-        token_stats: TokenStatsViewData {
-            models: token_models,
-            models_by_range,
-            has_windowed_models: true,
-            buckets,
-            delta_tokens: rollup.total_today_tokens,
-        },
-        metered_points,
-        metered_points_by_account,
-        metered_account_options,
-        budget_inputs,
-    }
 }

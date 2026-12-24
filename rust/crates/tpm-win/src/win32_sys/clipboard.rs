@@ -1,11 +1,11 @@
 //! Lazy runtime Win32 clipboard helper (UTF-16 `CF_UNICODETEXT`).
 //! Zero static PE imports of `user32.dll`; uses lazy `LoadLibraryW` / `GetProcAddress`.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
-use super::dynload::{Bool, GetProcAddress, Handle, Hmodule, Hwnd, LoadLibraryW};
+use super::dynload::{load_lib, load_sym, Bool, Handle, Hwnd};
 use super::to_wide_nul;
 
 const CF_UNICODETEXT: u32 = 13;
@@ -23,29 +23,6 @@ struct ClipboardApis {
 }
 
 static CLIPBOARD_APIS: OnceLock<Option<ClipboardApis>> = OnceLock::new();
-
-/// # Safety
-/// `module` must be valid, `name` NUL-terminated ASCII, and `T` must match the target ABI.
-unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
-    // SAFETY: Caller guarantees `module` validity and `name` NUL-termination.
-    let ptr = unsafe { GetProcAddress(module, name.as_ptr().cast::<c_char>()) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: Caller guarantees `T` matches exported signature.
-    Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) })
-}
-
-fn load_lib(name: &str) -> Option<Hmodule> {
-    let wide = to_wide_nul(name);
-    // SAFETY: `wide` is a valid NUL-terminated UTF-16 DLL name.
-    let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if m.is_null() {
-        None
-    } else {
-        Some(m)
-    }
-}
 
 fn apis() -> Option<&'static ClipboardApis> {
     CLIPBOARD_APIS

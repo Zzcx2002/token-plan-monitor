@@ -1,11 +1,11 @@
 //! HKCU Run launch-at-startup helper (lazily loads `advapi32.dll`, zero static PE imports).
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
 
-use super::dynload::{GetProcAddress, LoadLibraryW};
+use super::dynload::{load_sym, LoadLibraryW};
 use super::to_wide_nul;
 
 const HKEY_CURRENT_USER: isize = -0x7FFF_FFFFisize;
@@ -41,16 +41,6 @@ struct StartupAdvapi {
 }
 
 static STARTUP_ADVAPI: OnceLock<Option<StartupAdvapi>> = OnceLock::new();
-
-unsafe fn load_sym<T: Copy>(m: *mut c_void, name: &[u8]) -> Option<T> {
-    // SAFETY: Valid module handle and NUL-terminated ASCII name.
-    let p = unsafe { GetProcAddress(m, name.as_ptr().cast::<c_char>()) };
-    if p.is_null() {
-        return None;
-    }
-    // SAFETY: Exact Win32 `advapi32.dll` signature.
-    Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&p) })
-}
 
 fn advapi() -> Option<&'static StartupAdvapi> {
     STARTUP_ADVAPI

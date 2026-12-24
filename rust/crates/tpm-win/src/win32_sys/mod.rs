@@ -20,7 +20,11 @@ pub mod dwm;
 #[cfg(windows)]
 pub mod dwrite;
 #[cfg(windows)]
+mod dwrite_cache;
+#[cfg(windows)]
 pub mod dwrite_com;
+#[cfg(windows)]
+mod dwrite_grayscale;
 #[cfg(windows)]
 pub mod dwrite_renderer;
 #[cfg(all(test, windows))]
@@ -48,6 +52,8 @@ pub mod tray_sys;
 pub mod window;
 #[cfg(windows)]
 mod window_class;
+#[cfg(windows)]
+mod window_ops;
 #[cfg(windows)]
 mod window_proc;
 #[cfg(windows)]

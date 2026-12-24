@@ -7,6 +7,211 @@ use tiny_skia::{Color, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 use super::canvas::{fill_rounded_rect, stroke_rounded_rect};
 
+pub(super) struct EmbeddedBrandIcon {
+    pub(super) key: &'static str,
+    pub(super) png_bytes: &'static [u8],
+}
+
+pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
+    EmbeddedBrandIcon {
+        key: "antigravity",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/antigravity.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "bailian",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/bailian.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "claude",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/claude.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "claude_code",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/claude_code.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "codex",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/codex.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "cursor",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/cursor.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "cursor_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/cursor_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "deepseek",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/deepseek.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "doubao",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/doubao.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "gemini",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/gemini.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "gemini_cli",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/gemini_cli.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "glm",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/glm.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "hermes",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/hermes.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "hermes_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/hermes_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "kimi",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/kimi.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "kimi_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/kimi_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "kiro",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/kiro.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "minimax",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/minimax.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "openai",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/openai.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "openai_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/openai_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "openclaw",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/openclaw.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "opencode",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/opencode.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "opencode_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/opencode_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "orca",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/orca.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "orca_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/orca_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "qoder",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/qoder.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "qwen",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/qwen.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "trae",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/trae.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "volcengine",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/volcengine.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "windsurf",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/windsurf.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "windsurf_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/windsurf_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "xiaomi_mimo",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/xiaomi_mimo.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "xiaomi_mimo_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/xiaomi_mimo_dark.png"),
+    },
+];
+
+pub(super) fn decode_png_premul(bytes: &[u8]) -> Option<Pixmap> {
+    let mut decoder = png::Decoder::new(bytes);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..info.buffer_size()];
+    let mut pm = Pixmap::new(info.width, info.height)?;
+    let out = pm.data_mut();
+    match info.color_type {
+        png::ColorType::Rgba => {
+            for (d, s) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(data.as_chunks::<4>().0.iter())
+            {
+                let a = s[3] as u16;
+                d[0] = ((s[0] as u16 * a + 127) / 255) as u8;
+                d[1] = ((s[1] as u16 * a + 127) / 255) as u8;
+                d[2] = ((s[2] as u16 * a + 127) / 255) as u8;
+                d[3] = s[3];
+            }
+        }
+        png::ColorType::Rgb => {
+            for (d, s) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(data.as_chunks::<3>().0.iter())
+            {
+                d[0] = s[0];
+                d[1] = s[1];
+                d[2] = s[2];
+                d[3] = 255;
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for (d, s) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(data.as_chunks::<2>().0.iter())
+            {
+                let a = s[1] as u16;
+                let g = ((s[0] as u16 * a + 127) / 255) as u8;
+                d[0] = g;
+                d[1] = g;
+                d[2] = g;
+                d[3] = s[1];
+            }
+        }
+        png::ColorType::Grayscale => {
+            for (d, &g) in out.as_chunks_mut::<4>().0.iter_mut().zip(data.iter()) {
+                d[0] = g;
+                d[1] = g;
+                d[2] = g;
+                d[3] = 255;
+            }
+        }
+        png::ColorType::Indexed => return None,
+    }
+    Some(pm)
+}
+
 /// Premultiplied area-box downsampler preserving horizontal symmetry (e.g. `openclaw` pupils at `16dp`).
 pub(super) fn downsample_box_premul(src: &Pixmap, dst_w: u32, dst_h: u32) -> Option<Pixmap> {
     let sw = src.width();
@@ -62,11 +267,11 @@ pub(super) fn downsample_box_premul(src: &Pixmap, dst_w: u32, dst_h: u32) -> Opt
     Some(out)
 }
 
-/// Draw `openclaw` with symmetric area-box downsampling and optional dark-mode rounded backing.
-pub(super) fn draw_openclaw_into(
+pub(super) fn draw_openclaw_shaped_into(
     dst: &mut PixmapMut<'_>,
     src: &Pixmap,
     is_dark: bool,
+    circular: bool,
     x: f32,
     y: f32,
     size: f32,
@@ -78,7 +283,11 @@ pub(super) fn draw_openclaw_into(
     };
     let (inner, off) = if is_dark {
         let pad = 0.5;
-        let radius = (size * 0.28).round();
+        let radius = if circular {
+            (size - pad * 2.0) * 0.5
+        } else {
+            (size * 0.28).round()
+        };
         fill_rounded_rect(
             dst,
             x + pad,
@@ -86,7 +295,7 @@ pub(super) fn draw_openclaw_into(
             size - pad * 2.0,
             size - pad * 2.0,
             radius,
-            Color::from_rgba8(255, 255, 255, 36),
+            Color::from_rgba8(255, 255, 255, 51),
         );
         stroke_rounded_rect(
             dst,
@@ -96,7 +305,7 @@ pub(super) fn draw_openclaw_into(
             size - pad * 2.0,
             radius,
             1.0,
-            Color::from_rgba8(255, 255, 255, 46),
+            Color::from_rgba8(255, 255, 255, 56),
         );
         let inn = size * 0.80;
         (inn, (size - inn) * 0.5)

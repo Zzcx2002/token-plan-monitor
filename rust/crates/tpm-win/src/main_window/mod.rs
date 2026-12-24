@@ -8,6 +8,7 @@ mod chrome;
 pub mod controls;
 mod history_filters;
 mod history_metered;
+mod history_plan;
 mod history_table;
 mod overview_agents;
 mod overview_agents_rows;
@@ -22,6 +23,7 @@ pub mod tab_tokens;
 mod tokens_charts;
 mod tokens_kpi;
 mod tokens_legends;
+mod tokens_share;
 pub mod widgets;
 
 use std::path::PathBuf;

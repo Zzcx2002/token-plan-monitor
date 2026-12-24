@@ -5,10 +5,8 @@ use std::ffi::c_void;
 use std::ptr;
 
 use super::dwrite_com::{
-    ComPtr, CreateAlphaTextureFn, CreateGlyphRunAnalysisFn, DWriteFontFeature, DWriteMatrix,
-    DWriteUnicodeRange, DrawGlyphRunBitmapFn, DrawInlineObjectFn, GetAlphaTextureBoundsFn,
-    TextRendererVtbl, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_RENDERING_MODE_NATURAL, DWRITE_TEXTURE_CLEARTYPE_3X1,
+    ComPtr, DWriteFontFeature, DWriteMatrix, DWriteUnicodeRange, DrawGlyphRunBitmapFn,
+    DrawInlineObjectFn, TextRendererVtbl, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
 };
 use super::dynload::{Guid, Hresult, Rect};
 use super::to_wide_nul;
@@ -209,21 +207,7 @@ pub(crate) struct ClearTypeCtx {
     pub(crate) colorref: u32,
 }
 
-pub(crate) struct GrayscaleCtx<'a> {
-    pub(crate) factory_ptr: *mut c_void,
-    pub(crate) pixels_rgba: &'a mut [u8],
-    pub(crate) alpha_scratch: &'a mut Vec<u8>,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) pixels_per_dip: f32,
-    pub(crate) color: (u8, u8, u8, u8),
-    pub(crate) clip_x_min: i32,
-    pub(crate) clip_x_max: i32,
-    pub(crate) clip_y_min: i32,
-    pub(crate) clip_y_max: i32,
-}
-
-unsafe extern "system" fn tr_qi(
+pub(super) unsafe extern "system" fn tr_qi(
     _this: *mut c_void,
     _iid: *const Guid,
     out: *mut *mut c_void,
@@ -234,10 +218,10 @@ unsafe extern "system" fn tr_qi(
     }
     -2147467262 // E_NOINTERFACE
 }
-unsafe extern "system" fn tr_ref(_this: *mut c_void) -> u32 {
+pub(super) unsafe extern "system" fn tr_ref(_this: *mut c_void) -> u32 {
     1
 }
-unsafe extern "system" fn tr_snap_disabled(
+pub(super) unsafe extern "system" fn tr_snap_disabled(
     _this: *mut c_void,
     _ctx: *mut c_void,
     out: *mut i32,
@@ -248,7 +232,7 @@ unsafe extern "system" fn tr_snap_disabled(
     }
     0
 }
-unsafe extern "system" fn tr_transform(
+pub(super) unsafe extern "system" fn tr_transform(
     _this: *mut c_void,
     _ctx: *mut c_void,
     out: *mut DWriteMatrix,
@@ -259,7 +243,11 @@ unsafe extern "system" fn tr_transform(
     }
     0
 }
-unsafe extern "system" fn tr_ppd(this: *mut c_void, _ctx: *mut c_void, out: *mut f32) -> Hresult {
+pub(super) unsafe extern "system" fn tr_ppd(
+    this: *mut c_void,
+    _ctx: *mut c_void,
+    out: *mut f32,
+) -> Hresult {
     if !out.is_null() {
         let ppd = if this.is_null() {
             1.0
@@ -272,7 +260,7 @@ unsafe extern "system" fn tr_ppd(this: *mut c_void, _ctx: *mut c_void, out: *mut
     }
     0
 }
-unsafe extern "system" fn tr_noop_deco(
+pub(super) unsafe extern "system" fn tr_noop_deco(
     _this: *mut c_void,
     _ctx: *mut c_void,
     _ox: f32,
@@ -282,7 +270,7 @@ unsafe extern "system" fn tr_noop_deco(
 ) -> Hresult {
     0
 }
-unsafe extern "system" fn tr_draw_inline_object(
+pub(super) unsafe extern "system" fn tr_draw_inline_object(
     this: *mut c_void,
     client_ctx: *mut c_void,
     origin_x: f32,
@@ -360,139 +348,6 @@ unsafe extern "system" fn tr_draw_glyph_cleartype(
     }
 }
 
-unsafe extern "system" fn tr_draw_glyph_grayscale(
-    this: *mut c_void,
-    _client_ctx: *mut c_void,
-    baseline_x: f32,
-    baseline_y: f32,
-    _measuring_mode: u32,
-    glyph_run: *const c_void,
-    _desc: *const c_void,
-    _effect: *mut c_void,
-) -> Hresult {
-    // SAFETY: `this` is a live `TextRendererObj` pointing to `GrayscaleCtx` during `Draw`.
-    unsafe {
-        let obj = &*this.cast::<TextRendererObj>();
-        let ctx = &mut *obj.ctx.cast::<GrayscaleCtx<'_>>();
-        if ctx.factory_ptr.is_null() || glyph_run.is_null() {
-            return 0;
-        }
-        let f_vtbl = *(ctx.factory_ptr.cast::<*const *const c_void>());
-        let create_analysis: CreateGlyphRunAnalysisFn = std::mem::transmute_copy(&*f_vtbl.add(23));
-        let mut raw_analysis: *mut c_void = ptr::null_mut();
-        let hr = create_analysis(
-            ctx.factory_ptr,
-            glyph_run,
-            ctx.pixels_per_dip.max(0.5),
-            ptr::null(),
-            DWRITE_RENDERING_MODE_NATURAL,
-            DWRITE_MEASURING_MODE_NATURAL,
-            baseline_x,
-            baseline_y,
-            &mut raw_analysis,
-        );
-        if hr < 0 || raw_analysis.is_null() {
-            return hr;
-        }
-        let Some(analysis) = ComPtr::from_raw(raw_analysis) else {
-            return 0;
-        };
-        let mut bounds = Rect::default();
-        let get_bounds: GetAlphaTextureBoundsFn = analysis.method(3);
-        if get_bounds(analysis.as_ptr(), DWRITE_TEXTURE_CLEARTYPE_3X1, &mut bounds) < 0 {
-            return 0;
-        }
-        let (tw, th) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-        if tw <= 0 || th <= 0 {
-            return 0;
-        }
-        let buf_len = (tw as usize).saturating_mul(th as usize).saturating_mul(3);
-        ctx.alpha_scratch.resize(buf_len, 0);
-        let create_tex: CreateAlphaTextureFn = analysis.method(4);
-        if create_tex(
-            analysis.as_ptr(),
-            DWRITE_TEXTURE_CLEARTYPE_3X1,
-            &bounds,
-            ctx.alpha_scratch.as_mut_ptr(),
-            buf_len as u32,
-        ) < 0
-        {
-            return 0;
-        }
-        blend_grayscale_premul(
-            ctx.pixels_rgba,
-            ctx.width,
-            ctx.height,
-            ctx.color,
-            bounds,
-            tw as usize,
-            th as usize,
-            ctx.alpha_scratch,
-            (
-                ctx.clip_x_min,
-                ctx.clip_x_max,
-                ctx.clip_y_min,
-                ctx.clip_y_max,
-            ),
-        );
-        0
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn blend_grayscale_premul(
-    pixels_rgba: &mut [u8],
-    width: u32,
-    height: u32,
-    color: (u8, u8, u8, u8),
-    bounds: Rect,
-    tw: usize,
-    th: usize,
-    alpha_rgb: &[u8],
-    clip: (i32, i32, i32, i32),
-) {
-    let (cr, cg, cb, ca) = color;
-    let src_a_norm = ca as f32 / 255.0;
-    let (w, h) = (width as i32, height as i32);
-    let x_min = clip.0.max(0);
-    let x_max = clip.1.min(w);
-    let y_min = clip.2.max(0);
-    let y_max = clip.3.min(h);
-    for ry in 0..th {
-        let dy = bounds.top + ry as i32;
-        if dy < y_min || dy >= y_max {
-            continue;
-        }
-        for rx in 0..tw {
-            let dx = bounds.left + rx as i32;
-            if dx < x_min || dx >= x_max {
-                continue;
-            }
-            let ti = (ry * tw + rx) * 3;
-            let cov =
-                (alpha_rgb[ti] as u32 + alpha_rgb[ti + 1] as u32 + alpha_rgb[ti + 2] as u32 + 1)
-                    / 3;
-            if cov == 0 {
-                continue;
-            }
-            let sa = (cov as f32 / 255.0) * src_a_norm;
-            let inv = 1.0 - sa;
-            let di = ((dy as usize) * (width as usize) + (dx as usize)) * 4;
-            let dst = &mut pixels_rgba[di..di + 4];
-            dst[0] = (cr as f32 * sa + dst[0] as f32 * inv)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            dst[1] = (cg as f32 * sa + dst[1] as f32 * inv)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            dst[2] = (cb as f32 * sa + dst[2] as f32 * inv)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            dst[3] = (255.0 * sa + dst[3] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-}
-
 pub(crate) static CLEARTYPE_RENDERER_VTBL: TextRendererVtbl = TextRendererVtbl {
     query_interface: tr_qi,
     add_ref: tr_ref,
@@ -501,19 +356,6 @@ pub(crate) static CLEARTYPE_RENDERER_VTBL: TextRendererVtbl = TextRendererVtbl {
     get_current_transform: tr_transform,
     get_pixels_per_dip: tr_ppd,
     draw_glyph_run: tr_draw_glyph_cleartype,
-    draw_underline: tr_noop_deco,
-    draw_strikethrough: tr_noop_deco,
-    draw_inline_object: tr_draw_inline_object,
-};
-
-pub(crate) static GRAYSCALE_RENDERER_VTBL: TextRendererVtbl = TextRendererVtbl {
-    query_interface: tr_qi,
-    add_ref: tr_ref,
-    release: tr_ref,
-    is_pixel_snapping_disabled: tr_snap_disabled,
-    get_current_transform: tr_transform,
-    get_pixels_per_dip: tr_ppd,
-    draw_glyph_run: tr_draw_glyph_grayscale,
     draw_underline: tr_noop_deco,
     draw_strikethrough: tr_noop_deco,
     draw_inline_object: tr_draw_inline_object,

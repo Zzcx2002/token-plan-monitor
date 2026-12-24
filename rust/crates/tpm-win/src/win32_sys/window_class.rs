@@ -20,6 +20,9 @@ const APP_ICON_RES_ID: u16 = 1;
 /// Load the embedded `assets/app.ico` resource (ID `1` from `build.rs`) once using
 /// `LR_DEFAULTSIZE | LR_SHARED` (single shared handle avoids +3 extra GDI handles from a
 /// separate `16x16` icon bitmap), falling back to `IDI_APPLICATION` only if missing.
+///
+/// # Safety
+/// `hinst` must be a valid module instance handle (or null when loading the system fallback).
 unsafe fn load_app_icon_shared(hinst: *mut std::ffi::c_void) -> Hicon {
     let Some(ui) = user32_ui() else {
         return ptr::null_mut();

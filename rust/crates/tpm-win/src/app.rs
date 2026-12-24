@@ -8,17 +8,15 @@ use std::time::Instant;
 
 use tpm_core::instance::SingleInstance;
 
-use crate::app_dispatch::{
-    dispatch_menu_action, handle_card_click, handle_island_click, sync_island_visibility,
-};
-use crate::app_drag::{begin_drag, finish_drag, handle_drag_move, DragTarget, WindowDrag};
+use crate::app_dispatch::{dispatch_menu_action, sync_island_visibility};
+use crate::app_drag::WindowDrag;
 use crate::collector::BackgroundCollector;
-use crate::main_window::settings::async_ops::{spawn_agent_probe_async, SettingsAsyncMailbox};
+use crate::main_window::settings::async_ops::SettingsAsyncMailbox;
 use crate::main_window::{MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID, MAIN_TOAST_TIMER_ID};
 use crate::state::{AppPersistence, SharedStateHandle, ViewState};
 use crate::state_load::load_live_view_state;
 use crate::state_m3::MainTab;
-use crate::surfaces::card::{CardHitAction, CARD_SPINNER_TIMER_ID};
+use crate::surfaces::card::CARD_SPINNER_TIMER_ID;
 use crate::surfaces::hover_preview::{
     HoverPreviewSurface, HOVER_POLL_TIMER_ID, HOVER_SHOW_TIMER_ID,
 };
@@ -27,14 +25,12 @@ use crate::surfaces::island::{
     ISLAND_SNAP_ANIM_TIMER_ID, ISLAND_SNAP_FADE_TIMER_ID,
 };
 use crate::surfaces::island_menu::{handle_island_menu_event, IslandMenuSurface};
-use crate::surfaces::menu::MenuAlign;
 use crate::surfaces::SharedRenderer;
 use crate::tray_ctrl::{is_tray_disabled, TrayController, TRAY_RETRY_TIMER_ID};
 use crate::win32_sys::dwm::client_area_animations_enabled;
 use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
-    cursor_pos, read_system_apps_use_light_theme, track_mouse_leave, wait_for_messages_or_events,
-    WaitEventsOutcome,
+    cursor_pos, read_system_apps_use_light_theme, wait_for_messages_or_events, WaitEventsOutcome,
 };
 use crate::win32_sys::window::{post_quit_message, pump_messages, Win32Window};
 
@@ -373,51 +369,31 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                     }
                 }
                 WindowEvent::LButtonDown { x, y } => {
-                    if hwnd_key == card.hwnd_key() {
-                        if card.hit_test(x, y) == CardHitAction::None {
-                            let (l, t, _, _) = card.rect();
-                            drag = Some(begin_drag(DragTarget::Card, card.window().hwnd(), (l, t)));
-                        }
-                    } else if hwnd_key == island.hwnd_key() {
-                        island.cancel_snap_anim();
-                        drag = Some(begin_drag(
-                            DragTarget::Island,
-                            island.window().hwnd(),
-                            island.pos(),
-                        ));
-                    } else if hwnd_key == main_win.hwnd_key() {
-                        if main_win.is_titlebar_drag_zone(x, y) {
-                            let (l, t, _, _) = main_win.rect();
-                            drag = Some(begin_drag(
-                                DragTarget::Main,
-                                main_win.window().hwnd(),
-                                (l, t),
-                            ));
-                        } else {
-                            main_win.on_mouse_down(x, y, &state, &renderer);
-                        }
-                    }
+                    crate::app_events::handle_lbutton_down(
+                        hwnd_key,
+                        x,
+                        y,
+                        &mut drag,
+                        &mut main_win,
+                        &card,
+                        &mut island,
+                        &state,
+                        &renderer,
+                    );
                 }
                 WindowEvent::MouseMove { x, y } => {
-                    if let Some(d) = drag.as_mut() {
-                        if handle_drag_move(d, &card, &main_win, &mut island) {
-                            continue;
-                        }
-                    }
-                    if hwnd_key == menu.hwnd_key() {
-                        menu.on_mouse_move(x, y, &state, &renderer);
-                    } else if hwnd_key == main_win.hwnd_key() {
-                        track_mouse_leave(main_win.window().hwnd());
-                        main_win.on_mouse_move(x, y, &state, &renderer);
-                    } else if hwnd_key == card.hwnd_key() {
-                        track_mouse_leave(card.window().hwnd());
-                        if card.set_hover(x, y) {
-                            let _ = card.render(&state, &renderer);
-                        }
-                    } else if hwnd_key == island.hwnd_key() {
-                        track_mouse_leave(island.window().hwnd());
-                        island.on_hover_enter();
-                    }
+                    crate::app_events::handle_mouse_move(
+                        hwnd_key,
+                        x,
+                        y,
+                        &mut drag,
+                        &mut menu,
+                        &mut main_win,
+                        &mut card,
+                        &mut island,
+                        &state,
+                        &renderer,
+                    );
                 }
                 WindowEvent::MouseLeave if hwnd_key == main_win.hwnd_key() => {
                     main_win.on_mouse_leave(&state, &renderer);
@@ -444,111 +420,35 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                     }
                 }
                 WindowEvent::LButtonUp { x, y } => {
-                    if let Some(d) = drag.take() {
-                        let (consumed, dirty) = finish_drag(
-                            d,
-                            &card,
-                            &mut island,
-                            &mut persistence,
-                            &data_dir_buf,
-                            &state,
-                            &renderer,
-                            now,
-                        );
-                        if dirty {
-                            pending_save = true;
-                        }
-                        if consumed {
-                            continue;
-                        }
-                    }
-                    if hwnd_key == menu.hwnd_key() {
-                        if let Some(action) = menu.on_click(x, y) {
-                            if !dispatch_menu_action(
-                                action,
-                                &mut state,
-                                &mut main_win,
-                                &mut card,
-                                &mut island,
-                                &mut hover,
-                                &mut persistence,
-                                &renderer,
-                                &collector,
-                                now,
-                            ) {
-                                post_quit_message(0);
-                            }
-                            pending_save = true;
-                        }
-                    } else if hwnd_key == main_win.hwnd_key() {
-                        let act = main_win.on_click(x, y, &state, &renderer);
-                        let dirty = crate::app_dispatch::handle_main_window_action(
-                            act,
-                            &mut state,
-                            &mut main_win,
-                            &mut card,
-                            &mut island,
-                            &mut hover,
-                            &mut persistence,
-                            &renderer,
-                            &collector,
-                            &settings_mailbox,
-                            wake_hwnd_key,
-                            &data_dir_buf,
-                            now,
-                        );
-                        if dirty {
-                            pending_save = true;
-                        }
-                        if main_win.is_visible()
-                            && main_win.active_tab == MainTab::Settings
-                            && main_win.settings.active_subtab == 3
-                        {
-                            if let Some(gen) = main_win.ensure_agent_probe_fresh() {
-                                spawn_agent_probe_async(
-                                    gen,
-                                    wake_hwnd_key,
-                                    Arc::clone(&settings_mailbox),
-                                );
-                            }
-                        }
-                    } else if hwnd_key == island.hwnd_key() {
-                        handle_island_click(
-                            island.hit_test_click(x, y),
-                            &mut island,
-                            &mut main_win,
-                            &state,
-                            &renderer,
-                        );
-                    } else if hwnd_key == card.hwnd_key() {
-                        let hit = card.hit_test(x, y);
-                        if handle_card_click(
-                            hit,
-                            &mut state,
-                            &mut main_win,
-                            &mut card,
-                            &mut island,
-                            &mut hover,
-                            &mut persistence,
-                            &renderer,
-                            &collector,
-                            now,
-                        ) {
-                            pending_save = true;
-                        }
-                    }
-                }
-                WindowEvent::RButtonUp { .. } if hwnd_key == island.hwnd_key() => {
-                    let _ = island_menu.show_at(cursor_pos(), &island, &state, &renderer);
-                }
-                WindowEvent::RButtonUp { .. } if hwnd_key == card.hwnd_key() => {
-                    crate::app_dispatch::show_context_menu_at(
+                    crate::app_events::handle_lbutton_up(
+                        hwnd_key,
+                        x,
+                        y,
+                        &mut drag,
+                        &mut pending_save,
+                        &mut state,
+                        &mut main_win,
+                        &mut card,
+                        &mut island,
                         &mut menu,
-                        cursor_pos(),
-                        MenuAlign::LeftBelow,
+                        &mut hover,
+                        &mut persistence,
+                        &renderer,
+                        &collector,
+                        &settings_mailbox,
+                        wake_hwnd_key,
+                        &data_dir_buf,
+                        now,
+                    );
+                }
+                WindowEvent::RButtonUp { .. } => {
+                    crate::app_events::handle_rbutton_up(
+                        hwnd_key,
+                        &mut island_menu,
+                        &mut menu,
+                        &island,
+                        &card,
                         &state,
-                        card.is_visible(),
-                        island.is_visible(),
                         &renderer,
                     );
                 }

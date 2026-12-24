@@ -13,6 +13,8 @@ mod app;
 mod app_dispatch;
 #[cfg(windows)]
 mod app_drag;
+#[cfg(windows)]
+mod app_events;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod bench;
 #[cfg(all(windows, feature = "bench-harness"))]
@@ -25,6 +27,8 @@ mod collector_agent_signals;
 #[cfg(windows)]
 mod collector_agents;
 #[cfg(windows)]
+mod collector_cycle;
+#[cfg(windows)]
 mod collector_history_io;
 #[cfg(windows)]
 mod collector_live;
@@ -32,6 +36,8 @@ mod collector_live;
 mod collector_live_tests;
 #[cfg(windows)]
 mod collector_metered;
+#[cfg(windows)]
+mod collector_metered_agg;
 #[cfg(windows)]
 mod collector_metered_balance;
 #[cfg(windows)]

@@ -2,14 +2,13 @@
 //! Lazy runtime DLL loaders for M2-B UI, Shell tray, Registry theme, and event-loop APIs.
 //! Keeps zero static PE imports of `shell32.dll`, `advapi32.dll`, `user32.dll`, `gdi32.dll`.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use super::dynload::{
-    Bool, GetProcAddress, Guid, Handle, Hbitmap, Hicon, Hmodule, Hwnd, LoadLibraryW, Lparam,
-    Lresult, Point, Rect, Wparam,
+    load_lib, load_sym, Bool, Guid, Handle, Hbitmap, Hicon, Hwnd, Lparam, Lresult, Point, Rect,
+    Wparam,
 };
-use super::to_wide_nul;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -102,31 +101,6 @@ extern "system" {
         lp_kernel_time: *mut FileTime,
         lp_user_time: *mut FileTime,
     ) -> Bool;
-}
-
-/// Resolve an exported symbol from a loaded DLL handle.
-///
-/// # Safety
-/// `module` must be valid, `name` NUL-terminated ASCII, and `T` must match the target ABI.
-unsafe fn load_sym<T: Copy>(module: Hmodule, name: &[u8]) -> Option<T> {
-    // SAFETY: Caller guarantees `module` validity and `name` NUL-termination.
-    let ptr = unsafe { GetProcAddress(module, name.as_ptr().cast::<c_char>()) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: Caller guarantees `T` matches exported signature.
-    Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) })
-}
-
-fn load_lib(name: &str) -> Option<Hmodule> {
-    let wide = to_wide_nul(name);
-    // SAFETY: `wide` is a valid NUL-terminated UTF-16 DLL name.
-    let m = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if m.is_null() {
-        None
-    } else {
-        Some(m)
-    }
 }
 
 pub struct Shell32 {

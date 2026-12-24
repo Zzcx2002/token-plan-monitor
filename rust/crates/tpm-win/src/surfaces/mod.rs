@@ -5,16 +5,19 @@
 //! and release backing `DibSurface`/`Pixmap` buffers immediately when hidden.
 
 pub mod card;
+mod card_chips;
 pub(crate) mod card_chrome;
 mod card_render;
 pub mod hover_preview;
 mod hover_render;
 pub mod island;
+pub mod island_geom;
 pub mod island_menu;
 mod island_render;
 mod island_snap;
 pub mod layered_shadow;
 pub mod menu;
+mod menu_input;
 mod menu_render;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
