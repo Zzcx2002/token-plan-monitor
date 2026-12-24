@@ -354,7 +354,10 @@ pub fn poll_live_activities_from_db(
             let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
             ("running", det, start, fallback_upd)
         } else if !running_turns.is_empty()
-            || (s.last_turn_state == "open" && eff_ms > 0 && eff_ms >= open_without_work_cutoff_ms)
+            || (!s.is_bot
+                && s.last_turn_state == "open"
+                && eff_ms > 0
+                && eff_ms >= open_without_work_cutoff_ms)
         {
             let start = running_turns
                 .first()

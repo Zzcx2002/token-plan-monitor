@@ -308,7 +308,7 @@ pub fn render_history_tab(
             }
         }
 
-        let chart_h = PLOT_HEIGHT_DP + 34.0;
+        let chart_h = PLOT_HEIGHT_DP + 42.0;
         if let Some(chart_top) = flow.alloc(chart_h, 10.0) {
             draw_card(
                 pm,
@@ -321,7 +321,8 @@ pub fn render_history_tab(
                 hex_color(palette.border, 255),
             );
             let plot_x = origin_x + 36.0;
-            let plot_y = chart_top + 12.0;
+            // Extra 8dp headroom keeps "重置" pills strictly above the 100% curve.
+            let plot_y = chart_top + 20.0;
             let plot_w = (content_w - 50.0).max(80.0);
             let plot_h = PLOT_HEIGHT_DP;
 
@@ -349,6 +350,7 @@ pub fn render_history_tab(
                 );
             }
 
+            let mut reset_cap_xs = Vec::new();
             let mut last_cap_x = -1000.0_f32;
             for &rx_norm in history.reset_marks_x.iter().take(MAX_RESET_MARKS) {
                 let rx = plot_x + (rx_norm.clamp(0.0, 1.0) as f32) * plot_w;
@@ -362,26 +364,7 @@ pub fn render_history_tab(
                     hex_color(palette.chart_grid, 255),
                 );
                 if rx - last_cap_x >= RESET_CAPTION_MIN_GAP_DP {
-                    crate::render::canvas::fill_rounded_rect(
-                        pm,
-                        (rx + 2.0) * scale,
-                        (plot_y + 1.0) * scale,
-                        28.0 * scale,
-                        14.0 * scale,
-                        3.0 * scale,
-                        hex_color(palette.card, 232),
-                    );
-                    push_text(
-                        texts,
-                        "重置",
-                        rx + 5.0,
-                        plot_y + 2.0,
-                        30.0,
-                        13.0,
-                        TextRole::Body,
-                        10.0,
-                        palette.muted,
-                    );
+                    reset_cap_xs.push(rx);
                     last_cap_x = rx;
                 }
             }
@@ -439,6 +422,34 @@ pub fn render_history_tab(
                 scale,
                 palette,
             );
+
+            // Draw "重置" pills AFTER curves, parked strictly above plot_y inside card padding.
+            for rx in reset_cap_xs {
+                let pill_w = 28.0_f32;
+                let pill_x =
+                    (rx - pill_w * 0.5).clamp(plot_x, (plot_x + plot_w - pill_w).max(plot_x));
+                let pill_y = chart_top + 3.0;
+                crate::render::canvas::fill_rounded_rect(
+                    pm,
+                    pill_x * scale,
+                    pill_y * scale,
+                    pill_w * scale,
+                    13.5 * scale,
+                    3.0 * scale,
+                    hex_color(palette.card, 255),
+                );
+                push_text(
+                    texts,
+                    "重置",
+                    pill_x + 3.0,
+                    pill_y + 0.5,
+                    pill_w - 2.0,
+                    12.5,
+                    TextRole::Body,
+                    10.0,
+                    palette.muted,
+                );
+            }
         }
     } else {
         let metered_h = PLOT_HEIGHT_DP + 38.0;

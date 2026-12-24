@@ -323,11 +323,11 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 base_url_verified: true,
             };
             match apply_codex_request(data_dir, &path, &req, ts, None) {
-                Ok(_) => {
-                    let prov_label =
-                        crate::main_window::settings::friendly_provider_label(&st.hookup_provider);
-                    finish_hookup_apply(st, format!("已托管 · {prov_label}"), "Codex");
-                }
+                Ok(_) => finish_hookup_apply(
+                    st,
+                    format_hookup_managed_status(&st.hookup_provider),
+                    "Codex",
+                ),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -375,7 +375,11 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 base_url_verified: true,
             };
             match apply_hermes_config(data_dir, &path, &req, ts, None) {
-                Ok(_) => finish_hookup_apply(st, format!("已托管 · {slug}"), "Hermes"),
+                Ok(_) => finish_hookup_apply(
+                    st,
+                    format_hookup_managed_status(&st.hookup_provider),
+                    "Hermes",
+                ),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -429,7 +433,11 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 base_url_verified: true,
             };
             match apply_openclaw_config(data_dir, &paths, &req, ts, None) {
-                Ok(_) => finish_hookup_apply(st, format!("已托管 · {pid}"), "OpenClaw"),
+                Ok(_) => finish_hookup_apply(
+                    st,
+                    format_hookup_managed_status(&st.hookup_provider),
+                    "OpenClaw",
+                ),
                 Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
             }
         }
@@ -494,5 +502,24 @@ pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwn
             }
         }
         _ => {}
+    }
+}
+
+fn format_hookup_managed_status(provider: &str) -> String {
+    let prov_label = crate::main_window::settings::friendly_provider_label(provider);
+    format!("已托管 · {prov_label}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hookup_managed_status_uses_friendly_label_without_underscores() {
+        for id in ["xiaomi_mimo", "volcengine", "bailian", "custom_provider"] {
+            let s = format_hookup_managed_status(id);
+            assert!(s.starts_with("已托管 · "), "unexpected status: {s}");
+            assert!(!s.contains('_'), "raw underscore leaked for {id}: {s}");
+        }
     }
 }
