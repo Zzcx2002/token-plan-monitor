@@ -30,6 +30,11 @@ const ALLOWED_ENV_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
 ];
 
+/// Closed exact allowlist of Win32 `EDIT` placeholder tokens emitted by `snapshot_hooks.rs`.
+/// Currently `snapshot_hooks.rs` emits only `"[EDIT]"` (no underscore), so no `EDIT_*`
+/// prefix exemption is permitted.
+const ALLOWED_EDIT_PLACEHOLDERS: &[&str] = &["[EDIT]"];
+
 /// Returns `true` when `token` belongs to a path/filename containing `/`, `\`, `~/`,
 /// or a `.json` / `.toml` / `.yaml` / `.env` suffix.
 fn is_path_or_config_filename(token: &str) -> bool {
@@ -87,8 +92,8 @@ fn find_underscore_leak(text: &str) -> Option<String> {
         if start >= 2 && &bytes[start - 2..start] == b"--" {
             continue;
         }
-        // Exact `EDIT_*` control id token prefix inside diagnostic placeholders if ever emitted.
-        if tok.starts_with("EDIT_") {
+        // Closed exact allowlist for Win32 EDIT placeholder tokens (no open `EDIT_*` prefix).
+        if ALLOWED_EDIT_PLACEHOLDERS.contains(&tok) {
             continue;
         }
         // Exact env-var enum allowlist.
@@ -189,6 +194,7 @@ fn gate9_scanner_positive_and_negative_self_tests() {
         "Total Tokens",
         "缓存写",
         "缓存读 / 写",
+        "EDIT_USER_NOTE",
     ];
     for sample in must_catch {
         assert!(
@@ -211,7 +217,7 @@ fn gate9_scanner_positive_and_negative_self_tests() {
         ".env",
         "agent-hook --agent claude_code",
         "--log_level debug",
-        "EDIT_USER_NOTE",
+        "[EDIT]",
         "火山方舟 · 示例",
         "OpenAI 兼容",
         "12.4K Token",

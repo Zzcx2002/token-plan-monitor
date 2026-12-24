@@ -9,7 +9,9 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::controls::{
     draw_seam, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::overview_agents_rows::{draw_pill, render_child_row, render_parent_row};
+use crate::main_window::overview_agents_rows::{
+    compute_parent_badge_col_x, draw_pill, render_child_row, render_parent_row,
+};
 use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_card, hex_color};
@@ -186,7 +188,10 @@ pub(super) fn render_agent_panel(
         );
     }
 
-    for grp in m3.agent_groups.iter().take(shown_groups) {
+    let visible_groups = &m3.agent_groups[..shown_groups];
+    let badge_col_x = compute_parent_badge_col_x(visible_groups, origin_x, content_w, parent_wrap);
+
+    for grp in visible_groups {
         let is_collapsed = ov.collapsed_groups.contains(&grp.id);
         let row_h = if parent_wrap { 48.0 } else { 32.0 };
         let sub_total = grp.subagents.len();
@@ -220,6 +225,7 @@ pub(super) fn render_agent_panel(
                 origin_x,
                 ay,
                 content_w,
+                badge_col_x,
                 parent_wrap,
                 is_collapsed,
                 sub_total,
@@ -380,5 +386,74 @@ fn tone_pill_colors<'a>(palette: &'a SemanticPalette, tone: &str) -> (&'a str, &
         "ok" => (palette.well_inset, palette.status_ok_text),
         "waiting" => (palette.well_inset, palette.status_waiting_text),
         _ => (palette.well_inset, palette.status_muted_text),
+    }
+}
+
+#[cfg(test)]
+mod badge_col_tests {
+    use super::*;
+    use crate::main_window::overview_agents_rows::parent_badge_metrics;
+    use crate::state::AgentRowView;
+    use crate::state_m3::AgentGroupView;
+
+    fn mk_row(title: &str, is_orca: bool, source: &str) -> AgentRowView {
+        AgentRowView {
+            title: title.into(),
+            brand_id: "claude_code".into(),
+            phase: AgentPhase::Running,
+            status_text: "执行中".into(),
+            is_subagent: false,
+            is_last_child: false,
+            elapsed_label: "1m".into(),
+            subagent_count: 0,
+            subagent_kind: String::new(),
+            elapsed_base_secs: None,
+            is_orca,
+            source: source.into(),
+        }
+    }
+
+    fn mk_group(title: &str, is_orca: bool, source: &str, subs: usize) -> AgentGroupView {
+        AgentGroupView {
+            id: title.into(),
+            parent: mk_row(title, is_orca, source),
+            subagents: vec![mk_row("sub", is_orca, source); subs],
+            collapsed_phase: AgentPhase::Running,
+            raw_status: String::new(),
+            waiting_for_subagents: false,
+        }
+    }
+
+    #[test]
+    fn parent_badge_col_x_shared_and_clamped_across_widths() {
+        let groups = vec![
+            mk_group("Claude Code · elkhorn", true, "orca_session", 2),
+            mk_group("OpenCode", false, "local", 0),
+            mk_group("Gemini CLI", false, "local", 0),
+        ];
+        let bx_wide = compute_parent_badge_col_x(&groups, 16.0, 560.0, false);
+        let right_edge = 16.0 + 560.0 - 152.0;
+        let max_res = groups
+            .iter()
+            .map(|g| parent_badge_metrics(g, false, g.subagents.len()).reserve_w)
+            .fold(0.0_f32, f32::max);
+        assert!(bx_wide >= 16.0 + 60.0 + 58.0);
+        assert!(bx_wide + max_res <= right_edge + 0.01);
+
+        let long_groups = vec![
+            mk_group(
+                "Claude Code · very-long-workspace-session-name-exceeding-budget",
+                true,
+                "orca_session",
+                3,
+            ),
+            mk_group("OpenCode", false, "local", 0),
+        ];
+        let bx_long = compute_parent_badge_col_x(&long_groups, 16.0, 480.0, false);
+        let long_res = parent_badge_metrics(&long_groups[0], false, 3).reserve_w;
+        assert!(bx_long + long_res <= 16.0 + 480.0 - 152.0 + 0.01);
+        let bx_wrap = compute_parent_badge_col_x(&groups, 16.0, 380.0, true);
+        let wrap_res = parent_badge_metrics(&groups[0], true, 2).reserve_w;
+        assert!(bx_wrap + wrap_res <= 16.0 + 380.0 - 14.0 + 0.01);
     }
 }

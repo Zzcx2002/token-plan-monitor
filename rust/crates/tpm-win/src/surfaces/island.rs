@@ -461,7 +461,12 @@ impl IslandSurface {
         let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
         let cw = dp_to_px(w_dp, self.scale);
         let ch = dp_to_px(h_dp, self.scale);
+        let size_changed = (cw, ch) != self.last_content_px;
         self.last_content_px = (cw, ch);
+        let render_pos = clamp_island_frame_pos(self.pos, (cw, ch), work);
+        if self.snap.slide.is_none() && (render_pos != self.pos || size_changed) {
+            self.pos = render_pos;
+        }
         set_layered_hit_pad(
             self.win.hwnd_key(),
             Some(island_hit_pad(self.expanded, h_dp, self.scale)),
@@ -480,7 +485,7 @@ impl IslandSurface {
         render_island_frame(
             &self.win,
             &mut self.backing,
-            self.pos,
+            render_pos,
             self.scale,
             self.expanded,
             self.pinned,
@@ -503,8 +508,68 @@ impl IslandSurface {
     }
 }
 
+/// Re-clamp visual `(vx, vy)` against `work` (`margin = 0`) so dynamic size changes
+/// never overflow the monitor work area while leaving non-overflowing positions untouched.
+pub(super) fn clamp_island_frame_pos(
+    pos: (i32, i32),
+    content_px: (i32, i32),
+    work: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    clamp_island_position(pos.0, pos.1, content_px.0, content_px.1, work)
+}
+
 impl Drop for IslandSurface {
     fn drop(&mut self) {
         set_layered_hit_pad(self.win.hwnd_key(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_width_growth_reclamps_right_edge_at_200pct_dpi() {
+        let work = (0, 0, 2940, 1750);
+        let scale = 2.0;
+        let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, scale);
+        // 248dp -> 496px right-aligned at x=2444, then widens to 328dp (656px).
+        let p_248_to_328 = clamp_island_frame_pos(
+            (2444, 0),
+            (dp_to_px(328.0, scale), dp_to_px(34.0, scale)),
+            work,
+        );
+        assert_eq!(p_248_to_328, (2284, 0));
+        assert_eq!(p_248_to_328.0 + dp_to_px(328.0, scale), work.2);
+        assert_eq!(
+            window_pos_from_content(p_248_to_328, pad),
+            (2284 - pad, -pad)
+        );
+
+        // 132dp (264px) -> 328dp (656px) from right edge (2676 -> 2284).
+        let p_132_to_328 = clamp_island_frame_pos(
+            (2940 - dp_to_px(132.0, scale), 0),
+            (dp_to_px(328.0, scale), dp_to_px(34.0, scale)),
+            work,
+        );
+        assert_eq!(p_132_to_328, (2284, 0));
+
+        // 328dp (656px) -> 392dp (784px) from right edge (2284 -> 2156).
+        let w392 = dp_to_px(392.0, scale);
+        let h_exp = dp_to_px(200.0, scale);
+        let p_328_to_392 = clamp_island_frame_pos(p_248_to_328, (w392, h_exp), work);
+        assert_eq!(p_328_to_392, (2156, 0));
+        assert!(p_328_to_392.0 >= work.0 && p_328_to_392.0 + w392 <= work.2);
+        assert!(p_328_to_392.1 >= work.1 && p_328_to_392.1 + h_exp <= work.3);
+
+        // Non-overflowing centered position stays unchanged (preserves anchor_cx).
+        assert_eq!(
+            clamp_island_frame_pos(
+                (1142, 20),
+                (dp_to_px(328.0, scale), dp_to_px(34.0, scale)),
+                work
+            ),
+            (1142, 20)
+        );
     }
 }

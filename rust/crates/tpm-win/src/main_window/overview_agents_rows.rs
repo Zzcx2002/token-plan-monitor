@@ -18,6 +18,88 @@ use crate::state::{AgentPhase, AgentRowView};
 use crate::state_m3::AgentGroupView;
 use crate::win32_sys::dwrite::TextRole;
 
+const PARENT_TITLE_OFFSET_DP: f32 = 60.0;
+const MAIN_BADGE_W_DP: f32 = 20.0;
+
+pub(super) struct ParentBadgeMetrics<'a> {
+    pub has_waiting_sub: bool,
+    pub branch_txt: String,
+    pub branch_w: f32,
+    pub orca_w: f32,
+    pub src_txt: &'a str,
+    pub src_w: f32,
+    pub reserve_w: f32,
+}
+
+pub(super) fn parent_badge_metrics<'a>(
+    grp: &'a AgentGroupView,
+    parent_wrap: bool,
+    sub_total: usize,
+) -> ParentBadgeMetrics<'a> {
+    let has_waiting_sub = grp
+        .subagents
+        .iter()
+        .any(|s| s.phase == AgentPhase::WaitingApproval);
+    let branch_txt = if has_waiting_sub {
+        format!("{sub_total} 子·审")
+    } else {
+        format!("{sub_total} 子")
+    };
+    let branch_w = if sub_total > 0 {
+        (estimate_text_width_dp(&branch_txt, 9.5) + 12.0).max(30.0)
+    } else {
+        0.0
+    };
+    let orca_w = if grp.parent.is_orca { 44.0 } else { 0.0 };
+    // Avoid redundant `"Orca 会话"` chip when the `Orca` brand badge is already shown.
+    let src_txt = if grp.parent.is_orca && grp.parent.source == "orca_session" {
+        ""
+    } else {
+        source_label(&grp.parent.source)
+    };
+    let src_w = if !parent_wrap && !src_txt.is_empty() {
+        (estimate_text_width_dp(src_txt, 9.5) + 10.0).min(64.0)
+    } else {
+        0.0
+    };
+    let reserve_w = MAIN_BADGE_W_DP
+        + 4.0
+        + if branch_w > 0.0 { branch_w + 4.0 } else { 0.0 }
+        + if orca_w > 0.0 { orca_w + 4.0 } else { 0.0 }
+        + if src_w > 0.0 { src_w + 4.0 } else { 0.0 };
+    ParentBadgeMetrics {
+        has_waiting_sub,
+        branch_txt,
+        branch_w,
+        orca_w,
+        src_txt,
+        src_w,
+        reserve_w,
+    }
+}
+
+/// Shared horizontal X coordinate aligning every sibling parent row's `"主"` badge column,
+/// clamped left of the right-hand status/elapsed cluster across all visible rows.
+pub(super) fn compute_parent_badge_col_x(
+    groups: &[AgentGroupView],
+    origin_x: f32,
+    content_w: f32,
+    parent_wrap: bool,
+) -> f32 {
+    let title_cx = origin_x + PARENT_TITLE_OFFSET_DP;
+    let right_edge = origin_x + content_w - 14.0 - if parent_wrap { 0.0 } else { 42.0 + 96.0 };
+    let mut max_title_w = 0.0_f32;
+    let mut max_allowed_x = right_edge;
+    for grp in groups {
+        let bm = parent_badge_metrics(grp, parent_wrap, grp.subagents.len());
+        max_allowed_x = max_allowed_x.min(right_edge - bm.reserve_w);
+        max_title_w = max_title_w.max(estimate_text_width_dp(&grp.parent.title, 12.0));
+    }
+    let min_x = title_cx + 52.0 + 6.0;
+    let desired = title_cx + max_title_w + 6.0;
+    desired.max(min_x).min(max_allowed_x.max(title_cx + 40.0))
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn render_parent_row(
@@ -29,6 +111,7 @@ pub(super) fn render_parent_row(
     origin_x: f32,
     ay: f32,
     content_w: f32,
+    badge_col_x: f32,
     parent_wrap: bool,
     is_collapsed: bool,
     sub_total: usize,
@@ -92,41 +175,9 @@ pub(super) fn render_parent_row(
     let status_col_w = if parent_wrap { 0.0 } else { 96.0 };
     let right_edge = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
 
-    let main_badge_w = 20.0_f32;
-    let has_waiting_sub = grp
-        .subagents
-        .iter()
-        .any(|s| s.phase == AgentPhase::WaitingApproval);
-    let branch_txt = if has_waiting_sub {
-        format!("{sub_total} 子·审")
-    } else {
-        format!("{sub_total} 子")
-    };
-    let branch_w = if sub_total > 0 {
-        (estimate_text_width_dp(&branch_txt, 9.5) + 12.0).max(30.0)
-    } else {
-        0.0
-    };
-    let orca_w = if grp.parent.is_orca { 44.0 } else { 0.0 };
-    // Avoid redundant `"Orca 会话"` chip when the `Orca` brand badge is already shown.
-    let src_txt = if grp.parent.is_orca && grp.parent.source == "orca_session" {
-        ""
-    } else {
-        source_label(&grp.parent.source)
-    };
-    let src_w = if !parent_wrap && !src_txt.is_empty() {
-        (estimate_text_width_dp(src_txt, 9.5) + 10.0).min(64.0)
-    } else {
-        0.0
-    };
-    let badge_reserve = main_badge_w
-        + 4.0
-        + if branch_w > 0.0 { branch_w + 4.0 } else { 0.0 }
-        + if orca_w > 0.0 { orca_w + 4.0 } else { 0.0 }
-        + if src_w > 0.0 { src_w + 4.0 } else { 0.0 };
-    let title_budget = (right_edge - cx - badge_reserve - 6.0).max(52.0);
+    let bm = parent_badge_metrics(grp, parent_wrap, sub_total);
+    let title_budget = (badge_col_x - cx - 6.0).max(34.0);
     let shown_title = fit_dp(&grp.parent.title, title_budget, 12.0);
-    let shown_tw = estimate_text_width_dp(&shown_title, 12.0).min(title_budget);
     push_text(
         texts,
         shown_title,
@@ -138,14 +189,14 @@ pub(super) fn render_parent_row(
         12.0,
         palette.text,
     );
-    let mut bx = cx + shown_tw + 6.0;
+    let mut bx = badge_col_x;
 
-    if bx + main_badge_w <= right_edge + 2.0 {
+    if bx + MAIN_BADGE_W_DP <= right_edge + 2.0 {
         draw_pill(
             pm,
             bx,
             ay + 8.0,
-            main_badge_w,
+            MAIN_BADGE_W_DP,
             16.0,
             8.0,
             palette.well_inset,
@@ -163,41 +214,41 @@ pub(super) fn render_parent_row(
             9.5,
             palette.text_secondary,
         );
-        bx += main_badge_w + 4.0;
+        bx += MAIN_BADGE_W_DP + 4.0;
     }
 
-    if branch_w > 0.0 && bx + branch_w <= right_edge + 2.0 {
-        let (bbg, bfg) = if has_waiting_sub {
+    if bm.branch_w > 0.0 && bx + bm.branch_w <= right_edge + 2.0 {
+        let (bbg, bfg) = if bm.has_waiting_sub {
             (palette.warning_surface, palette.status_warning_text)
         } else {
             (palette.subagent_surface, palette.subagent)
         };
-        draw_pill(pm, bx, ay + 8.0, branch_w, 16.0, 8.0, bbg, None, scale);
+        draw_pill(pm, bx, ay + 8.0, bm.branch_w, 16.0, 8.0, bbg, None, scale);
         push_text(
             texts,
-            branch_txt,
+            bm.branch_txt,
             bx + 6.0,
             ay + 9.0,
-            branch_w - 8.0,
+            bm.branch_w - 8.0,
             14.0,
             TextRole::BodyBold,
             9.5,
             bfg,
         );
-        bx += branch_w + 4.0;
+        bx += bm.branch_w + 4.0;
     }
 
-    if orca_w > 0.0 && bx + orca_w <= right_edge + 2.0 {
+    if bm.orca_w > 0.0 && bx + bm.orca_w <= right_edge + 2.0 {
         draw_orca_pill(pm, texts, icons, bx, ay + 8.0, scale, is_dark, palette);
-        bx += orca_w + 4.0;
+        bx += bm.orca_w + 4.0;
     }
 
-    if src_w > 0.0 && bx + src_w <= right_edge + 2.0 {
+    if bm.src_w > 0.0 && bx + bm.src_w <= right_edge + 2.0 {
         draw_pill(
             pm,
             bx,
             ay + 8.0,
-            src_w,
+            bm.src_w,
             16.0,
             4.0,
             palette.well_inset,
@@ -206,10 +257,10 @@ pub(super) fn render_parent_row(
         );
         push_text(
             texts,
-            fit_dp(src_txt, src_w - 8.0, 9.5),
+            fit_dp(bm.src_txt, bm.src_w - 8.0, 9.5),
             bx + 5.0,
             ay + 9.0,
-            src_w - 6.0,
+            bm.src_w - 6.0,
             14.0,
             TextRole::Body,
             9.5,

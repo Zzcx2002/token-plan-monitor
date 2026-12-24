@@ -244,6 +244,110 @@ fn ghost_open_turn_without_live_work_hidden() {
 }
 
 #[test]
+fn dormant_bot_open_turn_under_120s_without_live_work_hidden() {
+    let now = Utc::now();
+    let recent_ms = (now - ChronoDuration::seconds(30)).timestamp_millis();
+    let info = OrcaSessionInfo {
+        orca_session_id: "bot-open-30s".to_string(),
+        agent_id: "claude_code".to_string(),
+        lease_live: true,
+        last_turn_state: "open".to_string(),
+        last_turn_at_ms: recent_ms,
+        updated_at_ms: recent_ms,
+        lease_last_renewed_at_ms: recent_ms,
+        is_bot: true,
+        ..OrcaSessionInfo::default()
+    };
+    let dir = TmpDir::new("bot-open-30s");
+    let db = make_domain_db(&dir, "bot-open-30s", &[]);
+    let mut idx = OrcaSessionIndex::new(
+        vec![info.clone()],
+        Some(dir.0.clone()),
+        Vec::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let acts = poll_live_activities_from_db(
+        &db,
+        &mut idx,
+        now,
+        ORCA_LIVE_LOOKBACK_SECS,
+        ORCA_COMPLETED_TTL_SECS,
+    );
+    assert!(
+        acts.is_empty(),
+        "dormant is_bot with open turn <120s and live_work==0 must not synthesize running"
+    );
+    let mut merged = BTreeMap::new();
+    fuse_orca_infos_full(
+        &[info],
+        &[],
+        Some(&idx),
+        None,
+        &[],
+        &BTreeMap::new(),
+        &mut merged,
+        now,
+    );
+    assert!(
+        merged.is_empty(),
+        "dormant bot must stay hidden in collector"
+    );
+
+    // Positive control: is_bot with genuine live tool-call work remains visible.
+    let active_dir = TmpDir::new("bot-active-tool");
+    let active_info = OrcaSessionInfo {
+        orca_session_id: "bot-active-tool".to_string(),
+        agent_id: "claude_code".to_string(),
+        lease_live: true,
+        last_turn_state: "open".to_string(),
+        last_turn_at_ms: recent_ms,
+        updated_at_ms: now.timestamp_millis(),
+        lease_last_renewed_at_ms: now.timestamp_millis(),
+        is_bot: true,
+        ..OrcaSessionInfo::default()
+    };
+    let active_db = make_domain_db(
+        &active_dir,
+        "bot-active-tool",
+        &[("tool-call", "running", 1, "")],
+    );
+    let mut active_idx = OrcaSessionIndex::new(
+        vec![active_info.clone()],
+        Some(active_dir.0.clone()),
+        Vec::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let active_acts = poll_live_activities_from_db(
+        &active_db,
+        &mut active_idx,
+        now,
+        ORCA_LIVE_LOOKBACK_SECS,
+        ORCA_COMPLETED_TTL_SECS,
+    );
+    assert_eq!(active_acts.len(), 1);
+    assert_eq!(active_acts[0].phase, "running");
+    let act_refs: Vec<_> = active_acts.iter().collect();
+    let mut active_merged = BTreeMap::new();
+    fuse_orca_infos_full(
+        &[active_info],
+        &act_refs,
+        Some(&active_idx),
+        None,
+        &[],
+        &BTreeMap::new(),
+        &mut active_merged,
+        now,
+    );
+    assert_eq!(
+        active_merged.len(),
+        1,
+        "active bot with live_work > 0 stays visible"
+    );
+}
+
+#[test]
 fn completed_exits_after_15s_without_bouncing_to_idle_when_turn_stale() {
     let now = Utc::now();
     let stale_turn_ms = (now - ChronoDuration::seconds(3700)).timestamp_millis();

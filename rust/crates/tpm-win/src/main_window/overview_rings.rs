@@ -143,8 +143,18 @@ mod tests {
     #[test]
     fn narrow_window_segmented_bar_fallback_boundary() {
         let pad = 2.0 * crate::render::layout_kit::Space::CONTENT_PAD_X_DP;
+        assert!((crate::render::layout_kit::Space::CONTENT_PAD_X_DP - 16.0).abs() < f32::EPSILON);
         assert!((pad - 32.0).abs() < f32::EPSILON);
-        // Window widths 479 / 480 / 481dp with 2 * CONTENT_PAD_X_DP = 32dp padding -> content_w 447 / 448 / 449dp.
+        // Exact CONTENT_PAD_X_DP = 16.0 transition boundary:
+        // 471dp -> content_w 439dp (< 440dp); 472dp -> content_w 440dp (== 5 * 88dp).
+        assert!(((471.0 - pad) - 439.0).abs() < f32::EPSILON);
+        assert!(((472.0 - pad) - 440.0).abs() < f32::EPSILON);
+        assert!(should_use_plan_select(4, 471.0 - pad)); // 433 / 5 = 86.6 < 88.0
+        assert!(should_use_plan_select(4, 472.0 - pad)); // 434 / 5 = 86.8 < 88.0
+                                                         // With 6dp inner SegmentedBar padding, 4-account flip occurs at 477dp vs 478dp.
+        assert!(should_use_plan_select(4, 477.0 - pad)); // 439 / 5 = 87.8 < 88.0
+        assert!(!should_use_plan_select(4, 478.0 - pad)); // 440 / 5 = 88.0 >= 88.0
+                                                          // Window widths 479 / 480 / 481dp with 2 * CONTENT_PAD_X_DP = 32dp padding -> content_w 447 / 448 / 449dp.
         assert!(!should_use_plan_select(4, 479.0 - pad)); // 441 / 5 = 88.2 >= 88.0
         assert!(!should_use_plan_select(4, 480.0 - pad)); // 442 / 5 = 88.4 >= 88.0
         assert!(!should_use_plan_select(4, 481.0 - pad)); // 443 / 5 = 88.6 >= 88.0
