@@ -10,13 +10,13 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use tpm_core::presentation::{
-    clamp_island_position, resolve_palette, SharedPulseClock, ISLAND_COLLAPSED_HEIGHT_DP,
-    PULSE_INTERVAL_MS,
+    clamp_island_position, resolve_palette, SharedPulseClock, PULSE_INTERVAL_MS,
 };
 
-use super::island_geom::island_hit_pad;
+#[cfg(test)]
 pub use super::island_geom::ISLAND_OUTER_RADIUS_DP;
-use super::island_render::{render_island_frame, visible_rows_with_groups};
+use super::island_geom::{island_hit_pad, ISLAND_COLLAPSED_H_V2_DP};
+use super::island_render::render_island_frame;
 use super::island_snap::IslandSnapState;
 pub use super::island_snap::{ISLAND_SNAP_ANIM_TIMER_ID, ISLAND_SNAP_FADE_TIMER_ID};
 use super::layered_shadow::{
@@ -81,7 +81,7 @@ impl IslandSurface {
             x,
             y,
             width: 240,
-            height: ISLAND_COLLAPSED_HEIGHT_DP,
+            height: ISLAND_COLLAPSED_H_V2_DP as i32,
             layered: true,
             tool_window: true,
             resizable: false,
@@ -110,7 +110,7 @@ impl IslandSurface {
             pos: (x, y),
             last_content_px: (
                 dp_to_px(248.0, scale),
-                dp_to_px(ISLAND_COLLAPSED_HEIGHT_DP as f64, scale),
+                dp_to_px(ISLAND_COLLAPSED_H_V2_DP, scale),
             ),
             scale,
             pulse,
@@ -440,14 +440,9 @@ impl IslandSurface {
     }
 
     pub(super) fn target_size_dp(&self, state: &ViewState, work_h_dp: f64) -> (f64, f64) {
-        let count = if self.expanded {
-            visible_rows_with_groups(&state.agents, &self.collapsed_groups).len()
-        } else {
-            0
-        };
         super::island_geom::island_target_size_dp(
             self.expanded,
-            count,
+            &self.collapsed_groups,
             self.delta_tokens,
             state,
             work_h_dp,

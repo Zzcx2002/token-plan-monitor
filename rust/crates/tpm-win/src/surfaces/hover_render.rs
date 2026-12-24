@@ -6,8 +6,10 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use super::{hex_rgb, hex_rgba, TextRow};
+use crate::main_window::controls::format_tokens_compact;
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::icons::{draw_phase_icon, PhaseIconKind};
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -17,7 +19,9 @@ pub(super) fn draw_hover_agent_row(
     view: &mut PixmapMut<'_>,
     text_items: &mut Vec<TextRow>,
     state: &ViewState,
+    renderer: &super::SharedRenderer,
     pal: &SemanticPalette,
+    is_dark: bool,
     pf: f32,
     pad_dp: f32,
     w_dp: f32,
@@ -63,15 +67,46 @@ pub(super) fn draw_hover_agent_row(
         col,
         hex_rgba(pal.hud_slot, 255),
     );
+    let pdp = pf / s;
+    draw_resolved_icon_dp(
+        view,
+        renderer.icons,
+        IconRef::resolve(&a.brand_id),
+        pdp + pad_dp + 17.0,
+        pdp + cy_dp + 4.0,
+        12.0,
+        s,
+        is_dark,
+    );
+    let orca_reserve = if a.is_orca { 15.0 } else { 0.0 };
+    if a.is_orca {
+        let ox = w_dp - pad_dp - 15.0;
+        draw_resolved_icon_dp(
+            view,
+            renderer.icons,
+            IconRef::Brand("orca"),
+            pdp + ox,
+            pdp + cy_dp + 5.0,
+            10.0,
+            s,
+            is_dark,
+        );
+    }
+    let tx = pad_dp + 33.0;
+    let tw = (w_dp - pad_dp - tx - 4.0 - orca_reserve).max(40.0);
     text_items.push((
-        format!(
-            "Agent：{}（共 {}）",
-            a.title,
-            active_agents.len() + state.agent_overflow
+        crate::main_window::controls::fit_dp(
+            &format!(
+                "Agent：{}（共 {}）",
+                a.title,
+                active_agents.len() + state.agent_overflow
+            ),
+            tw,
+            10.5,
         ),
-        pad_dp + 21.0,
+        tx,
         cy_dp + 3.0,
-        w_dp - pad_dp * 2.0 - 26.0,
+        tw,
         TextRole::Body,
         10.5,
         hex_rgb(pal.text_secondary),
@@ -111,15 +146,16 @@ pub(super) fn draw_hover_plan_accounts(
             hex_rgba(pal.hud_slot, 255),
             hex_rgba(pal.border_subtle, 255),
         );
-        super::card_chrome::draw_brand_or_fallback(
+        let pdp = pf / s;
+        draw_resolved_icon_dp(
             view,
             renderer.icons,
-            &acc.brand_id,
+            IconRef::resolve(&acc.brand_id),
+            pdp + pad_dp + 6.0,
+            pdp + *cy_dp + 6.0,
+            15.0,
+            s,
             is_dark,
-            pf + (pad_dp + 6.0) * s,
-            pf + (*cy_dp + 6.0) * s,
-            15.0 * s,
-            hex_rgba(pal.muted, 220),
         );
         let wq = acc.windows.first();
         let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
@@ -251,8 +287,8 @@ pub(super) fn draw_hover_metered_section(
     let cost_str = super::format_cost(&m.currency_symbol, m.today_cost, m.is_estimated);
     text_items.push((
         format!(
-            "今日按量：{cost_str} · {:.1}k tok",
-            m.today_tokens as f64 / 1000.0
+            "今日按量：{cost_str} · {} Token",
+            format_tokens_compact(m.today_tokens)
         ),
         pad_dp,
         *cy_dp + 2.0,
@@ -262,23 +298,24 @@ pub(super) fn draw_hover_metered_section(
         sec_rgb,
     ));
     *cy_dp += 20.0;
+    let pdp = pf / s;
     for ma in m.accounts.iter().take(3) {
-        super::card_chrome::draw_brand_or_fallback(
+        draw_resolved_icon_dp(
             view,
             renderer.icons,
-            &ma.brand_id,
+            IconRef::resolve(&ma.brand_id),
+            pdp + pad_dp + 4.0,
+            pdp + *cy_dp + 2.0,
+            12.0,
+            s,
             is_dark,
-            pf + (pad_dp + 4.0) * s,
-            pf + (*cy_dp + 2.0) * s,
-            12.0 * s,
-            hex_rgba(pal.muted, 220),
         );
         let mut detail = super::format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
         if let Some(pts) = ma.points_balance {
-            detail.push_str(&format!(" · {}pts", pts.round_dp(0)));
+            detail.push_str(&format!(" · {} 积分", pts.round_dp(0)));
         } else if let Some(bal) = ma.balance {
             detail.push_str(&format!(
-                " · 余{}",
+                " · 余额 {}",
                 super::format_cost(&m.currency_symbol, bal, false)
             ));
         }
@@ -287,13 +324,15 @@ pub(super) fn draw_hover_metered_section(
         } else {
             muted_rgb
         };
-        let det_w = crate::main_window::controls::estimate_text_width_dp(&detail, 10.0)
-            .clamp(48.0, w_dp - pad_dp - 110.0 - 8.0);
+        let avail_row = (w_dp - pad_dp - 20.0 - 8.0).max(120.0);
+        let raw_det_w = crate::main_window::controls::estimate_text_width_dp(&detail, 10.0) + 4.0;
+        let det_w = raw_det_w.clamp(48.0, (avail_row * 0.56).max(64.0));
+        let name_w = (avail_row - det_w - 8.0).max(64.0);
         text_items.push((
-            crate::main_window::controls::fit_dp(&ma.name, 84.0, 10.0),
+            crate::main_window::controls::fit_dp(&ma.name, name_w, 10.0),
             pad_dp + 20.0,
             *cy_dp,
-            84.0,
+            name_w,
             TextRole::Body,
             10.0,
             sec_rgb,

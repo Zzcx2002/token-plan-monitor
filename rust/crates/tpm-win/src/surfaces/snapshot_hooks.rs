@@ -5,15 +5,13 @@
 
 use std::collections::BTreeSet;
 
-use tpm_core::presentation::{
-    island_max_rows, resolve_palette, ISLAND_COLLAPSED_HEIGHT_DP, ISLAND_EXPANDED_MIN_WIDTH_DP,
-};
+use tpm_core::presentation::resolve_palette;
 
 use super::card_chrome::{card_chrome_layout, draw_card_header_chrome};
 use super::card_render::draw_card_body;
 use super::hover_preview::HoverPreviewSurface;
-use super::island::ISLAND_OUTER_RADIUS_DP;
-use super::island_render::{render_island_frame, visible_rows_with_groups};
+use super::island_geom::{island_target_size_dp, ISLAND_COLLAPSED_H_V2_DP};
+use super::island_render::render_island_frame;
 use super::menu::FluentMenuSurface;
 use super::menu_render::render_menu_frame;
 use super::{dp_to_px, fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking, TextRow};
@@ -69,7 +67,7 @@ fn create_hidden_layered_window(title: &str, is_dark: bool) -> Result<Win32Windo
         x: -20_000,
         y: -20_000,
         width: 240,
-        height: ISLAND_COLLAPSED_HEIGHT_DP,
+        height: ISLAND_COLLAPSED_H_V2_DP as i32,
         layered: true,
         tool_window: true,
         resizable: false,
@@ -173,32 +171,9 @@ pub(crate) fn render_island_snapshot(
     let is_dark = state.effective_is_dark();
     let work_h_dp = 960.0;
     let collapsed = BTreeSet::new();
-    let (w_dp, h_dp) = if !expanded {
-        (248.0, ISLAND_COLLAPSED_HEIGHT_DP as f64)
-    } else {
-        let visible_rows = visible_rows_with_groups(&state.agents, &collapsed);
-        let max_rows = island_max_rows(work_h_dp);
-        let shown = visible_rows.len().min(max_rows);
-        let models_h = if state
-            .m3
-            .as_ref()
-            .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
-        {
-            16.0
-        } else {
-            0.0
-        };
-        let overflow_h = if state.agent_overflow > 0 || visible_rows.len() > max_rows {
-            22.0
-        } else {
-            4.0
-        };
-        let h_dp = 32.0 + shown as f64 * 26.0 + models_h + overflow_h + 6.0;
-        (ISLAND_EXPANDED_MIN_WIDTH_DP as f64, h_dp.max(92.0))
-    };
+    let (w_dp, h_dp) = island_target_size_dp(expanded, &collapsed, 0, state, work_h_dp);
 
     let win = create_hidden_layered_window("TPM Snapshot Island", is_dark)?;
-    let _ = ISLAND_OUTER_RADIUS_DP;
     let mut backing = SurfaceBacking::new();
     let mut row_hits = Vec::new();
     let mut pin_hit = (0.0, 0.0, 0.0, 0.0);
@@ -274,8 +249,7 @@ pub(crate) fn render_hover_snapshot(
     let scale = (f64::from(dpi_pct) / 100.0).max(0.5);
     let is_dark = state.effective_is_dark();
     let mut hover = HoverPreviewSurface::new(is_dark)?;
+    let (w_dp, h_dp) = hover.content_size_dp(state);
     let frame = hover.snapshot_render_hover(state, scale, renderer)?;
-    let w_dp = f64::from(frame.width) / scale;
-    let h_dp = f64::from(frame.height) / scale;
     Ok((w_dp, h_dp, frame))
 }

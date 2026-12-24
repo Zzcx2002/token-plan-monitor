@@ -5,12 +5,11 @@
 
 use std::time::Instant;
 
-use tpm_core::presentation::{
-    clamp_island_position, evaluate_top_center_snap, ISLAND_COLLAPSED_HEIGHT_DP,
-};
+use tpm_core::presentation::{clamp_island_position, evaluate_top_center_snap};
 
 use super::dp_to_px;
 use super::island::IslandSurface;
+use super::island_geom::ISLAND_COLLAPSED_H_V2_DP;
 use crate::state::ViewState;
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::tray_sys::monitor_work_area_for_window;
@@ -340,7 +339,7 @@ impl IslandSurface {
         } else {
             (
                 dp_to_px(248.0, self.scale),
-                dp_to_px(ISLAND_COLLAPSED_HEIGHT_DP as f64, self.scale),
+                dp_to_px(ISLAND_COLLAPSED_H_V2_DP, self.scale),
             )
         };
         let compact_w = dp_to_px(248.0, self.scale);
@@ -494,7 +493,10 @@ mod gate8_tests {
         assert_eq!(content_pos_from_window(wp, pad), after_pos);
         let cfg = LayeredHitPad {
             pad_px: pad,
-            radius_px: 8.0 * island.scale as f32,
+            radius_px: crate::surfaces::island_geom::island_corner_radius_dp(
+                true,
+                ch as f32 / island.scale as f32,
+            ) * island.scale as f32,
         };
         let rc = (100, 100, 100 + aw + pad * 2, 100 + ch + pad * 2);
         assert_eq!(hit_test_layered_pad(101, 101, rc, cfg), HTTRANSPARENT);
@@ -560,7 +562,11 @@ mod gate8_tests {
         assert!(island.is_snapped());
         island.move_with_snap(100, 500, work, true);
         assert!(!island.is_snapped());
-        assert!((crate::surfaces::island::ISLAND_OUTER_RADIUS_DP - 8.0).abs() < f64::EPSILON);
+        assert!((crate::surfaces::island::ISLAND_OUTER_RADIUS_DP - 20.0).abs() < f64::EPSILON);
+        assert!(
+            (crate::surfaces::island_geom::island_corner_radius_dp(false, 34.0) - 17.0).abs()
+                < f32::EPSILON
+        );
         Ok(())
     }
 

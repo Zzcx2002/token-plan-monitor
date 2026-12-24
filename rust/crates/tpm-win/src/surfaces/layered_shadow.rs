@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
 
 //! Shared soft outer drop-shadow & coordinate helpers for `WS_EX_LAYERED` surfaces.
-//! Uses 4 concentric alpha `tiny-skia` rounded rects (zero blur crate, `< 0.15ms`/frame).
+//! Uses 8 concentric alpha `tiny-skia` rounded rects (zero blur crate, `< 0.25ms`/frame).
 
 use tiny_skia::{Color, PixmapMut};
 
 use crate::render::canvas::fill_rounded_rect;
 
-pub const ISLAND_SHADOW_PAD_DP: f64 = 10.0;
+pub const ISLAND_SHADOW_PAD_DP: f64 = 12.0;
 pub const POPUP_SHADOW_PAD_DP: f64 = 12.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -19,7 +19,7 @@ pub struct ShadowSpec {
 pub const fn island_shadow_spec(is_dark: bool) -> ShadowSpec {
     ShadowSpec {
         y_off_dp: 2.0,
-        max_alpha: if is_dark { 0.36 } else { 0.14 },
+        max_alpha: if is_dark { 0.27 } else { 0.14 },
     }
 }
 
@@ -61,7 +61,7 @@ pub fn inside_content_rrect(x: i32, y: i32, cw: i32, ch: i32, pad: i32, radius_p
     dx * dx + dy * dy <= r * r + 0.5
 }
 
-/// Draw 4 concentric rounded-rect shadow layers while keeping the outermost `1px` ring `alpha == 0`.
+/// Draw 8 concentric rounded-rect shadow layers while keeping the outermost `1px` ring `alpha == 0`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_layered_shadow(
@@ -85,7 +85,16 @@ pub fn draw_layered_shadow(
     let safe_min = 1.5_f32;
     let avail = (p - safe_min).max(0.0);
     let y_off = (spec.y_off_dp as f32 * scale.max(0.5)).clamp(0.0, avail);
-    const LAYERS: [(f32, f32); 4] = [(0.92, 0.14), (0.68, 0.22), (0.44, 0.30), (0.22, 0.40)];
+    const LAYERS: [(f32, f32); 8] = [
+        (0.94, 0.05),
+        (0.82, 0.08),
+        (0.70, 0.11),
+        (0.58, 0.14),
+        (0.46, 0.17),
+        (0.34, 0.21),
+        (0.23, 0.25),
+        (0.12, 0.30),
+    ];
     for (spread_frac, alpha_w) in LAYERS {
         let spread = avail * spread_frac;
         let oy = y_off * (1.0 - 0.35 * spread_frac);

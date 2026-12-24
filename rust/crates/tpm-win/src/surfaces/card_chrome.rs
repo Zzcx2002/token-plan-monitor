@@ -8,10 +8,9 @@ use tpm_core::presentation::{chrome_button_size, SemanticPalette};
 
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::fit_dp;
-use crate::render::canvas::{
-    draw_theme_button_only, fill_circle, fill_rounded_rect, stroke_rounded_rect, ControlState,
-};
+use crate::render::canvas::{draw_theme_button_only, fill_circle, fill_rounded_rect, ControlState};
 use crate::render::icons::{draw_refresh_icon, draw_spinner_frame};
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -251,33 +250,8 @@ pub(super) fn draw_card_header_chrome(
     has_pager
 }
 
-/// Draw a brand icon or a clean generic vector fallback circle when missing.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_brand_or_fallback(
-    view: &mut PixmapMut<'_>,
-    icons: &crate::render::brand_icons::BrandIconPool,
-    brand_id: &str,
-    is_dark: bool,
-    x_px: f32,
-    y_px: f32,
-    size_px: f32,
-    fallback_col: tiny_skia::Color,
-) {
-    if let Some(canon) = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id) {
-        if icons.draw_into(view, canon, is_dark, x_px, y_px, size_px) {
-            return;
-        }
-    }
-    let r = size_px * 0.42;
-    let cx = x_px + size_px * 0.5;
-    let cy = y_px + size_px * 0.5;
-    stroke_rounded_rect(view, cx - r, cy - r, r * 2.0, r * 2.0, r, 1.2, fallback_col);
-    fill_circle(view, cx, cy, (r * 0.34).max(1.2), fallback_col);
-}
-
 /// Draw desktop card Ring mode using `adaptive_ring_card_layout` (`slot_top`/`slot_height`),
-/// `14dp` brand icon (generic fallback), and `+N 窗口` pill when exceeding ring cap.
+/// `14dp` brand icon (generic globe fallback), and `+N 窗口` pill when exceeding ring cap.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_ring_card_body(
@@ -317,15 +291,15 @@ pub(super) fn draw_ring_card_body(
         has_any_risk,
     );
     let hdr_y = layout.slot_top as f32 + 1.0;
-    draw_brand_or_fallback(
+    draw_resolved_icon_dp(
         view,
         icons,
-        &acc.brand_id,
+        IconRef::resolve(&acc.brand_id),
+        pad_dp + 4.0,
+        hdr_y,
+        14.0,
+        s,
         is_dark,
-        (pad_dp + 4.0) * s,
-        hdr_y * s,
-        14.0 * s,
-        hex_rgba(pal.muted, 220),
     );
     let pill_reserve = if extra_win > 0 { 54.0 } else { 0.0 };
     let hdr_name = if acc.is_stale {
