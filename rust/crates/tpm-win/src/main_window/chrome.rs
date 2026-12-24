@@ -20,6 +20,20 @@ thread_local! {
     static LAST_VIEWPORT_BOTTOM_DP: Cell<f32> = const { Cell::new(f32::INFINITY) };
 }
 
+struct ViewportClipGuard(f32);
+
+impl ViewportClipGuard {
+    fn take() -> Self {
+        Self(LAST_VIEWPORT_BOTTOM_DP.with(|c| c.replace(f32::INFINITY)))
+    }
+}
+
+impl Drop for ViewportClipGuard {
+    fn drop(&mut self) {
+        LAST_VIEWPORT_BOTTOM_DP.with(|c| c.set(f32::INFINITY));
+    }
+}
+
 pub(super) fn set_body_clip_bottom(viewport_bottom_dp: f32) {
     LAST_VIEWPORT_BOTTOM_DP.with(|c| c.set(viewport_bottom_dp));
 }
@@ -30,7 +44,8 @@ pub(super) fn draw_main_texts(
     dwrite: Option<&crate::win32_sys::dwrite::DWriteEngine>,
     scale: f32,
 ) {
-    let clip_bot_dp = LAST_VIEWPORT_BOTTOM_DP.with(|c| c.replace(f32::INFINITY));
+    let clip_guard = ViewportClipGuard::take();
+    let clip_bot_dp = clip_guard.0;
     if let Some(dw) = dwrite {
         let _ = dw.draw_text_cleartype_batch_mapped_dpi(
             dib,

@@ -27,6 +27,67 @@ use crate::win32_sys::events::WindowEvent;
 use crate::win32_sys::tray_sys::{cursor_pos, track_mouse_leave};
 use crate::win32_sys::window::post_quit_message;
 
+/// Return `true` for events that act as ordering barriers for coalesced wheel scrolling.
+pub(crate) fn is_wheel_barrier(ev: &WindowEvent) -> bool {
+    matches!(
+        ev,
+        WindowEvent::LButtonDown { .. }
+            | WindowEvent::LButtonUp { .. }
+            | WindowEvent::RButtonUp { .. }
+            | WindowEvent::KeyDown { .. }
+            | WindowEvent::Close
+            | WindowEvent::Size { .. }
+            | WindowEvent::EnterSizeMove
+            | WindowEvent::ExitSizeMove
+            | WindowEvent::MouseLeave
+            | WindowEvent::Activate { .. }
+            | WindowEvent::TrayCallback { .. }
+            | WindowEvent::CaptureChanged
+            | WindowEvent::EditChanged { .. }
+    )
+}
+
+fn flush_wheel(hwnd_key: usize, pending: &mut i32, f: &mut impl FnMut(usize, WindowEvent)) {
+    if *pending != 0 {
+        let clamped = (*pending).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        *pending = 0;
+        f(hwnd_key, WindowEvent::MouseWheel { delta: clamped });
+    }
+}
+
+/// Dispatch one drained event batch while coalescing wheel deltas per HWND and flushing
+/// pending wheel scrolls **before** every barrier event (click/key/resize/close/etc.).
+pub(crate) fn dispatch_with_wheel_barriers<I>(
+    events: I,
+    main_hwnd: usize,
+    card_hwnd: usize,
+    mut on_event: impl FnMut(usize, WindowEvent),
+) where
+    I: IntoIterator<Item = (usize, WindowEvent)>,
+{
+    let mut pending_main: i32 = 0;
+    let mut pending_card: i32 = 0;
+    for (hwnd_key, ev) in events {
+        match ev {
+            WindowEvent::MouseWheel { delta } if hwnd_key == main_hwnd => {
+                pending_main = pending_main.saturating_add(i32::from(delta));
+            }
+            WindowEvent::MouseWheel { delta } if hwnd_key == card_hwnd => {
+                pending_card = pending_card.saturating_add(i32::from(delta));
+            }
+            other => {
+                if is_wheel_barrier(&other) {
+                    flush_wheel(main_hwnd, &mut pending_main, &mut on_event);
+                    flush_wheel(card_hwnd, &mut pending_card, &mut on_event);
+                }
+                on_event(hwnd_key, other);
+            }
+        }
+    }
+    flush_wheel(main_hwnd, &mut pending_main, &mut on_event);
+    flush_wheel(card_hwnd, &mut pending_card, &mut on_event);
+}
+
 /// Coalesce bursty events inside one drain batch while preserving click/key barriers:
 /// - consecutive same-HWND `MouseWheel` deltas are summed;
 /// - consecutive same-HWND `MouseMove` events keep only the latest coordinates;
@@ -328,5 +389,26 @@ mod tests {
             evs[6],
             (10, WindowEvent::MouseWheel { delta: 120 })
         ));
+    }
+
+    #[test]
+    fn wheel_flushes_before_click_and_key_barriers_without_cancellation() {
+        let mut trace: Vec<String> = Vec::new();
+        let events = vec![
+            (10, WindowEvent::MouseWheel { delta: -120 }),
+            (10, WindowEvent::LButtonDown { x: 40, y: 80 }),
+            (10, WindowEvent::MouseWheel { delta: 120 }),
+        ];
+        super::dispatch_with_wheel_barriers(events, 10, 20, |hwnd, ev| {
+            trace.push(format!("{hwnd}:{ev:?}"));
+        });
+        assert_eq!(
+            trace,
+            vec![
+                "10:MouseWheel { delta: -120 }",
+                "10:LButtonDown { x: 40, y: 80 }",
+                "10:MouseWheel { delta: 120 }",
+            ]
+        );
     }
 }

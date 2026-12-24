@@ -13,7 +13,7 @@ pub const DWRITE_FONT_STYLE_NORMAL: u32 = 0;
 pub const DWRITE_FONT_STRETCH_NORMAL: u32 = 5;
 pub const DWRITE_WORD_WRAPPING_NO_WRAP: u32 = 1;
 pub const DWRITE_MEASURING_MODE_NATURAL: u32 = 0;
-pub const DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC: u32 = 5;
+pub const DWRITE_RENDERING_MODE_NATURAL: u32 = 4;
 pub const DWRITE_TEXTURE_CLEARTYPE_3X1: u32 = 1;
 
 /// OpenType `tnum` (tabular figures) tag (`DWRITE_MAKE_OPENTYPE_TAG('t','n','u','m')`).

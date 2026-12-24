@@ -115,7 +115,7 @@ impl OrcaDispatchRecord {
             return false;
         }
         let last_ms = self.last_heartbeat_at_ms.max(self.dispatched_at_ms);
-        last_ms <= 0 || now_ms.saturating_sub(last_ms) <= ORCA_DISPATCH_STALE_SECS * 1000
+        last_ms > 0 && now_ms.saturating_sub(last_ms) <= ORCA_DISPATCH_STALE_SECS * 1000
     }
 
     pub fn role_label(&self) -> &str {

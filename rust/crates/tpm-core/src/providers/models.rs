@@ -45,14 +45,15 @@ pub const PROVIDER_DEFAULT_REGIONS: &[(&str, &str)] = &[
 
 pub const DEFAULT_ABSENT_PLAN_TTL_SECS: f64 = 3600.0;
 
-pub fn provider_label(provider: &str) -> &str {
+pub fn provider_label(provider: &str) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
     match provider {
-        PROVIDER_VOLCENGINE => "火山方舟",
-        PROVIDER_BAILIAN => "阿里云百炼",
-        PROVIDER_ANTIGRAVITY => "Antigravity",
-        PROVIDER_XIAOMI_MIMO => "小米 MiMo",
-        PROVIDER_CODEX => "Codex",
-        other => other,
+        PROVIDER_VOLCENGINE => Cow::Borrowed("火山方舟"),
+        PROVIDER_BAILIAN => Cow::Borrowed("阿里云百炼"),
+        PROVIDER_ANTIGRAVITY => Cow::Borrowed("Antigravity"),
+        PROVIDER_XIAOMI_MIMO => Cow::Borrowed("小米 MiMo"),
+        PROVIDER_CODEX => Cow::Borrowed("Codex"),
+        other => Cow::Owned(crate::presentation::labels::sanitize_display_label(other)),
     }
 }
 

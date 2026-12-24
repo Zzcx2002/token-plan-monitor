@@ -335,6 +335,14 @@ fn stale_dispatched_and_stuck_working_presence_do_not_keep_parent_waiting() {
         presence: "working".to_string(),
         ..OrcaDispatchRecord::default()
     };
+    let zero_ts_orphan = OrcaDispatchRecord {
+        dispatch_id: "d-zero".to_string(),
+        creator_orca_session_id: "bot-parent".to_string(),
+        assignee_orca_session_id: "c-zero".to_string(),
+        status: "dispatched".to_string(),
+        ..OrcaDispatchRecord::default()
+    };
+    assert!(!zero_ts_orphan.is_active_at(now.timestamp_millis()));
     let stuck_presence = OrcaDispatchRecord {
         dispatch_id: "d-stuck".to_string(),
         creator_orca_session_id: "bot-parent".to_string(),
@@ -348,7 +356,7 @@ fn stale_dispatched_and_stuck_working_presence_do_not_keep_parent_waiting() {
     };
     assert!(!stuck_presence.is_active());
     let orch = OrcaOrchestrationSnapshot::from_records(
-        vec![stale_dispatch, stuck_presence],
+        vec![stale_dispatch, zero_ts_orphan, stuck_presence],
         vec![],
         vec![],
     );

@@ -185,6 +185,7 @@ mod tests {
             creator_orca_session_id: "sess-parent".to_string(),
             assignee_orca_session_id: "sess-child".to_string(),
             status: "dispatched".to_string(),
+            dispatched_at_ms: now.timestamp_millis(),
             ..OrcaDispatchRecord::default()
         };
         let orch = OrcaOrchestrationSnapshot::from_records(vec![dispatch], vec![], vec![]);

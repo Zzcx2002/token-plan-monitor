@@ -6,7 +6,7 @@ use std::ptr;
 
 use super::dwrite_com::{
     ComPtr, CreateAlphaTextureFn, CreateGlyphRunAnalysisFn, GetAlphaTextureBoundsFn,
-    TextRendererVtbl, DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+    TextRendererVtbl, DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL,
     DWRITE_TEXTURE_CLEARTYPE_3X1,
 };
 use super::dwrite_renderer::{
@@ -29,6 +29,10 @@ pub(crate) struct GrayscaleCtx<'a> {
     pub(crate) clip_y_max: i32,
 }
 
+/// # Safety
+/// `this` must be a valid `TextRendererObj` whose `ctx` points to a live `GrayscaleCtx`
+/// for the synchronous duration of `IDWriteTextLayout::Draw`, and `glyph_run` (when non-null)
+/// must be a valid DirectWrite `DWRITE_GLYPH_RUN`.
 unsafe extern "system" fn tr_draw_glyph_grayscale(
     this: *mut c_void,
     _client_ctx: *mut c_void,
@@ -54,7 +58,7 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             glyph_run,
             ctx.pixels_per_dip.max(0.5),
             ptr::null(),
-            DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+            DWRITE_RENDERING_MODE_NATURAL,
             DWRITE_MEASURING_MODE_NATURAL,
             baseline_x,
             baseline_y,
@@ -76,6 +80,9 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             return 0;
         }
         let buf_len = (tw as usize).saturating_mul(th as usize).saturating_mul(3);
+        let Ok(buf_len_u32) = u32::try_from(buf_len) else {
+            return 0;
+        };
         ctx.alpha_scratch.clear();
         ctx.alpha_scratch.resize(buf_len, 0);
         let create_tex: CreateAlphaTextureFn = analysis.method(4);
@@ -84,7 +91,7 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
             DWRITE_TEXTURE_CLEARTYPE_3X1,
             &bounds,
             ctx.alpha_scratch.as_mut_ptr(),
-            buf_len as u32,
+            buf_len_u32,
         ) < 0
         {
             return 0;
