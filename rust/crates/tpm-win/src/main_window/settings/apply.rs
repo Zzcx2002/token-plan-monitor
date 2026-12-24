@@ -148,7 +148,7 @@ where
         }
     }
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
-        st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
+        st.status_feedback = Some((format!("保存套餐配置失败：{e}"), true));
         return false;
     }
     if let Some(pos) = cfg
@@ -204,7 +204,7 @@ where
         .accounts
         .retain(|a| a.account_id != target.account_id);
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
-        st.status_feedback = Some((format!("删除账号更新 config.json 失败：{e}"), true));
+        st.status_feedback = Some((format!("删除账号更新配置失败：{e}"), true));
         return false;
     }
     st.plan_accounts = cfg.settings.accounts;
@@ -312,7 +312,7 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         &serde_json::Value::Object(widget_obj),
         true,
     ) {
-        st.status_feedback = Some((format!("保存 widget.json 失败：{e}"), true));
+        st.status_feedback = Some((format!("保存悬浮卡配置失败：{e}"), true));
         return false;
     }
     let mut cfg = read_json_value(&data_dir.join("config.json"))
@@ -328,7 +328,7 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         cfg.settings.refresh_minutes = mins;
     }
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
-        st.status_feedback = Some((format!("保存 config.json 失败：{e}"), true));
+        st.status_feedback = Some((format!("保存偏好配置失败：{e}"), true));
         return false;
     }
     st.status_feedback = Some(("偏好设置已保存。".to_string(), false));
@@ -387,7 +387,7 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
             true
         }
         Err(e) => {
-            st.status_feedback = Some((format!("保存 agents.json 失败：{e}"), true));
+            st.status_feedback = Some((format!("保存 Agent 监控配置失败：{e}"), true));
             false
         }
     }
@@ -437,7 +437,8 @@ pub fn copy_hook_command_action(st: &mut SettingsState, hwnd: Hwnd, agent: &str)
         .unwrap_or_else(|_| "TokenPlanMonitor.exe".to_string());
     let cmd = format!("\"{exe}\" agent-hook --agent {agent}");
     if set_clipboard_text(hwnd, &cmd).is_ok() {
-        st.status_feedback = Some((format!("已复制 {agent} Hook 命令。"), false));
+        let label = crate::main_window::settings::friendly_provider_label(agent);
+        st.status_feedback = Some((format!("已复制 {label} Hook 命令。"), false));
     } else {
         st.status_feedback = Some(("写入剪贴板失败。".to_string(), true));
     }

@@ -121,15 +121,15 @@ pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> Str
     let data: Vec<Vec<String>> = rows
         .iter()
         .map(|m| {
+            let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(m.dims);
             vec![
                 m.display_name.clone(),
                 m.source_label.clone(),
                 m.requests.to_string(),
-                m.dims.input.to_string(),
-                m.dims.cache_read.to_string(),
-                m.dims.cache_write.to_string(),
-                m.dims.pure_output.to_string(),
+                d_in.to_string(),
+                d_out.to_string(),
                 m.dims.reasoning.to_string(),
+                d_cr.to_string(),
                 m.dims.total().to_string(),
             ]
         })
@@ -140,10 +140,9 @@ pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> Str
             "来源",
             "请求数",
             "输入",
-            "缓存读",
-            "缓存写",
-            "纯输出",
+            "输出",
             "推理",
+            "缓存读",
             "总量",
         ],
         &data,
@@ -151,11 +150,15 @@ pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> Str
 }
 
 pub(super) fn format_tokens_summary(range_label: &str, sum: TokenDims) -> String {
+    let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(sum);
     format!(
-        "Token 统计 ({range_label}) — 总计 {} | 输入 {} | 输出 {} (推理 {}) | 缓存读 {} (命中 {:.1}%) | 缓存写 {}",
-        format_tokens_compact(sum.total()), format_tokens_compact(sum.input),
-        format_tokens_compact(sum.total_output()), format_tokens_compact(sum.reasoning),
-        format_tokens_compact(sum.cache_read), sum.cache_hit_rate(), format_tokens_compact(sum.cache_write),
+        "Token 统计 ({range_label}) — 总计 {} | 输入 {} | 输出 {}（含推理 {}）| 缓存读 {}（命中 {:.1}%）",
+        format_tokens_compact(sum.total()),
+        format_tokens_compact(d_in),
+        format_tokens_compact(d_out),
+        format_tokens_compact(sum.reasoning),
+        format_tokens_compact(d_cr),
+        sum.cache_hit_rate(),
     )
 }
 
@@ -175,6 +178,7 @@ pub(super) fn render_token_kpis(
     let gap = 8.0_f32;
     let kw = (content_w - gap * (cols as f32 - 1.0)) / cols as f32;
     let kh = 68.0_f32;
+    let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(sum);
     let kpis = [
         (
             "总 Token",
@@ -189,29 +193,15 @@ pub(super) fn render_token_kpis(
             "输入 / 输出",
             format!(
                 "{} / {}",
-                format_tokens_compact(sum.input),
-                format_tokens_compact(sum.total_output())
+                format_tokens_compact(d_in),
+                format_tokens_compact(d_out)
             ),
-            format!("推理 {}", format_tokens_compact(sum.reasoning)),
+            format!("含推理 {}", format_tokens_compact(sum.reasoning)),
         ),
         (
-            "缓存读 / 写",
-            format!(
-                "{} / {}",
-                format_tokens_compact(sum.cache_read),
-                format_tokens_compact(sum.cache_write)
-            ),
-            {
-                let cw_tot = sum.cache_read.saturating_add(sum.cache_write);
-                if cw_tot > 0 {
-                    format!(
-                        "读占比 {:.0}%",
-                        sum.cache_read as f64 / cw_tot as f64 * 100.0
-                    )
-                } else {
-                    String::new()
-                }
-            },
+            "缓存读",
+            format_tokens_compact(d_cr),
+            format!("命中率 {:.1}%", sum.cache_hit_rate()),
         ),
         (
             "缓存命中率",
@@ -441,7 +431,10 @@ mod tests {
         assert!(ts.summary_text(&state).contains("总计 0"));
         let csv = ts.export_csv(&state);
         assert!(csv.starts_with('\u{FEFF}'));
-        assert!(csv.contains("claude-opus-4-6"));
+        let expected_name =
+            tpm_core::presentation::brand::format_model_display_name("claude-opus-4-6");
+        assert!(csv.contains(&expected_name), "csv was: {csv}");
+        assert!(!csv.contains("缓存写"));
     }
 
     #[test]

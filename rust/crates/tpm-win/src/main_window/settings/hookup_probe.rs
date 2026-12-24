@@ -184,11 +184,11 @@ pub fn render_hookup_context_pickers(
             .enumerate()
             .map(|(i, a)| {
                 let lbl = if a.label.trim().is_empty() {
-                    &a.provider
+                    crate::main_window::settings::friendly_provider_label(&a.provider)
                 } else {
-                    &a.label
+                    a.label.clone()
                 };
-                (lbl.clone(), HitAction::SettingsSelectHookupPlanAccount(i))
+                (lbl, HitAction::SettingsSelectHookupPlanAccount(i))
             })
             .collect();
         let refs: Vec<(&str, HitAction)> =

@@ -267,10 +267,10 @@ impl HistoryRange {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Hours24 => "24小时",
-            Self::Days7 => "7天",
-            Self::Days30 => "30天",
-            Self::Days90 => "90天",
+            Self::Hours24 => "24 小时",
+            Self::Days7 => "7 天",
+            Self::Days30 => "30 天",
+            Self::Days90 => "90 天",
         }
     }
 }

@@ -185,19 +185,15 @@ pub(super) fn render_metered_chart(
             y_tick(1.0, format_tokens_compact(max_t as u64), texts);
             let cols = [
                 palette.metered_official,
-                palette.metered_cache,
                 palette.metered_estimate,
-                palette.metered_reasoning,
+                palette.metered_cache,
             ];
             for (i, p) in pts.iter().enumerate() {
                 let bx = plot_x + i as f32 * step + (step - bar_w) * 0.5;
                 let mut cy = plot_y + plot_h;
-                let layers = [
-                    p.dims.input,
-                    p.dims.cache_read.saturating_add(p.dims.cache_write),
-                    p.dims.pure_output,
-                    p.dims.reasoning,
-                ];
+                let (d_in, d_out, d_cr) =
+                    crate::main_window::tokens_legends::fold_three_dims(p.dims);
+                let layers = [d_in, d_out, d_cr];
                 for (li, v) in layers.into_iter().enumerate() {
                     let sh = v as f32 / max_t * plot_h;
                     if sh >= 0.5 {
@@ -213,6 +209,22 @@ pub(super) fn render_metered_chart(
                         );
                     }
                 }
+                let out_line = if p.dims.reasoning > 0 {
+                    format!(
+                        "输入 {} · 输出 {}（含推理 {}）· 缓存读 {}",
+                        format_tokens_compact(d_in),
+                        format_tokens_compact(d_out),
+                        format_tokens_compact(p.dims.reasoning),
+                        format_tokens_compact(d_cr)
+                    )
+                } else {
+                    format!(
+                        "输入 {} · 输出 {} · 缓存读 {}",
+                        format_tokens_compact(d_in),
+                        format_tokens_compact(d_out),
+                        format_tokens_compact(d_cr)
+                    )
+                };
                 hits.push(HitRegion {
                     x: plot_x + i as f32 * step,
                     y: plot_y,
@@ -221,12 +233,8 @@ pub(super) fn render_metered_chart(
                     action: HitAction::None,
                     tooltip: Some(vec![
                         p.bucket.clone(),
-                        format!("总计 {} Tokens", format_tokens_compact(p.dims.total())),
-                        format!(
-                            "输入 {} · 缓存 {}",
-                            format_tokens_compact(p.dims.input),
-                            format_tokens_compact(p.dims.cache_read)
-                        ),
+                        format!("总计 {} Token", format_tokens_compact(p.dims.total())),
+                        out_line,
                     ]),
                 });
             }

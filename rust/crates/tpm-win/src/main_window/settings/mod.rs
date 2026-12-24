@@ -415,10 +415,20 @@ impl SettingsState {
         }
         self.hookup_source_kind = "plan".to_string();
         self.hookup_base_url = default_endpoint_for_provider(&self.hookup_provider).to_string();
+        let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
-            format!("已预填 {} 套餐来源，请确认后写入。", self.hookup_provider),
+            format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
             false,
         ));
+    }
+}
+
+pub(crate) fn friendly_provider_label(id: &str) -> String {
+    let bn = tpm_core::presentation::brand::brand_display_name(id);
+    if !bn.is_empty() && !bn.contains('_') {
+        bn.to_string()
+    } else {
+        tpm_core::presentation::labels::sanitize_display_label(id)
     }
 }
 

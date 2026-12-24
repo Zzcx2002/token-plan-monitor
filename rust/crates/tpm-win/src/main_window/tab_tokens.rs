@@ -11,18 +11,15 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_action_button, draw_card_well, draw_fluent_select, draw_fluent_select_popup,
-    draw_segmented_bar, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
-    HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_fluent_select_popup_with_icons, draw_fluent_select_with_icon,
+    draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::tab_overview::draw_brand_icon;
 use crate::main_window::tokens_charts::{
-    dim_palette, draw_four_segment_bar, render_model_share_card, render_sparkline_card,
+    dim_palette, render_model_share_card, render_sparkline_card,
 };
 use crate::main_window::tokens_kpi::render_token_kpis;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, fill_circle, hex_color};
-use crate::render::icons::stroke_line;
+use crate::render::canvas::{draw_card, hex_color};
 use crate::state::ViewState;
 use crate::state_m3::{
     SparklineMode, TokenDims, TokenModelRow, TokenRange, TokenSort, TOKEN_SOURCES,
@@ -143,6 +140,7 @@ pub fn render_tokens_tab(
     origin_x: f32,
     start_y: f32,
     content_w: f32,
+    viewport_bottom: f32,
     scroll_y: f32,
     scale: f32,
     palette: &SemanticPalette,
@@ -164,6 +162,10 @@ pub fn render_tokens_tab(
     let sum = subtract_baseline(&filtered, ts);
     let dim_cols = dim_palette(palette);
 
+    // Compact <= 2-row toolbar:
+    // Row 1: Range SegmentedBar + currency / copy / export actions.
+    let actions_w = 200.0_f32;
+    let range_w = (content_w - actions_w - 6.0).max(240.0).min(content_w);
     let range_items: Vec<(&str, HitAction)> = TokenRange::ALL
         .iter()
         .map(|r| (r.label(), HitAction::SelectTokenRange(*r)))
@@ -178,74 +180,15 @@ pub fn render_tokens_tab(
         hits,
         origin_x,
         y,
-        content_w,
-        28.0,
-        8.0,
+        range_w,
+        26.0,
+        7.0,
         scale,
         &range_items,
         range_idx,
         None,
         palette,
     );
-    y += 34.0;
-
-    let narrow = content_w < 560.0;
-    let sel_w = if narrow {
-        ((content_w - 6.0) * 0.5).clamp(80.0, 220.0)
-    } else {
-        ((content_w - 290.0) * 0.5).clamp(80.0, 160.0)
-    };
-    let src_label = TOKEN_SOURCES
-        .iter()
-        .find(|(id, _)| *id == ts.source_id)
-        .map(|(_, l)| *l)
-        .unwrap_or("全部来源");
-    let src_dd_y = y;
-    draw_fluent_select(
-        pm,
-        texts,
-        hits,
-        origin_x,
-        y,
-        sel_w,
-        26.0,
-        scale,
-        src_label,
-        ts.source_dropdown_open,
-        false,
-        HitAction::ToggleTokenSourceDropdown,
-        palette,
-    );
-    let model_label = ts
-        .model_filter
-        .as_deref()
-        .map(|k| {
-            let formatted = tpm_core::presentation::brand::format_model_display_name(k);
-            if formatted.is_empty() {
-                k.to_string()
-            } else {
-                formatted
-            }
-        })
-        .unwrap_or_else(|| "全部模型".to_string());
-    draw_fluent_select(
-        pm,
-        texts,
-        hits,
-        origin_x + sel_w + 6.0,
-        y,
-        sel_w,
-        26.0,
-        scale,
-        &model_label,
-        ts.model_dropdown_open,
-        false,
-        HitAction::ToggleTokenModelDropdown,
-        palette,
-    );
-    if narrow {
-        y += 32.0;
-    }
     let mut bx = origin_x + content_w;
     bx -= 70.0;
     draw_action_button(
@@ -306,11 +249,70 @@ pub fn render_tokens_tab(
         HitAction::ToggleTokenCurrency,
         palette,
     );
-    y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
-        pm, texts, hits, ts, origin_x, content_w, bx, y, scale, palette,
-    );
     y += 32.0;
 
+    // Row 2: Source select (14dp icon) + Model select (14dp icon) + Sort SegmentedBar (+ optional reset).
+    let sel_w = ((content_w - 246.0) * 0.5).clamp(96.0, 146.0);
+    let src_label = TOKEN_SOURCES
+        .iter()
+        .find(|(id, _)| *id == ts.source_id)
+        .map(|(_, l)| *l)
+        .unwrap_or("全部来源");
+    let src_dd_y = y;
+    let src_icon = (ts.source_id != "all").then_some((icons, is_dark, ts.source_id.as_str()));
+    draw_fluent_select_with_icon(
+        pm,
+        texts,
+        hits,
+        origin_x,
+        y,
+        sel_w,
+        26.0,
+        scale,
+        src_label,
+        src_icon,
+        ts.source_dropdown_open,
+        false,
+        HitAction::ToggleTokenSourceDropdown,
+        palette,
+    );
+    let selected_model_brand = ts.model_filter.as_deref().and_then(|k| {
+        all_models
+            .iter()
+            .find(|m| m.model_key == k)
+            .map(|m| m.brand_id.as_str())
+    });
+    let model_label = ts
+        .model_filter
+        .as_deref()
+        .map(|k| {
+            let formatted = tpm_core::presentation::brand::format_model_display_name(k);
+            if formatted.is_empty() {
+                k.to_string()
+            } else {
+                formatted
+            }
+        })
+        .unwrap_or_else(|| "全部模型".to_string());
+    let model_icon = selected_model_brand.map(|bid| (icons, is_dark, bid));
+    draw_fluent_select_with_icon(
+        pm,
+        texts,
+        hits,
+        origin_x + sel_w + 6.0,
+        y,
+        sel_w,
+        26.0,
+        scale,
+        &model_label,
+        model_icon,
+        ts.model_dropdown_open,
+        false,
+        HitAction::ToggleTokenModelDropdown,
+        palette,
+    );
+    let sort_x = origin_x + sel_w * 2.0 + 12.0;
+    let sort_w = (origin_x + content_w - sort_x).max(120.0);
     let sort_items: Vec<(&str, HitAction)> = TokenSort::ALL
         .iter()
         .map(|s| (s.label(), HitAction::SelectTokenSort(*s)))
@@ -323,10 +325,10 @@ pub fn render_tokens_tab(
         pm,
         texts,
         hits,
-        origin_x,
+        sort_x,
         y,
-        content_w,
-        24.0,
+        sort_w,
+        26.0,
         7.0,
         scale,
         &sort_items,
@@ -335,6 +337,20 @@ pub fn render_tokens_tab(
         palette,
     );
     y += 32.0;
+    if ts.range == TokenRange::Session || ts.model_filter.is_some() {
+        y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
+            pm,
+            texts,
+            hits,
+            ts,
+            origin_x,
+            content_w,
+            origin_x + content_w,
+            y,
+            scale,
+            palette,
+        ) + 30.0;
+    }
 
     let delta = state
         .m3
@@ -346,10 +362,10 @@ pub fn render_tokens_tab(
     );
 
     y += render_model_share_card(
-        pm, texts, hits, &filtered, sum, ts, origin_x, y, content_w, scale, palette,
+        pm, texts, hits, &filtered, sum, ts, icons, is_dark, origin_x, y, content_w, scale, palette,
     );
     y += render_sparkline_card(
-        pm, texts, hits, state, ts, origin_x, y, content_w, scale, palette,
+        pm, texts, hits, state, ts, icons, is_dark, origin_x, y, content_w, scale, palette,
     );
 
     if filtered.is_empty() {
@@ -384,173 +400,35 @@ pub fn render_tokens_tab(
         );
         let focused = ts.model_filter.as_deref() == Some(m.model_key.as_str());
         let card_h = 92.0_f32;
-        draw_card(
-            pm,
-            origin_x * scale,
-            y * scale,
-            content_w * scale,
-            card_h * scale,
-            12.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(
-                if focused {
-                    palette.accent
-                } else {
-                    palette.border
-                },
-                255,
-            ),
-        );
-        let icon_x = if m.active_live {
-            fill_circle(
-                pm,
-                (origin_x + 16.0) * scale,
-                (y + 18.0) * scale,
-                4.0 * scale,
-                hex_color(palette.success, 255),
-            );
-            origin_x + 26.0
-        } else {
-            origin_x + 12.0
-        };
-        draw_brand_icon(
-            pm,
-            icons,
-            &m.brand_id,
-            icon_x,
-            y + 10.0,
-            16.0,
-            scale,
-            is_dark,
-        );
+        if y > viewport_bottom || y + card_h < start_y - 1.0 {
+            y += card_h + 8.0;
+            continue;
+        }
         let req_cost =
             chart_axis::format_scoped_model_cost(state, ts, &m.model_key, m_dims.total());
-        push_text(
-            texts,
-            fit_dp(
-                &format!("{} · {}次{req_cost}", m.display_name, m.requests),
-                content_w - 170.0,
-                13.0,
-            ),
-            icon_x + 22.0,
-            y + 9.0,
-            content_w - 170.0,
-            18.0,
-            TextRole::SubheadLatin,
-            13.0,
-            palette.text,
+        y += crate::main_window::tokens_legends::render_token_model_card(
+            pm, texts, hits, m, m_dims, &req_cost, focused, icons, is_dark, origin_x, y, content_w,
+            scale, &dim_cols, palette,
         );
-        let tot_str = format_tokens_compact(m_dims.total());
-        let tw = estimate_text_width_dp(&tot_str, 15.0);
-        push_text(
-            texts,
-            tot_str,
-            origin_x + content_w - 14.0 - tw,
-            y + 8.0,
-            tw + 8.0,
-            20.0,
-            TextRole::NumericBold,
-            15.0,
-            palette.text,
-        );
-        draw_four_segment_bar(
-            pm,
-            origin_x + 12.0,
-            y + 34.0,
-            content_w - 24.0,
-            6.0,
-            m_dims,
-            scale,
-            &dim_cols,
-            palette,
-        );
-        let well_y = y + 46.0;
-        draw_card_well(
-            pm,
-            origin_x + 12.0,
-            well_y,
-            content_w - 24.0,
-            36.0,
-            scale,
-            palette,
-        );
-        let cw = (content_w - 24.0) / 4.0;
-        let items = [
-            ("输入", format_tokens_compact(m_dims.input)),
-            (
-                "输出",
-                format!(
-                    "{} ({})",
-                    format_tokens_compact(m_dims.total_output()),
-                    format_tokens_compact(m_dims.reasoning)
-                ),
-            ),
-            (
-                "缓存读",
-                format!(
-                    "{} {:.0}%",
-                    format_tokens_compact(m_dims.cache_read),
-                    m_dims.cache_hit_rate()
-                ),
-            ),
-            ("缓存写", format_tokens_compact(m_dims.cache_write)),
-        ];
-        for (ci, (k, v)) in items.iter().enumerate() {
-            let cx = origin_x + 12.0 + ci as f32 * cw;
-            if ci > 0 {
-                stroke_line(
-                    pm,
-                    &[
-                        (cx * scale, (well_y + 6.0) * scale),
-                        (cx * scale, (well_y + 30.0) * scale),
-                    ],
-                    1.0,
-                    hex_color(palette.seam, 255),
-                );
-            }
-            push_text(
-                texts,
-                *k,
-                cx + 8.0,
-                well_y + 4.0,
-                cw - 12.0,
-                13.0,
-                TextRole::Body,
-                10.0,
-                palette.muted,
-            );
-            push_text(
-                texts,
-                fit_dp(v, cw - 12.0, 11.0),
-                cx + 8.0,
-                well_y + 18.0,
-                cw - 12.0,
-                14.0,
-                TextRole::NumericBold,
-                11.0,
-                palette.text,
-            );
-        }
-        let next_filter = if focused {
-            None
-        } else {
-            Some(m.model_key.clone())
-        };
-        hits.push(HitRegion {
-            x: origin_x,
-            y,
-            w: content_w,
-            h: card_h,
-            action: HitAction::SelectTokenModel(next_filter),
-            tooltip: None,
-        });
-        y += card_h + 8.0;
     }
 
     if ts.source_dropdown_open || ts.model_dropdown_open {
         let (pop_x, pop_w, opts) =
             chart_axis::build_token_dropdown_popup(ts, all_models, origin_x, content_w, sel_w);
-        draw_fluent_select_popup(
+        let pop_icons: Vec<&str> = if ts.source_dropdown_open {
+            TOKEN_SOURCES
+                .iter()
+                .map(|(id, _)| if *id == "all" { "" } else { *id })
+                .collect()
+        } else {
+            let mut ids = Vec::with_capacity(all_models.len() + 1);
+            ids.push("");
+            for m in all_models {
+                ids.push(m.brand_id.as_str());
+            }
+            ids
+        };
+        draw_fluent_select_popup_with_icons(
             pm,
             texts,
             hits,
@@ -559,6 +437,7 @@ pub fn render_tokens_tab(
             pop_w,
             scale,
             &opts,
+            Some((icons, is_dark, &pop_icons)),
             palette,
         );
     }

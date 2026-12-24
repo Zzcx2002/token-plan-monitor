@@ -130,6 +130,8 @@ pub(super) fn draw_history_account_popup_for_layout(
     state: &ViewState,
     history: &HistoryViewData,
     ht: &HistoryTabState,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    is_dark: bool,
     origin_x: f32,
     content_w: f32,
     metric_dd_x: f32,
@@ -152,8 +154,42 @@ pub(super) fn draw_history_account_popup_for_layout(
         HistoryMode::Metered => (origin_x + 152.0, metric_dd_y + 58.0, 156.0),
     };
     crate::main_window::history_table::draw_history_account_popup(
-        pm, texts, hits, state, history, ht, ax, ay, aw, scale, palette,
+        pm, texts, hits, state, history, ht, icons, is_dark, ax, ay, aw, scale, palette,
     );
+}
+
+/// Return a cached `Arc<HistoryViewData>` when an account filter is active,
+/// eliminating per-scroll-frame cloning of `HistoryViewData`.
+pub(super) fn scope_history_cached(
+    h: &HistoryViewData,
+    ht: &mut HistoryTabState,
+) -> Option<std::sync::Arc<HistoryViewData>> {
+    let filtered = match ht.mode {
+        HistoryMode::Plans => ht.account_filter.is_some(),
+        HistoryMode::Metered => ht.metered_account_filter.is_some(),
+    };
+    if !filtered {
+        ht.cached_scoped_key = None;
+        ht.cached_scoped_data = None;
+        return None;
+    }
+    let key = (
+        ht.mode,
+        ht.account_filter.clone(),
+        ht.metered_account_filter.clone(),
+        h.cycles.len(),
+        h.metered_points.len(),
+    );
+    if ht.cached_scoped_key.as_ref() == Some(&key) {
+        if let Some(ref arc) = ht.cached_scoped_data {
+            return Some(std::sync::Arc::clone(arc));
+        }
+    }
+    let owned = scope_history(h, ht).into_owned();
+    let arc = std::sync::Arc::new(owned);
+    ht.cached_scoped_key = Some(key);
+    ht.cached_scoped_data = Some(std::sync::Arc::clone(&arc));
+    Some(arc)
 }
 
 /// Scope `HistoryViewData` to the selected account when `account_filter` is `Some`,

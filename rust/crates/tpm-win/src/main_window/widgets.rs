@@ -10,34 +10,11 @@ use crate::main_window::controls::{
     estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, rgb_color};
-use crate::render::icons::{draw_checkmark, draw_chevron};
+use crate::render::icons::{draw_checkmark, draw_chevron_vertical};
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::win32_sys::dwrite::TextRole;
 
-fn draw_popup_shadow(
-    pm: &mut PixmapMut<'_>,
-    rect: [f32; 4],
-    radius: f32,
-    scale: f32,
-    is_dark: bool,
-) {
-    let [x, y, w, h] = rect;
-    let (rgb, layers): ((u8, u8, u8), [(f32, u8); 3]) = if is_dark {
-        ((0, 0, 0), [(5.0, 20), (3.0, 26), (1.5, 31)])
-    } else {
-        ((20, 23, 31), [(5.0, 6), (2.5, 9), (1.0, 12)])
-    };
-    for (spread, alpha) in layers {
-        fill_rounded_rect(
-            pm,
-            (x - spread) * scale,
-            (y + 2.0 - spread * 0.6) * scale,
-            (w + spread * 2.0) * scale,
-            (h + spread * 2.0) * scale,
-            (radius + spread * 0.6) * scale,
-            rgb_color(rgb, alpha),
-        );
-    }
-}
+use crate::main_window::controls::draw_popup_shadow;
 
 /// Draw a `SegmentedBar` (`32dp` height, `10dp` radius for nav) and push hit regions/labels.
 #[allow(clippy::too_many_arguments)]
@@ -56,6 +33,30 @@ pub fn draw_segmented_bar(
     hover_idx: Option<usize>,
     palette: &SemanticPalette,
 ) {
+    draw_segmented_bar_with_icons(
+        pm, texts, hits, x, y, w, h, radius, scale, items, active_idx, hover_idx, None, palette,
+    );
+}
+
+/// Draw a `SegmentedBar` with optional `14dp` leading brand icons per segment.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_segmented_bar_with_icons(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    scale: f32,
+    items: &[(&str, HitAction)],
+    active_idx: usize,
+    hover_idx: Option<usize>,
+    icon_ctx: Option<(&crate::render::brand_icons::BrandIconPool, bool, &[&str])>,
+    palette: &SemanticPalette,
+) {
     draw_card(
         pm,
         x * scale,
@@ -72,6 +73,7 @@ pub fn draw_segmented_bar(
     let seg_w = inner_w / count as f32;
     let inner_h = (h - pad * 2.0).max(1.0);
     let thumb_r = (radius - 2.5).max(4.0);
+    let icon_dp = 14.0_f32;
 
     for (idx, (label, action)) in items.iter().enumerate() {
         let sx = x + pad + idx as f32 * seg_w;
@@ -110,9 +112,35 @@ pub fn draw_segmented_bar(
             );
         }
         let font_dp = if h <= 24.0 { 11.0 } else { 12.0 };
-        let clipped = fit_dp(label, seg_w - 8.0, font_dp);
+        let has_icon = icon_ctx.is_some_and(|(_, _, ids)| {
+            ids.get(idx).is_some_and(|id| !id.is_empty()) && seg_w >= icon_dp + 28.0
+        });
+        let icon_reserve = if has_icon { icon_dp + 4.0 } else { 0.0 };
+        let clipped = fit_dp(label, (seg_w - 8.0 - icon_reserve).max(14.0), font_dp);
         let tw = estimate_text_width_dp(&clipped, font_dp);
-        let tx = sx + ((seg_w - tw) * 0.5).max(4.0);
+        let content_tot = icon_reserve + tw;
+        let start_x = sx + ((seg_w - content_tot) * 0.5).max(4.0);
+        let tx = if let Some((pool, is_dark, ids)) = icon_ctx {
+            if has_icon {
+                let bid = ids.get(idx).copied().unwrap_or("");
+                let iy = sy + (inner_h - icon_dp) * 0.5;
+                draw_resolved_icon_dp(
+                    pm,
+                    pool,
+                    IconRef::resolve(bid),
+                    start_x,
+                    iy,
+                    icon_dp,
+                    scale,
+                    is_dark,
+                );
+                start_x + icon_dp + 4.0
+            } else {
+                start_x
+            }
+        } else {
+            start_x
+        };
         let ty = sy + ((inner_h - 16.0) * 0.5).max(1.0);
         let color_hex = if idx == active_idx {
             palette.text
@@ -124,7 +152,7 @@ pub fn draw_segmented_bar(
             clipped,
             tx,
             ty,
-            seg_w - 4.0,
+            (seg_w - 4.0 - icon_reserve).max(14.0),
             inner_h,
             if idx == active_idx {
                 TextRole::BodyBold
@@ -162,6 +190,30 @@ pub fn draw_fluent_select(
     action: HitAction,
     palette: &SemanticPalette,
 ) {
+    draw_fluent_select_with_icon(
+        pm, texts, hits, x, y, w, h, scale, label, None, open, hovered, action, palette,
+    );
+}
+
+/// Draw a `FluentSelect` trigger box with downward `▾` (`▴` when open) and optional `14dp` leading icon.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_fluent_select_with_icon(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    label: &str,
+    leading_icon: Option<(&crate::render::brand_icons::BrandIconPool, bool, &str)>,
+    open: bool,
+    hovered: bool,
+    action: HitAction,
+    palette: &SemanticPalette,
+) {
     let field_rgb = parse_hex_rgb(palette.field).unwrap_or((31, 34, 41));
     let hover_rgb = parse_hex_rgb(palette.hover).unwrap_or((47, 51, 62));
     let fill = if hovered {
@@ -184,18 +236,33 @@ pub fn draw_fluent_select(
         fill,
         border,
     );
+    let icon_pad = if let Some((pool, is_dark, bid)) = leading_icon {
+        draw_resolved_icon_dp(
+            pm,
+            pool,
+            IconRef::resolve(bid),
+            x + 8.0,
+            y + (h - 14.0) * 0.5,
+            14.0,
+            scale,
+            is_dark,
+        );
+        19.0
+    } else {
+        0.0
+    };
     push_text(
         texts,
-        fit_dp(label, w - 28.0, 12.0),
-        x + 10.0,
+        fit_dp(label, (w - 28.0 - icon_pad).max(18.0), 12.0),
+        x + 10.0 + icon_pad,
         y + ((h - 16.0) * 0.5).max(1.0),
-        w - 26.0,
+        (w - 26.0 - icon_pad).max(18.0),
         18.0,
         TextRole::Body,
         12.0,
         palette.text,
     );
-    draw_chevron(
+    draw_chevron_vertical(
         pm,
         (x + w - 12.0) * scale,
         (y + h * 0.5) * scale,
@@ -230,6 +297,7 @@ pub fn draw_fluent_select_popup(
 }
 
 /// Draw an open `FluentSelect` popup list, optionally prefixed with `14dp` brand icons.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_fluent_select_popup_with_icons(
     pm: &mut PixmapMut<'_>,
@@ -291,17 +359,18 @@ pub fn draw_fluent_select_popup_with_icons(
             );
         }
         if let Some((pool, dark, ids)) = icon_ctx {
-            let bid = ids.get(idx).copied().unwrap_or("");
-            crate::main_window::tab_overview::draw_brand_icon(
-                pm,
-                pool,
-                bid,
-                x + 13.0,
-                ry + 6.0,
-                14.0,
-                scale,
-                dark,
-            );
+            if let Some(bid) = ids.get(idx).copied().filter(|s| !s.is_empty()) {
+                draw_resolved_icon_dp(
+                    pm,
+                    pool,
+                    IconRef::resolve(bid),
+                    x + 13.0,
+                    ry + 6.0,
+                    14.0,
+                    scale,
+                    dark,
+                );
+            }
         }
         push_text(
             texts,

@@ -47,8 +47,8 @@ pub fn render_agents_page(
 ) -> f32 {
     let mut y = start_y;
 
-    // L1 Master toggles
-    let master_h = 98.0;
+    // L1 Master toggles (`island_show_idle` promoted from L2 to L1 per D-27, default false).
+    let master_h = 124.0;
     draw_card(
         pm,
         origin_x * scale,
@@ -88,7 +88,7 @@ pub fn render_agents_page(
         scale,
         palette,
     );
-    draw_toggle_switch(
+    fy += draw_toggle_switch(
         pm,
         texts,
         hits,
@@ -98,6 +98,19 @@ pub fn render_agents_page(
         "在悬浮卡底部显示 Agent 条",
         st.agent_show_on_card,
         HitAction::SettingsToggleAgentOnCard,
+        scale,
+        palette,
+    );
+    draw_toggle_switch(
+        pm,
+        texts,
+        hits,
+        ix,
+        fy,
+        iw,
+        "待机时保持显示灵动岛",
+        st.agent_island_show_idle,
+        HitAction::SettingsToggleAgentIdleIsland,
         scale,
         palette,
     );
@@ -272,19 +285,6 @@ pub fn render_agents_page(
             "审批提醒通知",
             st.agent_notify_approval,
             HitAction::SettingsToggleAgentNotifyApproval,
-            scale,
-            palette,
-        );
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "待机时保持显示灵动岛",
-            st.agent_island_show_idle,
-            HitAction::SettingsToggleAgentIdleIsland,
             scale,
             palette,
         ) + 4.0;

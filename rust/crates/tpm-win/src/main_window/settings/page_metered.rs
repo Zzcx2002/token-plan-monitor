@@ -259,6 +259,8 @@ pub fn render_metered_page(
         edits,
         st,
         proxy_error,
+        icons,
+        is_dark,
         origin_x,
         y,
         content_w,

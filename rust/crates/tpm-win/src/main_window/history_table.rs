@@ -16,6 +16,8 @@ use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
 use crate::state::ViewState;
 use crate::state_m3::{HistoryMode, HistoryRange, HistoryViewData, MeteredMetric};
 
+pub type ScopedHistoryKey = (HistoryMode, Option<String>, Option<String>, usize, usize);
+
 pub struct HistoryTabState {
     pub mode: HistoryMode,
     pub range: HistoryRange,
@@ -32,6 +34,9 @@ pub struct HistoryTabState {
     pub table_scroll_row: usize,
     pub table_bounds_y: Option<(f32, f32)>,
     pub hover_x_dp: Option<f32>,
+    /// Cached account-scoped `HistoryViewData` keyed by `(mode, plan_filter, metered_filter, cycles_len, metered_len)`.
+    pub cached_scoped_key: Option<ScopedHistoryKey>,
+    pub cached_scoped_data: Option<std::sync::Arc<HistoryViewData>>,
 }
 
 impl Default for HistoryTabState {
@@ -52,6 +57,8 @@ impl Default for HistoryTabState {
             table_scroll_row: 0,
             table_bounds_y: None,
             hover_x_dp: None,
+            cached_scoped_key: None,
+            cached_scoped_data: None,
         }
     }
 }
@@ -75,6 +82,8 @@ pub(super) fn draw_history_account_select(
     state: &ViewState,
     history: &HistoryViewData,
     ht: &HistoryTabState,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    is_dark: bool,
     x: f32,
     y: f32,
     w: f32,
@@ -89,7 +98,16 @@ pub(super) fn draw_history_account_select(
         .and_then(|id| opts.iter().find(|(oid, _)| oid == id))
         .map(|(_, name)| name.as_str())
         .unwrap_or("全部账号");
-    crate::main_window::controls::draw_fluent_select(
+    let leading_brand = active.and_then(|id| match ht.mode {
+        HistoryMode::Plans => state
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.brand_id.as_str()),
+        HistoryMode::Metered => Some(id),
+    });
+    let icon_ctx = leading_brand.map(|bid| (icons, is_dark, bid));
+    crate::main_window::controls::draw_fluent_select_with_icon(
         pm,
         texts,
         hits,
@@ -98,7 +116,8 @@ pub(super) fn draw_history_account_select(
         w,
         h,
         scale,
-        &fit_dp(lbl, (w - 28.0).max(40.0), 11.0),
+        &fit_dp(lbl, (w - 42.0).max(40.0), 11.0),
+        icon_ctx,
         ht.account_dropdown_open,
         false,
         HitAction::ToggleHistoryAccountDropdown,
@@ -114,6 +133,8 @@ pub(super) fn draw_history_account_popup(
     state: &ViewState,
     history: &HistoryViewData,
     ht: &HistoryTabState,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    is_dark: bool,
     x: f32,
     y: f32,
     w: f32,
@@ -128,15 +149,36 @@ pub(super) fn draw_history_account_popup(
         active.is_none(),
         HitAction::SelectHistoryAccount(None),
     )];
-    for (oid, name) in all_opts {
+    let mut brand_ids: Vec<&str> = Vec::with_capacity(all_opts.len() + 1);
+    brand_ids.push("");
+    for (oid, name) in &all_opts {
+        let bid = match ht.mode {
+            HistoryMode::Plans => state
+                .accounts
+                .iter()
+                .find(|a| a.id == *oid)
+                .map(|a| a.brand_id.as_str())
+                .unwrap_or(""),
+            HistoryMode::Metered => oid.as_str(),
+        };
+        brand_ids.push(bid);
         opts.push((
-            fit_dp(&name, (w - 24.0).max(60.0), 11.0),
+            fit_dp(name, (w - 44.0).max(60.0), 11.0),
             active == Some(oid.as_str()),
-            HitAction::SelectHistoryAccount(Some(oid)),
+            HitAction::SelectHistoryAccount(Some(oid.clone())),
         ));
     }
-    crate::main_window::controls::draw_fluent_select_popup(
-        pm, texts, hits, x, y, w, scale, &opts, palette,
+    crate::main_window::controls::draw_fluent_select_popup_with_icons(
+        pm,
+        texts,
+        hits,
+        x,
+        y,
+        w,
+        scale,
+        &opts,
+        Some((icons, is_dark, &brand_ids)),
+        palette,
     );
 }
 
@@ -209,7 +251,7 @@ pub(super) fn export_history_csv(ht: &HistoryTabState, state: &ViewState) -> Str
                     ]
                 })
                 .collect();
-            format_safe_csv(&["时间", "口径", "花费", "Tokens", "缓存命中"], &rows)
+            format_safe_csv(&["时间", "口径", "花费", "Token", "缓存命中"], &rows)
         }
     }
 }
@@ -280,7 +322,7 @@ pub(super) fn render_history_table(
         26.0,
         scale,
         tbl_lbl,
-        ht.table_open,
+        false,
         HitAction::ToggleHistoryTable,
         palette,
     );
@@ -367,7 +409,7 @@ pub(super) fn render_history_table(
             &[false, true, true, true],
         ),
         HistoryMode::Metered => (
-            &["时间", "口径", "花费", "Tokens", "缓存命中"],
+            &["时间", "口径", "花费", "Token", "缓存命中"],
             &[0.26, 0.14, 0.20, 0.22, 0.18],
             &[false, false, true, true, true],
         ),
@@ -400,12 +442,12 @@ pub(super) fn render_history_table(
         let cw = content_w * weights[ci];
         let is_sorted = ht.sort_col == ci;
         let arrow_pad = if is_sorted { 12.0 } else { 0.0 };
-        let fit = fit_dp(h, cw - 12.0 - arrow_pad, 11.0);
+        let fit = fit_dp(h, cw - 8.0 - arrow_pad, 11.0);
         let tw = estimate_text_width_dp(&fit, 11.0);
         let tx = if right_align[ci] {
-            (cx + cw - tw - 10.0 - arrow_pad).max(cx + 4.0)
+            (cx + cw - tw - 7.0 - arrow_pad).max(cx + 4.0)
         } else {
-            cx + 10.0
+            cx + 7.0
         };
         if is_sorted {
             let ax = if right_align[ci] {
@@ -460,12 +502,12 @@ pub(super) fn render_history_table(
         let mut rcx = origin_x;
         for (ci, cell) in row.iter().enumerate() {
             let cw = content_w * weights[ci];
-            let fit = fit_dp(cell, cw - 12.0, 11.0);
+            let fit = fit_dp(cell, cw - 8.0, 11.0);
             let tw = estimate_text_width_dp(&fit, 11.0);
             let tx = if right_align[ci] {
-                (rcx + cw - tw - 10.0).max(rcx + 4.0)
+                (rcx + cw - tw - 7.0).max(rcx + 4.0)
             } else {
-                rcx + 10.0
+                rcx + 7.0
             };
             push_text(
                 texts,

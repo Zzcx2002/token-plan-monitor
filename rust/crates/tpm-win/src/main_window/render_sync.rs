@@ -82,7 +82,8 @@ impl MainWindowSurface {
         let now = Instant::now();
         let mut pmut = pm.as_mut();
 
-        let content_w = (w_dp - 36.0).max(180.0);
+        let content_w =
+            (w_dp - 2.0 * crate::render::layout_kit::Space::CONTENT_PAD_X_DP).max(180.0);
         let viewport_bottom = (h_dp - 8.0).max(body_y + 40.0);
 
         // Render active tab body FIRST so chrome + surface mask strictly clip scrolled pixels.
@@ -94,7 +95,7 @@ impl MainWindowSurface {
                 state,
                 &self.overview,
                 renderer.icons,
-                16.0,
+                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
                 body_y,
                 content_w,
                 viewport_bottom,
@@ -109,9 +110,10 @@ impl MainWindowSurface {
                 state,
                 &self.tokens,
                 renderer.icons,
-                16.0,
+                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
                 body_y,
                 content_w,
+                viewport_bottom,
                 self.scroll_y,
                 scale,
                 palette,
@@ -123,9 +125,11 @@ impl MainWindowSurface {
                 &mut self.hits,
                 state,
                 &mut self.history,
-                16.0,
+                renderer.icons,
+                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
                 body_y,
                 content_w,
+                viewport_bottom,
                 self.scroll_y,
                 scale,
                 palette,
@@ -138,7 +142,7 @@ impl MainWindowSurface {
                 state,
                 &self.settings,
                 Some(renderer.icons),
-                16.0,
+                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
                 body_y,
                 content_w,
                 self.scroll_y,
@@ -236,17 +240,47 @@ impl MainWindowSurface {
             scale,
             palette,
         );
-        let pm_w = pm.width();
-        dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
-        let _ = (dib, pm);
-        // If a pending focus field requires scrolling, re-layout ONCE before drawing text/presenting.
+        // Handle pending focus scrolling BEFORE copying pixels to the DIB (eliminates redundant blit).
+        let mut needs_refocus = false;
         if allow_refocus && self.active_tab == MainTab::Settings && self.visible {
             if let Some(fid) = self.settings.pending_focus_field {
-                if self.scroll_edit_into_view(fid, settings_vp_top, scale) {
-                    return self.render_inner(state, renderer, false);
+                if let Some(spec) = self.edits_buf.iter().find(|s| s.id == fid) {
+                    let fy_dp = spec.y_px as f32 / scale.max(0.5);
+                    let max_scroll = (self.content_h - vh).max(0.0);
+                    let mut next_scroll = self.scroll_y;
+                    if fy_dp < settings_vp_top + 4.0 {
+                        next_scroll = (self.scroll_y - (settings_vp_top + 4.0 - fy_dp))
+                            .clamp(0.0, max_scroll);
+                    } else if fy_dp + 44.0 > body_y + vh {
+                        next_scroll =
+                            (self.scroll_y + (fy_dp + 44.0 - (body_y + vh))).clamp(0.0, max_scroll);
+                    }
+                    if (next_scroll - self.scroll_y).abs() > 0.5 {
+                        self.scroll_y = next_scroll;
+                        needs_refocus = true;
+                    }
                 }
             }
         }
+        if needs_refocus {
+            let _ = (dib, pm);
+            return self.render_inner(state, renderer, false);
+        }
+        let pm_w = pm.width();
+        dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
+        let _ = (dib, pm);
+        let refocused_fid = if allow_refocus && self.active_tab == MainTab::Settings && self.visible
+        {
+            self.settings.pending_focus_field.take()
+        } else {
+            None
+        };
+        crate::main_window::controls::recenter_action_button_texts(
+            &mut self.texts,
+            &self.hits,
+            renderer.dwrite.as_ref(),
+            scale,
+        );
         if let Some((dib, _)) = self.backing.dib_mut() {
             chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);
         }
@@ -254,6 +288,7 @@ impl MainWindowSurface {
         // Move/hide/destroy child EDIT HWNDs BEFORE present_opaque so WS_CLIPCHILDREN clips R_new.
         let focus_target = if self.active_tab == MainTab::Settings && self.visible {
             self.sync_settings_edits_and_shake(body_y, scale)
+                .or(refocused_fid)
         } else {
             None
         };

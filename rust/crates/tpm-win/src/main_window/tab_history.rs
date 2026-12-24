@@ -34,14 +34,17 @@ pub fn render_history_tab(
     hits: &mut Vec<HitRegion>,
     state: &ViewState,
     ht: &mut HistoryTabState,
+    icons: &crate::render::brand_icons::BrandIconPool,
     origin_x: f32,
     start_y: f32,
     content_w: f32,
+    viewport_bottom: f32,
     scroll_y: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
     let mut y = start_y - scroll_y;
+    let is_dark = state.effective_is_dark();
 
     let (metric_dd_x, metric_dd_w) =
         crate::main_window::history_filters::draw_history_mode_and_range_bars(
@@ -54,8 +57,8 @@ pub fn render_history_tab(
     let acc_opts_len =
         crate::main_window::history_filters::history_account_options(state, raw_history, ht.mode)
             .len();
-    let scoped_h = crate::main_window::history_filters::scope_history(raw_history, ht);
-    let history = &*scoped_h;
+    let scoped_arc = crate::main_window::history_filters::scope_history_cached(raw_history, ht);
+    let history: &crate::state_m3::HistoryViewData = scoped_arc.as_deref().unwrap_or(raw_history);
     let plans_acc_inline = ht.mode == HistoryMode::Plans
         && acc_opts_len > 1
         && (origin_x + content_w - 56.0) - metric_dd_x >= 118.0;
@@ -87,6 +90,8 @@ pub fn render_history_tab(
                 state,
                 history,
                 ht,
+                icons,
+                is_dark,
                 metric_dd_x,
                 y,
                 aw,
@@ -123,7 +128,7 @@ pub fn render_history_tab(
             6.0,
             scale,
             &[
-                ("全部窗口", HitAction::SelectHistoryWindowKind(0)),
+                ("全部", HitAction::SelectHistoryWindowKind(0)),
                 ("5h", HitAction::SelectHistoryWindowKind(1)),
                 ("7d", HitAction::SelectHistoryWindowKind(2)),
             ],
@@ -140,6 +145,8 @@ pub fn render_history_tab(
                 state,
                 history,
                 ht,
+                icons,
+                is_dark,
                 origin_x + 174.0,
                 y,
                 aw,
@@ -160,9 +167,9 @@ pub fn render_history_tab(
             22.0,
             scale,
             if ht.currency_usd {
-                "币种: USD"
+                "币种：USD"
             } else {
-                "币种: CNY"
+                "币种：CNY"
             },
             ht.currency_usd,
             HitAction::ToggleHistoryCurrency,
@@ -190,6 +197,8 @@ pub fn render_history_tab(
                 state,
                 history,
                 ht,
+                icons,
+                is_dark,
                 origin_x + 152.0,
                 y,
                 156.0,
@@ -348,12 +357,21 @@ pub fn render_history_tab(
                 hex_color(palette.chart_grid, 255),
             );
             if rx - last_cap_x >= RESET_CAPTION_MIN_GAP_DP {
+                crate::render::canvas::fill_rounded_rect(
+                    pm,
+                    (rx + 2.0) * scale,
+                    (plot_y + 1.0) * scale,
+                    28.0 * scale,
+                    14.0 * scale,
+                    3.0 * scale,
+                    hex_color(palette.card, 232),
+                );
                 push_text(
                     texts,
                     "重置",
-                    rx + 3.0,
+                    rx + 5.0,
                     plot_y + 2.0,
-                    34.0,
+                    30.0,
                     13.0,
                     TextRole::Body,
                     10.0,
@@ -375,12 +393,26 @@ pub fn render_history_tab(
             [5.0 * scale, 4.0 * scale],
             hex_color(palette.warning, 255),
         );
+        let thresh_lbl = format!("告警线 · 剩余 {:.0}%", history.threshold_pct);
+        let thresh_w = (crate::main_window::controls::estimate_text_width_dp(&thresh_lbl, 10.0)
+            + 8.0)
+            .clamp(68.0, 136.0);
+        let thresh_ly = (thresh_y - 15.0).max(plot_y + 2.0);
+        crate::render::canvas::fill_rounded_rect(
+            pm,
+            (plot_x + 4.0) * scale,
+            thresh_ly * scale,
+            thresh_w * scale,
+            14.0 * scale,
+            3.0 * scale,
+            hex_color(palette.card, 232),
+        );
         push_text(
             texts,
-            format!("告警线 · 剩余 {:.0}%", history.threshold_pct),
-            plot_x + 6.0,
-            (thresh_y - 14.0).max(plot_y + 2.0),
-            130.0,
+            thresh_lbl,
+            plot_x + 8.0,
+            thresh_ly + 1.0,
+            thresh_w - 4.0,
             13.0,
             TextRole::Body,
             10.0,
@@ -434,6 +466,7 @@ pub fn render_history_tab(
         scale,
         palette,
     );
+    let _ = viewport_bottom;
 
     crate::main_window::history_plan::draw_history_popups(
         pm,
@@ -442,6 +475,8 @@ pub fn render_history_tab(
         state,
         history,
         ht,
+        icons,
+        is_dark,
         origin_x,
         content_w,
         metric_dd_x,

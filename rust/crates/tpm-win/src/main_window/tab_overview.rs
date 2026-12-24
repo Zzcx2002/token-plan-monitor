@@ -151,10 +151,10 @@ pub fn render_overview_tab(
     let show_plans = ov.overview_mode != 2;
     let show_metered = ov.overview_mode != 1;
 
-    // 1. Multi-plan switcher: `<=4` and `seg_w >= 88dp` -> SegmentedBar; otherwise "全部" + FluentSelect.
+    // 1. Multi-plan switcher: hide when `accounts.len() <= 1`; `<=4` and `seg_w >= 88dp` -> SegmentedBar with 14dp icons.
     let use_plan_select = overview_rings::should_use_plan_select(state.accounts.len(), content_w);
     let mut plan_dd_y = y + 30.0;
-    if show_plans && !state.accounts.is_empty() {
+    if show_plans && state.accounts.len() > 1 {
         plan_dd_y = y + 30.0;
         if !use_plan_select {
             let mut items: Vec<(String, HitAction)> = Vec::with_capacity(state.accounts.len() + 1);
@@ -162,14 +162,29 @@ pub fn render_overview_tab(
                 format!("全部 ({})", state.accounts.len()),
                 HitAction::SelectPlan(None),
             ));
+            let mut icon_ids: Vec<&str> = Vec::with_capacity(state.accounts.len() + 1);
+            icon_ids.push("");
             for (i, acc) in state.accounts.iter().enumerate() {
                 items.push((acc.name.clone(), HitAction::SelectPlan(Some(i))));
+                icon_ids.push(acc.brand_id.as_str());
             }
             let refs: Vec<(&str, HitAction)> =
                 items.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
             let active_idx = ov.selected_plan.map(|i| i + 1).unwrap_or(0);
-            draw_segmented_bar(
-                pm, texts, hits, origin_x, y, content_w, 30.0, 8.0, scale, &refs, active_idx, None,
+            crate::main_window::controls::draw_segmented_bar_with_icons(
+                pm,
+                texts,
+                hits,
+                origin_x,
+                y,
+                content_w,
+                30.0,
+                8.0,
+                scale,
+                &refs,
+                active_idx,
+                None,
+                Some((icons, is_dark, &icon_ids)),
                 palette,
             );
             y += 38.0;
@@ -449,6 +464,7 @@ pub fn render_overview_tab(
             origin_x,
             y,
             content_w,
+            start_y,
             viewport_bottom,
             scale,
             palette,
@@ -466,6 +482,7 @@ pub fn render_overview_tab(
         origin_x,
         y,
         content_w,
+        start_y,
         viewport_bottom,
         scale,
         palette,
@@ -543,34 +560,14 @@ pub fn draw_brand_icon(
     scale: f32,
     is_dark: bool,
 ) {
-    if let Some(id) = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id) {
-        if icons.draw_into(pm, id, is_dark, x * scale, y * scale, size_dp * scale) {
-            return;
-        }
-    }
-    // Generic globe/network fallback when icon ID is `None` (e.g. `openai_compatible` or unknown).
-    let (cx, cy, r) = (
-        (x + size_dp * 0.5) * scale,
-        (y + size_dp * 0.5) * scale,
-        (size_dp * 0.42).max(3.0) * scale,
+    crate::render::layout_kit::draw_resolved_icon_dp(
+        pm,
+        icons,
+        crate::render::layout_kit::IconRef::resolve(brand_id),
+        x,
+        y,
+        size_dp,
+        scale,
+        is_dark,
     );
-    let col = if is_dark {
-        tiny_skia::Color::from_rgba8(156, 163, 175, 220)
-    } else {
-        tiny_skia::Color::from_rgba8(107, 114, 128, 220)
-    };
-    let stroke = tiny_skia::Stroke {
-        width: (1.1 * scale).max(1.0),
-        ..tiny_skia::Stroke::default()
-    };
-    let mut paint = tiny_skia::Paint {
-        anti_alias: true,
-        ..tiny_skia::Paint::default()
-    };
-    paint.set_color(col);
-    if let Some(p) = tiny_skia::PathBuilder::from_circle(cx, cy, r) {
-        pm.stroke_path(&p, &paint, &stroke, tiny_skia::Transform::identity(), None);
-    }
-    crate::render::icons::stroke_line(pm, &[(cx - r, cy), (cx + r, cy)], stroke.width, col);
-    crate::render::icons::stroke_line(pm, &[(cx, cy - r), (cx, cy + r)], stroke.width, col);
 }
