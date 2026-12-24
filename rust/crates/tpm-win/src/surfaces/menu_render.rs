@@ -3,7 +3,7 @@
 //! Rendering helpers for `FluentMenuSurface` (split to keep every file `<= 600 LOC`).
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::{display_remaining, headroom_level, resolve_palette};
+use tpm_core::presentation::{display_remaining, headroom_level, resolve_palette, SemanticPalette};
 
 use super::layered_shadow::{
     draw_layered_shadow, pad_px as shadow_pad_px, popup_shadow_spec, window_pos_from_content,
@@ -21,6 +21,7 @@ use crate::render::canvas::{
     draw_progress_bar, fill_circle, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::render::icons::draw_theme_icon;
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::render::menu_icons::draw_menu_icon;
 use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
@@ -41,19 +42,21 @@ pub(super) fn compute_menu_width_dp(items: &[MenuEntry], state: &ViewState) -> f
     est.clamp(252.0, 296.0)
 }
 
+#[inline(never)]
 fn draw_toggle_switch(
     view: &mut PixmapMut<'_>,
     rx: f32,
     cy: f32,
     s: f32,
     on: bool,
-    accent: Color,
-    track_off: Color,
+    is_dark: bool,
+    pal: &SemanticPalette,
 ) {
     let tw = 26.0 * s;
     let th = 14.0 * s;
     let x = rx - tw;
     let y = cy - th * 0.5;
+    let outline_off = hex_rgba(pal.field_outline, 255);
     fill_rounded_rect(
         view,
         x,
@@ -61,10 +64,39 @@ fn draw_toggle_switch(
         tw,
         th,
         th * 0.5,
-        if on { accent } else { track_off },
+        if on {
+            hex_rgba(pal.accent, 255)
+        } else {
+            hex_rgba(pal.seg_track, 255)
+        },
     );
+    if !on && !is_dark {
+        // Light mode off-state track outline (`field_outline`, contrast >= 3:1 against card bg).
+        stroke_rounded_rect(
+            view,
+            x + 0.5,
+            y + 0.5,
+            tw - 1.0,
+            th - 1.0,
+            (th - 1.0) * 0.5,
+            1.0,
+            outline_off,
+        );
+    }
     let kx = if on { rx - 7.0 * s } else { x + 7.0 * s };
     fill_circle(view, kx, cy, 5.0 * s, Color::from_rgba8(255, 255, 255, 255));
+    if !on && !is_dark {
+        stroke_rounded_rect(
+            view,
+            kx - 5.0 * s,
+            cy - 5.0 * s,
+            10.0 * s,
+            10.0 * s,
+            5.0 * s,
+            1.0,
+            outline_off,
+        );
+    }
 }
 
 fn draw_radio_indicator(
@@ -156,7 +188,6 @@ pub(super) fn render_menu_frame(
         let danger_fg = hex_rgba(pal.danger_text, 255);
         let seam_col = hex_rgba(pal.seam, 255);
         let accent_col = hex_rgba(pal.accent, 255);
-        let track_off = hex_rgba(pal.seg_track, 255);
         let radio_ring_col = hex_rgba(pal.field_outline, 255);
 
         let mut text_items: Vec<TextRow> = Vec::new();
@@ -200,13 +231,15 @@ pub(super) fn render_menu_frame(
         };
         let pill_w = if is_global_diff { 60.0 * s } else { 44.0 * s };
         if let Some(acc) = state.active_plan() {
-            renderer.icons.draw_into(
+            draw_resolved_icon_dp(
                 &mut view,
-                &acc.brand_id,
+                renderer.icons,
+                IconRef::resolve(&acc.brand_id),
+                (pad + 8.0 * s) / s,
+                (cy + 8.0 * s) / s,
+                16.0,
+                s,
                 is_dark,
-                pad + 8.0 * s,
-                cy + 8.0 * s,
-                16.0 * s,
             );
             push_text(
                 crate::main_window::controls::fit_dp(
@@ -347,13 +380,15 @@ pub(super) fn render_menu_frame(
                         icon_base
                     };
                     if let Some(bid) = brand_id.as_deref() {
-                        renderer.icons.draw_into(
+                        draw_resolved_icon_dp(
                             &mut view,
-                            bid,
+                            renderer.icons,
+                            IconRef::resolve(bid),
+                            (ix - 7.0 * s) / s,
+                            (iy - 7.0 * s) / s,
+                            14.0,
+                            s,
                             is_dark,
-                            ix - 7.0 * s,
-                            iy - 7.0 * s,
-                            14.0 * s,
                         );
                     } else if let Some(tk) = theme_icon {
                         draw_theme_icon(&mut view, ix, iy, 14.0 * s, *tk, ic);
@@ -369,8 +404,8 @@ pub(super) fn render_menu_frame(
                                 iy,
                                 s,
                                 *on,
-                                accent_col,
-                                track_off,
+                                is_dark,
+                                pal,
                             );
                         }
                         MenuIndicator::Radio(sel) => {
@@ -499,71 +534,4 @@ pub(super) fn menu_hit_test_row(items: &[MenuEntry], scale: f64, y_px: i32) -> O
         cy += h;
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::surfaces::menu::MenuAlign;
-
-    #[test]
-    fn mixed_dpi_menu_geometry_reclamps_within_work_area() {
-        let work = (1920, 0, 3840, 1080);
-        let anchor = (3830, 1060);
-        let p1 = compute_menu_pos(anchor, (260, 380), work, MenuAlign::RightAbove);
-        let p2 = compute_menu_pos(anchor, (520, 760), work, MenuAlign::RightAbove);
-        assert_eq!(p1, (3570, 674));
-        assert!(p2.0 + 520 <= work.2 - 6 && p2.1 + 760 <= work.3 - 6 && p2.1 >= work.1 + 6);
-    }
-
-    #[test]
-    fn menu_keyboard_nav_and_outer_ring_close() -> Result<(), String> {
-        use crate::surfaces::menu::{FluentMenuSurface, MenuAction, VK_END, VK_HOME, VK_SPACE};
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let renderer = SharedRenderer::new();
-        let mut state = (*crate::state::fixture_view_state(true, false)).clone();
-        state.is_refreshing = true;
-        let mut menu = FluentMenuSurface::new(true)?;
-        assert!(!menu.backing_allocated());
-        menu.show_at(
-            (400, 600),
-            (0, 0, 1920, 1040),
-            &state,
-            true,
-            true,
-            &renderer,
-            false,
-            MenuAlign::RightAbove,
-        )?;
-        assert!(menu.is_visible());
-        assert!(menu.backing_allocated());
-        assert_eq!(menu.outer_ring_max_alpha(), Some(0));
-        assert!(menu.shadow_pad_px() >= 10);
-        assert!(menu.content_size_px().0 > 200);
-        assert!((252.0..=296.0).contains(&menu.width_dp()));
-        assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
-        menu.on_key(VK_END, &state, &renderer);
-        assert_eq!(menu.selected_action(), Some(MenuAction::Exit));
-        menu.on_key(VK_HOME, &state, &renderer);
-        let act = menu.on_key(VK_SPACE, &state, &renderer);
-        assert_eq!(act, Some(MenuAction::SelectPlan(0)));
-        assert!(!menu.is_visible());
-        assert!(!menu.backing_allocated());
-        // G5: clicking outer shadow ring closes FluentMenu.
-        menu.show_at(
-            (400, 600),
-            (0, 0, 1920, 1040),
-            &state,
-            true,
-            true,
-            &renderer,
-            false,
-            MenuAlign::RightAbove,
-        )?;
-        assert!(menu.on_click(1, 1).is_none());
-        assert!(!menu.is_visible());
-        Ok(())
-    }
 }

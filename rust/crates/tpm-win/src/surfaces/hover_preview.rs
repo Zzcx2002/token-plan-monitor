@@ -187,6 +187,11 @@ impl HoverPreviewSurface {
         !in_r(vis, 4) && !in_r(anchor, 4)
     }
 
+    #[cfg(feature = "ui-snapshot")]
+    pub(super) fn content_size_dp(&self, state: &ViewState) -> (f64, f64) {
+        (HOVER_WIDTH_DP, self.height_dp(state))
+    }
+
     fn height_dp(&self, state: &ViewState) -> f64 {
         let acc_rows = state.accounts.len().clamp(1, 4);
         let row_h = if HOVER_WIDTH_DP < 290.0 { 44.0 } else { 34.0 };
@@ -355,7 +360,9 @@ impl HoverPreviewSurface {
                     &mut view,
                     &mut text_items,
                     state,
+                    renderer,
                     pal,
+                    is_dark,
                     pf,
                     pad_dp,
                     w_dp,

@@ -324,7 +324,14 @@ pub(crate) fn persist_island_show_idle(data_dir: &std::path::Path, show_idle: bo
         .map(|v| AgentsFile::from_json_with_migration(&v).0)
         .unwrap_or_default();
     af.agents.island_show_idle = show_idle;
-    let _ = write_schema_json(&path, &af, true);
+    if let Err(err) = write_schema_json(&path, &af, true) {
+        crate::logging::log_warn_rate_limited(
+            "island_menu",
+            "persist_show_idle",
+            std::time::Duration::from_secs(60),
+            &format!("failed to persist agents.json: {err}"),
+        );
+    }
 }
 
 /// Persist `island_pinned` / `island_expanded` atomically into `appearance.json` (`M-1`).
@@ -343,7 +350,14 @@ pub(crate) fn persist_island_ui_state(data_dir: &std::path::Path, pinned: bool, 
         "island_expanded".to_string(),
         serde_json::Value::Bool(expanded),
     );
-    let _ = write_schema_json(&path, &ap, true);
+    if let Err(err) = write_schema_json(&path, &ap, true) {
+        crate::logging::log_warn_rate_limited(
+            "island_menu",
+            "persist_ui_state",
+            std::time::Duration::from_secs(60),
+            &format!("failed to persist appearance.json: {err}"),
+        );
+    }
 }
 
 /// Apply an `IslandMenuAction` to `island`, `state`, `main_win`, and persist to disk (`M-1`).

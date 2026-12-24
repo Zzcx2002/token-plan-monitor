@@ -42,8 +42,9 @@ pub(crate) fn short_window_label(label: &str) -> String {
     }
 }
 use super::{format_cost, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
-use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
+use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
 use crate::render::canvas::{draw_card, draw_progress_bar};
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::{CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -131,15 +132,15 @@ pub(super) fn draw_card_body(
                         hex_rgba(pal.hud_slot, 255),
                         hex_rgba(pal.border_subtle, 255),
                     );
-                    super::card_chrome::draw_brand_or_fallback(
+                    draw_resolved_icon_dp(
                         view,
                         renderer.icons,
-                        &acc.brand_id,
+                        IconRef::resolve(&acc.brand_id),
+                        pad_dp + 8.0,
+                        ry_dp + 6.0,
+                        16.0,
+                        s,
                         is_dark,
-                        (pad_dp + 8.0) * s,
-                        (ry_dp + 6.0) * s,
-                        16.0 * s,
-                        hex_rgba(pal.muted, 220),
                     );
                     let wq = acc.windows.first();
                     let used = wq.map(|x| x.used_percent).unwrap_or(0.0);
@@ -335,16 +336,26 @@ pub(super) fn draw_card_body(
                             lvl,
                             pal,
                         );
+                        draw_resolved_icon_dp(
+                            view,
+                            renderer.icons,
+                            IconRef::resolve(&acc.brand_id),
+                            sx_dp + 10.0,
+                            body_top_dp + 7.5,
+                            14.0,
+                            s,
+                            is_dark,
+                        );
                         let hdr = if acc.is_stale {
                             format!("{} · {} (旧)", acc.name, wq.label)
                         } else {
                             format!("{} · {}", acc.name, wq.label)
                         };
                         text_items.push((
-                            fit_dp(&hdr, slot_w_dp - 20.0, 11.0),
-                            sx_dp + 10.0,
+                            fit_dp(&hdr, slot_w_dp - 38.0, 11.0),
+                            sx_dp + 28.0,
                             body_top_dp + 8.0,
-                            slot_w_dp - 20.0,
+                            (slot_w_dp - 38.0).max(24.0),
                             TextRole::Body,
                             11.0,
                             sec_rgb,
@@ -374,13 +385,22 @@ pub(super) fn draw_card_body(
                                 ));
                             } else {
                                 let max_rw = (slot_w_dp - 26.0 - pct_w).max(40.0);
-                                let rw =
-                                    (estimate_text_width_dp(&reset_meta, 10.0) + 10.0).min(max_rw);
-                                text_items.push((
-                                    fit_dp(&reset_meta, max_rw, 10.0),
-                                    sx_dp + slot_w_dp - 10.0 - rw,
-                                    pct_y + 4.0,
+                                let fit_reset = fit_dp(&reset_meta, max_rw, 10.0);
+                                let (rx, rmw) = trailing_text_x(
+                                    renderer.dwrite.as_ref(),
+                                    &fit_reset,
+                                    TextRole::Numeric,
+                                    10.0,
                                     max_rw,
+                                    20.0,
+                                    s,
+                                    sx_dp + slot_w_dp - 10.0,
+                                );
+                                text_items.push((
+                                    fit_reset,
+                                    rx,
+                                    pct_y + 4.0,
+                                    rmw,
                                     TextRole::Numeric,
                                     10.0,
                                     muted_rgb,
@@ -417,8 +437,8 @@ pub(super) fn draw_card_body(
                 let cost_str = format_cost(&m.currency_symbol, m.today_cost, m.is_estimated);
                 text_items.push((
                     format!(
-                        "今日 {cost_str}  ·  {:.1}k tok  ·  {:.1} tok/s",
-                        m.today_tokens as f64 / 1000.0,
+                        "今日 {cost_str}  ·  {} Token  ·  {:.1} tok/s",
+                        format_tokens_compact(m.today_tokens),
                         m.live_tok_s
                     ),
                     pad_dp + 10.0,
@@ -440,15 +460,11 @@ pub(super) fn draw_card_body(
                     };
                     let hidden = m.accounts.len().saturating_sub(shown_n);
                     let step_h = if shown_n > 0 && hidden == 0 {
-                        (avail_h / shown_n as f32).clamp(24.0, 32.0)
+                        (avail_h / shown_n as f32).clamp(24.0, 26.0)
                     } else {
                         24.0
                     };
-                    let row_top_dp = if hidden == 0 {
-                        row_top_base + ((avail_h - shown_n as f32 * step_h) * 0.4).max(0.0)
-                    } else {
-                        row_top_base
-                    };
+                    let row_top_dp = row_top_base;
                     for (i, ma) in m.accounts.iter().take(shown_n).enumerate() {
                         let ry_dp = row_top_dp + i as f32 * step_h;
                         row_hits.push((
@@ -456,15 +472,15 @@ pub(super) fn draw_card_body(
                             (ry_dp + step_h - 1.0) as f64,
                             CardHitAction::MeteredRow(i),
                         ));
-                        super::card_chrome::draw_brand_or_fallback(
+                        draw_resolved_icon_dp(
                             view,
                             renderer.icons,
-                            &ma.brand_id,
+                            IconRef::resolve(&ma.brand_id),
+                            pad_dp + 6.0,
+                            ry_dp + (step_h - 14.0) * 0.5,
+                            14.0,
+                            s,
                             is_dark,
-                            (pad_dp + 6.0) * s,
-                            (ry_dp + (step_h - 14.0) * 0.5) * s,
-                            14.0 * s,
-                            hex_rgba(pal.muted, 220),
                         );
                         let c_str = format_cost(&m.currency_symbol, ma.today_cost, ma.is_estimated);
                         let detail = format!("{c_str} · {:.1} tok/s", ma.live_tok_s);

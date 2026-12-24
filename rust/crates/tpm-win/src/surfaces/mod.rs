@@ -14,6 +14,7 @@ pub mod island;
 pub mod island_geom;
 pub mod island_menu;
 mod island_render;
+mod island_render_expanded;
 mod island_snap;
 pub mod layered_shadow;
 pub mod menu;

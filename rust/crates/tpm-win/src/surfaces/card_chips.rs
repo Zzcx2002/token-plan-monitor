@@ -6,11 +6,11 @@
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
-use super::card_chrome::draw_brand_or_fallback;
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::fit_dp;
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{draw_phase_icon, PhaseIconKind};
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -91,15 +91,15 @@ pub(super) fn draw_agent_chips_footer(
             col,
             hex_rgba(chip_bg, 255),
         );
-        draw_brand_or_fallback(
+        draw_resolved_icon_dp(
             view,
             icons,
-            &ag.brand_id,
+            IconRef::resolve(&ag.brand_id),
+            cx + 13.0,
+            fy_dp + 3.0,
+            12.0,
+            s,
             pal.name != "light",
-            (cx + 13.0) * s,
-            (fy_dp + 3.0) * s,
-            12.0 * s,
-            hex_rgba(pal.muted, 220),
         );
         let orca_reserve = if ag.is_orca { 13.0 } else { 0.0 };
         let inner_w = (chip_w - 31.0 - orca_reserve).max(12.0);
