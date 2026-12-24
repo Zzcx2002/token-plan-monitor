@@ -5,19 +5,20 @@
 use std::collections::BTreeSet;
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::{mix_rgb, resolve_palette, SemanticPalette};
+use tpm_core::presentation::{mix_rgb, SemanticPalette, DARK_PALETTE};
 
 use super::island_geom::{
-    delta_badge_width_dp, draw_island_brand_icon, is_idle_compact, island_clean_title,
-    island_corner_radius_dp, status_pill_label,
+    delta_badge_width_dp, draw_island_brand_icon, idle_compact_layout_dp, is_idle_compact,
+    island_clean_title, island_corner_radius_dp, rgb_color, rgb_tuple, status_pill_label,
+    ISLAND_DARK,
 };
 use super::island_render_expanded::render_island_expanded;
 use super::layered_shadow::{
     draw_layered_shadow, island_shadow_spec, pad_px as shadow_pad_px, window_pos_from_content,
-    ISLAND_SHADOW_PAD_DP,
+    ShadowSpec, ISLAND_SHADOW_PAD_DP,
 };
 use super::{
-    clear_active_rect, dp_to_px, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer,
+    clear_active_rect, dp_to_px, flush_text_rows_alpha_centered, hex_rgb, hex_rgba, SharedRenderer,
     SurfaceBacking, TextRow,
 };
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
@@ -74,18 +75,31 @@ pub(super) fn tone_colors(tone: &str, pal: &SemanticPalette) -> (&'static str, &
     }
 }
 
+pub(super) fn push_centered_text(items: &mut Vec<TextRow>, centered_mask: &mut u64, row: TextRow) {
+    let idx = items.len();
+    if idx < 64 {
+        *centered_mask |= 1u64 << idx;
+    }
+    items.push(row);
+}
+
+pub(super) fn pill_border_color(phase: AgentPhase, pal: &SemanticPalette, approval: bool) -> Color {
+    let alpha = if approval { 115 } else { 77 };
+    hex_rgba(phase_visual(phase, pal).color_hex, alpha)
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_delta_badge(
     view: &mut PixmapMut<'_>,
     text_items: &mut Vec<TextRow>,
+    centered_mask: &mut u64,
     delta_tokens: u64,
     delta_alpha: f32,
     right_x_dp: f32,
     center_y_dp: f32,
     pad_f: f32,
     s: f32,
-    pal: &SemanticPalette,
 ) -> f32 {
     if delta_tokens == 0 {
         return 0.0;
@@ -95,7 +109,7 @@ pub(super) fn draw_delta_badge(
     let dx = right_x_dp - dw;
     let ph = 18.0_f32;
     let py = center_y_dp - ph * 0.5;
-    let bg_a = (delta_alpha.clamp(0.15, 1.0) * 60.0).round() as u8;
+    let bg_a = (delta_alpha.clamp(0.55, 1.0) * 255.0).round() as u8;
     fill_rounded_rect(
         view,
         pad_f + dx * s,
@@ -103,17 +117,21 @@ pub(super) fn draw_delta_badge(
         dw * s,
         ph * s,
         (ph * 0.5) * s,
-        hex_rgba(pal.accent, bg_a),
+        rgb_color(ISLAND_DARK.delta_bg, bg_a),
     );
-    text_items.push((
-        dtxt,
-        dx + 6.0,
-        py + 2.0,
-        (dw - 10.0).max(16.0),
-        TextRole::NumericBold,
-        10.0,
-        hex_rgb(pal.accent),
-    ));
+    push_centered_text(
+        text_items,
+        centered_mask,
+        (
+            dtxt,
+            dx,
+            py + 2.0,
+            dw,
+            TextRole::BodyBold,
+            10.0,
+            rgb_tuple(ISLAND_DARK.delta_text),
+        ),
+    );
     dw
 }
 
@@ -198,8 +216,8 @@ pub(super) fn render_island_frame(
     state: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
-    let is_dark = state.effective_is_dark();
-    let pal = resolve_palette(is_dark);
+    let is_dark = true;
+    let pal = &DARK_PALETTE;
     let s = scale as f32;
     let cw = dp_to_px(w_dp, scale) as u32;
     let ch = dp_to_px(h_dp, scale) as u32;
@@ -221,11 +239,14 @@ pub(super) fn render_island_frame(
             pad,
             radius,
             s,
-            island_shadow_spec(is_dark),
+            ShadowSpec {
+                max_alpha: ISLAND_DARK.shadow_max_alpha,
+                ..island_shadow_spec(true)
+            },
         );
         let sa = snap_alpha.clamp(0.0, 1.0);
-        let border_rgb = mix_rgb(hex_rgb(pal.island_border), hex_rgb(pal.accent), sa);
-        let bg_col = hex_rgba(pal.island_surface, 255);
+        let border_rgb = mix_rgb(rgb_tuple(ISLAND_DARK.border), hex_rgb(pal.accent), sa);
+        let bg_col = rgb_color(ISLAND_DARK.shell, 255);
         fill_rounded_rect(
             &mut view, pad_f, pad_f, cw as f32, ch as f32, radius, bg_col,
         );
@@ -250,6 +271,7 @@ pub(super) fn render_island_frame(
         }
 
         let mut text_items: Vec<TextRow> = Vec::new();
+        let mut centered_mask: u64 = 0;
         let (text_rgb, muted_rgb) = (hex_rgb(pal.text), hex_rgb(pal.muted));
         let wf = w_dp as f32;
         let hf = h_dp as f32;
@@ -259,12 +281,20 @@ pub(super) fn render_island_frame(
 
         if !expanded {
             if is_idle_compact(state, delta_tokens) {
+                let tw = renderer
+                    .dwrite
+                    .as_ref()
+                    .and_then(|d| {
+                        d.measure_text_width_dp("等待中", TextRole::Body, 11.0, wf, 18.0, s)
+                    })
+                    .unwrap_or_else(|| estimate_text_width_dp("等待中", 11.0));
+                let (icon_cx, text_x) = idle_compact_layout_dp(tw);
                 draw_phase_indicator(
                     &mut view,
                     AgentPhase::Idle,
                     false,
                     0.0,
-                    18.0,
+                    icon_cx,
                     mid_y,
                     8.0,
                     pad_f,
@@ -274,9 +304,9 @@ pub(super) fn render_island_frame(
                 );
                 text_items.push((
                     "等待中".to_string(),
-                    30.0,
+                    text_x,
                     mid_y - 7.5,
-                    (wf - 44.0).max(24.0),
+                    (tw + 4.0).max(24.0),
                     TextRole::Body,
                     11.0,
                     muted_rgb,
@@ -317,13 +347,13 @@ pub(super) fn render_island_frame(
                     let dw = draw_delta_badge(
                         &mut view,
                         &mut text_items,
+                        &mut centered_mask,
                         delta_tokens,
                         delta_alpha,
                         rx,
                         mid_y,
                         pad_f,
                         s,
-                        pal,
                     );
                     rx -= dw + 5.0;
                 }
@@ -344,10 +374,24 @@ pub(super) fn render_island_frame(
                 if let Some(a) = lead {
                     let st_lbl = status_pill_label(a);
                     let pv = phase_visual(a.phase, pal);
+                    let is_approval = a.phase == AgentPhase::WaitingApproval;
                     let pw = (estimate_text_width_dp(st_lbl, 10.0) + 12.0).max(40.0);
                     let px = rx - pw;
                     let ph = 18.0_f32;
                     let py = mid_y - ph * 0.5;
+                    let (pill_bg, pill_fg, pill_role) = if is_approval {
+                        (
+                            rgb_color(ISLAND_DARK.approval_pill, 255),
+                            rgb_tuple(ISLAND_DARK.approval_pill_text),
+                            TextRole::BodyBold,
+                        )
+                    } else {
+                        (
+                            hex_rgba(pv.tint_hex, 255),
+                            hex_rgb(pv.text_hex),
+                            TextRole::Body,
+                        )
+                    };
                     fill_rounded_rect(
                         &mut view,
                         pad_f + px * s,
@@ -355,17 +399,31 @@ pub(super) fn render_island_frame(
                         pw * s,
                         ph * s,
                         (ph * 0.5) * s,
-                        hex_rgba(pv.tint_hex, 255),
+                        pill_bg,
                     );
-                    text_items.push((
-                        st_lbl.to_string(),
-                        px + 6.0,
-                        py + 2.0,
-                        pw - 8.0,
-                        TextRole::BodyBold,
-                        10.0,
-                        hex_rgb(pv.text_hex),
-                    ));
+                    stroke_rounded_rect(
+                        &mut view,
+                        pad_f + px * s + 0.5,
+                        pad_f + py * s + 0.5,
+                        pw * s - 1.0,
+                        ph * s - 1.0,
+                        (ph * 0.5) * s - 0.5,
+                        1.0,
+                        pill_border_color(a.phase, pal, is_approval),
+                    );
+                    push_centered_text(
+                        &mut text_items,
+                        &mut centered_mask,
+                        (
+                            st_lbl.to_string(),
+                            px,
+                            py + 2.0,
+                            pw,
+                            pill_role,
+                            10.0,
+                            pill_fg,
+                        ),
+                    );
                     rx = px - 6.0;
                 }
                 // Middle slot: ONLY truncatable title.
@@ -373,12 +431,12 @@ pub(super) fn render_island_frame(
                 let title_w = (rx - title_x).max(24.0);
                 let raw_title = lead.map_or("等待中", |a| a.title.as_str());
                 text_items.push((
-                    fit_dp(&island_clean_title(raw_title), title_w, 11.5),
+                    fit_dp(&island_clean_title(raw_title), title_w, 12.0),
                     title_x,
                     mid_y - 8.0,
                     title_w,
                     TextRole::BodyBold,
-                    11.5,
+                    12.0,
                     text_rgb,
                 ));
             }
@@ -386,6 +444,7 @@ pub(super) fn render_island_frame(
             render_island_expanded(
                 &mut view,
                 &mut text_items,
+                &mut centered_mask,
                 row_hits,
                 pin_hit,
                 footer_hit,
@@ -411,7 +470,7 @@ pub(super) fn render_island_frame(
             item.1 += pad_dp;
             item.2 += pad_dp;
         }
-        flush_text_rows_alpha(
+        flush_text_rows_alpha_centered(
             dib,
             pm,
             w,
@@ -419,6 +478,7 @@ pub(super) fn render_island_frame(
             renderer.dwrite.as_ref(),
             &text_items,
             22.0,
+            centered_mask,
             s,
         );
     })?;

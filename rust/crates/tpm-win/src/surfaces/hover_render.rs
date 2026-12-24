@@ -8,8 +8,8 @@ use tpm_core::presentation::SemanticPalette;
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::format_tokens_compact;
 use crate::render::canvas::fill_rounded_rect;
-use crate::render::icons::{draw_phase_icon, PhaseIconKind};
-use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
+use crate::render::icons::draw_phase_icon;
+use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -36,19 +36,8 @@ pub(super) fn draw_hover_agent_row(
     let Some(a) = active_agents.first() else {
         return;
     };
-    let (kind, col) = match a.phase {
-        AgentPhase::Waiting => (
-            PhaseIconKind::Waiting,
-            hex_rgba(pal.status_waiting_dot, 255),
-        ),
-        AgentPhase::WaitingApproval => (
-            PhaseIconKind::WaitingApproval,
-            hex_rgba(pal.status_warning_dot, 255),
-        ),
-        AgentPhase::Running => (PhaseIconKind::Running, hex_rgba(pal.status_info_dot, 255)),
-        AgentPhase::Completed => (PhaseIconKind::Completed, hex_rgba(pal.status_ok_dot, 255)),
-        AgentPhase::Idle => (PhaseIconKind::Idle, hex_rgba(pal.status_muted_dot, 255)),
-    };
+    let pv = phase_visual(a.phase, pal);
+    let (kind, col) = (pv.icon, hex_rgba(pv.color_hex, 255));
     fill_rounded_rect(
         view,
         pf + pad_dp * s,
@@ -102,13 +91,13 @@ pub(super) fn draw_hover_agent_row(
                 active_agents.len() + state.agent_overflow
             ),
             tw,
-            10.5,
+            10.0,
         ),
         tx,
         cy_dp + 3.0,
         tw,
         TextRole::Body,
-        10.5,
+        10.0,
         hex_rgb(pal.text_secondary),
     ));
 }
@@ -136,7 +125,7 @@ pub(super) fn draw_hover_plan_accounts(
     for acc in state.accounts.iter().take(4) {
         let two_row = w_dp < 290.0;
         let rh_dp = if two_row { 38.0 } else { 28.0 };
-        crate::render::canvas::draw_card(
+        fill_rounded_rect(
             view,
             pf + pad_dp * s,
             pf + *cy_dp * s,
@@ -144,7 +133,6 @@ pub(super) fn draw_hover_plan_accounts(
             rh_dp * s,
             6.0 * s,
             hex_rgba(pal.hud_slot, 255),
-            hex_rgba(pal.border_subtle, 255),
         );
         let pdp = pf / s;
         draw_resolved_icon_dp(
@@ -324,7 +312,7 @@ pub(super) fn draw_hover_metered_section(
         } else {
             muted_rgb
         };
-        let avail_row = (w_dp - pad_dp - 20.0 - 8.0).max(120.0);
+        let avail_row = (w_dp - pad_dp - 20.0 - pad_dp).max(120.0);
         let raw_det_w = crate::main_window::controls::estimate_text_width_dp(&detail, 10.0) + 4.0;
         let det_w = raw_det_w.clamp(48.0, (avail_row * 0.56).max(64.0));
         let name_w = (avail_row - det_w - 8.0).max(64.0);
@@ -346,7 +334,7 @@ pub(super) fn draw_hover_metered_section(
             det_w,
             20.0,
             s,
-            w_dp - 8.0,
+            w_dp - pad_dp,
         );
         text_items.push((det_fit, dx, *cy_dp, dmw, TextRole::Numeric, 10.0, col));
         *cy_dp += 18.0;
