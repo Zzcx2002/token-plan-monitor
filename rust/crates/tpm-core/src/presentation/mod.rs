@@ -173,8 +173,10 @@ mod tests {
         assert_eq!(LIGHT_PALETTE.metered_points, "#005461");
         assert_eq!(DARK_PALETTE.metered_points, "#61D6E6");
         assert_eq!(LIGHT_PALETTE.accent_link, "#0058B8");
-        assert_eq!(LIGHT_PALETTE.headroom_tick, "#9AA3B5");
-        assert_eq!(DARK_PALETTE.headroom_tick, "#687082");
+        assert_eq!(LIGHT_PALETTE.headroom_tick, "#9AA4B6");
+        assert_eq!(DARK_PALETTE.headroom_tick, "#6F788C");
+        assert_eq!(LIGHT_PALETTE.chart_grid, "#D4DAE4");
+        assert_eq!(DARK_PALETTE.chart_grid, "#3C424F");
         assert_eq!(LIGHT_PALETTE.accent, "#007AFF");
         assert_eq!(DARK_PALETTE.accent, "#409CFF");
         assert_eq!(LIGHT_PALETTE.status_waiting_dot, "#5B7FA6");

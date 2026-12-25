@@ -348,9 +348,9 @@ pub fn draw_resolved_icon_dp(
     );
     let r = (size_dp * 0.42).max(3.0) * scale;
     let col = if is_dark {
-        Color::from_rgba8(0xB5, 0xBF, 0xCE, 255)
+        Color::from_rgba8(178, 187, 203, 255)
     } else {
-        Color::from_rgba8(0x52, 0x5B, 0x6B, 255)
+        Color::from_rgba8(74, 83, 100, 255)
     };
     let stroke = Stroke {
         width: (1.1 * scale).max(1.0),

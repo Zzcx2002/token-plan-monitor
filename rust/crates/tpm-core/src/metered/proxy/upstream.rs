@@ -4,7 +4,7 @@
 //! response relaying, and ledger event emission.
 
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -440,6 +440,17 @@ fn build_relayed_response(
     })
 }
 
+const MAX_FALLBACK_SPOOL_TASKS: usize = 8;
+static FALLBACK_SPOOL_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+struct FallbackSpoolGuard;
+
+impl Drop for FallbackSpoolGuard {
+    fn drop(&mut self) {
+        FALLBACK_SPOOL_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn emit_ledger_event(
     state: &ProxySharedState,
     route: &ProxyAccountRoute,
@@ -490,11 +501,33 @@ fn emit_ledger_event(
     };
     event.normalize_in_place();
 
-    if state.event_tx.try_send(event.clone()).is_err() {
-        if state.spool.spool_event(&event) {
-            state.diag.spooled_events.fetch_add(1, Ordering::Relaxed);
+    if let Err(err) = state.event_tx.try_send(event) {
+        let ev = err.into_inner();
+        let spool = state.spool.clone();
+        let diag = state.diag.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let reserved = FALLBACK_SPOOL_INFLIGHT
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    (n < MAX_FALLBACK_SPOOL_TASKS).then_some(n + 1)
+                })
+                .is_ok();
+            if reserved {
+                let guard = FallbackSpoolGuard;
+                drop(tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    if spool.spool_event(&ev) {
+                        diag.spooled_events.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        diag.dropped_events.fetch_add(1, Ordering::Relaxed);
+                    }
+                }));
+            } else {
+                diag.dropped_events.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if spool.spool_event(&ev) {
+            diag.spooled_events.fetch_add(1, Ordering::Relaxed);
         } else {
-            state.diag.dropped_events.fetch_add(1, Ordering::Relaxed);
+            diag.dropped_events.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
