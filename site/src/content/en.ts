@@ -5,13 +5,13 @@ export const en = {
   meta: {
     title: 'Token Plan Quota Monitor — Know what’s left, at a glance',
     description:
-      'Windows tray and macOS menu bar utility for Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas, metered API multi-balance dual-track monitoring, per-model token stats, and Agent Island activity. Local-first, with zero telemetry.',
+      'macOS Dynamic Island and Windows Floating Capsule utility for Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas, metered API multi-balance dual-track monitoring, 3-category per-model token stats, and 14 built-in local Agents. Zero telemetry.',
     ogAlt: 'Token Plan Quota Monitor: Know what’s left, at a glance.',
     featureList: [
       'Five plan and local quota sources: Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex',
-      'Five metered APIs with dual-track metering and D-22 desktop floating card (no min/max/close buttons, 4 layouts: bar/ring/stacked plans/stacked metered)',
-      'Per-model Token Usage Statistics (7 read-only local log sources) with live Agent Island linkage for 14 built-in Agents',
-      '4-CLI one-click setup (Claude Code, Codex CLI, Hermes, OpenClaw) with itemized review, privacy-preserving merge, backups, and atomic rollback',
+      'Five metered APIs with dual-track metering and minimal desktop floating card (4 layouts: bar / ring / stacked plans / stacked metered, 8-direction resize)',
+      '3-category per-model Token Usage Statistics (Input / Output / Cache read, reasoning inline note) with macOS Dynamic Island & Windows Floating Capsule',
+      '4-CLI one-click setup (Claude Code, Codex CLI, Hermes, OpenClaw) with itemized review, timestamped backups, and atomic rollback',
     ],
   },
   brandName: 'Token Plan',
@@ -19,10 +19,12 @@ export const en = {
   nav: {
     ariaLabel: 'Primary',
     providers: 'Providers',
+    agents: 'Agents',
     features: 'Features',
-    history: 'History',
+    history: 'Interface',
     privacy: 'Privacy',
     download: 'Download',
+    faq: 'FAQ',
     github: 'GitHub',
     language: '中文',
     languageLabel: '切换到中文',
@@ -36,32 +38,32 @@ export const en = {
     },
   },
   hero: {
-    eyebrow: 'Open source · Local first',
+    eyebrow: 'Open source · Local first · Zero telemetry',
     titleLines: ['Know what’s left,', 'at a glance.'],
     description:
-      'Monitor Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas alongside stacked metered balances, per-model token stats, and Agent Island activity from your tray or menu bar.',
+      'Monitor Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas alongside stacked metered balances, 3-category token stats, and live Agent activity from your macOS Dynamic Island or Windows Floating Capsule.',
     primaryCta: 'Download',
     secondaryCta: 'View on GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64-bit) {winVersion}',
-    uiNote: 'The app interface is currently Chinese-only. Rust native Windows single-file v0.4.0 (5.74 MiB / 6,021,120 B, 0 GPU / VCRUNTIME140 DLL) is on main; the published Release ZIP is still v0.3.0.',
-    previewCaption: 'Product UI preview · Sample data (switch tabs to explore views)',
-    previewAria: 'Interactive product preview card',
+    uiNote: 'The app interface is currently Chinese-only. Native Rust Windows single-file v0.4.0 (5.84 MiB / 6,125,568 B) is merged and verified on main awaiting the next Release; the published Release ZIP is still v0.3.0.',
+    previewCaption: 'Product UI preview · Sample data (switch tabs to explore views; toggle Dynamic Island idle/expanded)',
+    previewAria: 'Interactive desktop and Dynamic Island preview',
   },
   heroShowcase: {
     tablistLabel: 'Product view showcase tabs',
     bento: {
-      tabLabel: 'Bento Rings',
-      title: 'Multi-Plan Bento Rings',
+      tabLabel: 'Plan Rings',
+      title: 'Multi-Plan Ring Overview',
       status: 'Data OK',
       updated: 'Updated 23:12',
       lowestLabel: 'Lowest',
       items: [
-        { brand: 'volcengine', provider: 'Volcengine · Agent', window: '5h left', remaining: 72, detail: '36,000 / 50,000 AFP', tone: 'success' },
-        { brand: 'volcengine', provider: 'Volcengine · Monthly', window: 'Monthly left', remaining: 14, detail: 'Lowest window', tone: 'danger', lowest: true },
-        { brand: 'bailian', provider: 'Model Studio', window: 'Plan left', remaining: 42, detail: 'Resets 04:00', tone: 'warning' },
-        { brand: 'xiaomi_mimo', provider: 'Xiaomi MiMo', window: 'Credits left', remaining: 68, detail: 'cn · tp-…', tone: 'accent' },
-        { brand: 'codex', provider: 'Codex · Local', window: '5h left', remaining: 91, detail: '74% weekly', tone: 'success' },
-        { brand: 'antigravity', provider: 'Antigravity', window: 'Local quota', remaining: 84, detail: '127.0.0.1', tone: 'accent' },
+        { brand: 'volcengine', provider: 'Ark · Agent', window: '5h', remaining: 72, detail: '36K/50K AFP', tone: 'success' },
+        { brand: 'volcengine', provider: 'Ark · Monthly', window: 'Monthly', remaining: 14, detail: 'Lowest window', tone: 'danger', lowest: true },
+        { brand: 'bailian', provider: 'Model Studio', window: 'Plan', remaining: 42, detail: 'Resets 04:00', tone: 'warning' },
+        { brand: 'xiaomi_mimo', provider: 'Xiaomi MiMo', window: 'Credits', remaining: 68, detail: 'cn · tp-…', tone: 'accent' },
+        { brand: 'codex', provider: 'Codex · Local', window: '5h', remaining: 91, detail: '74% weekly', tone: 'success' },
+        { brand: 'antigravity', provider: 'Antigravity', window: 'Local', remaining: 84, detail: '127.0.0.1', tone: 'accent' },
       ],
     },
     metered: {
@@ -78,17 +80,26 @@ export const en = {
       ],
     },
     island: {
-      tabLabel: 'Agent Island',
-      title: 'Agent Island Live Pill',
+      tabLabel: 'Dynamic Island',
+      title: 'Obsidian Dynamic Island (Always Dark)',
       status: '4 active',
       updated: 'Hook · SQLite · JSONL · Process',
-      pillHeadline: 'Claude Code · Hermes subagents active',
-      pillMeta: 'OpenClaw active · Codex awaiting',
+      modeGroupLabel: 'Switch Dynamic Island state',
+      expandedLabel: 'Expanded active',
+      idleLabel: 'Idle pill',
+      idleCapsuleText: 'Idle · Today 2.16M',
+      idleHint: 'Click to expand and inspect Orca Bot, pending approval highlight, and the 3-category token trough.',
+      expandedHeader: 'macOS Dynamic Island · Windows Floating Capsule',
+      pillHeadline: 'Orca Bot · Subagents active',
+      pillMeta: 'Codex awaiting · Today 2.16M',
+      troughTotal: 'Today 2.16M',
+      troughCacheHit: '77.2% hit',
+      troughTopModels: 'claude-sonnet-4 · mimo-v2.6-pro · deepseek-reasoner',
       sessions: [
-        { brand: 'claude_code', agent: 'Claude Code', detail: 'Running test suite · 2 subagents', state: 'Running', elapsed: '01:42', tone: 'accent', subagents: 'Subagent ×2' },
-        { brand: 'hermes', agent: 'Hermes', detail: 'SQLite state.db delta · delegated task', state: 'Running', elapsed: '00:54', tone: 'accent', subagents: 'Subagent ×1' },
-        { brand: 'codex', agent: 'Codex CLI', detail: 'Waiting for tool approval', state: 'Awaiting', elapsed: '00:18', tone: 'warning' },
-        { brand: 'openclaw', agent: 'OpenClaw', detail: 'sessions/*.jsonl usage parsed', state: 'Done', elapsed: '00:04', tone: 'success' },
+        { brand: 'orca', agent: 'Orca · Watchdog', detail: 'Multi-repo patrol · active coordinator', state: 'Running', elapsed: '01:42', tone: 'accent', subagents: 'Subagent ×2', isBot: true, botLabel: 'Bot' },
+        { brand: 'codex', agent: 'Codex CLI', detail: 'Waiting for tool approval', state: 'Awaiting', elapsed: '00:18', tone: 'warning', pendingApproval: true },
+        { brand: 'openclaw', agent: 'OpenClaw', detail: 'sessions/*.jsonl delta parsed', state: 'Done', elapsed: '00:04', tone: 'success' },
+        { brand: 'hermes', agent: 'Hermes', detail: 'state.db counters · delegated task', state: 'Running', elapsed: '00:54', tone: 'accent', subagents: 'Subagent ×1' },
       ],
     },
     tokens: {
@@ -101,10 +112,9 @@ export const en = {
       cacheLabel: 'Cache hit',
       cacheRate: 77.2,
       dimensions: [
-        { label: 'Cache read', share: 53, tone: 'success' },
         { label: 'Input', share: 21, tone: 'accent' },
-        { label: 'Output', share: 18, tone: 'warning' },
-        { label: 'Reasoning', share: 8, tone: 'danger' },
+        { label: 'Output', share: 26, tone: 'warning', subNote: 'incl. 8% reasoning' },
+        { label: 'Cache read', share: 53, tone: 'success' },
       ],
       models: [
         { brand: 'claude', name: 'claude-sonnet-4', tokens: '980K', cache: '81.6% hit' },
@@ -122,7 +132,7 @@ export const en = {
   providers: {
     title: 'Multi-plan, local quotas, and metered APIs together.',
     description:
-      'Monitor Volcengine Ark, Alibaba Cloud Model Studio, and Xiaomi MiMo cloud plans alongside keyless Antigravity 2.0 and Codex local quotas, plus five metered APIs and Agent Island.',
+      'Monitor Volcengine Ark, Alibaba Cloud Model Studio, and Xiaomi MiMo cloud plans alongside keyless Antigravity 2.0 and Codex local quotas, plus five metered APIs and 14 built-in Agents.',
     filterLabel: 'Filter providers by category',
     filters: [
       { id: 'all', label: 'All (6)' },
@@ -163,7 +173,7 @@ export const en = {
         mark: 'MS',
         name: 'Alibaba Cloud Model Studio',
         plans: 'Token Plan (Individual) · Coding Plan',
-        detail: 'Shows remaining ratio and reset time without inventing absolute amounts; Region is locked to cn-beijing, with 4-CLI (Claude / Codex / Hermes / OpenClaw) setup.',
+        detail: 'Shows remaining ratio and reset time without inventing absolute amounts; Region is locked to cn-beijing, with 4-CLI setup.',
         tiers: [
           {
             plan: 'Token Plan (Individual)',
@@ -206,7 +216,7 @@ export const en = {
         brand: 'antigravity',
         mark: 'AG',
         name: 'Antigravity 2.0',
-        plans: 'Local Quotas · Agent Island',
+        plans: 'Local Quotas · Dynamic Island & Capsule',
         detail: 'Tracks model quotas and AI Agent / subagent activity via local 127.0.0.1 loopback and read-only logs, without touching Google OAuth credentials.',
         columns: { tier: 'Channel', price: 'Mode', quota: 'Capability' },
         tiers: [
@@ -214,11 +224,11 @@ export const en = {
             plan: 'Local Quota Tracking',
             entries: [
               { name: 'Language Server', price: '127.0.0.1 loopback', quota: 'Real-time model quotas & reset time' },
-              { name: 'Local Log Parser', price: 'Read-only', quota: 'PLANNER_RESPONSE token counts' },
+              { name: 'Local Log Parser', price: 'Read-only', quota: 'Planner response token counts only' },
             ],
           },
           {
-            plan: 'Agent Island',
+            plan: 'Local Agent Linkage',
             entries: [
               {
                 name: '14 Built-in Agents + Custom Keywords',
@@ -237,14 +247,14 @@ export const en = {
         mark: 'CX',
         name: 'Codex',
         plans: 'Keyless Local Probe · 5h & Weekly',
-        detail: 'Zero API keys required: queries local codex app-server live for 5-hour and weekly windows, falling back to read-only ~/.codex/sessions/ logs without reading auth.json.',
+        detail: 'Zero API keys required: queries local codex app-server live for 5-hour and weekly windows, falling back to read-only session logs without reading auth.json.',
         columns: { tier: 'Tier', price: 'Channel', quota: 'Capability' },
         tiers: [
           {
             plan: 'Local Subscription Quotas',
             entries: [
-              { name: 'Tier 1 Live RPC', price: 'codex app-server', quota: 'account/rateLimits/read 5h & weekly remaining %' },
-              { name: 'Tier 2 Log Fallback', price: '~/.codex/sessions/', quota: 'Read-only session rate-limit snapshot; ignores auth.json' },
+              { name: 'Live RPC', price: 'codex app-server', quota: '5h & weekly remaining percentage' },
+              { name: 'Log Fallback', price: '~/.codex/sessions/', quota: 'Read-only session rate-limit snapshot; ignores auth.json' },
             ],
           },
         ],
@@ -254,13 +264,13 @@ export const en = {
         mark: 'API',
         name: 'Metered APIs',
         plans: 'Local Proxy · Official Reconciliation · Multi-Balance',
-        detail: 'Covers Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and OpenAI / Anthropic-compatible endpoints with stacked multi-balance cards and token stats.',
+        detail: 'Covers Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and OpenAI / Anthropic-compatible endpoints with stacked multi-balance cards and 3-category per-model token stats.',
         columns: { tier: 'Channel', price: 'Mode', quota: 'Capability' },
         tiers: [
           {
             plan: 'Dual-Track Metering & Stats',
             entries: [
-              { name: 'Local Proxy', price: '127.0.0.1', quota: 'Exact input, cache, output & reasoning token metering' },
+              { name: 'Local Proxy', price: '127.0.0.1', quota: 'Exact Input / Output (incl. reasoning note) / Cache read metering' },
               { name: 'Proxy-free Local Logs', price: '7 read-only sources', quota: 'Claude Code, Codex, Antigravity, MiMo Code, OpenCode, Hermes state.db & OpenClaw sessions/*.jsonl' },
               { name: 'Official Billing / Balance', price: 'Ark · Model Studio · DeepSeek · MiMo', quota: 'Official HTTPS reconciliation & balance checks' },
               { name: 'Custom Endpoints', price: 'OpenAI / Anthropic-compatible', quota: 'User-configured HTTPS Base URL' },
@@ -278,6 +288,11 @@ export const en = {
       'Combines Hooks, read-only SQLite queries, incremental JSONL tailing, and local process detection — with 7 proxy-free token/cost sources, 5 subagent hierarchy trackers, custom process keywords, and Orca workspace tagging.',
     tokenStatsLabel: 'Token stats',
     subagentsLabel: 'Subagents',
+    orcaHighlight: {
+      title: 'Orca Host & Bot Linkage',
+      badge: 'Bot',
+      description: 'Automatically surfaces active Orca Bot coordinators with a high-contrast cyan Bot badge while hiding idle bots silently; dark themes apply a 35% light backing behind dark glyphs such as OpenClaw for reliable legibility.',
+    },
     footnote: 'All 7 token log sources and 14 live trackers are strictly read-only and never inspect prompts, message bodies, or credentials.',
     items: [
       { brand: 'claude_code', name: 'Claude Code', sourceBadge: 'Hook', tokenStats: true, subagents: true },
@@ -298,44 +313,44 @@ export const en = {
   },
   features: {
     title: 'Less interruption. More certainty.',
-    description: 'Native Rust Windows single-file v0.4.0 measures 5.74 MiB (exact 5.7422 MiB / 6,021,120 B · PrivWS 6.83–8.40 MiB · GDI 7 / USER 10 · idle CPU 0.00–0.60% · agent-hook 8.13–8.92 ms, warm 7.41 ms · 0 GPU / VCRUNTIME140 DLL).',
+    description: 'Native Rust Windows single-file v0.4.0 is merged and verified on main (awaiting next Release packaging): 5.84 MiB (exact 5.8418 MiB / 6,125,568 B · PrivWS ~10–14 MiB · GDI 20 / USER 14 · 0 GPU / VCRUNTIME140 DLL · 67 ClearType scenes · 184/184 Oracle 0 diff).',
     items: [
       {
         icon: 'gauge',
-        title: 'D-22 floating card (4 layouts) & 5-tab Settings',
+        title: 'Minimal floating card (4 layouts) & 5-tab Settings',
         description:
-          'Floating desktop card omits min/max/close buttons while keeping drag, refresh, edge resize, theme toggle, and 4 layouts (bar, ring, stacked plans, stacked metered), paired with a 5-tab progressive-disclosure Settings Center.',
+          'Floating desktop card omits min/max/close buttons while keeping drag, refresh, 8-direction resize, theme toggle, and 4 layouts (bar, ring, stacked plans, stacked metered), paired with 5 unified Settings tabs (Plans / Metered / Preferences / Agent Monitoring / Agent Hookup).',
       },
       {
         icon: 'chart',
-        title: 'Per-model token stats & Island linkage',
+        title: '3-category per-model token stats',
         description:
-          'Aggregates 7 read-only local log sources (including Hermes state.db and OpenClaw sessions/*.jsonl) plus local proxy metering, breaking down input, cache, output, and reasoning tokens per model with live +Δ linkage.',
+          'Aggregates 7 read-only local log sources (including Hermes state.db and OpenClaw sessions/*.jsonl) plus local proxy metering into Input / Output / Cache read segments (reasoning tokens appear as an inline note under Output; raw ledger fields remain lossless).',
       },
       {
         icon: 'bell',
-        title: 'Agent Island & early alerts',
+        title: 'Dual-platform pills & early alerts',
         description:
-          'Surface 14 built-in Agents and custom-keyword subagent activity in real time, and alert before windows run out; native Windows agent-hook runs in 8.13–8.92 ms (warm 7.41 ms).',
+          'macOS Dynamic Island (native AppKit / PyObjC) and Windows Floating Capsule (always-dark obsidian #14161B) track 14 built-in Agents, subagent trees, and approval prompts in real time with early depletion alerts.',
       },
       {
         icon: 'code',
         title: '4-CLI one-click setup & safe merges',
         description:
-          'Configure Claude Code, Codex CLI, Hermes, and OpenClaw from the Agent 接入 tab after itemized review and timestamped backups, preserving OAuth auth files and supporting rollback.',
+          'Configure Claude Code, Codex CLI, Hermes, and OpenClaw from the Agent Hookup tab after itemized review and timestamped backups, preserving OAuth auth files and supporting rollback.',
       },
     ],
   },
   history: {
-    title: 'See the trend, not just the current number.',
-    description: 'Every successful query contributes to local history. See consumption over time, where resets happen, and which window needs attention.',
+    title: 'Inset Grouped desktop window, clear in both themes.',
+    description: 'Captured directly from main (6c2e6c5), the Windows Main Window Overview (matched 760×620 light & dark shots) showcases the Obsidian Gauge titlebar icon, Inset Grouped Agent Sessions card, and cyan Bot badge; switch to the History tab in-app for 24h–90d trends and reset breaks.',
     points: [
-      '24-hour, 7-day, 30-day, and 90-day views across both plan and metered modes',
-      'Breaks at resets instead of connecting separate quota periods, with threshold line',
-      'Warnings when estimated exhaustion comes before reset; honest copy when samples are thin',
+      'Overview highlights active sessions, subagent trees, approval states, and the Orca Bot badge',
+      'Shared Obsidian Gauge asset unifies titlebar, system tray, and website brand marks',
+      'In-app History tab tracks 24h, 7d, 30d, and 90d curves with clean breaks at quota resets',
     ],
-    imageAlt: 'Usage history window showing sample remaining percentage (剩余%) curves, reset breaks, current remaining KPI, and alert threshold line',
-    caption: 'Offline UI preview with sample values; adapts automatically to light and dark appearance. App UI is Chinese-only.',
+    imageAlt: 'Windows Main Window Overview capture (760×620) showing Obsidian Gauge titlebar icon, Inset Grouped Agent Sessions card, cyan Orca Bot badge, and approval states',
+    caption: 'Offline capture from main (6c2e6c5, sample data, 760×620); adapts automatically to light and dark appearance. App UI is Chinese-only.',
   },
   privacy: {
     title: 'Real data. Kept on your machine.',
@@ -361,7 +376,7 @@ export const en = {
     ],
     honesty: 'History stays on your machine for up to 90 days by default. Every trend and exhaustion time is explicitly an estimate based on local records.',
     caveat:
-      'One exception: monitoring and log scanning are read-only; external writes happen only when you explicitly enable Agent 接入 or Hooks, merging with timestamped backups into ~/.claude/settings.json and ~/.claude.json, ~/.codex/config.toml (default direct-token / bearer mode writes plaintext; optional env_key writes no token; auth.json is never touched), ~/.hermes/config.yaml (patches model.{base_url,api_key/key_env,api_mode} only; never reads or writes .env), ~/.openclaw/ openclaw.json / auth-profiles.json / conditional models.json (never modifies OAuth profiles or unrelated providers; reverse-order atomic rollback), or ~/.gemini/config/hooks.json.',
+      'One exception: monitoring and log scanning are read-only; external writes happen only when you explicitly enable Agent Hookup or Hooks, merging with timestamped backups into ~/.claude/settings.json and ~/.claude.json, ~/.codex/config.toml (default direct-token mode writes plaintext; optional environment-variable mode omits the token; auth.json is never touched), ~/.hermes/config.yaml (patches named providers.tpm-* and model.{provider,default}, strips legacy model connection keys, never reads or writes .env), ~/.openclaw/ openclaw.json / auth-profiles.json / conditional models.json (never modifies OAuth profiles or unrelated providers; reverse-order atomic rollback), or ~/.gemini/config/hooks.json.',
     caveatLink: 'Read the full security notes',
   },
   download: {
@@ -369,12 +384,12 @@ export const en = {
     description: 'Free, MIT licensed, and no registration. Public downloads are available for both macOS and Windows.',
     comingSoonBadge: 'Coming soon',
     verified: 'Release information checked {date}',
-    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust Windows single-file v0.4.0 (5.74 MiB / 6,021,120 B) is on main awaiting release tagging.',
+    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust Windows single-file v0.4.0 (5.84 MiB / 6,125,568 B) is merged and verified on main awaiting the next Release.',
     mac: {
       badge: 'Available',
       title: 'macOS',
       requirements: 'macOS 14+ · Apple Silicon (arm64) · {version}',
-      description: 'Open the DMG and drag TokenPlanMonitor into Applications. No separate Python installation is needed.',
+      description: 'Native AppKit / PyObjC menu bar and notch Dynamic Island app. Open the DMG and drag TokenPlanMonitor into Applications — no separate Python installation needed.',
       cta: 'Download DMG',
       checksum: 'SHA-256 checksum',
       detailsSummary: 'First launch and Gatekeeper',
@@ -384,7 +399,7 @@ export const en = {
       badge: 'Available',
       title: 'Windows',
       requirements: 'Windows 10 / 11 · 64-bit · {version}',
-      description: 'Download and verify the portable ZIP, extract it to a user-writable folder, then run TokenPlanMonitor.exe. No Python installation is needed.',
+      description: 'Published package is the portable ZIP (extract and run TokenPlanMonitor.exe, no Python needed). Native Rust single-file v0.4.0 (5.84 MiB, 0 GPU / VCRUNTIME140 DLL) is verified on main awaiting release tagging.',
       cta: 'Download portable ZIP',
       checksum: 'SHA-256 checksum',
       source: 'Or run from source',
@@ -393,9 +408,39 @@ export const en = {
     },
     uiNote: 'The app interface is currently Chinese-only. The English website and README do not change the in-app language.',
   },
+  faq: {
+    title: 'Frequently asked questions',
+    description: 'Honest notes on signing, privacy boundaries, platform stacks, and safe config merging.',
+    items: [
+      {
+        question: 'Why do macOS or Windows show a security prompt on first launch?',
+        answer: 'This is an independent MIT-licensed utility without commercial code signing or Apple notarization (the macOS DMG uses an ad-hoc signature; the Windows executable is unsigned). Download exclusively from this repository’s GitHub Releases, verify the SHA-256 checksum file, then choose Open Anyway or Run anyway without disabling OS protections.',
+      },
+      {
+        question: 'Does the app upload prompts, API keys, or usage history?',
+        answer: 'No. Zero telemetry, no cloud account. It only contacts official HTTPS endpoints you configure and local 127.0.0.1 / CLI channels. Credentials stay in macOS Keychain or Windows Credential Manager; local log scanners are strictly read-only and never read prompts, system instructions, Google OAuth tokens, or ~/.codex/auth.json.',
+      },
+      {
+        question: 'What stack powers each platform, and when will Windows Rust v0.4.0 ship?',
+        answer: 'macOS is currently a native AppKit / PyObjC menu bar and notch Dynamic Island app (not SwiftUI), published as v0.4.0 DMG. The published Windows release is still the v0.3.0 portable ZIP, while native Rust single-file v0.4.0 (5.84 MiB / 6,125,568 B, PrivWS ~10–14 MiB, GDI 20 / USER 14, 67 ClearType scenes, 184/184 Oracle 0 diff) is merged and verified on main awaiting the next release tag.',
+      },
+      {
+        question: 'Why are Token Stats grouped into 3 categories (Input / Output / Cache read)?',
+        answer: 'To keep cross-provider reporting consistent and scannable, the UI uses strictly 3 segments — Input, Output, and Cache read — with reasoning tokens shown inline under Output and totals conserved. The underlying SQLite ledger keeps raw fields lossless, and AFP/Credits are never converted into fabricated token counts.',
+      },
+      {
+        question: 'Will one-click Agent Hookup overwrite my Hermes or CLI configs? Can I roll back?',
+        answer: 'No blind overwrites. Every write requires itemized confirmation and creates a timestamped backup: Hermes merges named providers.tpm-* entries and model.{provider,default} while stripping legacy model connection keys (never reads or writes .env). Claude Code, Codex CLI, and OpenClaw apply minimal scoped merges with reverse-order atomic rollback without touching OAuth profiles or auth.json.',
+      },
+      {
+        question: 'Is there an English in-app UI, and what license does it use?',
+        answer: 'The in-app interface is currently Chinese-only; the English website and README explain the tool without changing the app language. All source code is free and open source under the MIT License with no account registration required.',
+      },
+    ],
+  },
   closing: {
     title: 'Keep capacity visible. Code with fewer surprises.',
-    description: 'Multi-plan quotas, stacked metered balances, per-model token stats, and Agent activity in one place.',
+    description: 'Multi-plan quotas, stacked metered balances, 3-category token stats, and Dynamic Island status in one place.',
     cta: 'Download',
     secondary: 'Explore the source on GitHub',
   },

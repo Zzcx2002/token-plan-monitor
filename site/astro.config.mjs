@@ -8,4 +8,9 @@ export default defineConfig({
   trailingSlash: 'always',
   build: { format: 'directory' },
   integrations: [sitemap()],
+  vite: {
+    build: {
+      assetsInlineLimit: 0,
+    },
+  },
 });

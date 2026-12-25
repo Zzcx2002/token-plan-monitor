@@ -6,6 +6,7 @@ import { release } from '../data/release';
 import { SITE_ORIGIN, absoluteUrl, links, withBase } from '../data/site';
 import '../styles/tokens.css';
 import '../styles/global.css';
+import '../styles/showcase.css';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
@@ -14,7 +15,7 @@ const canonical = absoluteUrl(isEnglish ? 'en/' : '');
 const chinese = absoluteUrl('');
 const english = absoluteUrl('en/');
 const ogImage = absoluteUrl(`og/og-${isEnglish ? 'en' : 'zh'}.png`);
-const historyShot = await getImage({ src: historyImage, width: 1200, format: 'webp', quality: 88 });
+const historyShot = await getImage({ src: historyImage, width: 760, format: 'webp', quality: 88 });
 const screenshotUrl = new URL(historyShot.src, SITE_ORIGIN).href;
 const mac = release.platforms.macos;
 const win = release.platforms.windows;
@@ -48,8 +49,8 @@ const schema = {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta id="theme-color-light" name="theme-color" media="(prefers-color-scheme: light)" content="#F3F4F6" />
-    <meta id="theme-color-dark" name="theme-color" media="(prefers-color-scheme: dark)" content="#1C1E24" />
+    <meta id="theme-color-light" name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F5" />
+    <meta id="theme-color-dark" name="theme-color" media="(prefers-color-scheme: dark)" content="#1C1C1E" />
     <script is:inline>
       (function () {
         try {

@@ -1,6 +1,7 @@
 ---
 import type { LandingContent } from '../content/types';
 import BrandIcon from './BrandIcon.astro';
+import Icon from './Icon.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
@@ -14,9 +15,13 @@ const wall = content.agentsWall;
     </div>
     <div class="agents-wall-grid" data-agents-wall>
       {wall.items.map((item) => (
-        <article class="agent-badge-card" data-agent-badge>
+        <article class="card-sequoia agent-badge-card" data-agent-badge>
           <div class="agent-badge-head">
-            <span class="agent-badge-icon" aria-hidden="true">
+            <span
+              class="agent-badge-icon"
+              data-brand-backing={item.brand === 'openclaw' ? 'openclaw' : undefined}
+              aria-hidden="true"
+            >
               <BrandIcon name={item.brand} size={20} />
             </span>
             <h3>{item.name}</h3>
@@ -28,6 +33,21 @@ const wall = content.agentsWall;
           </div>
         </article>
       ))}
+    </div>
+    <div class="card-sequoia orca-highlight">
+      <span class="orca-highlight-icon" aria-hidden="true">
+        <BrandIcon name="orca" size={20} />
+      </span>
+      <div class="orca-highlight-copy">
+        <div class="orca-highlight-title">
+          <h3>{wall.orcaHighlight.title}</h3>
+          <span class="bot-badge">
+            <Icon name="bot" size={12} />
+            <span>{wall.orcaHighlight.badge}</span>
+          </span>
+        </div>
+        <p>{wall.orcaHighlight.description}</p>
+      </div>
     </div>
     <p class="pricing-note">{wall.footnote}</p>
   </div>

@@ -8,19 +8,24 @@ import Icon from './Icon.astro';
 interface Props { content: LandingContent }
 const { content } = Astro.props;
 const languageHref = content.locale === 'zh-CN' ? withBase('en/') : withBase();
+const navItems = [
+  { href: '#providers', label: content.nav.providers },
+  { href: '#agents', label: content.nav.agents },
+  { href: '#features', label: content.nav.features },
+  { href: '#history', label: content.nav.history },
+  { href: '#privacy', label: content.nav.privacy },
+  { href: '#download', label: content.nav.download },
+  { href: '#faq', label: content.nav.faq },
+] as const;
 ---
 <header class="site-header">
   <div class="container nav-shell">
     <a class="brand" href={withBase(content.locale === 'en' ? 'en/' : '')} aria-label={content.brandName}>
-      <Image src={appIcon} alt="" width={38} height={38} densities={[1, 2]} format="webp" />
+      <Image src={appIcon} alt="" width={36} height={36} densities={[1, 2]} format="webp" />
       <span>{content.brandName}</span>
     </a>
     <nav class="nav-links" aria-label={content.nav.ariaLabel}>
-      <a href="#providers">{content.nav.providers}</a>
-      <a href="#features">{content.nav.features}</a>
-      <a href="#history">{content.nav.history}</a>
-      <a href="#privacy">{content.nav.privacy}</a>
-      <a href="#download">{content.nav.download}</a>
+      {navItems.map((item) => <a href={item.href}>{item.label}</a>)}
     </nav>
     <div class="nav-actions">
       <button
@@ -34,33 +39,31 @@ const languageHref = content.locale === 'zh-CN' ? withBase('en/') : withBase();
         data-label-dark={content.nav.themeModes.dark}
         aria-label={`${content.nav.themeLabel}: ${content.nav.themeModes.system}`}
       >
-        <span class="theme-icon theme-icon-system"><Icon name="monitor" size={17} /></span>
-        <span class="theme-icon theme-icon-light"><Icon name="sun" size={17} /></span>
-        <span class="theme-icon theme-icon-dark"><Icon name="moon" size={17} /></span>
+        <span class="theme-icon theme-icon-system"><Icon name="monitor" size={16} /></span>
+        <span class="theme-icon theme-icon-light"><Icon name="sun" size={16} /></span>
+        <span class="theme-icon theme-icon-dark"><Icon name="moon" size={16} /></span>
         <span class="theme-text">{content.nav.themeModes.system}</span>
       </button>
       <a class="language-link" href={languageHref} hreflang={content.locale === 'zh-CN' ? 'en' : 'zh-CN'} aria-label={content.nav.languageLabel}>{content.nav.language}</a>
       <a class="github-link" href={links.repository} target="_blank" rel="noreferrer" aria-label={content.nav.github}>
-        <Icon name="github" size={19} /><span>{content.nav.github}</span>
+        <Icon name="github" size={18} /><span>{content.nav.github}</span>
       </a>
       <details class="mobile-nav">
         <summary aria-label={content.nav.mobileToggleLabel}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 7h16M4 12h16M4 17h16" />
-          </svg>
+          <Icon name="menu" size={20} />
         </summary>
         <nav class="mobile-nav-menu" aria-label={content.nav.mobileNavLabel}>
-          <a href="#providers">{content.nav.providers}</a>
-          <a href="#features">{content.nav.features}</a>
-          <a href="#history">{content.nav.history}</a>
-          <a href="#privacy">{content.nav.privacy}</a>
-          <a href="#download">{content.nav.download}</a>
+          {navItems.map((item) => <a href={item.href}>{item.label}</a>)}
         </nav>
       </details>
     </div>
   </div>
 </header>
 <script>
+  import { initTheme } from '../scripts/theme';
+
+  initTheme();
+
   const mobileNav = document.querySelector('details.mobile-nav');
   for (const link of document.querySelectorAll('.mobile-nav-menu a')) {
     link.addEventListener('click', () => {
@@ -82,88 +85,5 @@ const languageHref = content.locale === 'zh-CN' ? withBase('en/') : withBase();
     ) {
       mobileNav.open = false;
     }
-  });
-
-  const themeOrder = ['system', 'light', 'dark'] as const;
-  type ThemeMode = (typeof themeOrder)[number];
-  const themeBtn = document.querySelector('[data-theme-toggle]');
-  const rootEl = document.documentElement;
-
-  function syncHistoryPicture(mode: ThemeMode) {
-    const darkSource = document.getElementById('history-dark-source');
-    if (darkSource instanceof HTMLSourceElement) {
-      if (mode === 'dark') {
-        darkSource.media = 'all';
-      } else if (mode === 'light') {
-        darkSource.media = 'not all';
-      } else {
-        darkSource.media = '(prefers-color-scheme: dark)';
-      }
-    }
-  }
-
-  function syncThemeMeta(mode: ThemeMode) {
-    const lightMeta = document.getElementById('theme-color-light');
-    const darkMeta = document.getElementById('theme-color-dark');
-    if (lightMeta instanceof HTMLMetaElement && darkMeta instanceof HTMLMetaElement) {
-      if (mode === 'light') {
-        lightMeta.media = 'all';
-        darkMeta.media = 'not all';
-      } else if (mode === 'dark') {
-        lightMeta.media = 'not all';
-        darkMeta.media = 'all';
-      } else {
-        lightMeta.media = '(prefers-color-scheme: light)';
-        darkMeta.media = '(prefers-color-scheme: dark)';
-      }
-    }
-  }
-
-  function applyTheme(mode: ThemeMode, suppressTransition: boolean) {
-    if (suppressTransition) {
-      rootEl.setAttribute('data-theme-switching', '');
-    }
-    if (mode === 'light' || mode === 'dark') {
-      rootEl.setAttribute('data-theme', mode);
-      try { localStorage.setItem('tpm-theme', mode); } catch (_) {}
-    } else {
-      rootEl.removeAttribute('data-theme');
-      try { localStorage.removeItem('tpm-theme'); } catch (_) {}
-    }
-    syncHistoryPicture(mode);
-    syncThemeMeta(mode);
-    if (themeBtn instanceof HTMLButtonElement) {
-      themeBtn.dataset.mode = mode;
-      const base = themeBtn.dataset.labelBase || 'Theme';
-      const labelMap: Record<ThemeMode, string> = {
-        system: themeBtn.dataset.labelSystem || 'System',
-        light: themeBtn.dataset.labelLight || 'Light',
-        dark: themeBtn.dataset.labelDark || 'Dark',
-      };
-      const textEl = themeBtn.querySelector('.theme-text');
-      if (textEl) textEl.textContent = labelMap[mode];
-      themeBtn.setAttribute('aria-label', `${base}: ${labelMap[mode]}`);
-    }
-    if (suppressTransition) {
-      void document.body.offsetHeight;
-      requestAnimationFrame(() => rootEl.removeAttribute('data-theme-switching'));
-    }
-  }
-
-  const savedTheme = (() => {
-    try {
-      const value = localStorage.getItem('tpm-theme');
-      return value === 'light' || value === 'dark' ? value : 'system';
-    } catch (_) {
-      return 'system';
-    }
-  })();
-  applyTheme(savedTheme, false);
-
-  themeBtn?.addEventListener('click', () => {
-    const current = (themeBtn instanceof HTMLButtonElement && themeBtn.dataset.mode) || 'system';
-    const idx = themeOrder.indexOf(current as ThemeMode);
-    const next = themeOrder[(idx + 1) % themeOrder.length];
-    applyTheme(next, true);
   });
 </script>

@@ -57,8 +57,17 @@ export interface HeroShowcase {
     title: string;
     status: string;
     updated: string;
+    modeGroupLabel: string;
+    expandedLabel: string;
+    idleLabel: string;
+    idleCapsuleText: string;
+    idleHint: string;
+    expandedHeader: string;
     pillHeadline: string;
     pillMeta: string;
+    troughTotal: string;
+    troughCacheHit: string;
+    troughTopModels: string;
     sessions: Array<{
       brand?: BrandIconName;
       agent: string;
@@ -67,6 +76,9 @@ export interface HeroShowcase {
       elapsed: string;
       tone: SemanticTone;
       subagents?: string;
+      isBot?: boolean;
+      botLabel?: string;
+      pendingApproval?: boolean;
     }>;
   };
   tokens: {
@@ -78,7 +90,11 @@ export interface HeroShowcase {
     totalValue: string;
     cacheLabel: string;
     cacheRate: number;
-    dimensions: Array<{ label: string; share: number; tone: SemanticTone }>;
+    dimensions: [
+      { label: string; share: number; tone: SemanticTone; subNote?: string },
+      { label: string; share: number; tone: SemanticTone; subNote?: string },
+      { label: string; share: number; tone: SemanticTone; subNote?: string },
+    ];
     models: Array<{ brand?: BrandIconName; name: string; tokens: string; cache: string }>;
   };
 }
@@ -96,10 +112,12 @@ export interface LandingContent {
   nav: {
     ariaLabel: string;
     providers: string;
+    agents: string;
     features: string;
     history: string;
     privacy: string;
     download: string;
+    faq: string;
     github: string;
     language: string;
     languageLabel: string;
@@ -152,6 +170,11 @@ export interface LandingContent {
     tokenStatsLabel: string;
     subagentsLabel: string;
     footnote: string;
+    orcaHighlight: {
+      title: string;
+      badge: string;
+      description: string;
+    };
     items: AgentsWallItem[];
   };
   features: {
@@ -202,6 +225,11 @@ export interface LandingContent {
       details: string;
     };
     uiNote: string;
+  };
+  faq: {
+    title: string;
+    description: string;
+    items: Array<{ question: string; answer: string }>;
   };
   closing: {
     title: string;
