@@ -571,16 +571,16 @@ fn draw_bar_card_body(
         if !rmeta.is_empty() {
             if sw < 156.0 {
                 if show_rst {
-                    pt(
-                        fit_dp(&rmeta, iw, mdp),
-                        [sx + 10.0, py + HERO_BAR_KPI_H_DP, iw],
-                        TextRole::Body,
-                        mdp,
-                        mut_c,
-                    );
+                    let row = [sx + 10.0, py + HERO_BAR_KPI_H_DP, iw];
+                    pt(fit_dp(&rmeta, iw, mdp), row, TextRole::Body, mdp, mut_c);
                 }
             } else {
-                let mrw = (sw - 26.0 - pw).max(36.0);
+                let raw_mrw = (sw - 26.0 - pw).max(36.0);
+                let mrw = if raw_mrw >= 48.0 {
+                    (raw_mrw / 16.0).floor() * 16.0
+                } else {
+                    36.0
+                };
                 let fr = fit_dp(&rmeta, mrw, mdp);
                 let (rx, rmw) = trailing_text_x(
                     ren.dwrite.as_ref(),

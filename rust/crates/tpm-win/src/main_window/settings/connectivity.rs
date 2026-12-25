@@ -5,7 +5,7 @@
 //! Security invariants:
 //! - Rejects non-HTTPS, userinfo, loopback/private/link-local/metadata IPs, and disallowed hosts.
 //! - Redacts all credential material from `Debug`, `Ok`, and `Err` messages.
-//! - Relies on bounded HTTP timeouts (`WinHttpTransport` `5s`/`10s`; custom MiMo `4s`/`6s`) and monotonic generation checks.
+//! - Relies on bounded HTTP timeouts (`WinHttpTransport` `5s`/`10s`) and monotonic generation checks.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use std::thread;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tpm_core::http::{HttpRequest, HttpTransport};
+use tpm_core::http::HttpTransport;
 use tpm_core::providers::antigravity::AntigravityClient;
 use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
@@ -291,21 +291,15 @@ fn probe_plan_connectivity_dyn(
             let creds = resolve_creds_for_probe(req, load_vault)?;
             loaded_ak = creds.access_key_id.clone();
             loaded_sk = creds.secret_access_key.clone();
-            if let Some(ref url) = validated_url {
-                if let Some(region) = mimo_region_from_url(url) {
-                    XiaomiMiMoClient::new(region, Some(creds), transport)
-                        .query_all(scope, now)
-                        .map(|snaps| probe_ok_msg("连通性正常：小米 MiMo（已获取 ", &snaps))
-                        .map_err(probe_err_msg)
-                } else {
-                    probe_custom_mimo_https(url, &creds.secret_access_key, transport.inner)
-                }
-            } else {
-                XiaomiMiMoClient::new(&req.region, Some(creds), transport)
-                    .query_all(scope, now)
-                    .map(|snaps| probe_ok_msg("连通性正常：小米 MiMo（已获取 ", &snaps))
-                    .map_err(probe_err_msg)
-            }
+            let region = match validated_url.as_deref() {
+                Some(url) => mimo_region_from_url(url)
+                    .ok_or_else(|| "自定义接口地址主机不在官方白名单内".to_string())?,
+                None => req.region.as_str(),
+            };
+            XiaomiMiMoClient::new(region, Some(creds), transport)
+                .query_all(scope, now)
+                .map(|snaps| probe_ok_msg("连通性正常：小米 MiMo（已获取 ", &snaps))
+                .map_err(probe_err_msg)
         }
         _ => Err("暂不支持测试该服务商连通性".to_string()),
     };
@@ -318,30 +312,6 @@ fn probe_plan_connectivity_dyn(
     match result {
         Ok(msg) => Ok(sanitize_connectivity_feedback(&msg, &secrets)),
         Err(msg) => Err(sanitize_connectivity_feedback(&msg, &secrets)),
-    }
-}
-
-#[inline(never)]
-fn probe_custom_mimo_https(
-    url: &str,
-    api_key: &str,
-    transport: &dyn HttpTransport,
-) -> Result<String, String> {
-    let req = HttpRequest::get(url)
-        .with_header("Accept", "application/json")
-        .with_header(
-            "Authorization",
-            crate::render::layout_kit::concat2("Bearer ", api_key.trim()),
-        )
-        .with_timeouts(4_000, 6_000)
-        .with_max_response_bytes(64 * 1024);
-    let resp = transport.send(&req).map_err(probe_err_msg)?;
-    if (200..300).contains(&resp.status) {
-        Ok("连通性正常：自定义端点响应成功".to_string())
-    } else {
-        let mut msg = String::from("连通性测试失败：接口返回 HTTP ");
-        crate::render::layout_kit::push_u64_dec(&mut msg, u64::from(resp.status));
-        Err(msg)
     }
 }
 

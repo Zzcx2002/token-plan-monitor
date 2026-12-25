@@ -218,6 +218,9 @@ mod tests {
 
     #[test]
     fn resize_reuses_bucketed_backing_dib() -> Result<(), String> {
+        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut dib = DibSurface::new(380, 520)?;
         let cap0 = dib.capacity();
         assert_eq!(cap0, (384, 576));

@@ -5,70 +5,39 @@
 
 use std::f32::consts::PI;
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, PathBuilder, PixmapMut, Point,
-    Shader, SpreadMode, Stroke, Transform,
+    Color, GradientStop, LineCap, LinearGradient, Paint, PixmapMut, Point, Shader, SpreadMode,
+    Stroke, Transform,
 };
 use tpm_core::presentation::mix_rgb;
 
-use super::canvas::{arc_path, fill_circle, fill_rounded_rect, rgb_color, rounded_rect_path};
+use super::canvas::{arc_path, fill_circle, fill_rounded_rect, rgb_color};
+
+#[path = "gradients_fast.rs"]
+mod fast;
 
 fn grad(p0: Point, p1: Point, c0: Color, c1: Color) -> Option<Shader<'static>> {
     let stops = vec![GradientStop::new(0.0, c0), GradientStop::new(1.0, c1)];
     LinearGradient::new(p0, p1, stops, SpreadMode::Pad, Transform::identity())
 }
 
-fn grad_paint(p0: Point, p1: Point, c0: Color, c1: Color) -> Paint<'static> {
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
-    match grad(p0, p1, c0, c1) {
-        Some(shader) => paint.shader = shader,
-        None => paint.set_color(c0),
-    }
-    paint
-}
-
-fn fill_g(pm: &mut PixmapMut<'_>, r: [f32; 5], p1: Point, c: [Color; 2]) {
-    if r[2] <= 0.0 || r[3] <= 0.0 {
-        return;
-    }
-    let Some(path) = rounded_rect_path(r[0], r[1], r[2], r[3], r[4]) else {
-        return;
-    };
-    let p = grad_paint(Point::from_xy(r[0], r[1]), p1, c[0], c[1]);
-    pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
-}
-
 #[inline(never)]
 pub fn fill_v_grad_rrect(pm: &mut PixmapMut<'_>, r: [f32; 5], top: Color, bot: Color) {
-    fill_g(pm, r, Point::from_xy(r[0], r[1] + r[3]), [top, bot]);
+    fast::fill_v_grad_rrect_fast(pm, r, top, bot);
 }
 
 #[inline(never)]
 pub fn fill_h_grad_rrect(pm: &mut PixmapMut<'_>, r: [f32; 5], left: Color, right: Color) {
-    fill_g(pm, r, Point::from_xy(r[0] + r[2], r[1]), [left, right]);
+    fast::fill_h_grad_rrect_fast(pm, r, left, right);
 }
 
 #[inline(never)]
 pub fn fill_diag_grad_rrect(pm: &mut PixmapMut<'_>, r: [f32; 5], start: Color, end: Color) {
-    let p1 = Point::from_xy(r[0] + r[2], r[1] + r[3]);
-    fill_g(pm, r, p1, [start, end]);
+    fast::fill_diag_grad_rrect_fast(pm, r, start, end);
 }
 
 #[inline(never)]
 pub fn stroke_top_rim(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, r: f32, color: Color) {
-    if w <= r * 2.0 {
-        return;
-    }
-    let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y + 0.5);
-    pb.line_to(x + w - r, y + 0.5);
-    if let Some(path) = pb.finish() {
-        let (mut p, s) = (Paint::default(), Stroke::default());
-        p.set_color(color);
-        pm.stroke_path(&path, &p, &s, Transform::identity(), None);
-    }
+    fast::stroke_top_rim_fast(pm, x, y, w, r, color);
 }
 
 #[inline(never)]
@@ -80,22 +49,23 @@ pub fn draw_soft_card(
     is_dark: bool,
 ) {
     let [x, y, w, h, rad] = r;
-    if w <= 1.0 || h <= 1.0 {
+    if !(x.is_finite()
+        && y.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && rad.is_finite()
+        && w > 1.0
+        && h > 1.0)
+    {
         return;
     }
-    let inner_r = (rad - 0.5).max(0.0);
-    let Some(path) = rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, inner_r) else {
-        return;
-    };
     if !is_dark {
         let shadow = Color::from_rgba8(20, 23, 31, 11);
         fill_rounded_rect(pm, x, y + 1.0, w, h, rad, shadow);
     }
-    let (p0, p1) = (Point::from_xy(x, y), Point::from_xy(x, y + h));
-    let fp = grad_paint(p0, p1, fill[0], fill[1]);
-    pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
-    let bp = grad_paint(p0, p1, border[0], border[1]);
-    pm.stroke_path(&path, &bp, &Stroke::default(), Transform::identity(), None);
+    let inner = [x + 0.5, y + 0.5, w - 1.0, h - 1.0, (rad - 0.5).max(0.0)];
+    fast::fill_v_grad_rrect_fast(pm, inner, fill[0], fill[1]);
+    fast::stroke_v_grad_rrect_fast(pm, inner, border[0], border[1]);
 }
 
 fn stroke_arc(pm: &mut PixmapMut<'_>, arc: [f32; 6], c: [Color; 2], cap: LineCap) {

@@ -60,11 +60,18 @@ impl FluentMenuSurface {
     pub(super) fn present_fade_frame(&self) {
         let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
         let alpha = (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8;
-        let _ = self.backing.present_layered(
+        if let Err(err) = self.backing.present_layered(
             &self.win,
             window_pos_from_content(self.current_shift_pos(), pad),
             alpha,
-        );
+        ) {
+            crate::logging::log_warn_rate_limited(
+                "fluent_menu",
+                "present_fade_err",
+                std::time::Duration::from_secs(30),
+                &err,
+            );
+        }
     }
 
     /// Zero-redraw `ULW` open fade step (`110ms`, `4dp` shift, `< 0.5ms/frame`).

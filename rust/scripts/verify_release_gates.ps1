@@ -125,7 +125,9 @@ if (-not $Dumpbin) {
         "^msvcp.*\.dll$",
         "^shcore\.dll$",
         "^comdlg32\.dll$",
-        "^(libssl|libcrypto|ssleay|libeay|aws-lc|libgcc|libstdc\+\+|libwinpthread).*\.dll$"
+        "^(libssl|libcrypto|ssleay|libeay|aws-lc|libgcc|libstdc\+\+|libwinpthread).*\.dll$",
+        "^wtsapi32\.dll$",
+        "^uxtheme\.dll$"
     )
     $BadHits = @()
     foreach ($Dll in $Deps) {

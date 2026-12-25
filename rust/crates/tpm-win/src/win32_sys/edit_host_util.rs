@@ -1,17 +1,20 @@
 //! Helper utilities extracted from `edit_host.rs` to keep it under 600 LOC.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
 use super::dynload::{
     gdi32, load_lib, load_sym, user32, Bool, GetModuleHandleW, Hdc, Hfont, Hwnd, Lparam, Lresult,
-    Wparam,
+    Rect, Wparam,
 };
 use super::dynload_ui::user32_ui;
 use super::to_wide_nul;
+
+#[path = "edit_host_cue.rs"]
+pub(super) mod edit_host_cue;
 
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
@@ -19,7 +22,6 @@ const WS_TABSTOP: u32 = 0x0001_0000;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_PASSWORD: u32 = 0x0020;
 const WM_SETFONT: u32 = 0x0030;
-const EM_SETCUEBANNER: u32 = 0x1501;
 
 pub(super) struct EditUser32 {
     pub(super) begin_defer_window_pos: unsafe extern "system" fn(i32) -> *mut c_void,
@@ -35,6 +37,9 @@ pub(super) struct EditUser32 {
     pub(super) get_window_thread_pid: unsafe extern "system" fn(Hwnd, *mut u32) -> u32,
     pub(super) send_message_w: unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult,
     pub(super) invalidate_rect: unsafe extern "system" fn(Hwnd, *const c_void, Bool) -> Bool,
+    pub(super) call_window_proc_w:
+        unsafe extern "system" fn(isize, Hwnd, u32, Wparam, Lparam) -> Lresult,
+    pub(super) draw_text_w: unsafe extern "system" fn(Hdc, *const u16, i32, *mut Rect, u32) -> i32,
 }
 
 /// Decide whether `SetFocus(target)` is permitted under `no_activate_test_mode`.
@@ -178,6 +183,8 @@ pub(super) fn edit_user32() -> Option<&'static EditUser32> {
                     get_window_thread_pid: load_sym(m, b"GetWindowThreadProcessId\0")?,
                     send_message_w: load_sym(m, b"SendMessageW\0")?,
                     invalidate_rect: load_sym(m, b"InvalidateRect\0")?,
+                    call_window_proc_w: load_sym(m, b"CallWindowProcW\0")?,
+                    draw_text_w: load_sym(m, b"DrawTextW\0")?,
                 })
             }
         })
@@ -188,6 +195,7 @@ pub(super) fn create_edit_child_hwnd(
     parent: Hwnd,
     spec: &EditFieldSpec,
     font: Hfont,
+    is_dark: bool,
 ) -> Option<Hwnd> {
     let (u, eu) = (user32()?, edit_user32()?);
     let class_w = to_wide_nul("EDIT");
@@ -224,13 +232,7 @@ pub(super) fn create_edit_child_hwnd(
             let _ = (eu.send_message_w)(hwnd, WM_SETFONT, font as usize, 1);
         }
     }
-    if !spec.placeholder.is_empty() {
-        let ph_w = to_wide_nul(&spec.placeholder);
-        // SAFETY: `ph_w` stays alive across synchronous `EM_SETCUEBANNER`.
-        unsafe {
-            let _ = (eu.send_message_w)(hwnd, EM_SETCUEBANNER, 1, ph_w.as_ptr() as isize);
-        }
-    }
+    edit_host_cue::install_edit_cue_subclass(hwnd, is_dark, &spec.placeholder);
     Some(hwnd)
 }
 
@@ -334,21 +336,25 @@ pub struct EditHostStats {
 }
 
 thread_local! {
-    static EDIT_HOST_HWNDS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    static EDIT_HOST_HWNDS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn register_edit_hwnd(hwnd_key: usize) {
     if hwnd_key != 0 {
         EDIT_HOST_HWNDS.with(|s| {
-            s.borrow_mut().insert(hwnd_key);
+            let mut v = s.borrow_mut();
+            if !v.contains(&hwnd_key) {
+                v.push(hwnd_key);
+            }
         });
     }
 }
 
 pub(super) fn unregister_edit_hwnd(hwnd_key: usize) {
     if hwnd_key != 0 {
+        edit_host_cue::remove_edit_cue_subclass(hwnd_key as Hwnd);
         EDIT_HOST_HWNDS.with(|s| {
-            s.borrow_mut().remove(&hwnd_key);
+            s.borrow_mut().retain(|&x| x != hwnd_key);
         });
     }
 }

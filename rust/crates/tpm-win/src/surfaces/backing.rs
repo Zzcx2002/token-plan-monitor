@@ -169,8 +169,16 @@ impl SurfaceBacking {
                 if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
                     slot.set(PaintBacking::default());
                 }
-                let gw = w.max(cur_w).saturating_add(127) & !127;
-                let gh = h.max(cur_h).saturating_add(127) & !127;
+                let gw = if w > cur_w {
+                    w.max(cur_w.saturating_add(192)).saturating_add(127) & !127
+                } else {
+                    cur_w
+                };
+                let gh = if h > cur_h {
+                    h.max(cur_h.saturating_add(192)).saturating_add(127) & !127
+                } else {
+                    cur_h
+                };
                 dib.resize(gw, gh)?;
                 if gw > pm.width() || gh > pm.height() {
                     *pm = Pixmap::new(gw.max(pm.width()), gh.max(pm.height()))

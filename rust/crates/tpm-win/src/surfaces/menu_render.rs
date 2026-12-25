@@ -50,7 +50,6 @@ fn draw_toggle_switch(
     cy: f32,
     s: f32,
     on: bool,
-    is_dark: bool,
     pal: &SemanticPalette,
 ) {
     let tw = 26.0 * s;
@@ -58,7 +57,7 @@ fn draw_toggle_switch(
     let x = rx - tw;
     let y = cy - th * 0.5;
     let track = hex_rgba(if on { pal.accent } else { pal.seg_track }, 255);
-    let outline = (!on && !is_dark).then(|| hex_rgba(pal.field_outline, 255));
+    let outline = (!on).then(|| hex_rgba(pal.field_outline, 255));
     crate::render::layout_kit::draw_switch_pill(
         view,
         x,
@@ -415,7 +414,6 @@ pub(super) fn render_menu_frame_opacity(
                                 iy,
                                 s,
                                 *on,
-                                is_dark,
                                 pal,
                             );
                         }
@@ -547,4 +545,39 @@ pub(super) fn menu_hit_test_row(items: &[MenuEntry], scale: f64, y_px: i32) -> O
         cy += h;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiny_skia::Pixmap;
+    use tpm_core::presentation::DARK_PALETTE;
+
+    #[test]
+    fn dark_off_toggle_switch_paints_field_outline() {
+        let outline_rgb = hex_rgb(DARK_PALETTE.field_outline);
+        let has_outline_px = |pm: &Pixmap| {
+            pm.pixels()
+                .iter()
+                .any(|p| p.alpha() == 255 && (p.red(), p.green(), p.blue()) == outline_rgb)
+        };
+        let Some(mut pm_off) = Pixmap::new(40, 24) else {
+            panic!("Pixmap::new failed");
+        };
+        // `cy = 12.5` aligns the 1px track stroke center onto pixel center `y = 6.5`.
+        draw_toggle_switch(&mut pm_off.as_mut(), 34.0, 12.5, 1.0, false, &DARK_PALETTE);
+        assert!(
+            has_outline_px(&pm_off),
+            "dark OFF switch must paint field_outline"
+        );
+
+        let Some(mut pm_on) = Pixmap::new(40, 24) else {
+            panic!("Pixmap::new failed");
+        };
+        draw_toggle_switch(&mut pm_on.as_mut(), 34.0, 12.5, 1.0, true, &DARK_PALETTE);
+        assert!(
+            !has_outline_px(&pm_on),
+            "dark ON switch must not paint field_outline"
+        );
+    }
 }

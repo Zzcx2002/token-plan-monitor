@@ -76,6 +76,7 @@ fn host_matches_domain(host: &str, domain: &str) -> bool {
 }
 
 /// Reject loopback, RFC1918/ULA/link-local/metadata hosts, IP literals, and numeric/hex IPv4 forms.
+#[cfg(test)]
 pub fn is_forbidden_ssrf_host(host: &str) -> bool {
     let h = host
         .trim()
@@ -104,59 +105,14 @@ pub fn is_forbidden_ssrf_host(host: &str) -> bool {
             || last_label.starts_with("0X"))
 }
 
-/// Strictly verify `host` belongs to an official domain allowed for cloud plan `provider`.
-pub fn is_allowed_plan_host(provider: &str, host: &str) -> bool {
-    match provider {
-        "volcengine" => {
-            host_matches_domain(host, "volces.com")
-                || host_matches_domain(host, "volcengineapi.com")
-        }
-        "bailian" => {
-            host_matches_domain(host, "aliyuncs.com")
-                || host_matches_domain(host, "qianwenaiapi.com")
-        }
-        "xiaomi_mimo" => host_matches_domain(host, "xiaomimimo.com"),
-        _ => false,
-    }
-}
-
 /// Validate an optional custom Base URL for a cloud plan account (`B-07`).
+/// Delegates to `collector_live::validate_plan_base_url` as the single source of truth.
 pub fn validate_plan_base_url(provider: &str, raw: &str) -> Result<Option<String>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
-    if matches!(provider, "antigravity" | "codex") {
-        return Err("本机监控源不支持自定义远程 Base URL".to_string());
-    }
-    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F)
-        || trimmed.contains('?')
-        || trimmed.contains('#')
-        || trimmed.contains('\\')
-    {
-        return Err("Base URL 不能包含空格、查询参数、锚点或反斜杠".to_string());
-    }
-    let parsed = tpm_core::hookup::url_util::split_url(trimmed)
-        .map_err(|_| "Base URL 格式或端口无效".to_string())?;
-    if parsed.has_userinfo {
-        return Err("Base URL 不能包含用户名或密码".to_string());
-    }
-    if parsed.scheme != "https" {
-        return Err("Base URL 必须使用 https 协议".to_string());
-    }
-    let host = parsed
-        .hostname
-        .as_deref()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if is_forbidden_ssrf_host(&host) {
-        return Err("Base URL 拒绝回环、私网、链路本地或元数据地址".to_string());
-    }
-    if !is_allowed_plan_host(provider, &host) {
-        return Err("Base URL 主机不在该服务商允许的官方域名范围内".to_string());
-    }
-    Ok(Some(trimmed.trim_end_matches('/').to_string()))
+    crate::collector_live::validate_plan_base_url(provider, trimmed).map(|v| Some(v.origin))
 }
 
 /// Normalize and validate `plan_scope` against `tpm_core::schema::config::is_valid_plan_scope`.

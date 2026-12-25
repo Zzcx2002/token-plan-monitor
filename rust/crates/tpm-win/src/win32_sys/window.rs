@@ -59,7 +59,10 @@ pub(crate) fn no_activate_test_mode() -> bool {
                 || std::env::args().skip(1).any(|a| {
                     let s = a.as_str();
                     #[cfg(feature = "bench-harness")]
-                    if matches!(s, "--m2-telemetry" | "--scroll-bench" | "--render-bench") {
+                    if matches!(
+                        s,
+                        "--m2-telemetry" | "--m3-telemetry" | "--scroll-bench" | "--render-bench"
+                    ) {
                         return true;
                     }
                     #[cfg(feature = "ui-snapshot")]

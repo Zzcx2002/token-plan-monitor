@@ -441,10 +441,23 @@ fn render_island_frame(
 }
 
 fn clear_active_rect(pm: &mut Pixmap, active_w: u32, active_h: u32, color: Color) {
+    let rgba = color.to_color_u8();
+    if rgba.alpha() == 0 {
+        crate::surfaces::clear_active_rect(pm, active_w, active_h);
+        return;
+    }
+    if rgba.alpha() == 255 {
+        crate::surfaces::fill_active_rect(
+            pm,
+            active_w,
+            active_h,
+            (rgba.red(), rgba.green(), rgba.blue()),
+        );
+        return;
+    }
     let stride = pm.width() as usize * 4;
     let w_bytes = (active_w.min(pm.width()) as usize) * 4;
     let h = active_h.min(pm.height()) as usize;
-    let rgba = color.to_color_u8();
     let px_bytes = [rgba.red(), rgba.green(), rgba.blue(), rgba.alpha()];
     let data = pm.data_mut();
     for row in 0..h {

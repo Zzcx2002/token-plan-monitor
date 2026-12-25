@@ -247,8 +247,8 @@ impl DWriteEngine {
         if _max_x <= _min_x || max_y <= min_y {
             return Ok(());
         }
-        // Batch tall windows into 64px horizontal bands with tight X bounds so `bitmap_rt` stays L2-resident.
-        const BAND_H: i32 = 64;
+        // Batch tall windows into 128px horizontal bands to halve GDI BitBlt round-trips.
+        const BAND_H: i32 = 128;
         let mut band_y = min_y;
         while band_y < max_y {
             let cur_h = (max_y - band_y).min(BAND_H);

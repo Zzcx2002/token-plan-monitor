@@ -69,7 +69,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
     match msg {
         WM_MOUSEACTIVATE
             if super::window::no_activate_test_mode()
-                || (!state_ptr.is_null() && unsafe { (*state_ptr).no_activate }) =>
+                || (!state_ptr.is_null()
+                    // SAFETY: `state_ptr` is verified non-null and owned by `Win32Window` until cleared before `DestroyWindow`.
+                    && unsafe { (*state_ptr).no_activate }) =>
         {
             return MA_NOACTIVATE;
         }

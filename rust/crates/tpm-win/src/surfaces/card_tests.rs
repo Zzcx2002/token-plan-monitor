@@ -252,6 +252,9 @@ fn card_l0_gradient_gate7_top_lock_and_bottom_stops_light_and_dark() -> Result<(
 
 #[test]
 fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mk = |tone: &str, risk: &str| WindowQuotaView {
         label: "5h".to_string(),
         used_percent: 30.0,

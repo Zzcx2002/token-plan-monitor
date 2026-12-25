@@ -411,6 +411,9 @@ fn d36_three_category_token_strip_has_zero_cache_write_and_bounded_rows() {
 
 #[test]
 fn m4_expanded_14_row_orca_bot_token_delta_preserves_all_centered_bits() {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     use crate::state_m3::{MeteredModelRowView, TokenDims};
     use crate::surfaces::island_render_expanded::render_island_expanded;
     use crate::surfaces::SharedRenderer;

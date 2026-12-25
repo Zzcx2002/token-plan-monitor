@@ -16,11 +16,11 @@ pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_CTLCOLOREDIT: u32 = 0x0133;
 pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
 pub const EN_CHANGE: u16 = 0x0300;
-pub const EM_SETCUEBANNER: u32 = 0x1501;
 pub const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 
 use super::edit_host_util::{
-    apply_edit_dark_theme, consume_programmatic_echo, create_edit_child_hwnd, edit_user32,
+    apply_edit_dark_theme, consume_programmatic_echo, create_edit_child_hwnd, edit_host_cue,
+    edit_user32,
 };
 pub use super::edit_host_util::{EditFieldSpec, EditHostStats};
 
@@ -30,6 +30,8 @@ const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_HIDEWINDOW: u32 = 0x0080;
 
 pub(crate) use super::edit_host_util::edit_gdi32_set_bk_color;
+#[cfg(test)]
+pub(crate) use super::edit_host_util::edit_host_cue::test_capture_print_window;
 #[cfg(test)]
 pub(crate) use super::edit_host_util::MockFocusGuard;
 
@@ -114,6 +116,7 @@ impl EditHost {
         if theme_changed {
             for ctrl in self.controls.values() {
                 apply_edit_dark_theme(ctrl.hwnd, is_dark);
+                edit_host_cue::sync_edit_cue(ctrl.hwnd, is_dark, &ctrl.last_placeholder);
                 // SAFETY: Valid owned child `EDIT` HWND requiring repaint after theme switch.
                 unsafe {
                     let _ = (eu.invalidate_rect)(ctrl.hwnd, ptr::null(), 1);
@@ -134,7 +137,7 @@ impl EditHost {
                 if !spec.visible {
                     continue;
                 }
-                if let Some(hwnd) = self.create_edit_child(parent, spec) {
+                if let Some(hwnd) = self.create_edit_child(parent, spec, is_dark) {
                     apply_edit_dark_theme(hwnd, is_dark);
                     self.stats.created_total += 1;
                     super::edit_host_util::register_edit_hwnd(hwnd as usize);
@@ -180,18 +183,7 @@ impl EditHost {
                     ctrl.last_value = spec.value.clone();
                 }
                 if ctrl.last_placeholder != spec.placeholder {
-                    self.wide_buf.clear();
-                    self.wide_buf.extend(spec.placeholder.encode_utf16());
-                    self.wide_buf.push(0);
-                    // SAFETY: `self.wide_buf` stays alive across synchronous `EM_SETCUEBANNER`.
-                    unsafe {
-                        let _ = (eu.send_message_w)(
-                            ctrl.hwnd,
-                            EM_SETCUEBANNER,
-                            1,
-                            self.wide_buf.as_ptr() as isize,
-                        );
-                    }
+                    edit_host_cue::sync_edit_cue(ctrl.hwnd, is_dark, &spec.placeholder);
                     ctrl.last_placeholder = spec.placeholder.clone();
                 }
             }
@@ -352,6 +344,12 @@ impl EditHost {
                 String::new()
             }
         };
+        if self.last_dark == Some(true) {
+            // SAFETY: Repaints Dark custom placeholder after text clears on `EN_CHANGE`.
+            unsafe {
+                let _ = (eu.invalidate_rect)(ctrl.hwnd, ptr::null(), 0);
+            }
+        }
         if consume_programmatic_echo(&mut ctrl.pending_sync_echoes, &s) {
             return None;
         }
@@ -430,8 +428,8 @@ impl EditHost {
         self.release_font();
     }
 
-    fn create_edit_child(&self, parent: Hwnd, spec: &EditFieldSpec) -> Option<Hwnd> {
-        create_edit_child_hwnd(parent, spec, self.font)
+    fn create_edit_child(&self, parent: Hwnd, spec: &EditFieldSpec, is_dark: bool) -> Option<Hwnd> {
+        create_edit_child_hwnd(parent, spec, self.font, is_dark)
     }
 
     fn ensure_font(&mut self, px: i32) {

@@ -4,10 +4,9 @@
 
 use std::f32::consts::PI;
 
-use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, Path, PathBuilder, PixmapMut,
-    Point, SpreadMode, Stroke, Transform,
-};
+use tiny_skia::{Color, FillRule, LineCap, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
+#[cfg(feature = "bench-harness")]
+use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
 use tpm_core::presentation::{
     chrome_button_size, headroom_palette, headroom_threshold_color, mix_rgb, parse_hex_rgb,
     HeadroomLevel, SemanticPalette,
@@ -372,33 +371,12 @@ pub fn draw_progress_bar(
         let (start_hex, end_hex) = headroom_palette(palette, level);
         let start_rgb = parse_hex_rgb(start_hex).unwrap_or((0, 122, 255));
         let end_rgb = parse_hex_rgb(end_hex).unwrap_or((64, 156, 255));
-        if let Some(path) = rounded_rect_path(x, y, fw, h, radius) {
-            let mut paint = Paint {
-                anti_alias: true,
-                ..Paint::default()
-            };
-            if let Some(grad) = LinearGradient::new(
-                Point::from_xy(x, y),
-                Point::from_xy(x + fw, y),
-                vec![
-                    GradientStop::new(0.0, rgb_color(start_rgb, 255)),
-                    GradientStop::new(1.0, rgb_color(end_rgb, 255)),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                paint.shader = grad;
-            } else {
-                paint.set_color(rgb_color(end_rgb, 255));
-            }
-            pixmap.fill_path(
-                &path,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
+        super::gradients::fill_h_grad_rrect(
+            pixmap,
+            [x, y, fw, h, radius.min(fw * 0.5)],
+            rgb_color(start_rgb, 255),
+            rgb_color(end_rgb, 255),
+        );
         // Bright 2px end cap.
         let cap_rgb = mix_rgb(end_rgb, (255, 255, 255), 0.68);
         fill_circle(
