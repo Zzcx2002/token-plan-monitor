@@ -133,10 +133,14 @@ pub(super) fn draw_cache_hit_ring(
     }
     let sweep = (pct.clamp(0.0, 100.0) * 3.598) as f32;
     if sweep > 1.0 {
-        if let Some(fg) = arc_path(cx, cy, r, -90.0, sweep) {
-            paint.set_color(hex_color(palette.metered_cache, 255));
-            pm.stroke_path(&fg, &paint, &stroke, tiny_skia::Transform::identity(), None);
-        }
+        let fg_rgb =
+            tpm_core::presentation::parse_hex_rgb(palette.metered_cache).unwrap_or((34, 197, 94));
+        let end_rgb = tpm_core::presentation::mix_rgb(fg_rgb, (255, 255, 255), 0.25);
+        crate::render::gradients::draw_chord_ring_grad(
+            pm,
+            [cx, cy, r, -90.0, sweep, stroke_w],
+            [fg_rgb, end_rgb],
+        );
     }
 }
 
@@ -183,30 +187,18 @@ pub(super) fn render_token_model_card(
     palette: &SemanticPalette,
 ) -> f32 {
     use crate::main_window::controls::{
-        draw_card_well, fit_dp, format_tokens_compact, HitAction, HitRegion,
+        draw_card_well, draw_inset_group_card, draw_inset_group_card_accent, fit_dp,
+        format_tokens_compact, HitAction, HitRegion,
     };
-    use crate::render::canvas::draw_card;
     use crate::render::icons::stroke_line;
     use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 
     let card_h = 92.0_f32;
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        card_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(
-            if focused {
-                palette.accent
-            } else {
-                palette.border
-            },
-            255,
-        ),
-    );
+    if focused {
+        draw_inset_group_card_accent(pm, origin_x, y, content_w, card_h, scale, palette);
+    } else {
+        draw_inset_group_card(pm, origin_x, y, content_w, card_h, scale, palette);
+    }
     let icon_x = origin_x + 12.0;
     draw_resolved_icon_dp(
         pm,

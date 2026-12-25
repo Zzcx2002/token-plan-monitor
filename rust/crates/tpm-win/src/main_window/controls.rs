@@ -14,31 +14,7 @@ use crate::state_m3::{
 };
 use crate::win32_sys::dwrite::{TextDrawItem, TextRole};
 
-pub(super) fn draw_popup_shadow(
-    pm: &mut PixmapMut<'_>,
-    rect: [f32; 4],
-    radius: f32,
-    scale: f32,
-    is_dark: bool,
-) {
-    let [x, y, w, h] = rect;
-    let (rgb, layers): ((u8, u8, u8), [(f32, u8); 3]) = if is_dark {
-        ((0, 0, 0), [(5.0, 20), (3.0, 26), (1.5, 31)])
-    } else {
-        ((20, 23, 31), [(5.0, 6), (2.5, 9), (1.0, 12)])
-    };
-    for (spread, alpha) in layers {
-        fill_rounded_rect(
-            pm,
-            (x - spread) * scale,
-            (y + 2.0 - spread * 0.6) * scale,
-            (w + spread * 2.0) * scale,
-            (h + spread * 2.0) * scale,
-            (radius + spread * 0.6) * scale,
-            crate::render::canvas::rgb_color(rgb, alpha),
-        );
-    }
-}
+pub(super) use crate::main_window::widgets::draw_popup_shadow;
 
 pub use crate::main_window::widgets::{
     draw_action_button, draw_fluent_scrollbar, draw_fluent_select, draw_fluent_select_popup,
@@ -365,9 +341,9 @@ pub fn fit_dp(text: &str, max_width_dp: f32, font_dp: f32) -> String {
 }
 
 pub fn format_tokens_compact(n: u64) -> String {
-    if n >= 1_000_000_000 {
+    if n >= 999_995_000 {
         format!("{:.2}B", n as f64 / 1_000_000_000.0)
-    } else if n >= 1_000_000 {
+    } else if n >= 999_950 {
         format!("{:.2}M", n as f64 / 1_000_000.0)
     } else if n >= 1_000 {
         format!("{:.1}K", n as f64 / 1_000.0)
@@ -512,9 +488,85 @@ pub fn draw_card_well(
     );
 }
 
+/// Deterministic non-zero key for a `HitAction` (`0` is reserved for empty slot / `None`).
+pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use HitAction as A;
+    if matches!(action, A::None) {
+        return 0;
+    }
+    let mut h = DefaultHasher::new();
+    std::mem::discriminant(action).hash(&mut h);
+    match action {
+        A::SwitchTab(t) => (*t as u8).hash(&mut h),
+        A::SelectPlan(p) => p.hash(&mut h),
+        A::SelectOverviewMode(m) | A::SelectHistoryWindowKind(m) => m.hash(&mut h),
+        A::HookupMenu(i)
+        | A::SortHistoryTable(i)
+        | A::SelectSettingsSubtab(i)
+        | A::SettingsSelectPlanAccount(i)
+        | A::SettingsPushPlanToHookup(i)
+        | A::SettingsSelectMeteredAccount(i)
+        | A::SettingsToggleMeteredAccount(i)
+        | A::SettingsSelectHookupPlanAccount(i) => i.hash(&mut h),
+        A::HookupMenuTarget(i, s) => (i, s).hash(&mut h),
+        A::JumpModelTokens(s)
+        | A::ToggleSubagentExpand(s)
+        | A::ToggleGroupCollapse(s)
+        | A::SelectTokenSource(s)
+        | A::SettingsToggleSection(s)
+        | A::SettingsSelectAccountProvider(s)
+        | A::SettingsSelectAccountRegion(s)
+        | A::SettingsSelectAccountScope(s)
+        | A::SettingsToggleLogSource(s)
+        | A::SettingsSetTheme(s)
+        | A::SettingsToggleAgentItem(s)
+        | A::SettingsSelectHookupCli(s)
+        | A::SettingsSelectHookupProvider(s)
+        | A::SettingsSelectHookupSource(s)
+        | A::SettingsSelectHookupApiMode(s)
+        | A::SettingsSelectHookupAuthStyle(s)
+        | A::SettingsSelectHookupEffort(s)
+        | A::SettingsSelectHookupRegion(s)
+        | A::SettingsSelectHookupModel(s)
+        | A::SettingsSelectHookupOpenclawAgent(s) => s.hash(&mut h),
+        A::SelectTokenModel(o) | A::SelectHistoryAccount(o) => o.hash(&mut h),
+        A::SelectTokenRange(r) => (*r as u8).hash(&mut h),
+        A::SelectTokenSort(st) => (*st as u8).hash(&mut h),
+        A::ToggleSparklineMode(m) => (*m as u8).hash(&mut h),
+        A::SelectHistoryMode(m) => (*m as u8).hash(&mut h),
+        A::SelectHistoryRange(r) => (*r as u8).hash(&mut h),
+        A::SelectHistoryMetric(m) => (*m as u8).hash(&mut h),
+        A::SettingsToggleReveal(id) => id.hash(&mut h),
+        _ => {}
+    }
+    (h.finish() as u32).max(1)
+}
+
+pub(crate) use crate::main_window::render_sync::{
+    draw_inset_group_card, draw_inset_group_card_accent,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_tokens_compact_carries_cleanly_at_unit_boundaries() {
+        assert_eq!(format_tokens_compact(0), "0");
+        assert_eq!(format_tokens_compact(999), "999");
+        assert_eq!(format_tokens_compact(1_000), "1.0K");
+        assert_eq!(format_tokens_compact(999_949), "999.9K");
+        assert_eq!(format_tokens_compact(999_950), "1.00M");
+        assert_eq!(format_tokens_compact(999_999), "1.00M");
+        assert_eq!(format_tokens_compact(1_000_000), "1.00M");
+        assert_eq!(format_tokens_compact(999_994_999), "999.99M");
+        assert_eq!(format_tokens_compact(999_995_000), "1.00B");
+        assert_eq!(format_tokens_compact(999_999_999), "1.00B");
+        assert_eq!(format_tokens_compact(1_000_000_000), "1.00B");
+        assert_eq!(format_tokens_compact(2_500_000_000), "2.50B");
+    }
 
     #[test]
     fn binary_search_ellipsis_handles_unicode_safely() {

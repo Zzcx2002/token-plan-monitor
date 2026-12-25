@@ -5,9 +5,10 @@
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::controls::{fit_dp, format_tokens_compact, push_text, TextBufItem};
+use crate::main_window::controls::{
+    draw_inset_group_card, fit_dp, format_tokens_compact, push_text, TextBufItem,
+};
 use crate::main_window::tokens_charts::draw_cache_hit_ring;
-use crate::render::canvas::{draw_card, hex_color};
 use crate::state_m3::TokenDims;
 use crate::win32_sys::dwrite::TextRole;
 
@@ -114,23 +115,35 @@ pub(super) fn subtract_token_baseline(
     })
 }
 
+#[cfg(test)]
 pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> String {
+    export_tokens_csv_with_baseline(rows, None)
+}
+
+pub(super) fn export_tokens_csv_with_baseline(
+    rows: &[&crate::state_m3::TokenModelRow],
+    baseline: Option<&std::collections::BTreeMap<String, TokenDims>>,
+) -> String {
     if rows.is_empty() {
         return String::new();
     }
     let data: Vec<Vec<String>> = rows
         .iter()
         .map(|m| {
-            let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(m.dims);
+            let dims = crate::main_window::tokens_charts::subtract_token_baseline(
+                m.dims,
+                baseline.and_then(|b| b.get(&m.model_key)),
+            );
+            let (d_in, d_out, d_cr) = crate::main_window::tokens_legends::fold_three_dims(dims);
             vec![
                 m.display_name.clone(),
                 m.source_label.clone(),
                 m.requests.to_string(),
                 d_in.to_string(),
                 d_out.to_string(),
-                m.dims.reasoning.to_string(),
+                dims.reasoning.to_string(),
                 d_cr.to_string(),
-                m.dims.total().to_string(),
+                dims.total().to_string(),
             ]
         })
         .collect();
@@ -220,16 +233,7 @@ pub(super) fn render_token_kpis(
     for (i, (title, val, sub)) in kpis.iter().enumerate() {
         let kx = origin_x + (i % cols) as f32 * (kw + gap);
         let ky = y + (i / cols) as f32 * (kh + gap);
-        draw_card(
-            pm,
-            kx * scale,
-            ky * scale,
-            kw * scale,
-            kh * scale,
-            12.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(palette.border, 255),
-        );
+        draw_inset_group_card(pm, kx, ky, kw, kh, scale, palette);
         push_text(
             texts,
             *title,
@@ -367,7 +371,7 @@ pub(super) fn draw_token_filter_reset_buttons(
             palette,
         );
     }
-    if ts.model_filter.is_some() {
+    if ts.model_filter.is_some() || ts.source_id != "all" {
         if bx - 70.0 < origin_x + 4.0 {
             y += 30.0;
             bx = origin_x + content_w;
@@ -391,19 +395,35 @@ pub(super) fn draw_token_filter_reset_buttons(
     y
 }
 
+#[cfg(test)]
 pub(super) fn sort_token_rows(
     rows: &mut [&crate::state_m3::TokenModelRow],
     sort: crate::state_m3::TokenSort,
 ) {
+    sort_token_rows_with_baseline(rows, sort, None);
+}
+
+pub(super) fn sort_token_rows_with_baseline(
+    rows: &mut [&crate::state_m3::TokenModelRow],
+    sort: crate::state_m3::TokenSort,
+    baseline: Option<&std::collections::BTreeMap<String, TokenDims>>,
+) {
     use crate::state_m3::TokenSort;
+    let eff = |r: &crate::state_m3::TokenModelRow| {
+        crate::main_window::tokens_charts::subtract_token_baseline(
+            r.dims,
+            baseline.and_then(|b| b.get(&r.model_key)),
+        )
+    };
     rows.sort_unstable_by(|a, b| {
+        let (da, db) = (eff(a), eff(b));
         let primary = match sort {
-            TokenSort::Total => b.dims.total().cmp(&a.dims.total()),
-            TokenSort::Input => crate::main_window::tokens_legends::fold_three_dims(b.dims)
+            TokenSort::Total => db.total().cmp(&da.total()),
+            TokenSort::Input => crate::main_window::tokens_legends::fold_three_dims(db)
                 .0
-                .cmp(&crate::main_window::tokens_legends::fold_three_dims(a.dims).0),
-            TokenSort::Output => b.dims.total_output().cmp(&a.dims.total_output()),
-            TokenSort::CacheRead => b.dims.cache_read.cmp(&a.dims.cache_read),
+                .cmp(&crate::main_window::tokens_legends::fold_three_dims(da).0),
+            TokenSort::Output => db.total_output().cmp(&da.total_output()),
+            TokenSort::CacheRead => db.cache_read.cmp(&da.cache_read),
             TokenSort::Recent => b.recent_epoch.cmp(&a.recent_epoch),
         };
         primary
@@ -441,10 +461,25 @@ mod tests {
         assert!(ts.summary_text(&state).contains("总计 0"));
         let csv = ts.export_csv(&state);
         assert!(csv.starts_with('\u{FEFF}'));
-        let expected_name =
-            tpm_core::presentation::brand::format_model_display_name("claude-opus-4-6");
-        assert!(csv.contains(&expected_name), "csv was: {csv}");
+        assert!(
+            csv.contains(",0,0,0,0,0"),
+            "session CSV should subtract baseline: {csv}"
+        );
         assert!(!csv.contains("缓存写"));
+        // P1-7: Session baseline must NOT leak into Today / 7d / 30d / 90d.
+        for r in [
+            TokenRange::Today,
+            TokenRange::Days7,
+            TokenRange::Days30,
+            TokenRange::Days90,
+        ] {
+            ts.range = r;
+            assert!(
+                !ts.summary_text(&state).contains("总计 0"),
+                "baseline leaked into {r:?}"
+            );
+        }
+        assert!(super::export_tokens_csv(&[]).is_empty());
         // Verify `TokenSort::Input` sorts by folded `display_in` (`input + cache_write`).
         let a = crate::state_m3::TokenModelRow {
             model_key: "a".to_string(),

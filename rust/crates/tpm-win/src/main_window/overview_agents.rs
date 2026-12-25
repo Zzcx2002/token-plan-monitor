@@ -7,14 +7,15 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_seam, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_inset_group_card, draw_seam, estimate_text_width_dp, fit_dp,
+    push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::overview_agents_rows::{
     compute_parent_badge_col_x, draw_pill, render_child_row, render_parent_row,
 };
 use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, hex_color};
+use crate::render::canvas::hex_color;
 use crate::state::{AgentPhase, ViewState};
 use crate::state_m3::{M3ViewData, POPUP_MAX_DEFAULT_GROUPS, POPUP_MAX_DEFAULT_SUBAGENTS};
 use crate::win32_sys::dwrite::TextRole;
@@ -76,16 +77,7 @@ pub(super) fn render_agent_panel(
     if y > viewport_bottom || y + panel_h < body_y - 1.0 {
         return panel_h + 12.0;
     }
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        panel_h * scale,
-        14.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
-    );
+    draw_inset_group_card(pm, origin_x, y, content_w, panel_h, scale, palette);
 
     let mut header_title = String::from("Agent 会话 (");
     crate::render::layout_kit::push_u64_dec(&mut header_title, total_groups as u64);
@@ -134,37 +126,23 @@ pub(super) fn render_agent_panel(
     let cfg_w = 54.0_f32;
     let cfg_x = origin_x + content_w - 14.0 - cfg_w;
     let cfg_y = y + 7.0;
-    draw_pill(
+    draw_action_button(
         pm,
+        texts,
+        hits,
         cfg_x,
         cfg_y,
         cfg_w,
         24.0,
-        6.0,
-        palette.card,
-        Some(palette.border),
         scale,
-    );
-    let cfg_tw = estimate_text_width_dp("配置…", 11.0);
-    push_text(
-        texts,
         "配置…",
-        cfg_x + (cfg_w - cfg_tw) * 0.5,
-        cfg_y + 4.5,
-        cfg_tw + 4.0,
-        15.0,
-        TextRole::Body,
-        11.0,
-        palette.text_secondary,
+        false,
+        HitAction::OpenAgentsSettings,
+        palette,
     );
-    hits.push(HitRegion {
-        x: cfg_x,
-        y: cfg_y,
-        w: cfg_w,
-        h: 24.0,
-        action: HitAction::OpenAgentsSettings,
-        tooltip: Some(vec!["打开 Agent 监控设置".to_string()]),
-    });
+    if let Some(last) = hits.last_mut() {
+        last.tooltip = Some(vec!["打开 Agent 监控设置".to_string()]);
+    }
 
     let mut ay = y + 36.0;
     draw_seam(
@@ -268,7 +246,7 @@ pub(super) fn render_agent_panel(
                         (ay + 12.0) * scale,
                         9.0 * scale,
                         is_sub_exp,
-                        hex_color(palette.accent, 255),
+                        hex_color(palette.accent_link, 255),
                     );
                     push_text(
                         texts,
@@ -279,7 +257,7 @@ pub(super) fn render_agent_panel(
                         16.0,
                         TextRole::BodyBold,
                         11.5,
-                        palette.accent,
+                        palette.accent_link,
                     );
                     hits.push(HitRegion {
                         x: origin_x + 42.0,
@@ -314,7 +292,7 @@ pub(super) fn render_agent_panel(
             18.0,
             TextRole::BodyBold,
             12.0,
-            palette.accent,
+            palette.accent_link,
         );
         hits.push(HitRegion {
             x: origin_x + 12.0,
@@ -415,6 +393,75 @@ fn tone_pill_colors<'a>(palette: &'a SemanticPalette, tone: &str) -> (&'a str, &
     }
 }
 
+/// D-35 active Orca Bot badge (`draw_bot_glyph` + `"Bot"`, integer `10dp`, cyan high contrast).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn draw_bot_pill(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    x: f32,
+    y: f32,
+    scale: f32,
+    is_dark: bool,
+) {
+    const BOT_W: f32 = 40.0;
+    let (bg_hex, fg_hex, bd_col) = if is_dark {
+        (
+            "#153438",
+            "#67E8F9",
+            tiny_skia::Color::from_rgba8(45, 212, 191, 140),
+        )
+    } else {
+        ("#E0F2F1", "#0D5C56", hex_color("#0F766E", 255))
+    };
+    crate::render::canvas::fill_rounded_rect(
+        pm,
+        x * scale,
+        y * scale,
+        BOT_W * scale,
+        16.0 * scale,
+        8.0 * scale,
+        hex_color(bg_hex, 255),
+    );
+    crate::render::canvas::stroke_rounded_rect(
+        pm,
+        x * scale + 0.5,
+        y * scale + 0.5,
+        (BOT_W * scale - 1.0).max(0.0),
+        (16.0 * scale - 1.0).max(0.0),
+        (8.0 * scale - 0.5).max(0.0),
+        1.0,
+        bd_col,
+    );
+    crate::render::icons::draw_bot_glyph(
+        pm,
+        (x + 9.0) * scale,
+        (y + 8.0) * scale,
+        10.0 * scale,
+        hex_color(fg_hex, 255),
+    );
+    push_text(
+        texts,
+        "Bot",
+        x + 16.0,
+        y + 1.0,
+        22.0,
+        14.0,
+        TextRole::BodyBold,
+        10.0,
+        fg_hex,
+    );
+    hits.push(HitRegion {
+        x,
+        y,
+        w: BOT_W,
+        h: 16.0,
+        action: HitAction::None,
+        tooltip: Some(vec!["Orca 机器人".to_string()]),
+    });
+}
+
 #[cfg(test)]
 mod badge_col_tests {
     use super::*;
@@ -481,6 +528,27 @@ mod badge_col_tests {
         assert!(bx_long + long_res <= 16.0 + 480.0 - 152.0 + 0.01);
         let bx_wrap = compute_parent_badge_col_x(&groups, 16.0, 380.0, true);
         let wrap_res = parent_badge_metrics(&groups[0], true, 2).reserve_w;
-        assert!(bx_wrap + wrap_res <= 16.0 + 380.0 - 14.0 + 0.01);
+        // AR-R6-3: Narrow parent_wrap keeps 42dp reserved on line 1 for `elapsed_txt`.
+        assert!(bx_wrap + wrap_res <= 16.0 + 380.0 - 14.0 - 42.0 + 0.01);
+
+        // D-35: Active Orca Bot row reserves `Bot` badge width so sibling `"主"` columns stay aligned.
+        let mut bot_row = mk_row("Orca Bot", true, "orca_session");
+        bot_row.is_bot = true;
+        let bot_group = AgentGroupView {
+            id: "bot".into(),
+            parent: bot_row,
+            subagents: Vec::new(),
+            collapsed_phase: AgentPhase::Running,
+            raw_status: String::new(),
+            waiting_for_subagents: false,
+        };
+        let plain_res = parent_badge_metrics(&groups[1], false, 0).reserve_w;
+        let bot_bm = parent_badge_metrics(&bot_group, false, 0);
+        let (bot_w, bot_res) = (bot_bm.bot_w, bot_bm.reserve_w);
+        assert!(bot_w > 0.0);
+        assert!(bot_res > plain_res);
+        let mixed = vec![bot_group, mk_group("OpenCode", false, "local", 0)];
+        let bx_mixed = compute_parent_badge_col_x(&mixed, 16.0, 560.0, false);
+        assert!(bx_mixed + bot_res <= 16.0 + 560.0 - 152.0 + 0.01);
     }
 }

@@ -15,12 +15,13 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::{headroom_level, SemanticPalette};
 
 use crate::main_window::controls::{
-    draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_segmented_bar,
-    estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_inset_group_card,
+    draw_seam, draw_segmented_bar, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion,
+    TextBufItem,
 };
 use crate::main_window::overview_agents::render_agent_panel;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, draw_progress_bar, hex_color};
+use crate::render::canvas::{draw_progress_bar, hex_color};
 use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -143,7 +144,7 @@ pub fn render_overview_tab(
                 16.0,
                 TextRole::Body,
                 11.0,
-                palette.accent,
+                palette.accent_link,
             );
             y += 18.0;
         }
@@ -151,6 +152,7 @@ pub fn render_overview_tab(
 
     let show_plans = ov.overview_mode != 2;
     let show_metered = ov.overview_mode != 1;
+    let eff_selected = ov.selected_plan.filter(|&i| i < state.accounts.len());
 
     // 1. Multi-plan switcher: hide when `accounts.len() <= 1`; `<=4` and `seg_w >= 88dp` -> SegmentedBar with 14dp icons.
     let use_plan_select = overview_rings::should_use_plan_select(state.accounts.len(), content_w);
@@ -171,7 +173,7 @@ pub fn render_overview_tab(
             }
             let refs: Vec<(&str, HitAction)> =
                 items.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
-            let active_idx = ov.selected_plan.map(|i| i + 1).unwrap_or(0);
+            let active_idx = eff_selected.map(|i| i + 1).unwrap_or(0);
             crate::main_window::controls::draw_segmented_bar(
                 pm,
                 texts,
@@ -200,11 +202,11 @@ pub fn render_overview_tab(
                 28.0,
                 scale,
                 "全部",
-                ov.selected_plan.is_none(),
+                eff_selected.is_none(),
                 HitAction::SelectPlan(None),
                 palette,
             );
-            let sel_acc = ov.selected_plan.and_then(|i| state.accounts.get(i));
+            let sel_acc = eff_selected.and_then(|i| state.accounts.get(i));
             let cur_label = match sel_acc {
                 Some(a) => format!("     {}", a.name),
                 None => "选择套餐…".to_string(),
@@ -246,16 +248,7 @@ pub fn render_overview_tab(
     if !show_plans {
         // Hidden when overview_mode == Metered.
     } else if state.accounts.is_empty() {
-        draw_card(
-            pm,
-            origin_x * scale,
-            y * scale,
-            content_w * scale,
-            64.0 * scale,
-            14.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(palette.border, 255),
-        );
+        draw_inset_group_card(pm, origin_x, y, content_w, 64.0, scale, palette);
         push_text(
             texts,
             "尚未配置套餐账号，可在“设置”中添加",
@@ -284,7 +277,7 @@ pub fn render_overview_tab(
         }
         for idx in order {
             let acc = &state.accounts[idx];
-            if let Some(sel) = ov.selected_plan {
+            if let Some(sel) = eff_selected {
                 if sel != idx {
                     continue;
                 }
@@ -313,15 +306,14 @@ pub fn render_overview_tab(
                 y += card_h + 10.0;
                 continue;
             }
-            draw_card(
+            draw_inset_group_card(pm, origin_x, y, content_w, card_h, scale, palette);
+            draw_seam(
                 pm,
-                origin_x * scale,
-                y * scale,
-                content_w * scale,
-                card_h * scale,
-                14.0 * scale,
-                hex_color(palette.card, 255),
-                hex_color(palette.border, 255),
+                origin_x + 12.0,
+                y + 36.0,
+                content_w - 24.0,
+                scale,
+                palette,
             );
             crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
@@ -333,39 +325,48 @@ pub fn render_overview_tab(
                 scale,
                 is_dark,
             );
+            let show_hookup =
+                !crate::main_window::settings::page_account::is_keyless_provider(&acc.brand_id);
+            let title_budget = if show_hookup {
+                content_w - 150.0
+            } else {
+                content_w - 48.0
+            };
             push_text(
                 texts,
-                fit_dp(&acc.name, content_w - 150.0, 14.0),
+                fit_dp(&acc.name, title_budget, 14.0),
                 origin_x + 34.0,
                 y + 10.0,
-                content_w - 150.0,
+                title_budget,
                 20.0,
                 TextRole::SubheadLatin,
                 14.0,
                 palette.text,
             );
-            draw_action_button(
-                pm,
-                texts,
-                hits,
-                origin_x + content_w - 102.0,
-                y + 8.0,
-                90.0,
-                24.0,
-                scale,
-                "接入 Agent  ",
-                false,
-                HitAction::HookupMenu(idx),
-                palette,
-            );
-            crate::render::icons::draw_chevron_vertical(
-                pm,
-                (origin_x + content_w - 22.0) * scale,
-                (y + 20.0) * scale,
-                8.0 * scale,
-                false,
-                hex_color(palette.text_secondary, 255),
-            );
+            if show_hookup {
+                draw_action_button(
+                    pm,
+                    texts,
+                    hits,
+                    origin_x + content_w - 102.0,
+                    y + 8.0,
+                    90.0,
+                    24.0,
+                    scale,
+                    "接入 Agent  ",
+                    false,
+                    HitAction::HookupMenu(idx),
+                    palette,
+                );
+                crate::render::icons::draw_chevron_vertical(
+                    pm,
+                    (origin_x + content_w - 22.0) * scale,
+                    (y + 20.0) * scale,
+                    8.0 * scale,
+                    false,
+                    hex_color(palette.text_secondary, 255),
+                );
+            }
 
             if let Some(ref bmsg) = banner_msg {
                 let bcol = if acc.last_error.is_some() {
@@ -498,7 +499,7 @@ pub fn render_overview_tab(
             .map(|(i, acc)| {
                 (
                     acc.name.clone(),
-                    ov.selected_plan == Some(i),
+                    eff_selected == Some(i),
                     HitAction::SelectPlan(Some(i)),
                 )
             })
@@ -518,7 +519,11 @@ pub fn render_overview_tab(
         );
     }
 
-    if let Some(acc_idx) = ov.hookup_menu_for {
+    if let Some(acc_idx) = ov.hookup_menu_for.filter(|&i| {
+        state.accounts.get(i).is_some_and(|a| {
+            !crate::main_window::settings::page_account::is_keyless_provider(&a.brand_id)
+        })
+    }) {
         let targets = [
             ("claude", "Claude Code"),
             ("codex", "Codex CLI"),
@@ -535,12 +540,18 @@ pub fn render_overview_tab(
                 )
             })
             .collect();
+        let anchor_y = hookup_anchor_y.unwrap_or(start_y + 32.0);
+        let pop_y = if anchor_y + 112.0 > viewport_bottom {
+            (anchor_y - 26.0 - 112.0).max(start_y + 4.0)
+        } else {
+            anchor_y
+        };
         draw_fluent_select_popup(
             pm,
             texts,
             hits,
             (origin_x + content_w - 150.0).max(origin_x),
-            hookup_anchor_y.unwrap_or(start_y + 32.0),
+            pop_y,
             148.0,
             scale,
             &opts,

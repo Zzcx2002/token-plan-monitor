@@ -254,10 +254,10 @@ pub(super) fn draw_titlebar_and_nav(
     );
     if is_maximized {
         let bx = w_dp - 2.0 * bw;
-        let bg = if max_state == ControlState::Hover {
-            palette.hover
-        } else {
-            palette.surface
+        let bg = match max_state {
+            ControlState::Pressed => palette.pressed,
+            ControlState::Hover => palette.hover,
+            ControlState::Normal => palette.surface,
         };
         fill_rounded_rect(
             pmut,
@@ -327,7 +327,7 @@ pub(super) fn draw_titlebar_and_nav(
         nav_y,
         (w_dp - 32.0).max(160.0),
         32.0,
-        10.0,
+        16.0,
         scale,
         &nav_items,
         active_idx,
@@ -336,6 +336,77 @@ pub(super) fn draw_titlebar_and_nav(
         palette,
     );
     (nav_y + 42.0, (w_dp - 36.0).max(180.0))
+}
+
+/// Draw an in-surface `HoverTooltip` (`card` bg, `border_subtle`, `4dp` radius, zero extra HWND).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_hover_tooltip(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    lines: &[String],
+    anchor_x: f32,
+    anchor_y: f32,
+    win_w: f32,
+    win_h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    if lines.is_empty() {
+        return;
+    }
+    let (pad_x, pad_y, line_h) = (8.0_f32, 6.0_f32, 15.0_f32);
+    let max_lw = lines
+        .iter()
+        .map(|l| crate::main_window::controls::estimate_text_width_dp(l, 11.0))
+        .fold(40.0_f32, f32::max);
+    let tw = (max_lw + pad_x * 2.0).min((win_w - 16.0).max(80.0));
+    let th = lines.len() as f32 * line_h + pad_y * 2.0;
+    let tx = if anchor_x + 12.0 + tw > win_w - 8.0 {
+        (anchor_x - tw - 12.0).max(8.0)
+    } else {
+        anchor_x + 12.0
+    };
+    let ty = if anchor_y - th - 10.0 < 8.0 {
+        (anchor_y + 14.0).min((win_h - th - 8.0).max(8.0))
+    } else {
+        anchor_y - th - 10.0
+    };
+    crate::main_window::controls::draw_popup_shadow(
+        pm,
+        [tx, ty, tw, th],
+        4.0,
+        scale,
+        palette.name == "dark",
+    );
+    crate::render::canvas::draw_card(
+        pm,
+        tx * scale,
+        ty * scale,
+        tw * scale,
+        th * scale,
+        4.0 * scale,
+        hex_color(palette.card, 255),
+        hex_color(palette.border_subtle, 255),
+    );
+    for (i, line) in lines.iter().enumerate() {
+        let color = if i == 0 { palette.text } else { palette.muted };
+        let role = if i == 0 {
+            TextRole::BodyBold
+        } else {
+            TextRole::Numeric
+        };
+        push_text(
+            texts,
+            crate::main_window::controls::fit_dp(line, tw - pad_x * 2.0, 11.0),
+            tx + pad_x,
+            ty + pad_y + i as f32 * line_h,
+            tw - pad_x * 2.0,
+            line_h,
+            role,
+            11.0,
+            color,
+        );
+    }
 }
 
 #[cfg(test)]

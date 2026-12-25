@@ -8,11 +8,11 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_action_button, estimate_text_width_dp, fit_dp, format_safe_csv, format_tokens_compact,
-    push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_inset_group_card, draw_seam, estimate_text_width_dp, fit_dp,
+    format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_history::{TABLE_MAX_VISIBLE_ROWS, TABLE_ROW_HEIGHT_DP};
-use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
+use crate::render::canvas::{fill_rounded_rect, hex_color};
 use crate::state::ViewState;
 use crate::state_m3::{HistoryMode, HistoryRange, HistoryViewData, MeteredMetric};
 
@@ -219,78 +219,9 @@ pub(super) fn filter_metered_points(
 }
 use crate::win32_sys::dwrite::TextRole;
 
-pub(super) fn export_history_csv(ht: &HistoryTabState, state: &ViewState) -> String {
-    let Some(h) = state.m3.as_ref().map(|m| &m.history) else {
-        return "\u{FEFF}".to_string();
-    };
-    match ht.mode {
-        HistoryMode::Plans => {
-            let rows: Vec<Vec<String>> = filter_plan_samples(h, ht.range)
-                .into_iter()
-                .map(|s| {
-                    vec![
-                        s.timestamp_label.clone(),
-                        format!("{:.1}", s.remaining_pct),
-                        format!("{:.1}", s.used_pct),
-                        s.absolute_label.clone().unwrap_or_default(),
-                    ]
-                })
-                .collect();
-            format_safe_csv(&["时间", "剩余 %", "已用 %", "绝对值"], &rows)
-        }
-        HistoryMode::Metered => {
-            let rows: Vec<Vec<String>> = filter_metered_points(h, ht.range)
-                .into_iter()
-                .map(|p| {
-                    vec![
-                        p.bucket.clone(),
-                        if p.is_official { "官方" } else { "估算" }.to_string(),
-                        p.cost_dec.to_string(),
-                        p.dims.total().to_string(),
-                        format!("{:.1}", p.cache_rate_pct),
-                    ]
-                })
-                .collect();
-            format_safe_csv(&["时间", "口径", "花费", "Token", "缓存命中"], &rows)
-        }
-    }
-}
-
-pub(super) fn export_history_json(ht: &HistoryTabState, state: &ViewState) -> String {
-    let Some(h) = state.m3.as_ref().map(|m| &m.history) else {
-        return "[]".to_string();
-    };
-    let val = match ht.mode {
-        HistoryMode::Plans => serde_json::Value::Array(
-            filter_plan_samples(h, ht.range)
-                .into_iter()
-                .map(|s| {
-                    serde_json::json!({
-                        "time": s.timestamp_label,
-                        "remaining_pct": s.remaining_pct,
-                        "used_pct": s.used_pct,
-                        "absolute": s.absolute_label,
-                    })
-                })
-                .collect(),
-        ),
-        HistoryMode::Metered => serde_json::Value::Array(
-            filter_metered_points(h, ht.range)
-                .into_iter()
-                .map(|p| {
-                    serde_json::json!({
-                        "bucket": p.bucket,
-                        "source": if p.is_official { "official" } else { "estimated" },
-                        "cost": p.cost_dec.to_string(),
-                        "tokens": p.dims.total(),
-                        "cache_rate_pct": p.cache_rate_pct,
-                    })
-                })
-                .collect(),
-        ),
-    };
-    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "[]".to_string())
-}
+pub(super) use crate::main_window::history_plan::{
+    export_history_csv, export_history_json, filter_plan_cycles, filter_plan_samples_for_window,
+};
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -365,7 +296,7 @@ pub(super) fn render_history_table(
     let rows: Vec<Vec<String>> = match ht.mode {
         HistoryMode::Plans => {
             let mut list: Vec<(usize, &crate::state_m3::HistorySample)> =
-                filter_plan_samples(history, ht.range)
+                filter_plan_samples_for_window(history, ht.range, ht.window_kind)
                     .into_iter()
                     .enumerate()
                     .collect();
@@ -419,24 +350,23 @@ pub(super) fn render_history_table(
     let vis_rows = total_rows.min(TABLE_MAX_VISIBLE_ROWS);
     let th = TABLE_ROW_HEIGHT_DP * (vis_rows as f32 + 1.0);
     ht.table_bounds_y = Some((y, y + th));
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        th * scale,
-        10.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
-    );
+    draw_inset_group_card(pm, origin_x, y, content_w, th, scale, palette);
     fill_rounded_rect(
         pm,
         (origin_x + 1.0) * scale,
         (y + 1.0) * scale,
         (content_w - 2.0) * scale,
         (TABLE_ROW_HEIGHT_DP - 1.0) * scale,
-        9.0 * scale,
+        11.0 * scale,
         hex_color(palette.hud_slot, 255),
+    );
+    draw_seam(
+        pm,
+        origin_x + 10.0,
+        y + TABLE_ROW_HEIGHT_DP,
+        content_w - 20.0,
+        scale,
+        palette,
     );
     let mut cx = origin_x;
     for (ci, h) in headers.iter().enumerate() {
@@ -490,15 +420,39 @@ pub(super) fn render_history_table(
     for (vi, row) in rows.iter().skip(start).take(vis_rows).enumerate() {
         let ry = y + (vi + 1) as f32 * TABLE_ROW_HEIGHT_DP;
         if vi % 2 == 1 {
-            fill_rounded_rect(
-                pm,
-                (origin_x + 1.0) * scale,
-                ry * scale,
-                (content_w - 2.0) * scale,
-                TABLE_ROW_HEIGHT_DP * scale,
-                0.0,
-                hex_color(palette.hud_slot, 255),
-            );
+            let slot_rgba = hex_color(palette.hud_slot, 255);
+            if vi + 1 == vis_rows {
+                let h = (TABLE_ROW_HEIGHT_DP - 1.0).max(1.0);
+                let r = 11.0_f32.min(h * 0.5);
+                fill_rounded_rect(
+                    pm,
+                    (origin_x + 1.0) * scale,
+                    ry * scale,
+                    (content_w - 2.0) * scale,
+                    h * scale,
+                    r * scale,
+                    slot_rgba,
+                );
+                fill_rounded_rect(
+                    pm,
+                    (origin_x + 1.0) * scale,
+                    ry * scale,
+                    (content_w - 2.0) * scale,
+                    r * scale,
+                    0.0,
+                    slot_rgba,
+                );
+            } else {
+                fill_rounded_rect(
+                    pm,
+                    (origin_x + 1.0) * scale,
+                    ry * scale,
+                    (content_w - 2.0) * scale,
+                    TABLE_ROW_HEIGHT_DP * scale,
+                    0.0,
+                    slot_rgba,
+                );
+            }
         }
         let mut rcx = origin_x;
         for (ci, cell) in row.iter().enumerate() {
@@ -544,56 +498,3 @@ pub(super) fn render_history_table(
 }
 
 pub(super) use crate::main_window::history_filters::{sort_metered_rows, sort_plan_rows};
-
-fn sample_matches_window_kind(s: &crate::state_m3::HistorySample, window_kind: u8) -> bool {
-    let ts = s.timestamp_label.to_ascii_lowercase();
-    let ab = s
-        .absolute_label
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match window_kind {
-        1 => {
-            ts.contains("5h") || ab.contains("5h") || ab.contains("5 小时") || ab.contains("5小时")
-        }
-        2 => {
-            ts.contains("7d")
-                || ab.contains("7d")
-                || ab.contains("7 天")
-                || ab.contains("7天")
-                || ab.contains("weekly")
-        }
-        _ => true,
-    }
-}
-
-pub(super) fn filter_plan_cycles(
-    h: &HistoryViewData,
-    filtered: &[&crate::state_m3::HistorySample],
-    window_kind: u8,
-) -> Vec<crate::state_m3::HistoryCycle> {
-    let mut keep = std::collections::HashSet::with_capacity(filtered.len());
-    for s in filtered {
-        keep.insert(*s as *const _);
-    }
-    let has_any_window_tag = window_kind != 0
-        && filtered
-            .iter()
-            .any(|s| sample_matches_window_kind(s, 1) || sample_matches_window_kind(s, 2));
-    h.cycles
-        .iter()
-        .filter_map(|c| {
-            let samples: Vec<_> = c
-                .samples
-                .iter()
-                .filter(|s| keep.contains(&(*s as *const _)))
-                .filter(|s| !has_any_window_tag || sample_matches_window_kind(s, window_kind))
-                .cloned()
-                .collect();
-            (!samples.is_empty()).then_some(crate::state_m3::HistoryCycle {
-                account_id: c.account_id.clone(),
-                samples,
-            })
-        })
-        .collect()
-}

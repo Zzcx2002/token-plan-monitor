@@ -6,12 +6,12 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_action_button, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
-    HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_inset_group_card, draw_seam, estimate_text_width_dp, fit_dp,
+    format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
+use crate::render::canvas::{fill_rounded_rect, hex_color};
 use crate::state::ViewState;
 use crate::surfaces::format_cost;
 use crate::win32_sys::dwrite::TextRole;
@@ -54,16 +54,7 @@ pub(super) fn render_metered_overview_card(
     if y > viewport_bottom || y + metered_h < body_y - 1.0 {
         return metered_h + 10.0;
     }
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        metered_h * scale,
-        14.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
-    );
+    draw_inset_group_card(pm, origin_x, y, content_w, metered_h, scale, palette);
     push_text(
         texts,
         "按量消费概览",
@@ -128,7 +119,7 @@ pub(super) fn render_metered_overview_card(
                 (y + 58.0) * scale,
                 cw * scale,
                 17.0 * scale,
-                5.0 * scale,
+                8.5 * scale,
                 hex_color(palette.hud_slot, 255),
             );
             crate::render::layout_kit::draw_resolved_icon_dp(
@@ -194,6 +185,14 @@ pub(super) fn render_metered_overview_card(
         let bar_x = origin_x + 14.0;
         let bar_y = y + 60.0 + chips_h;
         let bar_w = content_w - 28.0;
+        draw_seam(
+            pm,
+            origin_x + 12.0,
+            bar_y - 4.0,
+            content_w - 24.0,
+            scale,
+            palette,
+        );
         let total_tok: u64 = m3_models.iter().map(|m| m.tokens).sum::<u64>().max(1);
         let dim_hex = [
             palette.metered_official,

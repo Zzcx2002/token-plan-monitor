@@ -7,12 +7,12 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_dashed_line, draw_fluent_select, draw_segmented_bar, push_text, HitAction, HitRegion,
-    TextBufItem,
+    draw_dashed_line, draw_fluent_select, draw_inset_group_card, draw_segmented_bar, push_text,
+    HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::history_metered::render_metered_chart;
 use crate::main_window::history_table::render_history_table;
-use crate::render::canvas::{draw_card, hex_color};
+use crate::render::canvas::hex_color;
 use crate::render::icons::stroke_line;
 use crate::state::ViewState;
 use crate::state_m3::HistoryMode;
@@ -213,16 +213,7 @@ pub fn render_history_tab(
     }
 
     if state.m3.is_none() {
-        draw_card(
-            pm,
-            origin_x * scale,
-            y * scale,
-            content_w * scale,
-            80.0 * scale,
-            12.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(palette.border, 255),
-        );
+        draw_inset_group_card(pm, origin_x, y, content_w, 80.0, scale, palette);
         push_text(
             texts,
             "暂无历史采样数据",
@@ -273,16 +264,7 @@ pub fn render_history_tab(
         if let Some(kpi_top) = flow.alloc(56.0, 10.0) {
             for (i, (k, v)) in kpis.iter().enumerate() {
                 let kx = origin_x + i as f32 * (kw + 8.0);
-                draw_card(
-                    pm,
-                    kx * scale,
-                    kpi_top * scale,
-                    kw * scale,
-                    56.0 * scale,
-                    12.0 * scale,
-                    hex_color(palette.card, 255),
-                    hex_color(palette.border, 255),
-                );
+                draw_inset_group_card(pm, kx, kpi_top, kw, 56.0, scale, palette);
                 push_text(
                     texts,
                     *k,
@@ -310,16 +292,7 @@ pub fn render_history_tab(
 
         let chart_h = PLOT_HEIGHT_DP + 42.0;
         if let Some(chart_top) = flow.alloc(chart_h, 10.0) {
-            draw_card(
-                pm,
-                origin_x * scale,
-                chart_top * scale,
-                content_w * scale,
-                chart_h * scale,
-                12.0 * scale,
-                hex_color(palette.card, 255),
-                hex_color(palette.border, 255),
-            );
+            draw_inset_group_card(pm, origin_x, chart_top, content_w, chart_h, scale, palette);
             let plot_x = origin_x + 36.0;
             // Extra 8dp headroom keeps "重置" pills strictly above the 100% curve.
             let plot_y = chart_top + 20.0;
@@ -473,7 +446,12 @@ pub fn render_history_tab(
     }
 
     let est_rows = match ht.mode {
-        HistoryMode::Plans => filter_plan_samples(history, ht.range).len(),
+        HistoryMode::Plans => crate::main_window::history_table::filter_plan_samples_for_window(
+            history,
+            ht.range,
+            ht.window_kind,
+        )
+        .len(),
         HistoryMode::Metered => filter_metered_points(history, ht.range).len(),
     };
     let est_table_h = 32.0

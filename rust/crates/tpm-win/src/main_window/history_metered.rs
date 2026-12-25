@@ -8,11 +8,11 @@ use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, PixmapMut, Stroke, Transf
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_dashed_line, draw_dashed_rounded_rect, format_tokens_compact, push_text, HitAction,
-    HitRegion, TextBufItem,
+    draw_dashed_line, draw_dashed_rounded_rect, draw_inset_group_card, format_tokens_compact,
+    push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_history::{HistoryTabState, PLOT_HEIGHT_DP};
-use crate::render::canvas::{draw_card, fill_circle, fill_rounded_rect, hex_color};
+use crate::render::canvas::{fill_circle, fill_rounded_rect, hex_color};
 use crate::render::icons::stroke_line;
 use crate::state_m3::{HistoryViewData, MeteredHistoryPoint, MeteredMetric};
 use crate::win32_sys::dwrite::TextRole;
@@ -34,16 +34,7 @@ pub(super) fn render_metered_chart(
     palette: &SemanticPalette,
 ) -> f32 {
     let chart_h = PLOT_HEIGHT_DP + 38.0;
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        chart_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
-    );
+    draw_inset_group_card(pm, origin_x, y, content_w, chart_h, scale, palette);
     let plot_x = origin_x + 44.0;
     let plot_y = y + 12.0;
     let plot_w = (content_w - 58.0).max(80.0);

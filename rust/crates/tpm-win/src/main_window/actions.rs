@@ -62,11 +62,8 @@ impl MainWindowSurface {
     }
 
     pub fn on_shake_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        if self.settings.is_shake_active() && self.visible {
-            let _ = self.render(state, renderer);
-        } else {
-            self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
-        }
+        self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
+        self.on_anim_timer(state, renderer);
     }
 
     pub fn scroll_edit_into_view(
@@ -103,12 +100,8 @@ impl MainWindowSurface {
             );
             focus_after_rerender = Some(fid);
         }
-        if self.settings.is_shake_active() {
-            self.win
-                .set_timer(crate::main_window::MAIN_SHAKE_TIMER_ID, 24);
-        } else {
-            self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
-        }
+        self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
+        self.sync_anim_timer(scale);
         focus_after_rerender
     }
 
@@ -227,10 +220,11 @@ pub enum MainWindowAction {
 pub(super) fn apply_hit_action(
     mw: &mut MainWindowSurface,
     hit: HitAction,
-    y_dp: f32,
+    _y_dp: f32,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) -> MainWindowAction {
+    crate::main_window::anim::track_sub_transition(mw, &hit);
     match hit {
         HitAction::ChromeMinimize => {
             mw.win.minimize();
@@ -247,7 +241,7 @@ pub(super) fn apply_hit_action(
         HitAction::ChromeClose => MainWindowAction::Hide,
         HitAction::ChromeTheme => MainWindowAction::ToggleTheme,
         HitAction::SwitchTab(t) => {
-            let _ = mw.switch_tab(t, state, renderer);
+            let _ = mw.switch_tab_inner(t, state, renderer, false);
             MainWindowAction::None
         }
         HitAction::SelectPlan(p) => {
@@ -283,6 +277,8 @@ pub(super) fn apply_hit_action(
                 },
                 Instant::now() + Duration::from_millis(2000),
             ));
+            mw.win
+                .set_timer(crate::main_window::MAIN_COPY_TIMER_ID, 2050);
             MainWindowAction::None
         }
         HitAction::TogglePlanDropdown => {
@@ -393,10 +389,18 @@ pub(super) fn apply_hit_action(
             }
             MainWindowAction::None
         }
-        HitAction::ExportTokenCsv => MainWindowAction::ExportReady {
-            kind: "token_stats.csv".to_string(),
-            contents: mw.tokens.export_csv(state),
-        },
+        HitAction::ExportTokenCsv => {
+            let contents = mw.tokens.export_csv(state);
+            if contents.is_empty() {
+                mw.set_export_feedback("当前筛选范围内无 Token 数据可导出".to_string(), true);
+                MainWindowAction::None
+            } else {
+                MainWindowAction::ExportReady {
+                    kind: "token_stats.csv".to_string(),
+                    contents,
+                }
+            }
+        }
         HitAction::ToggleSparklineMode(m) => {
             mw.tokens.sparkline_mode = m;
             MainWindowAction::None
@@ -405,6 +409,13 @@ pub(super) fn apply_hit_action(
             mw.history.mode = m;
             mw.history.table_scroll_row = 0;
             mw.history.metric_dropdown_open = false;
+            mw.history.account_dropdown_open = false;
+            let max_col = if m == crate::state_m3::HistoryMode::Plans {
+                3
+            } else {
+                4
+            };
+            mw.history.sort_col = mw.history.sort_col.min(max_col);
             MainWindowAction::None
         }
         HitAction::SelectHistoryRange(r) => {
@@ -468,20 +479,7 @@ pub(super) fn apply_hit_action(
         },
         HitAction::ToggleCardStyle => MainWindowAction::ToggleCardStyle,
         HitAction::ToggleTopmost => MainWindowAction::ToggleTopmost,
-        HitAction::ScrollbarTrack => {
-            let vh = mw.viewport_h().max(1.0);
-            let max_s = (mw.content_h - vh).max(0.0);
-            let body_y =
-                tpm_core::presentation::chrome_button_size(mw.width_dp).height_dp as f32 + 48.0;
-            if max_s > 0.0 {
-                let frac = ((y_dp - body_y) / vh).clamp(0.0, 1.0);
-                mw.scroll_y = (frac * max_s).clamp(0.0, max_s);
-            }
-            mw.scroll_dragging = true;
-            mw.scroll_drag_anchor_y = y_dp;
-            mw.scroll_drag_start_y = mw.scroll_y;
-            MainWindowAction::None
-        }
+        HitAction::ScrollbarTrack => MainWindowAction::None,
         other => {
             if let Some(eff) = dispatch_settings_hit(
                 &mut mw.settings,
