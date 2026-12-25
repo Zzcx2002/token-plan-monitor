@@ -26,7 +26,7 @@ use tpm_core::sys_win::winhttp::WinHttpTransport;
 use tpm_core::vault::slots::guard_mimo_plan_key;
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
-use crate::collector::collector_perf::{SliceAntigravityDiscovery, ANTIGRAVITY_EXES};
+use crate::collector_live::{SliceAntigravityDiscovery, ANTIGRAVITY_EXES};
 use crate::main_window::settings::security::{normalize_plan_scope, validate_plan_base_url};
 use crate::main_window::settings::SettingsState;
 use crate::win32_sys::tray_sys::post_wake_key;
