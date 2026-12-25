@@ -5,17 +5,40 @@
 //! keyboard (`Up`/`Down`/`Home`/`End`/`Enter`/`Space`/`Esc`), `Right/Above` & `Left/Below`
 //! anchor alignment, adaptive width `252..=296dp`, and immediate backing release on hide.
 
-use tpm_core::presentation::resolve_palette;
+use std::time::Instant;
+
+use tpm_core::presentation::{resolve_palette, EaseKind, Tween1D};
 
 use super::layered_shadow::{
     pad_px as shadow_pad_px, window_pos_from_content, POPUP_SHADOW_PAD_DP,
 };
-use super::menu_render::{compute_menu_pos, compute_menu_width_dp, render_menu_frame};
+use super::menu_render::{compute_menu_pos_rect, compute_menu_width_dp, render_menu_frame_opacity};
 use super::{dp_to_px, SharedRenderer, SurfaceBacking};
 use crate::render::icons::ThemeIconKind;
 use crate::render::menu_icons::MenuIconKind;
 use crate::state::{CardMeteredMode, CardPlanMode, ViewState};
+use crate::win32_sys::tray_sys::monitor_work_area_for_point;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
+
+pub const MENU_ANIM_TIMER_ID: usize = 0x606;
+const MENU_ANIM_TICK_MS: u32 = 16;
+const MENU_FADE_IN_S: f32 = 0.110;
+pub(super) const MENU_SHIFT_DP: f32 = 4.0;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MenuFadeAnim {
+    pub(super) alpha: Tween1D,
+    pub(super) shift_dir_y: i8,
+}
+
+impl MenuFadeAnim {
+    pub(super) const fn new() -> Self {
+        Self {
+            alpha: Tween1D::new(0.0),
+            shift_dir_y: 1,
+        }
+    }
+}
 
 pub const VK_RETURN: u16 = 0x0D;
 pub const VK_ESCAPE: u16 = 0x1B;
@@ -29,8 +52,8 @@ pub(super) const MENU_PAD_DP: f64 = 6.0;
 pub(super) const SUMMARY_H_DP: f64 = 58.0;
 pub(super) const ROW_H_DP: f64 = 29.0;
 pub(super) const SEP_H_DP: f64 = 8.0;
-pub(super) const OUTER_RADIUS_DP: f64 = 8.0;
-pub(super) const HOVER_RADIUS_DP: f64 = 6.0;
+pub(super) const OUTER_RADIUS_DP: f64 = 10.0;
+pub(super) const HOVER_RADIUS_DP: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAlign {
@@ -98,17 +121,23 @@ fn item(
 }
 
 pub struct FluentMenuSurface {
-    win: Win32Window,
-    backing: SurfaceBacking,
+    pub(super) win: Win32Window,
+    pub(super) backing: SurfaceBacking,
     pub(super) visible: bool,
-    pos: (i32, i32),
+    pub(super) pos: (i32, i32),
     pub(super) scale: f64,
+    pub(super) fade: MenuFadeAnim,
+    pub(super) anim_timer_armed: bool,
+    pub(super) last_anim_tick: Option<Instant>,
+    pub(super) reduce_motion: bool,
+    #[cfg(test)]
+    pub(super) allow_motion_in_test: bool,
     pub(super) items: Vec<MenuEntry>,
     pub(super) selected_idx: Option<usize>,
     pub(super) dpi_w: i32,
     pub(super) dpi_h: i32,
     width_dp: f64,
-    last_anchor: (i32, i32),
+    last_anchor_rect: (i32, i32, i32, i32),
     last_work_area: (i32, i32, i32, i32),
     last_align: MenuAlign,
 }
@@ -139,12 +168,18 @@ impl FluentMenuSurface {
             visible: false,
             pos: (0, 0),
             scale,
+            fade: MenuFadeAnim::new(),
+            anim_timer_armed: false,
+            last_anim_tick: None,
+            reduce_motion: false,
+            #[cfg(test)]
+            allow_motion_in_test: false,
             items: Vec::new(),
             selected_idx: None,
             dpi_w: dp_to_px(252.0, scale),
             dpi_h: 280,
             width_dp: 252.0,
-            last_anchor: (0, 0),
+            last_anchor_rect: (0, 0, 0, 0),
             last_work_area: (0, 0, 1920, 1040),
             last_align: MenuAlign::RightAbove,
         })
@@ -205,7 +240,7 @@ impl FluentMenuSurface {
         }];
         if state.accounts.len() > 1 {
             entries.push(MenuEntry::Separator);
-            for (idx, acc) in state.accounts.iter().take(4).enumerate() {
+            for (idx, acc) in state.accounts.iter().enumerate() {
                 entries.push(MenuEntry::Item {
                     action: MenuAction::SelectPlan(idx),
                     icon: MenuIconKind::Switch,
@@ -282,7 +317,7 @@ impl FluentMenuSurface {
                 MenuAction::SetThemeSystem,
                 "主题：跟随系统",
                 ThemeIconKind::System,
-                state.theme_pref == "system",
+                !matches!(state.theme_pref.as_str(), "light" | "dark"),
             ),
             (
                 MenuAction::SetThemeLight,
@@ -340,8 +375,7 @@ impl FluentMenuSurface {
         activate: bool,
         align: MenuAlign,
     ) -> Result<(), String> {
-        let anchor = (rect.2, rect.1);
-        self.last_anchor = anchor;
+        self.last_anchor_rect = rect;
         self.last_work_area = work_area;
         self.last_align = align;
         let dpi = crate::win32_sys::tray_sys::monitor_dpi_for_point(rect.0, rect.1);
@@ -350,22 +384,37 @@ impl FluentMenuSurface {
         self.width_dp = compute_menu_width_dp(&self.items, state);
         self.dpi_w = dp_to_px(self.width_dp, self.scale);
         self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
-        self.pos = super::menu_render::compute_menu_pos_rect(
-            rect,
-            (self.dpi_w, self.dpi_h),
-            work_area,
-            align,
-        );
+        self.pos = compute_menu_pos_rect(rect, (self.dpi_w, self.dpi_h), work_area, align);
+        self.fade.shift_dir_y = if self.pos.1 >= rect.3 { -1 } else { 1 };
+        let instant = self.motion_bypass();
+        let init_alpha = if instant {
+            self.fade.alpha.snap(1.0);
+            255u8
+        } else {
+            self.fade.alpha.snap(0.06);
+            self.fade
+                .alpha
+                .animate_to(1.0, MENU_FADE_IN_S, EaseKind::Enter, false);
+            16u8
+        };
         self.selected_idx = self.selectable_indices().into_iter().next();
         self.visible = true;
         let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let (wx, wy) = window_pos_from_content(self.pos, pad);
+        let (wx, wy) = window_pos_from_content(self.current_shift_pos(), pad);
         self.win
             .set_position(wx, wy, self.dpi_w + pad * 2, self.dpi_h + pad * 2);
-        self.render(state, renderer)?;
+        if let Err(err) = self.render_with_opacity(state, renderer, init_alpha) {
+            self.visible = false;
+            return Err(err);
+        }
         self.win.show_no_activate();
         if activate {
             self.win.focus();
+        }
+        if !instant && !self.anim_timer_armed {
+            self.win.set_timer(MENU_ANIM_TIMER_ID, MENU_ANIM_TICK_MS);
+            self.anim_timer_armed = true;
+            self.last_anim_tick = Some(Instant::now());
         }
         Ok(())
     }
@@ -400,10 +449,12 @@ impl FluentMenuSurface {
             self.scale = super::dpi_scale_from(dpi);
         }
         if self.visible {
+            let r = self.last_anchor_rect;
+            self.last_work_area = monitor_work_area_for_point((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             self.dpi_w = dp_to_px(self.width_dp, self.scale);
             self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
-            self.pos = compute_menu_pos(
-                self.last_anchor,
+            self.pos = compute_menu_pos_rect(
+                self.last_anchor_rect,
                 (self.dpi_w, self.dpi_h),
                 self.last_work_area,
                 self.last_align,
@@ -416,8 +467,10 @@ impl FluentMenuSurface {
         }
     }
 
-    /// Hide menu and immediately free backing `DibSurface`/`Pixmap` buffers.
+    /// Hide menu immediately (`0ms`), kill fade timer, and free backing buffers.
     pub fn hide(&mut self) {
+        self.kill_anim_timer();
+        self.fade.alpha.snap(0.0);
         self.selected_idx = None;
         self.backing.hide_surface(&self.win, &mut self.visible);
     }
@@ -431,21 +484,61 @@ impl FluentMenuSurface {
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
+        let opacity = if self.fade.alpha.is_active() {
+            (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8
+        } else {
+            255
+        };
+        self.render_with_opacity(state, renderer, opacity)
+    }
+
+    fn render_with_opacity(
+        &mut self,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+        opacity: u8,
+    ) -> Result<(), String> {
         if !self.visible {
             return Ok(());
         }
-        render_menu_frame(
+        let present_pos = if self.fade.alpha.is_active() {
+            self.current_shift_pos()
+        } else {
+            self.pos
+        };
+        render_menu_frame_opacity(
             &self.win,
             &mut self.backing,
-            self.pos,
+            present_pos,
             self.scale,
             self.dpi_w,
             self.dpi_h,
             &self.items,
             self.selected_idx,
+            opacity,
             state,
             renderer,
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn anim_timer_armed(&self) -> bool {
+        self.anim_timer_armed
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_allow_motion(&mut self, allow: bool) {
+        self.allow_motion_in_test = allow;
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_anchor_rect(&self) -> (i32, i32, i32, i32) {
+        self.last_anchor_rect
+    }
+
+    #[cfg(test)]
+    pub(super) fn fade_alpha(&self) -> f32 {
+        self.fade.alpha.value()
     }
 
     #[cfg(feature = "ui-snapshot")]

@@ -1,58 +1,118 @@
 #![forbid(unsafe_code)]
 
-//! Dynamic Island magnetic snap slide (`160ms ease_snap`), indicator fade (`120ms`),
-//! anchor locking, and current-monitor docking helpers.
+//! Dynamic Island magnetic snap slide, indicator fade, anchor locking,
+//! visibility hysteresis, DPI handling, and shared row helpers. All motion routes through `0x506`.
 
-use std::time::Instant;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
-use tpm_core::presentation::{clamp_island_position, evaluate_top_center_snap};
+use tiny_skia::Color;
+use tpm_core::presentation::{clamp_island_position, evaluate_top_center_snap, SemanticPalette};
 
-use super::dp_to_px;
-use super::island::IslandSurface;
+use super::island::{IslandSurface, ISLAND_EMPTY_HIDE_GRACE_SECS};
 use super::island_geom::ISLAND_COLLAPSED_H_V2_DP;
-use crate::state::ViewState;
-use crate::surfaces::SharedRenderer;
-use crate::win32_sys::tray_sys::monitor_work_area_for_window;
+use super::{dp_to_px, dpi_scale_from, hex_rgba, SharedRenderer};
+use crate::render::layout_kit::{
+    format_elapsed_compact, format_pct_rounded, phase_visual, push_u64_dec,
+};
+use crate::state::{AgentPhase, AgentRowView, ViewState};
+use crate::win32_sys::tray_sys::{monitor_dpi_for_point, monitor_work_area_for_window};
 
+/// Legacy timer IDs kept for `R7-2` call-site compatibility; never armed by `IslandSurface`.
 pub const ISLAND_SNAP_ANIM_TIMER_ID: usize = 0x504;
 pub const ISLAND_SNAP_FADE_TIMER_ID: usize = 0x505;
-pub const ISLAND_SNAP_ANIM_MS: f32 = 160.0;
-pub const ISLAND_SNAP_FADE_MS: f32 = 120.0;
-pub const ISLAND_SNAP_TICK_MS: u32 = 16;
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn ease_snap(t: f32) -> f32 {
     tpm_core::presentation::motion::cubic_bezier(0.25, 1.0, 0.5, 1.0, f64::from(t.clamp(0.0, 1.0)))
         .clamp(0.0, 1.0) as f32
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn ease_indicator(t: f32) -> f32 {
     tpm_core::presentation::motion::cubic_bezier(0.22, 1.0, 0.36, 1.0, f64::from(t.clamp(0.0, 1.0)))
         .clamp(0.0, 1.0) as f32
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct SnapSlide {
-    pub from: (i32, i32),
-    pub to: (i32, i32),
-    pub started_at: Instant,
+pub(super) fn format_elapsed(row: &AgentRowView, tick_delta_secs: u64) -> String {
+    if let Some(base) = row.elapsed_base_secs {
+        format_elapsed_compact(base.saturating_add(tick_delta_secs))
+    } else {
+        row.elapsed_label.clone()
+    }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct SnapFade {
-    pub from: f32,
-    pub to: f32,
-    pub started_at: Instant,
+/// Group rows by parent, disambiguating duplicate parent titles (`title` first, `title#N` after).
+pub(super) fn visible_rows_with_groups<'a>(
+    agents: &'a [AgentRowView],
+    collapsed: &BTreeSet<String>,
+) -> Vec<(&'a AgentRowView, Option<String>)> {
+    let mut out = Vec::with_capacity(agents.len());
+    let mut seen: Vec<(&'a str, usize)> = Vec::new();
+    let mut cur_parent: Option<String> = None;
+    for row in agents {
+        if !row.is_subagent {
+            let key = if let Some((_, count)) = seen.iter_mut().find(|(t, _)| *t == row.title) {
+                *count += 1;
+                let mut k = String::with_capacity(row.title.len() + 6);
+                k.push_str(&row.title);
+                k.push('#');
+                push_u64_dec(&mut k, *count as u64);
+                k
+            } else {
+                seen.push((row.title.as_str(), 1));
+                row.title.clone()
+            };
+            cur_parent = Some(key);
+            out.push((row, cur_parent.clone()));
+        } else if !cur_parent.as_deref().is_some_and(|p| collapsed.contains(p)) {
+            out.push((row, cur_parent.clone()));
+        }
+    }
+    out
+}
+
+pub(super) fn tone_colors(tone: &str, pal: &SemanticPalette) -> (&'static str, &'static str) {
+    match tone {
+        "warning" => (pal.status_warning_tint, pal.status_warning_text),
+        "info" => (pal.status_info_tint, pal.status_info_text),
+        "subagent" => (pal.subagent_surface, pal.subagent),
+        "ok" => (pal.status_ok_tint, pal.status_ok_text),
+        "waiting" => (pal.status_waiting_tint, pal.status_waiting_text),
+        _ => (pal.status_muted_tint, pal.status_muted_text),
+    }
+}
+
+pub(super) fn pill_border_color(phase: AgentPhase, pal: &SemanticPalette, approval: bool) -> Color {
+    hex_rgba(
+        phase_visual(phase, pal).color_hex,
+        if approval { 115 } else { 77 },
+    )
+}
+
+pub(super) fn has_models_row(state: &ViewState, delta_tokens: u64) -> bool {
+    delta_tokens > 0
+        || state.metered.live_tok_s > 0.0
+        || state
+            .m3
+            .as_ref()
+            .is_some_and(|m| !m.metered_models.is_empty())
+}
+
+pub(super) fn format_cache_hit_label(dims: crate::state_m3::TokenDims) -> Option<String> {
+    (dims.cache_read > 0).then(|| {
+        format!(
+            "命中 {}",
+            format_pct_rounded(dims.cache_hit_rate().clamp(0.0, 100.0))
+        )
+    })
 }
 
 #[derive(Default)]
 pub(super) struct IslandSnapState {
-    pub slide: Option<SnapSlide>,
-    pub fade: Option<SnapFade>,
-    pub alpha: f32,
     pub last_dock: Option<(i32, i32, i32, bool)>,
 }
 
-/// Lock visual center X and top Y across expand/collapse transitions, clamped with `margin = 0`.
 pub(super) fn anchored_toggle_pos(
     pos: (i32, i32),
     old_w: i32,
@@ -65,12 +125,10 @@ pub(super) fn anchored_toggle_pos(
     clamp_island_position(raw_x, pos.1, new_w, new_h, work)
 }
 
-/// Return `true` when `work` belongs to the Windows primary monitor (containing `(0, 0)`).
 pub(super) fn is_primary_work_area(work: (i32, i32, i32, i32)) -> bool {
     work == crate::win32_sys::tray_sys::monitor_work_area_for_point(0, 0)
 }
 
-/// Compute top-center dock `(dock_x, dock_y, compact_dock_x)` for visual capsule geometry.
 pub(super) fn top_center_dock(
     w_px: i32,
     h_px: i32,
@@ -98,7 +156,6 @@ pub(super) fn top_center_dock(
     (dx, dy, cdx)
 }
 
-/// Decide persistence payload for a completed dock action on `work`.
 pub(super) fn dock_persist_coords(
     is_primary: bool,
     compact_dock_x: i32,
@@ -111,45 +168,164 @@ pub(super) fn dock_persist_coords(
     }
 }
 
-/// Advance slide animation by `elapsed_ms`; returns `(pos, finished)`.
-pub(super) fn step_slide(slide: SnapSlide, elapsed_ms: f32) -> ((i32, i32), bool) {
-    let t = (elapsed_ms / ISLAND_SNAP_ANIM_MS).clamp(0.0, 1.0);
-    if t >= 1.0 {
-        return (slide.to, true);
-    }
-    let e = ease_snap(t);
-    let x = (slide.from.0 as f32 + (slide.to.0 - slide.from.0) as f32 * e).round() as i32;
-    let y = (slide.from.1 as f32 + (slide.to.1 - slide.from.1) as f32 * e).round() as i32;
-    ((x, y), false)
-}
-
-/// Advance indicator fade by `elapsed_ms`; returns `(alpha, finished)`.
-pub(super) fn step_fade(fade: SnapFade, elapsed_ms: f32) -> (f32, bool) {
-    let t = (elapsed_ms / ISLAND_SNAP_FADE_MS).clamp(0.0, 1.0);
-    if t >= 1.0 {
-        return (fade.to, true);
-    }
-    let e = ease_indicator(t);
-    (
-        (fade.from + (fade.to - fade.from) * e).clamp(0.0, 1.0),
-        false,
-    )
-}
-
 impl IslandSurface {
+    pub fn set_reduce_motion(&mut self, reduce: bool, state: &ViewState) {
+        self.reduce_motion = reduce;
+        self.pulse.set_reduce_motion(reduce);
+        if reduce {
+            self.delta_pulse_until_ms = None;
+            let work = monitor_work_area_for_window(self.win.hwnd());
+            let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
+            let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
+            self.morph
+                .snap_all(self.expanded, (w_dp as f32, h_dp as f32));
+            let _ = self
+                .morph
+                .set_snap_alpha(if self.snapped { 1.0 } else { 0.0 }, true);
+            self.morph_anchor_cx = None;
+        }
+        self.sync_motion_timer();
+        self.sync_pulse_timer(state);
+    }
+
+    pub fn clear_manual_hide_if_cfg_changed(&mut self, enabled: bool, show_island: bool) {
+        let cur = (enabled, show_island);
+        if self.last_island_cfg.is_some_and(|prev| prev != cur) {
+            self.manually_hidden = false;
+            self.manual_show_override = false;
+        }
+        self.last_island_cfg = Some(cur);
+    }
+
+    pub fn clear_manual_hide_if_cfg_changed_with_idle(
+        &mut self,
+        enabled: bool,
+        show_island: bool,
+        show_idle: bool,
+    ) {
+        self.clear_manual_hide_if_cfg_changed(enabled, show_island);
+        if self
+            .last_show_idle_cfg
+            .is_some_and(|prev| prev != show_idle)
+        {
+            self.manually_hidden = false;
+            self.manual_show_override = false;
+        }
+        self.last_show_idle_cfg = Some(show_idle);
+    }
+
+    /// Evaluate desired visibility with `~35s` / 2-consecutive-empty-frame hysteresis.
+    pub fn evaluate_visibility_at(&mut self, state: &ViewState, now: Instant) -> bool {
+        if !state.agent_enabled || !state.agent_show_island || self.manually_hidden {
+            self.manual_show_override = false;
+            self.empty_frames_streak = 0;
+            self.empty_since = None;
+            return false;
+        }
+        if !state.agents.is_empty() || state.agent_island_show_idle || self.manual_show_override {
+            self.empty_frames_streak = 0;
+            self.empty_since = None;
+            return true;
+        }
+        if !self.visible {
+            self.empty_frames_streak = 0;
+            self.empty_since = None;
+            return false;
+        }
+        self.empty_frames_streak = self.empty_frames_streak.saturating_add(1);
+        let since = *self.empty_since.get_or_insert(now);
+        let expired = self.empty_frames_streak >= 2
+            || now.saturating_duration_since(since)
+                >= Duration::from_secs(ISLAND_EMPTY_HIDE_GRACE_SECS);
+        if expired {
+            self.empty_frames_streak = 0;
+            self.empty_since = None;
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Reconcile visibility with config watchers, hysteresis, and ghost-hidden auto-heal.
+    pub fn reconcile_visibility(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        self.clear_manual_hide_if_cfg_changed_with_idle(
+            state.agent_enabled,
+            state.agent_show_island,
+            state.agent_island_show_idle,
+        );
+        let want = self.evaluate_visibility_at(state, Instant::now());
+        if want && (!self.visible || !self.is_os_visible()) {
+            let _ = self.show(state, renderer);
+        } else if !want && self.visible {
+            self.hide();
+        } else if self.visible {
+            if let Err(err) = self.render(state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "reconcile_render_err",
+                    Duration::from_secs(30),
+                    &err,
+                );
+            }
+        }
+    }
+
+    pub fn toggle_manual(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        if self.visible {
+            self.manually_hidden = true;
+            self.manual_show_override = false;
+            self.hide();
+        } else {
+            self.manually_hidden = false;
+            self.manual_show_override = true;
+            if let Err(err) = self.show(state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "toggle_manual_show_err",
+                    Duration::from_secs(30),
+                    &err,
+                );
+            }
+        }
+    }
+
+    pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
+        if dpi >= 48 {
+            self.scale = dpi_scale_from(dpi);
+        }
+        if !self.visible {
+            return;
+        }
+        let work = monitor_work_area_for_window(self.win.hwnd());
+        let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
+        let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
+        let (wp, hp) = (dp_to_px(w_dp, self.scale), dp_to_px(h_dp, self.scale));
+        self.last_content_px = (wp, hp);
+        self.pos = clamp_island_position(self.pos.0, self.pos.1, wp, hp, work);
+        self.apply_pos();
+        if let Err(err) = self.render(state, renderer) {
+            crate::logging::log_warn_rate_limited(
+                "island",
+                "dpi_render_err",
+                Duration::from_secs(30),
+                &err,
+            );
+        }
+        self.ensure_topmost_no_activate();
+    }
+
     pub fn cancel_snap_anim(&mut self) {
-        if self.snap_anim_armed {
-            self.win.kill_timer(ISLAND_SNAP_ANIM_TIMER_ID);
-            self.snap_anim_armed = false;
-        }
-        if self.snap_fade_armed {
-            self.win.kill_timer(ISLAND_SNAP_FADE_TIMER_ID);
-            self.snap_fade_armed = false;
-        }
-        self.snap.slide = None;
-        self.snap.fade = None;
+        self.morph.cancel_snap();
         self.snapped = false;
-        self.snap.alpha = 0.0;
+        self.snap_redraw_pending = false;
+        self.sync_motion_timer();
+    }
+
+    #[allow(dead_code)]
+    pub fn take_snap_redraw_pending(&mut self) -> bool {
+        let p = self.snap_redraw_pending;
+        self.snap_redraw_pending = false;
+        p
     }
 
     pub(super) fn set_snap_fade(
@@ -158,28 +334,11 @@ impl IslandSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) {
-        let target = target.clamp(0.0, 1.0);
-        if self.reduce_motion {
-            if self.snap_fade_armed {
-                self.win.kill_timer(ISLAND_SNAP_FADE_TIMER_ID);
-                self.snap_fade_armed = false;
-            }
-            self.snap.fade = None;
-            self.snap.alpha = target;
-            if self.visible {
-                let _ = self.render(state, renderer);
-            }
-            return;
-        }
-        self.snap.fade = Some(SnapFade {
-            from: self.snap.alpha,
-            to: target,
-            started_at: Instant::now(),
-        });
-        if !self.snap_fade_armed && self.visible {
-            self.win
-                .set_timer(ISLAND_SNAP_FADE_TIMER_ID, ISLAND_SNAP_TICK_MS);
-            self.snap_fade_armed = true;
+        let instant = self.motion_bypass() || !self.visible;
+        let snapped_now = self.morph.set_snap_alpha(target, instant);
+        self.sync_motion_timer();
+        if snapped_now && self.visible {
+            let _ = self.render(state, renderer);
         }
     }
 
@@ -190,74 +349,28 @@ impl IslandSurface {
         renderer: &SharedRenderer,
     ) {
         self.snapped = false;
-        if self.reduce_motion || self.pos == to {
-            if self.snap_anim_armed {
-                self.win.kill_timer(ISLAND_SNAP_ANIM_TIMER_ID);
-                self.snap_anim_armed = false;
-            }
-            self.snap.slide = None;
+        let instant = self.motion_bypass() || !self.visible || self.pos == to;
+        self.morph.start_slide(self.pos, to, instant);
+        if instant {
             self.pos = to;
-            self.apply_pos();
+            if self.visible {
+                self.apply_pos();
+            }
             self.set_snap_fade(0.0, state, renderer);
             return;
         }
-        self.snap.slide = Some(SnapSlide {
-            from: self.pos,
-            to,
-            started_at: Instant::now(),
-        });
-        if !self.snap_anim_armed {
-            self.win
-                .set_timer(ISLAND_SNAP_ANIM_TIMER_ID, ISLAND_SNAP_TICK_MS);
-            self.snap_anim_armed = true;
-        }
-        self.set_snap_fade(0.0, state, renderer);
+        let _ = self.morph.set_snap_alpha(0.0, false);
+        self.sync_motion_timer();
     }
 
     pub fn on_snap_anim_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        let Some(slide) = self.snap.slide else {
-            if self.snap_anim_armed {
-                self.win.kill_timer(ISLAND_SNAP_ANIM_TIMER_ID);
-                self.snap_anim_armed = false;
-            }
-            return;
-        };
-        let (p, done) = step_slide(slide, slide.started_at.elapsed().as_secs_f32() * 1000.0);
-        self.pos = p;
-        self.apply_pos();
-        if done {
-            self.snap.slide = None;
-            if self.snap_anim_armed {
-                self.win.kill_timer(ISLAND_SNAP_ANIM_TIMER_ID);
-                self.snap_anim_armed = false;
-            }
-            let _ = self.render(state, renderer);
-        }
+        self.on_motion_timer(state, renderer);
     }
 
     pub fn on_snap_fade_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        let Some(fade) = self.snap.fade else {
-            if self.snap_fade_armed {
-                self.win.kill_timer(ISLAND_SNAP_FADE_TIMER_ID);
-                self.snap_fade_armed = false;
-            }
-            return;
-        };
-        let (alpha, done) = step_fade(fade, fade.started_at.elapsed().as_secs_f32() * 1000.0);
-        self.snap.alpha = alpha;
-        if done {
-            self.snap.fade = None;
-            if self.snap_fade_armed {
-                self.win.kill_timer(ISLAND_SNAP_FADE_TIMER_ID);
-                self.snap_fade_armed = false;
-            }
-        }
-        if self.visible {
-            let _ = self.render(state, renderer);
-        }
+        self.on_motion_timer(state, renderer);
     }
 
-    /// Finish drag: snap-slide `160ms` (or `0ms` reduced motion) & return visual persist coords.
     pub fn finish_drag_snap(
         &mut self,
         state: &ViewState,
@@ -267,19 +380,24 @@ impl IslandSurface {
             let (dx, dy, cdx, is_primary) = self.snap.last_dock.unwrap_or_else(|| {
                 let work = monitor_work_area_for_window(self.win.hwnd());
                 let (w, h) = self.last_content_px;
-                let cw = dp_to_px(248.0, self.scale);
-                let (dx, dy, cdx) = top_center_dock(w, h, cw, work, self.scale);
+                let (dx, dy, cdx) =
+                    top_center_dock(w, h, dp_to_px(248.0, self.scale), work, self.scale);
                 (dx, dy, cdx, is_primary_work_area(work))
             });
             self.start_dock_slide((dx, dy), state, renderer);
             dock_persist_coords(is_primary, cdx, dy)
         } else {
+            let work = monitor_work_area_for_window(self.win.hwnd());
+            let (w, h) = self.last_content_px;
+            self.pos = clamp_island_position(self.pos.0, self.pos.1, w.max(1), h.max(1), work);
+            if self.visible {
+                self.apply_pos();
+            }
             self.set_snap_fade(0.0, state, renderer);
             (Some(self.pos.0), Some(self.pos.1))
         }
     }
 
-    /// Dock to top-center of the monitor currently containing the island; returns persist coords.
     pub fn dock_to_top_center(
         &mut self,
         state: &ViewState,
@@ -287,24 +405,10 @@ impl IslandSurface {
     ) -> (Option<i32>, Option<i32>) {
         let work = monitor_work_area_for_window(self.win.hwnd());
         let (w, h) = self.last_content_px;
-        let cw = dp_to_px(248.0, self.scale);
-        let (dx, dy, cdx) = top_center_dock(w, h, cw, work, self.scale);
+        let (dx, dy, cdx) = top_center_dock(w, h, dp_to_px(248.0, self.scale), work, self.scale);
         let is_primary = is_primary_work_area(work);
         self.start_dock_slide((dx, dy), state, renderer);
         dock_persist_coords(is_primary, cdx, dy)
-    }
-
-    pub(super) fn apply_anchored_expand(&mut self, expanded: bool, state: &ViewState) {
-        let work = monitor_work_area_for_window(self.win.hwnd());
-        let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
-        let (old_w_dp, _) = self.target_size_dp(state, work_h_dp);
-        let old_w = dp_to_px(old_w_dp, self.scale);
-        self.expanded = expanded;
-        let (new_w_dp, new_h_dp) = self.target_size_dp(state, work_h_dp);
-        let new_w = dp_to_px(new_w_dp, self.scale);
-        let new_h = dp_to_px(new_h_dp, self.scale);
-        self.pos = anchored_toggle_pos(self.pos, old_w, new_w, new_h, work);
-        self.last_content_px = (new_w, new_h);
     }
 
     pub fn move_with_snap(
@@ -314,6 +418,15 @@ impl IslandSurface {
         work_area: (i32, i32, i32, i32),
         dragging: bool,
     ) {
+        let next_scale = dpi_scale_from(monitor_dpi_for_point(drag_x, drag_y));
+        if (next_scale - self.scale).abs() > 0.01 && self.scale > 0.0 {
+            let ratio = next_scale / self.scale;
+            self.scale = next_scale;
+            self.last_content_px = (
+                ((self.last_content_px.0 as f64) * ratio).round().max(1.0) as i32,
+                ((self.last_content_px.1 as f64) * ratio).round().max(1.0) as i32,
+            );
+        }
         let (wp, hp) = if self.last_content_px.0 > 0 && self.last_content_px.1 > 0 {
             self.last_content_px
         } else {
@@ -322,14 +435,13 @@ impl IslandSurface {
                 dp_to_px(ISLAND_COLLAPSED_H_V2_DP, self.scale),
             )
         };
-        let compact_w = dp_to_px(248.0, self.scale);
         let is_primary = is_primary_work_area(work_area);
         let eval = evaluate_top_center_snap(
             drag_x,
             drag_y,
             wp,
             hp,
-            compact_w,
+            dp_to_px(248.0, self.scale),
             work_area,
             self.scale,
             self.snapped,
@@ -339,36 +451,49 @@ impl IslandSurface {
         self.snapped = eval.engaged;
         self.snap.last_dock = Some((eval.dock_x, eval.dock_y, eval.compact_dock_x, is_primary));
         if changed && dragging {
-            let target = if eval.engaged { 1.0 } else { 0.0 };
-            if self.reduce_motion {
-                self.snap.fade = None;
-                self.snap.alpha = target;
-            } else {
-                self.snap.fade = Some(SnapFade {
-                    from: self.snap.alpha,
-                    to: target,
-                    started_at: Instant::now(),
-                });
-                if !self.snap_fade_armed && self.visible {
-                    self.win
-                        .set_timer(ISLAND_SNAP_FADE_TIMER_ID, ISLAND_SNAP_TICK_MS);
-                    self.snap_fade_armed = true;
-                }
+            if self
+                .morph
+                .set_snap_alpha(if eval.engaged { 1.0 } else { 0.0 }, self.motion_bypass())
+            {
+                self.snap_redraw_pending = true;
             }
+            self.sync_motion_timer();
         }
-        self.pos = (eval.display_x, eval.display_y);
-        self.apply_pos();
+        self.pos = if !eval.engaged && !dragging {
+            clamp_island_position(eval.display_x, eval.display_y, wp, hp, work_area)
+        } else {
+            (eval.display_x, eval.display_y)
+        };
+        if self.visible || dragging {
+            self.apply_pos();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn move_with_snap_rendered(
+        &mut self,
+        drag_x: i32,
+        drag_y: i32,
+        work_area: (i32, i32, i32, i32),
+        dragging: bool,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) {
+        self.move_with_snap(drag_x, drag_y, work_area, dragging);
+        if self.take_snap_redraw_pending() && self.visible {
+            let _ = self.render(state, renderer);
+        }
     }
 
     #[cfg(test)]
     pub(super) fn force_snap_slide_for_test(&mut self, to: (i32, i32)) {
         self.snapped = false;
-        self.snap.slide = Some(SnapSlide {
-            from: self.pos,
-            to,
-            started_at: Instant::now() - std::time::Duration::from_millis(200),
-        });
-        self.snap_anim_armed = true;
+        self.morph.start_slide(self.pos, to, false);
+        for _ in 0..3 {
+            let _ = self.morph.step(0.05);
+        }
+        self.motion_timer_armed = true;
+        self.last_motion_tick = Some(Instant::now() - Duration::from_millis(25));
     }
 
     #[cfg(test)]

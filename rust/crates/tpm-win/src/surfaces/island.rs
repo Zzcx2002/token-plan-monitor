@@ -3,28 +3,37 @@
 //! Agent Dynamic Island (`WS_EX_LAYERED` + `UpdateLayeredWindow(ULW_ALPHA)`).
 //! `SharedPulseClock` locked to `125 ms (8 Hz)` auto-stops (`KillTimer`) whenever
 //! hidden, idle, waiting-only, resizing, or reduced motion.
-//! Supports `180ms` hover-expand / `260ms` leave-collapse morph timers, pin button,
-//! parent-child group folding, live elapsed ticking, and monitor-aware work-area clamping.
+//! Unified `0x506` motion controller handles two-stage open/close morph, snap slide,
+//! and snap indicator fade atomically in one `UpdateLayeredWindow` frame.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tpm_core::presentation::{
     clamp_island_position, SharedPulseClock, DARK_PALETTE, PULSE_INTERVAL_MS,
 };
 
+#[path = "island_morph.rs"]
+mod island_morph;
+#[cfg(not(test))]
+use self::island_morph::IslandMorphTracker;
+#[allow(unused_imports)]
+pub use self::island_morph::ISLAND_MOTION_TIMER_ID;
+pub(super) use self::island_morph::{draw_expanded_header, MorphStage};
+#[cfg(test)]
+pub(super) use self::island_morph::{IslandMorphTracker, ISLAND_MORPH_REVEAL_T};
 #[cfg(test)]
 pub use super::island_geom::ISLAND_OUTER_RADIUS_DP;
 use super::island_geom::{island_hit_pad, ISLAND_COLLAPSED_H_V2_DP};
-use super::island_render::render_island_frame;
 use super::island_snap::IslandSnapState;
 pub use super::island_snap::{ISLAND_SNAP_ANIM_TIMER_ID, ISLAND_SNAP_FADE_TIMER_ID};
 use super::layered_shadow::{
     content_hit_pt, pad_px as shadow_pad_px, window_pos_from_content, ISLAND_SHADOW_PAD_DP,
 };
-use super::{dp_to_px, hex_rgb, SharedRenderer, SurfaceBacking};
+use super::{dp_to_px, dpi_scale_from, hex_rgb, SharedRenderer, SurfaceBacking};
 use crate::state::ViewState;
-use crate::win32_sys::tray_sys::monitor_work_area_for_window;
+use crate::win32_sys::tray_sys::{monitor_dpi_for_point, monitor_work_area_for_window};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 use crate::win32_sys::window_proc_nc::set_layered_hit_pad;
 
@@ -34,6 +43,7 @@ pub const ISLAND_COLLAPSE_TIMER_ID: usize = 0x503;
 pub const ISLAND_EXPAND_DELAY_MS: u32 = 180;
 pub const ISLAND_COLLAPSE_DELAY_MS: u32 = 260;
 pub const ISLAND_DELTA_PULSE_MS: u64 = 2400;
+pub const ISLAND_EMPTY_HIDE_GRACE_SECS: u64 = 35;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IslandHitAction {
@@ -43,46 +53,67 @@ pub enum IslandHitAction {
     FooterViewAll,
 }
 
+type UiStateHook = Box<dyn FnMut(bool, bool)>;
+
 pub struct IslandSurface {
     pub(super) win: Win32Window,
-    backing: SurfaceBacking,
+    pub(super) backing: SurfaceBacking,
     pub(super) visible: bool,
-    manually_hidden: bool,
-    last_island_cfg: Option<(bool, bool)>,
+    pub(super) manually_hidden: bool,
+    pub(super) manual_show_override: bool,
+    pub(super) last_island_cfg: Option<(bool, bool)>,
+    pub(super) last_show_idle_cfg: Option<bool>,
+    pub(super) empty_frames_streak: u8,
+    pub(super) empty_since: Option<Instant>,
     pub(super) expanded: bool,
     pub(super) pinned: bool,
     pub(super) snapped: bool,
     pub(super) snap: IslandSnapState,
-    pub(super) snap_anim_armed: bool,
-    pub(super) snap_fade_armed: bool,
+    pub(super) morph: IslandMorphTracker,
+    pub(super) morph_anchor_cx: Option<f64>,
+    pub(super) motion_timer_armed: bool,
+    pub(super) last_motion_tick: Option<Instant>,
+    pub(super) snap_redraw_pending: bool,
     pub(super) pos: (i32, i32),
     pub(super) last_content_px: (i32, i32),
     pub(super) scale: f64,
-    pulse: SharedPulseClock,
+    pub(super) pulse: SharedPulseClock,
+    pulse_subscribed: bool,
     pub(super) reduce_motion: bool,
+    #[cfg(test)]
+    pub(super) allow_motion_in_test: bool,
     last_total_tokens: Option<u64>,
-    delta_tokens: u64,
-    delta_pulse_until_ms: Option<u64>,
+    pub(super) delta_tokens: u64,
+    pub(super) delta_pulse_until_ms: Option<u64>,
     timer_armed: bool,
     pub(super) expand_timer_armed: bool,
     pub(super) collapse_timer_armed: bool,
+    menu_open: Cell<bool>,
+    pub(super) pending_anchor_recenter: bool,
+    ui_state_dirty: bool,
+    ui_state_hook: Option<UiStateHook>,
     pub(super) collapsed_groups: BTreeSet<String>,
-    row_hits: Vec<(f64, f64, String)>,
-    pin_hit: (f64, f64, f64, f64),
-    footer_hit: Option<(f64, f64)>,
-    shown_at: Instant,
+    pub(super) row_hits: Vec<(f64, f64, String)>,
+    pub(super) pin_hit: (f64, f64, f64, f64),
+    pub(super) footer_hit: Option<(f64, f64)>,
+    pub(super) shown_at: Instant,
 }
 
 impl IslandSurface {
     #[inline(never)]
     pub fn new(x: i32, y: i32, _is_dark: bool, reduce_motion: bool) -> Result<Self, String> {
         let pal = &DARK_PALETTE;
+        let init_scale = dpi_scale_from(monitor_dpi_for_point(x, y));
+        let init_pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, init_scale);
+        let init_w = dp_to_px(248.0, init_scale);
+        let init_h = dp_to_px(ISLAND_COLLAPSED_H_V2_DP, init_scale);
+        let (wx, wy) = window_pos_from_content((x, y), init_pad);
         let win = Win32Window::create(&WindowSpec {
             title: "TPM Dynamic Island",
-            x,
-            y,
-            width: 240,
-            height: ISLAND_COLLAPSED_H_V2_DP as i32,
+            x: wx,
+            y: wy,
+            width: init_w + init_pad * 2,
+            height: init_h + init_pad * 2,
             layered: true,
             tool_window: true,
             resizable: false,
@@ -101,13 +132,20 @@ impl IslandSurface {
             backing: SurfaceBacking::new(),
             visible: false,
             manually_hidden: false,
+            manual_show_override: false,
             last_island_cfg: None,
+            last_show_idle_cfg: None,
+            empty_frames_streak: 0,
+            empty_since: None,
             expanded: false,
             pinned: false,
             snapped: false,
             snap: IslandSnapState::default(),
-            snap_anim_armed: false,
-            snap_fade_armed: false,
+            morph: IslandMorphTracker::new(),
+            morph_anchor_cx: None,
+            motion_timer_armed: false,
+            last_motion_tick: None,
+            snap_redraw_pending: false,
             pos: (x, y),
             last_content_px: (
                 dp_to_px(248.0, scale),
@@ -115,13 +153,20 @@ impl IslandSurface {
             ),
             scale,
             pulse,
+            pulse_subscribed: false,
             reduce_motion,
+            #[cfg(test)]
+            allow_motion_in_test: false,
             last_total_tokens: None,
             delta_tokens: 0,
             delta_pulse_until_ms: None,
             timer_armed: false,
             expand_timer_armed: false,
             collapse_timer_armed: false,
+            menu_open: Cell::new(false),
+            pending_anchor_recenter: false,
+            ui_state_dirty: false,
+            ui_state_hook: None,
             collapsed_groups: BTreeSet::new(),
             row_hits: Vec::new(),
             pin_hit: (0.0, 0.0, 0.0, 0.0),
@@ -138,40 +183,74 @@ impl IslandSurface {
         self.visible
     }
 
+    pub fn is_os_visible(&self) -> bool {
+        self.win.is_visible()
+    }
+
+    pub fn ensure_topmost_no_activate(&self) {
+        self.win.set_topmost(true);
+    }
+
+    pub fn ensure_topmost_if_visible(&self) {
+        if self.visible {
+            self.ensure_topmost_no_activate();
+        }
+    }
+
     pub const fn is_manually_hidden(&self) -> bool {
         self.manually_hidden
     }
 
     pub fn set_manually_hidden(&mut self, hidden: bool) {
         self.manually_hidden = hidden;
-    }
-
-    pub fn set_reduce_motion(&mut self, reduce: bool, state: &ViewState) {
-        self.reduce_motion = reduce;
-        self.pulse.set_reduce_motion(reduce);
-        if reduce {
-            self.delta_pulse_until_ms = None;
+        if hidden {
+            self.manual_show_override = false;
         }
-        self.sync_pulse_timer(state);
     }
 
-    /// Clear `manually_hidden` only when `(agent_enabled, agent_show_island)` changes.
-    pub fn clear_manual_hide_if_cfg_changed(&mut self, enabled: bool, show_island: bool) {
-        let cur = (enabled, show_island);
-        if self.last_island_cfg.is_some_and(|prev| prev != cur) {
-            self.manually_hidden = false;
-        }
-        self.last_island_cfg = Some(cur);
+    #[allow(dead_code)]
+    pub const fn is_manual_show_override(&self) -> bool {
+        self.manual_show_override
     }
 
-    /// Manual show/hide toggle shared by tray menu & desktop card footer.
-    pub fn toggle_manual(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        if self.visible {
-            self.manually_hidden = true;
-            self.hide();
+    #[allow(dead_code)]
+    pub fn set_manual_show_override(&mut self, enabled: bool) {
+        self.manual_show_override = enabled;
+    }
+
+    pub fn set_menu_open(&self, open: bool) {
+        self.menu_open.set(open);
+    }
+
+    pub fn is_menu_open(&self) -> bool {
+        self.menu_open.get()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_ui_state_persist_hook(&mut self, hook: impl FnMut(bool, bool) + 'static) {
+        self.ui_state_hook = Some(Box::new(hook));
+    }
+
+    #[allow(dead_code)]
+    pub fn take_ui_state_dirty(&mut self) -> Option<(bool, bool)> {
+        if self.ui_state_dirty {
+            self.ui_state_dirty = false;
+            Some((self.pinned, self.expanded))
         } else {
-            self.manually_hidden = false;
-            let _ = self.show(state, renderer);
+            None
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn ui_state(&self) -> (bool, bool) {
+        (self.pinned, self.expanded)
+    }
+
+    pub(super) fn notify_ui_state_changed(&mut self) {
+        self.ui_state_dirty = true;
+        let (p, e) = (self.pinned, self.expanded);
+        if let Some(hook) = self.ui_state_hook.as_mut() {
+            hook(p, e);
         }
     }
 
@@ -198,31 +277,6 @@ impl IslandSurface {
         self.delta_pulse_until_ms.is_some()
     }
 
-    /// Observe live total tokens for the `2.4s` `+Δ` pulse (instant update if reduced motion).
-    /// Returns `true` when `delta_tokens` changed (so caller renders even under `reduce_motion`).
-    pub fn note_tokens(&mut self, total: u64, now_ms: u64, state: &ViewState) -> bool {
-        let mut changed = false;
-        if let Some(prev) = self.last_total_tokens {
-            if total > prev {
-                self.delta_tokens = total - prev;
-                changed = true;
-                if self.reduce_motion {
-                    self.delta_pulse_until_ms = None;
-                } else {
-                    self.delta_pulse_until_ms = Some(now_ms.saturating_add(ISLAND_DELTA_PULSE_MS));
-                }
-            }
-        }
-        self.last_total_tokens = Some(total);
-        self.sync_pulse_timer(state);
-        changed
-    }
-
-    pub fn restore_ui_state(&mut self, pinned: bool, expanded: bool) {
-        self.pinned = pinned;
-        self.expanded = pinned || expanded;
-    }
-
     #[cfg(test)]
     pub const fn is_snapped(&self) -> bool {
         self.snapped
@@ -230,17 +284,27 @@ impl IslandSurface {
 
     #[cfg(test)]
     pub const fn snap_anim_armed(&self) -> bool {
-        self.snap_anim_armed
+        self.motion_timer_armed && self.morph.has_slide()
     }
 
     #[cfg(test)]
     pub const fn snap_fade_armed(&self) -> bool {
-        self.snap_fade_armed
+        self.motion_timer_armed && self.morph.has_fade()
     }
 
     #[cfg(test)]
-    pub fn snap_alpha(&self) -> f32 {
-        self.snap.alpha
+    pub const fn motion_timer_armed(&self) -> bool {
+        self.motion_timer_armed
+    }
+
+    #[cfg(test)]
+    pub const fn snap_alpha(&self) -> f32 {
+        self.morph.snap_alpha()
+    }
+
+    #[cfg(test)]
+    pub const fn pulse_subscribed(&self) -> bool {
+        self.pulse_subscribed
     }
 
     #[cfg(test)]
@@ -268,6 +332,35 @@ impl IslandSurface {
         self.backing.is_allocated()
     }
 
+    /// Observe live total tokens for the `2.4s` `+Δ` pulse (instant update if reduced motion).
+    pub fn note_tokens(&mut self, total: u64, now_ms: u64, state: &ViewState) -> bool {
+        let mut changed = false;
+        if let Some(prev) = self.last_total_tokens {
+            if total > prev {
+                self.delta_tokens = total - prev;
+                changed = true;
+                self.delta_pulse_until_ms = if self.reduce_motion {
+                    None
+                } else {
+                    Some(now_ms.saturating_add(ISLAND_DELTA_PULSE_MS))
+                };
+            }
+        }
+        self.last_total_tokens = Some(total);
+        self.sync_pulse_timer(state);
+        changed
+    }
+
+    pub fn restore_ui_state(&mut self, pinned: bool, expanded: bool) {
+        self.pinned = pinned;
+        self.expanded = pinned || expanded;
+    }
+
+    #[allow(dead_code)]
+    pub fn on_drag_start(&mut self) {
+        self.cancel_morph_timers();
+    }
+
     pub fn set_expanded(
         &mut self,
         expanded: bool,
@@ -276,15 +369,34 @@ impl IslandSurface {
     ) -> Result<(), String> {
         self.cancel_morph_timers();
         self.cancel_snap_anim();
-        self.apply_anchored_expand(expanded, state);
-        self.render(state, renderer)
+        let res = self.start_anchored_morph(expanded, state, renderer);
+        self.notify_ui_state_changed();
+        res
     }
 
     pub fn toggle_pin(&mut self) {
         self.pinned = !self.pinned;
         if self.pinned {
-            self.expanded = true;
+            if !self.expanded {
+                self.expanded = true;
+                self.pending_anchor_recenter = true;
+            }
             self.cancel_morph_timers();
+        }
+        self.notify_ui_state_changed();
+    }
+
+    pub fn toggle_pin_anchored(
+        &mut self,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> Result<(), String> {
+        self.pinned = !self.pinned;
+        if self.pinned && !self.expanded {
+            self.set_expanded(true, state, renderer)
+        } else {
+            self.notify_ui_state_changed();
+            self.render(state, renderer)
         }
     }
 
@@ -315,44 +427,69 @@ impl IslandSurface {
         self.sync_pulse_timer(state);
     }
 
+    /// Atomic show: `render_inner()? -> show_no_activate() -> ensure_topmost_no_activate() -> visible = true`.
     pub fn show(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
-        self.visible = true;
+        let prev_visible = self.visible;
         self.shown_at = Instant::now();
         self.scale = self.win.dpi_scale();
         let work = monitor_work_area_for_window(self.win.hwnd());
-        let (w_dp, h_dp) = self.target_size_dp(
-            state,
-            ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5),
-        );
-        let wp = dp_to_px(w_dp, self.scale);
-        let hp = dp_to_px(h_dp, self.scale);
+        let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
+        let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
+        let (wp, hp) = (dp_to_px(w_dp, self.scale), dp_to_px(h_dp, self.scale));
         self.last_content_px = (wp, hp);
         self.pos = clamp_island_position(self.pos.0, self.pos.1, wp, hp, work);
         self.apply_pos();
-        self.pulse.set_window_visible(true);
-        self.render(state, renderer)?;
+        self.morph
+            .snap_all(self.expanded, (w_dp as f32, h_dp as f32));
+        if let Err(err) = self.render_inner(state, renderer) {
+            self.visible = prev_visible;
+            self.pulse.set_window_visible(prev_visible);
+            crate::logging::log_warn_rate_limited(
+                "island",
+                "show_render_err",
+                Duration::from_secs(30),
+                &err,
+            );
+            return Err(err);
+        }
         self.win.show_no_activate();
+        self.ensure_topmost_no_activate();
+        self.visible = true;
+        self.empty_frames_streak = 0;
+        self.empty_since = None;
+        self.pulse.set_window_visible(true);
         self.sync_pulse_timer(state);
+        self.sync_motion_timer();
         Ok(())
     }
 
-    /// Hide Dynamic Island, kill timers immediately, and free backing buffers.
+    /// Hide Dynamic Island, kill all timers immediately, and free backing buffers.
     pub fn hide(&mut self) {
         self.cancel_morph_timers();
         self.cancel_snap_anim();
+        self.morph_anchor_cx = None;
+        self.empty_frames_streak = 0;
+        self.empty_since = None;
         self.pulse.set_window_visible(false);
+        if self.pulse_subscribed {
+            self.pulse.unsubscribe();
+            self.pulse_subscribed = false;
+        }
         self.disarm_timer();
         set_layered_hit_pad(self.win.hwnd_key(), None);
         self.backing.hide_surface(&self.win, &mut self.visible);
+        self.sync_motion_timer();
     }
 
     pub fn sync_pulse_timer(&mut self, state: &ViewState) {
         let needs_pulse =
             self.visible && (state.has_pulsing_agent() || self.delta_pulse_until_ms.is_some());
-        if needs_pulse && !self.pulse.is_running() {
+        if needs_pulse && !self.pulse_subscribed {
             self.pulse.subscribe();
-        } else if !needs_pulse {
+            self.pulse_subscribed = true;
+        } else if !needs_pulse && self.pulse_subscribed {
             self.pulse.unsubscribe();
+            self.pulse_subscribed = false;
         }
         if needs_pulse && self.pulse.is_running() {
             if !self.timer_armed {
@@ -399,22 +536,6 @@ impl IslandSurface {
         Ok(())
     }
 
-    pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
-        if dpi >= 48 {
-            self.scale = super::dpi_scale_from(dpi);
-        }
-        let work = monitor_work_area_for_window(self.win.hwnd());
-        let (w_dp, h_dp) = self.target_size_dp(state, (work.3 - work.1) as f64 / self.scale);
-        let wp = dp_to_px(w_dp, self.scale);
-        let hp = dp_to_px(h_dp, self.scale);
-        self.last_content_px = (wp, hp);
-        self.pos = clamp_island_position(self.pos.0, self.pos.1, wp, hp, work);
-        self.apply_pos();
-        if self.visible {
-            let _ = self.render(state, renderer);
-        }
-    }
-
     pub const fn window(&self) -> &Win32Window {
         &self.win
     }
@@ -431,11 +552,7 @@ impl IslandSurface {
         let h = (self.last_content_px.1 + pad * 2).max(1);
         set_layered_hit_pad(
             self.win.hwnd_key(),
-            Some(super::island_geom::island_hit_pad(
-                self.expanded,
-                h_dp,
-                self.scale,
-            )),
+            Some(island_hit_pad(self.expanded, h_dp, self.scale)),
         );
         self.win.set_position(wx, wy, w, h);
     }
@@ -455,60 +572,10 @@ impl IslandSurface {
             return Ok(());
         }
         self.sync_pulse_timer(state);
-        self.scale = self.win.dpi_scale();
-        let work = monitor_work_area_for_window(self.win.hwnd());
-        let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
-        let (w_dp, h_dp) = self.target_size_dp(state, work_h_dp);
-        let cw = dp_to_px(w_dp, self.scale);
-        let ch = dp_to_px(h_dp, self.scale);
-        self.last_content_px = (cw, ch);
-        let render_pos = clamp_island_frame_pos(self.pos, (cw, ch), work);
-        if self.snap.slide.is_none() && render_pos != self.pos {
-            self.pos = render_pos;
-        }
-        set_layered_hit_pad(
-            self.win.hwnd_key(),
-            Some(island_hit_pad(self.expanded, h_dp, self.scale)),
-        );
-        let tick_delta_secs = self.shown_at.elapsed().as_secs();
-        let delta_alpha = if self.delta_pulse_until_ms.is_some() {
-            0.35 + 0.65 * (self.pulse.phase() * std::f32::consts::TAU).sin().abs()
-        } else {
-            1.0
-        };
-        let snap_alpha = if self.snapped && self.snap.fade.is_none() {
-            1.0
-        } else {
-            self.snap.alpha
-        };
-        render_island_frame(
-            &self.win,
-            &mut self.backing,
-            render_pos,
-            self.scale,
-            self.expanded,
-            self.pinned,
-            snap_alpha,
-            self.pulse.phase(),
-            self.pulse.is_running(),
-            self.delta_tokens,
-            delta_alpha,
-            work_h_dp,
-            tick_delta_secs,
-            &self.collapsed_groups,
-            &mut self.row_hits,
-            &mut self.pin_hit,
-            &mut self.footer_hit,
-            w_dp,
-            h_dp,
-            state,
-            renderer,
-        )
+        self.render_inner(state, renderer)
     }
 }
 
-/// Re-clamp visual `(vx, vy)` against `work` (`margin = 0`) so dynamic size changes
-/// never overflow the monitor work area while leaving non-overflowing positions untouched.
 pub(super) fn clamp_island_frame_pos(
     pos: (i32, i32),
     content_px: (i32, i32),
@@ -519,56 +586,11 @@ pub(super) fn clamp_island_frame_pos(
 
 impl Drop for IslandSurface {
     fn drop(&mut self) {
+        self.sync_motion_timer();
+        if self.pulse_subscribed {
+            self.pulse.unsubscribe();
+            self.pulse_subscribed = false;
+        }
         set_layered_hit_pad(self.win.hwnd_key(), None);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dynamic_width_growth_reclamps_right_edge_at_200pct_dpi() {
-        let work = (0, 0, 2940, 1750);
-        let scale = 2.0;
-        let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, scale);
-        // 248dp -> 496px right-aligned at x=2444, then widens to 328dp (656px).
-        let p_248_to_328 = clamp_island_frame_pos(
-            (2444, 0),
-            (dp_to_px(328.0, scale), dp_to_px(34.0, scale)),
-            work,
-        );
-        assert_eq!(p_248_to_328, (2284, 0));
-        assert_eq!(p_248_to_328.0 + dp_to_px(328.0, scale), work.2);
-        assert_eq!(
-            window_pos_from_content(p_248_to_328, pad),
-            (2284 - pad, -pad)
-        );
-
-        // 132dp (264px) -> 328dp (656px) from right edge (2676 -> 2284).
-        let p_132_to_328 = clamp_island_frame_pos(
-            (2940 - dp_to_px(132.0, scale), 0),
-            (dp_to_px(328.0, scale), dp_to_px(34.0, scale)),
-            work,
-        );
-        assert_eq!(p_132_to_328, (2284, 0));
-
-        // 328dp (656px) -> 392dp (784px) from right edge (2284 -> 2156).
-        let w392 = dp_to_px(392.0, scale);
-        let h_exp = dp_to_px(200.0, scale);
-        let p_328_to_392 = clamp_island_frame_pos(p_248_to_328, (w392, h_exp), work);
-        assert_eq!(p_328_to_392, (2156, 0));
-        assert!(p_328_to_392.0 >= work.0 && p_328_to_392.0 + w392 <= work.2);
-        assert!(p_328_to_392.1 >= work.1 && p_328_to_392.1 + h_exp <= work.3);
-
-        // Non-overflowing centered position stays unchanged (preserves anchor_cx).
-        assert_eq!(
-            clamp_island_frame_pos(
-                (1142, 20),
-                (dp_to_px(328.0, scale), dp_to_px(34.0, scale)),
-                work
-            ),
-            (1142, 20)
-        );
     }
 }

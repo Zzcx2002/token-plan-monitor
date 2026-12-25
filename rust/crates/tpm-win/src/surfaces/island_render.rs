@@ -7,10 +7,11 @@ use std::collections::BTreeSet;
 use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::{mix_rgb, SemanticPalette, DARK_PALETTE};
 
+use super::island::draw_expanded_header;
 use super::island_geom::{
-    delta_badge_width_dp, draw_island_brand_icon, idle_compact_layout_dp, is_idle_compact,
-    island_clean_title, island_corner_radius_dp, rgb_color, rgb_tuple, status_pill_label,
-    ISLAND_DARK,
+    delta_badge_width_dp, draw_island_brand_icon, idle_compact_label, idle_compact_layout_for_w_dp,
+    is_idle_compact, island_clean_title, island_corner_radius_dp, rgb_color, rgb_tuple, rgba_color,
+    status_pill_label, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_BORDER, ISLAND_BOT_CYAN_FG, ISLAND_DARK,
 };
 use super::island_render_expanded::render_island_expanded;
 use super::layered_shadow::{
@@ -22,53 +23,18 @@ use super::{
     SurfaceBacking, TextRow,
 };
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
-use crate::render::icons::{draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars};
-use crate::render::layout_kit::{
-    draw_bordered_rounded_rect, draw_resolved_icon_dp, format_elapsed_compact, phase_visual,
-    IconRef,
+use crate::render::gradients::stroke_top_rim;
+use crate::render::icons::{
+    draw_bot_glyph, draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars,
 };
-use crate::state::{AgentPhase, AgentRowView, ViewState};
+use crate::render::layout_kit::{
+    draw_bordered_rounded_rect, draw_resolved_icon_dp, phase_visual, IconRef,
+};
+use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::Win32Window;
 
-pub(super) fn format_elapsed(row: &AgentRowView, tick_delta_secs: u64) -> String {
-    if let Some(base) = row.elapsed_base_secs {
-        format_elapsed_compact(base.saturating_add(tick_delta_secs))
-    } else {
-        row.elapsed_label.clone()
-    }
-}
-
-pub(super) fn visible_rows_with_groups<'a>(
-    agents: &'a [AgentRowView],
-    collapsed: &BTreeSet<String>,
-) -> Vec<(&'a AgentRowView, Option<String>)> {
-    let mut out = Vec::with_capacity(agents.len());
-    let mut cur_parent: Option<String> = None;
-    for row in agents {
-        if !row.is_subagent {
-            cur_parent = Some(row.title.clone());
-            out.push((row, cur_parent.clone()));
-        } else {
-            let skip = cur_parent.as_deref().is_some_and(|p| collapsed.contains(p));
-            if !skip {
-                out.push((row, cur_parent.clone()));
-            }
-        }
-    }
-    out
-}
-
-pub(super) fn tone_colors(tone: &str, pal: &SemanticPalette) -> (&'static str, &'static str) {
-    match tone {
-        "warning" => (pal.status_warning_tint, pal.status_warning_text),
-        "info" => (pal.status_info_tint, pal.status_info_text),
-        "subagent" => (pal.subagent_surface, pal.subagent),
-        "ok" => (pal.status_ok_tint, pal.status_ok_text),
-        "waiting" => (pal.status_waiting_tint, pal.status_waiting_text),
-        _ => (pal.status_muted_tint, pal.status_muted_text),
-    }
-}
+pub(super) use super::island_snap::{format_elapsed, pill_border_color, visible_rows_with_groups};
 
 pub(super) fn push_centered_text(items: &mut Vec<TextRow>, centered_mask: &mut u64, row: TextRow) {
     let idx = items.len();
@@ -76,11 +42,6 @@ pub(super) fn push_centered_text(items: &mut Vec<TextRow>, centered_mask: &mut u
         *centered_mask |= 1u64 << idx;
     }
     items.push(row);
-}
-
-pub(super) fn pill_border_color(phase: AgentPhase, pal: &SemanticPalette, approval: bool) -> Color {
-    let alpha = if approval { 115 } else { 77 };
-    hex_rgba(phase_visual(phase, pal).color_hex, alpha)
 }
 
 #[inline(never)]
@@ -189,7 +150,7 @@ pub(super) fn draw_phase_indicator(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(super) fn render_island_frame(
     win: &Win32Window,
     backing: &mut SurfaceBacking,
@@ -213,6 +174,59 @@ pub(super) fn render_island_frame(
     state: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
+    render_island_frame_morphed(
+        win,
+        backing,
+        pos,
+        scale,
+        expanded,
+        pinned,
+        snap_alpha,
+        pulse_phase,
+        pulse_running,
+        delta_tokens,
+        delta_alpha,
+        work_h_dp,
+        tick_delta_secs,
+        collapsed,
+        row_hits,
+        pin_hit,
+        footer_hit,
+        w_dp,
+        h_dp,
+        None,
+        super::island::MorphStage::Settled,
+        state,
+        renderer,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_island_frame_morphed(
+    win: &Win32Window,
+    backing: &mut SurfaceBacking,
+    pos: (i32, i32),
+    scale: f64,
+    expanded: bool,
+    pinned: bool,
+    snap_alpha: f32,
+    pulse_phase: f32,
+    pulse_running: bool,
+    delta_tokens: u64,
+    delta_alpha: f32,
+    work_h_dp: f64,
+    tick_delta_secs: u64,
+    collapsed: &BTreeSet<String>,
+    row_hits: &mut Vec<(f64, f64, String)>,
+    pin_hit: &mut (f64, f64, f64, f64),
+    footer_hit: &mut Option<(f64, f64)>,
+    w_dp: f64,
+    h_dp: f64,
+    radius_override_dp: Option<f32>,
+    morph_stage: super::island::MorphStage,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) -> Result<(), String> {
     let is_dark = true;
     let pal = &DARK_PALETTE;
     let s = scale as f32;
@@ -227,7 +241,10 @@ pub(super) fn render_island_frame(
         clear_active_rect(pm, w, h);
 
         let mut view: PixmapMut<'_> = pm.as_mut();
-        let radius = island_corner_radius_dp(expanded, h_dp as f32) * s;
+        let radius = radius_override_dp
+            .unwrap_or_else(|| island_corner_radius_dp(expanded, h_dp as f32))
+            .min(h_dp as f32 * 0.5)
+            * s;
         draw_layered_shadow(
             &mut view,
             cw,
@@ -254,6 +271,14 @@ pub(super) fn render_island_frame(
             bg_col,
             Color::from_rgba8(border_rgb.0, border_rgb.1, border_rgb.2, 255),
         );
+        stroke_top_rim(
+            &mut view,
+            pad_f,
+            pad_f + 0.5,
+            cw as f32,
+            radius,
+            Color::from_rgba8(255, 255, 255, 26),
+        );
         if sa > 0.01 {
             draw_snap_indicator(
                 &mut view,
@@ -273,16 +298,35 @@ pub(super) fn render_island_frame(
         row_hits.clear();
         *footer_hit = None;
 
-        if !expanded {
+        let shell_only = matches!(morph_stage, super::island::MorphStage::ShellOnly);
+        if shell_only {
+            if expanded && wf >= 120.0 && hf >= 40.0 {
+                let _ = draw_expanded_header(
+                    &mut view,
+                    &mut text_items,
+                    &mut centered_mask,
+                    pin_hit,
+                    state,
+                    pal,
+                    wf,
+                    pad_f,
+                    pad_dp,
+                    s,
+                    pinned,
+                    false,
+                );
+            }
+        } else if !expanded {
             if is_idle_compact(state, delta_tokens) {
+                let label = idle_compact_label(state.metered.today_tokens);
                 let tw = renderer
                     .dwrite
                     .as_ref()
                     .and_then(|d| {
-                        d.measure_text_width_dp("等待中", TextRole::Body, 11.0, wf, 18.0, s)
+                        d.measure_text_width_dp(&label, TextRole::Body, 11.0, wf, 18.0, s)
                     })
-                    .unwrap_or_else(|| estimate_text_width_dp("等待中", 11.0));
-                let (icon_cx, text_x) = idle_compact_layout_dp(tw);
+                    .unwrap_or_else(|| estimate_text_width_dp(&label, 11.0));
+                let (icon_cx, text_x) = idle_compact_layout_for_w_dp(wf, tw);
                 draw_phase_indicator(
                     &mut view,
                     AgentPhase::Idle,
@@ -297,7 +341,7 @@ pub(super) fn render_island_frame(
                     pal,
                 );
                 text_items.push((
-                    "等待中".to_string(),
+                    label,
                     text_x,
                     mid_y - 7.5,
                     (tw + 4.0).max(24.0),
@@ -316,7 +360,7 @@ pub(super) fn render_island_frame(
                     pulse_phase,
                     20.0,
                     mid_y,
-                    9.5,
+                    10.0,
                     pad_f,
                     s,
                     bg_col,
@@ -335,7 +379,7 @@ pub(super) fn render_island_frame(
                         is_dark,
                     );
                 }
-                // Right slot: reserve non-truncating +Delta, Orca micro-icon, and status pill FIRST.
+                // Right slot: reserve non-truncating +Delta, Orca, Bot micro-icon, and status pill FIRST.
                 let mut rx = wf - 12.0;
                 if delta_tokens > 0 {
                     let dw = draw_delta_badge(
@@ -362,6 +406,28 @@ pub(super) fn render_island_frame(
                         10.0,
                         s,
                         is_dark,
+                    );
+                    rx -= 4.0;
+                }
+                if lead.is_some_and(|a| a.is_bot && a.phase != AgentPhase::Idle) {
+                    rx -= 14.0;
+                    draw_bordered_rounded_rect(
+                        &mut view,
+                        pad_f + rx * s,
+                        pad_f + (mid_y - 7.0) * s,
+                        14.0 * s,
+                        14.0 * s,
+                        4.0 * s,
+                        1.0,
+                        rgb_color(ISLAND_BOT_CYAN_BG, 255),
+                        rgba_color(ISLAND_BOT_CYAN_BORDER),
+                    );
+                    draw_bot_glyph(
+                        &mut view,
+                        pad_f + (rx + 7.0) * s,
+                        pad_f + mid_y * s,
+                        10.0 * s,
+                        rgb_color(ISLAND_BOT_CYAN_FG, 255),
                     );
                     rx -= 4.0;
                 }

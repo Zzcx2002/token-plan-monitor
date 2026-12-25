@@ -65,6 +65,7 @@ fn capsule_radius_and_adaptive_widths_match_v2_spec() {
     let empty = BTreeSet::new();
     let mut st = (*crate::state::fixture_view_state(false, false)).clone();
     st.agents.clear();
+    st.metered.today_tokens = 0;
     assert_eq!(
         island_target_size_dp(false, &empty, 0, &st, 900.0),
         (132.0, 28.0)
@@ -75,6 +76,19 @@ fn capsule_radius_and_adaptive_widths_match_v2_spec() {
         island_target_size_dp(false, &empty, 0, &st, 900.0),
         (132.0, 28.0)
     );
+    st.metered.today_tokens = 1_240_000;
+    let (tw_idle, th_idle) = island_target_size_dp(false, &empty, 0, &st, 900.0);
+    assert!(
+        (176.0..=224.0).contains(&tw_idle),
+        "idle today width={tw_idle}"
+    );
+    assert!((th_idle - 28.0).abs() < f64::EPSILON);
+    assert!((island_corner_radius_dp(false, th_idle as f32) - 14.0).abs() < f32::EPSILON);
+    let lbl = idle_compact_label(1_240_000);
+    assert!(lbl.starts_with("等待中 · 今日 "));
+    let tw_lbl = estimate_text_width_dp(&lbl, 11.0);
+    let (icx, tx) = idle_compact_layout_for_w_dp(tw_idle as f32, tw_lbl);
+    assert!(((icx - 4.0) - (tw_idle as f32 - (tx + tw_lbl))).abs() <= 1.0);
 
     let long_title = "这是一个非常非常非常非常非常非常非常非常长的会话标题测试";
     for (phase, status, expected_pill) in [
@@ -305,4 +319,92 @@ fn island_openclaw_always_uses_obsidian_35pct_backing_even_when_caller_passes_li
 fn expanded_row_gap_uses_4dp_inside_group_and_8dp_between_groups() {
     assert!((island_row_gap_dp(true) - 4.0).abs() < f64::EPSILON);
     assert!((island_row_gap_dp(false) - 8.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn d35_bot_badge_reserves_width_and_keeps_status_pill_aligned() {
+    let empty = BTreeSet::new();
+    let mut st = (*crate::state::fixture_view_state(true, false)).clone();
+    let mut bot = sample_agent(AgentPhase::Running, "Orca Bot", "执行中");
+    bot.is_bot = true;
+    let non_bot = sample_agent(AgentPhase::Running, "Orca Bot", "执行中");
+    st.agents = vec![non_bot.clone()];
+    let (w_plain, _) = island_target_size_dp(false, &empty, 0, &st, 900.0);
+    st.agents = vec![bot.clone()];
+    let (w_bot, _) = island_target_size_dp(false, &empty, 0, &st, 900.0);
+    assert!(w_bot >= w_plain && w_bot <= 328.0);
+    let rx = ISLAND_EXPANDED_W_V2_DP as f32 - ISLAND_PAD_DP as f32 - 6.0;
+    let pill_r_plain = rx - ISLAND_ELAPSED_COL_W_DP - 6.0;
+    let pill_r_bot = rx - ISLAND_ELAPSED_COL_W_DP - 6.0;
+    assert!((pill_r_plain - pill_r_bot).abs() < f32::EPSILON);
+}
+
+#[test]
+fn d36_three_category_token_strip_has_zero_cache_write_and_bounded_rows() {
+    use crate::state_m3::TokenDims;
+    use crate::surfaces::island_render_expanded::{
+        draw_token_strip_row1, format_cache_hit_label, token_strip_height_dp,
+    };
+    let mut st = (*crate::state::fixture_view_state(true, false)).clone();
+    st.m3 = None;
+    st.metered.live_tok_s = 0.0;
+    st.metered.enabled = false;
+    st.metered.today_tokens = 0;
+    st.metered.today_dims = TokenDims::default();
+    assert!((token_strip_height_dp(&st, false) - 0.0).abs() < f64::EPSILON);
+
+    st.metered.enabled = true;
+    assert!((token_strip_height_dp(&st, false) - 24.0).abs() < f64::EPSILON);
+    assert!((token_strip_height_dp(&st, true) - 44.0).abs() < f64::EPSILON);
+
+    st.metered.today_dims = TokenDims {
+        input: 400_000,
+        cache_read: 600_000,
+        cache_write: 50_000,
+        pure_output: 190_000,
+        reasoning: 0,
+    };
+    st.metered.today_tokens = 1_240_000;
+    assert!((token_strip_height_dp(&st, false) - 30.0).abs() < f64::EPSILON);
+    assert!((token_strip_height_dp(&st, true) - 50.0).abs() < f64::EPSILON);
+    assert_eq!(
+        format_cache_hit_label(st.metered.today_dims),
+        Some("命中 57%".to_string())
+    );
+    assert_eq!(format_cache_hit_label(TokenDims::default()), None);
+
+    let Some(mut pm) = Pixmap::new(400, 60) else {
+        panic!("Pixmap::new failed");
+    };
+    let mut view = pm.as_mut();
+    let mut rows = Vec::new();
+    let _ = draw_token_strip_row1(
+        &mut view,
+        &mut rows,
+        None,
+        &st,
+        [8.0, 0.0, 352.0, 0.0, 1.0],
+        true,
+    );
+    assert!(
+        rows.len() <= 4,
+        "Row 1 exceeded 4 text rows: {}",
+        rows.len()
+    );
+    for (txt, ..) in &rows {
+        assert!(!txt.contains("缓存写"), "forbidden label leaked: {txt}");
+    }
+    st.metered.today_tokens = 0;
+    st.metered.today_dims = TokenDims::default();
+    rows.clear();
+    let _ = draw_token_strip_row1(
+        &mut view,
+        &mut rows,
+        None,
+        &st,
+        [8.0, 0.0, 352.0, 0.0, 1.0],
+        false,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "今日暂无 Token 用量");
 }

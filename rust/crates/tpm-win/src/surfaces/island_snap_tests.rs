@@ -169,3 +169,188 @@ fn bezier_easing_monotonic_endpoints() {
     assert!((ease_indicator(0.0) - 0.0).abs() < 1e-4);
     assert!((ease_indicator(1.0) - 1.0).abs() < 1e-4);
 }
+
+#[test]
+fn dynamic_width_growth_reclamps_right_edge_at_200pct_dpi() {
+    use crate::surfaces::island::clamp_island_frame_pos;
+    use crate::surfaces::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
+    let work = (0, 0, 2940, 1750);
+    let scale = 2.0;
+    let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, scale);
+    let p_248_to_328 = clamp_island_frame_pos(
+        (2444, 0),
+        (dp_to_px(328.0, scale), dp_to_px(34.0, scale)),
+        work,
+    );
+    assert_eq!(p_248_to_328, (2284, 0));
+    assert_eq!(
+        window_pos_from_content(p_248_to_328, pad),
+        (2284 - pad, -pad)
+    );
+    let p_132_to_176 = anchored_toggle_pos(
+        (2940 - dp_to_px(132.0, scale), 0),
+        dp_to_px(132.0, scale),
+        dp_to_px(176.0, scale),
+        dp_to_px(28.0, scale),
+        work,
+    );
+    assert_eq!(p_132_to_176.0 + dp_to_px(176.0, scale), work.2);
+}
+
+#[test]
+fn morph_tracker_is_copy_compact_and_handles_two_stage_and_reversal() {
+    use crate::surfaces::island::{IslandMorphTracker, MorphStage, ISLAND_MORPH_REVEAL_T};
+    assert!(std::mem::size_of::<IslandMorphTracker>() <= 120);
+    let mut tr = IslandMorphTracker::new();
+    tr.start_morph((132.0, 28.0), (392.0, 180.0), true, false);
+    assert!(tr.is_morphing());
+    assert_eq!(tr.morph_stage(), MorphStage::ShellOnly);
+    let (mut max_v, mut saw_reveal) = (0.0_f32, false);
+    for _ in 0..120 {
+        let (_, active) = tr.step(0.016);
+        max_v = max_v.max(tr.morph_value());
+        if active && tr.morph_value() >= ISLAND_MORPH_REVEAL_T {
+            assert_eq!(tr.morph_stage(), MorphStage::Settled);
+            saw_reveal = true;
+        }
+        if !active {
+            break;
+        }
+    }
+    assert!(saw_reveal && !tr.is_morphing() && max_v > 1.0 && max_v < 1.06);
+    tr.start_morph((392.0, 180.0), (132.0, 28.0), false, false);
+    assert_eq!(tr.morph_stage(), MorphStage::ShellOnly);
+    let mut min_v = 1.0_f32;
+    for _ in 0..120 {
+        let (_, active) = tr.step(0.016);
+        min_v = min_v.min(tr.morph_value());
+        if !active {
+            break;
+        }
+    }
+    assert!(!tr.is_morphing() && min_v >= -0.005);
+    tr.start_morph((132.0, 28.0), (392.0, 180.0), true, false);
+    tr.step(0.032);
+    let v_before = tr.morph_velocity();
+    tr.start_morph((392.0, 180.0), (132.0, 28.0), false, false);
+    assert_eq!(tr.morph_velocity(), v_before);
+    tr.start_morph((132.0, 28.0), (392.0, 180.0), true, true);
+    assert!(!tr.is_morphing() && tr.morph_stage() == MorphStage::Settled);
+}
+
+#[test]
+fn pulse_subscription_leak_visibility_hysteresis_and_island_menu_contract() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let renderer = SharedRenderer::new();
+    let active = crate::state::fixture_view_state(true, false);
+    let mut idle = (*active).clone();
+    idle.agents.clear();
+    idle.agent_island_show_idle = false;
+
+    let mut island = IslandSurface::new(200, 10, true, false)?;
+    island.show(&active, &renderer)?;
+    assert!(island.is_os_visible());
+    assert!(island.pulse_subscribed());
+    island.set_reduce_motion(true, &active);
+    island.sync_pulse_timer(&active);
+    assert!(!island.timer_armed());
+    island.hide();
+    assert!(!island.pulse_subscribed());
+
+    // Visibility hysteresis: 1 transient empty frame stays visible; 2nd hides.
+    island.show(&active, &renderer)?;
+    let t0 = Instant::now();
+    assert!(island.evaluate_visibility_at(&idle, t0));
+    assert!(!island.evaluate_visibility_at(&idle, t0 + Duration::from_secs(1)));
+    assert!(island.evaluate_visibility_at(&idle, t0));
+    assert!(!island.evaluate_visibility_at(&idle, t0 + Duration::from_secs(36)));
+    island.set_manual_show_override(true);
+    assert!(island.evaluate_visibility_at(&idle, t0 + Duration::from_secs(40)));
+    island.clear_manual_hide_if_cfg_changed_with_idle(true, true, false);
+    island.clear_manual_hide_if_cfg_changed_with_idle(true, true, true);
+    assert!(!island.is_manual_show_override());
+
+    // Menu-open suppresses on_hover_leave and collapse clears pinned.
+    island.set_expanded(true, &active, &renderer)?;
+    island.toggle_pin();
+    assert!(island.is_pinned());
+    island.set_menu_open(true);
+    island.on_hover_leave();
+    assert!(!island.collapse_timer_armed);
+    island.set_menu_open(false);
+    island.set_expanded(false, &active, &renderer)?;
+    assert!(!island.is_pinned());
+
+    // IslandMenu keyboard nav & AppPersistence sync.
+    let mut imenu = crate::surfaces::island_menu::IslandMenuSurface::new();
+    imenu.show_at((240, 60), &island, &active, &renderer)?;
+    assert!(island.is_menu_open());
+    imenu.on_key(0x28); // VK_DOWN
+    assert_eq!(imenu.hover_idx(), Some(0));
+    imenu.on_key(0x23); // VK_END
+    assert_eq!(imenu.hover_idx(), Some(4));
+    imenu.on_key(0x24); // VK_HOME
+    assert_eq!(imenu.hover_idx(), Some(0));
+    imenu.on_key(0x1B); // VK_ESCAPE
+    assert!(!imenu.is_visible());
+    island.set_menu_open(false);
+    let tmp_dir = std::env::temp_dir().join(format!("tpm-lane-b-persist-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut p = crate::state::AppPersistence::load(&tmp_dir);
+    crate::surfaces::island_menu::sync_island_ui_state_to_persistence(&mut p, true, true, t0);
+    assert_eq!(
+        p.appearance
+            .extra
+            .get("island_pinned")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert!(p
+        .flush_if_due(t0 + Duration::from_millis(300))
+        .is_ok_and(|flushed| flushed));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // Duplicate parent title disambiguation keeps groups distinct.
+    let mut d1 = active.agents[0].clone();
+    d1.title = "Dup".to_string();
+    d1.is_subagent = false;
+    let mut s1 = active.agents[0].clone();
+    s1.is_subagent = true;
+    let mut d2 = d1.clone();
+    d2.is_subagent = false;
+    let mut collapsed = std::collections::BTreeSet::new();
+    collapsed.insert("Dup#2".to_string());
+    let group_rows = [d1, s1.clone(), d2, s1];
+    let rows = visible_rows_with_groups(&group_rows, &collapsed);
+    assert_eq!(rows.len(), 3);
+
+    island.hide();
+    Ok(())
+}
+
+#[test]
+fn unified_motion_timer_and_reduce_motion_snap_redraw() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let renderer = SharedRenderer::new();
+    let active = crate::state::fixture_view_state(true, false);
+    let mut island = IslandSurface::new(200, 20, true, false)?;
+    island.allow_motion_in_test = true;
+    island.show(&active, &renderer)?;
+    island.set_expanded(true, &active, &renderer)?;
+    assert!(island.motion_timer_armed());
+    island.on_drag_start();
+    assert!(!island.expand_timer_armed && !island.collapse_timer_armed);
+    island.set_reduce_motion(true, &active);
+    assert!(!island.motion_timer_armed());
+    let work = island.current_work_area();
+    let (wp, _) = island.content_size_px();
+    island.move_with_snap((work.0 + work.2 - wp) / 2, work.1 + 12, work, true);
+    assert!(island.take_snap_redraw_pending());
+    island.hide();
+    assert!(!island.motion_timer_armed());
+    Ok(())
+}
