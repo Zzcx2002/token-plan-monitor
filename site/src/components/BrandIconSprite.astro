@@ -1,0 +1,59 @@
+---
+import { BRAND_ICONS, type BrandIconName } from '../data/brandIcons';
+import { compactBrandInner, hasSvgDefs } from '../utils/compactSvgPath';
+
+interface Props {
+  names: readonly BrandIconName[];
+}
+
+const { names } = Astro.props;
+const uniqueNames = Array.from(new Set(names));
+
+const hoistedDefs: string[] = [];
+const symbols: Array<{ id: string; viewBox: string; body: string }> = [];
+
+for (const name of uniqueNames) {
+  const entry = BRAND_ICONS[name];
+  // Only inline icons carrying <defs>/<linearGradient>/<mask>/<filter>; flat icons live in /brand-sprite.svg.
+  if (!entry || !hasSvgDefs(entry.inner)) continue;
+
+  const prefix = `bis-${name}-`;
+  let markup = entry.inner
+    .replace(/id="([^"]+)"/g, `id="${prefix}$1"`)
+    .replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`)
+    .replace(/(\b(?:xlink:)?href=")#([^"]+)"/g, `$1#${prefix}$2"`);
+
+  markup = compactBrandInner(markup, markup.length > 1000);
+
+  // Safari compatibility: hoist ALL <defs ...>...</defs> contents to the sprite's top-level <defs>.
+  markup = markup.replace(/<defs\b[^>]*>([\s\S]*?)<\/defs>/g, (_, innerDefs: string) => {
+    hoistedDefs.push(innerDefs);
+    return '';
+  });
+
+  // Safari compatibility: hoist any standalone gradient/mask/clipPath/filter out of <symbol> into top-level <defs>.
+  markup = markup.replace(/<(mask|linearGradient|radialGradient|clipPath|filter)\b[\s\S]*?<\/\1>/g, (el: string) => {
+    hoistedDefs.push(el);
+    return '';
+  });
+
+  symbols.push({
+    id: `brand-icon-${name}`,
+    viewBox: entry.viewBox,
+    body: markup,
+  });
+}
+---
+<svg
+  data-brand-sprite
+  aria-hidden="true"
+  focusable="false"
+  width="0"
+  height="0"
+  style="position:absolute;width:0;height:0;overflow:hidden"
+>
+  {hoistedDefs.length > 0 && <defs set:html={hoistedDefs.join('')} />}
+  {symbols.map((sym) => (
+    <symbol id={sym.id} viewBox={sym.viewBox} set:html={sym.body} />
+  ))}
+</svg>

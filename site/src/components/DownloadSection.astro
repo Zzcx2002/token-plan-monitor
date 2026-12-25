@@ -29,8 +29,8 @@ const versionLagNote = hasVersionLag
       <p>{copy.description}</p>
     </div>
     <div class="download-grid">
-      <article class:list={["platform-card", { available: mac.status === 'available' }]}>
-        <div class="platform-topline"><span class="platform-icon"><Icon name="apple" size={25} /></span><span class:list={["availability-badge", { "muted-badge": mac.status !== 'available' }]}>{mac.status === 'available' ? copy.mac.badge : copy.comingSoonBadge}</span></div>
+      <article class:list={['card-sequoia', 'platform-card', { available: mac.status === 'available' }]}>
+        <div class="platform-topline"><span class="platform-icon"><Icon name="apple" size={25} /></span><span class:list={['availability-badge', { 'muted-badge': mac.status !== 'available' }]}>{mac.status === 'available' ? copy.mac.badge : copy.comingSoonBadge}</span></div>
         <h3>{copy.mac.title}</h3>
         <p class="platform-requirements">{macRequirements}</p>
         <p>{copy.mac.description}</p>
@@ -43,8 +43,8 @@ const versionLagNote = hasVersionLag
           </details>
         </>}
       </article>
-      <article class:list={["platform-card", { available: windows.status === 'available' }]}>
-        <div class="platform-topline"><span class="platform-icon"><Icon name="windows" size={23} /></span><span class:list={["availability-badge", { "muted-badge": windows.status !== 'available' }]}>{windows.status === 'available' ? copy.windows.badge : copy.comingSoonBadge}</span></div>
+      <article class:list={['card-sequoia', 'platform-card', { available: windows.status === 'available' }]}>
+        <div class="platform-topline"><span class="platform-icon"><Icon name="windows" size={23} /></span><span class:list={['availability-badge', { 'muted-badge': windows.status !== 'available' }]}>{windows.status === 'available' ? copy.windows.badge : copy.comingSoonBadge}</span></div>
         <h3>{copy.windows.title}</h3>
         <p class="platform-requirements">{windowsRequirements}</p>
         <p>{copy.windows.description}</p>

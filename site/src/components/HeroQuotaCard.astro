@@ -24,7 +24,7 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
 <div class="preview-wrap">
   <div class="product-stage" role="group" aria-label={content.hero.previewAria}>
     <div class="menu-bar" aria-hidden="true">
-      <span class="menu-bar-app"><Image src={appIcon} alt="" width={15} height={15} densities={[1, 2]} format="webp" />Token Plan</span>
+      <span class="menu-bar-app"><Image src={appIcon} alt="" width={18} height={18} densities={[1, 2]} format="webp" loading="eager" />Token Plan</span>
       <span class="menu-bar-pill">
         <span class="pill-dot"></span>
         <span>{showcase.island.pillHeadline}</span>
@@ -146,7 +146,7 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
         </div>
       </section>
 
-      <!-- Panel 3: Agent Island + Subagents -->
+      <!-- Panel 3: All-Weather Obsidian Dynamic Island (#14161B locked) -->
       <section
         id="hero-panel-island"
         class="showcase-panel"
@@ -157,38 +157,98 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
       >
         <div class="quota-header">
           <strong>{showcase.island.title}</strong>
-          <span class="quota-status"><span aria-hidden="true"></span>{showcase.island.status}</span>
+          <div class="island-mode-switch" role="group" aria-label={showcase.island.modeGroupLabel} data-island-modes>
+            <button type="button" class="island-mode-btn" data-island-mode="expanded" aria-pressed="true">{showcase.island.expandedLabel}</button>
+            <button type="button" class="island-mode-btn" data-island-mode="idle" aria-pressed="false">{showcase.island.idleLabel}</button>
+          </div>
         </div>
-        <div class="island-capsule-demo">
-          <span class="island-pulse" aria-hidden="true"></span>
-          <span class="island-capsule-title">{showcase.island.pillHeadline}</span>
-          <span class="island-capsule-meta">{showcase.island.pillMeta}</span>
-        </div>
-        <div class="island-list">
-          {showcase.island.sessions.map((session) => (
-            <div class={`island-row tone-${session.tone}`}>
-              <div class="island-row-info">
-                <div class="island-row-head">
-                  {session.brand && <BrandIcon name={session.brand} size={15} class="hero-brand-icon" />}
-                  <strong>{session.agent}</strong>
-                  {session.subagents && <span class="subagent-chip">{session.subagents}</span>}
-                </div>
-                <p>{session.detail}</p>
+
+        <div class="island-stage" data-island-state="expanded">
+          <!-- Idle Micro-Capsule View -->
+          <div class="island-idle-wrap">
+            <button
+              type="button"
+              class="island-idle-capsule"
+              data-island-surface
+              data-island-expand-trigger
+              aria-label={showcase.island.expandedLabel}
+            >
+              <Image src={appIcon} alt="" width={18} height={18} densities={[1, 2]} format="webp" loading="eager" class="island-mini-appicon" />
+              <span class="island-idle-dot" aria-hidden="true"></span>
+              <span class="island-idle-text">{showcase.island.idleCapsuleText}</span>
+            </button>
+            <p class="island-idle-hint">{showcase.island.idleHint}</p>
+          </div>
+
+          <!-- Expanded Obsidian Dynamic Island View -->
+          <div class="island-capsule-demo" data-island-surface>
+            <div class="island-shell-top">
+              <div class="island-shell-brand">
+                <span class="island-pulse" aria-hidden="true"></span>
+                <span class="island-capsule-title">{showcase.island.expandedHeader}</span>
               </div>
-              <div class="island-row-right">
-                <span class="island-state">{session.state}</span>
-                <span class="island-elapsed">{session.elapsed}</span>
+              <span class="island-status-pill">{showcase.island.status}</span>
+            </div>
+
+            <div class="island-list">
+              {showcase.island.sessions.map((session) => (
+                <div class:list={['island-row', `tone-${session.tone}`, { 'is-approval': session.pendingApproval }]}>
+                  <div class="island-row-info">
+                    <div class="island-row-head">
+                      {session.brand && (
+                        <span
+                          class="island-brand-slot"
+                          data-brand-backing={session.brand === 'openclaw' ? 'openclaw' : undefined}
+                        >
+                          <BrandIcon name={session.brand} size={14} class="island-brand-svg" />
+                        </span>
+                      )}
+                      <strong>{session.agent}</strong>
+                      {session.isBot && session.botLabel && (
+                        <span class="island-bot-badge">
+                          <Icon name="bot" size={11} />
+                          <span>{session.botLabel}</span>
+                        </span>
+                      )}
+                      {session.subagents && <span class="island-subagent-chip">{session.subagents}</span>}
+                    </div>
+                    <p>{session.detail}</p>
+                  </div>
+                  <div class="island-row-right">
+                    <span class="island-state">{session.state}</span>
+                    <span class="island-elapsed">{session.elapsed}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <!-- L2 #0E1015 3-Category Token Trough -->
+            <div class="island-trough">
+              <div class="island-trough-top">
+                <strong>{showcase.island.troughTotal}</strong>
+                <span>{showcase.island.troughCacheHit}</span>
+              </div>
+              <div class="island-trough-bar" aria-hidden="true">
+                {showcase.tokens.dimensions.map((dim) => (
+                  <span class={`tok-seg-${dim.tone}`} style={`width: ${dim.share}%`}></span>
+                ))}
+              </div>
+              <div class="island-trough-legend">
+                {showcase.tokens.dimensions.map((dim) => (
+                  <span class={`tok-key-${dim.tone}`}><i></i>{dim.label} {dim.share}%</span>
+                ))}
               </div>
             </div>
-          ))}
+          </div>
         </div>
+
         <div class="quota-footer">
           <span>{showcase.island.updated}</span>
           <span class="refresh-mark" aria-hidden="true"><Icon name="bell" size={15} /></span>
         </div>
       </section>
 
-      <!-- Panel 4: Per-Model Token Stats -->
+      <!-- Panel 4: Per-Model 3-Category Token Stats -->
       <section
         id="hero-panel-tokens"
         class="showcase-panel"
@@ -226,12 +286,15 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
         </div>
         <div class="tokens-bar" aria-hidden="true">
           {showcase.tokens.dimensions.map((dim) => (
-            <span class={`tone-${dim.tone}`} style={`width: ${dim.share}%`}></span>
+            <span class={`tone-${dim.tone}`} data-token-segment style={`width: ${dim.share}%`}></span>
           ))}
         </div>
         <div class="tokens-legend">
           {showcase.tokens.dimensions.map((dim) => (
-            <span class={`tone-${dim.tone}`}><i></i>{dim.label} {dim.share}%</span>
+            <span class={`tone-${dim.tone}`}>
+              <i></i>
+              <span>{dim.label} {dim.share}%{dim.subNote ? ` (${dim.subNote})` : ''}</span>
+            </span>
           ))}
         </div>
         <div class="tokens-models">
@@ -297,4 +360,28 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
       });
     }
   }
+
+  // Dynamic Island Idle <-> Expanded toggle
+  const islandStage = document.querySelector<HTMLElement>('.island-stage');
+  const islandModeBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-island-mode]'));
+  const expandTrigger = document.querySelector<HTMLButtonElement>('[data-island-expand-trigger]');
+
+  const setIslandState = (mode: 'expanded' | 'idle') => {
+    if (!islandStage) return;
+    islandStage.dataset.islandState = mode;
+    for (const btn of islandModeBtns) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.islandMode === mode));
+    }
+  };
+
+  for (const btn of islandModeBtns) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.islandMode === 'idle' ? 'idle' : 'expanded';
+      setIslandState(mode);
+    });
+  }
+
+  expandTrigger?.addEventListener('click', () => {
+    setIslandState('expanded');
+  });
 </script>

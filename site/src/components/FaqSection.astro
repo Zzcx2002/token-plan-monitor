@@ -1,0 +1,29 @@
+---
+import type { LandingContent } from '../content/types';
+import Icon from './Icon.astro';
+
+interface Props { content: LandingContent }
+const { content } = Astro.props;
+const copy = content.faq;
+---
+<section class="section faq-section" id="faq" aria-labelledby="faq-title">
+  <div class="container">
+    <div class="section-heading centered-heading">
+      <h2 id="faq-title">{copy.title}</h2>
+      <p>{copy.description}</p>
+    </div>
+    <div class="card-sequoia faq-group">
+      {copy.items.map((item) => (
+        <details class="faq-item">
+          <summary class="faq-summary">
+            <span>{item.question}</span>
+            <Icon name="chevron" size={18} class="faq-chevron" />
+          </summary>
+          <div class="faq-answer">
+            <p>{item.answer}</p>
+          </div>
+        </details>
+      ))}
+    </div>
+  </div>
+</section>

@@ -1,5 +1,7 @@
 ---
 import { BRAND_ICONS, type BrandIconName } from '../data/brandIcons';
+import { withBase } from '../data/site';
+import { hasSvgDefs } from '../utils/compactSvgPath';
 
 interface Props {
   name: BrandIconName;
@@ -9,20 +11,16 @@ interface Props {
 
 const { name, size = 20, class: className } = Astro.props;
 const entry = BRAND_ICONS[name];
-
-// Store counter on globalThis because Astro compiles frontmatter into the per-render component function.
-const counterHost = globalThis as typeof globalThis & { __brandIconUid?: number };
-const prefix = `bi-${(counterHost.__brandIconUid = (counterHost.__brandIconUid ?? 0) + 1)}-`;
-const scopedInner = entry.inner
-  .replace(/id="([^"]+)"/g, `id="${prefix}$1"`)
-  .replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`);
+const classes = ['brand-icon', `brand-icon-${name}`, className].filter(Boolean).join(' ');
+const href = hasSvgDefs(entry.inner)
+  ? `#brand-icon-${name}`
+  : withBase(`brand-sprite.svg#brand-icon-${name}`);
 ---
 <svg
-  class={className}
+  class={classes}
   width={size}
   height={size}
   viewBox={entry.viewBox}
   fill={entry.monochrome ? 'currentColor' : 'none'}
   aria-hidden="true"
-  set:html={scopedInner}
-/>
+><use href={href} /></svg>
