@@ -83,6 +83,8 @@ pub struct MeteredSummaryView {
     pub usd_to_cny_rate: Option<Decimal>,
     pub is_estimated: bool,
     pub today_tokens: u64,
+    #[allow(dead_code)]
+    pub today_dims: crate::state_m3::TokenDims,
     pub live_tok_s: f64,
     pub accounts: Vec<MeteredAccountView>,
 }
@@ -127,6 +129,8 @@ pub struct AgentRowView {
     pub subagent_kind: String,
     pub elapsed_base_secs: Option<u64>,
     pub is_orca: bool,
+    #[allow(dead_code)]
+    pub is_bot: bool,
     pub source: String,
 }
 
@@ -333,6 +337,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             subagent_kind: String::new(),
             elapsed_base_secs: Some(42),
             is_orca: false,
+            is_bot: false,
             source: "session_log".to_string(),
         }]
     } else {
@@ -349,6 +354,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(78),
                 is_orca: false,
+                is_bot: false,
                 source: "hook".to_string(),
             },
             AgentRowView {
@@ -363,6 +369,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: "Explore".to_string(),
                 elapsed_base_secs: Some(24),
                 is_orca: false,
+                is_bot: false,
                 source: "orca_session".to_string(),
             },
             AgentRowView {
@@ -377,6 +384,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: "Plan".to_string(),
                 elapsed_base_secs: Some(9),
                 is_orca: false,
+                is_bot: false,
                 source: "hook".to_string(),
             },
             AgentRowView {
@@ -391,6 +399,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(180),
                 is_orca: false,
+                is_bot: false,
                 source: "session_log".to_string(),
             },
         ]
@@ -451,6 +460,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             usd_to_cny_rate: None,
             is_estimated: false,
             today_tokens: 1_284_600,
+            today_dims: crate::state_m3::TokenDims::default(),
             live_tok_s: 46.8,
             accounts: vec![
                 MeteredAccountView {

@@ -36,13 +36,17 @@ pub(crate) fn nested_snapshot_path(
         .join("snapshots")
         .join(provider)
         .join(region)
-        .join(format!("{account_hash}.json"))
+        .join(crate::render::layout_kit::concat2(account_hash, ".json"))
 }
 
 pub(crate) fn nested_history_path(data_dir: &Path, provider: &str, region: &str) -> PathBuf {
     data_dir
         .join("history")
-        .join(format!("{provider}.{region}.jsonl"))
+        .join(crate::render::layout_kit::concat3(
+            provider,
+            ".",
+            &crate::render::layout_kit::concat2(region, ".jsonl"),
+        ))
 }
 
 pub const HISTORY_MIN_GAP_SECONDS: i64 = 15 * 60;
@@ -181,13 +185,22 @@ pub(crate) fn format_reset_countdown(secs: i64) -> String {
         return "即将重置".to_string();
     }
     let (h, m) = (secs / 3600, (secs % 3600) / 60);
+    let mut out = String::with_capacity(12);
     if h >= 24 {
-        format!("{}d{}h", h / 24, h % 24)
+        crate::render::layout_kit::push_u64_dec(&mut out, (h / 24) as u64);
+        out.push('d');
+        crate::render::layout_kit::push_u64_dec(&mut out, (h % 24) as u64);
+        out.push('h');
     } else if h > 0 {
-        format!("{h}h{m:02}m")
+        crate::render::layout_kit::push_u64_dec(&mut out, h as u64);
+        out.push('h');
+        crate::render::layout_kit::push_u64_dec2(&mut out, m as u64);
+        out.push('m');
     } else {
-        format!("{m}m")
+        crate::render::layout_kit::push_u64_dec(&mut out, m as u64);
+        out.push('m');
     }
+    out
 }
 
 pub(crate) type RawPlanHistoryRow = (String, f64, String, String, String);

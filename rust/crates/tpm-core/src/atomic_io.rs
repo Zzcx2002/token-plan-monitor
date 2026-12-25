@@ -258,9 +258,12 @@ pub fn atomic_replace(src: &Path, dst: &Path, retries: usize) -> CoreResult<()> 
 #[inline(never)]
 pub fn atomic_write_bytes(path: &Path, data: &[u8], fsync: bool) -> CoreResult<()> {
     guard_safe_config_path(path)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| CoreError::Validation(format!("path has no parent: {}", path.display())))?;
+    let parent = path.parent().ok_or_else(|| {
+        CoreError::Validation(crate::error::join2(
+            "path has no parent: ",
+            &path.display().to_string(),
+        ))
+    })?;
     fs::create_dir_all(parent)?;
 
     let file_name = path
@@ -268,7 +271,15 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8], fsync: bool) -> CoreResult<(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "file".to_string());
     let token = uuid::Uuid::new_v4().simple().to_string();
-    let temp_path = parent.join(format!(".{file_name}.{token}.tmp"));
+    let temp_path = parent.join({
+        let mut s = String::with_capacity(file_name.len() + token.len() + 6);
+        s.push('.');
+        s.push_str(&file_name);
+        s.push('.');
+        s.push_str(&token);
+        s.push_str(".tmp");
+        s
+    });
 
     let write_res = (|| -> CoreResult<()> {
         let mut handle = OpenOptions::new()
@@ -341,7 +352,7 @@ pub fn read_file_bounded(path: &Path, max_bytes: u64) -> CoreResult<Vec<u8>> {
 
 fn backup_sort_key(base_name: &str, candidate: &Path) -> Option<(u64, u64)> {
     let name = candidate.file_name()?.to_str()?;
-    let prefix = format!("{base_name}.bak.");
+    let prefix = crate::error::join2(base_name, ".bak.");
     let rest = name.strip_prefix(&prefix)?;
     if let Some((ts_part, seq_part)) = rest.split_once('.') {
         let ts = ts_part.parse::<u64>().ok()?;
@@ -398,19 +409,26 @@ pub fn backup_file(
             &owned_payload
         }
     };
-    let base_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| CoreError::Validation(format!("invalid filename: {}", path.display())))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| CoreError::Validation(format!("path has no parent: {}", path.display())))?;
+    let base_name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+        CoreError::Validation(crate::error::join2(
+            "invalid filename: ",
+            &path.display().to_string(),
+        ))
+    })?;
+    let parent = path.parent().ok_or_else(|| {
+        CoreError::Validation(crate::error::join2(
+            "path has no parent: ",
+            &path.display().to_string(),
+        ))
+    })?;
     let ts = if now_secs.is_finite() && now_secs >= 0.0 {
         now_secs.trunc() as u64
     } else {
         0
     };
-    let mut target = parent.join(format!("{base_name}.bak.{ts}"));
+    let mut bak_name = crate::error::join2(base_name, ".bak.");
+    crate::error::push_u64(&mut bak_name, ts);
+    let mut target = parent.join(&bak_name);
     if target.exists() {
         let frac = if now_secs.is_finite() && now_secs >= 0.0 {
             ((now_secs.fract()) * 1000.0) as u64
@@ -419,7 +437,10 @@ pub fn backup_file(
         };
         let mut seq = frac.max(1);
         loop {
-            let candidate = parent.join(format!("{base_name}.bak.{ts}.{seq}"));
+            let mut cand_name = bak_name.clone();
+            cand_name.push('.');
+            crate::error::push_u64(&mut cand_name, seq);
+            let candidate = parent.join(cand_name);
             if !candidate.exists() {
                 target = candidate;
                 break;

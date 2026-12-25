@@ -295,7 +295,7 @@ pub(super) fn draw_openclaw_shaped_into(
             size - pad * 2.0,
             size - pad * 2.0,
             radius,
-            Color::from_rgba8(255, 255, 255, 89),
+            Color::from_rgba8(255, 255, 255, 90),
         );
         stroke_rounded_rect(
             dst,
@@ -366,11 +366,11 @@ mod tests {
     #[test]
     fn openclaw_dark_backing_meets_wcag_3_to_1_on_l0_and_l1() {
         let Some(src) = Pixmap::new(16, 16) else {
-            return;
+            panic!("Pixmap::new failed");
         };
-        for bg in [(0x1C, 0x1E, 0x24), (0x25, 0x28, 0x30)] {
+        for bg in [(0x1C, 0x1E, 0x24), (0x25, 0x28, 0x30), (0x2C, 0x30, 0x3A)] {
             let Some(mut pm) = Pixmap::new(40, 40) else {
-                return;
+                panic!("Pixmap::new failed");
             };
             pm.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
             draw_openclaw_shaped_into(&mut pm.as_mut(), &src, true, false, 0.0, 0.0, 40.0);

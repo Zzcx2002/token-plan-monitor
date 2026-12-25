@@ -239,7 +239,11 @@ impl<T: HttpTransport> BailianClient<T> {
     }
 
     fn fetch_spec_suffix(&self, now: DateTime<Utc>, now_mono: f64) -> String {
-        match self.console_call(TOKEN_PLAN_SUBSCRIPTION_API, json!({}), now) {
+        match self.console_call(
+            TOKEN_PLAN_SUBSCRIPTION_API,
+            serde_json::Value::Object(serde_json::Map::new()),
+            now,
+        ) {
             Ok(sub) => {
                 let s = token_plan_spec_suffix(&sub);
                 self.state.borrow_mut().spec_suffix_cache = Some((s.clone(), now_mono));
@@ -250,7 +254,11 @@ impl<T: HttpTransport> BailianClient<T> {
     }
 
     fn query_token_plan(&self, now: DateTime<Utc>) -> ProviderResult<Option<UsageSnapshot>> {
-        let usage = self.console_call(TOKEN_PLAN_USAGE_API, json!({}), now)?;
+        let usage = self.console_call(
+            TOKEN_PLAN_USAGE_API,
+            serde_json::Value::Object(serde_json::Map::new()),
+            now,
+        )?;
         let windows = parse_token_plan_windows(&usage)?;
         if windows.is_empty() {
             return Ok(None);

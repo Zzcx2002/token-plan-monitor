@@ -323,8 +323,8 @@ impl QuotaWindow {
                 None => Value::Null,
             },
         );
-        map.insert("quota".to_string(), serde_json::json!(self.quota));
-        map.insert("used".to_string(), serde_json::json!(self.used));
+        map.insert("quota".to_string(), serde_json::Value::from(self.quota));
+        map.insert("used".to_string(), serde_json::Value::from(self.used));
         if let Some(ref label) = self.label {
             map.insert("label".to_string(), Value::String(label.clone()));
         }

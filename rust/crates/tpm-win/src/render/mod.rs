@@ -6,6 +6,7 @@
 pub mod brand_icons;
 mod brand_icons_scale;
 pub mod canvas;
+pub mod gradients;
 pub mod icons;
 pub mod layout_kit;
 pub mod menu_icons;

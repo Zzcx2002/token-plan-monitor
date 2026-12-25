@@ -17,17 +17,32 @@ use tpm_core::metered::proxy::server::{MeteredLocalProxy, ProxyOptions};
 use tpm_core::schema::metered::{MeteredPreferences, ModelPriceRule};
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
+struct ProxyReconfig {
+    inject_stream_usage: bool,
+    respect_env_proxy: bool,
+    proxy_token: Option<String>,
+    pricing_overrides: Vec<PriceRule>,
+    accounts: Vec<tpm_core::schema::metered::MeteredAccountConfig>,
+    secrets: HashMap<String, Option<String>>,
+}
+
+enum ProxyCmd {
+    Reconfig(ProxyReconfig),
+    Shutdown,
+}
+
 pub(crate) struct LazyProxyHandle {
-    rt: tokio::runtime::Runtime,
-    proxy: Option<MeteredLocalProxy>,
+    cmd_tx: tokio::sync::mpsc::UnboundedSender<ProxyCmd>,
+    thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) port: u16,
     last_config_sig: u64,
 }
 
 impl LazyProxyHandle {
     pub(crate) fn shutdown(mut self) {
-        if let Some(p) = self.proxy.take() {
-            let _ = self.rt.block_on(p.shutdown());
+        let _ = self.cmd_tx.send(ProxyCmd::Shutdown);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
 }
@@ -172,13 +187,14 @@ pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
         let same_port = existing.port == want_port || (want_port == 0 && existing.port > 0);
         if same_port {
             if existing.last_config_sig != config_sig {
-                if let Some(proxy) = existing.proxy.as_ref() {
-                    proxy.set_inject_stream_usage(prefs.proxy.inject_stream_usage);
-                    proxy.set_respect_env_proxy(prefs.proxy_respect_env_proxy);
-                    proxy.set_proxy_token(proxy_token);
-                    proxy.set_pricing_overrides(pricing_overrides);
-                    proxy.update_routes(&prefs.accounts, &secrets);
-                }
+                let _ = existing.cmd_tx.send(ProxyCmd::Reconfig(ProxyReconfig {
+                    inject_stream_usage: prefs.proxy.inject_stream_usage,
+                    respect_env_proxy: prefs.proxy_respect_env_proxy,
+                    proxy_token,
+                    pricing_overrides,
+                    accounts: prefs.accounts.clone(),
+                    secrets,
+                }));
                 existing.last_config_sig = config_sig;
             }
             *last_error = None;
@@ -189,18 +205,6 @@ pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
     if let Some(old) = handle.take() {
         old.shutdown();
     }
-
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-    {
-        Ok(r) => r,
-        Err(e) => {
-            *last_error = Some(format!("tokio runtime init failed: {e}"));
-            return;
-        }
-    };
 
     let sink_dir = data_dir.to_path_buf();
     let events_dir = sink_dir.join("metered").join("events");
@@ -216,21 +220,82 @@ pub(crate) fn reconcile_lazy_proxy_with<FS, FT>(
             .is_ok()
     }));
 
-    match rt.block_on(MeteredLocalProxy::start(want_port, opts)) {
-        Ok(proxy) => {
-            proxy.update_routes(&prefs.accounts, &secrets);
-            let bound = proxy.port();
+    let init_accounts = prefs.accounts.clone();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<ProxyCmd>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<u16, String>>(1);
+
+    let thread = match std::thread::Builder::new()
+        .name("tpm-proxy".to_string())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(crate::render::layout_kit::concat2(
+                        "tokio runtime init failed: ",
+                        &e.to_string(),
+                    )));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let proxy = match MeteredLocalProxy::start(want_port, opts).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                proxy.update_routes(&init_accounts, &secrets);
+                let _ = ready_tx.send(Ok(proxy.port()));
+                while let Some(cmd) = cmd_rx.recv().await {
+                    match cmd {
+                        ProxyCmd::Reconfig(cfg) => {
+                            proxy.set_inject_stream_usage(cfg.inject_stream_usage);
+                            proxy.set_respect_env_proxy(cfg.respect_env_proxy);
+                            proxy.set_proxy_token(cfg.proxy_token);
+                            proxy.set_pricing_overrides(cfg.pricing_overrides);
+                            proxy.update_routes(&cfg.accounts, &cfg.secrets);
+                        }
+                        ProxyCmd::Shutdown => break,
+                    }
+                }
+                let _ = proxy.shutdown().await;
+            });
+        }) {
+        Ok(t) => t,
+        Err(e) => {
+            *last_error = Some(crate::render::layout_kit::concat2(
+                "proxy thread spawn failed: ",
+                &e.to_string(),
+            ));
+            return;
+        }
+    };
+
+    match ready_rx.recv() {
+        Ok(Ok(bound)) => {
             *handle = Some(LazyProxyHandle {
-                rt,
-                proxy: Some(proxy),
+                cmd_tx,
+                thread: Some(thread),
                 port: bound,
                 last_config_sig: config_sig,
             });
             *last_error = None;
         }
-        Err(e) => {
-            crate::logging::log_error("proxy", &format!("proxy start failed: {e}"));
-            *last_error = Some(e.to_string());
+        Ok(Err(msg)) => {
+            let _ = thread.join();
+            crate::logging::log_error(
+                "proxy",
+                &crate::render::layout_kit::concat2("proxy start failed: ", &msg),
+            );
+            *last_error = Some(msg);
+        }
+        Err(_) => {
+            let _ = thread.join();
+            *last_error = Some("proxy thread exited before startup".to_string());
         }
     }
 }

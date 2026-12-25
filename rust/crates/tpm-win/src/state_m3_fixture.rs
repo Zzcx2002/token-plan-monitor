@@ -57,6 +57,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     subagent_kind: "探索".to_string(),
                     elapsed_base_secs: Some((12 + s * 7) as u64),
                     is_orca: s % 3 == 0,
+                    is_bot: false,
                     source: if s % 3 == 0 {
                         "orca_session"
                     } else {
@@ -80,6 +81,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 subagent_kind: String::new(),
                 elapsed_base_secs: Some(((i + 1) * 60) as u64),
                 is_orca: i == 0,
+                is_bot: false,
                 source: if i == 0 {
                     "orca_session"
                 } else {

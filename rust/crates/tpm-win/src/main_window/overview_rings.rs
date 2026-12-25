@@ -101,7 +101,7 @@ pub(crate) fn render_ring_grid(
             lvl,
             palette,
         );
-        let pct_str = format!("{rem:.0}%");
+        let pct_str = crate::render::layout_kit::format_pct_rounded(rem);
         let pw = estimate_text_width_dp(&pct_str, pct_font);
         push_text(
             texts,
@@ -118,7 +118,7 @@ pub(crate) fn render_ring_grid(
         let raw_lbl = if clean_r.is_empty() {
             w.label.clone()
         } else {
-            format!("{} · {clean_r}", w.label)
+            crate::render::layout_kit::concat3(&w.label, " · ", clean_r)
         };
         let lbl = fit_dp(&raw_lbl, (m.col_w - 8.0).max(24.0), 10.5);
         let lw = estimate_text_width_dp(&lbl, 10.5).min((m.col_w - 8.0).max(24.0));

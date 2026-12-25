@@ -41,6 +41,7 @@ pub(crate) fn agent_row(
         subagent_kind: subagent_kind.to_string(),
         elapsed_base_secs,
         is_orca,
+        is_bot: false,
         source: source.to_string(),
     }
 }
@@ -108,6 +109,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         subagent_kind: String::new(),
                         elapsed_base_secs: Some(134),
                         is_orca: true,
+                        is_bot: false,
                         source: "orca_session".to_string(),
                     },
                     collapsed_phase: AgentPhase::WaitingApproval,
@@ -126,6 +128,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             subagent_kind: "执行".to_string(),
                             elapsed_base_secs: Some(48),
                             is_orca: true,
+                            is_bot: false,
                             source: "orca_session".to_string(),
                         },
                         AgentRowView {
@@ -140,6 +143,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             subagent_kind: "探索".to_string(),
                             elapsed_base_secs: Some(65),
                             is_orca: true,
+                            is_bot: false,
                             source: "orca_session".to_string(),
                         },
                     ],
@@ -158,6 +162,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         subagent_kind: String::new(),
                         elapsed_base_secs: Some(185),
                         is_orca: false,
+                        is_bot: false,
                         source: "hook".to_string(),
                     },
                     collapsed_phase: AgentPhase::WaitingApproval,
@@ -179,6 +184,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         subagent_kind: String::new(),
                         elapsed_base_secs: None,
                         is_orca: true,
+                        is_bot: false,
                         source: "orca_session".to_string(),
                     },
                     collapsed_phase: AgentPhase::Idle,

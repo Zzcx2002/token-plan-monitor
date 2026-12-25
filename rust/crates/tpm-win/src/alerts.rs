@@ -494,6 +494,7 @@ mod tests {
             subagent_kind: String::new(),
             elapsed_base_secs: Some(1),
             is_orca: false,
+            is_bot: false,
             source: "hook".to_string(),
         }];
         let mut policy = AlertPolicy::all_enabled(30);
@@ -533,6 +534,7 @@ mod tests {
             subagent_kind: String::new(),
             elapsed_base_secs: Some(1),
             is_orca: false,
+            is_bot: false,
             source: "hook".to_string(),
         }];
         assert_eq!(

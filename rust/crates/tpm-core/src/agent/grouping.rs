@@ -381,6 +381,7 @@ pub fn group_agent_sessions(
                 workspace_label: ws_label.clone(),
                 orca_session_id: None,
                 parent_orca_session_id: None,
+                is_bot: false,
             }
             .normalized();
             let sort_key = (phase_priority(&eff_phase), 0, time_key, virt_key.clone());

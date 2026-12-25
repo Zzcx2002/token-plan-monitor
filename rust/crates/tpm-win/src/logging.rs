@@ -104,7 +104,7 @@ pub fn log_warn(component: &str, msg: &str) {
 
 /// Emit a warning log line at most once per `min_interval` for a given `component::key`.
 pub fn log_warn_rate_limited(component: &str, key: &str, min_interval: Duration, msg: &str) {
-    let bucket = format!("{component}::{key}");
+    let bucket = crate::render::layout_kit::concat3(component, "::", key);
     let now = Instant::now();
     let emit = {
         let mut guard = RATE_LIMIT_MAP.lock().unwrap_or_else(|e| e.into_inner());
@@ -136,10 +136,17 @@ fn write_entry(level: &str, component: &str, msg: &str) {
         return;
     };
     let clean = redact_log_message(msg);
-    let line = format!(
-        "{} [{level}] [{component}] {clean}\n",
-        Utc::now().to_rfc3339()
-    );
+    let ts = Utc::now().to_rfc3339();
+    let mut line =
+        String::with_capacity(ts.len() + level.len() + component.len() + clean.len() + 8);
+    line.push_str(&ts);
+    line.push_str(" [");
+    line.push_str(level);
+    line.push_str("] [");
+    line.push_str(component);
+    line.push_str("] ");
+    line.push_str(&clean);
+    line.push('\n');
     write_rotated_line(dir, "app.log", &line, MAX_LOG_BYTES, MAX_LOG_BACKUPS);
 }
 
@@ -179,18 +186,25 @@ fn rotate_files(dir: &Path, filename: &str, max_backups: usize) {
         let _ = fs::remove_file(dir.join(filename));
         return;
     }
-    let oldest = dir.join(format!("{filename}.{max_backups}"));
+    let backup_path = |idx: usize| {
+        let mut name = String::with_capacity(filename.len() + 8);
+        name.push_str(filename);
+        name.push('.');
+        crate::render::layout_kit::push_u64_dec(&mut name, idx as u64);
+        dir.join(name)
+    };
+    let oldest = backup_path(max_backups);
     let _ = fs::remove_file(&oldest);
     for i in (1..max_backups).rev() {
-        let src = dir.join(format!("{filename}.{i}"));
-        let dst = dir.join(format!("{filename}.{}", i + 1));
+        let src = backup_path(i);
+        let dst = backup_path(i + 1);
         if src.exists() {
             let _ = fs::rename(&src, &dst);
         }
     }
     let active = dir.join(filename);
     if active.exists() {
-        let _ = fs::rename(&active, dir.join(format!("{filename}.1")));
+        let _ = fs::rename(&active, backup_path(1));
     }
 }
 

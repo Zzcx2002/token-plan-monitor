@@ -6,7 +6,7 @@
 
 use tiny_skia::{Color, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::brand::canonical_brand_icon_id;
-use tpm_core::presentation::{mix_rgb as mix_rgb_tuple, parse_hex_rgb, SemanticPalette};
+use tpm_core::presentation::{mix_rgb as mix_rgb_tuple, SemanticPalette};
 
 use super::brand_icons::BrandIconPool;
 use super::icons::{stroke_line, PhaseIconKind};
@@ -116,10 +116,67 @@ pub fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [r, g, bl]
 }
 
-/// Parse `#RRGGBB` into a `tiny_skia::Color` with explicit `alpha` (fallback mid-gray).
-pub fn hex_rgba(hex: &str, alpha: u8) -> Color {
-    let (r, g, b) = parse_hex_rgb(hex).unwrap_or((128, 128, 128));
-    Color::from_rgba8(r, g, b, alpha)
+#[cfg(test)]
+use super::canvas::hex_color as hex_rgba;
+
+/// Shared non-generic toggle switch pill renderer used by Settings and Fluent Menu.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_switch_pill(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    knob_inset: f32,
+    on: bool,
+    track: Color,
+    knob: Color,
+    outline: Option<Color>,
+) {
+    super::canvas::fill_rounded_rect(pm, x, y, w, h, h * 0.5, track);
+    if let Some(oc) = outline {
+        super::canvas::stroke_rounded_rect(
+            pm,
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            (h - 1.0) * 0.5,
+            1.0,
+            oc,
+        );
+    }
+    let kd = (h - knob_inset * 2.0).max(2.0);
+    let kx = if on {
+        x + w - knob_inset - kd
+    } else {
+        x + knob_inset
+    };
+    let ky = y + knob_inset;
+    super::canvas::fill_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, knob);
+    if let Some(oc) = outline {
+        super::canvas::stroke_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, 1.0, oc);
+    }
+}
+
+/// Concatenate two string slices without pulling in `core::fmt`.
+#[inline(never)]
+pub fn concat2(a: &str, b: &str) -> String {
+    let mut s = String::with_capacity(a.len() + b.len());
+    s.push_str(a);
+    s.push_str(b);
+    s
+}
+
+/// Concatenate three string slices without pulling in `core::fmt`.
+#[inline(never)]
+pub fn concat3(a: &str, b: &str, c: &str) -> String {
+    let mut s = String::with_capacity(a.len() + b.len() + c.len());
+    s.push_str(a);
+    s.push_str(b);
+    s.push_str(c);
+    s
 }
 
 /// Draw a crisp 1px horizontal hairline divider (`pal.seam`) between `x1_dp` and `x2_dp`.
@@ -291,9 +348,9 @@ pub fn draw_resolved_icon_dp(
     );
     let r = (size_dp * 0.42).max(3.0) * scale;
     let col = if is_dark {
-        Color::from_rgba8(156, 163, 175, 220)
+        Color::from_rgba8(0xB5, 0xBF, 0xCE, 255)
     } else {
-        Color::from_rgba8(107, 114, 128, 220)
+        Color::from_rgba8(0x52, 0x5B, 0x6B, 255)
     };
     let stroke = Stroke {
         width: (1.1 * scale).max(1.0),

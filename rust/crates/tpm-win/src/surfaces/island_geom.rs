@@ -527,7 +527,7 @@ pub(crate) const ISLAND_DARK: IslandTheme = IslandTheme {
     delta_bg: [0x18, 0x2B, 0x44],
     delta_text: [0x85, 0xC2, 0xFF],
     overflow_link: [0x40, 0x9C, 0xFF],
-    openclaw_backing_alpha: 89,
+    openclaw_backing_alpha: 90,
     openclaw_border_alpha: 72,
 };
 

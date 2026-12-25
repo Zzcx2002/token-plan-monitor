@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::agent::catalog::{sanitize_detail, sanitize_id};
 use crate::error::{CoreError, CoreResult};
@@ -44,6 +44,10 @@ pub fn is_active_phase(phase: &str) -> bool {
     ACTIVE_PHASES.contains(&phase)
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// One detected local AI agent session with normalized/bounded text fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSession {
@@ -64,6 +68,8 @@ pub struct AgentSession {
     pub workspace_label: String,
     pub orca_session_id: Option<String>,
     pub parent_orca_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_bot: bool,
 }
 
 impl AgentSession {
@@ -130,6 +136,7 @@ impl AgentSession {
             workspace_label: sanitize_detail(workspace_label.as_ref(), 32),
             orca_session_id: norm_opt(orca_session_id, 64),
             parent_orca_session_id: norm_opt(parent_orca_session_id, 64),
+            is_bot: false,
         })
     }
 
@@ -274,27 +281,35 @@ impl AgentActivitySnapshot {
 
     /// Identity key ignoring observation timestamps so UI avoids redundant redraws.
     pub fn structural_key(&self) -> Value {
+        let opt_str = |o: &Option<String>| o.clone().map_or(Value::Null, Value::String);
         Value::Array(
             self.sessions
                 .iter()
                 .map(|s| {
-                    json!([
-                        s.agent_id,
-                        s.phase,
-                        s.source,
-                        s.session_key,
-                        s.detail,
-                        s.pid,
-                        s.is_subagent,
-                        s.parent_session_id,
-                        s.subagent_id,
-                        s.subagent_type,
-                        s.host_app,
-                        s.workspace_label,
-                        s.orca_session_id,
-                        s.parent_orca_session_id,
-                        s.started_at.map(|dt| dt.timestamp()),
-                    ])
+                    let mut row = Vec::with_capacity(if s.is_bot { 16 } else { 15 });
+                    row.push(Value::String(s.agent_id.clone()));
+                    row.push(Value::String(s.phase.clone()));
+                    row.push(Value::String(s.source.clone()));
+                    row.push(Value::String(s.session_key.clone()));
+                    row.push(Value::String(s.detail.clone()));
+                    row.push(s.pid.map_or(Value::Null, Value::from));
+                    row.push(Value::Bool(s.is_subagent));
+                    row.push(opt_str(&s.parent_session_id));
+                    row.push(opt_str(&s.subagent_id));
+                    row.push(Value::String(s.subagent_type.clone()));
+                    row.push(Value::String(s.host_app.clone()));
+                    row.push(Value::String(s.workspace_label.clone()));
+                    row.push(opt_str(&s.orca_session_id));
+                    row.push(opt_str(&s.parent_orca_session_id));
+                    row.push(
+                        s.started_at
+                            .map_or(Value::Null, |dt| Value::from(dt.timestamp())),
+                    );
+                    // Preserve exact 15-element Python Oracle shape when `is_bot == false`.
+                    if s.is_bot {
+                        row.push(Value::Bool(true));
+                    }
+                    Value::Array(row)
                 })
                 .collect(),
         )
@@ -315,4 +330,54 @@ pub struct AgentNotificationEvent {
     pub workspace_label: String,
     pub orca_session_id: Option<String>,
     pub parent_orca_session_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_bot_serde_and_structural_key_preserve_oracle_shape() -> CoreResult<()> {
+        let mut s = AgentSession::try_new(
+            "claude_code",
+            "Worker",
+            "running",
+            "orca_session",
+            "orca:s1",
+            "working",
+            None,
+            Utc::now(),
+            None,
+            false,
+            None,
+            None,
+            "",
+            "orca",
+            "ws",
+            Some("s1"),
+            None,
+        )?;
+        let raw_false =
+            serde_json::to_string(&s).map_err(|e| CoreError::Validation(e.to_string()))?;
+        assert!(!raw_false.contains("\"is_bot\""));
+        let k_false = AgentActivitySnapshot {
+            sessions: vec![s.clone()],
+            observed_at: None,
+        }
+        .structural_key();
+        assert_eq!(k_false[0].as_array().map(Vec::len), Some(15));
+
+        s.is_bot = true;
+        let raw_true =
+            serde_json::to_string(&s).map_err(|e| CoreError::Validation(e.to_string()))?;
+        assert!(raw_true.contains("\"is_bot\":true"));
+        let k_true = AgentActivitySnapshot {
+            sessions: vec![s],
+            observed_at: None,
+        }
+        .structural_key();
+        assert_eq!(k_true[0].as_array().map(Vec::len), Some(16));
+        assert_ne!(k_false, k_true);
+        Ok(())
+    }
 }

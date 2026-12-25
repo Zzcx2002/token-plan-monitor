@@ -224,7 +224,6 @@ pub(super) fn draw_titlebar_and_nav(
     max_state: ControlState,
     close_state: ControlState,
     theme_state: ControlState,
-    focused_chrome: Option<&HitAction>,
     is_maximized: bool,
 ) -> (f32, f32) {
     let cm = tpm_core::presentation::chrome_button_size(width_dp);
@@ -291,17 +290,6 @@ pub(super) fn draw_titlebar_and_nav(
         ),
     ];
     for (cx, cy, cw, ch, act) in chrome_regions {
-        if focused_chrome == Some(&act) {
-            fill_rounded_rect(
-                pmut,
-                (cx + cw * 0.30) * scale,
-                (cy + ch - 3.0) * scale,
-                (cw * 0.40) * scale,
-                2.0 * scale,
-                1.0,
-                hex_color(palette.focus, 255),
-            );
-        }
         hits.push(HitRegion {
             x: cx,
             y: cy,

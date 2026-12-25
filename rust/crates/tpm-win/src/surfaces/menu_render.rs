@@ -56,47 +56,20 @@ fn draw_toggle_switch(
     let th = 14.0 * s;
     let x = rx - tw;
     let y = cy - th * 0.5;
-    let outline_off = hex_rgba(pal.field_outline, 255);
-    fill_rounded_rect(
+    let track = hex_rgba(if on { pal.accent } else { pal.seg_track }, 255);
+    let outline = (!on && !is_dark).then(|| hex_rgba(pal.field_outline, 255));
+    crate::render::layout_kit::draw_switch_pill(
         view,
         x,
         y,
         tw,
         th,
-        th * 0.5,
-        if on {
-            hex_rgba(pal.accent, 255)
-        } else {
-            hex_rgba(pal.seg_track, 255)
-        },
+        2.0 * s,
+        on,
+        track,
+        Color::from_rgba8(255, 255, 255, 255),
+        outline,
     );
-    if !on && !is_dark {
-        // Light mode off-state track outline (`field_outline`, contrast >= 3:1 against card bg).
-        stroke_rounded_rect(
-            view,
-            x + 0.5,
-            y + 0.5,
-            tw - 1.0,
-            th - 1.0,
-            (th - 1.0) * 0.5,
-            1.0,
-            outline_off,
-        );
-    }
-    let kx = if on { rx - 7.0 * s } else { x + 7.0 * s };
-    fill_circle(view, kx, cy, 5.0 * s, Color::from_rgba8(255, 255, 255, 255));
-    if !on && !is_dark {
-        stroke_rounded_rect(
-            view,
-            kx - 5.0 * s,
-            cy - 5.0 * s,
-            10.0 * s,
-            10.0 * s,
-            5.0 * s,
-            1.0,
-            outline_off,
-        );
-    }
 }
 
 fn draw_radio_indicator(
@@ -268,7 +241,7 @@ pub(super) fn render_menu_frame(
                     pal,
                 );
                 push_text(
-                    format!("{rem:.0}%"),
+                    crate::render::layout_kit::format_pct_rounded(rem),
                     pad + card_w - 48.0 * s,
                     cy + 22.0 * s,
                     40.0 * s,
@@ -304,22 +277,25 @@ pub(super) fn render_menu_frame(
             true,
         );
         let met_txt = if state.metered.enabled {
-            format!(
-                "按量 {} · ",
-                super::format_cost(
+            crate::render::layout_kit::concat3(
+                "按量 ",
+                &super::format_cost(
                     &state.metered.currency_symbol,
                     state.metered.today_cost,
-                    state.metered.is_estimated
-                )
+                    state.metered.is_estimated,
+                ),
+                " · ",
             )
         } else {
             String::new()
         };
-        let sum_sub = format!(
-            "{met_txt}Agent {} · {}",
-            state.agents.len() + state.agent_overflow,
-            state.updated_label
+        let mut sum_sub = crate::render::layout_kit::concat2(&met_txt, "Agent ");
+        crate::render::layout_kit::push_u64_dec(
+            &mut sum_sub,
+            (state.agents.len() + state.agent_overflow) as u64,
         );
+        sum_sub.push_str(" · ");
+        sum_sub.push_str(&state.updated_label);
         push_text(
             sum_sub,
             pad + 10.0 * s,

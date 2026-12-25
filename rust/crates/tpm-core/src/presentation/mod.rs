@@ -38,9 +38,11 @@ pub use layout::{
     THEME_BUTTON_HEIGHT_DP, THEME_BUTTON_RADIUS_DP, THEME_BUTTON_WIDTH_DP,
 };
 pub use motion::{
-    cubic_bezier, ease_enter, ease_exit, ease_in_out, ease_move, ease_press, ease_snap,
-    SharedPulseClock, DUR_DATA, DUR_EXIT, DUR_FAST, DUR_HOVER, DUR_HOVER_EXIT, DUR_MOVE, DUR_PRESS,
-    DUR_PULSE, DUR_STANDARD, DUR_TOOLTIP, PULSE_INTERVAL_MS,
+    cubic_bezier, ease_enter, ease_exit, ease_in_out, ease_move, ease_press, ease_snap, lerp_rgb,
+    EaseKind, SharedPulseClock, SpringPreset, SpringTrack, Tween1D, TweenPreset, DUR_DATA,
+    DUR_EXIT, DUR_FAST, DUR_HOVER, DUR_HOVER_EXIT, DUR_MOVE, DUR_PRESS, DUR_PULSE, DUR_STANDARD,
+    DUR_TOOLTIP, PRESET_HOVER_IN, PRESET_HOVER_OUT, PRESET_ISLAND_CLOSE, PRESET_ISLAND_OPEN,
+    PRESET_QUOTA_COUNTER, PRESET_THUMB_HEIGHT, PULSE_INTERVAL_MS,
 };
 pub use palette::{
     headroom_palette, headroom_threshold_color, mix_rgb, parse_hex_rgb, resolve_palette,
@@ -145,14 +147,30 @@ mod tests {
         assert_eq!(DARK_PALETTE.well_inset, "#1F2229");
         assert_eq!(LIGHT_PALETTE.field, "#F8FAFC");
         assert_eq!(DARK_PALETTE.field, "#1F2229");
-        assert_eq!(LIGHT_PALETTE.field_outline, "#7D8799");
-        assert_eq!(DARK_PALETTE.field_outline, "#6E778B");
+        assert_eq!(LIGHT_PALETTE.card_top, "#FFFFFF");
+        assert_eq!(LIGHT_PALETTE.card_bottom, "#FAFBFD");
+        assert_eq!(DARK_PALETTE.card_top, "#282C35");
+        assert_eq!(DARK_PALETTE.card_bottom, "#23262E");
+        assert_eq!(LIGHT_PALETTE.field_outline, "#646E82");
+        assert_eq!(DARK_PALETTE.field_outline, "#7A8499");
         assert_eq!(LIGHT_PALETTE.border, "#D8DCE3");
         assert_eq!(DARK_PALETTE.border, "#313540");
         assert_eq!(LIGHT_PALETTE.border_subtle, "#E5E7EB");
         assert_eq!(DARK_PALETTE.border_subtle, "#2D313B");
-        assert_eq!(LIGHT_PALETTE.text, "#14171F");
-        assert_eq!(DARK_PALETTE.text, "#F5F7FA");
+        assert_eq!(LIGHT_PALETTE.text, "#11141B");
+        assert_eq!(DARK_PALETTE.text, "#F7F9FC");
+        assert_eq!(LIGHT_PALETTE.text_secondary, "#2D3442");
+        assert_eq!(DARK_PALETTE.text_secondary, "#D2DAE6");
+        assert_eq!(LIGHT_PALETTE.muted, "#4B5364");
+        assert_eq!(DARK_PALETTE.muted, "#ABB6C7");
+        assert_eq!(LIGHT_PALETTE.text_tertiary, "#4B5364");
+        assert_eq!(DARK_PALETTE.text_tertiary, "#A6B1C2");
+        assert_eq!(LIGHT_PALETTE.status_muted_text, "#3E4554");
+        assert_eq!(DARK_PALETTE.status_muted_text, "#C2CAD8");
+        assert_eq!(LIGHT_PALETTE.sec_btn_disabled_fg, "#6E7686");
+        assert_eq!(DARK_PALETTE.sec_btn_disabled_fg, "#7C8699");
+        assert_eq!(LIGHT_PALETTE.headroom_tick, "#9AA3B5");
+        assert_eq!(DARK_PALETTE.headroom_tick, "#687082");
         assert_eq!(LIGHT_PALETTE.accent, "#007AFF");
         assert_eq!(DARK_PALETTE.accent, "#409CFF");
         assert_eq!(LIGHT_PALETTE.status_waiting_dot, "#5B7FA6");

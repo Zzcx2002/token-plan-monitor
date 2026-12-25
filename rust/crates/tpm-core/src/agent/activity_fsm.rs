@@ -219,6 +219,7 @@ fn promote_hook_subagents(
                     .parent_orca_session_id
                     .clone()
                     .or_else(|| m.parent_orca_session_id.clone()),
+                is_bot: h.is_bot,
             }
             .normalized(),
         );

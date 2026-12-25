@@ -173,6 +173,7 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
             ),
             is_estimated: false,
             today_tokens: 0,
+            today_dims: crate::state_m3::TokenDims::default(),
             live_tok_s: 0.0,
             accounts: metered_accounts,
         },
