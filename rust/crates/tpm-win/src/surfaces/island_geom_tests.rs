@@ -17,6 +17,7 @@ fn sample_agent(phase: AgentPhase, title: &str, status_text: &str) -> AgentRowVi
         subagent_kind: String::new(),
         elapsed_base_secs: Some(83),
         is_orca: false,
+        is_bot: false,
         source: "hook".to_string(),
     }
 }
@@ -38,7 +39,7 @@ fn island_dark_theme_matches_frozen_obsidian_tokens() {
     assert_eq!(ISLAND_DARK.subagent_border, [197, 176, 232, 66]);
     assert_eq!(ISLAND_DARK.subagent_tag, hex("#312748"));
     assert_eq!(ISLAND_DARK.subagent_tag_text, hex("#CFB3FF"));
-    assert_eq!(ISLAND_DARK.subagent_title, hex("#BCC4D2"));
+    assert_eq!(ISLAND_DARK.subagent_title, hex(DARK_PALETTE.text_secondary));
     assert_eq!(ISLAND_DARK.approval_row, hex("#2A2015"));
     assert_eq!(ISLAND_DARK.approval_border, [245, 158, 11, 102]);
     assert_eq!(ISLAND_DARK.approval_bar, hex("#F59E0B"));
@@ -46,11 +47,12 @@ fn island_dark_theme_matches_frozen_obsidian_tokens() {
     assert_eq!(ISLAND_DARK.approval_pill_text, hex("#FFC878"));
     assert_eq!(ISLAND_DARK.model_well, hex("#0E1015"));
     assert_eq!(ISLAND_DARK.model_well_border, hex("#242936"));
-    assert_eq!(ISLAND_DARK.model_well_muted, hex("#939BA9"));
+    assert_eq!(ISLAND_DARK.model_well_muted, hex(DARK_PALETTE.muted));
     assert_eq!(ISLAND_DARK.delta_bg, hex("#182B44"));
     assert_eq!(ISLAND_DARK.delta_text, hex("#85C2FF"));
-    assert_eq!(ISLAND_DARK.overflow_link, hex("#409CFF"));
-    assert_eq!(ISLAND_DARK.openclaw_backing_alpha, 89);
+    assert_eq!(ISLAND_DARK.overflow_link, hex("#6BB6FF"));
+    assert_eq!(DARK_PALETTE.text, "#F8FAFC");
+    assert_eq!(ISLAND_DARK.openclaw_backing_alpha, 90);
     assert_eq!(ISLAND_DARK.openclaw_border_alpha, 72);
 }
 
@@ -295,7 +297,7 @@ fn island_openclaw_always_uses_obsidian_35pct_backing_even_when_caller_passes_li
         (ISLAND_DARK.openclaw_backing_alpha.saturating_sub(4)
             ..=ISLAND_DARK.openclaw_backing_alpha.saturating_add(4))
             .contains(&alpha),
-        "expected ~35% (89) openclaw backing alpha even when is_dark=false, got {alpha}"
+        "expected ~35% (90) openclaw backing alpha even when is_dark=false, got {alpha}"
     );
 }
 

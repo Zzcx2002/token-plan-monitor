@@ -428,10 +428,15 @@ async fn run_event_writer(
     spool: EventSpool,
     diag: Arc<ProxyDiagnostics>,
 ) {
-    let replayed = spool.replay_with_sink(&sink);
-    if replayed > 0 {
-        diag.replayed_events
-            .fetch_add(replayed as u64, Ordering::Relaxed);
+    let init_spool = spool.clone();
+    let init_sink = sink.clone();
+    if let Ok(replayed) =
+        tokio::task::spawn_blocking(move || init_spool.replay_with_sink(&init_sink)).await
+    {
+        if replayed > 0 {
+            diag.replayed_events
+                .fetch_add(replayed as u64, Ordering::Relaxed);
+        }
     }
     while let Some(first) = rx.recv().await {
         let mut batch = Vec::with_capacity(WRITER_BATCH_LIMIT);
@@ -442,26 +447,47 @@ async fn run_event_writer(
                 Err(_) => break,
             }
         }
-        if sink(&batch) {
-            if spool.has_spooled_files() {
-                for ev in &batch {
-                    spool.mark_delivered(&ev.id);
+        let batch_len = batch.len() as u64;
+        let try_replay = rx.is_empty();
+        let sp = spool.clone();
+        let sk = sink.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let (mut replayed, mut spooled, mut dropped) = (0u64, 0u64, 0u64);
+            if sk(&batch) {
+                if sp.has_spooled_files() {
+                    for ev in &batch {
+                        sp.mark_delivered(&ev.id);
+                    }
+                    if try_replay {
+                        replayed = sp.replay_with_sink(&sk) as u64;
+                    }
                 }
-                if rx.is_empty() {
-                    let count = spool.replay_with_sink(&sink);
-                    if count > 0 {
-                        diag.replayed_events
-                            .fetch_add(count as u64, Ordering::Relaxed);
+            } else {
+                for ev in &batch {
+                    if sp.spool_event(ev) {
+                        spooled += 1;
+                    } else {
+                        dropped += 1;
                     }
                 }
             }
-        } else {
-            for ev in &batch {
-                if spool.spool_event(ev) {
-                    diag.spooled_events.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    diag.dropped_events.fetch_add(1, Ordering::Relaxed);
+            (replayed, spooled, dropped)
+        })
+        .await;
+        match outcome {
+            Ok((replayed, spooled, dropped)) => {
+                if replayed > 0 {
+                    diag.replayed_events.fetch_add(replayed, Ordering::Relaxed);
                 }
+                if spooled > 0 {
+                    diag.spooled_events.fetch_add(spooled, Ordering::Relaxed);
+                }
+                if dropped > 0 {
+                    diag.dropped_events.fetch_add(dropped, Ordering::Relaxed);
+                }
+            }
+            Err(_) => {
+                diag.dropped_events.fetch_add(batch_len, Ordering::Relaxed);
             }
         }
     }

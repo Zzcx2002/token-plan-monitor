@@ -197,3 +197,77 @@ async fn graceful_shutdown_drains_in_flight_stream() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn current_thread_slow_sink_does_not_starve_concurrent_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let up_port = listener.local_addr().expect("addr").port();
+    let up_handle = tokio::spawn(async move {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let body =
+                    r#"{"model":"gpt-4o","usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        }
+    });
+
+    let sink_entered = Arc::new(tokio::sync::Notify::new());
+    let sink_entered_cb = sink_entered.clone();
+    let first_call = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let first_call_cb = first_call.clone();
+    let total_events = Arc::new(AtomicU64::new(0));
+    let total_cb = total_events.clone();
+
+    let mut opts = ProxyOptions::default();
+    opts.event_sink = Some(Arc::new(move |batch| {
+        if first_call_cb.swap(false, Ordering::AcqRel) {
+            sink_entered_cb.notify_one();
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        total_cb.fetch_add(batch.len() as u64, Ordering::Release);
+        true
+    }));
+    opts.clock = Some(fixed_clock());
+    let opts = opts.with_test_loopback_upstream();
+    let proxy = MeteredLocalProxy::start(0, opts).await.expect("start");
+    let base = format!("http://127.0.0.1:{up_port}");
+    let mut routes = HashMap::new();
+    routes.insert(
+        "fast".to_string(),
+        ProxyAccountRoute {
+            config: test_account("fast", &base),
+            upstream_url: base.clone(),
+            anthropic_upstream_url: base,
+            api_key: None,
+        },
+    );
+    proxy.set_routes(routes);
+    let port = proxy.port();
+
+    let st1 = send_post(port, "/p/fast/v1/chat/completions", b"{}".to_vec()).await;
+    assert_eq!(st1, StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(2), sink_entered.notified())
+        .await
+        .expect("sink should enter blocking sleep");
+
+    let t0 = std::time::Instant::now();
+    let st2 = send_post(port, "/p/fast/v1/chat/completions", b"{}".to_vec()).await;
+    let elapsed = t0.elapsed();
+    assert_eq!(st2, StatusCode::OK);
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "current_thread reactor starved by slow sink: {elapsed:?}"
+    );
+
+    proxy.shutdown().await.expect("shutdown");
+    up_handle.abort();
+    assert_eq!(total_events.load(Ordering::Acquire), 2);
+}

@@ -292,24 +292,17 @@ pub fn draw_toggle_switch(
     } else {
         palette.field_outline
     };
-    fill_rounded_rect(
+    crate::render::layout_kit::draw_switch_pill(
         pm,
         sx * scale,
         sy * scale,
         sw * scale,
         sh * scale,
-        10.0 * scale,
+        3.0 * scale,
+        checked,
         hex_color(track, 255),
-    );
-    let knob_x = if checked { sx + sw - 17.0 } else { sx + 3.0 };
-    fill_rounded_rect(
-        pm,
-        knob_x * scale,
-        (sy + 3.0) * scale,
-        14.0 * scale,
-        14.0 * scale,
-        7.0 * scale,
         hex_color(palette.button_text, 255),
+        None,
     );
     hits.push(HitRegion {
         x,
@@ -538,34 +531,4 @@ pub fn draw_edit_field(
     } else {
         fh + 18.0 + 6.0
     }
-}
-
-pub fn draw_well_block(
-    pm: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    fill_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        10.0 * scale,
-        hex_color(palette.well_inset, 255),
-    );
-    stroke_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        10.0 * scale,
-        1.0,
-        hex_color(palette.border_subtle, 255),
-    );
 }

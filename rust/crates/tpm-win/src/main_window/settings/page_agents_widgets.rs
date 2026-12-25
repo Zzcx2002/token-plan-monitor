@@ -10,9 +10,7 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::controls::{
     draw_action_button, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::settings::components::{
-    draw_badge_pill, draw_checkbox, draw_well_block, BadgeTone,
-};
+use crate::main_window::settings::components::{draw_badge_pill, draw_checkbox, BadgeTone};
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_card, hex_color};
@@ -132,15 +130,17 @@ pub(super) fn draw_hook_well_block(
     let avail = (w - 24.0).max(120.0);
     let wrapped = p_w + 8.0 + s_w > avail;
     let h = if wrapped { 104.0 } else { 74.0 };
-    draw_well_block(pm, x, y, w, h, scale, palette);
+    crate::main_window::controls::draw_card_well(pm, x, y, w, h, scale, palette);
     if let Some(pool) = icons {
-        let _ = pool.draw_into(
+        crate::render::layout_kit::draw_resolved_icon_dp(
             pm,
-            brand_id,
+            pool,
+            crate::render::layout_kit::IconRef::Brand(brand_id),
+            x + 12.0,
+            y + 12.0,
+            18.0,
+            scale,
             is_dark,
-            (x + 12.0) * scale,
-            (y + 12.0) * scale,
-            18.0 * scale,
         );
     }
     push_text(

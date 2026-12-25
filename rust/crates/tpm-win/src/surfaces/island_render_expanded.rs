@@ -505,7 +505,7 @@ pub(super) fn render_island_expanded(
                 let fitted = if measured[i] <= avail {
                     labels[i].clone()
                 } else {
-                    fit_label_text(&labels[i], avail, |cand| {
+                    fit_label_text(&labels[i], avail, &|cand| {
                         dw.and_then(|d| {
                             d.measure_text_width_dp(cand, TextRole::Body, 10.0, 200.0, 16.0, s)
                         })

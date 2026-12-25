@@ -87,7 +87,9 @@ pub(super) fn render_agent_panel(
         hex_color(palette.border, 255),
     );
 
-    let header_title = format!("Agent 会话 ({total_groups})");
+    let mut header_title = String::from("Agent 会话 (");
+    crate::render::layout_kit::push_u64_dec(&mut header_title, total_groups as u64);
+    header_title.push(')');
     let header_tw = estimate_text_width_dp(&header_title, 13.0);
     push_text(
         texts,
@@ -255,7 +257,10 @@ pub(super) fn render_agent_panel(
                     let lbl = if is_sub_exp {
                         "收起子代理".to_string()
                     } else {
-                        format!("展开其余 {rem} 个子代理")
+                        let mut s = String::from("展开其余 ");
+                        crate::render::layout_kit::push_u64_dec(&mut s, rem as u64);
+                        s.push_str(" 个子代理");
+                        s
                     };
                     crate::render::icons::draw_chevron_vertical(
                         pm,
@@ -294,7 +299,10 @@ pub(super) fn render_agent_panel(
         let lbl = if ov.agents_expand_all {
             "收起".to_string()
         } else {
-            format!("展开全部 (+{rem})")
+            let mut s = String::from("展开全部 (+");
+            crate::render::layout_kit::push_u64_dec(&mut s, rem as u64);
+            s.push(')');
+            s
         };
         let tw = estimate_text_width_dp(&lbl, 12.0);
         push_text(
@@ -346,22 +354,37 @@ fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
         }
     }
     if w_m + w_s > 0 {
-        let msg = if w_m == 0 {
-            format!("{w_s} 个子代理待审批")
+        let mut msg = String::with_capacity(24);
+        if w_m == 0 {
+            crate::render::layout_kit::push_u64_dec(&mut msg, w_s as u64);
+            msg.push_str(" 个子代理待审批");
         } else if w_s > 0 {
-            format!("{w_m} 主 · {w_s} 子待审批")
+            crate::render::layout_kit::push_u64_dec(&mut msg, w_m as u64);
+            msg.push_str(" 主 · ");
+            crate::render::layout_kit::push_u64_dec(&mut msg, w_s as u64);
+            msg.push_str(" 子待审批");
         } else {
-            format!("{w_m} 个待审批")
-        };
+            crate::render::layout_kit::push_u64_dec(&mut msg, w_m as u64);
+            msg.push_str(" 个待审批");
+        }
         return (msg, "warning".to_string());
     }
     if r_m + r_s > 0 {
+        let mut msg = String::with_capacity(24);
         return if r_s == 0 {
-            (format!("{r_m} 个活跃"), "info".to_string())
+            crate::render::layout_kit::push_u64_dec(&mut msg, r_m as u64);
+            msg.push_str(" 个活跃");
+            (msg, "info".to_string())
         } else if r_m > 0 {
-            (format!("{r_m} 主 · {r_s} 子活跃"), "info".to_string())
+            crate::render::layout_kit::push_u64_dec(&mut msg, r_m as u64);
+            msg.push_str(" 主 · ");
+            crate::render::layout_kit::push_u64_dec(&mut msg, r_s as u64);
+            msg.push_str(" 子活跃");
+            (msg, "info".to_string())
         } else {
-            (format!("{r_s} 个子代理活跃"), "subagent".to_string())
+            crate::render::layout_kit::push_u64_dec(&mut msg, r_s as u64);
+            msg.push_str(" 个子代理活跃");
+            (msg, "subagent".to_string())
         };
     }
     if c_m + c_s > 0 {
@@ -373,7 +396,10 @@ fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
         return (lbl.to_string(), "ok".to_string());
     }
     if standby > 0 {
-        return (format!("{standby} 个等待中"), "waiting".to_string());
+        let mut msg = String::with_capacity(16);
+        crate::render::layout_kit::push_u64_dec(&mut msg, standby as u64);
+        msg.push_str(" 个等待中");
+        return (msg, "waiting".to_string());
     }
     ("空闲".to_string(), "muted".to_string())
 }
@@ -409,6 +435,7 @@ mod badge_col_tests {
             subagent_kind: String::new(),
             elapsed_base_secs: None,
             is_orca,
+            is_bot: false,
             source: source.into(),
         }
     }

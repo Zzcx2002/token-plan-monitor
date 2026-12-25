@@ -295,7 +295,7 @@ pub(super) fn draw_openclaw_shaped_into(
             size - pad * 2.0,
             size - pad * 2.0,
             radius,
-            Color::from_rgba8(255, 255, 255, 89),
+            Color::from_rgba8(255, 255, 255, 90),
         );
         stroke_rounded_rect(
             dst,
@@ -366,11 +366,24 @@ mod tests {
     #[test]
     fn openclaw_dark_backing_meets_wcag_3_to_1_on_l0_and_l1() {
         let Some(src) = Pixmap::new(16, 16) else {
-            return;
+            panic!("Pixmap::new failed");
         };
-        for bg in [(0x1C, 0x1E, 0x24), (0x25, 0x28, 0x30)] {
+        let dark_stops = [
+            tpm_core::presentation::DARK_PALETTE.island_surface,
+            tpm_core::presentation::DARK_PALETTE.surface,
+            "#1F2024",
+            tpm_core::presentation::DARK_PALETTE.card_bottom,
+            tpm_core::presentation::DARK_PALETTE.card,
+            tpm_core::presentation::DARK_PALETTE.card_top,
+            tpm_core::presentation::DARK_PALETTE.card_elevated,
+            tpm_core::presentation::DARK_PALETTE.hover,
+        ];
+        for hex in dark_stops {
+            let Some(bg) = tpm_core::presentation::parse_hex_rgb(hex) else {
+                panic!("invalid dark stop hex: {hex}");
+            };
             let Some(mut pm) = Pixmap::new(40, 40) else {
-                return;
+                panic!("Pixmap::new failed");
             };
             pm.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
             draw_openclaw_shaped_into(&mut pm.as_mut(), &src, true, false, 0.0, 0.0, 40.0);
@@ -378,7 +391,10 @@ mod tests {
             assert!(sample.is_some(), "backing sample pixel in bounds");
             if let Some(px) = sample {
                 let cr = contrast_ratio((px.red(), px.green(), px.blue()), bg);
-                assert!(cr >= 3.0, "openclaw dark backing CR={cr:.3} on {bg:?}");
+                assert!(
+                    cr >= 3.024,
+                    "openclaw dark backing CR={cr:.3} < 3.024 on {hex} {bg:?}"
+                );
             }
         }
     }

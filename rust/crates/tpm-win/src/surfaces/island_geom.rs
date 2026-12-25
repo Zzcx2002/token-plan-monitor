@@ -515,7 +515,7 @@ pub(crate) const ISLAND_DARK: IslandTheme = IslandTheme {
     subagent_border: [197, 176, 232, 66],
     subagent_tag: [0x31, 0x27, 0x48],
     subagent_tag_text: [0xCF, 0xB3, 0xFF],
-    subagent_title: [0xBC, 0xC4, 0xD2],
+    subagent_title: [0xD5, 0xD9, 0xE2],
     approval_row: [0x2A, 0x20, 0x15],
     approval_border: [245, 158, 11, 102],
     approval_bar: [0xF5, 0x9E, 0x0B],
@@ -523,11 +523,11 @@ pub(crate) const ISLAND_DARK: IslandTheme = IslandTheme {
     approval_pill_text: [0xFF, 0xC8, 0x78],
     model_well: [0x0E, 0x10, 0x15],
     model_well_border: [0x24, 0x29, 0x36],
-    model_well_muted: [0x93, 0x9B, 0xA9],
+    model_well_muted: [0xB4, 0xBA, 0xC6],
     delta_bg: [0x18, 0x2B, 0x44],
     delta_text: [0x85, 0xC2, 0xFF],
-    overflow_link: [0x40, 0x9C, 0xFF],
-    openclaw_backing_alpha: 89,
+    overflow_link: [0x6B, 0xB6, 0xFF],
+    openclaw_backing_alpha: 90,
     openclaw_border_alpha: 72,
 };
 

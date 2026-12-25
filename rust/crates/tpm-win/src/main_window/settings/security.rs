@@ -49,7 +49,10 @@ pub fn parse_url_parts(raw: &str) -> Option<(String, String, Option<String>)> {
         let h = &rest[..end];
         let tail = &rest[end + 1..];
         let p = tail.strip_prefix(':').map(ToString::to_string);
-        (format!("[{}]", h.to_ascii_lowercase()), p)
+        (
+            crate::render::layout_kit::concat3("[", &h.to_ascii_lowercase(), "]"),
+            p,
+        )
     } else if let Some((h, p)) = host_port.rsplit_once(':') {
         if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
             (h.to_ascii_lowercase(), Some(p.to_string()))
@@ -86,9 +89,10 @@ pub fn is_non_official_https(raw: &str) -> bool {
     if scheme != "https" {
         return false;
     }
-    !OFFICIAL_DOMAINS
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+    !OFFICIAL_DOMAINS.iter().any(|d| {
+        host == *d
+            || host.ends_with(d) && host.as_bytes().get(host.len() - d.len() - 1) == Some(&b'.')
+    })
 }
 
 /// Strictly verify `raw` is an official Xiaomi MiMo HTTPS endpoint (`xiaomimimo.com` or subdomain).
@@ -184,15 +188,19 @@ pub fn merge_claude_hook_remove(doc: &mut Map<String, Value>) -> usize {
 
 pub fn install_claude_hook_file(settings_path: &Path, command: &str) -> Result<(), String> {
     let mut doc = read_json_value(settings_path)
-        .map_err(|e| format!("读取 settings.json 失败：{e}"))?
+        .map_err(|e| {
+            crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
+        })?
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     merge_claude_hook_install(&mut doc, command);
     if let Some(parent) = settings_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| crate::render::layout_kit::concat2("创建目录失败：", &e.to_string()))?;
     }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(doc))
-        .map_err(|e| format!("序列化 settings.json 失败：{e}"))?;
+    let bytes = serde_json::to_vec_pretty(&Value::Object(doc)).map_err(|e| {
+        crate::render::layout_kit::concat2("序列化 settings.json 失败：", &e.to_string())
+    })?;
     let mut with_nl = bytes;
     with_nl.push(b'\n');
     atomic_write_bytes(settings_path, &with_nl, true)
@@ -204,17 +212,21 @@ pub fn remove_claude_hook_file(settings_path: &Path) -> Result<usize, String> {
         return Ok(0);
     }
     let mut doc = read_json_value(settings_path)
-        .map_err(|e| format!("读取 settings.json 失败：{e}"))?
+        .map_err(|e| {
+            crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
+        })?
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     let removed = merge_claude_hook_remove(&mut doc);
     if removed > 0 {
-        let bytes = serde_json::to_vec_pretty(&Value::Object(doc))
-            .map_err(|e| format!("序列化 settings.json 失败：{e}"))?;
+        let bytes = serde_json::to_vec_pretty(&Value::Object(doc)).map_err(|e| {
+            crate::render::layout_kit::concat2("序列化 settings.json 失败：", &e.to_string())
+        })?;
         let mut with_nl = bytes;
         with_nl.push(b'\n');
-        atomic_write_bytes(settings_path, &with_nl, true)
-            .map_err(|e| format!("写入 settings.json 失败：{e}"))?;
+        atomic_write_bytes(settings_path, &with_nl, true).map_err(|e| {
+            crate::render::layout_kit::concat2("写入 settings.json 失败：", &e.to_string())
+        })?;
     }
     Ok(removed)
 }

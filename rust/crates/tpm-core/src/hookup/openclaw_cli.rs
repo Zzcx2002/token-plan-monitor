@@ -322,12 +322,13 @@ pub fn plan_openclaw_patch(
             Some(existing) => existing.clone(),
             None => {
                 let mut m = Map::new();
-                m.insert("version".to_string(), json!(1));
+                m.insert("version".to_string(), serde_json::Value::from(1));
                 m.insert("profiles".to_string(), Value::Object(Map::new()));
                 m
             }
         };
-        na.entry("version".to_string()).or_insert_with(|| json!(1));
+        na.entry("version".to_string())
+            .or_insert_with(|| serde_json::Value::from(1));
         let profiles = ensure_dict(&mut na, "profiles", "auth-profiles.json profiles")?;
         profiles.insert(
             profile_key.clone(),

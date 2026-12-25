@@ -118,6 +118,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
         usd_to_cny_rate: None,
         is_estimated: false,
         today_tokens: 482_600,
+        today_dims: crate::state_m3::TokenDims::default(),
         live_tok_s: 68.4,
         accounts: vec![
             MeteredAccountView {

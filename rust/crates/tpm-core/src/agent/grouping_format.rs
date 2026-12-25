@@ -91,7 +91,7 @@ pub fn session_status_text(
         if raw.is_empty() || GENERIC_IDLE_DETAILS.contains(&raw) {
             return "等待中".to_string();
         }
-        return format!("等待中 · {raw}");
+        return crate::error::join2("等待中 · ", raw);
     }
     if waiting_for_subagents && matches!(session.phase.as_str(), "completed" | "idle") {
         return "等待中".to_string();
@@ -116,7 +116,7 @@ pub fn session_status_text(
             {
                 return clean.to_string();
             }
-            format!("执行中 · {clean}")
+            crate::error::join2("执行中 · ", clean)
         }
         "waiting_approval" => {
             let mut clean = raw;
@@ -129,7 +129,7 @@ pub fn session_status_text(
             if compact || clean.is_empty() || GENERIC_APPROVAL_DETAILS.contains(&clean) {
                 "等待审批".to_string()
             } else {
-                format!("等待审批 · {clean}")
+                crate::error::join2("等待审批 · ", clean)
             }
         }
         "completed" => {
@@ -137,7 +137,7 @@ pub fn session_status_text(
             if compact || clean.is_empty() || GENERIC_COMPLETED_DETAILS.contains(&clean) {
                 "已完成".to_string()
             } else {
-                format!("已完成 · {clean}")
+                crate::error::join2("已完成 · ", clean)
             }
         }
         "idle" => {
@@ -151,7 +151,7 @@ pub fn session_status_text(
             if clean.is_empty() || GENERIC_IDLE_DETAILS.contains(&clean) {
                 "等待中".to_string()
             } else {
-                format!("等待中 · {clean}")
+                crate::error::join2("等待中 · ", clean)
             }
         }
         other => phase_label(other).to_string(),
@@ -300,26 +300,51 @@ pub fn agent_summary_pill(snapshot: Option<&AgentActivitySnapshot>) -> (String, 
         let waiting_main = waiting.iter().filter(|s| !s.is_subagent).count();
         let waiting_sub = waiting.len() - waiting_main;
         if waiting_main == 0 && waiting_sub > 0 {
-            return (format!("{waiting_sub} 个子代理待审批"), "warning");
-        }
-        if waiting_main > 0 && waiting_sub > 0 {
             return (
-                format!("{waiting_main} 主 · {waiting_sub} 子待审批"),
+                crate::error::fmt_count_suffix(waiting_sub as u64, " 个子代理待审批"),
                 "warning",
             );
         }
-        return (format!("{waiting_main} 个待审批"), "warning");
+        if waiting_main > 0 && waiting_sub > 0 {
+            return (
+                crate::error::fmt_pair_counts(
+                    waiting_main as u64,
+                    " 主 · ",
+                    waiting_sub as u64,
+                    " 子待审批",
+                ),
+                "warning",
+            );
+        }
+        return (
+            crate::error::fmt_count_suffix(waiting_main as u64, " 个待审批"),
+            "warning",
+        );
     }
     if !running.is_empty() {
         let running_main = running.iter().filter(|s| !s.is_subagent).count();
         let running_sub = running.len() - running_main;
         if !has_sub || running_sub == 0 {
-            return (format!("{} 个活跃", running.len()), "info");
+            return (
+                crate::error::fmt_count_suffix(running.len() as u64, " 个活跃"),
+                "info",
+            );
         }
         if running_main > 0 {
-            return (format!("{running_main} 主 · {running_sub} 子活跃"), "info");
+            return (
+                crate::error::fmt_pair_counts(
+                    running_main as u64,
+                    " 主 · ",
+                    running_sub as u64,
+                    " 子活跃",
+                ),
+                "info",
+            );
         }
-        return (format!("{running_sub} 个子代理活跃"), "subagent");
+        return (
+            crate::error::fmt_count_suffix(running_sub as u64, " 个子代理活跃"),
+            "subagent",
+        );
     }
     let completed: Vec<&AgentSession> = snap
         .sessions
@@ -338,7 +363,10 @@ pub fn agent_summary_pill(snapshot: Option<&AgentActivitySnapshot>) -> (String, 
         .filter(|s| s.phase == "waiting")
         .count();
     if standby_count > 0 {
-        return (format!("{standby_count} 个等待中"), "waiting");
+        return (
+            crate::error::fmt_count_suffix(standby_count as u64, " 个等待中"),
+            "waiting",
+        );
     }
     ("空闲".to_string(), "muted")
 }
@@ -349,9 +377,15 @@ pub fn format_elapsed(started_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> 
         return String::new();
     };
     let seconds = (now - start).num_seconds().max(0);
+    let mut out = String::with_capacity(8);
     if seconds < 3600 {
-        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+        crate::error::push_u64_2(&mut out, (seconds / 60) as u64);
+        out.push(':');
+        crate::error::push_u64_2(&mut out, (seconds % 60) as u64);
     } else {
-        format!("{}h{:02}", seconds / 3600, (seconds % 3600) / 60)
+        crate::error::push_u64(&mut out, (seconds / 3600) as u64);
+        out.push('h');
+        crate::error::push_u64_2(&mut out, ((seconds % 3600) / 60) as u64);
     }
+    out
 }

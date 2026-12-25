@@ -316,6 +316,7 @@ fn build_proc_session(
         workspace_label: String::new(),
         orca_session_id: None,
         parent_orca_session_id: None,
+        is_bot: false,
     }
     .normalized();
     (key, s)

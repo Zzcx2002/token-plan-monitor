@@ -212,3 +212,361 @@ impl SharedPulseClock {
         Some(self.phase)
     }
 }
+
+/// Pure `f32` easing curve selector delegating to the shared cubic-bezier curves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EaseKind {
+    Linear,
+    Enter,
+    Exit,
+    Move,
+    Press,
+    Snap,
+}
+
+impl EaseKind {
+    pub fn sample(self, t: f32) -> f32 {
+        let u = f64::from(t.clamp(0.0, 1.0));
+        match self {
+            Self::Linear => u as f32,
+            Self::Enter => ease_enter(u) as f32,
+            Self::Exit => ease_exit(u) as f32,
+            Self::Move => ease_move(u) as f32,
+            Self::Press => ease_press(u) as f32,
+            Self::Snap => ease_snap(u) as f32,
+        }
+    }
+}
+
+/// Spring parameters (`mass = 1.0`, critically damped when `damping = 2 * sqrt(stiffness)`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpringPreset {
+    pub stiffness: f32,
+    pub damping: f32,
+    pub eps_pos: f32,
+    pub eps_vel: f32,
+}
+
+/// Fixed-duration tween preset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TweenPreset {
+    pub duration_s: f32,
+    pub ease: EaseKind,
+}
+
+pub const PRESET_ISLAND_OPEN: SpringPreset = SpringPreset {
+    stiffness: 380.0,
+    damping: 28.0,
+    eps_pos: 0.25,
+    eps_vel: 0.5,
+};
+pub const PRESET_ISLAND_CLOSE: SpringPreset = SpringPreset {
+    stiffness: 580.0,
+    damping: 48.0,
+    eps_pos: 0.25,
+    eps_vel: 0.5,
+};
+pub const PRESET_THUMB_HEIGHT: SpringPreset = SpringPreset {
+    stiffness: 520.0,
+    damping: 46.0,
+    eps_pos: 0.002,
+    eps_vel: 0.01,
+};
+pub const PRESET_QUOTA_COUNTER: SpringPreset = SpringPreset {
+    stiffness: 280.0,
+    damping: 34.0,
+    eps_pos: 0.02,
+    eps_vel: 0.05,
+};
+pub const PRESET_HOVER_IN: TweenPreset = TweenPreset {
+    duration_s: 0.090,
+    ease: EaseKind::Enter,
+};
+pub const PRESET_HOVER_OUT: TweenPreset = TweenPreset {
+    duration_s: 0.130,
+    ease: EaseKind::Exit,
+};
+
+const MAX_FRAME_DT_S: f32 = 0.05;
+const SPRING_SUBSTEP_S: f32 = 0.008;
+
+/// 1D damped spring (`Copy`, zero allocation) with sub-stepped semi-implicit Euler integration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpringTrack {
+    value: f32,
+    velocity: f32,
+    target: f32,
+    settled: bool,
+}
+
+impl SpringTrack {
+    pub const fn new(initial: f32) -> Self {
+        Self {
+            value: initial,
+            velocity: 0.0,
+            target: initial,
+            settled: true,
+        }
+    }
+
+    pub const fn value(&self) -> f32 {
+        self.value
+    }
+
+    pub const fn velocity(&self) -> f32 {
+        self.velocity
+    }
+
+    pub const fn target(&self) -> f32 {
+        self.target
+    }
+
+    pub const fn is_active(&self) -> bool {
+        !self.settled
+    }
+
+    pub fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.velocity = 0.0;
+        self.settled = true;
+    }
+
+    /// Retarget spring while preserving current velocity; snaps immediately under `reduce_motion`.
+    pub fn set_target(&mut self, target: f32, reduce_motion: bool) -> bool {
+        if reduce_motion {
+            let changed = (self.value - target).abs() > 1e-6
+                || (self.target - target).abs() > 1e-6
+                || !self.settled;
+            self.snap(target);
+            return changed;
+        }
+        self.target = target;
+        if (self.value - target).abs() <= 1e-6 && self.velocity.abs() <= 1e-6 {
+            self.snap(target);
+            return false;
+        }
+        self.settled = false;
+        true
+    }
+
+    /// Advance by `dt_s` (clamped to `<= 0.05 s`, sub-stepped `<= 0.008 s`). Returns `true` if still active.
+    pub fn step(&mut self, dt_s: f32, preset: SpringPreset) -> bool {
+        if self.settled || !dt_s.is_finite() || dt_s <= 0.0 {
+            return !self.settled;
+        }
+        let mut rem = dt_s.min(MAX_FRAME_DT_S);
+        while rem > 0.0 {
+            let h = rem.min(SPRING_SUBSTEP_S);
+            let accel =
+                -preset.stiffness * (self.value - self.target) - preset.damping * self.velocity;
+            self.velocity += accel * h;
+            self.value += self.velocity * h;
+            rem -= h;
+        }
+        if (self.value - self.target).abs() <= preset.eps_pos
+            && self.velocity.abs() <= preset.eps_vel
+        {
+            self.snap(self.target);
+        }
+        !self.settled
+    }
+}
+
+/// 1D eased tween (`Copy`, zero allocation) that retargets seamlessly from its live value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tween1D {
+    from: f32,
+    to: f32,
+    elapsed_s: f32,
+    duration_s: f32,
+    ease: EaseKind,
+    value: f32,
+    settled: bool,
+}
+
+impl Tween1D {
+    pub const fn new(initial: f32) -> Self {
+        Self {
+            from: initial,
+            to: initial,
+            elapsed_s: 0.0,
+            duration_s: 0.0,
+            ease: EaseKind::Linear,
+            value: initial,
+            settled: true,
+        }
+    }
+
+    pub const fn value(&self) -> f32 {
+        self.value
+    }
+
+    pub const fn target(&self) -> f32 {
+        self.to
+    }
+
+    pub const fn is_active(&self) -> bool {
+        !self.settled
+    }
+
+    pub fn snap(&mut self, value: f32) {
+        self.from = value;
+        self.to = value;
+        self.elapsed_s = 0.0;
+        self.duration_s = 0.0;
+        self.value = value;
+        self.settled = true;
+    }
+
+    pub fn animate_to(
+        &mut self,
+        target: f32,
+        duration_s: f32,
+        ease: EaseKind,
+        reduce_motion: bool,
+    ) -> bool {
+        if reduce_motion || !duration_s.is_finite() || duration_s <= 0.0 {
+            let changed = (self.value - target).abs() > 1e-6 || !self.settled;
+            self.snap(target);
+            return changed;
+        }
+        if (self.to - target).abs() <= 1e-6 && !self.settled {
+            return true;
+        }
+        if (self.value - target).abs() <= 1e-6 {
+            self.snap(target);
+            return false;
+        }
+        self.from = self.value;
+        self.to = target;
+        self.elapsed_s = 0.0;
+        self.duration_s = duration_s;
+        self.ease = ease;
+        self.settled = false;
+        true
+    }
+
+    pub fn animate_preset(
+        &mut self,
+        target: f32,
+        preset: TweenPreset,
+        reduce_motion: bool,
+    ) -> bool {
+        self.animate_to(target, preset.duration_s, preset.ease, reduce_motion)
+    }
+
+    pub fn step(&mut self, dt_s: f32) -> bool {
+        if self.settled || !dt_s.is_finite() || dt_s <= 0.0 {
+            return !self.settled;
+        }
+        self.elapsed_s += dt_s.min(MAX_FRAME_DT_S);
+        let t = (self.elapsed_s / self.duration_s.max(1e-6)).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.snap(self.to);
+            return false;
+        }
+        let e = self.ease.sample(t);
+        self.value = self.from + (self.to - self.from) * e;
+        true
+    }
+}
+
+/// Clamp-safe linear RGB interpolation.
+pub fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    super::palette::mix_rgb(a, b, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_presets_settle_and_respect_overshoot_bounds() {
+        let cases = [
+            ("open", PRESET_ISLAND_OPEN, true),
+            ("close", PRESET_ISLAND_CLOSE, false),
+            ("thumb", PRESET_THUMB_HEIGHT, false),
+            ("quota", PRESET_QUOTA_COUNTER, false),
+        ];
+        for (name, preset, expect_overshoot) in cases {
+            let mut s = SpringTrack::new(0.0);
+            assert!(s.set_target(100.0, false));
+            let mut max_v = 0.0_f32;
+            let mut steps = 0usize;
+            while s.step(0.016, preset) && steps < 200 {
+                max_v = max_v.max(s.value());
+                steps += 1;
+            }
+            assert!(!s.is_active(), "{name} failed to settle in {steps} steps");
+            assert!(
+                (s.value() - 100.0).abs() < 1e-4,
+                "{name} value={}",
+                s.value()
+            );
+            if expect_overshoot {
+                assert!(
+                    max_v > 100.0 && max_v < 108.0,
+                    "{name} overshoot out of bounds: {max_v}"
+                );
+            } else {
+                assert!(max_v <= 100.5, "{name} unexpected overshoot: {max_v}");
+            }
+        }
+    }
+
+    #[test]
+    fn spring_retarget_clamps_dt_and_respects_reduce_motion() {
+        let mut s = SpringTrack::new(0.0);
+        s.set_target(100.0, false);
+        s.step(0.032, PRESET_ISLAND_OPEN);
+        let v_before = s.velocity();
+        let pos_before = s.value();
+        assert!(v_before > 0.0);
+        s.set_target(40.0, false);
+        assert_eq!(s.velocity(), v_before);
+        assert_eq!(s.value(), pos_before);
+
+        // Large dt is clamped to <= 0.05s and never produces NaN/divergence.
+        let mut big = SpringTrack::new(0.0);
+        big.set_target(100.0, false);
+        big.step(10.0, PRESET_THUMB_HEIGHT);
+        assert!(big.value().is_finite() && big.value() > 0.0 && big.value() < 105.0);
+
+        // Reduce motion snaps immediately.
+        assert!(s.set_target(12.0, true));
+        assert!(!s.is_active());
+        assert_eq!(s.value(), 12.0);
+        assert_eq!(s.velocity(), 0.0);
+    }
+
+    #[test]
+    fn tween_retarget_reduce_motion_and_lerp_rgb() {
+        let mut tw = Tween1D::new(0.0);
+        assert!(tw.animate_preset(1.0, PRESET_HOVER_IN, false));
+        assert!(tw.step(0.045));
+        let mid = tw.value();
+        assert!(mid > 0.0 && mid < 1.0);
+        assert!(tw.animate_preset(0.0, PRESET_HOVER_OUT, false));
+        assert!((tw.value() - mid).abs() < 1e-6);
+        let mut steps = 0;
+        while tw.step(0.016) && steps < 40 {
+            steps += 1;
+        }
+        assert!(!tw.is_active() && tw.value() == 0.0);
+        assert!(tw.animate_to(1.0, 0.2, EaseKind::Move, true));
+        assert!(!tw.is_active() && tw.value() == 1.0);
+        assert_eq!(
+            lerp_rgb((0, 100, 200), (100, 200, 200), -0.5),
+            (0, 100, 200)
+        );
+        assert_eq!(
+            lerp_rgb((0, 100, 200), (100, 200, 200), 1.5),
+            (100, 200, 200)
+        );
+        assert_eq!(
+            lerp_rgb((0, 100, 200), (100, 200, 200), 0.5),
+            (50, 150, 200)
+        );
+    }
+}

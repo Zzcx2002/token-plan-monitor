@@ -38,9 +38,11 @@ pub use layout::{
     THEME_BUTTON_HEIGHT_DP, THEME_BUTTON_RADIUS_DP, THEME_BUTTON_WIDTH_DP,
 };
 pub use motion::{
-    cubic_bezier, ease_enter, ease_exit, ease_in_out, ease_move, ease_press, ease_snap,
-    SharedPulseClock, DUR_DATA, DUR_EXIT, DUR_FAST, DUR_HOVER, DUR_HOVER_EXIT, DUR_MOVE, DUR_PRESS,
-    DUR_PULSE, DUR_STANDARD, DUR_TOOLTIP, PULSE_INTERVAL_MS,
+    cubic_bezier, ease_enter, ease_exit, ease_in_out, ease_move, ease_press, ease_snap, lerp_rgb,
+    EaseKind, SharedPulseClock, SpringPreset, SpringTrack, Tween1D, TweenPreset, DUR_DATA,
+    DUR_EXIT, DUR_FAST, DUR_HOVER, DUR_HOVER_EXIT, DUR_MOVE, DUR_PRESS, DUR_PULSE, DUR_STANDARD,
+    DUR_TOOLTIP, PRESET_HOVER_IN, PRESET_HOVER_OUT, PRESET_ISLAND_CLOSE, PRESET_ISLAND_OPEN,
+    PRESET_QUOTA_COUNTER, PRESET_THUMB_HEIGHT, PULSE_INTERVAL_MS,
 };
 pub use palette::{
     headroom_palette, headroom_threshold_color, mix_rgb, parse_hex_rgb, resolve_palette,
@@ -136,23 +138,45 @@ mod tests {
 
     #[test]
     fn palette_tokens_match_track2_spec() {
-        assert_eq!(LIGHT_PALETTE.surface, "#F3F4F6");
-        assert_eq!(DARK_PALETTE.surface, "#1C1E24");
+        assert_eq!(LIGHT_PALETTE.surface, "#F2F2F5");
+        assert_eq!(DARK_PALETTE.surface, "#1C1C1E");
         assert_eq!(LIGHT_PALETTE.card, "#FFFFFF");
-        assert_eq!(DARK_PALETTE.card, "#252830");
-        assert_eq!(DARK_PALETTE.card_elevated, "#2C303A");
+        assert_eq!(DARK_PALETTE.card, "#25262B");
+        assert_eq!(DARK_PALETTE.card_elevated, "#2E2F35");
+        assert_eq!(DARK_PALETTE.hover, "#2F3036");
         assert_eq!(LIGHT_PALETTE.well_inset, "#EAECEF");
         assert_eq!(DARK_PALETTE.well_inset, "#1F2229");
         assert_eq!(LIGHT_PALETTE.field, "#F8FAFC");
         assert_eq!(DARK_PALETTE.field, "#1F2229");
-        assert_eq!(LIGHT_PALETTE.field_outline, "#7D8799");
-        assert_eq!(DARK_PALETTE.field_outline, "#6E778B");
+        assert_eq!(LIGHT_PALETTE.card_top, "#FFFFFF");
+        assert_eq!(LIGHT_PALETTE.card_bottom, "#F9FAFB");
+        assert_eq!(DARK_PALETTE.card_top, "#2A2B30");
+        assert_eq!(DARK_PALETTE.card_bottom, "#24252A");
+        assert_eq!(LIGHT_PALETTE.field_outline, "#646E82");
+        assert_eq!(DARK_PALETTE.field_outline, "#7A8499");
         assert_eq!(LIGHT_PALETTE.border, "#D8DCE3");
         assert_eq!(DARK_PALETTE.border, "#313540");
         assert_eq!(LIGHT_PALETTE.border_subtle, "#E5E7EB");
         assert_eq!(DARK_PALETTE.border_subtle, "#2D313B");
-        assert_eq!(LIGHT_PALETTE.text, "#14171F");
-        assert_eq!(DARK_PALETTE.text, "#F5F7FA");
+        assert_eq!(LIGHT_PALETTE.text, "#11141B");
+        assert_eq!(DARK_PALETTE.text, "#F8FAFC");
+        assert_eq!(LIGHT_PALETTE.text_secondary, "#2C303A");
+        assert_eq!(DARK_PALETTE.text_secondary, "#D5D9E2");
+        assert_eq!(LIGHT_PALETTE.muted, "#474D59");
+        assert_eq!(DARK_PALETTE.muted, "#B4BAC6");
+        assert_eq!(LIGHT_PALETTE.text_tertiary, "#4C525E");
+        assert_eq!(DARK_PALETTE.text_tertiary, "#ACB3C0");
+        assert_eq!(LIGHT_PALETTE.status_muted_text, "#3E4554");
+        assert_eq!(DARK_PALETTE.status_muted_text, "#C4CAD6");
+        assert_eq!(LIGHT_PALETTE.sec_btn_disabled_fg, "#5A6170");
+        assert_eq!(DARK_PALETTE.sec_btn_disabled_fg, "#9198A6");
+        assert_eq!(LIGHT_PALETTE.metered_points, "#005461");
+        assert_eq!(DARK_PALETTE.metered_points, "#61D6E6");
+        assert_eq!(LIGHT_PALETTE.accent_link, "#0058B8");
+        assert_eq!(LIGHT_PALETTE.headroom_tick, "#9AA4B6");
+        assert_eq!(DARK_PALETTE.headroom_tick, "#6F788C");
+        assert_eq!(LIGHT_PALETTE.chart_grid, "#D4DAE4");
+        assert_eq!(DARK_PALETTE.chart_grid, "#3C424F");
         assert_eq!(LIGHT_PALETTE.accent, "#007AFF");
         assert_eq!(DARK_PALETTE.accent, "#409CFF");
         assert_eq!(LIGHT_PALETTE.status_waiting_dot, "#5B7FA6");

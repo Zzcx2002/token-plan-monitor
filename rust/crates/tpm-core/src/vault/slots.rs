@@ -84,9 +84,12 @@ pub fn validate_metered_account_id(account_id: &str) -> CoreResult<String> {
 pub fn default_plan_account_id(provider: &str) -> CoreResult<String> {
     match provider.trim() {
         "volcengine" | "bailian" | "antigravity" | "xiaomi_mimo" | "codex" => {
-            Ok(format!("default_{}", provider.trim()))
+            Ok(crate::error::join2("default_", provider.trim()))
         }
-        other => Err(CoreError::Validation(format!("unknown provider: {other}"))),
+        other => Err(CoreError::Validation(crate::error::join2(
+            "unknown provider: ",
+            other,
+        ))),
     }
 }
 
@@ -106,7 +109,10 @@ pub fn legacy_plan_credential_slots(
             "xiaomi_mimo_token_plan_api_key",
         ))),
         "antigravity" | "codex" => Ok(None),
-        other => Err(CoreError::Validation(format!("unknown provider: {other}"))),
+        other => Err(CoreError::Validation(crate::error::join2(
+            "unknown provider: ",
+            other,
+        ))),
     }
 }
 
@@ -117,7 +123,10 @@ pub fn legacy_inference_key_slot(provider: &str) -> CoreResult<Option<&'static s
         "bailian" => Ok(Some("bailian_inference_api_key")),
         "xiaomi_mimo" => Ok(Some("xiaomi_mimo_inference_api_key")),
         "antigravity" | "codex" => Ok(None),
-        other => Err(CoreError::Validation(format!("unknown provider: {other}"))),
+        other => Err(CoreError::Validation(crate::error::join2(
+            "unknown provider: ",
+            other,
+        ))),
     }
 }
 
@@ -277,8 +286,10 @@ impl<B: SecretBackend> CredentialVault<B> {
     ) -> CoreResult<Option<String>> {
         let provider = provider.trim();
         let Some(legacy_slot) = legacy_inference_key_slot(provider)? else {
-            return Err(CoreError::Validation(format!(
-                "provider {provider} does not support inference API keys"
+            return Err(CoreError::Validation(crate::error::join3(
+                "provider ",
+                provider,
+                " does not support inference API keys",
             )));
         };
         if let Some(raw_id) = account_id {
@@ -311,8 +322,10 @@ impl<B: SecretBackend> CredentialVault<B> {
     ) -> CoreResult<()> {
         let provider = provider.trim();
         let Some(legacy_slot) = legacy_inference_key_slot(provider)? else {
-            return Err(CoreError::Validation(format!(
-                "provider {provider} does not support inference API keys"
+            return Err(CoreError::Validation(crate::error::join3(
+                "provider ",
+                provider,
+                " does not support inference API keys",
             )));
         };
         let secret = api_key.trim();
@@ -405,7 +418,10 @@ impl<B: SecretBackend> CredentialVault<B> {
                 .get_password(&Self::slot_key("plan:", safe_id, ":credentials"))?
         {
             let parsed: CredentialPairJson = serde_json::from_str(&raw_json).map_err(|err| {
-                CoreError::Vault(format!("corrupt credential JSON payload: {err}"))
+                CoreError::Vault(crate::error::join2(
+                    "corrupt credential JSON payload: ",
+                    &err.to_string(),
+                ))
             })?;
             if parsed.ak.trim().is_empty() || parsed.sk.trim().is_empty() {
                 return Ok(None);
@@ -457,8 +473,9 @@ impl<B: SecretBackend> CredentialVault<B> {
 fn validate_metered_secret_kind(kind: &str) -> CoreResult<()> {
     match kind {
         "api_key" | "access_key_id" | "secret_access_key" => Ok(()),
-        other => Err(CoreError::Validation(format!(
-            "unknown metered secret kind: {other}"
+        other => Err(CoreError::Validation(crate::error::join2(
+            "unknown metered secret kind: ",
+            other,
         ))),
     }
 }

@@ -327,10 +327,8 @@ pub fn estimate_text_width_dp(text: &str, font_dp: f32) -> f32 {
 }
 
 /// Pixel-width binary-search ellipsis truncation (`…`) operating on Unicode scalar boundaries.
-pub fn fit_label_text<F>(text: &str, max_width_dp: f32, measure: F) -> String
-where
-    F: Fn(&str) -> f32,
-{
+#[inline(never)]
+pub fn fit_label_text(text: &str, max_width_dp: f32, measure: &dyn Fn(&str) -> f32) -> String {
     if max_width_dp <= 0.0 || text.is_empty() {
         return String::new();
     }
@@ -363,7 +361,7 @@ where
 }
 
 pub fn fit_dp(text: &str, max_width_dp: f32, font_dp: f32) -> String {
-    fit_label_text(text, max_width_dp, |s| estimate_text_width_dp(s, font_dp))
+    fit_label_text(text, max_width_dp, &|s| estimate_text_width_dp(s, font_dp))
 }
 
 pub fn format_tokens_compact(n: u64) -> String {

@@ -280,6 +280,7 @@ pub fn merge_orca_sessions(
                     workspace_label: ws_label,
                     orca_session_id: orca_sid,
                     parent_orca_session_id: parent_orca,
+                    is_bot: matched_target.is_bot || orca_sess.is_bot,
                 }
                 .normalized();
                 merged.insert(matched_key, updated);

@@ -155,14 +155,14 @@ fn render_provider_section(
         ("env_key", request.env_key.as_str())
     };
     let managed = vec![
-        format!("name = {}", toml_quote(&request.provider_name)?),
-        format!("base_url = {}", toml_quote(&request.base_url)?),
-        format!("wire_api = {}", toml_quote(&request.wire_api)?),
+        crate::error::join2("name = ", &toml_quote(&request.provider_name)?),
+        crate::error::join2("base_url = ", &toml_quote(&request.base_url)?),
+        crate::error::join2("wire_api = ", &toml_quote(&request.wire_api)?),
         "requires_openai_auth = false".to_string(),
-        format!("{auth_key} = {}", toml_quote(auth_raw)?),
+        crate::error::join3(auth_key, " = ", &toml_quote(auth_raw)?),
     ];
     let Some(existing) = existing_lines.filter(|s| !s.is_empty()) else {
-        let mut section = vec![format!("[model_providers.{provider_id}]")];
+        let mut section = vec![crate::error::join3("[model_providers.", provider_id, "]")];
         section.extend(managed);
         return Ok(section);
     };
@@ -186,26 +186,30 @@ fn render_provider_section(
 #[inline(never)]
 pub fn patch_codex_toml(original_text: &str, request: &CodexApplyRequest) -> CoreResult<String> {
     if !VALID_WIRE_APIS.contains(&request.wire_api.as_str()) {
-        return Err(CoreError::Validation(format!(
-            "不支持的 wire_api：{}",
-            request.wire_api
+        return Err(CoreError::Validation(crate::error::join2(
+            "不支持的 wire_api：",
+            &request.wire_api,
         )));
     }
     if !VALID_AUTH_STYLES.contains(&request.auth_style.as_str()) {
-        return Err(CoreError::Validation(format!(
-            "不支持的认证方式：{}",
-            request.auth_style
+        return Err(CoreError::Validation(crate::error::join2(
+            "不支持的认证方式：",
+            &request.auth_style,
         )));
     }
     if !VALID_REASONING_EFFORTS.contains(&request.reasoning_effort.as_str()) {
-        return Err(CoreError::Validation(format!(
-            "不支持的推理强度：{}",
-            request.reasoning_effort
+        return Err(CoreError::Validation(crate::error::join2(
+            "不支持的推理强度：",
+            &request.reasoning_effort,
         )));
     }
     if !original_text.trim().is_empty() {
-        toml::from_str::<toml::Table>(original_text)
-            .map_err(|e| CoreError::Validation(format!("Codex 配置文件 TOML 语法无效：{e}")))?;
+        toml::from_str::<toml::Table>(original_text).map_err(|e| {
+            CoreError::Validation(crate::error::join2(
+                "Codex 配置文件 TOML 语法无效：",
+                &e.to_string(),
+            ))
+        })?;
     }
 
     let (root_lines, sections) = split_toml_sections(original_text);
@@ -259,10 +263,15 @@ pub fn patch_codex_toml(original_text: &str, request: &CodexApplyRequest) -> Cor
             parts.push(sec_block);
         }
     }
-    let rendered = format!("{}\n", parts.join("\n\n"));
+    let mut rendered = parts.join("\n\n");
+    rendered.push('\n');
 
-    let verified: toml::Table = toml::from_str(&rendered)
-        .map_err(|e| CoreError::Validation(format!("生成的 Codex TOML 校验失败：{e}")))?;
+    let verified: toml::Table = toml::from_str(&rendered).map_err(|e| {
+        CoreError::Validation(crate::error::join2(
+            "生成的 Codex TOML 校验失败：",
+            &e.to_string(),
+        ))
+    })?;
     let expected_auth_key = if request.auth_style == "bearer" {
         "experimental_bearer_token"
     } else {
@@ -333,11 +342,17 @@ pub fn patch_restore_openai_default(original_text: &str) -> CoreResult<String> {
     let rendered = if parts.is_empty() {
         String::new()
     } else {
-        format!("{}\n", parts.join("\n\n"))
+        let mut s = parts.join("\n\n");
+        s.push('\n');
+        s
     };
 
-    let verified: toml::Table = toml::from_str(&rendered)
-        .map_err(|e| CoreError::Validation(format!("恢复默认后的 TOML 校验失败：{e}")))?;
+    let verified: toml::Table = toml::from_str(&rendered).map_err(|e| {
+        CoreError::Validation(crate::error::join2(
+            "恢复默认后的 TOML 校验失败：",
+            &e.to_string(),
+        ))
+    })?;
     if verified.contains_key("model_provider") {
         return Err(CoreError::Validation(
             "未能移除顶层 model_provider 配置".to_string(),

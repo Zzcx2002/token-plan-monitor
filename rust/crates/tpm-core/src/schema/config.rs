@@ -466,7 +466,7 @@ impl WidgetPreferences {
         let height = obj
             .get("height")
             .and_then(Value::as_i64)
-            .filter(|&v| (124..=10_000).contains(&v))
+            .filter(|&v| (i64::from(crate::presentation::CARD_MIN_HEIGHT)..=10_000).contains(&v))
             .map(|v| v as u32)
             .unwrap_or(133);
         let extra = collect_extra_fields(

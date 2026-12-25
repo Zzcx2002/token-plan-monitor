@@ -418,6 +418,7 @@ pub(crate) fn build_agent_views_from_snapshot(
             subagent_kind: String::new(),
             elapsed_base_secs,
             is_orca,
+            is_bot: false,
             source,
         };
         flat.push(parent_row.clone());
@@ -441,6 +442,7 @@ pub(crate) fn build_agent_views_from_snapshot(
                     ),
                     elapsed_base_secs: eb,
                     is_orca: is_orca_session(&s),
+                    is_bot: false,
                     source: s.source,
                 };
                 flat.push(row.clone());

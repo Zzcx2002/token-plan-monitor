@@ -293,6 +293,7 @@ pub(crate) fn materialize_agg(
             ),
             is_estimated: false,
             today_tokens: rollup.total_today_tokens,
+            today_dims: crate::state_m3::TokenDims::default(),
             live_tok_s: 0.0,
             accounts,
         },

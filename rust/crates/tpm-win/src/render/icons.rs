@@ -282,21 +282,6 @@ pub fn draw_phase_icon(
     }
 }
 
-/// 5. Subagent L-branch glyph.
-#[allow(dead_code)]
-pub fn draw_subagent_branch(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, size: f32, color: Color) {
-    stroke_line(
-        pixmap,
-        &[
-            (x, y),
-            (x, y + size * 0.65),
-            (x + size * 0.75, y + size * 0.65),
-        ],
-        1.4,
-        color,
-    );
-}
-
 /// 6. Chevron (`expanded == false` -> right, `true` -> down).
 #[allow(dead_code)]
 pub fn draw_chevron(
@@ -481,12 +466,6 @@ pub fn draw_branch_rail(
     }
 }
 
-/// 11. Anti-aliased solid dot.
-#[allow(dead_code)]
-pub fn draw_dot(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, radius: f32, color: Color) {
-    fill_circle(pixmap, cx, cy, radius, color);
-}
-
 /// 12. Expanding concentric pulse halo.
 #[allow(dead_code)]
 pub fn draw_ring_halo(
@@ -509,44 +488,6 @@ pub fn draw_ring_halo(
     stroke_rounded_rect(pixmap, cx - r, cy - r, r * 2.0, r * 2.0, r, 1.5, c);
 }
 
-/// 14. Toggle switch capsule.
-#[allow(clippy::too_many_arguments, dead_code)]
-pub fn draw_toggle_switch(
-    pixmap: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    checked: bool,
-    track_color: Color,
-    thumb_color: Color,
-) {
-    fill_rounded_rect(pixmap, x, y, w, h, h * 0.5, track_color);
-    let r = (h - 4.0) * 0.5;
-    let cx = if checked {
-        x + w - h * 0.5
-    } else {
-        x + h * 0.5
-    };
-    fill_circle(pixmap, cx, y + h * 0.5, r, thumb_color);
-}
-
-/// 15. Radio indicator.
-#[allow(dead_code)]
-pub fn draw_radio_indicator(
-    pixmap: &mut PixmapMut<'_>,
-    cx: f32,
-    cy: f32,
-    r: f32,
-    selected: bool,
-    color: Color,
-) {
-    stroke_rounded_rect(pixmap, cx - r, cy - r, r * 2.0, r * 2.0, r, 1.4, color);
-    if selected {
-        fill_circle(pixmap, cx, cy, r * 0.52, color);
-    }
-}
-
 /// 16. Rounded-cap checkmark.
 pub fn draw_checkmark(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color: Color) {
     let s = size * 0.42;
@@ -560,4 +501,27 @@ pub fn draw_checkmark(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, c
         (size * 0.18).max(1.3),
         color,
     );
+}
+
+/// 17. Vector robot/bot badge glyph (rounded head, antenna dot, two eyes).
+#[allow(dead_code)]
+#[inline(never)]
+pub fn draw_bot_glyph(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color: Color) {
+    if size <= 1.0 {
+        return;
+    }
+    let stroke_w = (size * 0.11).clamp(1.0, 1.6);
+    let head_w = size * 0.80;
+    let head_h = size * 0.58;
+    let hx = cx - head_w * 0.5;
+    let hy = cy - head_h * 0.34;
+    let ant_top = hy - size * 0.20;
+    stroke_line(pixmap, &[(cx, hy), (cx, ant_top)], stroke_w, color);
+    fill_circle(pixmap, cx, ant_top, (size * 0.09).max(0.8), color);
+    stroke_rounded_rect(pixmap, hx, hy, head_w, head_h, size * 0.18, stroke_w, color);
+    let eye_r = (size * 0.09).max(0.8);
+    let eye_dx = head_w * 0.21;
+    let eye_y = hy + head_h * 0.50;
+    fill_circle(pixmap, cx - eye_dx, eye_y, eye_r, color);
+    fill_circle(pixmap, cx + eye_dx, eye_y, eye_r, color);
 }

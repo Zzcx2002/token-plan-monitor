@@ -188,7 +188,6 @@ pub(crate) fn render_main_window_snapshot(
         ControlState::Normal,
         ControlState::Normal,
         ControlState::Normal,
-        None,
         false,
     );
 

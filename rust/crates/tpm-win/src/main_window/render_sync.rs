@@ -189,7 +189,6 @@ impl MainWindowSurface {
             self.max_state,
             self.close_state,
             self.theme_state,
-            self.focused_chrome.as_ref(),
             self.win.is_maximized(),
         );
 

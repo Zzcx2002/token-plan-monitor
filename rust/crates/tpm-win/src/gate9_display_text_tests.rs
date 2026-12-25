@@ -405,6 +405,7 @@ fn gate9_tpm_core_catalogs_have_zero_underscores() {
         workspace_label: "demo".to_string(),
         orca_session_id: None,
         parent_orca_session_id: None,
+        is_bot: false,
     };
     let mut sessions = Vec::new();
     for phase in [

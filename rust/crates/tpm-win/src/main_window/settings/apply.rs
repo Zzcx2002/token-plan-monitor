@@ -64,7 +64,7 @@ where
     let acc_id = if let Some(ex) = existing {
         ex.account_id.clone()
     } else {
-        let default_id = format!("default_{}", st.acc_provider);
+        let default_id = crate::render::layout_kit::concat2("default_", &st.acc_provider);
         if cfg
             .settings
             .accounts
@@ -72,7 +72,7 @@ where
             .any(|a| a.account_id == default_id)
         {
             let suffix = uuid::Uuid::new_v4().simple().to_string();
-            format!("{}_{}", st.acc_provider, &suffix[..8])
+            crate::render::layout_kit::concat3(&st.acc_provider, "_", &suffix[..8])
         } else {
             default_id
         }
@@ -82,12 +82,15 @@ where
     if base_url.is_empty() {
         extra.remove("base_url");
     } else {
-        extra.insert("base_url".to_string(), serde_json::json!(base_url));
+        extra.insert(
+            "base_url".to_string(),
+            serde_json::Value::String(base_url.to_string()),
+        );
     }
     if let Ok(interval) = st.acc_poll_interval.trim().parse::<u32>() {
         extra.insert(
             "poll_interval_seconds".to_string(),
-            serde_json::json!(interval.max(15)),
+            serde_json::Value::from(interval.max(15)),
         );
     }
     extra.insert(
@@ -144,12 +147,21 @@ where
             ("token_plan", st.acc_key.trim())
         };
         if let Err(e) = save_cred(&st.acc_provider, ak, sk, &acc_id) {
-            st.status_feedback = Some((format!("保存凭据至 Windows 凭据管理器失败：{e}"), true));
+            st.status_feedback = Some((
+                crate::render::layout_kit::concat2(
+                    "保存凭据至 Windows 凭据管理器失败：",
+                    &e.to_string(),
+                ),
+                true,
+            ));
             return false;
         }
     }
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
-        st.status_feedback = Some((format!("保存套餐配置失败：{e}"), true));
+        st.status_feedback = Some((
+            crate::render::layout_kit::concat2("保存套餐配置失败：", &e.to_string()),
+            true,
+        ));
         return false;
     }
     if let Some(pos) = cfg
@@ -182,7 +194,7 @@ pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner
     }
     delete_plan_account_with(st, data_dir, |prov, id| {
         let vault = CredentialVault::new(WinVaultKeyring::production());
-        let include_legacy = id == format!("default_{prov}");
+        let include_legacy = id == crate::render::layout_kit::concat2("default_", prov);
         vault
             .delete_plan_credentials(prov, id, include_legacy)
             .map_err(|e| e.to_string())
@@ -206,13 +218,19 @@ where
         .accounts
         .retain(|a| a.account_id != target.account_id);
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
-        st.status_feedback = Some((format!("删除账号更新配置失败：{e}"), true));
+        st.status_feedback = Some((
+            crate::render::layout_kit::concat2("删除账号更新配置失败：", &e.to_string()),
+            true,
+        ));
         return false;
     }
     st.plan_accounts = cfg.settings.accounts;
     st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
     if let Err(e) = delete_cred(&target.provider, &target.account_id) {
-        st.status_feedback = Some((format!("账号已移除，但清理凭据失败：{e}"), true));
+        st.status_feedback = Some((
+            crate::render::layout_kit::concat2("账号已移除，但清理凭据失败：", &e.to_string()),
+            true,
+        ));
         return false;
     }
     st.status_feedback = Some(("已删除套餐账号并清理凭据。".to_string(), false));
@@ -301,10 +319,10 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         .unwrap_or_default();
     widget_obj
         .entry("schema_version".to_string())
-        .or_insert_with(|| serde_json::json!(tpm_core::schema::config::SCHEMA_VERSION));
+        .or_insert_with(|| serde_json::Value::from(tpm_core::schema::config::SCHEMA_VERSION));
     let w_entry = widget_obj
         .entry("widget".to_string())
-        .or_insert_with(|| serde_json::json!({}));
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
     if let Some(wm) = w_entry.as_object_mut() {
         wm.insert(
             "visible".to_string(),
@@ -316,7 +334,10 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         &serde_json::Value::Object(widget_obj),
         true,
     ) {
-        st.status_feedback = Some((format!("保存悬浮卡配置失败：{e}"), true));
+        st.status_feedback = Some((
+            crate::render::layout_kit::concat2("保存悬浮卡配置失败：", &e.to_string()),
+            true,
+        ));
         return false;
     }
     let mut cfg = read_json_value(&data_dir.join("config.json"))
@@ -326,13 +347,16 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         .unwrap_or_default();
     cfg.settings.extra.insert(
         "retention_days".to_string(),
-        serde_json::json!(retention_days),
+        serde_json::Value::from(retention_days),
     );
     if let Some(mins) = refresh_minutes {
         cfg.settings.refresh_minutes = mins;
     }
     if let Err(e) = write_schema_json(&data_dir.join("config.json"), &cfg, true) {
-        st.status_feedback = Some((format!("保存偏好配置失败：{e}"), true));
+        st.status_feedback = Some((
+            crate::render::layout_kit::concat2("保存偏好配置失败：", &e.to_string()),
+            true,
+        ));
         return false;
     }
     st.status_feedback = Some(("偏好设置已保存。".to_string(), false));
@@ -378,7 +402,11 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
             next_custom.push(ex.clone());
         } else {
             next_custom.push(CustomAgentSpec {
-                agent_id: format!("custom_{i}"),
+                agent_id: {
+                    let mut id = String::from("custom_");
+                    crate::render::layout_kit::push_u64_dec(&mut id, i as u64);
+                    id
+                },
                 label: pat.to_string(),
                 pattern: pat.to_string(),
                 extra: Default::default(),
@@ -392,7 +420,10 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
             true
         }
         Err(e) => {
-            st.status_feedback = Some((format!("保存 Agent 监控配置失败：{e}"), true));
+            st.status_feedback = Some((
+                crate::render::layout_kit::concat2("保存 Agent 监控配置失败：", &e.to_string()),
+                true,
+            ));
             false
         }
     }
@@ -414,7 +445,12 @@ pub fn toggle_startup_action(st: &mut SettingsState) {
                 false,
             ));
         }
-        Err(e) => st.status_feedback = Some((format!("更新开机自启动失败：{e}"), true)),
+        Err(e) => {
+            st.status_feedback = Some((
+                crate::render::layout_kit::concat2("更新开机自启动失败：", &e.to_string()),
+                true,
+            ))
+        }
     }
 }
 
@@ -446,7 +482,10 @@ pub fn copy_hook_command_action(st: &mut SettingsState, hwnd: Hwnd, agent: &str)
     let cmd = format!("\"{exe}\" agent-hook --agent {agent}");
     if set_clipboard_text(hwnd, &cmd).is_ok() {
         let label = crate::main_window::settings::friendly_provider_label(agent);
-        st.status_feedback = Some((format!("已复制 {label} Hook 命令。"), false));
+        st.status_feedback = Some((
+            crate::render::layout_kit::concat3("已复制 ", &label, " Hook 命令。"),
+            false,
+        ));
     } else {
         st.status_feedback = Some(("写入剪贴板失败。".to_string(), true));
     }
