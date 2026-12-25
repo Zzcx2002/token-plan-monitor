@@ -4,10 +4,10 @@
 //! Strictly preserves user `hooks`, `permissions`, `mcpServers`, and unrelated `env` keys.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::atomic_io::{
@@ -17,15 +17,36 @@ use crate::atomic_io::{
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::claude_code::{
     encode_pretty_json, read_document_bytes, ALL_TIER_KEYS, ENV_AUTH_TOKEN, ENV_AUTO_MODE,
-    ENV_BASE_URL, ENV_MODEL, ENV_SUBAGENT,
+    ENV_BASE_URL, ENV_MODEL, ENV_SHADOWING_KEY, ENV_SUBAGENT,
 };
 use crate::providers::signing::sha256_hex;
 
 /// Snapshot of TPM-managed fields before apply, enabling 3-way restore without clobbering hooks.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClaudeManagedBaseline {
     pub prior_top_model: Option<String>,
     pub prior_env: BTreeMap<String, Option<String>>,
+}
+
+impl fmt::Debug for ClaudeManagedBaseline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_env: BTreeMap<&str, Option<&str>> = self
+            .prior_env
+            .iter()
+            .map(|(k, v)| {
+                let shown = if k == ENV_AUTH_TOKEN || k == ENV_SHADOWING_KEY {
+                    v.as_ref().map(|_| "<redacted>")
+                } else {
+                    v.as_deref()
+                };
+                (k.as_str(), shown)
+            })
+            .collect();
+        f.debug_struct("ClaudeManagedBaseline")
+            .field("prior_top_model", &self.prior_top_model)
+            .field("prior_env", &redacted_env)
+            .finish()
+    }
 }
 
 impl ClaudeManagedBaseline {
@@ -68,6 +89,7 @@ fn managed_env_keys() -> Vec<&'static str> {
     let mut keys = vec![
         ENV_BASE_URL,
         ENV_AUTH_TOKEN,
+        ENV_SHADOWING_KEY,
         ENV_MODEL,
         ENV_AUTO_MODE,
         ENV_SUBAGENT,
@@ -89,25 +111,40 @@ pub fn plan_claude_managed_restore(
     let mut restored = Vec::new();
     let mut removed = Vec::new();
 
-    if let Some(Value::Object(mut env)) = next.get("env").cloned() {
-        for key in managed_env_keys() {
-            if !env.contains_key(key) {
-                continue;
-            }
-            match baseline
-                .and_then(|b| b.prior_env.get(key))
-                .and_then(Option::as_deref)
-            {
-                Some(prev) => {
-                    env.insert(key.to_string(), Value::String(prev.to_string()));
+    let had_env = matches!(next.get("env"), Some(Value::Object(_)));
+    let mut env = match next.get("env").cloned() {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    let mut touched_env = false;
+    for key in managed_env_keys() {
+        let prev_opt = baseline
+            .and_then(|b| b.prior_env.get(key))
+            .and_then(Option::as_deref);
+        let cur_opt = env.get(key);
+        match (prev_opt, cur_opt) {
+            (Some(prev), Some(cur)) => {
+                let target_val = Value::String(prev.to_string());
+                if cur != &target_val {
+                    env.insert(key.to_string(), target_val);
                     restored.push(key.to_string());
-                }
-                None => {
-                    env.remove(key);
-                    removed.push(key.to_string());
+                    touched_env = true;
                 }
             }
+            (Some(prev), None) => {
+                env.insert(key.to_string(), Value::String(prev.to_string()));
+                restored.push(key.to_string());
+                touched_env = true;
+            }
+            (None, Some(_)) => {
+                env.remove(key);
+                removed.push(key.to_string());
+                touched_env = true;
+            }
+            (None, None) => {}
         }
+    }
+    if touched_env || had_env {
         if env.is_empty() {
             next.remove("env");
         } else {
@@ -115,17 +152,26 @@ pub fn plan_claude_managed_restore(
         }
     }
 
-    if next.contains_key("model") {
-        match baseline.and_then(|b| b.prior_top_model.as_deref()) {
-            Some(prev) => {
-                next.insert("model".to_string(), Value::String(prev.to_string()));
+    match (
+        baseline.and_then(|b| b.prior_top_model.as_deref()),
+        next.get("model"),
+    ) {
+        (Some(prev), Some(cur)) => {
+            let target_val = Value::String(prev.to_string());
+            if cur != &target_val {
+                next.insert("model".to_string(), target_val);
                 restored.push("model".to_string());
             }
-            None => {
-                next.remove("model");
-                removed.push("model".to_string());
-            }
         }
+        (Some(prev), None) => {
+            next.insert("model".to_string(), Value::String(prev.to_string()));
+            restored.push("model".to_string());
+        }
+        (None, Some(_)) => {
+            next.remove("model");
+            removed.push("model".to_string());
+        }
+        (None, None) => {}
     }
 
     (next, restored, removed)

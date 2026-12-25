@@ -31,6 +31,20 @@ fn is_openai_scope(scope: &str) -> bool {
     matches!(scope, "codex" | "openai")
 }
 
+fn validate_cache_url_key(url_key: &str) -> CoreResult<()> {
+    if url_key.is_empty() {
+        return Ok(());
+    }
+    if url_key.chars().any(|c| {
+        matches!(c, '@' | '?' | '#') || c.is_whitespace() || (c as u32) < 32 || (c as u32) == 127
+    }) {
+        return Err(CoreError::Validation(
+            "模型缓存地址键包含非法字符".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn load_models_cache(
     data_dir: &Path,
     provider: &str,
@@ -38,6 +52,7 @@ pub fn load_models_cache(
     url_key: &str,
     now_secs: f64,
 ) -> CoreResult<CachedModelsSnapshot> {
+    validate_cache_url_key(url_key)?;
     let path = data_dir.join("models.json");
     guard_safe_config_path(&path)?;
     if !path.exists() {
@@ -110,6 +125,7 @@ pub fn save_models_cache(
     ids: &[String],
     now_secs: f64,
 ) -> CoreResult<()> {
+    validate_cache_url_key(url_key)?;
     let path = data_dir.join("models.json");
     let clean_ids: Vec<String> = ids
         .iter()
@@ -144,8 +160,18 @@ pub fn save_models_cache(
                 },
             );
             while entry.by_url.len() > MAX_URLS_PER_PROVIDER {
-                if let Some(first_key) = entry.by_url.keys().next().cloned() {
-                    entry.by_url.remove(&first_key);
+                let oldest_key = entry
+                    .by_url
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != url_key)
+                    .min_by(|a, b| {
+                        let ta = a.1.fetched_at.unwrap_or(f64::NEG_INFINITY);
+                        let tb = b.1.fetched_at.unwrap_or(f64::NEG_INFINITY);
+                        ta.total_cmp(&tb)
+                    })
+                    .map(|(k, _)| k.clone());
+                if let Some(evict) = oldest_key {
+                    entry.by_url.remove(&evict);
                 } else {
                     break;
                 }

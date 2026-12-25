@@ -297,11 +297,17 @@ pub fn resolve_account_upstream_url(
         }
         let validated =
             validate_upstream_url(candidate).map_err(|e| CoreError::Validation(e.message))?;
-        return if anthropic {
-            map_custom_anthropic_url(provider, &validated)
+        let final_url = if anthropic {
+            map_custom_anthropic_url(provider, &validated)?
         } else {
-            Ok(validated)
+            validated
         };
+        if crate::hookup::matrix::is_plan_endpoint_for_proxy_blacklist(&final_url) {
+            return Err(CoreError::Validation(
+                "已拦截：按量代理禁止配置套餐专属端点，请改用官方按量地址".to_string(),
+            ));
+        }
+        return Ok(final_url);
     }
 
     let chosen = if anthropic && !default_anthropic.is_empty() {

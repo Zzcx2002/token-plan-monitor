@@ -5,11 +5,12 @@
 
 use crate::hookup::catalog_parse::is_valid_model_id;
 pub use crate::hookup::matrix_table::{
-    lookup_plan_cli_route, resolve_route_base_url, resolve_route_base_url_for_mode, PLAN_CLI_MATRIX,
+    canonicalize_plan_base_url, is_plan_endpoint_for_proxy_blacklist, lookup_plan_cli_route,
+    resolve_route_base_url, resolve_route_base_url_for_mode, PLAN_CLI_MATRIX,
 };
 use crate::hookup::url_util::{
     is_exact_bailian_coding_host, is_exact_bailian_token_host, is_exact_volc_ark_host,
-    is_valid_env_key, split_url, MIMO_TOKEN_PLAN_HOSTS,
+    is_valid_env_key, normalize_single_trailing_dot, split_url, MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::http::is_loopback_host;
 use crate::metered::proxy::ssrf::is_forbidden_host;
@@ -165,7 +166,9 @@ pub struct PlanCliRouteSpec {
 }
 
 pub fn is_official_plan_host_for_provider(provider: &str, host: &str) -> bool {
-    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let Some(clean) = normalize_single_trailing_dot(host) else {
+        return false;
+    };
     match provider {
         PROVIDER_VOLCENGINE => is_exact_volc_ark_host(&clean),
         PROVIDER_BAILIAN => {
@@ -174,33 +177,6 @@ pub fn is_official_plan_host_for_provider(provider: &str, host: &str) -> bool {
         PROVIDER_XIAOMI_MIMO => MIMO_TOKEN_PLAN_HOSTS.contains(&clean.as_str()),
         _ => false,
     }
-}
-
-/// Shared Plan-domain/path blacklist used by `metered::proxy::router` (`FR-COMP-01`).
-#[inline(never)]
-pub fn is_plan_endpoint_for_proxy_blacklist(raw_url: &str) -> bool {
-    let Ok(parsed) = split_url(raw_url.trim()) else {
-        return false;
-    };
-    let host = parsed
-        .hostname
-        .as_deref()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    let path = parsed.path.trim_end_matches('/').to_ascii_lowercase();
-    if is_exact_bailian_coding_host(&host)
-        || is_exact_bailian_token_host(&host)
-        || MIMO_TOKEN_PLAN_HOSTS.contains(&host.as_str())
-        || (host.starts_with("token-plan.") && host.ends_with(".maas.aliyuncs.com"))
-        || (host.starts_with("token-plan-") && host.ends_with(".xiaomimimo.com"))
-    {
-        return true;
-    }
-    path == "/api/coding"
-        || path.starts_with("/api/coding/")
-        || path == "/api/plan"
-        || path.starts_with("/api/plan/")
 }
 
 pub fn compliance_disclosures_for(plan_scope: PlanScopeKind) -> Vec<&'static str> {
@@ -262,8 +238,50 @@ pub enum QuotaGuardVerdict {
     Block(String),
 }
 
-fn is_anthropic_request(cli_target: &str, api_mode: &str) -> bool {
-    cli_target == "claude" || matches!(api_mode.trim(), "anthropic_messages" | "anthropic-messages")
+fn is_anthropic_request(cli_target: &str, mode_lower: &str) -> bool {
+    cli_target == "claude" || matches!(mode_lower, "anthropic_messages" | "anthropic-messages")
+}
+
+fn validate_cli_mode_and_auth(
+    cli_target: &str,
+    mode_lower: &str,
+    auth_lower: &str,
+) -> Result<(), &'static str> {
+    let (mode_ok, auth_ok) = match cli_target {
+        "claude" => (
+            matches!(
+                mode_lower,
+                "" | "anthropic" | "anthropic_messages" | "anthropic-messages"
+            ),
+            matches!(auth_lower, "" | "api_key"),
+        ),
+        "codex" => (
+            matches!(mode_lower, "" | "responses" | "chat"),
+            matches!(auth_lower, "" | "bearer" | "env_key"),
+        ),
+        "hermes" => (
+            matches!(
+                mode_lower,
+                "" | "chat_completions" | "codex_responses" | "anthropic_messages"
+            ),
+            matches!(auth_lower, "" | "api_key" | "env_key"),
+        ),
+        "openclaw" => (
+            matches!(
+                mode_lower,
+                "" | "openai-completions" | "openai-responses" | "anthropic-messages"
+            ),
+            matches!(auth_lower, "" | "api_key" | "env_key"),
+        ),
+        _ => (false, false),
+    };
+    if !mode_ok {
+        return Err("已拦截：协议模式与目标客户端不兼容");
+    }
+    if !auth_ok {
+        return Err("已拦截：鉴权方式与目标客户端不兼容");
+    }
+    Ok(())
 }
 
 fn check_plan_host_and_path(
@@ -405,16 +423,14 @@ pub fn evaluate_quota_guard(input: &QuotaGuardInput<'_>) -> QuotaGuardVerdict {
     if !parsed.port.is_none_or(|p| p == 443) {
         return QuotaGuardVerdict::Block("已拦截：套餐模式仅允许使用默认 443 端口".to_string());
     }
-    let host = parsed
+    let Some(host) = parsed
         .hostname
         .as_deref()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+        .and_then(normalize_single_trailing_dot)
+    else {
+        return QuotaGuardVerdict::Block("套餐地址缺少主机名或包含非法多点后缀".to_string());
+    };
     let path = parsed.path.trim_end_matches('/').to_ascii_lowercase();
-    if host.is_empty() {
-        return QuotaGuardVerdict::Block("套餐地址缺少主机名".to_string());
-    }
     if is_loopback_host(&host) || path.starts_with("/p/") {
         return QuotaGuardVerdict::Block(
             "已拦截：套餐模式禁止挂接本地代理或回环地址，请直连官方套餐端点".to_string(),
@@ -424,6 +440,11 @@ pub fn evaluate_quota_guard(input: &QuotaGuardInput<'_>) -> QuotaGuardVerdict {
         return QuotaGuardVerdict::Block(
             "已拦截：禁止向内网、链路本地或保留地址发起连接".to_string(),
         );
+    }
+    let mode_lower = input.api_mode.trim().to_ascii_lowercase();
+    let auth_lower = input.auth_style.trim().to_ascii_lowercase();
+    if let Err(msg) = validate_cli_mode_and_auth(input.cli_target, &mode_lower, &auth_lower) {
+        return QuotaGuardVerdict::Block(msg.to_string());
     }
     if (host.ends_with(".volces.com")
         && (path == "/api/v3"
@@ -442,16 +463,16 @@ pub fn evaluate_quota_guard(input: &QuotaGuardInput<'_>) -> QuotaGuardVerdict {
     if let Err(msg) = check_plan_host_and_path(
         input.plan_scope,
         input.cli_target,
-        input.api_mode,
+        &mode_lower,
         &host,
         &path,
     ) {
         return QuotaGuardVerdict::Block(msg.to_string());
     }
-    let eff_auth = if input.auth_style.trim().is_empty() {
+    let eff_auth = if auth_lower.is_empty() {
         spec.auth_style
     } else {
-        input.auth_style.trim()
+        auth_lower.as_str()
     };
     if eff_auth == "env_key" {
         if !is_valid_env_key(input.env_key.trim()) {

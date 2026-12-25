@@ -315,9 +315,24 @@ pub fn is_valid_cloud_region_label(region: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
+/// Normalize at most one trailing dot on a hostname, rejecting `..` / multi-dot suffixes.
+pub(crate) fn normalize_single_trailing_dot(host: &str) -> Option<String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.ends_with("..") {
+        return None;
+    }
+    let clean = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    if clean.is_empty() || clean.contains("..") {
+        return None;
+    }
+    Some(clean.to_ascii_lowercase())
+}
+
 /// Return true only for exact `ark.<valid_region>.volces.com` hosts.
 pub fn is_exact_volc_ark_host(host: &str) -> bool {
-    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let Some(clean) = normalize_single_trailing_dot(host) else {
+        return false;
+    };
     let mut parts = clean.split('.');
     match (
         parts.next(),
@@ -335,13 +350,17 @@ pub fn is_exact_volc_ark_host(host: &str) -> bool {
 
 /// Return true only for the two exact Bailian Coding Plan hosts.
 pub fn is_exact_bailian_coding_host(host: &str) -> bool {
-    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let Some(clean) = normalize_single_trailing_dot(host) else {
+        return false;
+    };
     BAILIAN_CODING_HOSTS.contains(&clean.as_str())
 }
 
 /// Return true only for exact Bailian Token Plan hosts (CN region pattern or intl exact host).
 pub fn is_exact_bailian_token_host(host: &str) -> bool {
-    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let Some(clean) = normalize_single_trailing_dot(host) else {
+        return false;
+    };
     if clean == BAILIAN_TOKEN_INTL_EXACT_HOST {
         return true;
     }
@@ -366,12 +385,13 @@ pub fn is_exact_official_remote_host(parsed: &UrlParts) -> bool {
     if parsed.scheme != "https" || parsed.has_userinfo || !parsed.port.is_none_or(|p| p == 443) {
         return false;
     }
-    let host = parsed
+    let Some(host) = parsed
         .hostname
         .as_deref()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+        .and_then(normalize_single_trailing_dot)
+    else {
+        return false;
+    };
     host == VOLCENGINE_OPENAPI_EXACT_HOST
         || is_exact_volc_ark_host(&host)
         || is_exact_bailian_coding_host(&host)

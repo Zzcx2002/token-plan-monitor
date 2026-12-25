@@ -6,11 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::atomic_io::acquire_external_config_lock;
+use crate::atomic_io::{
+    acquire_external_config_lock, guard_safe_config_path, read_file_bounded, MAX_CONFIG_FILE_BYTES,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::batch_rollback::{
-    capture_pre_state, find_backup_for, post_digest_of, reverse_rollback_snapshots,
-    CapturedPreState, BATCH_LOCK_NAME,
+    find_backup_for, reverse_rollback_snapshots, CapturedPreState, BATCH_LOCK_NAME,
 };
 pub use crate::hookup::batch_rollback::{
     rollback_batch_journal, BatchRollbackEntry, BatchRollbackJournal, BatchRollbackReport,
@@ -18,17 +19,18 @@ pub use crate::hookup::batch_rollback::{
 use crate::hookup::claude_code::{apply_claude_request, ClaudeApplyRequest};
 use crate::hookup::codex_cli::{apply_codex_request, CodexApplyRequest};
 use crate::hookup::diff_preview::{
-    build_dry_run_preview, inspect_existing_cli_state, redact_secret_in_text, DryRunPreview,
-    PreviewEntryInput,
+    build_dry_run_preview, inspect_existing_cli_state, inspect_optional_json_object,
+    redact_secret_in_text, DryRunPreview, PreviewEntryInput,
 };
 use crate::hookup::hermes_cli::{apply_hermes_config, hermes_provider_slug, HermesApplyRequest};
 use crate::hookup::matrix::{
-    evaluate_quota_guard, lookup_plan_cli_route, resolve_route_base_url_for_mode, PlanScopeKind,
-    QuotaGuardInput, QuotaGuardVerdict,
+    canonicalize_plan_base_url, evaluate_quota_guard, lookup_plan_cli_route,
+    resolve_route_base_url_for_mode, PlanScopeKind, QuotaGuardInput, QuotaGuardVerdict,
 };
 use crate::hookup::openclaw_cli::{openclaw_provider_id, OpenClawApplyRequest, OpenClawPaths};
-use crate::hookup::openclaw_io::apply_openclaw_config;
+use crate::hookup::openclaw_io::{apply_openclaw_config_checked, OpenClawExpectedVersions};
 use crate::providers::get_provider;
+use crate::providers::signing::sha256_hex;
 
 /// Fixed total lock/execution order preventing cross-CLI deadlocks.
 pub const BATCH_CLI_ORDER: &[&str] = &["claude", "codex", "hermes", "openclaw"];
@@ -90,6 +92,8 @@ struct PlannedTargetWrite {
     config_path: PathBuf,
     openclaw_paths: Option<OpenClawPaths>,
     expected_version: String,
+    expected_auth_version: Option<String>,
+    expected_models_version: Option<String>,
     provider: &'static str,
     provider_label: &'static str,
     normalized_base_url: String,
@@ -183,14 +187,14 @@ pub fn plan_multi_cli_apply(req: &MultiCliApplyRequest) -> CoreResult<MultiCliAp
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(spec.api_mode)
             .trim()
-            .to_string();
+            .to_ascii_lowercase();
         let auth_style = target
             .auth_style
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(spec.auth_style)
             .trim()
-            .to_string();
+            .to_ascii_lowercase();
         let resolved_url = match target.base_url.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(custom) => custom.trim().trim_end_matches('/').to_string(),
             None => resolve_route_base_url_for_mode(spec, &req.region, &api_mode)?,
@@ -227,9 +231,23 @@ pub fn plan_multi_cli_apply(req: &MultiCliApplyRequest) -> CoreResult<MultiCliAp
             }
             _ => {}
         }
-        let cfg_path = match (&target.openclaw_paths, target.cli_target) {
-            (Some(oc), "openclaw") => &oc.config_path,
-            _ => &target.config_path,
+        let canonical_url = canonicalize_plan_base_url(&resolved_url)?;
+        let (cfg_path, expected_auth_version, expected_models_version) = if target.cli_target
+            == "openclaw"
+        {
+            let Some(oc) = &target.openclaw_paths else {
+                return Err(CoreError::Validation(
+                    "缺少 OpenClaw 三文件路径".to_string(),
+                ));
+            };
+            let auth_d = inspect_optional_json_object(
+                &oc.auth_profiles_path,
+                "OpenClaw auth-profiles.json",
+            )?;
+            let models_d = inspect_optional_json_object(&oc.models_path, "OpenClaw models.json")?;
+            (&oc.config_path, Some(auth_d), Some(models_d))
+        } else {
+            (&target.config_path, None, None)
         };
         let snap = inspect_existing_cli_state(target.cli_target, cfg_path)?;
         let expected_version = snap.digest.clone();
@@ -238,9 +256,11 @@ pub fn plan_multi_cli_apply(req: &MultiCliApplyRequest) -> CoreResult<MultiCliAp
             config_path: cfg_path.to_path_buf(),
             openclaw_paths: target.openclaw_paths.clone(),
             expected_version,
+            expected_auth_version,
+            expected_models_version,
             provider: spec.provider,
             provider_label: provider_display(spec.provider),
-            normalized_base_url: resolved_url,
+            normalized_base_url: canonical_url,
             model: target.model.trim().to_string(),
             api_mode,
             auth_style,
@@ -263,6 +283,7 @@ pub fn plan_multi_cli_apply(req: &MultiCliApplyRequest) -> CoreResult<MultiCliAp
             resolved_path: &p.config_path,
             snapshot: s,
             normalized_base_url: &p.normalized_base_url,
+            api_mode: &p.api_mode,
             new_model: &p.model,
             api_key: &p.api_key,
             verdict: v,
@@ -309,142 +330,150 @@ pub fn execute_multi_cli_apply(
     let mut journal_entries: Vec<BatchRollbackEntry> = Vec::new();
 
     for target in &plan.targets {
-        let mut target_snaps = Vec::new();
-        let snap_res = if target.cli_target == "openclaw" {
-            match &target.openclaw_paths {
-                Some(oc) => {
-                    let s1 = capture_pre_state(&oc.config_path);
-                    let s2 = capture_pre_state(&oc.auth_profiles_path);
-                    let s3 = capture_pre_state(&oc.models_path);
-                    match (s1, s2, s3) {
-                        (Ok(a), Ok(b), Ok(c)) => {
-                            target_snaps.extend([a, b, c]);
-                            Ok(())
-                        }
-                        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
-                    }
-                }
-                None => Err(CoreError::Validation(
-                    "缺少 OpenClaw 三文件路径".to_string(),
-                )),
-            }
-        } else {
-            capture_pre_state(&target.config_path).map(|s| target_snaps.push(s))
-        };
-        if let Err(err) = snap_res {
-            let rb_errors = reverse_rollback_snapshots(&snapshots);
-            return MultiCliApplyReport {
-                succeeded: false,
-                applied_clis,
-                failed_cli: Some(target.cli_target.to_string()),
-                error_message: Some(redact_secret_in_text(&err.to_string(), &secrets)),
-                rolled_back: !snapshots.is_empty(),
-                rollback_errors: rb_errors,
-                journal: None,
-            };
-        }
-
         let exp = Some(target.expected_version.as_str());
-        let apply_res: CoreResult<Vec<PathBuf>> = match target.cli_target {
-            "claude" => {
-                let req = ClaudeApplyRequest {
-                    provider: target.provider.to_string(),
-                    base_url: target.normalized_base_url.clone(),
-                    model: target.model.clone(),
-                    api_key: target.api_key.clone(),
-                    rewritten_from: None,
-                    base_url_verified: true,
-                    auto_mode_model: target.auto_mode_model.clone(),
-                    auto_mode_model_lightweight: true,
-                    subagent_model: target.subagent_model.clone(),
-                };
-                apply_claude_request(data_dir, &req, &target.config_path, now_secs, exp)
-                    .map(|r| r.backup_path.into_iter().collect())
-            }
-            "codex" => {
-                let req = CodexApplyRequest {
-                    provider: target.provider.to_string(),
-                    provider_id: format!("tpm-{}", target.provider),
-                    provider_name: target.provider_label.to_string(),
-                    base_url: target.normalized_base_url.clone(),
-                    model: target.model.clone(),
-                    wire_api: target.api_mode.clone(),
-                    auth_style: target.auth_style.clone(),
-                    api_key: target.api_key.clone(),
-                    env_key: target.env_key.clone(),
-                    reasoning_effort: target.reasoning_effort.clone(),
-                    rewritten_from: None,
-                    base_url_verified: true,
-                };
-                apply_codex_request(data_dir, &target.config_path, &req, now_secs, exp)
-                    .map(|r| r.backup_path.into_iter().collect())
-            }
-            "hermes" => {
-                let req = HermesApplyRequest {
-                    provider: target.provider.to_string(),
-                    slug: hermes_provider_slug(target.provider).to_string(),
-                    provider_name: target.provider_label.to_string(),
-                    base_url: target.normalized_base_url.clone(),
-                    model: target.model.clone(),
-                    api_mode: target.api_mode.clone(),
-                    auth_style: target.auth_style.clone(),
-                    api_key: target.api_key.clone(),
-                    env_key: target.env_key.clone(),
-                    reasoning_effort: target.reasoning_effort.clone(),
-                    rewritten_from: None,
-                    base_url_verified: true,
-                };
-                apply_hermes_config(data_dir, &target.config_path, &req, now_secs, exp)
-                    .map(|r| r.backup_path.into_iter().collect())
-            }
-            "openclaw" => match &target.openclaw_paths {
-                Some(oc) => {
-                    let req = OpenClawApplyRequest {
+        let apply_res: CoreResult<(Vec<CapturedPreState>, Vec<BatchRollbackEntry>)> =
+            match target.cli_target {
+                "claude" => {
+                    let req = ClaudeApplyRequest {
                         provider: target.provider.to_string(),
-                        provider_id: openclaw_provider_id(target.provider).to_string(),
+                        base_url: target.normalized_base_url.clone(),
+                        model: target.model.clone(),
+                        api_key: target.api_key.clone(),
+                        rewritten_from: None,
+                        base_url_verified: true,
+                        auto_mode_model: target.auto_mode_model.clone(),
+                        auto_mode_model_lightweight: true,
+                        subagent_model: target.subagent_model.clone(),
+                    };
+                    apply_claude_request(data_dir, &req, &target.config_path, now_secs, exp)
+                        .and_then(|r| {
+                            record_single_file_apply(
+                                target.cli_target,
+                                &target.config_path,
+                                &target.expected_version,
+                                &r.written_digest,
+                                r.backup_path,
+                            )
+                        })
+                }
+                "codex" => {
+                    let req = CodexApplyRequest {
+                        provider: target.provider.to_string(),
+                        provider_id: format!("tpm-{}", target.provider),
                         provider_name: target.provider_label.to_string(),
                         base_url: target.normalized_base_url.clone(),
                         model: target.model.clone(),
-                        api: target.api_mode.clone(),
+                        wire_api: target.api_mode.clone(),
                         auth_style: target.auth_style.clone(),
                         api_key: target.api_key.clone(),
                         env_key: target.env_key.clone(),
-                        agent_id: oc.agent_id.clone(),
+                        reasoning_effort: target.reasoning_effort.clone(),
                         rewritten_from: None,
                         base_url_verified: true,
                     };
-                    apply_openclaw_config(data_dir, oc, &req, now_secs, exp).map(|r| r.backup_paths)
+                    apply_codex_request(data_dir, &target.config_path, &req, now_secs, exp)
+                        .and_then(|r| {
+                            record_single_file_apply(
+                                target.cli_target,
+                                &target.config_path,
+                                &target.expected_version,
+                                &r.written_digest,
+                                r.backup_path,
+                            )
+                        })
                 }
-                None => Err(CoreError::Validation(
-                    "缺少 OpenClaw 三文件路径".to_string(),
-                )),
-            },
-            other => Err(CoreError::Validation(format!("未知的 CLI 目标：{other}"))),
-        };
+                "hermes" => {
+                    let req = HermesApplyRequest {
+                        provider: target.provider.to_string(),
+                        slug: hermes_provider_slug(target.provider).to_string(),
+                        provider_name: target.provider_label.to_string(),
+                        base_url: target.normalized_base_url.clone(),
+                        model: target.model.clone(),
+                        api_mode: target.api_mode.clone(),
+                        auth_style: target.auth_style.clone(),
+                        api_key: target.api_key.clone(),
+                        env_key: target.env_key.clone(),
+                        reasoning_effort: target.reasoning_effort.clone(),
+                        rewritten_from: None,
+                        base_url_verified: true,
+                    };
+                    apply_hermes_config(data_dir, &target.config_path, &req, now_secs, exp)
+                        .and_then(|r| {
+                            record_single_file_apply(
+                                target.cli_target,
+                                &target.config_path,
+                                &target.expected_version,
+                                &r.written_digest,
+                                r.backup_path,
+                            )
+                        })
+                }
+                "openclaw" => match &target.openclaw_paths {
+                    Some(oc) => {
+                        let req = OpenClawApplyRequest {
+                            provider: target.provider.to_string(),
+                            provider_id: openclaw_provider_id(target.provider).to_string(),
+                            provider_name: target.provider_label.to_string(),
+                            base_url: target.normalized_base_url.clone(),
+                            model: target.model.clone(),
+                            api: target.api_mode.clone(),
+                            auth_style: target.auth_style.clone(),
+                            api_key: target.api_key.clone(),
+                            env_key: target.env_key.clone(),
+                            agent_id: oc.agent_id.clone(),
+                            rewritten_from: None,
+                            base_url_verified: true,
+                        };
+                        let expected_oc = OpenClawExpectedVersions {
+                            config: Some(&target.expected_version),
+                            auth_profiles: target.expected_auth_version.as_deref(),
+                            models: target.expected_models_version.as_deref(),
+                        };
+                        apply_openclaw_config_checked(data_dir, oc, &req, now_secs, expected_oc)
+                            .map(|checked| {
+                                let backups = checked.result.backup_paths;
+                                let mut snaps = Vec::with_capacity(checked.snapshots.len());
+                                let mut entries = Vec::with_capacity(checked.snapshots.len());
+                                for fs in checked.snapshots {
+                                    let existed_before = fs.raw_before.is_some();
+                                    let changed =
+                                        !existed_before || fs.pre_digest != fs.post_digest;
+                                    if changed {
+                                        let backup_path = find_backup_for(&backups, &fs.path);
+                                        entries.push(BatchRollbackEntry {
+                                            cli_target: target.cli_target.to_string(),
+                                            file_path: fs.path.clone(),
+                                            lock_path: oc.config_path.clone(),
+                                            backup_path,
+                                            existed_before,
+                                            pre_write_digest: fs.pre_digest,
+                                            post_write_digest: fs.post_digest,
+                                        });
+                                        snaps.push(CapturedPreState {
+                                            path: fs.path,
+                                            lock_path: oc.config_path.clone(),
+                                            raw_before: fs.raw_before,
+                                        });
+                                    }
+                                }
+                                (snaps, entries)
+                            })
+                    }
+                    None => Err(CoreError::Validation(
+                        "缺少 OpenClaw 三文件路径".to_string(),
+                    )),
+                },
+                other => Err(CoreError::Validation(format!("未知的 CLI 目标：{other}"))),
+            };
 
         match apply_res {
-            Ok(backups) => {
-                for snap in target_snaps {
-                    let post_digest = post_digest_of(&snap.path);
-                    let changed = snap.raw_before.is_none() && snap.path.exists()
-                        || snap.pre_digest != post_digest;
-                    if changed {
-                        let backup_path = find_backup_for(&backups, &snap.path);
-                        journal_entries.push(BatchRollbackEntry {
-                            cli_target: target.cli_target.to_string(),
-                            file_path: snap.path.clone(),
-                            backup_path,
-                            existed_before: snap.raw_before.is_some(),
-                            pre_write_digest: snap.pre_digest.clone(),
-                            post_write_digest: post_digest,
-                        });
-                        snapshots.push(snap);
-                    }
-                }
+            Ok((snaps, entries)) => {
+                snapshots.extend(snaps);
+                journal_entries.extend(entries);
                 applied_clis.push(target.cli_target.to_string());
             }
             Err(err) => {
-                let rb_errors = reverse_rollback_snapshots(&snapshots);
+                let rb_errors = reverse_rollback_snapshots(data_dir, &snapshots);
                 return MultiCliApplyReport {
                     succeeded: false,
                     applied_clis,
@@ -471,4 +500,52 @@ pub fn execute_multi_cli_apply(
             entries: journal_entries,
         }),
     }
+}
+
+fn record_single_file_apply(
+    cli_target: &str,
+    path: &Path,
+    pre_digest: &str,
+    post_digest: &str,
+    backup_path: Option<PathBuf>,
+) -> CoreResult<(Vec<CapturedPreState>, Vec<BatchRollbackEntry>)> {
+    let existed_before = !pre_digest.is_empty();
+    let changed = !existed_before || pre_digest != post_digest;
+    if !changed {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let raw_before = if existed_before {
+        let Some(ref bak) = backup_path else {
+            return Err(CoreError::Validation(format!(
+                "缺少 {} 的备份文件，无法构建回滚日志",
+                path.display()
+            )));
+        };
+        guard_safe_config_path(bak)?;
+        let bytes = read_file_bounded(bak, MAX_CONFIG_FILE_BYTES)?;
+        if sha256_hex(&bytes) != pre_digest {
+            return Err(CoreError::Validation(format!(
+                "备份 {} 校验摘要与写入前快照不一致",
+                bak.display()
+            )));
+        }
+        Some(bytes)
+    } else {
+        None
+    };
+    let entry = BatchRollbackEntry {
+        cli_target: cli_target.to_string(),
+        file_path: path.to_path_buf(),
+        lock_path: path.to_path_buf(),
+        backup_path,
+        existed_before,
+        pre_write_digest: pre_digest.to_string(),
+        post_write_digest: post_digest.to_string(),
+    };
+    let snap = CapturedPreState {
+        path: path.to_path_buf(),
+        lock_path: path.to_path_buf(),
+        raw_before,
+    };
+    Ok((vec![snap], vec![entry]))
 }

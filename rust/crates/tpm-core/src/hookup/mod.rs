@@ -8,6 +8,7 @@ pub(crate) mod batch_rollback;
 pub mod catalog;
 pub(crate) mod catalog_cache;
 pub(crate) mod catalog_endpoint;
+pub(crate) mod catalog_http;
 pub mod catalog_parse;
 pub mod claude_code;
 pub mod claude_restore;
@@ -32,3 +33,5 @@ mod tests_batch_restore;
 mod tests_catalog;
 #[cfg(test)]
 mod tests_matrix;
+#[cfg(test)]
+mod tests_r8_regression;

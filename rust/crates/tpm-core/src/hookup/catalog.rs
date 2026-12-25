@@ -6,7 +6,6 @@
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
 
 pub use crate::hookup::catalog_cache::{
     load_models_cache, save_models_cache, CachedModelsSnapshot, CATALOG_CACHE_STALE_SECS,
@@ -14,16 +13,19 @@ pub use crate::hookup::catalog_cache::{
 pub use crate::hookup::catalog_endpoint::{
     is_own_local_proxy_url, resolve_catalog_endpoint, CatalogEndpoint, CatalogProtocol,
 };
+use crate::hookup::catalog_http::{
+    append_query_param, classify_http_status, decode_response_json, extract_http_error_snippet,
+    map_transport_err, validate_ascii_secret,
+};
 use crate::hookup::catalog_parse::{
-    extract_payload_error, extract_volc_openapi_error, is_agreement_required_marker,
-    is_valid_model_id, looks_like_html, merge_with_static_catalog,
-    parse_openai_or_anthropic_models, parse_volcengine_plan_models, static_fallback_models,
-    CatalogModelEntry, CatalogParseError, ModelListSource,
+    is_valid_model_id, merge_with_static_catalog, parse_openai_or_anthropic_models,
+    parse_volcengine_plan_models, static_fallback_models, CatalogModelEntry, CatalogParseError,
+    ModelListSource,
 };
 use crate::hookup::diff_preview::redact_secret_in_text;
 use crate::hookup::matrix::PLAN_AGREEMENT_REQUIRED_NOTICE;
-use crate::hookup::url_util::VOLCENGINE_OPENAPI_EXACT_HOST;
-use crate::http::{HttpError, HttpRequest, HttpResponse, HttpTransport};
+use crate::hookup::url_util::{is_valid_cloud_region_label, VOLCENGINE_OPENAPI_EXACT_HOST};
+use crate::http::{HttpRequest, HttpTransport};
 use crate::providers::models::{
     PROVIDER_ANTIGRAVITY, PROVIDER_BAILIAN, PROVIDER_CODEX, PROVIDER_VOLCENGINE,
     PROVIDER_XIAOMI_MIMO,
@@ -128,78 +130,6 @@ fn outcome_from_fallback(
     }
 }
 
-fn classify_http_status(status: u16, detail: &str) -> String {
-    let suffix = if detail.is_empty() {
-        String::new()
-    } else {
-        format!("：{detail}")
-    };
-    if (300..400).contains(&status) {
-        return format!("模型列表接口触发重定向（HTTP {status}），已拒绝转发凭据");
-    }
-    match status {
-        401 | 403 => format!("鉴权失败（HTTP {status}），请检查密钥或权限{suffix}"),
-        404 => "该地址不支持在线获取模型列表（HTTP 404）".to_string(),
-        429 => format!("请求过于频繁（HTTP 429），请稍后重试{suffix}"),
-        500..=599 => format!("服务端异常（HTTP {status}），请稍后重试{suffix}"),
-        _ => format!("模型列表接口返回 HTTP {status}{suffix}"),
-    }
-}
-
-fn map_transport_err(err: &HttpError) -> String {
-    match err {
-        HttpError::ResponseTooLarge { .. } => "模型列表响应体超过 2 MiB 上限".to_string(),
-        HttpError::Timeout(_) => "获取模型列表超时，请检查网络设置".to_string(),
-        HttpError::Tls(_) => "TLS 证书校验失败，请检查网络或代理设置".to_string(),
-        _ => "无法连接模型列表接口".to_string(),
-    }
-}
-
-fn decode_response_json(resp: &HttpResponse) -> Result<Value, String> {
-    if resp.body.len() > CATALOG_MAX_BODY_BYTES {
-        return Err("模型列表响应体超过 2 MiB 上限".to_string());
-    }
-    if looks_like_html(resp.header("content-type"), &resp.body) {
-        return Err("接口返回了网页而非 JSON，请检查地址是否正确".to_string());
-    }
-    let text = std::str::from_utf8(&resp.body)
-        .map_err(|_| "模型列表响应编码无效，无法解析 JSON".to_string())?;
-    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
-    serde_json::from_str(trimmed).map_err(|_| "模型列表响应不是有效 JSON".to_string())
-}
-
-fn extract_http_error_snippet(resp: &HttpResponse, volc: bool) -> (String, bool) {
-    let Ok(val) = decode_response_json(resp) else {
-        return (String::new(), false);
-    };
-    let Some(obj) = val.as_object() else {
-        return (String::new(), false);
-    };
-    if volc {
-        if let Some((code, msg)) = extract_volc_openapi_error(obj) {
-            let agree = is_agreement_required_marker(&code) || is_agreement_required_marker(&msg);
-            let combined = if !code.is_empty() && !msg.is_empty() {
-                format!("{code}: {msg}")
-            } else {
-                format!("{code}{msg}")
-            };
-            return (combined, agree);
-        }
-    }
-    let msg = extract_payload_error(obj).unwrap_or_default();
-    let agree = is_agreement_required_marker(&msg);
-    (msg, agree)
-}
-
-fn validate_ascii_secret(secret: &str) -> bool {
-    !secret.is_empty() && secret.bytes().all(|b| (33..=126).contains(&b))
-}
-
-fn append_query_param(url: &str, key: &str, value: &str) -> String {
-    let sep = if url.contains('?') { '&' } else { '?' };
-    format!("{url}{sep}{key}={value}")
-}
-
 fn fetch_volc_openapi(
     ep: &CatalogEndpoint,
     req: &CatalogFetchRequest,
@@ -217,7 +147,7 @@ fn fetch_volc_openapi(
         "cn-beijing"
     };
     if !validate_ascii_secret(ak)
-        || !validate_ascii_secret(region)
+        || !is_valid_cloud_region_label(region)
         || sk.bytes().any(|b| !(32..=126).contains(&b))
     {
         return Err((
@@ -287,12 +217,18 @@ fn fetch_rest_models(
     let mut seen_cursors = Vec::new();
 
     for _ in 0..CATALOG_MAX_PAGES {
-        if Instant::now() >= deadline || remaining == 0 {
+        let left_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        if left_ms == 0 || remaining == 0 {
             break;
         }
+        let clamped_ms = left_ms.min(u32::MAX as u128) as u32;
+        let connect_ms = CATALOG_CONNECT_TIMEOUT_MS.min(clamped_ms).max(1);
+        let read_ms = CATALOG_READ_TIMEOUT_MS.min(clamped_ms).max(1);
         let mut req = HttpRequest::get(next_url.clone())
             .with_header("Accept", "application/json")
-            .with_timeouts(CATALOG_CONNECT_TIMEOUT_MS, CATALOG_READ_TIMEOUT_MS)
+            .with_timeouts(connect_ms, read_ms)
             .with_max_response_bytes(remaining);
         if !api_key.is_empty() {
             if ep.protocol == CatalogProtocol::Anthropic {
@@ -309,6 +245,9 @@ fn fetch_rest_models(
         let resp = transport
             .send(&req)
             .map_err(|e| (map_transport_err(&e), false))?;
+        if resp.body.len() > remaining {
+            return Err(("模型列表响应体超过 2 MiB 上限".to_string(), false));
+        }
         if resp.status != 200 {
             let (detail, agree) = extract_http_error_snippet(&resp, false);
             if agree {
@@ -483,12 +422,12 @@ pub fn fetch_hookup_models(
             );
         }
         secrets.push(key.clone());
-        if let Err(e) = guard_mimo_plan_key(&key) {
+        if guard_mimo_plan_key(&key).is_err() {
             return outcome_from_fallback(
                 &req.provider,
                 cached_ids,
                 ep.models_url,
-                e.to_string(),
+                "已拦截：小米 MiMo 套餐须使用 tp-/ttp- 前缀密钥，不能混用按量 sk- 密钥".to_string(),
                 true,
                 false,
             );
@@ -530,7 +469,7 @@ pub fn fetch_hookup_models(
         let res = fetch_rest_models(&ep, &key, "", transport);
         return finalize_fetch(&req.provider, cached_ids, ep.models_url, res, &secrets);
     }
-    if !ep.is_official_for_provider && !req.allow_unofficial_manual {
+    if !ep.is_official_for_provider && !ep.is_official_remote_host && !req.allow_unofficial_manual {
         return outcome_from_fallback(
             &req.provider,
             cached_ids,

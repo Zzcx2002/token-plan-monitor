@@ -11,7 +11,7 @@ use crate::atomic_io::{
     acquire_external_config_lock, atomic_write_bytes, guard_safe_config_path, read_file_bounded,
     with_external_config_lock, MAX_CONFIG_FILE_BYTES,
 };
-use crate::error::{CoreError, CoreResult};
+use crate::error::CoreError;
 use crate::hookup::matrix::PlanScopeKind;
 use crate::providers::signing::sha256_hex;
 
@@ -22,6 +22,7 @@ pub(crate) const BATCH_LOCK_NAME: &str = ".hookup_batch_txn";
 pub struct BatchRollbackEntry {
     pub cli_target: String,
     pub file_path: PathBuf,
+    pub lock_path: PathBuf,
     pub backup_path: Option<PathBuf>,
     pub existed_before: bool,
     pub pre_write_digest: String,
@@ -51,50 +52,33 @@ pub struct BatchRollbackReport {
 
 pub(crate) struct CapturedPreState {
     pub path: PathBuf,
+    pub lock_path: PathBuf,
     pub raw_before: Option<Vec<u8>>,
-    pub pre_digest: String,
 }
 
-pub(crate) fn capture_pre_state(path: &Path) -> CoreResult<CapturedPreState> {
-    guard_safe_config_path(path)?;
-    if !path.exists() {
-        return Ok(CapturedPreState {
-            path: path.to_path_buf(),
-            raw_before: None,
-            pre_digest: String::new(),
-        });
-    }
-    let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
-    let pre_digest = sha256_hex(&raw);
-    Ok(CapturedPreState {
-        path: path.to_path_buf(),
-        raw_before: Some(raw),
-        pre_digest,
-    })
-}
-
-pub(crate) fn reverse_rollback_snapshots(snaps: &[CapturedPreState]) -> Vec<String> {
+pub(crate) fn reverse_rollback_snapshots(
+    data_dir: &Path,
+    snaps: &[CapturedPreState],
+) -> Vec<String> {
     let mut errors = Vec::new();
     for snap in snaps.iter().rev() {
-        let res = match &snap.raw_before {
-            None => match fs::remove_file(&snap.path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(CoreError::Io(e)),
-            },
-            Some(bytes) => atomic_write_bytes(&snap.path, bytes, true),
-        };
+        let res =
+            with_external_config_lock(data_dir, &snap.lock_path, Duration::from_secs(10), |_| {
+                guard_safe_config_path(&snap.path)?;
+                match &snap.raw_before {
+                    None => match fs::remove_file(&snap.path) {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(e) => Err(CoreError::Io(e)),
+                    },
+                    Some(bytes) => atomic_write_bytes(&snap.path, bytes, true),
+                }
+            });
         if let Err(err) = res {
             errors.push(format!("{}: {err}", snap.path.display()));
         }
     }
     errors
-}
-
-pub(crate) fn post_digest_of(path: &Path) -> String {
-    read_file_bounded(path, MAX_CONFIG_FILE_BYTES)
-        .map(|b| sha256_hex(&b))
-        .unwrap_or_default()
 }
 
 pub(crate) fn find_backup_for(backups: &[PathBuf], target_path: &Path) -> Option<PathBuf> {
@@ -138,8 +122,21 @@ pub fn rollback_batch_journal(
 
     for entry in journal.entries.iter().rev() {
         let res =
-            with_external_config_lock(data_dir, &entry.file_path, Duration::from_secs(10), |_| {
+            with_external_config_lock(data_dir, &entry.lock_path, Duration::from_secs(10), |_| {
                 guard_safe_config_path(&entry.file_path)?;
+                if !entry.file_path.exists() {
+                    return Err(CoreError::Validation(format!(
+                        "{} 在批处理后已被删除或移动，已拒绝回滚覆盖",
+                        entry.file_path.display()
+                    )));
+                }
+                let cur_bytes = read_file_bounded(&entry.file_path, MAX_CONFIG_FILE_BYTES)?;
+                if sha256_hex(&cur_bytes) != entry.post_write_digest {
+                    return Err(CoreError::Validation(format!(
+                        "{} 在批处理后已被其他程序修改，已拒绝回滚覆盖",
+                        entry.file_path.display()
+                    )));
+                }
                 if !entry.existed_before {
                     match fs::remove_file(&entry.file_path) {
                         Ok(()) => return Ok(false),

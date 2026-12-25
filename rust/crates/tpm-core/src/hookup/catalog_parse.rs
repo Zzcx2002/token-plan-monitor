@@ -433,6 +433,13 @@ pub fn parse_volcengine_plan_models(
     Ok(entries)
 }
 
+pub(crate) fn is_valid_anthropic_cursor(cursor: &str) -> bool {
+    (1..=128).contains(&cursor.len())
+        && cursor
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
 pub fn parse_openai_or_anthropic_models(
     payload: &Value,
     max_models: usize,
@@ -493,11 +500,15 @@ pub fn parse_openai_or_anthropic_models(
     }
 
     let next_cursor = if obj.get("has_more").and_then(Value::as_bool) == Some(true) {
-        obj.get("last_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
+        match obj.get("last_id").and_then(Value::as_str) {
+            Some("") | None => None,
+            Some(raw) if is_valid_anthropic_cursor(raw) => Some(raw.to_string()),
+            Some(_) => {
+                return Err(CatalogParseError::Invalid(
+                    "模型分页游标包含非法字符".to_string(),
+                ));
+            }
+        }
     } else {
         None
     };
@@ -543,7 +554,7 @@ pub fn merge_with_static_catalog(
     include_mimo_supplemental: bool,
 ) -> Vec<CatalogModelEntry> {
     let statics = static_slice_for(provider);
-    let mut out = Vec::with_capacity(live.len() + 2);
+    let mut out = Vec::with_capacity(live.len());
     for opt in statics {
         if let Some(found) = live.iter().find(|e| e.id == opt.id) {
             out.push(CatalogModelEntry {
@@ -554,22 +565,25 @@ pub fn merge_with_static_catalog(
             });
         }
     }
+    if include_mimo_supplemental && provider == PROVIDER_XIAOMI_MIMO {
+        for sup in MIMO_SUPPLEMENTAL_MODELS {
+            if let Some(found) = live.iter().find(|e| e.id == sup.id) {
+                if !out.iter().any(|e| e.id == sup.id) {
+                    out.push(CatalogModelEntry {
+                        id: sup.id.to_string(),
+                        label: sup.label.to_string(),
+                        lightweight: sup.lightweight,
+                        multiplier: found.multiplier,
+                    });
+                }
+            }
+        }
+    }
     for entry in live {
         if !out.iter().any(|e| e.id == entry.id) {
             out.push(entry);
         }
     }
-    if include_mimo_supplemental && provider == PROVIDER_XIAOMI_MIMO {
-        for sup in MIMO_SUPPLEMENTAL_MODELS {
-            if !out.iter().any(|e| e.id == sup.id) {
-                out.push(CatalogModelEntry {
-                    id: sup.id.to_string(),
-                    label: sup.label.to_string(),
-                    lightweight: sup.lightweight,
-                    multiplier: None,
-                });
-            }
-        }
-    }
+    out.truncate(crate::hookup::catalog::CATALOG_MAX_MODELS);
     out
 }

@@ -6,12 +6,15 @@
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::catalog_parse::strip_endpoint_suffixes;
 use crate::hookup::url_util::{
-    is_exact_bailian_coding_host, is_exact_bailian_token_host, is_exact_volc_ark_host,
-    parse_validated_base_url, split_url, DEEPSEEK_OFFICIAL_HOST, MIMO_TOKEN_PLAN_HOSTS,
+    is_exact_bailian_coding_host, is_exact_bailian_token_host, is_exact_official_remote_host,
+    is_exact_volc_ark_host, normalize_single_trailing_dot, parse_validated_base_url, split_url,
+    DEEPSEEK_OFFICIAL_HOST, MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::http::is_loopback_host;
+use crate::metered::proxy::router::has_unsafe_path;
 use crate::metered::proxy::ssrf::is_forbidden_host;
 use crate::providers::models::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
+use crate::vault::validate_metered_account_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogProtocol {
@@ -28,6 +31,7 @@ pub struct CatalogEndpoint {
     pub volc_action: Option<&'static str>,
     pub volc_region: String,
     pub is_official_for_provider: bool,
+    pub is_official_remote_host: bool,
     pub is_own_local_proxy: bool,
 }
 
@@ -43,11 +47,15 @@ pub fn is_own_local_proxy_url(base_url: &str, running_proxy_port: Option<u16>) -
         || parsed.has_userinfo
         || !is_loopback_host(host)
         || parsed.port != Some(expected_port)
+        || has_unsafe_path(&parsed.path)
     {
         return false;
     }
     let mut parts = parsed.path.split('/').filter(|s| !s.is_empty());
-    matches!((parts.next(), parts.next()), (Some("p"), Some(id)) if !id.is_empty())
+    matches!(
+        (parts.next(), parts.next()),
+        (Some("p"), Some(id)) if validate_metered_account_id(id).is_ok()
+    )
 }
 
 pub fn resolve_catalog_endpoint(
@@ -57,19 +65,23 @@ pub fn resolve_catalog_endpoint(
     running_proxy_port: Option<u16>,
 ) -> CoreResult<CatalogEndpoint> {
     let (_, parsed) = parse_validated_base_url(base_url)?;
-    let host = parsed
+    let Some(host) = parsed
         .hostname
         .as_deref()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+        .and_then(normalize_single_trailing_dot)
+    else {
+        return Err(CoreError::Validation(
+            "模型目录地址缺少主机名或包含非法多点后缀".to_string(),
+        ));
+    };
     let default_port = if parsed.scheme == "https" { 443 } else { 80 };
     let origin = match parsed.port {
         Some(p) if p != default_port => format!("{}://{host}:{p}", parsed.scheme),
         _ => format!("{}://{host}", parsed.scheme),
     };
     let prefix = format!("{}://{}", parsed.scheme, parsed.netloc);
-    let path = strip_endpoint_suffixes(&parsed.path);
+    let path_owned = strip_endpoint_suffixes(&parsed.path).to_ascii_lowercase();
+    let path = path_owned.as_str();
 
     if is_own_local_proxy_url(base_url, running_proxy_port) {
         let acct = path
@@ -77,6 +89,8 @@ pub fn resolve_catalog_endpoint(
             .filter(|s| !s.is_empty())
             .nth(1)
             .ok_or_else(|| CoreError::Validation("本地代理地址缺少按量账号 ID".to_string()))?;
+        let acct = validate_metered_account_id(acct)
+            .map_err(|_| CoreError::Validation("本地代理账号 ID 格式无效".to_string()))?;
         return Ok(CatalogEndpoint {
             models_url: format!("{prefix}/p/{acct}/v1/models"),
             origin,
@@ -84,6 +98,7 @@ pub fn resolve_catalog_endpoint(
             volc_action: None,
             volc_region: String::new(),
             is_official_for_provider: false,
+            is_official_remote_host: false,
             is_own_local_proxy: true,
         });
     }
@@ -94,6 +109,7 @@ pub fn resolve_catalog_endpoint(
     }
     let https_std_port =
         parsed.scheme == "https" && !parsed.has_userinfo && parsed.port.is_none_or(|p| p == 443);
+    let is_official_remote_host = is_exact_official_remote_host(&parsed);
 
     if is_exact_volc_ark_host(&host) {
         let host_region = host.split('.').nth(1).unwrap_or("cn-beijing").to_string();
@@ -125,6 +141,7 @@ pub fn resolve_catalog_endpoint(
                     volc_action: None,
                     volc_region: host_region,
                     is_official_for_provider: false,
+                    is_official_remote_host,
                     is_own_local_proxy: false,
                 });
             };
@@ -140,6 +157,7 @@ pub fn resolve_catalog_endpoint(
             volc_action: action,
             volc_region: host_region,
             is_official_for_provider: provider == PROVIDER_VOLCENGINE && https_std_port,
+            is_official_remote_host,
             is_own_local_proxy: false,
         });
     }
@@ -161,6 +179,7 @@ pub fn resolve_catalog_endpoint(
             volc_action: None,
             volc_region: String::new(),
             is_official_for_provider: provider == PROVIDER_XIAOMI_MIMO && https_std_port,
+            is_official_remote_host,
             is_own_local_proxy: false,
         });
     }
@@ -182,6 +201,7 @@ pub fn resolve_catalog_endpoint(
             volc_action: None,
             volc_region: String::new(),
             is_official_for_provider: provider == PROVIDER_BAILIAN && https_std_port,
+            is_official_remote_host,
             is_own_local_proxy: false,
         });
     }
@@ -206,6 +226,7 @@ pub fn resolve_catalog_endpoint(
             volc_action: None,
             volc_region: String::new(),
             is_official_for_provider: provider == PROVIDER_BAILIAN && https_std_port,
+            is_official_remote_host,
             is_own_local_proxy: false,
         });
     }
@@ -224,6 +245,7 @@ pub fn resolve_catalog_endpoint(
             volc_action: None,
             volc_region: String::new(),
             is_official_for_provider: false,
+            is_official_remote_host,
             is_own_local_proxy: false,
         });
     }
@@ -242,6 +264,7 @@ pub fn resolve_catalog_endpoint(
             volc_action: None,
             volc_region: String::new(),
             is_official_for_provider: false,
+            is_official_remote_host,
             is_own_local_proxy: false,
         });
     }
@@ -266,6 +289,7 @@ pub fn resolve_catalog_endpoint(
         volc_action: None,
         volc_region: String::new(),
         is_official_for_provider: false,
+        is_official_remote_host,
         is_own_local_proxy: false,
     })
 }

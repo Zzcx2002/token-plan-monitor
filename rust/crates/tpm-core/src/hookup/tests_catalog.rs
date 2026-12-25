@@ -184,7 +184,7 @@ fn catalog_mimo_bailian_tier3_anthropic_errors_and_cache() -> CoreResult<()> {
     )?;
     let secret_backend: &dyn SecretBackend = &ring;
 
-    // MiMo: Bearer only, filters asr/tts, merges supplemental v2.6 IDs.
+    // MiMo: Bearer only, filters asr/tts, does not fabricate unreturned supplemental IDs in LiveOnline.
     let mimo_body = r#"{"data":[{"id":"mimo-v2.6-pro"},{"id":"mimo-v2.5-asr"},{"id":"mimo-v2.5-tts-voiceclone"}]}"#;
     let mimo_mock = MockTransport::from_responses(vec![Ok(HttpResponse::json(200, mimo_body))]);
     let mimo_req = CatalogFetchRequest {
@@ -202,8 +202,10 @@ fn catalog_mimo_bailian_tier3_anthropic_errors_and_cache() -> CoreResult<()> {
     };
     let mimo_out = fetch_hookup_models(&mimo_req, &mimo_mock, secret_backend, &[], sample_time());
     assert!(!mimo_out.is_error);
-    assert!(mimo_out.models.iter().any(|m| m.id == "mimo-v2.6-flash"));
-    assert!(mimo_out
+    assert_eq!(mimo_out.source, ModelListSource::LiveOnline);
+    assert!(mimo_out.models.iter().any(|m| m.id == "mimo-v2.6-pro"));
+    assert!(!mimo_out.models.iter().any(|m| m.id == "mimo-v2.6-flash"));
+    assert!(!mimo_out
         .models
         .iter()
         .any(|m| m.id == "mimo-v2.6-pro-ultraspeed"));

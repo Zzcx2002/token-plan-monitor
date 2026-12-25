@@ -12,7 +12,8 @@ use crate::error::{CoreError, CoreResult};
 use crate::hookup::claude_code::{parse_settings_document, ENV_BASE_URL, ENV_MODEL};
 use crate::hookup::hermes_cli::read_hermes_config;
 use crate::hookup::matrix::{
-    compliance_disclosures_for, lookup_plan_cli_route, PlanScopeKind, QuotaGuardVerdict,
+    compliance_disclosures_for, lookup_plan_cli_route, ApiProtocol, PlanScopeKind,
+    QuotaGuardVerdict,
 };
 use crate::providers::signing::sha256_hex;
 
@@ -59,6 +60,26 @@ pub struct ExistingCliSnapshot {
     pub old_base_url: Option<String>,
 }
 
+/// Read-only syntax validation and SHA-256 digest capture for optional JSON object files.
+pub(crate) fn inspect_optional_json_object(path: &Path, label: &str) -> CoreResult<String> {
+    guard_safe_config_path(path)?;
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
+    let raw_str = std::str::from_utf8(&raw)
+        .map_err(|_| CoreError::Validation(format!("{label} 不是有效 UTF-8 文本")))?;
+    let text = raw_str.strip_prefix('\u{feff}').unwrap_or(raw_str);
+    let val: Value = serde_json::from_str(text)
+        .map_err(|_| CoreError::Validation(format!("{label} JSON 语法无效")))?;
+    if !val.is_object() {
+        return Err(CoreError::Validation(format!(
+            "{label} 顶层必须是 JSON 对象"
+        )));
+    }
+    Ok(sha256_hex(&raw))
+}
+
 /// Strictly read-only inspection of an existing CLI config file (validates syntax).
 #[inline(never)]
 pub fn inspect_existing_cli_state(
@@ -97,8 +118,9 @@ pub fn inspect_existing_cli_state(
             (m, u)
         }
         "codex" => {
-            let tbl: toml::Table = toml::from_str(text)
-                .map_err(|e| CoreError::Validation(format!("Codex 配置文件 TOML 语法无效：{e}")))?;
+            let tbl: toml::Table = toml::from_str(text).map_err(|e| {
+                CoreError::Validation(format!("Codex 配置文件 TOML 语法无效：{}", e.message()))
+            })?;
             let m = tbl
                 .get("model")
                 .and_then(toml::Value::as_str)
@@ -235,9 +257,28 @@ pub struct PreviewEntryInput<'a> {
     pub resolved_path: &'a Path,
     pub snapshot: &'a ExistingCliSnapshot,
     pub normalized_base_url: &'a str,
+    pub api_mode: &'a str,
     pub new_model: &'a str,
     pub api_key: &'a str,
     pub verdict: &'a QuotaGuardVerdict,
+}
+
+fn protocol_label_for(cli_target: &str, api_mode: &str, fallback: ApiProtocol) -> &'static str {
+    if cli_target == "claude" {
+        return ApiProtocol::AnthropicMessages.display_label();
+    }
+    match api_mode.trim().to_ascii_lowercase().as_str() {
+        "responses" | "codex_responses" | "openai-responses" => {
+            ApiProtocol::OpenAiResponses.display_label()
+        }
+        "chat" | "chat_completions" | "openai-completions" => {
+            ApiProtocol::OpenAiChatCompletions.display_label()
+        }
+        "anthropic" | "anthropic_messages" | "anthropic-messages" => {
+            ApiProtocol::AnthropicMessages.display_label()
+        }
+        _ => fallback.display_label(),
+    }
 }
 
 /// Build a zero-write, redacted `DryRunPreview` from validated inputs.
@@ -264,7 +305,7 @@ pub fn build_dry_run_preview(
             cli_target: item.cli_target,
             resolved_path: item.resolved_path.to_path_buf(),
             will_create: !item.snapshot.exists,
-            protocol_label: spec.protocol.display_label(),
+            protocol_label: protocol_label_for(item.cli_target, item.api_mode, spec.protocol),
             normalized_base_url: item.normalized_base_url.to_string(),
             billing_attribution,
             old_model: item.snapshot.old_model.clone(),
