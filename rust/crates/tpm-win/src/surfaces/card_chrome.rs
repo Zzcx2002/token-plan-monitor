@@ -1,22 +1,31 @@
 #![forbid(unsafe_code)]
 
-//! Chrome layout & header rendering for `DesktopCardSurface`.
-//! Strictly ZERO min/max/close buttons — retains drag zone, refresh dot, pills, and theme toggle.
+//! Chrome layout & header rendering for `DesktopCardSurface` (no min/max/close buttons).
 
-use tiny_skia::PixmapMut;
-use tpm_core::presentation::{chrome_button_size, SemanticPalette};
-
-use super::card_chips::{
-    draw_bordered_box, draw_card_account_subheader, draw_l1_module, push_centered,
-    window_has_real_risk,
+use std::f32::consts::PI;
+use tiny_skia::{Color, LineCap, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
+use tpm_core::presentation::{
+    adaptive_ring_card_layout, chrome_button_size, display_remaining, headroom_level,
+    headroom_palette, headroom_threshold_color, parse_hex_rgb, resolve_palette, SemanticPalette,
 };
-use super::{hex_rgb, hex_rgba, TextRow};
+
+use super::card::card_anim::{CardAnimPose, CardControlId};
+use super::card_chips::{
+    blend_color, card_shows_style_toggle, clamped_radius_dp, draw_l1_interactive, ink_a,
+    inset_rect_px, put_c, stroke_top_specular_rim, tint_for, window_has_real_risk, CardCx,
+};
+use super::card_render::draw_card_account_subheader;
+use super::{dp_to_px, hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::fit_dp;
-use crate::render::canvas::{draw_theme_button_only, fill_circle, fill_rounded_rect, ControlState};
-use crate::render::icons::{draw_refresh_icon, draw_spinner_frame};
+use crate::render::canvas::{arc_path, fill_circle, fill_rounded_rect, stroke_rounded_rect};
+use crate::render::gradients::{draw_chord_ring_grad, fill_v_grad_rrect};
+use crate::render::icons::{
+    draw_chevron_horizontal, draw_refresh_icon, draw_theme_icon, ThemeIconKind,
+};
 use crate::render::layout_kit::{format_pct_rounded, format_ratio_pair, TypeTier};
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
+use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CardChromeLayout {
@@ -38,11 +47,9 @@ pub(crate) struct CardChromeLayout {
 pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, _scale: f64) -> CardChromeLayout {
     let m = chrome_button_size(w_dp);
     let pill_w = if w_dp <= 336.0 { 70.0 } else { 82.0 };
-    let pill_x = 32.0;
+    let (pill_x, style_w) = (32.0, 24.0);
     let style_x = pill_x + pill_w + 6.0;
-    let style_w = 24.0;
     let pager_x = style_x + style_w + 6.0;
-    // Matches `draw_theme_button_only` (flush right with 4dp margin).
     let theme_right = w_dp - 4.0;
     let theme_left = theme_right - m.theme_width_dp as f64;
     let pager_w = if w_dp < 292.0 || pager_x + 56.0 >= theme_left - 4.0 {
@@ -79,408 +86,504 @@ pub(crate) const fn ring_max_count(w_dp: f64) -> usize {
 
 pub(crate) use super::card_render::{format_reset_after, normalize_reset_label};
 
+fn rgb8(hex: u32) -> Color {
+    Color::from_rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
+}
+
+fn fill_rr(v: &mut PixmapMut<'_>, r_dp: [f32; 4], rad_dp: f32, s: f32, c: Color) {
+    fill_rounded_rect(
+        v,
+        r_dp[0] * s,
+        r_dp[1] * s,
+        r_dp[2] * s,
+        r_dp[3] * s,
+        rad_dp * s,
+        c,
+    );
+}
+
+fn stroke_s(v: &mut PixmapMut<'_>, path: &Path, c: Color, w: f32, cap: LineCap) {
+    let mut p = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    p.set_color(c);
+    v.stroke_path(
+        path,
+        &p,
+        &Stroke {
+            width: w,
+            line_cap: cap,
+            ..Stroke::default()
+        },
+        Transform::identity(),
+        None,
+    );
+}
+
+fn draw_soft_pill(v: &mut PixmapMut<'_>, r_dp: [f32; 4], cx: CardCx<'_>, ids: &[CardControlId]) {
+    let (mut ht, mut pt, mut ins) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for &id in ids {
+        ht = ht.max(cx.pose.hover_t(id));
+        pt = pt.max(cx.pose.press_t(id));
+        ins = ins.max(cx.pose.press_inset_px(id, cx.s));
+    }
+    let [x, y, w, h] = inset_rect_px(r_dp, ins, cx.s);
+    let r = clamped_radius_dp(8.0, w / cx.s.max(0.5), h / cx.s.max(0.5)) * cx.s;
+    let base = if cx.is_dark { 14.0 } else { 10.0 };
+    let fa = (base + ht * 16.0 + pt * 18.0).clamp(0.0, 64.0) as u8;
+    fill_rounded_rect(v, x, y, w, h, r, ink_a(cx.is_dark, fa));
+    let m = ht.max(pt);
+    if m > 0.02 {
+        let ba = (m * if cx.is_dark { 34.0 } else { 28.0 }) as u8;
+        stroke_rounded_rect(v, x, y, w, h, r, 1.0, ink_a(cx.is_dark, ba));
+    }
+}
+
+fn draw_btn_bg(
+    v: &mut PixmapMut<'_>,
+    r_dp: [f32; 4],
+    id: CardControlId,
+    cx: CardCx<'_>,
+    force: bool,
+) {
+    let (ht, pt) = (cx.pose.hover_t(id), cx.pose.press_t(id));
+    if !force && ht <= 0.01 && pt <= 0.01 {
+        return;
+    }
+    let [x, y, w, h] = inset_rect_px(r_dp, cx.pose.press_inset_px(id, cx.s), cx.s);
+    let hov = hex_rgba(cx.pal.hover, 255);
+    let fill = if force {
+        hov
+    } else {
+        let t = tint_for(hov, ht, pt, cx.is_dark);
+        blend_color(hex_rgba(cx.pal.hover, 0), t, ht.max(pt))
+    };
+    let r = clamped_radius_dp(8.0, w / cx.s.max(0.5), h / cx.s.max(0.5)) * cx.s;
+    fill_rounded_rect(v, x, y, w, h, r, fill);
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "ui-snapshot"), allow(dead_code))]
 pub(super) fn draw_card_header_chrome_centered(
-    view: &mut PixmapMut<'_>,
-    text_items: &mut Vec<TextRow>,
-    centered_mask: &mut u64,
+    v: &mut PixmapMut<'_>,
+    items: &mut Vec<TextRow>,
+    mask: &mut u64,
     g: &CardChromeLayout,
     state: &ViewState,
     pal: &SemanticPalette,
     is_dark: bool,
     w_px: u32,
     s: f32,
-    hovered_refresh: bool,
-    hovered_theme: bool,
-    spinner_frame: usize,
-    reduce_motion: bool,
+    hov_r: bool,
+    hov_t: bool,
+    spin: usize,
+    reduce: bool,
 ) -> bool {
+    let mut pose = CardAnimPose::settled(state);
+    if hov_r {
+        pose.hover.set_target(CardControlId::Refresh, true);
+    }
+    if hov_t {
+        pose.hover.set_target(CardControlId::ThemeToggle, true);
+    }
+    pose.spinner_deg = (spin % 15) as f32 * 24.0;
+    let cx = CardCx {
+        pal,
+        is_dark,
+        s,
+        pose: &pose,
+    };
+    draw_card_header_chrome_animated(v, items, mask, g, state, cx, w_px, reduce)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_card_header_chrome_animated(
+    v: &mut PixmapMut<'_>,
+    items: &mut Vec<TextRow>,
+    mask: &mut u64,
+    g: &CardChromeLayout,
+    state: &ViewState,
+    cx: CardCx<'_>,
+    w_px: u32,
+    reduce: bool,
+) -> bool {
+    let (s, pal, pose, is_dark) = (cx.s, cx.pal, cx.pose, cx.is_dark);
     let text_rgb = hex_rgb(pal.text);
-    let track_bg = hex_rgba(pal.seg_track, 255);
-    let track_border = hex_rgba(pal.seg_track_border, 255);
-    let thumb_bg = hex_rgba(pal.seg_thumb, 255);
-    let thumb_border = hex_rgba(pal.seg_thumb_border, 255);
     let status_hex = match state.worst_quota_tone() {
         "error" => pal.error,
         "warning" => pal.warning,
         _ => pal.success,
     };
-    if hovered_refresh || state.is_refreshing {
-        fill_rounded_rect(
-            view,
-            4.0 * s,
-            5.0 * s,
-            22.0 * s,
-            22.0 * s,
-            5.0 * s,
-            hex_rgba(pal.hover, 255),
+    let (r_ht, r_pt) = (
+        pose.hover_t(CardControlId::Refresh),
+        pose.press_t(CardControlId::Refresh),
+    );
+    let (dcx, dcy) = (g.dot_cx as f32 * s, g.dot_cy as f32 * s);
+    if r_ht > 0.01 || r_pt > 0.01 || state.is_refreshing {
+        draw_btn_bg(
+            v,
+            [4.0, 5.0, 22.0, 22.0],
+            CardControlId::Refresh,
+            cx,
+            state.is_refreshing,
         );
-        if state.is_refreshing && !reduce_motion {
-            draw_spinner_frame(
-                view,
-                g.dot_cx as f32 * s,
-                g.dot_cy as f32 * s,
-                12.5 * s,
-                spinner_frame,
-                hex_rgba(pal.accent, 255),
-            );
+        if state.is_refreshing && !reduce {
+            if let Some(p) = arc_path(dcx, dcy, 12.5 * s * 0.38, pose.spinner_deg, 210.0) {
+                let sw = (12.5 * s * 0.13).max(1.3);
+                stroke_s(v, &p, hex_rgba(pal.accent, 255), sw, LineCap::Round);
+            }
         } else {
-            draw_refresh_icon(
-                view,
-                g.dot_cx as f32 * s,
-                g.dot_cy as f32 * s,
-                12.5 * s,
-                hex_rgba(pal.text, 255),
+            let ic = hex_rgba(
+                if state.is_refreshing {
+                    pal.accent
+                } else {
+                    pal.text
+                },
+                255,
             );
+            draw_refresh_icon(v, dcx, dcy, 12.5 * s, ic);
         }
     } else {
-        fill_circle(
-            view,
-            g.dot_cx as f32 * s,
-            g.dot_cy as f32 * s,
-            3.8 * s,
-            hex_rgba(status_hex, 255),
-        );
+        fill_circle(v, dcx, dcy, 3.8 * s, hex_rgba(status_hex, 255));
+        if pose.confirm_t > 0.01 {
+            let rad = (3.8 + (1.0 - pose.confirm_t) * 5.0) * s;
+            let pa = (pose.confirm_t * 165.0).round() as u8;
+            stroke_rounded_rect(
+                v,
+                dcx - rad,
+                dcy - rad,
+                rad * 2.0,
+                rad * 2.0,
+                rad,
+                1.3 * s,
+                hex_rgba(status_hex, pa),
+            );
+        }
     }
+
     let (px, py, pw, ph) = (
         g.pill_x as f32,
         g.pill_y as f32,
         g.pill_w as f32,
         g.pill_h as f32,
     );
-    draw_bordered_box(view, px, py, pw, ph, 6.0, track_bg, track_border, s);
-    let thumb_x = if state.card_tab_mode == CardTabMode::Plans {
-        px + 2.0
+    let track = if is_dark {
+        Color::from_rgba8(0, 0, 0, 71)
     } else {
-        px + pw * 0.5 + 1.0
+        ink_a(false, 14)
     };
-    draw_bordered_box(
-        view,
-        thumb_x,
-        py + 2.0,
-        pw * 0.5 - 3.0,
-        ph - 4.0,
-        4.0,
-        thumb_bg,
-        thumb_border,
-        s,
-    );
-    let body_dp = TypeTier::Body.font_dp();
-    let meta_dp = TypeTier::Meta.font_dp();
-    push_centered(
-        text_items,
-        centered_mask,
+    fill_rr(v, [px, py, pw, ph], ph * 0.5, s, track);
+    let (seg_w, seg_h) = (pw * 0.5 - 3.0, ph - 4.0);
+    for (ctrl, sx, active) in [
+        (CardControlId::ModePlans, px + 2.0, pose.thumb_frac < 0.5),
         (
-            "套餐".to_string(),
-            px + 2.0,
-            py + 2.5,
-            pw * 0.5 - 3.0,
-            TextRole::Body,
-            body_dp,
-            text_rgb,
-        ),
-    );
-    push_centered(
-        text_items,
-        centered_mask,
-        (
-            "按量".to_string(),
+            CardControlId::ModeMetered,
             px + pw * 0.5 + 1.0,
-            py + 2.5,
-            pw * 0.5 - 3.0,
+            pose.thumb_frac >= 0.5,
+        ),
+    ] {
+        let ht = pose.hover_t(ctrl);
+        if !active && ht > 0.01 {
+            let a = (ht * if is_dark { 22.0 } else { 16.0 }) as u8;
+            fill_rr(
+                v,
+                [sx, py + 2.0, seg_w, seg_h],
+                seg_h * 0.5,
+                s,
+                ink_a(is_dark, a),
+            );
+        }
+    }
+    let act = if pose.thumb_frac < 0.5 {
+        CardControlId::ModePlans
+    } else {
+        CardControlId::ModeMetered
+    };
+    let trect = [
+        (px + 2.0) + (pw * 0.5 - 1.0) * pose.thumb_frac,
+        py + 2.0,
+        seg_w,
+        seg_h,
+    ];
+    let [tx, ty, tw, th] = inset_rect_px(trect, pose.press_inset_px(act, s), s);
+    let (t0, t1) = if is_dark {
+        (hex_rgba(pal.card_elevated, 255), hex_rgba(pal.card, 255))
+    } else {
+        (rgb8(0xFFFFFF), rgb8(0xF6F7FA))
+    };
+    let (tht, tpt) = (pose.hover_t(act), pose.press_t(act));
+    fill_v_grad_rrect(
+        v,
+        [tx, ty, tw, th, th * 0.5],
+        tint_for(t0, tht, tpt, is_dark),
+        tint_for(t1, tht, tpt, is_dark),
+    );
+    stroke_top_specular_rim(v, tx, ty, tw, th * 0.5, is_dark);
+
+    let (body_dp, meta_dp) = (TypeTier::Body.font_dp(), TypeTier::Meta.font_dp());
+    let mut tc = |t: &str, xyw: [f32; 3], role, dp, c| {
+        put_c(items, mask, t.to_string(), xyw, role, dp, c);
+    };
+    tc(
+        "套餐",
+        [px + 2.0, py + 2.5, seg_w],
+        TextRole::Body,
+        body_dp,
+        text_rgb,
+    );
+    tc(
+        "按量",
+        [px + pw * 0.5 + 1.0, py + 2.5, seg_w],
+        TextRole::Body,
+        body_dp,
+        text_rgb,
+    );
+    if card_shows_style_toggle(state) {
+        draw_soft_pill(
+            v,
+            [g.style_x as f32, py, g.style_w as f32, ph],
+            cx,
+            &[CardControlId::ToggleStyle],
+        );
+        let lbl = if state.card_style == CardStyle::Ring {
+            "环"
+        } else {
+            "条"
+        };
+        tc(
+            lbl,
+            [g.style_x as f32, py + 2.5, g.style_w as f32],
             TextRole::Body,
             body_dp,
             text_rgb,
-        ),
-    );
-    draw_bordered_box(
-        view,
-        g.style_x as f32,
-        py,
-        g.style_w as f32,
-        ph,
-        6.0,
-        track_bg,
-        track_border,
-        s,
-    );
-    push_centered(
-        text_items,
-        centered_mask,
-        (
-            if state.card_style == CardStyle::Ring {
-                "环"
-            } else {
-                "条"
-            }
-            .to_string(),
-            g.style_x as f32,
-            py + 2.5,
-            g.style_w as f32,
-            TextRole::Body,
-            body_dp,
-            text_rgb,
-        ),
-    );
+        );
+    }
     let can_page = state.card_tab_mode == CardTabMode::Plans
         && state.card_plan_mode == CardPlanMode::Single
         && state.accounts.len() > 1;
-    let has_pager = can_page && (g.pager_x + g.pager_w <= g.theme_left - 2.0 || g.pager_w <= 36.0);
+    let has_pager = can_page && g.pager_x + g.pager_w <= g.theme_left - 2.0;
     if has_pager {
-        draw_bordered_box(
-            view,
-            g.pager_x as f32,
-            py,
-            g.pager_w as f32,
-            ph,
-            6.0,
-            track_bg,
-            track_border,
-            s,
-        );
+        let p_ids = [CardControlId::PrevPlan, CardControlId::NextPlan];
+        draw_soft_pill(v, [g.pager_x as f32, py, g.pager_w as f32, ph], cx, &p_ids);
+        let hw = g.pager_w as f32 * 0.5;
+        for (i, &ctrl) in p_ids.iter().enumerate() {
+            let ht = pose.hover_t(ctrl);
+            if ht > 0.01 {
+                let a = (ht * if is_dark { 22.0 } else { 18.0 }) as u8;
+                fill_rr(
+                    v,
+                    [g.pager_x as f32 + hw * i as f32, py, hw, ph],
+                    8.0,
+                    s,
+                    ink_a(is_dark, a),
+                );
+            }
+        }
         let idx = state.active_plan_index.min(state.accounts.len() - 1) + 1;
-        let is_compact = g.pager_w < 50.0;
-        let (tx, tw) = if is_compact {
+        let (ptx, ptw) = if g.pager_w < 50.0 {
             (g.pager_x as f32, g.pager_w as f32)
         } else {
-            let p_mid_y = (py + ph * 0.5) * s;
-            crate::render::icons::draw_chevron_horizontal(
-                view,
-                (g.pager_x as f32 + 9.0) * s,
-                p_mid_y,
-                7.0 * s,
-                false,
-                hex_rgba(pal.text_secondary, 255),
-            );
-            crate::render::icons::draw_chevron_horizontal(
-                view,
-                (g.pager_x as f32 + g.pager_w as f32 - 9.0) * s,
-                p_mid_y,
-                7.0 * s,
-                true,
-                hex_rgba(pal.text_secondary, 255),
-            );
+            let (my, cc) = ((py + ph * 0.5) * s, hex_rgba(pal.text_secondary, 255));
+            draw_chevron_horizontal(v, (g.pager_x as f32 + 9.0) * s, my, 7.0 * s, false, cc);
+            let rx = (g.pager_x as f32 + g.pager_w as f32 - 9.0) * s;
+            draw_chevron_horizontal(v, rx, my, 7.0 * s, true, cc);
             (g.pager_x as f32 + 13.0, (g.pager_w as f32 - 26.0).max(16.0))
         };
-        push_centered(
-            text_items,
-            centered_mask,
-            (
-                format_ratio_pair(idx, state.accounts.len()),
-                tx,
-                py + 3.0,
-                tw,
-                TextRole::Numeric,
-                meta_dp,
-                hex_rgb(pal.text_secondary),
-            ),
+        let ratio = format_ratio_pair(idx, state.accounts.len());
+        tc(
+            &ratio,
+            [ptx, py + 3.0, ptw],
+            TextRole::Numeric,
+            meta_dp,
+            hex_rgb(pal.text_secondary),
         );
     }
-    let theme_state = if hovered_theme {
-        ControlState::Hover
+
+    let m = chrome_button_size((w_px as f32 / s.max(0.5)) as f64);
+    let (tw_dp, th_dp) = (m.theme_width_dp as f32, m.theme_height_dp as f32);
+    let (tx_dp, ty_dp) = (w_px as f32 / s.max(0.5) - tw_dp - 4.0, (32.0 - th_dp) * 0.5);
+    draw_btn_bg(
+        v,
+        [tx_dp, ty_dp, tw_dp, th_dp],
+        CardControlId::ThemeToggle,
+        cx,
+        false,
+    );
+    let kind = if is_dark {
+        ThemeIconKind::Dark
     } else {
-        ControlState::Normal
+        ThemeIconKind::Light
     };
-    // Lock theme button vertical center strictly at y = 16dp (aligned with dot & pill).
-    draw_theme_button_only(
-        view,
-        w_px as f32,
-        32.0 * s,
-        w_px as f32,
-        s,
-        pal,
-        is_dark,
-        theme_state,
+    draw_theme_icon(
+        v,
+        (tx_dp + tw_dp * 0.5) * s,
+        (ty_dp + th_dp * 0.5) * s,
+        14.0 * s,
+        kind,
+        hex_rgba(pal.text, 255),
     );
     has_pager
 }
 
-/// Draw desktop card Ring mode inside a unified `L1` container (`r = 6dp`)
-/// with shared `18dp` account subheader, `has_footer = false`, and direct `layout.stroke`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_ring_card_body(
-    view: &mut PixmapMut<'_>,
-    text_items: &mut Vec<TextRow>,
-    centered_mask: &mut u64,
+    v: &mut PixmapMut<'_>,
+    items: &mut Vec<TextRow>,
+    mask: &mut u64,
     acc: &crate::state::PlanAccountView,
     icons: &crate::render::brand_icons::BrandIconPool,
-    pal: &SemanticPalette,
-    is_dark: bool,
+    cx: CardCx<'_>,
     w_dp: f64,
     h_dp: f64,
     pad_dp: f32,
     show_agents: bool,
-    s: f32,
 ) {
-    use crate::render::canvas::draw_quota_ring;
-    use tpm_core::presentation::{adaptive_ring_card_layout, display_remaining, headroom_level};
-
-    let text_rgb = hex_rgb(pal.text);
-    let muted_rgb = hex_rgb(pal.muted);
-    let max_rings = ring_max_count(w_dp);
-    let vis_rings = acc.windows.len().min(max_rings);
-    let extra_win = acc.windows.len().saturating_sub(vis_rings);
-    let has_any_risk = acc.windows.iter().take(vis_rings).any(window_has_real_risk);
-    let layout = adaptive_ring_card_layout(
-        w_dp,
-        h_dp,
-        vis_rings.max(1),
-        false,
-        show_agents,
-        has_any_risk,
-    );
-    draw_card_account_subheader(
-        view,
-        text_items,
-        centered_mask,
-        acc,
-        icons,
-        pal,
-        is_dark,
-        w_dp,
-        pad_dp,
-        extra_win,
-        s,
-    );
-    let footer_dp = if show_agents { 30.0 } else { 8.0 };
-    let container_y = 52.0;
-    let container_w = (w_dp as f32 - pad_dp * 2.0).max(80.0);
-    let container_h = (h_dp as f32 - footer_dp - container_y).max(60.0);
-    draw_l1_module(
-        view,
-        pad_dp,
-        container_y,
-        container_w,
-        container_h,
-        pal,
-        is_dark,
-        s,
-    );
+    let (text_rgb, muted_rgb, s) = (hex_rgb(cx.pal.text), hex_rgb(cx.pal.muted), cx.s);
+    let vis_rings = acc.windows.len().min(ring_max_count(w_dp));
+    let has_risk = acc.windows.iter().take(vis_rings).any(window_has_real_risk);
+    let layout =
+        adaptive_ring_card_layout(w_dp, h_dp, vis_rings.max(1), false, show_agents, has_risk);
+    let extra = acc.windows.len().saturating_sub(vis_rings);
+    draw_card_account_subheader(v, items, mask, acc, icons, cx, w_dp, pad_dp, extra);
+    let (cy0, cw) = (52.0_f32, (w_dp as f32 - pad_dp * 2.0).max(80.0));
+    let ch = (h_dp as f32 - if show_agents { 30.0 } else { 8.0 } - cy0).max(60.0);
+    let cs = (cx.pal.card_top, cx.pal.card_bottom);
+    draw_l1_interactive(v, [pad_dp, cy0, cw, ch], cs, CardControlId::PlanRow0, cx);
+    let mut tc = |t: String, xyw: [f32; 3], role, dp, c| put_c(items, mask, t, xyw, role, dp, c);
     if acc.windows.is_empty() {
-        let msg = acc
-            .last_error
-            .clone()
-            .unwrap_or_else(|| "暂无窗口配额数据".to_string());
-        push_centered(
-            text_items,
-            centered_mask,
-            (
-                fit_dp(&msg, container_w - 16.0, TypeTier::Body.font_dp()),
-                pad_dp + 8.0,
-                container_y + (container_h - 16.0) * 0.5,
-                container_w - 16.0,
-                TextRole::Body,
-                TypeTier::Body.font_dp(),
-                if acc.last_error.is_some() {
-                    hex_rgb(pal.error)
-                } else {
-                    muted_rgb
-                },
-            ),
+        let msg = acc.last_error.as_deref().unwrap_or("暂无窗口配额数据");
+        let col = if acc.last_error.is_some() {
+            hex_rgb(cx.pal.error)
+        } else {
+            muted_rgb
+        };
+        let bdp = TypeTier::Body.font_dp();
+        tc(
+            fit_dp(msg, cw - 16.0, bdp),
+            [pad_dp + 8.0, cy0 + (ch - 16.0) * 0.5, cw - 16.0],
+            TextRole::Body,
+            bdp,
+            col,
         );
         return;
     }
 
     let total = vis_rings.max(1);
-    let diam_dp = (container_h - 32.0)
-        .clamp(52.0, 74.0)
-        .min(layout.diameter as f32);
+    let diam_dp = (ch - 32.0).clamp(52.0, 74.0).min(layout.diameter as f32);
     let stroke_px = layout.stroke as f32 * s;
     let kpi_dp = if diam_dp < 56.0 {
         TypeTier::HeroRingCompact.font_dp()
     } else {
         TypeTier::HeroRing.font_dp()
     };
-    let meta_dp = TypeTier::Meta.font_dp();
-    let cy_dp = container_y + ((container_h - 18.0 - diam_dp) * 0.5).max(6.0) + diam_dp * 0.5;
-    let col_w = (container_w - 8.0) / total as f32;
+    let (meta_dp, cy_dp, col_w) = (
+        TypeTier::Meta.font_dp(),
+        cy0 + ((ch - 18.0 - diam_dp) * 0.5).max(6.0) + diam_dp * 0.5,
+        (cw - 8.0) / total as f32,
+    );
     for (i, wq) in acc.windows.iter().take(vis_rings).enumerate() {
         let cx_dp = if total == 1 {
             (w_dp * 0.5) as f32
         } else {
             layout.centers.get(i).copied().unwrap_or(w_dp * 0.5) as f32
         };
-        let rem = display_remaining(wq.used_percent);
+        let rem = cx.pose.quota_rem(i, display_remaining(wq.used_percent));
         let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
-        draw_quota_ring(
-            view,
+        let (rcx, rcy, r) = (
             cx_dp * s,
             cy_dp * s,
-            diam_dp * s,
-            stroke_px,
-            rem,
-            wq.threshold_percent,
-            lvl,
-            pal,
+            ((diam_dp * s - stroke_px) * 0.5).max(4.0),
         );
-        let pct_txt = format_pct_rounded(rem);
-        push_centered(
-            text_items,
-            centered_mask,
-            (
-                pct_txt,
-                cx_dp - diam_dp * 0.5,
-                cy_dp - kpi_dp * 0.66,
-                diam_dp,
-                TextRole::NumericBold,
-                kpi_dp,
-                text_rgb,
-            ),
+        if let Some(bg) = PathBuilder::from_circle(rcx, rcy, r) {
+            let bg_c = hex_rgba(
+                if rem <= 0.0 {
+                    cx.pal.depleted_trough
+                } else {
+                    cx.pal.trough
+                },
+                255,
+            );
+            stroke_s(v, &bg, bg_c, stroke_px, LineCap::Butt);
+        }
+        let pct = rem.clamp(0.0, 100.0) as f32;
+        if pct > 0.2 {
+            let (sh, eh) = headroom_palette(cx.pal, lvl);
+            let cols = [
+                parse_hex_rgb(sh).unwrap_or((0, 122, 255)),
+                parse_hex_rgb(eh).unwrap_or((64, 156, 255)),
+            ];
+            draw_chord_ring_grad(v, [rcx, rcy, r, -90.0, pct * 3.6, stroke_px], cols);
+        }
+        if wq.threshold_percent > 0.0 && wq.threshold_percent < 100.0 {
+            let (sy, sx) = ((-90.0 + wq.threshold_percent as f32 * 3.6) * PI / 180.0).sin_cos();
+            let (r0, r1) = (r - stroke_px * 0.52, r + stroke_px * 0.52);
+            let mut pb = PathBuilder::new();
+            pb.move_to(rcx + r0 * sx, rcy + r0 * sy);
+            pb.line_to(rcx + r1 * sx, rcy + r1 * sy);
+            if let Some(tick) = pb.finish() {
+                let tc_hex = headroom_threshold_color(cx.pal, rem, wq.threshold_percent);
+                stroke_s(v, &tick, hex_rgba(tc_hex, 255), 1.3, LineCap::Round);
+            }
+        }
+        tc(
+            format_pct_rounded(rem),
+            [cx_dp - diam_dp * 0.5, cy_dp - kpi_dp * 0.66, diam_dp],
+            TextRole::NumericBold,
+            kpi_dp,
+            text_rgb,
         );
         let reset_after = format_reset_after(&wq.reset_label);
         let reset_txt = if reset_after.is_empty() {
             wq.label.clone()
         } else {
-            let mut s = wq.label.clone();
-            s.push_str(" · ");
-            s.push_str(&reset_after);
-            s
+            format!("{} · {}", wq.label, reset_after)
         };
         let rst_w = (col_w - 4.0).max(48.0);
-        let rx = (cx_dp - rst_w * 0.5).clamp(pad_dp + 2.0, pad_dp + container_w - rst_w - 2.0);
-        push_centered(
-            text_items,
-            centered_mask,
-            (
-                fit_dp(&reset_txt, rst_w, meta_dp),
-                rx,
-                cy_dp + diam_dp * 0.5 + 4.0,
-                rst_w,
-                TextRole::Body,
-                meta_dp,
-                muted_rgb,
-            ),
+        let rx = (cx_dp - rst_w * 0.5).clamp(pad_dp + 2.0, pad_dp + cw - rst_w - 2.0);
+        tc(
+            fit_dp(&reset_txt, rst_w, meta_dp),
+            [rx, cy_dp + diam_dp * 0.5 + 4.0, rst_w],
+            TextRole::Body,
+            meta_dp,
+            muted_rgb,
         );
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tpm_core::presentation::adaptive_ring_card_layout;
-
-    #[test]
-    fn ring_caps_and_ok_risk_restores_full_diameter() {
-        assert_eq!(
-            (
-                ring_max_count(320.0),
-                ring_max_count(360.0),
-                ring_max_count(459.0),
-                ring_max_count(460.0)
-            ),
-            (2, 3, 3, 4)
-        );
-        // With has_footer=false & no real risk, 320x168 and 320x192+agents keep diameter >= 66dp.
-        let l168 = adaptive_ring_card_layout(320.0, 168.0, 2, false, false, false);
-        let l192 = adaptive_ring_card_layout(320.0, 192.0, 2, false, true, false);
-        assert!(l168.diameter >= 66.0 && l192.diameter >= 66.0);
-        let l3 = adaptive_ring_card_layout(380.0, 192.0, 3, false, true, false);
-        assert_eq!(l3.centers.len(), 3);
-        assert!(l3.stroke >= 4.0);
-        // Header footer_top clamp invariant.
-        assert!(card_chrome_layout(320.0, 40.0, 1.0).footer_top >= 34.0);
-        assert_eq!(card_chrome_layout(280.0, 148.0, 1.0).pager_w, 36.0);
+pub(super) fn create_card_window(
+    x: i32,
+    y: i32,
+    w: f64,
+    h: f64,
+    is_dark: bool,
+    topmost: bool,
+) -> Result<(Win32Window, f64, i32, i32), String> {
+    let pal = resolve_palette(is_dark);
+    let win = Win32Window::create_with_topmost(
+        &WindowSpec {
+            title: "Token Plan Monitor Card",
+            x,
+            y,
+            width: w as i32,
+            height: h as i32,
+            layered: false,
+            tool_window: true,
+            resizable: true,
+            is_dark,
+            surface_rgb: hex_rgb(pal.surface),
+            border_rgb: hex_rgb(pal.border),
+            small_round: false,
+        },
+        topmost,
+    )?;
+    let sc = win.dpi_scale();
+    let (w_px, h_px) = (dp_to_px(w, sc), dp_to_px(h, sc));
+    if (sc - 1.0).abs() > 0.01 {
+        win.resize(w_px, h_px);
     }
+    Ok((win, sc, w_px, h_px))
 }

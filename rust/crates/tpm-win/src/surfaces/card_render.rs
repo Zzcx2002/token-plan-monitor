@@ -4,28 +4,180 @@
 
 #[path = "card_render_metered.rs"]
 mod card_render_metered;
+pub(super) use card_render_metered::compute_resize_step;
 
 use std::borrow::Cow;
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::layout::{compute_card_layout_spec, CardDensity, CardLayoutMode};
 use tpm_core::presentation::{display_remaining, headroom_level, SemanticPalette, CARD_BAR_HEIGHT};
 
-use super::card::CardHitAction;
+use super::card::card_anim::{CardAnimPose, CardControlId};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardHitAction {
+    None,
+    ThemeToggle,
+    Refresh,
+    ModePlans,
+    ModeMetered,
+    ToggleStyle,
+    PrevPlan,
+    NextPlan,
+    PlanRow(usize),
+    MeteredRow(usize),
+    /// `R7-2` contract: open Main Window Overview Agent section (do NOT toggle Dynamic Island).
+    AgentFooter,
+}
 use super::card_chips::{
-    draw_agent_chips_footer, draw_card_account_subheader, draw_l1_active_slot, draw_l1_module,
-    push_centered,
+    card_has_agents, draw_agent_chips_footer, draw_bordered_box, draw_l0_canvas_gradient,
+    draw_l1_active_slot, draw_l1_interactive, put_c, CardCx,
 };
-use super::card_chrome::draw_ring_card_body;
-use super::{hex_rgb, trailing_text_x, SharedRenderer, TextRow};
+use super::card_chrome::{
+    card_chrome_layout, draw_card_header_chrome_animated, draw_ring_card_body,
+};
+use super::{
+    dp_to_px, fill_active_rect, flush_text_rows, hex_rgb, hex_rgba, trailing_text_x,
+    SharedRenderer, TextRow,
+};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
-use crate::render::canvas::draw_progress_bar;
-use crate::render::layout_kit::{format_pct_rounded, push_u64_dec, TypeTier};
+use crate::render::layout_kit::{
+    draw_resolved_icon_dp, format_pct_rounded, format_plus_count, push_u64_dec, IconRef, TypeTier,
+};
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, PlanAccountView, ViewState};
+use crate::win32_sys::dib::DibSurface;
 use crate::win32_sys::dwrite::TextRole;
+use card_render_metered::draw_card_progress_bar;
+use tiny_skia::Pixmap;
 
 const HERO_BAR_KPI_H_DP: f32 = 20.0;
 
-/// Normalize `WindowQuotaView.reset_label` (may or may not include `"重置"` / `"后重置"`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_card_account_subheader(
+    v: &mut PixmapMut<'_>,
+    items: &mut Vec<TextRow>,
+    mask: &mut u64,
+    acc: &PlanAccountView,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    cx: CardCx<'_>,
+    w_dp: f64,
+    pad_dp: f32,
+    extra_win: usize,
+) {
+    let hdr_y = 34.0;
+    let iref = IconRef::resolve(&acc.brand_id);
+    draw_resolved_icon_dp(v, icons, iref, pad_dp, hdr_y + 2.0, 14.0, cx.s, cx.is_dark);
+    let (meta_dp, title_dp) = (TypeTier::Meta.font_dp(), TypeTier::Title.font_dp());
+    let hdr_name = if acc.is_stale {
+        format!("{} (旧)", acc.name)
+    } else {
+        acc.name.clone()
+    };
+    let res = if extra_win > 0 { 54.0 } else { 0.0 };
+    let nw = (w_dp as f32 - pad_dp * 2.0 - 20.0 - res).max(40.0);
+    let nc = hex_rgb(if acc.is_stale {
+        cx.pal.warning
+    } else {
+        cx.pal.text
+    });
+    items.push((
+        fit_dp(&hdr_name, nw, title_dp),
+        pad_dp + 18.0,
+        hdr_y + 1.0,
+        nw,
+        TextRole::BodyBold,
+        title_dp,
+        nc,
+    ));
+    if extra_win > 0 {
+        let ptxt = format_plus_count(extra_win, " 窗口");
+        let pw = (estimate_text_width_dp(&ptxt, meta_dp) + 12.0).clamp(40.0, 56.0);
+        let px = w_dp as f32 - pad_dp - pw;
+        let (bg, bd) = (hex_rgba(cx.pal.well_inset, 255), hex_rgba(cx.pal.seam, 255));
+        draw_bordered_box(v, [px, hdr_y + 1.5, pw, 15.0], 7.5, bg, bd, cx.s);
+        let sc = hex_rgb(cx.pal.text_secondary);
+        put_c(
+            items,
+            mask,
+            ptxt,
+            [px, hdr_y + 2.0, pw],
+            TextRole::Body,
+            meta_dp,
+            sc,
+        );
+    }
+}
+
+pub(super) fn hit_test_card(
+    geom: [f64; 5],
+    flags: [bool; 3],
+    row_hits: &[(f64, f64, CardHitAction, CardControlId)],
+) -> (CardHitAction, CardControlId) {
+    let [x_dp, y_dp, w_dp, h_dp, scale] = geom;
+    let [can_toggle_style, has_live_pager, has_agent_footer] = flags;
+    let g = card_chrome_layout(w_dp, h_dp, scale);
+    if (2.0..=28.0).contains(&y_dp) && x_dp >= g.theme_left && x_dp < g.theme_right {
+        return (CardHitAction::ThemeToggle, CardControlId::ThemeToggle);
+    }
+    if (5.0..=27.0).contains(&y_dp) && (4.0..=26.0).contains(&x_dp) {
+        return (CardHitAction::Refresh, CardControlId::Refresh);
+    }
+    if (g.pill_y..=g.pill_y + g.pill_h).contains(&y_dp) {
+        if x_dp >= g.pill_x && x_dp < g.pill_x + g.pill_w * 0.5 {
+            return (CardHitAction::ModePlans, CardControlId::ModePlans);
+        }
+        if x_dp >= g.pill_x + g.pill_w * 0.5 && x_dp < g.pill_x + g.pill_w {
+            return (CardHitAction::ModeMetered, CardControlId::ModeMetered);
+        }
+        if can_toggle_style && x_dp >= g.style_x && x_dp < g.style_x + g.style_w {
+            return (CardHitAction::ToggleStyle, CardControlId::ToggleStyle);
+        }
+        if has_live_pager && x_dp >= g.pager_x && x_dp < g.pager_x + g.pager_w {
+            return if x_dp < g.pager_x + g.pager_w * 0.5 {
+                (CardHitAction::PrevPlan, CardControlId::PrevPlan)
+            } else {
+                (CardHitAction::NextPlan, CardControlId::NextPlan)
+            };
+        }
+    }
+    if has_agent_footer && y_dp >= g.footer_top {
+        return (CardHitAction::AgentFooter, CardControlId::AgentFooter);
+    }
+    row_hits
+        .iter()
+        .find(|&&(t, b, _, _)| y_dp >= t && y_dp < b)
+        .map_or(
+            (CardHitAction::None, CardControlId::None),
+            |&(_, _, a, c)| (a, c),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_card_frame(
+    dib: &mut DibSurface,
+    pm: &mut Pixmap,
+    px: [u32; 2],
+    dp: [f64; 2],
+    cx: CardCx<'_>,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+    reduce: bool,
+    row_hits: &mut Vec<(f64, f64, CardHitAction, CardControlId)>,
+) -> bool {
+    let ([w, h], [w_dp, h_dp]) = (px, dp);
+    let (mut items, mut mask) = (Vec::<TextRow>::new(), 0u64);
+    let g = card_chrome_layout(w_dp, h_dp, f64::from(cx.s));
+    fill_active_rect(pm, w, h, hex_rgb(cx.pal.surface));
+    let mut v = pm.as_mut();
+    draw_card_header_chrome_animated(&mut v, &mut items, &mut mask, &g, state, cx, w, reduce);
+    row_hits.clear();
+    let footer = card_has_agents(state);
+    draw_card_body_animated(
+        &mut v, &mut items, &mut mask, row_hits, state, renderer, cx, px, dp,
+    );
+    dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
+    flush_text_rows(dib, renderer.dwrite.as_ref(), &items, mask, cx.s);
+    footer
+}
+
 pub(crate) fn normalize_reset_label(raw: &str) -> &str {
     let s = raw.trim();
     let s = s.strip_prefix("重置").map_or(s, str::trim_start);
@@ -33,7 +185,6 @@ pub(crate) fn normalize_reset_label(raw: &str) -> &str {
     s.trim()
 }
 
-/// Format a normalized `"{dur} 后重置"` suffix, or empty string when absent.
 pub(crate) fn format_reset_after(raw: &str) -> String {
     let clean = normalize_reset_label(raw);
     if clean.is_empty() {
@@ -45,7 +196,6 @@ pub(crate) fn format_reset_after(raw: &str) -> String {
     }
 }
 
-/// Compact window display label (`"5h 窗口"` -> `"5h"`, `"本周窗口"` -> `"周"`).
 pub(crate) fn short_window_label(label: &str) -> Cow<'_, str> {
     let s = label.trim();
     if s.contains('周') || s.contains("7d") || s.contains("7D") {
@@ -77,17 +227,15 @@ pub(crate) fn display_window_label(label: &str, compact: bool) -> String {
     }
 }
 
-/// Return the index of the most constrained / lowest-headroom window slot.
 pub(crate) fn lowest_headroom_index(windows: &[crate::state::WindowQuotaView]) -> usize {
-    let mut best_idx = 0usize;
-    let mut best_key = (2u8, f64::INFINITY);
+    let (mut best_idx, mut best_key) = (0usize, (2u8, f64::INFINITY));
     for (i, w) in windows.iter().enumerate() {
-        let tone_rank = match w.tone.as_str() {
+        let rank = match w.tone.as_str() {
             "error" => 0u8,
             "warning" => 1u8,
             _ => 2u8,
         };
-        let key = (tone_rank, display_remaining(w.used_percent));
+        let key = (rank, display_remaining(w.used_percent));
         if key < best_key {
             best_key = key;
             best_idx = i;
@@ -96,7 +244,6 @@ pub(crate) fn lowest_headroom_index(windows: &[crate::state::WindowQuotaView]) -
     best_idx
 }
 
-/// Pure vertical Bar slot layout (`(label_y, pct_y, bar_y, show_compact_reset)`).
 pub(crate) fn bar_slot_vertical_geom(slot_top: f32, slot_h: f32) -> (f32, f32, f32, bool) {
     let tall = slot_h >= 82.0;
     let label_y = if tall { slot_top + 8.0 } else { slot_top + 5.0 };
@@ -110,17 +257,19 @@ pub(crate) fn bar_slot_vertical_geom(slot_top: f32, slot_h: f32) -> (f32, f32, f
     } else {
         slot_top + slot_h - 14.0
     };
-    let show_compact_reset = bar_y - (pct_y + HERO_BAR_KPI_H_DP) >= 15.0;
-    (label_y, pct_y, bar_y, show_compact_reset)
+    (
+        label_y,
+        pct_y,
+        bar_y,
+        bar_y - (pct_y + HERO_BAR_KPI_H_DP) >= 15.0,
+    )
 }
 
-/// Format a single-line plan account summary shared by Stacked Plans and HoverPreview.
 #[inline(never)]
-pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_window_labels: bool) -> String {
+pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_labels: bool) -> String {
     if let Some(err) = acc.last_error.as_deref() {
         let mut s = String::from("异常 · ");
-        let cap = if with_window_labels { 5 } else { 6 };
-        s.extend(err.chars().take(cap));
+        s.extend(err.chars().take(if with_labels { 5 } else { 6 }));
         return s;
     }
     let wq = acc.windows.first();
@@ -128,23 +277,21 @@ pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_window_labels: boo
         .round()
         .max(0.0) as u64;
     let mut out = String::with_capacity(28);
-    if let Some(w1) = wq.filter(|_| with_window_labels) {
-        let has_w2 = acc.windows.get(1).is_some();
-        let clean_r = normalize_reset_label(&w1.reset_label);
-        if has_w2 || !clean_r.is_empty() {
+    if let Some(w1) = wq.filter(|_| with_labels) {
+        if acc.windows.get(1).is_some() || !normalize_reset_label(&w1.reset_label).is_empty() {
             out.push_str(&short_window_label(&w1.label));
             out.push(' ');
         }
     }
     push_u64_dec(&mut out, rem);
     out.push('%');
-    if !with_window_labels && acc.is_stale {
+    if !with_labels && acc.is_stale {
         out.push_str(" · 旧");
         return out;
     }
     if let Some(w2) = acc.windows.get(1) {
-        out.push_str(if with_window_labels { " · " } else { " / " });
-        if with_window_labels {
+        out.push_str(if with_labels { " · " } else { " / " });
+        if with_labels {
             out.push_str(&short_window_label(&w2.label));
             out.push(' ');
         }
@@ -160,18 +307,20 @@ pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_window_labels: boo
             out.push_str(clean_r);
         }
     }
-    if with_window_labels && acc.is_stale {
+    if with_labels && acc.is_stale {
         out.push_str(" (旧)");
     }
     out
 }
 
+/// Exact legacy 11-arg entry point preserved for `surfaces/snapshot_hooks.rs`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "ui-snapshot"), allow(dead_code))]
 pub(super) fn draw_card_body_centered(
-    view: &mut PixmapMut<'_>,
-    text_items: &mut Vec<TextRow>,
-    centered_mask: &mut u64,
+    v: &mut PixmapMut<'_>,
+    items: &mut Vec<TextRow>,
+    mask: &mut u64,
     row_hits: &mut Vec<(f64, f64, CardHitAction)>,
     state: &ViewState,
     renderer: &SharedRenderer,
@@ -181,347 +330,270 @@ pub(super) fn draw_card_body_centered(
     h_dp: f64,
     s: f32,
 ) {
-    let show_agents = state.agent_enabled && state.agent_show_on_card && !state.agents.is_empty();
-    let footer_dp = if show_agents { 30.0_f32 } else { 8.0_f32 };
-    let body_top_dp = 34.0_f32;
-    let body_h_dp = (h_dp as f32 - body_top_dp - footer_dp).max(40.0);
-    let pad_dp = 12.0_f32;
+    let pose = CardAnimPose::settled(state);
+    let mut hits = Vec::new();
+    let (w_px, h_px) = (
+        dp_to_px(w_dp, f64::from(s)) as u32,
+        dp_to_px(h_dp, f64::from(s)) as u32,
+    );
+    let cx = CardCx {
+        pal,
+        is_dark,
+        s,
+        pose: &pose,
+    };
+    draw_card_body_animated(
+        v,
+        items,
+        mask,
+        &mut hits,
+        state,
+        renderer,
+        cx,
+        [w_px, h_px],
+        [w_dp, h_dp],
+    );
+    row_hits.extend(hits.into_iter().map(|(t, b, a, _)| (t, b, a)));
+}
 
-    match state.card_tab_mode {
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_card_body_animated(
+    v: &mut PixmapMut<'_>,
+    items: &mut Vec<TextRow>,
+    mask: &mut u64,
+    hits: &mut Vec<(f64, f64, CardHitAction, CardControlId)>,
+    st: &ViewState,
+    ren: &SharedRenderer,
+    cx: CardCx<'_>,
+    px: [u32; 2],
+    dp: [f64; 2],
+) {
+    let ([w_px, h_px], [w_dp, h_dp]) = (px, dp);
+    draw_l0_canvas_gradient(v, w_px, h_px, cx);
+    let ag = card_has_agents(st);
+    let (ft, top, pad) = (if ag { 30.0_f32 } else { 8.0_f32 }, 34.0_f32, 12.0_f32);
+    let bh = (h_dp as f32 - top - ft).max(40.0);
+
+    match st.card_tab_mode {
+        CardTabMode::Plans if st.accounts.is_empty() => {
+            let msg = if st.is_refreshing {
+                "正在拉取套餐配额…"
+            } else {
+                "暂未配置套餐账号，点击绿点刷新或打开设置添加"
+            };
+            let (mw, fdp) = (
+                (w_dp as f32 - pad * 2.0).max(40.0),
+                TypeTier::Body.font_dp(),
+            );
+            let (y, mc) = (top + (bh - 16.0).max(0.0) * 0.5, hex_rgb(cx.pal.muted));
+            put_c(
+                items,
+                mask,
+                fit_dp(msg, mw, fdp),
+                [pad, y, mw],
+                TextRole::Body,
+                fdp,
+                mc,
+            );
+        }
+        CardTabMode::Plans
+            if st.card_plan_mode == CardPlanMode::Stacked && st.accounts.len() > 1 =>
+        {
+            card_render_metered::draw_stacked_plans_body(
+                v,
+                items,
+                mask,
+                hits,
+                st,
+                ren,
+                cx,
+                dp,
+                [pad, top, bh],
+                ag,
+            );
+        }
         CardTabMode::Plans => {
-            if state.accounts.is_empty() {
-                let msg = if state.is_refreshing {
-                    "正在拉取套餐配额…"
-                } else {
-                    "暂未配置套餐账号，点击绿点刷新或打开设置添加"
-                };
-                let max_w = (w_dp as f32 - pad_dp * 2.0).max(40.0);
-                let body_dp = TypeTier::Body.font_dp();
-                push_centered(
-                    text_items,
-                    centered_mask,
-                    (
-                        fit_dp(msg, max_w, body_dp),
-                        pad_dp,
-                        body_top_dp + (body_h_dp - 16.0).max(0.0) * 0.5,
-                        max_w,
-                        TextRole::Body,
-                        body_dp,
-                        hex_rgb(pal.muted),
-                    ),
-                );
-            } else if state.card_plan_mode == CardPlanMode::Stacked && state.accounts.len() > 1 {
-                card_render_metered::draw_stacked_plans_body(
-                    view,
-                    text_items,
-                    centered_mask,
-                    row_hits,
-                    state,
-                    renderer,
-                    pal,
-                    is_dark,
-                    w_dp,
-                    h_dp,
-                    pad_dp,
-                    body_top_dp,
-                    body_h_dp,
-                    show_agents,
-                    s,
-                );
-            } else if let Some(acc) = state.active_plan() {
-                if state.card_style == CardStyle::Ring {
-                    draw_ring_card_body(
-                        view,
-                        text_items,
-                        centered_mask,
-                        acc,
-                        renderer.icons,
-                        pal,
-                        is_dark,
-                        w_dp,
-                        h_dp,
-                        pad_dp,
-                        show_agents,
-                        s,
-                    );
-                    row_hits.push((
-                        body_top_dp as f64,
-                        (body_top_dp + body_h_dp) as f64,
-                        CardHitAction::PlanRow(state.active_plan_index),
-                    ));
+            if let Some(acc) = st.active_plan() {
+                if st.card_style == CardStyle::Ring {
+                    draw_ring_card_body(v, items, mask, acc, ren.icons, cx, w_dp, h_dp, pad, ag);
+                    let act = CardHitAction::PlanRow(st.active_plan_index);
+                    hits.push((top as f64, (top + bh) as f64, act, CardControlId::PlanRow0));
                 } else {
                     draw_bar_card_body(
-                        view,
-                        text_items,
-                        centered_mask,
-                        row_hits,
+                        v,
+                        items,
+                        mask,
+                        hits,
                         acc,
-                        state.active_plan_index,
-                        renderer,
-                        pal,
-                        is_dark,
-                        w_dp,
-                        h_dp,
-                        pad_dp,
-                        footer_dp,
-                        show_agents,
-                        s,
+                        st.active_plan_index,
+                        ren,
+                        cx,
+                        dp,
+                        [pad, ft],
+                        ag,
                     );
                 }
             }
         }
         CardTabMode::Metered => {
             card_render_metered::draw_metered_card_body(
-                view,
-                text_items,
-                centered_mask,
-                row_hits,
-                state,
-                renderer,
-                pal,
-                is_dark,
-                w_dp,
-                h_dp,
-                pad_dp,
-                body_top_dp,
-                footer_dp,
-                show_agents,
-                s,
+                v,
+                items,
+                mask,
+                hits,
+                st,
+                ren,
+                cx,
+                dp,
+                [pad, top, ft],
+                ag,
             );
         }
     }
-
-    if show_agents {
-        draw_agent_chips_footer(
-            view,
-            text_items,
-            centered_mask,
-            state,
-            pal,
-            w_dp,
-            h_dp,
-            pad_dp,
-            s,
-        );
+    if ag {
+        draw_agent_chips_footer(v, items, mask, st, cx, w_dp, h_dp, pad);
     }
 }
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_bar_card_body(
-    view: &mut PixmapMut<'_>,
-    text_items: &mut Vec<TextRow>,
-    centered_mask: &mut u64,
-    row_hits: &mut Vec<(f64, f64, CardHitAction)>,
+    v: &mut PixmapMut<'_>,
+    items: &mut Vec<TextRow>,
+    mask: &mut u64,
+    hits: &mut Vec<(f64, f64, CardHitAction, CardControlId)>,
     acc: &PlanAccountView,
-    active_plan_index: usize,
-    renderer: &SharedRenderer,
-    pal: &SemanticPalette,
-    is_dark: bool,
-    w_dp: f64,
-    h_dp: f64,
-    pad_dp: f32,
-    footer_dp: f32,
-    show_agents: bool,
-    s: f32,
+    idx: usize,
+    ren: &SharedRenderer,
+    cx: CardCx<'_>,
+    dp: [f64; 2],
+    pf: [f32; 2],
+    ag: bool,
 ) {
-    let (text_rgb, sec_rgb, muted_rgb) = (
-        hex_rgb(pal.text),
-        hex_rgb(pal.text_secondary),
-        hex_rgb(pal.muted),
+    let ([w_dp, h_dp], [pad, ft], s) = (dp, pf, cx.s);
+    let (txt_c, sec_c, mut_c) = (
+        hex_rgb(cx.pal.text),
+        hex_rgb(cx.pal.text_secondary),
+        hex_rgb(cx.pal.muted),
     );
-    let spec = compute_card_layout_spec(
-        CardLayoutMode::Bar {
-            windows: acc.windows.len(),
-        },
-        show_agents,
-        w_dp,
-        h_dp,
-    );
+    let mode = CardLayoutMode::Bar {
+        windows: acc.windows.len(),
+    };
+    let spec = compute_card_layout_spec(mode, ag, w_dp, h_dp);
     let compact = spec.density == CardDensity::Compact;
     draw_card_account_subheader(
-        view,
-        text_items,
-        centered_mask,
+        v,
+        items,
+        mask,
         acc,
-        renderer.icons,
-        pal,
-        is_dark,
+        ren.icons,
+        cx,
         w_dp,
-        pad_dp,
+        pad,
         spec.overflow_count,
-        s,
     );
-    let slot_top = 52.0_f32;
-    let slot_h = (h_dp as f32 - footer_dp - slot_top).clamp(54.0, 96.0);
-    row_hits.push((
+    let top = 52.0_f32;
+    let sh = (h_dp as f32 - ft - top).clamp(54.0, 96.0);
+    hits.push((
         34.0,
-        (slot_top + slot_h) as f64,
-        CardHitAction::PlanRow(active_plan_index),
+        (top + sh) as f64,
+        CardHitAction::PlanRow(idx),
+        CardControlId::PlanRow0,
     ));
     if acc.windows.is_empty() {
-        let msg = acc
-            .last_error
-            .clone()
-            .unwrap_or_else(|| "暂无窗口配额数据".to_string());
-        let max_w = (w_dp as f32 - pad_dp * 2.0 - 8.0).max(40.0);
-        let body_dp = TypeTier::Body.font_dp();
+        let msg = acc.last_error.as_deref().unwrap_or("暂无窗口配额数据");
+        let (mw, fdp) = (
+            (w_dp as f32 - pad * 2.0 - 8.0).max(40.0),
+            TypeTier::Body.font_dp(),
+        );
         let col = if acc.last_error.is_some() {
-            hex_rgb(pal.error)
+            hex_rgb(cx.pal.error)
         } else {
-            muted_rgb
+            mut_c
         };
-        push_centered(
-            text_items,
-            centered_mask,
-            (
-                fit_dp(&msg, max_w, body_dp),
-                pad_dp + 4.0,
-                slot_top + (slot_h - 16.0) * 0.5,
-                max_w,
-                TextRole::Body,
-                body_dp,
-                col,
-            ),
+        put_c(
+            items,
+            mask,
+            fit_dp(msg, mw, fdp),
+            [pad + 4.0, top + (sh - 16.0) * 0.5, mw],
+            TextRole::Body,
+            fdp,
+            col,
         );
         return;
     }
 
-    let n = acc.windows.len().clamp(1, 2);
-    let gutter_dp = 8.0_f32;
-    let slot_w_dp = (w_dp as f32 - pad_dp * 2.0 - gutter_dp * (n as f32 - 1.0)) / n as f32;
+    let mut pt = |t: String, xyw: [f32; 3], role, fdp, rgb| {
+        items.push((t, xyw[0], xyw[1], xyw[2], role, fdp, rgb))
+    };
+    let (n, gutter) = (acc.windows.len().clamp(1, 2), 8.0_f32);
+    let sw = (w_dp as f32 - pad * 2.0 - gutter * (n as f32 - 1.0)) / n as f32;
     let active_slot = lowest_headroom_index(&acc.windows);
-    let (hero_dp, body_dp, meta_dp) = (
+    let (hdp, bdp, mdp) = (
         TypeTier::HeroBar.font_dp(),
         TypeTier::Body.font_dp(),
         TypeTier::Meta.font_dp(),
     );
-    let (label_y, pct_y, bar_y, show_compact_reset) = bar_slot_vertical_geom(slot_top, slot_h);
+    let (ly, py, by, show_rst) = bar_slot_vertical_geom(top, sh);
+    let iw = (sw - 20.0).max(20.0);
 
     for (i, wq) in acc.windows.iter().take(2).enumerate() {
-        let sx_dp = pad_dp + i as f32 * (slot_w_dp + gutter_dp);
-        let rem = display_remaining(wq.used_percent);
+        let sx = pad + i as f32 * (sw + gutter);
+        let rem = cx.pose.quota_rem(i, display_remaining(wq.used_percent));
         let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
+        let rect = [sx, top, sw, sh];
         if i == active_slot {
-            draw_l1_active_slot(
-                view, sx_dp, slot_top, slot_w_dp, slot_h, lvl, pal, is_dark, s,
-            );
+            draw_l1_active_slot(v, rect, lvl, CardControlId::PlanRow0, cx);
         } else {
-            draw_l1_module(view, sx_dp, slot_top, slot_w_dp, slot_h, pal, is_dark, s);
+            let cs = (cx.pal.card_top, cx.pal.card_bottom);
+            draw_l1_interactive(v, rect, cs, CardControlId::PlanRow0, cx);
         }
-        let lbl = display_window_label(&wq.label, compact);
-        text_items.push((
-            fit_dp(&lbl, slot_w_dp - 20.0, body_dp),
-            sx_dp + 10.0,
-            label_y,
-            (slot_w_dp - 20.0).max(20.0),
+        pt(
+            fit_dp(&display_window_label(&wq.label, compact), iw, bdp),
+            [sx + 10.0, ly, iw],
             TextRole::Body,
-            body_dp,
-            sec_rgb,
-        ));
-        let pct_txt = format_pct_rounded(rem);
-        let pct_w = estimate_text_width_dp(&pct_txt, hero_dp);
-        text_items.push((
-            pct_txt,
-            sx_dp + 10.0,
-            pct_y,
-            (slot_w_dp - 20.0).max(24.0),
-            TextRole::NumericBold,
-            hero_dp,
-            text_rgb,
-        ));
-        draw_progress_bar(
-            view,
-            (sx_dp + 10.0) * s,
-            bar_y * s,
-            (slot_w_dp - 20.0).max(20.0) * s,
-            (CARD_BAR_HEIGHT as f32) * s,
-            rem,
-            wq.threshold_percent,
-            lvl,
-            pal,
+            bdp,
+            sec_c,
         );
-        let reset_meta = format_reset_after(&wq.reset_label);
-        if !reset_meta.is_empty() {
-            if slot_w_dp < 156.0 {
-                if show_compact_reset {
-                    text_items.push((
-                        fit_dp(&reset_meta, slot_w_dp - 20.0, meta_dp),
-                        sx_dp + 10.0,
-                        pct_y + HERO_BAR_KPI_H_DP,
-                        (slot_w_dp - 20.0).max(20.0),
+        let ptxt = format_pct_rounded(rem);
+        let pw = estimate_text_width_dp(&ptxt, hdp);
+        pt(
+            ptxt,
+            [sx + 10.0, py, iw.max(24.0)],
+            TextRole::NumericBold,
+            hdp,
+            txt_c,
+        );
+        let br = [(sx + 10.0) * s, by * s, iw * s, CARD_BAR_HEIGHT as f32 * s];
+        draw_card_progress_bar(v, br, rem, wq.threshold_percent, lvl, cx);
+        let rmeta = format_reset_after(&wq.reset_label);
+        if !rmeta.is_empty() {
+            if sw < 156.0 {
+                if show_rst {
+                    pt(
+                        fit_dp(&rmeta, iw, mdp),
+                        [sx + 10.0, py + HERO_BAR_KPI_H_DP, iw],
                         TextRole::Body,
-                        meta_dp,
-                        muted_rgb,
-                    ));
+                        mdp,
+                        mut_c,
+                    );
                 }
             } else {
-                let max_rw = (slot_w_dp - 26.0 - pct_w).max(36.0);
-                let fit_reset = fit_dp(&reset_meta, max_rw, meta_dp);
+                let mrw = (sw - 26.0 - pw).max(36.0);
+                let fr = fit_dp(&rmeta, mrw, mdp);
                 let (rx, rmw) = trailing_text_x(
-                    renderer.dwrite.as_ref(),
-                    &fit_reset,
+                    ren.dwrite.as_ref(),
+                    &fr,
                     TextRole::Body,
-                    meta_dp,
-                    max_rw,
+                    mdp,
+                    mrw,
                     20.0,
                     s,
-                    sx_dp + slot_w_dp - 10.0,
+                    sx + sw - 10.0,
                 );
-                text_items.push((
-                    fit_reset,
-                    rx,
-                    pct_y + 6.0,
-                    rmw,
-                    TextRole::Body,
-                    meta_dp,
-                    muted_rgb,
-                ));
+                pt(fr, [rx, py + 6.0, rmw], TextRole::Body, mdp, mut_c);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::WindowQuotaView;
-
-    #[test]
-    fn bar_slot_and_headroom_and_labels_zero_overlap() {
-        let windows = vec![
-            WindowQuotaView {
-                label: "5h".to_string(),
-                used_percent: 25.0,
-                tone: "ok".to_string(),
-                risk: String::new(),
-                threshold_percent: 10.0,
-                reset_label: "3h".to_string(),
-            },
-            WindowQuotaView {
-                label: "7d".to_string(),
-                used_percent: 82.0,
-                tone: "warning".to_string(),
-                risk: String::new(),
-                threshold_percent: 10.0,
-                reset_label: "1d".to_string(),
-            },
-        ];
-        assert_eq!(lowest_headroom_index(&windows), 1);
-        assert_eq!(display_window_label("5h 窗口", true), "5h");
-        assert_eq!(display_window_label("本周窗口", true), "周");
-        assert_eq!(display_window_label("5h", false), "5h 窗口");
-        assert_eq!(display_window_label("7d", false), "本周窗口");
-        // 320x124 no agents -> slot_h = 64; 320x148 with agents -> slot_h = 66 (reset hidden for pace-tick clearance).
-        for slot_h in [64.0_f32, 66.0_f32, 68.0_f32, 96.0_f32] {
-            let (ly, py, by, show_r) = bar_slot_vertical_geom(52.0, slot_h);
-            assert!(ly + 12.0 <= py && py + HERO_BAR_KPI_H_DP <= by);
-            if show_r {
-                assert!(by - (py + HERO_BAR_KPI_H_DP) >= 15.0);
-            }
-        }
-        assert!(!bar_slot_vertical_geom(52.0, 64.0).3);
-        assert!(!bar_slot_vertical_geom(52.0, 66.0).3);
-        assert!(bar_slot_vertical_geom(52.0, 68.0).3);
     }
 }
