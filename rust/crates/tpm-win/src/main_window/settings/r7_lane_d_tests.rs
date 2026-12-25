@@ -110,11 +110,12 @@ fn b04_openclaw_agent_id_honors_default_and_main() -> Result<(), String> {
             .auth_profiles_path
             .to_string_lossy()
             .contains(agent_id));
-        let req = build_openclaw_apply_request(
+        let mut req = build_openclaw_apply_request(
             &st,
             "https://token-plan-cn.xiaomimimo.com/anthropic".to_string(),
             "tp-fake-key-1234".to_string(),
         );
+        req.base_url_verified = true;
         assert_eq!(req.agent_id, agent_id);
         let applied = apply_openclaw_config(&data, &paths, &req, 1_700_000_000.0, None)
             .map_err(|e| e.to_string())?;

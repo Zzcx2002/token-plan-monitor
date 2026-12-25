@@ -10,7 +10,7 @@
 //! 7. `monthly_budget_80` / `monthly_budget_100` (once per billing-tz month; 100% suppresses 80%)
 //! 8. `spend_spike` (10m rolling >= threshold, 30m cooldown)
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
 use rust_decimal::Decimal;
@@ -69,35 +69,21 @@ impl AlertPolicy {
 }
 
 /// Stateful 8-category alert evaluator owning armed flags, daily/monthly markers, and cooldowns.
+#[derive(Default)]
 pub struct AlertEvaluator {
-    quota_armed: BTreeMap<(String, String), bool>,
-    prev_window_used: BTreeMap<(String, String), (f64, String)>,
-    balance_armed: BTreeMap<String, bool>,
-    daily_fired: BTreeSet<(String, String, u8)>,
-    monthly_fired: BTreeSet<(String, String, u8)>,
-    spike_cooldown: BTreeMap<String, DateTime<Utc>>,
-    agent_cooldown: BTreeMap<(String, String), DateTime<Utc>>,
-    prev_agent_phases: BTreeMap<String, AgentPhase>,
-}
-
-impl Default for AlertEvaluator {
-    fn default() -> Self {
-        Self::new()
-    }
+    quota_armed: Vec<(String, bool)>,
+    prev_window_used: Vec<(String, (f64, String))>,
+    balance_armed: Vec<(String, bool)>,
+    daily_fired: Vec<String>,
+    monthly_fired: Vec<String>,
+    spike_cooldown: Vec<(String, DateTime<Utc>)>,
+    agent_cooldown: Vec<(String, DateTime<Utc>)>,
+    prev_agent_phases: Vec<(String, AgentPhase)>,
 }
 
 impl AlertEvaluator {
     pub fn new() -> Self {
-        Self {
-            quota_armed: BTreeMap::new(),
-            prev_window_used: BTreeMap::new(),
-            balance_armed: BTreeMap::new(),
-            daily_fired: BTreeSet::new(),
-            monthly_fired: BTreeSet::new(),
-            spike_cooldown: BTreeMap::new(),
-            agent_cooldown: BTreeMap::new(),
-            prev_agent_phases: BTreeMap::new(),
-        }
+        Self::default()
     }
 
     /// Evaluate quota (`low_quota`, `reset`) and agent (`agent_waiting_approval`, `agent_completed`) alerts.
@@ -128,9 +114,9 @@ impl AlertEvaluator {
             let acc_quota_enabled =
                 policy.quota_enabled && !disabled_quota_accounts.contains(&acc.id);
             for w in &acc.windows {
-                let key = (acc.id.clone(), w.label.clone());
+                let key = key2(&acc.id, &w.label);
                 let remaining = (100.0 - w.used_percent).clamp(0.0, 100.0);
-                let armed = self.quota_armed.entry(key.clone()).or_insert(true);
+                let armed = armed_entry(&mut self.quota_armed, &key);
 
                 // Category 1: low_quota edge trigger.
                 if *armed && remaining < w.threshold_percent {
@@ -158,13 +144,13 @@ impl AlertEvaluator {
                 }
 
                 // Category 2: reset detection.
-                if let Some((prev_used, prev_reset)) = self.prev_window_used.get(&key) {
+                if let Some((prev_used, prev_reset)) = get_pair(&self.prev_window_used, &key) {
                     let drop = *prev_used - w.used_percent;
                     let reset_changed = !prev_reset.is_empty()
                         && !w.reset_label.is_empty()
                         && *prev_reset != w.reset_label;
                     if (reset_changed && drop >= 5.0) || (prev_reset.is_empty() && drop >= 20.0) {
-                        *self.quota_armed.entry(key.clone()).or_insert(true) = true;
+                        *armed_entry(&mut self.quota_armed, &key) = true;
                         if acc_quota_enabled && policy.notify_on_reset {
                             let mut dk = String::with_capacity(acc.id.len() + 1 + w.label.len());
                             dk.push_str(&acc.id);
@@ -182,14 +168,17 @@ impl AlertEvaluator {
                         }
                     }
                 }
-                self.prev_window_used
-                    .insert(key, (w.used_percent, w.reset_label.clone()));
+                set_pair(
+                    &mut self.prev_window_used,
+                    key,
+                    (w.used_percent, w.reset_label.clone()),
+                );
             }
         }
 
         // Categories 3 & 4: agent_waiting_approval / agent_completed with cooldown.
         for row in &state.agents {
-            let prev = self.prev_agent_phases.insert(row.title.clone(), row.phase);
+            let prev = set_pair(&mut self.prev_agent_phases, row.title.clone(), row.phase);
             if prev == Some(row.phase) {
                 continue;
             }
@@ -209,13 +198,11 @@ impl AlertEvaluator {
                 _ => None,
             };
             if let Some((cat_id, label, warning)) = cat {
-                let ckey = (row.title.clone(), cat_id.to_string());
-                let cooled = self
-                    .agent_cooldown
-                    .get(&ckey)
-                    .is_none_or(|ts| now - *ts >= cooldown);
+                let ckey = key2(&row.title, cat_id);
+                let cooled =
+                    get_pair(&self.agent_cooldown, &ckey).is_none_or(|ts| now - *ts >= cooldown);
                 if cooled {
-                    self.agent_cooldown.insert(ckey, now);
+                    set_pair(&mut self.agent_cooldown, ckey, now);
                     let mut sfx = String::with_capacity(1 + label.len());
                     sfx.push(' ');
                     sfx.push_str(label);
@@ -246,10 +233,7 @@ impl AlertEvaluator {
         for acc in accounts {
             // Category 5: low_balance armed edge trigger.
             if let (Some(bal), Some(thresh)) = (acc.balance, acc.balance_threshold) {
-                let armed = self
-                    .balance_armed
-                    .entry(acc.account_id.clone())
-                    .or_insert(true);
+                let armed = armed_entry(&mut self.balance_armed, &acc.account_id);
                 if *armed && bal < thresh {
                     *armed = false;
                     push_metered_alert(
@@ -271,22 +255,22 @@ impl AlertEvaluator {
             // Category 6: daily_budget_80 / daily_budget_100 (100% suppresses 80%).
             if let Some(budget) = acc.daily_budget.filter(|b| *b > Decimal::ZERO) {
                 let pct = acc.daily_spend * Decimal::from(100) / budget;
-                let k80 = (acc.account_id.clone(), acc.billing_day.clone(), 80u8);
-                let k100 = (acc.account_id.clone(), acc.billing_day.clone(), 100u8);
-                if pct >= Decimal::from(100) && !self.daily_fired.contains(&k100) {
-                    self.daily_fired.insert(k100);
-                    self.daily_fired.insert(k80);
-                    push_budget_alert(
-                        &mut out,
-                        "daily_budget_100",
-                        " 日预算已用尽",
-                        "今日",
-                        acc,
-                        acc.daily_spend,
-                        budget,
-                    );
-                } else if pct >= Decimal::from(80) && !self.daily_fired.contains(&k80) {
-                    self.daily_fired.insert(k80);
+                let k80 = key3(&acc.account_id, &acc.billing_day, 80);
+                let k100 = key3(&acc.account_id, &acc.billing_day, 100);
+                if pct >= Decimal::from(100) {
+                    if mark_fired(&mut self.daily_fired, k100) {
+                        let _ = mark_fired(&mut self.daily_fired, k80);
+                        push_budget_alert(
+                            &mut out,
+                            "daily_budget_100",
+                            " 日预算已用尽",
+                            "今日",
+                            acc,
+                            acc.daily_spend,
+                            budget,
+                        );
+                    }
+                } else if pct >= Decimal::from(80) && mark_fired(&mut self.daily_fired, k80) {
                     push_budget_alert(
                         &mut out,
                         "daily_budget_80",
@@ -302,22 +286,22 @@ impl AlertEvaluator {
             // Category 7: monthly_budget_80 / monthly_budget_100 (100% suppresses 80%).
             if let Some(budget) = acc.monthly_budget.filter(|b| *b > Decimal::ZERO) {
                 let pct = acc.monthly_spend * Decimal::from(100) / budget;
-                let k80 = (acc.account_id.clone(), acc.billing_month.clone(), 80u8);
-                let k100 = (acc.account_id.clone(), acc.billing_month.clone(), 100u8);
-                if pct >= Decimal::from(100) && !self.monthly_fired.contains(&k100) {
-                    self.monthly_fired.insert(k100);
-                    self.monthly_fired.insert(k80);
-                    push_budget_alert(
-                        &mut out,
-                        "monthly_budget_100",
-                        " 月预算已用尽",
-                        "本月",
-                        acc,
-                        acc.monthly_spend,
-                        budget,
-                    );
-                } else if pct >= Decimal::from(80) && !self.monthly_fired.contains(&k80) {
-                    self.monthly_fired.insert(k80);
+                let k80 = key3(&acc.account_id, &acc.billing_month, 80);
+                let k100 = key3(&acc.account_id, &acc.billing_month, 100);
+                if pct >= Decimal::from(100) {
+                    if mark_fired(&mut self.monthly_fired, k100) {
+                        let _ = mark_fired(&mut self.monthly_fired, k80);
+                        push_budget_alert(
+                            &mut out,
+                            "monthly_budget_100",
+                            " 月预算已用尽",
+                            "本月",
+                            acc,
+                            acc.monthly_spend,
+                            budget,
+                        );
+                    }
+                } else if pct >= Decimal::from(80) && mark_fired(&mut self.monthly_fired, k80) {
                     push_budget_alert(
                         &mut out,
                         "monthly_budget_80",
@@ -333,12 +317,10 @@ impl AlertEvaluator {
             // Category 8: spend_spike (30-minute cooldown).
             if let Some(thresh) = acc.spike_10m_threshold.filter(|t| *t > Decimal::ZERO) {
                 if acc.spend_10m >= thresh {
-                    let cooled = self
-                        .spike_cooldown
-                        .get(&acc.account_id)
+                    let cooled = get_pair(&self.spike_cooldown, &acc.account_id)
                         .is_none_or(|ts| now - *ts >= spike_cd);
                     if cooled {
-                        self.spike_cooldown.insert(acc.account_id.clone(), now);
+                        set_pair(&mut self.spike_cooldown, acc.account_id.clone(), now);
                         push_metered_alert(
                             &mut out,
                             "spend_spike",
@@ -355,6 +337,51 @@ impl AlertEvaluator {
             }
         }
         out
+    }
+}
+
+fn key2(a: &str, b: &str) -> String {
+    let mut s = String::with_capacity(a.len() + 1 + b.len());
+    s.push_str(a);
+    s.push('\0');
+    s.push_str(b);
+    s
+}
+
+fn key3(a: &str, b: &str, tier: u8) -> String {
+    let mut s = key2(a, b);
+    s.push('\0');
+    s.push(char::from(tier));
+    s
+}
+
+fn armed_entry<'a>(list: &'a mut Vec<(String, bool)>, key: &str) -> &'a mut bool {
+    if let Some(pos) = list.iter().position(|(k, _)| k == key) {
+        return &mut list[pos].1;
+    }
+    list.push((key.to_string(), true));
+    let idx = list.len() - 1;
+    &mut list[idx].1
+}
+
+fn get_pair<'a, V>(list: &'a [(String, V)], key: &str) -> Option<&'a V> {
+    list.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn set_pair<V>(list: &mut Vec<(String, V)>, key: String, val: V) -> Option<V> {
+    if let Some(pos) = list.iter().position(|(k, _)| k == &key) {
+        return Some(std::mem::replace(&mut list[pos].1, val));
+    }
+    list.push((key, val));
+    None
+}
+
+fn mark_fired(list: &mut Vec<String>, key: String) -> bool {
+    if list.iter().any(|k| k == &key) {
+        false
+    } else {
+        list.push(key);
+        true
     }
 }
 
@@ -419,176 +446,5 @@ fn push_budget_alert(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::{fixture_view_state, AgentRowView, PlanAccountView, WindowQuotaView};
-
-    #[test]
-    fn quota_low_edge_trigger_rearms_and_detects_reset() {
-        let mut ev = AlertEvaluator::new();
-        let now = Utc::now();
-        let mut s = (*fixture_view_state(true, true)).clone();
-        s.accounts = vec![PlanAccountView {
-            id: "a1".to_string(),
-            name: "Claude".to_string(),
-            brand_id: "claude".to_string(),
-            tone: "warning".to_string(),
-            windows: vec![WindowQuotaView {
-                label: "5h".to_string(),
-                used_percent: 93.0,
-                tone: "warning".to_string(),
-                risk: String::new(),
-                threshold_percent: 10.0,
-                reset_label: "1h".to_string(),
-            }],
-            last_error: None,
-            is_stale: false,
-        }];
-        let first = ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), now);
-        assert_eq!(first.len(), 1);
-        assert!(first[0].dedup_key.starts_with("low_quota:"));
-
-        // Same reading stays disarmed.
-        assert!(ev
-            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), now)
-            .is_empty());
-
-        // Reset triggers reset alert and re-arms.
-        s.accounts[0].windows[0].used_percent = 5.0;
-        s.accounts[0].windows[0].reset_label = "5h".to_string();
-        let reset_ev = ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), now);
-        assert_eq!(reset_ev.len(), 1);
-        assert!(reset_ev[0].dedup_key.starts_with("reset:"));
-    }
-
-    #[test]
-    fn alert_policy_suppresses_disabled_categories() {
-        let mut ev = AlertEvaluator::new();
-        let now = Utc::now();
-        let mut s = (*fixture_view_state(true, true)).clone();
-        s.accounts = vec![PlanAccountView {
-            id: "a1".to_string(),
-            name: "Volc".to_string(),
-            brand_id: "volcengine".to_string(),
-            tone: "warning".to_string(),
-            windows: vec![WindowQuotaView {
-                label: "5h".to_string(),
-                used_percent: 95.0,
-                tone: "warning".to_string(),
-                risk: String::new(),
-                threshold_percent: 10.0,
-                reset_label: "1h".to_string(),
-            }],
-            last_error: None,
-            is_stale: false,
-        }];
-        s.agents = vec![AgentRowView {
-            title: "Claude Code".to_string(),
-            brand_id: "claude_code".to_string(),
-            phase: AgentPhase::WaitingApproval,
-            status_text: "等待审批".to_string(),
-            is_subagent: false,
-            is_last_child: false,
-            elapsed_label: "1s".to_string(),
-            subagent_count: 0,
-            subagent_kind: String::new(),
-            elapsed_base_secs: Some(1),
-            is_orca: false,
-            is_bot: false,
-            source: "hook".to_string(),
-        }];
-        let mut policy = AlertPolicy::all_enabled(30);
-        policy.notify_on_reset = false;
-        policy.notify_on_approval = false;
-        policy.notify_on_complete = false;
-        let first = ev.evaluate_view_state(&s, policy, now);
-        assert_eq!(first.len(), 1);
-        assert!(first[0].dedup_key.starts_with("low_quota:"));
-
-        // Reset with notify_on_reset=false must be suppressed.
-        s.accounts[0].windows[0].used_percent = 5.0;
-        s.accounts[0].windows[0].reset_label = "5h".to_string();
-        s.agents[0].phase = AgentPhase::Completed;
-        assert!(ev.evaluate_view_state(&s, policy, now).is_empty());
-
-        // Disabling quota_enabled suppresses low_quota too.
-        policy.quota_enabled = false;
-        s.accounts[0].windows[0].used_percent = 95.0;
-        assert!(ev.evaluate_view_state(&s, policy, now).is_empty());
-    }
-
-    #[test]
-    fn agent_cooldown_and_budget_suppression_work() {
-        let mut ev = AlertEvaluator::new();
-        let t0 = Utc::now();
-        let mut s = (*fixture_view_state(true, true)).clone();
-        s.agents = vec![AgentRowView {
-            title: "Claude Code".to_string(),
-            brand_id: "claude_code".to_string(),
-            phase: AgentPhase::WaitingApproval,
-            status_text: "等待审批".to_string(),
-            is_subagent: false,
-            is_last_child: false,
-            elapsed_label: "1s".to_string(),
-            subagent_count: 0,
-            subagent_kind: String::new(),
-            elapsed_base_secs: Some(1),
-            is_orca: false,
-            is_bot: false,
-            source: "hook".to_string(),
-        }];
-        assert_eq!(
-            ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)
-                .len(),
-            1
-        );
-        s.agents[0].phase = AgentPhase::Running;
-        assert!(ev
-            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)
-            .is_empty());
-        s.agents[0].phase = AgentPhase::WaitingApproval;
-        // Still within 30s cooldown.
-        assert!(ev
-            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0 + Duration::seconds(10))
-            .is_empty());
-        // Transition again after cooldown expires: fires.
-        s.agents[0].phase = AgentPhase::Running;
-        assert!(ev
-            .evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0 + Duration::seconds(20))
-            .is_empty());
-        s.agents[0].phase = AgentPhase::WaitingApproval;
-        assert_eq!(
-            ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0 + Duration::seconds(31))
-                .len(),
-            1
-        );
-
-        // Daily budget straight to 100% suppresses 80%.
-        let acc = MeteredBudgetInput {
-            account_id: "m1".to_string(),
-            label: "DeepSeek".to_string(),
-            currency_symbol: "¥".to_string(),
-            balance: Some(Decimal::from(5)),
-            balance_threshold: Some(Decimal::from(10)),
-            billing_day: "2026-12-23".to_string(),
-            billing_month: "2026-12".to_string(),
-            daily_spend: Decimal::from(100),
-            daily_budget: Some(Decimal::from(100)),
-            monthly_spend: Decimal::from(85),
-            monthly_budget: Some(Decimal::from(100)),
-            spend_10m: Decimal::from(20),
-            spike_10m_threshold: Some(Decimal::from(15)),
-        };
-        let m_ev = ev.evaluate_metered(std::slice::from_ref(&acc), t0);
-        assert_eq!(m_ev.len(), 4);
-        assert!(m_ev.iter().any(|e| e.dedup_key == "low_balance:m1"));
-        assert!(m_ev.iter().any(|e| e.dedup_key == "daily_budget_100:m1"));
-        assert!(!m_ev.iter().any(|e| e.dedup_key == "daily_budget_80:m1"));
-        assert!(m_ev.iter().any(|e| e.dedup_key == "monthly_budget_80:m1"));
-        assert!(m_ev.iter().any(|e| e.dedup_key == "spend_spike:m1"));
-        // Repeat immediately produces 0 alerts.
-        assert!(ev
-            .evaluate_metered(&[acc], t0 + Duration::minutes(1))
-            .is_empty());
-    }
-}
+#[path = "alerts_tests.rs"]
+mod tests;

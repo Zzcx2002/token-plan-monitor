@@ -16,10 +16,9 @@ use tpm_core::schema::{read_json_value, write_schema_json};
 use tpm_core::vault::slots::Credentials as VaultCredentials;
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
-pub use super::apply_claude_hook::{
+pub use crate::main_window::settings::apply_claude_hook::{
     confirm_fetch_models_action, confirm_install_claude_hook, remove_claude_hook_action,
 };
-pub use crate::main_window::settings::apply_hookup::{apply_hookup_action, restore_hookup_action};
 use crate::main_window::settings::page_metered::LOG_SOURCES;
 use crate::main_window::settings::SettingsState;
 use crate::win32_sys::clipboard::set_clipboard_text;

@@ -19,7 +19,7 @@ use crate::main_window::settings::SettingsState;
 use crate::win32_sys::dynload::Hwnd;
 
 /// Result returned from a Settings action back to `MainWindowSurface` / `app.rs`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum SettingsEffect {
     None,
     ResetScroll,
@@ -32,14 +32,85 @@ pub enum SettingsEffect {
     ExportConfig,
     FetchModelsAsync {
         gen: u64,
-        base_url: String,
-        api_key: String,
+        req: Box<tpm_core::hookup::catalog::CatalogFetchRequest>,
     },
     ProbeAgentsAsync {
         gen: u64,
     },
 }
 
+impl std::fmt::Debug for SettingsEffect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::ResetScroll => f.write_str("ResetScroll"),
+            Self::SetTheme(t) => f.debug_tuple("SetTheme").field(t).finish(),
+            Self::RefreshNow => f.write_str("RefreshNow"),
+            Self::PrefsSaved {
+                default_show_card,
+                retention_days,
+            } => f
+                .debug_struct("PrefsSaved")
+                .field("default_show_card", default_show_card)
+                .field("retention_days", retention_days)
+                .finish(),
+            Self::ExportConfig => f.write_str("ExportConfig"),
+            Self::FetchModelsAsync { gen, req } => f
+                .debug_struct("FetchModelsAsync")
+                .field("gen", gen)
+                .field("req", req)
+                .finish(),
+            Self::ProbeAgentsAsync { gen } => f
+                .debug_struct("ProbeAgentsAsync")
+                .field("gen", gen)
+                .finish(),
+        }
+    }
+}
+
+impl PartialEq for SettingsEffect {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None)
+            | (Self::ResetScroll, Self::ResetScroll)
+            | (Self::RefreshNow, Self::RefreshNow)
+            | (Self::ExportConfig, Self::ExportConfig) => true,
+            (Self::SetTheme(a), Self::SetTheme(b)) => a == b,
+            (
+                Self::PrefsSaved {
+                    default_show_card: d1,
+                    retention_days: r1,
+                },
+                Self::PrefsSaved {
+                    default_show_card: d2,
+                    retention_days: r2,
+                },
+            ) => d1 == d2 && r1 == r2,
+            (
+                Self::FetchModelsAsync { gen: g1, req: r1 },
+                Self::FetchModelsAsync { gen: g2, req: r2 },
+            ) => {
+                g1 == g2
+                    && r1.provider == r2.provider
+                    && r1.cli_id == r2.cli_id
+                    && r1.api_mode == r2.api_mode
+                    && r1.source_kind == r2.source_kind
+                    && r1.base_url == r2.base_url
+                    && r1.region == r2.region
+                    && r1.plan_scope == r2.plan_scope
+                    && r1.plan_account_id == r2.plan_account_id
+                    && r1.running_proxy_port == r2.running_proxy_port
+                    && r1.allow_unofficial_manual == r2.allow_unofficial_manual
+            }
+            (Self::ProbeAgentsAsync { gen: g1 }, Self::ProbeAgentsAsync { gen: g2 }) => g1 == g2,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for SettingsEffect {}
+
+#[inline(never)]
 pub fn dispatch_settings_hit(
     st: &mut SettingsState,
     hit: &HitAction,
@@ -51,6 +122,9 @@ pub fn dispatch_settings_hit(
             let next = (*i).min(4);
             if next != st.active_subtab {
                 st.invalidate_connectivity_test(true);
+                if st.active_subtab == 4 || next == 4 {
+                    st.invalidate_hookup_models_fetch(data_dir);
+                }
             }
             st.active_subtab = next;
             SettingsEffect::ResetScroll
@@ -86,6 +160,7 @@ pub fn dispatch_settings_hit(
             st.invalidate_connectivity_test(true);
             st.acc_provider = p.clone();
             st.acc_region = tpm_core::schema::config::default_region_for_provider(p).to_string();
+            st.acc_plan_scope = "all".to_string();
             st.acc_key.clear();
             st.acc_sk.clear();
             SettingsEffect::None
@@ -143,10 +218,10 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsPushPlanToHookup(i) => {
             if let Some(acc) = st.plan_accounts.get(*i).cloned() {
-                st.apply_plan_account_to_hookup(&acc, None);
+                st.apply_plan_account_to_hookup(&acc, None, data_dir);
             } else {
                 let prov = st.acc_provider.clone();
-                st.apply_plan_to_hookup(&prov, None);
+                st.apply_plan_to_hookup(&prov, None, data_dir);
             }
             SettingsEffect::ResetScroll
         }
@@ -428,11 +503,13 @@ mod tests {
     #[test]
     fn capability_matrix_matches_frozen_spec() {
         let claude = cli_capabilities("claude");
-        assert!(!claude.has_restore, "Claude must omit Restore Default");
+        assert!(claude.has_restore, "Claude supports 3-way managed restore");
+        assert_eq!(claude.restore_btn, "恢复 Claude 默认");
         assert!(!claude.has_reasoning_effort);
 
         let codex = cli_capabilities("codex");
         assert!(codex.has_restore && codex.has_reasoning_effort);
+        assert_eq!(codex.api_modes, &["responses", "chat"]);
         assert_eq!(codex.restore_btn, "恢复 OpenAI 默认");
 
         let hermes = cli_capabilities("hermes");

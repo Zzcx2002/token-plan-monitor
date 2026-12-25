@@ -309,6 +309,14 @@ pub(super) fn dismiss_outside_dropdowns(mw: &mut MainWindowSurface, hit: &HitAct
     ) {
         mw.history.account_dropdown_open = false;
     }
+    if !matches!(
+        hit,
+        HitAction::SettingsToggleHookupModelDropdown
+            | HitAction::SettingsSelectHookupModel(_)
+            | HitAction::SettingsToggleHookupMixedModels
+    ) {
+        mw.settings.set_hookup_model_dropdown(false);
+    }
 }
 
 /// Shared visibility predicate used by both input border painting and `EditFieldSpec`.

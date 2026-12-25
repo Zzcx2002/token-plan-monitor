@@ -124,18 +124,35 @@ pub fn confirm_fetch_models_action(st: &mut SettingsState, owner: Hwnd) -> bool 
         st.hookup_feedback = Some(("请先填写 Base URL".to_string(), true));
         return false;
     }
-    if is_non_official_https(&st.hookup_base_url) {
-        let spec = spec_confirm_fetch_models(
-            &st.hookup_cli,
-            &crate::main_window::settings::friendly_provider_label(&st.hookup_provider),
-            &origin,
-        );
+    let host = super::security::parse_url_parts(&st.hookup_base_url)
+        .map(|(_, h, _)| h)
+        .unwrap_or_default();
+    if st.hookup_source_kind != "proxy" && super::security::is_forbidden_ssrf_host(&host) {
+        st.hookup_feedback = Some((
+            "已拦截：禁止向本机或内网地址查询模型目录。".to_string(),
+            true,
+        ));
+        return false;
+    }
+    if st.hookup_provider == "xiaomi_mimo"
+        && st.hookup_reuse_mimo_key
+        && !super::security::is_official_mimo_https(&st.hookup_base_url)
+    {
+        st.hookup_feedback = Some((
+            "拒绝向非小米官方套餐 HTTPS 域名复用 MiMo 监控 Key。".to_string(),
+            true,
+        ));
+        return false;
+    }
+    let label = crate::main_window::settings::friendly_provider_label(&st.hookup_provider);
+    if is_non_official_https(&st.hookup_base_url) && st.hookup_source_kind != "proxy" {
+        let spec = spec_confirm_fetch_models(&st.hookup_cli, &label, &origin);
         if !confirm_modal(owner, &spec) {
             st.hookup_feedback = Some(("已取消拉取模型".to_string(), false));
             return false;
         }
     }
-    st.hookup_feedback = Some((format!("正在拉取模型列表：{origin}…"), false));
+    st.hookup_feedback = Some((format!("正在拉取 {label} 模型列表…"), false));
     true
 }
 

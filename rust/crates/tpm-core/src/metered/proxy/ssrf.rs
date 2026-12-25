@@ -99,6 +99,9 @@ pub fn is_forbidden_host(host: &str) -> bool {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(lowered.trim_end_matches('.'));
+    if candidate.contains('%') || candidate.ends_with(".internal") {
+        return true;
+    }
     if let Ok(ip) = candidate.parse::<IpAddr>() {
         return is_forbidden_ip(ip);
     }

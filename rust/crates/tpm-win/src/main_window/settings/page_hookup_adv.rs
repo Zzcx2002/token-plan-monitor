@@ -36,25 +36,60 @@ pub fn region_overrides_for_provider(provider: &str) -> &'static [(&'static str,
     }
 }
 
-/// Resolve effective Base URL for `(provider, region_override)`, restoring default when `""` (`M-2`).
-pub fn effective_hookup_base_url(provider: &str, region_override: &str, fallback: &str) -> String {
-    if provider == "xiaomi_mimo" {
-        return match region_override {
-            "sgp" => "https://token-plan-sgp.xiaomimimo.com/anthropic".to_string(),
-            "ams" => "https://token-plan-ams.xiaomimimo.com/anthropic".to_string(),
-            "cn" | "" => {
-                crate::main_window::settings::default_endpoint_for_provider(provider).to_string()
+/// Resolve effective Base URL for `(provider, region_override)` via `matrix` (mode-aware).
+pub fn effective_hookup_base_url_for_mode(
+    provider: &str,
+    cli_id: &str,
+    api_mode: &str,
+    plan_scope: &str,
+    region_override: &str,
+    fallback: &str,
+) -> String {
+    let scope_str = match plan_scope {
+        "agent_plan" | "agent" => "agent_plan",
+        "coding_plan" | "coding" => "coding_plan",
+        "token_plan" | "token" => "token_plan",
+        _ => match provider {
+            "volcengine" | "bailian" => "coding_plan",
+            "xiaomi_mimo" => "token_plan",
+            _ => return fallback.to_string(),
+        },
+    };
+    if let Some(scope) =
+        tpm_core::hookup::matrix::PlanScopeKind::from_provider_and_scope(provider, scope_str, false)
+    {
+        if let Some(spec) = tpm_core::hookup::matrix::lookup_plan_cli_route(scope, cli_id) {
+            let region = if region_override.is_empty() {
+                scope.default_region()
+            } else {
+                region_override
+            };
+            if let Ok(url) =
+                tpm_core::hookup::matrix::resolve_route_base_url_for_mode(spec, region, api_mode)
+            {
+                return url;
             }
-            _ => fallback.to_string(),
-        };
-    }
-    if region_override.is_empty() {
-        let def = crate::main_window::settings::default_endpoint_for_provider(provider);
-        if !def.is_empty() {
-            return def.to_string();
         }
     }
     fallback.to_string()
+}
+
+/// Resolve effective Base URL for `(provider, region_override)` (Anthropic-default compat wrapper).
+#[cfg(test)]
+pub fn effective_hookup_base_url(provider: &str, region_override: &str, fallback: &str) -> String {
+    let default_scope = if provider == "volcengine" {
+        "agent_plan"
+    } else {
+        ""
+    };
+    effective_hookup_base_url_for_mode(
+        provider,
+        "claude",
+        "anthropic_messages",
+        default_scope,
+        region_override,
+        fallback,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -158,6 +193,25 @@ pub(super) fn render_hookup_advanced_section(
             palette,
         );
         y += 34.0;
+        if st.hookup_cli == "codex"
+            && st.hookup_provider == "bailian"
+            && st.hookup_api_mode == "responses"
+            && crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st)
+                == Some(tpm_core::hookup::matrix::PlanScopeKind::BailianCoding)
+        {
+            push_text(
+                texts,
+                "百炼 Coding Plan 仅支持 Chat 协议，Responses 将被硬拦截。",
+                gx + 70.0,
+                y - 4.0,
+                (gw - 70.0).max(120.0),
+                15.0,
+                TextRole::BodyBold,
+                10.5,
+                palette.danger_text,
+            );
+            y += 16.0;
+        }
     }
     if !caps.auth_styles.is_empty() {
         push_text(

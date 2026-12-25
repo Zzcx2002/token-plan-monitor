@@ -48,7 +48,7 @@ pub fn cli_capabilities(cli_id: &str) -> CliCapabilities {
             display_name: "Codex",
             has_restore: true,
             has_reasoning_effort: true,
-            api_modes: &[],
+            api_modes: &["responses", "chat"],
             auth_styles: &["bearer", "env_key"],
             primary_btn: "写入 Codex 配置",
             restore_btn: "恢复 OpenAI 默认",
@@ -80,12 +80,12 @@ pub fn cli_capabilities(cli_id: &str) -> CliCapabilities {
         _ => CliCapabilities {
             id: "claude",
             display_name: "Claude Code",
-            has_restore: false,
+            has_restore: true,
             has_reasoning_effort: false,
             api_modes: &[],
             auth_styles: &[],
             primary_btn: "写入 Claude 配置",
-            restore_btn: "",
+            restore_btn: "恢复 Claude 默认",
         },
     }
 }
@@ -132,15 +132,19 @@ pub fn active_hookup_plan_picker_index(
         .unwrap_or(0)
 }
 
-/// Resolve the primary config file path for a given hookup CLI.
-pub fn cli_config_path(cli_id: &str) -> PathBuf {
-    let home = user_home();
+/// Resolve the primary config file path for a given hookup CLI under an explicit home dir.
+pub fn cli_config_path_with_home(cli_id: &str, home: &Path) -> PathBuf {
     match cli_id {
         "codex" => home.join(".codex").join("config.toml"),
-        "hermes" => resolve_hermes_config_path_env(&home),
+        "hermes" => resolve_hermes_config_path_env(home),
         "openclaw" => home.join(".openclaw").join("openclaw.json"),
-        _ => tpm_core::hookup::claude_code::resolve_settings_path(None, &home),
+        _ => tpm_core::hookup::claude_code::resolve_settings_path(None, home),
     }
+}
+
+/// Resolve the primary config file path for a given hookup CLI.
+pub fn cli_config_path(cli_id: &str) -> PathBuf {
+    cli_config_path_with_home(cli_id, &user_home())
 }
 
 /// Probe real disk state for a CLI config file and return an honest status badge label.
@@ -155,7 +159,11 @@ pub fn probe_cli_hookup_badge(cli_id: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let has_tpm = lower.contains("tokenplanmonitor")
         || lower.contains("token-plan-monitor")
-        || lower.contains("tpm-win");
+        || lower.contains("tpm-win")
+        || lower.contains("tpm-volcengine")
+        || lower.contains("tpm-bailian")
+        || lower.contains("tpm-mimo")
+        || lower.contains("tpm-custom");
     let has_custom_base = lower.contains("base_url")
         || lower.contains("baseurl")
         || lower.contains("anthropic_base_url");
@@ -171,8 +179,8 @@ pub fn probe_cli_hookup_badge(cli_id: &str) -> String {
 /// Friendly Chinese/short label for raw API protocol enums.
 pub fn friendly_api_mode(raw: &str) -> &'static str {
     match raw {
-        "chat_completions" | "openai-completions" => "Chat",
-        "codex_responses" | "openai-responses" => "Responses",
+        "chat" | "chat_completions" | "openai-completions" => "Chat",
+        "responses" | "codex_responses" | "openai-responses" => "Responses",
         "anthropic_messages" | "anthropic-messages" => "Anthropic",
         _ => "默认",
     }
@@ -214,6 +222,7 @@ pub fn render_hookup_context_pickers(
     let start_y = y;
     let eligible = hookup_eligible_plan_accounts(st);
     if st.hookup_source_kind == "plan" && !eligible.is_empty() {
+        let active_global = active_hookup_plan_picker_index(st, &eligible);
         push_text(
             texts,
             "关联账号",
@@ -225,43 +234,76 @@ pub fn render_hookup_context_pickers(
             11.0,
             palette.muted,
         );
-        let shown: Vec<(usize, &PlanAccountConfig)> = eligible.into_iter().take(4).collect();
-        let active_idx = active_hookup_plan_picker_index(st, &shown);
-        let opts: Vec<(String, HitAction)> = shown
-            .iter()
-            .map(|(orig_idx, a)| {
-                let lbl = if a.label.trim().is_empty() {
-                    crate::main_window::settings::friendly_provider_label(&a.provider)
+        // Render ALL eligible accounts in rows of 4 (zero `.take(4)` truncation).
+        for (row_idx, chunk) in eligible.chunks(4).enumerate() {
+            let row_start = row_idx * 4;
+            let row_active =
+                if active_global >= row_start && active_global < row_start + chunk.len() {
+                    active_global - row_start
                 } else {
-                    a.label.clone()
+                    usize::MAX
                 };
-                (lbl, HitAction::SettingsSelectHookupPlanAccount(*orig_idx))
+            let opts: Vec<(String, HitAction)> = chunk
+                .iter()
+                .map(|(orig_idx, a)| {
+                    let lbl = if a.label.trim().is_empty() {
+                        crate::main_window::settings::friendly_provider_label(&a.provider)
+                    } else {
+                        a.label.clone()
+                    };
+                    (lbl, HitAction::SettingsSelectHookupPlanAccount(*orig_idx))
+                })
+                .collect();
+            let refs: Vec<(&str, HitAction)> =
+                opts.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
+            draw_segmented_bar(
+                pm,
+                texts,
+                hits,
+                x + 64.0,
+                y,
+                (w - 64.0).max(160.0),
+                24.0,
+                12.0,
+                scale,
+                &refs,
+                row_active,
+                None,
+                None,
+                palette,
+            );
+            y += 28.0;
+        }
+        y += 2.0;
+    }
+    if st.hookup_source_kind == "plan"
+        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian")
+    {
+        let active_scope = crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st);
+        let scope_opts: &[(&str, &str)] = if st.hookup_provider == "volcengine" {
+            &[("Coding Plan", "coding_plan"), ("Agent Plan", "agent_plan")]
+        } else {
+            &[("Coding Plan", "coding_plan"), ("Token Plan", "token_plan")]
+        };
+        let sc_items: Vec<(&str, HitAction)> = scope_opts
+            .iter()
+            .map(|(lbl, val)| {
+                (
+                    *lbl,
+                    HitAction::SettingsSelectHookupPlanScope((*val).to_string()),
+                )
             })
             .collect();
-        let refs: Vec<(&str, HitAction)> =
-            opts.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
-        draw_segmented_bar(
-            pm,
-            texts,
-            hits,
-            x + 64.0,
-            y,
-            (w - 64.0).max(160.0),
-            24.0,
-            12.0,
-            scale,
-            &refs,
-            active_idx,
-            None,
-            None,
-            palette,
-        );
-        y += 30.0;
-    }
-    if st.hookup_cli == "openclaw" {
+        let sc_idx = active_scope
+            .and_then(|s| {
+                scope_opts
+                    .iter()
+                    .position(|(_, val)| *val == s.plan_type_str())
+            })
+            .unwrap_or(0);
         push_text(
             texts,
-            "Agent ID",
+            "套餐类型",
             x,
             y + 4.0,
             60.0,
@@ -270,21 +312,72 @@ pub fn render_hookup_context_pickers(
             11.0,
             palette.muted,
         );
+        let bar_w = if st.hookup_provider == "volcengine" {
+            (w - 196.0).clamp(150.0, 220.0)
+        } else {
+            (w - 64.0).clamp(160.0, 240.0)
+        };
+        draw_segmented_bar(
+            pm,
+            texts,
+            hits,
+            x + 64.0,
+            y,
+            bar_w,
+            24.0,
+            12.0,
+            scale,
+            &sc_items,
+            sc_idx,
+            None,
+            None,
+            palette,
+        );
+        if st.hookup_provider == "volcengine" {
+            let is_team = active_scope.is_some_and(|s| s.is_team());
+            let tx = x + 64.0 + bar_w + 12.0;
+            let tw = (w - (tx - x)).max(88.0);
+            crate::main_window::settings::components::draw_checkbox(
+                pm,
+                texts,
+                hits,
+                tx,
+                y,
+                tw,
+                "企业版席位",
+                is_team,
+                HitAction::SettingsToggleHookupTeamPlan,
+                scale,
+                palette,
+            );
+        }
+        y += 30.0;
+    }
+    if st.hookup_cli == "openclaw" {
+        push_text(
+            texts,
+            "代理槽位",
+            x,
+            y + 4.0,
+            60.0,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+        let def_lbl = tpm_core::presentation::labels::openclaw_agent_slot_label("default");
+        let main_lbl = tpm_core::presentation::labels::openclaw_agent_slot_label("main");
         let ids = [
             (
-                "default",
+                def_lbl.as_str(),
                 HitAction::SettingsSelectHookupOpenclawAgent("default".to_string()),
             ),
             (
-                "main",
+                main_lbl.as_str(),
                 HitAction::SettingsSelectHookupOpenclawAgent("main".to_string()),
             ),
         ];
-        let idx = if st.hookup_openclaw_agent_id == "main" {
-            1
-        } else {
-            0
-        };
+        let idx = usize::from(st.hookup_openclaw_agent_id == "main");
         draw_segmented_bar(
             pm,
             texts,

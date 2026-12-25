@@ -80,11 +80,12 @@ pub fn resolve_catalog_endpoint(
         _ => format!("{}://{host}", parsed.scheme),
     };
     let prefix = format!("{}://{}", parsed.scheme, parsed.netloc);
-    let path_owned = strip_endpoint_suffixes(&parsed.path).to_ascii_lowercase();
+    let raw_path = strip_endpoint_suffixes(&parsed.path);
+    let path_owned = raw_path.to_ascii_lowercase();
     let path = path_owned.as_str();
 
     if is_own_local_proxy_url(base_url, running_proxy_port) {
-        let acct = path
+        let acct = raw_path
             .split('/')
             .filter(|s| !s.is_empty())
             .nth(1)
@@ -102,7 +103,11 @@ pub fn resolve_catalog_endpoint(
             is_own_local_proxy: true,
         });
     }
-    if is_loopback_host(&host) || is_forbidden_host(&host) {
+    if host.contains('%')
+        || host.to_ascii_lowercase().ends_with(".internal")
+        || is_loopback_host(&host)
+        || is_forbidden_host(&host)
+    {
         return Err(CoreError::Validation(
             "已拦截：禁止向本机或内网地址查询模型目录".to_string(),
         ));
@@ -268,19 +273,21 @@ pub fn resolve_catalog_endpoint(
             is_own_local_proxy: false,
         });
     }
+    // Preserve original path case for non-official third-party custom gateways (R2-L1).
     let derived = if let Some(idx) = path.find("/apps/anthropic") {
-        format!("{}/compatible-mode/v1/models", &path[..idx])
-    } else if let Some(root) = path
-        .strip_suffix("/anthropic/v1")
-        .or_else(|| path.strip_suffix("/anthropic"))
-    {
-        format!("{root}/v1/models")
+        format!("{}/compatible-mode/v1/models", &raw_path[..idx])
+    } else if path.ends_with("/anthropic/v1") {
+        let cut = raw_path.len() - "/anthropic/v1".len();
+        format!("{}/v1/models", &raw_path[..cut])
+    } else if path.ends_with("/anthropic") {
+        let cut = raw_path.len() - "/anthropic".len();
+        format!("{}/v1/models", &raw_path[..cut])
     } else if path.ends_with("/models") {
-        path.to_string()
-    } else if path.is_empty() {
+        raw_path.to_string()
+    } else if raw_path.is_empty() {
         "/v1/models".to_string()
     } else {
-        format!("{path}/models")
+        format!("{raw_path}/models")
     };
     Ok(CatalogEndpoint {
         models_url: format!("{prefix}{derived}"),
@@ -292,4 +299,55 @@ pub fn resolve_catalog_endpoint(
         is_official_remote_host,
         is_own_local_proxy: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_gateway_preserves_original_path_case() -> CoreResult<()> {
+        let ep =
+            resolve_catalog_endpoint("https://gw.example.com/MyGateway/v1", "custom", "", None)?;
+        assert_eq!(ep.models_url, "https://gw.example.com/MyGateway/v1/models");
+        let ep2 = resolve_catalog_endpoint(
+            "https://gw.example.com/TeamA/apps/anthropic",
+            "custom",
+            "",
+            None,
+        )?;
+        assert_eq!(
+            ep2.models_url,
+            "https://gw.example.com/TeamA/compatible-mode/v1/models"
+        );
+        let ep3 =
+            resolve_catalog_endpoint("https://gw.example.com/TeamB/Anthropic", "custom", "", None)?;
+        assert_eq!(ep3.models_url, "https://gw.example.com/TeamB/v1/models");
+        let ep4 = resolve_catalog_endpoint(
+            "https://ark.cn-beijing.volces.com/API/CODING",
+            "volcengine",
+            "coding_plan",
+            None,
+        )?;
+        assert_eq!(
+            ep4.models_url,
+            "https://ark.cn-beijing.volces.com/api/coding/v3/models"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_zone_id_and_internal_hosts() {
+        for bad in [
+            "https://[fe80::1%25eth0]/v1",
+            "https://metadata.google.internal/v1",
+            "https://8.8.8.8%25foo/v1",
+            "https://metadata.google.internal%25x/v1",
+        ] {
+            assert!(
+                resolve_catalog_endpoint(bad, "custom", "", None).is_err(),
+                "expected SSRF block for {bad}"
+            );
+        }
+    }
 }

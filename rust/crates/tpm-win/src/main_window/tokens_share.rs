@@ -219,6 +219,63 @@ pub(super) fn render_model_share_card(
     share_card_h + 10.0
 }
 
+/// Deterministic non-zero key for a `HitAction` (`0` is reserved for empty slot / `None`).
+pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use HitAction as A;
+    if matches!(action, A::None) {
+        return 0;
+    }
+    let mut h = DefaultHasher::new();
+    std::mem::discriminant(action).hash(&mut h);
+    match action {
+        A::SwitchTab(t) => (*t as u8).hash(&mut h),
+        A::SelectPlan(p) => p.hash(&mut h),
+        A::SelectOverviewMode(m) | A::SelectHistoryWindowKind(m) => m.hash(&mut h),
+        A::HookupMenu(i)
+        | A::SortHistoryTable(i)
+        | A::SelectSettingsSubtab(i)
+        | A::SettingsSelectPlanAccount(i)
+        | A::SettingsPushPlanToHookup(i)
+        | A::SettingsSelectMeteredAccount(i)
+        | A::SettingsToggleMeteredAccount(i)
+        | A::SettingsSelectHookupPlanAccount(i) => i.hash(&mut h),
+        A::HookupMenuTarget(i, s) => (i, s).hash(&mut h),
+        A::JumpModelTokens(s)
+        | A::ToggleSubagentExpand(s)
+        | A::ToggleGroupCollapse(s)
+        | A::SelectTokenSource(s)
+        | A::SettingsToggleSection(s)
+        | A::SettingsSelectAccountProvider(s)
+        | A::SettingsSelectAccountRegion(s)
+        | A::SettingsSelectAccountScope(s)
+        | A::SettingsToggleLogSource(s)
+        | A::SettingsSetTheme(s)
+        | A::SettingsToggleAgentItem(s)
+        | A::SettingsSelectHookupCli(s)
+        | A::SettingsSelectHookupProvider(s)
+        | A::SettingsSelectHookupSource(s)
+        | A::SettingsSelectHookupApiMode(s)
+        | A::SettingsSelectHookupAuthStyle(s)
+        | A::SettingsSelectHookupEffort(s)
+        | A::SettingsSelectHookupRegion(s)
+        | A::SettingsSelectHookupModel(s)
+        | A::SettingsSelectHookupOpenclawAgent(s)
+        | A::SettingsSelectHookupPlanScope(s) => s.hash(&mut h),
+        A::SelectTokenModel(o) | A::SelectHistoryAccount(o) => o.hash(&mut h),
+        A::SelectTokenRange(r) => (*r as u8).hash(&mut h),
+        A::SelectTokenSort(st) => (*st as u8).hash(&mut h),
+        A::ToggleSparklineMode(m) => (*m as u8).hash(&mut h),
+        A::SelectHistoryMode(m) => (*m as u8).hash(&mut h),
+        A::SelectHistoryRange(r) => (*r as u8).hash(&mut h),
+        A::SelectHistoryMetric(m) => (*m as u8).hash(&mut h),
+        A::SettingsToggleReveal(id) => id.hash(&mut h),
+        _ => {}
+    }
+    (h.finish() as u32).max(1)
+}
+
 /// Returns `true` only for `HitAction` variants rendered by widgets that consume
 /// `anim::frame_hover_press` (`draw_segmented_bar`, `draw_fluent_select`, `draw_action_button`).
 pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
@@ -293,6 +350,14 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsSelectHookupPlanAccount(_)
             | HitAction::SettingsSelectHookupOpenclawAgent(_)
             | HitAction::SettingsOpenHookupConfigDir
+            | HitAction::SettingsToggleHookupModelDropdown
+            | HitAction::SettingsToggleHookupMixedModels
+            | HitAction::SettingsSelectHookupPlanScope(_)
+            | HitAction::SettingsToggleHookupTeamPlan
+            | HitAction::SettingsConfirmHookup
+            | HitAction::SettingsCancelHookupConfirm
+            | HitAction::SettingsCopyIdeBaseUrl
+            | HitAction::SettingsCopyIdeModel
     )
 }
 

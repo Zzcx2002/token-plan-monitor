@@ -1,17 +1,16 @@
 #![forbid(unsafe_code)]
 
 //! Settings Page 5 — **`Agent 接入` (`claude`)**:
-//! - Top 4-CLI switcher (`Claude Code` / `Codex` / `Hermes` / `OpenClaw`) + status badge
-//! - Exact capability matrix (`win32_ui_parity_spec.md` §4.4 F):
-//!   * NO Restore Default button on Claude
-//!   * `reasoning_effort` (`""`/`low`/`medium`/`high`) on Codex & Hermes ONLY
-//!   * `api_modes` / `auth_styles` on Hermes & OpenClaw (`bearer`/`env_key` on Codex)
-//! - `HookupSourceBar` (Row 1 provider + Row 2 `"配置来源"` manual/plan/proxy; MiMo official
-//!   `"复用监控 API Key"` with strict `tp-` vs `sk-` guard)
-//! - Real `tpm_core::hookup::*` comment-preserving writers gated by all 7 exact native confirmations.
+//! - Top 4-CLI switcher (`Claude Code` / `Codex` / `Hermes` / `OpenClaw`) + `"TPM 已接管"` badge
+//! - Compliance Slot 1: read-only amber-bordered Volcengine Agent Plan overage notice
+//! - Compliance Slot 3: inline read-only `plan_agreement_required` guidance card
+//! - Inline model dropdown (`160ms`/`120ms` via `0x3044`, 3-state badges, out-of-allowlist amber)
+//! - Inline replacement diff/compliance confirm card (hides native `EDIT`s — zero bleed)
+//! - Collapsed read-only closed-source IDE copy section (`Cursor`/`Windsurf`/`Trae`/`Qoder`).
 
 use tiny_skia::PixmapMut;
-use tpm_core::presentation::SemanticPalette;
+use tpm_core::hookup::matrix::{PLAN_AGREEMENT_REQUIRED_NOTICE, VOLC_AGENT_OVERAGE_NOTICE};
+use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
 use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
@@ -19,10 +18,20 @@ use crate::main_window::controls::{
 use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_edit_field, draw_feedback_banner, BadgeTone,
 };
+use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
+use crate::main_window::settings::page_hookup_confirm::render_hookup_confirm_card;
+use crate::main_window::settings::page_hookup_confirm_draw::{
+    alert_strip_height, draw_alert_strip,
+};
+use crate::main_window::settings::page_hookup_ide::render_closed_ide_section;
+use crate::main_window::settings::page_hookup_models::{
+    catalog_meta_height, draw_catalog_meta_and_dropdown, draw_mimo_reuse_controls,
+};
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::{
     SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
 };
+use crate::render::canvas::{rgb_color, stroke_rounded_rect};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
@@ -66,7 +75,7 @@ pub fn render_hookup_page(
         .unwrap_or(0);
     let badge_w = badge_pill_width(&st.hookup_status_badge);
     let cli_icon_ctx = icons.map(|pool| (pool, is_dark, cli_brands.as_slice()));
-    crate::main_window::controls::draw_segmented_bar(
+    draw_segmented_bar(
         pm,
         texts,
         hits,
@@ -82,17 +91,30 @@ pub fn render_hookup_page(
         cli_icon_ctx,
         palette,
     );
+    let badge_tone = if st.hookup_status_badge == "TPM 已接管" {
+        BadgeTone::Success
+    } else {
+        BadgeTone::Info
+    };
     draw_badge_pill(
         pm,
         texts,
         origin_x + content_w - badge_w,
         y + 5.0,
         &st.hookup_status_badge,
-        BadgeTone::Info,
+        badge_tone,
         scale,
         palette,
     );
     y += 40.0;
+
+    // Inline replacement confirmation card (hides all native EDIT controls to avoid bleed).
+    if let Some(confirm) = st.hookup_confirm.as_ref() {
+        y += render_hookup_confirm_card(
+            pm, texts, hits, confirm, icons, is_dark, origin_x, y, content_w, scale, palette,
+        );
+        return y - start_y + 12.0;
+    }
 
     if let Some((msg, is_err)) = st.hookup_feedback.as_ref() {
         y += draw_feedback_banner(
@@ -100,17 +122,47 @@ pub fn render_hookup_page(
         ) + 10.0;
     }
 
-    // HookupSourceBar (Row 1 provider + Row 2 "配置来源")
+    // Compliance Slot 3: inline read-only guidance when `plan_agreement_required` is detected.
+    if st.hookup_plan_agreement_required {
+        y += draw_alert_strip(
+            pm,
+            texts,
+            origin_x,
+            y,
+            content_w,
+            PLAN_AGREEMENT_REQUIRED_NOTICE,
+            false,
+            scale,
+            palette,
+        ) + 10.0;
+    }
+
+    // HookupSourceBar (Row 1 provider + Row 2 "配置来源" + optional key hint + Slot 1 overage)
     let is_mimo = st.hookup_provider == "xiaomi_mimo";
     let is_proxy = st.hookup_source_kind == "proxy";
-    let has_mimo_reuse = is_mimo && !is_proxy;
-    let sb_h = if is_mimo { 122.0 } else { 76.0 };
+    let show_plan_inf_opt = st.hookup_source_kind == "plan"
+        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian");
+    let show_overage_slot = st.hookup_source_kind == "plan"
+        && st.hookup_provider == "volcengine"
+        && resolve_plan_scope_kind(st).is_some_and(|s| s.is_volc_agent());
+    let ix = origin_x + 14.0;
+    let iw = content_w - 28.0;
+    let mut sb_h = if is_mimo || show_plan_inf_opt {
+        104.0
+    } else {
+        76.0
+    };
+    let overage_h = if show_overage_slot {
+        let h = alert_strip_height(iw, VOLC_AGENT_OVERAGE_NOTICE);
+        sb_h += h + 10.0;
+        h
+    } else {
+        0.0
+    };
     draw_settings_group_card(
         pm, origin_x, y, content_w, sb_h, false, scale, is_dark, palette,
     );
     draw_inset_hairline(pm, origin_x, y + 39.0, content_w, 14.0, scale, palette);
-    let ix = origin_x + 14.0;
-    let iw = content_w - 28.0;
     push_text(
         texts,
         "服务商",
@@ -146,7 +198,7 @@ pub fn render_hookup_page(
         })
         .collect();
     let prov_icon_ctx = icons.map(|pool| (pool, is_dark, prov_icon_ids.as_slice()));
-    crate::main_window::controls::draw_segmented_bar(
+    draw_segmented_bar(
         pm,
         texts,
         hits,
@@ -208,52 +260,74 @@ pub fn render_hookup_page(
         None,
         palette,
     );
-    crate::main_window::settings::page_hookup_models::draw_mimo_reuse_controls(
-        pm,
-        texts,
-        hits,
-        st,
-        ix,
-        y,
-        iw,
-        has_mimo_reuse,
-        is_mimo,
-        is_proxy,
-        scale,
-        palette,
+    draw_mimo_reuse_controls(
+        pm, texts, hits, st, ix, y, iw, is_mimo, is_proxy, scale, palette,
     );
+    // Compliance Slot 1: read-only amber-bordered Volcengine Agent Plan overage notice (zero toggle!).
+    if show_overage_slot {
+        draw_alert_strip(
+            pm,
+            texts,
+            ix,
+            y + sb_h - overage_h - 6.0,
+            iw,
+            VOLC_AGENT_OVERAGE_NOTICE,
+            false,
+            scale,
+            palette,
+        );
+    }
     y += sb_h + 8.0;
+
     y += crate::main_window::settings::hookup_probe::render_hookup_context_pickers(
         pm, texts, hits, st, origin_x, y, content_w, scale, palette,
     ) + 4.0;
 
-    // L1 Core Hookup Form (dynamic card height so validation errors / model chips never overflow).
+    // L1 Core Hookup Form (dynamic card height + 220ms emerald pulse border on success).
     let form_y = y;
     let err_extra = [EDIT_HOOK_MODEL, EDIT_HOOK_KEY, EDIT_HOOK_BASE_URL]
         .iter()
         .filter(|id| st.field_error(**id).is_some())
         .count() as f32
         * 18.0;
-    let chips_h = crate::main_window::settings::page_hookup_models::fetched_model_chips_height(
-        &st.hookup_fetched_models,
-    );
-    let form_h = 224.0 + err_extra + chips_h;
+    let meta_h = catalog_meta_height(st);
+    let form_h = 228.0 + err_extra + meta_h;
     draw_settings_group_card(
         pm, origin_x, form_y, content_w, form_h, false, scale, is_dark, palette,
     );
+    let pulse_t = st.success_pulse_t();
+    if pulse_t > 0.01 {
+        let base_rgb = parse_hex_rgb(palette.border).unwrap_or((100, 110, 130));
+        let ok_rgb = parse_hex_rgb(palette.success).unwrap_or((16, 185, 129));
+        let col = rgb_color(mix_rgb(base_rgb, ok_rgb, pulse_t), (220.0 * pulse_t) as u8);
+        stroke_rounded_rect(
+            pm,
+            origin_x * scale,
+            form_y * scale,
+            content_w * scale,
+            form_h * scale,
+            12.0 * scale,
+            2.0,
+            col,
+        );
+    }
+
     let mut fy = form_y + 12.0;
+    let dd_w = 72.0;
+    let ref_w = 82.0;
+    let model_w = (iw - dd_w - ref_w - 12.0).max(120.0);
     let model_h = draw_edit_field(
         pm,
         texts,
         hits,
         edits,
         EDIT_HOOK_MODEL,
-        "模型 ID",
+        "模型 ID（输入筛选或手动填自定义 ID）",
         &st.hookup_model,
-        "例如：claude-sonnet-4-6 / gpt-5",
+        "例如：ark-code-latest / kimi-k2.5",
         ix,
         fy,
-        (iw - 98.0).max(120.0),
+        model_w,
         false,
         false,
         st.field_error(EDIT_HOOK_MODEL),
@@ -267,51 +341,72 @@ pub fn render_hookup_page(
         pm,
         texts,
         hits,
-        ix + iw - 90.0,
+        ix + model_w + 6.0,
         fy + 18.0,
-        90.0,
+        dd_w,
         29.0,
         scale,
-        "刷新模型",
+        if st.hookup_model_dropdown_open {
+            "收起"
+        } else {
+            "选择"
+        },
+        st.hookup_model_dropdown_open,
+        HitAction::SettingsToggleHookupModelDropdown,
+        palette,
+    );
+    let ref_action = if st.hookup_models_in_flight {
+        HitAction::None
+    } else {
+        HitAction::SettingsFetchHookupModels
+    };
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        ix + model_w + dd_w + 12.0,
+        fy + 18.0,
+        ref_w,
+        29.0,
+        scale,
+        if st.hookup_models_in_flight {
+            "刷新中…"
+        } else {
+            "刷新模型"
+        },
         false,
-        HitAction::SettingsFetchHookupModels,
+        ref_action,
         palette,
     );
     fy += model_h;
-    fy += crate::main_window::settings::page_hookup_models::draw_fetched_model_chips(
-        pm, texts, hits, st, ix, fy, iw, scale, palette,
+    fy += draw_catalog_meta_and_dropdown(
+        pm, texts, hits, st, icons, is_dark, ix, fy, iw, scale, palette,
     );
-    if has_mimo_reuse && st.hookup_reuse_mimo_key {
-        fy += crate::main_window::settings::page_hookup_models::draw_readonly_mimo_key_box(
-            pm, texts, ix, fy, iw, scale, palette,
-        );
-    } else {
-        fy += draw_edit_field(
-            pm,
-            texts,
-            hits,
-            edits,
-            EDIT_HOOK_KEY,
-            "推理 API Key（仅传给 CLI 写入确认，不写入 auth.json / .env / OAuth）",
-            &st.hookup_api_key,
-            if st.hookup_provider == "xiaomi_mimo" {
-                "tp-..."
-            } else {
-                "sk-..."
-            },
-            ix,
-            fy,
-            iw,
-            true,
-            st.is_revealed(EDIT_HOOK_KEY),
-            st.field_error(EDIT_HOOK_KEY),
-            st.shake_for(EDIT_HOOK_KEY),
-            viewport_top,
-            viewport_bot,
-            scale,
-            palette,
-        );
-    }
+    fy += draw_edit_field(
+        pm,
+        texts,
+        hits,
+        edits,
+        EDIT_HOOK_KEY,
+        "推理 API Key（仅传给预览确认，不写入 auth.json / .env / OAuth）",
+        &st.hookup_api_key,
+        if st.hookup_provider == "xiaomi_mimo" {
+            "手动填写写入 CLI 的 tp-... 密钥"
+        } else {
+            "sk-..."
+        },
+        ix,
+        fy,
+        iw,
+        true,
+        st.is_revealed(EDIT_HOOK_KEY),
+        st.field_error(EDIT_HOOK_KEY),
+        st.shake_for(EDIT_HOOK_KEY),
+        viewport_top,
+        viewport_bot,
+        scale,
+        palette,
+    );
     fy += draw_edit_field(
         pm,
         texts,
@@ -397,6 +492,10 @@ pub fn render_hookup_page(
         viewport_bot,
         scale,
         palette,
+    ) + 8.0;
+
+    y += render_closed_ide_section(
+        pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
     );
 
     y - start_y + 12.0

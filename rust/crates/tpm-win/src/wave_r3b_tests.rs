@@ -293,22 +293,45 @@ fn card_tab_mode_persists_in_appearance_json() -> Result<(), String> {
 
 #[test]
 fn f30_models_async_discards_stale_generation() {
+    use tpm_core::hookup::catalog::CatalogFetchOutcome;
+    use tpm_core::hookup::catalog_parse::{CatalogModelEntry, ModelListSource};
     let mut st = SettingsState {
         hookup_models_gen: 2,
         ..SettingsState::default()
     };
-    assert!(!apply_models_results(
-        &mut st,
-        1,
-        Ok(vec!["stale-model".to_string()])
-    ));
-    assert!(st.hookup_fetched_models.is_empty());
-    assert!(apply_models_results(
-        &mut st,
-        2,
-        Ok(vec!["fresh-model".to_string()])
-    ));
-    assert_eq!(st.hookup_fetched_models, vec!["fresh-model".to_string()]);
+    let stale = CatalogFetchOutcome {
+        models: vec![CatalogModelEntry {
+            id: "stale-model".to_string(),
+            label: "stale-model".to_string(),
+            lightweight: false,
+            multiplier: None,
+        }],
+        source: ModelListSource::LiveOnline,
+        source_badge: "实时查询",
+        resolved_url_key: String::new(),
+        notice: String::new(),
+        is_error: false,
+        plan_agreement_required: false,
+    };
+    let fresh = CatalogFetchOutcome {
+        models: vec![CatalogModelEntry {
+            id: "fresh-model".to_string(),
+            label: "fresh-model".to_string(),
+            lightweight: false,
+            multiplier: None,
+        }],
+        ..stale.clone()
+    };
+    assert!(!apply_models_results(&mut st, 1, stale));
+    assert!(st.hookup_catalog_models.is_empty());
+    assert!(apply_models_results(&mut st, 2, fresh));
+    assert_eq!(
+        st.hookup_catalog_models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fresh-model"]
+    );
 }
 
 #[test]

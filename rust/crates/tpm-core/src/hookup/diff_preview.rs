@@ -61,7 +61,7 @@ pub struct ExistingCliSnapshot {
 }
 
 /// Read-only syntax validation and SHA-256 digest capture for optional JSON object files.
-pub(crate) fn inspect_optional_json_object(path: &Path, label: &str) -> CoreResult<String> {
+pub fn inspect_optional_json_object(path: &Path, label: &str) -> CoreResult<String> {
     guard_safe_config_path(path)?;
     if !path.exists() {
         return Ok(String::new());

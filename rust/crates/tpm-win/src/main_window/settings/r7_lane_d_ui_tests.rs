@@ -80,12 +80,32 @@ fn p06_hermes_path_precedence() {
 
 #[test]
 fn p16_r8_seam_and_con2_monotonic_mailbox() {
+    use tpm_core::hookup::catalog::CatalogFetchOutcome;
+    use tpm_core::hookup::catalog_parse::{CatalogModelEntry, ModelListSource};
+    let mk_out = |id: &str| CatalogFetchOutcome {
+        models: vec![CatalogModelEntry {
+            id: id.to_string(),
+            label: id.to_string(),
+            lightweight: false,
+            multiplier: None,
+        }],
+        source: ModelListSource::LiveOnline,
+        source_badge: "实时查询",
+        resolved_url_key: String::new(),
+        notice: String::new(),
+        is_error: false,
+        plan_agreement_required: false,
+    };
     let mailbox = SettingsAsyncMailbox::default();
-    mailbox.push_models(2, Ok(vec!["new".to_string()]));
-    mailbox.push_models(1, Ok(vec!["old".to_string()]));
+    mailbox.push_models(2, mk_out("new"));
+    mailbox.push_models(1, mk_out("old"));
+    let got = mailbox.take_models();
+    assert_eq!(got.as_ref().map(|(g, _)| *g), Some(2));
     assert_eq!(
-        mailbox.take_models(),
-        Some((2, Ok(vec!["new".to_string()])))
+        got.as_ref()
+            .and_then(|(_, o)| o.models.first())
+            .map(|m| m.id.as_str()),
+        Some("new")
     );
 
     let mut st = SettingsState {
@@ -109,7 +129,7 @@ fn p16_r8_seam_and_con2_monotonic_mailbox() {
     assert_eq!(active_hookup_plan_picker_index(&st, &eligible), 1);
     assert_eq!(resolve_mimo_plan_account_id(&st).as_deref(), Some("mimo_2"));
 
-    // All 6 context switches bump `hookup_models_gen` and clear stale chips.
+    // All 6 context switches bump `hookup_models_gen` and clear stale catalog entries.
     for action in [
         HitAction::SettingsSelectHookupCli("hermes".to_string()),
         HitAction::SettingsSelectHookupProvider("xiaomi_mimo".to_string()),
@@ -118,11 +138,19 @@ fn p16_r8_seam_and_con2_monotonic_mailbox() {
         HitAction::SettingsSelectHookupApiMode("anthropic_messages".to_string()),
         HitAction::SettingsSelectHookupRegion("ams".to_string()),
     ] {
-        st.hookup_fetched_models = vec!["stale-model".to_string()];
+        st.hookup_catalog_models = vec![tpm_core::hookup::catalog_parse::CatalogModelEntry {
+            id: "stale-model".to_string(),
+            label: "stale-model".to_string(),
+            lightweight: false,
+            multiplier: None,
+        }];
         let before = st.hookup_models_gen;
         let _ = dispatch_settings_hit(&mut st, &action, None, std::ptr::null_mut());
         assert!(st.hookup_models_gen > before, "failed bump on {action:?}");
-        assert!(st.hookup_fetched_models.is_empty());
+        assert!(st
+            .hookup_catalog_models
+            .iter()
+            .all(|m| m.id != "stale-model"));
     }
 }
 
@@ -309,7 +337,7 @@ fn d34_d35_and_p2_checks() -> Result<(), String> {
         resolve_palette(false),
     );
     assert!(eh.iter().all(|e| e.id != EDIT_HOOK_ENV_KEY));
-    hk.apply_plan_to_hookup("xiaomi_mimo", Some("openclaw"));
+    hk.apply_plan_to_hookup("xiaomi_mimo", Some("openclaw"), None);
     assert_eq!(hk.hookup_api_mode, "openai-completions");
     assert!(!hk.hookup_status_badge.is_empty());
     let _ = dispatch_settings_hit(

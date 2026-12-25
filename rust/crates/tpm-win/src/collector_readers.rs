@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tpm_core::atomic_io::{atomic_write_bytes, is_unsafe_path};
 use tpm_core::ledger::dual_write::upsert_events_dual_write;
 use tpm_core::ledger::{compute_events_dir_fingerprint, MeteredLedger};
@@ -31,9 +31,7 @@ use tpm_core::metered::readers::hermes_reader::HermesSqliteTokenReader;
 use tpm_core::metered::readers::jsonl_reader::{JsonlLogKind, JsonlLogReader, MAX_TRACKED_CURSORS};
 use tpm_core::metered::readers::sqlite_reader::{SqliteAgentKind, SqliteSessionTokenReader};
 use tpm_core::metered::readers::{file_mtime_ns_and_size, norm_path_key, OrcaHintIndex};
-use tpm_core::schema::metered::{
-    HermesCursorEntry, JsonlCursorEntry, LogCursorsFile, MeteredLogReaderConfig, SqliteCursorEntry,
-};
+use tpm_core::schema::metered::{JsonlCursorEntry, MeteredLogReaderConfig};
 use tpm_core::schema::metered_ledger::MeteredLedgerEvent;
 
 use self::collector_roots::discover_default_roots_cached;
@@ -72,7 +70,7 @@ pub struct LocalLogReaderState {
     jsonl: JsonlLogReader,
     sqlite: SqliteSessionTokenReader,
     hermes: HermesSqliteTokenReader,
-    extra_top: BTreeMap<String, Value>,
+    extra_top: Map<String, Value>,
     loaded: bool,
     last_pricing_sig: Option<(i64, u64)>,
     pricing_overrides: Vec<PriceRule>,
@@ -90,7 +88,7 @@ impl LocalLogReaderState {
             jsonl: JsonlLogReader::new(),
             sqlite: SqliteSessionTokenReader::new(),
             hermes: HermesSqliteTokenReader::new(),
-            extra_top: BTreeMap::new(),
+            extra_top: Map::new(),
             loaded: false,
             last_pricing_sig: None,
             pricing_overrides: Vec::new(),
@@ -134,14 +132,12 @@ impl LocalLogReaderState {
             return;
         };
         if let Some(entries_val) = obj.get("cursors").and_then(Value::as_object) {
-            let parsed = entries_val
-                .iter()
-                .filter_map(|(k, v)| {
-                    serde_json::from_value::<JsonlCursorEntry>(v.clone())
-                        .ok()
-                        .map(|e| (k.clone(), e))
-                })
-                .collect();
+            let mut parsed: BTreeMap<String, JsonlCursorEntry> = BTreeMap::new();
+            for (k, v) in entries_val {
+                if let Ok(e) = serde_json::from_value::<JsonlCursorEntry>(v.clone()) {
+                    parsed.insert(k.clone(), e);
+                }
+            }
             self.jsonl.load_cursors(&parsed);
         }
         if let Some(sq) = obj.get("sqlite_cursors") {
@@ -454,35 +450,28 @@ impl LocalLogReaderState {
             b.1.mtime_ns.cmp(&a.1.mtime_ns).then_with(|| a.0.cmp(&b.0))
         });
         ranked.truncate(MAX_TRACKED_CURSORS);
-        let cursors: BTreeMap<String, JsonlCursorEntry> = ranked.into_iter().collect();
-
-        let sqlite_cursors = merge_cursor_maps(
+        let mut cursors_obj = Map::new();
+        for (k, e) in ranked {
+            if let Ok(v) = serde_json::to_value(&e) {
+                cursors_obj.insert(k, v);
+            }
+        }
+        let mut root = self.extra_top.clone();
+        root.insert("v".to_string(), Value::from(1u32));
+        root.insert("cursors".to_string(), Value::Object(cursors_obj));
+        if let Some(m) = merge_cursor_maps(
             self.sqlite.dump_cursors(),
             disk_obj.and_then(|o| o.get("sqlite_cursors")),
-        )
-        .map(|m| {
-            m.into_iter()
-                .map(|(k, fields)| (k, SqliteCursorEntry { fields }))
-                .collect()
-        });
-        let hermes_cursors = merge_cursor_maps(
+        ) {
+            root.insert("sqlite_cursors".to_string(), Value::Object(m));
+        }
+        if let Some(m) = merge_cursor_maps(
             self.hermes.dump_cursors(),
             disk_obj.and_then(|o| o.get("hermes_cursors")),
-        )
-        .map(|m| {
-            m.into_iter()
-                .map(|(k, fields)| (k, HermesCursorEntry { fields }))
-                .collect()
-        });
-
-        let file = LogCursorsFile {
-            v: 1,
-            cursors,
-            sqlite_cursors,
-            hermes_cursors,
-            extra: self.extra_top.clone(),
-        };
-        let bytes = match serde_json::to_vec(&file) {
+        ) {
+            root.insert("hermes_cursors".to_string(), Value::Object(m));
+        }
+        let bytes = match serde_json::to_vec(&Value::Object(root)) {
             Ok(b) => b,
             Err(err) => {
                 log_err_display("collector_readers", "cursor serialize failed", &err);
@@ -510,23 +499,18 @@ type PendingTierUpdate = (String, Option<(i64, u64, i64, u64)>, bool);
 fn merge_cursor_maps(
     current: BTreeMap<String, Value>,
     disk: Option<&Value>,
-) -> Option<BTreeMap<String, BTreeMap<String, Value>>> {
-    let mut merged: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+) -> Option<Map<String, Value>> {
+    let mut merged = Map::new();
     if let Some(obj) = disk.and_then(Value::as_object) {
         for (k, v) in obj {
-            if let Some(map) = v.as_object() {
-                merged.insert(
-                    k.clone(),
-                    map.iter()
-                        .map(|(mk, mv)| (mk.clone(), mv.clone()))
-                        .collect(),
-                );
+            if v.is_object() {
+                merged.insert(k.clone(), v.clone());
             }
         }
     }
     for (k, v) in current {
-        if let Value::Object(map) = v {
-            merged.insert(k, map.into_iter().collect());
+        if v.is_object() {
+            merged.insert(k, v);
         }
     }
     (!merged.is_empty()).then_some(merged)

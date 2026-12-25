@@ -121,53 +121,69 @@ pub(super) fn render_account_advanced_section(
             palette,
         );
         y += h1.max(h2);
-        push_text(
-            texts,
-            "套餐",
-            gx,
-            y + 5.0,
-            36.0,
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
-        let sc_items = [
-            (
-                "全部",
-                HitAction::SettingsSelectAccountScope("all".to_string()),
-            ),
-            (
-                "Coding",
-                HitAction::SettingsSelectAccountScope("coding_plan".to_string()),
-            ),
-            (
-                "Token",
-                HitAction::SettingsSelectAccountScope("token_plan".to_string()),
-            ),
-        ];
-        let sc_idx = match st.acc_plan_scope.as_str() {
-            "coding_plan" | "coding" => 1,
-            "token_plan" | "token" | "agent_plan" => 2,
-            _ => 0,
+        let sc_defs: &[(&str, &str)] = match st.acc_provider.as_str() {
+            "volcengine" => &[
+                ("全部", "all"),
+                ("Agent Plan", "agent_plan"),
+                ("Coding Plan", "coding_plan"),
+            ],
+            "bailian" => &[
+                ("全部", "all"),
+                ("Coding Plan", "coding_plan"),
+                ("Token Plan", "token_plan"),
+            ],
+            "xiaomi_mimo" => &[("全部", "all"), ("Token Plan", "token_plan")],
+            _ => &[],
         };
-        draw_segmented_bar(
-            pm,
-            texts,
-            hits,
-            gx + 40.0,
-            y,
-            (gw - 44.0).max(140.0),
-            24.0,
-            12.0,
-            scale,
-            &sc_items,
-            sc_idx,
-            None,
-            None,
-            palette,
-        );
-        y += 32.0;
+        if !sc_defs.is_empty() {
+            push_text(
+                texts,
+                "套餐",
+                gx,
+                y + 5.0,
+                36.0,
+                16.0,
+                TextRole::Body,
+                11.0,
+                palette.muted,
+            );
+            let sc_items: Vec<(&str, HitAction)> = sc_defs
+                .iter()
+                .map(|(lbl, val)| {
+                    (
+                        *lbl,
+                        HitAction::SettingsSelectAccountScope((*val).to_string()),
+                    )
+                })
+                .collect();
+            let norm = match st.acc_plan_scope.as_str() {
+                "agent" => "agent_plan",
+                "coding" => "coding_plan",
+                "token" => "token_plan",
+                other => other,
+            };
+            let sc_idx = sc_defs
+                .iter()
+                .position(|(_, val)| *val == norm)
+                .unwrap_or(0);
+            draw_segmented_bar(
+                pm,
+                texts,
+                hits,
+                gx + 40.0,
+                y,
+                (gw - 44.0).max(140.0),
+                24.0,
+                12.0,
+                scale,
+                &sc_items,
+                sc_idx,
+                None,
+                None,
+                palette,
+            );
+            y += 32.0;
+        }
         y += draw_toggle_switch(
             pm,
             texts,
