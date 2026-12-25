@@ -131,9 +131,9 @@ pub fn resolve_openclaw_paths(
         agent_id.trim()
     };
     if !is_valid_id(clean_agent, false) {
-        return Err(CoreError::Validation(format!(
-            "无效的 OpenClaw agent_id：{agent_id}"
-        )));
+        return Err(CoreError::Validation(
+            "无效的 OpenClaw 代理标识".to_string(),
+        ));
     }
     let state_raw = state_dir_env
         .map(str::trim)

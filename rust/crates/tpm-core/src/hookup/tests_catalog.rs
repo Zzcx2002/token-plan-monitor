@@ -488,6 +488,28 @@ fn f2_http_and_parse_errors_are_pure_chinese_without_snake_case_leaks() -> CoreR
             );
         }
     }
+    let ssrf_req = CatalogFetchRequest {
+        base_url: "http://127.0.0.1:9999/v1".into(),
+        ..ds_req
+    };
+    let ssrf_mock = MockTransport::from_responses(vec![]);
+    let ssrf_out = fetch_hookup_models(&ssrf_req, &ssrf_mock, sb, &[], sample_time());
+    assert!(ssrf_out.is_error && ssrf_mock.recorded_requests().is_empty());
+    for tok in [
+        "validation error",
+        "unsafe path",
+        "lock timeout",
+        "I/O error",
+        "JSON error",
+        "refusing symlink",
+        "_",
+    ] {
+        assert!(
+            !ssrf_out.notice.contains(tok),
+            "leaked `{tok}` in `{}`",
+            ssrf_out.notice
+        );
+    }
     Ok(())
 }
 

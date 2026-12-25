@@ -762,7 +762,7 @@ def _find_matching_delim(text: str, open_idx: int, open_ch: str, close_ch: str) 
             depth -= 1
             if depth == 0:
                 return idx
-    return len(text) - 1
+    return -1
 
 
 def _split_cfg_args(text: str) -> list[str]:
@@ -796,7 +796,7 @@ def _eval_cfg_without_test(expr: str) -> tuple[bool, bool]:
     if m:
         open_idx = m.end() - 1
         close_idx = _find_matching_delim(s, open_idx, "(", ")")
-        if close_idx == len(s) - 1 and s[close_idx] == ")":
+        if close_idx != -1 and close_idx == len(s) - 1 and s[close_idx] == ")":
             op = m.group(1)
             inner = s[open_idx + 1 : close_idx]
             if op == "not":
@@ -840,7 +840,10 @@ def _peek_is_item_keyword(cleaned: str, start: int) -> bool:
             while j < n and cleaned[j].isspace():
                 j += 1
             if word == "pub" and j < n and cleaned[j] == "(":
-                j = _find_matching_delim(cleaned, j, "(", ")") + 1
+                close = _find_matching_delim(cleaned, j, "(", ")")
+                if close == -1:
+                    return False
+                j = close + 1
             continue
         return False
     return False
@@ -855,7 +858,10 @@ def _find_cfg_test_item_end(cleaned: str, start: int) -> int:
         while j < n and cleaned[j].isspace():
             j += 1
         if j + 1 < n and cleaned[j] == "#" and cleaned[j + 1] == "[":
-            j = _find_matching_delim(cleaned, j + 1, "[", "]") + 1
+            close = _find_matching_delim(cleaned, j + 1, "[", "]")
+            if close == -1:
+                return n
+            j = close + 1
             continue
         break
     is_item_kw = _peek_is_item_keyword(cleaned, j)
@@ -913,6 +919,8 @@ def _find_rust_prod_catch_unwind(source: str) -> list[tuple[int, str]]:
     while i < n:
         if cleaned[i] == "#" and i + 1 < n and cleaned[i + 1] == "[":
             close = _find_matching_delim(cleaned, i + 1, "[", "]")
+            if close == -1:
+                break
             body = cleaned[i + 2 : close]
             if _is_cfg_test_attr(body):
                 item_end = _find_cfg_test_item_end(cleaned, close + 1)
@@ -977,6 +985,10 @@ def test_rust_release_win_panic_abort_guardrails() -> None:
     assert _find_rust_prod_catch_unwind(
         '#[cfg(all(test, feature = "foo"))]\nfn t() { let _ = std::panic::catch_unwind(|| {}); }\n'
     ) == []
+    assert not _is_cfg_test_attr("cfg(all(test, not(windows))")
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(all(test, not(windows))]\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [2]
 
     hits: list[str] = []
     for crate in ("tpm-win", "tpm-core"):

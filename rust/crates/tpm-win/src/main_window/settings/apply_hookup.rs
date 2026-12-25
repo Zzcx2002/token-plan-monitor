@@ -59,7 +59,7 @@ pub fn resolve_openclaw_paths_for_state(
     home: &Path,
 ) -> Result<OpenClawPaths, String> {
     resolve_openclaw_paths(None, None, None, home, resolve_openclaw_agent_id(st))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_user_zh())
 }
 
 fn now_secs() -> f64 {
@@ -269,7 +269,7 @@ fn load_vault_inference_key(
     let vault = CredentialVault::new(WinVaultKeyring::production());
     vault
         .load_inference_key(provider, account_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_user_zh())
 }
 
 fn save_vault_inference_key(
@@ -283,7 +283,7 @@ fn save_vault_inference_key(
     let vault = CredentialVault::new(WinVaultKeyring::production());
     vault
         .save_inference_key(provider, key.trim(), account_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_user_zh())
 }
 
 pub fn execute_hookup_confirm_with<FL, FS>(
@@ -362,7 +362,7 @@ fn run_cli_apply(
             };
             let res = apply_claude_request(data_dir, &req, &c.resolved_path, ts, expected)
                 .map(|_| ())
-                .map_err(|e| e.to_string());
+                .map_err(|e| e.to_user_zh());
             if res.is_ok() {
                 if st.hookup_claude_baseline.is_none() {
                     st.hookup_claude_baseline = candidate_baseline;
@@ -392,7 +392,7 @@ fn run_cli_apply(
             };
             apply_codex_request(data_dir, &c.resolved_path, &req, ts, expected)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_user_zh())
         }
         "hermes" => {
             let slug = hermes_provider_slug(&c.eff_provider);
@@ -412,11 +412,11 @@ fn run_cli_apply(
             };
             apply_hermes_config(data_dir, &c.resolved_path, &req, ts, expected)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_user_zh())
         }
         _ => {
             let paths = resolve_openclaw_paths(None, None, None, home, &c.eff_openclaw_agent_id)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_user_zh())?;
             let req = OpenClawApplyRequest {
                 provider: c.eff_provider.clone(),
                 provider_id: openclaw_provider_id(&c.eff_provider).to_string(),
@@ -443,7 +443,7 @@ fn run_cli_apply(
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_user_zh())
         }
     }
 }
@@ -466,16 +466,16 @@ fn run_cli_restore(
             expected,
         )
         .map(|_| ())
-        .map_err(|e| e.to_string()),
+        .map_err(|e| e.to_user_zh()),
         "codex" => restore_codex_openai_default(data_dir, &r.resolved_path, ts, expected)
             .map(|_| ())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_user_zh()),
         "hermes" => restore_hermes_default(data_dir, &r.resolved_path, ts, expected)
             .map(|_| ())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_user_zh()),
         _ => {
             let paths = resolve_openclaw_paths(None, None, None, home, &r.openclaw_agent_id)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_user_zh())?;
             restore_openclaw_default_checked(
                 data_dir,
                 &paths,
@@ -487,7 +487,7 @@ fn run_cli_restore(
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_user_zh())
         }
     }
 }

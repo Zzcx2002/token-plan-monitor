@@ -337,7 +337,7 @@ pub fn fetch_hookup_models(
                 &req.provider,
                 cached_ids,
                 String::new(),
-                e.to_string(),
+                e.to_user_zh(),
                 true,
                 false,
             );

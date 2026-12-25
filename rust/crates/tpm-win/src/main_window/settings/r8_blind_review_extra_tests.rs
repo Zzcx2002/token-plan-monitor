@@ -447,7 +447,23 @@ fn h_arch_1_l_arch_2_l_arch_3_and_f2_ui_regressions() -> Result<(), String> {
             !reason.is_empty() && !reason.contains('_'),
             "leaked `_`: {reason}"
         );
-        for bad in ["expected", "invalid", "line ", "column", "EOF"] {
+        assert_eq!(
+            crate::gate9_display_text_tests::check_display_text(&reason, false),
+            None
+        );
+        for bad in [
+            "expected",
+            "invalid",
+            "line ",
+            "column",
+            "EOF",
+            "validation error",
+            "unsafe path",
+            "lock timeout",
+            "I/O error",
+            "JSON error",
+            "refusing symlink",
+        ] {
             assert!(!reason.contains(bad), "leaked `{bad}` in {reason}");
         }
     }

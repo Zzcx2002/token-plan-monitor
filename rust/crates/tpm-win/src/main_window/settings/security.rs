@@ -277,13 +277,13 @@ fn read_settings_jsonc_bytes(settings_path: &Path) -> Result<SettingsJsoncDoc, S
         return Ok((Map::new(), None));
     }
     let raw = read_file_bounded(settings_path, MAX_CONFIG_FILE_BYTES).map_err(|e| {
-        crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
+        crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_user_zh())
     })?;
     let text = std::str::from_utf8(&raw)
         .map_err(|_| "读取 settings.json 失败：不是有效 UTF-8 文本".to_string())?;
     let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
     let doc = parse_settings_document(clean, false).map_err(|e| {
-        crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
+        crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_user_zh())
     })?;
     Ok((doc, Some(raw)))
 }
@@ -300,8 +300,7 @@ fn mutate_claude_hook_file(
     mutate: &mut dyn FnMut(&mut Map<String, Value>) -> usize,
 ) -> Result<usize, String> {
     use tpm_core::error::CoreError;
-    guard_safe_config_path(settings_path)
-        .map_err(|e| crate::render::layout_kit::concat2("路径安全检查失败：", &e.to_string()))?;
+    guard_safe_config_path(settings_path).map_err(|e| e.to_user_zh())?;
     if require_existing && !settings_path.is_file() {
         return Ok(0);
     }
@@ -312,20 +311,19 @@ fn mutate_claude_hook_file(
         let changed = mutate(&mut doc);
         if changed > 0 {
             if let Some(parent) = settings_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| CoreError::Validation(format!("创建目录失败：{e}")))?;
+                std::fs::create_dir_all(parent).map_err(CoreError::Io)?;
             }
             if let Some(ref raw) = raw_opt {
                 backup_file(settings_path, hook_now_secs(), Some(raw), BACKUP_KEEP_COUNT)?;
             }
-            let mut bytes = serde_json::to_vec_pretty(&Value::Object(doc))
-                .map_err(|e| CoreError::Validation(format!("序列化 settings.json 失败：{e}")))?;
+            let mut bytes =
+                serde_json::to_vec_pretty(&Value::Object(doc)).map_err(CoreError::Json)?;
             bytes.push(b'\n');
             atomic_write_bytes(settings_path, &bytes, true)?;
         }
         Ok(changed)
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_user_zh())
 }
 
 pub fn install_claude_hook_file_in(

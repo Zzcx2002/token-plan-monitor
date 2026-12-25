@@ -530,11 +530,11 @@ fn h_arch_1_l_arch_1_and_f2_batch_onboarding_mimo_id_and_pure_zh_syntax_err() ->
     fs::write(&bad_json, "{invalid_json")?;
     let toml_err = crate::hookup::diff_preview::inspect_existing_cli_state("codex", &bad_toml)
         .err()
-        .map(|e| e.to_string())
+        .map(|e| e.to_user_zh())
         .unwrap_or_default();
     let json_err = crate::hookup::diff_preview::inspect_existing_cli_state("openclaw", &bad_json)
         .err()
-        .map(|e| e.to_string())
+        .map(|e| e.to_user_zh())
         .unwrap_or_default();
     let oc = openclaw_paths(tmp.path());
     if let Some(parent) = oc.config_path.parent() {
@@ -566,15 +566,28 @@ fn h_arch_1_l_arch_1_and_f2_batch_onboarding_mimo_id_and_pure_zh_syntax_err() ->
         },
     )
     .err()
-    .map(|e| e.to_string())
+    .map(|e| e.to_user_zh())
     .unwrap_or_default();
     let codex_err = crate::hookup::codex_cli::patch_restore_openai_default("model = [unclosed")
         .err()
-        .map(|e| e.to_string())
+        .map(|e| e.to_user_zh())
         .unwrap_or_default();
     for msg in [&toml_err, &json_err, &oc_err, &codex_err] {
         assert!(!msg.is_empty() && !msg.contains('_'), "leaked `_`: {msg}");
-        for bad in ["expected", "invalid", "line ", "column", "EOF", "parse"] {
+        for bad in [
+            "expected",
+            "invalid",
+            "line ",
+            "column",
+            "EOF",
+            "parse",
+            "validation error",
+            "unsafe path",
+            "lock timeout",
+            "I/O error",
+            "JSON error",
+            "refusing symlink",
+        ] {
             assert!(!msg.contains(bad), "leaked `{bad}` in {msg}");
         }
     }

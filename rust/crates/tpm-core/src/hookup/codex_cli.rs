@@ -197,7 +197,7 @@ fn render_provider_section(
 pub fn patch_codex_toml(original_text: &str, request: &CodexApplyRequest) -> CoreResult<String> {
     if !VALID_WIRE_APIS.contains(&request.wire_api.as_str()) {
         return Err(CoreError::Validation(crate::error::join2(
-            "不支持的 wire_api：",
+            "不支持的协议模式：",
             &request.wire_api,
         )));
     }
@@ -359,7 +359,7 @@ pub fn patch_restore_openai_default(original_text: &str) -> CoreResult<String> {
         .map_err(|_| CoreError::Validation("恢复默认后的 TOML 校验失败".to_string()))?;
     if verified.contains_key("model_provider") {
         return Err(CoreError::Validation(
-            "未能移除顶层 model_provider 配置".to_string(),
+            "未能移除顶层服务商标识配置".to_string(),
         ));
     }
     Ok(rendered)

@@ -191,14 +191,15 @@ pub fn open_cli_config_dir(cli_id: &str) -> Result<PathBuf, String> {
     let path = cli_config_path(cli_id);
     let dir = path.parent().map(PathBuf::from).unwrap_or_else(user_home);
     if !dir.exists() {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败：{e}"))?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|_| "创建配置目录失败，请检查目录权限后重试".to_string())?;
     }
     #[cfg(windows)]
     {
         std::process::Command::new("explorer.exe")
             .arg(&dir)
             .spawn()
-            .map_err(|e| format!("打开目录失败：{e}"))?;
+            .map_err(|_| "打开配置目录失败，请手动前往该目录查看".to_string())?;
     }
     Ok(dir)
 }

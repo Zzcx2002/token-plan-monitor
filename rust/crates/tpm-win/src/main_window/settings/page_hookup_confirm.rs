@@ -213,7 +213,7 @@ pub fn render_hookup_confirm_card(
                 .as_deref()
                 .map(|m| m.replace('_', "-"))
                 .unwrap_or_else(|| "未设置".to_string());
-            let readable = format_model_display_name(&c.new_model);
+            let readable = format_model_display_name(&c.new_model).replace('_', "-");
             let display_new = c.new_model.replace('_', "-");
             let model_diff = format!("{old_s} -> {readable} ({display_new})");
             cy += draw_kv_row(

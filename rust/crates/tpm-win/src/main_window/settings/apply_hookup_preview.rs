@@ -41,7 +41,7 @@ fn normalize_url_for_cli(
         "openclaw" => normalize_openclaw_base_url(raw, provider, api_mode).map(|(u, _)| u),
         _ => normalize_claude_base_url(raw, provider).map(|(u, _)| u),
     }
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_user_zh())
 }
 
 fn inspect_openclaw_sidecars(
@@ -51,9 +51,9 @@ fn inspect_openclaw_sidecars(
     let paths = resolve_openclaw_paths_for_state(st, home)?;
     let auth =
         inspect_optional_json_object(&paths.auth_profiles_path, "OpenClaw auth-profiles.json")
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_user_zh())?;
     let models = inspect_optional_json_object(&paths.models_path, "OpenClaw models.json")
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_user_zh())?;
     Ok((Some(auth), Some(models)))
 }
 
@@ -105,7 +105,7 @@ fn prepare_hookup_apply_confirm_dyn(
     let snap = match inspect_existing_cli_state(cli, &resolved_path) {
         Ok(s) => s,
         Err(e) => {
-            hard_blocked_reason = Some(e.to_string());
+            hard_blocked_reason = Some(e.to_user_zh());
             ExistingCliSnapshot {
                 exists: resolved_path.exists(),
                 digest: String::new(),
@@ -154,7 +154,7 @@ fn prepare_hookup_apply_confirm_dyn(
             Ok(u) => u,
             Err(e) => {
                 if hard_blocked_reason.is_none() {
-                    hard_blocked_reason = Some(e.to_string());
+                    hard_blocked_reason = Some(e.to_user_zh());
                 }
                 eff_url.trim().to_string()
             }
@@ -379,7 +379,7 @@ pub fn prepare_hookup_restore_confirm(
     };
     let (digest, mut err) = match inspect_existing_cli_state(cli, &resolved_path) {
         Ok(s) => (s.digest, None),
-        Err(e) => (String::new(), Some(e.to_string())),
+        Err(e) => (String::new(), Some(e.to_user_zh())),
     };
     let (exp_auth_digest, exp_models_digest) = if cli == "openclaw" {
         match inspect_openclaw_sidecars(st, &home) {
