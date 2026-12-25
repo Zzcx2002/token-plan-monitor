@@ -30,7 +30,7 @@ pub(super) fn handle_test_connectivity(st: &mut SettingsState, owner: Hwnd) {
         st.raise_validation_error(EDIT_ACC_BASE_URL, msg);
         return;
     }
-    let scope = match normalize_plan_scope(&st.acc_plan_scope) {
+    let scope = match normalize_plan_scope(&st.acc_provider, &st.acc_plan_scope) {
         Ok(s) => s,
         Err(msg) => {
             st.status_feedback = Some((msg, true));
@@ -132,6 +132,19 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_region_override.clear();
             st.hookup_base_url =
                 crate::main_window::settings::default_endpoint_for_provider(p).to_string();
+            if st.hookup_source_kind == "plan" {
+                let matched = {
+                    let eligible = hookup_eligible_plan_accounts(st);
+                    eligible
+                        .iter()
+                        .find(|(_, a)| a.provider == *p && a.enabled)
+                        .or_else(|| eligible.iter().find(|(_, a)| a.provider == *p))
+                        .map(|(_, a)| a.account_id.clone())
+                };
+                st.hookup_plan_account_id = matched;
+            } else {
+                st.hookup_plan_account_id = None;
+            }
             st.bump_hookup_models_gen();
             SettingsEffect::None
         }
@@ -159,10 +172,9 @@ pub(super) fn dispatch_hookup_hit(
                                 .find(|(idx, _)| *idx == st.selected_plan_idx)
                         })
                         .or_else(|| eligible.first())
-                        .map(|(idx, acc)| (*idx, (*acc).clone()))
+                        .map(|(_, acc)| (*acc).clone())
                 };
-                if let Some((idx, acc)) = target {
-                    st.selected_plan_idx = idx;
+                if let Some(acc) = target {
                     let cli = st.hookup_cli.clone();
                     st.apply_plan_account_to_hookup(&acc, Some(&cli));
                 } else {
@@ -182,7 +194,6 @@ pub(super) fn dispatch_hookup_hit(
                 .filter(|a| is_hookup_eligible_provider(&a.provider))
                 .cloned()
             {
-                st.selected_plan_idx = *i;
                 let cli = st.hookup_cli.clone();
                 st.apply_plan_account_to_hookup(&acc, Some(&cli));
             }

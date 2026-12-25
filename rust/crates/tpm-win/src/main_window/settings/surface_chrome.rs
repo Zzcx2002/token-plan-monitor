@@ -206,7 +206,7 @@ pub(super) fn draw_model_pill_chip(
     );
     push_text(
         texts,
-        fit_dp(label, (w - 14.0).max(20.0), 10.5),
+        fit_dp(label, (w - 14.0).max(20.0), 10.0),
         x + 7.0,
         y + ((h - 14.0) * 0.5).max(1.0),
         (w - 14.0).max(20.0),
@@ -216,7 +216,7 @@ pub(super) fn draw_model_pill_chip(
         } else {
             TextRole::Body
         },
-        10.5,
+        10.0,
         fg,
     );
     hits.push(HitRegion {

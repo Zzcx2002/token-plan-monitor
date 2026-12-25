@@ -107,7 +107,11 @@ pub fn confirm_fetch_models_action(st: &mut SettingsState, owner: Hwnd) -> bool 
         return false;
     }
     if is_non_official_https(&st.hookup_base_url) {
-        let spec = spec_confirm_fetch_models(&st.hookup_cli, &st.hookup_provider, &origin);
+        let spec = spec_confirm_fetch_models(
+            &st.hookup_cli,
+            &crate::main_window::settings::friendly_provider_label(&st.hookup_provider),
+            &origin,
+        );
         if !confirm_modal(owner, &spec) {
             st.hookup_feedback = Some(("已取消拉取模型".to_string(), false));
             return false;

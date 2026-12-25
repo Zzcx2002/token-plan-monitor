@@ -323,3 +323,73 @@ fn d34_d35_and_p2_checks() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn h3_page5_selection_and_provider_switch_preserve_page1_state() {
+    let volc = mk_plan("volc_0", "volcengine", "cn-beijing");
+    let mimo = mk_plan("mimo_1", "xiaomi_mimo", "cn");
+    let mut st = SettingsState {
+        plan_accounts: vec![volc, mimo],
+        selected_plan_idx: 0,
+        acc_provider: "volcengine".to_string(),
+        acc_remark: "主力火山".to_string(),
+        hookup_cli: "claude".to_string(),
+        ..SettingsState::default()
+    };
+
+    let _ = dispatch_settings_hit(
+        &mut st,
+        &HitAction::SettingsSelectHookupSource("plan".to_string()),
+        None,
+        std::ptr::null_mut(),
+    );
+    assert_eq!(st.hookup_plan_account_id.as_deref(), Some("volc_0"));
+    assert_eq!(st.selected_plan_idx, 0);
+    assert_eq!(st.acc_provider, "volcengine");
+    assert_eq!(st.acc_remark, "主力火山");
+
+    let _ = dispatch_settings_hit(
+        &mut st,
+        &HitAction::SettingsSelectHookupPlanAccount(1),
+        None,
+        std::ptr::null_mut(),
+    );
+    assert_eq!(st.hookup_plan_account_id.as_deref(), Some("mimo_1"));
+    assert_eq!(st.selected_plan_idx, 0);
+    assert_eq!(st.acc_provider, "volcengine");
+    assert_eq!(st.acc_remark, "主力火山");
+
+    st.selected_plan_idx = 2;
+    st.hookup_plan_account_id = None;
+    let _ = dispatch_settings_hit(
+        &mut st,
+        &HitAction::SettingsSelectHookupSource("plan".to_string()),
+        None,
+        std::ptr::null_mut(),
+    );
+    assert_eq!(st.selected_plan_idx, 2);
+    assert_eq!(st.hookup_plan_account_id.as_deref(), Some("volc_0"));
+
+    // LOW-3: switching provider under source == "plan" re-matches enabled account or clears.
+    st.plan_accounts[0].enabled = false;
+    st.plan_accounts
+        .push(mk_plan("volc_2", "volcengine", "cn-beijing"));
+    st.hookup_plan_account_id = Some("mimo_1".to_string());
+    let _ = dispatch_settings_hit(
+        &mut st,
+        &HitAction::SettingsSelectHookupProvider("volcengine".to_string()),
+        None,
+        std::ptr::null_mut(),
+    );
+    assert_eq!(st.hookup_plan_account_id.as_deref(), Some("volc_2"));
+    assert_eq!(st.selected_plan_idx, 2);
+
+    let _ = dispatch_settings_hit(
+        &mut st,
+        &HitAction::SettingsSelectHookupProvider("bailian".to_string()),
+        None,
+        std::ptr::null_mut(),
+    );
+    assert!(st.hookup_plan_account_id.is_none());
+    assert_eq!(st.selected_plan_idx, 2);
+}

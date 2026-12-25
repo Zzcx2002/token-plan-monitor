@@ -94,7 +94,7 @@ pub fn is_forbidden_ssrf_host(host: &str) -> bool {
     {
         return true;
     }
-    if h.parse::<std::net::IpAddr>().is_ok() {
+    if h.contains(':') || h.parse::<std::net::IpAddr>().is_ok() {
         return true;
     }
     let last_label = h.rsplit('.').next().unwrap_or("");
@@ -159,14 +159,33 @@ pub fn validate_plan_base_url(provider: &str, raw: &str) -> Result<Option<String
     Ok(Some(trimmed.trim_end_matches('/').to_string()))
 }
 
-/// Normalize and validate `plan_scope` (`"all"`, `"coding_plan"`, `"token_plan"`).
-pub fn normalize_plan_scope(raw: &str) -> Result<&'static str, String> {
-    match raw.trim() {
-        "" | "all" => Ok("all"),
-        "coding_plan" | "coding" => Ok("coding_plan"),
-        "token_plan" | "token" => Ok("token_plan"),
-        _ => Err("套餐范围无效，仅支持全部、Coding 或 Token".to_string()),
+/// Normalize and validate `plan_scope` against `tpm_core::schema::config::is_valid_plan_scope`.
+pub fn normalize_plan_scope(provider: &str, raw: &str) -> Result<&'static str, String> {
+    let canonical = match raw.trim() {
+        "" | "all" => "all",
+        "coding_plan" | "coding" => "coding_plan",
+        "token_plan" | "token" => {
+            if provider == "volcengine" {
+                "agent_plan"
+            } else {
+                "token_plan"
+            }
+        }
+        "agent_plan" | "agent" => "agent_plan",
+        "antigravity_plan" => "antigravity_plan",
+        "codex_plan" => "codex_plan",
+        _ => return Err("套餐范围无效，仅支持全部、Coding 或 Token".to_string()),
+    };
+    if tpm_core::schema::config::is_valid_plan_scope(provider, canonical) {
+        return Ok(canonical);
     }
+    if provider == "xiaomi_mimo" && canonical == "coding_plan" {
+        return Err("小米 MiMo 仅支持全部或 Token 套餐范围，不支持 Coding 套餐".to_string());
+    }
+    Err(format!(
+        "{}不支持所选套餐范围，请切换为全部",
+        crate::main_window::settings::friendly_provider_label(provider)
+    ))
 }
 
 fn json_contains_antigravity_hook(val: &Value) -> bool {

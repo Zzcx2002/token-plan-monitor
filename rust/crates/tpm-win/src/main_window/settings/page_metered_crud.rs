@@ -193,27 +193,6 @@ pub fn render_metered_editor_card(
     card_h + 10.0
 }
 
-pub fn upsert_metered_account_in_prefs(
-    st: &mut SettingsState,
-    prefs: &mut MeteredPreferences,
-) -> Result<Option<(String, String, Option<String>)>, String> {
-    let vault = CredentialVault::new(WinVaultKeyring::production());
-    upsert_metered_account_with(
-        st,
-        prefs,
-        |id| {
-            vault
-                .load_metered_secret(id, "api_key")
-                .map_err(|e| e.to_string())
-        },
-        |id, prov, key| {
-            vault
-                .save_metered_secret(id, "api_key", key, Some(prov))
-                .map_err(|e| e.to_string())
-        },
-    )
-}
-
 pub fn upsert_metered_account_with<FL, FS>(
     st: &mut SettingsState,
     prefs: &mut MeteredPreferences,
@@ -308,12 +287,20 @@ pub fn rollback_metered_secret(rb: (String, String, Option<String>)) {
     }
 }
 
-pub fn commit_metered_prefs(
+pub fn commit_metered_prefs_with<FL, FS, FR>(
     st: &mut SettingsState,
     prefs: &mut MeteredPreferences,
     data_dir: &Path,
-) -> bool {
-    let rb = match upsert_metered_account_in_prefs(st, prefs) {
+    load_cred: FL,
+    save_cred: FS,
+    rollback_cred: FR,
+) -> bool
+where
+    FL: FnOnce(&str) -> Result<Option<String>, String>,
+    FS: FnOnce(&str, &str, &str) -> Result<(), String>,
+    FR: FnOnce((String, String, Option<String>)),
+{
+    let rb = match upsert_metered_account_with(st, prefs, load_cred, save_cred) {
         Ok(r) => r,
         Err(e) => {
             st.status_feedback = Some((format!("保存按量凭据失败：{e}"), true));
@@ -336,12 +323,36 @@ pub fn commit_metered_prefs(
         }
         Err(e) => {
             if let Some(r) = rb {
-                rollback_metered_secret(r);
+                rollback_cred(r);
             }
             st.status_feedback = Some((format!("保存按量配置失败：{e}"), true));
             false
         }
     }
+}
+
+pub fn commit_metered_prefs(
+    st: &mut SettingsState,
+    prefs: &mut MeteredPreferences,
+    data_dir: &Path,
+) -> bool {
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    commit_metered_prefs_with(
+        st,
+        prefs,
+        data_dir,
+        |id| {
+            vault
+                .load_metered_secret(id, "api_key")
+                .map_err(|e| e.to_string())
+        },
+        |id, prov, key| {
+            vault
+                .save_metered_secret(id, "api_key", key, Some(prov))
+                .map_err(|e| e.to_string())
+        },
+        rollback_metered_secret,
+    )
 }
 
 pub fn delete_metered_account_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) -> bool {

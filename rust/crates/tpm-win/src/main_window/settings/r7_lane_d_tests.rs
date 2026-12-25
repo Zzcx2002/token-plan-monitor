@@ -25,9 +25,11 @@ use crate::main_window::settings::connectivity::{
 };
 use crate::main_window::settings::dispatch::dispatch_settings_hit;
 use crate::main_window::settings::page_metered_crud::{
-    commit_metered_prefs, delete_metered_account_with, upsert_metered_account_with,
+    commit_metered_prefs_with, delete_metered_account_with, upsert_metered_account_with,
 };
-use crate::main_window::settings::security::{normalize_plan_scope, validate_plan_base_url};
+use crate::main_window::settings::security::{
+    is_forbidden_ssrf_host, normalize_plan_scope, validate_plan_base_url,
+};
 use crate::main_window::settings::{SettingsState, EDIT_MET_LABEL};
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -182,9 +184,22 @@ fn b05_metered_hydrate_switch_delete_clear_key_and_label_guard() -> Result<(), S
         upsert_metered_account_with(&mut st, &mut prefs, |_| Ok(None), |_, _, _| Ok(())).is_err()
     );
 
-    // Save clears met_edit_key & syncs selected_metered_idx.
+    // Save clears met_edit_key & syncs selected_metered_idx using pure in-memory mocks.
     st.met_edit_label = "新增按量".to_string();
-    assert!(commit_metered_prefs(&mut st, &mut prefs, &dir));
+    let mut saved_creds = Vec::new();
+    assert!(commit_metered_prefs_with(
+        &mut st,
+        &mut prefs,
+        &dir,
+        |_| Ok(None),
+        |id, prov, key| {
+            saved_creds.push((id.to_string(), prov.to_string(), key.to_string()));
+            Ok(())
+        },
+        |_| {},
+    ));
+    assert_eq!(saved_creds.len(), 1);
+    assert_eq!(saved_creds[0].2, "sk-secret-value");
     assert!(st.met_edit_key.is_empty());
     assert_eq!(st.selected_metered_idx, st.metered_accounts.len() - 1);
 
@@ -260,9 +275,94 @@ fn b07_b08_p07_url_ssrf_guard_ak_sk_pairing_and_mock_connectivity() -> Result<()
     assert!(
         validate_plan_base_url("xiaomi_mimo", "https://token-plan-cn.xiaomimimo.com")?.is_some()
     );
-    assert_eq!(normalize_plan_scope("coding")?, "coding_plan");
-    assert_eq!(normalize_plan_scope("token")?, "token_plan");
-    assert!(normalize_plan_scope("invalid_scope").is_err());
+    assert!(is_forbidden_ssrf_host("fe80::1%25eth0"));
+    assert!(is_forbidden_ssrf_host("fe80::1%eth0"));
+    assert_eq!(
+        normalize_plan_scope("volcengine", "agent_plan")?,
+        "agent_plan"
+    );
+    assert_eq!(
+        normalize_plan_scope("antigravity", "antigravity_plan")?,
+        "antigravity_plan"
+    );
+    assert_eq!(normalize_plan_scope("codex", "codex_plan")?, "codex_plan");
+    assert_eq!(
+        normalize_plan_scope("volcengine", "token_plan")?,
+        "agent_plan"
+    );
+    assert_eq!(normalize_plan_scope("volcengine", "token")?, "agent_plan");
+    assert_eq!(normalize_plan_scope("volcengine", "coding")?, "coding_plan");
+    assert_eq!(normalize_plan_scope("bailian", "coding")?, "coding_plan");
+    assert_eq!(normalize_plan_scope("bailian", "token")?, "token_plan");
+    assert_eq!(normalize_plan_scope("xiaomi_mimo", "token")?, "token_plan");
+    let mimo_err = normalize_plan_scope("xiaomi_mimo", "coding_plan")
+        .err()
+        .unwrap_or_default();
+    assert!(!mimo_err.is_empty() && !mimo_err.contains('_'));
+    let bad_err = normalize_plan_scope("bailian", "invalid_scope")
+        .err()
+        .unwrap_or_default();
+    assert!(!bad_err.is_empty() && !bad_err.contains('_'));
+    for (prov, legacy) in [
+        ("volcengine", "agent_plan"),
+        ("antigravity", "antigravity_plan"),
+        ("codex", "codex_plan"),
+    ] {
+        let mut legacy_st = SettingsState {
+            acc_provider: prov.to_string(),
+            acc_plan_scope: legacy.to_string(),
+            acc_poll_interval: "60".to_string(),
+            acc_alert_threshold: "10".to_string(),
+            ..SettingsState::default()
+        };
+        assert!(
+            legacy_st.validate_account(),
+            "expected {prov}/{legacy} valid"
+        );
+    }
+    let mut mimo_st = SettingsState {
+        acc_provider: "xiaomi_mimo".to_string(),
+        acc_plan_scope: "coding_plan".to_string(),
+        acc_key: "tp-secret-abcdef123456".to_string(),
+        ..SettingsState::default()
+    };
+    let _ = dispatch_settings_hit(
+        &mut mimo_st,
+        &HitAction::SettingsTestAccountConnectivity,
+        None,
+        std::ptr::null_mut(),
+    );
+    assert_eq!(mimo_st.acc_connectivity_gen, 0);
+    let mimo_fb = mimo_st
+        .status_feedback
+        .as_ref()
+        .map(|(m, is_err)| (m.as_str(), *is_err));
+    assert!(mimo_fb.is_some_and(|(m, is_err)| is_err && !m.contains('_')));
+    let mimo_pre_err = probe_plan_connectivity_via_transport(
+        &ConnectivityProbeRequest {
+            provider: "xiaomi_mimo".to_string(),
+            region: "cn".to_string(),
+            plan_scope: "coding_plan".to_string(),
+            base_url: String::new(),
+            saved_account_id: None,
+            draft_ak: "tp-secret-abcdef123456".to_string(),
+            draft_sk: String::new(),
+        },
+        MockHttp {
+            status: 500,
+            body: Vec::new(),
+            fail_msg: Some("TRANSPORT_CALLED".to_string()),
+        },
+        |_, _| Ok(None),
+        Utc::now(),
+    )
+    .err()
+    .unwrap_or_default();
+    assert!(
+        !mimo_pre_err.is_empty()
+            && !mimo_pre_err.contains("TRANSPORT_CALLED")
+            && !mimo_pre_err.contains('_')
+    );
 
     // SK-only without AK fails validation.
     let mut st = SettingsState {

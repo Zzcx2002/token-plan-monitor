@@ -5,7 +5,7 @@
 //! Security invariants:
 //! - Rejects non-HTTPS, userinfo, loopback/private/link-local/metadata IPs, and disallowed hosts.
 //! - Redacts all credential material from `Debug`, `Ok`, and `Err` messages.
-//! - Enforces bounded connect/read timeouts (`4s`/`6s`) and monotonic generation checks.
+//! - Relies on bounded HTTP timeouts (`WinHttpTransport` `5s`/`10s`; custom MiMo `4s`/`6s`) and monotonic generation checks.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use std::thread;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tpm_core::http::{HttpError, HttpRequest, HttpResponse, HttpTransport};
+use tpm_core::http::{HttpRequest, HttpTransport};
 use tpm_core::providers::antigravity::AntigravityClient;
 use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
@@ -132,15 +132,6 @@ fn redact_prefixed_tokens(input: &str, prefix: &str) -> String {
     out
 }
 
-struct TimeoutTransport<T: HttpTransport>(T);
-
-impl<T: HttpTransport> HttpTransport for TimeoutTransport<T> {
-    fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        let bounded = req.clone().with_timeouts(4_000, 6_000);
-        self.0.send(&bounded)
-    }
-}
-
 struct CodexSessionOnlyRpc;
 
 impl CodexRpcSource for CodexSessionOnlyRpc {
@@ -199,6 +190,7 @@ where
 }
 
 /// Execute one bounded connectivity probe against draft or Vault credentials (`P0-7`/`B-07`/`B-08`).
+#[inline(never)]
 pub fn probe_plan_connectivity_via_transport<T, F>(
     req: &ConnectivityProbeRequest,
     transport: T,
@@ -210,7 +202,7 @@ where
     F: FnOnce(&str, &str) -> Result<Option<Credentials>, String>,
 {
     let validated_url = validate_plan_base_url(&req.provider, &req.base_url)?;
-    let scope = normalize_plan_scope(&req.plan_scope)?;
+    let scope = normalize_plan_scope(&req.provider, &req.plan_scope)?;
     let mut loaded_ak = String::new();
     let mut loaded_sk = String::new();
     let result = match req.provider.as_str() {
@@ -221,13 +213,10 @@ where
             let rows = spi
                 .poll(&targets, Some(std::process::id()))
                 .unwrap_or_default();
-            AntigravityClient::new(
-                TimeoutTransport(transport),
-                SliceAntigravityDiscovery(&rows),
-            )
-            .query(now)
-            .map(|_| "连通性正常：Antigravity 本地服务在线".to_string())
-            .map_err(|_| "连通性测试失败：未检测到运行中的 Antigravity 本地服务".to_string())
+            AntigravityClient::new(transport, SliceAntigravityDiscovery(&rows))
+                .query(now)
+                .map(|_| "连通性正常：Antigravity 本地服务在线".to_string())
+                .map_err(|_| "连通性测试失败：未检测到运行中的 Antigravity 本地服务".to_string())
         }
         "codex" => {
             let sessions_root = std::env::var_os("CODEX_HOME")
@@ -245,7 +234,7 @@ where
             let creds = resolve_creds_for_probe(req, load_vault)?;
             loaded_ak = creds.access_key_id.clone();
             loaded_sk = creds.secret_access_key.clone();
-            VolcengineClient::new(&req.region, creds, TimeoutTransport(transport))
+            VolcengineClient::new(&req.region, creds, transport)
                 .query_all(scope, true, now)
                 .map(|snaps| {
                     let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
@@ -257,7 +246,7 @@ where
             let creds = resolve_creds_for_probe(req, load_vault)?;
             loaded_ak = creds.access_key_id.clone();
             loaded_sk = creds.secret_access_key.clone();
-            BailianClient::new(&req.region, creds, TimeoutTransport(transport))
+            BailianClient::new(&req.region, creds, transport)
                 .query_all(scope, true, now)
                 .map(|snaps| {
                     let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
@@ -271,7 +260,7 @@ where
             loaded_sk = creds.secret_access_key.clone();
             if let Some(ref url) = validated_url {
                 if let Some(region) = mimo_region_from_url(url) {
-                    XiaomiMiMoClient::new(region, Some(creds), TimeoutTransport(transport))
+                    XiaomiMiMoClient::new(region, Some(creds), transport)
                         .query_all(scope, now)
                         .map(|snaps| {
                             let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
@@ -282,7 +271,7 @@ where
                     probe_custom_mimo_https(url, &creds.secret_access_key, &transport)
                 }
             } else {
-                XiaomiMiMoClient::new(&req.region, Some(creds), TimeoutTransport(transport))
+                XiaomiMiMoClient::new(&req.region, Some(creds), transport)
                     .query_all(scope, now)
                     .map(|snaps| {
                         let n: usize = snaps.iter().map(|s| s.windows.len()).sum();

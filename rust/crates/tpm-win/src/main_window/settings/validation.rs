@@ -34,7 +34,7 @@ impl SettingsState {
             self.raise_validation_error(EDIT_ACC_BASE_URL, msg);
             return false;
         }
-        if let Err(msg) = security::normalize_plan_scope(&self.acc_plan_scope) {
+        if let Err(msg) = security::normalize_plan_scope(&self.acc_provider, &self.acc_plan_scope) {
             self.status_feedback = Some((msg, true));
             return false;
         }

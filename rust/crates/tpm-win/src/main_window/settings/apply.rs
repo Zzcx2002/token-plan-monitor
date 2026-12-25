@@ -107,14 +107,16 @@ where
                 tpm_core::schema::config::default_region_for_provider(&st.acc_provider).to_string()
             })
     };
-    let plan_scope =
-        match crate::main_window::settings::security::normalize_plan_scope(&st.acc_plan_scope) {
-            Ok(sc) if !st.acc_plan_scope.trim().is_empty() => sc.to_string(),
-            _ => existing
-                .map(|e| e.plan_scope.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "all".to_string()),
-        };
+    let plan_scope = match crate::main_window::settings::security::normalize_plan_scope(
+        &st.acc_provider,
+        &st.acc_plan_scope,
+    ) {
+        Ok(sc) if !st.acc_plan_scope.trim().is_empty() => sc.to_string(),
+        _ => existing
+            .map(|e| e.plan_scope.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "all".to_string()),
+    };
     let enabled = existing.map(|e| e.enabled).unwrap_or(true);
     let entry = PlanAccountConfig {
         account_id: acc_id.clone(),
@@ -188,7 +190,10 @@ pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner
     };
     if !confirm_modal(
         owner,
-        &spec_confirm_delete_plan_account(&target.provider, &target.label),
+        &spec_confirm_delete_plan_account(
+            &crate::main_window::settings::friendly_provider_label(&target.provider),
+            &target.label,
+        ),
     ) {
         st.status_feedback = Some(("已取消删除".to_string(), false));
         return false;

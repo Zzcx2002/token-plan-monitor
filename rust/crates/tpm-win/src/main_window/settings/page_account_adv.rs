@@ -148,7 +148,7 @@ pub(super) fn render_account_advanced_section(
         ];
         let sc_idx = match st.acc_plan_scope.as_str() {
             "coding_plan" | "coding" => 1,
-            "token_plan" | "token" => 2,
+            "token_plan" | "token" | "agent_plan" => 2,
             _ => 0,
         };
         draw_segmented_bar(
