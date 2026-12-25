@@ -214,7 +214,7 @@ pub fn render_tray_icon_pixmap_sized(
         "ok" => Color::from_rgba8(52, 199, 89, 255),
         "warning" => Color::from_rgba8(255, 159, 10, 255),
         "error" => Color::from_rgba8(255, 59, 48, 255),
-        _ => Color::from_rgba8(142, 142, 147, 255),
+        _ => Color::from_rgba8(107, 114, 128, 255),
     };
     let (bx, by) = (24.5 * k, 24.5 * k);
     fill_circle(
@@ -311,5 +311,17 @@ mod tests {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         assert_eq!(len, 6);
         assert!(String::from_utf16(&buf[..len]).is_ok());
+    }
+
+    #[test]
+    fn tray_unconfigured_badge_uses_high_contrast_slate() -> Result<(), String> {
+        let pm = render_tray_icon_pixmap_sized("unconfigured", 0, 32)?;
+        // Sample inside unconfigured badge below the horizontal `—` bar (x=24, y=27).
+        let px = pm.pixel(24, 27).ok_or("missing badge pixel")?;
+        assert_eq!(
+            (px.red(), px.green(), px.blue(), px.alpha()),
+            (107, 114, 128, 255)
+        );
+        Ok(())
     }
 }

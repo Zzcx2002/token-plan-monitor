@@ -3,36 +3,50 @@
 //! Expanded Dynamic Island 2.0 renderer (`r = 20dp`, `12dp` outer pad, `8dp` row gap/radius).
 //! Split from `island_render.rs` to keep every file well under `600 LOC`.
 
+#[path = "island_token_strip.rs"]
+mod island_token_strip;
+
 use std::collections::BTreeSet;
 
-use tiny_skia::PixmapMut;
+use tiny_skia::{Color, PixmapMut};
 use tpm_core::metered::model_display::format_model_display_name;
 use tpm_core::presentation::labels::sanitize_display_label;
 use tpm_core::presentation::{island_max_rows, SemanticPalette, DARK_PALETTE};
 
 use super::island_geom::{
-    approval_bar_rect_dp, draw_island_brand_icon, expanded_row_height_dp, has_models_strip,
-    island_clean_title, island_row_gap_dp, island_summary_pill, layout_model_slots_dp,
-    localized_subagent_role, rgb_color, rgb_tuple, rgba_color, status_pill_label, ISLAND_DARK,
-    ISLAND_ELAPSED_COL_W_DP, ISLAND_FOOTER_H_DP, ISLAND_HEADER_H_DP, ISLAND_MODELS_H_DP,
-    ISLAND_PAD_DP, ISLAND_ROW_GAP_DP,
+    approval_bar_rect_dp, draw_island_brand_icon, expanded_row_height_dp, island_clean_title,
+    island_row_gap_dp, layout_model_slots_dp, localized_subagent_role, rgb_color, rgb_tuple,
+    rgba_color, status_pill_label, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_BORDER, ISLAND_BOT_CYAN_FG,
+    ISLAND_DARK, ISLAND_ELAPSED_COL_W_DP, ISLAND_FOOTER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP,
 };
 use super::island_render::{
     draw_delta_badge, draw_phase_indicator, format_elapsed, pill_border_color, push_centered_text,
-    tone_colors, visible_rows_with_groups,
+    visible_rows_with_groups,
 };
+use super::island_snap::{format_cache_hit_label as fmt_cache_hit, has_models_row};
 use super::{hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, fit_label_text};
-use crate::render::canvas::fill_rounded_rect;
-use crate::render::icons::{draw_branch_rail, draw_chevron};
-use crate::render::layout_kit::{draw_hairline, draw_resolved_icon_dp, phase_visual, IconRef};
-use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
+use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
+use crate::render::gradients::fill_h_grad_rrect;
+use crate::render::icons::{draw_bot_glyph, draw_branch_rail, draw_chevron};
+use crate::render::layout_kit::{
+    draw_bordered_rounded_rect, draw_resolved_icon_dp, phase_visual, push_u64_dec, IconRef,
+};
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
+#[cfg(test)]
+pub(super) use self::island_token_strip::{draw_token_strip_row1, token_strip_height_dp};
+#[cfg(test)]
+pub(super) use super::island_snap::format_cache_hit_label;
+
+pub(super) fn expanded_token_strip_height_dp(state: &ViewState, delta_tokens: u64) -> f64 {
+    island_token_strip::token_strip_height_dp(state, has_models_row(state, delta_tokens))
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_island_expanded(
+pub(in crate::surfaces) fn render_island_expanded(
     view: &mut PixmapMut<'_>,
     text_items: &mut Vec<TextRow>,
     centered_mask: &mut u64,
@@ -60,85 +74,21 @@ pub(super) fn render_island_expanded(
     let pad_dp = pad_f / s;
     let max_rows = island_max_rows(work_h_dp);
     let outer_pad = ISLAND_PAD_DP as f32;
-    let mut cy_dp = outer_pad;
-    let pin_x = wf - outer_pad - 20.0;
-    *pin_hit = (
-        pin_x as f64,
-        cy_dp as f64,
-        (wf - outer_pad) as f64,
-        (cy_dp + ISLAND_HEADER_H_DP as f32) as f64,
-    );
-    if pinned {
-        fill_rounded_rect(
-            view,
-            pad_f + pin_x * s,
-            pad_f + (cy_dp + 1.0) * s,
-            20.0 * s,
-            20.0 * s,
-            6.0 * s,
-            hex_rgba(pal.accent, 52),
-        );
-    }
-    draw_menu_icon(
+    let mut non_centered: Vec<TextRow> = Vec::with_capacity(64);
+    let mut cy_dp = super::island::draw_expanded_header(
         view,
-        pad_f + (pin_x + 10.0) * s,
-        pad_f + (cy_dp + 11.0) * s,
-        12.0 * s,
-        MenuIconKind::Pin,
-        if pinned {
-            hex_rgba(pal.accent, 255)
-        } else {
-            hex_rgba(pal.muted, 255)
-        },
-    );
-    // Header summary pill computed strictly from `state.agents` (`island_rows`).
-    let (pill_txt, pill_tone) = island_summary_pill(&state.agents);
-    let (pt_bg, pt_fg) = if pill_tone == "warning" {
-        (
-            rgb_color(ISLAND_DARK.approval_pill, 255),
-            rgb_tuple(ISLAND_DARK.approval_pill_text),
-        )
-    } else {
-        let (bg, fg) = tone_colors(pill_tone, pal);
-        (hex_rgba(bg, 255), hex_rgb(fg))
-    };
-    let pill_role = if pill_tone == "warning" {
-        TextRole::BodyBold
-    } else {
-        TextRole::Body
-    };
-    let sp_w = (estimate_text_width_dp(&pill_txt, 10.0) + 16.0).min(wf - 64.0);
-    fill_rounded_rect(
-        view,
-        pad_f + outer_pad * s,
-        pad_f + (cy_dp + 1.0) * s,
-        sp_w * s,
-        20.0 * s,
-        10.0 * s,
-        pt_bg,
-    );
-    push_centered_text(
         text_items,
         centered_mask,
-        (
-            fit_dp(&pill_txt, sp_w - 12.0, 10.0),
-            outer_pad,
-            cy_dp + 3.5,
-            sp_w,
-            pill_role,
-            10.0,
-            pt_fg,
-        ),
-    );
-    draw_hairline(
-        view,
-        pad_dp + outer_pad,
-        pad_dp + wf - outer_pad,
-        pad_dp + cy_dp + ISLAND_HEADER_H_DP as f32 + 3.0,
+        pin_hit,
+        state,
+        pal,
+        wf,
+        pad_f,
+        pad_dp,
         s,
-        hex_rgba(pal.seam, 255),
+        pinned,
+        true,
     );
-    cy_dp += ISLAND_HEADER_H_DP as f32 + ISLAND_ROW_GAP_DP as f32;
 
     let visible_rows = visible_rows_with_groups(&state.agents, collapsed);
     let shown_n = visible_rows.len().min(max_rows);
@@ -173,27 +123,60 @@ pub(super) fn render_island_expanded(
                 parent_key.clone().unwrap_or_default(),
             ));
         }
-        crate::render::layout_kit::draw_bordered_rounded_rect(
-            view,
-            pad_f + x_off_dp * s,
-            pad_f + cy_dp * s,
-            row_w_dp * s,
-            row_h_dp * s,
-            8.0 * s,
-            1.0,
-            row_bg,
-            row_border,
-        );
         if is_approval {
+            let (rx0, ry0, rw, rh, rad) = (
+                pad_f + x_off_dp * s,
+                pad_f + cy_dp * s,
+                row_w_dp * s,
+                row_h_dp * s,
+                8.0 * s,
+            );
+            fill_rounded_rect(
+                view,
+                rx0,
+                ry0,
+                rw,
+                rh,
+                rad,
+                rgb_color(ISLAND_DARK.parent_row, 255),
+            );
+            fill_h_grad_rrect(
+                view,
+                [rx0, ry0, rw, rh, rad],
+                Color::from_rgba8(245, 158, 11, 41),
+                Color::from_rgba8(245, 158, 11, 5),
+            );
+            stroke_rounded_rect(
+                view,
+                rx0 + 0.5,
+                ry0 + 0.5,
+                rw - 1.0,
+                rh - 1.0,
+                (rad - 0.5).max(0.0),
+                1.0,
+                row_border,
+            );
             let (bar_y, bar_h) = approval_bar_rect_dp(cy_dp, row_h_dp);
             fill_rounded_rect(
                 view,
-                pad_f + x_off_dp * s,
+                rx0,
                 pad_f + bar_y * s,
                 3.0 * s,
                 bar_h * s,
                 1.5 * s,
                 rgb_color(ISLAND_DARK.approval_bar, 255),
+            );
+        } else {
+            draw_bordered_rounded_rect(
+                view,
+                pad_f + x_off_dp * s,
+                pad_f + cy_dp * s,
+                row_w_dp * s,
+                row_h_dp * s,
+                8.0 * s,
+                1.0,
+                row_bg,
+                row_border,
             );
         }
         if row.is_subagent {
@@ -247,7 +230,7 @@ pub(super) fn render_island_expanded(
                 s,
                 rx,
             );
-            text_items.push((
+            non_centered.push((
                 elapsed_txt,
                 tx,
                 r_mid - 6.5,
@@ -310,7 +293,7 @@ pub(super) fn render_island_expanded(
                 pad_f + (rx + 4.0) * s,
                 pad_f + r_mid * s,
                 8.0 * s,
-                !collapsed.contains(&row.title),
+                parent_key.as_deref().is_none_or(|k| !collapsed.contains(k)),
                 hex_rgba(pal.muted, 255),
             );
             rx -= 4.0;
@@ -357,6 +340,40 @@ pub(super) fn render_island_expanded(
             );
             rx -= 4.0;
         }
+        if row.is_bot && row.phase != AgentPhase::Idle {
+            let bw = (10.0 + 3.0 + estimate_text_width_dp("Bot", 10.0) + 9.0).max(36.0);
+            rx -= bw;
+            let bg = rgb_color(ISLAND_BOT_CYAN_BG, 255);
+            let fg = rgb_color(ISLAND_BOT_CYAN_FG, 255);
+            draw_bordered_rounded_rect(
+                view,
+                pad_f + rx * s,
+                pad_f + (r_mid - 8.0) * s,
+                bw * s,
+                16.0 * s,
+                8.0 * s,
+                1.0,
+                bg,
+                rgba_color(ISLAND_BOT_CYAN_BORDER),
+            );
+            draw_bot_glyph(
+                view,
+                pad_f + (rx + 9.0) * s,
+                pad_f + r_mid * s,
+                10.0 * s,
+                fg,
+            );
+            non_centered.push((
+                "Bot".into(),
+                rx + 17.0,
+                r_mid - 6.5,
+                bw - 20.0,
+                TextRole::BodyBold,
+                10.0,
+                rgb_tuple(ISLAND_BOT_CYAN_FG),
+            ));
+            rx -= 4.0;
+        }
 
         let mut title_x = x_off_dp + 39.0;
         if row.is_subagent && !row.subagent_kind.is_empty() {
@@ -397,7 +414,7 @@ pub(super) fn render_island_expanded(
         } else {
             (12.0, TextRole::BodyBold, r_mid - 7.5, text_rgb)
         };
-        text_items.push((
+        non_centered.push((
             fit_dp(&island_clean_title(&row.title), title_max_w, title_sz),
             title_x,
             title_y,
@@ -409,80 +426,107 @@ pub(super) fn render_island_expanded(
         cy_dp += row_h_dp;
     }
 
-    if has_models_strip(state, delta_tokens) {
+    let has_r2 = has_models_row(state, delta_tokens);
+    let strip_h = island_token_strip::token_strip_height_dp(state, has_r2) as f32;
+    if strip_h > 0.0 {
         if shown_n > 0 {
             cy_dp += ISLAND_ROW_GAP_DP as f32;
         }
-        let well_h = ISLAND_MODELS_H_DP as f32;
         let well_w = wf - outer_pad * 2.0;
-        crate::render::layout_kit::draw_bordered_rounded_rect(
+        draw_bordered_rounded_rect(
             view,
             pad_f + outer_pad * s,
             pad_f + cy_dp * s,
             well_w * s,
-            well_h * s,
+            strip_h * s,
             8.0 * s,
             1.0,
             rgb_color(ISLAND_DARK.model_well, 255),
             rgb_color(ISLAND_DARK.model_well_border, 255),
         );
-        let well_muted = rgb_tuple(ISLAND_DARK.model_well_muted);
-        let m_mid = cy_dp + well_h * 0.5;
-        let mut mx = outer_pad + 8.0;
-        let mut m_right = wf - outer_pad - 8.0;
-        if delta_tokens > 0 {
-            let dw = draw_delta_badge(
-                view,
-                text_items,
-                centered_mask,
-                delta_tokens,
-                delta_alpha,
-                m_right,
-                m_mid,
-                pad_f,
-                s,
-            );
-            m_right -= dw + 6.0;
-        }
-        if state.metered.live_tok_s > 0.0 {
-            let rtxt = format!("{:.1} tok/s", state.metered.live_tok_s);
-            let rw = estimate_text_width_dp(&rtxt, 10.0) + 4.0;
-            m_right -= rw;
-            text_items.push((
-                rtxt,
-                m_right,
-                m_mid - 6.5,
-                rw + 2.0,
-                TextRole::Numeric,
-                10.0,
-                well_muted,
-            ));
-            m_right -= 8.0;
-        }
-        if let Some(m3) = state.m3.as_ref() {
+        let m_mid = island_token_strip::draw_token_strip_row1(
+            view,
+            &mut non_centered,
+            renderer.dwrite.as_ref(),
+            state,
+            [outer_pad + 8.0, cy_dp, well_w - 16.0, pad_f, s],
+            has_r2,
+        );
+        if has_r2 {
+            let well_muted = rgb_tuple(ISLAND_DARK.model_well_muted);
+            let mut mx = outer_pad + 8.0;
+            let mut m_right = wf - outer_pad - 8.0;
+            if delta_tokens > 0 {
+                let dw = draw_delta_badge(
+                    view,
+                    text_items,
+                    centered_mask,
+                    delta_tokens,
+                    delta_alpha,
+                    m_right,
+                    m_mid,
+                    pad_f,
+                    s,
+                );
+                m_right -= dw + 6.0;
+            }
             let mut models = [None; 3];
             let mut labels: [String; 3] = [String::new(), String::new(), String::new()];
             let mut desired = [0.0_f32; 3];
             let mut measured = [0.0_f32; 3];
             let mut count = 0usize;
             let dw = renderer.dwrite.as_ref();
-            for (i, m) in m3.metered_models.iter().take(3).enumerate() {
-                let raw_name = if m.model_key.is_empty() {
-                    m.display_name.as_str()
-                } else {
-                    m.model_key.as_str()
-                };
-                let mlabel = sanitize_display_label(&format_model_display_name(raw_name));
-                let tw = dw
-                    .and_then(|d| {
-                        d.measure_text_width_dp(&mlabel, TextRole::Body, 10.0, 200.0, 16.0, s)
-                    })
-                    .unwrap_or_else(|| estimate_text_width_dp(&mlabel, 10.0));
-                measured[i] = tw;
-                desired[i] = 15.0 + tw + 1.0;
-                labels[i] = mlabel;
-                models[i] = Some(m);
-                count += 1;
+            if let Some(m3) = state.m3.as_ref() {
+                for (i, m) in m3.metered_models.iter().take(3).enumerate() {
+                    let raw_name = if m.model_key.is_empty() {
+                        m.display_name.as_str()
+                    } else {
+                        m.model_key.as_str()
+                    };
+                    let mlabel = sanitize_display_label(&format_model_display_name(raw_name));
+                    let tw = dw
+                        .and_then(|d| {
+                            d.measure_text_width_dp(&mlabel, TextRole::Body, 10.0, 200.0, 16.0, s)
+                        })
+                        .unwrap_or_else(|| estimate_text_width_dp(&mlabel, 10.0));
+                    measured[i] = tw;
+                    desired[i] = 15.0 + tw + 1.0;
+                    labels[i] = mlabel;
+                    models[i] = Some(m);
+                    count += 1;
+                }
+            }
+            if state.metered.live_tok_s > 0.0 {
+                let rtxt = format!("{:.1} tok/s", state.metered.live_tok_s);
+                let rw = estimate_text_width_dp(&rtxt, 10.0) + 4.0;
+                m_right -= rw;
+                non_centered.push((
+                    rtxt,
+                    m_right,
+                    m_mid - 6.5,
+                    rw + 2.0,
+                    TextRole::Numeric,
+                    10.0,
+                    well_muted,
+                ));
+                m_right -= 8.0;
+            } else if let Some(hit_lbl) = fmt_cache_hit(state.metered.today_dims) {
+                let rw = estimate_text_width_dp(&hit_lbl, 10.0) + 4.0;
+                let models_need: f32 =
+                    desired[..count].iter().sum::<f32>() + count.saturating_sub(1) as f32 * 8.0;
+                if count == 0 || models_need + rw + 8.0 <= (m_right - mx) {
+                    m_right -= rw;
+                    non_centered.push((
+                        hit_lbl,
+                        m_right,
+                        m_mid - 6.5,
+                        rw + 2.0,
+                        TextRole::Numeric,
+                        10.0,
+                        well_muted,
+                    ));
+                    m_right -= 8.0;
+                }
             }
             let slots = layout_model_slots_dp(&desired[..count], m_right - mx, 8.0);
             for i in 0..count {
@@ -512,7 +556,7 @@ pub(super) fn render_island_expanded(
                         .unwrap_or_else(|| estimate_text_width_dp(cand, 10.0))
                     })
                 };
-                text_items.push((
+                non_centered.push((
                     fitted,
                     mx + 15.0,
                     m_mid - 6.5,
@@ -524,7 +568,7 @@ pub(super) fn render_island_expanded(
                 mx += slots[i] + 8.0;
             }
         }
-        cy_dp += well_h;
+        cy_dp += strip_h;
     }
 
     let extra_overflow = state.agent_overflow + visible_rows.len().saturating_sub(max_rows);
@@ -533,9 +577,9 @@ pub(super) fn render_island_expanded(
         *footer_hit = Some((cy_dp as f64, (cy_dp + ISLAND_FOOTER_H_DP as f32) as f64));
         let mut ov_txt = String::with_capacity(28);
         ov_txt.push_str("另有 ");
-        crate::render::layout_kit::push_u64_dec(&mut ov_txt, extra_overflow as u64);
+        push_u64_dec(&mut ov_txt, extra_overflow as u64);
         ov_txt.push_str(" 个会话 · 查看全部");
-        text_items.push((
+        non_centered.push((
             ov_txt,
             outer_pad,
             cy_dp + 3.0,
@@ -545,4 +589,5 @@ pub(super) fn render_island_expanded(
             rgb_tuple(ISLAND_DARK.overflow_link),
         ));
     }
+    text_items.extend(non_centered);
 }

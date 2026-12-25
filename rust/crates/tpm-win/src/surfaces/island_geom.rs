@@ -38,8 +38,12 @@ pub const ISLAND_GROUP_GAP_DP: f64 = 4.0;
 pub const ISLAND_ELAPSED_COL_W_DP: f32 = 38.0;
 pub const ISLAND_MAIN_ROW_H_DP: f64 = 30.0;
 pub const ISLAND_SUB_ROW_H_DP: f64 = 26.0;
+#[allow(dead_code)]
 pub const ISLAND_MODELS_H_DP: f64 = 24.0;
 pub const ISLAND_FOOTER_H_DP: f64 = 20.0;
+pub(super) const ISLAND_BOT_CYAN_FG: [u8; 3] = [0x7C, 0xF0, 0xFF];
+pub(super) const ISLAND_BOT_CYAN_BG: [u8; 3] = [0x13, 0x35, 0x3B];
+pub(super) const ISLAND_BOT_CYAN_BORDER: [u8; 4] = [45, 212, 191, 140];
 
 pub(super) const fn island_row_gap_dp(is_subagent: bool) -> f64 {
     if is_subagent {
@@ -61,11 +65,38 @@ pub(super) fn rgba_color(rgba: [u8; 4]) -> Color {
     Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3])
 }
 
-/// Center `[8dp ring + 5dp gap + text_w_dp]` horizontally inside `island__idle_compact`.
-pub(super) fn idle_compact_layout_dp(text_w_dp: f32) -> (f32, f32) {
+/// Build compact idle label: `"等待中"` when zero today tokens, else `"等待中 · 今日 1.24M"`.
+pub(super) fn idle_compact_label(today_tokens: u64) -> String {
+    if today_tokens == 0 {
+        return "等待中".to_string();
+    }
+    let mut out = String::with_capacity(28);
+    out.push_str("等待中 · 今日 ");
+    out.push_str(&format_tokens_compact(today_tokens));
+    out
+}
+
+/// Target width for idle compact capsule (`132dp` zero tokens, `~176dp` with today tokens).
+pub(super) fn idle_compact_width_dp(today_tokens: u64) -> f64 {
+    if today_tokens == 0 {
+        return ISLAND_IDLE_COMPACT_W_DP;
+    }
+    let label = idle_compact_label(today_tokens);
+    let text_w = estimate_text_width_dp(&label, 11.0) as f64;
+    (8.0 + 5.0 + text_w + 30.0).clamp(176.0, 224.0)
+}
+
+/// Center `[8dp ring + 5dp gap + text_w_dp]` horizontally inside a pill of width `pill_w_dp`.
+pub(super) fn idle_compact_layout_for_w_dp(pill_w_dp: f32, text_w_dp: f32) -> (f32, f32) {
     let group_w = 8.0 + 5.0 + text_w_dp.max(0.0);
-    let start_x = ((ISLAND_IDLE_COMPACT_W_DP as f32 - group_w) * 0.5).max(8.0);
+    let start_x = ((pill_w_dp - group_w) * 0.5).max(8.0);
     (start_x + 4.0, start_x + 13.0)
+}
+
+/// Center `[8dp ring + 5dp gap + text_w_dp]` horizontally inside `island__idle_compact`.
+#[cfg(test)]
+pub(super) fn idle_compact_layout_dp(text_w_dp: f32) -> (f32, f32) {
+    idle_compact_layout_for_w_dp(ISLAND_IDLE_COMPACT_W_DP as f32, text_w_dp)
 }
 
 /// Inset approval left accent bar `(y_dp, h_dp)` so rounded corners never protrude.
@@ -249,16 +280,13 @@ pub(super) fn delta_badge_width_dp(delta_tokens: u64) -> f32 {
 }
 
 /// Compute whether the expanded island displays the Top-3 metered models footer strip.
+#[allow(dead_code)]
 pub(super) fn has_models_strip(state: &ViewState, delta_tokens: u64) -> bool {
-    delta_tokens > 0
-        || state
-            .m3
-            .as_ref()
-            .is_some_and(|m| !m.metered_models.is_empty() || state.metered.live_tok_s > 0.0)
+    super::island_render_expanded::expanded_token_strip_height_dp(state, delta_tokens) > 0.0
 }
 
 /// Draw a brand icon in Dynamic Island offset by `pad_dp` (matching capsule/row shadow pad).
-/// Always uses dark-theme assets and the `35%` circular backing (`alpha=89`, border `72`) for
+/// Always uses dark-theme assets and the `35%` circular backing (`alpha=90`, border `72`) for
 /// `openclaw` so light desktop themes keep crisp contrast on Obsidian `#14161B`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -320,20 +348,28 @@ pub(super) fn island_target_size_dp(
 ) -> (f64, f64) {
     if !expanded {
         if is_idle_compact(state, delta_tokens) {
-            return (ISLAND_IDLE_COMPACT_W_DP, ISLAND_IDLE_COMPACT_H_DP);
+            return (
+                idle_compact_width_dp(state.metered.today_tokens),
+                ISLAND_IDLE_COMPACT_H_DP,
+            );
         }
         let max_w = if delta_tokens > 0 {
             ISLAND_COLLAPSED_TOKEN_MAX_WIDTH_DP as f64
         } else {
             ISLAND_COLLAPSED_MAX_WIDTH_DP as f64
         };
-        let (title_w, pill_w, orca_w) = if let Some(lead) = state.agents.first() {
+        let (title_w, pill_w, orca_w, bot_w) = if let Some(lead) = state.agents.first() {
             let tw = estimate_text_width_dp(&island_clean_title(&lead.title), 12.0) as f64;
             let pw = (estimate_text_width_dp(status_pill_label(lead), 10.0) + 12.0) as f64;
             let ow = if lead.is_orca { 14.0 } else { 0.0 };
-            (tw, pw, ow)
+            let bw = if lead.is_bot && lead.phase != AgentPhase::Idle {
+                18.0
+            } else {
+                0.0
+            };
+            (tw, pw, ow, bw)
         } else {
-            (estimate_text_width_dp("等待中", 12.0) as f64, 0.0, 0.0)
+            (estimate_text_width_dp("等待中", 12.0) as f64, 0.0, 0.0, 0.0)
         };
         let delta_w = if delta_tokens > 0 {
             delta_badge_width_dp(delta_tokens) as f64 + 6.0
@@ -341,7 +377,7 @@ pub(super) fn island_target_size_dp(
             0.0
         };
         // Left arc-safe slot (51dp) + middle title + gaps + non-truncating status pill + right margin (15dp).
-        let raw_w = 51.0 + title_w + 8.0 + pill_w + orca_w + delta_w + 15.0;
+        let raw_w = 51.0 + title_w + 8.0 + pill_w + orca_w + bot_w + delta_w + 15.0;
         return (
             raw_w.clamp(ISLAND_COLLAPSED_MIN_W_V2_DP, max_w),
             ISLAND_COLLAPSED_H_V2_DP,
@@ -357,8 +393,10 @@ pub(super) fn island_target_size_dp(
         }
         rows_h += expanded_row_height_dp(row.is_subagent);
     }
-    let models_h = if has_models_strip(state, delta_tokens) {
-        ISLAND_ROW_GAP_DP + ISLAND_MODELS_H_DP
+    let strip_h =
+        super::island_render_expanded::expanded_token_strip_height_dp(state, delta_tokens);
+    let models_h = if strip_h > 0.0 {
+        ISLAND_ROW_GAP_DP + strip_h
     } else {
         0.0
     };
@@ -436,6 +474,9 @@ impl super::island::IslandSurface {
             self.win.kill_timer(super::island::ISLAND_EXPAND_TIMER_ID);
             self.expand_timer_armed = false;
         }
+        if self.is_menu_open() {
+            return;
+        }
         if self.expanded && !self.pinned && !self.collapse_timer_armed && self.visible {
             self.win.set_timer(
                 super::island::ISLAND_COLLAPSE_TIMER_ID,
@@ -449,19 +490,18 @@ impl super::island::IslandSurface {
         self.win.kill_timer(super::island::ISLAND_EXPAND_TIMER_ID);
         self.expand_timer_armed = false;
         if self.visible && !self.expanded {
-            self.cancel_snap_anim();
-            self.apply_anchored_expand(true, state);
-            let _ = self.render(state, renderer);
+            let _ = self.set_expanded(true, state, renderer);
         }
     }
 
     pub fn on_collapse_timer(&mut self, state: &ViewState, renderer: &super::SharedRenderer) {
         self.win.kill_timer(super::island::ISLAND_COLLAPSE_TIMER_ID);
         self.collapse_timer_armed = false;
+        if self.is_menu_open() {
+            return;
+        }
         if self.visible && self.expanded && !self.pinned {
-            self.cancel_snap_anim();
-            self.apply_anchored_expand(false, state);
-            let _ = self.render(state, renderer);
+            let _ = self.set_expanded(false, state, renderer);
         }
     }
 

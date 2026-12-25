@@ -20,6 +20,7 @@ use super::{
 use crate::render::canvas::{
     draw_progress_bar, fill_circle, fill_rounded_rect, stroke_rounded_rect,
 };
+use crate::render::gradients::{fill_v_grad_rrect, stroke_top_rim};
 use crate::render::icons::draw_theme_icon;
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::render::menu_icons::draw_menu_icon;
@@ -96,7 +97,7 @@ fn draw_radio_indicator(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(super) fn render_menu_frame(
     win: &Win32Window,
     backing: &mut SurfaceBacking,
@@ -106,6 +107,35 @@ pub(super) fn render_menu_frame(
     dpi_h: i32,
     items: &[MenuEntry],
     selected_idx: Option<usize>,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) -> Result<(), String> {
+    render_menu_frame_opacity(
+        win,
+        backing,
+        pos,
+        scale,
+        dpi_w,
+        dpi_h,
+        items,
+        selected_idx,
+        255,
+        state,
+        renderer,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_menu_frame_opacity(
+    win: &Win32Window,
+    backing: &mut SurfaceBacking,
+    pos: (i32, i32),
+    scale: f64,
+    dpi_w: i32,
+    dpi_h: i32,
+    items: &[MenuEntry],
+    selected_idx: Option<usize>,
+    opacity: u8,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
@@ -132,14 +162,11 @@ pub(super) fn render_menu_frame(
             s,
             popup_shadow_spec(is_dark),
         );
-        fill_rounded_rect(
+        fill_v_grad_rrect(
             &mut view,
-            pf,
-            pf,
-            cw as f32,
-            ch as f32,
-            radius,
-            hex_rgba(pal.card, 255),
+            [pf, pf, cw as f32, ch as f32, radius],
+            hex_rgba(pal.card_top, 255),
+            hex_rgba(pal.card_bottom, 255),
         );
         stroke_rounded_rect(
             &mut view,
@@ -147,9 +174,17 @@ pub(super) fn render_menu_frame(
             pf + 0.5,
             cw as f32 - 1.0,
             ch as f32 - 1.0,
-            radius,
+            (radius - 0.5).max(0.0),
             1.0,
             hex_rgba(pal.border, 255),
+        );
+        stroke_top_rim(
+            &mut view,
+            pf,
+            pf + 0.5,
+            cw as f32,
+            radius,
+            Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
         );
 
         let mpad = (MENU_PAD_DP as f32) * s;
@@ -186,7 +221,7 @@ pub(super) fn render_menu_frame(
             cy,
             card_w,
             sum_h,
-            6.0 * s,
+            8.0 * s,
             hex_rgba(pal.hud_slot, 255),
         );
         let tone = state.worst_quota_tone();
@@ -349,7 +384,7 @@ pub(super) fn render_menu_frame(
                     let ic = if *danger {
                         danger_fg
                     } else if !*enabled {
-                        hex_rgba(pal.muted, 150)
+                        hex_rgba(pal.sec_btn_disabled_fg, 255)
                     } else if hovered {
                         icon_hover
                     } else {
@@ -399,7 +434,7 @@ pub(super) fn render_menu_frame(
                     let text_rgb = if *danger {
                         hex_rgb(pal.danger_text)
                     } else if !*enabled {
-                        hex_rgb(pal.muted)
+                        hex_rgb(pal.sec_btn_disabled_fg)
                     } else {
                         hex_rgb(pal.text)
                     };
@@ -428,7 +463,7 @@ pub(super) fn render_menu_frame(
             s,
         );
     })?;
-    backing.present_layered(win, window_pos_from_content(pos, pf as i32), 255)
+    backing.present_layered(win, window_pos_from_content(pos, pf as i32), opacity)
 }
 
 /// True 4-edge mirror flip positioning against an anchor `RECT (left, top, right, bottom)`.
@@ -473,6 +508,7 @@ pub(crate) fn compute_menu_pos_rect(
     super::clamp_to_work_area(raw_x, raw_y, w, h, work_area, 6)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compute_menu_pos(
     anchor: (i32, i32),
     size: (i32, i32),
