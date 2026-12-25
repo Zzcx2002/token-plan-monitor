@@ -140,7 +140,7 @@ fn find_fx_dot_leak(text: &str) -> Option<String> {
 }
 
 /// Check one rendered UI string against every Gate #9 / G2 rule.
-fn check_display_text(text: &str, allow_edit_url: bool) -> Option<String> {
+pub(crate) fn check_display_text(text: &str, allow_edit_url: bool) -> Option<String> {
     if let Some(tok) = find_underscore_leak(text) {
         return Some(format!("underscore slug `{tok}` in `{text}`"));
     }

@@ -29,6 +29,9 @@ pub(super) fn is_current_model_out_of_allowlist(st: &SettingsState) -> bool {
     if m.is_empty() || st.hookup_catalog_models.is_empty() {
         return false;
     }
+    if st.hookup_provider == "volcengine" && m.eq_ignore_ascii_case("ark-code-latest") {
+        return false;
+    }
     !st.hookup_catalog_models
         .iter()
         .any(|entry| entry.id.eq_ignore_ascii_case(m))
@@ -316,9 +319,10 @@ pub(super) fn draw_catalog_meta_and_dropdown(
                     );
                     let id_x = tx + name_w + 6.0;
                     let id_w = (ix + iw - mult_w - id_x).max(36.0);
+                    let display_id = m.id.replace('_', "-");
                     push_text(
                         texts,
-                        fit_dp(&m.id, id_w, 10.0),
+                        fit_dp(&display_id, id_w, 10.0),
                         id_x,
                         ry + 7.0,
                         id_w,

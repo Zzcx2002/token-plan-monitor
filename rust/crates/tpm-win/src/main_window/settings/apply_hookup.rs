@@ -10,8 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::main_window::settings::security::{is_official_mimo_https, safe_url_origin};
 #[cfg(test)]
 use crate::main_window::settings::{EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY};
+use tpm_core::atomic_io::{guard_safe_config_path, read_file_bounded, MAX_CONFIG_FILE_BYTES};
 use tpm_core::hookup::claude_code::{
-    apply_claude_request, parse_settings_document, resolve_settings_path, ClaudeApplyRequest,
+    apply_claude_request, mark_onboarding_completed, parse_settings_document,
+    resolve_onboarding_path, resolve_settings_path, ClaudeApplyRequest,
 };
 use tpm_core::hookup::claude_restore::{restore_claude_managed_default, ClaudeManagedBaseline};
 use tpm_core::hookup::codex_cli::{
@@ -331,14 +333,13 @@ fn run_cli_apply(
         "claude" => {
             let candidate_baseline = if st.hookup_claude_baseline.is_none() {
                 if c.resolved_path.exists() {
-                    std::fs::read_to_string(&c.resolved_path)
+                    guard_safe_config_path(&c.resolved_path)
+                        .and_then(|()| read_file_bounded(&c.resolved_path, MAX_CONFIG_FILE_BYTES))
                         .ok()
-                        .and_then(|raw| {
-                            parse_settings_document(
-                                raw.strip_prefix('\u{feff}').unwrap_or(&raw),
-                                false,
-                            )
-                            .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .and_then(|s| {
+                            parse_settings_document(s.strip_prefix('\u{feff}').unwrap_or(&s), false)
+                                .ok()
                         })
                         .filter(|doc| !is_claude_doc_tpm_managed(doc))
                         .map(|doc| ClaudeManagedBaseline::capture(Some(&doc)))
@@ -362,10 +363,11 @@ fn run_cli_apply(
             let res = apply_claude_request(data_dir, &req, &c.resolved_path, ts, expected)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
-            if res.is_ok() && st.hookup_claude_baseline.is_none() {
-                if let Some(b) = candidate_baseline {
-                    st.hookup_claude_baseline = Some(b);
+            if res.is_ok() {
+                if st.hookup_claude_baseline.is_none() {
+                    st.hookup_claude_baseline = candidate_baseline;
                 }
+                let _ = mark_onboarding_completed(data_dir, &resolve_onboarding_path(home), ts);
             }
             res
         }

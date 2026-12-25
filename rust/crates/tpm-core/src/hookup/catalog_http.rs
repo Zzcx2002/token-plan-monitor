@@ -13,21 +13,90 @@ use crate::hookup::catalog_parse::{
 use crate::http::{HttpError, HttpResponse};
 use crate::providers::signing::rfc3986_encode;
 
-pub(crate) fn classify_http_status(status: u16, detail: &str) -> String {
-    let suffix = if detail.is_empty() {
-        String::new()
-    } else {
-        format!("：{detail}")
-    };
+pub(crate) fn map_upstream_error_reason(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    const RULES: &[(&[&str], &str)] = &[
+        (
+            &[
+                "invalid_api_key",
+                "invalidaccesskey",
+                "signature",
+                "authentication",
+                "unauthorized",
+                "invalid_key",
+                "api_key",
+                "badkey",
+                "token",
+            ],
+            "密钥无效或已过期",
+        ),
+        (
+            &["permission", "accessdenied", "forbidden", "denied"],
+            "当前凭据无权访问该接口",
+        ),
+        (
+            &["rate_limit", "ratelimit", "too_many_requests", "throttl"],
+            "触发服务端频率限制",
+        ),
+        (
+            &["quota", "insufficient", "arrears", "balance", "overdue"],
+            "账户额度不足或套餐未生效",
+        ),
+        (&["not_found", "notfound"], "目标接口或资源不存在"),
+        (&["timeout", "timed_out"], "上游服务响应超时"),
+        (
+            &["overload", "unavailable", "internal"],
+            "上游服务暂时不可用",
+        ),
+    ];
+    for (needles, label) in RULES {
+        if needles.iter().any(|n| lower.contains(n)) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+pub(crate) fn format_volc_api_error(code: &str, msg: &str) -> String {
+    let combined = format!("{code} {msg}");
+    match map_upstream_error_reason(&combined) {
+        Some(r) => format!("火山方舟接口异常（{r}）"),
+        None => "火山方舟接口返回错误，请稍后重试".to_string(),
+    }
+}
+
+pub(crate) fn format_rest_api_error(raw: &str) -> String {
+    match map_upstream_error_reason(raw) {
+        Some(r) => format!("模型列表接口返回异常（{r}）"),
+        None => "模型列表接口返回错误，请稍后重试".to_string(),
+    }
+}
+
+pub(crate) fn classify_http_status(status: u16, reason: Option<&'static str>) -> String {
     if (300..400).contains(&status) {
         return format!("模型列表接口触发重定向（HTTP {status}），已拒绝转发凭据");
     }
     match status {
-        401 | 403 => format!("鉴权失败（HTTP {status}），请检查密钥或权限{suffix}"),
+        401 | 403 => match reason {
+            Some(r) => format!("鉴权失败（HTTP {status}，{r}），请检查密钥或权限"),
+            None => format!("鉴权失败（HTTP {status}），请检查密钥或权限"),
+        },
         404 => "该地址不支持在线获取模型列表（HTTP 404）".to_string(),
-        429 => format!("请求过于频繁（HTTP 429），请稍后重试{suffix}"),
-        500..=599 => format!("服务端异常（HTTP {status}），请稍后重试{suffix}"),
-        _ => format!("模型列表接口返回 HTTP {status}{suffix}"),
+        429 => {
+            if reason == Some("账户额度不足或套餐未生效") {
+                "请求受限（HTTP 429，账户额度不足或套餐未生效），请检查账号状态".to_string()
+            } else {
+                "请求过于频繁（HTTP 429），请稍后重试".to_string()
+            }
+        }
+        500..=599 => format!("服务端异常（HTTP {status}），请稍后重试"),
+        _ => match reason {
+            Some(r) => format!("模型列表接口返回异常（HTTP {status}，{r}）"),
+            None => format!("模型列表接口返回异常（HTTP {status}），请稍后重试"),
+        },
     }
 }
 
@@ -53,27 +122,26 @@ pub(crate) fn decode_response_json(resp: &HttpResponse) -> Result<Value, String>
     serde_json::from_str(trimmed).map_err(|_| "模型列表响应不是有效 JSON".to_string())
 }
 
-pub(crate) fn extract_http_error_snippet(resp: &HttpResponse, volc: bool) -> (String, bool) {
+pub(crate) fn extract_http_error_snippet(
+    resp: &HttpResponse,
+    volc: bool,
+) -> (Option<&'static str>, bool) {
     let Ok(val) = decode_response_json(resp) else {
-        return (String::new(), false);
+        return (None, false);
     };
     let Some(obj) = val.as_object() else {
-        return (String::new(), false);
+        return (None, false);
     };
     if volc {
         if let Some((code, msg)) = extract_volc_openapi_error(obj) {
             let agree = is_agreement_required_marker(&code) || is_agreement_required_marker(&msg);
-            let combined = if !code.is_empty() && !msg.is_empty() {
-                format!("{code}: {msg}")
-            } else {
-                format!("{code}{msg}")
-            };
-            return (combined, agree);
+            let combined = format!("{code} {msg}");
+            return (map_upstream_error_reason(&combined), agree);
         }
     }
     let msg = extract_payload_error(obj).unwrap_or_default();
     let agree = is_agreement_required_marker(&msg);
-    (msg, agree)
+    (map_upstream_error_reason(&msg), agree)
 }
 
 pub(crate) fn validate_ascii_secret(secret: &str) -> bool {

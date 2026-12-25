@@ -16,7 +16,9 @@ use crate::hookup::batch_rollback::{
 pub use crate::hookup::batch_rollback::{
     rollback_batch_journal, BatchRollbackEntry, BatchRollbackJournal, BatchRollbackReport,
 };
-use crate::hookup::claude_code::{apply_claude_request, ClaudeApplyRequest};
+use crate::hookup::claude_code::{
+    apply_claude_request, mark_onboarding_completed, resolve_onboarding_path, ClaudeApplyRequest,
+};
 use crate::hookup::codex_cli::{apply_codex_request, CodexApplyRequest};
 use crate::hookup::diff_preview::{
     build_dry_run_preview, inspect_existing_cli_state, inspect_optional_json_object,
@@ -140,6 +142,20 @@ pub struct MultiCliApplyReport {
 
 fn cli_order_rank(cli: &str) -> Option<usize> {
     BATCH_CLI_ORDER.iter().position(|&c| c == cli)
+}
+
+fn claude_onboarding_path(settings_path: &Path) -> Option<PathBuf> {
+    let parent = settings_path.parent()?;
+    let home = if parent
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(".claude"))
+    {
+        parent.parent()?
+    } else {
+        parent
+    };
+    Some(resolve_onboarding_path(home))
 }
 
 fn provider_display(provider: &str) -> &'static str {
@@ -328,6 +344,7 @@ pub fn execute_multi_cli_apply(
     let mut applied_clis: Vec<String> = Vec::new();
     let mut snapshots: Vec<CapturedPreState> = Vec::new();
     let mut journal_entries: Vec<BatchRollbackEntry> = Vec::new();
+    let mut claude_onboarding_target: Option<PathBuf> = None;
 
     for target in &plan.targets {
         let exp = Some(target.expected_version.as_str());
@@ -359,7 +376,10 @@ pub fn execute_multi_cli_apply(
                 "codex" => {
                     let req = CodexApplyRequest {
                         provider: target.provider.to_string(),
-                        provider_id: format!("tpm-{}", target.provider),
+                        provider_id: match target.provider {
+                            "xiaomi_mimo" => "tpm-mimo".to_string(),
+                            other => format!("tpm-{other}"),
+                        },
                         provider_name: target.provider_label.to_string(),
                         base_url: target.normalized_base_url.clone(),
                         model: target.model.clone(),
@@ -470,6 +490,9 @@ pub fn execute_multi_cli_apply(
             Ok((snaps, entries)) => {
                 snapshots.extend(snaps);
                 journal_entries.extend(entries);
+                if target.cli_target == "claude" {
+                    claude_onboarding_target = claude_onboarding_path(&target.config_path);
+                }
                 applied_clis.push(target.cli_target.to_string());
             }
             Err(err) => {
@@ -485,6 +508,10 @@ pub fn execute_multi_cli_apply(
                 };
             }
         }
+    }
+
+    if let Some(ref onb_path) = claude_onboarding_target {
+        let _ = mark_onboarding_completed(data_dir, onb_path, now_secs);
     }
 
     MultiCliApplyReport {

@@ -3,11 +3,13 @@
 //! Claude Code Hook confirm/install/remove & model-fetch confirmation dialogs
 //! (extracted from `settings/apply.rs` to keep both files well under 520 LOC).
 
+use std::path::{Path, PathBuf};
+
 use tpm_core::hookup::claude_code::resolve_settings_path;
 
 use super::apply::user_home;
 use super::security::{
-    install_claude_hook_file, is_non_official_https, remove_claude_hook_file, safe_url_origin,
+    install_claude_hook_file_in, is_non_official_https, remove_claude_hook_file_in, safe_url_origin,
 };
 use super::{AgentProbeEntry, SettingsState};
 use crate::win32_sys::confirm_dialog::{
@@ -26,10 +28,14 @@ pub fn spec_confirm_claude_hook_remove(settings_path: &str) -> ConfirmDialogSpec
     }
 }
 
-/// Confirm dialog #7 — genuinely install Claude Code Hook into `settings.json` (atomic merge).
 #[inline(never)]
-pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
-    let home = user_home();
+fn confirm_install_claude_hook_dyn(
+    st: &mut SettingsState,
+    data_dir: Option<&Path>,
+    home_override: Option<&Path>,
+    confirm: &mut dyn FnMut(&ConfirmDialogSpec) -> bool,
+) -> bool {
+    let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
     let path = resolve_settings_path(None, &home);
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
@@ -39,11 +45,11 @@ pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
         &path.display().to_string(),
         &[format!("hooks.UserPromptSubmit/Stop/Notification -> {cmd}")],
     );
-    if !confirm_modal(owner, &spec) {
+    if !confirm(&spec) {
         st.status_feedback = Some(("已取消安装".to_string(), false));
-        return;
+        return false;
     }
-    match install_claude_hook_file(&path, &cmd) {
+    match install_claude_hook_file_in(data_dir, &path, &cmd) {
         Ok(()) => {
             st.claude_hook_installed = true;
             st.agent_probe_cache.insert(
@@ -54,21 +60,50 @@ pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
                 },
             );
             st.status_feedback = Some(("已写入 Claude Code Hook 配置。".to_string(), false));
+            true
         }
-        Err(e) => st.status_feedback = Some((e, true)),
+        Err(e) => {
+            st.status_feedback = Some((e, true));
+            false
+        }
     }
 }
 
+#[cfg(test)]
+pub fn confirm_install_claude_hook_with<FC>(
+    st: &mut SettingsState,
+    data_dir: Option<&Path>,
+    home_override: Option<&Path>,
+    confirm: FC,
+) -> bool
+where
+    FC: FnOnce(&ConfirmDialogSpec) -> bool,
+{
+    let mut c_opt = Some(confirm);
+    confirm_install_claude_hook_dyn(st, data_dir, home_override, &mut |spec| {
+        c_opt.take().is_some_and(|f| f(spec))
+    })
+}
+
+/// Confirm dialog #7 — genuinely install Claude Code Hook into `settings.json` (atomic merge).
+#[inline(never)]
+pub fn confirm_install_claude_hook(st: &mut SettingsState, data_dir: Option<&Path>, owner: Hwnd) {
+    let _ =
+        confirm_install_claude_hook_dyn(st, data_dir, None, &mut |spec| confirm_modal(owner, spec));
+}
+
 /// Testable Claude Code Hook removal gated by explicit user confirmation (`B-21`).
+#[cfg(test)]
 pub fn remove_claude_hook_with<FC, FR>(st: &mut SettingsState, confirm: FC, remove_file: FR) -> bool
 where
     FC: FnOnce(&ConfirmDialogSpec) -> bool,
-    FR: FnOnce(&std::path::Path) -> Result<usize, String>,
+    FR: FnOnce(&Path) -> Result<usize, String>,
 {
     let mut c_opt = Some(confirm);
     let mut r_opt = Some(remove_file);
     remove_claude_hook_dyn(
         st,
+        None,
         &mut |spec| c_opt.take().is_some_and(|f| f(spec)),
         &mut |p| match r_opt.take() {
             Some(f) => f(p),
@@ -77,13 +112,33 @@ where
     )
 }
 
+#[cfg(test)]
+pub fn remove_claude_hook_in_with<FC>(
+    st: &mut SettingsState,
+    data_dir: Option<&Path>,
+    home_override: Option<&Path>,
+    confirm: FC,
+) -> bool
+where
+    FC: FnOnce(&ConfirmDialogSpec) -> bool,
+{
+    let mut c_opt = Some(confirm);
+    remove_claude_hook_dyn(
+        st,
+        home_override,
+        &mut |spec| c_opt.take().is_some_and(|f| f(spec)),
+        &mut |p| remove_claude_hook_file_in(data_dir, p),
+    )
+}
+
 #[inline(never)]
 fn remove_claude_hook_dyn(
     st: &mut SettingsState,
+    home_override: Option<&Path>,
     confirm: &mut dyn FnMut(&ConfirmDialogSpec) -> bool,
-    remove_file: &mut dyn FnMut(&std::path::Path) -> Result<usize, String>,
+    remove_file: &mut dyn FnMut(&Path) -> Result<usize, String>,
 ) -> bool {
-    let home = user_home();
+    let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
     let path = resolve_settings_path(None, &home);
     let spec = spec_confirm_claude_hook_remove(&path.display().to_string());
     if !confirm(&spec) {
@@ -108,12 +163,10 @@ fn remove_claude_hook_dyn(
 
 /// Genuinely remove TPM Claude Code Hook entries from `settings.json` (atomic merge, confirmed).
 #[inline(never)]
-pub fn remove_claude_hook_action(st: &mut SettingsState, owner: Hwnd) {
-    let _ = remove_claude_hook_with(
-        st,
-        |spec| confirm_modal(owner, spec),
-        remove_claude_hook_file,
-    );
+pub fn remove_claude_hook_action(st: &mut SettingsState, data_dir: Option<&Path>, owner: Hwnd) {
+    let _ = remove_claude_hook_dyn(st, None, &mut |spec| confirm_modal(owner, spec), &mut |p| {
+        remove_claude_hook_file_in(data_dir, p)
+    });
 }
 
 /// Confirm dialog #6 (on non-official origin) -> returns `true` when caller should launch async fetch.
@@ -241,6 +294,50 @@ mod tests {
         assert!(st.plan_accounts.is_empty());
         assert_eq!(deleted_id, "default_volcengine");
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn h_arch_2_claude_hook_locks_land_strictly_under_data_dir() -> Result<(), String> {
+        let root =
+            std::env::temp_dir().join(format!("tpm-h-arch-2-{}", uuid::Uuid::new_v4().simple()));
+        let home = root.join("home");
+        let data = root.join("data");
+        std::fs::create_dir_all(home.join(".claude")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+        let settings = home.join(".claude").join("settings.json");
+        std::fs::write(&settings, "{\"theme\":\"dark\"}\n").map_err(|e| e.to_string())?;
+
+        let mut st = SettingsState::default();
+        assert!(super::confirm_install_claude_hook_with(
+            &mut st,
+            Some(&data),
+            Some(&home),
+            |_| true,
+        ));
+        let installed = std::fs::read_to_string(&settings).map_err(|e| e.to_string())?;
+        assert!(installed.contains("agent-hook --agent claude_code"));
+        let locks_dir = data.join("locks");
+        let has_lock = std::fs::read_dir(&locks_dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".lock"));
+        assert!(has_lock, "expected lock file under <data_dir>/locks/");
+        assert!(!home.join(".claude").join("locks").exists());
+
+        assert!(super::remove_claude_hook_in_with(
+            &mut st,
+            Some(&data),
+            Some(&home),
+            |_| true,
+        ));
+        assert!(!home.join(".claude").join("locks").exists());
+        let has_lock_after = std::fs::read_dir(&locks_dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".lock"));
+        assert!(has_lock_after);
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }

@@ -30,15 +30,13 @@ fn read_json_file(path: &Path, label: &str) -> CoreResult<ReadJsonFileResult> {
         return Ok((None, Vec::new(), String::new()));
     }
     let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES)?;
-    let text = std::str::from_utf8(&raw).map_err(|e| {
-        CoreError::Validation(format!(
-            "OpenClaw {label} JSON 语法损坏或不可读，已拒绝写入：{e}"
-        ))
+    let text = std::str::from_utf8(&raw).map_err(|_| {
+        CoreError::Validation(format!("OpenClaw {label} 不是有效 UTF-8 文本，已拒绝写入"))
     })?;
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+    let val: Value = serde_json::from_str(trimmed).map_err(|_| {
         CoreError::Validation(format!(
-            "OpenClaw {label} JSON 语法损坏或不可读，已拒绝写入：{e}"
+            "OpenClaw {label} JSON 语法损坏或不可读，已拒绝写入"
         ))
     })?;
     let Value::Object(map) = val else {

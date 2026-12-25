@@ -649,7 +649,6 @@ _RUST_ITEM_KEYWORDS = frozenset(
 _RUST_ITEM_MODIFIERS = frozenset({"pub", "default", "async", "unsafe", "extern"})
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _CFG_ATTR_RE = re.compile(r"^\s*cfg\s*\((.*)\)\s*$", re.DOTALL)
-_NOT_CALL_RE = re.compile(r"\bnot\s*\(")
 _CATCH_UNWIND_RE = re.compile(r"\bcatch_unwind\b")
 _ELSE_RE = re.compile(r"else\b")
 
@@ -766,20 +765,62 @@ def _find_matching_delim(text: str, open_idx: int, open_ch: str, close_ch: str) 
     return len(text) - 1
 
 
+def _split_cfg_args(text: str) -> list[str]:
+    args: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            part = text[start:idx].strip()
+            if part:
+                args.append(part)
+            start = idx + 1
+    tail = text[start:].strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _eval_cfg_without_test(expr: str) -> tuple[bool, bool]:
+    """Return (can_be_true, can_be_false) for a Rust cfg predicate under test=False."""
+    s = expr.strip()
+    if not s:
+        return (True, True)
+    if s == "test":
+        return (False, True)
+    m = re.match(r"^(all|any|not)\s*\(", s)
+    if m:
+        open_idx = m.end() - 1
+        close_idx = _find_matching_delim(s, open_idx, "(", ")")
+        if close_idx == len(s) - 1 and s[close_idx] == ")":
+            op = m.group(1)
+            inner = s[open_idx + 1 : close_idx]
+            if op == "not":
+                if len(_split_cfg_args(inner)) != 1:
+                    return (True, True)
+                can_t, can_f = _eval_cfg_without_test(inner)
+                return (can_f, can_t)
+            args = _split_cfg_args(inner)
+            if not args:
+                return (op == "all", op == "any")
+            vals = [_eval_cfg_without_test(a) for a in args]
+            if op == "all":
+                return (all(t for t, _ in vals), any(f for _, f in vals))
+            return (any(t for t, _ in vals), all(f for _, f in vals))
+    return (True, True)
+
+
 def _is_cfg_test_attr(attr_body: str) -> bool:
-    """Return True for cfg(test), cfg(all(test, ...)), cfg(any(test, ...)); False for cfg(not(test))."""
+    """Return True only when a cfg(...) attribute can never compile under test=False."""
     m = _CFG_ATTR_RE.match(attr_body)
     if not m:
         return False
-    expr = m.group(1)
-    while True:
-        nm = _NOT_CALL_RE.search(expr)
-        if not nm:
-            break
-        open_paren = nm.end() - 1
-        close_paren = _find_matching_delim(expr, open_paren, "(", ")")
-        expr = expr[: nm.start()] + " " + expr[close_paren + 1 :]
-    return bool(re.search(r"\btest\b", expr))
+    can_be_true, _ = _eval_cfg_without_test(m.group(1))
+    return not can_be_true
 
 
 def _peek_is_item_keyword(cleaned: str, start: int) -> bool:
@@ -921,6 +962,21 @@ def test_rust_release_win_panic_abort_guardrails() -> None:
     assert [ln for ln, _ in _find_rust_prod_catch_unwind(
         "#[cfg(not(test))]\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
     )] == [2]
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(any(test, windows))]\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [2]
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        '#[cfg(all(any(test, windows), feature = "foo"))]\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n'
+    )] == [2]
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(not(windows))]\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [2]
+    assert _find_rust_prod_catch_unwind(
+        "#[cfg(not(not(test)))]\nfn t() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    ) == []
+    assert _find_rust_prod_catch_unwind(
+        '#[cfg(all(test, feature = "foo"))]\nfn t() { let _ = std::panic::catch_unwind(|| {}); }\n'
+    ) == []
 
     hits: list[str] = []
     for crate in ("tpm-win", "tpm-core"):

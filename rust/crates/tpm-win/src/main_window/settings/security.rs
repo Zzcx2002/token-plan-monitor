@@ -340,6 +340,7 @@ pub fn install_claude_hook_file_in(
     .map(|_| ())
 }
 
+#[cfg(test)]
 pub fn install_claude_hook_file(settings_path: &Path, command: &str) -> Result<(), String> {
     install_claude_hook_file_in(None, settings_path, command)
 }
@@ -351,6 +352,7 @@ pub fn remove_claude_hook_file_in(
     mutate_claude_hook_file(data_dir, settings_path, true, &mut merge_claude_hook_remove)
 }
 
+#[cfg(test)]
 pub fn remove_claude_hook_file(settings_path: &Path) -> Result<usize, String> {
     remove_claude_hook_file_in(None, settings_path)
 }

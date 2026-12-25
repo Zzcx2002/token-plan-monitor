@@ -204,17 +204,14 @@ fn map_nonempty(obj: &Map<String, Value>, primary: &str, fallback: &str) -> Stri
 }
 
 #[inline(never)]
-fn ensure_sub_obj<'a>(parent: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
-    let entry = parent
-        .entry(key.to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !entry.is_object() {
-        *entry = Value::Object(Map::new());
+fn ensure_sub_obj<'a>(
+    parent: &'a mut Map<String, Value>,
+    key: &str,
+) -> Option<&'a mut Map<String, Value>> {
+    if !parent.get(key).is_some_and(Value::is_object) {
+        parent.insert(key.to_string(), Value::Object(Map::new()));
     }
-    match entry {
-        Value::Object(m) => m,
-        _ => unreachable!(),
-    }
+    parent.get_mut(key).and_then(Value::as_object_mut)
 }
 
 #[inline(never)]
@@ -437,45 +434,46 @@ pub fn persist_hookup_prefs(st: &mut SettingsState, data_dir: &Path) -> Result<(
     let prov = st.hookup_provider.clone();
     match st.hookup_cli.as_str() {
         "claude" => {
-            let entry = ensure_sub_obj(
-                ensure_sub_obj(&mut st.hookup_prefs_claude, "providers"),
-                &prov,
-            );
-            set_str(entry, "model", &st.hookup_model);
-            set_str(entry, "custom_model", "");
-            set_str(entry, "base_url", &st.hookup_base_url);
-            set_str(entry, "subagent_model", &st.hookup_subagent_model);
-            set_str(entry, "subagent_custom_model", "");
-            set_str(entry, "auto_mode_model", &st.hookup_auto_mode_model);
-            set_str(entry, "auto_mode_custom_model", "");
+            if let Some(entry) = ensure_sub_obj(&mut st.hookup_prefs_claude, "providers")
+                .and_then(|p| ensure_sub_obj(p, &prov))
+            {
+                set_str(entry, "model", &st.hookup_model);
+                set_str(entry, "custom_model", "");
+                set_str(entry, "base_url", &st.hookup_base_url);
+                set_str(entry, "subagent_model", &st.hookup_subagent_model);
+                set_str(entry, "subagent_custom_model", "");
+                set_str(entry, "auto_mode_model", &st.hookup_auto_mode_model);
+                set_str(entry, "auto_mode_custom_model", "");
+            }
             save_json_map(&data_dir.join("claude.json"), &mut st.hookup_prefs_claude)
         }
         "codex" => {
-            let entry = ensure_sub_obj(
-                ensure_sub_obj(&mut st.hookup_prefs_codex, "providers"),
-                &prov,
-            );
-            set_str(entry, "model", &st.hookup_model);
-            set_str(entry, "custom_model", "");
-            set_str(entry, "base_url", &st.hookup_base_url);
-            set_str(entry, "wire_api", &st.hookup_api_mode);
-            set_str(entry, "auth_style", &st.hookup_auth_style);
-            set_str(entry, "env_key", &st.hookup_env_key);
-            set_str(entry, "reasoning_effort", &st.hookup_reasoning_effort);
+            if let Some(entry) = ensure_sub_obj(&mut st.hookup_prefs_codex, "providers")
+                .and_then(|p| ensure_sub_obj(p, &prov))
+            {
+                set_str(entry, "model", &st.hookup_model);
+                set_str(entry, "custom_model", "");
+                set_str(entry, "base_url", &st.hookup_base_url);
+                set_str(entry, "wire_api", &st.hookup_api_mode);
+                set_str(entry, "auth_style", &st.hookup_auth_style);
+                set_str(entry, "env_key", &st.hookup_env_key);
+                set_str(entry, "reasoning_effort", &st.hookup_reasoning_effort);
+            }
             save_json_map(&data_dir.join("codex.json"), &mut st.hookup_prefs_codex)
         }
         cli => {
-            let entry = ensure_sub_obj(
-                ensure_sub_obj(ensure_sub_obj(&mut st.hookup_prefs_generic, "targets"), cli),
-                &prov,
-            );
-            set_str(entry, "model", &st.hookup_model);
-            set_str(entry, "custom_model", "");
-            set_str(entry, "base_url", &st.hookup_base_url);
-            set_str(entry, "api_mode", &st.hookup_api_mode);
-            set_str(entry, "auth_style", &st.hookup_auth_style);
-            set_str(entry, "env_key", &st.hookup_env_key);
-            set_str(entry, "reasoning_effort", &st.hookup_reasoning_effort);
+            if let Some(entry) = ensure_sub_obj(&mut st.hookup_prefs_generic, "targets")
+                .and_then(|t| ensure_sub_obj(t, cli))
+                .and_then(|c| ensure_sub_obj(c, &prov))
+            {
+                set_str(entry, "model", &st.hookup_model);
+                set_str(entry, "custom_model", "");
+                set_str(entry, "base_url", &st.hookup_base_url);
+                set_str(entry, "api_mode", &st.hookup_api_mode);
+                set_str(entry, "auth_style", &st.hookup_auth_style);
+                set_str(entry, "env_key", &st.hookup_env_key);
+                set_str(entry, "reasoning_effort", &st.hookup_reasoning_effort);
+            }
             save_json_map(
                 &data_dir.join("hookup_prefs.json"),
                 &mut st.hookup_prefs_generic,
