@@ -80,7 +80,7 @@ pub fn compute_events_dir_fingerprint(events_dir: &Path) -> CoreResult<String> {
             entries.push((name, meta.len(), mtime_ms));
         }
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    crate::small_sort::sort_by(&mut entries, |a, b| a.0.cmp(&b.0));
     let mut hasher = Sha256::new();
     for (name, len, mtime_ms) in entries {
         hasher.update(name.as_bytes());

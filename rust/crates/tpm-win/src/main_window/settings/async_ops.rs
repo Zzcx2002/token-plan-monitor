@@ -19,8 +19,6 @@ use tpm_core::sys_win::winhttp::WinHttpTransport;
 use crate::main_window::settings::AgentProbeEntry;
 use crate::win32_sys::tray_sys::post_wake_key;
 
-const CONNECTIVITY_WAKE_SENTINEL: u64 = u64::MAX;
-
 type ModelsMailboxEntry = (u64, Result<Vec<String>, String>);
 
 /// Thread-safe result mailbox drained by the UI thread on `WM_APP_WAKE`.
@@ -52,29 +50,18 @@ impl SettingsAsyncMailbox {
     }
 
     pub fn take_models(&self) -> Option<ModelsMailboxEntry> {
-        if let Some(entry) = self.models.lock().ok().and_then(|mut g| g.take()) {
-            return Some(entry);
-        }
-        if super::connectivity::global_connectivity_mailbox().has_pending() {
-            return Some((CONNECTIVITY_WAKE_SENTINEL, Ok(Vec::new())));
-        }
-        None
+        self.models.lock().ok().and_then(|mut g| g.take())
     }
 }
 
 /// Apply async `/models` result ONLY if generation matches (monotonic guard, `F-30`).
-/// Also drains pending connectivity-test results without requiring edits outside `settings/**`.
 pub fn apply_models_results(
     st: &mut crate::main_window::settings::SettingsState,
     gen: u64,
     res: Result<Vec<String>, String>,
 ) -> bool {
-    let conn_dirty = super::connectivity::drain_connectivity_results(st);
-    if gen == CONNECTIVITY_WAKE_SENTINEL {
-        return conn_dirty;
-    }
     if gen != st.hookup_models_gen {
-        return conn_dirty;
+        return false;
     }
     match res {
         Ok(ids) if !ids.is_empty() => {
@@ -111,6 +98,15 @@ pub fn fetch_models_via_transport<T: HttpTransport>(
     api_key: &str,
     transport: &T,
 ) -> Result<Vec<String>, String> {
+    fetch_models_dyn(base_url, api_key, transport)
+}
+
+#[inline(never)]
+fn fetch_models_dyn(
+    base_url: &str,
+    api_key: &str,
+    transport: &dyn HttpTransport,
+) -> Result<Vec<String>, String> {
     let trimmed = base_url.trim();
     if trimmed.is_empty() {
         return Err("Base URL 不能为空".to_string());
@@ -123,17 +119,22 @@ pub fn fetch_models_via_transport<T: HttpTransport>(
     let key = api_key.trim();
     if !key.is_empty() {
         req = req
-            .with_header("Authorization", format!("Bearer {key}"))
+            .with_header(
+                "Authorization",
+                crate::render::layout_kit::concat2("Bearer ", key),
+            )
             .with_header("x-api-key", key.to_string());
     }
     let resp = transport
         .send(&req)
-        .map_err(|e| format!("拉取模型列表失败：{e}"))?;
+        .map_err(|e| crate::render::layout_kit::concat2("拉取模型列表失败：", &e.to_string()))?;
     if !(200..300).contains(&resp.status) {
-        return Err(format!("模型接口返回 HTTP {}", resp.status));
+        let mut msg = String::from("模型接口返回 HTTP ");
+        crate::render::layout_kit::push_u64_dec(&mut msg, u64::from(resp.status));
+        return Err(msg);
     }
-    let body: Value =
-        serde_json::from_slice(&resp.body).map_err(|e| format!("模型响应 JSON 无效：{e}"))?;
+    let body: Value = serde_json::from_slice(&resp.body)
+        .map_err(|e| crate::render::layout_kit::concat2("模型响应 JSON 无效：", &e.to_string()))?;
     let mut ids = Vec::new();
     for key_name in ["data", "models"] {
         if let Some(arr) = body.get(key_name).and_then(Value::as_array) {

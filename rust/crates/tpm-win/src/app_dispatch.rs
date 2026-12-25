@@ -16,26 +16,39 @@ use crate::surfaces::menu::MenuAction;
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::file_dialog::resolve_export_path;
 
-/// Dynamically show/hide Agent Dynamic Island per config flags and active agents.
+/// Dynamically show/hide Agent Dynamic Island per config flags, hysteresis, and OS-visibility self-heal.
 pub(crate) fn sync_island_visibility(
     island: &mut IslandSurface,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) {
-    island.clear_manual_hide_if_cfg_changed(state.agent_enabled, state.agent_show_island);
-    let want_visible = !island.is_manually_hidden()
-        && state.agent_enabled
-        && state.agent_show_island
-        && (state.agent_island_show_idle || !state.agents.is_empty());
-    if want_visible && !island.is_visible() {
-        let _ = island.show(state, renderer);
-    } else if !want_visible && island.is_visible() {
-        island.hide();
-    } else if island.is_visible() {
-        let _ = island.render(state, renderer);
+    island.reconcile_visibility(state, renderer);
+}
+
+#[inline(never)]
+pub(crate) fn start_refresh(
+    state: &mut Arc<ViewState>,
+    card: &mut DesktopCardSurface,
+    main_win: &mut MainWindowSurface,
+    collector: &BackgroundCollector,
+    renderer: &SharedRenderer,
+) {
+    if state.is_refreshing {
+        return;
+    }
+    let mut next = (**state).clone();
+    next.is_refreshing = true;
+    *state = Arc::new(next);
+    collector.trigger_refresh();
+    if card.is_visible() {
+        let _ = card.render(state, renderer);
+    }
+    if main_win.is_visible() {
+        let _ = main_win.render(state, renderer);
     }
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dispatch_menu_action(
     action: MenuAction,
@@ -47,14 +60,14 @@ pub(crate) fn dispatch_menu_action(
     persistence: &mut AppPersistence,
     renderer: &SharedRenderer,
     collector: &BackgroundCollector,
+    settings_mailbox: &Arc<crate::main_window::settings::async_ops::SettingsAsyncMailbox>,
+    wake_hwnd_key: usize,
     now: Instant,
 ) -> bool {
     match action {
         MenuAction::Exit => false,
         MenuAction::Refresh => {
-            if !state.is_refreshing {
-                collector.trigger_refresh();
-            }
+            start_refresh(state, card, main_win, collector, renderer);
             true
         }
         MenuAction::SelectPlan(idx) => {
@@ -84,7 +97,7 @@ pub(crate) fn dispatch_menu_action(
             true
         }
         MenuAction::ToggleTopmost => {
-            toggle_topmost(state, card, persistence, now);
+            toggle_topmost(state, card, main_win, persistence, renderer, now);
             true
         }
         MenuAction::ToggleCardPlanMode => {
@@ -159,6 +172,13 @@ pub(crate) fn dispatch_menu_action(
             true
         }
         MenuAction::OpenSettings => {
+            if let Some(gen) = main_win.ensure_agent_probe_fresh() {
+                crate::main_window::settings::async_ops::spawn_agent_probe_async(
+                    gen,
+                    wake_hwnd_key,
+                    Arc::clone(settings_mailbox),
+                );
+            }
             let _ = main_win.open_tab(MainTab::Settings, None, state, renderer);
             true
         }
@@ -186,7 +206,14 @@ pub(crate) fn rerender_visible_surfaces(
         let _ = card.render(state, renderer);
     }
     if island.is_visible() {
-        let _ = island.render(state, renderer);
+        if let Err(err) = island.render(state, renderer) {
+            crate::logging::log_warn_rate_limited(
+                "island",
+                "rerender_err",
+                std::time::Duration::from_secs(30),
+                &err,
+            );
+        }
     }
     if hover.is_visible() {
         let _ = hover.render(state, renderer);
@@ -204,7 +231,9 @@ pub(crate) fn rerender_visible_surfaces(
 fn toggle_topmost(
     state: &mut Arc<ViewState>,
     card: &mut DesktopCardSurface,
+    main_win: &mut MainWindowSurface,
     persistence: &mut AppPersistence,
+    renderer: &SharedRenderer,
     now: Instant,
 ) {
     let mut next = (**state).clone();
@@ -213,11 +242,15 @@ fn toggle_topmost(
     card.set_topmost(state.top_most);
     persistence.widget.widget.topmost = state.top_most;
     persistence.mark_dirty(now);
+    if main_win.is_visible() {
+        let _ = main_win.render(state, renderer);
+    }
 }
 
-fn toggle_card_style(
+pub(crate) fn toggle_card_style(
     state: &mut Arc<ViewState>,
     card: &mut DesktopCardSurface,
+    main_win: &mut MainWindowSurface,
     persistence: &mut AppPersistence,
     renderer: &SharedRenderer,
     now: Instant,
@@ -237,6 +270,9 @@ fn toggle_card_style(
     .to_string();
     persistence.mark_dirty(now);
     let _ = card.render(state, renderer);
+    if main_win.is_visible() {
+        let _ = main_win.render(state, renderer);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,12 +313,16 @@ pub(crate) fn drain_settings_async(
             res,
         );
     }
+    dirty |= crate::main_window::settings::connectivity::drain_connectivity_results(
+        &mut main_win.settings,
+    );
     if dirty && main_win.is_visible() {
         let _ = main_win.render(state, renderer);
     }
 }
 
 /// Returns `true` when persistence became dirty and should be flushed.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_main_window_action(
     act: crate::main_window::MainWindowAction,
@@ -328,7 +368,7 @@ pub(crate) fn handle_main_window_action(
             true
         }
         MainWindowAction::RefreshNow => {
-            collector.trigger_refresh();
+            start_refresh(state, card, main_win, collector, renderer);
             false
         }
         MainWindowAction::HistoryAccountChanged(account_id) => {
@@ -373,13 +413,11 @@ pub(crate) fn handle_main_window_action(
             false
         }
         MainWindowAction::ToggleCardStyle => {
-            toggle_card_style(state, card, persistence, renderer, now);
-            let _ = main_win.render(state, renderer);
+            toggle_card_style(state, card, main_win, persistence, renderer, now);
             true
         }
         MainWindowAction::ToggleTopmost => {
-            toggle_topmost(state, card, persistence, now);
-            let _ = main_win.render(state, renderer);
+            toggle_topmost(state, card, main_win, persistence, renderer, now);
             true
         }
         MainWindowAction::HookupMenu => {
@@ -415,175 +453,4 @@ pub(crate) fn handle_main_window_action(
         }
         MainWindowAction::None => false,
     }
-}
-
-pub(crate) fn handle_island_click(
-    hit: crate::surfaces::island::IslandHitAction,
-    island: &mut IslandSurface,
-    main_win: &mut MainWindowSurface,
-    state: &ViewState,
-    renderer: &SharedRenderer,
-) {
-    use crate::surfaces::island::IslandHitAction;
-    match hit {
-        IslandHitAction::ToggleExpand => {
-            let _ = island.set_expanded(!island.is_expanded(), state, renderer);
-        }
-        IslandHitAction::TogglePin => {
-            island.toggle_pin();
-            let _ = island.render(state, renderer);
-        }
-        IslandHitAction::ToggleGroup(key) => {
-            island.toggle_group(&key);
-            let _ = island.render(state, renderer);
-        }
-        IslandHitAction::FooterViewAll => {
-            main_win.overview.overview_mode = 0;
-            let _ = main_win.open_tab(MainTab::Overview, None, state, renderer);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_card_click(
-    hit: crate::surfaces::card::CardHitAction,
-    state: &mut Arc<ViewState>,
-    main_win: &mut MainWindowSurface,
-    card: &mut DesktopCardSurface,
-    island: &mut IslandSurface,
-    hover: &mut HoverPreviewSurface,
-    persistence: &mut AppPersistence,
-    renderer: &SharedRenderer,
-    collector: &BackgroundCollector,
-    now: Instant,
-) -> bool {
-    use crate::state::CardTabMode;
-    use crate::surfaces::card::CardHitAction;
-    match hit {
-        CardHitAction::ThemeToggle => {
-            apply_theme(
-                next_theme(&state.theme_pref),
-                state,
-                persistence,
-                main_win,
-                card,
-                island,
-                hover,
-                renderer,
-                now,
-            );
-            true
-        }
-        CardHitAction::Refresh => {
-            if !state.is_refreshing {
-                collector.trigger_refresh();
-            }
-            false
-        }
-        CardHitAction::ModePlans => {
-            let mut n = (**state).clone();
-            n.card_tab_mode = CardTabMode::Plans;
-            *state = Arc::new(n);
-            persistence.appearance.extra.insert(
-                "card_tab_mode".to_string(),
-                serde_json::Value::String("plans".to_string()),
-            );
-            persistence.mark_dirty(now);
-            let _ = card.render(state, renderer);
-            true
-        }
-        CardHitAction::ModeMetered => {
-            let mut n = (**state).clone();
-            n.card_tab_mode = CardTabMode::Metered;
-            *state = Arc::new(n);
-            persistence.appearance.extra.insert(
-                "card_tab_mode".to_string(),
-                serde_json::Value::String("metered".to_string()),
-            );
-            persistence.mark_dirty(now);
-            let _ = card.render(state, renderer);
-            true
-        }
-        CardHitAction::ToggleStyle => {
-            toggle_card_style(state, card, persistence, renderer, now);
-            true
-        }
-        CardHitAction::PrevPlan | CardHitAction::NextPlan => {
-            if state.accounts.len() > 1 {
-                let mut next = (**state).clone();
-                let len = next.accounts.len() as isize;
-                let step = if hit == CardHitAction::NextPlan {
-                    1
-                } else {
-                    -1
-                };
-                next.active_plan_index =
-                    (next.active_plan_index as isize + step).rem_euclid(len) as usize;
-                *state = Arc::new(next);
-                let _ = card.render(state, renderer);
-            }
-            false
-        }
-        CardHitAction::PlanRow(i) => {
-            main_win.overview.overview_mode = 1;
-            main_win.overview.selected_plan = Some(i);
-            let _ = main_win.open_tab(MainTab::Overview, None, state, renderer);
-            false
-        }
-        CardHitAction::MeteredRow(_) => {
-            main_win.overview.overview_mode = 2;
-            let _ = main_win.open_tab(MainTab::Overview, None, state, renderer);
-            false
-        }
-        CardHitAction::AgentFooter => {
-            island.toggle_manual(state, renderer);
-            false
-        }
-        CardHitAction::None => false,
-    }
-}
-
-pub(crate) fn handle_hover_show_timer(
-    hover: &mut HoverPreviewSurface,
-    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
-    menu_visible: bool,
-    state: &ViewState,
-    renderer: &SharedRenderer,
-) {
-    hover.cancel_show_delay();
-    if menu_visible {
-        return;
-    }
-    if let Some(anc) = *hover_anchor {
-        let pt = crate::win32_sys::tray_sys::cursor_pos();
-        let inside =
-            pt.0 >= anc.0 - 4 && pt.0 <= anc.2 + 4 && pt.1 >= anc.1 - 4 && pt.1 <= anc.3 + 4;
-        if inside {
-            let work = crate::win32_sys::tray_sys::monitor_work_area_for_point(pt.0, pt.1);
-            let _ = hover.show_for_anchor(anc, work, state, renderer);
-        } else {
-            *hover_anchor = None;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn show_context_menu_at(
-    menu: &mut crate::surfaces::menu::FluentMenuSurface,
-    pt: (i32, i32),
-    align: crate::surfaces::menu::MenuAlign,
-    state: &ViewState,
-    card_vis: bool,
-    island_vis: bool,
-    renderer: &SharedRenderer,
-) {
-    crate::app_drag::show_context_menu_at_rect(
-        menu,
-        (pt.0, pt.1, pt.0, pt.1),
-        align,
-        state,
-        card_vis,
-        island_vis,
-        renderer,
-    );
 }

@@ -59,29 +59,42 @@ pub(crate) fn nested_history_path(data_dir: &Path, provider: &str, region: &str)
 pub const HISTORY_MIN_GAP_SECONDS: i64 = 15 * 60;
 const TAIL_SCAN_BYTES: u64 = 64 * 1024;
 
+fn push_sep(out: &mut String, part: &str) {
+    out.push('|');
+    out.push_str(part);
+}
+
 fn values_signature_from_windows_map(w_map: &serde_json::Map<String, Value>) -> Vec<String> {
     let mut keys: Vec<&String> = w_map.keys().collect();
-    keys.sort();
+    tpm_core::small_sort::sort_by(&mut keys, |a, b| a.cmp(b));
     keys.into_iter()
         .map(|k| {
             let w = &w_map[k];
+            let mut s = String::with_capacity(k.len() + 48);
+            s.push_str(k);
             let used_pct = w
                 .get("used_percent")
                 .and_then(Value::as_f64)
                 .map(|v| format!("{v:.6}"))
                 .unwrap_or_default();
-            let rst = w.get("reset_at").and_then(Value::as_str).unwrap_or("");
+            push_sep(&mut s, &used_pct);
+            push_sep(
+                &mut s,
+                w.get("reset_at").and_then(Value::as_str).unwrap_or(""),
+            );
             let quota = w
                 .get("quota")
                 .and_then(Value::as_f64)
                 .map(|v| format!("{v:.6}"))
                 .unwrap_or_default();
+            push_sep(&mut s, &quota);
             let used = w
                 .get("used")
                 .and_then(Value::as_f64)
                 .map(|v| format!("{v:.6}"))
                 .unwrap_or_default();
-            format!("{k}|{used_pct}|{rst}|{quota}|{used}")
+            push_sep(&mut s, &used);
+            s
         })
         .collect()
 }
@@ -230,7 +243,7 @@ pub(crate) fn build_plan_cycles(
     let per_acc_cap = (128 / by_acc.len().max(1)).max(1);
     let mut kept = Vec::with_capacity(128);
     for (_, mut rows) in by_acc {
-        rows.sort_unstable_by(|a, b| {
+        tpm_core::small_sort::sort_by(&mut rows, |a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.total_cmp(&b.1))
                 .then_with(|| a.2.cmp(&b.2))
@@ -242,7 +255,7 @@ pub(crate) fn build_plan_cycles(
         }
         kept.extend(rows);
     }
-    kept.sort_unstable_by(|a, b| {
+    tpm_core::small_sort::sort_by(&mut kept, |a, b| {
         a.4.cmp(&b.4)
             .then_with(|| a.0.cmp(&b.0))
             .then_with(|| a.1.total_cmp(&b.1))

@@ -35,7 +35,7 @@ fn get_user32_hwnd(sym: &std::ffi::CStr) -> Hwnd {
     }
 }
 
-fn get_foreground_hwnd() -> Hwnd {
+pub(crate) fn get_foreground_hwnd() -> Hwnd {
     get_user32_hwnd(c"GetForegroundWindow")
 }
 
@@ -144,10 +144,12 @@ fn tray_v4_callbacks_all_4_paths_and_taskbar_created_delivery() -> Result<(), St
     let card = DesktopCardSurface::new(60, 60, 384, 168, true, false)?;
     let island = IslandSurface::new(80, 12, true, false)?;
     let mut menu = FluentMenuSurface::new(true)?;
+    let mut island_menu = crate::surfaces::island_menu::IslandMenuSurface::new();
     let mut hover = HoverPreviewSurface::new(true)?;
     let mut hover_anchor = None;
     let mut armed = false;
-    let mut suppress = false;
+    let mut suppress: Option<std::time::Instant> = None;
+    let mut last_rclick: Option<std::time::Instant> = None;
 
     // 1. Hover (`WM_MOUSEMOVE = 0x0200`) sets anchor and arms delay.
     handle_tray_callback(
@@ -155,9 +157,11 @@ fn tray_v4_callbacks_all_4_paths_and_taskbar_created_delivery() -> Result<(), St
         &tray_owner,
         &mut armed,
         &mut suppress,
+        &mut last_rclick,
         0x603,
         280,
         &mut menu,
+        &mut island_menu,
         &mut hover,
         &mut hover_anchor,
         &mut main_win,
@@ -173,9 +177,11 @@ fn tray_v4_callbacks_all_4_paths_and_taskbar_created_delivery() -> Result<(), St
         &tray_owner,
         &mut armed,
         &mut suppress,
+        &mut last_rclick,
         0x603,
         280,
         &mut menu,
+        &mut island_menu,
         &mut hover,
         &mut hover_anchor,
         &mut main_win,
@@ -185,15 +191,17 @@ fn tray_v4_callbacks_all_4_paths_and_taskbar_created_delivery() -> Result<(), St
         &renderer,
     );
     assert!(armed);
-    // 3. Double click (`0x0203`) clears timer, suppresses trailing LBUTTONUP, opens MainWindow.
+    // 3. Double click (`0x0203`) clears timer, suppresses trailing LBUTTONUP & NIN_SELECT, opens MainWindow.
     handle_tray_callback(
         0x0203,
         &tray_owner,
         &mut armed,
         &mut suppress,
+        &mut last_rclick,
         0x603,
         280,
         &mut menu,
+        &mut island_menu,
         &mut hover,
         &mut hover_anchor,
         &mut main_win,
@@ -202,16 +210,18 @@ fn tray_v4_callbacks_all_4_paths_and_taskbar_created_delivery() -> Result<(), St
         &state,
         &renderer,
     );
-    assert!(!armed && suppress && main_win.is_visible());
+    assert!(!armed && suppress.is_some() && main_win.is_visible());
     // 4. Right click (`WM_CONTEXTMENU = 0x007B`) opens FluentMenu.
     handle_tray_callback(
         0x007B,
         &tray_owner,
         &mut armed,
         &mut suppress,
+        &mut last_rclick,
         0x603,
         280,
         &mut menu,
+        &mut island_menu,
         &mut hover,
         &mut hover_anchor,
         &mut main_win,
@@ -362,7 +372,12 @@ fn gate8_g4_top_and_bottom_rows_opaque_alpha_light_and_dark() -> Result<(), Stri
     let renderer = SharedRenderer::new();
     for is_dark in [false, true] {
         let state = crate::state::fixture_m3_view_state(is_dark);
-        let expected = hex_rgb(resolve_palette(is_dark).surface);
+        let expected_top = hex_rgb(resolve_palette(is_dark).surface);
+        let expected_bot = if is_dark {
+            (22, 22, 24)
+        } else {
+            (236, 238, 242)
+        };
         let mut mw = MainWindowSurface::new(60, 60, None, is_dark)?;
         mw.open_tab(crate::state_m3::MainTab::Overview, None, &state, &renderer)?;
         let ms = mw
@@ -377,11 +392,11 @@ fn gate8_g4_top_and_bottom_rows_opaque_alpha_light_and_dark() -> Result<(), Stri
             "main bottom row alpha != 0xFF (dark={is_dark})"
         );
         assert_eq!(
-            ms.top_center_rgb, expected,
+            ms.top_center_rgb, expected_top,
             "main y=0 center pixel mismatch (dark={is_dark})"
         );
         assert_eq!(
-            ms.bottom_center_rgb, expected,
+            ms.bottom_center_rgb, expected_bot,
             "main y=h-1 center pixel mismatch (dark={is_dark})"
         );
         mw.hide();
@@ -400,11 +415,11 @@ fn gate8_g4_top_and_bottom_rows_opaque_alpha_light_and_dark() -> Result<(), Stri
             "card bottom row alpha != 0xFF (dark={is_dark})"
         );
         assert_eq!(
-            cs.top_center_rgb, expected,
+            cs.top_center_rgb, expected_top,
             "card y=0 center pixel mismatch (dark={is_dark})"
         );
         assert_eq!(
-            cs.bottom_center_rgb, expected,
+            cs.bottom_center_rgb, expected_bot,
             "card y=h-1 center pixel mismatch (dark={is_dark})"
         );
         card.hide();

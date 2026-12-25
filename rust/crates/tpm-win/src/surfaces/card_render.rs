@@ -35,8 +35,8 @@ use super::card_chrome::{
     card_chrome_layout, draw_card_header_chrome_animated, draw_ring_card_body,
 };
 use super::{
-    dp_to_px, fill_active_rect, flush_text_rows, hex_rgb, hex_rgba, trailing_text_x,
-    SharedRenderer, TextRow,
+    dp_to_px, fill_top_band, flush_text_rows, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer,
+    TextRow,
 };
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::layout_kit::{
@@ -165,7 +165,7 @@ pub(super) fn paint_card_frame(
     let ([w, h], [w_dp, h_dp]) = (px, dp);
     let (mut items, mut mask) = (Vec::<TextRow>::new(), 0u64);
     let g = card_chrome_layout(w_dp, h_dp, f64::from(cx.s));
-    fill_active_rect(pm, w, h, hex_rgb(cx.pal.surface));
+    fill_top_band(pm, w, h, cx.s, hex_rgb(cx.pal.surface));
     let mut v = pm.as_mut();
     draw_card_header_chrome_animated(&mut v, &mut items, &mut mask, &g, state, cx, w, reduce);
     row_hits.clear();

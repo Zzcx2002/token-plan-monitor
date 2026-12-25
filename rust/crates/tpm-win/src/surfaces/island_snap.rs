@@ -228,6 +228,7 @@ impl IslandSurface {
         self.skip_empty_hysteresis = true;
     }
 
+    #[cfg(test)]
     pub fn toggle_pin(&mut self) {
         self.pinned = !self.pinned;
         if self.pinned {
@@ -304,7 +305,14 @@ impl IslandSurface {
         );
         let want = self.evaluate_visibility_at(state, Instant::now());
         if want && (!self.visible || !self.is_os_visible()) {
-            let _ = self.show(state, renderer);
+            if let Err(err) = self.show(state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "reconcile_show_err",
+                    Duration::from_secs(30),
+                    &err,
+                );
+            }
         } else if !want && self.visible {
             self.hide();
         } else if self.visible {
@@ -387,7 +395,14 @@ impl IslandSurface {
         let snapped_now = self.morph.set_snap_alpha(target, instant);
         self.sync_motion_timer();
         if snapped_now && self.visible {
-            let _ = self.render(state, renderer);
+            if let Err(err) = self.render(state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "snap_fade_render_err",
+                    Duration::from_secs(30),
+                    &err,
+                );
+            }
         }
     }
 
@@ -412,11 +427,8 @@ impl IslandSurface {
         self.sync_motion_timer();
     }
 
+    #[cfg(test)]
     pub fn on_snap_anim_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        self.on_motion_timer(state, renderer);
-    }
-
-    pub fn on_snap_fade_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
         self.on_motion_timer(state, renderer);
     }
 
@@ -437,8 +449,11 @@ impl IslandSurface {
             dock_persist_coords(is_primary, cdx, dy)
         } else {
             let work = monitor_work_area_for_window(self.win.hwnd());
-            let (w, h) = self.last_content_px;
-            self.pos = clamp_island_position(self.pos.0, self.pos.1, w.max(1), h.max(1), work);
+            let (w, h) = (self.last_content_px.0.max(1), self.last_content_px.1.max(1));
+            let (cx, cy, _, _, _) = tpm_core::presentation::resolve_dropped_position(
+                self.pos.0, self.pos.1, w, h, w, h, work, false,
+            );
+            self.pos = (cx, cy);
             if self.visible {
                 self.apply_pos();
             }
@@ -530,7 +545,14 @@ impl IslandSurface {
     ) {
         self.move_with_snap(drag_x, drag_y, work_area, dragging);
         if self.take_snap_redraw_pending() && self.visible {
-            let _ = self.render(state, renderer);
+            if let Err(err) = self.render(state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "snap_move_render_err",
+                    Duration::from_secs(30),
+                    &err,
+                );
+            }
         }
     }
 
@@ -546,7 +568,7 @@ impl IslandSurface {
     }
 
     #[cfg(test)]
-    pub(super) fn current_work_area(&self) -> (i32, i32, i32, i32) {
+    pub(crate) fn current_work_area(&self) -> (i32, i32, i32, i32) {
         monitor_work_area_for_window(self.win.hwnd())
     }
 }

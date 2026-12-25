@@ -103,7 +103,7 @@ fn billing_days_key(
             offsets.push(off);
         }
     }
-    offsets.sort();
+    tpm_core::small_sort::sort_by(&mut offsets, |a, b| a.cmp(b));
     offsets
         .into_iter()
         .map(|off| {

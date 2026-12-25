@@ -313,7 +313,49 @@ pub(crate) unsafe fn handle_wm_dpichanged(
     0
 }
 
-/// Handle `WM_NCHITTEST` with 8-way DPI-scaled resize borders and 2px top-right lip.
+/// Pure 8-way resize hit-test keeping a 2px lip along the top/header edges so caption &
+/// card header buttons never lose clicks to `HTTOP`/`HTLEFT`/`HTRIGHT`.
+pub(crate) fn hit_test_resize_border(
+    px: i32,
+    py: i32,
+    rc: (i32, i32, i32, i32),
+    scale: f64,
+) -> Lresult {
+    let m = resize_hit_metrics(scale);
+    let header_band_px = (34.0 * scale.max(0.5)).round() as i32;
+    let in_header = py < rc.1 + header_band_px;
+    let side_lip = if in_header { 2 } else { m.edge_px };
+    let near_left = px < rc.0 + side_lip;
+    let near_right = px >= rc.2 - side_lip;
+    let near_top = py < rc.1 + 2;
+    let near_bottom = py >= rc.3 - m.edge_px;
+    let c_left = px < rc.0 + m.corner_px;
+    let c_right = px >= rc.2 - m.corner_px;
+    let c_top = py < rc.1 + m.corner_px;
+    let c_bottom = py >= rc.3 - m.corner_px;
+
+    if (near_top && c_left) || (near_left && c_top) {
+        HTTOPLEFT
+    } else if (near_top && c_right) || (near_right && c_top) {
+        HTTOPRIGHT
+    } else if (near_bottom && c_left) || (near_left && c_bottom) {
+        HTBOTTOMLEFT
+    } else if (near_bottom && c_right) || (near_right && c_bottom) {
+        HTBOTTOMRIGHT
+    } else if near_left {
+        HTLEFT
+    } else if near_right {
+        HTRIGHT
+    } else if near_top {
+        HTTOP
+    } else if near_bottom {
+        HTBOTTOM
+    } else {
+        HTCLIENT
+    }
+}
+
+/// Handle `WM_NCHITTEST` with 8-way DPI-scaled resize borders and 2px top/header lip.
 ///
 /// # Safety
 /// `hwnd` must be valid and `state_ptr` must be a valid non-null pointer to `WindowState`.
@@ -354,38 +396,11 @@ pub(crate) unsafe fn handle_wm_nchittest(
         }
         let px = (lparam & 0xFFFF) as i16 as i32;
         let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-        let m = resize_hit_metrics(state.dpi_scale);
-        let near_left = px < rc.left + m.edge_px;
-        let near_right = px >= rc.right - m.edge_px;
-        let near_top = py < rc.top + m.edge_px;
-        let near_bottom = py >= rc.bottom - m.edge_px;
-        // Keep top-right resize lip at 2px so it never steals clicks from Close (X).
-        let near_right_top = px >= rc.right - 2;
-        let near_top_right = py < rc.top + 2;
-        let c_left = px < rc.left + m.corner_px;
-        let c_right = px >= rc.right - m.corner_px;
-        let c_top = py < rc.top + m.corner_px;
-        let c_bottom = py >= rc.bottom - m.corner_px;
-
-        let hit = if (near_top && c_left) || (near_left && c_top) {
-            HTTOPLEFT
-        } else if near_top_right && near_right_top {
-            HTTOPRIGHT
-        } else if (near_bottom && c_left) || (near_left && c_bottom) {
-            HTBOTTOMLEFT
-        } else if (near_bottom && c_right) || (near_right && c_bottom) {
-            HTBOTTOMRIGHT
-        } else if near_left {
-            HTLEFT
-        } else if near_right {
-            HTRIGHT
-        } else if near_top {
-            HTTOP
-        } else if near_bottom {
-            HTBOTTOM
-        } else {
-            HTCLIENT
-        };
-        Some(hit)
+        Some(hit_test_resize_border(
+            px,
+            py,
+            (rc.left, rc.top, rc.right, rc.bottom),
+            state.dpi_scale,
+        ))
     }
 }

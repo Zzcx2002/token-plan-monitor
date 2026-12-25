@@ -18,5 +18,6 @@ pub mod paths;
 pub mod presentation;
 pub mod providers;
 pub mod schema;
+pub mod small_sort;
 pub mod sys_win;
 pub mod vault;

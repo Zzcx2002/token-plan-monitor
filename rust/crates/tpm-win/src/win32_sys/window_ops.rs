@@ -77,13 +77,14 @@ impl Win32Window {
     }
 
     pub fn focus(&self) {
-        if super::window::no_activate_test_mode() {
+        if super::window::no_activate_test_mode() || self.no_activate {
             return;
         }
         if let Some(u) = user32_ui() {
-            // SAFETY: Requests foreground activation for valid `hwnd`.
+            // SAFETY: Requests foreground activation and keyboard focus for valid `hwnd`.
             unsafe {
                 let _ = (u.set_foreground_window)(self.hwnd);
+                let _ = (u.set_focus)(self.hwnd);
             }
         }
     }
@@ -158,6 +159,24 @@ impl Win32Window {
             }
             state.edit_bg_colorref = bg_cr;
             state.edit_fg_colorref = fg_cr;
+            state.edit_is_dark = bg_rgb.0 < 128;
+        }
+    }
+
+    pub(crate) fn is_dark_edit_host(hwnd: super::dynload::Hwnd) -> bool {
+        let Some(u) = super::dynload::user32() else {
+            return false;
+        };
+        // SAFETY: Queries `GWLP_USERDATA` for valid owned `hwnd`.
+        let ptr = unsafe {
+            (u.get_window_long_ptr_w)(hwnd, super::window::GWLP_USERDATA)
+                as *const super::window::WindowState
+        };
+        if ptr.is_null() {
+            false
+        } else {
+            // SAFETY: `ptr` points to live `WindowState` while `hwnd` is alive.
+            unsafe { (*ptr).edit_is_dark }
         }
     }
 }

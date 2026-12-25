@@ -382,7 +382,7 @@ fn prune_old_backups(path: &Path, keep_count: usize) {
             owned.push((key, candidate));
         }
     }
-    owned.sort_by_key(|a| std::cmp::Reverse(a.0));
+    crate::small_sort::sort_by_key(&mut owned, |a| std::cmp::Reverse(a.0));
     for (_, stale) in owned.into_iter().skip(keep_count) {
         let _ = fs::remove_file(stale);
     }

@@ -490,7 +490,14 @@ impl super::island::IslandSurface {
         self.win.kill_timer(super::island::ISLAND_EXPAND_TIMER_ID);
         self.expand_timer_armed = false;
         if self.visible && !self.expanded {
-            let _ = self.set_expanded(true, state, renderer);
+            if let Err(err) = self.set_expanded(true, state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "expand_timer_err",
+                    std::time::Duration::from_secs(30),
+                    &err,
+                );
+            }
         }
     }
 
@@ -501,7 +508,14 @@ impl super::island::IslandSurface {
             return;
         }
         if self.visible && self.expanded && !self.pinned {
-            let _ = self.set_expanded(false, state, renderer);
+            if let Err(err) = self.set_expanded(false, state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "collapse_timer_err",
+                    std::time::Duration::from_secs(30),
+                    &err,
+                );
+            }
         }
     }
 

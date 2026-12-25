@@ -450,7 +450,9 @@ impl LocalLogReaderState {
             }
         }
         let mut ranked: Vec<(String, JsonlCursorEntry)> = merged_jsonl.into_iter().collect();
-        ranked.sort_unstable_by(|a, b| b.1.mtime_ns.cmp(&a.1.mtime_ns).then_with(|| a.0.cmp(&b.0)));
+        tpm_core::small_sort::sort_by(&mut ranked, |a, b| {
+            b.1.mtime_ns.cmp(&a.1.mtime_ns).then_with(|| a.0.cmp(&b.0))
+        });
         ranked.truncate(MAX_TRACKED_CURSORS);
         let cursors: BTreeMap<String, JsonlCursorEntry> = ranked.into_iter().collect();
 

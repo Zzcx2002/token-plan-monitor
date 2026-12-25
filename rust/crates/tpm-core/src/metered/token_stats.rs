@@ -285,7 +285,7 @@ pub(crate) fn aggregate_models(
         })
         .collect();
 
-    models.sort_by(|a, b| match sort_key {
+    crate::small_sort::sort_by(&mut models, |a, b| match sort_key {
         "input" => b
             .usage
             .input_tokens
@@ -432,7 +432,7 @@ fn build_buckets(
         .enumerate()
         .map(|(idx, (label, start_at, end_at, is_current))| {
             let mut bm: Vec<(String, TokenDimensionCounts)> = bucket_models[idx].drain().collect();
-            bm.sort_by(|a, b| {
+            crate::small_sort::sort_by(&mut bm, |a, b| {
                 b.1.total_tokens()
                     .cmp(&a.1.total_tokens())
                     .then(a.0.cmp(&b.0))

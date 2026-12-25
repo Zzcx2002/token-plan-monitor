@@ -179,7 +179,7 @@ pub fn parse_token_plan_windows(payload: &Value) -> ProviderResult<Vec<QuotaWind
     }
 
     let mut ordered: Vec<(String, DiscoveredWindow<'_>)> = discovered.into_iter().collect();
-    ordered.sort_by(|a, b| a.1.hours.total_cmp(&b.1.hours));
+    crate::small_sort::sort_by(&mut ordered, |a, b| a.1.hours.total_cmp(&b.1.hours));
 
     let mut windows = Vec::new();
     let mut seen = HashSet::new();

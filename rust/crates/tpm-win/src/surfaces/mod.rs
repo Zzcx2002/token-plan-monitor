@@ -6,7 +6,7 @@
 
 mod backing;
 pub mod card;
-mod card_chips;
+pub(crate) mod card_chips;
 pub(crate) mod card_chrome;
 mod card_render;
 pub mod hover_preview;
@@ -89,6 +89,116 @@ pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
         if dst.len() >= active_bytes {
             dst[..active_bytes].copy_from_slice(src);
         }
+    }
+}
+
+/// Fill the top 32dp solid lock band (`0..lock_px`) of a surface `Pixmap`.
+pub fn fill_top_band(pm: &mut Pixmap, w: u32, h: u32, s: f32, rgb: (u8, u8, u8)) {
+    fill_active_rect(pm, w, (32.0 * s).round().clamp(1.0, h as f32) as u32, rgb);
+}
+
+/// Fast opaque vertical 2-stop gradient over rows `y0..h` (`x in 0..w`), leaving `0..y0` untouched.
+/// Reuses `copy_within` across identical quantized RGB rows (98%+ of L0 canvas rows).
+pub fn fill_v_grad_rows(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    w: u32,
+    y0: u32,
+    h: u32,
+    top: (u8, u8, u8),
+    bot: (u8, u8, u8),
+) {
+    let pm_w = pm.width() as usize;
+    let pm_h = pm.height();
+    let active_bytes = (w.min(pm.width()) as usize) * 4;
+    let y_start = y0.min(pm_h);
+    let y_end = h.min(pm_h);
+    if active_bytes == 0 || y_start >= y_end {
+        return;
+    }
+    let rows = (y_end - y_start) as usize;
+    let denom = (rows.saturating_sub(1)).max(1) as f32;
+    let stride = pm_w * 4;
+    let data = pm.data_mut();
+    let mut prev_rgb: Option<(u8, u8, u8)> = None;
+    let mut prev_off = 0usize;
+    for i in 0..rows {
+        let t = i as f32 / denom;
+        let rgb = (
+            (f32::from(top.0) + (f32::from(bot.0) - f32::from(top.0)) * t).round() as u8,
+            (f32::from(top.1) + (f32::from(bot.1) - f32::from(top.1)) * t).round() as u8,
+            (f32::from(top.2) + (f32::from(bot.2) - f32::from(top.2)) * t).round() as u8,
+        );
+        let off = (y_start as usize + i) * stride;
+        if off + active_bytes > data.len() {
+            break;
+        }
+        if prev_rgb == Some(rgb) {
+            data.copy_within(prev_off..prev_off + active_bytes, off);
+        } else {
+            let px = [rgb.0, rgb.1, rgb.2, 255];
+            let pair = [rgb.0, rgb.1, rgb.2, 255, rgb.0, rgb.1, rgb.2, 255];
+            let (pairs, rem) = data[off..off + active_bytes].as_chunks_mut::<8>();
+            for chunk in pairs {
+                *chunk = pair;
+            }
+            if rem.len() == 4 {
+                rem.copy_from_slice(&px);
+            }
+            prev_rgb = Some(rgb);
+            prev_off = off;
+        }
+    }
+}
+
+/// Direct 1-row premultiplied RGBA Source-Over mirrored horizontal fading line (`0 -> peak -> 0`).
+pub fn blend_h_fading_line(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    rgb: (u8, u8, u8),
+    peak: u8,
+) {
+    if w <= 2.0 || peak == 0 {
+        return;
+    }
+    let yi = y.round() as i32;
+    if yi < 0 || yi >= pm.height() as i32 {
+        return;
+    }
+    let pm_w = pm.width() as usize;
+    let x0 = x.floor().max(0.0) as usize;
+    let x1 = (x + w).ceil().min(pm_w as f32) as usize;
+    if x0 >= x1 {
+        return;
+    }
+    let half = w * 0.5;
+    let right_span = (w - half).max(1e-4);
+    let row_off = yi as usize * pm_w * 4;
+    let data = pm.data_mut();
+    for xi in x0..x1 {
+        let u = (xi as f32 + 0.5 - x).clamp(0.0, w);
+        let t = if u <= half {
+            u / half
+        } else {
+            (w - u) / right_span
+        };
+        let sa = (f32::from(peak) * t).round().clamp(0.0, 255.0) as u32;
+        if sa == 0 {
+            continue;
+        }
+        let off = row_off + xi * 4;
+        if off + 4 > data.len() {
+            break;
+        }
+        let sr = (u32::from(rgb.0) * sa + 127) / 255;
+        let sg = (u32::from(rgb.1) * sa + 127) / 255;
+        let sb = (u32::from(rgb.2) * sa + 127) / 255;
+        let inv = 255 - sa;
+        data[off] = (sr + (u32::from(data[off]) * inv + 127) / 255).min(255) as u8;
+        data[off + 1] = (sg + (u32::from(data[off + 1]) * inv + 127) / 255).min(255) as u8;
+        data[off + 2] = (sb + (u32::from(data[off + 2]) * inv + 127) / 255).min(255) as u8;
+        data[off + 3] = (sa + (u32::from(data[off + 3]) * inv + 127) / 255).min(255) as u8;
     }
 }
 

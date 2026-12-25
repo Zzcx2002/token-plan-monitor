@@ -19,8 +19,10 @@ use super::window_proc_paint::{
 pub(crate) use super::window_proc_paint::clear_cached_brush;
 
 pub const WM_ACTIVATE: u32 = 0x0006;
+pub const WM_KILLFOCUS: u32 = 0x0008;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_NCDESTROY: u32 = 0x0082;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_KEYDOWN: u32 = 0x0100;
@@ -28,6 +30,7 @@ pub const WM_TIMER: u32 = 0x0113;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
@@ -37,6 +40,8 @@ pub const WM_POWERBROADCAST: u32 = 0x0218;
 pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
 pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
+pub const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+pub const WTS_SESSION_UNLOCK: usize = 0x8;
 
 const WM_MOUSEACTIVATE: u32 = 0x0021;
 const MA_NOACTIVATE: Lresult = 3;
@@ -62,7 +67,10 @@ pub(crate) unsafe extern "system" fn wnd_proc(
     }
 
     match msg {
-        WM_MOUSEACTIVATE if super::window::no_activate_test_mode() => {
+        WM_MOUSEACTIVATE
+            if super::window::no_activate_test_mode()
+                || (!state_ptr.is_null() && unsafe { (*state_ptr).no_activate }) =>
+        {
             return MA_NOACTIVATE;
         }
         WM_NCCALCSIZE => {
@@ -202,10 +210,30 @@ pub(crate) unsafe extern "system" fn wnd_proc(
             );
             return 0;
         }
+        WM_LBUTTONDBLCLK => {
+            push_window_event(
+                hwnd as usize,
+                WindowEvent::LButtonDblClk {
+                    x: (lparam & 0xFFFF) as i16 as i32,
+                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+                },
+            );
+            return 0;
+        }
         WM_RBUTTONUP => {
             push_window_event(
                 hwnd as usize,
                 WindowEvent::RButtonUp {
+                    x: (lparam & 0xFFFF) as i16 as i32,
+                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+                },
+            );
+            return 0;
+        }
+        WM_CONTEXTMENU => {
+            push_window_event(
+                hwnd as usize,
+                WindowEvent::ContextMenu {
                     x: (lparam & 0xFFFF) as i16 as i32,
                     y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
                 },
@@ -237,7 +265,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                     active: (wparam & 0xFFFF) != 0,
                 },
             );
-            return 0;
+        }
+        WM_KILLFOCUS => {
+            push_window_event(hwnd as usize, WindowEvent::KillFocus);
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC if !state_ptr.is_null() => {
             // SAFETY: `state_ptr` verified non-null.
@@ -258,6 +288,12 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                 push_window_event(hwnd as usize, WindowEvent::PowerResume);
                 return 1;
             }
+        }
+        WM_WTSSESSION_CHANGE => {
+            if wparam == WTS_SESSION_UNLOCK {
+                push_window_event(hwnd as usize, WindowEvent::SessionUnlock);
+            }
+            return 0;
         }
         WM_CAPTURECHANGED => {
             push_window_event(hwnd as usize, WindowEvent::CaptureChanged);

@@ -86,15 +86,10 @@ pub(crate) fn snap_card_to_edge(
 }
 
 pub(crate) fn persist_island_pos_opt(data_dir: &Path, x: Option<i32>, y: Option<i32>) {
-    let path = data_dir.join("agents.json");
-    let mut af = tpm_core::schema::read_json_value(&path)
-        .ok()
-        .flatten()
-        .map(|v| tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v).0)
-        .unwrap_or_default();
-    af.agents.island_x = x;
-    af.agents.island_y = y;
-    if let Err(err) = tpm_core::schema::write_schema_json(&path, &af, true) {
+    if let Err(err) = crate::state_load::update_agents_file_locked(data_dir, |af| {
+        af.agents.island_x = x;
+        af.agents.island_y = y;
+    }) {
         crate::logging::log_warn_rate_limited(
             "island",
             "persist_pos",
@@ -121,15 +116,20 @@ pub(crate) fn begin_drag(
 
 pub(crate) fn handle_drag_move(
     drag: &mut WindowDrag,
-    card: &crate::surfaces::card::DesktopCardSurface,
+    card: &mut crate::surfaces::card::DesktopCardSurface,
     main_win: &crate::main_window::MainWindowSurface,
     island: &mut crate::surfaces::island::IslandSurface,
+    state: &crate::state::ViewState,
+    renderer: &crate::surfaces::SharedRenderer,
 ) -> bool {
     let cur = cursor_pos();
     let dx = cur.0 - drag.start_cursor.0;
     let dy = cur.1 - drag.start_cursor.1;
     if !drag.dragging && dx.abs() < DRAG_THRESHOLD_PX && dy.abs() < DRAG_THRESHOLD_PX {
         return false;
+    }
+    if !drag.dragging && drag.target == DragTarget::Card && card.cancel_press() {
+        let _ = card.render(state, renderer);
     }
     drag.dragging = true;
     let nx = drag.start_pos.0 + dx;
@@ -139,7 +139,7 @@ pub(crate) fn handle_drag_move(
         DragTarget::Main => main_win.move_to(nx, ny),
         DragTarget::Island => {
             let work = monitor_work_area_for_point(cur.0, cur.1);
-            island.move_with_snap(nx, ny, work, true);
+            island.move_with_snap_rendered(nx, ny, work, true, state, renderer);
         }
     }
     true
@@ -312,10 +312,11 @@ pub(crate) fn handle_theme_changed(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_tray_dblclk(
     tray_click_armed: &mut bool,
-    suppress_next_lbuttonup: &mut bool,
+    suppress_until: &mut Option<std::time::Instant>,
     timer_id: usize,
     tray_owner: &crate::win32_sys::window::Win32Window,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    island: &crate::surfaces::island::IslandSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     main_win: &mut crate::main_window::MainWindowSurface,
     state: &crate::state::ViewState,
@@ -325,28 +326,30 @@ pub(crate) fn handle_tray_dblclk(
         tray_owner.kill_timer(timer_id);
         *tray_click_armed = false;
     }
-    *suppress_next_lbuttonup = true;
+    *suppress_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(450));
     hover.cancel_show_delay();
-    hover.hide();
+    hover.hide_and_restore_island(island);
     *hover_anchor = None;
     let _ = main_win.open_tab(crate::state_m3::MainTab::Overview, None, state, renderer);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_tray_lbuttonup(
     tray_click_armed: &mut bool,
-    suppress_next_lbuttonup: &mut bool,
+    suppress_until: &mut Option<std::time::Instant>,
     timer_id: usize,
     delay_ms: u32,
     tray_owner: &crate::win32_sys::window::Win32Window,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    island: &crate::surfaces::island::IslandSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
 ) {
-    if *suppress_next_lbuttonup {
-        *suppress_next_lbuttonup = false;
+    if suppress_until.is_some_and(|until| std::time::Instant::now() < until) {
         return;
     }
+    *suppress_until = None;
     hover.cancel_show_delay();
-    hover.hide();
+    hover.hide_and_restore_island(island);
     *hover_anchor = None;
     if !*tray_click_armed {
         tray_owner.set_timer(timer_id, delay_ms);
@@ -422,6 +425,7 @@ pub(crate) fn handle_card_exit_size_move(
     persistence.mark_dirty(now);
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_wake_event(
     mailbox: &crate::state::SharedStateHandle,
@@ -434,18 +438,32 @@ pub(crate) fn handle_wake_event(
     tray_owner: &crate::win32_sys::window::Win32Window,
     alerts: &crate::collector::AlertMailbox,
     settings_mailbox: &crate::main_window::settings::async_ops::SettingsAsyncMailbox,
+    has_dirty_prefs: bool,
     now_ms: u64,
     renderer: &crate::surfaces::SharedRenderer,
 ) {
     if let Some(next) = mailbox.take_latest() {
-        *state = next;
+        let merged = crate::state_load::merge_wake_view_state(
+            state,
+            (*next).clone(),
+            state.system_is_dark,
+            has_dirty_prefs,
+        );
+        *state = std::sync::Arc::new(merged);
         let delta_changed = island.note_tokens(state.metered.today_tokens, now_ms, state);
         if card.is_visible() {
             let _ = card.render(state, renderer);
         }
         crate::app_dispatch::sync_island_visibility(island, state, renderer);
         if delta_changed && island.is_visible() {
-            let _ = island.render(state, renderer);
+            if let Err(err) = island.render(state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island",
+                    "wake_delta_render_err",
+                    std::time::Duration::from_secs(30),
+                    &err,
+                );
+            }
         }
         if hover.is_visible() {
             let _ = hover.render(state, renderer);
@@ -463,12 +481,15 @@ pub(crate) fn handle_wake_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hide_card_and_hover(
     card: &mut crate::surfaces::card::DesktopCardSurface,
     main_win: &mut crate::main_window::MainWindowSurface,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     persistence: &mut crate::state::AppPersistence,
+    state: &crate::state::ViewState,
+    renderer: &crate::surfaces::SharedRenderer,
     now: std::time::Instant,
 ) {
     hover.cancel_show_delay();
@@ -478,6 +499,9 @@ pub(crate) fn hide_card_and_hover(
     main_win.settings.default_show_card = false;
     persistence.widget.widget.visible = false;
     persistence.mark_dirty(now);
+    if main_win.is_visible() {
+        let _ = main_win.render(state, renderer);
+    }
 }
 
 pub(crate) fn show_context_menu_at_rect(
@@ -491,18 +515,6 @@ pub(crate) fn show_context_menu_at_rect(
 ) {
     let work = crate::win32_sys::tray_sys::monitor_work_area_for_point(rc.0, rc.1);
     let _ = menu.show_at_rect(rc, work, state, card_vis, island_vis, renderer, true, align);
-}
-
-pub(crate) fn handle_motion_setting_changed(
-    card: &mut crate::surfaces::card::DesktopCardSurface,
-    island: &mut crate::surfaces::island::IslandSurface,
-    main_win: &mut crate::main_window::MainWindowSurface,
-    state: &crate::state::ViewState,
-) {
-    let reduce = !crate::win32_sys::dwm::client_area_animations_enabled();
-    card.set_reduce_motion(reduce);
-    island.set_reduce_motion(reduce, state);
-    main_win.settings.prefers_reduced_motion = reduce;
 }
 
 pub(crate) fn init_resident_surfaces(
@@ -533,6 +545,7 @@ pub(crate) fn init_resident_surfaces(
         persistence.geometry.get("main").copied(),
         state.effective_is_dark(),
     )?;
+    main_win.set_reduce_motion(reduce_motion);
     main_win.settings.prefers_reduced_motion = reduce_motion;
     main_win.set_data_dir(data_dir.to_path_buf());
     let main_work = monitor_work_area_for_window(main_win.window().hwnd());
@@ -558,20 +571,4 @@ pub(crate) fn init_resident_surfaces(
         .unwrap_or(false);
     island.restore_ui_state(pinned, expanded);
     Ok((card, main_win, island))
-}
-
-pub(crate) fn cycle_card_plan(
-    delta: i16,
-    state: &mut std::sync::Arc<crate::state::ViewState>,
-    card: &mut crate::surfaces::card::DesktopCardSurface,
-    renderer: &crate::surfaces::SharedRenderer,
-) {
-    if state.accounts.len() > 1 {
-        let mut next = (**state).clone();
-        let len = next.accounts.len() as isize;
-        let step = if delta < 0 { 1 } else { -1 };
-        next.active_plan_index = (next.active_plan_index as isize + step).rem_euclid(len) as usize;
-        *state = std::sync::Arc::new(next);
-        let _ = card.render(state, renderer);
-    }
 }

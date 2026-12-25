@@ -62,7 +62,7 @@ pub(crate) fn fold_model_rows(
 
     let mut result = Vec::new();
     for (currency, mut ordered) in by_currency {
-        ordered.sort_by(|a, b| {
+        crate::small_sort::sort_by(&mut ordered, |a, b| {
             b.cost
                 .cmp(&a.cost)
                 .then(b.usage.total_tokens().cmp(&a.usage.total_tokens()))
@@ -466,7 +466,7 @@ pub fn reconcile_account(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    all_keys.sort();
+    crate::small_sort::sort_by(&mut all_keys, |a, b| a.cmp(b));
 
     let mut buckets = Vec::new();
     for (d_str, currency) in all_keys {

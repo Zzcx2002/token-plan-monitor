@@ -51,7 +51,7 @@ pub mod tray_sys;
 #[cfg(windows)]
 pub mod window;
 #[cfg(windows)]
-mod window_class;
+pub(crate) mod window_class;
 #[cfg(windows)]
 mod window_ops;
 #[cfg(windows)]

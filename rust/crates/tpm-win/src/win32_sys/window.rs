@@ -57,16 +57,16 @@ pub(crate) fn no_activate_test_mode() -> bool {
         *ENABLED.get_or_init(|| {
             std::env::var_os("TPM_TEST_NO_ACTIVATE").is_some_and(|v| v == "1")
                 || std::env::args().skip(1).any(|a| {
-                    matches!(
-                        a.as_str(),
-                        "--no-activate"
-                            | "--m2-telemetry"
-                            | "--scroll-bench"
-                            | "--render-bench"
-                            | "--ui-snapshot"
-                            | "--export-ui-snapshots"
-                            | "--no-tray"
-                    )
+                    let s = a.as_str();
+                    #[cfg(feature = "bench-harness")]
+                    if matches!(s, "--m2-telemetry" | "--scroll-bench" | "--render-bench") {
+                        return true;
+                    }
+                    #[cfg(feature = "ui-snapshot")]
+                    if matches!(s, "--ui-snapshot" | "--export-ui-snapshots") {
+                        return true;
+                    }
+                    s == "--no-activate"
                 })
         })
     }
@@ -80,6 +80,8 @@ pub(crate) struct WindowState {
     pub(crate) edit_bg_colorref: u32,
     pub(crate) edit_fg_colorref: u32,
     pub(crate) edit_bg_brush: Hbrush,
+    pub(crate) edit_is_dark: bool,
+    pub(crate) no_activate: bool,
     pub(crate) paint_slot: Rc<Cell<PaintBacking>>,
     pub(crate) resizable: bool,
     pub(crate) dpi_scale: f64,
@@ -109,14 +111,23 @@ pub struct Win32Window {
     pub(super) hwnd: Hwnd,
     pub(super) state_ptr: *mut WindowState,
     pub(super) layered: bool,
+    pub(super) no_activate: bool,
 }
 
 impl Win32Window {
     pub fn create(spec: &WindowSpec<'_>) -> Result<Self, String> {
-        Self::create_with_topmost(spec, false)
+        Self::create_with_options(spec, false, false)
     }
 
     pub fn create_with_topmost(spec: &WindowSpec<'_>, topmost: bool) -> Result<Self, String> {
+        Self::create_with_options(spec, topmost, false)
+    }
+
+    pub fn create_with_options(
+        spec: &WindowSpec<'_>,
+        topmost: bool,
+        no_activate: bool,
+    ) -> Result<Self, String> {
         enable_per_monitor_v2_dpi();
         let u = user32().ok_or_else(|| "failed to load user32.dll".to_string())?;
         let class_name = if !spec.tool_window {
@@ -145,7 +156,7 @@ impl Win32Window {
         if spec.layered {
             ex_style |= WS_EX_LAYERED;
         }
-        if no_activate_test_mode() {
+        if no_activate || no_activate_test_mode() {
             ex_style |= WS_EX_NOACTIVATE;
         }
 
@@ -168,9 +179,9 @@ impl Win32Window {
         }
 
         let (edit_bg_rgb, edit_fg_rgb) = if spec.is_dark {
-            ((0x1F, 0x22, 0x29), (0xF5, 0xF7, 0xFA))
+            ((0x1F, 0x22, 0x29), (0xF8, 0xFA, 0xFC))
         } else {
-            ((0xF8, 0xFA, 0xFC), (0x14, 0x17, 0x1F))
+            ((0xF8, 0xFA, 0xFC), (0x11, 0x14, 0x1B))
         };
         let edit_bg_colorref = rgb_to_colorref(edit_bg_rgb);
         let edit_fg_colorref = rgb_to_colorref(edit_fg_rgb);
@@ -182,6 +193,8 @@ impl Win32Window {
             edit_bg_colorref,
             edit_fg_colorref,
             edit_bg_brush,
+            edit_is_dark: spec.is_dark,
+            no_activate,
             paint_slot: Rc::new(Cell::new(PaintBacking::default())),
             resizable: spec.resizable && !spec.layered,
             dpi_scale: dpi_scale_for_window(hwnd),
@@ -222,6 +235,7 @@ impl Win32Window {
             hwnd,
             state_ptr,
             layered: spec.layered,
+            no_activate,
         })
     }
 
@@ -237,6 +251,8 @@ impl Win32Window {
             edit_bg_colorref: 0,
             edit_fg_colorref: 0,
             edit_bg_brush: ptr::null_mut(),
+            edit_is_dark: false,
+            no_activate: true,
             paint_slot: Rc::new(Cell::new(PaintBacking::default())),
             resizable: false,
             dpi_scale: dpi_scale_for_window(hwnd),
@@ -253,6 +269,7 @@ impl Win32Window {
             hwnd,
             state_ptr,
             layered: false,
+            no_activate: true,
         })
     }
 
@@ -330,7 +347,7 @@ impl Win32Window {
 
     pub fn show_activate(&self) {
         if let Some(u) = user32() {
-            let cmd = if no_activate_test_mode() {
+            let cmd = if no_activate_test_mode() || self.no_activate {
                 SW_SHOWNOACTIVATE
             } else {
                 SW_SHOWNORMAL

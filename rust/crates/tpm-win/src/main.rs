@@ -15,6 +15,8 @@ mod app_dispatch;
 mod app_drag;
 #[cfg(windows)]
 mod app_events;
+#[cfg(windows)]
+mod app_runtime_ops;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod bench;
 #[cfg(all(windows, feature = "bench-harness"))]
@@ -56,6 +58,8 @@ mod collector_tests;
 mod gate9_display_text_tests;
 #[cfg(all(test, windows))]
 mod gate_r6_hierarchy_tests;
+#[cfg(all(test, windows))]
+mod gate_r7_island_tests;
 #[cfg(all(test, windows))]
 mod live_hwnd_invariants_tests;
 #[cfg(all(test, windows))]

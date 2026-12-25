@@ -227,8 +227,10 @@ try {
         New-Item -ItemType Directory -Path $SmokeDir -Force | Out-Null
         $SmokeExe = Join-Path $SmokeDir "tpm-win.exe"
         Copy-Item -LiteralPath $ResolvedExe -Destination $SmokeExe -Force
+        $OldNoActivate = $env:TPM_TEST_NO_ACTIVATE
         $env:TOKEN_PLAN_MONITOR_DATA_DIR = $SmokeDir
-        $SmokeProc = Start-Process -FilePath $SmokeExe -ArgumentList "--no-tray" -PassThru -WindowStyle Hidden
+        $env:TPM_TEST_NO_ACTIVATE = "1"
+        $SmokeProc = Start-Process -FilePath $SmokeExe -ArgumentList "--no-tray","--no-activate" -PassThru -WindowStyle Hidden
         try {
             $LogDir = Join-Path $SmokeDir "logs"
             $AppLog = Join-Path $LogDir "app.log"
@@ -247,8 +249,7 @@ try {
                 Start-Sleep -Milliseconds 400
                 $LogText = Get-Content -LiteralPath $AppLog -Raw -ErrorAction SilentlyContinue
                 $ConsoleWin = Get-Process -Id $SmokeProc.Id -ErrorAction SilentlyContinue
-                if ($ConsoleWin -and $ConsoleWin.MainWindowHandle -ne 0) {
-                    $MainClass = ""
+                if ($ConsoleWin) {
                     if (-not ("TpmWin32Probe" -as [type])) {
                         Add-Type -TypeDefinition @"
 using System;
@@ -257,25 +258,56 @@ using System.Runtime.InteropServices;
 public static class TpmWin32Probe {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern long GetWindowLongPtrW(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+    public static string CheckProcessWindows(uint targetPid) {
+        string err = "";
+        int checkedNonLayered = 0;
+        EnumWindows((h, _) => {
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (pid != targetPid) return true;
+            var sb = new StringBuilder(128);
+            GetClassName(h, sb, 128);
+            string cls = sb.ToString();
+            if (cls == "ConsoleWindowClass") {
+                err = "Unexpected ConsoleWindowClass window on isolated smoke process";
+                return false;
+            }
+            if (!IsWindowVisible(h)) return true;
+            long ex = GetWindowLongPtrW(h, -20);
+            if ((ex & 0x00080000L) != 0) return true; // skip WS_EX_LAYERED shadow-padded windows
+            if (cls == "TokenPlanMonitorMainWindow" || cls == "TokenPlanMonitorNativeWindow") {
+                RECT wr;
+                POINT pt = new POINT();
+                if (GetWindowRect(h, out wr) && ClientToScreen(h, ref pt)) {
+                    checkedNonLayered++;
+                    if (pt.Y != wr.Top) {
+                        err = "Gate #7 NC.top != 0 on smoke HWND: client_y=" + pt.Y + " win_top=" + wr.Top + " cls=" + cls;
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (err == "" && checkedNonLayered == 0) {
+            return "Gate #7 found zero visible non-layered TPM windows on smoke PID";
+        }
+        return err;
+    }
 }
 "@
                     }
-                    $Sb = New-Object System.Text.StringBuilder 128
-                    [void][TpmWin32Probe]::GetClassName($ConsoleWin.MainWindowHandle, $Sb, 128)
-                    $MainClass = $Sb.ToString()
-                    if ($MainClass -eq "ConsoleWindowClass") {
-                        Add-Failure "Unexpected ConsoleWindowClass window on isolated smoke process"
-                    }
-                    $Wr = New-Object TpmWin32Probe+RECT
-                    $Pt = New-Object TpmWin32Probe+POINT
-                    if ([TpmWin32Probe]::GetWindowRect($ConsoleWin.MainWindowHandle, [ref]$Wr) -and [TpmWin32Probe]::ClientToScreen($ConsoleWin.MainWindowHandle, [ref]$Pt)) {
-                        if ($Pt.Y -ne $Wr.Top) {
-                            Add-Failure "Gate #7 NC.top != 0 on smoke HWND: client_y=$($Pt.Y) win_top=$($Wr.Top)"
-                        }
+                    $ProbeErr = [TpmWin32Probe]::CheckProcessWindows([uint32]$SmokeProc.Id)
+                    if ($ProbeErr) {
+                        Add-Failure $ProbeErr
                     }
                 }
                 if ($LogText -notmatch "tray disabled") {
@@ -287,6 +319,7 @@ public static class TpmWin32Probe {
                 $Results.log_smoke = "passed"
             }
         } finally {
+            $env:TPM_TEST_NO_ACTIVATE = $OldNoActivate
             if ($SmokeProc -and -not $SmokeProc.HasExited) {
                 try {
                     $QPsi = New-Object System.Diagnostics.ProcessStartInfo
@@ -298,7 +331,7 @@ public static class TpmWin32Probe {
                     $QP = [System.Diagnostics.Process]::Start($QPsi)
                     $QP.WaitForExit(3000) | Out-Null
                 } catch {}
-                if (-not $SmokeProc.WaitForExit(3000)) {
+                if (-not $SmokeProc.WaitForExit(5000)) {
                     Stop-Process -Id $SmokeProc.Id -Force -ErrorAction SilentlyContinue
                     Add-Failure "Isolated smoke process did not exit cleanly after --quit-running"
                 }

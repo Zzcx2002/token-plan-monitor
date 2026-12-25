@@ -189,6 +189,20 @@ where
         .ok_or_else(|| "未在 Windows 凭据管理器中找到已保存凭据，请重新填写。".to_string())
 }
 
+#[inline(never)]
+fn probe_ok_msg(prefix: &str, snaps: &[tpm_core::providers::UsageSnapshot]) -> String {
+    let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
+    let mut s = String::from(prefix);
+    crate::render::layout_kit::push_u64_dec(&mut s, n as u64);
+    s.push_str(" 个配额窗口）");
+    s
+}
+
+#[inline(never)]
+fn probe_err_msg(e: impl std::fmt::Display) -> String {
+    crate::render::layout_kit::concat2("连通性测试失败：", &e.to_string())
+}
+
 /// Execute one bounded connectivity probe against draft or Vault credentials (`P0-7`/`B-07`/`B-08`).
 #[inline(never)]
 pub fn probe_plan_connectivity_via_transport<T, F>(
@@ -201,6 +215,31 @@ where
     T: HttpTransport,
     F: FnOnce(&str, &str) -> Result<Option<Credentials>, String>,
 {
+    let mut vault_opt = Some(load_vault);
+    let dyn_t = crate::collector_live::DynHttpTransport {
+        inner: &transport,
+        base: None,
+    };
+    probe_plan_connectivity_dyn(
+        req,
+        dyn_t,
+        &mut |prov, id| match vault_opt.take() {
+            Some(f) => f(prov, id),
+            None => Err("duplicate vault lookup".to_string()),
+        },
+        now,
+    )
+}
+
+type LoadVaultFn<'a> = &'a mut dyn FnMut(&str, &str) -> Result<Option<Credentials>, String>;
+
+#[inline(never)]
+fn probe_plan_connectivity_dyn(
+    req: &ConnectivityProbeRequest,
+    transport: crate::collector_live::DynHttpTransport<'_>,
+    load_vault: LoadVaultFn<'_>,
+    now: DateTime<Utc>,
+) -> Result<String, String> {
     let validated_url = validate_plan_base_url(&req.provider, &req.base_url)?;
     let scope = normalize_plan_scope(&req.provider, &req.plan_scope)?;
     let mut loaded_ak = String::new();
@@ -236,11 +275,8 @@ where
             loaded_sk = creds.secret_access_key.clone();
             VolcengineClient::new(&req.region, creds, transport)
                 .query_all(scope, true, now)
-                .map(|snaps| {
-                    let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
-                    format!("连通性正常：火山方舟（已获取 {n} 个配额窗口）")
-                })
-                .map_err(|e| format!("连通性测试失败：{e}"))
+                .map(|snaps| probe_ok_msg("连通性正常：火山方舟（已获取 ", &snaps))
+                .map_err(probe_err_msg)
         }
         "bailian" => {
             let creds = resolve_creds_for_probe(req, load_vault)?;
@@ -248,11 +284,8 @@ where
             loaded_sk = creds.secret_access_key.clone();
             BailianClient::new(&req.region, creds, transport)
                 .query_all(scope, true, now)
-                .map(|snaps| {
-                    let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
-                    format!("连通性正常：阿里云百炼（已获取 {n} 个配额窗口）")
-                })
-                .map_err(|e| format!("连通性测试失败：{e}"))
+                .map(|snaps| probe_ok_msg("连通性正常：阿里云百炼（已获取 ", &snaps))
+                .map_err(probe_err_msg)
         }
         "xiaomi_mimo" => {
             let creds = resolve_creds_for_probe(req, load_vault)?;
@@ -262,22 +295,16 @@ where
                 if let Some(region) = mimo_region_from_url(url) {
                     XiaomiMiMoClient::new(region, Some(creds), transport)
                         .query_all(scope, now)
-                        .map(|snaps| {
-                            let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
-                            format!("连通性正常：小米 MiMo（已获取 {n} 个配额窗口）")
-                        })
-                        .map_err(|e| format!("连通性测试失败：{e}"))
+                        .map(|snaps| probe_ok_msg("连通性正常：小米 MiMo（已获取 ", &snaps))
+                        .map_err(probe_err_msg)
                 } else {
-                    probe_custom_mimo_https(url, &creds.secret_access_key, &transport)
+                    probe_custom_mimo_https(url, &creds.secret_access_key, transport.inner)
                 }
             } else {
                 XiaomiMiMoClient::new(&req.region, Some(creds), transport)
                     .query_all(scope, now)
-                    .map(|snaps| {
-                        let n: usize = snaps.iter().map(|s| s.windows.len()).sum();
-                        format!("连通性正常：小米 MiMo（已获取 {n} 个配额窗口）")
-                    })
-                    .map_err(|e| format!("连通性测试失败：{e}"))
+                    .map(|snaps| probe_ok_msg("连通性正常：小米 MiMo（已获取 ", &snaps))
+                    .map_err(probe_err_msg)
             }
         }
         _ => Err("暂不支持测试该服务商连通性".to_string()),
@@ -294,23 +321,27 @@ where
     }
 }
 
-fn probe_custom_mimo_https<T: HttpTransport>(
+#[inline(never)]
+fn probe_custom_mimo_https(
     url: &str,
     api_key: &str,
-    transport: &T,
+    transport: &dyn HttpTransport,
 ) -> Result<String, String> {
     let req = HttpRequest::get(url)
         .with_header("Accept", "application/json")
-        .with_header("Authorization", format!("Bearer {}", api_key.trim()))
+        .with_header(
+            "Authorization",
+            crate::render::layout_kit::concat2("Bearer ", api_key.trim()),
+        )
         .with_timeouts(4_000, 6_000)
         .with_max_response_bytes(64 * 1024);
-    let resp = transport
-        .send(&req)
-        .map_err(|e| format!("连通性测试失败：{e}"))?;
+    let resp = transport.send(&req).map_err(probe_err_msg)?;
     if (200..300).contains(&resp.status) {
         Ok("连通性正常：自定义端点响应成功".to_string())
     } else {
-        Err(format!("连通性测试失败：接口返回 HTTP {}", resp.status))
+        let mut msg = String::from("连通性测试失败：接口返回 HTTP ");
+        crate::render::layout_kit::push_u64_dec(&mut msg, u64::from(resp.status));
+        Err(msg)
     }
 }
 

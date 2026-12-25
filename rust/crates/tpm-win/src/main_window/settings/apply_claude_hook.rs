@@ -65,6 +65,24 @@ where
     FC: FnOnce(&ConfirmDialogSpec) -> bool,
     FR: FnOnce(&std::path::Path) -> Result<usize, String>,
 {
+    let mut c_opt = Some(confirm);
+    let mut r_opt = Some(remove_file);
+    remove_claude_hook_dyn(
+        st,
+        &mut |spec| c_opt.take().is_some_and(|f| f(spec)),
+        &mut |p| match r_opt.take() {
+            Some(f) => f(p),
+            None => Err("duplicate remove".to_string()),
+        },
+    )
+}
+
+#[inline(never)]
+fn remove_claude_hook_dyn(
+    st: &mut SettingsState,
+    confirm: &mut dyn FnMut(&ConfirmDialogSpec) -> bool,
+    remove_file: &mut dyn FnMut(&std::path::Path) -> Result<usize, String>,
+) -> bool {
     let home = user_home();
     let path = resolve_settings_path(None, &home);
     let spec = spec_confirm_claude_hook_remove(&path.display().to_string());

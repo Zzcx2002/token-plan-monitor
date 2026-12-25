@@ -397,7 +397,7 @@ impl MainWindowSurface {
     }
 }
 
-pub(super) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
+pub(crate) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
     if is_dark {
         tiny_skia::Color::from_rgba8(0x16, 0x16, 0x18, 255)
     } else {
@@ -406,7 +406,7 @@ pub(super) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
 }
 
 /// D-37 L0 canvas: lock `y < 32dp` strictly to `pal.surface`, fade `y >= 32dp` to L0 bottom.
-pub(super) fn fill_main_l0_canvas(
+pub(crate) fn fill_main_l0_canvas(
     pm: &mut tiny_skia::Pixmap,
     w_px: u32,
     h_px: u32,
@@ -414,15 +414,16 @@ pub(super) fn fill_main_l0_canvas(
     is_dark: bool,
     pal: &tpm_core::presentation::SemanticPalette,
 ) {
-    crate::surfaces::fill_active_rect(pm, w_px, h_px, hex_rgb(pal.surface));
-    let lock_px = (32.0 * scale).ceil().clamp(1.0, h_px as f32);
-    if (h_px as f32) > lock_px {
-        crate::render::gradients::fill_v_grad_rrect(
-            &mut pm.as_mut(),
-            [0.0, lock_px, w_px as f32, h_px as f32 - lock_px, 0.0],
-            crate::render::canvas::hex_color(pal.surface, 255),
-            l0_bottom_color(is_dark),
-        );
+    let top_rgb = hex_rgb(pal.surface);
+    let lock_px = (32.0 * scale).ceil().clamp(1.0, h_px as f32) as u32;
+    crate::surfaces::fill_active_rect(pm, w_px, lock_px, top_rgb);
+    if h_px > lock_px {
+        let bot_rgb = if is_dark {
+            (0x16, 0x16, 0x18)
+        } else {
+            (0xEC, 0xEE, 0xF2)
+        };
+        crate::surfaces::fill_v_grad_rows(&mut pm.as_mut(), w_px, lock_px, h_px, top_rgb, bot_rgb);
     }
 }
 

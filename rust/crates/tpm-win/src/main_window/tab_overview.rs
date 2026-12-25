@@ -264,7 +264,7 @@ pub fn render_overview_tab(
     } else {
         let mut order: Vec<usize> = (0..state.accounts.len()).collect();
         if ov.sort_by_headroom {
-            order.sort_unstable_by(|&a, &b| {
+            tpm_core::small_sort::sort_by(&mut order, |&a, &b| {
                 let min_rem = |i: usize| {
                     state.accounts[i]
                         .windows

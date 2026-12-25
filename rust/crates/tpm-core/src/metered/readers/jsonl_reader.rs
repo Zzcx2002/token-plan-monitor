@@ -92,7 +92,7 @@ impl JsonlLogReader {
 
     pub fn dump_cursors(&self) -> BTreeMap<String, JsonlCursorEntry> {
         let mut pairs: Vec<(&PathBuf, &JsonlFileCursor)> = self.cursors.iter().collect();
-        pairs.sort_by_key(|a| std::cmp::Reverse(a.1.mtime_ns));
+        crate::small_sort::sort_by_key(&mut pairs, |a| std::cmp::Reverse(a.1.mtime_ns));
         pairs
             .into_iter()
             .take(MAX_TRACKED_CURSORS)
@@ -149,7 +149,7 @@ impl JsonlLogReader {
                 .collect(),
             JsonlLogKind::Claude | JsonlLogKind::Codex => collect_jsonl_recursive(root),
         };
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+        crate::small_sort::sort_by_key(&mut candidates, |a| std::cmp::Reverse(a.1));
         candidates.truncate(MAX_FILES_PER_ROOT);
 
         let mut events = Vec::new();

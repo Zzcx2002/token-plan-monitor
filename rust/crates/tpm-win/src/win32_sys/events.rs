@@ -19,6 +19,7 @@ pub enum WindowEvent {
     ThemeChanged,
     MotionSettingChanged,
     PowerResume,
+    SessionUnlock,
     DisplayChanged,
     DpiChanged {
         dpi: u32,
@@ -43,7 +44,15 @@ pub enum WindowEvent {
         x: i32,
         y: i32,
     },
+    LButtonDblClk {
+        x: i32,
+        y: i32,
+    },
     RButtonUp {
+        x: i32,
+        y: i32,
+    },
+    ContextMenu {
         x: i32,
         y: i32,
     },
@@ -59,6 +68,7 @@ pub enum WindowEvent {
     Activate {
         active: bool,
     },
+    KillFocus,
     CaptureChanged,
     Close,
 }
@@ -82,6 +92,12 @@ pub fn push_window_event(hwnd_key: usize, event: WindowEvent) {
         }
         if matches!(event, WindowEvent::PowerResume)
             && q.iter().any(|(_, e)| matches!(e, WindowEvent::PowerResume))
+        {
+            return;
+        }
+        if matches!(event, WindowEvent::SessionUnlock)
+            && q.iter()
+                .any(|(_, e)| matches!(e, WindowEvent::SessionUnlock))
         {
             return;
         }

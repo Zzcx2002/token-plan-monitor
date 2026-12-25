@@ -221,7 +221,7 @@ pub(crate) fn materialize_agg(
             active_live: false,
         });
     }
-    models.sort_by(|a, b| {
+    tpm_core::small_sort::sort_by(&mut models, |a, b| {
         b.tokens
             .cmp(&a.tokens)
             .then_with(|| a.model_key.cmp(&b.model_key))

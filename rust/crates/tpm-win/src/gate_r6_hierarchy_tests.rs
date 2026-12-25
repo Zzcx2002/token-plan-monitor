@@ -45,11 +45,36 @@ fn blend_over(fg: (u8, u8, u8), bg: (u8, u8, u8), alpha: u8) -> (u8, u8, u8) {
 fn gate_r6_1_palette_wcag_aa_hierarchy_contrasts() {
     let light_l0_l1 = contrast_ratio(hex(LIGHT_PALETTE.surface), hex(LIGHT_PALETTE.card));
     assert!(light_l0_l1 >= 1.10, "Light L0->L1={light_l0_l1:.3}");
-    let light_l0_l1_bot = contrast_ratio(hex("#ECEEF2"), hex(LIGHT_PALETTE.card_bottom));
+    let l0_light_bot = crate::main_window::render_sync::l0_bottom_color(false);
+    let l0_dark_bot = crate::main_window::render_sync::l0_bottom_color(true);
+    let l0_light_tup = (
+        (l0_light_bot.red() * 255.0).round() as u8,
+        (l0_light_bot.green() * 255.0).round() as u8,
+        (l0_light_bot.blue() * 255.0).round() as u8,
+    );
+    let l0_dark_tup = (
+        (l0_dark_bot.red() * 255.0).round() as u8,
+        (l0_dark_bot.green() * 255.0).round() as u8,
+        (l0_dark_bot.blue() * 255.0).round() as u8,
+    );
+    assert_eq!(l0_light_tup, (0xEC, 0xEE, 0xF2));
+    assert_eq!(l0_dark_tup, (0x16, 0x16, 0x18));
+    assert_eq!(DARK_PALETTE.hover, "#2F3036");
+    assert_eq!(DARK_PALETTE.hud_slot_active, "#243247");
+    let light_l0_l1_bot = contrast_ratio(l0_light_tup, hex(LIGHT_PALETTE.card_bottom));
     assert!(
         light_l0_l1_bot >= 1.11,
         "Light L0_bot->L1_bot={light_l0_l1_bot:.3}"
     );
+    // D-37 concentric radii invariants via constants only.
+    let island_outer_r = crate::surfaces::island_geom::ISLAND_EXPANDED_RADIUS_DP as f32;
+    let island_pad = crate::surfaces::island_geom::ISLAND_PAD_DP as f32;
+    let island_inner_r = crate::render::layout_kit::nested_radius_dp(island_outer_r, island_pad);
+    assert!(island_outer_r > island_inner_r && island_inner_r >= 4.0);
+    let card_r = crate::render::layout_kit::Space::CARD_R;
+    let inner_card_r =
+        crate::render::layout_kit::nested_radius_dp(card_r, crate::render::layout_kit::Space::XXS);
+    assert!(card_r > inner_card_r && inner_card_r >= 4.0);
 
     let dark_l0_l1 = contrast_ratio(hex(DARK_PALETTE.surface), hex(DARK_PALETTE.card));
     assert!(dark_l0_l1 >= 1.12, "Dark L0->L1={dark_l0_l1:.3}");
@@ -303,7 +328,7 @@ fn gate_r6_2_pure_integer_typography_and_max_h_zero_clip() {
 
 #[cfg(feature = "ui-snapshot")]
 #[test]
-fn gate_r6_3_all_56_scenes_alpha_and_obsidian_island() -> Result<(), String> {
+fn gate_r6_3_all_67_scenes_alpha_and_obsidian_island() -> Result<(), String> {
     use crate::surfaces::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
     use crate::surfaces::SharedRenderer;
     use crate::ui_snapshot_scenes::build_snapshot_scenes;
@@ -313,7 +338,7 @@ fn gate_r6_3_all_56_scenes_alpha_and_obsidian_island() -> Result<(), String> {
         .unwrap_or_else(|e| e.into_inner());
     let renderer = SharedRenderer::new();
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 56, "expected 56 scenes, got {}", scenes.len());
+    assert_eq!(scenes.len(), 67, "expected 67 scenes, got {}", scenes.len());
 
     let mut light_islands = 0usize;
     for scene in scenes {

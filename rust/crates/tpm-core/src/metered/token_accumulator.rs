@@ -97,7 +97,7 @@ pub fn build_token_island_summary(
         None
     };
 
-    today_models.sort_by(|a, b| {
+    crate::small_sort::sort_by(&mut today_models, |a, b| {
         let aa = if a.is_active { 0u8 } else { 1u8 };
         let ab = if b.is_active { 0u8 } else { 1u8 };
         aa.cmp(&ab)
@@ -450,7 +450,7 @@ impl TodayTokenAccumulator {
                 (mk.as_str(), acc, active)
             })
             .collect();
-        ranked.sort_by(|a, b| {
+        crate::small_sort::sort_by(&mut ranked, |a, b| {
             let aa = if a.2 { 0u8 } else { 1u8 };
             let ab = if b.2 { 0u8 } else { 1u8 };
             aa.cmp(&ab)

@@ -207,6 +207,9 @@ pub(crate) fn set_card_visible_logged(
     let vis = card.is_visible();
     persistence.widget.widget.visible = vis;
     main_win.settings.default_show_card = vis;
+    if main_win.is_visible() {
+        let _ = main_win.render(state, renderer);
+    }
 }
 
 /// Handle delayed single-click tray timer toggling DesktopCard visibility cleanly.
@@ -215,6 +218,7 @@ pub(crate) fn handle_tray_click_timer(
     card: &mut DesktopCardSurface,
     main_win: &mut MainWindowSurface,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    island: &crate::surfaces::island::IslandSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     persistence: &mut crate::state::AppPersistence,
     state: &ViewState,
@@ -222,7 +226,7 @@ pub(crate) fn handle_tray_click_timer(
     now: std::time::Instant,
 ) {
     hover.cancel_show_delay();
-    hover.hide();
+    hover.hide_and_restore_island(island);
     *hover_anchor = None;
     let next_vis = !card.is_visible();
     set_card_visible_logged(card, main_win, persistence, next_vis, true, state, renderer);
@@ -235,10 +239,12 @@ pub(crate) fn handle_tray_callback(
     msg: u32,
     tray_owner: &Win32Window,
     tray_click_armed: &mut bool,
-    suppress_next_tray_lbuttonup: &mut bool,
+    suppress_until: &mut Option<std::time::Instant>,
+    last_rclick: &mut Option<std::time::Instant>,
     tray_click_timer_id: usize,
     tray_click_delay_ms: u32,
     menu: &mut crate::surfaces::menu::FluentMenuSurface,
+    island_menu: &mut crate::surfaces::island_menu::IslandMenuSurface,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     main_win: &mut MainWindowSurface,
@@ -249,9 +255,21 @@ pub(crate) fn handle_tray_callback(
 ) {
     match msg {
         0x0205 | 0x007B => {
+            let now = std::time::Instant::now();
+            if last_rclick
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(120))
+            {
+                return;
+            }
+            *last_rclick = Some(now);
             hover.cancel_show_delay();
-            hover.hide();
+            hover.hide_and_restore_island(island);
             *hover_anchor = None;
+            if island_menu.is_visible() {
+                island_menu.hide();
+                island.set_menu_open(false);
+                island.ensure_topmost_if_visible();
+            }
             let rc = crate::win32_sys::tray_sys::tray_anchor_rect(tray_owner.hwnd(), TRAY_UID);
             crate::app_drag::show_context_menu_at_rect(
                 menu,
@@ -266,10 +284,11 @@ pub(crate) fn handle_tray_callback(
         0x0203 => {
             crate::app_drag::handle_tray_dblclk(
                 tray_click_armed,
-                suppress_next_tray_lbuttonup,
+                suppress_until,
                 tray_click_timer_id,
                 tray_owner,
                 hover,
+                island,
                 hover_anchor,
                 main_win,
                 state,
@@ -279,17 +298,31 @@ pub(crate) fn handle_tray_callback(
         0x0202 | 0x0400 | 0x0401 => {
             crate::app_drag::handle_tray_lbuttonup(
                 tray_click_armed,
-                suppress_next_tray_lbuttonup,
+                suppress_until,
                 tray_click_timer_id,
                 tray_click_delay_ms,
                 tray_owner,
                 hover,
+                island,
                 hover_anchor,
             );
         }
+        0x0405 => {
+            hover.cancel_show_delay();
+            hover.hide_and_restore_island(island);
+            *hover_anchor = None;
+            menu.hide();
+            if island_menu.is_visible() {
+                island_menu.hide();
+                island.set_menu_open(false);
+            }
+            island.ensure_topmost_if_visible();
+            main_win.overview.overview_mode = 0;
+            let _ = main_win.open_tab(crate::state_m3::MainTab::Overview, None, state, renderer);
+        }
         0x0200 if !menu.is_visible() => {
-            let pt = crate::win32_sys::tray_sys::cursor_pos();
-            *hover_anchor = Some((pt.0 - 16, pt.1 - 16, pt.0 + 16, pt.1 + 16));
+            let rc = crate::win32_sys::tray_sys::tray_anchor_rect(tray_owner.hwnd(), TRAY_UID);
+            *hover_anchor = Some(rc);
             if !hover.is_visible() {
                 hover.arm_show_delay();
             }
@@ -298,7 +331,7 @@ pub(crate) fn handle_tray_callback(
     }
 }
 
-/// Re-clamp Card, MainWindow, and Island after `WM_DISPLAYCHANGE`.
+/// Re-clamp Card, MainWindow, and Island after `WM_DISPLAYCHANGE`, `PowerResume`, or `SessionUnlock`.
 pub fn handle_display_change(
     card: &mut DesktopCardSurface,
     main_win: &mut MainWindowSurface,
@@ -306,6 +339,7 @@ pub fn handle_display_change(
     state: &ViewState,
     renderer: &SharedRenderer,
 ) {
+    island.cancel_snap_anim();
     let c_work = monitor_work_area_for_window(card.window().hwnd());
     card.invalidate_min_track_cache();
     card.clamp_to_work_area(c_work);
@@ -313,14 +347,29 @@ pub fn handle_display_change(
     main_win.clamp_to_work_area(m_work);
     let i_work = monitor_work_area_for_window(island.window().hwnd());
     let (ix, iy) = island.pos();
-    island.move_with_snap(ix, iy, i_work, false);
+    let i_dpi = (island.window().dpi_scale() * 96.0).round().max(48.0) as u32;
+    if island.is_visible() {
+        island.on_dpi_changed(i_dpi, state, renderer);
+    }
+    island.move_with_snap_rendered(ix, iy, i_work, false, state, renderer);
     if card.is_visible() {
+        if state.top_most {
+            card.set_topmost(true);
+        }
         let _ = card.render(state, renderer);
     }
     if main_win.is_visible() {
         let _ = main_win.render(state, renderer);
     }
     if island.is_visible() {
-        let _ = island.render(state, renderer);
+        island.ensure_topmost_if_visible();
+        if let Err(err) = island.render(state, renderer) {
+            log_warn_rate_limited(
+                "island",
+                "display_change_render_err",
+                Duration::from_secs(30),
+                &err,
+            );
+        }
     }
 }

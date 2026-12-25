@@ -7,11 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::app_dispatch::{
-    dispatch_menu_action, handle_card_click, handle_island_click, handle_main_window_action,
-    show_context_menu_at,
-};
+use crate::app_dispatch::{dispatch_menu_action, handle_main_window_action};
 use crate::app_drag::{begin_drag, finish_drag, handle_drag_move, DragTarget, WindowDrag};
+use crate::app_runtime_ops::{handle_card_click, handle_island_click, show_context_menu_at};
 use crate::collector::BackgroundCollector;
 use crate::main_window::settings::async_ops::{spawn_agent_probe_async, SettingsAsyncMailbox};
 use crate::main_window::MainWindowSurface;
@@ -33,7 +31,9 @@ pub(crate) fn is_wheel_barrier(ev: &WindowEvent) -> bool {
         ev,
         WindowEvent::LButtonDown { .. }
             | WindowEvent::LButtonUp { .. }
+            | WindowEvent::LButtonDblClk { .. }
             | WindowEvent::RButtonUp { .. }
+            | WindowEvent::ContextMenu { .. }
             | WindowEvent::KeyDown { .. }
             | WindowEvent::Close
             | WindowEvent::Size { .. }
@@ -41,6 +41,7 @@ pub(crate) fn is_wheel_barrier(ev: &WindowEvent) -> bool {
             | WindowEvent::ExitSizeMove
             | WindowEvent::MouseLeave
             | WindowEvent::Activate { .. }
+            | WindowEvent::KillFocus
             | WindowEvent::TrayCallback { .. }
             | WindowEvent::CaptureChanged
             | WindowEvent::EditChanged { .. }
@@ -142,18 +143,21 @@ pub(crate) fn handle_lbutton_down(
     y: i32,
     drag: &mut Option<WindowDrag>,
     main_win: &mut MainWindowSurface,
-    card: &DesktopCardSurface,
+    card: &mut DesktopCardSurface,
     island: &mut IslandSurface,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) {
     if hwnd_key == card.hwnd_key() {
-        if card.hit_test(x, y) == CardHitAction::None {
+        if card.on_mouse_down(x, y) {
+            let _ = card.render(state, renderer);
+        }
+        if card.can_start_body_drag(x, y) {
             let (l, t, _, _) = card.rect();
             *drag = Some(begin_drag(DragTarget::Card, card.window().hwnd(), (l, t)));
         }
     } else if hwnd_key == island.hwnd_key() {
-        island.cancel_snap_anim();
+        island.on_drag_start();
         *drag = Some(begin_drag(
             DragTarget::Island,
             island.window().hwnd(),
@@ -180,6 +184,7 @@ pub(crate) fn handle_mouse_move(
     y: i32,
     drag: &mut Option<WindowDrag>,
     menu: &mut FluentMenuSurface,
+    hover: &mut HoverPreviewSurface,
     main_win: &mut MainWindowSurface,
     card: &mut DesktopCardSurface,
     island: &mut IslandSurface,
@@ -187,12 +192,15 @@ pub(crate) fn handle_mouse_move(
     renderer: &SharedRenderer,
 ) {
     if let Some(d) = drag.as_mut() {
-        if handle_drag_move(d, card, main_win, island) {
+        if handle_drag_move(d, card, main_win, island, state, renderer) {
             return;
         }
     }
     if hwnd_key == menu.hwnd_key() {
+        track_mouse_leave(menu.hwnd_key() as crate::win32_sys::dynload::Hwnd);
         menu.on_mouse_move(x, y, state, renderer);
+    } else if hwnd_key == hover.hwnd_key() {
+        hover.on_mouse_move();
     } else if hwnd_key == main_win.hwnd_key() {
         track_mouse_leave(main_win.window().hwnd());
         main_win.on_mouse_move(x, y, state, renderer);
@@ -207,13 +215,14 @@ pub(crate) fn handle_mouse_move(
     }
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_lbutton_up(
     hwnd_key: usize,
     x: i32,
     y: i32,
     drag: &mut Option<WindowDrag>,
-    pending_save: &mut bool,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     state: &mut Arc<ViewState>,
     main_win: &mut MainWindowSurface,
     card: &mut DesktopCardSurface,
@@ -228,8 +237,13 @@ pub(crate) fn handle_lbutton_up(
     data_dir_buf: &Path,
     now: Instant,
 ) {
+    let card_press_changed = if hwnd_key == card.hwnd_key() {
+        card.on_mouse_up()
+    } else {
+        false
+    };
     if let Some(d) = drag.take() {
-        let (consumed, dirty) = finish_drag(
+        let (consumed, _) = finish_drag(
             d,
             card,
             island,
@@ -239,10 +253,10 @@ pub(crate) fn handle_lbutton_up(
             renderer,
             now,
         );
-        if dirty {
-            *pending_save = true;
-        }
         if consumed {
+            if card_press_changed {
+                let _ = card.render(state, renderer);
+            }
             return;
         }
     }
@@ -258,15 +272,26 @@ pub(crate) fn handle_lbutton_up(
                 persistence,
                 renderer,
                 collector,
+                settings_mailbox,
+                wake_hwnd_key,
                 now,
             ) {
                 post_quit_message(0);
             }
-            *pending_save = true;
+        }
+        if !menu.is_visible() {
+            island.ensure_topmost_if_visible();
+        }
+    } else if hwnd_key == hover.hwnd_key() {
+        if hover.on_click() {
+            hover.hide_and_restore_island(island);
+            *hover_anchor = None;
+            main_win.overview.overview_mode = 0;
+            let _ = main_win.open_tab(MainTab::Overview, None, state, renderer);
         }
     } else if hwnd_key == main_win.hwnd_key() {
         let act = main_win.on_click(x, y, state, renderer);
-        let dirty = handle_main_window_action(
+        let _ = handle_main_window_action(
             act,
             state,
             main_win,
@@ -281,9 +306,6 @@ pub(crate) fn handle_lbutton_up(
             data_dir_buf,
             now,
         );
-        if dirty {
-            *pending_save = true;
-        }
         if main_win.is_visible()
             && main_win.active_tab == MainTab::Settings
             && main_win.settings.active_subtab == 3
@@ -302,7 +324,7 @@ pub(crate) fn handle_lbutton_up(
         );
     } else if hwnd_key == card.hwnd_key() {
         let hit = card.hit_test(x, y);
-        if handle_card_click(
+        let _ = handle_card_click(
             hit,
             state,
             main_win,
@@ -313,8 +335,17 @@ pub(crate) fn handle_lbutton_up(
             renderer,
             collector,
             now,
-        ) {
-            *pending_save = true;
+        );
+        if card_press_changed
+            && matches!(
+                hit,
+                CardHitAction::None
+                    | CardHitAction::PlanRow(_)
+                    | CardHitAction::MeteredRow(_)
+                    | CardHitAction::AgentFooter
+            )
+        {
+            let _ = card.render(state, renderer);
         }
     }
 }
@@ -324,24 +355,70 @@ pub(crate) fn handle_rbutton_up(
     hwnd_key: usize,
     island_menu: &mut IslandMenuSurface,
     menu: &mut FluentMenuSurface,
+    hover: &mut HoverPreviewSurface,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     island: &IslandSurface,
     card: &DesktopCardSurface,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) {
     if hwnd_key == island.hwnd_key() {
-        let _ = island_menu.show_at(cursor_pos(), island, state, renderer);
+        hover.cancel_show_delay();
+        hover.hide_and_restore_island(island);
+        *hover_anchor = None;
+        menu.hide();
+        if let Err(err) = island_menu.show_at(cursor_pos(), island, state, renderer) {
+            crate::logging::log_warn_rate_limited(
+                "island_menu",
+                "show_err",
+                std::time::Duration::from_secs(30),
+                &err,
+            );
+        }
     } else if hwnd_key == card.hwnd_key() {
-        show_context_menu_at(
-            menu,
+        open_card_context_menu(
             cursor_pos(),
-            MenuAlign::LeftBelow,
+            island_menu,
+            menu,
+            hover,
+            hover_anchor,
+            island,
+            card,
             state,
-            card.is_visible(),
-            island.is_visible(),
             renderer,
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_card_context_menu(
+    pt: (i32, i32),
+    island_menu: &mut IslandMenuSurface,
+    menu: &mut FluentMenuSurface,
+    hover: &mut HoverPreviewSurface,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
+    island: &IslandSurface,
+    card: &DesktopCardSurface,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) {
+    hover.cancel_show_delay();
+    hover.hide_and_restore_island(island);
+    *hover_anchor = None;
+    if island_menu.is_visible() {
+        island_menu.hide();
+        island.set_menu_open(false);
+        island.ensure_topmost_if_visible();
+    }
+    show_context_menu_at(
+        menu,
+        pt,
+        MenuAlign::LeftBelow,
+        state,
+        card.is_visible(),
+        island.is_visible(),
+        renderer,
+    );
 }
 
 #[cfg(test)]

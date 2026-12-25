@@ -283,7 +283,7 @@ pub fn group_agent_sessions(
     let mut groups: Vec<((u8, u8, f64, String), AgentTreeGroup)> = Vec::new();
     for (mi, m) in mains.into_iter().enumerate() {
         let mut child_refs = std::mem::take(&mut children[mi]);
-        child_refs.sort_unstable_by(|a, b| cmp_subagent(a, b));
+        crate::small_sort::sort_by(&mut child_refs, |a, b| cmp_subagent(a, b));
         let mut all_in_group = vec![m];
         all_in_group.extend(child_refs.iter().copied());
         let eff_phase = best_phase(&all_in_group);
@@ -340,7 +340,7 @@ pub fn group_agent_sessions(
     }
 
     for (agent_id, parent_sid, mut bucket) in orphan_buckets {
-        bucket.sort_unstable_by(|a, b| cmp_subagent(a, b));
+        crate::small_sort::sort_by(&mut bucket, |a, b| cmp_subagent(a, b));
         if bucket.len() >= 2 {
             let eff_phase = best_phase(&bucket);
             let time_key = time_key_for(&bucket, &eff_phase);
@@ -440,7 +440,7 @@ pub fn group_agent_sessions(
         ));
     }
 
-    groups.sort_unstable_by(|a, b| {
+    crate::small_sort::sort_by(&mut groups, |a, b| {
         a.0 .0
             .cmp(&b.0 .0)
             .then_with(|| a.0 .1.cmp(&b.0 .1))

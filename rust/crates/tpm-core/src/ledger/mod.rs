@@ -185,7 +185,7 @@ impl MeteredLedger {
                 }
             }
         }
-        files.sort();
+        crate::small_sort::sort_by(&mut files, |a, b| a.cmp(b));
 
         let tx = self
             .conn

@@ -147,7 +147,7 @@ pub fn deduplicate_events(events: &[MeteredLedgerEvent]) -> Vec<MeteredLedgerEve
         .into_values()
         .map(|ev| (event_timestamp(ev), ev.clone()))
         .collect();
-    ordered.sort_by(|a, b| {
+    crate::small_sort::sort_by(&mut ordered, |a, b| {
         let sa = if a.1.source == "local_proxy" {
             0u8
         } else {
@@ -251,7 +251,7 @@ pub fn deduplicate_events(events: &[MeteredLedgerEvent]) -> Vec<MeteredLedgerEve
         kept.push((ts, ev));
     }
 
-    kept.sort_by_key(|a| a.0);
+    crate::small_sort::sort_by_key(&mut kept, |a| a.0);
     kept.into_iter().map(|(_, ev)| ev).collect()
 }
 

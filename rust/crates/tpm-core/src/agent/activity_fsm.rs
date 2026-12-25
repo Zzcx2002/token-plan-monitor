@@ -543,7 +543,7 @@ pub fn merge_agent_signals(
     );
 
     let mut ordered: Vec<AgentSession> = merged.into_values().collect();
-    ordered.sort_unstable_by(cmp_sessions);
+    crate::small_sort::sort_by(&mut ordered, cmp_sessions);
     AgentActivitySnapshot {
         sessions: ordered,
         observed_at: Some(now_utc),

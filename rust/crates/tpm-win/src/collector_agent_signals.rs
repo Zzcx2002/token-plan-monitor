@@ -183,7 +183,7 @@ pub(crate) fn read_hook_sessions_retained(
         return cache.values().cloned().collect();
     };
     let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
+    tpm_core::small_sort::sort_by(&mut paths, |a, b| a.cmp(b));
     let present: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
     cache.retain(|k, _| present.contains(k.as_path()));
 
