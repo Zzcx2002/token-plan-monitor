@@ -138,19 +138,20 @@ mod tests {
 
     #[test]
     fn palette_tokens_match_track2_spec() {
-        assert_eq!(LIGHT_PALETTE.surface, "#F3F4F6");
-        assert_eq!(DARK_PALETTE.surface, "#1C1E24");
+        assert_eq!(LIGHT_PALETTE.surface, "#F2F2F5");
+        assert_eq!(DARK_PALETTE.surface, "#1C1C1E");
         assert_eq!(LIGHT_PALETTE.card, "#FFFFFF");
-        assert_eq!(DARK_PALETTE.card, "#252830");
-        assert_eq!(DARK_PALETTE.card_elevated, "#2C303A");
+        assert_eq!(DARK_PALETTE.card, "#25262B");
+        assert_eq!(DARK_PALETTE.card_elevated, "#2E2F35");
+        assert_eq!(DARK_PALETTE.hover, "#2F3036");
         assert_eq!(LIGHT_PALETTE.well_inset, "#EAECEF");
         assert_eq!(DARK_PALETTE.well_inset, "#1F2229");
         assert_eq!(LIGHT_PALETTE.field, "#F8FAFC");
         assert_eq!(DARK_PALETTE.field, "#1F2229");
         assert_eq!(LIGHT_PALETTE.card_top, "#FFFFFF");
-        assert_eq!(LIGHT_PALETTE.card_bottom, "#FAFBFD");
-        assert_eq!(DARK_PALETTE.card_top, "#282C35");
-        assert_eq!(DARK_PALETTE.card_bottom, "#23262E");
+        assert_eq!(LIGHT_PALETTE.card_bottom, "#F9FAFB");
+        assert_eq!(DARK_PALETTE.card_top, "#2A2B30");
+        assert_eq!(DARK_PALETTE.card_bottom, "#24252A");
         assert_eq!(LIGHT_PALETTE.field_outline, "#646E82");
         assert_eq!(DARK_PALETTE.field_outline, "#7A8499");
         assert_eq!(LIGHT_PALETTE.border, "#D8DCE3");
@@ -158,17 +159,20 @@ mod tests {
         assert_eq!(LIGHT_PALETTE.border_subtle, "#E5E7EB");
         assert_eq!(DARK_PALETTE.border_subtle, "#2D313B");
         assert_eq!(LIGHT_PALETTE.text, "#11141B");
-        assert_eq!(DARK_PALETTE.text, "#F7F9FC");
-        assert_eq!(LIGHT_PALETTE.text_secondary, "#2D3442");
-        assert_eq!(DARK_PALETTE.text_secondary, "#D2DAE6");
-        assert_eq!(LIGHT_PALETTE.muted, "#4B5364");
-        assert_eq!(DARK_PALETTE.muted, "#ABB6C7");
-        assert_eq!(LIGHT_PALETTE.text_tertiary, "#4B5364");
-        assert_eq!(DARK_PALETTE.text_tertiary, "#A6B1C2");
+        assert_eq!(DARK_PALETTE.text, "#F8FAFC");
+        assert_eq!(LIGHT_PALETTE.text_secondary, "#2C303A");
+        assert_eq!(DARK_PALETTE.text_secondary, "#D5D9E2");
+        assert_eq!(LIGHT_PALETTE.muted, "#474D59");
+        assert_eq!(DARK_PALETTE.muted, "#B4BAC6");
+        assert_eq!(LIGHT_PALETTE.text_tertiary, "#4C525E");
+        assert_eq!(DARK_PALETTE.text_tertiary, "#ACB3C0");
         assert_eq!(LIGHT_PALETTE.status_muted_text, "#3E4554");
-        assert_eq!(DARK_PALETTE.status_muted_text, "#C2CAD8");
-        assert_eq!(LIGHT_PALETTE.sec_btn_disabled_fg, "#6E7686");
-        assert_eq!(DARK_PALETTE.sec_btn_disabled_fg, "#7C8699");
+        assert_eq!(DARK_PALETTE.status_muted_text, "#C4CAD6");
+        assert_eq!(LIGHT_PALETTE.sec_btn_disabled_fg, "#5A6170");
+        assert_eq!(DARK_PALETTE.sec_btn_disabled_fg, "#9198A6");
+        assert_eq!(LIGHT_PALETTE.metered_points, "#005461");
+        assert_eq!(DARK_PALETTE.metered_points, "#61D6E6");
+        assert_eq!(LIGHT_PALETTE.accent_link, "#0058B8");
         assert_eq!(LIGHT_PALETTE.headroom_tick, "#9AA3B5");
         assert_eq!(DARK_PALETTE.headroom_tick, "#687082");
         assert_eq!(LIGHT_PALETTE.accent, "#007AFF");

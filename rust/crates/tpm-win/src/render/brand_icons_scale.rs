@@ -368,7 +368,20 @@ mod tests {
         let Some(src) = Pixmap::new(16, 16) else {
             panic!("Pixmap::new failed");
         };
-        for bg in [(0x1C, 0x1E, 0x24), (0x25, 0x28, 0x30), (0x2C, 0x30, 0x3A)] {
+        let dark_stops = [
+            tpm_core::presentation::DARK_PALETTE.island_surface,
+            tpm_core::presentation::DARK_PALETTE.surface,
+            "#1F2024",
+            tpm_core::presentation::DARK_PALETTE.card_bottom,
+            tpm_core::presentation::DARK_PALETTE.card,
+            tpm_core::presentation::DARK_PALETTE.card_top,
+            tpm_core::presentation::DARK_PALETTE.card_elevated,
+            tpm_core::presentation::DARK_PALETTE.hover,
+        ];
+        for hex in dark_stops {
+            let Some(bg) = tpm_core::presentation::parse_hex_rgb(hex) else {
+                panic!("invalid dark stop hex: {hex}");
+            };
             let Some(mut pm) = Pixmap::new(40, 40) else {
                 panic!("Pixmap::new failed");
             };
@@ -378,7 +391,10 @@ mod tests {
             assert!(sample.is_some(), "backing sample pixel in bounds");
             if let Some(px) = sample {
                 let cr = contrast_ratio((px.red(), px.green(), px.blue()), bg);
-                assert!(cr >= 3.0, "openclaw dark backing CR={cr:.3} on {bg:?}");
+                assert!(
+                    cr >= 3.024,
+                    "openclaw dark backing CR={cr:.3} < 3.024 on {hex} {bg:?}"
+                );
             }
         }
     }

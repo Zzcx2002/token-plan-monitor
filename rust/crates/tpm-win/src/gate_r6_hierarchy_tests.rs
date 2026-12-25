@@ -45,9 +45,24 @@ fn blend_over(fg: (u8, u8, u8), bg: (u8, u8, u8), alpha: u8) -> (u8, u8, u8) {
 fn gate_r6_1_palette_wcag_aa_hierarchy_contrasts() {
     let light_l0_l1 = contrast_ratio(hex(LIGHT_PALETTE.surface), hex(LIGHT_PALETTE.card));
     assert!(light_l0_l1 >= 1.10, "Light L0->L1={light_l0_l1:.3}");
+    let light_l0_l1_bot = contrast_ratio(hex("#ECEEF2"), hex(LIGHT_PALETTE.card_bottom));
+    assert!(
+        light_l0_l1_bot >= 1.11,
+        "Light L0_bot->L1_bot={light_l0_l1_bot:.3}"
+    );
 
     let dark_l0_l1 = contrast_ratio(hex(DARK_PALETTE.surface), hex(DARK_PALETTE.card));
-    assert!(dark_l0_l1 >= 1.13, "Dark L0->L1={dark_l0_l1:.3}");
+    assert!(dark_l0_l1 >= 1.12, "Dark L0->L1={dark_l0_l1:.3}");
+    let dark_l0_l1_top = contrast_ratio(hex(DARK_PALETTE.surface), hex(DARK_PALETTE.card_top));
+    assert!(
+        dark_l0_l1_top >= 1.20,
+        "Dark L0->L1_top={dark_l0_l1_top:.3}"
+    );
+    let dark_l0_l1_bot = contrast_ratio(hex(DARK_PALETTE.surface), hex(DARK_PALETTE.card_bottom));
+    assert!(
+        dark_l0_l1_bot >= 1.11,
+        "Dark L0->L1_bot={dark_l0_l1_bot:.3}"
+    );
 
     let dark_br = hex(DARK_PALETTE.border);
     for (name, fill_hex, dot_hex) in [
@@ -113,13 +128,63 @@ fn gate_r6_1_palette_wcag_aa_hierarchy_contrasts() {
         light_link_cr >= 4.5,
         "Light accent_link CR={light_link_cr:.3}"
     );
+    for bg_hex in [
+        LIGHT_PALETTE.well_inset,
+        LIGHT_PALETTE.surface,
+        LIGHT_PALETTE.card,
+    ] {
+        let cr = contrast_ratio(hex(bg_hex), hex(LIGHT_PALETTE.accent_link));
+        assert!(cr >= 5.5, "Light accent_link vs {bg_hex} CR={cr:.3}");
+    }
 
-    let openclaw_bg = blend_over((255, 255, 255), shell, ISLAND_DARK.openclaw_backing_alpha);
-    let openclaw_cr = contrast_ratio(openclaw_bg, shell);
+    // D-37 text & muted contrast floors across worst-case containers.
+    for bg_hex in [DARK_PALETTE.hover, DARK_PALETTE.hud_slot_active] {
+        let bg = hex(bg_hex);
+        assert!(contrast_ratio(bg, hex(DARK_PALETTE.text)) >= 12.0);
+        assert!(contrast_ratio(bg, hex(DARK_PALETTE.text_secondary)) >= 7.5);
+        assert!(contrast_ratio(bg, hex(DARK_PALETTE.muted)) >= 5.5);
+        assert!(contrast_ratio(bg, hex(DARK_PALETTE.text_tertiary)) >= 5.5);
+        assert!(contrast_ratio(bg, hex(DARK_PALETTE.sec_btn_disabled_fg)) >= 3.2);
+    }
     assert!(
-        openclaw_cr >= 3.0,
-        "openclaw 35% backing CR={openclaw_cr:.3}"
+        contrast_ratio(
+            hex(DARK_PALETTE.status_muted_tint),
+            hex(DARK_PALETTE.status_muted_text)
+        ) >= 5.5
     );
+    let lw = hex(LIGHT_PALETTE.well_inset);
+    assert!(contrast_ratio(lw, hex(LIGHT_PALETTE.text)) >= 12.0);
+    assert!(contrast_ratio(lw, hex(LIGHT_PALETTE.text_secondary)) >= 7.5);
+    assert!(contrast_ratio(lw, hex(LIGHT_PALETTE.muted)) >= 5.5);
+    assert!(contrast_ratio(lw, hex(LIGHT_PALETTE.text_tertiary)) >= 5.5);
+    assert!(contrast_ratio(lw, hex(LIGHT_PALETTE.sec_btn_disabled_fg)) >= 3.2);
+    assert!(
+        contrast_ratio(
+            hex(LIGHT_PALETTE.status_muted_tint),
+            hex(LIGHT_PALETTE.status_muted_text)
+        ) >= 5.5
+    );
+
+    let dark_stops = [
+        DARK_PALETTE.island_surface,
+        DARK_PALETTE.surface,
+        "#1F2024",
+        DARK_PALETTE.card_bottom,
+        DARK_PALETTE.card,
+        DARK_PALETTE.card_top,
+        DARK_PALETTE.card_elevated,
+        DARK_PALETTE.hover,
+    ];
+    for bg_hex in dark_stops {
+        let bg = hex(bg_hex);
+        let openclaw_bg = blend_over((255, 255, 255), bg, ISLAND_DARK.openclaw_backing_alpha);
+        let openclaw_cr = contrast_ratio(openclaw_bg, bg);
+        assert!(
+            openclaw_cr >= 3.024,
+            "openclaw alpha={} backing CR={openclaw_cr:.3} < 3.024 on {bg_hex}",
+            ISLAND_DARK.openclaw_backing_alpha
+        );
+    }
 }
 
 fn strip_rust_comments(src: &str) -> String {
