@@ -150,11 +150,18 @@ impl IslandMenuSurface {
         let Some(ref win) = self.win else { return };
         let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
         let alpha = (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8;
-        let _ = self.backing.present_layered(
+        if let Err(err) = self.backing.present_layered(
             win,
             window_pos_from_content(self.current_shift_pos(), pad),
             alpha,
-        );
+        ) {
+            crate::logging::log_warn_rate_limited(
+                "island_menu",
+                "present_fade_err",
+                std::time::Duration::from_secs(30),
+                &err,
+            );
+        }
     }
 
     pub fn on_anim_timer(&mut self) {

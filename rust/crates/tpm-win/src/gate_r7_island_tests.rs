@@ -418,3 +418,117 @@ fn gate_r7_8c_edit_dark_theme_flag_and_hidden_focus_guard() -> Result<(), String
     assert_eq!(get_foreground_hwnd(), fg_before);
     Ok(())
 }
+
+#[test]
+fn gate_r7_live1_dark_edit_printwindow_placeholder_contrast_ge_5_5_and_zero_gdi_leak(
+) -> Result<(), String> {
+    use crate::win32_sys::dib::DibSurface;
+    use crate::win32_sys::edit_host::{EditFieldSpec, EditHost};
+    use crate::win32_sys::metrics::collect_process_metrics;
+    use crate::win32_sys::window::pump_messages;
+
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fg_before = get_foreground_hwnd();
+
+    let mut mw = MainWindowSurface::new(60, 60, None, true)?;
+    mw.window()
+        .set_edit_colors((0x1F, 0x22, 0x29), (0xF8, 0xFA, 0xFC));
+    mw.window().show_no_activate();
+    let mut host = EditHost::new();
+    host.sync_fields(
+        mw.window().hwnd(),
+        &[EditFieldSpec {
+            id: 201,
+            x_px: 12,
+            y_px: 12,
+            w_px: 220,
+            h_px: 26,
+            frame_w_px: 220,
+            value: String::new(),
+            placeholder: "sk-输入 API Key".to_string(),
+            password: false,
+            revealed: false,
+            visible: true,
+        }],
+        1.0,
+    );
+    let edit_hwnd = host.child_hwnd(201).ok_or("missing child EDIT HWND")?;
+    pump_messages();
+
+    let dib = DibSurface::new(220, 26)?;
+    // Warmup cycle before sampling GDI baseline.
+    crate::win32_sys::edit_host::test_capture_print_window(edit_hwnd, dib.hdc(), false)?;
+    let gdi_pre = collect_process_metrics().gdi_objects;
+    for _ in 0..8 {
+        crate::win32_sys::edit_host::test_capture_print_window(edit_hwnd, dib.hdc(), true)?;
+    }
+    let gdi_post = collect_process_metrics().gdi_objects;
+    let gdi_delta = gdi_post as i64 - gdi_pre as i64;
+    assert_eq!(gdi_delta, 0, "Dark EDIT PrintWindow leaked GDI handles");
+
+    let bg = (0x1Fu8, 0x22u8, 0x29u8);
+    let rel_lum = |rgb: (u8, u8, u8)| -> f64 {
+        let ch = |c: u8| {
+            let s = f64::from(c) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(rgb.0) + 0.7152 * ch(rgb.1) + 0.0722 * ch(rgb.2)
+    };
+    let cr_vs_bg = |rgb: (u8, u8, u8)| -> f64 {
+        let (l1, l2) = (rel_lum(rgb), rel_lum(bg));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    };
+    let stride = dib.stride_bytes();
+    let px = dib.pixels();
+    let mut bg_count = 0usize;
+    let mut glyph_lums: Vec<(f64, (u8, u8, u8))> = Vec::new();
+    for y in 0..26usize {
+        for x in 0..220usize {
+            let off = y * stride + x * 4;
+            let rgb = (px[off + 2], px[off + 1], px[off]);
+            let d = rgb
+                .0
+                .abs_diff(bg.0)
+                .max(rgb.1.abs_diff(bg.1))
+                .max(rgb.2.abs_diff(bg.2));
+            if d <= 2 {
+                bg_count += 1;
+            } else if d >= 24 {
+                glyph_lums.push((cr_vs_bg(rgb), rgb));
+            }
+        }
+    }
+    assert!(
+        bg_count > 1000,
+        "expected #1F2229 background pixels, got {bg_count}"
+    );
+    assert!(
+        glyph_lums.len() >= 20,
+        "expected >= 20 Dark EDIT placeholder pixels, got {}",
+        glyph_lums.len()
+    );
+    glyph_lums.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let top_n = (glyph_lums.len() / 10).max(1);
+    let top_cr = glyph_lums.iter().take(top_n).map(|x| x.0).sum::<f64>() / top_n as f64;
+    let max_sample = glyph_lums[0];
+    eprintln!(
+        "QA-R7-LIVE-1 measured: top10%_cr={top_cr:.3}:1 max_cr={:.3}:1 max_rgb=#{:02X}{:02X}{:02X} glyph_px={} gdi_delta={gdi_delta}",
+        max_sample.0, max_sample.1 .0, max_sample.1 .1, max_sample.1 .2, glyph_lums.len()
+    );
+    assert!(
+        top_cr >= 5.5,
+        "Dark EDIT placeholder contrast {top_cr:.3}:1 < 5.5:1"
+    );
+
+    host.destroy_all();
+    mw.hide();
+    pump_messages();
+    assert_eq!(get_foreground_hwnd(), fg_before);
+    Ok(())
+}

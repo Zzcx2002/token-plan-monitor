@@ -12,6 +12,9 @@ fn latin_tnum_ranges_split_at_0x2100_boundary() {
 
 #[test]
 fn layout_cache_separates_max_w_and_evicts_lru_bounded() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dw = DWriteEngine::try_new()?;
     let a = dw.create_layout(
         "Token 82%",
@@ -79,6 +82,9 @@ fn layout_cache_separates_max_w_and_evicts_lru_bounded() -> Result<(), String> {
 
 #[test]
 fn grayscale_pixels_per_dip_scales_proportionally() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dw = DWriteEngine::try_new()?;
     let measure_w = |ppd: f32| -> Result<u32, String> {
         let (cw, ch) = ((200.0 * ppd).ceil() as u32, (48.0 * ppd).ceil() as u32);
@@ -134,6 +140,9 @@ fn grayscale_pixels_per_dip_scales_proportionally() -> Result<(), String> {
 
 #[test]
 fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dw = DWriteEngine::try_new()?;
     let samples = [
         (
@@ -239,6 +248,9 @@ fn overlong_cjk_and_ascii_clip_and_render_ellipsis() -> Result<(), String> {
 
 #[test]
 fn trailing_text_x_reuses_single_layout_cache_entry() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dw = DWriteEngine::try_new()?;
     let before = dw.layout_cache.borrow().len();
     let max_w = 120.0_f32;
@@ -275,6 +287,9 @@ fn trailing_text_x_reuses_single_layout_cache_entry() -> Result<(), String> {
 
 #[test]
 fn cjk_grayscale_waiting_input_renders_clean_strokes() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dw = DWriteEngine::try_new()?;
     // Pollute `alpha_scratch` with a larger glyph run first to catch stale-buffer bleed.
     let mut scratch_prime = vec![0u8; 320 * 64 * 4];

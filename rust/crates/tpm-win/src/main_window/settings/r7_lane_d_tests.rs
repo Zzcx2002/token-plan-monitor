@@ -267,14 +267,47 @@ fn b07_b08_p07_url_ssrf_guard_ak_sk_pairing_and_mock_connectivity() -> Result<()
     }
     assert!(validate_plan_base_url("codex", "https://api.openai.com/v1").is_err());
     assert!(validate_plan_base_url("antigravity", "https://ark.cn-beijing.volces.com").is_err());
-    assert!(
-        validate_plan_base_url("volcengine", "https://ark.cn-beijing.volces.com/api/plan")?
-            .is_some()
+    assert!(validate_plan_base_url("volcengine", "   ")?.is_none());
+    for bad in [
+        "https://ark.cn-beijing.volces.com",
+        "https://ark.cn-beijing.volces.com/api/plan",
+        "https://open.volcengineapi.com:8443",
+        "https://open.volcengineapi.com/v1",
+    ] {
+        assert!(validate_plan_base_url("volcengine", bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        validate_plan_base_url("volcengine", "https://open.volcengineapi.com")?,
+        Some("https://open.volcengineapi.com".to_string())
     );
-    assert!(validate_plan_base_url("bailian", "https://coding.dashscope.aliyuncs.com")?.is_some());
-    assert!(
-        validate_plan_base_url("xiaomi_mimo", "https://token-plan-cn.xiaomimimo.com")?.is_some()
-    );
+    for bad in [
+        "https://coding.dashscope.aliyuncs.com",
+        "https://modelstudio.cn-beijing.aliyuncs.com:8443",
+        "https://modelstudio.cn-beijing.aliyuncs.com/v1",
+    ] {
+        assert!(validate_plan_base_url("bailian", bad).is_err(), "{bad}");
+    }
+    for h in tpm_core::providers::signing::ALIYUN_OFFICIAL_HOSTS {
+        let expected = format!("https://{h}");
+        assert_eq!(
+            validate_plan_base_url("bailian", &expected)?,
+            Some(expected)
+        );
+    }
+    for r in ["cn", "sgp", "ams"] {
+        let expected = format!("https://token-plan-{r}.xiaomimimo.com");
+        assert_eq!(
+            validate_plan_base_url("xiaomi_mimo", &expected)?,
+            Some(expected)
+        );
+    }
+    for bad in [
+        "https://token-plan-cn.xiaomimimo.com/anthropic",
+        "https://token-plan-cn.xiaomimimo.com:8443",
+        "https://evil.xiaomimimo.com",
+    ] {
+        assert!(validate_plan_base_url("xiaomi_mimo", bad).is_err(), "{bad}");
+    }
     assert!(is_forbidden_ssrf_host("fe80::1%25eth0"));
     assert!(is_forbidden_ssrf_host("fe80::1%eth0"));
     assert_eq!(
@@ -380,12 +413,44 @@ fn b07_b08_p07_url_ssrf_guard_ak_sk_pairing_and_mock_connectivity() -> Result<()
     );
     assert!(st.acc_connectivity_gen == 0);
 
+    // Mock connectivity rejects non-exact MiMo override URLs before transport.
+    for bad_url in [
+        "https://token-plan-cn.xiaomimimo.com/anthropic",
+        "https://evil.xiaomimimo.com:8443",
+    ] {
+        let bad_req = ConnectivityProbeRequest {
+            provider: "xiaomi_mimo".to_string(),
+            region: "cn".to_string(),
+            plan_scope: "all".to_string(),
+            base_url: bad_url.to_string(),
+            saved_account_id: None,
+            draft_ak: "tp-secret-abcdef123456".to_string(),
+            draft_sk: String::new(),
+        };
+        let err = probe_plan_connectivity_via_transport(
+            &bad_req,
+            MockHttp {
+                status: 500,
+                body: Vec::new(),
+                fail_msg: Some("TRANSPORT_CALLED".to_string()),
+            },
+            |_, _| Ok(None),
+            Utc::now(),
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            !err.is_empty() && !err.contains("TRANSPORT_CALLED"),
+            "expected pre-transport rejection for {bad_url}: {err}"
+        );
+    }
+
     // Mock connectivity success & secret redaction on error.
     let req = ConnectivityProbeRequest {
         provider: "xiaomi_mimo".to_string(),
         region: "cn".to_string(),
         plan_scope: "all".to_string(),
-        base_url: "https://token-plan-cn.xiaomimimo.com/anthropic".to_string(),
+        base_url: "https://token-plan-cn.xiaomimimo.com".to_string(),
         saved_account_id: None,
         draft_ak: "tp-secret-abcdef123456".to_string(),
         draft_sk: String::new(),
