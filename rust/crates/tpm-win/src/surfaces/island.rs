@@ -305,6 +305,16 @@ impl IslandSurface {
     }
 
     #[cfg(test)]
+    pub fn set_allow_motion_in_test(&mut self, allow: bool) {
+        self.allow_motion_in_test = allow;
+    }
+
+    #[cfg(test)]
+    pub const fn has_morph_anchor_cx(&self) -> bool {
+        self.morph_anchor_cx.is_some()
+    }
+
+    #[cfg(test)]
     pub const fn snap_alpha(&self) -> f32 {
         self.morph.snap_alpha()
     }
@@ -363,9 +373,12 @@ impl IslandSurface {
         self.expanded = pinned || expanded;
     }
 
-    #[allow(dead_code)]
     pub fn on_drag_start(&mut self) {
         self.cancel_morph_timers();
+        self.cancel_snap_anim();
+        self.morph.cancel_morph_to(self.expanded);
+        self.morph_anchor_cx = None;
+        self.sync_motion_timer();
     }
 
     pub fn set_expanded(

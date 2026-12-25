@@ -336,7 +336,15 @@ pub(crate) fn handle_lbutton_up(
             collector,
             now,
         );
-        if card_press_changed && hit == CardHitAction::None {
+        if card_press_changed
+            && matches!(
+                hit,
+                CardHitAction::None
+                    | CardHitAction::PlanRow(_)
+                    | CardHitAction::MeteredRow(_)
+                    | CardHitAction::AgentFooter
+            )
+        {
             let _ = card.render(state, renderer);
         }
     }

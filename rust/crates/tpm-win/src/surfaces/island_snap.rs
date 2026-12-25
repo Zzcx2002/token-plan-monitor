@@ -568,7 +568,7 @@ impl IslandSurface {
     }
 
     #[cfg(test)]
-    pub(super) fn current_work_area(&self) -> (i32, i32, i32, i32) {
+    pub(crate) fn current_work_area(&self) -> (i32, i32, i32, i32) {
         monitor_work_area_for_window(self.win.hwnd())
     }
 }

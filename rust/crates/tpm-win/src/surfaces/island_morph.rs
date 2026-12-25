@@ -118,7 +118,6 @@ impl IslandMorphTracker {
         }
     }
 
-    #[cfg(test)]
     pub fn cancel_morph_to(&mut self, expanded: bool) {
         self.opening = expanded;
         self.morph.snap(if expanded { 1.0 } else { 0.0 });
@@ -300,6 +299,9 @@ impl IslandSurface {
 
     /// Unified `0x506` frame step: commits `(pos, snap_alpha, morph)` atomically in one `ULW`.
     pub fn on_motion_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        if !self.motion_timer_armed {
+            return;
+        }
         let now = Instant::now();
         let dt_s = self.last_motion_tick.map_or(DEFAULT_DT_S, |prev| {
             now.saturating_duration_since(prev).as_secs_f32()

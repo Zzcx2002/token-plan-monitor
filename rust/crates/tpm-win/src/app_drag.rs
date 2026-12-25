@@ -316,6 +316,7 @@ pub(crate) fn handle_tray_dblclk(
     timer_id: usize,
     tray_owner: &crate::win32_sys::window::Win32Window,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    island: &crate::surfaces::island::IslandSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     main_win: &mut crate::main_window::MainWindowSurface,
     state: &crate::state::ViewState,
@@ -327,11 +328,12 @@ pub(crate) fn handle_tray_dblclk(
     }
     *suppress_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(450));
     hover.cancel_show_delay();
-    hover.hide();
+    hover.hide_and_restore_island(island);
     *hover_anchor = None;
     let _ = main_win.open_tab(crate::state_m3::MainTab::Overview, None, state, renderer);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_tray_lbuttonup(
     tray_click_armed: &mut bool,
     suppress_until: &mut Option<std::time::Instant>,
@@ -339,6 +341,7 @@ pub(crate) fn handle_tray_lbuttonup(
     delay_ms: u32,
     tray_owner: &crate::win32_sys::window::Win32Window,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    island: &crate::surfaces::island::IslandSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
 ) {
     if suppress_until.is_some_and(|until| std::time::Instant::now() < until) {
@@ -346,7 +349,7 @@ pub(crate) fn handle_tray_lbuttonup(
     }
     *suppress_until = None;
     hover.cancel_show_delay();
-    hover.hide();
+    hover.hide_and_restore_island(island);
     *hover_anchor = None;
     if !*tray_click_armed {
         tray_owner.set_timer(timer_id, delay_ms);

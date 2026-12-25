@@ -343,6 +343,7 @@ pub(crate) fn handle_timer_event(
                 card,
                 main_win,
                 hover,
+                island,
                 hover_anchor,
                 persistence,
                 state,

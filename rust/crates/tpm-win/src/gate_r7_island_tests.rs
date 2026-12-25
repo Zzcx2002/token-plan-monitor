@@ -158,8 +158,46 @@ fn gate_r7_7c_drag_cancels_morph_and_corrupt_agents_fails_closed() -> Result<(),
     let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let fg_before = get_foreground_hwnd();
+    let renderer = SharedRenderer::new();
+    let mut state = (*fixture_view_state(true, false)).clone();
+    state.agent_enabled = true;
+    state.agent_show_island = true;
+    state.agent_island_show_idle = true;
+
     let mut island = IslandSurface::new(120, 120, true, false)?;
+    island.set_allow_motion_in_test(true);
+    island.show(&state, &renderer)?;
+    let work = island.current_work_area();
+
+    // M-1: active anchored morph cancelled cleanly on drag start (zero X-axis snap back).
+    island.set_expanded(true, &state, &renderer)?;
+    assert!(island.motion_timer_armed());
+    assert!(island.has_morph_anchor_cx());
     island.on_drag_start();
+    assert!(!island.motion_timer_armed());
+    assert!(!island.snap_anim_armed());
+    assert!(!island.has_morph_anchor_cx());
+    island.move_with_snap(work.0 + 360, work.1 + 220, work, false);
+    island.on_motion_timer(&state, &renderer);
+    assert_eq!(island.pos(), (work.0 + 360, work.1 + 220));
+
+    // M-1: active 0x506 dock slide cancelled cleanly on drag start.
+    island.set_expanded(false, &state, &renderer)?;
+    island.on_drag_start();
+    let (cw, _) = island.content_size_px();
+    let dock_x = (work.0 + work.2 - cw) / 2;
+    island.move_with_snap(dock_x + 10, work.1 + 12, work, true);
+    let _ = island.finish_drag_snap(&state, &renderer);
+    assert!(island.motion_timer_armed());
+    assert!(island.snap_anim_armed());
+    island.on_drag_start();
+    assert!(!island.motion_timer_armed());
+    assert!(!island.snap_anim_armed());
+    island.move_with_snap(work.0 + 410, work.1 + 260, work, false);
+    island.on_motion_timer(&state, &renderer);
+    assert_eq!(island.pos(), (work.0 + 410, work.1 + 260));
+    assert_eq!(get_foreground_hwnd(), fg_before);
     island.hide();
     Ok(())
 }
@@ -262,11 +300,25 @@ fn gate_r7_7f_empty_data_dir_defaults_idle_island_visible() {
 
 #[test]
 fn gate_r7_8_bot_dims_and_win32_wiring_contracts() {
-    // D-35: active vs dormant Bot and subagent non-leak.
+    // D-35 / G-R7-8a: real card visibility predicates for active vs dormant Bot and subagent.
     let active_bot = bot_agent(AgentPhase::Running);
     let dormant_bot = bot_agent(AgentPhase::Idle);
-    assert!(active_bot.is_bot && active_bot.phase != AgentPhase::Idle);
-    assert!(dormant_bot.is_bot && dormant_bot.phase == AgentPhase::Idle);
+    assert!(crate::surfaces::card_chips::is_visible_card_agent(
+        &active_bot
+    ));
+    assert!(!crate::surfaces::card_chips::is_visible_card_agent(
+        &dormant_bot
+    ));
+    let mut st_bot = (*fixture_view_state(true, false)).clone();
+    st_bot.agent_show_on_card = true;
+    st_bot.agents = vec![dormant_bot];
+    assert!(!crate::surfaces::card_chips::card_has_agents(&st_bot));
+    st_bot.agents = vec![active_bot];
+    assert!(crate::surfaces::card_chips::card_has_agents(&st_bot));
+    let mut sub = bot_agent(AgentPhase::Running);
+    sub.is_subagent = true;
+    sub.is_bot = false;
+    assert!(!sub.is_bot && crate::surfaces::card_chips::is_visible_card_agent(&sub));
 
     // D-36: 3-dim token conservation (cache_write folds into input).
     let dims = TokenDims {
@@ -321,4 +373,48 @@ fn gate_r7_8_bot_dims_and_win32_wiring_contracts() {
     assert!(!merged.system_is_dark);
     assert!(merged.top_most);
     assert_eq!(merged.card_style, crate::state::CardStyle::Ring);
+}
+
+#[test]
+fn gate_r7_8c_edit_dark_theme_flag_and_hidden_focus_guard() -> Result<(), String> {
+    use crate::win32_sys::edit_host::{EditFieldSpec, EditHost};
+    use crate::win32_sys::window::Win32Window;
+
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fg_before = get_foreground_hwnd();
+    let mut mw = MainWindowSurface::new(60, 60, None, false)?;
+    assert!(!Win32Window::is_dark_edit_host(mw.window().hwnd()));
+    mw.window()
+        .set_edit_colors((0x1F, 0x22, 0x29), (0xF8, 0xFA, 0xFC));
+    assert!(Win32Window::is_dark_edit_host(mw.window().hwnd()));
+    mw.window()
+        .set_edit_colors((0xF8, 0xFA, 0xFC), (0x11, 0x14, 0x1B));
+    assert!(!Win32Window::is_dark_edit_host(mw.window().hwnd()));
+
+    let mut host = EditHost::new();
+    host.sync_fields(
+        mw.window().hwnd(),
+        &[EditFieldSpec {
+            id: 101,
+            x_px: 10,
+            y_px: 10,
+            w_px: 120,
+            h_px: 24,
+            frame_w_px: 120,
+            value: String::new(),
+            placeholder: "示例".to_string(),
+            password: false,
+            revealed: false,
+            visible: true,
+        }],
+        1.0,
+    );
+    host.hide_all();
+    assert!(!host.focus_field(101));
+    host.destroy_all();
+    mw.hide();
+    assert_eq!(get_foreground_hwnd(), fg_before);
+    Ok(())
 }

@@ -218,6 +218,7 @@ pub(crate) fn handle_tray_click_timer(
     card: &mut DesktopCardSurface,
     main_win: &mut MainWindowSurface,
     hover: &mut crate::surfaces::hover_preview::HoverPreviewSurface,
+    island: &crate::surfaces::island::IslandSurface,
     hover_anchor: &mut Option<(i32, i32, i32, i32)>,
     persistence: &mut crate::state::AppPersistence,
     state: &ViewState,
@@ -225,7 +226,7 @@ pub(crate) fn handle_tray_click_timer(
     now: std::time::Instant,
 ) {
     hover.cancel_show_delay();
-    hover.hide();
+    hover.hide_and_restore_island(island);
     *hover_anchor = None;
     let next_vis = !card.is_visible();
     set_card_visible_logged(card, main_win, persistence, next_vis, true, state, renderer);
@@ -287,6 +288,7 @@ pub(crate) fn handle_tray_callback(
                 tray_click_timer_id,
                 tray_owner,
                 hover,
+                island,
                 hover_anchor,
                 main_win,
                 state,
@@ -301,6 +303,7 @@ pub(crate) fn handle_tray_callback(
                 tray_click_delay_ms,
                 tray_owner,
                 hover,
+                island,
                 hover_anchor,
             );
         }

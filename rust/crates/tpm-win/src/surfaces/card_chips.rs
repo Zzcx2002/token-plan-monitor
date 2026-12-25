@@ -10,9 +10,7 @@ use super::card::card_anim::{CardAnimPose, CardControlId, HoverTracker, PressTra
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::canvas::{rgb_color, stroke_rounded_rect};
-use crate::render::gradients::{
-    draw_soft_card, fill_diag_grad_rrect, fill_h_grad_rrect, fill_v_grad_rrect,
-};
+use crate::render::gradients::{draw_soft_card, fill_diag_grad_rrect, fill_v_grad_rrect};
 use crate::render::icons::{draw_bot_glyph, draw_phase_icon};
 use crate::render::layout_kit::{
     draw_bordered_rounded_rect, draw_resolved_icon_dp, format_plus_count, phase_visual, IconRef,
@@ -124,13 +122,7 @@ pub(super) fn draw_h_fading_line(
     rgb: (u8, u8, u8),
     peak: u8,
 ) {
-    if w <= 2.0 {
-        return;
-    }
-    let half = w * 0.5;
-    let (clear, mid) = (rgb_color(rgb, 0), rgb_color(rgb, peak));
-    fill_h_grad_rrect(v, [x, y, half, 1.0, 0.0], clear, mid);
-    fill_h_grad_rrect(v, [x + half, y, w - half, 1.0, 0.0], mid, clear);
+    crate::surfaces::blend_h_fading_line(v, x, y, w, rgb, peak);
 }
 
 #[inline(never)]
