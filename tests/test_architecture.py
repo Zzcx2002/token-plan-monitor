@@ -4,8 +4,10 @@ from __future__ import annotations
 import ast
 import builtins
 import pathlib
+import re
 import symtable
 import sys
+import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -621,10 +623,277 @@ def test_ui_src_zero_getattr_reliance_and_valid_controller_methods() -> None:
     assert invalid_ctrl_refs == [], f"Invalid controller member references: {invalid_ctrl_refs}"
 
 
-def test_rust_release_win_panic_abort_guardrails() -> None:
-    """Enforce [profile.release-win] panic=abort + zero catch_unwind in tpm-win prod code."""
-    import tomllib
+_RUST_ITEM_KEYWORDS = frozenset(
+    {
+        "use",
+        "mod",
+        "fn",
+        "struct",
+        "enum",
+        "union",
+        "trait",
+        "impl",
+        "type",
+        "const",
+        "static",
+        "macro_rules",
+        "let",
+        "return",
+        "if",
+        "match",
+        "for",
+        "while",
+        "loop",
+    }
+)
+_RUST_ITEM_MODIFIERS = frozenset({"pub", "default", "async", "unsafe", "extern"})
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CFG_ATTR_RE = re.compile(r"^\s*cfg\s*\((.*)\)\s*$", re.DOTALL)
+_NOT_CALL_RE = re.compile(r"\bnot\s*\(")
+_CATCH_UNWIND_RE = re.compile(r"\bcatch_unwind\b")
+_ELSE_RE = re.compile(r"else\b")
 
+
+def _blank_rust_comments_and_literals(source: str) -> str:
+    """Replace Rust comments and string/char literals with spaces while preserving newlines."""
+    n = len(source)
+    out: list[str] = []
+    i = 0
+
+    def _is_ident_char(idx: int) -> bool:
+        return idx >= 0 and (source[idx].isalnum() or source[idx] == "_")
+
+    def _emit_blank(start: int, end: int) -> None:
+        for ch in source[start:end]:
+            out.append("\n" if ch == "\n" else " ")
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        # Line comment // ...
+        if ch == "/" and nxt == "/":
+            j = source.find("\n", i + 2)
+            j = n if j == -1 else j
+            _emit_blank(i, j)
+            i = j
+            continue
+        # Nested block comment /* ... */
+        if ch == "/" and nxt == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if source[j] == "/" and j + 1 < n and source[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif source[j] == "*" and j + 1 < n and source[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            _emit_blank(i, j)
+            i = j
+            continue
+        # Raw strings: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#
+        if not _is_ident_char(i - 1):
+            r_idx = i
+            if ch in ("b", "c") and nxt == "r":
+                r_idx = i + 1
+            if r_idx < n and source[r_idx] == "r":
+                h = r_idx + 1
+                while h < n and source[h] == "#":
+                    h += 1
+                if h < n and source[h] == '"':
+                    hashes = h - (r_idx + 1)
+                    closer = '"' + ("#" * hashes)
+                    end_pos = source.find(closer, h + 1)
+                    j = n if end_pos == -1 else end_pos + len(closer)
+                    _emit_blank(i, j)
+                    i = j
+                    continue
+        # Normal, byte, or C string literals: "...", b"...", c"..."
+        if ch == '"' or (ch in ("b", "c") and nxt == '"' and not _is_ident_char(i - 1)):
+            j = i + 1 if ch == '"' else i + 2
+            while j < n:
+                if source[j] == "\\":
+                    j += 2
+                    continue
+                if source[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            _emit_blank(i, min(j, n))
+            i = min(j, n)
+            continue
+        # Char / byte literals without consuming lifetimes ('a, 'static, '_)
+        q_idx = i + 1 if (ch == "b" and nxt == "'" and not _is_ident_char(i - 1)) else (i if ch == "'" else -1)
+        if q_idx != -1:
+            if q_idx + 1 < n and source[q_idx + 1] == "\\":
+                j = q_idx + 2
+                while j < n and source[j] != "\n":
+                    if source[j] == "\\":
+                        j += 2
+                        continue
+                    if source[j] == "'":
+                        j += 1
+                        break
+                    j += 1
+                else:
+                    j = q_idx + 1
+                if j <= n and source[j - 1] == "'":
+                    _emit_blank(i, j)
+                    i = j
+                    continue
+            elif q_idx + 2 < n and source[q_idx + 1] != "\n" and source[q_idx + 2] == "'":
+                j = q_idx + 3
+                _emit_blank(i, j)
+                i = j
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _find_matching_delim(text: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        c = text[idx]
+        if c == open_ch:
+            depth += 1
+        elif c == close_ch:
+            depth -= 1
+            if depth == 0:
+                return idx
+    return len(text) - 1
+
+
+def _is_cfg_test_attr(attr_body: str) -> bool:
+    """Return True for cfg(test), cfg(all(test, ...)), cfg(any(test, ...)); False for cfg(not(test))."""
+    m = _CFG_ATTR_RE.match(attr_body)
+    if not m:
+        return False
+    expr = m.group(1)
+    while True:
+        nm = _NOT_CALL_RE.search(expr)
+        if not nm:
+            break
+        open_paren = nm.end() - 1
+        close_paren = _find_matching_delim(expr, open_paren, "(", ")")
+        expr = expr[: nm.start()] + " " + expr[close_paren + 1 :]
+    return bool(re.search(r"\btest\b", expr))
+
+
+def _peek_is_item_keyword(cleaned: str, start: int) -> bool:
+    n = len(cleaned)
+    j = start
+    while j < n:
+        while j < n and cleaned[j].isspace():
+            j += 1
+        m = _IDENT_RE.match(cleaned, j)
+        if not m:
+            return False
+        word = m.group(0)
+        if word in _RUST_ITEM_KEYWORDS:
+            return True
+        if word in _RUST_ITEM_MODIFIERS:
+            j = m.end()
+            while j < n and cleaned[j].isspace():
+                j += 1
+            if word == "pub" and j < n and cleaned[j] == "(":
+                j = _find_matching_delim(cleaned, j, "(", ")") + 1
+            continue
+        return False
+    return False
+
+
+def _find_cfg_test_item_end(cleaned: str, start: int) -> int:
+    """Find exclusive end index of the single item/statement following a #[cfg(...test...)] attribute."""
+    n = len(cleaned)
+    j = start
+    # Skip whitespace and any stacked outer attributes #[...].
+    while j < n:
+        while j < n and cleaned[j].isspace():
+            j += 1
+        if j + 1 < n and cleaned[j] == "#" and cleaned[j + 1] == "[":
+            j = _find_matching_delim(cleaned, j + 1, "[", "]") + 1
+            continue
+        break
+    is_item_kw = _peek_is_item_keyword(cleaned, j)
+    brace = paren = bracket = 0
+    while j < n:
+        c = cleaned[j]
+        if c == "{":
+            brace += 1
+        elif c == "}":
+            if brace == 0 and paren == 0 and bracket == 0:
+                return j
+            if brace > 0:
+                brace -= 1
+                if brace == 0 and paren == 0 and bracket == 0:
+                    k = j + 1
+                    while k < n and cleaned[k].isspace():
+                        k += 1
+                    if k < n and cleaned[k] == ";":
+                        return k + 1
+                    if _ELSE_RE.match(cleaned, k):
+                        j = k
+                        continue
+                    if not is_item_kw and k < n and cleaned[k] == ",":
+                        return k + 1
+                    return j + 1
+        elif c == "(":
+            paren += 1
+        elif c == ")":
+            if paren == 0 and brace == 0 and bracket == 0 and not is_item_kw:
+                return j
+            if paren > 0:
+                paren -= 1
+        elif c == "[":
+            bracket += 1
+        elif c == "]":
+            if bracket == 0 and brace == 0 and paren == 0 and not is_item_kw:
+                return j
+            if bracket > 0:
+                bracket -= 1
+        elif brace == 0 and paren == 0 and bracket == 0:
+            if c == ";":
+                return j + 1
+            if not is_item_kw and c == ",":
+                return j + 1
+        j += 1
+    return n
+
+
+def _find_rust_prod_catch_unwind(source: str) -> list[tuple[int, str]]:
+    """Return (lineno, original_line) for catch_unwind tokens outside comments, literals, and #[cfg(test)] items."""
+    cleaned = _blank_rust_comments_and_literals(source)
+    chars = list(cleaned)
+    n = len(cleaned)
+    i = 0
+    while i < n:
+        if cleaned[i] == "#" and i + 1 < n and cleaned[i + 1] == "[":
+            close = _find_matching_delim(cleaned, i + 1, "[", "]")
+            body = cleaned[i + 2 : close]
+            if _is_cfg_test_attr(body):
+                item_end = _find_cfg_test_item_end(cleaned, close + 1)
+                for k in range(i, item_end):
+                    if chars[k] != "\n":
+                        chars[k] = " "
+                i = item_end
+                continue
+            i = close + 1
+            continue
+        i += 1
+    stripped_prod = "".join(chars)
+    orig_lines = source.splitlines()
+    hits: list[tuple[int, str]] = []
+    for lineno, line in enumerate(stripped_prod.splitlines(), 1):
+        if _CATCH_UNWIND_RE.search(line):
+            hits.append((lineno, orig_lines[lineno - 1].strip()))
+    return hits
+
+
+def test_rust_release_win_panic_abort_guardrails() -> None:
+    """Enforce [profile.release-win] panic=abort + zero catch_unwind in tpm-win & tpm-core prod code."""
     repo_root = pathlib.Path(__file__).resolve().parents[1]
     cargo_toml = repo_root / "rust" / "Cargo.toml"
     data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
@@ -634,17 +903,36 @@ def test_rust_release_win_panic_abort_guardrails() -> None:
     assert release_win.get("inherits") == "release"
     assert release_win.get("panic") == "abort"
 
-    tpm_win_src = repo_root / "rust" / "crates" / "tpm-win" / "src"
+    # Self-tests guarding against early #[cfg(test)] truncation (R2-M1).
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(test)] use x;\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [2]
+    assert _find_rust_prod_catch_unwind(
+        "#[cfg(test)] mod tests { fn t() { let _ = std::panic::catch_unwind(|| {}); } }\nfn prod() {}\n"
+    ) == []
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(test)] fn helper() { let _ = std::panic::catch_unwind(|| {}); }\n"
+        "fn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [2]
+    assert _find_rust_prod_catch_unwind(
+        '#[cfg(all(test, windows))]\nfn t() { let _ = "}"; let _ = \'}\'; let _ = std::panic::catch_unwind(|| {}); }\n'
+        '// catch_unwind in comment\nlet s = "catch_unwind"; let r = r#"catch_unwind"#;\n'
+    ) == []
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(not(test))]\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [2]
+
     hits: list[str] = []
-    for rs_path in sorted(tpm_win_src.rglob("*.rs")):
-        if rs_path.name.endswith("_tests.rs"):
-            continue
-        text = rs_path.read_text(encoding="utf-8")
-        prod_text = text.split("\n#[cfg(test)]", 1)[0]
-        for lineno, line in enumerate(prod_text.splitlines(), 1):
-            stripped = line.lstrip()
-            if stripped.startswith("//"):
+    for crate in ("tpm-win", "tpm-core"):
+        crate_src = repo_root / "rust" / "crates" / crate / "src"
+        for rs_path in sorted(crate_src.rglob("*.rs")):
+            if (
+                rs_path.name == "tests.rs"
+                or rs_path.name.endswith("_tests.rs")
+                or rs_path.name.startswith("tests_")
+            ):
                 continue
-            if "catch_unwind" in line:
-                hits.append(f"{rs_path.relative_to(repo_root)}:{lineno}: {stripped}")
-    assert hits == [], f"tpm-win production code must not call catch_unwind: {hits}"
+            text = rs_path.read_text(encoding="utf-8")
+            for lineno, snippet in _find_rust_prod_catch_unwind(text):
+                hits.append(f"{rs_path.relative_to(repo_root)}:{lineno}: {snippet}")
+    assert hits == [], f"tpm-win/tpm-core production code must not call catch_unwind: {hits}"
