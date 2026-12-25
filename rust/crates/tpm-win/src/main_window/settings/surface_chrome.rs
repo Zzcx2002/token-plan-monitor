@@ -6,7 +6,7 @@
 use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::controls::{fit_dp, push_text, HitAction, HitRegion, TextBufItem};
+use crate::main_window::controls::{push_text, HitAction, HitRegion, TextBufItem};
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::gradients::{draw_soft_card, stroke_top_rim};
 use crate::render::icons::{draw_bot_glyph, stroke_line};
@@ -160,71 +160,4 @@ pub(super) fn draw_bot_badge_pill(
         tooltip: Some(vec!["Orca 机器人".to_string()]),
     });
     w
-}
-
-/// Draw a true `r = h/2` capsule chip for fetched model suggestions (`D-37`).
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn draw_model_pill_chip(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &str,
-    active: bool,
-    action: HitAction,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    let r = h * 0.5;
-    let (bg, border, fg) = if active {
-        (palette.button_top, palette.button_top, palette.button_text)
-    } else {
-        (palette.well_inset, palette.border, palette.text_secondary)
-    };
-    fill_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        r * scale,
-        hex_color(bg, 255),
-    );
-    stroke_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        r * scale,
-        1.0,
-        hex_color(border, 255),
-    );
-    push_text(
-        texts,
-        fit_dp(label, (w - 14.0).max(20.0), 10.0),
-        x + 7.0,
-        y + ((h - 14.0) * 0.5).max(1.0),
-        (w - 14.0).max(20.0),
-        14.0,
-        if active {
-            TextRole::BodyBold
-        } else {
-            TextRole::Body
-        },
-        10.0,
-        fg,
-    );
-    hits.push(HitRegion {
-        x,
-        y,
-        w,
-        h,
-        action,
-        tooltip: None,
-    });
 }

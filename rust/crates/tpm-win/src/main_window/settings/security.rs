@@ -4,18 +4,17 @@
 //! and atomic Claude Code `settings.json` Hook install/remove helpers (HIGH-2).
 
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
-use tpm_core::atomic_io::atomic_write_bytes;
+use tpm_core::atomic_io::{
+    atomic_write_bytes, backup_file, guard_safe_config_path, read_file_bounded,
+    with_external_config_lock, BACKUP_KEEP_COUNT, MAX_CONFIG_FILE_BYTES,
+};
+use tpm_core::hookup::claude_code::parse_settings_document;
+use tpm_core::hookup::url_util::{is_exact_official_remote_host, split_url, MIMO_TOKEN_PLAN_HOSTS};
+use tpm_core::http::is_loopback_host;
 use tpm_core::schema::read_json_value;
-
-const OFFICIAL_DOMAINS: &[&str] = &[
-    "volces.com",
-    "aliyuncs.com",
-    "xiaomimimo.com",
-    "anthropic.com",
-    "openai.com",
-];
 
 /// Extract `(scheme_lower, host_lower, port_opt)` safely without accepting userinfo spoofing.
 pub fn parse_url_parts(raw: &str) -> Option<(String, String, Option<String>)> {
@@ -69,40 +68,18 @@ pub fn parse_url_parts(raw: &str) -> Option<(String, String, Option<String>)> {
     Some((scheme, clean_host, port))
 }
 
-fn host_matches_domain(host: &str, domain: &str) -> bool {
-    host == domain
-        || host.ends_with(domain)
-            && host.as_bytes().get(host.len() - domain.len() - 1) == Some(&b'.')
-}
-
-/// Reject loopback, RFC1918/ULA/link-local/metadata hosts, IP literals, and numeric/hex IPv4 forms.
+/// Delegate SSRF check to `tpm_core::metered::proxy::ssrf::is_forbidden_host` (tests).
 #[cfg(test)]
 pub fn is_forbidden_ssrf_host(host: &str) -> bool {
     let h = host
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if h.is_empty()
-        || matches!(
-            h.as_str(),
-            "localhost" | "metadata" | "metadata.google.internal" | "instance-data"
-        )
-        || h.ends_with(".localhost")
-        || h.ends_with(".local")
-        || h.ends_with(".internal")
-    {
-        return true;
-    }
-    if h.contains(':') || h.parse::<std::net::IpAddr>().is_ok() {
-        return true;
-    }
-    let last_label = h.rsplit('.').next().unwrap_or("");
-    !last_label.is_empty()
-        && (last_label.bytes().all(|b| b.is_ascii_digit())
-            || last_label.starts_with("0x")
-            || last_label.starts_with("0X"))
+        .trim_end_matches('.');
+    let no_zone = h.split('%').next().unwrap_or(h);
+    h.is_empty()
+        || h.to_ascii_lowercase().ends_with(".internal")
+        || tpm_core::metered::proxy::ssrf::is_forbidden_host(no_zone)
 }
 
 /// Validate an optional custom Base URL for a cloud plan account (`B-07`).
@@ -168,36 +145,40 @@ pub fn has_tpm_antigravity_hook(hooks_path: &Path) -> bool {
 }
 
 /// Strictly check whether `raw` is a non-official HTTPS endpoint OR plaintext non-loopback HTTP.
-/// Returns `true` for unparseable/spoofed HTTPS URLs (fail-closed toward warning!).
+/// Returns `true` for unparseable/spoofed/non-HTTP(S) URLs (fail-closed toward warning!).
 pub fn is_non_official_https(raw: &str) -> bool {
     let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") {
-        let Some((_scheme, host, _)) = parse_url_parts(trimmed) else {
-            return true;
-        };
-        return !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    if trimmed.is_empty() {
+        return true;
     }
-    if !lower.starts_with("https://") {
-        return false;
-    }
-    let Some((scheme, host, _)) = parse_url_parts(trimmed) else {
+    let Ok(parsed) = split_url(trimmed) else {
         return true;
     };
-    if scheme != "https" {
-        return false;
+    match parsed.scheme.as_str() {
+        "http" => {
+            let host = parsed.hostname.as_deref().unwrap_or("");
+            parsed.has_userinfo || !is_loopback_host(host)
+        }
+        "https" => !is_exact_official_remote_host(&parsed),
+        _ => true,
     }
-    !OFFICIAL_DOMAINS
-        .iter()
-        .any(|d| host_matches_domain(&host, d))
 }
 
-/// Strictly verify `raw` is an official Xiaomi MiMo HTTPS endpoint (`xiaomimimo.com` or subdomain).
+/// Strictly verify `raw` is one of the 3 official Xiaomi MiMo Token Plan HTTPS hosts.
 pub fn is_official_mimo_https(raw: &str) -> bool {
-    let Some((scheme, host, _)) = parse_url_parts(raw) else {
+    let Ok(parsed) = split_url(raw.trim()) else {
         return false;
     };
-    scheme == "https" && (host == "xiaomimimo.com" || host.ends_with(".xiaomimimo.com"))
+    if parsed.scheme != "https" || parsed.has_userinfo || !parsed.port.is_none_or(|p| p == 443) {
+        return false;
+    }
+    let host = parsed
+        .hostname
+        .as_deref()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    MIMO_TOKEN_PLAN_HOSTS.contains(&host.as_str())
 }
 
 /// Return safe canonical `scheme://host[:port]` origin (strips userinfo, path, query, fragment).
@@ -283,49 +264,96 @@ pub fn merge_claude_hook_remove(doc: &mut Map<String, Value>) -> usize {
     removed
 }
 
-pub fn install_claude_hook_file(settings_path: &Path, command: &str) -> Result<(), String> {
-    let mut doc = read_json_value(settings_path)
-        .map_err(|e| {
-            crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
-        })?
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    merge_claude_hook_install(&mut doc, command);
-    if let Some(parent) = settings_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| crate::render::layout_kit::concat2("创建目录失败：", &e.to_string()))?;
+fn hook_now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+type SettingsJsoncDoc = (Map<String, Value>, Option<Vec<u8>>);
+
+fn read_settings_jsonc_bytes(settings_path: &Path) -> Result<SettingsJsoncDoc, String> {
+    if !settings_path.exists() {
+        return Ok((Map::new(), None));
     }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(doc)).map_err(|e| {
-        crate::render::layout_kit::concat2("序列化 settings.json 失败：", &e.to_string())
+    let raw = read_file_bounded(settings_path, MAX_CONFIG_FILE_BYTES).map_err(|e| {
+        crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
     })?;
-    let mut with_nl = bytes;
-    with_nl.push(b'\n');
-    atomic_write_bytes(settings_path, &with_nl, true)
-        .map_err(|e| format!("写入 settings.json 失败：{e}"))
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| "读取 settings.json 失败：不是有效 UTF-8 文本".to_string())?;
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let doc = parse_settings_document(clean, false).map_err(|e| {
+        crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
+    })?;
+    Ok((doc, Some(raw)))
+}
+
+fn lock_root_for<'a>(data_dir: Option<&'a Path>, settings_path: &'a Path) -> &'a Path {
+    data_dir.unwrap_or_else(|| settings_path.parent().unwrap_or(Path::new(".")))
+}
+
+#[inline(never)]
+fn mutate_claude_hook_file(
+    data_dir: Option<&Path>,
+    settings_path: &Path,
+    require_existing: bool,
+    mutate: &mut dyn FnMut(&mut Map<String, Value>) -> usize,
+) -> Result<usize, String> {
+    use tpm_core::error::CoreError;
+    guard_safe_config_path(settings_path)
+        .map_err(|e| crate::render::layout_kit::concat2("路径安全检查失败：", &e.to_string()))?;
+    if require_existing && !settings_path.is_file() {
+        return Ok(0);
+    }
+    let lock_dir = lock_root_for(data_dir, settings_path);
+    with_external_config_lock(lock_dir, settings_path, Duration::from_secs(10), |_| {
+        let (mut doc, raw_opt) =
+            read_settings_jsonc_bytes(settings_path).map_err(CoreError::Validation)?;
+        let changed = mutate(&mut doc);
+        if changed > 0 {
+            if let Some(parent) = settings_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| CoreError::Validation(format!("创建目录失败：{e}")))?;
+            }
+            if let Some(ref raw) = raw_opt {
+                backup_file(settings_path, hook_now_secs(), Some(raw), BACKUP_KEEP_COUNT)?;
+            }
+            let mut bytes = serde_json::to_vec_pretty(&Value::Object(doc))
+                .map_err(|e| CoreError::Validation(format!("序列化 settings.json 失败：{e}")))?;
+            bytes.push(b'\n');
+            atomic_write_bytes(settings_path, &bytes, true)?;
+        }
+        Ok(changed)
+    })
+    .map_err(|e| e.to_string())
+}
+
+pub fn install_claude_hook_file_in(
+    data_dir: Option<&Path>,
+    settings_path: &Path,
+    command: &str,
+) -> Result<(), String> {
+    mutate_claude_hook_file(data_dir, settings_path, false, &mut |doc| {
+        merge_claude_hook_install(doc, command);
+        1
+    })
+    .map(|_| ())
+}
+
+pub fn install_claude_hook_file(settings_path: &Path, command: &str) -> Result<(), String> {
+    install_claude_hook_file_in(None, settings_path, command)
+}
+
+pub fn remove_claude_hook_file_in(
+    data_dir: Option<&Path>,
+    settings_path: &Path,
+) -> Result<usize, String> {
+    mutate_claude_hook_file(data_dir, settings_path, true, &mut merge_claude_hook_remove)
 }
 
 pub fn remove_claude_hook_file(settings_path: &Path) -> Result<usize, String> {
-    if !settings_path.is_file() {
-        return Ok(0);
-    }
-    let mut doc = read_json_value(settings_path)
-        .map_err(|e| {
-            crate::render::layout_kit::concat2("读取 settings.json 失败：", &e.to_string())
-        })?
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let removed = merge_claude_hook_remove(&mut doc);
-    if removed > 0 {
-        let bytes = serde_json::to_vec_pretty(&Value::Object(doc)).map_err(|e| {
-            crate::render::layout_kit::concat2("序列化 settings.json 失败：", &e.to_string())
-        })?;
-        let mut with_nl = bytes;
-        with_nl.push(b'\n');
-        atomic_write_bytes(settings_path, &with_nl, true).map_err(|e| {
-            crate::render::layout_kit::concat2("写入 settings.json 失败：", &e.to_string())
-        })?;
-    }
-    Ok(removed)
+    remove_claude_hook_file_in(None, settings_path)
 }
 
 #[cfg(test)]
@@ -347,12 +375,17 @@ mod tests {
             "https://evil.com:8443"
         );
 
-        // Exact official domains & genuine subdomains pass.
+        // Exact official hosts pass; wildcard subdomains and PAYG MiMo host are flagged.
         assert!(!is_non_official_https(
             "https://ark.cn-beijing.volces.com/api/plan"
         ));
         assert!(!is_non_official_https("https://api.openai.com/v1"));
-        assert!(!is_non_official_https("https://xiaomimimo.com/anthropic"));
+        assert!(!is_non_official_https(
+            "https://token-plan-cn.xiaomimimo.com/anthropic"
+        ));
+        assert!(is_non_official_https("https://evil.aliyuncs.com/v1"));
+        assert!(is_non_official_https("https://api.xiaomimimo.com/v1"));
+        assert!(is_non_official_https("ftp://api.openai.com/v1"));
         assert!(!is_non_official_https("http://localhost:18765/v1"));
         assert!(!is_non_official_https("http://127.0.0.1:18765/v1"));
         // Plaintext non-loopback HTTP must be intercepted.
@@ -361,6 +394,7 @@ mod tests {
         assert!(is_official_mimo_https(
             "https://token-plan-cn.xiaomimimo.com/v1"
         ));
+        assert!(!is_official_mimo_https("https://api.xiaomimimo.com/v1"));
         assert!(!is_official_mimo_https(
             "http://token-plan-cn.xiaomimimo.com/v1"
         ));

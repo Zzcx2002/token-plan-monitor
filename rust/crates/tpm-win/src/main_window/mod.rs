@@ -2,6 +2,7 @@
 
 //! Unified 4-Tab opaque Win32 Main Window shell (`600×500dp`, Win11 titlebar, immediate hide release).
 
+pub mod action_types;
 pub mod actions;
 pub mod anim;
 mod body_clip;
@@ -321,6 +322,8 @@ impl MainWindowSurface {
         self.kill_anim_timer();
         self.anim.snap_all();
         self.last_anim_tick = None;
+        self.settings.invalidate_hookup_models_fetch(None);
+        self.settings.hookup_api_key.clear();
         self.edit_host.destroy_all();
         self.win.hide();
         self.backing.release();

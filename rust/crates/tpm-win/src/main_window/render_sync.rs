@@ -323,7 +323,9 @@ impl MainWindowSurface {
     pub(super) fn sync_anim_timer(&mut self, scale: f32) {
         let needs = self.visible
             && !self.should_snap_instant()
-            && (self.anim.is_active() || self.settings.is_shake_active());
+            && (self.anim.is_active()
+                || self.settings.is_shake_active()
+                || self.settings.has_active_hookup_anim());
         if !needs {
             if self.anim.timer_armed() {
                 self.win.kill_timer(crate::main_window::MAIN_ANIM_TIMER_ID);
@@ -357,7 +359,10 @@ impl MainWindowSurface {
             })
             .clamp(0.001, 0.05);
         self.last_anim_tick = Some(now);
-        if !self.anim.step(dt_s) && !self.settings.is_shake_active() {
+        if !self.anim.step(dt_s)
+            && !self.settings.is_shake_active()
+            && !self.settings.has_active_hookup_anim()
+        {
             self.anim.snap_all();
             self.kill_anim_timer();
         }

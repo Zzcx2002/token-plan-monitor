@@ -9,7 +9,7 @@ use tpm_core::schema::metered::MeteredAccountConfig;
 
 use crate::main_window::settings::security::{has_tpm_antigravity_hook, has_tpm_claude_hook};
 use crate::main_window::settings::{
-    friendly_provider_label, hookup_probe, page_hookup, page_hookup_adv, SettingsState,
+    friendly_provider_label, hookup_drafts, hookup_probe, SettingsState,
 };
 
 impl SettingsState {
@@ -139,6 +139,8 @@ impl SettingsState {
             let agy_path = home.join(".gemini").join("config").join("hooks.json");
             self.antigravity_hook_installed = has_tpm_antigravity_hook(&agy_path);
         }
+        hookup_drafts::hydrate_hookup_prefs(self, data_dir);
+        hookup_drafts::reload_cached_or_static_models(self, Some(data_dir));
     }
 
     /// Re-hydrate currently selected plan account, or reset editor fields when none remain (`P1-9`).
@@ -228,27 +230,17 @@ impl SettingsState {
 
     /// Forward push from Overview `"接入 Agent ▾"` or Page 1 `"应用到 CLI"`.
     pub fn apply_plan_to_hookup(&mut self, provider: &str, cli_id: Option<&str>) {
+        hookup_drafts::save_current_hookup_draft(self);
         self.active_subtab = 4; // Page 5 (`Agent 接入`)
         if let Some(cli) = cli_id {
             self.hookup_cli = cli.to_string();
         }
         self.hookup_status_badge = hookup_probe::probe_cli_hookup_badge(&self.hookup_cli);
-        let caps = page_hookup::cli_capabilities(&self.hookup_cli);
-        if !caps.api_modes.is_empty() && !caps.api_modes.contains(&self.hookup_api_mode.as_str()) {
-            self.hookup_api_mode = caps.api_modes[0].to_string();
-        }
-        if !caps.auth_styles.is_empty()
-            && !caps.auth_styles.contains(&self.hookup_auth_style.as_str())
-        {
-            self.hookup_auth_style = caps.auth_styles[0].to_string();
-        }
         self.hookup_provider = match provider {
             "volcengine" | "bailian" | "xiaomi_mimo" => provider.to_string(),
             _ => "custom".to_string(),
         };
-        if self.hookup_provider != "xiaomi_mimo" {
-            self.hookup_reuse_mimo_key = false;
-        }
+        self.hookup_reuse_mimo_key = false;
         self.hookup_region_override.clear();
         self.hookup_source_kind = "plan".to_string();
         let keeps_selected = self.hookup_plan_account_id.as_deref().is_some_and(|id| {
@@ -275,8 +267,9 @@ impl SettingsState {
                 })
                 .map(|a| a.account_id.clone());
         }
-        self.hookup_base_url = default_endpoint_for_provider(&self.hookup_provider).to_string();
-        self.bump_hookup_models_gen();
+        hookup_drafts::seed_hookup_fields_for_context(self, None, None);
+        self.hookup_base_url = hookup_drafts::derive_hookup_url_from_matrix(self);
+        self.invalidate_hookup_models_fetch(None);
         let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
             format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
@@ -284,18 +277,42 @@ impl SettingsState {
         ));
     }
 
-    /// Forward push bound to a specific plan account (`P1-6` / Wave R8 seam).
+    /// Forward push bound to a specific plan account (`P1-6` / Wave R8 matrix routing).
     pub fn apply_plan_account_to_hookup(&mut self, acc: &PlanAccountConfig, cli_id: Option<&str>) {
+        hookup_drafts::save_current_hookup_draft(self);
         self.hookup_plan_account_id = Some(acc.account_id.clone());
-        self.apply_plan_to_hookup(&acc.provider, cli_id);
-        if acc.provider == "xiaomi_mimo" && matches!(acc.region.as_str(), "sgp" | "ams") {
-            self.hookup_region_override = acc.region.clone();
-            self.hookup_base_url = page_hookup_adv::effective_hookup_base_url(
-                &acc.provider,
-                &acc.region,
-                &self.hookup_base_url,
-            );
+        self.hookup_plan_scope_override = match acc.plan_scope.as_str() {
+            "agent_plan" | "agent_plan_team" => "agent_plan".to_string(),
+            "coding_plan" | "coding_plan_team" => "coding_plan".to_string(),
+            "token_plan" => "token_plan".to_string(),
+            _ => String::new(),
+        };
+        self.hookup_plan_is_team = hookup_drafts::is_account_team(acc);
+        self.active_subtab = 4;
+        if let Some(cli) = cli_id {
+            self.hookup_cli = cli.to_string();
         }
+        self.hookup_status_badge = hookup_probe::probe_cli_hookup_badge(&self.hookup_cli);
+        self.hookup_provider = match acc.provider.as_str() {
+            "volcengine" | "bailian" | "xiaomi_mimo" => acc.provider.clone(),
+            _ => "custom".to_string(),
+        };
+        self.hookup_reuse_mimo_key = false;
+        self.hookup_source_kind = "plan".to_string();
+        self.hookup_region_override =
+            if acc.provider == "xiaomi_mimo" && matches!(acc.region.as_str(), "sgp" | "ams") {
+                acc.region.clone()
+            } else {
+                String::new()
+            };
+        hookup_drafts::seed_hookup_fields_for_context(self, None, None);
+        self.hookup_base_url = hookup_drafts::derive_hookup_url_from_matrix(self);
+        self.invalidate_hookup_models_fetch(None);
+        let prov_label = friendly_provider_label(&self.hookup_provider);
+        self.hookup_feedback = Some((
+            format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
+            false,
+        ));
     }
 }
 
@@ -316,14 +333,5 @@ pub fn ancestor_section_for(field_id: u16) -> Option<&'static str> {
             Some("hookup:advanced")
         }
         _ => None,
-    }
-}
-
-pub fn default_endpoint_for_provider(provider: &str) -> &'static str {
-    match provider {
-        "volcengine" => "https://ark.cn-beijing.volces.com/api/plan",
-        "bailian" => "https://coding.dashscope.aliyuncs.com/apps/anthropic",
-        "xiaomi_mimo" => "https://token-plan-cn.xiaomimimo.com/anthropic",
-        _ => "",
     }
 }

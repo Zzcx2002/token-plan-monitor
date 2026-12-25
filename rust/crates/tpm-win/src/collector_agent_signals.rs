@@ -61,15 +61,13 @@ impl AgentSignalState {
     }
 
     pub(crate) fn prev_by_key(&self) -> BTreeMap<String, AgentSession> {
-        self.prev_snapshot
-            .as_ref()
-            .map(|snap| {
-                snap.sessions
-                    .iter()
-                    .map(|s| (s.session_key.clone(), s.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let mut out = BTreeMap::new();
+        if let Some(snap) = self.prev_snapshot.as_ref() {
+            for s in &snap.sessions {
+                out.insert(s.session_key.clone(), s.clone());
+            }
+        }
+        out
     }
 
     pub(crate) fn commit(

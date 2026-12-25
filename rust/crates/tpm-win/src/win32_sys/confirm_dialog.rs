@@ -35,6 +35,9 @@ pub struct ConfirmDialogSpec {
 
 /// Show a native Win32 modal confirmation dialog (`OK` / `Cancel`). Returns `true` if accepted.
 pub fn confirm_modal(owner: Hwnd, spec: &ConfirmDialogSpec) -> bool {
+    if super::window::no_activate_test_mode() || cfg!(test) {
+        return false;
+    }
     let Some(msg_box) = message_box_w() else {
         return false;
     };
@@ -66,6 +69,7 @@ pub fn spec_confirm_claude_write(config_path: &str, changes: &[String]) -> Confi
 }
 
 /// #2 — Write Codex configuration (`config.toml`).
+#[cfg(test)]
 #[inline(never)]
 pub fn spec_confirm_codex_write(
     config_path: &str,
@@ -89,6 +93,7 @@ pub fn spec_confirm_codex_write(
 }
 
 /// #3 — Restore Codex OpenAI default (`config.toml`).
+#[cfg(test)]
 #[inline(never)]
 pub fn spec_confirm_codex_restore(config_path: &str) -> ConfirmDialogSpec {
     ConfirmDialogSpec {
@@ -103,6 +108,7 @@ pub fn spec_confirm_codex_restore(config_path: &str) -> ConfirmDialogSpec {
 }
 
 /// #4 — Write Hermes / OpenClaw configuration.
+#[cfg(test)]
 #[inline(never)]
 pub fn spec_confirm_hookup_write(
     display_name: &str,
@@ -126,6 +132,7 @@ pub fn spec_confirm_hookup_write(
 }
 
 /// #5 — Restore Hermes / OpenClaw default.
+#[cfg(test)]
 #[inline(never)]
 pub fn spec_confirm_hookup_restore(display_name: &str, config_path: &str) -> ConfirmDialogSpec {
     ConfirmDialogSpec {

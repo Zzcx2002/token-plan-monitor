@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Non-blocking background operations for Settings:
-//! - Async `/models` catalog fetch (`WinHttpTransport` -> `WM_APP_WAKE`)
+//! - Async Plan model catalog fetch (`tpm_core::hookup::catalog::fetch_hookup_models` -> `WM_APP_WAKE`)
 //! - 60s cached async local agent probe (`SpiProcessSampler` + config markers -> `WM_APP_WAKE`
 //!   with monotonic generation guard).
 
@@ -9,17 +9,30 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use chrono::Utc;
 use tpm_core::agent::AGENT_CATALOG;
-use tpm_core::http::{HttpRequest, HttpTransport};
+use tpm_core::hookup::catalog::{
+    fetch_hookup_models, load_models_cache, resolve_catalog_endpoint, save_models_cache,
+    CatalogFetchOutcome, CatalogFetchRequest,
+};
+use tpm_core::hookup::catalog_parse::ModelListSource;
 use tpm_core::sys_win::process_spi::SpiProcessSampler;
 use tpm_core::sys_win::winhttp::WinHttpTransport;
+use tpm_core::vault::WinVaultKeyring;
 
 use crate::main_window::settings::AgentProbeEntry;
 use crate::win32_sys::tray_sys::post_wake_key;
 
-type ModelsMailboxEntry = (u64, Result<Vec<String>, String>);
+type ModelsMailboxEntry = (u64, CatalogFetchOutcome);
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
 
 /// Thread-safe result mailbox drained by the UI thread on `WM_APP_WAKE`.
 #[derive(Default)]
@@ -41,10 +54,10 @@ impl SettingsAsyncMailbox {
         self.probe.lock().ok().and_then(|mut g| g.take())
     }
 
-    pub fn push_models(&self, gen: u64, res: Result<Vec<String>, String>) {
+    pub fn push_models(&self, gen: u64, outcome: CatalogFetchOutcome) {
         if let Ok(mut g) = self.models.lock() {
             if g.as_ref().is_none_or(|(prev, _)| gen >= *prev) {
-                *g = Some((gen, res));
+                *g = Some((gen, outcome));
             }
         }
     }
@@ -54,121 +67,81 @@ impl SettingsAsyncMailbox {
     }
 }
 
-/// Apply async `/models` result ONLY if generation matches (monotonic guard, `F-30`).
+/// Apply async catalog fetch result ONLY if generation matches (monotonic guard, `CON-2`).
 pub fn apply_models_results(
     st: &mut crate::main_window::settings::SettingsState,
     gen: u64,
-    res: Result<Vec<String>, String>,
+    outcome: CatalogFetchOutcome,
 ) -> bool {
     if gen != st.hookup_models_gen {
         return false;
     }
-    match res {
-        Ok(ids) if !ids.is_empty() => {
-            if st.hookup_model.trim().is_empty() {
-                st.hookup_model = ids[0].clone();
-            }
-            let n = ids.len();
-            st.hookup_fetched_models = ids;
-            st.hookup_feedback = Some((format!("已获取 {n} 个可用模型。"), false));
+    st.hookup_models_in_flight = false;
+    st.hookup_models_cache_stale = false;
+    st.hookup_plan_agreement_required = outcome.plan_agreement_required;
+    st.hookup_models_source = outcome.source;
+    st.hookup_models_source_badge = outcome.source_badge;
+    if !outcome.models.is_empty() {
+        if st.hookup_model.trim().is_empty() {
+            st.hookup_model = outcome.models[0].id.clone();
         }
-        Ok(_) => {
-            st.hookup_feedback = Some(("接口未返回模型列表。".to_string(), false));
-        }
-        Err(e) => {
-            st.hookup_feedback = Some((e, true));
-        }
+        st.hookup_catalog_models = outcome.models;
+    } else if outcome.source == ModelListSource::Empty {
+        st.hookup_catalog_models.clear();
     }
-    true
-}
-
-/// Build `{base_url}/models` URL cleanly without duplicating `/models`.
-pub fn build_models_url(base_url: &str) -> String {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.ends_with("/models") {
-        trimmed.to_string()
+    st.hookup_feedback = if outcome.notice.is_empty() {
+        None
     } else {
-        format!("{trimmed}/models")
-    }
-}
-
-/// Fetch and parse model IDs via any [`HttpTransport`] (pure & unit-testable with MockTransport).
-pub fn fetch_models_via_transport<T: HttpTransport>(
-    base_url: &str,
-    api_key: &str,
-    transport: &T,
-) -> Result<Vec<String>, String> {
-    fetch_models_dyn(base_url, api_key, transport)
-}
-
-#[inline(never)]
-fn fetch_models_dyn(
-    base_url: &str,
-    api_key: &str,
-    transport: &dyn HttpTransport,
-) -> Result<Vec<String>, String> {
-    let trimmed = base_url.trim();
-    if trimmed.is_empty() {
-        return Err("Base URL 不能为空".to_string());
-    }
-    let url = build_models_url(trimmed);
-    let mut req = HttpRequest::get(url)
-        .with_header("Accept", "application/json")
-        .with_timeouts(5_000, 8_000)
-        .with_max_response_bytes(2 * 1024 * 1024);
-    let key = api_key.trim();
-    if !key.is_empty() {
-        req = req
-            .with_header(
-                "Authorization",
-                crate::render::layout_kit::concat2("Bearer ", key),
-            )
-            .with_header("x-api-key", key.to_string());
-    }
-    let resp = transport
-        .send(&req)
-        .map_err(|e| crate::render::layout_kit::concat2("拉取模型列表失败：", &e.to_string()))?;
-    if !(200..300).contains(&resp.status) {
-        let mut msg = String::from("模型接口返回 HTTP ");
-        crate::render::layout_kit::push_u64_dec(&mut msg, u64::from(resp.status));
-        return Err(msg);
-    }
-    let body: Value = serde_json::from_slice(&resp.body)
-        .map_err(|e| crate::render::layout_kit::concat2("模型响应 JSON 无效：", &e.to_string()))?;
-    let mut ids = Vec::new();
-    for key_name in ["data", "models"] {
-        if let Some(arr) = body.get(key_name).and_then(Value::as_array) {
-            for item in arr {
-                if let Some(id) = item
-                    .get("id")
-                    .or_else(|| item.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    if !ids.iter().any(|x| x == id) {
-                        ids.push(id.to_string());
-                    }
-                }
-            }
-        }
-    }
-    Ok(ids)
+        Some((outcome.notice, outcome.is_error))
+    };
+    true
 }
 
 pub fn spawn_fetch_models_async(
     gen: u64,
-    base_url: String,
-    api_key: String,
+    req: Box<CatalogFetchRequest>,
+    data_dir: Option<PathBuf>,
     wake_hwnd_key: usize,
     mailbox: Arc<SettingsAsyncMailbox>,
 ) {
     let _ = thread::Builder::new()
         .name("tpm-fetch-models".to_string())
         .spawn(move || {
+            let scope = super::hookup_drafts::cache_scope_for(&req.cli_id, &req.api_mode);
+            let url_key = resolve_catalog_endpoint(
+                &req.base_url,
+                &req.provider,
+                &req.plan_scope,
+                req.running_proxy_port,
+            )
+            .map(|ep| ep.models_url)
+            .unwrap_or_default();
+            let now_f = now_secs();
+            let cached_ids = data_dir
+                .as_deref()
+                .and_then(|dir| load_models_cache(dir, &req.provider, scope, &url_key, now_f).ok())
+                .map(|s| s.ids)
+                .unwrap_or_default();
             let transport = WinHttpTransport::new();
-            let res = fetch_models_via_transport(&base_url, &api_key, &transport);
-            mailbox.push_models(gen, res);
+            let vault = WinVaultKeyring::production();
+            let outcome = fetch_hookup_models(&req, &transport, &vault, &cached_ids, Utc::now());
+            if outcome.source == ModelListSource::LiveOnline
+                && !outcome.models.is_empty()
+                && !outcome.resolved_url_key.is_empty()
+            {
+                if let Some(dir) = data_dir.as_deref() {
+                    let ids: Vec<String> = outcome.models.iter().map(|m| m.id.clone()).collect();
+                    let _ = save_models_cache(
+                        dir,
+                        &req.provider,
+                        scope,
+                        &outcome.resolved_url_key,
+                        &ids,
+                        now_f,
+                    );
+                }
+            }
+            mailbox.push_models(gen, outcome);
             let _ = post_wake_key(wake_hwnd_key);
         });
 }
@@ -249,41 +222,34 @@ pub fn spawn_agent_probe_async(gen: u64, wake_hwnd_key: usize, mailbox: Arc<Sett
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpm_core::http::{HttpError, HttpResponse};
-
-    struct MockModelsTransport {
-        status: u16,
-        body: Vec<u8>,
-    }
-
-    impl HttpTransport for MockModelsTransport {
-        fn send(&self, _req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-            Ok(HttpResponse {
-                status: self.status,
-                headers: Vec::new(),
-                body: self.body.clone(),
-            })
-        }
-    }
+    use tpm_core::hookup::catalog_parse::CatalogModelEntry;
 
     #[test]
-    fn fetch_models_parses_openai_and_errors_cleanly() -> Result<(), String> {
-        let ok = MockModelsTransport {
-            status: 200,
-            body: br#"{"data":[{"id":"gpt-5"},{"id":"claude-sonnet-4-6"},{"id":"gpt-5"}]}"#
-                .to_vec(),
+    fn apply_models_results_updates_badge_and_clears_in_flight() {
+        let mut st = crate::main_window::settings::SettingsState {
+            hookup_models_gen: 3,
+            hookup_models_in_flight: true,
+            ..Default::default()
         };
-        let ids = fetch_models_via_transport("https://api.openai.com/v1", "sk-test", &ok)?;
-        assert_eq!(
-            ids,
-            vec!["gpt-5".to_string(), "claude-sonnet-4-6".to_string()]
-        );
-
-        let err = MockModelsTransport {
-            status: 401,
-            body: b"{}".to_vec(),
+        let ok = CatalogFetchOutcome {
+            models: vec![CatalogModelEntry {
+                id: "ark-code-latest".to_string(),
+                label: "ark-code-latest".to_string(),
+                lightweight: false,
+                multiplier: Some(1.5),
+            }],
+            source: ModelListSource::LiveOnline,
+            source_badge: "实时查询",
+            resolved_url_key: "https://ark.cn-beijing.volces.com/api/coding/v3/models".to_string(),
+            notice: "已获取 1 个最新可用模型。".to_string(),
+            is_error: false,
+            plan_agreement_required: false,
         };
-        assert!(fetch_models_via_transport("https://api.openai.com/v1", "bad", &err).is_err());
-        Ok(())
+        assert!(!apply_models_results(&mut st, 2, ok.clone()));
+        assert!(st.hookup_models_in_flight);
+        assert!(apply_models_results(&mut st, 3, ok));
+        assert!(!st.hookup_models_in_flight);
+        assert_eq!(st.hookup_models_source_badge, "实时查询");
+        assert_eq!(st.hookup_catalog_models.len(), 1);
     }
 }

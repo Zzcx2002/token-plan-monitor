@@ -1,38 +1,45 @@
 #![forbid(unsafe_code)]
 
-//! Real comment-preserving 4-CLI hookup apply/restore actions gated by native modal dialogs.
+//! Safe 4-CLI TOCTOU-guarded hookup execution, Claude 3-way restore, and
+//! ephemeral `plan_inference:*` Vault key reuse (zero plaintext leak, zero bypasses).
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+use crate::main_window::settings::security::{is_official_mimo_https, safe_url_origin};
+#[cfg(test)]
+use crate::main_window::settings::{EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY};
 use tpm_core::hookup::claude_code::{
-    apply_claude_request, resolve_settings_path, ClaudeApplyRequest,
+    apply_claude_request, parse_settings_document, resolve_settings_path, ClaudeApplyRequest,
 };
+use tpm_core::hookup::claude_restore::{restore_claude_managed_default, ClaudeManagedBaseline};
 use tpm_core::hookup::codex_cli::{
     apply_codex_request, resolve_codex_config_path, restore_codex_openai_default, CodexApplyRequest,
 };
 use tpm_core::hookup::hermes_cli::{
     apply_hermes_config, hermes_provider_slug, restore_hermes_default, HermesApplyRequest,
 };
+use tpm_core::hookup::matrix::PlanScopeKind;
 use tpm_core::hookup::openclaw_cli::{
     openclaw_provider_id, resolve_openclaw_paths, OpenClawApplyRequest, OpenClawPaths,
 };
 use tpm_core::hookup::openclaw_io::{apply_openclaw_config, restore_openclaw_default};
-
-use crate::main_window::settings::hookup_probe::resolve_hermes_config_path_env;
-use crate::main_window::settings::page_hookup::cli_capabilities;
-use crate::main_window::settings::security::{
-    is_non_official_https, is_official_mimo_https, safe_url_origin,
-};
-use crate::main_window::settings::{SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY};
-use crate::win32_sys::confirm_dialog::{
-    confirm_modal, spec_confirm_claude_write, spec_confirm_codex_restore, spec_confirm_codex_write,
-    spec_confirm_hookup_restore, spec_confirm_hookup_write,
-};
-use crate::win32_sys::dynload::Hwnd;
+#[cfg(test)]
 use tpm_core::vault::slots::{guard_mimo_metered_key, guard_mimo_plan_key};
+use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
-/// Resolve the configured OpenClaw Agent ID from UI state (never hardcoded to `"main"`, `B-04`).
+pub use crate::main_window::settings::apply_hookup_preview::{
+    prepare_hookup_apply_confirm_with, prepare_hookup_restore_confirm,
+};
+use crate::main_window::settings::hookup_drafts::{persist_hookup_prefs, resolve_plan_scope_kind};
+use crate::main_window::settings::hookup_probe::resolve_hermes_config_path_env;
+use crate::main_window::settings::page_hookup_confirm::{
+    can_confirm_hookup_apply, HookupConfirmState,
+};
+use crate::main_window::settings::SettingsState;
+use crate::render::layout_kit::{concat2, concat3};
+
 pub fn resolve_openclaw_agent_id(st: &SettingsState) -> &str {
     let trimmed = st.hookup_openclaw_agent_id.trim();
     if trimmed.is_empty() {
@@ -42,7 +49,6 @@ pub fn resolve_openclaw_agent_id(st: &SettingsState) -> &str {
     }
 }
 
-/// Resolve OpenClaw file paths using `st.hookup_openclaw_agent_id` (`B-04`).
 pub fn resolve_openclaw_paths_for_state(
     st: &SettingsState,
     home: &Path,
@@ -51,7 +57,30 @@ pub fn resolve_openclaw_paths_for_state(
         .map_err(|e| e.to_string())
 }
 
-/// Build an [`OpenClawApplyRequest`] using `st.hookup_openclaw_agent_id` (`B-04`).
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub(crate) fn user_home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn auth_style_for(auth: &str, fallback: &str) -> String {
+    if auth == "env_key" {
+        "env_key"
+    } else {
+        fallback
+    }
+    .to_string()
+}
+
+#[cfg(test)]
 pub fn build_openclaw_apply_request(
     st: &SettingsState,
     eff_url: String,
@@ -65,62 +94,16 @@ pub fn build_openclaw_apply_request(
         base_url: eff_url,
         model: st.hookup_model.clone(),
         api: st.hookup_api_mode.clone(),
-        auth_style: auth_style_for(st, "api_key"),
+        auth_style: auth_style_for(&st.hookup_auth_style, "api_key"),
         api_key: effective_key,
         env_key: st.hookup_env_key.clone(),
         agent_id: resolve_openclaw_agent_id(st).to_string(),
         rewritten_from: None,
-        base_url_verified: true,
+        base_url_verified: false,
     }
 }
 
-fn now_secs() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
-fn user_home() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-/// Resolve effective hookup API key (reading MiMo key from `WinVaultKeyring` only on official MiMo HTTPS).
-pub fn resolve_hookup_api_key_with<F>(
-    st: &SettingsState,
-    load_mimo_key: F,
-) -> Result<String, String>
-where
-    F: FnOnce() -> Result<Option<String>, String>,
-{
-    if st.hookup_provider == "xiaomi_mimo" && st.hookup_reuse_mimo_key {
-        if !is_official_mimo_https(&st.hookup_base_url) {
-            return Err("拒绝在非小米官方 HTTPS 域名复用 MiMo 监控 Key。".to_string());
-        }
-        let key = load_mimo_key()?.ok_or_else(|| {
-            "未在 Windows 凭据管理器中找到小米 MiMo 监控 Key，请先在套餐页配置或手动填写。"
-                .to_string()
-        })?;
-        return Ok(key);
-    }
-    Ok(st.hookup_api_key.clone())
-}
-
-fn resolve_codex_wire_api(provider: &str, base_url: &str) -> String {
-    let plan_type = if base_url.to_ascii_lowercase().contains("coding") {
-        "coding_plan"
-    } else {
-        "token_plan"
-    };
-    tpm_core::providers::registry::get_provider(provider)
-        .map(|spec| spec.default_codex_wire_api(plan_type).to_string())
-        .unwrap_or_else(|_| "responses".to_string())
-}
-
-/// Resolve the target `xiaomi_mimo` plan account ID (`hookup_plan_account_id` -> selected -> first enabled).
+#[cfg(test)]
 pub fn resolve_mimo_plan_account_id(st: &SettingsState) -> Option<String> {
     if let Some(id) = st.hookup_plan_account_id.as_deref() {
         if st
@@ -142,20 +125,28 @@ pub fn resolve_mimo_plan_account_id(st: &SettingsState) -> Option<String> {
         .map(|a| a.account_id.clone())
 }
 
-/// Resolve effective hookup API key from `WinVaultKeyring` (when MiMo reuse is enabled).
-pub fn load_mimo_hookup_key(st: &SettingsState) -> Result<String, String> {
-    let mimo_account_id = resolve_mimo_plan_account_id(st);
-    resolve_hookup_api_key_with(st, || {
-        let vault =
-            tpm_core::vault::CredentialVault::new(tpm_core::vault::WinVaultKeyring::production());
-        vault
-            .load_plan_credentials("xiaomi_mimo", mimo_account_id.as_deref())
-            .map(|opt| opt.map(|c| c.secret_access_key))
-            .map_err(|e| e.to_string())
-    })
+#[cfg(test)]
+pub fn resolve_hookup_api_key_with<F>(
+    st: &SettingsState,
+    load_mimo_key: F,
+) -> Result<String, String>
+where
+    F: FnOnce() -> Result<Option<String>, String>,
+{
+    if st.hookup_provider == "xiaomi_mimo" && st.hookup_reuse_mimo_key {
+        if !is_official_mimo_https(&st.hookup_base_url) {
+            return Err("拒绝在非小米官方套餐 HTTPS 域名复用 MiMo 监控 Key。".to_string());
+        }
+        let key = load_mimo_key()?.ok_or_else(|| {
+            "未在 Windows 凭据管理器中找到小米 MiMo 监控 Key，请先在套餐页配置或手动填写。"
+                .to_string()
+        })?;
+        return Ok(key);
+    }
+    Ok(st.hookup_api_key.clone())
 }
 
-/// Validate hookup key & MiMo reuse guard without ever skipping official-domain or Vault checks.
+#[cfg(test)]
 pub fn validate_hookup_key_with<F>(st: &mut SettingsState, load_mimo_key: F) -> bool
 where
     F: FnOnce() -> Result<Option<String>, String>,
@@ -167,17 +158,14 @@ where
         if !is_official_mimo_https(&st.hookup_base_url) {
             st.raise_validation_error(
                 EDIT_HOOK_BASE_URL,
-                "拒绝在非小米官方 HTTPS 域名复用 MiMo 监控 Key。",
+                "拒绝在非小米官方套餐 HTTPS 域名复用 MiMo 监控 Key。",
             );
             return false;
         }
         let key = match load_mimo_key() {
             Ok(Some(k)) if !k.trim().is_empty() => k,
             Ok(_) => {
-                st.raise_validation_error(
-                    EDIT_HOOK_KEY,
-                    "未在 Windows 凭据管理器中找到小米 MiMo 监控 Key，请先在套餐页配置或手动填写。",
-                );
+                st.raise_validation_error(EDIT_HOOK_KEY, "未找到小米 MiMo 监控 Key。");
                 return false;
             }
             Err(e) => {
@@ -210,11 +198,16 @@ where
     true
 }
 
-/// Resolve effective hookup Base URL after applying any `xiaomi_mimo` region override.
 pub(crate) fn resolve_effective_hookup_url(st: &SettingsState) -> String {
     if !st.hookup_region_override.is_empty() && st.hookup_provider == "xiaomi_mimo" {
-        return crate::main_window::settings::page_hookup_adv::effective_hookup_base_url(
+        let scope = resolve_plan_scope_kind(st)
+            .map(PlanScopeKind::plan_type_str)
+            .unwrap_or("token_plan");
+        return crate::main_window::settings::page_hookup_adv::effective_hookup_base_url_for_mode(
             &st.hookup_provider,
+            &st.hookup_cli,
+            &st.hookup_api_mode,
+            scope,
             &st.hookup_region_override,
             &st.hookup_base_url,
         );
@@ -222,7 +215,7 @@ pub(crate) fn resolve_effective_hookup_url(st: &SettingsState) -> String {
     st.hookup_base_url.clone()
 }
 
-/// Build the MiMo key-reuse confirmation disclosure line for the effective target origin.
+#[cfg(test)]
 pub(crate) fn mimo_reuse_disclosure(
     st: &SettingsState,
     mimo_label: &str,
@@ -236,346 +229,317 @@ pub(crate) fn mimo_reuse_disclosure(
     })
 }
 
-#[inline(never)]
-fn finish_hookup_apply(st: &mut SettingsState, badge: String, cli_label: &str) {
-    let was_reuse = st.hookup_reuse_mimo_key;
-    st.hookup_reuse_mimo_key = false;
-    st.hookup_status_badge = badge;
-    let tail = if was_reuse {
-        "（出于安全，已自动关闭监控 Key 复用）"
-    } else {
-        ""
-    };
-    st.hookup_feedback = Some((format!("已写入 {cli_label} 配置。{tail}"), false));
-}
-
-#[inline(never)]
-fn finish_hookup_restore(st: &mut SettingsState, cli_label: &str) {
-    st.hookup_status_badge = "原生默认".to_string();
-    st.hookup_feedback = Some((format!("已恢复 {cli_label} 默认。"), false));
-}
-
-#[inline(never)]
-fn set_hookup_feedback(st: &mut SettingsState, msg: String, is_err: bool) {
-    st.hookup_feedback = Some((msg, is_err));
-}
-
-#[inline(never)]
-fn kv_line(k: &str, v: &str) -> String {
-    let mut s = String::with_capacity(k.len() + 1 + v.len());
-    s.push_str(k);
-    s.push('=');
-    s.push_str(v);
-    s
-}
-
-#[inline(never)]
-fn build_hookup_changes(
-    prov_k: &str,
-    prov_v: &str,
-    url_k: &str,
-    url_v: &str,
-    model: &str,
-    extra: Option<(&str, &str)>,
-    reuse_note: Option<&str>,
-) -> Vec<String> {
-    let mut v = Vec::with_capacity(6);
-    v.push(kv_line(prov_k, prov_v));
-    v.push(kv_line(url_k, url_v));
-    if let Some((ek, ev)) = extra {
-        v.push(kv_line(ek, ev));
+pub(crate) fn target_cli_static(cli: &str) -> &'static str {
+    match cli {
+        "codex" => "codex",
+        "hermes" => "hermes",
+        "openclaw" => "openclaw",
+        _ => "claude",
     }
-    v.push(kv_line("model", model));
-    if let Some(note) = reuse_note {
-        v.push(note.to_string());
-    }
-    v
 }
+
+pub(crate) fn resolve_target_path(
+    st: &SettingsState,
+    cli: &str,
+    home: &Path,
+) -> Result<(PathBuf, Option<OpenClawPaths>), String> {
+    match cli {
+        "codex" => Ok((resolve_codex_config_path(None, home), None)),
+        "hermes" => Ok((resolve_hermes_config_path_env(home), None)),
+        "openclaw" => {
+            let paths = resolve_openclaw_paths_for_state(st, home)?;
+            Ok((paths.config_path.clone(), Some(paths)))
+        }
+        _ => Ok((resolve_settings_path(None, home), None)),
+    }
+}
+
+fn load_vault_inference_key(
+    provider: &str,
+    account_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !matches!(provider, "volcengine" | "bailian") {
+        return Ok(None);
+    }
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    vault
+        .load_inference_key(provider, account_id)
+        .map_err(|e| e.to_string())
+}
+
+fn save_vault_inference_key(
+    provider: &str,
+    account_id: Option<&str>,
+    key: &str,
+) -> Result<(), String> {
+    if !matches!(provider, "volcengine" | "bailian") || key.trim().is_empty() {
+        return Ok(());
+    }
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    vault
+        .save_inference_key(provider, key.trim(), account_id)
+        .map_err(|e| e.to_string())
+}
+
+pub fn execute_hookup_confirm_with<FL, FS>(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    home_override: Option<&Path>,
+    load_inf_key: FL,
+    save_inf_key: FS,
+) -> bool
+where
+    FL: FnOnce(&str, Option<&str>) -> Result<Option<String>, String>,
+    FS: FnOnce(&str, Option<&str>, &str) -> Result<(), String>,
+{
+    let mut load_opt = Some(load_inf_key);
+    let mut save_opt = Some(save_inf_key);
+    execute_hookup_confirm_dyn(
+        st,
+        data_dir,
+        home_override,
+        &mut |p, a| match load_opt.take() {
+            Some(f) => f(p, a),
+            None => Ok(None),
+        },
+        &mut |p, a, k| match save_opt.take() {
+            Some(f) => f(p, a, k),
+            None => Ok(()),
+        },
+    )
+}
+
+pub(crate) type LoadInfKeyFn<'a> =
+    dyn FnMut(&str, Option<&str>) -> Result<Option<String>, String> + 'a;
+type SaveInfKeyFn<'a> = dyn FnMut(&str, Option<&str>, &str) -> Result<(), String> + 'a;
 
 #[inline(never)]
-fn resolve_mimo_label(st: &SettingsState) -> String {
-    resolve_mimo_plan_account_id(st)
-        .and_then(|id| st.plan_accounts.iter().find(|a| a.account_id == id))
-        .map(|a| {
-            let trimmed = a.label.trim();
-            if trimmed.is_empty() {
-                "小米 MiMo".to_string()
-            } else {
-                format!("小米 MiMo · {trimmed}")
-            }
-        })
-        .unwrap_or_else(|| "小米 MiMo".to_string())
-}
-
-fn auth_style_for(st: &SettingsState, fallback: &str) -> String {
-    if st.hookup_auth_style == "env_key" {
-        "env_key"
-    } else {
-        fallback
-    }
-    .to_string()
-}
-
-/// Confirm dialogs #1, #2, #4 + real comment-preserving `tpm_core::hookup::*` writers.
-#[inline(never)]
-pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) {
-    if !st.validate_hookup_key() {
-        return;
-    }
-    let effective_key = match load_mimo_hookup_key(st) {
-        Ok(k) => k,
-        Err(msg) => return set_hookup_feedback(st, msg, true),
-    };
-    let eff_url = resolve_effective_hookup_url(st);
-    let home = user_home();
-    let ts = now_secs();
-    let caps = cli_capabilities(&st.hookup_cli);
-    let non_official = is_non_official_https(&eff_url);
-    let mimo_label = resolve_mimo_label(st);
-    let reuse_note = mimo_reuse_disclosure(st, &mimo_label, &eff_url);
-    let res: Result<Option<String>, String> = match st.hookup_cli.as_str() {
+fn run_cli_apply(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    home: &Path,
+    ts: f64,
+    c: &crate::main_window::settings::page_hookup_confirm::HookupApplyConfirmState,
+    effective_key: &str,
+) -> Result<(), String> {
+    let expected = Some(c.expected_digest.as_str());
+    let verified = c.base_url_verified || c.unofficial_domain_checked;
+    match c.cli_target {
         "claude" => {
-            let path = resolve_settings_path(None, &home);
-            let mut changes = build_hookup_changes(
-                "provider",
-                &st.hookup_provider,
-                "ANTHROPIC_BASE_URL",
-                &eff_url,
-                &st.hookup_model,
-                None,
-                reuse_note.as_deref(),
-            );
-            if non_official {
-                changes.push("警告：非官方 HTTPS 或明文 HTTP 地址，请确认可信！".to_string());
-            }
-            if !confirm_modal(
-                owner,
-                &spec_confirm_claude_write(&path.display().to_string(), &changes),
-            ) {
-                return set_hookup_feedback(st, "已取消写入".to_string(), false);
+            if let Ok(raw) = std::fs::read_to_string(&c.resolved_path) {
+                if let Ok(doc) =
+                    parse_settings_document(raw.strip_prefix('\u{feff}').unwrap_or(&raw), false)
+                {
+                    st.hookup_claude_baseline = Some(ClaudeManagedBaseline::capture(Some(&doc)));
+                }
+            } else {
+                st.hookup_claude_baseline = Some(ClaudeManagedBaseline::capture(None));
             }
             let req = ClaudeApplyRequest {
-                provider: st.hookup_provider.clone(),
-                base_url: eff_url,
-                model: st.hookup_model.clone(),
-                api_key: effective_key,
+                provider: c.eff_provider.clone(),
+                base_url: c.canonical_base_url.clone(),
+                model: c.new_model.clone(),
+                api_key: effective_key.to_string(),
                 rewritten_from: None,
-                base_url_verified: true,
-                auto_mode_model: st.hookup_auto_mode_model.trim().to_string(),
+                base_url_verified: verified,
+                auto_mode_model: c.eff_auto_mode_model.clone(),
                 auto_mode_model_lightweight: false,
-                subagent_model: st.hookup_subagent_model.trim().to_string(),
+                subagent_model: c.eff_subagent_model.clone(),
             };
-            apply_claude_request(data_dir, &req, &path, ts, None)
-                .map(|_| Some("已切源".to_string()))
+            apply_claude_request(data_dir, &req, &c.resolved_path, ts, expected)
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         }
         "codex" => {
-            let path = resolve_codex_config_path(None, &home);
-            let wire_api = resolve_codex_wire_api(&st.hookup_provider, &eff_url);
-            let mut prov_id = String::from("tpm-");
-            prov_id.push_str(&st.hookup_provider);
-            let mut changes = build_hookup_changes(
-                "model_provider",
-                &prov_id,
-                "base_url",
-                &eff_url,
-                &st.hookup_model,
-                Some(("wire_api", &wire_api)),
-                None,
-            );
-            if non_official {
-                changes.push("警告：非官方 HTTPS 或明文 HTTP 地址，请确认可信！".to_string());
-            }
-            if !confirm_modal(
-                owner,
-                &spec_confirm_codex_write(
-                    &path.display().to_string(),
-                    reuse_note.as_deref(),
-                    &changes,
-                ),
-            ) {
-                return set_hookup_feedback(st, "已取消写入".to_string(), false);
-            }
             let req = CodexApplyRequest {
-                provider: st.hookup_provider.clone(),
-                provider_id: prov_id,
-                provider_name: st.hookup_provider.clone(),
-                base_url: eff_url,
-                model: st.hookup_model.clone(),
-                wire_api,
-                auth_style: auth_style_for(st, "bearer"),
-                api_key: effective_key,
-                env_key: st.hookup_env_key.clone(),
-                reasoning_effort: st.hookup_reasoning_effort.clone(),
+                provider: c.eff_provider.clone(),
+                provider_id: concat2("tpm-", &c.eff_provider),
+                provider_name: c.eff_provider.clone(),
+                base_url: c.canonical_base_url.clone(),
+                model: c.new_model.clone(),
+                wire_api: c.eff_api_mode.clone(),
+                auth_style: auth_style_for(&c.eff_auth_style, "bearer"),
+                api_key: effective_key.to_string(),
+                env_key: c.eff_env_key.clone(),
+                reasoning_effort: c.eff_reasoning_effort.clone(),
                 rewritten_from: None,
-                base_url_verified: true,
+                base_url_verified: verified,
             };
-            apply_codex_request(data_dir, &path, &req, ts, None)
-                .map(|_| None)
+            apply_codex_request(data_dir, &c.resolved_path, &req, ts, expected)
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         }
         "hermes" => {
-            let path = resolve_hermes_config_path_env(&home);
-            let slug = hermes_provider_slug(&st.hookup_provider);
-            let changes = build_hookup_changes(
-                "provider",
-                slug,
-                "base_url",
-                &eff_url,
-                &st.hookup_model,
-                Some(("api_mode", &st.hookup_api_mode)),
-                reuse_note.as_deref(),
-            );
-            if !confirm_modal(
-                owner,
-                &spec_confirm_hookup_write(
-                    caps.display_name,
-                    &path.display().to_string(),
-                    non_official,
-                    &changes,
-                ),
-            ) {
-                return set_hookup_feedback(st, "已取消写入".to_string(), false);
-            }
+            let slug = hermes_provider_slug(&c.eff_provider);
             let req = HermesApplyRequest {
-                provider: st.hookup_provider.clone(),
+                provider: c.eff_provider.clone(),
                 slug: slug.to_string(),
-                provider_name: st.hookup_provider.clone(),
-                base_url: eff_url,
-                model: st.hookup_model.clone(),
-                api_mode: st.hookup_api_mode.clone(),
-                auth_style: auth_style_for(st, "api_key"),
-                api_key: effective_key,
-                env_key: st.hookup_env_key.clone(),
-                reasoning_effort: st.hookup_reasoning_effort.clone(),
+                provider_name: c.eff_provider.clone(),
+                base_url: c.canonical_base_url.clone(),
+                model: c.new_model.clone(),
+                api_mode: c.eff_api_mode.clone(),
+                auth_style: auth_style_for(&c.eff_auth_style, "api_key"),
+                api_key: effective_key.to_string(),
+                env_key: c.eff_env_key.clone(),
+                reasoning_effort: c.eff_reasoning_effort.clone(),
                 rewritten_from: None,
-                base_url_verified: true,
+                base_url_verified: verified,
             };
-            apply_hermes_config(data_dir, &path, &req, ts, None)
-                .map(|_| None)
+            apply_hermes_config(data_dir, &c.resolved_path, &req, ts, expected)
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         }
-        "openclaw" => {
-            let paths = match resolve_openclaw_paths_for_state(st, &home) {
-                Ok(p) => p,
-                Err(e) => return set_hookup_feedback(st, e, true),
+        _ => {
+            let paths = resolve_openclaw_paths(None, None, None, home, &c.eff_openclaw_agent_id)
+                .map_err(|e| e.to_string())?;
+            let req = OpenClawApplyRequest {
+                provider: c.eff_provider.clone(),
+                provider_id: openclaw_provider_id(&c.eff_provider).to_string(),
+                provider_name: c.eff_provider.clone(),
+                base_url: c.canonical_base_url.clone(),
+                model: c.new_model.clone(),
+                api: c.eff_api_mode.clone(),
+                auth_style: auth_style_for(&c.eff_auth_style, "api_key"),
+                api_key: effective_key.to_string(),
+                env_key: c.eff_env_key.clone(),
+                agent_id: c.eff_openclaw_agent_id.clone(),
+                rewritten_from: None,
+                base_url_verified: verified,
             };
-            let pid = openclaw_provider_id(&st.hookup_provider);
-            let changes = build_hookup_changes(
-                "provider",
-                pid,
-                "base_url",
-                &eff_url,
-                &st.hookup_model,
-                Some(("api", &st.hookup_api_mode)),
-                reuse_note.as_deref(),
-            );
-            if !confirm_modal(
-                owner,
-                &spec_confirm_hookup_write(
-                    caps.display_name,
-                    &paths.config_path.display().to_string(),
-                    non_official,
-                    &changes,
-                ),
-            ) {
-                return set_hookup_feedback(st, "已取消写入".to_string(), false);
-            }
-            let req = build_openclaw_apply_request(st, eff_url, effective_key);
-            apply_openclaw_config(data_dir, &paths, &req, ts, None)
-                .map(|_| None)
+            apply_openclaw_config(data_dir, &paths, &req, ts, expected)
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         }
-        _ => return,
-    };
-    match res {
-        Ok(badge) => {
-            let label = match st.hookup_cli.as_str() {
-                "claude" => "Claude Code",
-                "codex" => "Codex",
-                "hermes" => "Hermes",
-                _ => "OpenClaw",
-            };
-            let b = badge.unwrap_or_else(|| format_hookup_managed_status(&st.hookup_provider));
-            finish_hookup_apply(st, b, label);
-        }
-        Err(e) => set_hookup_feedback(st, e, true),
     }
 }
 
-/// Confirm dialogs #3 & #5 + real restore defaults (Claude omitted by matrix).
 #[inline(never)]
-pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) {
-    let home = user_home();
+fn run_cli_restore(
+    st: &SettingsState,
+    data_dir: &Path,
+    home: &Path,
+    ts: f64,
+    r: &crate::main_window::settings::page_hookup_confirm::HookupRestoreConfirmState,
+) -> Result<(), String> {
+    let expected = Some(r.expected_digest.as_str());
+    match r.cli_target {
+        "claude" => restore_claude_managed_default(
+            data_dir,
+            &r.resolved_path,
+            st.hookup_claude_baseline.as_ref(),
+            ts,
+            expected,
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string()),
+        "codex" => restore_codex_openai_default(data_dir, &r.resolved_path, ts, expected)
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        "hermes" => restore_hermes_default(data_dir, &r.resolved_path, ts, expected)
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        _ => {
+            let paths = resolve_openclaw_paths(None, None, None, home, &r.openclaw_agent_id)
+                .map_err(|e| e.to_string())?;
+            restore_openclaw_default(data_dir, &paths, ts, expected)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+#[inline(never)]
+fn execute_hookup_confirm_dyn(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    home_override: Option<&Path>,
+    load_inf_key: &mut LoadInfKeyFn<'_>,
+    save_inf_key: &mut SaveInfKeyFn<'_>,
+) -> bool {
+    let Some(confirm) = st.hookup_confirm.take() else {
+        return false;
+    };
+    let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
     let ts = now_secs();
-    match st.hookup_cli.as_str() {
-        "codex" => {
-            let path = resolve_codex_config_path(None, &home);
-            if !confirm_modal(
-                owner,
-                &spec_confirm_codex_restore(&path.display().to_string()),
-            ) {
-                st.hookup_feedback = Some(("已取消恢复".to_string(), false));
-                return;
+    match confirm {
+        HookupConfirmState::Apply(c) => {
+            if !can_confirm_hookup_apply(&c) {
+                st.hookup_confirm = Some(HookupConfirmState::Apply(c));
+                st.hookup_feedback = Some(("请先完成合规风险勾选后再确认写入。".to_string(), true));
+                return false;
             }
-            match restore_codex_openai_default(data_dir, &path, ts, None) {
-                Ok(_) => finish_hookup_restore(st, "Codex OpenAI"),
-                Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
-            }
-        }
-        "hermes" => {
-            let path = resolve_hermes_config_path_env(&home);
-            if !confirm_modal(
-                owner,
-                &spec_confirm_hookup_restore("Hermes", &path.display().to_string()),
-            ) {
-                st.hookup_feedback = Some(("已取消恢复".to_string(), false));
-                return;
-            }
-            match restore_hermes_default(data_dir, &path, ts, None) {
-                Ok(_) => finish_hookup_restore(st, "Hermes"),
-                Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
-            }
-        }
-        "openclaw" => {
-            let paths = match resolve_openclaw_paths_for_state(st, &home) {
-                Ok(p) => p,
-                Err(e) => {
-                    st.hookup_feedback = Some((e, true));
-                    return;
-                }
+            let effective_key = if c.eff_auth_style == "env_key" {
+                String::new()
+            } else if !st.hookup_api_key.trim().is_empty() {
+                st.hookup_api_key.trim().to_string()
+            } else if matches!(c.eff_provider.as_str(), "volcengine" | "bailian")
+                && c.base_url_verified
+            {
+                load_inf_key(&c.eff_provider, st.hookup_plan_account_id.as_deref())
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            } else {
+                String::new()
             };
-            if !confirm_modal(
-                owner,
-                &spec_confirm_hookup_restore("OpenClaw", &paths.config_path.display().to_string()),
-            ) {
-                st.hookup_feedback = Some(("已取消恢复".to_string(), false));
-                return;
-            }
-            match restore_openclaw_default(data_dir, &paths, ts, None) {
-                Ok(_) => finish_hookup_restore(st, "OpenClaw"),
-                Err(e) => st.hookup_feedback = Some((e.to_string(), true)),
+            match run_cli_apply(st, data_dir, &home, ts, &c, &effective_key) {
+                Ok(()) => {
+                    if c.save_inference_key
+                        && c.base_url_verified
+                        && matches!(c.eff_provider.as_str(), "volcengine" | "bailian")
+                        && !effective_key.trim().is_empty()
+                    {
+                        let _ = save_inf_key(
+                            &c.eff_provider,
+                            st.hookup_plan_account_id.as_deref(),
+                            &effective_key,
+                        );
+                    }
+                    let _ = persist_hookup_prefs(st, data_dir);
+                    st.hookup_confirm = None;
+                    st.hookup_status_badge = "TPM 已接管".to_string();
+                    st.hookup_feedback =
+                        Some((concat3("已安全写入 ", c.cli_label, " 配置。"), false));
+                    st.trigger_hookup_success_pulse();
+                    true
+                }
+                Err(e) => {
+                    st.hookup_confirm = Some(HookupConfirmState::Apply(c));
+                    st.hookup_feedback = Some((e, true));
+                    false
+                }
             }
         }
-        _ => {}
+        HookupConfirmState::Restore(r) => {
+            if r.hard_blocked_reason.is_some() {
+                st.hookup_confirm = Some(HookupConfirmState::Restore(r));
+                return false;
+            }
+            match run_cli_restore(st, data_dir, &home, ts, &r) {
+                Ok(()) => {
+                    st.hookup_confirm = None;
+                    st.hookup_status_badge = "原生默认".to_string();
+                    st.hookup_feedback =
+                        Some((concat3("已恢复 ", r.cli_label, " 默认配置。"), false));
+                    st.trigger_hookup_success_pulse();
+                    true
+                }
+                Err(e) => {
+                    st.hookup_confirm = Some(HookupConfirmState::Restore(r));
+                    st.hookup_feedback = Some((e, true));
+                    false
+                }
+            }
+        }
     }
 }
 
-fn format_hookup_managed_status(provider: &str) -> String {
-    let prov_label = crate::main_window::settings::friendly_provider_label(provider);
-    format!("已托管 · {prov_label}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hookup_managed_status_uses_friendly_label_without_underscores() {
-        for id in ["xiaomi_mimo", "volcengine", "bailian", "custom_provider"] {
-            let s = format_hookup_managed_status(id);
-            assert!(s.starts_with("已托管 · "), "unexpected status: {s}");
-            assert!(!s.contains('_'), "raw underscore leaked for {id}: {s}");
-        }
-    }
+pub fn execute_hookup_confirm_action(st: &mut SettingsState, data_dir: &Path) -> bool {
+    execute_hookup_confirm_with(
+        st,
+        data_dir,
+        None,
+        load_vault_inference_key,
+        save_vault_inference_key,
+    )
 }

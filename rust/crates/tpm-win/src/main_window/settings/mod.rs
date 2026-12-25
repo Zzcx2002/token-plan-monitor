@@ -7,6 +7,7 @@
 pub mod apply;
 mod apply_claude_hook;
 pub mod apply_hookup;
+mod apply_hookup_preview;
 #[cfg(all(test, windows))]
 mod apply_tests;
 pub mod async_ops;
@@ -14,6 +15,8 @@ pub mod components;
 pub mod connectivity;
 pub mod dispatch;
 mod dispatch_hookup;
+mod hookup_anim;
+pub mod hookup_drafts;
 pub mod hookup_probe;
 mod hydrate;
 pub mod page_account;
@@ -22,6 +25,10 @@ pub mod page_agents;
 mod page_agents_widgets;
 pub mod page_hookup;
 pub(crate) mod page_hookup_adv;
+pub mod page_hookup_confirm;
+mod page_hookup_confirm_draw;
+mod page_hookup_confirm_state;
+pub mod page_hookup_ide;
 mod page_hookup_models;
 pub mod page_metered;
 pub(crate) mod page_metered_adv;
@@ -31,6 +38,10 @@ pub mod page_prefs;
 mod r7_lane_d_tests;
 #[cfg(test)]
 mod r7_lane_d_ui_tests;
+#[cfg(test)]
+mod r8_lane_ui_extra_tests;
+#[cfg(test)]
+mod r8_lane_ui_tests;
 pub mod security;
 mod surface_chrome;
 mod validation;
@@ -178,10 +189,28 @@ pub struct SettingsState {
     pub hookup_env_key: String,
     pub hookup_openclaw_agent_id: String,
     pub hookup_plan_account_id: Option<String>,
+    pub hookup_plan_scope_override: String,
+    pub hookup_plan_is_team: bool,
+    pub hookup_save_inference_key: bool,
+    pub hookup_drafts: Vec<hookup_drafts::HookupDraft>,
+    pub hookup_prefs_claude: serde_json::Map<String, serde_json::Value>,
+    pub hookup_prefs_codex: serde_json::Map<String, serde_json::Value>,
+    pub hookup_prefs_generic: serde_json::Map<String, serde_json::Value>,
     pub hookup_status_badge: String,
     pub hookup_feedback: Option<(String, bool)>,
-    pub hookup_fetched_models: Vec<String>,
+    pub hookup_catalog_models: Vec<tpm_core::hookup::catalog_parse::CatalogModelEntry>,
+    pub hookup_models_source: tpm_core::hookup::catalog_parse::ModelListSource,
+    pub hookup_models_source_badge: &'static str,
+    pub hookup_models_cache_stale: bool,
+    pub hookup_models_in_flight: bool,
     pub hookup_models_gen: u64,
+    pub hookup_plan_agreement_required: bool,
+    pub hookup_model_dropdown_open: bool,
+    pub hookup_mixed_models_expanded: bool,
+    pub hookup_dropdown_anim: Option<(Instant, bool, f32)>,
+    pub hookup_success_pulse_at: Option<Instant>,
+    pub hookup_confirm: Option<page_hookup_confirm::HookupConfirmState>,
+    pub hookup_claude_baseline: Option<tpm_core::hookup::claude_restore::ClaudeManagedBaseline>,
     pub status_feedback: Option<(String, bool)>,
     pub pending_focus_field: Option<u16>,
 }
@@ -259,7 +288,7 @@ impl Default for SettingsState {
             hookup_model: String::new(),
             hookup_api_key: String::new(),
             hookup_base_url: String::new(),
-            hookup_api_mode: "chat_completions".to_string(),
+            hookup_api_mode: "anthropic_messages".to_string(),
             hookup_auth_style: "api_key".to_string(),
             hookup_reasoning_effort: String::new(),
             hookup_region_override: String::new(),
@@ -268,12 +297,31 @@ impl Default for SettingsState {
             hookup_env_key: String::new(),
             hookup_openclaw_agent_id: "default".to_string(),
             hookup_plan_account_id: None,
+            hookup_plan_scope_override: String::new(),
+            hookup_plan_is_team: false,
+            hookup_save_inference_key: false,
+            hookup_drafts: Vec::new(),
+            hookup_prefs_claude: serde_json::Map::new(),
+            hookup_prefs_codex: serde_json::Map::new(),
+            hookup_prefs_generic: serde_json::Map::new(),
             hookup_status_badge: crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(
                 "claude",
             ),
             hookup_feedback: None,
-            hookup_fetched_models: Vec::new(),
+            hookup_catalog_models: Vec::new(),
+            hookup_models_source: tpm_core::hookup::catalog_parse::ModelListSource::Empty,
+            hookup_models_source_badge: tpm_core::hookup::catalog_parse::ModelListSource::Empty
+                .badge_label(),
+            hookup_models_cache_stale: false,
+            hookup_models_in_flight: false,
             hookup_models_gen: 0,
+            hookup_plan_agreement_required: false,
+            hookup_model_dropdown_open: false,
+            hookup_mixed_models_expanded: false,
+            hookup_dropdown_anim: None,
+            hookup_success_pulse_at: None,
+            hookup_confirm: None,
+            hookup_claude_baseline: None,
             status_feedback: None,
             pending_focus_field: None,
         }
@@ -374,12 +422,6 @@ impl SettingsState {
         }
     }
 
-    /// Bump monotonic catalog generation and clear stale fetched model chips (Wave R8 seam).
-    pub fn bump_hookup_models_gen(&mut self) {
-        self.hookup_models_gen = self.hookup_models_gen.saturating_add(1);
-        self.hookup_fetched_models.clear();
-    }
-
     /// Invalidate any in-flight plan connectivity test and optionally clear the feedback banner.
     pub fn invalidate_connectivity_test(&mut self, clear_feedback: bool) {
         self.acc_connectivity_gen = self.acc_connectivity_gen.saturating_add(1);
@@ -426,6 +468,7 @@ impl SettingsState {
                 if !security::is_official_mimo_https(&self.hookup_base_url) {
                     self.hookup_reuse_mimo_key = false;
                 }
+                self.invalidate_hookup_models_fetch(None);
             }
             EDIT_HOOK_ENV_KEY => self.hookup_env_key = value,
             EDIT_HOOK_SUBAGENT_MODEL => self.hookup_subagent_model = value,
@@ -444,9 +487,7 @@ pub(crate) fn friendly_provider_label(id: &str) -> String {
     }
 }
 
-pub use crate::main_window::settings::hydrate::{
-    ancestor_section_for, default_endpoint_for_provider,
-};
+pub use crate::main_window::settings::hydrate::ancestor_section_for;
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings_tab(

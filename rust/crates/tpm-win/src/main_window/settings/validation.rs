@@ -6,8 +6,10 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+#[cfg(test)]
+use super::apply_hookup;
 use super::{
-    apply_hookup, guard_mimo_plan_key, security, AgentProbeEntry, SettingsState, EDIT_ACC_BASE_URL,
+    guard_mimo_plan_key, security, AgentProbeEntry, SettingsState, EDIT_ACC_BASE_URL,
     EDIT_ACC_INTERVAL, EDIT_ACC_KEY, EDIT_ACC_SK, EDIT_ACC_THRESH, EDIT_AGENT_COOLDOWN,
     EDIT_MET_BUDGET_DAY, EDIT_MET_BUDGET_MON, EDIT_MET_LABEL, EDIT_MET_PORT, EDIT_MET_SPIKE,
     EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
@@ -141,6 +143,7 @@ impl SettingsState {
     }
 
     /// Validate MiMo `tp-` vs `sk-` guard and MiMo Vault reuse before writing hookup config.
+    #[cfg(test)]
     pub fn validate_hookup_key(&mut self) -> bool {
         let mimo_account_id = apply_hookup::resolve_mimo_plan_account_id(self);
         apply_hookup::validate_hookup_key_with(self, || {

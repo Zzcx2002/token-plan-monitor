@@ -394,15 +394,11 @@ pub(crate) fn handle_main_window_action(
             collector.trigger_refresh();
             true
         }
-        MainWindowAction::FetchModelsAsync {
-            gen,
-            base_url,
-            api_key,
-        } => {
+        MainWindowAction::FetchModelsAsync { gen, req } => {
             spawn_fetch_models_async(
                 gen,
-                base_url,
-                api_key,
+                req,
+                Some(data_dir.to_path_buf()),
                 wake_hwnd_key,
                 Arc::clone(settings_mailbox),
             );

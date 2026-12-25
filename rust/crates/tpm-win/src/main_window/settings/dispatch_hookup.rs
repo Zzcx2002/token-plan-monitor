@@ -7,21 +7,33 @@ use std::path::Path;
 use tpm_core::vault::slots::guard_mimo_plan_key;
 
 use crate::main_window::controls::HitAction;
-use crate::main_window::settings::apply::{
-    apply_hookup_action, confirm_fetch_models_action, restore_hookup_action,
+use crate::main_window::settings::apply::confirm_fetch_models_action;
+use crate::main_window::settings::apply_hookup::{
+    execute_hookup_confirm_action, prepare_hookup_apply_confirm_with,
+    prepare_hookup_restore_confirm,
 };
 use crate::main_window::settings::connectivity::{
     spawn_connectivity_test_async, ConnectivityProbeRequest,
 };
 use crate::main_window::settings::dispatch::SettingsEffect;
+use crate::main_window::settings::hookup_drafts::{
+    build_catalog_fetch_request, derive_hookup_url_from_matrix, save_current_hookup_draft,
+    seed_hookup_fields_for_context,
+};
 use crate::main_window::settings::hookup_probe::{
     hookup_eligible_plan_accounts, is_hookup_eligible_provider,
 };
-use crate::main_window::settings::security::{normalize_plan_scope, validate_plan_base_url};
+use crate::main_window::settings::page_hookup_confirm::HookupConfirmState;
+use crate::main_window::settings::page_hookup_ide::{
+    resolve_ide_copy_base_url, resolve_ide_copy_model,
+};
+use crate::main_window::settings::security::{
+    is_non_official_https, normalize_plan_scope, validate_plan_base_url,
+};
 use crate::main_window::settings::{
     friendly_provider_label, SettingsState, EDIT_ACC_BASE_URL, EDIT_ACC_KEY, EDIT_ACC_SK,
-    EDIT_HOOK_KEY,
 };
+use crate::win32_sys::clipboard::set_clipboard_text;
 use crate::win32_sys::dynload::Hwnd;
 
 /// Pre-flight validation and single-shot async dispatch for `"测试连通性"` (`P0-7`/`B-07`/`B-08`).
@@ -100,7 +112,23 @@ pub(super) fn handle_test_connectivity(st: &mut SettingsState, owner: Hwnd) {
     spawn_connectivity_test_async(st.acc_connectivity_gen, req, owner as usize);
 }
 
-/// Dispatch all Settings Page 5 (`Agent 接入`) hit actions, bumping `hookup_models_gen` on changes.
+fn load_inf_key_noop(_provider: &str, _account_id: Option<&str>) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+fn load_inf_key_prod(provider: &str, account_id: Option<&str>) -> Result<Option<String>, String> {
+    if cfg!(test) || !matches!(provider, "volcengine" | "bailian") {
+        return Ok(None);
+    }
+    let vault =
+        tpm_core::vault::CredentialVault::new(tpm_core::vault::WinVaultKeyring::production());
+    vault
+        .load_inference_key(provider, account_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Dispatch all Settings Page 5 (`Agent 接入`) hit actions with 9-point invalidation.
+#[inline(never)]
 pub(super) fn dispatch_hookup_hit(
     st: &mut SettingsState,
     hit: &HitAction,
@@ -109,29 +137,21 @@ pub(super) fn dispatch_hookup_hit(
 ) -> Option<SettingsEffect> {
     let eff = match hit {
         HitAction::SettingsSelectHookupCli(cli) => {
+            save_current_hookup_draft(st);
             st.hookup_cli = cli.clone();
             st.hookup_status_badge =
                 crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(cli);
             st.hookup_feedback = None;
-            let caps = crate::main_window::settings::page_hookup::cli_capabilities(cli);
-            if !caps.api_modes.is_empty() && !caps.api_modes.contains(&st.hookup_api_mode.as_str())
-            {
-                st.hookup_api_mode = caps.api_modes[0].to_string();
-            }
-            if !caps.auth_styles.is_empty()
-                && !caps.auth_styles.contains(&st.hookup_auth_style.as_str())
-            {
-                st.hookup_auth_style = caps.auth_styles[0].to_string();
-            }
-            st.bump_hookup_models_gen();
+            seed_hookup_fields_for_context(st, None, data_dir);
+            st.invalidate_hookup_models_fetch(data_dir);
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupProvider(p) => {
+            save_current_hookup_draft(st);
             st.hookup_provider = p.clone();
             st.hookup_reuse_mimo_key = false;
             st.hookup_region_override.clear();
-            st.hookup_base_url =
-                crate::main_window::settings::default_endpoint_for_provider(p).to_string();
+            st.hookup_plan_scope_override.clear();
             if st.hookup_source_kind == "plan" {
                 let matched = {
                     let eligible = hookup_eligible_plan_accounts(st);
@@ -145,21 +165,22 @@ pub(super) fn dispatch_hookup_hit(
             } else {
                 st.hookup_plan_account_id = None;
             }
-            st.bump_hookup_models_gen();
+            seed_hookup_fields_for_context(st, None, data_dir);
+            st.invalidate_hookup_models_fetch(data_dir);
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupSource(s) => {
+            save_current_hookup_draft(st);
             st.hookup_source_kind = s.clone();
             if s == "proxy" {
-                let port = st.met_proxy_port.trim();
-                let default_port = tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string();
-                let p = if port.is_empty() { &default_port } else { port };
                 st.hookup_plan_account_id = None;
-                st.hookup_base_url = format!("http://127.0.0.1:{p}");
                 st.hookup_reuse_mimo_key = false;
-                st.bump_hookup_models_gen();
-                st.hookup_feedback =
-                    Some((format!("已填入本地代理地址：{}", st.hookup_base_url), false));
+                st.hookup_base_url = derive_hookup_url_from_matrix(st);
+                st.invalidate_hookup_models_fetch(data_dir);
+                st.hookup_feedback = Some((
+                    "已填入本地按量代理地址（套餐模式禁止接入本地代理）。".to_string(),
+                    false,
+                ));
             } else if s == "plan" {
                 let target = {
                     let eligible = hookup_eligible_plan_accounts(st);
@@ -179,11 +200,12 @@ pub(super) fn dispatch_hookup_hit(
                     st.apply_plan_account_to_hookup(&acc, Some(&cli));
                 } else {
                     st.hookup_plan_account_id = None;
-                    st.bump_hookup_models_gen();
+                    st.hookup_base_url = derive_hookup_url_from_matrix(st);
+                    st.invalidate_hookup_models_fetch(data_dir);
                 }
             } else {
                 st.hookup_plan_account_id = None;
-                st.bump_hookup_models_gen();
+                st.invalidate_hookup_models_fetch(data_dir);
             }
             SettingsEffect::None
         }
@@ -196,7 +218,23 @@ pub(super) fn dispatch_hookup_hit(
             {
                 let cli = st.hookup_cli.clone();
                 st.apply_plan_account_to_hookup(&acc, Some(&cli));
+                st.invalidate_hookup_models_fetch(data_dir);
             }
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectHookupPlanScope(sc) => {
+            st.hookup_plan_scope_override = sc.clone();
+            st.hookup_base_url = derive_hookup_url_from_matrix(st);
+            st.invalidate_hookup_models_fetch(data_dir);
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleHookupTeamPlan => {
+            st.hookup_plan_is_team = !st.hookup_plan_is_team;
+            st.invalidate_hookup_models_fetch(data_dir);
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleHookupSaveInferenceKey => {
+            st.hookup_save_inference_key = !st.hookup_save_inference_key;
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupOpenclawAgent(id) => {
@@ -213,53 +251,114 @@ pub(super) fn dispatch_hookup_hit(
             SettingsEffect::None
         }
         HitAction::SettingsToggleMimoReuse => {
-            st.hookup_reuse_mimo_key = !st.hookup_reuse_mimo_key;
-            if st
-                .validation_error
-                .as_ref()
-                .is_some_and(|e| e.field_id == EDIT_HOOK_KEY)
-            {
-                st.validation_error = None;
-            }
+            // D-HM-3: write reuse is disabled for Xiaomi MiMo.
+            st.hookup_reuse_mimo_key = false;
             SettingsEffect::None
         }
         HitAction::SettingsFetchHookupModels => {
-            let api_key = match crate::main_window::settings::apply_hookup::load_mimo_hookup_key(st)
-            {
-                Ok(k) => k,
-                Err(msg) => {
-                    st.hookup_feedback = Some((msg, true));
-                    return Some(SettingsEffect::None);
-                }
-            };
-            if confirm_fetch_models_action(st, owner) {
-                st.hookup_models_gen = st.hookup_models_gen.saturating_add(1);
-                SettingsEffect::FetchModelsAsync {
-                    gen: st.hookup_models_gen,
-                    base_url: st.hookup_base_url.clone(),
-                    api_key,
-                }
-            } else {
-                SettingsEffect::None
+            if st.hookup_models_in_flight {
+                return Some(SettingsEffect::None);
+            }
+            let is_non_official =
+                st.hookup_source_kind != "proxy" && is_non_official_https(&st.hookup_base_url);
+            if !confirm_fetch_models_action(st, owner) {
+                return Some(SettingsEffect::None);
+            }
+            st.hookup_models_gen = st.hookup_models_gen.saturating_add(1);
+            st.hookup_models_in_flight = true;
+            st.hookup_plan_agreement_required = false;
+            let req = build_catalog_fetch_request(st, is_non_official);
+            SettingsEffect::FetchModelsAsync {
+                gen: st.hookup_models_gen,
+                req: Box::new(req),
             }
         }
+        HitAction::SettingsToggleHookupModelDropdown => {
+            let next = !st.hookup_model_dropdown_open;
+            st.set_hookup_model_dropdown(next);
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleHookupMixedModels => {
+            st.hookup_mixed_models_expanded = !st.hookup_mixed_models_expanded;
+            SettingsEffect::None
+        }
+        HitAction::SettingsSelectHookupModel(m) => {
+            st.hookup_model = m.clone();
+            st.set_hookup_model_dropdown(false);
+            SettingsEffect::None
+        }
         HitAction::SettingsApplyHookup => {
-            if let Some(dir) = data_dir {
-                apply_hookup_action(st, dir, owner);
+            let loader = if cfg!(test) {
+                load_inf_key_noop
             } else {
-                let _ = st.validate_hookup_key();
-            }
+                load_inf_key_prod
+            };
+            st.hookup_confirm = prepare_hookup_apply_confirm_with(st, None, loader);
             SettingsEffect::None
         }
         HitAction::SettingsRestoreHookup => {
+            st.hookup_confirm = prepare_hookup_restore_confirm(st, None);
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleConfirmInteractive => {
+            if let Some(HookupConfirmState::Apply(c)) = st.hookup_confirm.as_mut() {
+                c.interactive_checked = !c.interactive_checked;
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleConfirmOutOfAllowlist => {
+            if let Some(HookupConfirmState::Apply(c)) = st.hookup_confirm.as_mut() {
+                c.out_of_allowlist_checked = !c.out_of_allowlist_checked;
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleConfirmUnofficialDomain => {
+            if let Some(HookupConfirmState::Apply(c)) = st.hookup_confirm.as_mut() {
+                c.unofficial_domain_checked = !c.unofficial_domain_checked;
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsConfirmHookup => {
             if let Some(dir) = data_dir {
-                restore_hookup_action(st, dir, owner);
+                let _ = execute_hookup_confirm_action(st, dir);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsCancelHookupConfirm => {
+            st.hookup_confirm = None;
+            st.hookup_feedback = Some(("已取消操作".to_string(), false));
+            SettingsEffect::None
+        }
+        HitAction::SettingsCopyIdeBaseUrl => {
+            let url = resolve_ide_copy_base_url(st);
+            if url.is_empty() {
+                st.hookup_feedback = Some(("当前未选择官方套餐，无法复制端点。".to_string(), true));
+            } else {
+                let _ = set_clipboard_text(owner, &url);
+                st.hookup_feedback =
+                    Some(("已复制官方套餐专属端点（不含密钥）。".to_string(), false));
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsCopyIdeModel => {
+            let model = resolve_ide_copy_model(st);
+            if model.is_empty() {
+                st.hookup_feedback = Some(("当前未选择模型 ID。".to_string(), true));
+            } else {
+                let _ = set_clipboard_text(owner, model);
+                st.hookup_feedback = Some(("已复制模型 ID（不含密钥）。".to_string(), false));
             }
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupApiMode(m) => {
             st.hookup_api_mode = m.clone();
-            st.bump_hookup_models_gen();
+            if st.hookup_source_kind == "plan" || st.hookup_source_kind == "proxy" {
+                let derived = derive_hookup_url_from_matrix(st);
+                if !derived.is_empty() {
+                    st.hookup_base_url = derived;
+                }
+            }
+            st.invalidate_hookup_models_fetch(data_dir);
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupAuthStyle(a) => {
@@ -272,17 +371,19 @@ pub(super) fn dispatch_hookup_hit(
         }
         HitAction::SettingsSelectHookupRegion(r) => {
             st.hookup_region_override = r.clone();
+            let scope = crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st)
+                .map(tpm_core::hookup::matrix::PlanScopeKind::plan_type_str)
+                .unwrap_or("");
             st.hookup_base_url =
-                crate::main_window::settings::page_hookup_adv::effective_hookup_base_url(
+                crate::main_window::settings::page_hookup_adv::effective_hookup_base_url_for_mode(
                     &st.hookup_provider,
+                    &st.hookup_cli,
+                    &st.hookup_api_mode,
+                    scope,
                     r,
                     &st.hookup_base_url,
                 );
-            st.bump_hookup_models_gen();
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupModel(m) => {
-            st.hookup_model = m.clone();
+            st.invalidate_hookup_models_fetch(data_dir);
             SettingsEffect::None
         }
         _ => return None,

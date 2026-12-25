@@ -338,7 +338,7 @@ fn gate_r6_3_all_67_scenes_alpha_and_obsidian_island() -> Result<(), String> {
         .unwrap_or_else(|e| e.into_inner());
     let renderer = SharedRenderer::new();
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 67, "expected 67 scenes, got {}", scenes.len());
+    assert_eq!(scenes.len(), 73, "expected 73 scenes, got {}", scenes.len());
 
     let mut light_islands = 0usize;
     for scene in scenes {

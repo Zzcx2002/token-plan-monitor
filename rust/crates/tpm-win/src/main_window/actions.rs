@@ -32,7 +32,12 @@ impl MainWindowSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
-        self.settings.active_subtab = idx.min(4);
+        let next = idx.min(4);
+        if next != self.settings.active_subtab && (self.settings.active_subtab == 4 || next == 4) {
+            self.settings
+                .invalidate_hookup_models_fetch(self.data_dir.as_deref());
+        }
+        self.settings.active_subtab = next;
         self.edit_host.hide_all();
         self.scroll_y = 0.0;
         if self.visible {
@@ -134,8 +139,19 @@ impl MainWindowSurface {
     }
 
     pub fn on_key_down(&mut self, vk: u16) -> bool {
-        // VK_ESCAPE closes any open dropdown before hiding the window (0ms feedback).
+        // VK_ESCAPE cancels inline hookup confirm / closes dropdown before hiding the window.
         if vk == 0x1B {
+            if self.active_tab == MainTab::Settings && self.settings.active_subtab == 4 {
+                if self.settings.hookup_confirm.is_some() {
+                    self.settings.hookup_confirm = None;
+                    self.settings.hookup_feedback = Some(("已取消操作".to_string(), false));
+                    return true;
+                }
+                if self.settings.hookup_model_dropdown_open {
+                    self.settings.set_hookup_model_dropdown(false);
+                    return true;
+                }
+            }
             if self.close_any_dropdown() {
                 return true;
             }
@@ -188,35 +204,10 @@ impl MainWindowSurface {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MainWindowAction {
-    None,
-    Hide,
-    ToggleTheme,
-    SetTheme(String),
-    ToggleCardStyle,
-    ToggleTopmost,
-    RefreshNow,
-    HistoryAccountChanged(Option<String>),
-    PrefsSaved {
-        default_show_card: bool,
-        retention_days: u32,
-    },
-    HookupMenu,
-    FetchModelsAsync {
-        gen: u64,
-        base_url: String,
-        api_key: String,
-    },
-    ProbeAgentsAsync {
-        gen: u64,
-    },
-    ExportReady {
-        kind: String,
-        contents: String,
-    },
-}
+pub(super) use crate::main_window::action_types::update_hover_state;
+pub use crate::main_window::action_types::MainWindowAction;
 
+#[inline(never)]
 pub(super) fn apply_hit_action(
     mw: &mut MainWindowSurface,
     hit: HitAction,
@@ -296,7 +287,17 @@ pub(super) fn apply_hit_action(
         HitAction::HookupMenuTarget(idx, cli) => {
             mw.overview.hookup_menu_for = None;
             if let Some(acc) = state.accounts.get(idx) {
-                mw.settings.apply_plan_to_hookup(&acc.brand_id, Some(&cli));
+                if let Some(p) = mw
+                    .settings
+                    .plan_accounts
+                    .iter()
+                    .find(|p| p.account_id == acc.id)
+                    .cloned()
+                {
+                    mw.settings.apply_plan_account_to_hookup(&p, Some(&cli));
+                } else {
+                    mw.settings.apply_plan_to_hookup(&acc.brand_id, Some(&cli));
+                }
             }
             mw.scroll_y = 0.0;
             MainWindowAction::HookupMenu
@@ -364,12 +365,12 @@ pub(super) fn apply_hit_action(
         }
         HitAction::ResetTokenSession => {
             if let Some(m3) = state.m3.as_ref() {
-                mw.tokens.session_baseline = m3
-                    .token_stats
-                    .models
-                    .iter()
-                    .map(|m| (m.model_key.clone(), m.dims))
-                    .collect();
+                mw.tokens.session_baseline.clear();
+                for m in &m3.token_stats.models {
+                    mw.tokens
+                        .session_baseline
+                        .insert(m.model_key.clone(), m.dims);
+                }
             }
             MainWindowAction::None
         }
@@ -501,15 +502,9 @@ pub(super) fn apply_hit_action(
                         default_show_card,
                         retention_days,
                     },
-                    SettingsEffect::FetchModelsAsync {
-                        gen,
-                        base_url,
-                        api_key,
-                    } => MainWindowAction::FetchModelsAsync {
-                        gen,
-                        base_url,
-                        api_key,
-                    },
+                    SettingsEffect::FetchModelsAsync { gen, req } => {
+                        MainWindowAction::FetchModelsAsync { gen, req }
+                    }
                     SettingsEffect::ProbeAgentsAsync { gen } => {
                         MainWindowAction::ProbeAgentsAsync { gen }
                     }
@@ -530,40 +525,4 @@ pub(super) fn apply_hit_action(
             }
         }
     }
-}
-
-/// Update tooltip & chart crosshair hover state; returns `true` when repaint is needed.
-pub(super) fn update_hover_state(
-    mw: &mut MainWindowSurface,
-    x: f32,
-    y: f32,
-    prev_pos: Option<(f32, f32)>,
-) -> bool {
-    let prev_tip = prev_pos.and_then(|(px, py)| {
-        mw.hits
-            .iter()
-            .rev()
-            .find(|r| r.contains(px, py) && r.tooltip.is_some())
-            .and_then(|r| r.tooltip.clone())
-    });
-    let next_tip = mw
-        .hits
-        .iter()
-        .rev()
-        .find(|r| r.contains(x, y) && r.tooltip.is_some())
-        .and_then(|r| r.tooltip.clone());
-    let chart_dirty = match mw.active_tab {
-        MainTab::Tokens => {
-            let prev = mw.tokens.hover_x_dp;
-            mw.tokens.hover_x_dp = next_tip.as_ref().map(|_| x);
-            prev != mw.tokens.hover_x_dp
-        }
-        MainTab::History => {
-            let prev = mw.history.hover_x_dp;
-            mw.history.hover_x_dp = next_tip.as_ref().map(|_| x);
-            prev != mw.history.hover_x_dp
-        }
-        _ => false,
-    };
-    chart_dirty || prev_tip != next_tip
 }
