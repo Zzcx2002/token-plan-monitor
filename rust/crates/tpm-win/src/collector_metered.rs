@@ -87,6 +87,7 @@ pub(crate) struct CompactRollup {
     pub(crate) by_acc_day: BTreeMap<(String, DayKey), (BTreeMap<String, Decimal>, TokenDims)>,
     pub(crate) total_today_cost: BTreeMap<String, Decimal>,
     pub(crate) total_today_tokens: u64,
+    pub(crate) total_today_dims: TokenDims,
     pub(crate) total_tokens: u64,
 }
 

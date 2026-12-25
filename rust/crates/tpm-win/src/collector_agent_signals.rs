@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -38,6 +38,7 @@ pub(crate) struct AgentSignalState {
     pub(crate) tracker: ProcessActivityTracker,
     pub(crate) prev_snapshot: Option<AgentActivitySnapshot>,
     pub(crate) merge_cfg: MergeConfig,
+    pub(crate) last_good_hook_by_file: BTreeMap<PathBuf, AgentSession>,
 }
 
 impl Default for AgentSignalState {
@@ -55,6 +56,7 @@ impl AgentSignalState {
                 completed_dwell_seconds: 8.0,
                 exit_grace_seconds: 2.5,
             },
+            last_good_hook_by_file: BTreeMap::new(),
         }
     }
 
@@ -113,22 +115,77 @@ fn parse_iso_utc(raw: Option<&Value>) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
+fn is_hook_session_alive(
+    sess: &AgentSession,
+    alive_pids: Option<&HashSet<u32>>,
+    now: DateTime<Utc>,
+) -> bool {
+    let age = (now - sess.updated_at).num_milliseconds() as f64 / 1000.0;
+    if age < -5.0 {
+        return false;
+    }
+    let phase = sess.phase.as_str();
+    let is_pid_alive = alive_pids
+        .zip(sess.pid)
+        .is_some_and(|(set, p)| set.contains(&p));
+    let pid_dead = alive_pids
+        .zip(sess.pid)
+        .is_some_and(|(set, p)| !set.contains(&p));
+    let dead_pid = if phase == "waiting" {
+        pid_dead
+    } else {
+        pid_dead && (phase != "completed" || age > HOOK_COMPLETED_TTL_SECS)
+    };
+    let expired = if phase == "waiting" {
+        age > HOOK_STANDBY_WAITING_TTL_SECS
+    } else {
+        let ttl = if is_pid_alive && matches!(phase, "running" | "waiting_approval") {
+            HOOK_ALIVE_PID_MAX_TTL_SECS
+        } else {
+            hook_ttl_for_phase(phase)
+        };
+        age > ttl
+    };
+    !expired && !dead_pid
+}
+
+fn retain_cached_hook(
+    cache: &mut BTreeMap<PathBuf, AgentSession>,
+    path: &Path,
+    alive_pids: Option<&HashSet<u32>>,
+    now: DateTime<Utc>,
+    out: &mut Vec<AgentSession>,
+) {
+    if let Some(prev) = cache.get(path) {
+        if is_hook_session_alive(prev, alive_pids, now) {
+            out.push(prev.clone());
+        } else {
+            cache.remove(path);
+        }
+    }
+}
+
 /// Strictly read-only reader for `<data_dir>/agent-state/*.json` matching `hooks.py`.
-/// Expired or dead-PID entries are skipped (never mutating files on the collector hot path).
+/// Retains the last-known-good frame on transient half-written/locked JSON reads while TTL holds.
 #[inline(never)]
-pub(crate) fn read_hook_sessions(
+pub(crate) fn read_hook_sessions_retained(
     state_dir: &Path,
     alive_pids: Option<&HashSet<u32>>,
     now: DateTime<Utc>,
+    cache: &mut BTreeMap<PathBuf, AgentSession>,
 ) -> Vec<AgentSession> {
     if is_unsafe_path(state_dir) || !state_dir.is_dir() {
+        cache.clear();
         return Vec::new();
     }
     let Ok(entries) = fs::read_dir(state_dir) else {
-        return Vec::new();
+        cache.retain(|_, s| is_hook_session_alive(s, alive_pids, now));
+        return cache.values().cloned().collect();
     };
     let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
+    let present: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    cache.retain(|k, _| present.contains(k.as_path()));
 
     let mut out = Vec::new();
     for path in paths {
@@ -140,19 +197,28 @@ pub(crate) fn read_hook_sessions(
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(&path) else {
+            retain_cached_hook(cache, &path, alive_pids, now, &mut out);
             continue;
         };
-        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_STATE_FILE_BYTES {
+        if !meta.is_file() || meta.len() > MAX_STATE_FILE_BYTES {
+            cache.remove(&path);
+            continue;
+        }
+        if meta.len() == 0 {
+            retain_cached_hook(cache, &path, alive_pids, now, &mut out);
             continue;
         }
         let Ok(raw) = fs::read_to_string(&path) else {
+            retain_cached_hook(cache, &path, alive_pids, now, &mut out);
             continue;
         };
         let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            retain_cached_hook(cache, &path, alive_pids, now, &mut out);
             continue;
         };
         if doc.get("schema_version").and_then(Value::as_u64) != Some(u64::from(HOOK_SCHEMA_VERSION))
         {
+            cache.remove(&path);
             continue;
         }
         let Some(agent_id) = doc
@@ -161,15 +227,19 @@ pub(crate) fn read_hook_sessions(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
+            cache.remove(&path);
             continue;
         };
         let Some(phase) = doc.get("phase").and_then(Value::as_str) else {
+            cache.remove(&path);
             continue;
         };
         if !AGENT_PHASES.contains(&phase) {
+            cache.remove(&path);
             continue;
         }
         let Some(updated_at) = parse_iso_utc(doc.get("updated_at")) else {
+            cache.remove(&path);
             continue;
         };
         let started_at = parse_iso_utc(doc.get("started_at"));
@@ -229,35 +299,6 @@ pub(crate) fn read_hook_sessions(
             format!("hook:{agent_id}:{raw_sid}")
         };
 
-        let age = (now - updated_at).num_milliseconds() as f64 / 1000.0;
-        if age < -5.0 {
-            continue;
-        }
-        let is_pid_alive = alive_pids
-            .zip(valid_pid)
-            .is_some_and(|(set, p)| set.contains(&p));
-        let pid_dead = alive_pids
-            .zip(valid_pid)
-            .is_some_and(|(set, p)| !set.contains(&p));
-        let dead_pid = if phase == "waiting" {
-            pid_dead
-        } else {
-            pid_dead && (phase != "completed" || age > HOOK_COMPLETED_TTL_SECS)
-        };
-        let expired = if phase == "waiting" {
-            age > HOOK_STANDBY_WAITING_TTL_SECS
-        } else {
-            let ttl = if is_pid_alive && matches!(phase, "running" | "waiting_approval") {
-                HOOK_ALIVE_PID_MAX_TTL_SECS
-            } else {
-                hook_ttl_for_phase(phase)
-            };
-            age > ttl
-        };
-        if expired || dead_pid {
-            continue;
-        }
-
         if let Ok(sess) = AgentSession::try_new(
             agent_id,
             agent_display_label(agent_id, false),
@@ -277,7 +318,14 @@ pub(crate) fn read_hook_sessions(
             None,
             None,
         ) {
-            out.push(sess);
+            if is_hook_session_alive(&sess, alive_pids, now) {
+                cache.insert(path, sess.clone());
+                out.push(sess);
+            } else {
+                cache.remove(&path);
+            }
+        } else {
+            cache.remove(&path);
         }
     }
     out
@@ -371,7 +419,7 @@ pub(crate) fn build_agent_views_from_snapshot(
         let waiting_for_subagents = g.parent_waiting_subagents;
         let parent_phase = str_to_phase(g.display_phase(false));
         let collapsed_phase = str_to_phase(g.display_phase(true));
-        let (brand_id, status_text, is_orca, source, elapsed_label, elapsed_base_secs) =
+        let (brand_id, status_text, is_orca, is_bot, source, elapsed_label, elapsed_base_secs) =
             match g.parent.as_ref() {
                 Some(p) => {
                     let (el, eb) = elapsed_pair(p, now);
@@ -379,6 +427,7 @@ pub(crate) fn build_agent_views_from_snapshot(
                         p.agent_id.clone(),
                         session_status_text(p, false, waiting_for_subagents),
                         is_orca_session(p) || g.host_app.eq_ignore_ascii_case("orca"),
+                        p.is_bot,
                         p.source.clone(),
                         el,
                         eb,
@@ -402,7 +451,7 @@ pub(crate) fn build_agent_views_from_snapshot(
                         .first()
                         .map(|s| elapsed_pair(s, now))
                         .unwrap_or_default();
-                    (g.agent_id.clone(), status, orphan_orca, src, el, eb)
+                    (g.agent_id.clone(), status, orphan_orca, false, src, el, eb)
                 }
             };
         let sub_len = g.subagents.len();
@@ -418,7 +467,7 @@ pub(crate) fn build_agent_views_from_snapshot(
             subagent_kind: String::new(),
             elapsed_base_secs,
             is_orca,
-            is_bot: false,
+            is_bot,
             source,
         };
         flat.push(parent_row.clone());
@@ -442,7 +491,7 @@ pub(crate) fn build_agent_views_from_snapshot(
                     ),
                     elapsed_base_secs: eb,
                     is_orca: is_orca_session(&s),
-                    is_bot: false,
+                    is_bot: s.is_bot,
                     source: s.source,
                 };
                 flat.push(row.clone());

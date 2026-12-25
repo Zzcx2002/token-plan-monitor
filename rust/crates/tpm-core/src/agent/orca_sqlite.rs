@@ -129,43 +129,58 @@ pub fn timestamp_ms_from_sql(raw: &SqlValue) -> i64 {
         .unwrap_or(0)
 }
 
+fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+fn query_pragma_column_meta(
+    conn: &Connection,
+    pragma_name: &str,
+    table: &str,
+) -> rusqlite::Result<HashMap<String, (String, bool)>> {
+    let mut out = HashMap::new();
+    let sql = format!("PRAGMA {pragma_name}({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| {
+        let name: String = r.get(1)?;
+        let ty: String = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+        let nn: i64 = r.get(3)?;
+        Ok((name, ty.to_uppercase(), nn != 0))
+    })?;
+    for row in rows {
+        let (name, ty, nn) = row?;
+        out.insert(name, (ty, nn));
+    }
+    Ok(out)
+}
+
+/// Fallible `{col_name: (type_upper, is_notnull)}` via `PRAGMA table_xinfo` (fallback `table_info`).
+/// Propagates `SQLITE_BUSY` / `SQLITE_LOCKED` without falling back or returning an empty map.
+pub fn try_table_column_meta(
+    conn: &Connection,
+    table: &str,
+) -> rusqlite::Result<HashMap<String, (String, bool)>> {
+    match query_pragma_column_meta(conn, "table_xinfo", table) {
+        Ok(out) => Ok(out),
+        Err(err) if is_sqlite_busy_or_locked(&err) => Err(err),
+        Err(_) => query_pragma_column_meta(conn, "table_info", table),
+    }
+}
+
 /// Return `{col_name: (type_upper, is_notnull)}` via `PRAGMA table_xinfo` (fallback `table_info`).
 pub fn table_column_meta(conn: &Connection, table: &str) -> HashMap<String, (String, bool)> {
-    let mut out = HashMap::new();
-    let sql = format!("PRAGMA table_xinfo({table})");
-    let query_ok = conn.prepare(&sql).and_then(|mut stmt| {
-        let rows = stmt.query_map([], |r| {
-            let name: String = r.get(1)?;
-            let ty: String = r.get::<_, Option<String>>(2)?.unwrap_or_default();
-            let nn: i64 = r.get(3)?;
-            Ok((name, ty.to_uppercase(), nn != 0))
-        })?;
-        for row in rows.flatten() {
-            out.insert(row.0, (row.1, row.2));
-        }
-        Ok(())
-    });
-    if query_ok.is_err() {
-        out.clear();
-        let fallback = format!("PRAGMA table_info({table})");
-        if let Ok(mut stmt) = conn.prepare(&fallback) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                let name: String = r.get(1)?;
-                let ty: String = r.get::<_, Option<String>>(2)?.unwrap_or_default();
-                let nn: i64 = r.get(3)?;
-                Ok((name, ty.to_uppercase(), nn != 0))
-            }) {
-                for row in rows.flatten() {
-                    out.insert(row.0, (row.1, row.2));
-                }
-            }
-        }
-    }
-    out
+    try_table_column_meta(conn, table).unwrap_or_default()
+}
+
+pub fn try_table_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
+    Ok(try_table_column_meta(conn, table)?.into_keys().collect())
 }
 
 pub fn table_columns(conn: &Connection, table: &str) -> HashSet<String> {
-    table_column_meta(conn, table).into_keys().collect()
+    try_table_columns(conn, table).unwrap_or_default()
 }
 
 pub fn table_indexes(conn: &Connection, table: &str) -> HashSet<String> {
@@ -347,15 +362,15 @@ fn sql_to_trimmed_str(v: &SqlValue) -> String {
     }
 }
 
-/// Read structural embedded subagent IDs from `journal_item_subagent_names` and `journal_items`.
+/// Fallible structural embedded subagent link reader propagating SQLite errors (including `SQLITE_BUSY`).
 /// Strictly excludes all message/prompt/body columns.
-pub fn read_journal_subagent_links(
+pub fn try_read_journal_subagent_links(
     conn: &Connection,
     session_ids: &[String],
-) -> BTreeMap<String, (String, String)> {
+) -> rusqlite::Result<BTreeMap<String, (String, String)>> {
     let mut parent_by_sub: BTreeMap<String, (String, String)> = BTreeMap::new();
     if session_ids.is_empty() {
-        return parent_by_sub;
+        return Ok(parent_by_sub);
     }
     let mut record = |parent_sid: &str, sub_id: &str, group_key: &str| {
         let ps = parent_sid.trim();
@@ -373,7 +388,7 @@ pub fn read_journal_subagent_links(
     };
 
     let placeholders = vec!["?"; session_ids.len()].join(",");
-    let sn_meta = table_column_meta(conn, "journal_item_subagent_names");
+    let sn_meta = try_table_column_meta(conn, "journal_item_subagent_names")?;
     if sn_meta.contains_key("session_id") && sn_meta.contains_key("subagent_id") {
         let hid_filter = match sn_meta.get("hidden") {
             Some((_, true)) => " AND hidden = 0",
@@ -383,18 +398,17 @@ pub fn read_journal_subagent_links(
         let sql = format!(
             "SELECT session_id, subagent_id FROM journal_item_subagent_names WHERE session_id IN ({placeholders}){hid_filter}"
         );
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map(params_from_iter(session_ids.iter()), |r| {
-                Ok((r.get::<_, SqlValue>(0)?, r.get::<_, SqlValue>(1)?))
-            }) {
-                for row in rows.flatten() {
-                    record(&sql_to_trimmed_str(&row.0), &sql_to_trimmed_str(&row.1), "");
-                }
-            }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(session_ids.iter()), |r| {
+            Ok((r.get::<_, SqlValue>(0)?, r.get::<_, SqlValue>(1)?))
+        })?;
+        for row in rows {
+            let row = row?;
+            record(&sql_to_trimmed_str(&row.0), &sql_to_trimmed_str(&row.1), "");
         }
     }
 
-    let ji_meta = table_column_meta(conn, "journal_items");
+    let ji_meta = try_table_column_meta(conn, "journal_items")?;
     let has_sub_col = ["subagent_row", "subagent_group_key", "producer_parent_ref"]
         .iter()
         .any(|c| ji_meta.contains_key(*c));
@@ -431,61 +445,67 @@ pub fn read_journal_subagent_links(
              OR ({gk_col} IS NOT NULL AND {gk_col} != '') \
              OR ({pr_col} IS NOT NULL AND {pr_col} != ''))"
         );
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map(params_from_iter(session_ids.iter()), |r| {
-                Ok((
-                    r.get::<_, SqlValue>(0)?,
-                    r.get::<_, SqlValue>(1)?,
-                    r.get::<_, SqlValue>(2)?,
-                    r.get::<_, SqlValue>(3)?,
-                    r.get::<_, SqlValue>(4)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let sid = sql_to_trimmed_str(&row.0);
-                    let sub_row = sql_to_trimmed_str(&row.1);
-                    let grp_key = match &row.2 {
-                        SqlValue::Text(s) => sanitize_label(s, 32),
-                        _ => String::new(),
-                    };
-                    let parent_ref = sql_to_trimmed_str(&row.3);
-                    let prod_agent = sql_to_trimmed_str(&row.4);
-                    let has_sub_marker = !sub_row.is_empty()
-                        && !matches!(sub_row.to_lowercase().as_str(), "0" | "false");
-                    if !prod_agent.is_empty()
-                        && !sid.is_empty()
-                        && (has_sub_marker || !grp_key.is_empty())
-                    {
-                        record(&sid, &prod_agent, &grp_key);
-                    }
-                    if has_sub_marker
-                        && !matches!(sub_row.to_lowercase().as_str(), "1" | "true")
-                        && !sid.is_empty()
-                    {
-                        record(&sid, &sub_row, &grp_key);
-                    }
-                    if !parent_ref.is_empty() && !sid.is_empty() && parent_ref != sid {
-                        record(&parent_ref, &sid, &grp_key);
-                    }
-                }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(session_ids.iter()), |r| {
+            Ok((
+                r.get::<_, SqlValue>(0)?,
+                r.get::<_, SqlValue>(1)?,
+                r.get::<_, SqlValue>(2)?,
+                r.get::<_, SqlValue>(3)?,
+                r.get::<_, SqlValue>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let row = row?;
+            let sid = sql_to_trimmed_str(&row.0);
+            let sub_row = sql_to_trimmed_str(&row.1);
+            let grp_key = match &row.2 {
+                SqlValue::Text(s) => sanitize_label(s, 32),
+                _ => String::new(),
+            };
+            let parent_ref = sql_to_trimmed_str(&row.3);
+            let prod_agent = sql_to_trimmed_str(&row.4);
+            let has_sub_marker =
+                !sub_row.is_empty() && !matches!(sub_row.to_lowercase().as_str(), "0" | "false");
+            if !prod_agent.is_empty() && !sid.is_empty() && (has_sub_marker || !grp_key.is_empty())
+            {
+                record(&sid, &prod_agent, &grp_key);
+            }
+            if has_sub_marker
+                && !matches!(sub_row.to_lowercase().as_str(), "1" | "true")
+                && !sid.is_empty()
+            {
+                record(&sid, &sub_row, &grp_key);
+            }
+            if !parent_ref.is_empty() && !sid.is_empty() && parent_ref != sid {
+                record(&parent_ref, &sid, &grp_key);
             }
         }
     }
-    parent_by_sub
+    Ok(parent_by_sub)
 }
 
-/// Query recent active/completed structural rows from `journal_items` (zero text bodies).
-pub fn query_journal_activity_rows(
+/// Read structural embedded subagent IDs from `journal_item_subagent_names` and `journal_items`.
+/// Strictly excludes all message/prompt/body columns.
+pub fn read_journal_subagent_links(
     conn: &Connection,
     session_ids: &[String],
-) -> BTreeMap<String, Vec<JournalActivityRow>> {
+) -> BTreeMap<String, (String, String)> {
+    try_read_journal_subagent_links(conn, session_ids).unwrap_or_default()
+}
+
+/// Fallible structural journal activity query propagating SQLite errors (zero text bodies).
+pub fn try_query_journal_activity_rows(
+    conn: &Connection,
+    session_ids: &[String],
+) -> rusqlite::Result<BTreeMap<String, Vec<JournalActivityRow>>> {
     let mut out: BTreeMap<String, Vec<JournalActivityRow>> = BTreeMap::new();
     if session_ids.is_empty() {
-        return out;
+        return Ok(out);
     }
-    let ji_meta = table_column_meta(conn, "journal_items");
+    let ji_meta = try_table_column_meta(conn, "journal_items")?;
     if !ji_meta.contains_key("session_id") {
-        return out;
+        return Ok(out);
     }
     let placeholders = vec!["?"; session_ids.len()].join(",");
     let hid_filter = match ji_meta.get("hidden") {
@@ -510,27 +530,34 @@ pub fn query_journal_activity_rows(
            ) \
          ) WHERE rn <= 16 ORDER BY ordinal DESC"
     );
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map(params_from_iter(session_ids.iter()), |r| {
-            Ok((
-                r.get::<_, SqlValue>(0)?,
-                JournalActivityRow {
-                    kind: sql_to_trimmed_str(&r.get::<_, SqlValue>(1)?),
-                    lifecycle_state: sql_to_trimmed_str(&r.get::<_, SqlValue>(2)?),
-                    ordinal: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                    turn_completed_at: r.get::<_, SqlValue>(4)?,
-                    body_name: sql_to_trimmed_str(&r.get::<_, SqlValue>(5)?),
-                    body_display: sql_to_trimmed_str(&r.get::<_, SqlValue>(6)?),
-                    started_at: r.get::<_, SqlValue>(7)?,
-                    completed_at: r.get::<_, SqlValue>(8)?,
-                },
-            ))
-        }) {
-            for (sid_val, item) in rows.flatten() {
-                let sid = sql_to_trimmed_str(&sid_val);
-                out.entry(sid).or_default().push(item);
-            }
-        }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(session_ids.iter()), |r| {
+        Ok((
+            r.get::<_, SqlValue>(0)?,
+            JournalActivityRow {
+                kind: sql_to_trimmed_str(&r.get::<_, SqlValue>(1)?),
+                lifecycle_state: sql_to_trimmed_str(&r.get::<_, SqlValue>(2)?),
+                ordinal: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                turn_completed_at: r.get::<_, SqlValue>(4)?,
+                body_name: sql_to_trimmed_str(&r.get::<_, SqlValue>(5)?),
+                body_display: sql_to_trimmed_str(&r.get::<_, SqlValue>(6)?),
+                started_at: r.get::<_, SqlValue>(7)?,
+                completed_at: r.get::<_, SqlValue>(8)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (sid_val, item) = row?;
+        let sid = sql_to_trimmed_str(&sid_val);
+        out.entry(sid).or_default().push(item);
     }
-    out
+    Ok(out)
+}
+
+/// Query recent active/completed structural rows from `journal_items` (zero text bodies).
+pub fn query_journal_activity_rows(
+    conn: &Connection,
+    session_ids: &[String],
+) -> BTreeMap<String, Vec<JournalActivityRow>> {
+    try_query_journal_activity_rows(conn, session_ids).unwrap_or_default()
 }

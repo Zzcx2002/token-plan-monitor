@@ -147,6 +147,9 @@ pub(crate) struct CycleState {
     pub(crate) cached_plan_sig: Vec<(String, String, String)>,
     pub(crate) cached_plan_accounts: Option<Vec<PlanAccountView>>,
     pub(crate) cached_plan_updated_label: Option<String>,
+    pub(crate) cached_metered_balances: std::collections::HashMap<String, rust_decimal::Decimal>,
+    pub(crate) last_good_agents_prefs: Option<tpm_core::schema::agents::AgentsFile>,
+    pub(crate) last_good_spi_rows: Vec<tpm_core::sys_win::process_spi::SpiProcessRow>,
     pub(crate) selected_history_account: Option<String>,
     pub(crate) cached_account_hashes: std::collections::HashMap<String, String>,
 }
@@ -165,6 +168,9 @@ impl CycleState {
             cached_plan_sig: Vec::new(),
             cached_plan_accounts: None,
             cached_plan_updated_label: None,
+            cached_metered_balances: std::collections::HashMap::new(),
+            last_good_agents_prefs: None,
+            last_good_spi_rows: Vec::new(),
             selected_history_account: None,
             cached_account_hashes: std::collections::HashMap::new(),
         }
@@ -183,6 +189,12 @@ pub(crate) fn should_poll_plans(
 
 pub(crate) fn plan_poll_interval(refresh_minutes: u32) -> Duration {
     Duration::from_secs(u64::from(refresh_minutes.max(1)) * 60)
+}
+
+fn resolve_live_system_is_dark(fallback: bool) -> bool {
+    crate::win32_sys::tray_sys::read_system_apps_use_light_theme()
+        .map(|use_light| !use_light)
+        .unwrap_or(fallback)
 }
 
 fn collector_loop(
@@ -212,7 +224,7 @@ fn collector_loop(
         &mut proxy_handle,
         &mut last_proxy_error,
         &mut cycle_state,
-        system_is_dark,
+        resolve_live_system_is_dark(system_is_dark),
         true,
         true,
     );
@@ -233,7 +245,7 @@ fn collector_loop(
                     &mut proxy_handle,
                     &mut last_proxy_error,
                     &mut cycle_state,
-                    system_is_dark,
+                    resolve_live_system_is_dark(system_is_dark),
                     false,
                     false,
                 );
@@ -250,7 +262,7 @@ fn collector_loop(
                     &mut proxy_handle,
                     &mut last_proxy_error,
                     &mut cycle_state,
-                    system_is_dark,
+                    resolve_live_system_is_dark(system_is_dark),
                     true,
                     true,
                 );
@@ -267,7 +279,7 @@ fn collector_loop(
                     &mut proxy_handle,
                     &mut last_proxy_error,
                     &mut cycle_state,
-                    system_is_dark,
+                    resolve_live_system_is_dark(system_is_dark),
                     true,
                     false,
                 );

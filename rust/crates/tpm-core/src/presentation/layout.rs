@@ -274,7 +274,8 @@ pub fn evaluate_top_center_snap(
         let dist = (nx * nx + ny * ny).sqrt().min(1.0);
         (cx, cy, (1.0 - 0.65 * dist).clamp(0.35, 1.0))
     } else {
-        (raw_x, raw_y, 0.0)
+        let (cx, cy) = clamp_island_position(raw_x, raw_y, w, h, work_area);
+        (cx, cy, 0.0)
     };
 
     SnapEvaluation {
@@ -571,5 +572,17 @@ mod tests {
         let r = WidgetPreferences::from_json_tolerant(Some(&serde_json::to_value(&p)?));
         assert_eq!((p.width, p.height, r.width, r.height), (320, 124, 320, 124));
         Ok(())
+    }
+
+    #[test]
+    fn evaluate_top_center_snap_clamps_unsnapped_coordinates_to_work_area() {
+        let primary = (0, 0, 2560, 1380);
+        let oob = evaluate_top_center_snap(-200, 1600, 320, 40, 320, primary, 1.0, false, true);
+        assert!(!oob.engaged);
+        assert_eq!((oob.display_x, oob.display_y), (0, 1340));
+        let secondary = (2560, -8, 4000, 2492);
+        let neg = evaluate_top_center_snap(4500, -100, 400, 44, 400, secondary, 1.25, false, false);
+        assert!(!neg.engaged);
+        assert_eq!((neg.display_x, neg.display_y), (3600, -8));
     }
 }

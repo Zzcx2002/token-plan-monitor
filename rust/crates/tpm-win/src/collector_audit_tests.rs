@@ -300,3 +300,134 @@ fn l2_orch_snapshot_at_ages_out_completed_dispatches() {
     assert_eq!(cache.orch_open_count, 1, "aging must not reopen SQLite");
     assert_eq!(remaining, vec!["d-open".to_string()]);
 }
+
+#[test]
+fn sqlite_busy_retains_cache_and_2miss_and_ttl_and_hook_retention() {
+    let dir = TempDir::new("busy-ttl");
+    let domain_db = dir.0.join("agent-session-domain.db");
+    let conn = Connection::open(&domain_db).unwrap_or_else(|e| panic!("open db: {e}"));
+    conn.execute_batch(
+        "CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT);
+         CREATE TABLE journal_items (session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER, turn_completed_at INTEGER, payload_json TEXT, hidden INTEGER DEFAULT 0);",
+    )
+    .unwrap_or_else(|e| panic!("init schema: {e}"));
+    let now = Utc::now();
+    let rec = json!({
+        "provider": "claude",
+        "workspacePath": "C:/ws/busy",
+        "updatedAt": now.timestamp_millis(),
+        "lastTurn": { "state": "open", "at": now.timestamp_millis() },
+        "lease": { "claimStatus": "live", "ownerProcess": { "pid": 77 } }
+    });
+    conn.execute(
+        "INSERT INTO agent_session_records VALUES ('s-busy', 'nat-busy', ?1)",
+        rusqlite::params![rec.to_string()],
+    )
+    .unwrap_or_else(|e| panic!("insert: {e}"));
+    drop(conn);
+
+    let mut cache = OrcaSqliteCache::new();
+    cache.refresh_domain(&dir.0, now);
+    assert_eq!(cache.domain_open_count, 1);
+    assert_eq!(cache.domain_infos().len(), 1);
+
+    // Hold BEGIN EXCLUSIVE on DELETE-journal DB so reader opens OK then hits SQLITE_BUSY.
+    let writer = Connection::open(&domain_db).unwrap_or_else(|e| panic!("open w: {e}"));
+    writer.execute_batch("BEGIN EXCLUSIVE; INSERT INTO agent_session_records VALUES ('s-busy2', 'nat-b2', '{}');")
+        .unwrap_or_else(|e| panic!("begin excl: {e}"));
+    cache.refresh_domain(&dir.0, now + ChronoDuration::seconds(65));
+    assert_eq!(
+        cache.domain_open_count, 1,
+        "SQLITE_BUSY must not advance domain_sig"
+    );
+    assert_eq!(cache.domain_infos().len(), 1);
+    writer
+        .execute_batch("COMMIT;")
+        .unwrap_or_else(|e| panic!("commit: {e}"));
+    drop(writer);
+    cache.refresh_domain(&dir.0, now + ChronoDuration::seconds(65));
+    assert_eq!(cache.domain_open_count, 2);
+
+    // 2-miss buffer when sig.db is transiently None.
+    let _ = fs::remove_file(&domain_db);
+    cache.refresh_domain(&dir.0, now);
+    assert_eq!(cache.domain_infos().len(), 1, "miss #1 must retain cache");
+    cache.refresh_domain(&dir.0, now);
+    assert!(cache.domain_infos().is_empty(), "miss #2 must clear cache");
+
+    // TTL: waiting_approval 600s, completed -5s skew tolerance.
+    let base_act = tpm_core::agent::orca_discovery::OrcaLiveActivity {
+        orca_session_id: "s1".to_string(),
+        agent_id: "claude_code".to_string(),
+        native_session_id: "n1".to_string(),
+        phase: "waiting_approval".to_string(),
+        detail: "等待审批".to_string(),
+        workspace_label: String::new(),
+        started_at: Some(now),
+        updated_at: now,
+        owner_pid: None,
+        parent_orca_session_id: None,
+        subagent_group_key: String::new(),
+    };
+    let mut comp_act = base_act.clone();
+    comp_act.orca_session_id = "s2".to_string();
+    comp_act.phase = "completed".to_string();
+    cache.set_live_acts_for_test(vec![base_act, comp_act]);
+    assert_eq!(
+        cache
+            .live_activities(now + ChronoDuration::seconds(500))
+            .len(),
+        1
+    );
+    assert!(cache
+        .live_activities(now + ChronoDuration::seconds(605))
+        .is_empty());
+    assert!(cache
+        .live_activities(now - ChronoDuration::seconds(4))
+        .iter()
+        .any(|a| a.orca_session_id == "s2"));
+    assert!(cache
+        .live_activities(now - ChronoDuration::seconds(6))
+        .is_empty());
+
+    // Half-written hook JSON retains previous valid frame.
+    let hook_dir = dir.0.join("agent-state");
+    let _ = fs::create_dir_all(&hook_dir);
+    let hook_file = hook_dir.join("claude.json");
+    let valid = json!({
+        "schema_version": tpm_core::hook::HOOK_SCHEMA_VERSION,
+        "agent_id": "claude_code",
+        "phase": "running",
+        "updated_at": now.to_rfc3339(),
+        "session_id": "h1"
+    });
+    let _ = fs::write(&hook_file, valid.to_string());
+    let mut hcache = std::collections::BTreeMap::new();
+    let first = crate::collector_agent_signals::read_hook_sessions_retained(
+        &hook_dir,
+        None,
+        now,
+        &mut hcache,
+    );
+    assert_eq!(first.len(), 1);
+    let _ = fs::write(&hook_file, "{\"schema_version\":");
+    let second = crate::collector_agent_signals::read_hook_sessions_retained(
+        &hook_dir,
+        None,
+        now,
+        &mut hcache,
+    );
+    assert_eq!(
+        second.len(),
+        1,
+        "half-written hook JSON must retain prior frame"
+    );
+    let _ = fs::remove_file(&hook_file);
+    let third = crate::collector_agent_signals::read_hook_sessions_retained(
+        &hook_dir,
+        None,
+        now,
+        &mut hcache,
+    );
+    assert!(third.is_empty());
+}

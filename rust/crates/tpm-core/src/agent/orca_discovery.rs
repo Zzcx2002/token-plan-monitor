@@ -12,15 +12,17 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rusqlite::types::Value as SqlValue;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 pub use crate::agent::orca_discovery_parse::{
     effective_activity_ms, load_domain_sessions, parse_session_row, parse_session_row_with_bots,
-    try_load_domain_sessions, try_load_domain_sessions_with_bots, OrcaSessionInfo,
+    try_load_domain_sessions, try_load_domain_sessions_on_conn, try_load_domain_sessions_with_bots,
+    OrcaSessionInfo,
 };
 use crate::agent::orca_sqlite::{
-    norm_path_key, open_sqlite_readonly, query_journal_activity_rows, read_journal_subagent_links,
-    sanitize_label, sqlite_cache_key, timestamp_from_sql, SqliteCacheKey,
+    norm_path_key, open_sqlite_readonly, sanitize_label, sqlite_cache_key, timestamp_from_sql,
+    try_query_journal_activity_rows, try_read_journal_subagent_links, SqliteCacheKey,
 };
 
 /// Max transitional window (seconds) to show `lastTurn.state == "open"` without live journal work.
@@ -204,15 +206,15 @@ impl OrcaSessionIndex {
     }
 }
 
-/// Poll live activities from `agent-session-domain.db` (`c0a0eae` invariant #1:
-/// `live + settled` warm-pool sessions **never** synthesize `waiting("等待输入")`).
-pub fn poll_live_activities_from_db(
-    domain_db: &Path,
+/// Fallible single-connection live activity poll (`c0a0eae` invariant #1 + D-35 bot isolation).
+/// Propagates `SQLITE_BUSY` / query errors without mutating `index.embedded_subagent_parents`.
+pub fn try_poll_live_activities_on_conn(
+    conn: &Connection,
     index: &mut OrcaSessionIndex,
     now_utc: DateTime<Utc>,
     lookback_seconds: f64,
     completed_ttl_seconds: f64,
-) -> Vec<OrcaLiveActivity> {
+) -> rusqlite::Result<Vec<OrcaLiveActivity>> {
     let now_ts = now_utc.timestamp() as f64 + f64::from(now_utc.timestamp_subsec_nanos()) * 1e-9;
     let now_ms = (now_ts * 1000.0) as i64;
     let cutoff_ms = now_ms - (lookback_seconds * 1000.0) as i64;
@@ -247,18 +249,15 @@ pub fn poll_live_activities_from_db(
     });
     candidates.extend(recent_other);
     if candidates.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    let Some(conn) = open_sqlite_readonly(domain_db, 300) else {
-        return Vec::new();
-    };
     let sids: Vec<String> = candidates
         .iter()
         .map(|s| s.orca_session_id.clone())
         .collect();
-    let items_by_sid = query_journal_activity_rows(&conn, &sids);
-    let embedded_parents = read_journal_subagent_links(&conn, &sids);
+    let items_by_sid = try_query_journal_activity_rows(conn, &sids)?;
+    let embedded_parents = try_read_journal_subagent_links(conn, &sids)?;
     index.embedded_subagent_parents = embedded_parents.clone();
 
     let mut activities = Vec::new();
@@ -311,11 +310,16 @@ pub fn poll_live_activities_from_db(
             || !questions.is_empty()
             || !running_tools.is_empty()
             || !running_turns.is_empty();
-        // Long-running live turns remain fresh at poll time; transitional/no-work uses real activity.
         let fallback_upd = if live_work && s.lease_live {
             now_utc
         } else {
             eff_dt
+        };
+        let is_embedded_sub = embedded_parents.contains_key(&s.orca_session_id);
+        let effective_is_bot = if is_embedded_sub {
+            s.is_bot && !s.is_bot_ws_only
+        } else {
+            s.is_bot
         };
         let (phase, detail, started_at, updated_at) = if let Some(top) = approvals.first() {
             let hint_raw = if !top.body_display.is_empty() {
@@ -354,7 +358,7 @@ pub fn poll_live_activities_from_db(
             let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
             ("running", det, start, fallback_upd)
         } else if !running_turns.is_empty()
-            || (!s.is_bot
+            || (!effective_is_bot
                 && s.last_turn_state == "open"
                 && eff_ms > 0
                 && eff_ms >= open_without_work_cutoff_ms)
@@ -408,7 +412,29 @@ pub fn poll_live_activities_from_db(
             subagent_group_key: parent_ref.map(|(_, g)| g.clone()).unwrap_or_default(),
         });
     }
-    activities
+    Ok(activities)
+}
+
+/// Poll live activities from `agent-session-domain.db` (`c0a0eae` invariant #1:
+/// `live + settled` warm-pool sessions **never** synthesize `waiting("等待输入")`).
+pub fn poll_live_activities_from_db(
+    domain_db: &Path,
+    index: &mut OrcaSessionIndex,
+    now_utc: DateTime<Utc>,
+    lookback_seconds: f64,
+    completed_ttl_seconds: f64,
+) -> Vec<OrcaLiveActivity> {
+    let Some(conn) = open_sqlite_readonly(domain_db, 1500) else {
+        return Vec::new();
+    };
+    try_poll_live_activities_on_conn(
+        &conn,
+        index,
+        now_utc,
+        lookback_seconds,
+        completed_ttl_seconds,
+    )
+    .unwrap_or_default()
 }
 
 fn epoch_ms_to_utc(ms: i64) -> Option<DateTime<Utc>> {
@@ -452,15 +478,18 @@ impl OrcaDiscoveryCache {
             return &mut self.cached_index;
         }
         if self.domain_sig.as_ref() != Some(&sig) {
-            let sessions = load_domain_sessions(&domain_db, &BTreeMap::new(), &BTreeMap::new());
-            self.cached_index = OrcaSessionIndex::new(
-                sessions,
-                Some(base.clone()),
-                Vec::new(),
-                BTreeMap::new(),
-                BTreeMap::new(),
-            );
-            self.domain_sig = Some(sig);
+            if let Some(sessions) =
+                try_load_domain_sessions(&domain_db, &BTreeMap::new(), &BTreeMap::new())
+            {
+                self.cached_index = OrcaSessionIndex::new(
+                    sessions,
+                    Some(base.clone()),
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                );
+                self.domain_sig = Some(sig);
+            }
         }
         &mut self.cached_index
     }

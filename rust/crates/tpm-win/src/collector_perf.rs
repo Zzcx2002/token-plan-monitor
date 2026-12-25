@@ -3,13 +3,12 @@
 //! Performance caches, persistent ledger/Orca/tier state, and `LOW-11` settings helpers
 //! shared across `collector.rs`, `collector_agents.rs`, `collector_live.rs`, and `collector_readers.rs`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
-use rust_decimal::Decimal;
 use serde_json::Value;
 use tpm_core::agent::orca_discovery::{OrcaLiveActivity, OrcaSessionIndex};
 use tpm_core::agent::orca_orchestration::RECENT_WINDOW_SECONDS;
@@ -17,23 +16,13 @@ use tpm_core::agent::{OrcaOrchestrationSnapshot, OrcaSessionInfo};
 use tpm_core::atomic_io::is_unsafe_path;
 use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::readers::{companion_sqlite_path, file_mtime_ns_and_size, OrcaHintIndex};
-use tpm_core::providers::antigravity::{
-    default_daemon_dirs, discover_daemon_file_servers, parse_csrf_and_endpoints_from_args,
-    LocalServerEndpoint, ServerDiscovery,
-};
 use tpm_core::schema::config::ConfigFile;
-use tpm_core::sys_win::process_spi::SpiProcessRow;
 
+pub(crate) use crate::collector_live::ANTIGRAVITY_EXES;
 use crate::collector_orca_agents::{
-    load_orca_domain_bundle, load_orca_profile_maps, resolve_profile_db_path, ProfileWorkspaceMaps,
-    ORCA_COMPLETED_TTL_SECS, ORCA_LIVE_LOOKBACK_SECS,
+    load_orca_domain_bundle, resolve_profile_db_path, try_load_orca_profile_maps,
+    ProfileWorkspaceMaps, ORCA_COMPLETED_TTL_SECS, ORCA_LIVE_LOOKBACK_SECS,
 };
-
-pub(crate) const ANTIGRAVITY_EXES: &[&str] = &[
-    "language_server.exe",
-    "language_server_windows_x64.exe",
-    "antigravity.exe",
-];
 
 pub(crate) const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub(crate) const CHECKPOINT_WRITE_THRESHOLD: u64 = 50;
@@ -44,41 +33,9 @@ pub(crate) const COLD_ROOT_SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60)
 pub(crate) const DEFAULT_LOCAL_POLL_SECS: u64 = 30;
 pub(crate) const MIN_LOCAL_POLL_SECS: u64 = 5;
 pub(crate) const MAX_LOCAL_POLL_SECS: u64 = 300;
-
-/// Reuse already-polled `SpiProcessRow` entries for Antigravity loopback discovery.
-pub(crate) struct SliceAntigravityDiscovery<'a>(pub(crate) &'a [SpiProcessRow]);
-
-impl ServerDiscovery for SliceAntigravityDiscovery<'_> {
-    fn discover(&self) -> Vec<LocalServerEndpoint> {
-        let live: Vec<(u32, &str, &str)> = self
-            .0
-            .iter()
-            .filter(|r| ANTIGRAVITY_EXES.contains(&r.image_name.to_ascii_lowercase().as_str()))
-            .map(|r| (r.pid, r.image_name.as_str(), r.args.as_str()))
-            .collect();
-        if live.is_empty() {
-            return Vec::new();
-        }
-        let mut endpoints = discover_daemon_file_servers(&live, &default_daemon_dirs());
-        let daemon_pids: HashSet<u32> = endpoints.iter().map(|ep| ep.pid).collect();
-        for (pid, _name, args) in live {
-            if daemon_pids.contains(&pid) {
-                continue;
-            }
-            let (Some(csrf), port_schemes) = parse_csrf_and_endpoints_from_args(args) else {
-                continue;
-            };
-            for (port, scheme) in port_schemes {
-                if let Ok(ep) =
-                    LocalServerEndpoint::new(pid, "127.0.0.1", port, csrf.clone(), scheme)
-                {
-                    endpoints.push(ep);
-                }
-            }
-        }
-        endpoints
-    }
-}
+pub(crate) const ORCA_WAITING_APPROVAL_TTL_SECS: f64 = 600.0;
+pub(crate) const ORCA_ACTIVE_RECHECK_SECS: i64 = 60;
+const CLOCK_SKEW_TOLERANCE_MS: i64 = -5_000;
 
 /// `(mtime_ns, size)` signature across `.db`, `-wal`, and `-shm` without opening SQLite.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,8 +82,11 @@ pub(crate) struct OrcaSqliteCache {
     hint_index: Option<OrcaHintIndex>,
     session_index: Option<OrcaSessionIndex>,
     live_acts: Vec<OrcaLiveActivity>,
+    domain_missing_streak: u8,
+    last_domain_refresh_at: Option<DateTime<Utc>>,
     orch_sig: Option<TripleFileSig>,
     orch_snapshot: Option<OrcaOrchestrationSnapshot>,
+    orch_missing_streak: u8,
     #[cfg(test)]
     pub(crate) domain_open_count: usize,
     #[cfg(test)]
@@ -155,18 +115,45 @@ impl OrcaSqliteCache {
         let domain_db = orca_dir.join("agent-session-domain.db");
         let sig = sqlite_triple_signature(&domain_db);
         if sig.db.is_none() {
+            if !self.domain_infos.is_empty() || self.domain_sig.is_some() {
+                self.domain_missing_streak = self.domain_missing_streak.saturating_add(1);
+                if self.domain_missing_streak < 2 {
+                    crate::logging::log_warn(
+                        "collector",
+                        "orca domain db transiently missing; retaining cached state",
+                    );
+                    return;
+                }
+            }
             self.clear_domain();
             self.domain_sig = Some(sig);
             return;
         }
+        self.domain_missing_streak = 0;
         let prof_sig = resolve_profile_db_path(orca_dir).map(|p| sqlite_triple_signature(&p));
         let profile_changed = self.profile_sig != prof_sig;
-        if !profile_changed && self.domain_sig.as_ref() == Some(&sig) {
+        let has_active_live = self.live_acts.iter().any(|a| a.phase != "completed");
+        let active_recheck_due = has_active_live
+            && self.last_domain_refresh_at.is_none_or(|t| {
+                let elapsed = (now - t).num_seconds();
+                !(-5..ORCA_ACTIVE_RECHECK_SECS).contains(&elapsed)
+            });
+        if !profile_changed && !active_recheck_due && self.domain_sig.as_ref() == Some(&sig) {
             return;
         }
         if profile_changed {
-            self.profile_maps = load_orca_profile_maps(orca_dir);
-            self.profile_sig = prof_sig;
+            match try_load_orca_profile_maps(orca_dir) {
+                Some(maps) => {
+                    self.profile_maps = maps;
+                    self.profile_sig = prof_sig;
+                }
+                None => {
+                    crate::logging::log_warn(
+                        "collector",
+                        "orca profile db read failed; retaining cached profile maps",
+                    );
+                }
+            }
         }
         let Some(bundle) = load_orca_domain_bundle(orca_dir, &domain_db, &self.profile_maps, now)
         else {
@@ -184,6 +171,7 @@ impl OrcaSqliteCache {
         self.hint_index = Some(bundle.hint_index);
         self.session_index = Some(bundle.session_index);
         self.live_acts = bundle.live_acts;
+        self.last_domain_refresh_at = Some(now);
         // Adopt post-open `-shm` / empty 0-byte `-wal` created by RO open only when DB data didn't change mid-read.
         let post_sig = sqlite_triple_signature(&domain_db);
         self.domain_sig = Some(if sig_allows_post_open(&sig, &post_sig) {
@@ -198,15 +186,28 @@ impl OrcaSqliteCache {
         if !self.prepare_orca_dir(orca_dir) {
             self.orch_snapshot = None;
             self.orch_sig = None;
+            self.orch_missing_streak = 0;
             return;
         }
         let orch_db = orca_dir.join("orchestration.db");
         let sig = sqlite_triple_signature(&orch_db);
         if sig.db.is_none() {
+            if self.orch_snapshot.is_some() || self.orch_sig.is_some() {
+                self.orch_missing_streak = self.orch_missing_streak.saturating_add(1);
+                if self.orch_missing_streak < 2 {
+                    crate::logging::log_warn(
+                        "collector",
+                        "orca orchestration db transiently missing; retaining cached state",
+                    );
+                    return;
+                }
+            }
             self.orch_snapshot = None;
             self.orch_sig = Some(sig);
+            self.orch_missing_streak = 0;
             return;
         }
+        self.orch_missing_streak = 0;
         if self.orch_sig.as_ref() == Some(&sig) {
             return;
         }
@@ -279,18 +280,22 @@ impl OrcaSqliteCache {
         self.orch_snapshot.as_ref()
     }
 
-    /// Return cached live activities, expiring ALL phases against `180s` / `15s` TTLs.
+    /// Return cached live activities with `-5s` skew tolerance and `600s` `waiting_approval` TTL.
     pub(crate) fn live_activities(&self, now: DateTime<Utc>) -> Vec<&OrcaLiveActivity> {
         let comp_ttl_ms = (ORCA_COMPLETED_TTL_SECS * 1000.0) as i64;
+        let approval_ttl_ms = (ORCA_WAITING_APPROVAL_TTL_SECS * 1000.0) as i64;
         let lookback_ms = (ORCA_LIVE_LOOKBACK_SECS * 1000.0) as i64;
         self.live_acts
             .iter()
             .filter(|act| {
                 let age_ms = (now - act.updated_at).num_milliseconds();
-                if act.phase == "completed" {
-                    (0..=comp_ttl_ms).contains(&age_ms)
-                } else {
-                    age_ms <= lookback_ms
+                if age_ms < CLOCK_SKEW_TOLERANCE_MS {
+                    return false;
+                }
+                match act.phase.as_str() {
+                    "completed" => age_ms <= comp_ttl_ms,
+                    "waiting_approval" => age_ms <= approval_ttl_ms,
+                    _ => age_ms <= lookback_ms,
                 }
             })
             .collect()
@@ -309,12 +314,15 @@ impl OrcaSqliteCache {
         self.domain_sig = None;
         self.profile_sig = None;
         self.profile_maps = ProfileWorkspaceMaps::default();
+        self.domain_missing_streak = 0;
+        self.last_domain_refresh_at = None;
     }
 
     pub(crate) fn clear(&mut self) {
         self.clear_domain();
         self.orch_snapshot = None;
         self.orch_sig = None;
+        self.orch_missing_streak = 0;
         self.orca_dir = None;
     }
 }
@@ -566,21 +574,4 @@ pub(crate) fn disabled_quota_account_ids(cfg: &ConfigFile) -> HashSet<String> {
         })
         .map(|a| a.account_id.clone())
         .collect()
-}
-
-/// Parse an optional finite `Decimal` string (`<= 0` disables alert override in `alerts.rs`).
-pub(crate) fn parse_opt_decimal(raw: Option<&str>) -> Option<Decimal> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| s.parse::<Decimal>().ok())
-}
-
-/// Parse a `Decimal` fallback stored as string or number inside `extra`.
-pub(crate) fn parse_extra_decimal(extra: &BTreeMap<String, Value>, key: &str) -> Option<Decimal> {
-    let val = extra.get(key)?;
-    match val {
-        Value::String(s) => parse_opt_decimal(Some(s.as_str())),
-        Value::Number(n) => n.to_string().parse::<Decimal>().ok(),
-        _ => None,
-    }
 }
