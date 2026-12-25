@@ -149,7 +149,7 @@ pub(super) fn render_hookup_advanced_section(
             y,
             (gw - 70.0).max(160.0),
             26.0,
-            6.0,
+            13.0,
             scale,
             &m_items,
             m_idx,
@@ -198,7 +198,7 @@ pub(super) fn render_hookup_advanced_section(
             y,
             (gw - 70.0).max(160.0),
             26.0,
-            6.0,
+            13.0,
             scale,
             &a_items,
             a_idx,
@@ -242,7 +242,7 @@ pub(super) fn render_hookup_advanced_section(
             y,
             (gw - 70.0).max(160.0),
             26.0,
-            6.0,
+            13.0,
             scale,
             &e_items,
             e_idx,
@@ -283,7 +283,7 @@ pub(super) fn render_hookup_advanced_section(
             y,
             (gw - 70.0).max(160.0),
             26.0,
-            6.0,
+            13.0,
             scale,
             &r_items,
             r_idx,
@@ -341,27 +341,29 @@ pub(super) fn render_hookup_advanced_section(
         y += h1.max(h2);
     }
 
-    y += draw_edit_field(
-        pm,
-        texts,
-        hits,
-        edits,
-        EDIT_HOOK_ENV_KEY,
-        "环境变量名（环境变量密钥模式）",
-        &st.hookup_env_key,
-        "OPENAI_API_KEY",
-        gx,
-        y,
-        gw,
-        false,
-        false,
-        st.field_error(EDIT_HOOK_ENV_KEY),
-        st.shake_for(EDIT_HOOK_ENV_KEY),
-        viewport_top,
-        viewport_bot,
-        scale,
-        palette,
-    );
+    if caps.auth_styles.contains(&"env_key") {
+        y += draw_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_HOOK_ENV_KEY,
+            "环境变量名（环境变量密钥模式）",
+            &st.hookup_env_key,
+            "OPENAI_API_KEY",
+            gx,
+            y,
+            gw,
+            false,
+            false,
+            st.field_error(EDIT_HOOK_ENV_KEY),
+            st.shake_for(EDIT_HOOK_ENV_KEY),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
+    }
     draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
     y - start_y
 }

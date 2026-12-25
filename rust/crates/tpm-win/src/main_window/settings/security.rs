@@ -69,6 +69,148 @@ pub fn parse_url_parts(raw: &str) -> Option<(String, String, Option<String>)> {
     Some((scheme, clean_host, port))
 }
 
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host.ends_with(domain)
+            && host.as_bytes().get(host.len() - domain.len() - 1) == Some(&b'.')
+}
+
+/// Reject loopback, RFC1918/ULA/link-local/metadata hosts, IP literals, and numeric/hex IPv4 forms.
+pub fn is_forbidden_ssrf_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if h.is_empty()
+        || matches!(
+            h.as_str(),
+            "localhost" | "metadata" | "metadata.google.internal" | "instance-data"
+        )
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+    {
+        return true;
+    }
+    if h.contains(':') || h.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let last_label = h.rsplit('.').next().unwrap_or("");
+    !last_label.is_empty()
+        && (last_label.bytes().all(|b| b.is_ascii_digit())
+            || last_label.starts_with("0x")
+            || last_label.starts_with("0X"))
+}
+
+/// Strictly verify `host` belongs to an official domain allowed for cloud plan `provider`.
+pub fn is_allowed_plan_host(provider: &str, host: &str) -> bool {
+    match provider {
+        "volcengine" => {
+            host_matches_domain(host, "volces.com")
+                || host_matches_domain(host, "volcengineapi.com")
+        }
+        "bailian" => {
+            host_matches_domain(host, "aliyuncs.com")
+                || host_matches_domain(host, "qianwenaiapi.com")
+        }
+        "xiaomi_mimo" => host_matches_domain(host, "xiaomimimo.com"),
+        _ => false,
+    }
+}
+
+/// Validate an optional custom Base URL for a cloud plan account (`B-07`).
+pub fn validate_plan_base_url(provider: &str, raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if matches!(provider, "antigravity" | "codex") {
+        return Err("本机监控源不支持自定义远程 Base URL".to_string());
+    }
+    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F)
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('\\')
+    {
+        return Err("Base URL 不能包含空格、查询参数、锚点或反斜杠".to_string());
+    }
+    let parsed = tpm_core::hookup::url_util::split_url(trimmed)
+        .map_err(|_| "Base URL 格式或端口无效".to_string())?;
+    if parsed.has_userinfo {
+        return Err("Base URL 不能包含用户名或密码".to_string());
+    }
+    if parsed.scheme != "https" {
+        return Err("Base URL 必须使用 https 协议".to_string());
+    }
+    let host = parsed
+        .hostname
+        .as_deref()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if is_forbidden_ssrf_host(&host) {
+        return Err("Base URL 拒绝回环、私网、链路本地或元数据地址".to_string());
+    }
+    if !is_allowed_plan_host(provider, &host) {
+        return Err("Base URL 主机不在该服务商允许的官方域名范围内".to_string());
+    }
+    Ok(Some(trimmed.trim_end_matches('/').to_string()))
+}
+
+/// Normalize and validate `plan_scope` against `tpm_core::schema::config::is_valid_plan_scope`.
+pub fn normalize_plan_scope(provider: &str, raw: &str) -> Result<&'static str, String> {
+    let canonical = match raw.trim() {
+        "" | "all" => "all",
+        "coding_plan" | "coding" => "coding_plan",
+        "token_plan" | "token" => {
+            if provider == "volcengine" {
+                "agent_plan"
+            } else {
+                "token_plan"
+            }
+        }
+        "agent_plan" | "agent" => "agent_plan",
+        "antigravity_plan" => "antigravity_plan",
+        "codex_plan" => "codex_plan",
+        _ => return Err("套餐范围无效，仅支持全部、Coding 或 Token".to_string()),
+    };
+    if tpm_core::schema::config::is_valid_plan_scope(provider, canonical) {
+        return Ok(canonical);
+    }
+    if provider == "xiaomi_mimo" && canonical == "coding_plan" {
+        return Err("小米 MiMo 仅支持全部或 Token 套餐范围，不支持 Coding 套餐".to_string());
+    }
+    Err(format!(
+        "{}不支持所选套餐范围，请切换为全部",
+        crate::main_window::settings::friendly_provider_label(provider)
+    ))
+}
+
+fn json_contains_antigravity_hook(val: &Value) -> bool {
+    match val {
+        Value::String(s) => s.contains("agent-hook") && s.contains("antigravity"),
+        Value::Array(arr) => arr.iter().any(json_contains_antigravity_hook),
+        Value::Object(map) => map.values().any(json_contains_antigravity_hook),
+        _ => false,
+    }
+}
+
+/// Parse `~/.gemini/config/hooks.json` and return `true` if a TPM Antigravity hook exists (`P2-2`).
+pub fn has_tpm_antigravity_hook(hooks_path: &Path) -> bool {
+    let Ok(Some(doc)) = read_json_value(hooks_path) else {
+        return false;
+    };
+    let Some(obj) = doc.as_object() else {
+        return false;
+    };
+    obj.get("token-plan-monitor")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+        || json_contains_antigravity_hook(&doc)
+}
+
 /// Strictly check whether `raw` is a non-official HTTPS endpoint OR plaintext non-loopback HTTP.
 /// Returns `true` for unparseable/spoofed HTTPS URLs (fail-closed toward warning!).
 pub fn is_non_official_https(raw: &str) -> bool {
@@ -89,10 +231,9 @@ pub fn is_non_official_https(raw: &str) -> bool {
     if scheme != "https" {
         return false;
     }
-    !OFFICIAL_DOMAINS.iter().any(|d| {
-        host == *d
-            || host.ends_with(d) && host.as_bytes().get(host.len() - d.len() - 1) == Some(&b'.')
-    })
+    !OFFICIAL_DOMAINS
+        .iter()
+        .any(|d| host_matches_domain(&host, d))
 }
 
 /// Strictly verify `raw` is an official Xiaomi MiMo HTTPS endpoint (`xiaomimimo.com` or subdomain).

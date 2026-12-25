@@ -11,7 +11,9 @@ pub mod apply_hookup;
 mod apply_tests;
 pub mod async_ops;
 pub mod components;
+pub mod connectivity;
 pub mod dispatch;
+mod dispatch_hookup;
 pub mod hookup_probe;
 mod hydrate;
 pub mod page_account;
@@ -25,7 +27,12 @@ pub mod page_metered;
 pub(crate) mod page_metered_adv;
 pub mod page_metered_crud;
 pub mod page_prefs;
+#[cfg(test)]
+mod r7_lane_d_tests;
+#[cfg(test)]
+mod r7_lane_d_ui_tests;
 pub mod security;
+mod surface_chrome;
 mod validation;
 
 use std::collections::{HashMap, HashSet};
@@ -109,6 +116,7 @@ pub struct SettingsState {
     pub acc_poll_interval: String,
     pub acc_alert_threshold: String,
     pub acc_notify_enabled: bool,
+    pub acc_connectivity_gen: u64,
     // Page 2 — Metered
     pub metered_accounts: Vec<MeteredAccountConfig>,
     pub selected_metered_idx: usize,
@@ -169,6 +177,7 @@ pub struct SettingsState {
     pub hookup_auto_mode_model: String,
     pub hookup_env_key: String,
     pub hookup_openclaw_agent_id: String,
+    pub hookup_plan_account_id: Option<String>,
     pub hookup_status_badge: String,
     pub hookup_feedback: Option<(String, bool)>,
     pub hookup_fetched_models: Vec<String>,
@@ -201,6 +210,7 @@ impl Default for SettingsState {
             acc_poll_interval: "60".to_string(),
             acc_alert_threshold: "10".to_string(),
             acc_notify_enabled: true,
+            acc_connectivity_gen: 0,
             metered_accounts: Vec::new(),
             selected_metered_idx: 0,
             met_edit_label: String::new(),
@@ -231,7 +241,7 @@ impl Default for SettingsState {
             agent_notify_complete: true,
             agent_notify_subagent: false,
             agent_notify_approval: true,
-            agent_island_show_idle: false,
+            agent_island_show_idle: true,
             agent_cooldown_secs: "60".to_string(),
             agent_monitor_orca: true,
             agent_custom_keywords: String::new(),
@@ -257,6 +267,7 @@ impl Default for SettingsState {
             hookup_auto_mode_model: String::new(),
             hookup_env_key: String::new(),
             hookup_openclaw_agent_id: "default".to_string(),
+            hookup_plan_account_id: None,
             hookup_status_badge: crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(
                 "claude",
             ),
@@ -363,13 +374,36 @@ impl SettingsState {
         }
     }
 
+    /// Bump monotonic catalog generation and clear stale fetched model chips (Wave R8 seam).
+    pub fn bump_hookup_models_gen(&mut self) {
+        self.hookup_models_gen = self.hookup_models_gen.saturating_add(1);
+        self.hookup_fetched_models.clear();
+    }
+
+    /// Invalidate any in-flight plan connectivity test and optionally clear the feedback banner.
+    pub fn invalidate_connectivity_test(&mut self, clear_feedback: bool) {
+        self.acc_connectivity_gen = self.acc_connectivity_gen.saturating_add(1);
+        if clear_feedback {
+            self.status_feedback = None;
+        }
+    }
+
     pub fn update_edit_value(&mut self, id: u16, value: String) {
         self.clear_validation_error(id);
         match id {
             EDIT_ACC_REMARK => self.acc_remark = value,
-            EDIT_ACC_KEY => self.acc_key = value,
-            EDIT_ACC_SK => self.acc_sk = value,
-            EDIT_ACC_BASE_URL => self.acc_base_url = value,
+            EDIT_ACC_KEY => {
+                self.acc_key = value;
+                self.invalidate_connectivity_test(false);
+            }
+            EDIT_ACC_SK => {
+                self.acc_sk = value;
+                self.invalidate_connectivity_test(false);
+            }
+            EDIT_ACC_BASE_URL => {
+                self.acc_base_url = value;
+                self.invalidate_connectivity_test(false);
+            }
             EDIT_ACC_INTERVAL => self.acc_poll_interval = value,
             EDIT_ACC_THRESH => self.acc_alert_threshold = value,
             EDIT_MET_PORT => self.met_proxy_port = value,
@@ -398,28 +432,6 @@ impl SettingsState {
             EDIT_HOOK_AUTO_MODE_MODEL => self.hookup_auto_mode_model = value,
             _ => {}
         }
-    }
-
-    /// Forward push from Overview `"接入 Agent ▾"` or Page 1 `"应用到 CLI ▾"`.
-    pub fn apply_plan_to_hookup(&mut self, provider: &str, cli_id: Option<&str>) {
-        self.active_subtab = 4; // Page 5 (`Agent 接入`)
-        if let Some(cli) = cli_id {
-            self.hookup_cli = cli.to_string();
-        }
-        self.hookup_provider = match provider {
-            "volcengine" | "bailian" | "xiaomi_mimo" => provider.to_string(),
-            _ => "custom".to_string(),
-        };
-        if self.hookup_provider != "xiaomi_mimo" {
-            self.hookup_reuse_mimo_key = false;
-        }
-        self.hookup_source_kind = "plan".to_string();
-        self.hookup_base_url = default_endpoint_for_provider(&self.hookup_provider).to_string();
-        let prov_label = friendly_provider_label(&self.hookup_provider);
-        self.hookup_feedback = Some((
-            format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
-            false,
-        ));
     }
 }
 
@@ -484,8 +496,21 @@ pub fn render_settings_tab(
             palette,
         ),
         3 => render_agents_page(
-            pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, content_w, vp_top,
-            vp_bot, scale, palette,
+            pm,
+            texts,
+            hits,
+            edits,
+            st,
+            &state.agents,
+            icons,
+            is_dark,
+            origin_x,
+            body_y,
+            content_w,
+            vp_top,
+            vp_bot,
+            scale,
+            palette,
         ),
         _ => render_hookup_page(
             pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, content_w, vp_top,

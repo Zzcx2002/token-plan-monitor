@@ -107,13 +107,15 @@ where
                 tpm_core::schema::config::default_region_for_provider(&st.acc_provider).to_string()
             })
     };
-    let plan_scope = if !st.acc_plan_scope.trim().is_empty() {
-        st.acc_plan_scope.trim().to_string()
-    } else {
-        existing
+    let plan_scope = match crate::main_window::settings::security::normalize_plan_scope(
+        &st.acc_provider,
+        &st.acc_plan_scope,
+    ) {
+        Ok(sc) if !st.acc_plan_scope.trim().is_empty() => sc.to_string(),
+        _ => existing
             .map(|e| e.plan_scope.clone())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "all".to_string())
+            .unwrap_or_else(|| "all".to_string()),
     };
     let enabled = existing.map(|e| e.enabled).unwrap_or(true);
     let entry = PlanAccountConfig {
@@ -175,6 +177,7 @@ where
     st.plan_accounts = cfg.settings.accounts;
     st.acc_key.clear();
     st.acc_sk.clear();
+    st.invalidate_connectivity_test(false);
     st.status_feedback = Some(("账号配置与凭据已安全保存。".to_string(), false));
     true
 }
@@ -187,7 +190,10 @@ pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner
     };
     if !confirm_modal(
         owner,
-        &spec_confirm_delete_plan_account(&target.provider, &target.label),
+        &spec_confirm_delete_plan_account(
+            &crate::main_window::settings::friendly_provider_label(&target.provider),
+            &target.label,
+        ),
     ) {
         st.status_feedback = Some(("已取消删除".to_string(), false));
         return false;
@@ -226,6 +232,11 @@ where
     }
     st.plan_accounts = cfg.settings.accounts;
     st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
+    if st.hookup_plan_account_id.as_deref() == Some(target.account_id.as_str()) {
+        st.hookup_plan_account_id = None;
+    }
+    st.sync_selected_plan_or_reset();
+    st.invalidate_connectivity_test(false);
     if let Err(e) = delete_cred(&target.provider, &target.account_id) {
         st.status_feedback = Some((
             crate::render::layout_kit::concat2("账号已移除，但清理凭据失败：", &e.to_string()),
@@ -290,6 +301,31 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     crate::main_window::settings::page_metered_crud::commit_metered_prefs(st, &mut prefs, data_dir)
 }
 
+/// Atomically update `widget.json` `visible` flag while preserving all unknown keys (`P1-11`).
+#[inline(never)]
+pub fn persist_default_show_card(data_dir: &Path, visible: bool) -> Result<(), String> {
+    let mut widget_obj = read_json_value(&data_dir.join("widget.json"))
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    widget_obj
+        .entry("schema_version".to_string())
+        .or_insert_with(|| serde_json::Value::from(tpm_core::schema::config::SCHEMA_VERSION));
+    let w_entry = widget_obj
+        .entry("widget".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if let Some(wm) = w_entry.as_object_mut() {
+        wm.insert("visible".to_string(), serde_json::Value::Bool(visible));
+    }
+    write_schema_json(
+        &data_dir.join("widget.json"),
+        &serde_json::Value::Object(widget_obj),
+        true,
+    )
+    .map_err(|e| crate::render::layout_kit::concat2("保存悬浮卡配置失败：", &e.to_string()))
+}
+
 /// Atomically persist `widget.json` (`visible`) and `config.json` (`retention_days`),
 /// preserving unknown keys. `retention_days` is never written to `appearance.json`.
 #[inline(never)]
@@ -312,32 +348,8 @@ pub fn save_prefs_action(st: &mut SettingsState, data_dir: &Path) -> bool {
             return false;
         }
     };
-    let mut widget_obj = read_json_value(&data_dir.join("widget.json"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    widget_obj
-        .entry("schema_version".to_string())
-        .or_insert_with(|| serde_json::Value::from(tpm_core::schema::config::SCHEMA_VERSION));
-    let w_entry = widget_obj
-        .entry("widget".to_string())
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    if let Some(wm) = w_entry.as_object_mut() {
-        wm.insert(
-            "visible".to_string(),
-            serde_json::Value::Bool(st.default_show_card),
-        );
-    }
-    if let Err(e) = write_schema_json(
-        &data_dir.join("widget.json"),
-        &serde_json::Value::Object(widget_obj),
-        true,
-    ) {
-        st.status_feedback = Some((
-            crate::render::layout_kit::concat2("保存悬浮卡配置失败：", &e.to_string()),
-            true,
-        ));
+    if let Err(msg) = persist_default_show_card(data_dir, st.default_show_card) {
+        st.status_feedback = Some((msg, true));
         return false;
     }
     let mut cfg = read_json_value(&data_dir.join("config.json"))

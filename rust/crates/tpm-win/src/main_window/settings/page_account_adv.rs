@@ -148,7 +148,7 @@ pub(super) fn render_account_advanced_section(
         ];
         let sc_idx = match st.acc_plan_scope.as_str() {
             "coding_plan" | "coding" => 1,
-            "token_plan" | "token" => 2,
+            "token_plan" | "token" | "agent_plan" => 2,
             _ => 0,
         };
         draw_segmented_bar(
@@ -159,7 +159,7 @@ pub(super) fn render_account_advanced_section(
             y,
             (gw - 44.0).max(140.0),
             24.0,
-            6.0,
+            12.0,
             scale,
             &sc_items,
             sc_idx,

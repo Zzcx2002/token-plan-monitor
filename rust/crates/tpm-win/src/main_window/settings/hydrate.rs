@@ -5,9 +5,12 @@
 use std::path::Path;
 
 use tpm_core::schema::config::PlanAccountConfig;
+use tpm_core::schema::metered::MeteredAccountConfig;
 
-use crate::main_window::settings::security::has_tpm_claude_hook;
-use crate::main_window::settings::SettingsState;
+use crate::main_window::settings::security::{has_tpm_antigravity_hook, has_tpm_claude_hook};
+use crate::main_window::settings::{
+    friendly_provider_label, hookup_probe, page_hookup, page_hookup_adv, SettingsState,
+};
 
 impl SettingsState {
     /// Load settings snapshot from `data_dir` tolerantly (never reads secrets from plaintext JSON).
@@ -43,13 +46,20 @@ impl SettingsState {
             if let Some(r) = m.fx.rates.get("USD") {
                 self.met_fx_usd = r.clone();
             }
-            if let Some(acc) = self.metered_accounts.get(self.selected_metered_idx) {
-                self.met_allow_unauth_passthrough = acc.allow_unauthenticated_passthrough;
-                self.met_balance_alert_threshold =
-                    acc.balance_alert_threshold.clone().unwrap_or_default();
+            if self.metered_accounts.is_empty() {
+                self.selected_metered_idx = 0;
+                self.reset_metered_account_fields();
             } else {
-                self.met_allow_unauth_passthrough = false;
-                self.met_balance_alert_threshold.clear();
+                if self.selected_metered_idx >= self.metered_accounts.len() {
+                    self.selected_metered_idx = 0;
+                }
+                if let Some(acc) = self
+                    .metered_accounts
+                    .get(self.selected_metered_idx)
+                    .cloned()
+                {
+                    self.sync_metered_account_fields(&acc);
+                }
             }
             self.met_alert_enabled = m.alert_enabled;
             self.met_log_sources = [
@@ -87,26 +97,37 @@ impl SettingsState {
             let wf = tpm_core::schema::config::WidgetFile::from_json_tolerant(&v);
             self.default_show_card = wf.widget.visible;
         }
-        if let Ok(Some(v)) = tpm_core::schema::read_json_value(&data_dir.join("agents.json")) {
-            let (a, _) = tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v);
-            self.agent_enabled = a.agents.enabled;
-            self.agent_show_island = a.agents.show_floating_island;
-            self.agent_show_on_card = a.agents.show_on_card;
-            self.agent_notify_complete = a.agents.notify_on_complete;
-            self.agent_notify_subagent = a.agents.notify_on_subagent_complete;
-            self.agent_notify_approval = a.agents.notify_on_approval;
-            self.agent_island_show_idle = a.agents.island_show_idle;
-            self.agent_cooldown_secs = a.agents.notify_cooldown_seconds.to_string();
-            self.agent_monitor_orca = a.agents.monitor_orca_sessions;
-            self.agent_custom_keywords = a
-                .agents
-                .custom_agents
-                .iter()
-                .map(|c| c.pattern.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            if !a.agents.enabled_agents.is_empty() {
-                self.enabled_agents = a.agents.enabled_agents.into_iter().collect();
+        match tpm_core::schema::read_json_value(&data_dir.join("agents.json")) {
+            Ok(Some(v)) => {
+                let (a, _) = tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v);
+                self.agent_enabled = a.agents.enabled;
+                self.agent_show_island = a.agents.show_floating_island;
+                self.agent_show_on_card = a.agents.show_on_card;
+                self.agent_notify_complete = a.agents.notify_on_complete;
+                self.agent_notify_subagent = a.agents.notify_on_subagent_complete;
+                self.agent_notify_approval = a.agents.notify_on_approval;
+                // D-34: default `true` only when `island_show_idle` is absent on disk.
+                let explicit_idle = v
+                    .get("agents")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|o| o.get("island_show_idle"))
+                    .and_then(serde_json::Value::as_bool);
+                self.agent_island_show_idle = explicit_idle.unwrap_or(true);
+                self.agent_cooldown_secs = a.agents.notify_cooldown_seconds.to_string();
+                self.agent_monitor_orca = a.agents.monitor_orca_sessions;
+                self.agent_custom_keywords = a
+                    .agents
+                    .custom_agents
+                    .iter()
+                    .map(|c| c.pattern.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !a.agents.enabled_agents.is_empty() {
+                    self.enabled_agents = a.agents.enabled_agents.into_iter().collect();
+                }
+            }
+            _ => {
+                self.agent_island_show_idle = true;
             }
         }
         if let Some(home) = std::env::var_os("USERPROFILE")
@@ -115,7 +136,59 @@ impl SettingsState {
         {
             let claude_path = tpm_core::hookup::claude_code::resolve_settings_path(None, &home);
             self.claude_hook_installed = has_tpm_claude_hook(&claude_path);
+            let agy_path = home.join(".gemini").join("config").join("hooks.json");
+            self.antigravity_hook_installed = has_tpm_antigravity_hook(&agy_path);
         }
+    }
+
+    /// Re-hydrate currently selected plan account, or reset editor fields when none remain (`P1-9`).
+    pub fn sync_selected_plan_or_reset(&mut self) {
+        if self.plan_accounts.is_empty() {
+            self.selected_plan_idx = 0;
+            self.acc_region =
+                tpm_core::schema::config::default_region_for_provider(&self.acc_provider)
+                    .to_string();
+            self.acc_plan_scope = "all".to_string();
+            self.acc_remark.clear();
+            self.acc_key.clear();
+            self.acc_sk.clear();
+            self.acc_base_url.clear();
+            self.acc_poll_interval = "60".to_string();
+            self.acc_notify_enabled = true;
+            return;
+        }
+        self.selected_plan_idx = self.selected_plan_idx.min(self.plan_accounts.len() - 1);
+        if let Some(acc) = self.plan_accounts.get(self.selected_plan_idx).cloned() {
+            self.sync_plan_account_fields(&acc);
+        }
+    }
+
+    /// Populate metered account editor fields (`acc.base_url` first, fallback `extra["base_url"]`, `B-05`).
+    pub fn sync_metered_account_fields(&mut self, acc: &MeteredAccountConfig) {
+        self.met_edit_label = acc.label.clone();
+        self.met_edit_base_url = if !acc.base_url.trim().is_empty() {
+            acc.base_url.clone()
+        } else {
+            acc.extra
+                .get("base_url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        self.met_edit_key.clear();
+        self.met_edit_currency = if acc.currency == "USD" { "USD" } else { "CNY" }.to_string();
+        self.met_allow_unauth_passthrough = acc.allow_unauthenticated_passthrough;
+        self.met_balance_alert_threshold = acc.balance_alert_threshold.clone().unwrap_or_default();
+    }
+
+    /// Reset metered editor fields to safe defaults (`B-05`: disables unauth passthrough).
+    pub fn reset_metered_account_fields(&mut self) {
+        self.met_edit_label.clear();
+        self.met_edit_base_url.clear();
+        self.met_edit_key.clear();
+        self.met_edit_currency = "CNY".to_string();
+        self.met_allow_unauth_passthrough = false;
+        self.met_balance_alert_threshold.clear();
     }
 
     /// Populate non-secret plan account editor fields and clear secret inputs.
@@ -151,6 +224,78 @@ impl SettingsState {
             .get("notify_enabled")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true);
+    }
+
+    /// Forward push from Overview `"接入 Agent ▾"` or Page 1 `"应用到 CLI"`.
+    pub fn apply_plan_to_hookup(&mut self, provider: &str, cli_id: Option<&str>) {
+        self.active_subtab = 4; // Page 5 (`Agent 接入`)
+        if let Some(cli) = cli_id {
+            self.hookup_cli = cli.to_string();
+        }
+        self.hookup_status_badge = hookup_probe::probe_cli_hookup_badge(&self.hookup_cli);
+        let caps = page_hookup::cli_capabilities(&self.hookup_cli);
+        if !caps.api_modes.is_empty() && !caps.api_modes.contains(&self.hookup_api_mode.as_str()) {
+            self.hookup_api_mode = caps.api_modes[0].to_string();
+        }
+        if !caps.auth_styles.is_empty()
+            && !caps.auth_styles.contains(&self.hookup_auth_style.as_str())
+        {
+            self.hookup_auth_style = caps.auth_styles[0].to_string();
+        }
+        self.hookup_provider = match provider {
+            "volcengine" | "bailian" | "xiaomi_mimo" => provider.to_string(),
+            _ => "custom".to_string(),
+        };
+        if self.hookup_provider != "xiaomi_mimo" {
+            self.hookup_reuse_mimo_key = false;
+        }
+        self.hookup_region_override.clear();
+        self.hookup_source_kind = "plan".to_string();
+        let keeps_selected = self.hookup_plan_account_id.as_deref().is_some_and(|id| {
+            self.plan_accounts.iter().any(|a| {
+                a.account_id == id
+                    && a.provider == self.hookup_provider
+                    && hookup_probe::is_hookup_eligible_provider(&a.provider)
+            })
+        });
+        if !keeps_selected {
+            self.hookup_plan_account_id = self
+                .plan_accounts
+                .iter()
+                .find(|a| {
+                    a.provider == self.hookup_provider
+                        && a.enabled
+                        && hookup_probe::is_hookup_eligible_provider(&a.provider)
+                })
+                .or_else(|| {
+                    self.plan_accounts.iter().find(|a| {
+                        a.provider == self.hookup_provider
+                            && hookup_probe::is_hookup_eligible_provider(&a.provider)
+                    })
+                })
+                .map(|a| a.account_id.clone());
+        }
+        self.hookup_base_url = default_endpoint_for_provider(&self.hookup_provider).to_string();
+        self.bump_hookup_models_gen();
+        let prov_label = friendly_provider_label(&self.hookup_provider);
+        self.hookup_feedback = Some((
+            format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
+            false,
+        ));
+    }
+
+    /// Forward push bound to a specific plan account (`P1-6` / Wave R8 seam).
+    pub fn apply_plan_account_to_hookup(&mut self, acc: &PlanAccountConfig, cli_id: Option<&str>) {
+        self.hookup_plan_account_id = Some(acc.account_id.clone());
+        self.apply_plan_to_hookup(&acc.provider, cli_id);
+        if acc.provider == "xiaomi_mimo" && matches!(acc.region.as_str(), "sgp" | "ams") {
+            self.hookup_region_override = acc.region.clone();
+            self.hookup_base_url = page_hookup_adv::effective_hookup_base_url(
+                &acc.provider,
+                &acc.region,
+                &self.hookup_base_url,
+            );
+        }
     }
 }
 

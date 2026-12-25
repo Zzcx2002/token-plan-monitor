@@ -2,7 +2,11 @@
 
 //! Real 4-CLI disk hookup status badge probe & config directory opener.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use tpm_core::schema::config::PlanAccountConfig;
+
+use crate::main_window::settings::SettingsState;
 
 fn user_home() -> PathBuf {
     std::env::var_os("USERPROFILE")
@@ -86,12 +90,54 @@ pub fn cli_capabilities(cli_id: &str) -> CliCapabilities {
     }
 }
 
+/// Resolve Hermes config path respecting `$HERMES_HOME` then `%LOCALAPPDATA%\hermes\config.yaml` (`P0-6`/`B-10`).
+pub fn resolve_hermes_config_path_env(home: &Path) -> PathBuf {
+    let hermes_home = std::env::var("HERMES_HOME").ok();
+    let local_app = std::env::var("LOCALAPPDATA").ok();
+    tpm_core::hookup::hermes_cli::resolve_hermes_config_path(
+        hermes_home.as_deref(),
+        local_app.as_deref(),
+        home,
+        cfg!(windows),
+    )
+}
+
+/// Returns `false` for local-only monitor providers without external CLI hookup endpoints (`P1-6`).
+pub fn is_hookup_eligible_provider(provider: &str) -> bool {
+    !matches!(provider, "antigravity" | "codex")
+}
+
+/// Return `(original_plan_index, account)` entries eligible for external CLI hookup (`P1-6`).
+pub fn hookup_eligible_plan_accounts(st: &SettingsState) -> Vec<(usize, &PlanAccountConfig)> {
+    st.plan_accounts
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| is_hookup_eligible_provider(&a.provider))
+        .collect()
+}
+
+/// Compute active segment index inside `eligible` matching `hookup_plan_account_id` (`P1-6`).
+pub fn active_hookup_plan_picker_index(
+    st: &SettingsState,
+    eligible: &[(usize, &PlanAccountConfig)],
+) -> usize {
+    if let Some(id) = st.hookup_plan_account_id.as_deref() {
+        if let Some(pos) = eligible.iter().position(|(_, a)| a.account_id == id) {
+            return pos;
+        }
+    }
+    eligible
+        .iter()
+        .position(|(orig_idx, _)| *orig_idx == st.selected_plan_idx)
+        .unwrap_or(0)
+}
+
 /// Resolve the primary config file path for a given hookup CLI.
 pub fn cli_config_path(cli_id: &str) -> PathBuf {
     let home = user_home();
     match cli_id {
         "codex" => home.join(".codex").join("config.toml"),
-        "hermes" => home.join(".hermes").join("config.yaml"),
+        "hermes" => resolve_hermes_config_path_env(&home),
         "openclaw" => home.join(".openclaw").join("openclaw.json"),
         _ => tpm_core::hookup::claude_code::resolve_settings_path(None, &home),
     }
@@ -166,7 +212,8 @@ pub fn render_hookup_context_pickers(
     use crate::main_window::controls::{draw_segmented_bar, push_text, HitAction};
     use crate::win32_sys::dwrite::TextRole;
     let start_y = y;
-    if st.hookup_source_kind == "plan" && !st.plan_accounts.is_empty() {
+    let eligible = hookup_eligible_plan_accounts(st);
+    if st.hookup_source_kind == "plan" && !eligible.is_empty() {
         push_text(
             texts,
             "关联账号",
@@ -178,18 +225,17 @@ pub fn render_hookup_context_pickers(
             11.0,
             palette.muted,
         );
-        let opts: Vec<(String, HitAction)> = st
-            .plan_accounts
+        let shown: Vec<(usize, &PlanAccountConfig)> = eligible.into_iter().take(4).collect();
+        let active_idx = active_hookup_plan_picker_index(st, &shown);
+        let opts: Vec<(String, HitAction)> = shown
             .iter()
-            .take(4)
-            .enumerate()
-            .map(|(i, a)| {
+            .map(|(orig_idx, a)| {
                 let lbl = if a.label.trim().is_empty() {
                     crate::main_window::settings::friendly_provider_label(&a.provider)
                 } else {
                     a.label.clone()
                 };
-                (lbl, HitAction::SettingsSelectHookupPlanAccount(i))
+                (lbl, HitAction::SettingsSelectHookupPlanAccount(*orig_idx))
             })
             .collect();
         let refs: Vec<(&str, HitAction)> =
@@ -202,10 +248,10 @@ pub fn render_hookup_context_pickers(
             y,
             (w - 64.0).max(160.0),
             24.0,
-            6.0,
+            12.0,
             scale,
             &refs,
-            0,
+            active_idx,
             None,
             None,
             palette,
@@ -247,7 +293,7 @@ pub fn render_hookup_context_pickers(
             y,
             160.0_f32.min((w - 64.0).max(120.0)),
             24.0,
-            6.0,
+            12.0,
             scale,
             &ids,
             idx,

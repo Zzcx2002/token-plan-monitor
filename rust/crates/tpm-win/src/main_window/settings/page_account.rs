@@ -12,8 +12,8 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{draw_badge_pill, draw_edit_field, BadgeTone};
+use crate::main_window::settings::surface_chrome::draw_settings_group_card;
 use crate::main_window::settings::{SettingsState, EDIT_ACC_KEY, EDIT_ACC_REMARK, EDIT_ACC_SK};
-use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
@@ -93,22 +93,8 @@ pub fn render_account_page(
     for (i, acc) in st.plan_accounts.iter().enumerate() {
         let selected = i == st.selected_plan_idx;
         let ch = 46.0;
-        draw_card(
-            pm,
-            origin_x * scale,
-            y * scale,
-            content_w * scale,
-            ch * scale,
-            10.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(
-                if selected {
-                    palette.accent
-                } else {
-                    palette.border
-                },
-                255,
-            ),
+        draw_settings_group_card(
+            pm, origin_x, y, content_w, ch, selected, scale, is_dark, palette,
         );
         if let Some(pool) = icons {
             crate::render::layout_kit::draw_resolved_icon_dp(
@@ -189,41 +175,32 @@ pub fn render_account_page(
                 pm,
                 texts,
                 hits,
-                origin_x + content_w - 104.0,
+                origin_x + content_w - 94.0,
                 y + 10.0,
-                94.0,
+                84.0,
                 26.0,
                 scale,
-                "应用到 CLI  ",
+                "应用到 CLI",
                 false,
                 HitAction::SettingsPushPlanToHookup(i),
                 palette,
-            );
-            crate::render::icons::draw_chevron_vertical(
-                pm,
-                (origin_x + content_w - 20.0) * scale,
-                (y + 23.0) * scale,
-                8.0 * scale,
-                false,
-                hex_color(palette.text_secondary, 255),
             );
         }
         y += ch + 8.0;
     }
 
-    // L1 Current account editor card
+    // L1 Current account editor card (reserve height for validation errors, `P2-10`)
     let card_y = y;
     let needs_ak_sk = matches!(st.acc_provider.as_str(), "volcengine" | "bailian");
-    let fields_h = 34.0 + 32.0 + 38.0 + 54.0 * if needs_ak_sk { 3.0 } else { 2.0 } + 42.0;
-    draw_card(
-        pm,
-        origin_x * scale,
-        card_y * scale,
-        content_w * scale,
-        fields_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
+    let err_extra = [EDIT_ACC_REMARK, EDIT_ACC_KEY, EDIT_ACC_SK]
+        .iter()
+        .filter(|id| st.field_error(**id).is_some())
+        .count() as f32
+        * 18.0;
+    let fields_h =
+        34.0 + 32.0 + 38.0 + 54.0 * if needs_ak_sk { 3.0 } else { 2.0 } + 42.0 + err_extra;
+    draw_settings_group_card(
+        pm, origin_x, card_y, content_w, fields_h, false, scale, is_dark, palette,
     );
     let inner_x = origin_x + 14.0;
     let inner_w = content_w - 28.0;
@@ -252,7 +229,7 @@ pub fn render_account_page(
         fy,
         inner_w,
         26.0,
-        7.0,
+        13.0,
         scale,
         &prov_items,
         prov_idx,
@@ -290,7 +267,7 @@ pub fn render_account_page(
         fy,
         (inner_w - 40.0).max(120.0),
         24.0,
-        6.0,
+        12.0,
         scale,
         &reg_items,
         reg_idx,

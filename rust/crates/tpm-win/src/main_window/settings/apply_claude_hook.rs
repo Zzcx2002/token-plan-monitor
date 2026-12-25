@@ -11,9 +11,20 @@ use super::security::{
 };
 use super::{AgentProbeEntry, SettingsState};
 use crate::win32_sys::confirm_dialog::{
-    confirm_modal, spec_confirm_claude_hook_install, spec_confirm_fetch_models,
+    confirm_modal, spec_confirm_claude_hook_install, spec_confirm_fetch_models, ConfirmDialogSpec,
 };
 use crate::win32_sys::dynload::Hwnd;
+
+/// Confirmation dialog before modifying/removing TPM entries from `~/.claude/settings.json` (`B-21`).
+pub fn spec_confirm_claude_hook_remove(settings_path: &str) -> ConfirmDialogSpec {
+    ConfirmDialogSpec {
+        title: "移除 Claude Code Hook？".to_string(),
+        body: format!(
+            "将修改 {settings_path}，仅移除 TokenPlanMonitor 写入的 Hook 条目，保留您的其他配置与自定义 Hook。"
+        ),
+        warning: true,
+    }
+}
 
 /// Confirm dialog #7 — genuinely install Claude Code Hook into `settings.json` (atomic merge).
 #[inline(never)]
@@ -48,21 +59,43 @@ pub fn confirm_install_claude_hook(st: &mut SettingsState, owner: Hwnd) {
     }
 }
 
-/// Genuinely remove TPM Claude Code Hook entries from `settings.json` (atomic merge).
-#[inline(never)]
-pub fn remove_claude_hook_action(st: &mut SettingsState) {
+/// Testable Claude Code Hook removal gated by explicit user confirmation (`B-21`).
+pub fn remove_claude_hook_with<FC, FR>(st: &mut SettingsState, confirm: FC, remove_file: FR) -> bool
+where
+    FC: FnOnce(&ConfirmDialogSpec) -> bool,
+    FR: FnOnce(&std::path::Path) -> Result<usize, String>,
+{
     let home = user_home();
     let path = resolve_settings_path(None, &home);
-    match remove_claude_hook_file(&path) {
+    let spec = spec_confirm_claude_hook_remove(&path.display().to_string());
+    if !confirm(&spec) {
+        st.status_feedback = Some(("已取消移除".to_string(), false));
+        return false;
+    }
+    match remove_file(&path) {
         Ok(_) => {
             st.claude_hook_installed = false;
             if let Some(entry) = st.agent_probe_cache.get_mut("claude_code") {
                 entry.channel = "进程".to_string();
             }
             st.status_feedback = Some(("已移除 Claude Code Hook 配置。".to_string(), false));
+            true
         }
-        Err(e) => st.status_feedback = Some((e, true)),
+        Err(e) => {
+            st.status_feedback = Some((e, true));
+            false
+        }
     }
+}
+
+/// Genuinely remove TPM Claude Code Hook entries from `settings.json` (atomic merge, confirmed).
+#[inline(never)]
+pub fn remove_claude_hook_action(st: &mut SettingsState, owner: Hwnd) {
+    let _ = remove_claude_hook_with(
+        st,
+        |spec| confirm_modal(owner, spec),
+        remove_claude_hook_file,
+    );
 }
 
 /// Confirm dialog #6 (on non-official origin) -> returns `true` when caller should launch async fetch.
@@ -74,7 +107,11 @@ pub fn confirm_fetch_models_action(st: &mut SettingsState, owner: Hwnd) -> bool 
         return false;
     }
     if is_non_official_https(&st.hookup_base_url) {
-        let spec = spec_confirm_fetch_models(&st.hookup_cli, &st.hookup_provider, &origin);
+        let spec = spec_confirm_fetch_models(
+            &st.hookup_cli,
+            &crate::main_window::settings::friendly_provider_label(&st.hookup_provider),
+            &origin,
+        );
         if !confirm_modal(owner, &spec) {
             st.hookup_feedback = Some(("已取消拉取模型".to_string(), false));
             return false;

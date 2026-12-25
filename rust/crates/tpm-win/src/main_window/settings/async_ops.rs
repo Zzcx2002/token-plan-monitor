@@ -19,6 +19,8 @@ use tpm_core::sys_win::winhttp::WinHttpTransport;
 use crate::main_window::settings::AgentProbeEntry;
 use crate::win32_sys::tray_sys::post_wake_key;
 
+const CONNECTIVITY_WAKE_SENTINEL: u64 = u64::MAX;
+
 type ModelsMailboxEntry = (u64, Result<Vec<String>, String>);
 
 /// Thread-safe result mailbox drained by the UI thread on `WM_APP_WAKE`.
@@ -31,7 +33,9 @@ pub struct SettingsAsyncMailbox {
 impl SettingsAsyncMailbox {
     pub fn push_probe(&self, gen: u64, map: HashMap<String, AgentProbeEntry>) {
         if let Ok(mut g) = self.probe.lock() {
-            *g = Some((gen, map));
+            if g.as_ref().is_none_or(|(prev, _)| gen >= *prev) {
+                *g = Some((gen, map));
+            }
         }
     }
 
@@ -41,23 +45,36 @@ impl SettingsAsyncMailbox {
 
     pub fn push_models(&self, gen: u64, res: Result<Vec<String>, String>) {
         if let Ok(mut g) = self.models.lock() {
-            *g = Some((gen, res));
+            if g.as_ref().is_none_or(|(prev, _)| gen >= *prev) {
+                *g = Some((gen, res));
+            }
         }
     }
 
     pub fn take_models(&self) -> Option<ModelsMailboxEntry> {
-        self.models.lock().ok().and_then(|mut g| g.take())
+        if let Some(entry) = self.models.lock().ok().and_then(|mut g| g.take()) {
+            return Some(entry);
+        }
+        if super::connectivity::global_connectivity_mailbox().has_pending() {
+            return Some((CONNECTIVITY_WAKE_SENTINEL, Ok(Vec::new())));
+        }
+        None
     }
 }
 
 /// Apply async `/models` result ONLY if generation matches (monotonic guard, `F-30`).
+/// Also drains pending connectivity-test results without requiring edits outside `settings/**`.
 pub fn apply_models_results(
     st: &mut crate::main_window::settings::SettingsState,
     gen: u64,
     res: Result<Vec<String>, String>,
 ) -> bool {
+    let conn_dirty = super::connectivity::drain_connectivity_results(st);
+    if gen == CONNECTIVITY_WAKE_SENTINEL {
+        return conn_dirty;
+    }
     if gen != st.hookup_models_gen {
-        return false;
+        return conn_dirty;
     }
     match res {
         Ok(ids) if !ids.is_empty() => {
@@ -191,9 +208,19 @@ pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
                 (hooked, if hooked { "Hook" } else { "进程" })
             }
             ("codex", Some(h)) => (h.join(".codex").join("config.toml").is_file(), "JSONL"),
-            ("antigravity", _) => (proc_hit, "Hook"),
+            ("antigravity", Some(h)) => {
+                let hooked = super::security::has_tpm_antigravity_hook(
+                    &h.join(".gemini").join("config").join("hooks.json"),
+                );
+                (hooked, if hooked { "Hook" } else { "进程" })
+            }
             ("opencode", Some(h)) => (h.join(".opencode").exists(), "SQLite"),
-            ("hermes", Some(h)) => (h.join(".hermes").exists(), "SQLite"),
+            ("hermes", Some(h)) => {
+                let cfg_path = super::hookup_probe::resolve_hermes_config_path_env(h);
+                let exists =
+                    cfg_path.parent().is_some_and(|p| p.exists()) || h.join(".hermes").exists();
+                (exists, "SQLite")
+            }
             ("openclaw", Some(h)) => (h.join(".openclaw").exists(), "JSONL"),
             _ => (false, "进程"),
         };

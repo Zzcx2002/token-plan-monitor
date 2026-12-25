@@ -14,10 +14,10 @@ use crate::main_window::controls::{
     draw_action_button, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::draw_edit_field;
+use crate::main_window::settings::surface_chrome::draw_settings_group_card;
 use crate::main_window::settings::{
     SettingsState, EDIT_MET_BASE_URL, EDIT_MET_KEY, EDIT_MET_LABEL,
 };
-use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::confirm_dialog::{confirm_modal, ConfirmDialogSpec};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::dynload::Hwnd;
@@ -31,6 +31,7 @@ pub fn render_metered_editor_card(
     hits: &mut Vec<HitRegion>,
     edits: &mut Vec<EditFieldSpec>,
     st: &SettingsState,
+    is_dark: bool,
     origin_x: f32,
     y: f32,
     content_w: f32,
@@ -45,15 +46,8 @@ pub fn render_metered_editor_card(
         .count() as f32
         * 18.0;
     let card_h = 236.0 + err_extra;
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        card_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
+    draw_settings_group_card(
+        pm, origin_x, y, content_w, card_h, false, scale, is_dark, palette,
     );
     let ix = origin_x + 14.0;
     let iw = content_w - 28.0;
@@ -199,27 +193,6 @@ pub fn render_metered_editor_card(
     card_h + 10.0
 }
 
-pub fn upsert_metered_account_in_prefs(
-    st: &mut SettingsState,
-    prefs: &mut MeteredPreferences,
-) -> Result<Option<(String, String, Option<String>)>, String> {
-    let vault = CredentialVault::new(WinVaultKeyring::production());
-    upsert_metered_account_with(
-        st,
-        prefs,
-        |id| {
-            vault
-                .load_metered_secret(id, "api_key")
-                .map_err(|e| e.to_string())
-        },
-        |id, prov, key| {
-            vault
-                .save_metered_secret(id, "api_key", key, Some(prov))
-                .map_err(|e| e.to_string())
-        },
-    )
-}
-
 pub fn upsert_metered_account_with<FL, FS>(
     st: &mut SettingsState,
     prefs: &mut MeteredPreferences,
@@ -232,9 +205,17 @@ where
 {
     let label = st.met_edit_label.trim();
     if label.is_empty() {
+        if !st.met_edit_base_url.trim().is_empty() || !st.met_edit_key.trim().is_empty() {
+            st.raise_validation_error(
+                EDIT_MET_LABEL,
+                "已填写 Base URL 或 API Key，请先填写按量账号备注名称",
+            );
+            return Err("请先填写按量账号备注名称".to_string());
+        }
         return Ok(None);
     }
     let existing = st.metered_accounts.get(st.selected_metered_idx).cloned();
+    let is_new = existing.is_none();
     let acc_id = existing
         .as_ref()
         .map(|a| a.account_id.clone())
@@ -262,7 +243,9 @@ where
         extra: std::collections::BTreeMap::new(),
     });
     entry.account_id = acc_id.clone();
-    entry.provider = infer_metered_provider(label, base).to_string();
+    if is_new || entry.provider.trim().is_empty() {
+        entry.provider = infer_metered_provider(label, base).to_string();
+    }
     entry.label = label.to_string();
     entry.base_url = base.to_string();
     entry.currency = st.met_edit_currency.clone();
@@ -275,25 +258,22 @@ where
     entry.allow_unauthenticated_passthrough = st.met_allow_unauth_passthrough;
     let ba = st.met_balance_alert_threshold.trim();
     entry.balance_alert_threshold = (!ba.is_empty()).then(|| ba.to_string());
-    if base.is_empty() {
-        entry.extra.remove("base_url");
-    } else {
-        entry
-            .extra
-            .insert("base_url".to_string(), serde_json::json!(base));
-    }
+    entry.extra.remove("base_url");
     let mut rollback = None;
     if !st.met_edit_key.trim().is_empty() {
         let prev = load_cred(&acc_id).unwrap_or(None);
         save_cred(&acc_id, &entry.provider, st.met_edit_key.trim())?;
         rollback = Some((acc_id.clone(), entry.provider.clone(), prev));
     }
-    if let Some(pos) = prefs.accounts.iter().position(|a| a.account_id == acc_id) {
+    let saved_idx = if let Some(pos) = prefs.accounts.iter().position(|a| a.account_id == acc_id) {
         prefs.accounts[pos] = entry;
+        pos
     } else {
         prefs.accounts.push(entry);
-    }
+        prefs.accounts.len() - 1
+    };
     st.metered_accounts = prefs.accounts.clone();
+    st.selected_metered_idx = saved_idx;
     Ok(rollback)
 }
 
@@ -307,12 +287,20 @@ pub fn rollback_metered_secret(rb: (String, String, Option<String>)) {
     }
 }
 
-pub fn commit_metered_prefs(
+pub fn commit_metered_prefs_with<FL, FS, FR>(
     st: &mut SettingsState,
     prefs: &mut MeteredPreferences,
     data_dir: &Path,
-) -> bool {
-    let rb = match upsert_metered_account_in_prefs(st, prefs) {
+    load_cred: FL,
+    save_cred: FS,
+    rollback_cred: FR,
+) -> bool
+where
+    FL: FnOnce(&str) -> Result<Option<String>, String>,
+    FS: FnOnce(&str, &str, &str) -> Result<(), String>,
+    FR: FnOnce((String, String, Option<String>)),
+{
+    let rb = match upsert_metered_account_with(st, prefs, load_cred, save_cred) {
         Ok(r) => r,
         Err(e) => {
             st.status_feedback = Some((format!("保存按量凭据失败：{e}"), true));
@@ -329,17 +317,42 @@ pub fn commit_metered_prefs(
     }
     match write_schema_json(&data_dir.join("metered.json"), prefs, true) {
         Ok(()) => {
+            st.met_edit_key.clear();
             st.status_feedback = Some(("按量配置已保存。".to_string(), false));
             true
         }
         Err(e) => {
             if let Some(r) = rb {
-                rollback_metered_secret(r);
+                rollback_cred(r);
             }
             st.status_feedback = Some((format!("保存按量配置失败：{e}"), true));
             false
         }
     }
+}
+
+pub fn commit_metered_prefs(
+    st: &mut SettingsState,
+    prefs: &mut MeteredPreferences,
+    data_dir: &Path,
+) -> bool {
+    let vault = CredentialVault::new(WinVaultKeyring::production());
+    commit_metered_prefs_with(
+        st,
+        prefs,
+        data_dir,
+        |id| {
+            vault
+                .load_metered_secret(id, "api_key")
+                .map_err(|e| e.to_string())
+        },
+        |id, prov, key| {
+            vault
+                .save_metered_secret(id, "api_key", key, Some(prov))
+                .map_err(|e| e.to_string())
+        },
+        rollback_metered_secret,
+    )
 }
 
 pub fn delete_metered_account_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd) -> bool {
@@ -389,10 +402,17 @@ where
         return false;
     }
     st.metered_accounts = prefs.accounts;
-    st.selected_metered_idx = st.selected_metered_idx.saturating_sub(1);
-    st.met_edit_label.clear();
-    st.met_edit_base_url.clear();
-    st.met_edit_key.clear();
+    if st.metered_accounts.is_empty() {
+        st.selected_metered_idx = 0;
+        st.reset_metered_account_fields();
+    } else {
+        st.selected_metered_idx = st.selected_metered_idx.min(st.metered_accounts.len() - 1);
+        if let Some(next) = st.metered_accounts.get(st.selected_metered_idx).cloned() {
+            st.sync_metered_account_fields(&next);
+        } else {
+            st.reset_metered_account_fields();
+        }
+    }
     if let Err(e) = delete_cred(&target.account_id) {
         st.status_feedback = Some((format!("按量账号已移除，但清理凭据失败：{e}"), true));
     } else {
@@ -442,14 +462,14 @@ mod tests {
         assert!(rb.is_some());
         assert_eq!(prefs.accounts[0].provider, "deepseek");
 
-        // Editing an existing metered account re-infers provider from updated label/base_url.
+        // B-05: editing an existing metered account preserves its provider (only infers on add).
         st.selected_metered_idx = 0;
         st.met_edit_label = "百炼按量".to_string();
         st.met_edit_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string();
         st.met_edit_key.clear();
         let _ = upsert_metered_account_with(&mut st, &mut prefs, |_| Ok(None), |_, _, _| Ok(()))?;
         assert_eq!(prefs.accounts.len(), 1);
-        assert_eq!(prefs.accounts[0].provider, "bailian");
+        assert_eq!(prefs.accounts[0].provider, "deepseek");
         let dir =
             std::env::temp_dir().join(format!("tpm-met-del-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

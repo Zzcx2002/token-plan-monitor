@@ -18,10 +18,11 @@ use crate::main_window::settings::components::{
     draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
 };
 use crate::main_window::settings::page_agents_widgets::{
-    draw_agent_grid_2col, draw_hook_well_block,
+    draw_active_orca_bots_card, draw_agent_grid_2col, draw_hook_well_block,
 };
+use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::{SettingsState, EDIT_AGENT_COOLDOWN, EDIT_AGENT_KEYWORDS};
-use crate::render::canvas::{draw_card, hex_color};
+use crate::state::{AgentPhase, AgentRowView};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
@@ -36,6 +37,7 @@ pub fn render_agents_page(
     hits: &mut Vec<HitRegion>,
     edits: &mut Vec<EditFieldSpec>,
     st: &SettingsState,
+    active_agents: &[AgentRowView],
     icons: Option<&crate::render::brand_icons::BrandIconPool>,
     is_dark: bool,
     origin_x: f32,
@@ -48,17 +50,10 @@ pub fn render_agents_page(
 ) -> f32 {
     let mut y = start_y;
 
-    // L1 Master toggles (`island_show_idle` promoted from L2 to L1 per D-27, default false).
+    // L1 Master toggles (`island_show_idle` promoted from L2 to L1 per D-27, default `true` per D-34).
     let master_h = 124.0;
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        master_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
+    draw_settings_group_card(
+        pm, origin_x, y, content_w, master_h, false, scale, is_dark, palette,
     );
     let ix = origin_x + 14.0;
     let iw = content_w - 28.0;
@@ -76,6 +71,7 @@ pub fn render_agents_page(
         scale,
         palette,
     );
+    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
     fy += draw_toggle_switch(
         pm,
         texts,
@@ -89,6 +85,7 @@ pub fn render_agents_page(
         scale,
         palette,
     );
+    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
     fy += draw_toggle_switch(
         pm,
         texts,
@@ -102,6 +99,7 @@ pub fn render_agents_page(
         scale,
         palette,
     );
+    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
     draw_toggle_switch(
         pm,
         texts,
@@ -116,6 +114,27 @@ pub fn render_agents_page(
         palette,
     );
     y += master_h + 12.0;
+
+    // D-35: Show active Orca Bots with cyan `"Bot"` badge; strictly hide dormant/idle bots (`D-27`).
+    let active_bots: Vec<&AgentRowView> = active_agents
+        .iter()
+        .filter(|a| a.is_bot && a.phase != AgentPhase::Idle)
+        .collect();
+    if !active_bots.is_empty() {
+        y += draw_active_orca_bots_card(
+            pm,
+            texts,
+            hits,
+            &active_bots,
+            icons,
+            is_dark,
+            origin_x,
+            y,
+            content_w,
+            scale,
+            palette,
+        ) + 12.0;
+    }
 
     // Static L1/L2 partition (avoids per-frame flickering when async probe completes).
     let mut l1_agents = Vec::new();

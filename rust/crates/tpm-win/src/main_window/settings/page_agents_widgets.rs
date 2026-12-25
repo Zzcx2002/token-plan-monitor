@@ -11,9 +11,13 @@ use crate::main_window::controls::{
     draw_action_button, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{draw_badge_pill, draw_checkbox, BadgeTone};
+use crate::main_window::settings::surface_chrome::{
+    draw_bot_badge_pill, draw_inset_hairline, draw_settings_group_card,
+};
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_card, hex_color};
+use crate::state::{AgentPhase, AgentRowView};
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
@@ -46,7 +50,7 @@ pub(super) fn draw_agent_grid_2col(
             y * scale,
             col_w * scale,
             row_h * scale,
-            7.0 * scale,
+            8.0 * scale,
             hex_color(palette.card, 255),
             hex_color(palette.border_subtle, 255),
         );
@@ -213,6 +217,97 @@ pub(super) fn draw_hook_well_block(
         palette,
     );
     h
+}
+
+/// Render active Orca Bot sessions with cyan `"Bot"` badge (`D-35`, hides dormant bots `D-27`).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn draw_active_orca_bots_card(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    bots: &[&AgentRowView],
+    icons: Option<&BrandIconPool>,
+    is_dark: bool,
+    x: f32,
+    y: f32,
+    w: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    let header_h = 26.0;
+    let row_h = 32.0;
+    let card_h = header_h + bots.len() as f32 * row_h + 6.0;
+    draw_settings_group_card(pm, x, y, w, card_h, false, scale, is_dark, palette);
+    push_text(
+        texts,
+        "活跃 Orca 机器人",
+        x + 14.0,
+        y + 8.0,
+        (w - 28.0).max(80.0),
+        16.0,
+        TextRole::BodyBold,
+        12.0,
+        palette.text,
+    );
+    let mut ry = y + header_h;
+    for (idx, bot) in bots.iter().enumerate() {
+        draw_inset_hairline(pm, x, ry, w, 14.0, scale, palette);
+        if let Some(pool) = icons {
+            crate::render::layout_kit::draw_resolved_icon_dp(
+                pm,
+                pool,
+                crate::render::layout_kit::IconRef::resolve(&bot.brand_id),
+                x + 14.0,
+                ry + 8.0,
+                16.0,
+                scale,
+                is_dark,
+            );
+        }
+        let status_lbl = if bot.status_text.trim().is_empty() {
+            bot.phase.status_label()
+        } else {
+            bot.status_text.as_str()
+        };
+        let status_w = crate::main_window::settings::components::badge_pill_width(status_lbl);
+        let status_x = x + w - 14.0 - status_w;
+        let bot_pill_w = 46.0;
+        let bot_pill_x = status_x - 6.0 - bot_pill_w;
+        let title_w = (bot_pill_x - (x + 36.0) - 6.0).max(40.0);
+        push_text(
+            texts,
+            fit_dp(&bot.title, title_w, 12.0),
+            x + 36.0,
+            ry + 8.0,
+            title_w,
+            16.0,
+            TextRole::Body,
+            12.0,
+            palette.text,
+        );
+        draw_bot_badge_pill(pm, texts, hits, bot_pill_x, ry + 6.0, scale, is_dark);
+        let tone = match bot.phase {
+            AgentPhase::WaitingApproval => BadgeTone::Warning,
+            AgentPhase::Completed => BadgeTone::Success,
+            AgentPhase::Running => BadgeTone::Info,
+            _ => BadgeTone::Muted,
+        };
+        draw_badge_pill(
+            pm,
+            texts,
+            status_x,
+            ry + 6.0,
+            status_lbl,
+            tone,
+            scale,
+            palette,
+        );
+        if idx + 1 < bots.len() {
+            ry += row_h;
+        }
+    }
+    card_h
 }
 
 #[cfg(test)]
