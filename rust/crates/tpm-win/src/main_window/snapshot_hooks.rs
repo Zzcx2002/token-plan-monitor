@@ -21,7 +21,7 @@ use crate::render::canvas::{hex_color, ControlState};
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::surfaces::snapshot_hooks::RawSurfaceFrame;
-use crate::surfaces::{fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking};
+use crate::surfaces::{SharedRenderer, SurfaceBacking};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
@@ -54,7 +54,16 @@ pub(crate) fn render_main_window_snapshot(
 
     let mut backing = SurfaceBacking::new();
     let (dib, pm) = backing.ensure(w_px, h_px)?;
-    fill_active_rect(pm, w_px, h_px, hex_rgb(palette.surface));
+    crate::main_window::render_sync::fill_main_l0_canvas(pm, w_px, h_px, scale, is_dark, palette);
+
+    let nav_idx = MainTab::ALL
+        .iter()
+        .position(|t| *t == params.tab)
+        .unwrap_or(0);
+    let mut settled_anim = crate::main_window::anim::MainAnimState::new(true);
+    settled_anim.set_nav_target(nav_idx, true);
+    settled_anim.snap_all();
+    let _anim_guard = crate::main_window::anim::AnimFrameGuard::enter(settled_anim);
 
     let mut hits: Vec<HitRegion> = Vec::with_capacity(64);
     let mut texts: Vec<TextBufItem> = Vec::with_capacity(128);

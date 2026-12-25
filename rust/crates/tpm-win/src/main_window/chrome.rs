@@ -500,7 +500,14 @@ mod tests {
         let mut st = (*crate::state::fixture_view_state(true, false)).clone();
         crate::app_dispatch::sync_island_visibility(&mut island, &st, &renderer);
         assert!(island.is_visible());
+        // First empty frame with unchanged agent_island_show_idle=false holds anti-vanish hysteresis.
         st.agents.clear();
+        crate::app_dispatch::sync_island_visibility(&mut island, &st, &renderer);
+        assert!(island.is_visible());
+        st.agent_island_show_idle = true;
+        crate::app_dispatch::sync_island_visibility(&mut island, &st, &renderer);
+        assert!(island.is_visible());
+        // Config toggle true -> false bypasses hysteresis and hides immediately.
         st.agent_island_show_idle = false;
         crate::app_dispatch::sync_island_visibility(&mut island, &st, &renderer);
         assert!(!island.is_visible());

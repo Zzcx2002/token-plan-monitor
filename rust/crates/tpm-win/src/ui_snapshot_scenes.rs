@@ -30,6 +30,8 @@ use crate::surfaces::SharedRenderer;
 mod ui_snapshot_scenes_r5;
 #[path = "ui_snapshot_scenes_r6.rs"]
 mod ui_snapshot_scenes_r6;
+#[path = "ui_snapshot_scenes_r7.rs"]
+mod ui_snapshot_scenes_r7;
 
 pub(crate) type SceneRenderFn =
     Box<dyn FnOnce(&SharedRenderer) -> Result<(f64, f64, RawSurfaceFrame), String>>;
@@ -587,5 +589,6 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
     );
     ui_snapshot_scenes_r5::push_r5_scenes(&mut out, synthetic_state(true), synthetic_state(false));
     ui_snapshot_scenes_r6::push_r6_scenes(&mut out, synthetic_state(true), synthetic_state(false));
+    ui_snapshot_scenes_r7::push_r7_scenes(&mut out, synthetic_state(true), synthetic_state(false));
     out
 }

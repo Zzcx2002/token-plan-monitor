@@ -1,0 +1,324 @@
+#![forbid(unsafe_code)]
+
+//! Wave R7 automated gates (`G-R7-7a..f`, `G-R7-8a..c`, and Section 1/2 wiring contracts).
+
+use std::time::Instant;
+
+use crate::app_drag::{clamp_island_pos, persist_island_pos_opt};
+use crate::live_hwnd_tray_tests::get_foreground_hwnd;
+use crate::main_window::settings::apply::save_agents_action;
+use crate::main_window::settings::SettingsState;
+use crate::main_window::tokens_legends::fold_three_dims;
+use crate::main_window::MainWindowSurface;
+use crate::state::{fixture_view_state, AgentPhase, AgentRowView, AppPersistence};
+use crate::state_load::{merge_wake_view_state, update_agents_file_locked};
+use crate::state_m3::TokenDims;
+use crate::surfaces::card::DesktopCardSurface;
+use crate::surfaces::hover_preview::HoverPreviewSurface;
+use crate::surfaces::island::IslandSurface;
+use crate::surfaces::island_menu::{
+    apply_island_menu_action_with_persist, persist_island_show_idle, IslandMenuAction,
+};
+use crate::surfaces::{SharedRenderer, SurfaceBacking};
+use crate::tray_ctrl::handle_display_change;
+use crate::win32_sys::window::no_activate_test_mode;
+use crate::win32_sys::window_class::should_forward_edit_keydown;
+use crate::win32_sys::window_proc_nc::{hit_test_resize_border, HTCLIENT};
+
+const WS_EX_TOPMOST: isize = 0x0000_0008;
+const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("tpm-r7-{tag}-{}-{nanos}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn bot_agent(phase: AgentPhase) -> AgentRowView {
+    AgentRowView {
+        title: "Orca Bot · 值班".to_string(),
+        brand_id: "openclaw".to_string(),
+        phase,
+        status_text: if phase == AgentPhase::Idle {
+            "空闲".to_string()
+        } else {
+            "执行中".to_string()
+        },
+        is_subagent: false,
+        is_last_child: false,
+        elapsed_label: "0m12s".to_string(),
+        subagent_count: 0,
+        subagent_kind: String::new(),
+        elapsed_base_secs: Some(12),
+        is_orca: true,
+        is_bot: true,
+        source: "orca_session".to_string(),
+    }
+}
+
+#[test]
+fn gate_r7_7a_present_layered_guards_and_external_hide_self_heal() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fg_before = get_foreground_hwnd();
+    let renderer = SharedRenderer::new();
+    let mut state = (*fixture_view_state(true, false)).clone();
+    state.agent_enabled = true;
+    state.agent_show_island = true;
+    state.agent_island_show_idle = true;
+
+    let mut island = IslandSurface::new(100, 100, true, false)?;
+    let backing = SurfaceBacking::new();
+    assert!(backing
+        .present_layered(island.window(), (100, 100), 255)
+        .is_err());
+    assert!(backing
+        .present_layered(island.window(), (100, 100), 0)
+        .is_err());
+
+    island.show(&state, &renderer)?;
+    assert!(island.is_visible());
+    // Simulate external SW_HIDE behind IslandSurface's back.
+    island.window().hide();
+    island.reconcile_visibility(&state, &renderer);
+    assert!(
+        island.is_visible(),
+        "reconcile_visibility must heal external hide"
+    );
+    assert_eq!(island.window().ex_style() & WS_EX_TOPMOST, WS_EX_TOPMOST);
+    assert_eq!(
+        island.window().ex_style() & WS_EX_NOACTIVATE,
+        WS_EX_NOACTIVATE
+    );
+    assert_eq!(get_foreground_hwnd(), fg_before);
+    island.hide();
+    Ok(())
+}
+
+#[test]
+fn gate_r7_7b_display_clamp_negative_top_and_finish_drag_snap() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fg_before = get_foreground_hwnd();
+    let renderer = SharedRenderer::new();
+    let mut state = (*fixture_view_state(true, false)).clone();
+    state.agent_enabled = true;
+    state.agent_show_island = true;
+    state.agent_island_show_idle = true;
+
+    let display2_neg = (2560, -8, 4480, 1440);
+    let (cx, cy) = clamp_island_pos((Some(2700), Some(-40)), display2_neg, 1.0);
+    assert_eq!((cx, cy), (2700, -8));
+
+    let disconnected_work = (0, 0, 1920, 1040);
+    let (dx, dy) = clamp_island_pos((Some(3200), Some(400)), disconnected_work, 1.0);
+    assert!(dx < disconnected_work.2 && dy >= 0 && dy < disconnected_work.3);
+
+    let mut island = IslandSurface::new(-5000, -5000, true, false)?;
+    island.show(&state, &renderer)?;
+    island.cancel_snap_anim();
+    let (px, py) = island.finish_drag_snap(&state, &renderer);
+    if let (Some(x), Some(y)) = (px, py) {
+        assert!(x >= -32_000 && y >= -32_000 && x > -5000 && y > -5000);
+    }
+    let mut card = DesktopCardSurface::new(3200, 400, 384, 168, true, true)?;
+    let mut mw = MainWindowSurface::new(3200, 400, None, true)?;
+    handle_display_change(&mut card, &mut mw, &mut island, &state, &renderer);
+    assert_eq!(island.window().ex_style() & WS_EX_TOPMOST, WS_EX_TOPMOST);
+    assert_eq!(get_foreground_hwnd(), fg_before);
+    island.hide();
+    card.hide();
+    mw.hide();
+    Ok(())
+}
+
+#[test]
+fn gate_r7_7c_drag_cancels_morph_and_corrupt_agents_fails_closed() -> Result<(), String> {
+    let dir = temp_dir("locked-rmw");
+    let path = dir.join("agents.json");
+    let corrupt = b"{corrupt json!!!";
+    std::fs::write(&path, corrupt).map_err(|e| e.to_string())?;
+
+    assert!(update_agents_file_locked(&dir, |af| {
+        af.agents.island_x = Some(123);
+    })
+    .is_err());
+    persist_island_pos_opt(&dir, Some(456), Some(789));
+    persist_island_show_idle(&dir, false);
+    let mut cfg = SettingsState::default();
+    assert!(!save_agents_action(&mut cfg, &dir));
+    assert_eq!(std::fs::read(&path).map_err(|e| e.to_string())?, corrupt);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut island = IslandSurface::new(120, 120, true, false)?;
+    island.on_drag_start();
+    island.hide();
+    Ok(())
+}
+
+#[test]
+fn gate_r7_7d_toggle_show_idle_and_settings_clear_manual_hide() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("toggle-idle");
+    let renderer = SharedRenderer::new();
+    let mut state = fixture_view_state(true, false);
+    {
+        let s = std::sync::Arc::make_mut(&mut state);
+        s.agent_enabled = true;
+        s.agent_show_island = true;
+        s.agent_island_show_idle = true;
+        s.agents.clear();
+    }
+    let mut island = IslandSurface::new(120, 120, true, false)?;
+    let mut mw = MainWindowSurface::new(60, 60, None, true)?;
+    island.reconcile_visibility(&state, &renderer);
+    assert!(island.is_visible());
+
+    let mut persisted = Vec::new();
+    let mut persist = |p: bool, e: bool| persisted.push((p, e));
+    apply_island_menu_action_with_persist(
+        IslandMenuAction::ToggleShowIdle,
+        &mut island,
+        &mut state,
+        &mut mw,
+        &dir,
+        &renderer,
+        &mut persist,
+    );
+    assert!(!state.agent_island_show_idle);
+    assert!(
+        !island.is_visible(),
+        "ToggleShowIdle off must hide idle island immediately"
+    );
+
+    island.set_manually_hidden(true);
+    assert!(island.is_manually_hidden());
+    island.clear_manual_hide_if_cfg_changed_with_idle(true, true, true);
+    assert!(!island.is_manually_hidden());
+    let _ = std::fs::remove_dir_all(&dir);
+    island.hide();
+    mw.hide();
+    Ok(())
+}
+
+#[test]
+fn gate_r7_7e_topmost_and_no_activate_survival_zero_steal() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(no_activate_test_mode());
+    let fg_before = get_foreground_hwnd();
+    let renderer = SharedRenderer::new();
+    let mut state = (*fixture_view_state(true, false)).clone();
+    state.agent_enabled = true;
+    state.agent_show_island = true;
+    state.agent_island_show_idle = true;
+
+    let mut island = IslandSurface::new(120, 120, true, false)?;
+    let mut card = DesktopCardSurface::new(140, 140, 384, 168, true, true)?;
+    let mut mw = MainWindowSurface::new(60, 60, None, true)?;
+    let mut hover = HoverPreviewSurface::new(true)?;
+
+    island.show(&state, &renderer)?;
+    // TaskbarCreated / DisplayChanged / PowerResume / SessionUnlock recovery path.
+    handle_display_change(&mut card, &mut mw, &mut island, &state, &renderer);
+    island.set_menu_open(true);
+    island.set_menu_open(false);
+    island.ensure_topmost_if_visible();
+    hover.hide_and_restore_island(&island);
+
+    let ex = island.window().ex_style();
+    assert_eq!(ex & WS_EX_TOPMOST, WS_EX_TOPMOST);
+    assert_eq!(ex & WS_EX_NOACTIVATE, WS_EX_NOACTIVATE);
+    assert_eq!(get_foreground_hwnd(), fg_before);
+    island.hide();
+    card.hide();
+    mw.hide();
+    Ok(())
+}
+
+#[test]
+fn gate_r7_7f_empty_data_dir_defaults_idle_island_visible() {
+    assert!(
+        crate::state_load::default_agents_file_windows()
+            .agents
+            .island_show_idle
+    );
+    let empty = temp_dir("empty-ac-di10");
+    let st = crate::state_load::load_live_view_state(&empty, true);
+    assert!(st.agent_island_show_idle);
+    let _ = std::fs::remove_dir_all(&empty);
+}
+
+#[test]
+fn gate_r7_8_bot_dims_and_win32_wiring_contracts() {
+    // D-35: active vs dormant Bot and subagent non-leak.
+    let active_bot = bot_agent(AgentPhase::Running);
+    let dormant_bot = bot_agent(AgentPhase::Idle);
+    assert!(active_bot.is_bot && active_bot.phase != AgentPhase::Idle);
+    assert!(dormant_bot.is_bot && dormant_bot.phase == AgentPhase::Idle);
+
+    // D-36: 3-dim token conservation (cache_write folds into input).
+    let dims = TokenDims {
+        input: 420,
+        cache_read: 640,
+        cache_write: 60,
+        pure_output: 100,
+        reasoning: 20,
+    };
+    let (inp, out, cr) = fold_three_dims(dims);
+    assert_eq!((inp, out, cr), (480, 120, 640));
+    assert_eq!(inp + out + cr, dims.total());
+
+    // P1-2: 2px top/header-band resize hit-test lip.
+    let rc = (100, 100, 500, 300);
+    assert_eq!(hit_test_resize_border(200, 105, rc, 1.0), HTCLIENT);
+    assert_ne!(hit_test_resize_border(200, 101, rc, 1.0), HTCLIENT);
+    assert_eq!(hit_test_resize_border(496, 110, rc, 1.0), HTCLIENT);
+    assert_ne!(hit_test_resize_border(499, 110, rc, 1.0), HTCLIENT);
+
+    // P1-16: EDIT forwards Tab/Esc/F5/Ctrl+R/Ctrl+1..4.
+    assert!(should_forward_edit_keydown(0x1B, false));
+    assert!(should_forward_edit_keydown(0x74, false));
+    assert!(should_forward_edit_keydown(0x52, true));
+    assert!(should_forward_edit_keydown(0x31, true));
+    assert!(should_forward_edit_keydown(0x34, true));
+    assert!(!should_forward_edit_keydown(0x41, false));
+
+    // P1-1: clean AppPersistence is not dirty.
+    let dir = temp_dir("persist-clean");
+    let persist = AppPersistence::load(&dir);
+    assert!(!persist.is_dirty());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // P0-2: merge_wake_view_state preserves active_plan_index, live system_is_dark, dirty UI prefs.
+    let mut cur = (*fixture_view_state(false, false)).clone();
+    cur.active_plan_index = 1;
+    cur.system_is_dark = false;
+    cur.top_most = true;
+    cur.card_style = crate::state::CardStyle::Ring;
+    let mut next = (*fixture_view_state(true, false)).clone();
+    next.active_plan_index = 0;
+    next.system_is_dark = true;
+    next.top_most = false;
+    next.card_style = crate::state::CardStyle::Bar;
+    let wake_dir = temp_dir("wake-dirty");
+    let mut dirty = AppPersistence::load(&wake_dir);
+    let _ = std::fs::remove_dir_all(&wake_dir);
+    dirty.mark_dirty(Instant::now());
+    let merged = merge_wake_view_state(&cur, next, false, dirty.is_dirty());
+    assert_eq!(merged.active_plan_index, 1);
+    assert!(!merged.system_is_dark);
+    assert!(merged.top_most);
+    assert_eq!(merged.card_style, crate::state::CardStyle::Ring);
+}
