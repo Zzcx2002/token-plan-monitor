@@ -435,7 +435,7 @@ type ReadDocBytes = (Option<JsonMap>, bool, String, Option<Vec<u8>>);
 type ReadDocVersion = (Option<JsonMap>, bool, String);
 type OnboardingDoc = (JsonMap, Option<Vec<u8>>);
 
-fn read_document_bytes(path: &Path) -> CoreResult<ReadDocBytes> {
+pub(crate) fn read_document_bytes(path: &Path) -> CoreResult<ReadDocBytes> {
     guard_safe_config_path(path)?;
     if !path.exists() {
         return Ok((None, false, String::new(), None));
@@ -456,7 +456,7 @@ pub fn read_document_version(path: &Path) -> CoreResult<ReadDocVersion> {
     Ok((doc, had_comments, digest))
 }
 
-fn encode_pretty_json(doc: &Map<String, Value>) -> CoreResult<Vec<u8>> {
+pub(crate) fn encode_pretty_json(doc: &Map<String, Value>) -> CoreResult<Vec<u8>> {
     let mut text = serde_json::to_string_pretty(&Value::Object(doc.clone()))?;
     text.push('\n');
     Ok(text.into_bytes())
@@ -471,6 +471,9 @@ pub fn apply_claude_request(
     now_secs: f64,
     expected_version: Option<&str>,
 ) -> CoreResult<ClaudeApplyResult> {
+    if request.api_key.trim().is_empty() {
+        return Err(CoreError::Validation("API Key 不能为空".to_string()));
+    }
     require_verified_base_url(&request.base_url, request.base_url_verified, "Claude Code")?;
     with_external_config_lock(data_dir, settings_path, Duration::from_secs(10), |_| {
         let (doc_opt, had_comments, mut digest, raw_bytes) = read_document_bytes(settings_path)?;

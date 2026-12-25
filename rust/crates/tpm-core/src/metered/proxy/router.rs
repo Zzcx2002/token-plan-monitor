@@ -248,6 +248,11 @@ pub(crate) fn resolve_target_url_inner(
             "代理目标地址与上游域名不一致".to_string(),
         ));
     }
+    if crate::hookup::matrix::is_plan_endpoint_for_proxy_blacklist(&url) {
+        return Err(CoreError::Validation(
+            "已拦截：套餐专属端点禁止经由本地按量代理转发".to_string(),
+        ));
+    }
     Ok(url)
 }
 
@@ -285,13 +290,24 @@ pub fn resolve_account_upstream_url(
 
     let candidate = custom_base_url.trim();
     if !candidate.is_empty() {
+        if crate::hookup::matrix::is_plan_endpoint_for_proxy_blacklist(candidate) {
+            return Err(CoreError::Validation(
+                "已拦截：按量代理禁止配置套餐专属端点，请改用官方按量地址".to_string(),
+            ));
+        }
         let validated =
             validate_upstream_url(candidate).map_err(|e| CoreError::Validation(e.message))?;
-        return if anthropic {
-            map_custom_anthropic_url(provider, &validated)
+        let final_url = if anthropic {
+            map_custom_anthropic_url(provider, &validated)?
         } else {
-            Ok(validated)
+            validated
         };
+        if crate::hookup::matrix::is_plan_endpoint_for_proxy_blacklist(&final_url) {
+            return Err(CoreError::Validation(
+                "已拦截：按量代理禁止配置套餐专属端点，请改用官方按量地址".to_string(),
+            ));
+        }
+        return Ok(final_url);
     }
 
     let chosen = if anthropic && !default_anthropic.is_empty() {

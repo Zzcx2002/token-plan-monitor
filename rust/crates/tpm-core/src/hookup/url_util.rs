@@ -12,6 +12,14 @@ pub const MIMO_TOKEN_PLAN_HOSTS: &[&str] = &[
     "token-plan-ams.xiaomimimo.com",
 ];
 
+pub const VOLCENGINE_OPENAPI_EXACT_HOST: &str = "open.volcengineapi.com";
+pub const BAILIAN_TOKEN_INTL_EXACT_HOST: &str = "token-plan.maas.qianwenaiapi.com";
+pub const BAILIAN_CODING_HOSTS: &[&str] = &[
+    "coding.dashscope.aliyuncs.com",
+    "coding-intl.dashscope.aliyuncs.com",
+];
+pub const DEEPSEEK_OFFICIAL_HOST: &str = "api.deepseek.com";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlParts {
     pub scheme: String,
@@ -290,4 +298,106 @@ pub fn require_verified_base_url(
     Err(CoreError::Validation(format!(
         "{cli_label} 拒绝写入未经确认的非官方 Base URL：{raw_base_url}"
     )))
+}
+
+/// Validate a cloud region label (e.g. `cn-beijing`, `ap-southeast-1`).
+pub fn is_valid_cloud_region_label(region: &str) -> bool {
+    let bytes = region.as_bytes();
+    if !(4..=32).contains(&bytes.len()) {
+        return false;
+    }
+    bytes[0].is_ascii_lowercase()
+        && bytes[1].is_ascii_lowercase()
+        && bytes[2] == b'-'
+        && *bytes.last().unwrap_or(&b'-') != b'-'
+        && bytes[3..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// Normalize at most one trailing dot on a hostname, rejecting `..` / multi-dot suffixes.
+pub(crate) fn normalize_single_trailing_dot(host: &str) -> Option<String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.ends_with("..") {
+        return None;
+    }
+    let clean = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    if clean.is_empty() || clean.contains("..") {
+        return None;
+    }
+    Some(clean.to_ascii_lowercase())
+}
+
+/// Return true only for exact `ark.<valid_region>.volces.com` hosts.
+pub fn is_exact_volc_ark_host(host: &str) -> bool {
+    let Some(clean) = normalize_single_trailing_dot(host) else {
+        return false;
+    };
+    let mut parts = clean.split('.');
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (Some("ark"), Some(region), Some("volces"), Some("com"), None) => {
+            is_valid_cloud_region_label(region)
+        }
+        _ => false,
+    }
+}
+
+/// Return true only for the two exact Bailian Coding Plan hosts.
+pub fn is_exact_bailian_coding_host(host: &str) -> bool {
+    let Some(clean) = normalize_single_trailing_dot(host) else {
+        return false;
+    };
+    BAILIAN_CODING_HOSTS.contains(&clean.as_str())
+}
+
+/// Return true only for exact Bailian Token Plan hosts (CN region pattern or intl exact host).
+pub fn is_exact_bailian_token_host(host: &str) -> bool {
+    let Some(clean) = normalize_single_trailing_dot(host) else {
+        return false;
+    };
+    if clean == BAILIAN_TOKEN_INTL_EXACT_HOST {
+        return true;
+    }
+    let mut parts = clean.split('.');
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (Some("token-plan"), Some(region), Some("maas"), Some("aliyuncs"), Some("com"), None) => {
+            is_valid_cloud_region_label(region)
+        }
+        _ => false,
+    }
+}
+
+/// Strict remote official host check (HTTPS, no userinfo, port 443/default, no wildcards).
+pub fn is_exact_official_remote_host(parsed: &UrlParts) -> bool {
+    if parsed.scheme != "https" || parsed.has_userinfo || !parsed.port.is_none_or(|p| p == 443) {
+        return false;
+    }
+    let Some(host) = parsed
+        .hostname
+        .as_deref()
+        .and_then(normalize_single_trailing_dot)
+    else {
+        return false;
+    };
+    host == VOLCENGINE_OPENAPI_EXACT_HOST
+        || is_exact_volc_ark_host(&host)
+        || is_exact_bailian_coding_host(&host)
+        || is_exact_bailian_token_host(&host)
+        || MIMO_TOKEN_PLAN_HOSTS.contains(&host.as_str())
+        || host == DEEPSEEK_OFFICIAL_HOST
+        || host == "api.anthropic.com"
+        || host == "api.openai.com"
 }

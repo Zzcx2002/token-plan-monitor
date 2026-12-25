@@ -129,6 +129,138 @@ fn commit_openclaw_writes(
     Ok(backups)
 }
 
+pub(crate) struct OpenClawExpectedVersions<'a> {
+    pub config: Option<&'a str>,
+    pub auth_profiles: Option<&'a str>,
+    pub models: Option<&'a str>,
+}
+
+pub(crate) struct OpenClawFileSnapshot {
+    pub path: PathBuf,
+    pub raw_before: Option<Vec<u8>>,
+    pub pre_digest: String,
+    pub post_digest: String,
+}
+
+pub(crate) struct OpenClawCheckedApplyResult {
+    pub result: OpenClawApplyResult,
+    pub snapshots: Vec<OpenClawFileSnapshot>,
+}
+
+#[inline(never)]
+pub(crate) fn apply_openclaw_config_checked(
+    data_dir: &Path,
+    paths: &OpenClawPaths,
+    request: &OpenClawApplyRequest,
+    now_secs: f64,
+    expected: OpenClawExpectedVersions<'_>,
+) -> CoreResult<OpenClawCheckedApplyResult> {
+    require_verified_base_url(&request.base_url, request.base_url_verified, "OpenClaw")?;
+    with_external_config_lock(
+        data_dir,
+        &paths.config_path,
+        Duration::from_secs(10),
+        |_| {
+            let (cfg, cfg_raw, cfg_pre_digest) =
+                read_json_file(&paths.config_path, "openclaw.json")?;
+            if let Some(exp) = expected.config {
+                if exp != cfg_pre_digest {
+                    return Err(CoreError::Validation(
+                        "OpenClaw 配置文件刚刚被其他程序修改，请重新确认后再写入".to_string(),
+                    ));
+                }
+            }
+            let (auth, auth_raw, auth_pre_digest) =
+                read_json_file(&paths.auth_profiles_path, "auth-profiles.json")?;
+            if let Some(exp) = expected.auth_profiles {
+                if exp != auth_pre_digest {
+                    return Err(CoreError::Validation(
+                        "OpenClaw auth-profiles.json 刚刚被其他程序修改，请重新确认后再写入"
+                            .to_string(),
+                    ));
+                }
+            }
+            let (models, models_raw, models_pre_digest) =
+                read_json_file(&paths.models_path, "models.json")?;
+            if let Some(exp) = expected.models {
+                if exp != models_pre_digest {
+                    return Err(CoreError::Validation(
+                        "OpenClaw models.json 刚刚被其他程序修改，请重新确认后再写入".to_string(),
+                    ));
+                }
+            }
+            let empty = Map::new();
+            let (next_cfg, next_auth, next_models) = plan_openclaw_patch(
+                cfg.as_ref().unwrap_or(&empty),
+                auth.as_ref(),
+                models.as_ref(),
+                request,
+            )?;
+            let cfg_bytes = encode_json(&next_cfg)?;
+            let cfg_digest = sha256_hex(&cfg_bytes);
+            let mut snapshots = Vec::with_capacity(3);
+            snapshots.push(OpenClawFileSnapshot {
+                path: paths.config_path.clone(),
+                raw_before: cfg.as_ref().map(|_| cfg_raw.clone()),
+                pre_digest: cfg_pre_digest,
+                post_digest: cfg_digest.clone(),
+            });
+            let mut writes = vec![(
+                paths.config_path.clone(),
+                cfg.as_ref().map(|_| cfg_raw),
+                cfg_bytes,
+            )];
+            if let Some(ref na) = next_auth {
+                let na_bytes = encode_json(na)?;
+                let na_post = sha256_hex(&na_bytes);
+                snapshots.push(OpenClawFileSnapshot {
+                    path: paths.auth_profiles_path.clone(),
+                    raw_before: auth.as_ref().map(|_| auth_raw.clone()),
+                    pre_digest: auth_pre_digest,
+                    post_digest: na_post,
+                });
+                writes.push((
+                    paths.auth_profiles_path.clone(),
+                    auth.as_ref().map(|_| auth_raw),
+                    na_bytes,
+                ));
+            }
+            let models_synced = next_models.is_some();
+            if let Some(ref nm) = next_models {
+                let nm_bytes = encode_json(nm)?;
+                let nm_post = sha256_hex(&nm_bytes);
+                snapshots.push(OpenClawFileSnapshot {
+                    path: paths.models_path.clone(),
+                    raw_before: models.as_ref().map(|_| models_raw.clone()),
+                    pre_digest: models_pre_digest,
+                    post_digest: nm_post,
+                });
+                writes.push((
+                    paths.models_path.clone(),
+                    models.as_ref().map(|_| models_raw),
+                    nm_bytes,
+                ));
+            }
+            let backups = commit_openclaw_writes(&writes, now_secs, "写入 OpenClaw 配置文件")?;
+            Ok(OpenClawCheckedApplyResult {
+                result: OpenClawApplyResult {
+                    paths: paths.clone(),
+                    backup_paths: backups,
+                    provider_id: request.provider_id.clone(),
+                    model: request.model.clone(),
+                    api: request.api.clone(),
+                    auth_style: request.auth_style.clone(),
+                    created: cfg.is_none(),
+                    written_digest: cfg_digest,
+                    models_json_synced: models_synced,
+                    restored_default: false,
+                },
+                snapshots,
+            })
+        },
+    )
+}
+
 #[inline(never)]
 pub fn apply_openclaw_config(
     data_dir: &Path,
