@@ -88,8 +88,9 @@ pub(in crate::surfaces) fn draw_token_strip_row1(
                     w * s * (k as f32 / sum as f32)
                 };
                 if k > 0 && sw > 0.5 {
+                    let dw = sw.max(2.0 * s).min((pf + (x + w) * s - bx).max(0.0));
                     let cc = C::from_rgba8(CS[i].0, CS[i].1, CS[i].2, 255);
-                    frr(v, bx, by, sw.max(2.0 * s), bh, 1.5 * s, cc);
+                    frr(v, bx, by, dw, bh, 1.5 * s, cc);
                     bx += sw;
                 }
             }

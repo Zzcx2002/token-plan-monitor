@@ -259,12 +259,11 @@ fn pulse_subscription_leak_visibility_hysteresis_and_island_menu_contract() -> R
     island.hide();
     assert!(!island.pulse_subscribed());
 
-    // Visibility hysteresis: 1 transient empty frame stays visible; 2nd hides.
+    // Visibility hysteresis: empty frames stay visible until streak >= 2 AND grace >= 35s.
     island.show(&active, &renderer)?;
     let t0 = Instant::now();
     assert!(island.evaluate_visibility_at(&idle, t0));
-    assert!(!island.evaluate_visibility_at(&idle, t0 + Duration::from_secs(1)));
-    assert!(island.evaluate_visibility_at(&idle, t0));
+    assert!(island.evaluate_visibility_at(&idle, t0 + Duration::from_secs(1)));
     assert!(!island.evaluate_visibility_at(&idle, t0 + Duration::from_secs(36)));
     island.set_manual_show_override(true);
     assert!(island.evaluate_visibility_at(&idle, t0 + Duration::from_secs(40)));
@@ -352,5 +351,98 @@ fn unified_motion_timer_and_reduce_motion_snap_redraw() -> Result<(), String> {
     assert!(island.take_snap_redraw_pending());
     island.hide();
     assert!(!island.motion_timer_armed());
+    Ok(())
+}
+
+#[test]
+fn toggle_show_idle_false_hides_empty_island_immediately() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let renderer = SharedRenderer::new();
+    let mut idle_on = (*crate::state::fixture_view_state(true, false)).clone();
+    idle_on.agents.clear();
+    idle_on.agent_enabled = true;
+    idle_on.agent_show_island = true;
+    idle_on.agent_island_show_idle = true;
+    let mut idle_off = idle_on.clone();
+    idle_off.agent_island_show_idle = false;
+
+    let mut island = IslandSurface::new(200, 20, true, false)?;
+    island.reconcile_visibility(&idle_on, &renderer);
+    assert!(island.is_visible());
+    island.reconcile_visibility(&idle_off, &renderer);
+    assert!(!island.is_visible());
+
+    let mut island2 = IslandSurface::new(200, 20, true, false)?;
+    island2.show(&idle_on, &renderer)?;
+    assert!(island2.is_visible());
+    let mut state_arc = std::sync::Arc::new(idle_on);
+    let mut main_win = crate::main_window::MainWindowSurface::new(40, 40, None, true)?;
+    let tmp_dir = std::env::temp_dir().join(format!("tpm-lane-b-m2-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut persist = |_: bool, _: bool| {};
+    crate::surfaces::island_menu::apply_island_menu_action_with_persist(
+        crate::surfaces::island_menu::IslandMenuAction::ToggleShowIdle,
+        &mut island2,
+        &mut state_arc,
+        &mut main_win,
+        &tmp_dir,
+        &renderer,
+        &mut persist,
+    );
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    assert!(!state_arc.agent_island_show_idle);
+    assert!(!island2.is_visible());
+    Ok(())
+}
+
+#[test]
+fn set_expanded_idempotent_toggle_pin_mid_close_and_reduce_motion_slide() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let renderer = SharedRenderer::new();
+    let active = crate::state::fixture_view_state(true, false);
+    let mut island = IslandSurface::new(200, 20, true, false)?;
+    island.allow_motion_in_test = true;
+    island.show(&active, &renderer)?;
+    let (cw_col, _) = island.content_size_px();
+    island.set_expanded(false, &active, &renderer)?;
+    assert!(!island.morph.is_morphing() && !island.motion_timer_armed());
+    assert_eq!(island.content_size_px().0, cw_col);
+
+    island.set_expanded(true, &active, &renderer)?;
+    assert!(island.morph.is_morphing() && island.motion_timer_armed());
+    island.set_reduce_motion(true, &active);
+    island.set_reduce_motion(false, &active);
+    island.set_expanded(true, &active, &renderer)?;
+    assert!(!island.morph.is_morphing() && !island.motion_timer_armed());
+    let (cw_exp, _) = island.content_size_px();
+    assert!(cw_exp > cw_col);
+
+    island.set_expanded(false, &active, &renderer)?;
+    assert!(island.morph.is_morphing() && island.motion_timer_armed());
+    island.on_motion_timer(&active, &renderer);
+    island.toggle_pin();
+    assert!(island.is_pinned() && island.is_expanded());
+    assert!(!island.morph.is_morphing() && !island.motion_timer_armed());
+    island.render(&active, &renderer)?;
+    assert_eq!(island.content_size_px().0, cw_exp);
+
+    let work = island.current_work_area();
+    let target = (work.0 + 120, work.1 + 12);
+    island.morph.start_slide(island.pos(), target, false);
+    island.sync_motion_timer();
+    assert!(island.morph.has_slide());
+    island.set_reduce_motion(true, &active);
+    assert_eq!(island.pos(), target);
+
+    let mut imenu = crate::surfaces::island_menu::IslandMenuSurface::new();
+    imenu.show_at((240, 60), &island, &active, &renderer)?;
+    assert!(island.is_menu_open());
+    imenu.on_kill_focus(&island);
+    assert!(!imenu.is_visible() && !island.is_menu_open());
+    island.hide();
     Ok(())
 }

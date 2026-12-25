@@ -110,6 +110,19 @@ impl IslandMorphTracker {
         self.snap_alpha.is_active()
     }
 
+    pub const fn slide_target(&self) -> Option<(i32, i32)> {
+        if self.slide_active {
+            Some(self.slide_to)
+        } else {
+            None
+        }
+    }
+
+    pub fn cancel_morph_to(&mut self, expanded: bool) {
+        self.opening = expanded;
+        self.morph.snap(if expanded { 1.0 } else { 0.0 });
+    }
+
     pub const fn is_active(&self) -> bool {
         self.morph.is_active() || self.slide_active || self.snap_alpha.is_active()
     }
@@ -317,6 +330,16 @@ impl IslandSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
+        if self.expanded == expanded && !self.morph.is_morphing() {
+            if !expanded {
+                self.pinned = false;
+            }
+            return if self.visible {
+                self.render_inner(state, renderer)
+            } else {
+                Ok(())
+            };
+        }
         let work = monitor_work_area_for_window(self.win.hwnd());
         let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
         let (cur_w_dp, cur_h_dp) = if self.morph.is_morphing() {

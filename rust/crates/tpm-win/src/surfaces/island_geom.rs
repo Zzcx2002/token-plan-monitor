@@ -286,7 +286,7 @@ pub(super) fn has_models_strip(state: &ViewState, delta_tokens: u64) -> bool {
 }
 
 /// Draw a brand icon in Dynamic Island offset by `pad_dp` (matching capsule/row shadow pad).
-/// Always uses dark-theme assets and the `35%` circular backing (`alpha=89`, border `72`) for
+/// Always uses dark-theme assets and the `35%` circular backing (`alpha=90`, border `72`) for
 /// `openclaw` so light desktop themes keep crisp contrast on Obsidian `#14161B`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]

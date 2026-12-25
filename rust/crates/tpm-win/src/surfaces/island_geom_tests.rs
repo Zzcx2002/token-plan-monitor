@@ -408,3 +408,96 @@ fn d36_three_category_token_strip_has_zero_cache_write_and_bounded_rows() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, "今日暂无 Token 用量");
 }
+
+#[test]
+fn m4_expanded_14_row_orca_bot_token_delta_preserves_all_centered_bits() {
+    use crate::state_m3::{MeteredModelRowView, TokenDims};
+    use crate::surfaces::island_render_expanded::render_island_expanded;
+    use crate::surfaces::SharedRenderer;
+    use rust_decimal::Decimal;
+    let renderer = SharedRenderer::new();
+    let mut st = (*crate::state::fixture_view_state(true, false)).clone();
+    st.agents.clear();
+    for i in 0..7 {
+        let mut p = sample_agent(AgentPhase::Running, &format!("Parent {i}"), "执行中");
+        p.is_orca = true;
+        p.is_bot = true;
+        p.subagent_count = 1;
+        p.elapsed_base_secs = Some(120);
+        st.agents.push(p);
+        let mut c = sample_agent(AgentPhase::WaitingApproval, &format!("Child {i}"), "审批");
+        c.is_subagent = true;
+        c.subagent_kind = "coder".to_string();
+        c.is_orca = true;
+        c.is_bot = true;
+        c.elapsed_base_secs = Some(45);
+        st.agents.push(c);
+    }
+    st.agent_overflow = 3;
+    st.metered.enabled = true;
+    st.metered.today_tokens = 1_240_000;
+    st.metered.today_dims = TokenDims {
+        input: 400_000,
+        cache_read: 600_000,
+        cache_write: 50_000,
+        pure_output: 190_000,
+        reasoning: 0,
+    };
+    st.metered.live_tok_s = 42.5;
+    if let Some(m3) = st.m3.as_mut() {
+        std::sync::Arc::make_mut(m3).metered_models = (0..3)
+            .map(|i| MeteredModelRowView {
+                model_key: format!("claude-sonnet-{i}"),
+                display_name: format!("Claude {i}"),
+                brand_id: "anthropic".to_string(),
+                cost: Decimal::ZERO,
+                tokens: 100_000,
+                share_pct: 33.3,
+            })
+            .collect();
+    }
+    let Some(mut pm) = Pixmap::new(440, 800) else {
+        panic!("Pixmap::new failed");
+    };
+    let mut view = pm.as_mut();
+    let mut text_items = Vec::new();
+    let mut centered_mask = 0u64;
+    let mut row_hits = Vec::new();
+    let mut pin_hit = (0.0, 0.0, 0.0, 0.0);
+    let mut footer_hit = None;
+    render_island_expanded(
+        &mut view,
+        &mut text_items,
+        &mut centered_mask,
+        &mut row_hits,
+        &mut pin_hit,
+        &mut footer_hit,
+        &st,
+        &renderer,
+        &tpm_core::presentation::DARK_PALETTE,
+        true,
+        392.0,
+        16.0,
+        1.0,
+        false,
+        0.0,
+        false,
+        5_200,
+        1.0,
+        1400.0,
+        0,
+        &BTreeSet::new(),
+    );
+    assert!(
+        text_items.len() >= 64,
+        "expected >= 64 text items, got {}",
+        text_items.len()
+    );
+    assert_eq!(centered_mask.count_ones(), 30);
+    assert_eq!(centered_mask, (1u64 << 30) - 1);
+    let delta_idx = text_items
+        .iter()
+        .position(|(txt, ..)| txt.starts_with('+'))
+        .unwrap_or_else(|| panic!("missing +delta badge"));
+    assert!(delta_idx < 64 && (centered_mask & (1u64 << delta_idx)) != 0);
+}

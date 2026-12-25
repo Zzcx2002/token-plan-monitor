@@ -345,7 +345,7 @@ pub(super) fn draw_hover_agent_row(
         crate::main_window::controls::fit_dp(
             &format!(
                 "代理：{}（共 {}）",
-                a.title,
+                tpm_core::presentation::labels::sanitize_display_label(&a.title),
                 active_agents.len() + state.agent_overflow
             ),
             tw,

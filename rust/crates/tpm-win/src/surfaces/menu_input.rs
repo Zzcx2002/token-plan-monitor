@@ -324,11 +324,16 @@ pub(crate) fn apply_island_menu_action_with_persist(
             crate::app_drag::persist_island_pos_opt(data_dir, px, py);
         }
         IslandMenuAction::ToggleShowIdle => {
+            let was_show_idle = state.agent_island_show_idle;
             let mut next = (**state).clone();
-            next.agent_island_show_idle = !next.agent_island_show_idle;
+            next.agent_island_show_idle = !was_show_idle;
             main_win.settings.agent_island_show_idle = next.agent_island_show_idle;
             persist_island_show_idle(data_dir, next.agent_island_show_idle);
             *state = std::sync::Arc::new(next);
+            if was_show_idle && !state.agent_island_show_idle {
+                island.set_manual_show_override(false);
+                island.request_immediate_idle_hide();
+            }
             island.reconcile_visibility(state, renderer);
             if main_win.is_visible() {
                 let _ = main_win.render(state, renderer);

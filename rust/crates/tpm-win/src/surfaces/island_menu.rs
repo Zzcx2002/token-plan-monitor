@@ -184,6 +184,7 @@ impl IslandMenuSurface {
         if self.visible || self.win.is_some() {
             self.hide();
         }
+        island.set_menu_open(false);
         let is_dark = state.effective_is_dark();
         let pal = resolve_palette(is_dark);
         self.last_cursor = cursor;
@@ -259,6 +260,8 @@ impl IslandMenuSurface {
         self.visible = true;
         if let Err(err) = self.render_with_opacity(state, renderer, init_alpha) {
             self.hide();
+            island.set_menu_open(false);
+            island.ensure_topmost_if_visible();
             return Err(err);
         }
         island.set_menu_open(true);
@@ -288,8 +291,10 @@ impl IslandMenuSurface {
     }
 
     #[allow(dead_code)]
-    pub fn on_kill_focus(&mut self) {
+    pub fn on_kill_focus(&mut self, island: &IslandSurface) {
         self.hide();
+        island.set_menu_open(false);
+        island.ensure_topmost_if_visible();
     }
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {

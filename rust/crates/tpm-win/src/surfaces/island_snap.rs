@@ -173,6 +173,7 @@ impl IslandSurface {
         self.reduce_motion = reduce;
         self.pulse.set_reduce_motion(reduce);
         if reduce {
+            let slide_to = self.morph.slide_target();
             self.delta_pulse_until_ms = None;
             let work = monitor_work_area_for_window(self.win.hwnd());
             let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
@@ -183,6 +184,12 @@ impl IslandSurface {
                 .morph
                 .set_snap_alpha(if self.snapped { 1.0 } else { 0.0 }, true);
             self.morph_anchor_cx = None;
+            if let Some(target) = slide_to {
+                self.pos = target;
+                if self.visible {
+                    self.apply_pos();
+                }
+            }
         }
         self.sync_motion_timer();
         self.sync_pulse_timer(state);
@@ -210,12 +217,49 @@ impl IslandSurface {
         {
             self.manually_hidden = false;
             self.manual_show_override = false;
+            if !show_idle {
+                self.skip_empty_hysteresis = true;
+            }
         }
         self.last_show_idle_cfg = Some(show_idle);
     }
 
+    pub fn request_immediate_idle_hide(&mut self) {
+        self.skip_empty_hysteresis = true;
+    }
+
+    pub fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        if self.pinned {
+            if !self.expanded {
+                self.expanded = true;
+                self.pending_anchor_recenter = true;
+                self.morph.cancel_morph_to(true);
+                self.morph_anchor_cx = None;
+                self.sync_motion_timer();
+            }
+            self.cancel_morph_timers();
+        }
+        self.notify_ui_state_changed();
+    }
+
+    pub fn toggle_pin_anchored(
+        &mut self,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> Result<(), String> {
+        self.pinned = !self.pinned;
+        if self.pinned && !self.expanded {
+            self.set_expanded(true, state, renderer)
+        } else {
+            self.notify_ui_state_changed();
+            self.render(state, renderer)
+        }
+    }
+
     /// Evaluate desired visibility with `~35s` / 2-consecutive-empty-frame hysteresis.
     pub fn evaluate_visibility_at(&mut self, state: &ViewState, now: Instant) -> bool {
+        let skip_hysteresis = std::mem::take(&mut self.skip_empty_hysteresis);
         if !state.agent_enabled || !state.agent_show_island || self.manually_hidden {
             self.manual_show_override = false;
             self.empty_frames_streak = 0;
@@ -232,10 +276,15 @@ impl IslandSurface {
             self.empty_since = None;
             return false;
         }
+        if skip_hysteresis {
+            self.empty_frames_streak = 0;
+            self.empty_since = None;
+            return false;
+        }
         self.empty_frames_streak = self.empty_frames_streak.saturating_add(1);
         let since = *self.empty_since.get_or_insert(now);
         let expired = self.empty_frames_streak >= 2
-            || now.saturating_duration_since(since)
+            && now.saturating_duration_since(since)
                 >= Duration::from_secs(ISLAND_EMPTY_HIDE_GRACE_SECS);
         if expired {
             self.empty_frames_streak = 0;

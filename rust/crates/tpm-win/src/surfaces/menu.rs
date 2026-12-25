@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Fluent Right-Click Context Menu (`WS_EX_LAYERED` + `UpdateLayeredWindow(ULW_ALPHA)`).
-//! Track 2 locked: `8dp` outer radius, 100% opaque `card` fill, `1px` `border`,
+//! Track 2 locked: `10dp` outer radius, 100% opaque `card` fill, `1px` `border`,
 //! keyboard (`Up`/`Down`/`Home`/`End`/`Enter`/`Space`/`Esc`), `Right/Above` & `Left/Below`
 //! anchor alignment, adaptive width `252..=296dp`, and immediate backing release on hide.
 

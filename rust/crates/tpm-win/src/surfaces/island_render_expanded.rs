@@ -46,7 +46,7 @@ pub(super) fn expanded_token_strip_height_dp(state: &ViewState, delta_tokens: u6
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_island_expanded(
+pub(in crate::surfaces) fn render_island_expanded(
     view: &mut PixmapMut<'_>,
     text_items: &mut Vec<TextRow>,
     centered_mask: &mut u64,
@@ -74,6 +74,7 @@ pub(super) fn render_island_expanded(
     let pad_dp = pad_f / s;
     let max_rows = island_max_rows(work_h_dp);
     let outer_pad = ISLAND_PAD_DP as f32;
+    let mut non_centered: Vec<TextRow> = Vec::with_capacity(64);
     let mut cy_dp = super::island::draw_expanded_header(
         view,
         text_items,
@@ -229,7 +230,7 @@ pub(super) fn render_island_expanded(
                 s,
                 rx,
             );
-            text_items.push((
+            non_centered.push((
                 elapsed_txt,
                 tx,
                 r_mid - 6.5,
@@ -362,7 +363,7 @@ pub(super) fn render_island_expanded(
                 10.0 * s,
                 fg,
             );
-            text_items.push((
+            non_centered.push((
                 "Bot".into(),
                 rx + 17.0,
                 r_mid - 6.5,
@@ -413,7 +414,7 @@ pub(super) fn render_island_expanded(
         } else {
             (12.0, TextRole::BodyBold, r_mid - 7.5, text_rgb)
         };
-        text_items.push((
+        non_centered.push((
             fit_dp(&island_clean_title(&row.title), title_max_w, title_sz),
             title_x,
             title_y,
@@ -445,7 +446,7 @@ pub(super) fn render_island_expanded(
         );
         let m_mid = island_token_strip::draw_token_strip_row1(
             view,
-            text_items,
+            &mut non_centered,
             renderer.dwrite.as_ref(),
             state,
             [outer_pad + 8.0, cy_dp, well_w - 16.0, pad_f, s],
@@ -499,7 +500,7 @@ pub(super) fn render_island_expanded(
                 let rtxt = format!("{:.1} tok/s", state.metered.live_tok_s);
                 let rw = estimate_text_width_dp(&rtxt, 10.0) + 4.0;
                 m_right -= rw;
-                text_items.push((
+                non_centered.push((
                     rtxt,
                     m_right,
                     m_mid - 6.5,
@@ -515,7 +516,7 @@ pub(super) fn render_island_expanded(
                     desired[..count].iter().sum::<f32>() + count.saturating_sub(1) as f32 * 8.0;
                 if count == 0 || models_need + rw + 8.0 <= (m_right - mx) {
                     m_right -= rw;
-                    text_items.push((
+                    non_centered.push((
                         hit_lbl,
                         m_right,
                         m_mid - 6.5,
@@ -555,7 +556,7 @@ pub(super) fn render_island_expanded(
                         .unwrap_or_else(|| estimate_text_width_dp(cand, 10.0))
                     })
                 };
-                text_items.push((
+                non_centered.push((
                     fitted,
                     mx + 15.0,
                     m_mid - 6.5,
@@ -578,7 +579,7 @@ pub(super) fn render_island_expanded(
         ov_txt.push_str("另有 ");
         push_u64_dec(&mut ov_txt, extra_overflow as u64);
         ov_txt.push_str(" 个会话 · 查看全部");
-        text_items.push((
+        non_centered.push((
             ov_txt,
             outer_pad,
             cy_dp + 3.0,
@@ -588,4 +589,5 @@ pub(super) fn render_island_expanded(
             rgb_tuple(ISLAND_DARK.overflow_link),
         ));
     }
+    text_items.extend(non_centered);
 }

@@ -65,6 +65,7 @@ pub struct IslandSurface {
     pub(super) last_show_idle_cfg: Option<bool>,
     pub(super) empty_frames_streak: u8,
     pub(super) empty_since: Option<Instant>,
+    pub(super) skip_empty_hysteresis: bool,
     pub(super) expanded: bool,
     pub(super) pinned: bool,
     pub(super) snapped: bool,
@@ -137,6 +138,7 @@ impl IslandSurface {
             last_show_idle_cfg: None,
             empty_frames_streak: 0,
             empty_since: None,
+            skip_empty_hysteresis: false,
             expanded: false,
             pinned: false,
             snapped: false,
@@ -374,32 +376,6 @@ impl IslandSurface {
         res
     }
 
-    pub fn toggle_pin(&mut self) {
-        self.pinned = !self.pinned;
-        if self.pinned {
-            if !self.expanded {
-                self.expanded = true;
-                self.pending_anchor_recenter = true;
-            }
-            self.cancel_morph_timers();
-        }
-        self.notify_ui_state_changed();
-    }
-
-    pub fn toggle_pin_anchored(
-        &mut self,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> Result<(), String> {
-        self.pinned = !self.pinned;
-        if self.pinned && !self.expanded {
-            self.set_expanded(true, state, renderer)
-        } else {
-            self.notify_ui_state_changed();
-            self.render(state, renderer)
-        }
-    }
-
     pub fn hit_test_click(&self, x_px: i32, y_px: i32) -> IslandHitAction {
         if !self.expanded {
             return IslandHitAction::ToggleExpand;
@@ -457,6 +433,7 @@ impl IslandSurface {
         self.visible = true;
         self.empty_frames_streak = 0;
         self.empty_since = None;
+        self.skip_empty_hysteresis = false;
         self.pulse.set_window_visible(true);
         self.sync_pulse_timer(state);
         self.sync_motion_timer();
@@ -470,6 +447,7 @@ impl IslandSurface {
         self.morph_anchor_cx = None;
         self.empty_frames_streak = 0;
         self.empty_since = None;
+        self.skip_empty_hysteresis = false;
         self.pulse.set_window_visible(false);
         if self.pulse_subscribed {
             self.pulse.unsubscribe();
@@ -586,6 +564,9 @@ pub(super) fn clamp_island_frame_pos(
 
 impl Drop for IslandSurface {
     fn drop(&mut self) {
+        self.visible = false;
+        self.cancel_morph_timers();
+        self.disarm_timer();
         self.sync_motion_timer();
         if self.pulse_subscribed {
             self.pulse.unsubscribe();
