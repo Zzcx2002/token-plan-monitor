@@ -301,3 +301,223 @@ fn query_journal_activity_rows_ignores_malformed_json_payloads() -> TestResult {
     assert_eq!(list[1].completed_at, rusqlite::types::Value::Null);
     Ok(())
 }
+
+#[test]
+fn d35_bot_ws_only_not_inherited_by_embedded_subagent_and_fsm_fuses_is_bot() -> TestResult {
+    let mut bot_ws = std::collections::HashSet::new();
+    bot_ws.insert("folder:bot-ws-1".to_string());
+    let rec_parent = serde_json::json!({
+        "provider": "claude",
+        "location": { "workspaceId": "folder:bot-ws-1" },
+        "botContextKeys": ["chat-1"],
+        "lease": { "claimStatus": "live", "ownerProcess": { "pid": 100 } },
+        "lastTurn": { "state": "open", "at": dt(0).timestamp_millis() },
+        "updatedAt": dt(0).timestamp_millis()
+    })
+    .to_string();
+    let rec_sub = serde_json::json!({
+        "provider": "claude",
+        "location": { "workspaceId": "folder:bot-ws-1" },
+        "lease": { "claimStatus": "live", "ownerProcess": { "pid": 101 } },
+        "lastTurn": { "state": "open", "at": dt(10).timestamp_millis() },
+        "updatedAt": dt(10).timestamp_millis()
+    })
+    .to_string();
+    let parent = crate::agent::orca_discovery::parse_session_row_with_bots(
+        "parent-bot",
+        None,
+        &rec_parent,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &bot_ws,
+    )
+    .ok_or("parse parent failed")?;
+    let sub = crate::agent::orca_discovery::parse_session_row_with_bots(
+        "sub-plain",
+        None,
+        &rec_sub,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &bot_ws,
+    )
+    .ok_or("parse sub failed")?;
+    assert!(parent.is_bot && !parent.is_bot_ws_only);
+    assert!(sub.is_bot && sub.is_bot_ws_only);
+
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE journal_item_subagent_names (session_id TEXT, subagent_id TEXT, hidden INTEGER DEFAULT 0);
+         INSERT INTO journal_item_subagent_names VALUES ('parent-bot', 'sub-plain', 0);
+         CREATE TABLE journal_items (session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER, turn_completed_at INTEGER, payload_json TEXT, hidden INTEGER DEFAULT 0);",
+    )?;
+    let mut idx = crate::agent::orca_discovery::OrcaSessionIndex::new(
+        vec![parent, sub],
+        None,
+        Vec::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let acts = crate::agent::orca_discovery::try_poll_live_activities_on_conn(
+        &conn,
+        &mut idx,
+        dt(15),
+        180.0,
+        15.0,
+    )?;
+    assert!(
+        acts.iter()
+            .any(|a| a.orca_session_id == "sub-plain" && a.phase == "running"),
+        "embedded subagent in bot folder must not be suppressed as dormant bot"
+    );
+
+    // Verify activity_fsm fuses is_bot through merge_hook_sessions, should_suppress_hook & promote_hook_subagents.
+    let mut h1 = AgentSession::try_new(
+        "claude_code",
+        "Claude Code",
+        "running",
+        "hook",
+        "hook:claude_code:bot-s1",
+        "执行",
+        Some(dt(0)),
+        dt(10),
+        Some(100),
+        false,
+        None,
+        None,
+        "",
+        "",
+        "",
+        Some("parent-bot"),
+        None,
+    )?;
+    h1.is_bot = false;
+    let mut log_bot = h1.clone();
+    log_bot.source = "orca_session".to_string();
+    log_bot.session_key = "orca:claude_code:bot-s1".to_string();
+    log_bot.is_bot = true;
+    log_bot.updated_at = dt(12);
+    let merged = merge_agent_signals(
+        &[h1],
+        &[],
+        &[log_bot],
+        &AgentPreferences::default(),
+        None,
+        dt(15),
+        MergeConfig::default(),
+    );
+    let got = merged
+        .sessions
+        .iter()
+        .find(|s| s.session_key == "hook:claude_code:bot-s1")
+        .ok_or("missing fused hook session")?;
+    assert!(got.is_bot, "should_suppress_hook must backfill is_bot");
+    let mut h_dup_a = got.clone();
+    h_dup_a.is_bot = false;
+    h_dup_a.updated_at = dt(20);
+    let mut h_dup_b = got.clone();
+    h_dup_b.is_bot = true;
+    h_dup_b.updated_at = dt(18);
+    let dup_merged = merge_agent_signals(
+        &[h_dup_a, h_dup_b],
+        &[],
+        &[],
+        &AgentPreferences::default(),
+        None,
+        dt(21),
+        MergeConfig::default(),
+    );
+    assert!(dup_merged.sessions[0].is_bot);
+
+    let mut h_sub = AgentSession::try_new(
+        "claude_code",
+        "Claude Code",
+        "running",
+        "hook",
+        "hook:claude_code:nat-sub-9999",
+        "子任务",
+        Some(dt(0)),
+        dt(10),
+        Some(200),
+        false,
+        None,
+        None,
+        "",
+        "",
+        "",
+        None,
+        None,
+    )?;
+    h_sub.is_bot = false;
+    let mut orch_sub = AgentSession::try_new(
+        "claude_code",
+        "Claude Code",
+        "running",
+        "orca_session",
+        "orca:claude_code:nat-sub-9999",
+        "子任务",
+        Some(dt(0)),
+        dt(11),
+        Some(200),
+        true,
+        Some("parent-bot"),
+        Some("nat-sub-9999"),
+        "Worker",
+        "orca",
+        "",
+        Some("sub-9999"),
+        Some("parent-bot"),
+    )?;
+    orch_sub.is_bot = true;
+    let promoted = merge_agent_signals(
+        &[h_sub],
+        &[],
+        &[orch_sub],
+        &AgentPreferences::default(),
+        None,
+        dt(12),
+        MergeConfig::default(),
+    );
+    assert!(
+        promoted.sessions.iter().any(|s| s.is_subagent && s.is_bot),
+        "promote_hook_subagents must propagate h.is_bot || m.is_bot"
+    );
+    Ok(())
+}
+
+#[test]
+fn orca_sqlite_propagates_sqlite_busy_instead_of_empty_vec() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tpm-busy-core-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("agent-session-domain.db");
+    let writer = Connection::open(&db_path)?;
+    writer.execute_batch(
+        "CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT);
+         CREATE TABLE journal_items (session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER, turn_completed_at INTEGER, payload_json TEXT, hidden INTEGER DEFAULT 0);
+         CREATE TABLE dispatch_contexts (id TEXT PRIMARY KEY, assignee_orca_session_id TEXT);",
+    )?;
+    writer.execute_batch("BEGIN EXCLUSIVE;")?;
+    let reader = crate::agent::orca_sqlite::open_sqlite_readonly(&db_path, 50)
+        .ok_or("readonly open failed")?;
+    assert!(
+        crate::agent::orca_discovery::try_load_domain_sessions_on_conn(
+            &reader,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &std::collections::HashSet::new(),
+        )
+        .is_err()
+    );
+    assert!(crate::agent::orca_sqlite::try_query_journal_activity_rows(
+        &reader,
+        &["s1".to_string()]
+    )
+    .is_err());
+    assert!(
+        crate::agent::orca_orchestration::try_load_orchestration_on_conn(&reader, dt(0)).is_err()
+    );
+    let _ = writer.execute_batch("ROLLBACK;");
+    drop(reader);
+    drop(writer);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -10,7 +10,6 @@ use std::time::Instant;
 
 use chrono::Utc;
 use tpm_core::ledger::compute_events_dir_fingerprint;
-use tpm_core::schema::agents::AgentsFile;
 use tpm_core::schema::config::ConfigFile;
 use tpm_core::schema::metered::MeteredPreferences;
 use tpm_core::schema::read_json_value;
@@ -21,15 +20,20 @@ use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
 use crate::alerts::{AlertEvaluator, AlertPolicy};
 use crate::collector::collector_perf::{
-    disabled_quota_account_ids, log_err_display, resolve_local_poll_interval, ANTIGRAVITY_EXES,
+    disabled_quota_account_ids, log_err_display, log_warn_display, resolve_local_poll_interval,
+    ANTIGRAVITY_EXES,
 };
-use crate::collector::{plan_poll_interval, should_poll_plans, AlertMailbox, CycleState};
+use crate::collector::{
+    plan_poll_interval, should_poll_plans, AlertMailbox, CycleState, PlanPollSig,
+};
 use crate::collector_agents::{build_candidate_exes, sync_and_collect_agents};
 use crate::collector_live::{load_plan_history_for_account, poll_plan_account_with_spi_rows};
 use crate::collector_metered::{fetch_metered_balances, load_metered_aggregates_cached};
 use crate::collector_proxy::{reconcile_lazy_proxy, LazyProxyHandle};
 use crate::state::SharedStateHandle;
-use crate::state_load::load_live_view_state;
+use crate::state_load::{
+    default_agents_file_windows, load_live_view_state_with_agents, read_agents_file_with_retry,
+};
 use crate::state_m3::M3ViewData;
 use crate::win32_sys::tray_sys::post_wake_key;
 
@@ -55,11 +59,22 @@ pub(crate) fn run_one_cycle(
         .flatten()
         .map(|v| ConfigFile::from_json_tolerant(&v))
         .unwrap_or_default();
-    let agents_file = read_json_value(&data_dir.join("agents.json"))
-        .ok()
-        .flatten()
-        .map(|v| AgentsFile::from_json_with_migration(&v).0)
-        .unwrap_or_default();
+    let agents_file = match read_agents_file_with_retry(data_dir) {
+        Ok(af) => {
+            cycle_state.last_good_agents_prefs = Some(af.clone());
+            af
+        }
+        Err(err) => {
+            crate::logging::log_warn(
+                "collector",
+                &format!("agents.json read failed; retaining last good prefs: {err}"),
+            );
+            cycle_state
+                .last_good_agents_prefs
+                .clone()
+                .unwrap_or_else(default_agents_file_windows)
+        }
+    };
     let metered_prefs = read_json_value(&data_dir.join("metered.json"))
         .ok()
         .flatten()
@@ -67,10 +82,10 @@ pub(crate) fn run_one_cycle(
         .unwrap_or_default();
 
     let now_inst = Instant::now();
-    let _dir_dirty = watcher
+    let dir_dirty = watcher
         .as_mut()
         .is_some_and(|w| w.poll_dirty().unwrap_or(false));
-    let force_scan = force_plan_poll;
+    let force_scan = force_plan_poll || dir_dirty;
     cycle_state.poll_interval = resolve_local_poll_interval(&cfg);
 
     reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
@@ -130,12 +145,27 @@ pub(crate) fn run_one_cycle(
         }
     }
 
-    let enabled_sig: Vec<(String, String, String)> = cfg
+    let enabled_sig: Vec<PlanPollSig> = cfg
         .settings
         .accounts
         .iter()
         .filter(|a| a.enabled)
-        .map(|a| (a.account_id.clone(), a.provider.clone(), a.region.clone()))
+        .map(|a| {
+            let base_url = a
+                .extra
+                .get("base_url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            (
+                a.account_id.clone(),
+                a.provider.clone(),
+                a.region.clone(),
+                a.plan_scope.trim().to_string(),
+                base_url,
+            )
+        })
         .collect();
     let do_plan_poll = allow_live_credentials
         && !cfg.settings.accounts.is_empty()
@@ -163,15 +193,29 @@ pub(crate) fn run_one_cycle(
         }
     }
     let spi_rows = if combined_targets.is_empty() {
+        cycle_state.last_good_spi_rows.clear();
         Vec::new()
     } else {
-        spi.poll(&combined_targets, Some(std::process::id()))
-            .unwrap_or_default()
+        match spi.poll(&combined_targets, Some(std::process::id())) {
+            Ok(rows) => {
+                cycle_state.last_good_spi_rows = rows.clone();
+                rows
+            }
+            Err(err) => {
+                log_warn_display(
+                    "collector",
+                    "spi.poll failed; retaining previous snapshot",
+                    &err,
+                );
+                cycle_state.last_good_spi_rows.clone()
+            }
+        }
     };
 
-    let mut base = (*load_live_view_state(data_dir, system_is_dark)).clone();
+    let mut base =
+        (*load_live_view_state_with_agents(data_dir, system_is_dark, &agents_file)).clone();
     let threshold = f64::from(cfg.settings.alert.threshold_percent);
-    if allow_live_credentials && !cfg.settings.accounts.is_empty() {
+    if !cfg.settings.accounts.is_empty() {
         if do_plan_poll {
             let vault = CredentialVault::new(WinVaultKeyring::production());
             let load_cred = |provider: &str, account_id: &str| {
@@ -275,10 +319,17 @@ pub(crate) fn run_one_cycle(
         ..M3ViewData::default()
     };
     let mut metered_alerts = Vec::new();
-    let metered_balances = if allow_live_credentials && !metered_prefs.accounts.is_empty() {
-        let transport = WinHttpTransport::new();
-        fetch_metered_balances(&metered_prefs, &transport, now)
+    let metered_balances = if !metered_prefs.accounts.is_empty() {
+        if allow_live_credentials {
+            let transport = WinHttpTransport::new();
+            let fetched = fetch_metered_balances(&metered_prefs, &transport, now);
+            cycle_state.cached_metered_balances = fetched.clone();
+            fetched
+        } else {
+            cycle_state.cached_metered_balances.clone()
+        }
     } else {
+        cycle_state.cached_metered_balances.clear();
         std::collections::HashMap::new()
     };
     if let Some(agg) = load_metered_aggregates_cached(

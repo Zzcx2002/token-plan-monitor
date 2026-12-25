@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use tpm_core::agent::orca_discovery::{
-    effective_activity_ms, poll_live_activities_from_db, try_load_domain_sessions_with_bots,
+    effective_activity_ms, try_load_domain_sessions_on_conn, try_poll_live_activities_on_conn,
     OrcaLiveActivity, OrcaSessionIndex,
 };
+use tpm_core::agent::orca_profile::try_load_profile_workspace_maps_with_bots;
+use tpm_core::agent::orca_sqlite::open_sqlite_readonly;
 use tpm_core::agent::{
-    agent_display_label, load_profile_workspace_maps_with_bots, merge_orca_sessions,
-    read_active_profile_id, resolve_authoritative_orca_parent, sanitize_id, AgentSession,
-    OrcaOrchestrationSnapshot, OrcaProfileMaps, OrcaSessionInfo, AGENT_CATALOG,
+    agent_display_label, merge_orca_sessions, read_active_profile_id,
+    resolve_authoritative_orca_parent, sanitize_id, AgentSession, OrcaOrchestrationSnapshot,
+    OrcaProfileMaps, OrcaSessionInfo, AGENT_CATALOG,
 };
 use tpm_core::atomic_io::is_unsafe_path;
 use tpm_core::metered::readers::OrcaHintIndex;
@@ -52,17 +54,24 @@ pub(crate) fn resolve_profile_db_path(orca_dir: &Path) -> Option<PathBuf> {
     (!is_unsafe_path(&profile_db)).then_some(profile_db)
 }
 
-/// Load Orca profile workspace maps (`folder:` + `worktreeMeta` + `bot_folder_ws_ids`) strictly read-only.
+/// Fallible loader for Orca profile workspace maps (`None` on SQLite open/query error).
 #[inline(never)]
-pub(crate) fn load_orca_profile_maps(orca_dir: &Path) -> ProfileWorkspaceMaps {
+pub(crate) fn try_load_orca_profile_maps(orca_dir: &Path) -> Option<ProfileWorkspaceMaps> {
     let Some(profile_db) = resolve_profile_db_path(orca_dir) else {
-        return OrcaProfileMaps::default();
+        return Some(OrcaProfileMaps::default());
     };
-    load_profile_workspace_maps_with_bots(&profile_db)
+    try_load_profile_workspace_maps_with_bots(&profile_db)
 }
 
-/// Load `agent-session-domain.db` sessions, `OrcaHintIndex`, full `OrcaSessionIndex`
-/// (including `embedded_subagent_parents` and `folder:` workspace maps), and live activities.
+/// Load Orca profile workspace maps (`folder:` + `worktreeMeta` + `bot_folder_ws_ids`) strictly read-only.
+#[cfg(test)]
+#[inline(never)]
+pub(crate) fn load_orca_profile_maps(orca_dir: &Path) -> ProfileWorkspaceMaps {
+    try_load_orca_profile_maps(orca_dir).unwrap_or_default()
+}
+
+/// Load `agent-session-domain.db` sessions, `OrcaHintIndex`, full `OrcaSessionIndex`,
+/// and live activities over ONE read-only SQLite connection (`None` on any error).
 #[inline(never)]
 pub(crate) fn load_orca_domain_bundle(
     orca_dir: &Path,
@@ -70,12 +79,14 @@ pub(crate) fn load_orca_domain_bundle(
     profile_maps: &ProfileWorkspaceMaps,
     now: DateTime<Utc>,
 ) -> Option<OrcaDomainBundle> {
-    let infos = try_load_domain_sessions_with_bots(
-        domain_db,
+    let conn = open_sqlite_readonly(domain_db, 1500)?;
+    let infos = try_load_domain_sessions_on_conn(
+        &conn,
         &profile_maps.folder_labels,
         &profile_maps.worktree_labels,
         &profile_maps.bot_folder_ws_ids,
-    )?;
+    )
+    .ok()?;
     let mut native_entries = Vec::new();
     let mut ws_roots = profile_maps.ws_paths.clone();
     let mut ws_labels_by_path = BTreeMap::new();
@@ -106,13 +117,14 @@ pub(crate) fn load_orca_domain_bundle(
         BTreeMap::new(),
     );
     let live_acts = if !infos.is_empty() {
-        poll_live_activities_from_db(
-            domain_db,
+        try_poll_live_activities_on_conn(
+            &conn,
             &mut session_index,
             now,
             ORCA_LIVE_LOOKBACK_SECS,
             ORCA_COMPLETED_TTL_SECS,
         )
+        .ok()?
     } else {
         Vec::new()
     };
@@ -244,7 +256,7 @@ fn make_orca_session(
     let skey = format!("orca:{}:{clean_id}", info.agent_id);
     let is_sub = parent_orca.is_some();
     let label = agent_display_label(&info.agent_id, false);
-    AgentSession::try_new(
+    let mut sess = AgentSession::try_new(
         &info.agent_id,
         &label,
         phase,
@@ -267,7 +279,13 @@ fn make_orca_session(
         Some(&info.orca_session_id),
         parent_orca,
     )
-    .ok()
+    .ok()?;
+    sess.is_bot = if is_sub {
+        info.is_bot && !info.is_bot_ws_only
+    } else {
+        info.is_bot
+    };
+    Some(sess)
 }
 
 /// Fuse Orca domain records, TTL-filtered live activities, `OrcaSessionIndex`
@@ -328,10 +346,13 @@ pub(crate) fn fuse_orca_infos_full(
                 }
             }
         }
-        // D-27: dormant Orca bots & zero-turn warm-pool shells stay completely hidden unless
-        // they have live activity (or keep active/grace children alive in the loop below).
-        if act.is_none() && (info.is_bot || info.is_background || effective_activity_ms(info) == 0)
-        {
+        // D-27/D-35: dormant Orca bots stay hidden; embedded subagents never inherit `is_bot_ws`.
+        let eff_is_bot = if parent_orca.is_some() {
+            info.is_bot && !info.is_bot_ws_only
+        } else {
+            info.is_bot
+        };
+        if act.is_none() && (eff_is_bot || info.is_background || effective_activity_ms(info) == 0) {
             continue;
         }
         // Invariant #1: `lease_live == true` defaults to `idle` ("等待中") with its REAL timestamp.

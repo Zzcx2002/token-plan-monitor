@@ -7,12 +7,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value as SqlValue;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::orca_sqlite::{
     extract_account_home, extract_lease_meta, extract_native_ids, extract_workspace_info,
-    normalize_orca_provider, open_sqlite_readonly, table_columns, timestamp_ms_from_raw,
+    normalize_orca_provider, open_sqlite_readonly, timestamp_ms_from_raw, try_table_columns,
 };
 
 /// Metadata for one Orca-managed agent session (zero prompt/message text).
@@ -34,6 +35,8 @@ pub struct OrcaSessionInfo {
     pub lease_slept_at_ms: i64,
     #[serde(default)]
     pub is_bot: bool,
+    #[serde(skip)]
+    pub is_bot_ws_only: bool,
     #[serde(default)]
     pub is_background: bool,
     #[serde(default)]
@@ -120,7 +123,9 @@ pub fn parse_session_row_with_bots(
             || ws_trimmed
                 .strip_prefix("folder:")
                 .is_some_and(|raw| bot_folder_ws_ids.contains(raw)));
-    let is_bot = has_bot_ctx || sid.trim().starts_with("bot-") || is_bot_ws;
+    let is_bot_direct = has_bot_ctx || sid.trim().starts_with("bot-");
+    let is_bot = is_bot_direct || is_bot_ws;
+    let is_bot_ws_only = !is_bot_direct && is_bot_ws;
     let is_background = rec
         .get("agent_session_background")
         .and_then(Value::as_bool)
@@ -141,6 +146,7 @@ pub fn parse_session_row_with_bots(
         owner_pid: lease.owner_pid,
         lease_slept_at_ms: lease.slept_at_ms,
         is_bot,
+        is_bot_ws_only,
         is_background,
         lease_last_renewed_at_ms: lease.last_renewed_at_ms,
     })
@@ -155,17 +161,16 @@ pub fn try_load_domain_sessions(
     try_load_domain_sessions_with_bots(domain_db, folder_labels, worktree_labels, &HashSet::new())
 }
 
-/// Load sessions from `agent-session-domain.db` strictly read-only with bot folder IDs.
-pub fn try_load_domain_sessions_with_bots(
-    domain_db: &Path,
+/// Fallible single-connection loader for `agent_session_records` (propagates `SQLITE_BUSY`).
+pub fn try_load_domain_sessions_on_conn(
+    conn: &Connection,
     folder_labels: &BTreeMap<String, String>,
     worktree_labels: &BTreeMap<String, String>,
     bot_folder_ws_ids: &HashSet<String>,
-) -> Option<Vec<OrcaSessionInfo>> {
-    let conn = open_sqlite_readonly(domain_db, 300)?;
-    let cols = table_columns(&conn, "agent_session_records");
+) -> rusqlite::Result<Vec<OrcaSessionInfo>> {
+    let cols = try_table_columns(conn, "agent_session_records")?;
     if !cols.contains("session_id") || !cols.contains("record_json") {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
     let adopted_col = if cols.contains("adopted_native_id") {
         "adopted_native_id"
@@ -174,37 +179,47 @@ pub fn try_load_domain_sessions_with_bots(
     };
     let sql = format!("SELECT session_id, {adopted_col}, record_json FROM agent_session_records");
     let mut out = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, SqlValue>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        }) {
-            for (sid_val, adopted, rec_opt) in rows.flatten() {
-                let sid = match sid_val {
-                    SqlValue::Text(s) => s,
-                    SqlValue::Integer(i) => i.to_string(),
-                    _ => continue,
-                };
-                let Some(rec_json) = rec_opt else {
-                    continue;
-                };
-                if let Some(info) = parse_session_row_with_bots(
-                    &sid,
-                    adopted.as_deref(),
-                    &rec_json,
-                    folder_labels,
-                    worktree_labels,
-                    bot_folder_ws_ids,
-                ) {
-                    out.push(info);
-                }
-            }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, SqlValue>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (sid_val, adopted, rec_opt) = row?;
+        let sid = match sid_val {
+            SqlValue::Text(s) => s,
+            SqlValue::Integer(i) => i.to_string(),
+            _ => continue,
+        };
+        let Some(rec_json) = rec_opt else {
+            continue;
+        };
+        if let Some(info) = parse_session_row_with_bots(
+            &sid,
+            adopted.as_deref(),
+            &rec_json,
+            folder_labels,
+            worktree_labels,
+            bot_folder_ws_ids,
+        ) {
+            out.push(info);
         }
     }
-    Some(out)
+    Ok(out)
+}
+
+/// Load sessions from `agent-session-domain.db` strictly read-only with bot folder IDs.
+pub fn try_load_domain_sessions_with_bots(
+    domain_db: &Path,
+    folder_labels: &BTreeMap<String, String>,
+    worktree_labels: &BTreeMap<String, String>,
+    bot_folder_ws_ids: &HashSet<String>,
+) -> Option<Vec<OrcaSessionInfo>> {
+    let conn = open_sqlite_readonly(domain_db, 1500)?;
+    try_load_domain_sessions_on_conn(&conn, folder_labels, worktree_labels, bot_folder_ws_ids).ok()
 }
 
 /// Load sessions from `agent-session-domain.db` strictly read-only (zero text bodies).

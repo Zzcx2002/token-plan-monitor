@@ -14,7 +14,7 @@ use tpm_core::schema::agents::AgentPreferences;
 use tpm_core::sys_win::process_spi::SpiProcessRow;
 
 use crate::collector::collector_perf::OrcaSqliteCache;
-use crate::collector_agent_signals::{build_agent_bundle, read_hook_sessions};
+use crate::collector_agent_signals::{build_agent_bundle, read_hook_sessions_retained};
 pub(crate) use crate::collector_agent_signals::{AgentSignalState, CollectedAgentBundle};
 pub use crate::collector_orca_agents::build_candidate_exes;
 use crate::collector_orca_agents::{fuse_orca_infos_full, is_agent_enabled, resolve_orca_db_dir};
@@ -30,6 +30,7 @@ pub(crate) fn collect_agent_bundle_cached(
 ) -> CollectedAgentBundle {
     if !prefs.enabled {
         signal_state.prev_snapshot = None;
+        signal_state.last_good_hook_by_file.clear();
         return CollectedAgentBundle {
             summary_pill_text: "空闲".to_string(),
             summary_pill_tone: "muted".to_string(),
@@ -54,10 +55,15 @@ pub(crate) fn collect_agent_bundle_cached(
 
     // 2. Strictly read-only Hook state files (`<data_dir>/agent-state/*.json`).
     let hook_dir = data_dir.join("agent-state");
-    let hook_sessions: Vec<AgentSession> = read_hook_sessions(&hook_dir, alive_opt, now)
-        .into_iter()
-        .filter(|s| is_agent_enabled(&prefs.enabled_agents, &s.agent_id))
-        .collect();
+    let hook_sessions: Vec<AgentSession> = read_hook_sessions_retained(
+        &hook_dir,
+        alive_opt,
+        now,
+        &mut signal_state.last_good_hook_by_file,
+    )
+    .into_iter()
+    .filter(|s| is_agent_enabled(&prefs.enabled_agents, &s.agent_id))
+    .collect();
 
     // 3. Strictly read-only Orca DB discovery + orchestration fusion (`180s` / `15s` TTL).
     let mut orca_merged: BTreeMap<String, AgentSession> = BTreeMap::new();

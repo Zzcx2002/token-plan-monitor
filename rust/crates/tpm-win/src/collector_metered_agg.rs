@@ -12,7 +12,6 @@ use tpm_core::presentation::brand::metered_account_brand_icon;
 use tpm_core::schema::metered::MeteredPreferences;
 
 use crate::alerts::MeteredBudgetInput;
-use crate::collector::collector_perf::{parse_extra_decimal, parse_opt_decimal};
 use crate::collector_metered::{CompactRollup, MeteredLedgerAgg};
 use crate::collector_metered_balance::{
     add_currency_amount, build_sparkline_buckets, build_windowed_token_models,
@@ -20,6 +19,26 @@ use crate::collector_metered_balance::{
 };
 use crate::state::{MeteredAccountView, MeteredSummaryView};
 use crate::state_m3::{MeteredModelRowView, TokenDims, TokenModelRow, TokenStatsViewData};
+
+/// Parse an optional finite `Decimal` string (`<= 0` disables alert override in `alerts.rs`).
+pub(crate) fn parse_opt_decimal(raw: Option<&str>) -> Option<Decimal> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<Decimal>().ok())
+}
+
+/// Parse a `Decimal` fallback stored as string or number inside `extra`.
+pub(crate) fn parse_extra_decimal(
+    extra: &BTreeMap<String, serde_json::Value>,
+    key: &str,
+) -> Option<Decimal> {
+    let val = extra.get(key)?;
+    match val {
+        serde_json::Value::String(s) => parse_opt_decimal(Some(s.as_str())),
+        serde_json::Value::Number(n) => n.to_string().parse::<Decimal>().ok(),
+        _ => None,
+    }
+}
 
 pub(crate) struct TzContext {
     now: DateTime<Utc>,
@@ -129,6 +148,7 @@ pub(crate) fn ingest_into_rollup(
         aw.today_tokens = aw.today_tokens.saturating_add(dt_tok);
         add_currency_amount(&mut rollup.total_today_cost, currency, estimated_cost);
         rollup.total_today_tokens = rollup.total_today_tokens.saturating_add(dt_tok);
+        crate::collector_metered_balance::add_token_dims(&mut rollup.total_today_dims, d);
     }
     if (ev_day.0, ev_day.1) == now_ym {
         add_currency_amount(&mut aw.monthly_spend, currency, estimated_cost);
@@ -201,6 +221,11 @@ pub(crate) fn materialize_agg(
             active_live: false,
         });
     }
+    models.sort_by(|a, b| {
+        b.tokens
+            .cmp(&a.tokens)
+            .then_with(|| a.model_key.cmp(&b.model_key))
+    });
 
     let default_daily = parse_extra_decimal(&prefs.extra, "default_daily_budget");
     let default_monthly = parse_extra_decimal(&prefs.extra, "default_monthly_budget");
@@ -293,7 +318,7 @@ pub(crate) fn materialize_agg(
             ),
             is_estimated: false,
             today_tokens: rollup.total_today_tokens,
-            today_dims: crate::state_m3::TokenDims::default(),
+            today_dims: rollup.total_today_dims,
             live_tok_s: 0.0,
             accounts,
         },

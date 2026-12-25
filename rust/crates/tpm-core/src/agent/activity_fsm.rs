@@ -219,7 +219,7 @@ fn promote_hook_subagents(
                     .parent_orca_session_id
                     .clone()
                     .or_else(|| m.parent_orca_session_id.clone()),
-                is_bot: h.is_bot,
+                is_bot: h.is_bot || m.is_bot,
             }
             .normalized(),
         );
@@ -264,6 +264,7 @@ fn merge_hook_sessions(
             }
             let mut next = winner.clone();
             next.started_at = min_start;
+            next.is_bot = existing.is_bot || candidate.is_bot;
             merged.insert(session.session_key.clone(), next);
         } else {
             merged.insert(session.session_key.clone(), candidate);
@@ -285,6 +286,7 @@ fn should_suppress_hook(
         if cur.workspace_label.is_empty() && !session.workspace_label.is_empty() {
             cur.workspace_label = session.workspace_label.clone();
         }
+        cur.is_bot |= session.is_bot;
     }
     matches!(matched_hook.phase.as_str(), "running" | "waiting_approval")
         || session.phase == "completed"
@@ -352,7 +354,9 @@ fn merge_log_sessions(
         } else if session.phase == "completed" {
             if let Some(p) = prev {
                 if p.phase == "waiting" && session.updated_at <= p.updated_at {
-                    merged.insert(session.session_key.clone(), p.clone());
+                    let mut keep = p.clone();
+                    keep.is_bot |= session.is_bot;
+                    merged.insert(session.session_key.clone(), keep);
                     continue;
                 }
                 if p.started_at.is_some() {

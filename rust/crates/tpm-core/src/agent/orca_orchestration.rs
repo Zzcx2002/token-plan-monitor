@@ -17,43 +17,19 @@ use rusqlite::{params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::orca_sqlite::{
-    normalize_orca_provider, open_sqlite_readonly, sanitize_label, sqlite_cache_key, table_columns,
-    timestamp_ms_from_sql, SqliteCacheKey,
+    normalize_orca_provider, open_sqlite_readonly, sanitize_label, sqlite_cache_key,
+    timestamp_ms_from_sql, try_table_columns, SqliteCacheKey,
 };
 
-const ACTIVE_DISPATCH: &[&str] = &[
-    "active",
-    "running",
-    "dispatched",
-    "pending",
-    "in_progress",
-    "starting",
-    "waiting",
-    "open",
-];
-const ACTIVE_WORKER: &[&str] = &[
-    "running",
-    "active",
-    "starting",
-    "dispatched",
-    "waiting",
-    "working",
-    "in_progress",
-    "live",
-];
-const TERMINAL_STATES: &[&str] = &[
-    "completed",
-    "succeeded",
-    "failed",
-    "stopped",
-    "cancelled",
-    "canceled",
-    "abandoned",
-    "done",
-    "closed",
-    "terminated",
-];
-const TERMINAL_PRESENCE_EXTRA: &[&str] = &["gone", "offline", "dead", "disconnected", "exited"];
+fn in_csv(csv: &str, val: &str) -> bool {
+    csv.split(',').any(|x| x == val)
+}
+
+const ACTIVE_DISPATCH: &str = "active,running,dispatched,pending,in_progress,starting,waiting,open";
+const ACTIVE_WORKER: &str = "running,active,starting,dispatched,waiting,working,in_progress,live";
+const TERMINAL_STATES: &str =
+    "completed,succeeded,failed,stopped,cancelled,canceled,abandoned,done,closed,terminated";
+const TERMINAL_PRESENCE_EXTRA: &str = "gone,offline,dead,disconnected,exited";
 /// Recent completed-dispatch retention window (seconds).
 pub const RECENT_WINDOW_SECONDS: i64 = 300;
 /// Orphan dispatch staleness ceiling (seconds) before stopping parent keepalive.
@@ -98,15 +74,15 @@ impl OrcaDispatchRecord {
         let ws = self.worker_state.to_lowercase();
         let pr = self.presence.to_lowercase();
         if self.completed_at_ms > 0
-            || TERMINAL_STATES.contains(&st.as_str())
-            || TERMINAL_STATES.contains(&ws.as_str())
-            || TERMINAL_STATES.contains(&pr.as_str())
-            || TERMINAL_PRESENCE_EXTRA.contains(&pr.as_str())
+            || in_csv(TERMINAL_STATES, &st)
+            || in_csv(TERMINAL_STATES, &ws)
+            || in_csv(TERMINAL_STATES, &pr)
+            || in_csv(TERMINAL_PRESENCE_EXTRA, &pr)
         {
             return false;
         }
-        ACTIVE_DISPATCH.contains(&st.as_str())
-            || ACTIVE_WORKER.contains(&ws.as_str())
+        in_csv(ACTIVE_DISPATCH, &st)
+            || in_csv(ACTIVE_WORKER, &ws)
             || (st.is_empty() && ws.is_empty() && pr.is_empty())
     }
 
@@ -250,17 +226,35 @@ fn sql_i64(v: &SqlValue) -> i64 {
     }
 }
 
+fn col_exprs(cols: &std::collections::HashSet<String>, names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|&n| if cols.contains(n) { n } else { "NULL" })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn read_row_vec(r: &rusqlite::Row<'_>, len: usize) -> rusqlite::Result<Vec<SqlValue>> {
+    let mut v = Vec::with_capacity(len);
+    for i in 0..len {
+        v.push(r.get::<_, SqlValue>(i)?);
+    }
+    Ok(v)
+}
+
+type WorkerDispatchFields = (String, String, String, String, String, String);
+
 fn select_worker_dispatches(
     conn: &Connection,
     dispatch_ids: &[String],
-) -> HashMap<String, (String, String, String, String, String, String)> {
+) -> rusqlite::Result<HashMap<String, WorkerDispatchFields>> {
     let mut out = HashMap::new();
     if dispatch_ids.is_empty() {
-        return out;
+        return Ok(out);
     }
-    let cols = table_columns(conn, "worker_dispatches");
+    let cols = try_table_columns(conn, "worker_dispatches")?;
     if !cols.contains("dispatch_id") {
-        return out;
+        return Ok(out);
     }
     let mut exprs: Vec<&str> = ["dispatch_id", "state", "stage", "worktree_id"]
         .iter()
@@ -284,56 +278,54 @@ fn select_worker_dispatches(
         "SELECT {} FROM worker_dispatches WHERE dispatch_id IN ({ph})",
         exprs.join(", ")
     );
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map(params_from_iter(dispatch_ids.iter()), |r| {
-            Ok((
-                r.get::<_, SqlValue>(0)?,
-                r.get::<_, SqlValue>(1)?,
-                r.get::<_, SqlValue>(2)?,
-                r.get::<_, SqlValue>(3)?,
-                r.get::<_, SqlValue>(4)?,
-                r.get::<_, SqlValue>(5)?,
-                r.get::<_, SqlValue>(6)?,
-            ))
-        }) {
-            for r in rows.flatten() {
-                let did = sql_str(&r.0);
-                if did.is_empty() {
-                    continue;
-                }
-                let agent = match &r.4 {
-                    SqlValue::Text(s) => normalize_orca_provider(s),
-                    _ => String::new(),
-                };
-                out.insert(
-                    did,
-                    (
-                        sql_str(&r.1),
-                        sql_str(&r.2),
-                        sql_str(&r.3),
-                        agent,
-                        sanitize_label(&sql_str(&r.5), 28),
-                        sanitize_label(&sql_str(&r.6), 20),
-                    ),
-                );
-            }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(dispatch_ids.iter()), |r| {
+        Ok((
+            r.get::<_, SqlValue>(0)?,
+            r.get::<_, SqlValue>(1)?,
+            r.get::<_, SqlValue>(2)?,
+            r.get::<_, SqlValue>(3)?,
+            r.get::<_, SqlValue>(4)?,
+            r.get::<_, SqlValue>(5)?,
+            r.get::<_, SqlValue>(6)?,
+        ))
+    })?;
+    for row in rows {
+        let r = row?;
+        let did = sql_str(&r.0);
+        if did.is_empty() {
+            continue;
         }
+        let agent = match &r.4 {
+            SqlValue::Text(s) => normalize_orca_provider(s),
+            _ => String::new(),
+        };
+        out.insert(
+            did,
+            (
+                sql_str(&r.1),
+                sql_str(&r.2),
+                sql_str(&r.3),
+                agent,
+                sanitize_label(&sql_str(&r.5), 28),
+                sanitize_label(&sql_str(&r.6), 20),
+            ),
+        );
     }
-    out
+    Ok(out)
 }
 
-/// Strictly read-only loader for Orca `orchestration.db` (`None` on open failure).
-pub fn try_load_orchestration_db(
-    db_path: &Path,
+/// Fallible single-connection loader for Orca `orchestration.db` (propagates `SQLITE_BUSY`).
+pub fn try_load_orchestration_on_conn(
+    conn: &Connection,
     now_utc: DateTime<Utc>,
-) -> Option<OrcaOrchestrationSnapshot> {
-    let conn = open_sqlite_readonly(db_path, 300)?;
+) -> rusqlite::Result<OrcaOrchestrationSnapshot> {
     let cutoff_dt = now_utc - Duration::seconds(RECENT_WINDOW_SECONDS);
     let cutoff_ms = cutoff_dt.timestamp_millis();
     let cutoff_sec = cutoff_dt.timestamp();
     let cutoff_space = cutoff_dt.format("%Y-%m-%d %H:%M:%S").to_string();
 
-    let dc_tbl_cols = table_columns(&conn, "dispatch_contexts");
+    let dc_tbl_cols = try_table_columns(conn, "dispatch_contexts")?;
     let mut dispatches = Vec::new();
     let mut matched_dids = Vec::new();
     let mut raw_dc: Vec<Vec<SqlValue>> = Vec::new();
@@ -351,11 +343,7 @@ pub fn try_load_orchestration_db(
             "completed_at",
             "last_heartbeat_at",
         ];
-        let exprs = names
-            .iter()
-            .map(|&n| if dc_tbl_cols.contains(n) { n } else { "NULL" })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let exprs = col_exprs(&dc_tbl_cols, &names);
         let (where_sql, params): (&str, Vec<SqlValue>) = if dc_tbl_cols.contains("completed_at") {
             (
                 " WHERE assignee_orca_session_id IS NOT NULL AND (\
@@ -373,44 +361,38 @@ pub fn try_load_orchestration_db(
             ("", Vec::new())
         };
         let sql = format!("SELECT {exprs} FROM dispatch_contexts{where_sql}");
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map(params_from_iter(params.iter()), |r| {
-                let mut v = Vec::with_capacity(names.len());
-                for i in 0..names.len() {
-                    v.push(r.get::<_, SqlValue>(i)?);
-                }
-                Ok(v)
-            }) {
-                for row in rows.flatten() {
-                    let did = sql_str(&row[0]);
-                    let assignee = strip_orca_session_prefix(&sql_str(&row[3]));
-                    if !did.is_empty() && !assignee.is_empty() {
-                        matched_dids.push(did);
-                        raw_dc.push(row);
-                    }
-                }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |r| {
+            read_row_vec(r, names.len())
+        })?;
+        for row in rows {
+            let row = row?;
+            let did = sql_str(&row[0]);
+            let assignee = strip_orca_session_prefix(&sql_str(&row[3]));
+            if !did.is_empty() && !assignee.is_empty() {
+                matched_dids.push(did);
+                raw_dc.push(row);
             }
         }
     }
 
-    let wd_by_id = select_worker_dispatches(&conn, &matched_dids);
+    let wd_by_id = select_worker_dispatches(conn, &matched_dids)?;
     let mut presence_by_id: HashMap<String, String> = HashMap::new();
-    let pr_cols = table_columns(&conn, "worker_presence");
+    let pr_cols = try_table_columns(conn, "worker_presence")?;
     if !matched_dids.is_empty() && pr_cols.contains("dispatch_id") && pr_cols.contains("presence") {
         let ph = vec!["?"; matched_dids.len()].join(",");
         let sql = format!(
             "SELECT dispatch_id, presence FROM worker_presence WHERE dispatch_id IN ({ph})"
         );
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map(params_from_iter(matched_dids.iter()), |r| {
-                Ok((r.get::<_, SqlValue>(0)?, r.get::<_, SqlValue>(1)?))
-            }) {
-                for (d, p) in rows.flatten() {
-                    let did = sql_str(&d);
-                    if !did.is_empty() {
-                        presence_by_id.insert(did, sql_str(&p));
-                    }
-                }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(matched_dids.iter()), |r| {
+            Ok((r.get::<_, SqlValue>(0)?, r.get::<_, SqlValue>(1)?))
+        })?;
+        for row in rows {
+            let (d, p) = row?;
+            let did = sql_str(&d);
+            if !did.is_empty() {
+                presence_by_id.insert(did, sql_str(&p));
             }
         }
     }
@@ -443,41 +425,36 @@ pub fn try_load_orchestration_db(
     }
 
     let mut delegations = Vec::new();
-    let del_cols = table_columns(&conn, "worker_dock_delegations");
+    let del_cols = try_table_columns(conn, "worker_dock_delegations")?;
     if del_cols.contains("source") && del_cols.contains("target") {
-        let exprs = ["source", "target", "last_at", "message_id"]
-            .iter()
-            .map(|&n| if del_cols.contains(n) { n } else { "NULL" })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let exprs = col_exprs(&del_cols, &["source", "target", "last_at", "message_id"]);
         let sql = format!("SELECT {exprs} FROM worker_dock_delegations");
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, SqlValue>(0)?,
-                    r.get::<_, SqlValue>(1)?,
-                    r.get::<_, SqlValue>(2)?,
-                    r.get::<_, SqlValue>(3)?,
-                ))
-            }) {
-                for r in rows.flatten() {
-                    let src = strip_orca_session_prefix(&sql_str(&r.0));
-                    let tgt = strip_orca_session_prefix(&sql_str(&r.1));
-                    if !src.is_empty() && !tgt.is_empty() {
-                        delegations.push(OrcaDelegationLink {
-                            source: src,
-                            target: tgt,
-                            last_at_ms: timestamp_ms_from_sql(&r.2),
-                            message_id: sql_str(&r.3),
-                        });
-                    }
-                }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, SqlValue>(0)?,
+                r.get::<_, SqlValue>(1)?,
+                r.get::<_, SqlValue>(2)?,
+                r.get::<_, SqlValue>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let r = row?;
+            let src = strip_orca_session_prefix(&sql_str(&r.0));
+            let tgt = strip_orca_session_prefix(&sql_str(&r.1));
+            if !src.is_empty() && !tgt.is_empty() {
+                delegations.push(OrcaDelegationLink {
+                    source: src,
+                    target: tgt,
+                    last_at_ms: timestamp_ms_from_sql(&r.2),
+                    message_id: sql_str(&r.3),
+                });
             }
         }
     }
 
     let mut bot_requests = Vec::new();
-    let br_cols = table_columns(&conn, "bot_requests");
+    let br_cols = try_table_columns(conn, "bot_requests")?;
     if br_cols.contains("message_id") {
         let names = [
             "message_id",
@@ -490,11 +467,7 @@ pub fn try_load_orchestration_db(
             "taken_by",
             "awaiting",
         ];
-        let exprs = names
-            .iter()
-            .map(|&n| if br_cols.contains(n) { n } else { "NULL" })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let exprs = col_exprs(&br_cols, &names);
         let (where_sql, params): (&str, Vec<SqlValue>) = if br_cols.contains("awaiting")
             && br_cols.contains("created_at")
         {
@@ -513,39 +486,43 @@ pub fn try_load_orchestration_db(
             ("", Vec::new())
         };
         let sql = format!("SELECT {exprs} FROM bot_requests{where_sql}");
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map(params_from_iter(params.iter()), |r| {
-                let mut v = Vec::with_capacity(names.len());
-                for i in 0..names.len() {
-                    v.push(r.get::<_, SqlValue>(i)?);
-                }
-                Ok(v)
-            }) {
-                for r in rows.flatten() {
-                    let mid = sql_str(&r[0]);
-                    if !mid.is_empty() {
-                        bot_requests.push(OrcaBotRequestMeta {
-                            message_id: mid,
-                            root_key: sql_str(&r[1]),
-                            from_bot_id: sql_str(&r[2]),
-                            to_bot_id: sql_str(&r[3]),
-                            purpose: sanitize_label(&sql_str(&r[4]), 28),
-                            depth: sql_i64(&r[5]),
-                            created_at_ms: timestamp_ms_from_sql(&r[6]),
-                            taken_by: sql_str(&r[7]),
-                            awaiting: sql_str(&r[8]),
-                        });
-                    }
-                }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |r| {
+            read_row_vec(r, names.len())
+        })?;
+        for row in rows {
+            let r = row?;
+            let mid = sql_str(&r[0]);
+            if !mid.is_empty() {
+                bot_requests.push(OrcaBotRequestMeta {
+                    message_id: mid,
+                    root_key: sql_str(&r[1]),
+                    from_bot_id: sql_str(&r[2]),
+                    to_bot_id: sql_str(&r[3]),
+                    purpose: sanitize_label(&sql_str(&r[4]), 28),
+                    depth: sql_i64(&r[5]),
+                    created_at_ms: timestamp_ms_from_sql(&r[6]),
+                    taken_by: sql_str(&r[7]),
+                    awaiting: sql_str(&r[8]),
+                });
             }
         }
     }
 
-    Some(OrcaOrchestrationSnapshot::from_records(
+    Ok(OrcaOrchestrationSnapshot::from_records(
         dispatches,
         delegations,
         bot_requests,
     ))
+}
+
+/// Strictly read-only loader for Orca `orchestration.db` (`None` on open/query failure).
+pub fn try_load_orchestration_db(
+    db_path: &Path,
+    now_utc: DateTime<Utc>,
+) -> Option<OrcaOrchestrationSnapshot> {
+    let conn = open_sqlite_readonly(db_path, 1500)?;
+    try_load_orchestration_on_conn(&conn, now_utc).ok()
 }
 
 /// Strictly read-only loader for Orca `orchestration.db`.
@@ -589,9 +566,12 @@ impl OrcaOrchestrationCache {
         if self.cached_key.as_ref() == Some(&key) {
             return self.cached_snapshot.clone();
         }
-        let loaded = load_orchestration_db(&db_path, now_utc);
-        self.cached_key = Some(key);
-        self.cached_snapshot = loaded.clone();
-        loaded
+        if let Some(loaded) = try_load_orchestration_db(&db_path, now_utc) {
+            self.cached_key = Some(key);
+            self.cached_snapshot = loaded.clone();
+            loaded
+        } else {
+            self.cached_snapshot.clone()
+        }
     }
 }

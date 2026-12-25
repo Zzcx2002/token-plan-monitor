@@ -3,41 +3,214 @@
 //! Live 5-provider quota polling (`HttpTransport` + atomic snapshot/history persistence)
 //! and plan history cycle loader. Metered exact-`Decimal` aggregation lives in `collector_metered.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use crate::collector::collector_perf::{
-    log_err_display, SliceAntigravityDiscovery, ANTIGRAVITY_EXES,
-};
-
-use crate::collector_history_io::{
-    append_jsonl_line_repair_tail, format_reset_countdown, row_matches_account,
-    should_append_history_row,
-};
+use crate::collector_history_io::format_reset_countdown;
+pub use crate::collector_history_io::load_plan_history_for_account;
+#[cfg(test)]
+pub(crate) use crate::collector_history_io::nested_history_path;
+#[cfg(test)]
+pub use crate::collector_history_io::{load_plan_history, load_plan_history_filtered};
 pub(crate) use crate::collector_history_io::{
-    nested_history_path, nested_snapshot_path, quota_account_hash,
+    nested_snapshot_path, persist_snapshot_and_history, quota_account_hash,
 };
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tpm_core::atomic_io::atomic_write_bytes;
-use tpm_core::http::HttpTransport;
+use tpm_core::http::{
+    parse_and_validate_http_url, HttpError, HttpRequest, HttpResponse, HttpTransport,
+};
+use tpm_core::metered::proxy::is_forbidden_host;
 use tpm_core::presentation::brand::{brand_display_name, canonical_brand_icon_id};
-use tpm_core::providers::antigravity::AntigravityClient;
+use tpm_core::providers::antigravity::{
+    default_daemon_dirs, discover_daemon_file_servers, parse_csrf_and_endpoints_from_args,
+    AntigravityClient, LocalServerEndpoint, ServerDiscovery,
+};
 use tpm_core::providers::bailian_client::BailianClient;
 use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
 use tpm_core::providers::mimo::XiaomiMiMoClient;
 use tpm_core::providers::models::{
-    datetime_to_iso, Credentials, ProviderErrorDetail, ProviderResult, UsageSnapshot,
+    Credentials, ProviderErrorDetail, ProviderResult, UsageSnapshot,
 };
+use tpm_core::providers::signing::{ALIYUN_OFFICIAL_HOSTS, VOLCENGINE_OPENAPI_HOST};
 use tpm_core::providers::volcengine::VolcengineClient;
-use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
+use tpm_core::schema::config::PlanAccountConfig;
 use tpm_core::schema::read_json_value;
 use tpm_core::sys_win::process_spi::{SpiProcessRow, SpiProcessSampler};
 
 use crate::state::{PlanAccountView, WindowQuotaView};
-use crate::state_m3::HistoryViewData;
+
+pub(crate) const ANTIGRAVITY_EXES: &[&str] = &[
+    "language_server.exe",
+    "language_server_windows_x64.exe",
+    "antigravity.exe",
+];
+
+/// Reuse already-polled `SpiProcessRow` entries for Antigravity loopback discovery.
+pub(crate) struct SliceAntigravityDiscovery<'a>(pub(crate) &'a [SpiProcessRow]);
+
+impl ServerDiscovery for SliceAntigravityDiscovery<'_> {
+    fn discover(&self) -> Vec<LocalServerEndpoint> {
+        let live: Vec<(u32, &str, &str)> = self
+            .0
+            .iter()
+            .filter(|r| ANTIGRAVITY_EXES.contains(&r.image_name.to_ascii_lowercase().as_str()))
+            .map(|r| (r.pid, r.image_name.as_str(), r.args.as_str()))
+            .collect();
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let mut endpoints = discover_daemon_file_servers(&live, &default_daemon_dirs());
+        let daemon_pids: HashSet<u32> = endpoints.iter().map(|ep| ep.pid).collect();
+        for (pid, _name, args) in live {
+            if daemon_pids.contains(&pid) {
+                continue;
+            }
+            let (Some(csrf), port_schemes) = parse_csrf_and_endpoints_from_args(args) else {
+                continue;
+            };
+            for (port, scheme) in port_schemes {
+                if let Ok(ep) =
+                    LocalServerEndpoint::new(pid, "127.0.0.1", port, csrf.clone(), scheme)
+                {
+                    endpoints.push(ep);
+                }
+            }
+        }
+        endpoints
+    }
+}
+
+const MIMO_OFFICIAL_HOSTS: &[&str] = &[
+    "token-plan-cn.xiaomimimo.com",
+    "token-plan-sgp.xiaomimimo.com",
+    "token-plan-ams.xiaomimimo.com",
+];
+
+/// Validated HTTPS endpoint override restricted to official provider hosts (Anti-SSRF `B-07`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedBaseUrl {
+    pub(crate) origin: String,
+    pub(crate) host: String,
+}
+
+fn is_allowed_provider_host(provider: &str, host: &str) -> Result<bool, &'static str> {
+    match provider {
+        "volcengine" => Ok(host == VOLCENGINE_OPENAPI_HOST),
+        "bailian" => Ok(ALIYUN_OFFICIAL_HOSTS.contains(&host)),
+        "xiaomi_mimo" => Ok(MIMO_OFFICIAL_HOSTS.contains(&host)),
+        "antigravity" | "codex" => Err("当前服务商不支持自定义接口地址"),
+        _ => Ok(false),
+    }
+}
+
+#[inline(never)]
+pub(crate) fn validate_plan_base_url(
+    provider: &str,
+    raw_url: &str,
+) -> Result<ValidatedBaseUrl, String> {
+    let parsed = parse_and_validate_http_url(raw_url, false)
+        .map_err(|_| "自定义接口地址格式无效".to_string())?;
+    if !parsed.is_https {
+        return Err("自定义接口地址仅支持加密连接".to_string());
+    }
+    if parsed.port != 443 {
+        return Err("自定义接口地址仅支持 443 默认端口".to_string());
+    }
+    if parsed.path_and_query.contains('?') || raw_url.contains('#') {
+        return Err("自定义接口地址不允许包含查询参数或锚点".to_string());
+    }
+    if parsed.path_and_query != "/" {
+        return Err("自定义接口地址不允许包含附加路径".to_string());
+    }
+    let lowered = parsed.host.trim().to_ascii_lowercase();
+    let host = lowered.strip_suffix('.').unwrap_or(&lowered);
+    if host.is_empty() || host.split('.').any(str::is_empty) {
+        return Err("自定义接口地址主机名无效".to_string());
+    }
+    if is_forbidden_host(&parsed.host)
+        || is_forbidden_host(host)
+        || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok()
+    {
+        return Err("自定义接口地址禁止指向本机或内网地址".to_string());
+    }
+    if !is_allowed_provider_host(provider, host).map_err(str::to_string)? {
+        return Err("自定义接口地址主机不在官方白名单内".to_string());
+    }
+    Ok(ValidatedBaseUrl {
+        origin: format!("https://{host}"),
+        host: host.to_string(),
+    })
+}
+
+struct BaseUrlTransport<T> {
+    inner: T,
+    base: ValidatedBaseUrl,
+}
+
+impl<T: HttpTransport> HttpTransport for BaseUrlTransport<T> {
+    fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
+        let has_signed_auth = req.headers.iter().any(|(k, v)| {
+            if !k.eq_ignore_ascii_case("authorization") {
+                return false;
+            }
+            let auth = v.trim().to_ascii_lowercase();
+            auth.starts_with("hmac-sha256") || auth.starts_with("acs3-hmac-sha256")
+        });
+        if has_signed_auth {
+            return Err(HttpError::InvalidUrl(
+                "禁止修改已签名请求的目标地址".to_string(),
+            ));
+        }
+        if !MIMO_OFFICIAL_HOSTS.contains(&self.base.host.as_str()) {
+            return Err(HttpError::InvalidUrl(
+                "自定义接口重定向目标未通过安全校验".to_string(),
+            ));
+        }
+        let orig = parse_and_validate_http_url(&req.url, false)?;
+        let rewritten_url = format!("{}{}", self.base.origin, orig.path_and_query);
+        let checked = parse_and_validate_http_url(&rewritten_url, false)?;
+        let checked_host = checked.host.trim().to_ascii_lowercase();
+        let checked_host = checked_host.strip_suffix('.').unwrap_or(&checked_host);
+        if !checked.is_https
+            || checked.port != 443
+            || is_forbidden_host(checked_host)
+            || !MIMO_OFFICIAL_HOSTS.contains(&checked_host)
+        {
+            return Err(HttpError::InvalidUrl(
+                "自定义接口重定向目标未通过安全校验".to_string(),
+            ));
+        }
+        let mut next = req.clone();
+        next.url = rewritten_url;
+        if !orig.host.eq_ignore_ascii_case(&self.base.host) {
+            for (k, v) in &mut next.headers {
+                if k.eq_ignore_ascii_case("host") {
+                    *v = self.base.host.clone();
+                }
+            }
+        }
+        self.inner.send(&next)
+    }
+}
+
+fn normalize_plan_scope<'a>(provider: &str, raw: &'a str) -> &'a str {
+    let s = raw.trim();
+    if s.is_empty() {
+        return "all";
+    }
+    match (provider, s) {
+        ("volcengine", "coding") => "coding_plan",
+        ("volcengine", "token" | "token_plan") => "agent_plan",
+        ("bailian", "coding") => "coding_plan",
+        ("bailian", "token") => "token_plan",
+        ("xiaomi_mimo", "token") => "token_plan",
+        _ => s,
+    }
+}
 
 #[allow(dead_code)]
 pub fn poll_plan_account<T, F>(
@@ -90,13 +263,49 @@ where
         .unwrap_or("")
         .to_string();
     let mut account_hash = quota_account_hash(&acc.provider, None);
+    let plan_scope = normalize_plan_scope(&acc.provider, &acc.plan_scope);
+    let raw_base_url = acc
+        .extra
+        .get("base_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let custom_base = match raw_base_url {
+        Some(raw_url) => match validate_plan_base_url(&acc.provider, raw_url) {
+            Ok(v) => Some(v),
+            Err(msg) => {
+                crate::logging::log_warn(
+                    "collector",
+                    &format!("rejected custom base_url for {}: {msg}", acc.provider),
+                );
+                return PlanAccountView {
+                    id: acc.account_id.clone(),
+                    name,
+                    brand_id,
+                    tone: "error".to_string(),
+                    windows: Vec::new(),
+                    last_error: Some(msg),
+                    is_stale: false,
+                };
+            }
+        },
+        None => None,
+    };
     let snap_opt = match acc.provider.as_str() {
-        "antigravity" => query_antigravity_local(transport, spi_rows, now),
-        "codex" => query_codex_local(now),
+        "antigravity" => query_antigravity_local(transport, spi_rows, plan_scope, now),
+        "codex" => query_codex_local(plan_scope, now),
         _ => match load_cred(&acc.provider, &acc.account_id) {
             Some(creds) => {
                 account_hash = quota_account_hash(&acc.provider, Some(&creds));
-                query_provider(&acc.provider, &acc.region, creds, transport, now)
+                query_provider(
+                    &acc.provider,
+                    &acc.region,
+                    plan_scope,
+                    custom_base,
+                    creds,
+                    transport,
+                    now,
+                )
             }
             None => None,
         },
@@ -130,18 +339,39 @@ where
 fn query_provider<T: HttpTransport>(
     provider: &str,
     region: &str,
+    plan_scope: &str,
+    custom_base: Option<ValidatedBaseUrl>,
     creds: Credentials,
     transport: T,
     now: DateTime<Utc>,
 ) -> Option<UsageSnapshot> {
     match provider {
+        // Signed HMAC providers pass through unchanged after official-host validation.
         "volcengine" => VolcengineClient::new(region, creds, transport)
-            .query(now)
-            .ok(),
-        "bailian" => BailianClient::new(region, creds, transport).query(now).ok(),
-        "xiaomi_mimo" => XiaomiMiMoClient::new(region, Some(creds), transport)
-            .query(now)
-            .ok(),
+            .query_all(plan_scope, true, now)
+            .ok()
+            .and_then(|v| v.into_iter().next()),
+        "bailian" => BailianClient::new(region, creds, transport)
+            .query_all(plan_scope, true, now)
+            .ok()
+            .and_then(|v| v.into_iter().next()),
+        "xiaomi_mimo" => match custom_base {
+            Some(base) => XiaomiMiMoClient::new(
+                region,
+                Some(creds),
+                BaseUrlTransport {
+                    inner: transport,
+                    base,
+                },
+            )
+            .query_all(plan_scope, now)
+            .ok()
+            .and_then(|v| v.into_iter().next()),
+            None => XiaomiMiMoClient::new(region, Some(creds), transport)
+                .query_all(plan_scope, now)
+                .ok()
+                .and_then(|v| v.into_iter().next()),
+        },
         _ => None,
     }
 }
@@ -151,6 +381,7 @@ fn query_provider<T: HttpTransport>(
 fn query_antigravity_local<T: HttpTransport>(
     transport: T,
     spi_rows: Option<&[SpiProcessRow]>,
+    plan_scope: &str,
     now: DateTime<Utc>,
 ) -> Option<UsageSnapshot> {
     let owned_rows;
@@ -163,8 +394,9 @@ fn query_antigravity_local<T: HttpTransport>(
         &owned_rows
     };
     AntigravityClient::new(transport, SliceAntigravityDiscovery(rows))
-        .query(now)
+        .query_all(plan_scope, now)
         .ok()
+        .and_then(|v| v.into_iter().next())
 }
 
 struct CodexSessionOnlyRpc;
@@ -180,108 +412,15 @@ impl CodexRpcSource for CodexSessionOnlyRpc {
 
 /// Poll local Codex rate limits from session JSONL fallback (NEVER reads `~/.codex/auth.json`).
 #[inline(never)]
-fn query_codex_local(now: DateTime<Utc>) -> Option<UsageSnapshot> {
+fn query_codex_local(plan_scope: &str, now: DateTime<Utc>) -> Option<UsageSnapshot> {
     let sessions_root = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".codex")))
         .map(|base| base.join("sessions"));
     CodexClient::new(CodexSessionOnlyRpc, sessions_root)
-        .query(now)
+        .query_all(plan_scope, now)
         .ok()
-}
-
-#[inline(never)]
-fn write_history_row_if_needed(hist_path: &Path, account_key: &str, snap: &UsageSnapshot) {
-    let mut windows_map = serde_json::Map::new();
-    for w in &snap.windows {
-        windows_map.insert(w.kind.clone(), w.to_json_value());
-    }
-    if !should_append_history_row(hist_path, account_key, snap, &windows_map) {
-        return;
-    }
-    let hist_row = serde_json::json!({
-        "v": 1,
-        "t": datetime_to_iso(snap.queried_at),
-        "account": account_key,
-        "plan_type": snap.plan_type,
-        "windows": Value::Object(windows_map),
-    });
-    match serde_json::to_string(&hist_row) {
-        Ok(line) => {
-            if let Err(err) = append_jsonl_line_repair_tail(hist_path, &line) {
-                log_err_display("collector_live", "history append failed", &err);
-            }
-        }
-        Err(err) => log_err_display("collector_live", "history serialize failed", &err),
-    }
-}
-
-#[inline(never)]
-fn write_snapshot_json(path: &Path, val: &Value, label: &str) {
-    if let Some(parent) = path.parent() {
-        if let Err(err) = fs::create_dir_all(parent) {
-            log_err_display("collector_live", label, &err);
-            return;
-        }
-    }
-    match serde_json::to_vec_pretty(val) {
-        Ok(bytes) => {
-            if let Err(err) = atomic_write_bytes(path, &bytes, true) {
-                log_err_display("collector_live", label, &err);
-            }
-        }
-        Err(err) => log_err_display("collector_live", label, &err),
-    }
-}
-
-#[inline(never)]
-pub(crate) fn persist_snapshot_and_history(
-    data_dir: &Path,
-    acc: &PlanAccountConfig,
-    account_hash: Option<&str>,
-    snap: &UsageSnapshot,
-) {
-    let snap_val = snap.to_json_value();
-    if let Some(hash) = account_hash {
-        let snap_path = nested_snapshot_path(data_dir, &acc.provider, &acc.region, hash);
-        let mut snapshots_map = serde_json::Map::new();
-        if let Ok(Some(existing)) = read_json_value(&snap_path) {
-            let src_ok = existing
-                .get("source")
-                .and_then(Value::as_object)
-                .is_some_and(|s| {
-                    s.get("provider").and_then(Value::as_str) == Some(acc.provider.as_str())
-                        && s.get("region").and_then(Value::as_str) == Some(acc.region.as_str())
-                        && s.get("account").and_then(Value::as_str) == Some(hash)
-                });
-            if src_ok {
-                if let Some(prev_map) = existing.get("snapshots").and_then(Value::as_object) {
-                    for (k, v) in prev_map {
-                        snapshots_map.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-        }
-        snapshots_map.insert(snap.plan_type.clone(), snap_val.clone());
-        let envelope = serde_json::json!({
-            "schema_version": 1,
-            "source": { "provider": acc.provider, "region": acc.region, "account": hash },
-            "snapshot": snap_val,
-            "snapshots": Value::Object(snapshots_map),
-        });
-        write_snapshot_json(&snap_path, &envelope, "snapshot");
-        let hist_path = nested_history_path(data_dir, &acc.provider, &acc.region);
-        write_history_row_if_needed(&hist_path, hash, snap);
-        return;
-    }
-    let snap_path = data_dir
-        .join("snapshots")
-        .join(format!("{}.json", acc.account_id));
-    write_snapshot_json(&snap_path, &snap_val, "legacy snapshot");
-    let hist_path = data_dir
-        .join("history")
-        .join(format!("{}.jsonl", acc.account_id));
-    write_history_row_if_needed(&hist_path, &acc.account_id, snap);
+        .and_then(|v| v.into_iter().next())
 }
 
 #[inline(never)]
@@ -445,133 +584,4 @@ fn classify_tone(rem: f64, threshold_pct: f64, worst: &mut &str) -> &'static str
     } else {
         "ok"
     }
-}
-
-fn parse_history_line(v: &Value) -> Option<(String, f64, String, String)> {
-    // Support both Python `HistoryEntry` (map `windows`, `t`) and legacy flat (array `windows`, `queried_at`).
-    let w = if let Some(w_map) = v.get("windows").and_then(Value::as_object) {
-        ["five_hour", "weekly", "monthly"]
-            .iter()
-            .find_map(|k| w_map.get(*k))
-            .or_else(|| w_map.values().next())?
-    } else {
-        v.get("windows")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())?
-    };
-    let used = w.get("used_percent").and_then(Value::as_f64).unwrap_or(0.0);
-    let raw_ts = v
-        .get("t")
-        .or_else(|| v.get("queried_at"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let rst = w
-        .get("reset_at")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some((
-        raw_ts.to_string(),
-        used,
-        raw_ts.chars().take(16).collect(),
-        rst,
-    ))
-}
-
-fn infer_single_snapshot_hash(data_dir: &Path, acc: &PlanAccountConfig) -> Option<String> {
-    if let Some(h) = quota_account_hash(&acc.provider, None) {
-        return Some(h);
-    }
-    let dir = data_dir
-        .join("snapshots")
-        .join(&acc.provider)
-        .join(&acc.region);
-    let entries = fs::read_dir(&dir).ok()?;
-    let stems: Vec<String> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json") && p.is_file())
-        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
-        .collect();
-    (stems.len() == 1).then(|| stems[0].clone())
-}
-
-#[cfg(test)]
-pub fn load_plan_history(data_dir: &Path, cfg: &ConfigFile) -> HistoryViewData {
-    load_plan_history_filtered(data_dir, cfg, &HashMap::new())
-}
-
-#[cfg(test)]
-#[inline(never)]
-pub fn load_plan_history_filtered(
-    data_dir: &Path,
-    cfg: &ConfigFile,
-    account_hashes: &HashMap<String, String>,
-) -> HistoryViewData {
-    load_plan_history_for_account(data_dir, cfg, account_hashes, None)
-}
-
-#[inline(never)]
-pub fn load_plan_history_for_account(
-    data_dir: &Path,
-    cfg: &ConfigFile,
-    account_hashes: &HashMap<String, String>,
-    account_filter: Option<&str>,
-) -> HistoryViewData {
-    let mut seen_keys: HashSet<(PathBuf, Option<String>)> = HashSet::new();
-    let mut all_samples: Vec<(String, f64, String, String, String)> = Vec::new();
-    let effective_filter = account_filter.filter(|f| {
-        cfg.settings
-            .accounts
-            .iter()
-            .any(|a| a.enabled && a.account_id == *f)
-    });
-    for acc in cfg
-        .settings
-        .accounts
-        .iter()
-        .filter(|a| a.enabled && effective_filter.is_none_or(|f| a.account_id == f))
-    {
-        let nested = nested_history_path(data_dir, &acc.provider, &acc.region);
-        let flat = data_dir
-            .join("history")
-            .join(format!("{}.jsonl", acc.account_id));
-        let (candidate, acct_filter) = if nested.is_file() {
-            let filter = account_hashes
-                .get(&acc.account_id)
-                .cloned()
-                .or_else(|| infer_single_snapshot_hash(data_dir, acc));
-            (nested, filter)
-        } else if flat.is_file() {
-            (flat, None)
-        } else {
-            continue;
-        };
-        if !seen_keys.insert((candidate.clone(), acct_filter.clone())) {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(&candidate) else {
-            continue;
-        };
-        let mut matched_for_acc = 0usize;
-        for line in text.lines().rev() {
-            if matched_for_acc >= 64 {
-                break;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if !row_matches_account(&v, acct_filter.as_deref()) {
-                continue;
-            }
-            if let Some((sort_k, used, ts, rst)) = parse_history_line(&v) {
-                all_samples.push((sort_k, used, ts, rst, acc.account_id.clone()));
-                matched_for_acc += 1;
-            }
-        }
-    }
-    crate::collector_history_io::build_plan_cycles(
-        all_samples,
-        f64::from(cfg.settings.alert.threshold_percent),
-    )
 }

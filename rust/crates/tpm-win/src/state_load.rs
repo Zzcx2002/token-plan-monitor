@@ -6,22 +6,120 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rust_decimal::Decimal;
+use tpm_core::atomic_io::acquire_external_config_lock;
 use tpm_core::presentation::brand::{brand_display_name, canonical_brand_icon_id};
+use tpm_core::schema::agents::AgentsFile;
 use tpm_core::schema::config::{AppearancePreferences, ConfigFile, WidgetFile};
 use tpm_core::schema::metered::MeteredPreferences;
-use tpm_core::schema::read_json_value;
+use tpm_core::schema::{read_json_value, write_schema_json};
 
 use crate::state::{
     CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, MeteredAccountView, MeteredSummaryView,
     PlanAccountView, ViewState,
 };
 
+/// Windows `D-34` default: Dynamic Island stays visible in idle mode unless explicitly set `false`.
+pub fn default_agents_file_windows() -> AgentsFile {
+    let mut af = AgentsFile::default();
+    af.agents.island_show_idle = true;
+    af
+}
+
+fn parse_agents_file_windows(val: &serde_json::Value) -> AgentsFile {
+    let (mut af, _) = AgentsFile::from_json_with_migration(val);
+    let explicit_idle = val
+        .get("agents")
+        .and_then(|a| a.get("island_show_idle"))
+        .and_then(serde_json::Value::as_bool);
+    af.agents.island_show_idle = explicit_idle.unwrap_or(true);
+    af
+}
+
+/// Read `agents.json` with `3 x 15ms` retry for transient Windows sharing violations.
+/// Missing file returns `default_agents_file_windows()`; persistent read/parse errors return `Err`.
+#[inline(never)]
+pub fn read_agents_file_with_retry(data_dir: &Path) -> Result<AgentsFile, String> {
+    let path = data_dir.join("agents.json");
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        match read_json_value(&path) {
+            Ok(None) => return Ok(default_agents_file_windows()),
+            Ok(Some(v)) => return Ok(parse_agents_file_windows(&v)),
+            Err(err) => last_err = err.to_string(),
+        }
+    }
+    Err(last_err)
+}
+
+/// Locked atomic read-modify-write for `agents.json`. Fail-closed: refuses to write if read fails.
+#[allow(dead_code)]
+#[inline(never)]
+pub fn update_agents_file_locked<F>(data_dir: &Path, mutate: F) -> Result<AgentsFile, String>
+where
+    F: FnOnce(&mut AgentsFile),
+{
+    let path = data_dir.join("agents.json");
+    let _lock = acquire_external_config_lock(data_dir, &path, Duration::from_millis(500))
+        .map_err(|e| e.to_string())?;
+    let mut af = read_agents_file_with_retry(data_dir)?;
+    mutate(&mut af);
+    write_schema_json(&path, &af, true).map_err(|e| e.to_string())?;
+    Ok(af)
+}
+
+/// Merge a collector `Wake` snapshot into current UI state without clobbering `active_plan_index`,
+/// live `system_is_dark`, or unpersisted dirty preferences (`P0-2` seam for `R7-2`).
+#[allow(dead_code)]
+#[inline(never)]
+pub fn merge_wake_view_state(
+    current: &ViewState,
+    mut next: ViewState,
+    live_system_is_dark: bool,
+    has_dirty_prefs: bool,
+) -> ViewState {
+    next.active_plan_index = if next.accounts.is_empty() {
+        0
+    } else if let Some(cur_id) = current.active_plan().map(|a| a.id.as_str()) {
+        next.accounts
+            .iter()
+            .position(|a| a.id == cur_id)
+            .unwrap_or_else(|| current.active_plan_index.min(next.accounts.len() - 1))
+    } else {
+        current.active_plan_index.min(next.accounts.len() - 1)
+    };
+    next.system_is_dark = live_system_is_dark;
+    if has_dirty_prefs {
+        next.theme_pref = current.theme_pref.clone();
+        next.card_style = current.card_style;
+        next.card_plan_mode = current.card_plan_mode;
+        next.card_metered_mode = current.card_metered_mode;
+        next.card_tab_mode = current.card_tab_mode;
+        next.top_most = current.top_most;
+    }
+    next
+}
+
 /// Build an honest initial `ViewState` from persisted `tpm-core` config files in `data_dir`.
 /// Returns an empty/unconfigured state when `data_dir` is fresh or lacks configured accounts.
 #[inline(never)]
 pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewState> {
+    let agents_file =
+        read_agents_file_with_retry(data_dir).unwrap_or_else(|_| default_agents_file_windows());
+    load_live_view_state_with_agents(data_dir, system_is_dark, &agents_file)
+}
+
+#[inline(never)]
+pub(crate) fn load_live_view_state_with_agents(
+    data_dir: &Path,
+    system_is_dark: bool,
+    agents_file: &AgentsFile,
+) -> Arc<ViewState> {
     let config = read_json_value(&data_dir.join("config.json"))
         .ok()
         .flatten()
@@ -144,20 +242,12 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
     .to_string();
     let currency_symbol = if currency_code == "USD" { "$" } else { "¥" }.to_string();
 
-    let (agent_enabled, agent_show_island, agent_show_on_card, agent_island_show_idle) =
-        read_json_value(&data_dir.join("agents.json"))
-            .ok()
-            .flatten()
-            .map(|v| {
-                let (af, _) = tpm_core::schema::agents::AgentsFile::from_json_with_migration(&v);
-                (
-                    af.agents.enabled,
-                    af.agents.show_floating_island,
-                    af.agents.show_on_card,
-                    af.agents.island_show_idle,
-                )
-            })
-            .unwrap_or((true, true, true, false));
+    let (agent_enabled, agent_show_island, agent_show_on_card, agent_island_show_idle) = (
+        agents_file.agents.enabled,
+        agents_file.agents.show_floating_island,
+        agents_file.agents.show_on_card,
+        agents_file.agents.island_show_idle,
+    );
 
     Arc::new(ViewState {
         accounts,
@@ -235,5 +325,78 @@ mod tests {
         assert!(!state.agent_show_island);
         assert!(!state.agent_show_on_card);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn d34_defaults_idle_true_and_preserves_explicit_false_and_refuses_corrupt_write() {
+        let dir = std::env::temp_dir().join(format!("tpm-d34-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        assert!(load_live_view_state(&dir, false).agent_island_show_idle);
+
+        let omitted = serde_json::json!({ "schema_version": 2, "agents": { "enabled": true } });
+        let _ = std::fs::write(dir.join("agents.json"), omitted.to_string());
+        assert!(load_live_view_state(&dir, false).agent_island_show_idle);
+
+        let explicit_false_raw = r#"{"schema_version":2,"agents":{"island_show_idle":false}}"#;
+        let _ = std::fs::write(dir.join("agents.json"), explicit_false_raw);
+        assert!(!load_live_view_state(&dir, false).agent_island_show_idle);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("agents.json"))
+                .ok()
+                .as_deref(),
+            Some(explicit_false_raw)
+        );
+
+        let corrupt = "{not valid json";
+        let _ = std::fs::write(dir.join("agents.json"), corrupt);
+        assert!(read_agents_file_with_retry(&dir).is_err());
+        assert!(update_agents_file_locked(&dir, |af| af.agents.enabled = false).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("agents.json"))
+                .ok()
+                .as_deref(),
+            Some(corrupt)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p0_2_merge_wake_preserves_active_plan_live_dark_and_dirty_prefs() {
+        let acc = |id: &str| PlanAccountView {
+            id: id.to_string(),
+            name: id.to_string(),
+            brand_id: String::new(),
+            tone: "ok".to_string(),
+            windows: Vec::new(),
+            last_error: None,
+            is_stale: false,
+        };
+        let mut cur = (*crate::state::fixture_view_state(false, false)).clone();
+        cur.accounts = vec![acc("a1"), acc("a2")];
+        cur.active_plan_index = 1;
+        cur.theme_pref = "dark".to_string();
+        cur.card_style = CardStyle::Ring;
+        cur.top_most = false;
+
+        let mut next = (*crate::state::fixture_view_state(false, false)).clone();
+        next.accounts = vec![acc("a0"), acc("a1"), acc("a2")];
+        next.active_plan_index = 0;
+        next.theme_pref = "light".to_string();
+        next.card_style = CardStyle::Bar;
+        next.top_most = true;
+
+        let dirty = merge_wake_view_state(&cur, next.clone(), true, true);
+        assert_eq!(dirty.active_plan_index, 2);
+        assert!(dirty.system_is_dark);
+        assert_eq!(dirty.theme_pref, "dark");
+        assert_eq!(dirty.card_style, CardStyle::Ring);
+        assert!(!dirty.top_most);
+
+        let clean = merge_wake_view_state(&cur, next, true, false);
+        assert_eq!(clean.active_plan_index, 2);
+        assert!(clean.system_is_dark);
+        assert_eq!(clean.theme_pref, "light");
+        assert_eq!(clean.card_style, CardStyle::Bar);
+        assert!(clean.top_most);
     }
 }

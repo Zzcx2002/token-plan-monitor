@@ -7,9 +7,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::agent::orca_sqlite::{norm_path_key, open_sqlite_readonly, sanitize_label};
+use crate::agent::orca_sqlite::{
+    norm_path_key, open_sqlite_readonly, sanitize_label, try_table_columns,
+};
 use crate::atomic_io::is_unsafe_path;
 
 fn is_safe_profile_id(id: &str) -> bool {
@@ -63,32 +66,24 @@ pub fn load_profile_workspace_maps(
     (maps.folder_labels, maps.worktree_labels, maps.ws_paths)
 }
 
-/// Load `profile-state.db` workspace labels, workspace paths, and `bot_folder_ws_ids`.
-pub fn load_profile_workspace_maps_with_bots(profile_db: &Path) -> OrcaProfileMaps {
+fn try_load_profile_maps_on_conn(conn: &Connection) -> rusqlite::Result<OrcaProfileMaps> {
     let mut folder_labels = BTreeMap::new();
     let mut worktree_labels = BTreeMap::new();
     let mut ws_paths = Vec::new();
     let mut bot_folder_ws_ids = HashSet::new();
 
-    if is_unsafe_path(profile_db) || !profile_db.is_file() {
-        return OrcaProfileMaps::default();
-    }
-    let Some(conn) = open_sqlite_readonly(profile_db, 300) else {
-        return OrcaProfileMaps::default();
-    };
-
     let mut docs: Vec<(String, Value)> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT domain, payload FROM profile_state_documents \
-         WHERE domain IN ('bots', 'folderWorkspaces', 'worktreeMeta', 'repos')",
-    ) {
-        if let Ok(rows) =
-            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        {
-            for (dom, payload) in rows.flatten() {
-                if let Ok(val) = serde_json::from_str::<Value>(&payload) {
-                    docs.push((dom, val));
-                }
+    let doc_cols = try_table_columns(conn, "profile_state_documents")?;
+    if doc_cols.contains("domain") && doc_cols.contains("payload") {
+        let mut stmt = conn.prepare(
+            "SELECT domain, payload FROM profile_state_documents \
+             WHERE domain IN ('bots', 'folderWorkspaces', 'worktreeMeta', 'repos')",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (dom, payload) = row?;
+            if let Ok(val) = serde_json::from_str::<Value>(&payload) {
+                docs.push((dom, val));
             }
         }
     }
@@ -169,40 +164,57 @@ pub fn load_profile_workspace_maps_with_bots(profile_db: &Path) -> OrcaProfileMa
         }
     }
 
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT part_key, payload FROM profile_state_document_parts WHERE domain = 'worktreeMeta'",
-    ) {
-        if let Ok(rows) =
-            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        {
-            for (part_key, payload) in rows.flatten() {
-                let wt_id = match serde_json::from_str::<Value>(&part_key) {
-                    Ok(Value::Array(arr)) => arr
-                        .first()
-                        .and_then(Value::as_str)
-                        .unwrap_or(part_key.as_str())
-                        .to_string(),
-                    Ok(Value::String(s)) => s,
-                    _ => part_key,
-                };
-                if let Ok(meta) = serde_json::from_str::<Value>(&payload) {
-                    if let Some(dname) = meta
-                        .get("displayName")
-                        .and_then(Value::as_str)
-                        .map(|s| sanitize_label(s, 32))
-                        .filter(|s| !s.is_empty())
-                    {
-                        worktree_labels.insert(wt_id, dname);
-                    }
+    let part_cols = try_table_columns(conn, "profile_state_document_parts")?;
+    if part_cols.contains("domain")
+        && part_cols.contains("part_key")
+        && part_cols.contains("payload")
+    {
+        let mut stmt = conn.prepare(
+            "SELECT part_key, payload FROM profile_state_document_parts WHERE domain = 'worktreeMeta'",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (part_key, payload) = row?;
+            let wt_id = match serde_json::from_str::<Value>(&part_key) {
+                Ok(Value::Array(arr)) => arr
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or(part_key.as_str())
+                    .to_string(),
+                Ok(Value::String(s)) => s,
+                _ => part_key,
+            };
+            if let Ok(meta) = serde_json::from_str::<Value>(&payload) {
+                if let Some(dname) = meta
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .map(|s| sanitize_label(s, 32))
+                    .filter(|s| !s.is_empty())
+                {
+                    worktree_labels.insert(wt_id, dname);
                 }
             }
         }
     }
 
-    OrcaProfileMaps {
+    Ok(OrcaProfileMaps {
         folder_labels,
         worktree_labels,
         ws_paths,
         bot_folder_ws_ids,
+    })
+}
+
+/// Fallible loader for `profile-state.db` workspace labels, paths, and `bot_folder_ws_ids`.
+pub fn try_load_profile_workspace_maps_with_bots(profile_db: &Path) -> Option<OrcaProfileMaps> {
+    if is_unsafe_path(profile_db) || !profile_db.is_file() {
+        return Some(OrcaProfileMaps::default());
     }
+    let conn = open_sqlite_readonly(profile_db, 1500)?;
+    try_load_profile_maps_on_conn(&conn).ok()
+}
+
+/// Load `profile-state.db` workspace labels, workspace paths, and `bot_folder_ws_ids`.
+pub fn load_profile_workspace_maps_with_bots(profile_db: &Path) -> OrcaProfileMaps {
+    try_load_profile_workspace_maps_with_bots(profile_db).unwrap_or_default()
 }
