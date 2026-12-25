@@ -23,14 +23,16 @@ use crate::collector::collector_perf::{
     disabled_quota_account_ids, log_err_display, log_warn_display, resolve_local_poll_interval,
     ANTIGRAVITY_EXES,
 };
-use crate::collector::{plan_poll_interval, should_poll_plans, AlertMailbox, CycleState};
+use crate::collector::{
+    plan_poll_interval, should_poll_plans, AlertMailbox, CycleState, PlanPollSig,
+};
 use crate::collector_agents::{build_candidate_exes, sync_and_collect_agents};
 use crate::collector_live::{load_plan_history_for_account, poll_plan_account_with_spi_rows};
 use crate::collector_metered::{fetch_metered_balances, load_metered_aggregates_cached};
 use crate::collector_proxy::{reconcile_lazy_proxy, LazyProxyHandle};
 use crate::state::SharedStateHandle;
 use crate::state_load::{
-    default_agents_file_windows, load_live_view_state, read_agents_file_with_retry,
+    default_agents_file_windows, load_live_view_state_with_agents, read_agents_file_with_retry,
 };
 use crate::state_m3::M3ViewData;
 use crate::win32_sys::tray_sys::post_wake_key;
@@ -143,12 +145,27 @@ pub(crate) fn run_one_cycle(
         }
     }
 
-    let enabled_sig: Vec<(String, String, String)> = cfg
+    let enabled_sig: Vec<PlanPollSig> = cfg
         .settings
         .accounts
         .iter()
         .filter(|a| a.enabled)
-        .map(|a| (a.account_id.clone(), a.provider.clone(), a.region.clone()))
+        .map(|a| {
+            let base_url = a
+                .extra
+                .get("base_url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            (
+                a.account_id.clone(),
+                a.provider.clone(),
+                a.region.clone(),
+                a.plan_scope.trim().to_string(),
+                base_url,
+            )
+        })
         .collect();
     let do_plan_poll = allow_live_credentials
         && !cfg.settings.accounts.is_empty()
@@ -195,7 +212,8 @@ pub(crate) fn run_one_cycle(
         }
     };
 
-    let mut base = (*load_live_view_state(data_dir, system_is_dark)).clone();
+    let mut base =
+        (*load_live_view_state_with_agents(data_dir, system_is_dark, &agents_file)).clone();
     let threshold = f64::from(cfg.settings.alert.threshold_percent);
     if !cfg.settings.accounts.is_empty() {
         if do_plan_poll {

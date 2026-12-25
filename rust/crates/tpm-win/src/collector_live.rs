@@ -35,7 +35,7 @@ use tpm_core::providers::mimo::XiaomiMiMoClient;
 use tpm_core::providers::models::{
     Credentials, ProviderErrorDetail, ProviderResult, UsageSnapshot,
 };
-use tpm_core::providers::signing::ALIYUN_OFFICIAL_HOSTS;
+use tpm_core::providers::signing::{ALIYUN_OFFICIAL_HOSTS, VOLCENGINE_OPENAPI_HOST};
 use tpm_core::providers::volcengine::VolcengineClient;
 use tpm_core::schema::config::PlanAccountConfig;
 use tpm_core::schema::read_json_value;
@@ -84,24 +84,25 @@ impl ServerDiscovery for SliceAntigravityDiscovery<'_> {
     }
 }
 
+const MIMO_OFFICIAL_HOSTS: &[&str] = &[
+    "token-plan-cn.xiaomimimo.com",
+    "token-plan-sgp.xiaomimimo.com",
+    "token-plan-ams.xiaomimimo.com",
+];
+
 /// Validated HTTPS endpoint override restricted to official provider hosts (Anti-SSRF `B-07`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedBaseUrl {
     pub(crate) origin: String,
     pub(crate) host: String,
-    pub(crate) path_prefix: String,
 }
 
 fn is_allowed_provider_host(provider: &str, host: &str) -> Result<bool, &'static str> {
     match provider {
-        "volcengine" => Ok(host == "open.volcengineapi.com"
-            || host.ends_with(".volcengineapi.com")
-            || host.ends_with(".volces.com")),
-        "bailian" => Ok(ALIYUN_OFFICIAL_HOSTS.contains(&host)
-            || host.ends_with(".aliyuncs.com")
-            || host.ends_with(".aliyun.com")),
-        "xiaomi_mimo" => Ok(host == "xiaomimimo.com" || host.ends_with(".xiaomimimo.com")),
-        "antigravity" | "codex" => Err("当前服务商不支持自定义接口 Base URL"),
+        "volcengine" => Ok(host == VOLCENGINE_OPENAPI_HOST),
+        "bailian" => Ok(ALIYUN_OFFICIAL_HOSTS.contains(&host)),
+        "xiaomi_mimo" => Ok(MIMO_OFFICIAL_HOSTS.contains(&host)),
+        "antigravity" | "codex" => Err("当前服务商不支持自定义接口地址"),
         _ => Ok(false),
     }
 }
@@ -112,37 +113,36 @@ pub(crate) fn validate_plan_base_url(
     raw_url: &str,
 ) -> Result<ValidatedBaseUrl, String> {
     let parsed = parse_and_validate_http_url(raw_url, false)
-        .map_err(|_| "自定义接口 Base URL 格式无效".to_string())?;
+        .map_err(|_| "自定义接口地址格式无效".to_string())?;
     if !parsed.is_https {
-        return Err("自定义接口 Base URL 必须使用 HTTPS".to_string());
+        return Err("自定义接口地址仅支持加密连接".to_string());
     }
-    if parsed.path_and_query.contains('?') {
-        return Err("自定义接口 Base URL 不允许包含查询参数".to_string());
+    if parsed.port != 443 {
+        return Err("自定义接口地址仅支持 443 默认端口".to_string());
+    }
+    if parsed.path_and_query.contains('?') || raw_url.contains('#') {
+        return Err("自定义接口地址不允许包含查询参数或锚点".to_string());
+    }
+    if parsed.path_and_query != "/" {
+        return Err("自定义接口地址不允许包含附加路径".to_string());
     }
     let lowered = parsed.host.trim().to_ascii_lowercase();
-    let host = lowered.trim_end_matches('.');
+    let host = lowered.strip_suffix('.').unwrap_or(&lowered);
     if host.is_empty() || host.split('.').any(str::is_empty) {
-        return Err("自定义接口 Base URL 主机名无效".to_string());
+        return Err("自定义接口地址主机名无效".to_string());
     }
     if is_forbidden_host(&parsed.host)
         || is_forbidden_host(host)
         || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok()
     {
-        return Err("自定义接口 Base URL 禁止指向本机、内网或 IP 地址".to_string());
+        return Err("自定义接口地址禁止指向本机或内网地址".to_string());
     }
     if !is_allowed_provider_host(provider, host).map_err(str::to_string)? {
-        return Err("自定义接口 Base URL 主机不在官方白名单内".to_string());
+        return Err("自定义接口地址主机不在官方白名单内".to_string());
     }
-    let origin = if parsed.port == 443 {
-        format!("https://{host}")
-    } else {
-        format!("https://{host}:{}", parsed.port)
-    };
-    let path_prefix = parsed.path_and_query.trim_end_matches('/').to_string();
     Ok(ValidatedBaseUrl {
-        origin,
+        origin: format!("https://{host}"),
         host: host.to_string(),
-        path_prefix,
     })
 }
 
@@ -153,22 +153,35 @@ struct BaseUrlTransport<T> {
 
 impl<T: HttpTransport> HttpTransport for BaseUrlTransport<T> {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        let orig = parse_and_validate_http_url(&req.url, false)?;
-        let tail = orig.path_and_query.as_str();
-        let path_pq = if self.base.path_prefix.is_empty()
-            || tail == self.base.path_prefix
-            || tail.starts_with(&format!("{}/", self.base.path_prefix))
-            || tail.starts_with(&format!("{}?", self.base.path_prefix))
-        {
-            tail.to_string()
-        } else {
-            format!("{}{tail}", self.base.path_prefix)
-        };
-        let rewritten_url = format!("{}{path_pq}", self.base.origin);
-        let checked = parse_and_validate_http_url(&rewritten_url, false)?;
-        if !checked.is_https || is_forbidden_host(&checked.host) {
+        let has_signed_auth = req.headers.iter().any(|(k, v)| {
+            if !k.eq_ignore_ascii_case("authorization") {
+                return false;
+            }
+            let auth = v.trim().to_ascii_lowercase();
+            auth.starts_with("hmac-sha256") || auth.starts_with("acs3-hmac-sha256")
+        });
+        if has_signed_auth {
             return Err(HttpError::InvalidUrl(
-                "自定义接口重定向目标未通过 HTTPS/SSRF 校验".to_string(),
+                "禁止修改已签名请求的目标地址".to_string(),
+            ));
+        }
+        if !MIMO_OFFICIAL_HOSTS.contains(&self.base.host.as_str()) {
+            return Err(HttpError::InvalidUrl(
+                "自定义接口重定向目标未通过安全校验".to_string(),
+            ));
+        }
+        let orig = parse_and_validate_http_url(&req.url, false)?;
+        let rewritten_url = format!("{}{}", self.base.origin, orig.path_and_query);
+        let checked = parse_and_validate_http_url(&rewritten_url, false)?;
+        let checked_host = checked.host.trim().to_ascii_lowercase();
+        let checked_host = checked_host.strip_suffix('.').unwrap_or(&checked_host);
+        if !checked.is_https
+            || checked.port != 443
+            || is_forbidden_host(checked_host)
+            || !MIMO_OFFICIAL_HOSTS.contains(&checked_host)
+        {
+            return Err(HttpError::InvalidUrl(
+                "自定义接口重定向目标未通过安全校验".to_string(),
             ));
         }
         let mut next = req.clone();
@@ -332,25 +345,8 @@ fn query_provider<T: HttpTransport>(
     transport: T,
     now: DateTime<Utc>,
 ) -> Option<UsageSnapshot> {
-    if let Some(base) = custom_base {
-        let wrapped = BaseUrlTransport {
-            inner: transport,
-            base,
-        };
-        return query_provider_inner(provider, region, plan_scope, creds, wrapped, now);
-    }
-    query_provider_inner(provider, region, plan_scope, creds, transport, now)
-}
-
-fn query_provider_inner<T: HttpTransport>(
-    provider: &str,
-    region: &str,
-    plan_scope: &str,
-    creds: Credentials,
-    transport: T,
-    now: DateTime<Utc>,
-) -> Option<UsageSnapshot> {
     match provider {
+        // Signed HMAC providers pass through unchanged after official-host validation.
         "volcengine" => VolcengineClient::new(region, creds, transport)
             .query_all(plan_scope, true, now)
             .ok()
@@ -359,10 +355,23 @@ fn query_provider_inner<T: HttpTransport>(
             .query_all(plan_scope, true, now)
             .ok()
             .and_then(|v| v.into_iter().next()),
-        "xiaomi_mimo" => XiaomiMiMoClient::new(region, Some(creds), transport)
+        "xiaomi_mimo" => match custom_base {
+            Some(base) => XiaomiMiMoClient::new(
+                region,
+                Some(creds),
+                BaseUrlTransport {
+                    inner: transport,
+                    base,
+                },
+            )
             .query_all(plan_scope, now)
             .ok()
             .and_then(|v| v.into_iter().next()),
+            None => XiaomiMiMoClient::new(region, Some(creds), transport)
+                .query_all(plan_scope, now)
+                .ok()
+                .and_then(|v| v.into_iter().next()),
+        },
         _ => None,
     }
 }

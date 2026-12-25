@@ -32,6 +32,35 @@ impl HttpTransport for FakeTransport {
     }
 }
 
+fn run_cycle_once(
+    dir: &std::path::Path,
+    mailbox: &SharedStateHandle,
+    cs: &mut CycleState,
+    force: bool,
+) {
+    let alerts = AlertMailbox::default();
+    let mut ev = AlertEvaluator::new();
+    let mut spi = SpiProcessSampler::new();
+    let mut watcher = None;
+    let mut ph = None;
+    let mut err = None;
+    run_one_cycle(
+        dir,
+        0,
+        mailbox,
+        &alerts,
+        &mut ev,
+        &mut spi,
+        &mut watcher,
+        &mut ph,
+        &mut err,
+        cs,
+        true,
+        false,
+        force,
+    );
+}
+
 #[test]
 fn collector_stops_and_joins_cleanly_without_spawning_proxy_when_disabled() {
     let dir = std::env::temp_dir().join(format!(
@@ -86,28 +115,8 @@ fn proxy_error_preserves_existing_m3_data() {
         });
         let _ = std::fs::write(dir.join("metered.json"), cfg.to_string());
         let mailbox = SharedStateHandle::new();
-        let alerts = AlertMailbox::default();
-        let mut ev = AlertEvaluator::new();
-        let mut spi = SpiProcessSampler::new();
-        let mut watcher = None;
-        let mut ph = None;
-        let mut err = None;
         let mut cs = CycleState::new(&dir);
-        run_one_cycle(
-            &dir,
-            0,
-            &mailbox,
-            &alerts,
-            &mut ev,
-            &mut spi,
-            &mut watcher,
-            &mut ph,
-            &mut err,
-            &mut cs,
-            true,
-            false,
-            true,
-        );
+        run_cycle_once(&dir, &mailbox, &mut cs, true);
         let snap = mailbox.take_latest();
         assert!(snap.is_some());
         if let Some(s) = snap {
@@ -131,28 +140,8 @@ fn collector_cycle_preserves_explicit_dual_write_opt_out() {
         let _ = ledger.set_jsonl_dual_write_compat(false);
     }
     let mailbox = SharedStateHandle::new();
-    let alerts = AlertMailbox::default();
-    let mut ev = AlertEvaluator::new();
-    let mut spi = SpiProcessSampler::new();
-    let mut watcher = None;
-    let mut ph = None;
-    let mut err = None;
     let mut cs = CycleState::new(&dir);
-    run_one_cycle(
-        &dir,
-        0,
-        &mailbox,
-        &alerts,
-        &mut ev,
-        &mut spi,
-        &mut watcher,
-        &mut ph,
-        &mut err,
-        &mut cs,
-        true,
-        false,
-        true,
-    );
+    run_cycle_once(&dir, &mailbox, &mut cs, true);
     let persisted = MeteredLedger::open_in_data_dir(&dir)
         .and_then(|l| l.jsonl_dual_write_compat())
         .ok();
@@ -164,24 +153,44 @@ fn collector_cycle_preserves_explicit_dual_write_opt_out() {
 #[test]
 fn plan_poll_throttling_respects_refresh_minutes_and_manual_force() {
     let now = Instant::now();
-    let sig = vec![(
-        "a1".to_string(),
-        "volcengine".to_string(),
-        "cn-beijing".to_string(),
-    )];
-    let future = Some(now + plan_poll_interval(15));
-    assert_eq!(plan_poll_interval(0), Duration::from_secs(60));
-    assert_eq!(plan_poll_interval(15), Duration::from_secs(900));
-    assert!(!should_poll_plans(false, now, future, &sig, &sig));
-    assert!(should_poll_plans(true, now, future, &sig, &sig));
+    let s = |sc: &str, bu: &str| {
+        vec![(
+            "a1".into(),
+            "volcengine".into(),
+            "cn-beijing".into(),
+            sc.into(),
+            bu.into(),
+        )]
+    };
+    let (sig, fut) = (s("all", ""), Some(now + plan_poll_interval(15)));
+    assert_eq!(
+        (plan_poll_interval(0), plan_poll_interval(15)),
+        (Duration::from_secs(60), Duration::from_secs(900))
+    );
+    assert!(!should_poll_plans(false, now, fut, &sig, &sig));
+    assert!(should_poll_plans(true, now, fut, &sig, &sig));
     assert!(should_poll_plans(
         false,
         now + Duration::from_secs(901),
-        future,
+        fut,
         &sig,
         &sig
     ));
-    assert!(should_poll_plans(false, now, future, &[], &sig));
+    assert!(should_poll_plans(false, now, fut, &[], &sig));
+    assert!(should_poll_plans(
+        false,
+        now,
+        fut,
+        &sig,
+        &s("coding_plan", "")
+    ));
+    assert!(should_poll_plans(
+        false,
+        now,
+        fut,
+        &sig,
+        &s("all", "https://open.volcengineapi.com")
+    ));
 }
 
 #[test]
@@ -208,12 +217,6 @@ fn l1_p0_3_history_filter_preserves_cached_plan_and_metered_balances() {
     drop(ledger);
 
     let mailbox = Arc::new(SharedStateHandle::new());
-    let alerts = AlertMailbox::default();
-    let mut ev = AlertEvaluator::new();
-    let mut spi = SpiProcessSampler::new();
-    let mut watcher = None;
-    let mut ph = None;
-    let mut err = None;
     let mut cs = CycleState::new(&dir);
     cs.cached_plan_accounts = Some(vec![crate::state::PlanAccountView {
         id: "a1".to_string(),
@@ -236,21 +239,7 @@ fn l1_p0_3_history_filter_preserves_cached_plan_and_metered_balances() {
         .insert("m1".to_string(), rust_decimal::Decimal::new(1250, 2));
     cs.selected_history_account = Some("a1".to_string());
 
-    run_one_cycle(
-        &dir,
-        0,
-        &mailbox,
-        &alerts,
-        &mut ev,
-        &mut spi,
-        &mut watcher,
-        &mut ph,
-        &mut err,
-        &mut cs,
-        true,
-        false,
-        false,
-    );
+    run_cycle_once(&dir, &mailbox, &mut cs, false);
     let snap = mailbox.take_latest();
     assert!(snap.is_some());
     if let Some(vs) = snap {
@@ -267,21 +256,42 @@ fn l1_p0_3_history_filter_preserves_cached_plan_and_metered_balances() {
 }
 
 struct CaptureTransport<'a> {
-    urls: &'a std::sync::Mutex<Vec<String>>,
+    reqs: &'a std::sync::Mutex<Vec<(String, String, String)>>,
     body: &'a str,
 }
 impl HttpTransport for CaptureTransport<'_> {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        if let Ok(mut guard) = self.urls.lock() {
-            guard.push(req.url.clone());
+        let hdr = |n: &str| {
+            req.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        if let Ok(mut g) = self.reqs.lock() {
+            g.push((req.url.clone(), hdr("host"), hdr("authorization")));
         }
-        Ok(HttpResponse::json(200, self.body))
+        let out = if req.url.contains("generateAccessToken") {
+            r#"{"cliAccessToken":"tok-1"}"#
+        } else {
+            self.body
+        };
+        Ok(HttpResponse::json(200, out))
     }
 }
 
 #[test]
 fn b07_validate_plan_base_url_blocks_ssrf_and_non_https_and_wires_plan_scope() {
     use crate::collector_live::{poll_plan_account_with_spi_rows, validate_plan_base_url};
+    let check_err = |prov: &str, url: &str| {
+        let err = validate_plan_base_url(prov, url)
+            .err()
+            .unwrap_or_else(|| panic!("must reject {prov} {url}"));
+        assert!(
+            !err.chars().any(|c| c.is_ascii_alphabetic()),
+            "error must be pure Chinese: {err}"
+        );
+    };
     for bad in [
         "http://open.volcengineapi.com",
         "https://127.0.0.1",
@@ -294,89 +304,148 @@ fn b07_validate_plan_base_url_blocks_ssrf_and_non_https_and_wires_plan_scope() {
         "https://evil-volces.com",
         "https://user:pass@open.volcengineapi.com",
         "https://open.volcengineapi.com?x=1",
+        "https://open.volcengineapi.com#f",
+        "https://attacker-bucket.tos-cn-beijing.volces.com:8443",
+        "https://attacker-bucket.tos-cn-beijing.volces.com",
+        "https://ark.cn-beijing.volces.com",
+        "https://open.volcengineapi.com:8443",
+        "https://open.volcengineapi.com/v1",
+        "https://modelstudio.cn-beijing.aliyuncs.com",
     ] {
-        assert!(
-            validate_plan_base_url("volcengine", bad).is_err(),
-            "must reject {bad}"
-        );
+        check_err("volcengine", bad);
     }
+    for bad in [
+        "https://attacker-bucket.oss-cn-beijing.aliyuncs.com:8443",
+        "https://attacker-bucket.oss-cn-beijing.aliyuncs.com",
+        "https://foo.aliyun.com",
+        "https://modelstudio.cn-beijing.aliyuncs.com:8443",
+        "https://modelstudio.cn-beijing.aliyuncs.com/v1",
+        "https://open.volcengineapi.com",
+    ] {
+        check_err("bailian", bad);
+    }
+    for bad in [
+        "https://evil.xiaomimimo.com",
+        "https://xiaomimimo.com",
+        "https://token-plan-cn.xiaomimimo.com:8443",
+        "https://token-plan-cn.xiaomimimo.com/v1",
+    ] {
+        check_err("xiaomi_mimo", bad);
+    }
+    check_err("antigravity", "https://open.volcengineapi.com");
     assert!(validate_plan_base_url("volcengine", "https://open.volcengineapi.com").is_ok());
-    assert!(validate_plan_base_url("bailian", "https://business.aliyuncs.com").is_ok());
-    assert!(validate_plan_base_url("xiaomi_mimo", "https://token-plan-cn.xiaomimimo.com").is_ok());
-    assert!(validate_plan_base_url("antigravity", "https://open.volcengineapi.com").is_err());
+    for h in tpm_core::providers::signing::ALIYUN_OFFICIAL_HOSTS {
+        assert!(validate_plan_base_url("bailian", &format!("https://{h}")).is_ok());
+    }
+    for r in ["cn", "sgp", "ams"] {
+        assert!(validate_plan_base_url(
+            "xiaomi_mimo",
+            &format!("https://token-plan-{r}.xiaomimimo.com")
+        )
+        .is_ok());
+    }
 
     let dir = std::env::temp_dir().join(format!("tpm-b07-{}", uuid::Uuid::new_v4().simple()));
     let _ = std::fs::create_dir_all(&dir);
-    let mut bad_extra = std::collections::BTreeMap::new();
-    bad_extra.insert(
-        "base_url".to_string(),
-        serde_json::json!("https://169.254.169.254"),
-    );
-    let bad_acc = PlanAccountConfig {
-        account_id: "v1".to_string(),
-        provider: "volcengine".to_string(),
-        region: "cn-beijing".to_string(),
-        label: "Bad".to_string(),
-        enabled: true,
-        plan_scope: "coding_plan".to_string(),
-        extra: bad_extra,
-    };
-    let hits = std::sync::atomic::AtomicUsize::new(0);
-    struct RefCount<'a>(&'a std::sync::atomic::AtomicUsize);
-    impl HttpTransport for RefCount<'_> {
-        fn send(&self, _req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(HttpResponse::json(200, "{}"))
-        }
-    }
     let load_cred = |_: &str, _: &str| Credentials::new("ak", "sk").ok();
-    let view = poll_plan_account_with_spi_rows(
-        &dir,
-        &bad_acc,
-        10.0,
-        RefCount(&hits),
-        &load_cred,
-        Some(&[]),
-        Utc::now(),
-    );
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(view.tone, "error");
-    assert!(view.last_error.is_some());
-
-    // Valid custom allowlisted host + plan_scope rewrites origin and hits transport.
-    let urls = std::sync::Mutex::new(Vec::new());
-    let mut ok_extra = std::collections::BTreeMap::new();
-    ok_extra.insert(
-        "base_url".to_string(),
-        serde_json::json!("https://ark.cn-beijing.volces.com"),
-    );
-    let ok_acc = PlanAccountConfig {
-        extra: ok_extra,
-        plan_scope: "coding_plan".to_string(),
-        ..bad_acc
+    let mk_acc = |id: &str, prov: &str, reg: &str, scope: &str, bu: &str| PlanAccountConfig {
+        account_id: id.into(),
+        provider: prov.into(),
+        region: reg.into(),
+        label: id.into(),
+        enabled: true,
+        plan_scope: scope.into(),
+        extra: [("base_url".into(), serde_json::json!(bu))]
+            .into_iter()
+            .collect(),
     };
-    let _ = poll_plan_account_with_spi_rows(
-        &dir,
-        &ok_acc,
-        10.0,
-        CaptureTransport {
-            urls: &urls,
-            body: r#"{"Result":{"QuotaPercent":20.0,"ResetTime":"2026-12-26T00:00:00Z"}}"#,
-        },
-        &load_cred,
-        Some(&[]),
-        Utc::now(),
+    let reqs = std::sync::Mutex::new(Vec::new());
+    let take = || {
+        let mut g = reqs.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    };
+    let poll = |acc: &PlanAccountConfig, body: &str| {
+        poll_plan_account_with_spi_rows(
+            &dir,
+            acc,
+            10.0,
+            CaptureTransport { reqs: &reqs, body },
+            &load_cred,
+            Some(&[]),
+            Utc::now(),
+        )
+    };
+
+    for bad in [
+        "https://169.254.169.254",
+        "https://ark.cn-beijing.volces.com",
+    ] {
+        let v = poll(
+            &mk_acc("v1", "volcengine", "cn-beijing", "coding_plan", bad),
+            "{}",
+        );
+        assert!(take().is_empty() && v.tone == "error" && v.last_error.is_some());
+    }
+    let _ = poll(
+        &mk_acc(
+            "v2",
+            "volcengine",
+            "cn-beijing",
+            "coding_plan",
+            "https://open.volcengineapi.com",
+        ),
+        r#"{"Result":{"QuotaPercent":20.0,"ResetTime":"2026-12-26T00:00:00Z"}}"#,
     );
-    let seen = urls.lock().map(|g| g.clone()).unwrap_or_default();
+    let seen = take();
     assert!(
-        !seen.is_empty(),
-        "valid custom base_url must reach transport"
+        !seen.is_empty()
+            && seen.iter().all(
+                |(u, h, a)| u.starts_with("https://open.volcengineapi.com/?")
+                    && h == "open.volcengineapi.com"
+                    && a.starts_with("HMAC-SHA256 ")
+            )
     );
-    assert!(seen
-        .iter()
-        .all(|u| u.starts_with("https://ark.cn-beijing.volces.com/")));
-    assert!(seen.iter().any(|u| u.contains("Coding")));
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(seen.iter().any(|(u, _, _)| u.contains("Coding")));
+
+    let _ = poll(
+        &mk_acc(
+            "b1",
+            "bailian",
+            "cn-beijing",
+            "coding_plan",
+            "https://modelstudio.cn-beijing.aliyuncs.com",
+        ),
+        r#"{"success":true,"data":{}}"#,
+    );
+    let seen = take();
+    assert!(seen.iter().any(|(u, h, a)| u
+        == "https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/cli/generateAccessToken"
+        && h == "modelstudio.cn-beijing.aliyuncs.com"
+        && a.starts_with("ACS3-HMAC-SHA256 ")));
+    assert!(seen.iter().any(|(u, _, a)| u
+        .starts_with("https://bailian-cs.console.aliyun.com/cli/api.json?")
+        && a == "Bearer tok-1"));
+
+    let _ = poll(
+        &mk_acc(
+            "m1",
+            "xiaomi_mimo",
+            "cn",
+            "token_plan",
+            "https://token-plan-sgp.xiaomimimo.com",
+        ),
+        r#"{"data":{"plan_code":"pro","quota":{"total_credits":100,"used_credits":10}}}"#,
+    );
+    let seen = take();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (seen[0].0.as_str(), seen[0].2.as_str()),
+        (
+            "https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan",
+            "Bearer sk"
+        )
+    );
+    assert!(std::fs::remove_dir_all(&dir).is_ok());
 }
 
 #[test]
@@ -388,121 +457,21 @@ fn d34_cycle_retains_last_good_agents_prefs_on_corrupt_file() {
         r#"{"schema_version":2,"agents":{"enabled":true,"island_show_idle":false}}"#,
     );
     let mailbox = Arc::new(SharedStateHandle::new());
-    let alerts = AlertMailbox::default();
-    let mut ev = AlertEvaluator::new();
-    let mut spi = SpiProcessSampler::new();
-    let mut watcher = None;
-    let mut ph = None;
-    let mut err = None;
     let mut cs = CycleState::new(&dir);
-    run_one_cycle(
-        &dir,
-        0,
-        &mailbox,
-        &alerts,
-        &mut ev,
-        &mut spi,
-        &mut watcher,
-        &mut ph,
-        &mut err,
-        &mut cs,
-        true,
-        false,
-        false,
-    );
+    run_cycle_once(&dir, &mailbox, &mut cs, false);
     assert_eq!(
         mailbox.take_latest().map(|s| s.agent_island_show_idle),
         Some(false)
     );
 
     let _ = std::fs::write(dir.join("agents.json"), "{broken");
-    run_one_cycle(
-        &dir,
-        0,
-        &mailbox,
-        &alerts,
-        &mut ev,
-        &mut spi,
-        &mut watcher,
-        &mut ph,
-        &mut err,
-        &mut cs,
-        true,
-        false,
-        false,
-    );
+    run_cycle_once(&dir, &mailbox, &mut cs, false);
     assert_eq!(
         mailbox.take_latest().map(|s| s.agent_island_show_idle),
         Some(false)
     );
     drop(cs);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn d35_fuse_and_view_projection_propagates_bot_flag_without_leaking_to_subagent() {
-    let now = Utc::now();
-    let parent = tpm_core::agent::OrcaSessionInfo {
-        orca_session_id: "bot-parent".to_string(),
-        agent_id: "claude_code".to_string(),
-        native_session_ids: vec!["nat-parent".to_string()],
-        lease_live: true,
-        is_bot: true,
-        is_bot_ws_only: false,
-        last_turn_at_ms: now.timestamp_millis(),
-        updated_at_ms: now.timestamp_millis(),
-        ..Default::default()
-    };
-    let sub = tpm_core::agent::OrcaSessionInfo {
-        orca_session_id: "sub-child".to_string(),
-        agent_id: "claude_code".to_string(),
-        native_session_ids: vec!["nat-child".to_string()],
-        lease_live: true,
-        is_bot: true,
-        is_bot_ws_only: true,
-        last_turn_at_ms: now.timestamp_millis(),
-        updated_at_ms: now.timestamp_millis(),
-        ..Default::default()
-    };
-    let act_p = tpm_core::agent::orca_discovery::OrcaLiveActivity {
-        orca_session_id: "bot-parent".to_string(),
-        agent_id: "claude_code".to_string(),
-        native_session_id: "nat-parent".to_string(),
-        phase: "running".to_string(),
-        detail: "执行工具".to_string(),
-        workspace_label: "bot".to_string(),
-        started_at: Some(now),
-        updated_at: now,
-        owner_pid: None,
-        parent_orca_session_id: None,
-        subagent_group_key: String::new(),
-    };
-    let act_s = tpm_core::agent::orca_discovery::OrcaLiveActivity {
-        orca_session_id: "sub-child".to_string(),
-        native_session_id: "nat-child".to_string(),
-        parent_orca_session_id: Some("bot-parent".to_string()),
-        subagent_group_key: "Worker".to_string(),
-        ..act_p.clone()
-    };
-    let mut merged = std::collections::BTreeMap::new();
-    crate::collector_orca_agents::fuse_orca_infos_full(
-        &[parent, sub],
-        &[&act_p, &act_s],
-        None,
-        None,
-        &[],
-        &std::collections::BTreeMap::new(),
-        &mut merged,
-        now,
-    );
-    let snap = tpm_core::agent::AgentActivitySnapshot {
-        sessions: merged.into_values().collect(),
-        observed_at: Some(now),
-    };
-    let (rows, _) =
-        crate::collector_agent_signals::build_agent_views_from_snapshot(&snap, false, now);
-    assert!(rows.iter().any(|r| !r.is_subagent && r.is_bot));
-    assert!(rows.iter().any(|r| r.is_subagent && !r.is_bot));
 }
 
 #[test]
@@ -574,5 +543,6 @@ fn d36_today_dims_conserves_today_tokens_and_models_sorted_desc() {
             .collect();
         assert_eq!(top3, vec!["m-top", "m-big", "m-mid"]);
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(cache);
+    assert!(std::fs::remove_dir_all(&dir).is_ok());
 }

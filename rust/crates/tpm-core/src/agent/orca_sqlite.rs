@@ -183,20 +183,23 @@ pub fn table_columns(conn: &Connection, table: &str) -> HashSet<String> {
     try_table_columns(conn, table).unwrap_or_default()
 }
 
-pub fn table_indexes(conn: &Connection, table: &str) -> HashSet<String> {
+pub fn try_table_indexes(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     let mut out = HashSet::new();
-    if let Ok(mut stmt) =
-        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1")
-    {
-        if let Ok(rows) = stmt.query_map([table], |r| r.get::<_, Option<String>>(0)) {
-            for name in rows.flatten().flatten() {
-                if !name.is_empty() {
-                    out.insert(name);
-                }
+    let mut stmt =
+        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1")?;
+    let rows = stmt.query_map([table], |r| r.get::<_, Option<String>>(0))?;
+    for row in rows {
+        if let Some(name) = row? {
+            if !name.is_empty() {
+                out.insert(name);
             }
         }
     }
-    out
+    Ok(out)
+}
+
+pub fn table_indexes(conn: &Connection, table: &str) -> HashSet<String> {
+    try_table_indexes(conn, table).unwrap_or_default()
 }
 
 /// Extract `(workspace_label, workspace_path)` from an Orca `workspaceId`.

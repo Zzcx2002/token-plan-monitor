@@ -109,6 +109,17 @@ pub fn merge_wake_view_state(
 /// Returns an empty/unconfigured state when `data_dir` is fresh or lacks configured accounts.
 #[inline(never)]
 pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewState> {
+    let agents_file =
+        read_agents_file_with_retry(data_dir).unwrap_or_else(|_| default_agents_file_windows());
+    load_live_view_state_with_agents(data_dir, system_is_dark, &agents_file)
+}
+
+#[inline(never)]
+pub(crate) fn load_live_view_state_with_agents(
+    data_dir: &Path,
+    system_is_dark: bool,
+    agents_file: &AgentsFile,
+) -> Arc<ViewState> {
     let config = read_json_value(&data_dir.join("config.json"))
         .ok()
         .flatten()
@@ -231,8 +242,6 @@ pub fn load_live_view_state(data_dir: &Path, system_is_dark: bool) -> Arc<ViewSt
     .to_string();
     let currency_symbol = if currency_code == "USD" { "$" } else { "¥" }.to_string();
 
-    let agents_file =
-        read_agents_file_with_retry(data_dir).unwrap_or_else(|_| default_agents_file_windows());
     let (agent_enabled, agent_show_island, agent_show_on_card, agent_island_show_idle) = (
         agents_file.agents.enabled,
         agents_file.agents.show_floating_island,

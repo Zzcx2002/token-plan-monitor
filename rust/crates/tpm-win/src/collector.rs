@@ -135,6 +135,8 @@ impl Drop for BackgroundCollector {
     }
 }
 
+pub(crate) type PlanPollSig = (String, String, String, String, String);
+
 pub(crate) struct CycleState {
     pub(crate) reader_state: LocalLogReaderState,
     pub(crate) last_jsonl_fp: Option<String>,
@@ -144,7 +146,7 @@ pub(crate) struct CycleState {
     pub(crate) agent_signals: AgentSignalState,
     pub(crate) poll_interval: Duration,
     pub(crate) next_plan_poll_at: Option<Instant>,
-    pub(crate) cached_plan_sig: Vec<(String, String, String)>,
+    pub(crate) cached_plan_sig: Vec<PlanPollSig>,
     pub(crate) cached_plan_accounts: Option<Vec<PlanAccountView>>,
     pub(crate) cached_plan_updated_label: Option<String>,
     pub(crate) cached_metered_balances: std::collections::HashMap<String, rust_decimal::Decimal>,
@@ -181,8 +183,8 @@ pub(crate) fn should_poll_plans(
     force: bool,
     now: Instant,
     next_poll_at: Option<Instant>,
-    cached_sig: &[(String, String, String)],
-    cur_sig: &[(String, String, String)],
+    cached_sig: &[PlanPollSig],
+    cur_sig: &[PlanPollSig],
 ) -> bool {
     force || cached_sig != cur_sig || next_poll_at.is_none_or(|t| now >= t)
 }

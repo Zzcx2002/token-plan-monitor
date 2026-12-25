@@ -431,3 +431,156 @@ fn sqlite_busy_retains_cache_and_2miss_and_ttl_and_hook_retention() {
     );
     assert!(third.is_empty());
 }
+
+#[test]
+fn m1_absent_orca_db_never_alternates_missing_streak() {
+    let dir = TempDir::new("m1-absent");
+    let now = Utc::now();
+    let mut cache = OrcaSqliteCache::new();
+    for step in 0..4 {
+        let t = now + ChronoDuration::seconds(step * 30);
+        cache.refresh_domain(&dir.0, t);
+        cache.refresh_orchestration(&dir.0, t);
+        assert!(cache.domain_infos().is_empty());
+        assert!(cache.orch_snapshot_at(t).is_none());
+        assert_eq!(cache.missing_streaks_for_test(), (0, 0));
+        assert_eq!((cache.domain_open_count, cache.orch_open_count), (0, 0));
+    }
+
+    let domain_db = dir.0.join("agent-session-domain.db");
+    let orch_db = dir.0.join("orchestration.db");
+    let dconn = Connection::open(&domain_db).unwrap_or_else(|e| panic!("open domain: {e}"));
+    dconn.execute_batch(
+        "CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT);
+         CREATE TABLE journal_items (session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER, turn_completed_at INTEGER, payload_json TEXT, hidden INTEGER DEFAULT 0);",
+    )
+    .unwrap_or_else(|e| panic!("init domain: {e}"));
+    let rec = json!({
+        "provider": "claude",
+        "workspacePath": "C:/ws/m1",
+        "updatedAt": now.timestamp_millis(),
+        "lastTurn": { "state": "open", "at": now.timestamp_millis() },
+        "lease": { "claimStatus": "live", "ownerProcess": { "pid": 88 } }
+    });
+    dconn
+        .execute(
+            "INSERT INTO agent_session_records VALUES ('s-m1', 'nat-m1', ?1)",
+            rusqlite::params![rec.to_string()],
+        )
+        .unwrap_or_else(|e| panic!("insert domain: {e}"));
+    drop(dconn);
+
+    let oconn = Connection::open(&orch_db).unwrap_or_else(|e| panic!("open orch: {e}"));
+    oconn.execute_batch(
+        "CREATE TABLE dispatch_contexts (
+           id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT,
+           assignee_orca_session_id TEXT, creator_orca_session_id TEXT,
+           creator_dispatch_id TEXT, status TEXT, depth INTEGER,
+           dispatched_at INTEGER, completed_at INTEGER, last_heartbeat_at INTEGER
+         );
+         INSERT INTO dispatch_contexts
+           (id, run_id, task_id, assignee_orca_session_id, creator_orca_session_id, status, completed_at)
+         VALUES ('d-m1', 'r1', 't1', 'child-1', 'parent-1', 'running', NULL);",
+    )
+    .unwrap_or_else(|e| panic!("init orch: {e}"));
+    drop(oconn);
+
+    cache.refresh_domain(&dir.0, now);
+    cache.refresh_orchestration(&dir.0, now);
+    assert_eq!(cache.domain_infos().len(), 1);
+    assert!(cache.orch_snapshot_at(now).is_some());
+    assert_eq!(cache.missing_streaks_for_test(), (0, 0));
+    assert_eq!((cache.domain_open_count, cache.orch_open_count), (1, 1));
+
+    let _ = fs::remove_file(&domain_db);
+    let _ = fs::remove_file(&orch_db);
+    for (idx, exp_streak, exp_present) in
+        [(1, 1, true), (2, 0, false), (3, 0, false), (4, 0, false)]
+    {
+        let t = now + ChronoDuration::seconds(idx * 30);
+        cache.refresh_domain(&dir.0, t);
+        cache.refresh_orchestration(&dir.0, t);
+        assert_eq!(
+            cache.domain_infos().len(),
+            usize::from(exp_present),
+            "poll {idx}"
+        );
+        assert_eq!(
+            cache.orch_snapshot_at(t).is_some(),
+            exp_present,
+            "poll {idx}"
+        );
+        assert_eq!(
+            cache.missing_streaks_for_test(),
+            (exp_streak, exp_streak),
+            "poll {idx}"
+        );
+        assert_eq!((cache.domain_open_count, cache.orch_open_count), (1, 1));
+    }
+}
+
+#[test]
+fn d35_fuse_and_view_projection_propagates_bot_flag_without_leaking_to_subagent() {
+    let now = Utc::now();
+    let parent = tpm_core::agent::OrcaSessionInfo {
+        orca_session_id: "bot-parent".to_string(),
+        agent_id: "claude_code".to_string(),
+        native_session_ids: vec!["nat-parent".to_string()],
+        lease_live: true,
+        is_bot: true,
+        is_bot_ws_only: false,
+        last_turn_at_ms: now.timestamp_millis(),
+        updated_at_ms: now.timestamp_millis(),
+        ..Default::default()
+    };
+    let sub = tpm_core::agent::OrcaSessionInfo {
+        orca_session_id: "sub-child".to_string(),
+        agent_id: "claude_code".to_string(),
+        native_session_ids: vec!["nat-child".to_string()],
+        lease_live: true,
+        is_bot: true,
+        is_bot_ws_only: true,
+        last_turn_at_ms: now.timestamp_millis(),
+        updated_at_ms: now.timestamp_millis(),
+        ..Default::default()
+    };
+    let act_p = tpm_core::agent::orca_discovery::OrcaLiveActivity {
+        orca_session_id: "bot-parent".to_string(),
+        agent_id: "claude_code".to_string(),
+        native_session_id: "nat-parent".to_string(),
+        phase: "running".to_string(),
+        detail: "执行工具".to_string(),
+        workspace_label: "bot".to_string(),
+        started_at: Some(now),
+        updated_at: now,
+        owner_pid: None,
+        parent_orca_session_id: None,
+        subagent_group_key: String::new(),
+    };
+    let act_s = tpm_core::agent::orca_discovery::OrcaLiveActivity {
+        orca_session_id: "sub-child".to_string(),
+        native_session_id: "nat-child".to_string(),
+        parent_orca_session_id: Some("bot-parent".to_string()),
+        subagent_group_key: "Worker".to_string(),
+        ..act_p.clone()
+    };
+    let mut merged = std::collections::BTreeMap::new();
+    crate::collector_orca_agents::fuse_orca_infos_full(
+        &[parent, sub],
+        &[&act_p, &act_s],
+        None,
+        None,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &mut merged,
+        now,
+    );
+    let snap = tpm_core::agent::AgentActivitySnapshot {
+        sessions: merged.into_values().collect(),
+        observed_at: Some(now),
+    };
+    let (rows, _) =
+        crate::collector_agent_signals::build_agent_views_from_snapshot(&snap, false, now);
+    assert!(rows.iter().any(|r| !r.is_subagent && r.is_bot));
+    assert!(rows.iter().any(|r| r.is_subagent && !r.is_bot));
+}

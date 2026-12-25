@@ -115,7 +115,9 @@ impl OrcaSqliteCache {
         let domain_db = orca_dir.join("agent-session-domain.db");
         let sig = sqlite_triple_signature(&domain_db);
         if sig.db.is_none() {
-            if !self.domain_infos.is_empty() || self.domain_sig.is_some() {
+            if !self.domain_infos.is_empty()
+                || self.domain_sig.as_ref().is_some_and(|s| s.db.is_some())
+            {
                 self.domain_missing_streak = self.domain_missing_streak.saturating_add(1);
                 if self.domain_missing_streak < 2 {
                     crate::logging::log_warn(
@@ -124,6 +126,9 @@ impl OrcaSqliteCache {
                     );
                     return;
                 }
+            } else if self.domain_sig.as_ref() == Some(&sig) {
+                self.domain_missing_streak = 0;
+                return;
             }
             self.clear_domain();
             self.domain_sig = Some(sig);
@@ -192,7 +197,9 @@ impl OrcaSqliteCache {
         let orch_db = orca_dir.join("orchestration.db");
         let sig = sqlite_triple_signature(&orch_db);
         if sig.db.is_none() {
-            if self.orch_snapshot.is_some() || self.orch_sig.is_some() {
+            if self.orch_snapshot.is_some()
+                || self.orch_sig.as_ref().is_some_and(|s| s.db.is_some())
+            {
                 self.orch_missing_streak = self.orch_missing_streak.saturating_add(1);
                 if self.orch_missing_streak < 2 {
                     crate::logging::log_warn(
@@ -201,6 +208,9 @@ impl OrcaSqliteCache {
                     );
                     return;
                 }
+            } else if self.orch_sig.as_ref() == Some(&sig) {
+                self.orch_missing_streak = 0;
+                return;
             }
             self.orch_snapshot = None;
             self.orch_sig = Some(sig);
@@ -304,6 +314,11 @@ impl OrcaSqliteCache {
     #[cfg(test)]
     pub(crate) fn set_live_acts_for_test(&mut self, acts: Vec<OrcaLiveActivity>) {
         self.live_acts = acts;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn missing_streaks_for_test(&self) -> (u8, u8) {
+        (self.domain_missing_streak, self.orch_missing_streak)
     }
 
     fn clear_domain(&mut self) {
