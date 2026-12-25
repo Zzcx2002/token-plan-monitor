@@ -21,6 +21,7 @@ use super::super::island_snap::{anchored_toggle_pos, tone_colors};
 use super::super::{dp_to_px, hex_rgb, hex_rgba, SharedRenderer, TextRow};
 use super::{clamp_island_frame_pos, IslandSurface};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
+use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::layout_kit::draw_hairline;
 use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
@@ -539,10 +540,18 @@ pub(in crate::surfaces) fn draw_expanded_header(
     } else {
         TextRole::Body
     };
-    let sp_w = (estimate_text_width_dp(&pill_txt, 10.0) + 16.0).min((wf - 64.0).max(24.0));
-    fill_rounded_rect(
+    draw_app_icon(
         view,
         pad_f + outer_pad * s,
+        pad_f + (cy_dp + 4.0) * s,
+        14.0 * s,
+        AppIconStatus::Ok,
+    );
+    let pill_x = outer_pad + 20.0;
+    let sp_w = (estimate_text_width_dp(&pill_txt, 10.0) + 16.0).min((wf - 84.0).max(24.0));
+    fill_rounded_rect(
+        view,
+        pad_f + pill_x * s,
         pad_f + (cy_dp + 1.0) * s,
         sp_w * s,
         20.0 * s,
@@ -554,7 +563,7 @@ pub(in crate::surfaces) fn draw_expanded_header(
         centered_mask,
         (
             fit_dp(&pill_txt, (sp_w - 12.0).max(12.0), 10.0),
-            outer_pad,
+            pill_x,
             cy_dp + 3.5,
             sp_w,
             pill_role,

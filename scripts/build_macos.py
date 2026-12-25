@@ -406,9 +406,15 @@ def main():
             shutil.rmtree(path)
     icon = ROOT / "build/assets/app.icns"
     icon.parent.mkdir(parents=True, exist_ok=True)
+    from PIL import Image
     from token_plan_monitor import __version__
-    from token_plan_monitor.core.assets import make_brand_icon
-    make_brand_icon(1024).save(icon, format="ICNS")
+    master_png = ROOT / "assets/brand/app_icon_1024.png"
+    if not master_png.is_file():
+        raise RuntimeError(f"Missing canonical 1024px icon source: {master_png}")
+    with Image.open(master_png) as img:
+        if img.size != (1024, 1024):
+            raise RuntimeError(f"Expected 1024x1024 icon source, got {img.size}")
+        img.convert("RGBA").save(icon, format="ICNS")
     env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="14.0", PYTHONNOUSERSITE="1")
     run(sys.executable, "setup_macos.py", "py2app", env=env)
     generated = ROOT / "dist/app_launcher.app"

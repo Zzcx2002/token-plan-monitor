@@ -17,6 +17,7 @@ use super::card_chips::{
 use super::card_render::draw_card_account_subheader;
 use super::{dp_to_px, hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::fit_dp;
+use crate::render::app_icon::{draw_app_icon_dp, AppIconStatus};
 use crate::render::canvas::{arc_path, fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::{draw_chord_ring_grad, fill_v_grad_rrect};
 use crate::render::icons::{
@@ -31,6 +32,8 @@ use crate::win32_sys::window::{Win32Window, WindowSpec};
 pub(crate) struct CardChromeLayout {
     pub dot_cx: f64,
     pub dot_cy: f64,
+    pub refresh_left: f64,
+    pub refresh_right: f64,
     pub pill_x: f64,
     pub pill_y: f64,
     pub pill_w: f64,
@@ -47,7 +50,7 @@ pub(crate) struct CardChromeLayout {
 pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, _scale: f64) -> CardChromeLayout {
     let m = chrome_button_size(w_dp);
     let pill_w = if w_dp <= 336.0 { 70.0 } else { 82.0 };
-    let (pill_x, style_w) = (32.0, 24.0);
+    let (pill_x, style_w) = (50.0, 24.0);
     let style_x = pill_x + pill_w + 6.0;
     let pager_x = style_x + style_w + 6.0;
     let theme_right = w_dp - 4.0;
@@ -58,8 +61,10 @@ pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, _scale: f64) -> CardChrom
         56.0
     };
     CardChromeLayout {
-        dot_cx: 15.0,
+        dot_cx: 38.0,
         dot_cy: 16.0,
+        refresh_left: 28.0,
+        refresh_right: 48.0,
         pill_x,
         pill_y: 6.0,
         pill_w,
@@ -221,11 +226,13 @@ pub(super) fn draw_card_header_chrome_animated(
         pose.hover_t(CardControlId::Refresh),
         pose.press_t(CardControlId::Refresh),
     );
+    draw_app_icon_dp(v, 10.0, 8.0, 16.0, s, AppIconStatus::Ok);
     let (dcx, dcy) = (g.dot_cx as f32 * s, g.dot_cy as f32 * s);
     if r_ht > 0.01 || r_pt > 0.01 || state.is_refreshing {
+        let rw = (g.refresh_right - g.refresh_left) as f32;
         draw_btn_bg(
             v,
-            [4.0, 5.0, 22.0, 22.0],
+            [g.refresh_left as f32, 5.0, rw, 22.0],
             CardControlId::Refresh,
             cx,
             state.is_refreshing,

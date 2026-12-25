@@ -83,17 +83,17 @@ pub(super) fn idle_compact_width_dp(today_tokens: u64) -> f64 {
     }
     let label = idle_compact_label(today_tokens);
     let text_w = estimate_text_width_dp(&label, 11.0) as f64;
-    (8.0 + 5.0 + text_w + 30.0).clamp(176.0, 224.0)
+    (14.0 + 6.0 + text_w + 30.0).clamp(176.0, 224.0)
 }
 
-/// Center `[8dp ring + 5dp gap + text_w_dp]` horizontally inside a pill of width `pill_w_dp`.
+/// Center `[14dp icon + 6dp gap + text_w_dp]` horizontally inside a pill of width `pill_w_dp`.
 pub(super) fn idle_compact_layout_for_w_dp(pill_w_dp: f32, text_w_dp: f32) -> (f32, f32) {
-    let group_w = 8.0 + 5.0 + text_w_dp.max(0.0);
+    let group_w = 14.0 + 6.0 + text_w_dp.max(0.0);
     let start_x = ((pill_w_dp - group_w) * 0.5).max(8.0);
-    (start_x + 4.0, start_x + 13.0)
+    (start_x + 7.0, start_x + 20.0)
 }
 
-/// Center `[8dp ring + 5dp gap + text_w_dp]` horizontally inside `island__idle_compact`.
+/// Center `[14dp icon + 6dp gap + text_w_dp]` horizontally inside `island__idle_compact`.
 #[cfg(test)]
 pub(super) fn idle_compact_layout_dp(text_w_dp: f32) -> (f32, f32) {
     idle_compact_layout_for_w_dp(ISLAND_IDLE_COMPACT_W_DP as f32, text_w_dp)

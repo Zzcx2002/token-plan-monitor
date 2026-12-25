@@ -299,12 +299,24 @@ pub(super) fn draw_titlebar_and_nav(
             tooltip: None,
         });
     }
+    let icon_sz = if bh <= 30.5 { 16.0_f32 } else { 18.0_f32 };
+    let icon_y = ((bh - icon_sz) * 0.5).round();
+    crate::render::app_icon::draw_app_icon_dp(
+        pmut,
+        14.0,
+        icon_y,
+        icon_sz,
+        scale,
+        crate::render::app_icon::AppIconStatus::Ok,
+    );
+    let title_x = 14.0 + icon_sz + 8.0;
+    let title_w = (w_dp - 3.0 * bw - cm.theme_width_dp as f32 - title_x - 12.0).max(80.0);
     push_text(
         texts,
         "Token Plan Monitor",
-        16.0,
+        title_x,
         (bh - 18.0) * 0.5,
-        (w_dp - 3.0 * bw - 64.0).max(80.0),
+        title_w,
         18.0,
         TextRole::SubheadLatin,
         13.0,

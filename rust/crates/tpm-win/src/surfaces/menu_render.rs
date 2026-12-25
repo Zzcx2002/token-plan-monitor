@@ -17,6 +17,7 @@ use super::{
     clear_active_rect, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking,
     TextRow,
 };
+use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::canvas::{
     draw_progress_bar, fill_circle, fill_rounded_rect, stroke_rounded_rect,
 };
@@ -284,11 +285,18 @@ pub(super) fn render_menu_frame_opacity(
                 );
             }
         } else {
+            draw_app_icon(
+                &mut view,
+                pad + 8.0 * s,
+                cy + 8.0 * s,
+                16.0 * s,
+                AppIconStatus::Ok,
+            );
             push_text(
                 "Token Plan Monitor".to_string(),
-                pad + 10.0 * s,
+                pad + 28.0 * s,
                 cy + 6.0 * s,
-                card_w - 68.0 * s,
+                (card_w - pill_w - 42.0 * s).max(40.0 * s),
                 hex_rgb(pal.text),
                 true,
             );

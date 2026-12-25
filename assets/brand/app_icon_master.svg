@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Token Plan Monitor — Obsidian Gauge">
+  <title>Token Plan Monitor — Obsidian Gauge</title>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2E313A"/>
+      <stop offset="100%" stop-color="#181A20"/>
+    </linearGradient>
+    <linearGradient id="arcGrad" x1="345" y1="679" x2="740" y2="451" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#007AFF"/>
+      <stop offset="100%" stop-color="#6BB6FF"/>
+    </linearGradient>
+    <linearGradient id="dotGrad" x1="0" y1="710" x2="0" y2="786" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#30D158"/>
+      <stop offset="100%" stop-color="#24B44B"/>
+    </linearGradient>
+    <linearGradient id="specLeft" x1="256" y1="0" x2="512" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="specRight" x1="512" y1="0" x2="768" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="dockShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <path d="M 330 100 L 694 100 C 846 100 924 178 924 330 L 924 694 C 924 846 846 924 694 924 L 330 924 C 178 924 100 846 100 694 L 100 330 C 100 178 178 100 330 100 Z" fill="url(#bgGrad)" filter="url(#dockShadow)"/>
+  <path d="M 334 106 L 690 106 C 840 106 918 184 918 334 L 918 690 C 918 840 840 918 690 918 L 334 918 C 184 918 106 840 106 690 L 106 334 C 106 184 184 106 334 106 Z" fill="none" stroke="#7E8799" stroke-width="12"/>
+  <line x1="256" y1="113" x2="512" y2="113" stroke="url(#specLeft)" stroke-width="3" stroke-linecap="round"/>
+  <line x1="512" y1="113" x2="768" y2="113" stroke="url(#specRight)" stroke-width="3" stroke-linecap="round"/>
+  <path d="M 345.1 678.9 A 236 236 0 1 1 678.9 678.9" fill="none" stroke="#353945" stroke-width="76" stroke-linecap="round"/>
+  <path d="M 345.1 678.9 A 236 236 0 1 1 740.0 450.9" fill="none" stroke="url(#arcGrad)" stroke-width="76" stroke-linecap="round"/>
+  <rect x="398" y="396" width="228" height="68" rx="34" fill="#F8FAFC"/>
+  <rect x="478" y="430" width="68" height="214" rx="34" fill="#F8FAFC"/>
+  <circle cx="512" cy="748" r="38" fill="url(#dotGrad)"/>
+</svg>

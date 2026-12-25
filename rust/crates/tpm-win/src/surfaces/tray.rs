@@ -3,12 +3,13 @@
 //! System Tray micro-surface: dynamic `tiny-skia` -> 32bpp RGBA `HICON`,
 //! `NIF_INFO` toast/balloon dedup queue (`<= 8`), and `TaskbarCreated` recovery.
 
-use tiny_skia::{Color, Pixmap};
+use tiny_skia::Pixmap;
 
-use crate::render::canvas::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
-use crate::render::icons::stroke_line;
+use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::state::ViewState;
-use crate::win32_sys::tray_sys::{create_hicon_from_rgba, small_icon_size_px, Win32TrayHandle};
+use crate::win32_sys::dynload::Hwnd;
+use crate::win32_sys::tray_extra::small_icon_size_px_for_tray;
+use crate::win32_sys::tray_sys::{create_hicon_from_rgba, Win32TrayHandle};
 use crate::win32_sys::window::Win32Window;
 
 /// Build a dynamic UTF-16-safe (`<= 127` chars) tray tooltip covering plans and active Agents.
@@ -55,6 +56,8 @@ pub fn format_tray_tooltip(state: &ViewState) -> String {
 /// System tray icon + balloon notification manager with strict `DestroyIcon` cleanup.
 pub struct TraySurface {
     handle: Win32TrayHandle,
+    owner_hwnd: Hwnd,
+    uid: u32,
     last_tone: String,
     last_agent_badge: u8,
     last_tip: String,
@@ -66,6 +69,8 @@ impl TraySurface {
     pub fn new(host: &Win32Window, uid: u32) -> Self {
         Self {
             handle: Win32TrayHandle::new(host.hwnd(), uid),
+            owner_hwnd: host.hwnd(),
+            uid,
             last_tone: String::new(),
             last_agent_badge: 0,
             last_tip: String::new(),
@@ -90,7 +95,7 @@ impl TraySurface {
         } else {
             0u8
         };
-        let size_px = small_icon_size_px();
+        let size_px = small_icon_size_px_for_tray(self.owner_hwnd, self.uid);
         let icon_dirty = force
             || self.last_tone != tone
             || self.last_agent_badge != agent_badge
@@ -147,13 +152,29 @@ impl TraySurface {
     }
 }
 
-/// Render 32x32 premultiplied RGBA tray icon matching `core/assets.py`.
+/// Priority for the single 6 o'clock status dot:
+/// `error` > `warning || WaitingApproval(2)` > `Running(1)` > `unconfigured` > `ok`.
+pub(crate) fn tray_icon_status(tone: &str, agent_badge: u8) -> AppIconStatus {
+    if tone == "error" {
+        AppIconStatus::Error
+    } else if tone == "warning" || agent_badge == 2 {
+        AppIconStatus::Warning
+    } else if agent_badge == 1 {
+        AppIconStatus::Active
+    } else if tone == "ok" {
+        AppIconStatus::Ok
+    } else {
+        AppIconStatus::Muted
+    }
+}
+
+/// Render 32x32 premultiplied RGBA tray icon using the shared Obsidian Gauge renderer.
 #[allow(dead_code)]
 pub fn render_tray_icon_pixmap(tone: &str, agent_badge: u8) -> Result<Pixmap, String> {
     render_tray_icon_pixmap_sized(tone, agent_badge, 32)
 }
 
-/// Render DPI-sized premultiplied RGBA tray icon with dual-encoded status glyphs (`!`/`×`/`—`).
+/// Render DPI-sized premultiplied RGBA tray icon with single 6 o'clock status dot.
 pub fn render_tray_icon_pixmap_sized(
     tone: &str,
     agent_badge: u8,
@@ -161,117 +182,13 @@ pub fn render_tray_icon_pixmap_sized(
 ) -> Result<Pixmap, String> {
     let sz = size_px.clamp(16, 64);
     let mut pm = Pixmap::new(sz, sz).ok_or_else(|| "tray Pixmap::new failed".to_string())?;
-    let mut view = pm.as_mut();
-    let k = sz as f32 / 32.0;
-
-    // Base rounded blue tile.
-    fill_rounded_rect(
-        &mut view,
-        2.0 * k,
-        2.0 * k,
-        28.0 * k,
-        28.0 * k,
-        7.0 * k,
-        Color::from_rgba8(0, 122, 255, 255),
+    draw_app_icon(
+        &mut pm.as_mut(),
+        0.0,
+        0.0,
+        sz as f32,
+        tray_icon_status(tone, agent_badge),
     );
-    // Inner subtle highlight border.
-    stroke_rounded_rect(
-        &mut view,
-        2.5 * k,
-        2.5 * k,
-        27.0 * k,
-        27.0 * k,
-        6.5 * k,
-        (1.0 * k).max(0.8),
-        Color::from_rgba8(85, 178, 255, 180),
-    );
-    // Open ring halo + crisp `T` glyph.
-    stroke_rounded_rect(
-        &mut view,
-        7.5 * k,
-        7.5 * k,
-        17.0 * k,
-        17.0 * k,
-        8.5 * k,
-        (2.2 * k).max(1.2),
-        Color::from_rgba8(255, 255, 255, 210),
-    );
-    stroke_line(
-        &mut view,
-        &[(11.5 * k, 12.0 * k), (20.5 * k, 12.0 * k)],
-        (2.3 * k).max(1.2),
-        Color::from_rgba8(255, 255, 255, 255),
-    );
-    stroke_line(
-        &mut view,
-        &[(16.0 * k, 12.0 * k), (16.0 * k, 21.0 * k)],
-        (2.3 * k).max(1.2),
-        Color::from_rgba8(255, 255, 255, 255),
-    );
-
-    // Bottom-right quota status badge with white isolation ring + dual-encoded glyph.
-    let badge_color = match tone {
-        "ok" => Color::from_rgba8(52, 199, 89, 255),
-        "warning" => Color::from_rgba8(255, 159, 10, 255),
-        "error" => Color::from_rgba8(255, 59, 48, 255),
-        _ => Color::from_rgba8(107, 114, 128, 255),
-    };
-    let (bx, by) = (24.5 * k, 24.5 * k);
-    fill_circle(
-        &mut view,
-        bx,
-        by,
-        6.6 * k,
-        Color::from_rgba8(255, 255, 255, 255),
-    );
-    fill_circle(&mut view, bx, by, 5.2 * k, badge_color);
-    let fg = Color::from_rgba8(255, 255, 255, 255);
-    let gw = (1.3 * k).max(0.9);
-    match tone {
-        "warning" => {
-            // `!` glyph
-            stroke_line(&mut view, &[(bx, by - 3.0 * k), (bx, by + 0.6 * k)], gw, fg);
-            fill_circle(&mut view, bx, by + 2.6 * k, (0.85 * k).max(0.7), fg);
-        }
-        "error" => {
-            // `×` glyph
-            stroke_line(
-                &mut view,
-                &[(bx - 2.3 * k, by - 2.3 * k), (bx + 2.3 * k, by + 2.3 * k)],
-                gw,
-                fg,
-            );
-            stroke_line(
-                &mut view,
-                &[(bx + 2.3 * k, by - 2.3 * k), (bx - 2.3 * k, by + 2.3 * k)],
-                gw,
-                fg,
-            );
-        }
-        "ok" => {}
-        _ => {
-            // `—` glyph (unconfigured / unknown)
-            stroke_line(&mut view, &[(bx - 2.5 * k, by), (bx + 2.5 * k, by)], gw, fg);
-        }
-    }
-
-    // Optional top-left Agent activity dot (approval orange takes precedence over running blue).
-    if agent_badge > 0 {
-        let dot_color = if agent_badge == 2 {
-            Color::from_rgba8(255, 159, 10, 255)
-        } else {
-            Color::from_rgba8(10, 132, 255, 255)
-        };
-        fill_circle(
-            &mut view,
-            6.5 * k,
-            6.5 * k,
-            4.8 * k,
-            Color::from_rgba8(255, 255, 255, 255),
-        );
-        fill_circle(&mut view, 6.5 * k, 6.5 * k, 3.6 * k, dot_color);
-    }
-
     Ok(pm)
 }
 
@@ -314,14 +231,74 @@ mod tests {
     }
 
     #[test]
-    fn tray_unconfigured_badge_uses_high_contrast_slate() -> Result<(), String> {
-        let pm = render_tray_icon_pixmap_sized("unconfigured", 0, 32)?;
-        // Sample inside unconfigured badge below the horizontal `—` bar (x=24, y=27).
-        let px = pm.pixel(24, 27).ok_or("missing badge pixel")?;
-        assert_eq!(
-            (px.red(), px.green(), px.blue(), px.alpha()),
-            (107, 114, 128, 255)
-        );
+    fn tray_icon_status_priority_matrix_is_exact() {
+        for badge in [0u8, 1, 2] {
+            assert_eq!(tray_icon_status("error", badge), AppIconStatus::Error);
+            assert_eq!(tray_icon_status("warning", badge), AppIconStatus::Warning);
+        }
+        assert_eq!(tray_icon_status("ok", 2), AppIconStatus::Warning);
+        assert_eq!(tray_icon_status("unconfigured", 2), AppIconStatus::Warning);
+        assert_eq!(tray_icon_status("ok", 1), AppIconStatus::Active);
+        assert_eq!(tray_icon_status("unconfigured", 1), AppIconStatus::Active);
+        assert_eq!(tray_icon_status("unconfigured", 0), AppIconStatus::Muted);
+        assert_eq!(tray_icon_status("ok", 0), AppIconStatus::Ok);
+    }
+
+    #[test]
+    fn tray_dot_encodes_status_without_occluding_t() -> Result<(), String> {
+        let cases = [
+            ("error", 2u8, (0xFFu8, 0x45u8, 0x3Au8)),
+            ("warning", 1u8, (0xFF, 0x9F, 0x0A)),
+            ("ok", 2u8, (0xFF, 0x9F, 0x0A)),
+            ("ok", 1u8, (0x38, 0x98, 0xFF)),
+            ("unconfigured", 0u8, (0x8E, 0x8E, 0x93)),
+            ("ok", 0u8, (0x30, 0xD1, 0x58)),
+        ];
+        for sz in [16u32, 32u32] {
+            let mut ref_t: Option<(u8, u8, u8)> = None;
+            for (tone, badge, exp) in cases {
+                let pm = render_tray_icon_pixmap_sized(tone, badge, sz)?;
+                let (tx, ty, dx, dy) = if sz <= 26 {
+                    let u = sz as f32 / 16.0;
+                    (
+                        (8.0 * u) as u32,
+                        (8.0 * u) as u32,
+                        (8.0 * u) as u32,
+                        (12.1 * u) as u32,
+                    )
+                } else {
+                    let u = sz as f32 / 1024.0;
+                    (
+                        (512.0 * u) as u32,
+                        (520.0 * u) as u32,
+                        (512.0 * u) as u32,
+                        (748.0 * u) as u32,
+                    )
+                };
+                let t = pm.pixel(tx, ty).ok_or("missing T pixel")?;
+                let t_rgb = (t.red(), t.green(), t.blue());
+                if sz <= 26 {
+                    assert!(t_rgb.0 >= 190 && t_rgb.1 >= 190 && t_rgb.2 >= 190);
+                } else {
+                    assert_eq!(t_rgb, (0xF8, 0xFA, 0xFC));
+                }
+                if let Some(prev) = ref_t {
+                    assert_eq!(t_rgb, prev);
+                } else {
+                    ref_t = Some(t_rgb);
+                }
+                let d = pm.pixel(dx, dy).ok_or("missing dot pixel")?;
+                assert!(
+                    (i16::from(d.red()) - i16::from(exp.0)).abs() <= 20
+                        && (i16::from(d.green()) - i16::from(exp.1)).abs() <= 20
+                        && (i16::from(d.blue()) - i16::from(exp.2)).abs() <= 20,
+                    "sz={sz} tone={tone} badge={badge} got=({},{},{}) exp~={exp:?}",
+                    d.red(),
+                    d.green(),
+                    d.blue()
+                );
+            }
+        }
         Ok(())
     }
 }

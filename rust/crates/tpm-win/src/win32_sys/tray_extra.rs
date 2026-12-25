@@ -84,6 +84,26 @@ pub fn small_icon_size_px() -> u32 {
     }
 }
 
+/// Resolve small icon dimension for the monitor hosting tray icon `(hwnd, uid)` (zero static shcore).
+pub fn small_icon_size_px_for_tray(hwnd: Hwnd, uid: u32) -> u32 {
+    const SM_CXSMICON: i32 = 49;
+    let (l, t, r, b) = tray_anchor_rect(hwnd, uid);
+    let mut dpi = super::dwm::monitor_dpi_for_point((l + r) / 2, (t + b) / 2);
+    if dpi < 48 {
+        dpi = super::dwm::dpi_for_window(hwnd);
+    }
+    if dpi >= 48 {
+        if let Some(get_metric) = user32_ui().and_then(|u| u.get_system_metrics_for_dpi) {
+            // SAFETY: Valid `SM_CXSMICON` metric query for resolved effective DPI.
+            let raw = unsafe { get_metric(SM_CXSMICON, dpi) };
+            if raw > 0 {
+                return raw.clamp(16, 64) as u32;
+            }
+        }
+    }
+    super::tray_sys::small_icon_size_px()
+}
+
 /// Create an exact `(width, height)` top-down 32bpp premultiplied BGRA `HBITMAP`
 /// (NO `align_up_64` padding, so `hbmColor` matches `hbmMask` strictly for `CreateIconIndirect`).
 pub(super) fn create_exact_icon_dib(
