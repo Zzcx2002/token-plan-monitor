@@ -619,3 +619,32 @@ def test_ui_src_zero_getattr_reliance_and_valid_controller_methods() -> None:
 
     assert getattr_violations == [], f"src/ relies on MonitorUI.__getattr__: {getattr_violations}"
     assert invalid_ctrl_refs == [], f"Invalid controller member references: {invalid_ctrl_refs}"
+
+
+def test_rust_release_win_panic_abort_guardrails() -> None:
+    """Enforce [profile.release-win] panic=abort + zero catch_unwind in tpm-win prod code."""
+    import tomllib
+
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    cargo_toml = repo_root / "rust" / "Cargo.toml"
+    data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+    profiles = data.get("profile", {})
+    assert profiles["release"].get("panic", "unwind") == "unwind"
+    release_win = profiles.get("release-win", {})
+    assert release_win.get("inherits") == "release"
+    assert release_win.get("panic") == "abort"
+
+    tpm_win_src = repo_root / "rust" / "crates" / "tpm-win" / "src"
+    hits: list[str] = []
+    for rs_path in sorted(tpm_win_src.rglob("*.rs")):
+        if rs_path.name.endswith("_tests.rs"):
+            continue
+        text = rs_path.read_text(encoding="utf-8")
+        prod_text = text.split("\n#[cfg(test)]", 1)[0]
+        for lineno, line in enumerate(prod_text.splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("//"):
+                continue
+            if "catch_unwind" in line:
+                hits.append(f"{rs_path.relative_to(repo_root)}:{lineno}: {stripped}")
+    assert hits == [], f"tpm-win production code must not call catch_unwind: {hits}"

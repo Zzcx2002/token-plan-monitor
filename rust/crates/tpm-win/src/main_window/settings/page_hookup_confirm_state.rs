@@ -13,6 +13,8 @@ pub struct HookupApplyConfirmState {
     pub resolved_path: PathBuf,
     pub will_create: bool,
     pub expected_digest: String,
+    pub expected_auth_digest: Option<String>,
+    pub expected_models_digest: Option<String>,
     pub protocol_label: &'static str,
     pub canonical_base_url: String,
     pub billing_attribution: &'static str,
@@ -65,6 +67,8 @@ pub struct HookupRestoreConfirmState {
     pub cli_label: &'static str,
     pub resolved_path: PathBuf,
     pub expected_digest: String,
+    pub expected_auth_digest: Option<String>,
+    pub expected_models_digest: Option<String>,
     pub openclaw_agent_id: String,
     pub summary: &'static str,
     pub backup_policy: &'static str,
@@ -75,7 +79,7 @@ pub struct HookupRestoreConfirmState {
 #[derive(Debug)]
 pub enum HookupConfirmState {
     Apply(Box<HookupApplyConfirmState>),
-    Restore(HookupRestoreConfirmState),
+    Restore(Box<HookupRestoreConfirmState>),
 }
 
 /// Unbypassable gate: returns `true` iff every compliance & block condition passes (`D-38`).
@@ -93,6 +97,8 @@ pub fn from_preview_entry(
     entry: &CliDiffPreviewEntry,
     cli_label: &'static str,
     expected_digest: String,
+    expected_auth_digest: Option<String>,
+    expected_models_digest: Option<String>,
     key_source_note: &'static str,
     is_personal_data_auth: bool,
     base_url_verified: bool,
@@ -105,6 +111,8 @@ pub fn from_preview_entry(
         resolved_path: entry.resolved_path.clone(),
         will_create: entry.will_create,
         expected_digest,
+        expected_auth_digest,
+        expected_models_digest,
         protocol_label: entry.protocol_label,
         canonical_base_url: entry.normalized_base_url.clone(),
         billing_attribution: entry.billing_attribution,

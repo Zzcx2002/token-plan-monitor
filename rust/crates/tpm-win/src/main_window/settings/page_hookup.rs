@@ -391,7 +391,7 @@ pub fn render_hookup_page(
         "推理 API Key（仅传给预览确认，不写入 auth.json / .env / OAuth）",
         &st.hookup_api_key,
         if st.hookup_provider == "xiaomi_mimo" {
-            "仅限查询使用 tp-..."
+            "手动填写写入 CLI 的 tp-... 密钥"
         } else {
             "sk-..."
         },

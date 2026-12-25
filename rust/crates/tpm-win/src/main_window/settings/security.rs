@@ -68,18 +68,17 @@ pub fn parse_url_parts(raw: &str) -> Option<(String, String, Option<String>)> {
     Some((scheme, clean_host, port))
 }
 
-/// Delegate SSRF check to `tpm_core::metered::proxy::ssrf::is_forbidden_host` (tests).
-#[cfg(test)]
+/// Strict SSRF host guard failing closed on zone IDs (`%`) and `.internal` hosts.
 pub fn is_forbidden_ssrf_host(host: &str) -> bool {
     let h = host
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.');
-    let no_zone = h.split('%').next().unwrap_or(h);
     h.is_empty()
+        || h.contains('%')
         || h.to_ascii_lowercase().ends_with(".internal")
-        || tpm_core::metered::proxy::ssrf::is_forbidden_host(no_zone)
+        || tpm_core::metered::proxy::ssrf::is_forbidden_host(h)
 }
 
 /// Validate an optional custom Base URL for a cloud plan account (`B-07`).

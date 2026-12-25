@@ -127,8 +127,7 @@ pub fn confirm_fetch_models_action(st: &mut SettingsState, owner: Hwnd) -> bool 
     let host = super::security::parse_url_parts(&st.hookup_base_url)
         .map(|(_, h, _)| h)
         .unwrap_or_default();
-    if st.hookup_source_kind != "proxy" && tpm_core::metered::proxy::ssrf::is_forbidden_host(&host)
-    {
+    if st.hookup_source_kind != "proxy" && super::security::is_forbidden_ssrf_host(&host) {
         st.hookup_feedback = Some((
             "已拦截：禁止向本机或内网地址查询模型目录。".to_string(),
             true,

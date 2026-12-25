@@ -324,6 +324,7 @@ impl MainWindowSurface {
         self.last_anim_tick = None;
         self.settings.invalidate_hookup_models_fetch(None);
         self.settings.hookup_api_key.clear();
+        self.settings.hookup_claude_baseline = None;
         self.edit_host.destroy_all();
         self.win.hide();
         self.backing.release();

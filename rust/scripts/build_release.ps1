@@ -20,15 +20,15 @@ $env:RUSTUP_HOME = "E:\.rustup"
 $env:CARGO_HOME = "E:\.cargo"
 $env:PATH = "E:\.cargo\bin;$env:PATH"
 
-$releaseExe = Join-Path $rustDir "target\release\tpm-win.exe"
-$maxBytes = 6 * 1024 * 1024
+$releaseExe = Join-Path $rustDir "target\release-win\tpm-win.exe"
+$maxBytes = 6134169
 
 if (-not $SkipBuild) {
     Push-Location $rustDir
     try {
-        & cargo build --release -p tpm-win
+        & cargo build --profile release-win -p tpm-win
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release -p tpm-win failed (exit $LASTEXITCODE)"
+            throw "cargo build --profile release-win -p tpm-win failed (exit $LASTEXITCODE)"
         }
     }
     finally {
@@ -42,7 +42,7 @@ if (-not (Test-Path -LiteralPath $releaseExe -PathType Leaf)) {
 
 $fileInfo = Get-Item -LiteralPath $releaseExe
 if ($fileInfo.Length -gt $maxBytes) {
-    throw "Release binary exceeds 6.0 MiB limit ($maxBytes bytes): $($fileInfo.Length) bytes"
+    throw "Release binary exceeds 5.85 MiB soft cap ($maxBytes bytes; hard cap 6291456): $($fileInfo.Length) bytes"
 }
 
 # Locate dumpbin.exe

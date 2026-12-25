@@ -217,6 +217,17 @@ pub fn acquire_lock_on_path(
     }
 }
 
+#[inline(never)]
+fn with_external_config_lock_dyn(
+    data_dir: &Path,
+    target: &Path,
+    timeout: Duration,
+    f: &mut dyn FnMut(&Path) -> CoreResult<()>,
+) -> CoreResult<()> {
+    let lock = acquire_external_config_lock(data_dir, target, timeout)?;
+    f(lock.lock_file())
+}
+
 /// Run `f` while holding both an in-process thread lock and cross-process file lock
 /// for `target` under `<data_dir>/locks/.{filename}.{sha256(lower(abs_path))[:16]}.lock`.
 pub fn with_external_config_lock<T, F>(
@@ -228,8 +239,20 @@ pub fn with_external_config_lock<T, F>(
 where
     F: FnOnce(&Path) -> CoreResult<T>,
 {
-    let lock = acquire_external_config_lock(data_dir, target, timeout)?;
-    f(lock.lock_file())
+    let mut f_opt = Some(f);
+    let mut out: Option<T> = None;
+    with_external_config_lock_dyn(data_dir, target, timeout, &mut |lock_file| {
+        let Some(cb) = f_opt.take() else {
+            return Err(CoreError::Validation(
+                "external config lock callback invoked more than once".to_string(),
+            ));
+        };
+        out = Some(cb(lock_file)?);
+        Ok(())
+    })?;
+    out.ok_or_else(|| {
+        CoreError::Validation("external config lock callback did not produce output".to_string())
+    })
 }
 
 /// Atomically replace `dst` with `src`, retrying transient Windows sharing violations.

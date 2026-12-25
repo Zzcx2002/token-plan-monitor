@@ -129,26 +129,26 @@ fn commit_openclaw_writes(
     Ok(backups)
 }
 
-pub(crate) struct OpenClawExpectedVersions<'a> {
+pub struct OpenClawExpectedVersions<'a> {
     pub config: Option<&'a str>,
     pub auth_profiles: Option<&'a str>,
     pub models: Option<&'a str>,
 }
 
-pub(crate) struct OpenClawFileSnapshot {
+pub struct OpenClawFileSnapshot {
     pub path: PathBuf,
     pub raw_before: Option<Vec<u8>>,
     pub pre_digest: String,
     pub post_digest: String,
 }
 
-pub(crate) struct OpenClawCheckedApplyResult {
+pub struct OpenClawCheckedApplyResult {
     pub result: OpenClawApplyResult,
     pub snapshots: Vec<OpenClawFileSnapshot>,
 }
 
 #[inline(never)]
-pub(crate) fn apply_openclaw_config_checked(
+pub fn apply_openclaw_config_checked(
     data_dir: &Path,
     paths: &OpenClawPaths,
     request: &OpenClawApplyRequest,
@@ -269,75 +269,26 @@ pub fn apply_openclaw_config(
     now_secs: f64,
     expected_version: Option<&str>,
 ) -> CoreResult<OpenClawApplyResult> {
-    require_verified_base_url(&request.base_url, request.base_url_verified, "OpenClaw")?;
-    with_external_config_lock(
+    let checked = apply_openclaw_config_checked(
         data_dir,
-        &paths.config_path,
-        Duration::from_secs(10),
-        |_| {
-            let (cfg, cfg_raw, digest) = read_json_file(&paths.config_path, "openclaw.json")?;
-            if let Some(expected) = expected_version {
-                if expected != digest {
-                    return Err(CoreError::Validation(
-                        "OpenClaw 配置文件刚刚被其他程序修改，请重新确认后再写入".to_string(),
-                    ));
-                }
-            }
-            let (auth, auth_raw, _) =
-                read_json_file(&paths.auth_profiles_path, "auth-profiles.json")?;
-            let (models, models_raw, _) = read_json_file(&paths.models_path, "models.json")?;
-            let empty = Map::new();
-            let (next_cfg, next_auth, next_models) = plan_openclaw_patch(
-                cfg.as_ref().unwrap_or(&empty),
-                auth.as_ref(),
-                models.as_ref(),
-                request,
-            )?;
-            let cfg_bytes = encode_json(&next_cfg)?;
-            let cfg_digest = sha256_hex(&cfg_bytes);
-            let mut writes = vec![(
-                paths.config_path.clone(),
-                cfg.as_ref().map(|_| cfg_raw),
-                cfg_bytes,
-            )];
-            if let Some(ref na) = next_auth {
-                writes.push((
-                    paths.auth_profiles_path.clone(),
-                    auth.as_ref().map(|_| auth_raw),
-                    encode_json(na)?,
-                ));
-            }
-            let models_synced = next_models.is_some();
-            if let Some(ref nm) = next_models {
-                writes.push((
-                    paths.models_path.clone(),
-                    models.as_ref().map(|_| models_raw),
-                    encode_json(nm)?,
-                ));
-            }
-            let backups = commit_openclaw_writes(&writes, now_secs, "写入 OpenClaw 配置文件")?;
-            Ok(OpenClawApplyResult {
-                paths: paths.clone(),
-                backup_paths: backups,
-                provider_id: request.provider_id.clone(),
-                model: request.model.clone(),
-                api: request.api.clone(),
-                auth_style: request.auth_style.clone(),
-                created: cfg.is_none(),
-                written_digest: cfg_digest,
-                models_json_synced: models_synced,
-                restored_default: false,
-            })
+        paths,
+        request,
+        now_secs,
+        OpenClawExpectedVersions {
+            config: expected_version,
+            auth_profiles: None,
+            models: None,
         },
-    )
+    )?;
+    Ok(checked.result)
 }
 
 #[inline(never)]
-pub fn restore_openclaw_default(
+pub fn restore_openclaw_default_checked(
     data_dir: &Path,
     paths: &OpenClawPaths,
     now_secs: f64,
-    expected_version: Option<&str>,
+    expected: OpenClawExpectedVersions<'_>,
 ) -> CoreResult<OpenClawApplyResult> {
     with_external_config_lock(
         data_dir,
@@ -345,16 +296,32 @@ pub fn restore_openclaw_default(
         Duration::from_secs(10),
         |_| {
             let (cfg, cfg_raw, digest) = read_json_file(&paths.config_path, "openclaw.json")?;
-            if let Some(expected) = expected_version {
-                if expected != digest {
+            if let Some(exp) = expected.config {
+                if exp != digest {
                     return Err(CoreError::Validation(
                         "OpenClaw 配置文件刚刚被其他程序修改，请重新确认后再操作".to_string(),
                     ));
                 }
             }
-            let (auth, auth_raw, _) =
+            let (auth, auth_raw, auth_digest) =
                 read_json_file(&paths.auth_profiles_path, "auth-profiles.json")?;
-            let (models, models_raw, _) = read_json_file(&paths.models_path, "models.json")?;
+            if let Some(exp) = expected.auth_profiles {
+                if exp != auth_digest {
+                    return Err(CoreError::Validation(
+                        "OpenClaw auth-profiles.json 刚刚被其他程序修改，请重新确认后再操作"
+                            .to_string(),
+                    ));
+                }
+            }
+            let (models, models_raw, models_digest) =
+                read_json_file(&paths.models_path, "models.json")?;
+            if let Some(exp) = expected.models {
+                if exp != models_digest {
+                    return Err(CoreError::Validation(
+                        "OpenClaw models.json 刚刚被其他程序修改，请重新确认后再操作".to_string(),
+                    ));
+                }
+            }
             let (next_cfg, next_auth, next_models) =
                 plan_openclaw_restore(cfg.as_ref(), auth.as_ref(), models.as_ref());
 
@@ -397,6 +364,25 @@ pub fn restore_openclaw_default(
                 models_json_synced: models_synced,
                 restored_default: true,
             })
+        },
+    )
+}
+
+#[inline(never)]
+pub fn restore_openclaw_default(
+    data_dir: &Path,
+    paths: &OpenClawPaths,
+    now_secs: f64,
+    expected_version: Option<&str>,
+) -> CoreResult<OpenClawApplyResult> {
+    restore_openclaw_default_checked(
+        data_dir,
+        paths,
+        now_secs,
+        OpenClawExpectedVersions {
+            config: expected_version,
+            auth_profiles: None,
+            models: None,
         },
     )
 }

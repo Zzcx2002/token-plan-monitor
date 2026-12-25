@@ -108,11 +108,10 @@ pub(super) fn draw_catalog_meta_and_dropdown(
             BadgeTone::Success,
         ),
         ModelListSource::LocalCache => (ModelListSource::LocalCache.badge_label(), BadgeTone::Info),
-        ModelListSource::StaticFallback => (
+        ModelListSource::StaticFallback | ModelListSource::Empty => (
             ModelListSource::StaticFallback.badge_label(),
             BadgeTone::Warning,
         ),
-        ModelListSource::Empty => ("未查询", BadgeTone::Muted),
     };
     let bw = draw_badge_pill(pm, texts, ix, y, badge, tone, scale, palette);
     let mut hx = ix + bw + 8.0;
@@ -248,6 +247,11 @@ pub(super) fn draw_catalog_meta_and_dropdown(
                     );
                     ry += 24.0;
                 }
+                let mult_col_w = if matches.iter().take(show_n).any(|m| m.multiplier.is_some()) {
+                    64.0
+                } else {
+                    8.0
+                };
                 for m in matches.iter().take(show_n) {
                     let selected = st.hookup_model.trim().eq_ignore_ascii_case(&m.id);
                     if selected {
@@ -277,7 +281,7 @@ pub(super) fn draw_catalog_meta_and_dropdown(
                             tx += 20.0;
                         }
                     }
-                    let mult_w = if let Some(mult) = m.multiplier {
+                    if let Some(mult) = m.multiplier {
                         let m_txt = format!("{mult:.2}x");
                         let mw = badge_pill_width(&m_txt).min(58.0);
                         draw_badge_pill(
@@ -290,10 +294,8 @@ pub(super) fn draw_catalog_meta_and_dropdown(
                             scale,
                             palette,
                         );
-                        mw + 10.0
-                    } else {
-                        8.0
-                    };
+                    }
+                    let mult_w = mult_col_w;
                     let display = format_model_display_name(&m.id);
                     let avail = (ix + iw - mult_w - tx).max(60.0);
                     let name_w = (avail * 0.56).max(48.0);

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$ExePath = "",
-    [int64]$MaxBytes = 6291456,
+    [int64]$MaxBytes = 6134169,
     [switch]$SkipLogSmoke
 )
 
@@ -10,13 +10,14 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RustDir = Split-Path -Parent $ScriptDir
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $ExePath = Join-Path $RustDir "target\release\tpm-win.exe"
+    $ExePath = Join-Path $RustDir "target\release-win\tpm-win.exe"
 }
 $ResolvedExe = [System.IO.Path]::GetFullPath($ExePath)
 
 $Results = [ordered]@{
     exe_path = $ResolvedExe
     max_bytes = $MaxBytes
+    hard_max_bytes = 6291456
     bytes = 0
     file_version = $null
     pe_subsystem = $null

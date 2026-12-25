@@ -103,7 +103,11 @@ pub fn resolve_catalog_endpoint(
             is_own_local_proxy: true,
         });
     }
-    if is_loopback_host(&host) || is_forbidden_host(&host) {
+    if host.contains('%')
+        || host.to_ascii_lowercase().ends_with(".internal")
+        || is_loopback_host(&host)
+        || is_forbidden_host(&host)
+    {
         return Err(CoreError::Validation(
             "已拦截：禁止向本机或内网地址查询模型目录".to_string(),
         ));
@@ -330,5 +334,20 @@ mod tests {
             "https://ark.cn-beijing.volces.com/api/coding/v3/models"
         );
         Ok(())
+    }
+
+    #[test]
+    fn rejects_zone_id_and_internal_hosts() {
+        for bad in [
+            "https://[fe80::1%25eth0]/v1",
+            "https://metadata.google.internal/v1",
+            "https://8.8.8.8%25foo/v1",
+            "https://metadata.google.internal%25x/v1",
+        ] {
+            assert!(
+                resolve_catalog_endpoint(bad, "custom", "", None).is_err(),
+                "expected SSRF block for {bad}"
+            );
+        }
     }
 }

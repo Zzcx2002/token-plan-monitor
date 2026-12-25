@@ -22,13 +22,16 @@ use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_checkbox, BadgeTone,
 };
 use crate::main_window::settings::page_hookup_confirm_draw::{
-    draw_alert_strip, draw_cancel_default_focused, draw_disabled_confirm_btn, draw_kv_row,
-    wrap_zh_lines,
+    alert_strip_height, draw_alert_strip, draw_cancel_default_focused, draw_disabled_confirm_btn,
+    draw_kv_row, wrap_zh_lines,
 };
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::win32_sys::dwrite::TextRole;
+
+const OUT_OF_ALLOWLIST_WARN: &str =
+    "检测到模型不在当前实时或内置套餐目录中，可能返回 403 或触发异常扣费。";
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -47,28 +50,40 @@ pub fn render_hookup_confirm_card(
 ) -> f32 {
     let ix = x + 16.0;
     let iw = (w - 32.0).max(200.0);
-    // Estimate height before painting card background.
-    let est_h = match confirm {
+    let foot_chars = (iw / 10.6).floor().max(22.0) as usize;
+    // Pre-compute exact wrapped Slot 2 footer lines & card height before painting background (M-3).
+    let (footer_lines, est_h) = match confirm {
         HookupConfirmState::Apply(c) => {
-            let mut h = 290.0;
-            if c.hard_blocked_reason.is_some() {
-                h += 58.0;
+            let privacy_line = if c.is_personal_data_auth {
+                PERSONAL_DATA_PRIVACY_NOTICE
+            } else {
+                ENTERPRISE_DATA_PRIVACY_NOTICE
+            };
+            let lines: Vec<String> = wrap_zh_lines(privacy_line, foot_chars)
+                .into_iter()
+                .chain(wrap_zh_lines(GENERAL_INTERACTIVE_NOTICE, foot_chars))
+                .collect();
+            let mut h = 52.0; // header + hairline
+            if let Some(ref reason) = c.hard_blocked_reason {
+                h += alert_strip_height(iw, reason) + 10.0;
             }
+            h += 6.0 * 22.0 + 6.0; // 6 kv rows + gap
             if c.out_of_allowlist {
-                h += 82.0;
+                h += alert_strip_height(iw, OUT_OF_ALLOWLIST_WARN) + 6.0 + 24.0 + 4.0;
             }
             if !c.base_url_verified && c.hard_blocked_reason.is_none() {
-                h += 54.0;
+                h += 24.0 + 4.0;
             }
-            h += 76.0; // Slot 2 privacy disclosure lines (>= 10dp)
-            h
+            h += 24.0 + 8.0 + 40.0; // interactive checkbox + buttons
+            h += 8.0 + lines.len() as f32 * 15.0 + 10.0; // Slot 2 footer + padding
+            (lines, h)
         }
         HookupConfirmState::Restore(r) => {
-            if r.hard_blocked_reason.is_some() {
-                260.0
-            } else {
-                206.0
+            let mut h = 52.0 + 3.0 * 22.0 + 14.0 + 38.0 + 10.0;
+            if let Some(ref reason) = r.hard_blocked_reason {
+                h += alert_strip_height(iw, reason) + 10.0;
             }
+            (Vec::new(), h)
         }
     };
     draw_settings_group_card(pm, x, y, w, est_h, false, scale, is_dark, palette);
@@ -237,8 +252,17 @@ pub fn render_hookup_confirm_card(
             cy += 6.0;
 
             if c.out_of_allowlist {
-                let warn = "检测到模型不在当前实时或内置套餐目录中，可能返回 403 或触发异常扣费。";
-                cy += draw_alert_strip(pm, texts, ix, cy, iw, warn, false, scale, palette) + 6.0;
+                cy += draw_alert_strip(
+                    pm,
+                    texts,
+                    ix,
+                    cy,
+                    iw,
+                    OUT_OF_ALLOWLIST_WARN,
+                    false,
+                    scale,
+                    palette,
+                ) + 6.0;
                 cy += draw_checkbox(
                     pm,
                     texts,
@@ -318,20 +342,10 @@ pub fn render_hookup_confirm_card(
             }
             cy += 40.0;
 
-            // Compliance Slot 2 footer (>= 10dp, high contrast G-R7-8c >= 5.5:1).
+            // Compliance Slot 2 footer (>= 10dp, high contrast G-R7-8c >= 5.5:1, zero truncation).
             draw_inset_hairline(pm, x, cy, w, 16.0, scale, palette);
             cy += 8.0;
-            let privacy_line = if c.is_personal_data_auth {
-                PERSONAL_DATA_PRIVACY_NOTICE
-            } else {
-                ENTERPRISE_DATA_PRIVACY_NOTICE
-            };
-            let foot_chars = ((iw) / 10.6).floor().max(22.0) as usize;
-            for line in wrap_zh_lines(privacy_line, foot_chars)
-                .into_iter()
-                .chain(wrap_zh_lines(GENERAL_INTERACTIVE_NOTICE, foot_chars))
-                .take(4)
-            {
+            for line in footer_lines {
                 push_text(
                     texts,
                     line,

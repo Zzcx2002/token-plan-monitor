@@ -24,11 +24,14 @@ use tpm_core::hookup::matrix::PlanScopeKind;
 use tpm_core::hookup::openclaw_cli::{
     openclaw_provider_id, resolve_openclaw_paths, OpenClawApplyRequest, OpenClawPaths,
 };
-use tpm_core::hookup::openclaw_io::{apply_openclaw_config, restore_openclaw_default};
+use tpm_core::hookup::openclaw_io::{
+    apply_openclaw_config_checked, restore_openclaw_default_checked, OpenClawExpectedVersions,
+};
 #[cfg(test)]
 use tpm_core::vault::slots::{guard_mimo_metered_key, guard_mimo_plan_key};
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
+use crate::main_window::settings::apply_hookup_preview::is_claude_doc_tpm_managed;
 pub use crate::main_window::settings::apply_hookup_preview::{
     prepare_hookup_apply_confirm_with, prepare_hookup_restore_confirm,
 };
@@ -326,15 +329,25 @@ fn run_cli_apply(
     let verified = c.base_url_verified || c.unofficial_domain_checked;
     match c.cli_target {
         "claude" => {
-            if let Ok(raw) = std::fs::read_to_string(&c.resolved_path) {
-                if let Ok(doc) =
-                    parse_settings_document(raw.strip_prefix('\u{feff}').unwrap_or(&raw), false)
-                {
-                    st.hookup_claude_baseline = Some(ClaudeManagedBaseline::capture(Some(&doc)));
+            let candidate_baseline = if st.hookup_claude_baseline.is_none() {
+                if c.resolved_path.exists() {
+                    std::fs::read_to_string(&c.resolved_path)
+                        .ok()
+                        .and_then(|raw| {
+                            parse_settings_document(
+                                raw.strip_prefix('\u{feff}').unwrap_or(&raw),
+                                false,
+                            )
+                            .ok()
+                        })
+                        .filter(|doc| !is_claude_doc_tpm_managed(doc))
+                        .map(|doc| ClaudeManagedBaseline::capture(Some(&doc)))
+                } else {
+                    Some(ClaudeManagedBaseline::capture(None))
                 }
             } else {
-                st.hookup_claude_baseline = Some(ClaudeManagedBaseline::capture(None));
-            }
+                None
+            };
             let req = ClaudeApplyRequest {
                 provider: c.eff_provider.clone(),
                 base_url: c.canonical_base_url.clone(),
@@ -346,14 +359,24 @@ fn run_cli_apply(
                 auto_mode_model_lightweight: false,
                 subagent_model: c.eff_subagent_model.clone(),
             };
-            apply_claude_request(data_dir, &req, &c.resolved_path, ts, expected)
+            let res = apply_claude_request(data_dir, &req, &c.resolved_path, ts, expected)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            if res.is_ok() && st.hookup_claude_baseline.is_none() {
+                if let Some(b) = candidate_baseline {
+                    st.hookup_claude_baseline = Some(b);
+                }
+            }
+            res
         }
         "codex" => {
+            let provider_id = match c.eff_provider.as_str() {
+                "xiaomi_mimo" => "tpm-mimo".to_string(),
+                other => concat2("tpm-", other),
+            };
             let req = CodexApplyRequest {
                 provider: c.eff_provider.clone(),
-                provider_id: concat2("tpm-", &c.eff_provider),
+                provider_id,
                 provider_name: c.eff_provider.clone(),
                 base_url: c.canonical_base_url.clone(),
                 model: c.new_model.clone(),
@@ -406,9 +429,19 @@ fn run_cli_apply(
                 rewritten_from: None,
                 base_url_verified: verified,
             };
-            apply_openclaw_config(data_dir, &paths, &req, ts, expected)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            apply_openclaw_config_checked(
+                data_dir,
+                &paths,
+                &req,
+                ts,
+                OpenClawExpectedVersions {
+                    config: expected,
+                    auth_profiles: c.expected_auth_digest.as_deref(),
+                    models: c.expected_models_digest.as_deref(),
+                },
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
         }
     }
 }
@@ -441,9 +474,18 @@ fn run_cli_restore(
         _ => {
             let paths = resolve_openclaw_paths(None, None, None, home, &r.openclaw_agent_id)
                 .map_err(|e| e.to_string())?;
-            restore_openclaw_default(data_dir, &paths, ts, expected)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            restore_openclaw_default_checked(
+                data_dir,
+                &paths,
+                ts,
+                OpenClawExpectedVersions {
+                    config: expected,
+                    auth_profiles: r.expected_auth_digest.as_deref(),
+                    models: r.expected_models_digest.as_deref(),
+                },
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
         }
     }
 }
@@ -472,7 +514,8 @@ fn execute_hookup_confirm_dyn(
                 String::new()
             } else if !st.hookup_api_key.trim().is_empty() {
                 st.hookup_api_key.trim().to_string()
-            } else if matches!(c.eff_provider.as_str(), "volcengine" | "bailian")
+            } else if st.hookup_source_kind == "plan"
+                && matches!(c.eff_provider.as_str(), "volcengine" | "bailian")
                 && c.base_url_verified
             {
                 load_inf_key(&c.eff_provider, st.hookup_plan_account_id.as_deref())
@@ -517,6 +560,9 @@ fn execute_hookup_confirm_dyn(
             }
             match run_cli_restore(st, data_dir, &home, ts, &r) {
                 Ok(()) => {
+                    if r.cli_target == "claude" {
+                        st.hookup_claude_baseline = None;
+                    }
                     st.hookup_confirm = None;
                     st.hookup_status_badge = "原生默认".to_string();
                     st.hookup_feedback =

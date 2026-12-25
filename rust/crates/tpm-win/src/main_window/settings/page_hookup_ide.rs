@@ -149,6 +149,17 @@ pub(super) fn render_closed_ide_section(
         let mut tx = px + 10.0;
         if let Some(pool) = icons {
             let icon_id = canonical_brand_icon_id(id).unwrap_or(id);
+            if is_dark && *id == "qoder" {
+                fill_rounded_rect(
+                    pm,
+                    (px + 7.0) * scale,
+                    (y + 4.0) * scale,
+                    16.0 * scale,
+                    16.0 * scale,
+                    4.0 * scale,
+                    tiny_skia::Color::from_rgba8(240, 244, 250, 220),
+                );
+            }
             draw_resolved_icon_dp(
                 pm,
                 pool,

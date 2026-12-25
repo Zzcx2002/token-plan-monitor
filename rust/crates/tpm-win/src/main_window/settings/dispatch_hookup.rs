@@ -152,7 +152,10 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_reuse_mimo_key = false;
             st.hookup_region_override.clear();
             st.hookup_plan_scope_override.clear();
-            if st.hookup_source_kind == "plan" {
+            if p == "custom" && st.hookup_source_kind == "plan" {
+                st.hookup_source_kind = "manual".to_string();
+                st.hookup_plan_account_id = None;
+            } else if st.hookup_source_kind == "plan" {
                 let matched = {
                     let eligible = hookup_eligible_plan_accounts(st);
                     eligible
@@ -197,7 +200,7 @@ pub(super) fn dispatch_hookup_hit(
                 };
                 if let Some(acc) = target {
                     let cli = st.hookup_cli.clone();
-                    st.apply_plan_account_to_hookup(&acc, Some(&cli));
+                    st.apply_plan_account_to_hookup(&acc, Some(&cli), data_dir);
                 } else {
                     st.hookup_plan_account_id = None;
                     st.hookup_base_url = derive_hookup_url_from_matrix(st);
@@ -217,8 +220,7 @@ pub(super) fn dispatch_hookup_hit(
                 .cloned()
             {
                 let cli = st.hookup_cli.clone();
-                st.apply_plan_account_to_hookup(&acc, Some(&cli));
-                st.invalidate_hookup_models_fetch(data_dir);
+                st.apply_plan_account_to_hookup(&acc, Some(&cli), data_dir);
             }
             SettingsEffect::None
         }

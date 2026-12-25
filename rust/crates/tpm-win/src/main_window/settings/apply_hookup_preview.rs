@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use tpm_core::hookup::claude_code::normalize_claude_base_url;
 use tpm_core::hookup::codex_cli::normalize_codex_base_url;
 use tpm_core::hookup::diff_preview::{
-    build_dry_run_preview, inspect_existing_cli_state, mask_secret_for_display,
-    ExistingCliSnapshot, PreviewEntryInput, BACKUP_POLICY_LABEL,
+    build_dry_run_preview, inspect_existing_cli_state, inspect_optional_json_object,
+    mask_secret_for_display, ExistingCliSnapshot, PreviewEntryInput, BACKUP_POLICY_LABEL,
 };
 use tpm_core::hookup::hermes_cli::normalize_hermes_base_url;
 use tpm_core::hookup::matrix::{
@@ -18,8 +18,8 @@ use tpm_core::hookup::matrix::{
 use tpm_core::hookup::openclaw_cli::normalize_openclaw_base_url;
 
 use crate::main_window::settings::apply_hookup::{
-    resolve_effective_hookup_url, resolve_openclaw_agent_id, resolve_target_path,
-    target_cli_static, user_home,
+    resolve_effective_hookup_url, resolve_openclaw_agent_id, resolve_openclaw_paths_for_state,
+    resolve_target_path, target_cli_static, user_home,
 };
 use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
 use crate::main_window::settings::hookup_probe::cli_capabilities;
@@ -42,6 +42,19 @@ fn normalize_url_for_cli(
         _ => normalize_claude_base_url(raw, provider).map(|(u, _)| u),
     }
     .map_err(|e| e.to_string())
+}
+
+fn inspect_openclaw_sidecars(
+    st: &SettingsState,
+    home: &Path,
+) -> Result<(Option<String>, Option<String>), String> {
+    let paths = resolve_openclaw_paths_for_state(st, home)?;
+    let auth =
+        inspect_optional_json_object(&paths.auth_profiles_path, "OpenClaw auth-profiles.json")
+            .map_err(|e| e.to_string())?;
+    let models = inspect_optional_json_object(&paths.models_path, "OpenClaw models.json")
+        .map_err(|e| e.to_string())?;
+    Ok((Some(auth), Some(models)))
 }
 
 fn protocol_label(cli: &str, api_mode: &str) -> &'static str {
@@ -101,6 +114,19 @@ fn prepare_hookup_apply_confirm_dyn(
             }
         }
     };
+    let (exp_auth_digest, exp_models_digest) = if cli == "openclaw" {
+        match inspect_openclaw_sidecars(st, &home) {
+            Ok(pair) => pair,
+            Err(e) => {
+                if hard_blocked_reason.is_none() {
+                    hard_blocked_reason = Some(e);
+                }
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
 
     // Ephemerally check Vault inference key for Bailian/Volcengine Plan mode (NEVER back-fill EDIT_HOOK_KEY).
     let manual_key = st.hookup_api_key.trim();
@@ -144,22 +170,23 @@ fn prepare_hookup_apply_confirm_dyn(
             }
         }
     };
-    let normalized_url = if hard_blocked_reason.is_none() {
-        match normalize_url_for_cli(
-            cli,
-            &canonical_url,
-            &st.hookup_provider,
-            &st.hookup_api_mode,
-        ) {
-            Ok(u) => u,
-            Err(e) => {
-                hard_blocked_reason = Some(e);
-                canonical_url
+    let normalized_url =
+        if hard_blocked_reason.is_none() && !(plan_scope_opt.is_some() && cli == "claude") {
+            match normalize_url_for_cli(
+                cli,
+                &canonical_url,
+                &st.hookup_provider,
+                &st.hookup_api_mode,
+            ) {
+                Ok(u) => u,
+                Err(e) => {
+                    hard_blocked_reason = Some(e);
+                    canonical_url
+                }
             }
-        }
-    } else {
-        canonical_url
-    };
+        } else {
+            canonical_url
+        };
 
     let non_official = is_non_official_https(&normalized_url);
     let known_ids: Vec<String> = st
@@ -209,6 +236,8 @@ fn prepare_hookup_apply_confirm_dyn(
                         entry,
                         caps.display_name,
                         snap.digest,
+                        exp_auth_digest,
+                        exp_models_digest,
                         key_source_note,
                         is_personal,
                         !non_official,
@@ -224,6 +253,8 @@ fn prepare_hookup_apply_confirm_dyn(
                 caps.display_name,
                 resolved_path,
                 snap,
+                exp_auth_digest,
+                exp_models_digest,
                 normalized_url,
                 "已硬阻断",
                 &ephemeral_key,
@@ -253,6 +284,8 @@ fn prepare_hookup_apply_confirm_dyn(
             caps.display_name,
             resolved_path,
             snap,
+            exp_auth_digest,
+            exp_models_digest,
             normalized_url,
             billing,
             &ephemeral_key,
@@ -272,6 +305,8 @@ fn blocked_or_fallback_state(
     cli_label: &'static str,
     resolved_path: PathBuf,
     snap: ExistingCliSnapshot,
+    expected_auth_digest: Option<String>,
+    expected_models_digest: Option<String>,
     canonical_base_url: String,
     billing_attribution: &'static str,
     ephemeral_key: &str,
@@ -287,6 +322,8 @@ fn blocked_or_fallback_state(
         resolved_path,
         will_create: !snap.exists,
         expected_digest: snap.digest,
+        expected_auth_digest,
+        expected_models_digest,
         protocol_label: protocol_label(cli, &st.hookup_api_mode),
         canonical_base_url,
         billing_attribution,
@@ -315,6 +352,17 @@ fn blocked_or_fallback_state(
     }
 }
 
+pub(super) fn is_claude_doc_tpm_managed(doc: &serde_json::Map<String, serde_json::Value>) -> bool {
+    doc.get("env")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|e| e.get(tpm_core::hookup::claude_code::ENV_BASE_URL))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|u| {
+            tpm_core::hookup::url_util::provider_for_base_url(u).is_some()
+                || (u.contains("/p/") && (u.contains("127.0.0.1") || u.contains("localhost")))
+        })
+}
+
 pub fn prepare_hookup_restore_confirm(
     st: &mut SettingsState,
     home_override: Option<&Path>,
@@ -329,9 +377,22 @@ pub fn prepare_hookup_restore_confirm(
             return None;
         }
     };
-    let (digest, err) = match inspect_existing_cli_state(cli, &resolved_path) {
+    let (digest, mut err) = match inspect_existing_cli_state(cli, &resolved_path) {
         Ok(s) => (s.digest, None),
         Err(e) => (String::new(), Some(e.to_string())),
+    };
+    let (exp_auth_digest, exp_models_digest) = if cli == "openclaw" {
+        match inspect_openclaw_sidecars(st, &home) {
+            Ok(pair) => pair,
+            Err(e) => {
+                if err.is_none() {
+                    err = Some(e);
+                }
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
     };
     let summary = match cli {
         "claude" => "三方安全还原受管字段，保留用户自定义 Hook、权限与 MCP",
@@ -339,15 +400,19 @@ pub fn prepare_hookup_restore_confirm(
         "hermes" => "仅移除 TPM 托管提供方，保留其他设置与环境变量文件",
         _ => "仅移除 TPM 托管配置，保留其他用户设置与 OAuth 凭据",
     };
-    Some(HookupConfirmState::Restore(HookupRestoreConfirmState {
-        cli_target: cli,
-        cli_label: caps.display_name,
-        resolved_path,
-        expected_digest: digest,
-        openclaw_agent_id: resolve_openclaw_agent_id(st).to_string(),
-        summary,
-        backup_policy: BACKUP_POLICY_LABEL,
-        hard_blocked_reason: err,
-        in_progress: false,
-    }))
+    Some(HookupConfirmState::Restore(Box::new(
+        HookupRestoreConfirmState {
+            cli_target: cli,
+            cli_label: caps.display_name,
+            resolved_path,
+            expected_digest: digest,
+            expected_auth_digest: exp_auth_digest,
+            expected_models_digest: exp_models_digest,
+            openclaw_agent_id: resolve_openclaw_agent_id(st).to_string(),
+            summary,
+            backup_policy: BACKUP_POLICY_LABEL,
+            hard_blocked_reason: err,
+            in_progress: false,
+        },
+    )))
 }

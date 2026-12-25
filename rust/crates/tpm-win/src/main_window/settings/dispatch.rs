@@ -218,10 +218,10 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsPushPlanToHookup(i) => {
             if let Some(acc) = st.plan_accounts.get(*i).cloned() {
-                st.apply_plan_account_to_hookup(&acc, None);
+                st.apply_plan_account_to_hookup(&acc, None, data_dir);
             } else {
                 let prov = st.acc_provider.clone();
-                st.apply_plan_to_hookup(&prov, None);
+                st.apply_plan_to_hookup(&prov, None, data_dir);
             }
             SettingsEffect::ResetScroll
         }

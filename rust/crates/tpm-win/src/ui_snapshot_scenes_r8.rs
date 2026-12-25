@@ -86,11 +86,12 @@ fn push_r8_main_scene(
     variant: &'static str,
     is_dark: bool,
     base: ViewState,
+    h_dp: f64,
     scroll_y: f32,
     build_settings: impl FnOnce() -> SettingsState + 'static,
 ) {
     let theme = if is_dark { "dark" } else { "light" };
-    let (w_dp, h_dp) = (760.0, 680.0);
+    let w_dp = 760.0;
     out.push(SnapshotScene {
         id: format!("main/{variant}/{theme}/100pct"),
         surface: "main",
@@ -135,6 +136,7 @@ pub(crate) fn push_r8_scenes(
             "settings_r8_hookup_dropdown",
             is_dark,
             base.clone(),
+            680.0,
             0.0,
             || {
                 let mut st = base_volc_agent_settings();
@@ -148,6 +150,7 @@ pub(crate) fn push_r8_scenes(
             "settings_r8_hookup_confirm",
             is_dark,
             base.clone(),
+            680.0,
             0.0,
             || {
                 let mut st = base_volc_agent_settings();
@@ -158,6 +161,8 @@ pub(crate) fn push_r8_scenes(
                         resolved_path: PathBuf::from("C:\\Users\\demo\\.claude\\settings.json"),
                         will_create: false,
                         expected_digest: "deadbeef".to_string(),
+                        expected_auth_digest: None,
+                        expected_models_digest: None,
                         protocol_label: "Anthropic",
                         canonical_base_url: "https://ark.cn-beijing.volces.com/api/plan"
                             .to_string(),
@@ -190,11 +195,21 @@ pub(crate) fn push_r8_scenes(
             },
         );
         // #72/#73: Slot 3 agreement guidance + expanded closed-source IDE read-only copy section.
-        push_r8_main_scene(out, "settings_r8_hookup_ide", is_dark, base, 190.0, || {
-            let mut st = base_volc_agent_settings();
-            st.hookup_plan_agreement_required = true;
-            st.expanded_sections.insert("hookup:closed_ide".to_string());
-            st
-        });
+        push_r8_main_scene(
+            out,
+            "settings_r8_hookup_ide",
+            is_dark,
+            base,
+            900.0,
+            0.0,
+            || {
+                let mut st = base_volc_agent_settings();
+                st.hookup_plan_scope_override = "coding_plan".to_string();
+                st.hookup_base_url = "https://ark.cn-beijing.volces.com/api/coding".to_string();
+                st.hookup_plan_agreement_required = true;
+                st.expanded_sections.insert("hookup:closed_ide".to_string());
+                st
+            },
+        );
     }
 }

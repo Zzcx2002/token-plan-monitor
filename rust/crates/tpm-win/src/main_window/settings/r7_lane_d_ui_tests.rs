@@ -337,7 +337,7 @@ fn d34_d35_and_p2_checks() -> Result<(), String> {
         resolve_palette(false),
     );
     assert!(eh.iter().all(|e| e.id != EDIT_HOOK_ENV_KEY));
-    hk.apply_plan_to_hookup("xiaomi_mimo", Some("openclaw"));
+    hk.apply_plan_to_hookup("xiaomi_mimo", Some("openclaw"), None);
     assert_eq!(hk.hookup_api_mode, "openai-completions");
     assert!(!hk.hookup_status_badge.is_empty());
     let _ = dispatch_settings_hit(

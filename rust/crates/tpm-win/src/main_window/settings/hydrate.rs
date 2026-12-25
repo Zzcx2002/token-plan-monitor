@@ -229,7 +229,12 @@ impl SettingsState {
     }
 
     /// Forward push from Overview `"接入 Agent ▾"` or Page 1 `"应用到 CLI"`.
-    pub fn apply_plan_to_hookup(&mut self, provider: &str, cli_id: Option<&str>) {
+    pub fn apply_plan_to_hookup(
+        &mut self,
+        provider: &str,
+        cli_id: Option<&str>,
+        data_dir: Option<&std::path::Path>,
+    ) {
         hookup_drafts::save_current_hookup_draft(self);
         self.active_subtab = 4; // Page 5 (`Agent 接入`)
         if let Some(cli) = cli_id {
@@ -267,9 +272,13 @@ impl SettingsState {
                 })
                 .map(|a| a.account_id.clone());
         }
-        hookup_drafts::seed_hookup_fields_for_context(self, None, None);
+        let chosen_account_id = self.hookup_plan_account_id.clone();
+        hookup_drafts::seed_hookup_fields_for_context(self, None, data_dir);
+        if chosen_account_id.is_some() {
+            self.hookup_plan_account_id = chosen_account_id;
+        }
         self.hookup_base_url = hookup_drafts::derive_hookup_url_from_matrix(self);
-        self.invalidate_hookup_models_fetch(None);
+        self.invalidate_hookup_models_fetch(data_dir);
         let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
             format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
@@ -278,16 +287,30 @@ impl SettingsState {
     }
 
     /// Forward push bound to a specific plan account (`P1-6` / Wave R8 matrix routing).
-    pub fn apply_plan_account_to_hookup(&mut self, acc: &PlanAccountConfig, cli_id: Option<&str>) {
+    pub fn apply_plan_account_to_hookup(
+        &mut self,
+        acc: &PlanAccountConfig,
+        cli_id: Option<&str>,
+        data_dir: Option<&std::path::Path>,
+    ) {
         hookup_drafts::save_current_hookup_draft(self);
-        self.hookup_plan_account_id = Some(acc.account_id.clone());
-        self.hookup_plan_scope_override = match acc.plan_scope.as_str() {
+        let new_account_id = Some(acc.account_id.clone());
+        let new_scope_override = match acc.plan_scope.as_str() {
             "agent_plan" | "agent_plan_team" => "agent_plan".to_string(),
             "coding_plan" | "coding_plan_team" => "coding_plan".to_string(),
             "token_plan" => "token_plan".to_string(),
             _ => String::new(),
         };
-        self.hookup_plan_is_team = hookup_drafts::is_account_team(acc);
+        let new_is_team = hookup_drafts::is_account_team(acc);
+        let new_region_override =
+            if acc.provider == "xiaomi_mimo" && matches!(acc.region.as_str(), "sgp" | "ams") {
+                acc.region.clone()
+            } else {
+                String::new()
+            };
+        self.hookup_plan_account_id = new_account_id.clone();
+        self.hookup_plan_scope_override = new_scope_override.clone();
+        self.hookup_plan_is_team = new_is_team;
         self.active_subtab = 4;
         if let Some(cli) = cli_id {
             self.hookup_cli = cli.to_string();
@@ -299,15 +322,16 @@ impl SettingsState {
         };
         self.hookup_reuse_mimo_key = false;
         self.hookup_source_kind = "plan".to_string();
-        self.hookup_region_override =
-            if acc.provider == "xiaomi_mimo" && matches!(acc.region.as_str(), "sgp" | "ams") {
-                acc.region.clone()
-            } else {
-                String::new()
-            };
-        hookup_drafts::seed_hookup_fields_for_context(self, None, None);
+        self.hookup_region_override = new_region_override.clone();
+        hookup_drafts::seed_hookup_fields_for_context(self, None, data_dir);
+        // Preserve newly chosen account binding across seed (H-2).
+        self.hookup_plan_account_id = new_account_id;
+        self.hookup_plan_scope_override = new_scope_override;
+        self.hookup_plan_is_team = new_is_team;
+        self.hookup_region_override = new_region_override;
         self.hookup_base_url = hookup_drafts::derive_hookup_url_from_matrix(self);
-        self.invalidate_hookup_models_fetch(None);
+        hookup_drafts::save_current_hookup_draft(self);
+        self.invalidate_hookup_models_fetch(data_dir);
         let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
             format!("已预填 {prov_label} 套餐来源，请确认后写入。"),

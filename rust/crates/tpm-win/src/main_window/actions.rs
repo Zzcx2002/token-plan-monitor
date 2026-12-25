@@ -294,9 +294,17 @@ pub(super) fn apply_hit_action(
                     .find(|p| p.account_id == acc.id)
                     .cloned()
                 {
-                    mw.settings.apply_plan_account_to_hookup(&p, Some(&cli));
+                    mw.settings.apply_plan_account_to_hookup(
+                        &p,
+                        Some(&cli),
+                        mw.data_dir.as_deref(),
+                    );
                 } else {
-                    mw.settings.apply_plan_to_hookup(&acc.brand_id, Some(&cli));
+                    mw.settings.apply_plan_to_hookup(
+                        &acc.brand_id,
+                        Some(&cli),
+                        mw.data_dir.as_deref(),
+                    );
                 }
             }
             mw.scroll_y = 0.0;

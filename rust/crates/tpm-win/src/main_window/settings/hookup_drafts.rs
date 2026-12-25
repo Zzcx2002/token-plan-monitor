@@ -388,7 +388,7 @@ pub fn seed_hookup_fields_for_context(
             }
         }
         if !seeded {
-            let _ = apply_prefs_fallback(st, &cli, &provider);
+            seeded = apply_prefs_fallback(st, &cli, &provider);
         }
         if let Some(scope) = resolve_plan_scope_kind(st) {
             if let Some(spec) = lookup_plan_cli_route(scope, &cli) {

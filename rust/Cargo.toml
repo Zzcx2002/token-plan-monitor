@@ -64,3 +64,7 @@ opt-level = "s"
 
 [profile.release.package.tpm-win]
 opt-level = "z"
+
+[profile.release-win]
+inherits = "release"
+panic = "abort"

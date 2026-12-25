@@ -39,6 +39,10 @@ mod r7_lane_d_tests;
 #[cfg(test)]
 mod r7_lane_d_ui_tests;
 #[cfg(test)]
+mod r8_blind_review_extra_tests;
+#[cfg(test)]
+mod r8_blind_review_tests;
+#[cfg(test)]
 mod r8_lane_ui_extra_tests;
 #[cfg(test)]
 mod r8_lane_ui_tests;
