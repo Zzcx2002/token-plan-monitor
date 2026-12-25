@@ -14,6 +14,7 @@ use super::{
     SharedRenderer, SurfaceBacking, TextRow,
 };
 use crate::main_window::controls::format_tokens_compact;
+use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::{fill_v_grad_rrect, stroke_top_rim};
 use crate::render::icons::{draw_bot_glyph, draw_phase_icon};
@@ -102,9 +103,16 @@ pub(super) fn render_hover_frame_opacity(
         );
         let mut text_items: Vec<TextRow> = Vec::new();
         let (text_rgb, muted_rgb, pad_dp) = (hex_rgb(pal.text), hex_rgb(pal.muted), 12.0_f32);
+        draw_app_icon(
+            &mut view,
+            pf + 12.0 * s,
+            pf + 11.0 * s,
+            14.0 * s,
+            AppIconStatus::Ok,
+        );
         text_items.push((
             "配额预览".to_string(),
-            pad_dp,
+            32.0,
             10.0,
             120.0,
             TextRole::BodyBold,

@@ -117,7 +117,7 @@ pub(super) fn hit_test_card(
     if (2.0..=28.0).contains(&y_dp) && x_dp >= g.theme_left && x_dp < g.theme_right {
         return (CardHitAction::ThemeToggle, CardControlId::ThemeToggle);
     }
-    if (5.0..=27.0).contains(&y_dp) && (4.0..=26.0).contains(&x_dp) {
+    if (5.0..=27.0).contains(&y_dp) && (g.refresh_left..=g.refresh_right).contains(&x_dp) {
         return (CardHitAction::Refresh, CardControlId::Refresh);
     }
     if (g.pill_y..=g.pill_y + g.pill_h).contains(&y_dp) {

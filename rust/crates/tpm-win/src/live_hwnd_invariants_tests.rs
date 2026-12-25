@@ -485,10 +485,23 @@ fn main_window_binds_app_icon_and_tool_windows_omit_icon_bitmaps() -> Result<(),
         )
     };
     assert_ne!(m_big, 0, "MainWindow must bind embedded app.ico h_icon");
-    assert_eq!(
+    assert_ne!(m_sm, 0, "MainWindow must bind small app.ico h_icon_sm");
+    assert_ne!(
         m_sm, m_big,
-        "MainWindow reuses single LR_SHARED handle for h_icon_sm"
+        "MainWindow must use dedicated SM_CXSMICON handle"
     );
+    let ui = crate::win32_sys::dynload_ui::user32_ui().ok_or("user32_ui missing")?;
+    // SAFETY: Standard Win32 system metric queries.
+    let (exp_cx, exp_cy) = unsafe {
+        (
+            (ui.get_system_metrics)(49).max(16),
+            (ui.get_system_metrics)(50).max(16),
+        )
+    };
+    let (color_wh, _mask_wh) =
+        crate::win32_sys::tray_extra::get_icon_info_sizes(m_sm as crate::win32_sys::dynload::Hicon)
+            .ok_or("get_icon_info_sizes(m_sm) failed")?;
+    assert_eq!(color_wh, (exp_cx, exp_cy));
     assert_eq!(
         (c_big, c_sm),
         (0, 0),

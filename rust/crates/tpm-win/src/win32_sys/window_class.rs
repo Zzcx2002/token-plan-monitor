@@ -16,6 +16,8 @@ const LR_DEFAULTSIZE: u32 = 0x0040;
 const LR_SHARED: u32 = 0x8000;
 const IDI_APPLICATION: u16 = 32512;
 const APP_ICON_RES_ID: u16 = 1;
+const SM_CXSMICON: i32 = 49;
+const SM_CYSMICON: i32 = 50;
 
 /// Load the embedded `assets/app.ico` resource (ID `1` from `build.rs`) once using
 /// `LR_DEFAULTSIZE | LR_SHARED` (single shared handle avoids +3 extra GDI handles from a
@@ -44,6 +46,34 @@ unsafe fn load_app_icon_shared(hinst: *mut std::ffi::c_void) -> Hicon {
     }
 }
 
+/// Load the embedded `SM_CXSMICON x SM_CYSMICON` icon frame without `LR_DEFAULTSIZE`.
+///
+/// # Safety
+/// `hinst` must be a valid module instance handle.
+unsafe fn load_app_icon_small_shared(hinst: *mut std::ffi::c_void, fallback: Hicon) -> Hicon {
+    let Some(ui) = user32_ui() else {
+        return fallback;
+    };
+    // SAFETY: Shared resource icon handle requires no manual destruction.
+    unsafe {
+        let cx = (ui.get_system_metrics)(SM_CXSMICON).max(16);
+        let cy = (ui.get_system_metrics)(SM_CYSMICON).max(16);
+        let icon = (ui.load_image_w)(
+            hinst,
+            APP_ICON_RES_ID as usize as *const u16,
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_SHARED,
+        );
+        if icon.is_null() {
+            fallback
+        } else {
+            icon
+        }
+    }
+}
+
 /// Idempotently register `class_name` for the current module instance,
 /// treating `ERROR_CLASS_ALREADY_EXISTS (1410)` as success.
 /// Only the visible taskbar window class passes `with_icon = true`.
@@ -55,16 +85,17 @@ pub(super) fn ensure_class_registered(class_name: &str, with_icon: bool) -> Resu
     // SAFETY: Retrieves current executable module handle.
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     // SAFETY: Shared system/module cursor & icon handles require no manual destruction.
-    let (h_cursor, h_icon) = unsafe {
+    let (h_cursor, h_icon, h_icon_sm) = unsafe {
         let cursor = user32_ui()
             .map(|ui| (ui.load_cursor_w)(ptr::null_mut(), IDC_ARROW as usize as *const u16))
             .unwrap_or(ptr::null_mut());
-        let icon = if with_icon {
-            load_app_icon_shared(hinst)
+        let (icon, icon_sm) = if with_icon {
+            let big = load_app_icon_shared(hinst);
+            (big, load_app_icon_small_shared(hinst, big))
         } else {
-            ptr::null_mut()
+            (ptr::null_mut(), ptr::null_mut())
         };
-        (cursor, icon)
+        (cursor, icon, icon_sm)
     };
     let wc = WndClassExW {
         cb_size: std::mem::size_of::<WndClassExW>() as u32,
@@ -78,7 +109,7 @@ pub(super) fn ensure_class_registered(class_name: &str, with_icon: bool) -> Resu
         hbr_background: ptr::null_mut(),
         lpsz_menu_name: ptr::null(),
         lpsz_class_name: class_w.as_ptr(),
-        h_icon_sm: h_icon,
+        h_icon_sm,
     };
     // SAFETY: `wc` and `class_w` remain valid across `RegisterClassExW`.
     let atom = unsafe { (u.register_class_ex_w)(&wc) };

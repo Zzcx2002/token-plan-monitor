@@ -23,6 +23,7 @@ use super::{
     SurfaceBacking, TextRow,
 };
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
+use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::gradients::stroke_top_rim;
 use crate::render::icons::{
     draw_bot_glyph, draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars,
@@ -327,18 +328,12 @@ pub(super) fn render_island_frame_morphed(
                     })
                     .unwrap_or_else(|| estimate_text_width_dp(&label, 11.0));
                 let (icon_cx, text_x) = idle_compact_layout_for_w_dp(wf, tw);
-                draw_phase_indicator(
+                draw_app_icon(
                     &mut view,
-                    AgentPhase::Idle,
-                    false,
-                    0.0,
-                    icon_cx,
-                    mid_y,
-                    8.0,
-                    pad_f,
-                    s,
-                    bg_col,
-                    pal,
+                    pad_f + (icon_cx - 7.0) * s,
+                    pad_f + (mid_y - 7.0) * s,
+                    14.0 * s,
+                    AppIconStatus::Ok,
                 );
                 text_items.push((
                     label,

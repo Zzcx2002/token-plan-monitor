@@ -88,7 +88,7 @@ fn capsule_radius_and_adaptive_widths_match_v2_spec() {
     assert!(lbl.starts_with("等待中 · 今日 "));
     let tw_lbl = estimate_text_width_dp(&lbl, 11.0);
     let (icx, tx) = idle_compact_layout_for_w_dp(tw_idle as f32, tw_lbl);
-    assert!(((icx - 4.0) - (tw_idle as f32 - (tx + tw_lbl))).abs() <= 1.0);
+    assert!(((icx - 7.0) - (tw_idle as f32 - (tx + tw_lbl))).abs() <= 1.0);
 
     let long_title = "这是一个非常非常非常非常非常非常非常非常长的会话标题测试";
     for (phase, status, expected_pill) in [
@@ -254,13 +254,13 @@ fn shadow_eight_layers_preserve_outer_ring_alpha_zero_and_dpi_hit_pad() {
 fn idle_compact_group_and_approval_bar_inset_are_exact() {
     let text_w = estimate_text_width_dp("等待中", 11.0);
     let (icon_cx, text_x) = idle_compact_layout_dp(text_w);
-    let left_margin = icon_cx - 4.0;
+    let left_margin = icon_cx - 7.0;
     let right_margin = ISLAND_IDLE_COMPACT_W_DP as f32 - (text_x + text_w);
     assert!(
         (left_margin - right_margin).abs() <= 1.5,
         "idle_compact off-center: left={left_margin} right={right_margin}"
     );
-    assert!((text_x - (icon_cx + 4.0) - 5.0).abs() < 1e-4);
+    assert!((text_x - (icon_cx + 7.0) - 6.0).abs() < 1e-4);
 
     let (bar_y, bar_h) = approval_bar_rect_dp(42.0, 30.0);
     assert!((bar_y - 47.0).abs() < 1e-4);

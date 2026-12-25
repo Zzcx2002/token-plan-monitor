@@ -18,6 +18,7 @@ use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_set
 use crate::main_window::settings::{
     SettingsState, EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
 };
+use crate::render::app_icon::{draw_app_icon_dp, AppIconStatus};
 use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
@@ -281,6 +282,55 @@ pub fn render_prefs_page(
         y += 36.0;
         draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
     }
+
+    y += 12.0;
+    let about_h = 56.0_f32;
+    draw_settings_group_card(
+        pm, origin_x, y, content_w, about_h, false, scale, is_dark, palette,
+    );
+    draw_app_icon_dp(
+        pm,
+        origin_x + 12.0,
+        y + 10.0,
+        36.0,
+        scale,
+        AppIconStatus::Ok,
+    );
+    let ax = origin_x + 60.0;
+    push_text(
+        texts,
+        "Token Plan Monitor",
+        ax,
+        y + 10.0,
+        (content_w - 122.0).max(120.0),
+        20.0,
+        TextRole::BodyBold,
+        13.0,
+        palette.text,
+    );
+    push_text(
+        texts,
+        concat!("v", env!("CARGO_PKG_VERSION")),
+        origin_x + content_w - 56.0,
+        y + 12.0,
+        44.0,
+        18.0,
+        TextRole::Body,
+        11.0,
+        palette.muted,
+    );
+    push_text(
+        texts,
+        "开源 · 本地优先 · 零遥测",
+        ax,
+        y + 31.0,
+        (content_w - 72.0).max(120.0),
+        18.0,
+        TextRole::Body,
+        11.0,
+        palette.muted,
+    );
+    y += about_h;
 
     y - start_y + 12.0
 }

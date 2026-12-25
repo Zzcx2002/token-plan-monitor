@@ -40,10 +40,14 @@ fn card_chrome_alignment_no_ghost_footer_and_hover_reset() -> Result<(), String>
     let g = card_chrome_layout(card.width_dp, card.height_dp, s);
     let h = |x, y| card.hit_test(px(x), px(y));
     assert_eq!(h(g.theme_left + 4.0, 14.0), CardHitAction::ThemeToggle);
-    assert_eq!(h(14.0, 14.0), CardHitAction::Refresh);
+    assert_eq!(h(14.0, 14.0), CardHitAction::None);
+    assert_eq!(h(g.dot_cx, 14.0), CardHitAction::Refresh);
     assert_eq!(h(card.width_dp - 2.0, 12.0), CardHitAction::None);
     assert_eq!(h(card.width_dp - 8.0, 12.0), CardHitAction::ThemeToggle);
-    assert!(card.set_hover(px(14.0), px(14.0)) && card.clear_hover());
+    assert!(card.set_hover(px(g.dot_cx), px(14.0)) && card.clear_hover());
+    assert_eq!(card_chrome_layout(280.0, 148.0, 1.0).pager_w, 36.0);
+    let g320 = card_chrome_layout(320.0, 148.0, 1.0);
+    assert_eq!(g320.theme_left - (g320.pager_x + g320.pager_w), 76.0);
     card.on_size(px(280.0), px(140.0), &state, &renderer);
     assert!((card.width_dp - 280.0).abs() < 2.0);
     card.on_size(px(620.0), px(260.0), &state, &renderer);
@@ -175,7 +179,7 @@ fn card_p1_14_p2_2_p2_4_bindings_and_hidden_dpi_guard() -> Result<(), String> {
     );
     assert!(card.can_cycle_plan() && card.can_start_body_drag(px(120.0), px(80.0)));
     assert!(!card.can_start_body_drag(px(g.theme_left + 4.0), px(14.0)));
-    assert!(!card.can_start_body_drag(px(14.0), px(14.0)));
+    assert!(!card.can_start_body_drag(px(g.dot_cx), px(14.0)));
 
     state.card_plan_mode = CardPlanMode::Stacked;
     card.render(&state, &renderer)?;
@@ -470,7 +474,7 @@ fn card_height_spring_wm_size_echo_midflight_render_and_expand() -> Result<(), S
         }
     }
     assert!(card.anim.height_active() && card.window().get_client_size().1 > base_h_px + 2);
-    let _ = card.set_hover(px(14.0), px(14.0));
+    let _ = card.set_hover(px(38.0), px(14.0));
     card.render(&state, &renderer)?;
     assert!(
         card.anim.height_active(),

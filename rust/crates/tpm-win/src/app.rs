@@ -209,6 +209,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             &state,
                             &renderer,
                         );
+                        tray.sync_or_retry(&tray_owner, &state, false);
                     }
                     WindowEvent::Timer { id } => {
                         handle_timer_event(
@@ -254,6 +255,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             &mut menu,
                             &renderer,
                         );
+                        tray.sync_or_retry(&tray_owner, &state, false);
                     }
                     WindowEvent::EnterSizeMove if hwnd_key == card.hwnd_key() => {
                         card.on_enter_size_move();
