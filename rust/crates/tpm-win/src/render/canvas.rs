@@ -232,6 +232,7 @@ pub fn arc_path(cx: f32, cy: f32, r: f32, start_deg: f32, sweep_deg: f32) -> Opt
 }
 
 /// Draw a `QuotaRing` starting at `-90°` (12 o'clock), sweeping clockwise.
+#[cfg(feature = "bench-harness")]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_quota_ring(
     pixmap: &mut PixmapMut<'_>,
