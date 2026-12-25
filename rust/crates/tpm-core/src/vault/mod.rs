@@ -197,6 +197,20 @@ impl<S: RawCredentialStore> SecretBackend for WinVaultKeyring<S> {
     }
 }
 
+impl<B: SecretBackend + ?Sized> SecretBackend for &B {
+    fn get_password(&self, username: &str) -> CoreResult<Option<String>> {
+        (**self).get_password(username)
+    }
+
+    fn set_password(&self, username: &str, secret: &str) -> CoreResult<()> {
+        (**self).set_password(username, secret)
+    }
+
+    fn delete_password(&self, username: &str) -> CoreResult<bool> {
+        (**self).delete_password(username)
+    }
+}
+
 /// Execute the `--self-check` probe write/read/delete cycle on `TokenPlanMonitor.SelfCheck / probe`.
 #[cfg(windows)]
 pub fn run_self_check_probe() -> CoreResult<()> {

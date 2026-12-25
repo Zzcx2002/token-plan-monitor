@@ -20,12 +20,16 @@ use crate::hookup::url_util::{
     MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::providers::signing::sha256_hex;
-use crate::providers::{PROVIDER_BAILIAN, PROVIDER_XIAOMI_MIMO};
+use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
 
 pub const VALID_WIRE_APIS: &[&str] = &["responses", "chat"];
 pub const VALID_AUTH_STYLES: &[&str] = &["bearer", "env_key"];
 pub const VALID_REASONING_EFFORTS: &[&str] = &["", "low", "medium", "high"];
 const MANAGED_PROVIDER_IDS: &[&str] = &["volcengine", "bailian", "mimo"];
+
+fn is_managed_codex_provider_id(id: &str) -> bool {
+    MANAGED_PROVIDER_IDS.contains(&id) || id.starts_with("tpm-")
+}
 const MANAGED_PROVIDER_KEYS: &[&str] = &[
     "name",
     "base_url",
@@ -137,6 +141,12 @@ pub fn normalize_codex_base_url(raw: &str, provider: &str) -> CoreResult<(String
         } else {
             "/compatible-mode/v1".to_string()
         };
+        rewritten_from = Some(raw.trim().to_string());
+    } else if provider == PROVIDER_VOLCENGINE
+        && recognized == Some(PROVIDER_VOLCENGINE)
+        && matches!(path.as_str(), "/api/plan" | "/api/coding")
+    {
+        path.push_str("/v3");
         rewritten_from = Some(raw.trim().to_string());
     }
 
@@ -320,7 +330,7 @@ pub fn patch_restore_openai_default(original_text: &str) -> CoreResult<String> {
     if parsed
         .get("model_provider")
         .and_then(toml::Value::as_str)
-        .is_some_and(|id| MANAGED_PROVIDER_IDS.contains(&id))
+        .is_some_and(is_managed_codex_provider_id)
     {
         removals.insert("model");
     }
@@ -453,7 +463,7 @@ pub fn restore_codex_openai_default(
         let was_managed = doc
             .get("model_provider")
             .and_then(toml::Value::as_str)
-            .is_some_and(|id| MANAGED_PROVIDER_IDS.contains(&id));
+            .is_some_and(is_managed_codex_provider_id);
         let model = if was_managed {
             String::new()
         } else {

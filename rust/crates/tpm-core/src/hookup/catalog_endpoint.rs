@@ -1,0 +1,271 @@
+#![forbid(unsafe_code)]
+
+//! Endpoint resolution and strict official host/protocol mapping for live Plan
+//! model catalog queries.
+
+use crate::error::{CoreError, CoreResult};
+use crate::hookup::catalog_parse::strip_endpoint_suffixes;
+use crate::hookup::url_util::{
+    is_exact_bailian_coding_host, is_exact_bailian_token_host, is_exact_volc_ark_host,
+    parse_validated_base_url, split_url, DEEPSEEK_OFFICIAL_HOST, MIMO_TOKEN_PLAN_HOSTS,
+};
+use crate::http::is_loopback_host;
+use crate::metered::proxy::ssrf::is_forbidden_host;
+use crate::providers::models::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogProtocol {
+    OpenAi,
+    Anthropic,
+    VolcengineOpenApi,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogEndpoint {
+    pub models_url: String,
+    pub origin: String,
+    pub protocol: CatalogProtocol,
+    pub volc_action: Option<&'static str>,
+    pub volc_region: String,
+    pub is_official_for_provider: bool,
+    pub is_own_local_proxy: bool,
+}
+
+pub fn is_own_local_proxy_url(base_url: &str, running_proxy_port: Option<u16>) -> bool {
+    let Some(expected_port) = running_proxy_port.filter(|&p| p > 0) else {
+        return false;
+    };
+    let Ok(parsed) = split_url(base_url.trim()) else {
+        return false;
+    };
+    let host = parsed.hostname.as_deref().unwrap_or("");
+    if parsed.scheme != "http"
+        || parsed.has_userinfo
+        || !is_loopback_host(host)
+        || parsed.port != Some(expected_port)
+    {
+        return false;
+    }
+    let mut parts = parsed.path.split('/').filter(|s| !s.is_empty());
+    matches!((parts.next(), parts.next()), (Some("p"), Some(id)) if !id.is_empty())
+}
+
+pub fn resolve_catalog_endpoint(
+    base_url: &str,
+    provider: &str,
+    plan_scope: &str,
+    running_proxy_port: Option<u16>,
+) -> CoreResult<CatalogEndpoint> {
+    let (_, parsed) = parse_validated_base_url(base_url)?;
+    let host = parsed
+        .hostname
+        .as_deref()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let default_port = if parsed.scheme == "https" { 443 } else { 80 };
+    let origin = match parsed.port {
+        Some(p) if p != default_port => format!("{}://{host}:{p}", parsed.scheme),
+        _ => format!("{}://{host}", parsed.scheme),
+    };
+    let prefix = format!("{}://{}", parsed.scheme, parsed.netloc);
+    let path = strip_endpoint_suffixes(&parsed.path);
+
+    if is_own_local_proxy_url(base_url, running_proxy_port) {
+        let acct = path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .nth(1)
+            .ok_or_else(|| CoreError::Validation("本地代理地址缺少按量账号 ID".to_string()))?;
+        return Ok(CatalogEndpoint {
+            models_url: format!("{prefix}/p/{acct}/v1/models"),
+            origin,
+            protocol: CatalogProtocol::OpenAi,
+            volc_action: None,
+            volc_region: String::new(),
+            is_official_for_provider: false,
+            is_own_local_proxy: true,
+        });
+    }
+    if is_loopback_host(&host) || is_forbidden_host(&host) {
+        return Err(CoreError::Validation(
+            "已拦截：禁止向本机或内网地址查询模型目录".to_string(),
+        ));
+    }
+    let https_std_port =
+        parsed.scheme == "https" && !parsed.has_userinfo && parsed.port.is_none_or(|p| p == 443);
+
+    if is_exact_volc_ark_host(&host) {
+        let host_region = host.split('.').nth(1).unwrap_or("cn-beijing").to_string();
+        let (models_path, action) =
+            if matches!(path, "/api/plan" | "/api/plan/v3" | "/api/plan/v3/models") {
+                ("/api/plan/v3/models", Some("ListArkAgentPlanModel"))
+            } else if matches!(
+                path,
+                "/api/coding" | "/api/coding/v3" | "/api/coding/v3/models"
+            ) {
+                ("/api/coding/v3/models", Some("ListArkCodingPlanModel"))
+            } else if matches!(path, "/api/compatible" | "/api/v3" | "/api/v3/models") {
+                let inferred = match plan_scope {
+                    "agent_plan" => Some("ListArkAgentPlanModel"),
+                    "coding_plan" => Some("ListArkCodingPlanModel"),
+                    _ => None,
+                };
+                ("/api/v3/models", inferred)
+            } else {
+                let tail = if path.ends_with("/models") {
+                    path.to_string()
+                } else {
+                    format!("{path}/models")
+                };
+                return Ok(CatalogEndpoint {
+                    models_url: format!("{prefix}{tail}"),
+                    origin,
+                    protocol: CatalogProtocol::OpenAi,
+                    volc_action: None,
+                    volc_region: host_region,
+                    is_official_for_provider: false,
+                    is_own_local_proxy: false,
+                });
+            };
+        let protocol = if action.is_some() && provider == PROVIDER_VOLCENGINE {
+            CatalogProtocol::VolcengineOpenApi
+        } else {
+            CatalogProtocol::OpenAi
+        };
+        return Ok(CatalogEndpoint {
+            models_url: format!("{prefix}{models_path}"),
+            origin,
+            protocol,
+            volc_action: action,
+            volc_region: host_region,
+            is_official_for_provider: provider == PROVIDER_VOLCENGINE && https_std_port,
+            is_own_local_proxy: false,
+        });
+    }
+    if MIMO_TOKEN_PLAN_HOSTS.contains(&host.as_str()) {
+        let derived = if matches!(
+            path,
+            "" | "/anthropic" | "/anthropic/v1" | "/v1" | "/v1/models"
+        ) {
+            "/v1/models".to_string()
+        } else if path.ends_with("/models") {
+            path.to_string()
+        } else {
+            format!("{path}/models")
+        };
+        return Ok(CatalogEndpoint {
+            models_url: format!("{prefix}{derived}"),
+            origin,
+            protocol: CatalogProtocol::OpenAi,
+            volc_action: None,
+            volc_region: String::new(),
+            is_official_for_provider: provider == PROVIDER_XIAOMI_MIMO && https_std_port,
+            is_own_local_proxy: false,
+        });
+    }
+    if is_exact_bailian_coding_host(&host) {
+        let derived = if matches!(
+            path,
+            "" | "/apps/anthropic" | "/apps/anthropic/v1" | "/v1" | "/v1/models"
+        ) {
+            "/v1/models".to_string()
+        } else if path.ends_with("/models") {
+            path.to_string()
+        } else {
+            format!("{path}/models")
+        };
+        return Ok(CatalogEndpoint {
+            models_url: format!("{prefix}{derived}"),
+            origin,
+            protocol: CatalogProtocol::OpenAi,
+            volc_action: None,
+            volc_region: String::new(),
+            is_official_for_provider: provider == PROVIDER_BAILIAN && https_std_port,
+            is_own_local_proxy: false,
+        });
+    }
+    if is_exact_bailian_token_host(&host) {
+        let derived = if matches!(
+            path,
+            "" | "/apps/anthropic"
+                | "/apps/anthropic/v1"
+                | "/compatible-mode/v1"
+                | "/compatible-mode/v1/models"
+        ) {
+            "/compatible-mode/v1/models".to_string()
+        } else if path.ends_with("/models") {
+            path.to_string()
+        } else {
+            format!("{path}/models")
+        };
+        return Ok(CatalogEndpoint {
+            models_url: format!("{prefix}{derived}"),
+            origin,
+            protocol: CatalogProtocol::OpenAi,
+            volc_action: None,
+            volc_region: String::new(),
+            is_official_for_provider: provider == PROVIDER_BAILIAN && https_std_port,
+            is_own_local_proxy: false,
+        });
+    }
+    if host == "api.anthropic.com" {
+        let derived = if matches!(path, "" | "/v1" | "/v1/models") {
+            "/v1/models".to_string()
+        } else if path.ends_with("/models") {
+            path.to_string()
+        } else {
+            format!("{path}/models")
+        };
+        return Ok(CatalogEndpoint {
+            models_url: format!("{prefix}{derived}"),
+            origin,
+            protocol: CatalogProtocol::Anthropic,
+            volc_action: None,
+            volc_region: String::new(),
+            is_official_for_provider: false,
+            is_own_local_proxy: false,
+        });
+    }
+    if host == DEEPSEEK_OFFICIAL_HOST {
+        let derived = if matches!(path, "" | "/models") {
+            "/models".to_string()
+        } else if path == "/v1" {
+            "/v1/models".to_string()
+        } else {
+            format!("{path}/models")
+        };
+        return Ok(CatalogEndpoint {
+            models_url: format!("{prefix}{derived}"),
+            origin,
+            protocol: CatalogProtocol::OpenAi,
+            volc_action: None,
+            volc_region: String::new(),
+            is_official_for_provider: false,
+            is_own_local_proxy: false,
+        });
+    }
+    let derived = if let Some(idx) = path.find("/apps/anthropic") {
+        format!("{}/compatible-mode/v1/models", &path[..idx])
+    } else if let Some(root) = path
+        .strip_suffix("/anthropic/v1")
+        .or_else(|| path.strip_suffix("/anthropic"))
+    {
+        format!("{root}/v1/models")
+    } else if path.ends_with("/models") {
+        path.to_string()
+    } else if path.is_empty() {
+        "/v1/models".to_string()
+    } else {
+        format!("{path}/models")
+    };
+    Ok(CatalogEndpoint {
+        models_url: format!("{prefix}{derived}"),
+        origin,
+        protocol: CatalogProtocol::OpenAi,
+        volc_action: None,
+        volc_region: String::new(),
+        is_official_for_provider: false,
+        is_own_local_proxy: false,
+    })
+}
