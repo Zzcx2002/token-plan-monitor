@@ -1,7 +1,22 @@
 #![forbid(unsafe_code)]
 
+use super::card_anim::{CardAnimPose, CardAnimState, CardControlId, HoverTracker, PressTracker};
 use super::*;
-use crate::state::{fixture_view_state, CardPlanMode, CardStyle, CardTabMode};
+use crate::state::{
+    fixture_view_state, AgentPhase, AgentRowView, CardMeteredMode, CardPlanMode, CardStyle,
+    CardTabMode, WindowQuotaView,
+};
+use crate::surfaces::card_chips::{
+    card_has_agents, card_shows_style_toggle, is_visible_card_agent,
+    resolve_mode_transition_height, window_has_real_risk,
+};
+use crate::surfaces::card_chrome::{card_chrome_layout, ring_max_count};
+use crate::surfaces::card_render::{
+    bar_slot_vertical_geom, display_window_label, draw_card_body_animated, lowest_headroom_index,
+};
+use crate::surfaces::hex_rgb;
+use tpm_core::presentation::layout::{compute_card_layout_spec, CardLayoutMode};
+use tpm_core::presentation::resolve_palette;
 
 #[test]
 fn card_chrome_alignment_no_ghost_footer_and_hover_reset() -> Result<(), String> {
@@ -52,5 +67,294 @@ fn card_chrome_alignment_no_ghost_footer_and_hover_reset() -> Result<(), String>
     assert_eq!(card.min_track_cache.get().map(|c| c.2), old);
     card.invalidate_min_track_cache();
     assert!(card.min_track_cache.get().is_none());
+    Ok(())
+}
+
+#[test]
+fn card_anim_copy_size_springs_hover_press_and_retarget() {
+    assert!(std::mem::size_of::<CardAnimState>() <= 120);
+    assert!(std::mem::size_of::<HoverTracker>() <= 16);
+    assert!(std::mem::size_of::<PressTracker>() <= 12);
+
+    let mut hv = HoverTracker::new();
+    assert!(hv.set_target(CardControlId::Refresh, false));
+    assert!(hv.step(0.030));
+    let r_mid = hv.level(CardControlId::Refresh);
+    assert!(r_mid > 0.5 && r_mid < 1.0);
+    assert!(hv.set_target(CardControlId::ThemeToggle, false));
+    assert!(hv.step(0.025));
+    assert!(hv.level(CardControlId::ThemeToggle) > 0.0);
+    assert!(hv.level(CardControlId::Refresh) > 0.0);
+    let prev_r = hv.level(CardControlId::Refresh);
+    assert!(hv.set_target(CardControlId::Refresh, false));
+    assert!(hv.level(CardControlId::Refresh) >= prev_r - 0.15);
+    for _ in 0..20 {
+        hv.step(0.016);
+    }
+    assert!(!hv.is_active());
+    assert_eq!(hv.level(CardControlId::Refresh), 1.0);
+    assert_eq!(hv.level(CardControlId::ThemeToggle), 0.0);
+
+    let mut pr = PressTracker::new();
+    assert!(pr.press_down(CardControlId::ModePlans));
+    assert_eq!(pr.level(CardControlId::ModePlans), 1.0);
+    assert_eq!(pr.inset_px(CardControlId::ModePlans, 1.0), 1.0);
+    assert_eq!(pr.inset_px(CardControlId::ModePlans, 1.25), 1.0);
+    assert_eq!(pr.inset_px(CardControlId::ModePlans, 2.0), 2.0);
+    assert!(pr.press_up(false));
+    assert!(pr.step(0.060));
+    let mid_p = pr.level(CardControlId::ModePlans);
+    assert!(mid_p > 0.0 && mid_p < 1.0);
+    assert!(pr.press_down(CardControlId::ModePlans));
+    assert_eq!(pr.level(CardControlId::ModePlans), 1.0);
+    assert!(pr.press_up(false));
+    for _ in 0..20 {
+        pr.step(0.016);
+    }
+    assert!(!pr.is_active() && pr.level(CardControlId::ModePlans) == 0.0);
+
+    let mut st = (*fixture_view_state(true, false)).clone();
+    let mut anim = CardAnimState::new(168.0);
+    anim.snap_from_state(&st, 168.0);
+    assert!(!anim.needs_tick());
+    st.card_tab_mode = CardTabMode::Metered;
+    assert!(anim.sync_from_state(&st, 192.0, false));
+    let (mut max_h, mut steps) = (0.0_f32, 0usize);
+    while anim.step(0.016) && steps < 100 {
+        max_h = max_h.max(anim.current_height_dp());
+        steps += 1;
+    }
+    assert!(!anim.needs_tick() && (anim.current_height_dp() - 192.0).abs() < 1e-2);
+    assert!(max_h <= 192.5, "unexpected height overshoot: {max_h}");
+
+    anim.set_resizing(true, 210.0);
+    anim.sync_from_state(&st, 148.0, false);
+    assert_eq!(anim.current_height_dp(), 148.0);
+    assert!(!anim.height_active());
+    anim.set_resizing(false, 148.0);
+
+    st.card_tab_mode = CardTabMode::Plans;
+    st.card_plan_mode = CardPlanMode::Single;
+    st.accounts[0].windows[0].used_percent = 80.0;
+    st.is_refreshing = true;
+    anim.snap_from_state(&st, 168.0);
+    st.accounts[0].windows[0].used_percent = 20.0;
+    st.is_refreshing = false;
+    anim.sync_from_state(&st, 168.0, false);
+    let mut max_q = 0.0_f32;
+    for _ in 0..80 {
+        anim.step(0.016);
+        max_q = max_q.max(anim.pose(&st).quota_pcts[0]);
+    }
+    assert!(!anim.needs_tick() && (anim.pose(&st).quota_pcts[0] - 80.0).abs() < 0.1);
+    assert!(max_q <= 80.3, "unexpected quota overshoot: {max_q}");
+}
+
+#[test]
+fn card_p1_14_p2_2_p2_4_bindings_and_hidden_dpi_guard() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let renderer = SharedRenderer::new();
+    let mut card = DesktopCardSurface::new(90, 90, 384, 168, true, false)?;
+    let mut state = (*fixture_view_state(true, false)).clone();
+
+    assert!(!card.is_visible() && !card.backing_allocated());
+    card.on_dpi_changed(144, &state, &renderer);
+    assert!(!card.backing_allocated());
+
+    card.show(&state, &renderer)?;
+    assert!(!card.anim_timer_armed);
+    let sc = card.scale;
+    let px = move |v: f64| (v * sc).round() as i32;
+    let g = card_chrome_layout(card.width_dp, card.height_dp, sc);
+    assert!(card_shows_style_toggle(&state));
+    assert_eq!(
+        card.hit_test(px(g.style_x + 4.0), px(g.pill_y + 8.0)),
+        CardHitAction::ToggleStyle
+    );
+    assert!(card.can_cycle_plan() && card.can_start_body_drag(px(120.0), px(80.0)));
+    assert!(!card.can_start_body_drag(px(g.theme_left + 4.0), px(14.0)));
+    assert!(!card.can_start_body_drag(px(14.0), px(14.0)));
+
+    state.card_plan_mode = CardPlanMode::Stacked;
+    card.render(&state, &renderer)?;
+    assert!(!card_shows_style_toggle(&state) && !card.can_cycle_plan());
+    assert_ne!(
+        card.hit_test(px(g.style_x + 4.0), px(g.pill_y + 8.0)),
+        CardHitAction::ToggleStyle
+    );
+
+    state.card_tab_mode = CardTabMode::Metered;
+    state.card_metered_mode = CardMeteredMode::Summary;
+    card.render(&state, &renderer)?;
+    assert!(!card_shows_style_toggle(&state));
+    assert_ne!(
+        card.hit_test(px(g.style_x + 4.0), px(g.pill_y + 8.0)),
+        CardHitAction::ToggleStyle
+    );
+    assert_eq!(
+        card.hit_test(px(100.0), px(48.0)),
+        CardHitAction::MeteredRow(0)
+    );
+    state.card_metered_mode = CardMeteredMode::Stacked;
+    state.metered.enabled = true;
+    while state.metered.accounts.len() < 5 {
+        let mut clone = state.metered.accounts[0].clone();
+        clone.name = format!("账号 {}", state.metered.accounts.len() + 1);
+        state.metered.accounts.push(clone);
+    }
+    card.on_size(px(320.0), px(192.0), &state, &renderer);
+    card.render(&state, &renderer)?;
+    assert!(matches!(
+        card.row_hits.last().copied(),
+        Some((
+            _,
+            _,
+            CardHitAction::MeteredRow(0),
+            CardControlId::MeteredOverflow
+        ))
+    ));
+    assert!(card.on_mouse_down(px(g.theme_left + 4.0), px(14.0)));
+    assert!(card.cancel_press());
+    assert!(card.on_mouse_down(px(g.theme_left + 4.0), px(14.0)));
+    assert!(card.on_mouse_up());
+    card.sync_theme(false);
+    assert!(!card.anim_timer_armed);
+    card.hide();
+    Ok(())
+}
+
+#[test]
+fn card_l0_gradient_gate7_top_lock_and_bottom_stops_light_and_dark() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(crate::win32_sys::window::no_activate_test_mode());
+    let renderer = SharedRenderer::new();
+    for (is_dark, expected_bot) in [(false, (0xEC, 0xEE, 0xF2)), (true, (0x16, 0x16, 0x18))] {
+        let state = fixture_view_state(is_dark, false);
+        let expected_top = hex_rgb(resolve_palette(is_dark).surface);
+        let mut card = DesktopCardSurface::new(100, 100, 384, 168, is_dark, false)?;
+        assert_ne!(card.window().ex_style() & 0x0800_0000, 0);
+        card.show(&state, &renderer)?;
+        let cs = card
+            .top_bottom_row_alpha_stats()
+            .ok_or("missing card backing")?;
+        assert_eq!(cs.top_opaque, cs.width as usize);
+        assert_eq!(cs.bottom_opaque, cs.width as usize);
+        assert_eq!(cs.top_center_rgb, expected_top);
+        assert_eq!(cs.bottom_center_rgb, expected_bot);
+        card.hide();
+    }
+    Ok(())
+}
+
+#[test]
+fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Result<(), String> {
+    let mk = |tone: &str, risk: &str| WindowQuotaView {
+        label: "5h".to_string(),
+        used_percent: 30.0,
+        tone: tone.to_string(),
+        risk: risk.to_string(),
+        threshold_percent: 10.0,
+        reset_label: String::new(),
+    };
+    assert!(!window_has_real_risk(&mk("ok", "")));
+    assert!(!window_has_real_risk(&mk("ok", "ok")));
+    assert!(!window_has_real_risk(&mk("ok", "info")));
+    assert!(window_has_real_risk(&mk("ok", "warn")));
+    assert!(window_has_real_risk(&mk("ok", "crit")));
+    assert!(window_has_real_risk(&mk("warning", "")));
+    assert!(window_has_real_risk(&mk("error", "ok")));
+
+    let mut state = (*fixture_view_state(true, false)).clone();
+    state.agents = vec![AgentRowView {
+        title: "休眠机器人".to_string(),
+        brand_id: "orca".to_string(),
+        phase: AgentPhase::Idle,
+        status_text: "待机".to_string(),
+        is_subagent: false,
+        is_last_child: false,
+        elapsed_label: String::new(),
+        subagent_count: 0,
+        subagent_kind: String::new(),
+        elapsed_base_secs: None,
+        is_orca: true,
+        is_bot: true,
+        source: "orca_session".to_string(),
+    }];
+    assert!(!is_visible_card_agent(&state.agents[0]) && !card_has_agents(&state));
+
+    state.agents[0].phase = AgentPhase::Running;
+    state.agents[0].title = "巡检".to_string();
+    state.agent_overflow = 3;
+    assert!(card_has_agents(&state));
+
+    let renderer = SharedRenderer::new();
+    let mut backing = crate::surfaces::SurfaceBacking::new();
+    let (_dib, pm) = backing.ensure(384, 168)?;
+    let mut view = pm.as_mut();
+    let (mut text_items, mut mask, mut hits) = (Vec::new(), 0u64, Vec::new());
+    let pose = CardAnimPose::settled(&state);
+    let cx = crate::surfaces::card_chips::CardCx {
+        pal: resolve_palette(true),
+        is_dark: true,
+        s: 1.0,
+        pose: &pose,
+    };
+    draw_card_body_animated(
+        &mut view,
+        &mut text_items,
+        &mut mask,
+        &mut hits,
+        &state,
+        &renderer,
+        cx,
+        [384, 168],
+        [384.0, 168.0],
+    );
+    let plus_row = text_items.iter().find(|r| r.0 == "+3");
+    assert!(
+        plus_row.is_some(),
+        "expected +3 overflow chip from agent_overflow"
+    );
+    assert_eq!(
+        plus_row.map(|r| r.6),
+        Some(hex_rgb(resolve_palette(true).accent_link))
+    );
+    for r in &text_items {
+        assert!(!r.0.contains("缓存写") && !r.0.contains('_'));
+    }
+
+    let mut saved = None;
+    assert_eq!(
+        resolve_mode_transition_height(148.0, 214.0, true, false, &mut saved),
+        214.0
+    );
+    assert_eq!(
+        resolve_mode_transition_height(214.0, 148.0, false, true, &mut saved),
+        148.0
+    );
+    assert_eq!(
+        (
+            ring_max_count(320.0),
+            ring_max_count(360.0),
+            ring_max_count(460.0)
+        ),
+        (2, 3, 4)
+    );
+    assert_eq!(lowest_headroom_index(&[mk("ok", ""), mk("warning", "")]), 1);
+    assert_eq!(display_window_label("5h 窗口", true), "5h");
+    assert_eq!(display_window_label("7d", false), "本周窗口");
+    assert!(!bar_slot_vertical_geom(52.0, 66.0).3);
+    assert!(bar_slot_vertical_geom(52.0, 68.0).3);
+    let po = compute_card_layout_spec(
+        CardLayoutMode::StackedPlans { count: 3 },
+        false,
+        320.0,
+        124.0,
+    );
+    assert_eq!((po.visible_rows, po.overflow_count), (1, 2));
     Ok(())
 }
