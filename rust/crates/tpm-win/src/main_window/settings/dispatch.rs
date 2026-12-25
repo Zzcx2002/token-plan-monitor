@@ -6,10 +6,13 @@ use std::path::Path;
 
 use crate::main_window::controls::HitAction;
 use crate::main_window::settings::apply::{
-    apply_hookup_action, confirm_fetch_models_action, confirm_install_claude_hook,
-    copy_hook_command_action, copy_proxy_token_action, delete_plan_account_action,
-    remove_claude_hook_action, restore_hookup_action, save_agents_action, save_metered_action,
-    save_plan_account_action, save_prefs_action, toggle_startup_action,
+    confirm_install_claude_hook, copy_hook_command_action, copy_proxy_token_action,
+    delete_plan_account_action, persist_default_show_card, remove_claude_hook_action,
+    save_agents_action, save_metered_action, save_plan_account_action, save_prefs_action,
+    toggle_startup_action,
+};
+use crate::main_window::settings::dispatch_hookup::{
+    dispatch_hookup_hit, handle_test_connectivity,
 };
 use crate::main_window::settings::page_metered::LOG_SOURCES;
 use crate::main_window::settings::SettingsState;
@@ -45,7 +48,11 @@ pub fn dispatch_settings_hit(
 ) -> Option<SettingsEffect> {
     let eff = match hit {
         HitAction::SelectSettingsSubtab(i) => {
-            st.active_subtab = (*i).min(4);
+            let next = (*i).min(4);
+            if next != st.active_subtab {
+                st.invalidate_connectivity_test(true);
+            }
+            st.active_subtab = next;
             SettingsEffect::ResetScroll
         }
         HitAction::SettingsToggleSection(key) => {
@@ -57,6 +64,7 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsAddPlanAccount => {
+            st.invalidate_connectivity_test(true);
             st.selected_plan_idx = st.plan_accounts.len();
             st.acc_remark.clear();
             st.acc_key.clear();
@@ -68,12 +76,14 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsSelectPlanAccount(i) => {
             if let Some(acc) = st.plan_accounts.get(*i).cloned() {
+                st.invalidate_connectivity_test(true);
                 st.selected_plan_idx = *i;
                 st.sync_plan_account_fields(&acc);
             }
             SettingsEffect::None
         }
         HitAction::SettingsSelectAccountProvider(p) => {
+            st.invalidate_connectivity_test(true);
             st.acc_provider = p.clone();
             st.acc_region = tpm_core::schema::config::default_region_for_provider(p).to_string();
             st.acc_key.clear();
@@ -81,24 +91,17 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsSelectAccountRegion(r) => {
+            st.invalidate_connectivity_test(false);
             st.acc_region = r.clone();
             SettingsEffect::None
         }
         HitAction::SettingsSelectAccountScope(sc) => {
+            st.invalidate_connectivity_test(false);
             st.acc_plan_scope = sc.clone();
             SettingsEffect::None
         }
         HitAction::SettingsTestAccountConnectivity => {
-            let local = matches!(st.acc_provider.as_str(), "antigravity" | "codex");
-            if !local
-                && st.acc_key.trim().is_empty()
-                && st.selected_plan_idx >= st.plan_accounts.len()
-            {
-                st.status_feedback = Some(("请先填写 API Key 再测试连通性。".to_string(), true));
-            } else {
-                st.status_feedback = Some((format!("正在测试 {} 连通性…", st.acc_provider), false));
-                return Some(SettingsEffect::RefreshNow);
-            }
+            handle_test_connectivity(st, owner);
             SettingsEffect::None
         }
         HitAction::SettingsSaveAccount => {
@@ -117,8 +120,13 @@ pub fn dispatch_settings_hit(
             let ok = if let Some(dir) = data_dir {
                 delete_plan_account_action(st, dir, owner)
             } else if st.selected_plan_idx < st.plan_accounts.len() {
-                st.plan_accounts.remove(st.selected_plan_idx);
+                let removed = st.plan_accounts.remove(st.selected_plan_idx);
+                if st.hookup_plan_account_id.as_deref() == Some(removed.account_id.as_str()) {
+                    st.hookup_plan_account_id = None;
+                }
                 st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
+                st.sync_selected_plan_or_reset();
+                st.invalidate_connectivity_test(false);
                 true
             } else {
                 false
@@ -134,41 +142,26 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsPushPlanToHookup(i) => {
-            let prov = st
-                .plan_accounts
-                .get(*i)
-                .map(|a| a.provider.clone())
-                .unwrap_or_else(|| st.acc_provider.clone());
-            st.apply_plan_to_hookup(&prov, None);
+            if let Some(acc) = st.plan_accounts.get(*i).cloned() {
+                st.apply_plan_account_to_hookup(&acc, None);
+            } else {
+                let prov = st.acc_provider.clone();
+                st.apply_plan_to_hookup(&prov, None);
+            }
             SettingsEffect::ResetScroll
         }
         HitAction::SettingsRefreshBalances => SettingsEffect::RefreshNow,
         HitAction::SettingsAddMeteredAccount => {
             st.selected_metered_idx = st.metered_accounts.len();
-            st.met_edit_label.clear();
-            st.met_edit_base_url.clear();
-            st.met_edit_key.clear();
-            st.met_edit_currency = "CNY".to_string();
-            st.met_allow_unauth_passthrough = false;
-            st.met_balance_alert_threshold.clear();
+            st.reset_metered_account_fields();
             SettingsEffect::None
         }
         HitAction::SettingsSelectMeteredAccount(i) => {
-            if let Some(acc) = st.metered_accounts.get(*i) {
+            if let Some(acc) = st.metered_accounts.get(*i).cloned() {
                 st.selected_metered_idx = *i;
-                st.met_edit_label = acc.label.clone();
-                st.met_edit_base_url = acc
-                    .extra
-                    .get("base_url")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                st.met_edit_key.clear();
-                st.met_edit_currency =
-                    if acc.currency == "USD" { "USD" } else { "CNY" }.to_string();
-                st.met_allow_unauth_passthrough = acc.allow_unauthenticated_passthrough;
-                st.met_balance_alert_threshold =
-                    acc.balance_alert_threshold.clone().unwrap_or_default();
+                st.sync_metered_account_fields(&acc);
+            } else {
+                st.reset_metered_account_fields();
             }
             SettingsEffect::None
         }
@@ -259,8 +252,19 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsToggleDefaultCard => {
-            st.default_show_card = !st.default_show_card;
-            SettingsEffect::None
+            let next = !st.default_show_card;
+            if let Some(dir) = data_dir {
+                if let Err(e) = persist_default_show_card(dir, next) {
+                    st.status_feedback = Some((e, true));
+                    return Some(SettingsEffect::None);
+                }
+            }
+            st.default_show_card = next;
+            let retention_days = st.prefs_retention_days.trim().parse::<u32>().unwrap_or(90);
+            SettingsEffect::PrefsSaved {
+                default_show_card: next,
+                retention_days,
+            }
         }
         HitAction::SettingsSavePrefs => {
             let ok = if let Some(dir) = data_dir {
@@ -322,7 +326,7 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsRemoveClaudeHook => {
-            remove_claude_hook_action(st);
+            remove_claude_hook_action(st, owner);
             SettingsEffect::None
         }
         HitAction::SettingsCopyAntigravityHook => {
@@ -350,139 +354,7 @@ pub fn dispatch_settings_hit(
                 SettingsEffect::None
             }
         }
-        HitAction::SettingsSelectHookupCli(cli) => {
-            st.hookup_cli = cli.clone();
-            st.hookup_status_badge =
-                crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(cli);
-            st.hookup_feedback = None;
-            let caps = crate::main_window::settings::page_hookup::cli_capabilities(cli);
-            if !caps.api_modes.is_empty() && !caps.api_modes.contains(&st.hookup_api_mode.as_str())
-            {
-                st.hookup_api_mode = caps.api_modes[0].to_string();
-            }
-            if !caps.auth_styles.is_empty()
-                && !caps.auth_styles.contains(&st.hookup_auth_style.as_str())
-            {
-                st.hookup_auth_style = caps.auth_styles[0].to_string();
-            }
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupProvider(p) => {
-            st.hookup_provider = p.clone();
-            st.hookup_reuse_mimo_key = false;
-            st.hookup_region_override.clear();
-            st.hookup_base_url =
-                crate::main_window::settings::default_endpoint_for_provider(p).to_string();
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupSource(s) => {
-            st.hookup_source_kind = s.clone();
-            if s == "proxy" {
-                let port = st.met_proxy_port.trim();
-                let default_port = tpm_core::schema::metered::DEFAULT_PROXY_PORT.to_string();
-                let p = if port.is_empty() { &default_port } else { port };
-                st.hookup_base_url = format!("http://127.0.0.1:{p}");
-                st.hookup_reuse_mimo_key = false;
-                st.hookup_feedback =
-                    Some((format!("已填入本地代理地址：{}", st.hookup_base_url), false));
-            } else if s == "plan" {
-                if let Some(acc) = st.plan_accounts.first().cloned() {
-                    st.apply_plan_to_hookup(&acc.provider, Some(&st.hookup_cli.clone()));
-                }
-            }
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupPlanAccount(i) => {
-            if let Some(acc) = st.plan_accounts.get(*i).cloned() {
-                st.apply_plan_to_hookup(&acc.provider, Some(&st.hookup_cli.clone()));
-            }
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupOpenclawAgent(id) => {
-            st.hookup_openclaw_agent_id = id.clone();
-            SettingsEffect::None
-        }
-        HitAction::SettingsOpenHookupConfigDir => {
-            match crate::main_window::settings::hookup_probe::open_cli_config_dir(&st.hookup_cli) {
-                Ok(dir) => {
-                    st.hookup_feedback = Some((format!("已打开配置目录：{}", dir.display()), false))
-                }
-                Err(e) => st.hookup_feedback = Some((e, true)),
-            }
-            SettingsEffect::None
-        }
-        HitAction::SettingsToggleMimoReuse => {
-            st.hookup_reuse_mimo_key = !st.hookup_reuse_mimo_key;
-            if st
-                .validation_error
-                .as_ref()
-                .is_some_and(|e| e.field_id == crate::main_window::settings::EDIT_HOOK_KEY)
-            {
-                st.validation_error = None;
-            }
-            SettingsEffect::None
-        }
-        HitAction::SettingsFetchHookupModels => {
-            let api_key = match crate::main_window::settings::apply_hookup::load_mimo_hookup_key(st)
-            {
-                Ok(k) => k,
-                Err(msg) => {
-                    st.hookup_feedback = Some((msg, true));
-                    return Some(SettingsEffect::None);
-                }
-            };
-            if confirm_fetch_models_action(st, owner) {
-                st.hookup_models_gen = st.hookup_models_gen.saturating_add(1);
-                SettingsEffect::FetchModelsAsync {
-                    gen: st.hookup_models_gen,
-                    base_url: st.hookup_base_url.clone(),
-                    api_key,
-                }
-            } else {
-                SettingsEffect::None
-            }
-        }
-        HitAction::SettingsApplyHookup => {
-            if let Some(dir) = data_dir {
-                apply_hookup_action(st, dir, owner);
-            } else {
-                let _ = st.validate_hookup_key();
-            }
-            SettingsEffect::None
-        }
-        HitAction::SettingsRestoreHookup => {
-            if let Some(dir) = data_dir {
-                restore_hookup_action(st, dir, owner);
-            }
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupApiMode(m) => {
-            st.hookup_api_mode = m.clone();
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupAuthStyle(a) => {
-            st.hookup_auth_style = a.clone();
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupEffort(e) => {
-            st.hookup_reasoning_effort = e.clone();
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupRegion(r) => {
-            st.hookup_region_override = r.clone();
-            st.hookup_base_url =
-                crate::main_window::settings::page_hookup_adv::effective_hookup_base_url(
-                    &st.hookup_provider,
-                    r,
-                    &st.hookup_base_url,
-                );
-            SettingsEffect::None
-        }
-        HitAction::SettingsSelectHookupModel(m) => {
-            st.hookup_model = m.clone();
-            SettingsEffect::None
-        }
-        _ => return None,
+        _ => return dispatch_hookup_hit(st, hit, data_dir, owner),
     };
     Some(eff)
 }

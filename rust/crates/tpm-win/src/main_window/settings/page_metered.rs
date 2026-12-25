@@ -12,8 +12,8 @@ use crate::main_window::controls::{
     draw_action_button, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{draw_badge_pill, draw_feedback_banner, BadgeTone};
+use crate::main_window::settings::surface_chrome::draw_settings_group_card;
 use crate::main_window::settings::SettingsState;
-use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
@@ -105,15 +105,8 @@ pub fn render_metered_page(
     y += 32.0;
 
     if st.metered_accounts.is_empty() {
-        draw_card(
-            pm,
-            origin_x * scale,
-            y * scale,
-            content_w * scale,
-            40.0 * scale,
-            10.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(palette.border, 255),
+        draw_settings_group_card(
+            pm, origin_x, y, content_w, 40.0, false, scale, is_dark, palette,
         );
         push_text(
             texts,
@@ -129,16 +122,10 @@ pub fn render_metered_page(
         y += 48.0;
     } else {
         for (i, acc) in st.metered_accounts.iter().enumerate() {
+            let selected = i == st.selected_metered_idx;
             let ch = 46.0;
-            draw_card(
-                pm,
-                origin_x * scale,
-                y * scale,
-                content_w * scale,
-                ch * scale,
-                10.0 * scale,
-                hex_color(palette.card, 255),
-                hex_color(palette.border, 255),
+            draw_settings_group_card(
+                pm, origin_x, y, content_w, ch, selected, scale, is_dark, palette,
             );
             if let Some(pool) = icons {
                 let icon_id = tpm_core::presentation::brand::metered_account_brand_icon(
@@ -241,6 +228,7 @@ pub fn render_metered_page(
         hits,
         edits,
         st,
+        is_dark,
         origin_x,
         y,
         content_w,

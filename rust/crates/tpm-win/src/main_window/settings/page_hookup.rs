@@ -19,10 +19,10 @@ use crate::main_window::controls::{
 use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_edit_field, draw_feedback_banner, BadgeTone,
 };
+use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::{
     SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
 };
-use crate::render::canvas::{draw_card, hex_color};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
@@ -74,7 +74,7 @@ pub fn render_hookup_page(
         y,
         (content_w - badge_w - 10.0).max(200.0),
         30.0,
-        8.0,
+        15.0,
         scale,
         &cli_labels,
         cli_idx,
@@ -105,16 +105,10 @@ pub fn render_hookup_page(
     let is_proxy = st.hookup_source_kind == "proxy";
     let has_mimo_reuse = is_mimo && !is_proxy;
     let sb_h = if is_mimo { 122.0 } else { 76.0 };
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        sb_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
+    draw_settings_group_card(
+        pm, origin_x, y, content_w, sb_h, false, scale, is_dark, palette,
     );
+    draw_inset_hairline(pm, origin_x, y + 39.0, content_w, 14.0, scale, palette);
     let ix = origin_x + 14.0;
     let iw = content_w - 28.0;
     push_text(
@@ -160,7 +154,7 @@ pub fn render_hookup_page(
         y + 10.0,
         (iw - 64.0).max(160.0),
         26.0,
-        7.0,
+        13.0,
         scale,
         &prov_items,
         prov_idx,
@@ -206,7 +200,7 @@ pub fn render_hookup_page(
         y + 42.0,
         (iw - 64.0).max(160.0),
         26.0,
-        7.0,
+        13.0,
         scale,
         &src_items,
         src_idx,
@@ -244,15 +238,8 @@ pub fn render_hookup_page(
         &st.hookup_fetched_models,
     );
     let form_h = 224.0 + err_extra + chips_h;
-    draw_card(
-        pm,
-        origin_x * scale,
-        form_y * scale,
-        content_w * scale,
-        form_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
+    draw_settings_group_card(
+        pm, origin_x, form_y, content_w, form_h, false, scale, is_dark, palette,
     );
     let mut fy = form_y + 12.0;
     let model_h = draw_edit_field(

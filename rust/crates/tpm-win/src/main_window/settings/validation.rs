@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use super::{
-    apply_hookup, guard_mimo_plan_key, AgentProbeEntry, SettingsState, EDIT_ACC_INTERVAL,
-    EDIT_ACC_KEY, EDIT_ACC_THRESH, EDIT_AGENT_COOLDOWN, EDIT_MET_BUDGET_DAY, EDIT_MET_BUDGET_MON,
-    EDIT_MET_PORT, EDIT_MET_SPIKE, EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
+    apply_hookup, guard_mimo_plan_key, security, AgentProbeEntry, SettingsState, EDIT_ACC_BASE_URL,
+    EDIT_ACC_INTERVAL, EDIT_ACC_KEY, EDIT_ACC_SK, EDIT_ACC_THRESH, EDIT_AGENT_COOLDOWN,
+    EDIT_MET_BUDGET_DAY, EDIT_MET_BUDGET_MON, EDIT_MET_LABEL, EDIT_MET_PORT, EDIT_MET_SPIKE,
+    EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
 };
 
 impl SettingsState {
@@ -29,6 +30,32 @@ impl SettingsState {
             self.raise_validation_error(EDIT_ACC_THRESH, "告警阈值必须在 0–100% 之间");
             return false;
         }
+        if let Err(msg) = security::validate_plan_base_url(&self.acc_provider, &self.acc_base_url) {
+            self.raise_validation_error(EDIT_ACC_BASE_URL, msg);
+            return false;
+        }
+        if let Err(msg) = security::normalize_plan_scope(&self.acc_plan_scope) {
+            self.status_feedback = Some((msg, true));
+            return false;
+        }
+        if matches!(self.acc_provider.as_str(), "volcengine" | "bailian") {
+            let ak_empty = self.acc_key.trim().is_empty();
+            let sk_empty = self.acc_sk.trim().is_empty();
+            if ak_empty && !sk_empty {
+                self.raise_validation_error(
+                    EDIT_ACC_KEY,
+                    "填写 Secret Access Key 时必须同时填写 Access Key ID",
+                );
+                return false;
+            }
+            if !ak_empty && sk_empty {
+                self.raise_validation_error(
+                    EDIT_ACC_SK,
+                    "填写 Access Key ID 时必须同时填写 Secret Access Key",
+                );
+                return false;
+            }
+        }
         if self.acc_provider == "xiaomi_mimo" && !self.acc_key.trim().is_empty() {
             if let Err(e) = guard_mimo_plan_key(&self.acc_key) {
                 self.raise_validation_error(EDIT_ACC_KEY, e.to_string());
@@ -38,8 +65,17 @@ impl SettingsState {
         true
     }
 
-    /// Validate metered proxy port & budgets.
+    /// Validate metered account label requirement (`B-05`), proxy port & budgets.
     pub fn validate_metered(&mut self) -> bool {
+        if self.met_edit_label.trim().is_empty()
+            && (!self.met_edit_base_url.trim().is_empty() || !self.met_edit_key.trim().is_empty())
+        {
+            self.raise_validation_error(
+                EDIT_MET_LABEL,
+                "已填写 Base URL 或 API Key，请先填写按量账号备注名称",
+            );
+            return false;
+        }
         let port = self.met_proxy_port.trim().parse::<u32>().unwrap_or(0);
         if !(1024..=65535).contains(&port) {
             self.raise_validation_error(EDIT_MET_PORT, "代理端口必须在 1024–65535 之间");
@@ -121,6 +157,12 @@ impl SettingsState {
     /// Apply async agent probe result ONLY if generation matches (monotonic guard).
     pub fn apply_probe_results(&mut self, gen: u64, results: HashMap<String, AgentProbeEntry>) {
         if gen == self.probe_gen {
+            if let Some(e) = results.get("claude_code") {
+                self.claude_hook_installed = e.channel == "Hook" && e.detected;
+            }
+            if let Some(e) = results.get("antigravity") {
+                self.antigravity_hook_installed = e.channel == "Hook" && e.detected;
+            }
             self.agent_probe_cache = results;
             self.probe_in_flight = false;
             self.probe_last_at = Some(Instant::now());

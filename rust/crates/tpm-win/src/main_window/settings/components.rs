@@ -122,7 +122,7 @@ pub fn draw_feedback_banner(
             palette.danger_text,
         )
     } else {
-        (palette.well_inset, palette.accent, palette.accent)
+        (palette.well_inset, palette.accent, palette.accent_link)
     };
     let h = 36.0;
     draw_card(
@@ -178,7 +178,7 @@ pub fn draw_collapsible_header(
             hy * scale,
             w * scale,
             hh * scale,
-            6.0 * scale,
+            8.0 * scale,
             hex_color(palette.well_inset, 110),
         );
     }
@@ -452,7 +452,7 @@ pub fn draw_edit_field(
             fy * scale,
             w * scale,
             fh * scale,
-            7.0 * scale,
+            8.0 * scale,
             hex_color(palette.field, 255),
         );
         stroke_rounded_rect(
@@ -461,7 +461,7 @@ pub fn draw_edit_field(
             fy * scale,
             w * scale,
             fh * scale,
-            7.0 * scale,
+            8.0 * scale,
             1.0,
             hex_color(border_hex, 255),
         );

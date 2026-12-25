@@ -159,7 +159,7 @@ pub(super) fn render_account_advanced_section(
             y,
             (gw - 44.0).max(140.0),
             24.0,
-            6.0,
+            12.0,
             scale,
             &sc_items,
             sc_idx,

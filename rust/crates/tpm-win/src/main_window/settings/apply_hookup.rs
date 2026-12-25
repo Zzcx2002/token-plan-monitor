@@ -12,14 +12,14 @@ use tpm_core::hookup::codex_cli::{
     apply_codex_request, resolve_codex_config_path, restore_codex_openai_default, CodexApplyRequest,
 };
 use tpm_core::hookup::hermes_cli::{
-    apply_hermes_config, hermes_provider_slug, resolve_hermes_config_path, restore_hermes_default,
-    HermesApplyRequest,
+    apply_hermes_config, hermes_provider_slug, restore_hermes_default, HermesApplyRequest,
 };
 use tpm_core::hookup::openclaw_cli::{
-    openclaw_provider_id, resolve_openclaw_paths, OpenClawApplyRequest,
+    openclaw_provider_id, resolve_openclaw_paths, OpenClawApplyRequest, OpenClawPaths,
 };
 use tpm_core::hookup::openclaw_io::{apply_openclaw_config, restore_openclaw_default};
 
+use crate::main_window::settings::hookup_probe::resolve_hermes_config_path_env;
 use crate::main_window::settings::page_hookup::cli_capabilities;
 use crate::main_window::settings::security::{
     is_non_official_https, is_official_mimo_https, safe_url_origin,
@@ -32,7 +32,47 @@ use crate::win32_sys::confirm_dialog::{
 use crate::win32_sys::dynload::Hwnd;
 use tpm_core::vault::slots::{guard_mimo_metered_key, guard_mimo_plan_key};
 
-const OPENCLAW_DEFAULT_AGENT_ID: &str = "main";
+/// Resolve the configured OpenClaw Agent ID from UI state (never hardcoded to `"main"`, `B-04`).
+pub fn resolve_openclaw_agent_id(st: &SettingsState) -> &str {
+    let trimmed = st.hookup_openclaw_agent_id.trim();
+    if trimmed.is_empty() {
+        "default"
+    } else {
+        trimmed
+    }
+}
+
+/// Resolve OpenClaw file paths using `st.hookup_openclaw_agent_id` (`B-04`).
+pub fn resolve_openclaw_paths_for_state(
+    st: &SettingsState,
+    home: &Path,
+) -> Result<OpenClawPaths, String> {
+    resolve_openclaw_paths(None, None, None, home, resolve_openclaw_agent_id(st))
+        .map_err(|e| e.to_string())
+}
+
+/// Build an [`OpenClawApplyRequest`] using `st.hookup_openclaw_agent_id` (`B-04`).
+pub fn build_openclaw_apply_request(
+    st: &SettingsState,
+    eff_url: String,
+    effective_key: String,
+) -> OpenClawApplyRequest {
+    let pid = openclaw_provider_id(&st.hookup_provider);
+    OpenClawApplyRequest {
+        provider: st.hookup_provider.clone(),
+        provider_id: pid.to_string(),
+        provider_name: st.hookup_provider.clone(),
+        base_url: eff_url,
+        model: st.hookup_model.clone(),
+        api: st.hookup_api_mode.clone(),
+        auth_style: auth_style_for(st, "api_key"),
+        api_key: effective_key,
+        env_key: st.hookup_env_key.clone(),
+        agent_id: resolve_openclaw_agent_id(st).to_string(),
+        rewritten_from: None,
+        base_url_verified: true,
+    }
+}
 
 fn now_secs() -> f64 {
     SystemTime::now()
@@ -80,8 +120,17 @@ fn resolve_codex_wire_api(provider: &str, base_url: &str) -> String {
         .unwrap_or_else(|_| "responses".to_string())
 }
 
-/// Resolve the target `xiaomi_mimo` plan account ID (selected -> first enabled -> legacy `None`).
+/// Resolve the target `xiaomi_mimo` plan account ID (`hookup_plan_account_id` -> selected -> first enabled).
 pub fn resolve_mimo_plan_account_id(st: &SettingsState) -> Option<String> {
+    if let Some(id) = st.hookup_plan_account_id.as_deref() {
+        if st
+            .plan_accounts
+            .iter()
+            .any(|a| a.account_id == id && a.provider == "xiaomi_mimo")
+        {
+            return Some(id.to_string());
+        }
+    }
     if let Some(sel) = st.plan_accounts.get(st.selected_plan_idx) {
         if sel.provider == "xiaomi_mimo" {
             return Some(sel.account_id.clone());
@@ -322,7 +371,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
         }
         "codex" => {
             let path = resolve_codex_config_path(None, &home);
-            let wire_api = resolve_codex_wire_api(&st.hookup_provider, &st.hookup_base_url);
+            let wire_api = resolve_codex_wire_api(&st.hookup_provider, &eff_url);
             let mut prov_id = String::from("tpm-");
             prov_id.push_str(&st.hookup_provider);
             let mut changes = build_hookup_changes(
@@ -366,8 +415,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 .map_err(|e| e.to_string())
         }
         "hermes" => {
-            let local_app = std::env::var("LOCALAPPDATA").ok();
-            let path = resolve_hermes_config_path(None, local_app.as_deref(), &home, cfg!(windows));
+            let path = resolve_hermes_config_path_env(&home);
             let slug = hermes_provider_slug(&st.hookup_provider);
             let changes = build_hookup_changes(
                 "provider",
@@ -408,11 +456,10 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
                 .map_err(|e| e.to_string())
         }
         "openclaw" => {
-            let paths =
-                match resolve_openclaw_paths(None, None, None, &home, OPENCLAW_DEFAULT_AGENT_ID) {
-                    Ok(p) => p,
-                    Err(e) => return set_hookup_feedback(st, e.to_string(), true),
-                };
+            let paths = match resolve_openclaw_paths_for_state(st, &home) {
+                Ok(p) => p,
+                Err(e) => return set_hookup_feedback(st, e, true),
+            };
             let pid = openclaw_provider_id(&st.hookup_provider);
             let changes = build_hookup_changes(
                 "provider",
@@ -434,20 +481,7 @@ pub fn apply_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwnd)
             ) {
                 return set_hookup_feedback(st, "已取消写入".to_string(), false);
             }
-            let req = OpenClawApplyRequest {
-                provider: st.hookup_provider.clone(),
-                provider_id: pid.to_string(),
-                provider_name: st.hookup_provider.clone(),
-                base_url: eff_url,
-                model: st.hookup_model.clone(),
-                api: st.hookup_api_mode.clone(),
-                auth_style: auth_style_for(st, "api_key"),
-                api_key: effective_key,
-                env_key: st.hookup_env_key.clone(),
-                agent_id: OPENCLAW_DEFAULT_AGENT_ID.to_string(),
-                rewritten_from: None,
-                base_url_verified: true,
-            };
+            let req = build_openclaw_apply_request(st, eff_url, effective_key);
             apply_openclaw_config(data_dir, &paths, &req, ts, None)
                 .map(|_| None)
                 .map_err(|e| e.to_string())
@@ -490,8 +524,7 @@ pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwn
             }
         }
         "hermes" => {
-            let local_app = std::env::var("LOCALAPPDATA").ok();
-            let path = resolve_hermes_config_path(None, local_app.as_deref(), &home, cfg!(windows));
+            let path = resolve_hermes_config_path_env(&home);
             if !confirm_modal(
                 owner,
                 &spec_confirm_hookup_restore("Hermes", &path.display().to_string()),
@@ -505,14 +538,13 @@ pub fn restore_hookup_action(st: &mut SettingsState, data_dir: &Path, owner: Hwn
             }
         }
         "openclaw" => {
-            let paths =
-                match resolve_openclaw_paths(None, None, None, &home, OPENCLAW_DEFAULT_AGENT_ID) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        st.hookup_feedback = Some((e.to_string(), true));
-                        return;
-                    }
-                };
+            let paths = match resolve_openclaw_paths_for_state(st, &home) {
+                Ok(p) => p,
+                Err(e) => {
+                    st.hookup_feedback = Some((e, true));
+                    return;
+                }
+            };
             if !confirm_modal(
                 owner,
                 &spec_confirm_hookup_restore("OpenClaw", &paths.config_path.display().to_string()),

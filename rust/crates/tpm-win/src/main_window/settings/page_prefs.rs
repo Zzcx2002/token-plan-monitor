@@ -14,10 +14,10 @@ use crate::main_window::controls::{
 use crate::main_window::settings::components::{
     draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
 };
+use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::{
     SettingsState, EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
 };
-use crate::render::canvas::{draw_card, hex_color};
 use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
@@ -55,16 +55,10 @@ pub fn render_prefs_page(
 ) -> f32 {
     let mut y = start_y;
 
+    let is_dark = view_state.effective_is_dark();
     let card_h = 188.0;
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        card_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
+    draw_settings_group_card(
+        pm, origin_x, y, content_w, card_h, false, scale, is_dark, palette,
     );
     let ix = origin_x + 14.0;
     let iw = content_w - 28.0;
@@ -102,7 +96,7 @@ pub fn render_prefs_page(
         fy - 2.0,
         (iw - 100.0).max(160.0),
         26.0,
-        7.0,
+        13.0,
         scale,
         &theme_items,
         t_idx,
@@ -111,6 +105,7 @@ pub fn render_prefs_page(
         palette,
     );
     fy += 34.0;
+    draw_inset_hairline(pm, origin_x, fy - 3.0, content_w, 14.0, scale, palette);
 
     fy += draw_toggle_switch(
         pm,
@@ -125,6 +120,7 @@ pub fn render_prefs_page(
         scale,
         palette,
     ) + 4.0;
+    draw_inset_hairline(pm, origin_x, fy - 2.0, content_w, 14.0, scale, palette);
     fy += draw_toggle_switch(
         pm,
         texts,
@@ -138,6 +134,7 @@ pub fn render_prefs_page(
         scale,
         palette,
     ) + 4.0;
+    draw_inset_hairline(pm, origin_x, fy - 2.0, content_w, 14.0, scale, palette);
     fy += draw_toggle_switch(
         pm,
         texts,
@@ -151,6 +148,7 @@ pub fn render_prefs_page(
         scale,
         palette,
     ) + 8.0;
+    draw_inset_hairline(pm, origin_x, fy - 4.0, content_w, 14.0, scale, palette);
 
     push_text(
         texts,
@@ -176,7 +174,7 @@ pub fn render_prefs_page(
         fy - 1.0,
         (iw - 100.0).clamp(140.0, 200.0),
         26.0,
-        7.0,
+        13.0,
         scale,
         &style_items,
         style_idx,
@@ -214,7 +212,7 @@ pub fn render_prefs_page(
         y,
         content_w,
         "高级偏好",
-        Some("保留天数 · 托盘提示 · 配置导出"),
+        Some("轮询间隔 · 保留天数 · 配置导出"),
         None,
         expanded,
         scale,
@@ -230,7 +228,7 @@ pub fn render_prefs_page(
             hits,
             edits,
             EDIT_PREFS_REFRESH_MINUTES,
-            "按量账单刷新间隔（分钟，5–1440）",
+            "云端套餐轮询间隔（分钟，5–1440）",
             &st.prefs_refresh_minutes,
             "15",
             gx,

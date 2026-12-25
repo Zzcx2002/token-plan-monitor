@@ -5,7 +5,8 @@
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::controls::{draw_action_button, HitAction, HitRegion, TextBufItem};
+use crate::main_window::controls::{HitAction, HitRegion, TextBufItem};
+use crate::main_window::settings::surface_chrome::draw_model_pill_chip;
 use crate::main_window::settings::SettingsState;
 
 pub(super) fn fetched_model_chips_height(models: &[String]) -> f32 {
@@ -42,7 +43,7 @@ pub(super) fn draw_fetched_model_chips(
         } else {
             m.clone()
         };
-        draw_action_button(
+        draw_model_pill_chip(
             pm,
             texts,
             hits,
@@ -50,10 +51,10 @@ pub(super) fn draw_fetched_model_chips(
             cy,
             chip_w,
             22.0,
-            scale,
             &short,
             st.hookup_model == *m,
             HitAction::SettingsSelectHookupModel(m.clone()),
+            scale,
             palette,
         );
     }
@@ -99,7 +100,7 @@ pub(super) fn draw_mimo_reuse_controls(
         {
             (
                 "当前 Base URL 非官方域名，保存时将拒绝复用".to_string(),
-                palette.warning,
+                palette.status_warning_text,
             )
         } else if let Some(acc) = mimo_acc {
             let lbl = if acc.label.trim().is_empty() {
@@ -111,7 +112,7 @@ pub(super) fn draw_mimo_reuse_controls(
         } else {
             (
                 "未检测到可用套餐 Key，请先到套餐页配置".to_string(),
-                palette.warning,
+                palette.status_warning_text,
             )
         };
         push_text(
@@ -170,7 +171,7 @@ pub(super) fn draw_readonly_mimo_key_box(
         (fy + 18.0) * scale,
         iw * scale,
         29.0 * scale,
-        7.0 * scale,
+        8.0 * scale,
         hex_color(palette.well_inset, 255),
     );
     stroke_rounded_rect(
@@ -179,7 +180,7 @@ pub(super) fn draw_readonly_mimo_key_box(
         (fy + 18.0) * scale,
         iw * scale,
         29.0 * scale,
-        7.0 * scale,
+        8.0 * scale,
         1.0,
         hex_color(palette.border_subtle, 255),
     );
