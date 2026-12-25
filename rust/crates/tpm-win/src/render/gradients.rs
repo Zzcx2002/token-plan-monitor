@@ -49,7 +49,14 @@ pub fn draw_soft_card(
     is_dark: bool,
 ) {
     let [x, y, w, h, rad] = r;
-    if w <= 1.0 || h <= 1.0 {
+    if !(x.is_finite()
+        && y.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && rad.is_finite()
+        && w > 1.0
+        && h > 1.0)
+    {
         return;
     }
     if !is_dark {

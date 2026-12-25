@@ -25,11 +25,21 @@ struct RRectBounds {
 
 fn rrect_bounds(pm: &PixmapMut<'_>, rect: [f32; 5]) -> Option<RRectBounds> {
     let [x, y, w, h, rad] = rect;
-    if w <= 0.0 || h <= 0.0 {
+    if !(x.is_finite()
+        && y.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && rad.is_finite()
+        && w > 0.0
+        && h > 0.0)
+    {
+        return None;
+    }
+    let (x1, y1) = (x + w, y + h);
+    if !x1.is_finite() || !y1.is_finite() {
         return None;
     }
     let r = rad.clamp(0.0, (w * 0.5).min(h * 0.5));
-    let (x1, y1) = (x + w, y + h);
     let (pm_w, pm_h) = (pm.width() as usize, pm.height() as usize);
     let ix0 = x.floor().max(0.0) as usize;
     let iy0 = y.floor().max(0.0) as usize;
@@ -68,8 +78,8 @@ const fn div255(x: u32) -> u32 {
     (t + (t >> 8)) >> 8
 }
 
-fn color_to_u8(c: Color) -> (u8, u8, u8, u8) {
-    let u = c.to_color_u8();
+fn premul_u8(c: Color) -> (u8, u8, u8, u8) {
+    let u = c.premultiply().to_color_u8();
     (u.red(), u.green(), u.blue(), u.alpha())
 }
 
@@ -85,20 +95,35 @@ fn blend_px_premul(data: &mut [u8], off: usize, sr: u32, sg: u32, sb: u32, sa: u
     data[off + 3] = (sa + div255(u32::from(data[off + 3]) * inv)).min(255) as u8;
 }
 
-fn blend_px_straight_cov(data: &mut [u8], off: usize, rgb: (u8, u8, u8), sa: u32) {
-    if sa == 0 {
+fn blend_px_premul_cov(data: &mut [u8], off: usize, pm: (u8, u8, u8, u8), cov: u32) {
+    if cov == 0 || pm.3 == 0 {
         return;
     }
-    if sa >= 255 {
-        data[off..off + 4].copy_from_slice(&[rgb.0, rgb.1, rgb.2, 255]);
+    if cov >= 255 {
+        if pm.3 == 255 {
+            data[off..off + 4].copy_from_slice(&[pm.0, pm.1, pm.2, 255]);
+        } else {
+            blend_px_premul(
+                data,
+                off,
+                u32::from(pm.0),
+                u32::from(pm.1),
+                u32::from(pm.2),
+                u32::from(pm.3),
+            );
+        }
+        return;
+    }
+    let sa = div255(u32::from(pm.3) * cov);
+    if sa == 0 {
         return;
     }
     blend_px_premul(
         data,
         off,
-        div255(u32::from(rgb.0) * sa),
-        div255(u32::from(rgb.1) * sa),
-        div255(u32::from(rgb.2) * sa),
+        div255(u32::from(pm.0) * cov),
+        div255(u32::from(pm.1) * cov),
+        div255(u32::from(pm.2) * cov),
         sa,
     );
 }
@@ -161,11 +186,11 @@ fn blend_cov_px(
     xi: usize,
     py: f32,
     b: &RRectBounds,
-    c: (u8, u8, u8, u8),
+    pm: (u8, u8, u8, u8),
 ) {
-    if c.3 > 0 {
-        let sa = (f32::from(c.3) * rrect_cov(xi as f32 + 0.5, py, b)).round() as u32;
-        blend_px_straight_cov(data, off, (c.0, c.1, c.2), sa);
+    if pm.3 > 0 {
+        let cov = (rrect_cov(xi as f32 + 0.5, py, b) * 255.0).round() as u32;
+        blend_px_premul_cov(data, off, pm, cov);
     }
 }
 
@@ -179,11 +204,11 @@ pub(super) fn fill_v_grad_rrect_fast(
     let Some(b) = rrect_bounds(pm, rect) else {
         return;
     };
-    let (c0, c1) = (color_to_u8(top), color_to_u8(bot));
-    let both_opaque = c0.3 == 255 && c1.3 == 255;
+    let (p0, p1) = (premul_u8(top), premul_u8(bot));
+    let both_opaque = p0.3 == 255 && p1.3 == 255;
     let inv_h = 65536.0 / rect[3].max(1e-4);
     let left_cov = if b.ix0 < b.mid_x0 {
-        ((b.ix0 as f32 + 1.0 - b.x).clamp(0.0, 1.0) * 255.0).round() as u32
+        (((b.ix0 as f32 + 1.0).min(b.x1) - b.x).clamp(0.0, 1.0) * 255.0).round() as u32
     } else {
         0
     };
@@ -198,20 +223,20 @@ pub(super) fn fill_v_grad_rrect_fast(
 
     for yi in b.iy0..b.iy1 {
         let py = yi as f32 + 0.5;
-        let rgba = lerp_rgba_fp(
-            c0,
-            c1,
+        let pc = lerp_rgba_fp(
+            p0,
+            p1,
             (((py - b.y) * inv_h).round() as i32).clamp(0, 65536),
         );
-        if rgba.3 == 0 {
+        if pc.3 == 0 {
             continue;
         }
-        let rgb = (rgba.0, rgba.1, rgba.2);
+        let rgb = (pc.0, pc.1, pc.2);
         let row_off = yi * b.stride;
         let in_mid_y = py >= b.inner_y0 && py <= b.inner_y1;
         if in_mid_y && both_opaque {
             if b.ix0 < b.mid_x0 {
-                blend_px_straight_cov(data, row_off + b.ix0 * 4, rgb, left_cov);
+                blend_px_premul_cov(data, row_off + b.ix0 * 4, pc, left_cov);
             }
             if mid_bytes > 0 {
                 let off = row_off + b.mid_x0 * 4;
@@ -228,7 +253,7 @@ pub(super) fn fill_v_grad_rrect_fast(
                 }
             }
             if b.mid_x1 < b.ix1 {
-                blend_px_straight_cov(data, row_off + b.mid_x1 * 4, rgb, right_cov);
+                blend_px_premul_cov(data, row_off + b.mid_x1 * 4, pc, right_cov);
             }
             continue;
         }
@@ -238,30 +263,41 @@ pub(super) fn fill_v_grad_rrect_fast(
             (b.inner_x0, b.inner_x1)
         };
         for xi in b.ix0..le {
-            blend_cov_px(data, row_off + xi * 4, xi, py, &b, rgba);
+            blend_cov_px(data, row_off + xi * 4, xi, py, &b, pc);
         }
         if le < rs {
             let ycov = if in_mid_y {
-                1.0
+                255u32
             } else {
-                ((py - b.y).min(b.y1 - py).min(0.5) + 0.5).clamp(0.0, 1.0)
+                (((py - b.y).min(b.y1 - py).min(0.5) + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32
             };
-            let sa = (f32::from(rgba.3) * ycov).round() as u32;
-            if sa >= 255 {
+            if ycov >= 255 && pc.3 == 255 {
                 fill_opaque_span(data, row_off + le * 4, rs - le, rgb);
-            } else if sa > 0 {
-                let (sr, sg, sb) = (
-                    div255(u32::from(rgb.0) * sa),
-                    div255(u32::from(rgb.1) * sa),
-                    div255(u32::from(rgb.2) * sa),
-                );
-                for xi in le..rs {
-                    blend_px_premul(data, row_off + xi * 4, sr, sg, sb, sa);
+            } else if ycov > 0 {
+                let (sr, sg, sb, sa) = if ycov >= 255 {
+                    (
+                        u32::from(pc.0),
+                        u32::from(pc.1),
+                        u32::from(pc.2),
+                        u32::from(pc.3),
+                    )
+                } else {
+                    (
+                        div255(u32::from(pc.0) * ycov),
+                        div255(u32::from(pc.1) * ycov),
+                        div255(u32::from(pc.2) * ycov),
+                        div255(u32::from(pc.3) * ycov),
+                    )
+                };
+                if sa > 0 {
+                    for xi in le..rs {
+                        blend_px_premul(data, row_off + xi * 4, sr, sg, sb, sa);
+                    }
                 }
             }
         }
         for xi in rs..b.ix1 {
-            blend_cov_px(data, row_off + xi * 4, xi, py, &b, rgba);
+            blend_cov_px(data, row_off + xi * 4, xi, py, &b, pc);
         }
     }
 }
@@ -276,8 +312,8 @@ pub(super) fn fill_h_grad_rrect_fast(
     let Some(b) = rrect_bounds(pm, rect) else {
         return;
     };
-    let (c0, c1) = (color_to_u8(left), color_to_u8(right));
-    let both_opaque = c0.3 == 255 && c1.3 == 255;
+    let (p0, p1) = (premul_u8(left), premul_u8(right));
+    let both_opaque = p0.3 == 255 && p1.3 == 255;
     let inv_w = 1.0 / rect[2].max(1e-4);
     let dt_x = (inv_w * 65536.0).round() as i32;
     let t0_fp = ((b.ix0 as f32 + 0.5 - b.x) * inv_w * 65536.0).round() as i32;
@@ -302,7 +338,7 @@ pub(super) fn fill_h_grad_rrect_fast(
                 xi,
                 py,
                 &b,
-                lerp_rgba_fp(c0, c1, t_fp.clamp(0, 65536)),
+                lerp_rgba_fp(p0, p1, t_fp.clamp(0, 65536)),
             );
             t_fp += dt_x;
         }
@@ -315,9 +351,9 @@ pub(super) fn fill_h_grad_rrect_fast(
                     }
                 } else {
                     for xi in le..rs {
-                        let rgba = lerp_rgba_fp(c0, c1, t_fp.clamp(0, 65536));
+                        let pc = lerp_rgba_fp(p0, p1, t_fp.clamp(0, 65536));
                         data[row_off + xi * 4..row_off + xi * 4 + 4]
-                            .copy_from_slice(&[rgba.0, rgba.1, rgba.2, 255]);
+                            .copy_from_slice(&[pc.0, pc.1, pc.2, 255]);
                         t_fp += dt_x;
                     }
                     cached_mid_row = Some(off);
@@ -331,13 +367,8 @@ pub(super) fn fill_h_grad_rrect_fast(
                         as u32
                 };
                 for xi in le..rs {
-                    let rgba = lerp_rgba_fp(c0, c1, t_fp.clamp(0, 65536));
-                    let sa = if ycov >= 255 {
-                        u32::from(rgba.3)
-                    } else {
-                        div255(u32::from(rgba.3) * ycov)
-                    };
-                    blend_px_straight_cov(data, row_off + xi * 4, (rgba.0, rgba.1, rgba.2), sa);
+                    let pc = lerp_rgba_fp(p0, p1, t_fp.clamp(0, 65536));
+                    blend_px_premul_cov(data, row_off + xi * 4, pc, ycov);
                     t_fp += dt_x;
                 }
             }
@@ -349,7 +380,7 @@ pub(super) fn fill_h_grad_rrect_fast(
                 xi,
                 py,
                 &b,
-                lerp_rgba_fp(c0, c1, t_fp.clamp(0, 65536)),
+                lerp_rgba_fp(p0, p1, t_fp.clamp(0, 65536)),
             );
             t_fp += dt_x;
         }
@@ -366,9 +397,7 @@ pub(super) fn fill_diag_grad_rrect_fast(
     let Some(b) = rrect_bounds(pm, rect) else {
         return;
     };
-    let (c0, c1) = (color_to_u8(start), color_to_u8(end));
-    let same_rgb = c0.0 == c1.0 && c0.1 == c1.1 && c0.2 == c1.2;
-    let (a0, a1) = (i32::from(c0.3), i32::from(c1.3));
+    let (p0, p1) = (premul_u8(start), premul_u8(end));
     let denom = (rect[2] * rect[2] + rect[3] * rect[3]).max(1e-4);
     let (wx, hy) = (rect[2] / denom, rect[3] / denom);
     let dt_x = (wx * 65536.0).round() as i32;
@@ -377,36 +406,24 @@ pub(super) fn fill_diag_grad_rrect_fast(
     for yi in b.iy0..b.iy1 {
         let py = yi as f32 + 0.5;
         let ty = (py - b.y) * hy;
-        if c0.3 >= c1.3 && ty >= 1.0 && c1.3 == 0 {
+        if p0.3 >= p1.3 && ty >= 1.0 && p1.3 == 0 {
             continue;
         }
         let row_off = yi * b.stride;
         let in_mid_y = py >= b.inner_y0 && py <= b.inner_y1;
         let mut t_fp = (((b.ix0 as f32 + 0.5 - b.x) * wx + ty) * 65536.0).round() as i32;
         for xi in b.ix0..b.ix1 {
-            if c1.3 == 0 && t_fp >= 65536 && dt_x > 0 {
+            if p1.3 == 0 && t_fp >= 65536 && dt_x > 0 {
                 break;
             }
-            let tf = t_fp.clamp(0, 65536);
-            let sa_b = ((a0 * (65536 - tf) + a1 * tf + 32768) >> 16) as u32;
-            if sa_b > 0 {
-                let sa = if in_mid_y && xi >= b.mid_x0 && xi < b.mid_x1 {
-                    sa_b
+            let pc = lerp_rgba_fp(p0, p1, t_fp.clamp(0, 65536));
+            if pc.3 > 0 {
+                let cov = if in_mid_y && xi >= b.mid_x0 && xi < b.mid_x1 {
+                    255u32
                 } else {
-                    div255(sa_b * (rrect_cov(xi as f32 + 0.5, py, &b) * 255.0).round() as u32)
+                    (rrect_cov(xi as f32 + 0.5, py, &b) * 255.0).round() as u32
                 };
-                if sa > 0 {
-                    let rgb = if same_rgb {
-                        (c0.0, c0.1, c0.2)
-                    } else {
-                        (
-                            lerp_u8_fp(c0.0, c1.0, tf),
-                            lerp_u8_fp(c0.1, c1.1, tf),
-                            lerp_u8_fp(c0.2, c1.2, tf),
-                        )
-                    };
-                    blend_px_straight_cov(data, row_off + xi * 4, rgb, sa);
-                }
+                blend_px_premul_cov(data, row_off + xi * 4, pc, cov);
             }
             t_fp += dt_x;
         }
@@ -422,13 +439,19 @@ pub(super) fn stroke_top_rim_fast(
     r: f32,
     color: Color,
 ) {
-    if w <= r * 2.0 {
+    if !(x.is_finite()
+        && y.is_finite()
+        && w.is_finite()
+        && r.is_finite()
+        && r >= 0.0
+        && w > r * 2.0)
+    {
         return;
     }
-    let rgba = color_to_u8(color);
+    let pc = premul_u8(color);
     let yi = (y + 0.5).floor() as i32;
     let (pm_w, pm_h) = (pm.width() as usize, pm.height() as i32);
-    if rgba.3 == 0 || yi < 0 || yi >= pm_h {
+    if pc.3 == 0 || yi < 0 || yi >= pm_h {
         return;
     }
     let (ix0, ix1) = (
@@ -436,16 +459,30 @@ pub(super) fn stroke_top_rim_fast(
         (x + w - r).ceil().min(pm_w as f32).max(0.0) as usize,
     );
     let row_off = yi as usize * pm_w * 4;
-    let sa = u32::from(rgba.3);
-    let (sr, sg, sb) = (
-        div255(u32::from(rgba.0) * sa),
-        div255(u32::from(rgba.1) * sa),
-        div255(u32::from(rgba.2) * sa),
+    let (sr, sg, sb, sa) = (
+        u32::from(pc.0),
+        u32::from(pc.1),
+        u32::from(pc.2),
+        u32::from(pc.3),
     );
     let data = pm.data_mut();
     for xi in ix0..ix1 {
         blend_px_premul(data, row_off + xi * 4, sr, sg, sb, sa);
     }
+}
+
+fn v_edge_cols(edge: f32, pm_w: usize) -> [(usize, u32); 2] {
+    let c0 = (edge - 0.5).floor() as i32;
+    let mk = |c: i32| {
+        if c < 0 || c >= pm_w as i32 {
+            (0, 0)
+        } else {
+            let cov =
+                ((1.0 - (c as f32 + 0.5 - edge).abs()).clamp(0.0, 1.0) * 255.0).round() as u32;
+            (c as usize, cov)
+        }
+    };
+    [mk(c0), mk(c0 + 1)]
 }
 
 #[inline(never)]
@@ -456,11 +493,21 @@ pub(super) fn stroke_v_grad_rrect_fast(
     bot: Color,
 ) {
     let [x, y, w, h, rad] = rect;
-    if w <= 1.0 || h <= 1.0 {
+    if !(x.is_finite()
+        && y.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && rad.is_finite()
+        && w > 1.0
+        && h > 1.0)
+    {
+        return;
+    }
+    let (x1, y1) = (x + w, y + h);
+    if !x1.is_finite() || !y1.is_finite() {
         return;
     }
     let r = rad.clamp(0.0, (w * 0.5).min(h * 0.5));
-    let (x1, y1) = (x + w, y + h);
     let (pm_w, pm_h) = (pm.width() as usize, pm.height() as usize);
     let (ix0, iy0) = (
         (x - 0.5).floor().max(0.0) as usize,
@@ -473,19 +520,22 @@ pub(super) fn stroke_v_grad_rrect_fast(
     if ix0 >= ix1 || iy0 >= iy1 {
         return;
     }
-    let (c0, c1) = (color_to_u8(top), color_to_u8(bot));
+    let (p0, p1) = (premul_u8(top), premul_u8(bot));
     let (inv_h, cx0, cx1) = (
         65536.0 / h.max(1e-4),
         (x + r).ceil().max(ix0 as f32).min(ix1 as f32) as usize,
         (x1 - r).floor().min(ix1 as f32).max(ix0 as f32) as usize,
     );
-    let (cy0, cy1) = ((y + r).ceil(), (y1 - r).floor());
-    let (lx, rx) = (
-        x.floor().max(0.0) as usize,
-        (x1 - 0.5).floor().max(0.0) as usize,
-    );
-    let lx_cov = ((1.0 - (lx as f32 + 0.5 - x).abs()).clamp(0.0, 1.0) * 255.0).round() as u32;
-    let rx_cov = ((1.0 - (x1 - (rx as f32 + 0.5)).abs()).clamp(0.0, 1.0) * 255.0).round() as u32;
+    let y_lo = y + r;
+    let y_hi = (y1 - r).max(y_lo);
+    let (cy0, cy1) = (y_lo.ceil(), y_hi.floor());
+    let [l0, mut l1] = v_edge_cols(x, pm_w);
+    let [mut r0, r1] = v_edge_cols(x1, pm_w);
+    if l1.1 > 0 && r0.1 > 0 && l1.0 == r0.0 {
+        l1.1 = (l1.1 + r0.1).min(255);
+        r0.1 = 0;
+    }
+    let v_cols = [l0, l1, r0, r1];
     let (r_min, r_max) = ((r - 1.2).max(0.0), r + 1.2);
     let (r_min_sq, r_max_sq, stride) = (r_min * r_min, r_max * r_max, pm_w * 4);
     let cx1 = cx1.max(cx0);
@@ -493,55 +543,40 @@ pub(super) fn stroke_v_grad_rrect_fast(
 
     for yi in iy0..iy1 {
         let py = yi as f32 + 0.5;
-        let rgba = lerp_rgba_fp(c0, c1, (((py - y) * inv_h).round() as i32).clamp(0, 65536));
-        if rgba.3 == 0 {
+        let pc = lerp_rgba_fp(p0, p1, (((py - y) * inv_h).round() as i32).clamp(0, 65536));
+        if pc.3 == 0 {
             continue;
         }
-        let (rgb, row_off) = ((rgba.0, rgba.1, rgba.2), yi * stride);
+        let row_off = yi * stride;
         if py >= cy0 && py <= cy1 {
-            if lx < pm_w {
-                blend_px_straight_cov(
-                    data,
-                    row_off + lx * 4,
-                    rgb,
-                    div255(u32::from(rgba.3) * lx_cov),
-                );
-            }
-            if rx < pm_w {
-                blend_px_straight_cov(
-                    data,
-                    row_off + rx * 4,
-                    rgb,
-                    div255(u32::from(rgba.3) * rx_cov),
-                );
+            for &(col, cov) in &v_cols {
+                if cov > 0 {
+                    blend_px_premul_cov(data, row_off + col * 4, pc, cov);
+                }
             }
             continue;
         }
-        let dy = py - py.clamp(y + r, y1 - r);
+        let dy = py - py.clamp(y_lo, y_hi);
         let dy2 = dy * dy;
         for (range, cx_ref) in [(ix0..cx0, x + r), (cx1..ix1, x1 - r)] {
             for xi in range {
                 let dx = xi as f32 + 0.5 - cx_ref;
                 let d2 = dx * dx + dy2;
                 if d2 >= r_min_sq && d2 <= r_max_sq {
-                    let cov = (1.0 - (d2.sqrt() - r).abs()).clamp(0.0, 1.0);
-                    blend_px_straight_cov(
-                        data,
-                        row_off + xi * 4,
-                        rgb,
-                        (f32::from(rgba.3) * cov).round() as u32,
-                    );
+                    let cov =
+                        ((1.0 - (d2.sqrt() - r).abs()).clamp(0.0, 1.0) * 255.0).round() as u32;
+                    blend_px_premul_cov(data, row_off + xi * 4, pc, cov);
                 }
             }
         }
         if (py - y).abs() <= 1.0 || (y1 - py).abs() <= 1.0 {
-            let sa = (f32::from(rgba.3) * (1.0 - (py - y).min(y1 - py).abs()).clamp(0.0, 1.0))
-                .round() as u32;
+            let cov = ((1.0 - (py - y).min(y1 - py).abs()).clamp(0.0, 1.0) * 255.0).round() as u32;
+            let sa = div255(u32::from(pc.3) * cov);
             if sa > 0 {
                 let (sr, sg, sb) = (
-                    div255(u32::from(rgb.0) * sa),
-                    div255(u32::from(rgb.1) * sa),
-                    div255(u32::from(rgb.2) * sa),
+                    div255(u32::from(pc.0) * cov),
+                    div255(u32::from(pc.1) * cov),
+                    div255(u32::from(pc.2) * cov),
                 );
                 for xi in cx0..cx1 {
                     blend_px_premul(data, row_off + xi * 4, sr, sg, sb, sa);

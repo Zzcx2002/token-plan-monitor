@@ -231,6 +231,20 @@ unsafe extern "system" fn edit_cue_wnd_proc(
     let Some(eu) = edit_user32() else {
         return 0;
     };
+    let dark_cue = if msg == WM_PAINT && wparam == 0 {
+        let cue = dark_cue_to_paint(hwnd);
+        if cue.is_some() {
+            // SAFETY: Valid owned child `EDIT` HWND; expanding any partial dirty rect to the full
+            // client area with erase before `orig`'s `BeginPaint` consumes and validates it
+            // prevents double-blending anti-aliased cue edges without queueing extra paints.
+            unsafe {
+                let _ = (eu.invalidate_rect)(hwnd, ptr::null(), 1);
+            }
+        }
+        cue
+    } else {
+        None
+    };
     // SAFETY: `orig` is the original `EDIT` wndproc; no `RefCell` borrow is held across this call.
     let res = unsafe { (eu.call_window_proc_w)(orig, hwnd, msg, wparam, lparam) };
     match msg {
@@ -249,10 +263,12 @@ unsafe extern "system" fn edit_cue_wnd_proc(
             }
         }
         WM_PAINT => {
-            if let Some(cue_w) = dark_cue_to_paint(hwnd) {
-                if wparam != 0 {
+            if wparam != 0 {
+                if let Some(cue_w) = dark_cue_to_paint(hwnd) {
                     paint_dark_cue(hwnd, wparam as Hdc, &cue_w);
-                } else if let Some(u) = user32() {
+                }
+            } else if let Some(cue_w) = dark_cue {
+                if let Some(u) = user32() {
                     // SAFETY: Paired `GetDC`/`ReleaseDC` around Dark cue overlay draw.
                     let hdc = unsafe { (u.get_dc)(hwnd) };
                     if !hdc.is_null() {
