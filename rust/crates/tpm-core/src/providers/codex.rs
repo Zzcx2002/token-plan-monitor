@@ -400,7 +400,7 @@ pub fn read_codex_session_rate_limits(
     }
     let mut files = Vec::new();
     collect_jsonl_files(sessions_root, &mut files);
-    files.sort_by_key(|a| std::cmp::Reverse(a.1));
+    crate::small_sort::sort_by_key(&mut files, |a| std::cmp::Reverse(a.1));
 
     for (path, _) in files.into_iter().take(MAX_LOG_FILES_TO_SCAN) {
         if is_unsafe_path(&path) {

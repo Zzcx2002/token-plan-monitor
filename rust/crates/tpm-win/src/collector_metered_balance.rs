@@ -44,7 +44,7 @@ pub(crate) fn compute_prefs_digest(prefs: &MeteredPreferences) -> String {
     raw.push_str(&prefs.fx.target_currency.trim().to_ascii_uppercase());
     raw.push('|');
     let mut rates: Vec<(&String, &String)> = prefs.fx.rates.iter().collect();
-    rates.sort_by_key(|(k, _)| *k);
+    tpm_core::small_sort::sort_by_key(&mut rates, |(k, _)| *k);
     for (k, v) in rates {
         raw.push_str(&k.trim().to_ascii_uppercase());
         raw.push('=');
@@ -57,7 +57,7 @@ pub(crate) fn compute_prefs_digest(prefs: &MeteredPreferences) -> String {
         .iter()
         .map(|a| (a.account_id.as_str(), a.provider.as_str(), a.enabled))
         .collect();
-    accs.sort();
+    tpm_core::small_sort::sort_by(&mut accs, |a, b| a.cmp(b));
     for (id, prov, enabled) in accs {
         raw.push_str(id);
         raw.push(':');
@@ -419,7 +419,9 @@ pub(crate) fn build_sparkline_buckets(
                 .get(day_key)
                 .map(|mm| mm.iter().map(|(k, &v)| (k.clone(), v)).collect())
                 .unwrap_or_default();
-            by_model.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            tpm_core::small_sort::sort_by(&mut by_model, |a, b| {
+                b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+            });
             crate::state_m3::SparklineBucket {
                 label: format!("{m:02}-{d:02}"),
                 dims: *dims,

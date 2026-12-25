@@ -87,7 +87,7 @@ impl OrcaSessionIndex {
         for s in &sessions {
             sessions_by_id.insert(s.orca_session_id.clone(), s.clone());
         }
-        sessions.sort_by_key(|s| (s.lease_live, s.updated_at_ms));
+        crate::small_sort::sort_by_key(&mut sessions, |s| (s.lease_live, s.updated_at_ms));
         let mut by_native_id = BTreeMap::new();
         for s in sessions {
             for nid in &s.native_session_ids {
@@ -236,11 +236,13 @@ pub fn try_poll_live_activities_on_conn(
             !live_ids.contains(s.orca_session_id.as_str()) && effective_activity_ms(s) >= cutoff_ms
         })
         .collect();
-    recent_other.sort_by_key(|s| std::cmp::Reverse(effective_activity_ms(s)));
+    crate::small_sort::sort_by_key(&mut recent_other, |s| {
+        std::cmp::Reverse(effective_activity_ms(s))
+    });
     recent_other.truncate(128);
 
     let mut candidates = live_or_open;
-    candidates.sort_by_key(|s| {
+    crate::small_sort::sort_by_key(&mut candidates, |s| {
         std::cmp::Reverse((
             s.lease_live,
             s.last_turn_state == "open",

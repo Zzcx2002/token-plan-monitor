@@ -78,7 +78,7 @@ impl ProcessActivityTracker {
                 matched.push((sample, m));
             }
         }
-        matched.sort_unstable_by_key(|(s, _)| s.pid);
+        crate::small_sort::sort_by_key(&mut matched, |(s, _)| s.pid);
 
         // Promote python -I -c ... acp spawned directly by cmd.exe /c hermes.cmd acp.
         if enabled_entries.iter().any(|e| e.agent_id == "hermes") {
@@ -108,7 +108,7 @@ impl ProcessActivityTracker {
                     ));
                 }
             }
-            matched.sort_unstable_by_key(|(s, _)| s.pid);
+            crate::small_sort::sort_by_key(&mut matched, |(s, _)| s.pid);
         }
 
         // Deduplicate parent-child same-agent wrapper chains while keeping explicit subagent CLIs.
@@ -228,7 +228,7 @@ impl ProcessActivityTracker {
         }
 
         self.pids.retain(|(pid, _)| seen_pids.contains(pid));
-        best_per_key.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        crate::small_sort::sort_by(&mut best_per_key, |a, b| a.0.cmp(&b.0));
         let sessions = best_per_key.into_iter().map(|(_, s, _)| s).collect();
         (sessions, alive_pids)
     }

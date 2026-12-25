@@ -211,7 +211,7 @@ pub fn build_view_state(
             });
         }
     }
-    all_buckets.sort_by(|a, b| {
+    crate::small_sort::sort_by(&mut all_buckets, |a, b| {
         a.date
             .cmp(&b.date)
             .then(a.account_id.cmp(&b.account_id))

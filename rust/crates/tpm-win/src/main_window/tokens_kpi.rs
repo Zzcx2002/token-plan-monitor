@@ -415,7 +415,7 @@ pub(super) fn sort_token_rows_with_baseline(
             baseline.and_then(|b| b.get(&r.model_key)),
         )
     };
-    rows.sort_unstable_by(|a, b| {
+    tpm_core::small_sort::sort_by(rows, |a, b| {
         let (da, db) = (eff(a), eff(b));
         let primary = match sort {
             TokenSort::Total => db.total().cmp(&da.total()),

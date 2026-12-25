@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use tpm_core::schema::agents::{AgentsFile, CustomAgentSpec};
+use tpm_core::schema::agents::CustomAgentSpec;
 use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
 use tpm_core::schema::metered::MeteredPreferences;
 use tpm_core::schema::{read_json_value, write_schema_json};
@@ -49,6 +49,21 @@ pub fn save_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, save_c
 where
     F: FnOnce(&str, &str, &str, &str) -> Result<(), String>,
 {
+    let mut opt = Some(save_cred);
+    save_plan_account_dyn(st, data_dir, &mut |p, ak, sk, id| match opt.take() {
+        Some(f) => f(p, ak, sk, id),
+        None => Err("duplicate save".to_string()),
+    })
+}
+
+type SaveCredFn<'a> = &'a mut dyn FnMut(&str, &str, &str, &str) -> Result<(), String>;
+
+#[inline(never)]
+fn save_plan_account_dyn(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    save_cred: SaveCredFn<'_>,
+) -> bool {
     if !st.validate_account() {
         return false;
     }
@@ -211,6 +226,19 @@ pub fn delete_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, dele
 where
     F: FnOnce(&str, &str) -> Result<(), String>,
 {
+    let mut opt = Some(delete_cred);
+    delete_plan_account_dyn(st, data_dir, &mut |p, id| match opt.take() {
+        Some(f) => f(p, id),
+        None => Err("duplicate delete".to_string()),
+    })
+}
+
+#[inline(never)]
+fn delete_plan_account_dyn(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    delete_cred: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+) -> bool {
     let Some(target) = st.plan_accounts.get(st.selected_plan_idx).cloned() else {
         st.status_feedback = Some(("未选中可删除的套餐账号。".to_string(), true));
         return false;
@@ -380,60 +408,57 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
     if !st.validate_agents() {
         return false;
     }
-    let mut af = read_json_value(&data_dir.join("agents.json"))
-        .ok()
-        .flatten()
-        .map(|v| AgentsFile::from_json_with_migration(&v).0)
-        .unwrap_or_default();
-    af.agents.enabled = st.agent_enabled;
-    af.agents.show_floating_island = st.agent_show_island;
-    af.agents.show_on_card = st.agent_show_on_card;
-    af.agents.notify_on_complete = st.agent_notify_complete;
-    af.agents.notify_on_subagent_complete = st.agent_notify_subagent;
-    af.agents.notify_on_approval = st.agent_notify_approval;
-    af.agents.island_show_idle = st.agent_island_show_idle;
-    af.agents.monitor_orca_sessions = st.agent_monitor_orca;
-    if let Ok(cd) = st.agent_cooldown_secs.trim().parse::<u32>() {
-        af.agents.notify_cooldown_seconds = cd.clamp(5, 600);
-    }
-    af.agents.enabled_agents = st.enabled_agents.iter().cloned().collect();
-    af.agents.enabled_agents.sort();
-    let prev_custom = std::mem::take(&mut af.agents.custom_agents);
-    let mut next_custom = Vec::new();
-    for (i, pat) in st
-        .agent_custom_keywords
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .enumerate()
-    {
-        if let Some(ex) = prev_custom
-            .iter()
-            .find(|c| c.pattern.eq_ignore_ascii_case(pat))
-        {
-            next_custom.push(ex.clone());
-        } else {
-            next_custom.push(CustomAgentSpec {
-                agent_id: {
-                    let mut id = String::from("custom_");
-                    crate::render::layout_kit::push_u64_dec(&mut id, i as u64);
-                    id
-                },
-                label: pat.to_string(),
-                pattern: pat.to_string(),
-                extra: Default::default(),
-            });
+    let res = crate::state_load::update_agents_file_locked(data_dir, |af| {
+        af.agents.enabled = st.agent_enabled;
+        af.agents.show_floating_island = st.agent_show_island;
+        af.agents.show_on_card = st.agent_show_on_card;
+        af.agents.notify_on_complete = st.agent_notify_complete;
+        af.agents.notify_on_subagent_complete = st.agent_notify_subagent;
+        af.agents.notify_on_approval = st.agent_notify_approval;
+        af.agents.island_show_idle = st.agent_island_show_idle;
+        af.agents.monitor_orca_sessions = st.agent_monitor_orca;
+        if let Ok(cd) = st.agent_cooldown_secs.trim().parse::<u32>() {
+            af.agents.notify_cooldown_seconds = cd.clamp(5, 600);
         }
-    }
-    af.agents.custom_agents = next_custom;
-    match write_schema_json(&data_dir.join("agents.json"), &af, true) {
-        Ok(()) => {
+        af.agents.enabled_agents = st.enabled_agents.iter().cloned().collect();
+        tpm_core::small_sort::sort_by(&mut af.agents.enabled_agents, |a, b| a.cmp(b));
+        let prev_custom = std::mem::take(&mut af.agents.custom_agents);
+        let mut next_custom = Vec::new();
+        for (i, pat) in st
+            .agent_custom_keywords
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .enumerate()
+        {
+            if let Some(ex) = prev_custom
+                .iter()
+                .find(|c| c.pattern.eq_ignore_ascii_case(pat))
+            {
+                next_custom.push(ex.clone());
+            } else {
+                next_custom.push(CustomAgentSpec {
+                    agent_id: {
+                        let mut id = String::from("custom_");
+                        crate::render::layout_kit::push_u64_dec(&mut id, i as u64);
+                        id
+                    },
+                    label: pat.to_string(),
+                    pattern: pat.to_string(),
+                    extra: Default::default(),
+                });
+            }
+        }
+        af.agents.custom_agents = next_custom;
+    });
+    match res {
+        Ok(_) => {
             st.status_feedback = Some(("Agent 监控设置已保存。".to_string(), false));
             true
         }
         Err(e) => {
             st.status_feedback = Some((
-                crate::render::layout_kit::concat2("保存 Agent 监控配置失败：", &e.to_string()),
+                crate::render::layout_kit::concat2("保存 Agent 监控配置失败：", &e),
                 true,
             ));
             false

@@ -53,7 +53,7 @@ pub fn confirm_modal(owner: Hwnd, spec: &ConfirmDialogSpec) -> bool {
 /// #1 — Write Claude Code configuration (`settings.json`).
 #[inline(never)]
 pub fn spec_confirm_claude_write(config_path: &str, changes: &[String]) -> ConfirmDialogSpec {
-    let mut body = format!("目标文件：{config_path}");
+    let mut body = crate::render::layout_kit::concat2("目标文件：", config_path);
     for c in changes {
         body.push('\n');
         body.push_str(c);
@@ -72,7 +72,7 @@ pub fn spec_confirm_codex_write(
     reuse_note: Option<&str>,
     changes: &[String],
 ) -> ConfirmDialogSpec {
-    let mut body = format!("目标文件：{config_path}");
+    let mut body = crate::render::layout_kit::concat2("目标文件：", config_path);
     if let Some(note) = reuse_note.filter(|s| !s.trim().is_empty()) {
         body.push('\n');
         body.push_str(note);
@@ -93,8 +93,10 @@ pub fn spec_confirm_codex_write(
 pub fn spec_confirm_codex_restore(config_path: &str) -> ConfirmDialogSpec {
     ConfirmDialogSpec {
         title: "恢复 Codex OpenAI 默认？".to_string(),
-        body: format!(
-            "目标文件：{config_path}\n移除顶层 model_provider = ...\n保留所有 [model_providers.*]、notify 与 ~/.codex/auth.json"
+        body: crate::render::layout_kit::concat3(
+            "目标文件：",
+            config_path,
+            "\n移除顶层 model_provider = ...\n保留所有 [model_providers.*]、notify 与 ~/.codex/auth.json",
         ),
         warning: true,
     }
@@ -108,7 +110,7 @@ pub fn spec_confirm_hookup_write(
     non_official_https: bool,
     changes: &[String],
 ) -> ConfirmDialogSpec {
-    let mut body = format!("目标文件：{config_path}");
+    let mut body = crate::render::layout_kit::concat2("目标文件：", config_path);
     if non_official_https {
         body.push_str("\n注意：当前 Base URL 为非官方 HTTPS 域名，请确认地址可信后再写入！");
     }
@@ -117,7 +119,7 @@ pub fn spec_confirm_hookup_write(
         body.push_str(c);
     }
     ConfirmDialogSpec {
-        title: format!("写入 {display_name} 配置？"),
+        title: crate::render::layout_kit::concat3("写入 ", display_name, " 配置？"),
         body,
         warning: non_official_https,
     }
@@ -127,9 +129,11 @@ pub fn spec_confirm_hookup_write(
 #[inline(never)]
 pub fn spec_confirm_hookup_restore(display_name: &str, config_path: &str) -> ConfirmDialogSpec {
     ConfirmDialogSpec {
-        title: format!("恢复 {display_name} 默认？"),
-        body: format!(
-            "目标文件：{config_path}\n仅移除 Token Plan Monitor 写入的 tpm-* 托管配置，保留其他用户设置与 OAuth 凭据。"
+        title: crate::render::layout_kit::concat3("恢复 ", display_name, " 默认？"),
+        body: crate::render::layout_kit::concat3(
+            "目标文件：",
+            config_path,
+            "\n仅移除 Token Plan Monitor 写入的 tpm-* 托管配置，保留其他用户设置与 OAuth 凭据。",
         ),
         warning: true,
     }
@@ -139,15 +143,23 @@ pub fn spec_confirm_hookup_restore(display_name: &str, config_path: &str) -> Con
 #[inline(never)]
 pub fn spec_confirm_fetch_models(cli_id: &str, provider: &str, origin: &str) -> ConfirmDialogSpec {
     if cli_id == "claude" {
+        let mut body =
+            crate::render::layout_kit::concat3("获取在线模型会将", provider, "的推理 Key 发送至 ");
+        body.push_str(origin);
+        body.push('。');
         ConfirmDialogSpec {
             title: "向自定义地址发送推理 Key？".to_string(),
-            body: format!("获取在线模型会将{provider}的推理 Key 发送至 {origin}。"),
+            body,
             warning: true,
         }
     } else {
         ConfirmDialogSpec {
             title: "向第三方接口获取模型？".to_string(),
-            body: format!("获取在线模型将携带 API Key 访问 {origin} 获取可用模型列表。"),
+            body: crate::render::layout_kit::concat3(
+                "获取在线模型将携带 API Key 访问 ",
+                origin,
+                " 获取可用模型列表。",
+            ),
             warning: true,
         }
     }
@@ -161,11 +173,12 @@ pub fn spec_confirm_delete_plan_account(provider: &str, label: &str) -> ConfirmD
     } else {
         label
     };
+    let mut body = crate::render::layout_kit::concat3("确定要移除账号「", display, "」（");
+    body.push_str(provider);
+    body.push_str("）并清理其在 Windows 凭据管理器中的凭据吗？");
     ConfirmDialogSpec {
         title: "删除套餐账号？".to_string(),
-        body: format!(
-            "确定要移除账号「{display}」（{provider}）并清理其在 Windows 凭据管理器中的凭据吗？"
-        ),
+        body,
         warning: true,
     }
 }

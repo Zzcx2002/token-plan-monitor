@@ -3,26 +3,17 @@
 //! Expanded Dynamic Island 3-category Token strip (`D-36`, `<= 120 LOC`).
 use super::super::TextRow;
 use crate::main_window::controls::{estimate_text_width_dp, format_tokens_compact as fk};
+use crate::main_window::tokens_legends::fold_three_dims;
 use crate::render::{
     canvas::{fill_circle, fill_rounded_rect as frr},
     gradients::fill_h_grad_rrect,
 };
 use crate::state::ViewState;
-use crate::state_m3::TokenDims;
 use crate::win32_sys::dwrite::{DWriteEngine as Dw, TextRole as R};
 use tiny_skia::{Color as C, PixmapMut};
 
 const CS: [(u8, u8, u8); 3] = [(0x82, 0xC4, 0xFF), (0xFF, 0xCA, 0x6E), (0x68, 0xE3, 0x9A)];
 const LB: [&str; 3] = ["输入", "输出", "缓存读"];
-
-/// Mirrors `main_window::tokens_legends::fold_three_dims` (private to `main_window`).
-const fn fold_three_dims(d: TokenDims) -> (u64, u64, u64) {
-    (
-        d.input.saturating_add(d.cache_write),
-        d.pure_output.saturating_add(d.reasoning),
-        d.cache_read,
-    )
-}
 
 pub(in crate::surfaces) fn token_strip_height_dp(st: &ViewState, r2: bool) -> f64 {
     let (a, b, c) = fold_three_dims(st.metered.today_dims);
@@ -39,6 +30,7 @@ fn meas(dw: Option<&Dw>, t: &str, r: R, sz: f32, s: f32) -> f32 {
 }
 
 /// Draw Row 1 (`今日` + `输入 / 输出 / 缓存读` + `3dp` bar + divider); `g = [x, y, w, pf, s]`.
+#[inline(never)]
 pub(in crate::surfaces) fn draw_token_strip_row1(
     v: &mut PixmapMut<'_>,
     tx: &mut Vec<TextRow>,
@@ -56,11 +48,17 @@ pub(in crate::surfaces) fn draw_token_strip_row1(
         let empty = "今日暂无 Token 用量".into();
         tx.push((empty, x, y + 5.0, w, R::Body, 10.0, (0xAB, 0xB6, 0xC7)));
     } else {
-        let hd = format!("今日 {}", fk(total));
+        let mut hd = String::from("今日 ");
+        hd.push_str(&fk(total));
         let hw = meas(dw, &hd, R::NumericBold, 11.0, s) + 4.0;
         tx.push((hd, x, y + 4.0, hw, R::NumericBold, 11.0, (0xF8, 0xFA, 0xFC)));
         if sum > 0 {
-            let ls = [0, 1, 2].map(|i| format!("{} {}", LB[i], fk(vs[i])));
+            let ls = [0, 1, 2].map(|i| {
+                let mut l = String::from(LB[i]);
+                l.push(' ');
+                l.push_str(&fk(vs[i]));
+                l
+            });
             let ws = [0, 1, 2].map(|i| meas(dw, &ls[i], R::Numeric, 10.0, s) + 2.0);
             let rem = w - hw - 6.0;
             let n = if ws[0] + ws[1] + ws[2] + 36.0 <= rem {

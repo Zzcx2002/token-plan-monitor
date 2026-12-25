@@ -141,18 +141,21 @@ pub(crate) fn validate_plan_base_url(
         return Err("自定义接口地址主机不在官方白名单内".to_string());
     }
     Ok(ValidatedBaseUrl {
-        origin: format!("https://{host}"),
+        origin: crate::render::layout_kit::concat2("https://", host),
         host: host.to_string(),
     })
 }
 
-struct BaseUrlTransport<T> {
-    inner: T,
-    base: ValidatedBaseUrl,
+pub(crate) struct DynHttpTransport<'a> {
+    pub(crate) inner: &'a dyn HttpTransport,
+    pub(crate) base: Option<ValidatedBaseUrl>,
 }
 
-impl<T: HttpTransport> HttpTransport for BaseUrlTransport<T> {
+impl HttpTransport for DynHttpTransport<'_> {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
+        let Some(ref base) = self.base else {
+            return self.inner.send(req);
+        };
         let has_signed_auth = req.headers.iter().any(|(k, v)| {
             if !k.eq_ignore_ascii_case("authorization") {
                 return false;
@@ -165,13 +168,13 @@ impl<T: HttpTransport> HttpTransport for BaseUrlTransport<T> {
                 "禁止修改已签名请求的目标地址".to_string(),
             ));
         }
-        if !MIMO_OFFICIAL_HOSTS.contains(&self.base.host.as_str()) {
+        if !MIMO_OFFICIAL_HOSTS.contains(&base.host.as_str()) {
             return Err(HttpError::InvalidUrl(
                 "自定义接口重定向目标未通过安全校验".to_string(),
             ));
         }
         let orig = parse_and_validate_http_url(&req.url, false)?;
-        let rewritten_url = format!("{}{}", self.base.origin, orig.path_and_query);
+        let rewritten_url = crate::render::layout_kit::concat2(&base.origin, &orig.path_and_query);
         let checked = parse_and_validate_http_url(&rewritten_url, false)?;
         let checked_host = checked.host.trim().to_ascii_lowercase();
         let checked_host = checked_host.strip_suffix('.').unwrap_or(&checked_host);
@@ -186,10 +189,10 @@ impl<T: HttpTransport> HttpTransport for BaseUrlTransport<T> {
         }
         let mut next = req.clone();
         next.url = rewritten_url;
-        if !orig.host.eq_ignore_ascii_case(&self.base.host) {
+        if !orig.host.eq_ignore_ascii_case(&base.host) {
             for (k, v) in &mut next.headers {
                 if k.eq_ignore_ascii_case("host") {
-                    *v = self.base.host.clone();
+                    *v = base.host.clone();
                 }
             }
         }
@@ -345,35 +348,37 @@ fn query_provider<T: HttpTransport>(
     transport: T,
     now: DateTime<Utc>,
 ) -> Option<UsageSnapshot> {
-    match provider {
-        // Signed HMAC providers pass through unchanged after official-host validation.
-        "volcengine" => VolcengineClient::new(region, creds, transport)
-            .query_all(plan_scope, true, now)
-            .ok()
-            .and_then(|v| v.into_iter().next()),
-        "bailian" => BailianClient::new(region, creds, transport)
-            .query_all(plan_scope, true, now)
-            .ok()
-            .and_then(|v| v.into_iter().next()),
-        "xiaomi_mimo" => match custom_base {
-            Some(base) => XiaomiMiMoClient::new(
-                region,
-                Some(creds),
-                BaseUrlTransport {
-                    inner: transport,
-                    base,
-                },
-            )
-            .query_all(plan_scope, now)
-            .ok()
-            .and_then(|v| v.into_iter().next()),
-            None => XiaomiMiMoClient::new(region, Some(creds), transport)
-                .query_all(plan_scope, now)
-                .ok()
-                .and_then(|v| v.into_iter().next()),
-        },
-        _ => None,
-    }
+    let wrapped = DynHttpTransport {
+        inner: &transport,
+        base: custom_base,
+    };
+    query_provider_dyn(provider, region, plan_scope, creds, wrapped, now)
+}
+
+#[inline(never)]
+pub(crate) fn query_provider_dyn(
+    provider: &str,
+    region: &str,
+    plan_scope: &str,
+    creds: Credentials,
+    transport: DynHttpTransport<'_>,
+    now: DateTime<Utc>,
+) -> Option<UsageSnapshot> {
+    let plain = DynHttpTransport {
+        inner: transport.inner,
+        base: None,
+    };
+    let res = match provider {
+        "volcengine" => {
+            VolcengineClient::new(region, creds, plain).query_all(plan_scope, true, now)
+        }
+        "bailian" => BailianClient::new(region, creds, plain).query_all(plan_scope, true, now),
+        "xiaomi_mimo" => {
+            XiaomiMiMoClient::new(region, Some(creds), transport).query_all(plan_scope, now)
+        }
+        _ => return None,
+    };
+    res.ok().and_then(|v| v.into_iter().next())
 }
 
 /// Poll local Antigravity language server via Connect loopback RPC (never reads `auth.json`).

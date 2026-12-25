@@ -109,20 +109,24 @@ impl IslandSurface {
         let init_w = dp_to_px(248.0, init_scale);
         let init_h = dp_to_px(ISLAND_COLLAPSED_H_V2_DP, init_scale);
         let (wx, wy) = window_pos_from_content((x, y), init_pad);
-        let win = Win32Window::create(&WindowSpec {
-            title: "TPM Dynamic Island",
-            x: wx,
-            y: wy,
-            width: init_w + init_pad * 2,
-            height: init_h + init_pad * 2,
-            layered: true,
-            tool_window: true,
-            resizable: false,
-            is_dark: true,
-            surface_rgb: hex_rgb(pal.island_surface),
-            border_rgb: hex_rgb(pal.island_border),
-            small_round: false,
-        })?;
+        let win = Win32Window::create_with_options(
+            &WindowSpec {
+                title: "TPM Dynamic Island",
+                x: wx,
+                y: wy,
+                width: init_w + init_pad * 2,
+                height: init_h + init_pad * 2,
+                layered: true,
+                tool_window: true,
+                resizable: false,
+                is_dark: true,
+                surface_rgb: hex_rgb(pal.island_surface),
+                border_rgb: hex_rgb(pal.island_border),
+                small_round: false,
+            },
+            true,
+            true,
+        )?;
         win.set_topmost(true);
         let scale = win.dpi_scale();
         let mut pulse = SharedPulseClock::new();
@@ -199,6 +203,7 @@ impl IslandSurface {
         }
     }
 
+    #[cfg(test)]
     pub const fn is_manually_hidden(&self) -> bool {
         self.manually_hidden
     }

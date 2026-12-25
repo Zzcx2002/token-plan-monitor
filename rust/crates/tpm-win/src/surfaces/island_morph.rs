@@ -118,6 +118,7 @@ impl IslandMorphTracker {
         }
     }
 
+    #[cfg(test)]
     pub fn cancel_morph_to(&mut self, expanded: bool) {
         self.opening = expanded;
         self.morph.snap(if expanded { 1.0 } else { 0.0 });

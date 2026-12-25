@@ -58,12 +58,19 @@ pub fn read_agents_file_with_retry(data_dir: &Path) -> Result<AgentsFile, String
 }
 
 /// Locked atomic read-modify-write for `agents.json`. Fail-closed: refuses to write if read fails.
-#[allow(dead_code)]
 #[inline(never)]
-pub fn update_agents_file_locked<F>(data_dir: &Path, mutate: F) -> Result<AgentsFile, String>
+pub fn update_agents_file_locked<F>(data_dir: &Path, mut mutate: F) -> Result<AgentsFile, String>
 where
-    F: FnOnce(&mut AgentsFile),
+    F: FnMut(&mut AgentsFile),
 {
+    update_agents_file_locked_dyn(data_dir, &mut mutate)
+}
+
+#[inline(never)]
+fn update_agents_file_locked_dyn(
+    data_dir: &Path,
+    mutate: &mut dyn FnMut(&mut AgentsFile),
+) -> Result<AgentsFile, String> {
     let path = data_dir.join("agents.json");
     let _lock = acquire_external_config_lock(data_dir, &path, Duration::from_millis(500))
         .map_err(|e| e.to_string())?;
@@ -74,8 +81,7 @@ where
 }
 
 /// Merge a collector `Wake` snapshot into current UI state without clobbering `active_plan_index`,
-/// live `system_is_dark`, or unpersisted dirty preferences (`P0-2` seam for `R7-2`).
-#[allow(dead_code)]
+/// live `system_is_dark`, or unpersisted dirty preferences (`P0-2`).
 #[inline(never)]
 pub fn merge_wake_view_state(
     current: &ViewState,

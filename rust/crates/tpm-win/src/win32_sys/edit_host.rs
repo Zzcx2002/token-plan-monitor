@@ -19,7 +19,9 @@ pub const EN_CHANGE: u16 = 0x0300;
 pub const EM_SETCUEBANNER: u32 = 0x1501;
 pub const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 
-use super::edit_host_util::{consume_programmatic_echo, create_edit_child_hwnd, edit_user32};
+use super::edit_host_util::{
+    apply_edit_dark_theme, consume_programmatic_echo, create_edit_child_hwnd, edit_user32,
+};
 pub use super::edit_host_util::{EditFieldSpec, EditHostStats};
 
 const SWP_NOZORDER: u32 = 0x0004;
@@ -52,6 +54,7 @@ pub struct EditHost {
     moves_buf: Vec<(Hwnd, i32, i32, i32, i32, u32)>,
     font: Hfont,
     font_px: i32,
+    last_dark: Option<bool>,
     stats: EditHostStats,
 }
 
@@ -65,6 +68,7 @@ impl EditHost {
             moves_buf: Vec::with_capacity(16),
             font: ptr::null_mut(),
             font_px: 0,
+            last_dark: None,
             stats: EditHostStats::default(),
         }
     }
@@ -105,6 +109,18 @@ impl EditHost {
         }
         let target_font_px = (12.5 * scale.max(0.75)).round().max(11.0) as i32;
         self.ensure_font(target_font_px);
+        let is_dark = super::window::Win32Window::is_dark_edit_host(parent);
+        let theme_changed = self.last_dark != Some(is_dark);
+        if theme_changed {
+            for ctrl in self.controls.values() {
+                apply_edit_dark_theme(ctrl.hwnd, is_dark);
+                // SAFETY: Valid owned child `EDIT` HWND requiring repaint after theme switch.
+                unsafe {
+                    let _ = (eu.invalidate_rect)(ctrl.hwnd, ptr::null(), 1);
+                }
+            }
+            self.last_dark = Some(is_dark);
+        }
 
         self.tab_order.clear();
         // Query focus ONCE per sync pass (never inside per-field loop).
@@ -119,6 +135,7 @@ impl EditHost {
                     continue;
                 }
                 if let Some(hwnd) = self.create_edit_child(parent, spec) {
+                    apply_edit_dark_theme(hwnd, is_dark);
                     self.stats.created_total += 1;
                     super::edit_host_util::register_edit_hwnd(hwnd as usize);
                     self.controls.insert(
@@ -350,6 +367,9 @@ impl EditHost {
         let Some(ctrl) = self.controls.get(&id) else {
             return false;
         };
+        if !ctrl.last_visible {
+            return false;
+        }
         eu.apply_focus(ctrl.hwnd);
         true
     }

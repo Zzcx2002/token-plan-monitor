@@ -274,7 +274,10 @@ impl DibSurface {
             )
         };
         if ok == 0 {
-            Err("UpdateLayeredWindow(ULW_ALPHA) failed".to_string())
+            Err(format!(
+                "UpdateLayeredWindow(ULW_ALPHA) failed: {}",
+                std::io::Error::last_os_error()
+            ))
         } else {
             Ok(())
         }

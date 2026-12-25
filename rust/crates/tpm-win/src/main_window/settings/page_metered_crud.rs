@@ -193,6 +193,7 @@ pub fn render_metered_editor_card(
     card_h + 10.0
 }
 
+#[cfg(test)]
 pub fn upsert_metered_account_with<FL, FS>(
     st: &mut SettingsState,
     prefs: &mut MeteredPreferences,
@@ -203,6 +204,29 @@ where
     FL: FnOnce(&str) -> Result<Option<String>, String>,
     FS: FnOnce(&str, &str, &str) -> Result<(), String>,
 {
+    let mut l_opt = Some(load_cred);
+    let mut s_opt = Some(save_cred);
+    upsert_metered_account_dyn(
+        st,
+        prefs,
+        &mut |id| match l_opt.take() {
+            Some(f) => f(id),
+            None => Err("duplicate load".to_string()),
+        },
+        &mut |id, prov, key| match s_opt.take() {
+            Some(f) => f(id, prov, key),
+            None => Err("duplicate save".to_string()),
+        },
+    )
+}
+
+#[inline(never)]
+fn upsert_metered_account_dyn(
+    st: &mut SettingsState,
+    prefs: &mut MeteredPreferences,
+    load_cred: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+    save_cred: &mut dyn FnMut(&str, &str, &str) -> Result<(), String>,
+) -> Result<Option<(String, String, Option<String>)>, String> {
     let label = st.met_edit_label.trim();
     if label.is_empty() {
         if !st.met_edit_base_url.trim().is_empty() || !st.met_edit_key.trim().is_empty() {
@@ -300,10 +324,45 @@ where
     FS: FnOnce(&str, &str, &str) -> Result<(), String>,
     FR: FnOnce((String, String, Option<String>)),
 {
-    let rb = match upsert_metered_account_with(st, prefs, load_cred, save_cred) {
+    let mut l_opt = Some(load_cred);
+    let mut s_opt = Some(save_cred);
+    let mut r_opt = Some(rollback_cred);
+    commit_metered_prefs_dyn(
+        st,
+        prefs,
+        data_dir,
+        &mut |id| match l_opt.take() {
+            Some(f) => f(id),
+            None => Err("duplicate load".to_string()),
+        },
+        &mut |id, prov, key| match s_opt.take() {
+            Some(f) => f(id, prov, key),
+            None => Err("duplicate save".to_string()),
+        },
+        &mut |rb| {
+            if let Some(f) = r_opt.take() {
+                f(rb);
+            }
+        },
+    )
+}
+
+#[inline(never)]
+fn commit_metered_prefs_dyn(
+    st: &mut SettingsState,
+    prefs: &mut MeteredPreferences,
+    data_dir: &Path,
+    load_cred: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+    save_cred: &mut dyn FnMut(&str, &str, &str) -> Result<(), String>,
+    rollback_cred: &mut dyn FnMut((String, String, Option<String>)),
+) -> bool {
+    let rb = match upsert_metered_account_dyn(st, prefs, load_cred, save_cred) {
         Ok(r) => r,
         Err(e) => {
-            st.status_feedback = Some((format!("保存按量凭据失败：{e}"), true));
+            st.status_feedback = Some((
+                crate::render::layout_kit::concat2("保存按量凭据失败：", &e),
+                true,
+            ));
             return false;
         }
     };
@@ -325,7 +384,10 @@ where
             if let Some(r) = rb {
                 rollback_cred(r);
             }
-            st.status_feedback = Some((format!("保存按量配置失败：{e}"), true));
+            st.status_feedback = Some((
+                crate::render::layout_kit::concat2("保存按量配置失败：", &e.to_string()),
+                true,
+            ));
             false
         }
     }

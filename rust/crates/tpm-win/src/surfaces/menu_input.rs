@@ -233,28 +233,22 @@ impl FluentMenuSurface {
     }
 }
 
-/// Persist `island_show_idle` atomically into `agents.json`, preserving unknown keys (`M-1`).
+/// Persist `island_show_idle` atomically via locked RMW (`update_agents_file_locked`), fail-closed.
 pub(crate) fn persist_island_show_idle(data_dir: &std::path::Path, show_idle: bool) {
-    use tpm_core::schema::agents::AgentsFile;
-    use tpm_core::schema::{read_json_value, write_schema_json};
-    let path = data_dir.join("agents.json");
-    let mut af = read_json_value(&path)
-        .ok()
-        .flatten()
-        .map(|v| AgentsFile::from_json_with_migration(&v).0)
-        .unwrap_or_default();
-    af.agents.island_show_idle = show_idle;
-    if let Err(err) = write_schema_json(&path, &af, true) {
+    if let Err(err) = crate::state_load::update_agents_file_locked(data_dir, |af| {
+        af.agents.island_show_idle = show_idle;
+    }) {
         crate::logging::log_warn_rate_limited(
             "island_menu",
             "persist_show_idle",
             std::time::Duration::from_secs(60),
-            &format!("failed to persist agents.json: {err}"),
+            &crate::render::layout_kit::concat2("failed to persist agents.json: ", &err),
         );
     }
 }
 
 /// Persist `island_pinned` / `island_expanded` atomically into `appearance.json` (`M-1`).
+#[cfg(test)]
 pub(crate) fn persist_island_ui_state(data_dir: &std::path::Path, pinned: bool, expanded: bool) {
     use tpm_core::schema::config::AppearancePreferences;
     use tpm_core::schema::{read_json_value, write_schema_json};
@@ -280,8 +274,7 @@ pub(crate) fn persist_island_ui_state(data_dir: &std::path::Path, pinned: bool, 
     }
 }
 
-/// Sync `island_pinned` / `island_expanded` into `AppPersistence` (`P0-3` hook for `R7-2`).
-#[allow(dead_code)]
+/// Sync `island_pinned` / `island_expanded` into `AppPersistence` (`P0-3`).
 pub(crate) fn sync_island_ui_state_to_persistence(
     persistence: &mut crate::state::AppPersistence,
     pinned: bool,
@@ -312,11 +305,25 @@ pub(crate) fn apply_island_menu_action_with_persist(
 ) {
     match act {
         IslandMenuAction::TogglePin => {
-            let _ = island.toggle_pin_anchored(state, renderer);
+            if let Err(err) = island.toggle_pin_anchored(state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island_menu",
+                    "toggle_pin_err",
+                    std::time::Duration::from_secs(30),
+                    &err,
+                );
+            }
             on_ui_state(island.is_pinned_pub(), island.is_expanded());
         }
         IslandMenuAction::ToggleExpand => {
-            let _ = island.set_expanded(!island.is_expanded(), state, renderer);
+            if let Err(err) = island.set_expanded(!island.is_expanded(), state, renderer) {
+                crate::logging::log_warn_rate_limited(
+                    "island_menu",
+                    "toggle_expand_err",
+                    std::time::Duration::from_secs(30),
+                    &err,
+                );
+            }
             on_ui_state(island.is_pinned_pub(), island.is_expanded());
         }
         IslandMenuAction::DockTopCenter => {
@@ -346,29 +353,6 @@ pub(crate) fn apply_island_menu_action_with_persist(
     }
 }
 
-/// Apply an `IslandMenuAction` to `island`, `state`, `main_win`, and persist to disk (`M-1`).
-pub(crate) fn apply_island_menu_action(
-    act: IslandMenuAction,
-    island: &mut IslandSurface,
-    state: &mut std::sync::Arc<ViewState>,
-    main_win: &mut crate::main_window::MainWindowSurface,
-    data_dir: &std::path::Path,
-    renderer: &SharedRenderer,
-) {
-    let mut persist = |pinned: bool, expanded: bool| {
-        persist_island_ui_state(data_dir, pinned, expanded);
-    };
-    apply_island_menu_action_with_persist(
-        act,
-        island,
-        state,
-        main_win,
-        data_dir,
-        renderer,
-        &mut persist,
-    );
-}
-
 /// Dispatch an event targeting the lazy `IslandMenuSurface`; returns `true` if consumed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_island_menu_event(
@@ -378,23 +362,25 @@ pub(crate) fn handle_island_menu_event(
     island: &mut IslandSurface,
     state: &mut std::sync::Arc<ViewState>,
     main_win: &mut crate::main_window::MainWindowSurface,
+    persistence: &mut crate::state::AppPersistence,
+    collector: &crate::collector::BackgroundCollector,
     data_dir: &std::path::Path,
     renderer: &SharedRenderer,
+    now: Instant,
 ) -> bool {
     use crate::win32_sys::events::WindowEvent;
     if menu.hwnd_key() != Some(hwnd_key) {
         return false;
     }
     let was_visible = menu.is_visible();
+    let mut pending_act: Option<IslandMenuAction> = None;
     let handled = match ev {
         WindowEvent::Timer { id } if *id == ISLAND_MENU_ANIM_TIMER_ID => {
             menu.on_anim_timer();
             true
         }
         WindowEvent::KeyDown { vk } => {
-            if let Some(a) = menu.on_key_redraw(*vk, state, renderer) {
-                apply_island_menu_action(a, island, state, main_win, data_dir, renderer);
-            }
+            pending_act = menu.on_key_redraw(*vk, state, renderer);
             true
         }
         WindowEvent::MouseMove { x, y } => {
@@ -406,9 +392,11 @@ pub(crate) fn handle_island_menu_event(
             true
         }
         WindowEvent::LButtonUp { x, y } => {
-            if let Some(a) = menu.on_click(*x, *y) {
-                apply_island_menu_action(a, island, state, main_win, data_dir, renderer);
-            }
+            pending_act = menu.on_click(*x, *y);
+            true
+        }
+        WindowEvent::KillFocus => {
+            menu.on_kill_focus(island);
             true
         }
         WindowEvent::Activate { active: false } | WindowEvent::Close => {
@@ -425,6 +413,24 @@ pub(crate) fn handle_island_menu_event(
         }
         _ => false,
     };
+    if let Some(a) = pending_act {
+        let mut persist = |pinned: bool, expanded: bool| {
+            sync_island_ui_state_to_persistence(persistence, pinned, expanded, now);
+        };
+        let is_toggle_idle = a == IslandMenuAction::ToggleShowIdle;
+        apply_island_menu_action_with_persist(
+            a,
+            island,
+            state,
+            main_win,
+            data_dir,
+            renderer,
+            &mut persist,
+        );
+        if is_toggle_idle {
+            collector.trigger_refresh();
+        }
+    }
     if was_visible && !menu.is_visible() {
         island.set_menu_open(false);
         island.ensure_topmost_if_visible();

@@ -234,7 +234,9 @@ fn avg_and_p95(samples: &mut [f64]) -> (f64, f64) {
     if samples.is_empty() {
         return (0.0, 0.0);
     }
-    samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    tpm_core::small_sort::sort_by(samples, |a, b| {
+        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+    });
     let avg = samples.iter().sum::<f64>() / samples.len() as f64;
     let idx = ((samples.len() as f64 * 0.95).ceil() as usize)
         .saturating_sub(1)

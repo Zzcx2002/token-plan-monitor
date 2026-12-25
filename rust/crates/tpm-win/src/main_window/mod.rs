@@ -14,7 +14,7 @@ mod history_table;
 mod overview_agents;
 mod overview_agents_rows;
 mod overview_metered;
-mod render_sync;
+pub(crate) mod render_sync;
 pub mod settings;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
@@ -23,7 +23,7 @@ pub mod tab_overview;
 pub mod tab_tokens;
 mod tokens_charts;
 mod tokens_kpi;
-mod tokens_legends;
+pub(crate) mod tokens_legends;
 mod tokens_share;
 pub mod widgets;
 
@@ -196,6 +196,11 @@ impl MainWindowSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
+        if crate::main_window::settings::connectivity::global_connectivity_mailbox().has_pending() {
+            let _ = crate::main_window::settings::connectivity::drain_connectivity_results(
+                &mut self.settings,
+            );
+        }
         if tab == MainTab::Tokens {
             if let Some(f) = model_filter {
                 self.tokens.model_filter = Some(f);

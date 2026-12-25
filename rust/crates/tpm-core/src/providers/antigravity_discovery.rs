@@ -120,7 +120,7 @@ pub fn discover_daemon_file_servers(
             }
         }
     }
-    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+    crate::small_sort::sort_by_key(&mut candidates, |a| std::cmp::Reverse(a.0));
 
     let mut seen: HashSet<(u32, String, u16, String)> = HashSet::new();
     let mut endpoints = Vec::new();

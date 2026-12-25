@@ -566,7 +566,8 @@ impl IslandMenuSurface {
 }
 
 #[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use super::menu_input::{
-    apply_island_menu_action, apply_island_menu_action_with_persist, handle_island_menu_event,
-    persist_island_show_idle, persist_island_ui_state, sync_island_ui_state_to_persistence,
+    apply_island_menu_action_with_persist, persist_island_show_idle, persist_island_ui_state,
 };
+pub(crate) use super::menu_input::{handle_island_menu_event, sync_island_ui_state_to_persistence};

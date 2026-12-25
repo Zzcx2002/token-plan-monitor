@@ -288,6 +288,10 @@ impl AppPersistence {
         self.dirty_since = Some(now);
     }
 
+    pub const fn is_dirty(&self) -> bool {
+        self.dirty_since.is_some()
+    }
+
     pub fn flush_if_due(&mut self, now: Instant) -> CoreResult<bool> {
         let Some(since) = self.dirty_since else {
             return Ok(false);
@@ -548,7 +552,6 @@ mod tests {
         assert!(!p.widget.widget.topmost);
         p.widget.widget.x = Some(300);
         p.save_all()?;
-
         let raw = read_json_value(&dir.join("widget.json"))?.unwrap_or_default();
         assert_eq!(raw["future_top_key"], "keep-me");
         assert_eq!(raw["widget"]["future_nested_key"], 42);
@@ -575,7 +578,6 @@ mod tests {
         let mut p = AppPersistence::load(&dir);
         p.geometry.insert("main".to_string(), [740.0, 580.0]);
         p.save_all()?;
-
         let raw = read_json_value(&dir.join("window_geometry.json"))?.unwrap_or_default();
         assert_eq!(raw["main"], json!([740.0, 580.0]));
         assert_eq!(raw["future_bool"], true);

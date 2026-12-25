@@ -186,6 +186,7 @@ pub struct User32Ui {
     pub monitor_from_window: unsafe extern "system" fn(Hwnd, u32) -> Handle,
     pub get_monitor_info_w: unsafe extern "system" fn(Handle, *mut MonitorInfo) -> Bool,
     pub set_foreground_window: unsafe extern "system" fn(Hwnd) -> Bool,
+    pub set_focus: unsafe extern "system" fn(Hwnd) -> Hwnd,
     pub track_mouse_event: unsafe extern "system" fn(*mut TrackMouseEventInfo) -> Bool,
     pub create_icon_indirect: unsafe extern "system" fn(*const IconInfo) -> Hicon,
     pub get_icon_info: unsafe extern "system" fn(Hicon, *mut IconInfo) -> Bool,
@@ -235,6 +236,7 @@ pub fn user32_ui() -> Option<&'static User32Ui> {
                     monitor_from_window: load_sym(m, b"MonitorFromWindow\0")?,
                     get_monitor_info_w: load_sym(m, b"GetMonitorInfoW\0")?,
                     set_foreground_window: load_sym(m, b"SetForegroundWindow\0")?,
+                    set_focus: load_sym(m, b"SetFocus\0")?,
                     track_mouse_event: load_sym(m, b"TrackMouseEvent\0")?,
                     create_icon_indirect: load_sym(m, b"CreateIconIndirect\0")?,
                     get_icon_info: load_sym(m, b"GetIconInfo\0")?,
@@ -264,4 +266,72 @@ pub fn user32_ui() -> Option<&'static User32Ui> {
             }
         })
         .as_ref()
+}
+
+const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+
+struct WtsApi32 {
+    register: unsafe extern "system" fn(Hwnd, u32) -> Bool,
+    unregister: unsafe extern "system" fn(Hwnd) -> Bool,
+}
+
+static WTSAPI32: OnceLock<Option<WtsApi32>> = OnceLock::new();
+
+fn wtsapi32() -> Option<&'static WtsApi32> {
+    WTSAPI32
+        .get_or_init(|| {
+            let m = load_lib("wtsapi32.dll")?;
+            // SAFETY: Exact Win32 `wtsapi32.dll` export signatures (dynamic load, zero static PE import).
+            unsafe {
+                Some(WtsApi32 {
+                    register: load_sym(m, b"WTSRegisterSessionNotification\0")?,
+                    unregister: load_sym(m, b"WTSUnRegisterSessionNotification\0")?,
+                })
+            }
+        })
+        .as_ref()
+}
+
+pub fn register_session_notification(hwnd: Hwnd) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let Some(wts) = wtsapi32() else {
+        return false;
+    };
+    // SAFETY: `hwnd` is a valid top-level window owned by the caller.
+    unsafe { (wts.register)(hwnd, NOTIFY_FOR_THIS_SESSION) != 0 }
+}
+
+pub fn unregister_session_notification(hwnd: Hwnd) {
+    if hwnd.is_null() {
+        return;
+    }
+    if let Some(wts) = wtsapi32() {
+        // SAFETY: Unregisters a previously registered `hwnd`.
+        unsafe {
+            let _ = (wts.unregister)(hwnd);
+        }
+    }
+}
+
+/// RAII guard unregistering `WM_WTSSESSION_CHANGE` notifications on drop.
+pub struct SessionNotificationGuard(Option<Hwnd>);
+
+impl SessionNotificationGuard {
+    pub fn register(hwnd: Hwnd) -> Self {
+        if register_session_notification(hwnd) {
+            Self(Some(hwnd))
+        } else {
+            Self(None)
+        }
+    }
+}
+
+impl Drop for SessionNotificationGuard {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0.take() {
+            unregister_session_notification(hwnd);
+        }
+    }
 }

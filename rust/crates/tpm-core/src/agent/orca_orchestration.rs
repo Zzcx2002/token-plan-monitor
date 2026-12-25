@@ -144,7 +144,7 @@ impl OrcaOrchestrationSnapshot {
         delegations: Vec<OrcaDelegationLink>,
         bot_requests: Vec<OrcaBotRequestMeta>,
     ) -> Self {
-        dispatches.sort_by_key(|r| {
+        crate::small_sort::sort_by_key(&mut dispatches, |r| {
             (
                 r.is_active(),
                 r.last_heartbeat_at_ms

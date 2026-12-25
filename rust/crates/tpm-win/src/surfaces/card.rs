@@ -336,10 +336,6 @@ impl DesktopCardSurface {
         self.step_anim_dt(dt.clamp(0.0, 0.05), st, ren);
     }
 
-    pub fn on_spinner_tick(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        self.on_anim_tick(state, renderer);
-    }
-
     /// `R7-2` hook: pause `0x512` and bypass height spring during manual resize drag (`0ms`).
     #[allow(dead_code)]
     pub fn on_enter_size_move(&mut self) {

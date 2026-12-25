@@ -103,11 +103,13 @@ pub(super) fn draw_l0_canvas_gradient(v: &mut PixmapMut<'_>, w_px: u32, h_px: u3
         } else {
             L0_BOT_LIGHT
         };
-        fill_v_grad_rrect(
+        crate::surfaces::fill_v_grad_rows(
             v,
-            [0.0, lock_y, w_px as f32, rem_h, 0.0],
-            hex_rgba(cx.pal.surface, 255),
-            rgb_color(bot, 255),
+            w_px,
+            lock_y as u32,
+            h_px,
+            hex_rgb(cx.pal.surface),
+            bot,
         );
     }
 }

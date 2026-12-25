@@ -92,6 +92,11 @@ pub(super) fn ensure_class_registered(class_name: &str, with_icon: bool) -> Resu
     Err(format!("RegisterClassExW failed for {class_name}: {err}"))
 }
 
+/// Keys forwarded from focused child `EDIT` controls to the parent `MainWindowSurface` (`P1-16`).
+pub(crate) const fn should_forward_edit_keydown(vk: u16, ctrl_down: bool) -> bool {
+    matches!(vk, 0x09 | 0x1B | 0x74) || (ctrl_down && matches!(vk, 0x52 | 0x31..=0x34))
+}
+
 /// Drain pending Win32 messages without blocking.
 /// Returns `true` when `WM_QUIT` was received so the caller exits cleanly.
 pub fn pump_messages() -> bool {
@@ -112,19 +117,20 @@ pub fn pump_messages() -> bool {
             if msg.message == WM_QUIT {
                 return true;
             }
-            // Intercept VK_TAB strictly on EditHost-managed child EDIT controls.
-            if msg.message == 0x0100
-                && (msg.wparam & 0xFFFF) == 0x09
-                && super::edit_host::is_edit_host_hwnd(msg.hwnd as usize)
-            {
+            // Intercept Tab/Esc/F5/Ctrl+R/Ctrl+1..4 strictly on EditHost-managed child EDITs.
+            if msg.message == 0x0100 && super::edit_host::is_edit_host_hwnd(msg.hwnd as usize) {
+                let vk = (msg.wparam & 0xFFFF) as u16;
                 if let Some(ui) = user32_ui() {
-                    let parent = (ui.get_parent)(msg.hwnd);
-                    if !parent.is_null() {
-                        super::events::push_window_event(
-                            parent as usize,
-                            super::events::WindowEvent::KeyDown { vk: 0x09 },
-                        );
-                        continue;
+                    let ctrl_down = ((ui.get_async_key_state)(0x11) as u16 & 0x8000) != 0;
+                    if should_forward_edit_keydown(vk, ctrl_down) {
+                        let parent = (ui.get_parent)(msg.hwnd);
+                        if !parent.is_null() {
+                            super::events::push_window_event(
+                                parent as usize,
+                                super::events::WindowEvent::KeyDown { vk },
+                            );
+                            continue;
+                        }
                     }
                 }
             }

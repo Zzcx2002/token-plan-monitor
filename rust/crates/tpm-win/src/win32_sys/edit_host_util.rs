@@ -240,6 +240,43 @@ struct EditGdi32 {
 
 static EDIT_GDI32: OnceLock<Option<EditGdi32>> = OnceLock::new();
 
+struct UxTheme {
+    set_window_theme: unsafe extern "system" fn(Hwnd, *const u16, *const u16) -> i32,
+}
+
+static UXTHEME: OnceLock<Option<UxTheme>> = OnceLock::new();
+
+/// Apply `DarkMode_CFD` on Dark child `EDIT` controls so `EM_SETCUEBANNER` stays high contrast;
+/// pass NULL (not `""`) in Light mode so visual styles and cue banners remain intact (`G-R7-8c`).
+pub(super) fn apply_edit_dark_theme(hwnd: Hwnd, is_dark: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    let api = UXTHEME.get_or_init(|| {
+        let m = load_lib("uxtheme.dll")?;
+        // SAFETY: Exact Win32 `uxtheme.dll` `SetWindowTheme` signature (zero static PE import).
+        unsafe {
+            Some(UxTheme {
+                set_window_theme: load_sym(m, b"SetWindowTheme\0")?,
+            })
+        }
+    });
+    if let Some(a) = api.as_ref() {
+        if is_dark {
+            let sub = to_wide_nul("DarkMode_CFD");
+            // SAFETY: Valid child `EDIT` HWND and NUL-terminated UTF-16 theme name.
+            unsafe {
+                let _ = (a.set_window_theme)(hwnd, sub.as_ptr(), ptr::null());
+            }
+        } else {
+            // SAFETY: Passing NULL restores default Light visual style with cue banner enabled.
+            unsafe {
+                let _ = (a.set_window_theme)(hwnd, ptr::null(), ptr::null());
+            }
+        }
+    }
+}
+
 pub(crate) fn edit_gdi32_set_bk_color(hdc: Hdc, colorref: u32) {
     let api = EDIT_GDI32.get_or_init(|| {
         let m = load_lib("gdi32.dll")?;
