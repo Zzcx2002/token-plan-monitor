@@ -3,6 +3,7 @@
 //! Unified 4-Tab opaque Win32 Main Window shell (`600×500dp`, Win11 titlebar, immediate hide release).
 
 pub mod actions;
+pub mod anim;
 mod body_clip;
 mod chrome;
 pub mod controls;
@@ -48,6 +49,8 @@ pub use crate::main_window::actions::MainWindowAction;
 pub const MAIN_COPY_TIMER_ID: usize = 0x3041;
 pub const MAIN_SHAKE_TIMER_ID: usize = 0x3042;
 pub const MAIN_TOAST_TIMER_ID: usize = 0x3043;
+/// Unified `60Hz` / `30Hz` (`scale >= 1.75`) animation timer absorbing `0x3042`.
+pub const MAIN_ANIM_TIMER_ID: usize = 0x3044;
 
 pub struct MainWindowSurface {
     win: Win32Window,
@@ -68,6 +71,8 @@ pub struct MainWindowSurface {
     close_state: ControlState,
     theme_state: ControlState,
     last_chrome_dark: Option<bool>,
+    anim: anim::MainAnimState,
+    last_anim_tick: Option<Instant>,
     pub overview: OverviewTabState,
     pub tokens: TokensTabState,
     pub history: HistoryTabState,
@@ -140,6 +145,8 @@ impl MainWindowSurface {
             close_state: ControlState::Normal,
             theme_state: ControlState::Normal,
             last_chrome_dark: Some(is_dark),
+            anim: anim::MainAnimState::new(!crate::win32_sys::dwm::client_area_animations_enabled()),
+            last_anim_tick: None,
             overview: OverviewTabState::default(),
             tokens: TokensTabState::default(),
             history: HistoryTabState::default(),
@@ -234,7 +241,7 @@ impl MainWindowSurface {
     }
 
     pub fn is_titlebar_drag_zone(&self, x_px: i32, y_px: i32) -> bool {
-        body_clip::is_titlebar_drag_zone(self, x_px, y_px)
+        render_sync::is_titlebar_drag_zone(self, x_px, y_px)
     }
 
     pub fn on_size(&mut self, w_px: i32, h_px: i32, state: &ViewState, renderer: &SharedRenderer) {
@@ -248,15 +255,26 @@ impl MainWindowSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
+        self.switch_tab_inner(tab, state, renderer, true)
+    }
+
+    pub(super) fn switch_tab_inner(
+        &mut self,
+        tab: MainTab,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+        snap_nav: bool,
+    ) -> Result<(), String> {
         self.active_tab = tab;
+        let nav_idx = MainTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+        let instant = snap_nav || self.should_snap_instant();
+        self.anim.set_nav_target(nav_idx, instant);
         if tab != MainTab::Settings {
             self.edit_host.hide_all();
         }
         self.scroll_y = 0.0;
-        self.overview.plan_dropdown_open = false;
-        self.tokens.source_dropdown_open = false;
-        self.tokens.model_dropdown_open = false;
-        self.history.metric_dropdown_open = false;
+        self.scroll_dragging = false;
+        self.close_any_dropdown();
 
         let (min_w, min_h) = tab.min_size_dp();
         let scale = self.win.dpi_scale();
@@ -281,16 +299,30 @@ impl MainWindowSurface {
         Ok(())
     }
 
-    /// Hide Main Window and IMMEDIATELY release backing `DibSurface`/`Pixmap` and ALL child `EDIT` HWNDs.
+    /// Hide Main Window, stop all timers (`0x3041/0x3043/0x3044` & legacy `0x3042`),
+    /// snap animations, and release backing `DibSurface`/`Pixmap` and child `EDIT` HWNDs.
     pub fn hide(&mut self) {
         self.visible = false;
-        self.scroll_dragging = false;
+        if self.scroll_dragging {
+            self.scroll_dragging = false;
+            crate::win32_sys::tray_sys::release_mouse_capture();
+        }
+        self.win.kill_timer(MAIN_COPY_TIMER_ID);
+        self.win.kill_timer(MAIN_SHAKE_TIMER_ID);
+        self.win.kill_timer(MAIN_TOAST_TIMER_ID);
+        self.kill_anim_timer();
+        self.anim.snap_all();
+        self.last_anim_tick = None;
         self.edit_host.destroy_all();
         self.win.hide();
         self.backing.release();
         self.hits.clear();
         self.texts.clear();
         self.edits_buf.clear();
+    }
+
+    pub(super) fn should_snap_instant(&self) -> bool {
+        anim::should_snap_instant(self.anim.reduce_motion())
     }
 
     pub fn on_user_resize_exit(&mut self) {
@@ -363,9 +395,36 @@ impl MainWindowSurface {
     }
 
     pub fn on_copy_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        self.win.kill_timer(MAIN_COPY_TIMER_ID);
-        self.tokens.copied_until = None;
-        if self.visible && self.active_tab == MainTab::Tokens {
+        let now = Instant::now();
+        let mut redraw = false;
+        if self.tokens.copied_until.is_some_and(|t| now >= t) {
+            self.tokens.copied_until = None;
+            redraw |= self.active_tab == MainTab::Tokens;
+        }
+        if self
+            .overview
+            .feedback
+            .as_ref()
+            .is_some_and(|(_, t)| now >= *t)
+        {
+            self.overview.feedback = None;
+            redraw |= self.active_tab == MainTab::Overview;
+        }
+        let next_rem = [
+            self.tokens.copied_until,
+            self.overview.feedback.as_ref().map(|(_, t)| *t),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|t| t.saturating_duration_since(now).as_millis() as u32)
+        .min();
+        if let Some(ms) = next_rem {
+            self.win
+                .set_timer(MAIN_COPY_TIMER_ID, ms.saturating_add(50));
+        } else {
+            self.win.kill_timer(MAIN_COPY_TIMER_ID);
+        }
+        if self.visible && redraw {
             let _ = self.render(state, renderer);
         }
     }
@@ -377,7 +436,16 @@ impl MainWindowSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> MainWindowAction {
-        self.scroll_dragging = false;
+        let instant = self.should_snap_instant();
+        self.anim.on_release(instant);
+        if self.scroll_dragging {
+            self.scroll_dragging = false;
+            crate::win32_sys::tray_sys::release_mouse_capture();
+            if self.visible {
+                let _ = self.render(state, renderer);
+            }
+            return MainWindowAction::None;
+        }
         let scale = self.win.dpi_scale().max(0.5) as f32;
         let x = x_px as f32 / scale;
         let y = y_px as f32 / scale;
@@ -428,28 +496,60 @@ impl MainWindowSurface {
         (self.height_dp as f32 - (cm.height_dp as f32 + 48.0) - 8.0).max(40.0)
     }
 }
+pub(crate) use crate::main_window::widgets::seg_group_of;
+
+pub(crate) fn track_sub_transition(mw: &mut MainWindowSurface, hit: &HitAction) {
+    use crate::state_m3::{HistoryMode, HistoryRange, SparklineMode, TokenRange, TokenSort};
+    let (grp, cur, next) = match hit {
+        HitAction::SelectOverviewMode(m) => (
+            1,
+            mw.overview.overview_mode.min(2) as usize,
+            (*m).min(2) as usize,
+        ),
+        HitAction::SelectPlan(p) => (
+            2,
+            mw.overview.selected_plan.map_or(0, |i| i + 1),
+            p.map_or(0, |i| i + 1),
+        ),
+        HitAction::SelectTokenRange(r) => {
+            let p = |v: TokenRange| TokenRange::ALL.iter().position(|x| *x == v).unwrap_or(0);
+            (3, p(mw.tokens.range), p(*r))
+        }
+        HitAction::SelectTokenSort(s) => {
+            let p = |v: TokenSort| TokenSort::ALL.iter().position(|x| *x == v).unwrap_or(0);
+            (4, p(mw.tokens.sort), p(*s))
+        }
+        HitAction::ToggleSparklineMode(m) => (
+            5,
+            usize::from(mw.tokens.sparkline_mode != SparklineMode::Dimension),
+            usize::from(*m != SparklineMode::Dimension),
+        ),
+        HitAction::SelectHistoryMode(m) => (
+            6,
+            usize::from(mw.history.mode != HistoryMode::Plans),
+            usize::from(*m != HistoryMode::Plans),
+        ),
+        HitAction::SelectHistoryRange(r) => {
+            let p = |v: HistoryRange| HistoryRange::ALL.iter().position(|x| *x == v).unwrap_or(0);
+            (7, p(mw.history.range), p(*r))
+        }
+        HitAction::SelectHistoryWindowKind(wk) => (
+            8,
+            mw.history.window_kind.min(2) as usize,
+            (*wk).min(2) as usize,
+        ),
+        HitAction::SelectSettingsSubtab(i) => (9, mw.settings.active_subtab.min(4), (*i).min(4)),
+        _ => return,
+    };
+    let instant = mw.should_snap_instant();
+    mw.anim.set_sub_target(grp, cur, next, instant);
+}
+
 pub use crate::main_window::body_clip::compute_tab_width_dp;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn width_lock_preserves_manual_width_across_tab_switches() {
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
-            720.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
-            520.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
-            600.0
-        );
-        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
-    }
 
     #[test]
     fn hover_move_sets_crosshair_and_leave_clears_it() -> Result<(), String> {

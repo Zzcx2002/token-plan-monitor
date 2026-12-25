@@ -11,15 +11,15 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_segmented_bar,
-    push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_inset_group_card,
+    draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tokens_charts::{
     dim_palette, render_model_share_card, render_sparkline_card,
 };
 use crate::main_window::tokens_kpi::render_token_kpis;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, hex_color};
+use crate::render::canvas::hex_color;
 use crate::state::ViewState;
 use crate::state_m3::{
     SparklineMode, TokenDims, TokenModelRow, TokenRange, TokenSort, TOKEN_SOURCES,
@@ -98,7 +98,9 @@ impl TokensTabState {
     }
 
     fn sort_rows(&self, rows: &mut [&TokenModelRow]) {
-        crate::main_window::tokens_kpi::sort_token_rows(rows, self.sort);
+        let base = (self.range == TokenRange::Session && !self.session_baseline.is_empty())
+            .then_some(&self.session_baseline);
+        crate::main_window::tokens_kpi::sort_token_rows_with_baseline(rows, self.sort, base);
     }
 
     pub fn export_csv(&self, state: &ViewState) -> String {
@@ -107,7 +109,9 @@ impl TokensTabState {
             .as_ref()
             .map(|m| self.filtered_models_for_stats(&m.token_stats))
             .unwrap_or_default();
-        crate::main_window::tokens_kpi::export_tokens_csv(&rows)
+        let base = (self.range == TokenRange::Session && !self.session_baseline.is_empty())
+            .then_some(&self.session_baseline);
+        crate::main_window::tokens_kpi::export_tokens_csv_with_baseline(&rows, base)
     }
 
     pub fn summary_text(&self, state: &ViewState) -> String {
@@ -232,7 +236,7 @@ pub fn render_tokens_tab(
             (bx + 12.0) * scale,
             (y + 13.0) * scale,
             9.0 * scale,
-            hex_color(palette.accent, 255),
+            hex_color(palette.button_text, 255),
         );
     }
     bx -= 54.0;
@@ -339,7 +343,7 @@ pub fn render_tokens_tab(
         palette,
     );
     y += 32.0;
-    if ts.range == TokenRange::Session || ts.model_filter.is_some() {
+    if ts.range == TokenRange::Session || ts.model_filter.is_some() || ts.source_id != "all" {
         y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
             pm,
             texts,
@@ -410,16 +414,7 @@ pub fn render_tokens_tab(
     let mut card_flow = crate::render::layout_kit::VFlow::new(y, start_y - 1.0, viewport_bottom);
     if filtered.is_empty() {
         if let Some(top) = card_flow.alloc(56.0, 8.0) {
-            draw_card(
-                pm,
-                origin_x * scale,
-                top * scale,
-                content_w * scale,
-                56.0 * scale,
-                12.0 * scale,
-                hex_color(palette.card, 255),
-                hex_color(palette.border, 255),
-            );
+            draw_inset_group_card(pm, origin_x, top, content_w, 56.0, scale, palette);
             push_text(
                 texts,
                 "当前筛选范围内无 Token 用量记录",
@@ -438,10 +433,14 @@ pub fn render_tokens_tab(
         let Some(card_top) = card_flow.alloc(92.0, 8.0) else {
             continue;
         };
-        let m_dims = crate::main_window::tokens_charts::subtract_token_baseline(
-            m.dims,
-            ts.session_baseline.get(&m.model_key),
-        );
+        let m_dims = if ts.range == TokenRange::Session {
+            crate::main_window::tokens_charts::subtract_token_baseline(
+                m.dims,
+                ts.session_baseline.get(&m.model_key),
+            )
+        } else {
+            m.dims
+        };
         let focused = ts.model_filter.as_deref() == Some(m.model_key.as_str());
         let req_cost =
             chart_axis::format_scoped_model_cost(state, ts, &m.model_key, m_dims.total());

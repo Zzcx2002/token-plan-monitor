@@ -6,10 +6,87 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::{headroom_level, SemanticPalette};
 
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, push_text, TextBufItem};
-use crate::render::canvas::draw_quota_ring;
+use crate::render::canvas::hex_color;
 use crate::state::WindowQuotaView;
 use crate::surfaces::card_chrome::normalize_reset_label;
 use crate::win32_sys::dwrite::TextRole;
+
+#[allow(clippy::too_many_arguments)]
+fn draw_overview_quota_ring(
+    pm: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    diameter: f32,
+    stroke_w: f32,
+    rem: f64,
+    threshold_pct: f64,
+    lvl: tpm_core::presentation::HeadroomLevel,
+    palette: &SemanticPalette,
+) {
+    let r = ((diameter - stroke_w) * 0.5).max(4.0);
+    let trough_hex = if rem <= 0.0 {
+        palette.depleted_trough
+    } else {
+        palette.trough
+    };
+    if let Some(bg) = tiny_skia::PathBuilder::from_circle(cx, cy, r) {
+        let mut paint = tiny_skia::Paint {
+            anti_alias: true,
+            ..tiny_skia::Paint::default()
+        };
+        paint.set_color(hex_color(trough_hex, 255));
+        let stroke = tiny_skia::Stroke {
+            width: stroke_w,
+            ..tiny_skia::Stroke::default()
+        };
+        pm.stroke_path(&bg, &paint, &stroke, tiny_skia::Transform::identity(), None);
+    }
+    let pct = rem.clamp(0.0, 100.0) as f32;
+    if pct > 0.2 {
+        let (s_hex, e_hex) = tpm_core::presentation::palette::headroom_palette(palette, lvl);
+        let s_rgb = tpm_core::presentation::parse_hex_rgb(s_hex).unwrap_or((0, 122, 255));
+        let e_rgb = tpm_core::presentation::parse_hex_rgb(e_hex).unwrap_or((64, 156, 255));
+        crate::render::gradients::draw_chord_ring_grad(
+            pm,
+            [cx, cy, r, -90.0, pct * 3.6, stroke_w],
+            [s_rgb, e_rgb],
+        );
+    }
+    if threshold_pct > 0.0 && threshold_pct < 100.0 {
+        let angle = (-90.0 + threshold_pct as f32 * 3.6) * std::f32::consts::PI / 180.0;
+        let (sy, sx) = angle.sin_cos();
+        let (inner, outer) = (r - stroke_w * 0.52, r + stroke_w * 0.52);
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(cx + inner * sx, cy + inner * sy);
+        pb.line_to(cx + outer * sx, cy + outer * sy);
+        if let Some(tick) = pb.finish() {
+            let mut paint = tiny_skia::Paint {
+                anti_alias: true,
+                ..tiny_skia::Paint::default()
+            };
+            paint.set_color(hex_color(
+                tpm_core::presentation::palette::headroom_threshold_color(
+                    palette,
+                    rem,
+                    threshold_pct,
+                ),
+                255,
+            ));
+            let stroke = tiny_skia::Stroke {
+                width: 1.3,
+                line_cap: tiny_skia::LineCap::Round,
+                ..tiny_skia::Stroke::default()
+            };
+            pm.stroke_path(
+                &tick,
+                &paint,
+                &stroke,
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+    }
+}
 
 pub(crate) const MIN_SEGMENT_WIDTH_DP: f32 = 88.0;
 
@@ -90,7 +167,7 @@ pub(crate) fn render_ring_grid(
         let lvl = headroom_level(w.used_percent, &w.tone, &w.risk, w.threshold_percent);
         let cx = origin_x + 14.0 + m.col_w * (col as f32 + 0.5);
         let cy = grid_top_y + row as f32 * m.row_h + m.diameter * 0.5 + 4.0;
-        draw_quota_ring(
+        draw_overview_quota_ring(
             pm,
             cx * scale,
             cy * scale,
@@ -185,5 +262,106 @@ mod tests {
         assert_eq!(five.rows, 2);
         let no_banner = compute_ring_grid(400.0, 5, 0.0);
         assert!((five.card_h - no_banner.card_h - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn shell_l0_canvas_locks_top_strip_and_opaque_edges() -> Result<(), String> {
+        for is_dark in [true, false] {
+            let pal = tpm_core::presentation::resolve_palette(is_dark);
+            let want = crate::surfaces::hex_rgb(pal.surface);
+            for scale in [1.0_f32, 1.5_f32] {
+                let (w, h) = (120_u32, 160_u32);
+                let mut pm = tiny_skia::Pixmap::new(w, h)
+                    .ok_or_else(|| "pixmap alloc failed".to_string())?;
+                crate::main_window::render_sync::fill_main_l0_canvas(
+                    &mut pm, w, h, scale, is_dark, pal,
+                );
+                let lock_rows = (32.0 * scale).ceil().clamp(1.0, h as f32) as u32;
+                for y in 0..lock_rows {
+                    for x in 0..w {
+                        let px = pm
+                            .pixel(x, y)
+                            .ok_or_else(|| format!("missing px {x},{y}"))?;
+                        assert_eq!(px.alpha(), 255, "dark={is_dark} scale={scale} ({x},{y})");
+                        assert_eq!(
+                            (px.red(), px.green(), px.blue()),
+                            want,
+                            "top strip drift dark={is_dark} scale={scale} ({x},{y})"
+                        );
+                    }
+                }
+                for x in 0..w {
+                    for y in [0, h - 1] {
+                        let px = pm
+                            .pixel(x, y)
+                            .ok_or_else(|| format!("missing edge px {x},{y}"))?;
+                        assert_eq!(px.alpha(), 255, "horiz edge dark={is_dark} ({x},{y})");
+                    }
+                }
+                for y in 0..h {
+                    for x in [0, w - 1] {
+                        let px = pm
+                            .pixel(x, y)
+                            .ok_or_else(|| format!("missing edge px {x},{y}"))?;
+                        assert_eq!(px.alpha(), 255, "vert edge dark={is_dark} ({x},{y})");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shell_titlebar_zones_scrollbar_click_and_hide_settle() -> Result<(), String> {
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let r = crate::surfaces::SharedRenderer::new();
+        let st = crate::state::fixture_m3_view_state(true);
+        let mut mw = crate::main_window::MainWindowSurface::new(40, 40, None, true)?;
+
+        let scale = mw.win.dpi_scale().max(0.5) as f32;
+        let m = tpm_core::presentation::chrome_button_size(mw.width_dp);
+        let theme_left =
+            (mw.width_dp as f32 - 3.0 * m.width_dp as f32 - m.theme_width_dp as f32 - 4.0)
+                .max(80.0);
+        let mid_y = (m.height_dp as f32 * 0.5 * scale) as i32;
+        let below_y = ((m.height_dp as f32 + 2.0) * scale).ceil() as i32;
+        let inside_x = ((theme_left - 2.0) * scale).floor() as i32;
+        let theme_x = ((theme_left + 1.0) * scale).ceil() as i32;
+
+        assert!(crate::main_window::render_sync::is_titlebar_dblclk_zone(
+            &mw, inside_x, mid_y
+        ));
+        assert!(!crate::main_window::render_sync::is_titlebar_dblclk_zone(
+            &mw, theme_x, mid_y
+        ));
+        assert!(!crate::main_window::render_sync::is_titlebar_dblclk_zone(
+            &mw, inside_x, below_y
+        ));
+        assert!(crate::main_window::render_sync::is_titlebar_drag_zone(
+            &mw, inside_x, mid_y
+        ));
+        assert!(!crate::main_window::render_sync::is_titlebar_drag_zone(
+            &mw, theme_x, mid_y
+        ));
+
+        let _ = crate::main_window::actions::apply_hit_action(
+            &mut mw,
+            crate::main_window::controls::HitAction::ScrollbarTrack,
+            0.0,
+            &st,
+            &r,
+        );
+        assert!(!mw.scroll_dragging);
+
+        mw.scroll_dragging = true;
+        mw.anim.on_press(7);
+        mw.anim.on_release(false);
+        assert!(mw.anim.is_active());
+        mw.hide();
+        assert!(!mw.scroll_dragging);
+        assert!(!mw.anim.is_active());
+        Ok(())
     }
 }

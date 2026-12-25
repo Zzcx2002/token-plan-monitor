@@ -31,8 +31,10 @@ pub(super) fn handle_mouse_move(
         let vh = mw.viewport_h().max(1.0);
         let max_s = (mw.content_h - vh).max(0.0);
         if max_s > 0.0 {
+            let thumb_h = (vh * (vh / mw.content_h).clamp(0.08, 1.0)).max(24.0);
+            let travel = (vh - thumb_h).max(1.0);
             let dy = y - mw.scroll_drag_anchor_y;
-            mw.scroll_y = (mw.scroll_drag_start_y + dy * (mw.content_h / vh)).clamp(0.0, max_s);
+            mw.scroll_y = (mw.scroll_drag_start_y + dy * (max_s / travel)).clamp(0.0, max_s);
             let _ = mw.render(state, renderer);
         }
         return;
@@ -50,26 +52,24 @@ pub(super) fn handle_mouse_move(
         && x <= w - 3.0 * bw - 4.0
         && y >= (bh - m.theme_height_dp as f32) * 0.5
         && y <= (bh + m.theme_height_dp as f32) * 0.5;
-    let next_close = if in_close {
-        ControlState::Hover
-    } else {
-        ControlState::Normal
-    };
-    let next_max = if in_max {
-        ControlState::Hover
-    } else {
-        ControlState::Normal
-    };
-    let next_min = if in_min {
-        ControlState::Hover
-    } else {
-        ControlState::Normal
-    };
-    let next_theme = if in_theme {
-        ControlState::Hover
-    } else {
-        ControlState::Normal
-    };
+    let (mut next_close, mut next_max, mut next_min, mut next_theme) = (
+        ControlState::Normal,
+        ControlState::Normal,
+        ControlState::Normal,
+        ControlState::Normal,
+    );
+    if in_close {
+        next_close = ControlState::Hover;
+    }
+    if in_max {
+        next_max = ControlState::Hover;
+    }
+    if in_min {
+        next_min = ControlState::Hover;
+    }
+    if in_theme {
+        next_theme = ControlState::Hover;
+    }
     let changed = next_close != mw.close_state
         || next_max != mw.max_state
         || next_min != mw.min_state
@@ -78,7 +78,16 @@ pub(super) fn handle_mouse_move(
     mw.max_state = next_max;
     mw.min_state = next_min;
     mw.theme_state = next_theme;
-    let dirty = update_hover_state(mw, x, y, prev_pos) || changed;
+    let hit_key = mw
+        .hits
+        .iter()
+        .rev()
+        .find(|r| r.contains(x, y))
+        .map_or(0, |r| crate::main_window::anim::hit_action_key(&r.action));
+    let instant = mw.should_snap_instant();
+    let anim_dirty =
+        mw.anim.set_hover(hit_key, instant) | mw.anim.set_scrollbar_hover(x >= w - 18.0, instant);
+    let dirty = update_hover_state(mw, x, y, prev_pos) || changed || anim_dirty;
     if dirty && mw.visible {
         let _ = mw.render(state, renderer);
     }
@@ -99,12 +108,13 @@ pub(super) fn handle_mouse_leave(
         || mw.max_state != ControlState::Normal
         || mw.close_state != ControlState::Normal
         || mw.theme_state != ControlState::Normal;
+    let instant = mw.should_snap_instant();
+    let anim_dirty = mw.anim.clear_hover(instant) | mw.anim.set_scrollbar_hover(false, instant);
     mw.min_state = ControlState::Normal;
     mw.max_state = ControlState::Normal;
     mw.close_state = ControlState::Normal;
     mw.theme_state = ControlState::Normal;
-    mw.scroll_dragging = false;
-    if had_hover && mw.visible {
+    if (had_hover || anim_dirty) && mw.visible {
         let _ = mw.render(state, renderer);
     }
 }
@@ -117,6 +127,10 @@ impl MainWindowSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) {
+        // L1-P0-2: Return focus from child EDIT to parent HWND so `EditHost::sync_fields` refreshes.
+        if !crate::win32_sys::window::no_activate_test_mode() {
+            self.win.focus();
+        }
         let scale = self.win.dpi_scale().max(0.5) as f32;
         let x = x_px as f32 / scale;
         let y = y_px as f32 / scale;
@@ -142,6 +156,35 @@ impl MainWindowSurface {
         {
             self.theme_state = ControlState::Pressed;
             changed = true;
+        } else if let Some(act) = self
+            .hits
+            .iter()
+            .rev()
+            .find(|r| r.contains(x, y))
+            .map(|r| r.action.clone())
+        {
+            if act == HitAction::ScrollbarTrack {
+                let vh = self.viewport_h().max(1.0);
+                let max_s = (self.content_h - vh).max(0.0);
+                if max_s > 0.0 {
+                    let body_y = self.body_y_dp();
+                    let thumb_h = (vh * (vh / self.content_h).clamp(0.08, 1.0)).max(24.0);
+                    let travel = (vh - thumb_h).max(1.0);
+                    let thumb_y = body_y + (self.scroll_y / max_s) * travel;
+                    if y < thumb_y || y > thumb_y + thumb_h {
+                        self.scroll_y =
+                            (((y - body_y - thumb_h * 0.5) / travel) * max_s).clamp(0.0, max_s);
+                    }
+                    self.scroll_dragging = true;
+                    self.scroll_drag_anchor_y = y;
+                    self.scroll_drag_start_y = self.scroll_y;
+                    crate::win32_sys::tray_sys::capture_mouse(self.win.hwnd());
+                }
+            } else {
+                self.anim
+                    .on_press(crate::main_window::anim::hit_action_key(&act));
+            }
+            changed = true;
         }
         if changed && self.visible {
             let _ = self.render(state, renderer);
@@ -160,16 +203,6 @@ pub(super) fn clear_pressed_chrome(mw: &mut MainWindowSurface) {
             *st = ControlState::Normal;
         }
     }
-}
-
-pub(super) fn is_titlebar_drag_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32) -> bool {
-    if mw.win.is_maximized() {
-        return false;
-    }
-    let scale = mw.win.dpi_scale().max(0.5) as f32;
-    let x = x_px as f32 / scale;
-    let y = y_px as f32 / scale;
-    y <= 34.0 && x < (mw.width_dp as f32 - 168.0).max(80.0)
 }
 
 pub(super) fn handle_on_size(
@@ -199,14 +232,17 @@ pub(super) fn try_scroll_history_table(
     let Some(m3) = state.m3.as_ref() else {
         return false;
     };
+    let scoped = crate::main_window::history_filters::scope_history(&m3.history, &mw.history);
     let total = if mw.history.mode == crate::state_m3::HistoryMode::Plans {
-        m3.history
-            .cycles
-            .iter()
-            .map(|c| c.samples.len())
-            .sum::<usize>()
+        crate::main_window::history_table::filter_plan_samples_for_window(
+            scoped.as_ref(),
+            mw.history.range,
+            mw.history.window_kind,
+        )
+        .len()
     } else {
-        m3.history.metered_points.len()
+        crate::main_window::history_table::filter_metered_points(scoped.as_ref(), mw.history.range)
+            .len()
     };
     let in_tbl = mw
         .hover_pos
@@ -313,7 +349,7 @@ pub(super) fn draw_focused_edit_outline(
 /// Single shared height of the sticky Settings subtab bar (`46.0dp` with `6dp` top breathing gap).
 pub(crate) const SETTINGS_SUBTAB_BAR_H_DP: f32 = 46.0;
 
-/// Clip scrollable body buffers and, when on Settings, draw sticky subtabs above the clip.
+/// Clip body pixels/text/hits and, on Settings, draw sticky subtabs above the clip.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_body_clip(
     pm: &mut PixmapMut<'_>,
@@ -360,8 +396,7 @@ pub(super) fn finalize_body_clip(
     }
 }
 
-/// Sticky secondary tab bar for Settings, drawn AFTER `clip_body_buffers` so scrolled
-/// body pixels/text/hits/placeholders can never bleed behind or across it.
+/// Sticky secondary tab bar for Settings drawn AFTER `clip_body_buffers`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_settings_subtab_bar(
     pm: &mut PixmapMut<'_>,
@@ -421,6 +456,9 @@ pub(super) fn clip_body_buffers(
     }
     if viewport_bottom < h_dp {
         let bot_h = (h_dp - viewport_bottom).max(0.0);
+        paint.set_color(crate::main_window::render_sync::l0_bottom_color(
+            palette.name == "dark",
+        ));
         if let Some(bot_r) =
             Rect::from_xywh(0.0, viewport_bottom * scale, w_dp * scale, bot_h * scale)
         {
@@ -463,6 +501,24 @@ mod tests {
     use crate::win32_sys::dwrite::TextRole;
     use tiny_skia::Pixmap;
     use tpm_core::presentation::resolve_palette;
+
+    #[test]
+    fn width_lock_preserves_manual_width_across_tab_switches() {
+        use crate::state_m3::MainTab;
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
+            720.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
+            520.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
+            600.0
+        );
+        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
+    }
 
     #[test]
     fn clip_body_buffers_drops_scrolled_text_hits_and_clears_pixels() -> Result<(), &'static str> {

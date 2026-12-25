@@ -15,7 +15,46 @@ use crate::render::icons::{draw_checkmark, draw_chevron_vertical};
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::win32_sys::dwrite::TextRole;
 
-use crate::main_window::controls::draw_popup_shadow;
+pub(crate) fn seg_group_of(action: &HitAction) -> Option<u32> {
+    match action {
+        HitAction::SelectOverviewMode(_) => Some(1),
+        HitAction::SelectPlan(_) => Some(2),
+        HitAction::SelectTokenRange(_) => Some(3),
+        HitAction::SelectTokenSort(_) => Some(4),
+        HitAction::ToggleSparklineMode(_) => Some(5),
+        HitAction::SelectHistoryMode(_) => Some(6),
+        HitAction::SelectHistoryRange(_) => Some(7),
+        HitAction::SelectHistoryWindowKind(_) => Some(8),
+        HitAction::SelectSettingsSubtab(_) => Some(9),
+        _ => None,
+    }
+}
+
+pub(super) fn draw_popup_shadow(
+    pm: &mut PixmapMut<'_>,
+    rect: [f32; 4],
+    radius: f32,
+    scale: f32,
+    is_dark: bool,
+) {
+    let [x, y, w, h] = rect;
+    let (rgb, layers): ((u8, u8, u8), [(f32, u8); 3]) = if is_dark {
+        ((0, 0, 0), [(5.0, 20), (3.0, 26), (1.5, 31)])
+    } else {
+        ((20, 23, 31), [(5.0, 6), (2.5, 9), (1.0, 12)])
+    };
+    for (spread, alpha) in layers {
+        fill_rounded_rect(
+            pm,
+            (x - spread) * scale,
+            (y + 2.0 - spread * 0.6) * scale,
+            (w + spread * 2.0) * scale,
+            (h + spread * 2.0) * scale,
+            (radius + spread * 0.6) * scale,
+            rgb_color(rgb, alpha),
+        );
+    }
+}
 
 /// Draw a `SegmentedBar` (`32dp` height, `10dp` radius for nav) with optional `14dp` leading brand icons.
 #[inline(never)]
@@ -36,50 +75,72 @@ pub fn draw_segmented_bar(
     icon_ctx: Option<(&crate::render::brand_icons::BrandIconPool, bool, &[&str])>,
     palette: &SemanticPalette,
 ) {
-    draw_card(
+    let is_dark = palette.name == "dark";
+    let track_bg = if is_dark {
+        tiny_skia::Color::from_rgba8(0, 0, 0, 72)
+    } else {
+        tiny_skia::Color::from_rgba8(15, 23, 42, 14)
+    };
+    let track_bd = if is_dark {
+        tiny_skia::Color::from_rgba8(255, 255, 255, 16)
+    } else {
+        tiny_skia::Color::from_rgba8(15, 23, 42, 20)
+    };
+    fill_rounded_rect(
         pm,
         x * scale,
         y * scale,
         w * scale,
         h * scale,
         radius * scale,
-        hex_color(palette.seg_track, 255),
-        hex_color(palette.seg_track_border, 255),
+        track_bg,
+    );
+    crate::render::canvas::stroke_rounded_rect(
+        pm,
+        x * scale + 0.5,
+        y * scale + 0.5,
+        (w * scale - 1.0).max(0.0),
+        (h * scale - 1.0).max(0.0),
+        (radius * scale - 0.5).max(0.0),
+        1.0,
+        track_bd,
     );
     let count = items.len().max(1);
     let pad = 3.0_f32;
     let inner_w = (w - pad * 2.0).max(1.0);
     let seg_w = inner_w / count as f32;
     let inner_h = (h - pad * 2.0).max(1.0);
-    let thumb_r = (radius - 2.5).max(4.0);
+    let thumb_r = (radius - pad).max(4.0);
     let icon_dp = 14.0_f32;
 
-    for (idx, (label, action)) in items.iter().enumerate() {
-        let sx = x + pad + idx as f32 * seg_w;
-        let sy = y + pad;
-        if idx == active_idx {
-            if palette.name != "dark" {
-                fill_rounded_rect(
-                    pm,
-                    (sx - 0.5) * scale,
-                    (sy + 1.0) * scale,
-                    (seg_w + 1.0) * scale,
-                    inner_h * scale,
-                    thumb_r * scale,
-                    rgb_color((20, 23, 31), 13),
-                );
-            }
-            draw_card(
-                pm,
-                sx * scale,
-                sy * scale,
-                seg_w * scale,
-                inner_h * scale,
-                thumb_r * scale,
-                hex_color(palette.seg_thumb, 255),
-                hex_color(palette.seg_thumb_border, 255),
+    let is_nav = items
+        .first()
+        .is_some_and(|(_, a)| matches!(a, HitAction::SwitchTab(_)));
+    let thumb_pos = if is_nav {
+        crate::main_window::anim::frame_nav_thumb(active_idx)
+    } else if let Some(gk) = items
+        .first()
+        .and_then(|(_, a)| crate::main_window::anim::seg_group_of(a))
+    {
+        crate::main_window::anim::frame_sub_thumb(gk, active_idx).unwrap_or(active_idx as f32)
+    } else {
+        active_idx as f32
+    };
+    let thumb_pos = thumb_pos.clamp(0.0, count.saturating_sub(1) as f32);
+
+    // Draw non-active hover fills beneath the sliding capsule thumb.
+    let seg_hover_rgb = parse_hex_rgb(palette.seg_hover).unwrap_or((60, 65, 76));
+    let track_rgb = parse_hex_rgb(palette.seg_track).unwrap_or((30, 32, 38));
+    for (idx, (_, action)) in items.iter().enumerate() {
+        let (ht, _) = crate::main_window::anim::frame_hover_press(action);
+        let eff_h = if hover_idx == Some(idx) { 1.0 } else { ht };
+        if idx != active_idx && eff_h > 0.01 {
+            let sx = x + pad + idx as f32 * seg_w;
+            let sy = y + pad;
+            let col = rgb_color(
+                mix_rgb(track_rgb, seg_hover_rgb, eff_h),
+                (180.0 * eff_h) as u8,
             );
-        } else if hover_idx == Some(idx) {
             fill_rounded_rect(
                 pm,
                 sx * scale,
@@ -87,9 +148,30 @@ pub fn draw_segmented_bar(
                 seg_w * scale,
                 inner_h * scale,
                 thumb_r * scale,
-                hex_color(palette.seg_hover, 255),
+                col,
             );
         }
+    }
+
+    // Draw single sliding capsule thumb with vertical 2-stop gradient and 1px specular rim.
+    let active_press = items.get(active_idx).map_or(0.0, |(_, a)| {
+        crate::main_window::anim::frame_hover_press(a).1
+    });
+    crate::main_window::render_sync::draw_seg_thumb(
+        pm,
+        x + pad + thumb_pos * seg_w,
+        y + pad,
+        seg_w,
+        inner_h,
+        thumb_r,
+        active_press,
+        scale,
+        palette,
+    );
+
+    for (idx, (label, action)) in items.iter().enumerate() {
+        let sx = x + pad + idx as f32 * seg_w;
+        let sy = y + pad;
         let font_dp = if h <= 24.0 { 11.0 } else { 12.0 };
         let has_icon = icon_ctx.is_some_and(|(_, _, ids)| {
             ids.get(idx).is_some_and(|id| !id.is_empty()) && seg_w >= icon_dp + 28.0
@@ -171,10 +253,15 @@ pub fn draw_fluent_select(
     action: HitAction,
     palette: &SemanticPalette,
 ) {
+    let (anim_hov, press_t) = crate::main_window::anim::frame_hover_press(&action);
+    let eff_hov = if hovered { 1.0 } else { anim_hov };
     let field_rgb = parse_hex_rgb(palette.field).unwrap_or((31, 34, 41));
     let hover_rgb = parse_hex_rgb(palette.hover).unwrap_or((47, 51, 62));
-    let fill = if hovered {
-        rgb_color(mix_rgb(field_rgb, hover_rgb, 0.65), 255)
+    let pressed_rgb = parse_hex_rgb(palette.pressed).unwrap_or((56, 61, 74));
+    let fill = if press_t > 0.05 {
+        rgb_color(mix_rgb(field_rgb, pressed_rgb, press_t.min(1.0)), 255)
+    } else if eff_hov > 0.01 {
+        rgb_color(mix_rgb(field_rgb, hover_rgb, 0.65 * eff_hov), 255)
     } else {
         rgb_color(field_rgb, 255)
     };
@@ -183,13 +270,14 @@ pub fn draw_fluent_select(
     } else {
         hex_color(palette.field_outline, 255)
     };
+    let inset = crate::main_window::anim::press_inset_px(press_t, scale);
     draw_card(
         pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        8.0 * scale,
+        x * scale + inset,
+        y * scale + inset,
+        (w * scale - inset * 2.0).max(2.0),
+        (h * scale - inset * 2.0).max(2.0),
+        (8.0 * scale - inset).max(3.0),
         fill,
         border,
     );
@@ -358,12 +446,18 @@ pub fn draw_fluent_scrollbar(
     if content_h <= track_h + 1.0 || track_h <= 16.0 {
         return;
     }
-    let bar_w = if hovered || dragging { 8.0 } else { 5.0 };
+    let anim_ht = crate::main_window::anim::frame_scrollbar_hover(hovered || dragging);
+    let ht = if dragging {
+        1.0
+    } else {
+        anim_ht.clamp(0.0, 1.0)
+    };
+    let bar_w = 5.0 + 3.0 * ht;
     let bg_rgb = parse_hex_rgb(palette.surface).unwrap_or((28, 30, 36));
     let trough_rgb = parse_hex_rgb(palette.trough).unwrap_or((51, 56, 69));
     let muted_rgb = parse_hex_rgb(palette.muted).unwrap_or((147, 155, 169));
-    if hovered || dragging {
-        let track_rgb = mix_rgb(bg_rgb, trough_rgb, 0.55);
+    if ht > 0.05 || dragging {
+        let track_rgb = mix_rgb(bg_rgb, trough_rgb, 0.55 * ht);
         fill_rounded_rect(
             pm,
             (x - 1.0) * scale,
@@ -378,12 +472,11 @@ pub fn draw_fluent_scrollbar(
     let thumb_h = (track_h * frac).max(24.0);
     let max_scroll = (content_h - track_h).max(1.0);
     let thumb_y = y + (scroll_y / max_scroll).clamp(0.0, 1.0) * (track_h - thumb_h);
+    let idle_alpha = if palette.name == "dark" { 0.62 } else { 0.65 };
     let alpha = if dragging {
         1.0
-    } else if hovered {
-        0.78
     } else {
-        0.44
+        idle_alpha + (0.82 - idle_alpha) * ht
     };
     let thumb_rgb = mix_rgb(bg_rgb, muted_rgb, alpha);
     fill_rounded_rect(
@@ -405,69 +498,7 @@ pub fn draw_fluent_scrollbar(
     });
 }
 
-/// Draw an in-surface `HoverTooltip` (`card` bg, `border_subtle`, `4dp` radius, zero extra HWND).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_hover_tooltip(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    lines: &[String],
-    anchor_x: f32,
-    anchor_y: f32,
-    win_w: f32,
-    win_h: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    if lines.is_empty() {
-        return;
-    }
-    let pad_x = 8.0_f32;
-    let pad_y = 6.0_f32;
-    let line_h = 15.0_f32;
-    let max_lw = lines
-        .iter()
-        .map(|l| estimate_text_width_dp(l, 11.0))
-        .fold(40.0_f32, f32::max);
-    let tw = (max_lw + pad_x * 2.0).min((win_w - 16.0).max(80.0));
-    let th = lines.len() as f32 * line_h + pad_y * 2.0;
-    let mut tx = anchor_x + 12.0;
-    if tx + tw > win_w - 8.0 {
-        tx = (anchor_x - tw - 12.0).max(8.0);
-    }
-    let mut ty = anchor_y - th - 10.0;
-    if ty < 8.0 {
-        ty = (anchor_y + 14.0).min((win_h - th - 8.0).max(8.0));
-    }
-    draw_popup_shadow(pm, [tx, ty, tw, th], 4.0, scale, palette.name == "dark");
-    draw_card(
-        pm,
-        tx * scale,
-        ty * scale,
-        tw * scale,
-        th * scale,
-        4.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border_subtle, 255),
-    );
-    for (i, line) in lines.iter().enumerate() {
-        let color = if i == 0 { palette.text } else { palette.muted };
-        push_text(
-            texts,
-            fit_dp(line, tw - pad_x * 2.0, 11.0),
-            tx + pad_x,
-            ty + pad_y + i as f32 * line_h,
-            tw - pad_x * 2.0,
-            line_h,
-            if i == 0 {
-                TextRole::BodyBold
-            } else {
-                TextRole::Numeric
-            },
-            11.0,
-            color,
-        );
-    }
-}
+pub use crate::main_window::chrome::draw_hover_tooltip;
 
 /// Draw a small secondary action pill button.
 #[inline(never)]
@@ -486,26 +517,47 @@ pub fn draw_action_button(
     action: HitAction,
     palette: &SemanticPalette,
 ) {
+    let (hover_t, press_t) = crate::main_window::anim::frame_hover_press(&action);
     let (bg, border, fg) = if active {
+        let base_bg = parse_hex_rgb(palette.button_top).unwrap_or((0, 122, 255));
+        let bd_rgb = parse_hex_rgb(palette.button_bottom).unwrap_or((0, 98, 204));
+        let rgb = if press_t > 0.05 {
+            mix_rgb(base_bg, bd_rgb, 0.65 * press_t.min(1.0))
+        } else if hover_t > 0.01 {
+            mix_rgb(base_bg, (255, 255, 255), 0.12 * hover_t)
+        } else {
+            base_bg
+        };
         (
-            hex_color(palette.button_top, 255),
-            hex_color(palette.button_bottom, 255),
+            rgb_color(rgb, 255),
+            rgb_color(bd_rgb, 255),
             palette.button_text,
         )
     } else {
+        let base_bg = parse_hex_rgb(palette.sec_btn_bg).unwrap_or((240, 242, 245));
+        let hov_rgb = parse_hex_rgb(palette.hover).unwrap_or((229, 231, 235));
+        let prs_rgb = parse_hex_rgb(palette.pressed).unwrap_or((216, 220, 227));
+        let rgb = if press_t > 0.05 {
+            mix_rgb(base_bg, prs_rgb, press_t.min(1.0))
+        } else if hover_t > 0.01 {
+            mix_rgb(base_bg, hov_rgb, hover_t)
+        } else {
+            base_bg
+        };
         (
-            hex_color(palette.sec_btn_bg, 255),
+            rgb_color(rgb, 255),
             hex_color(palette.sec_btn_border, 255),
             palette.text_secondary,
         )
     };
+    let inset = crate::main_window::anim::press_inset_px(press_t, scale);
     draw_card(
         pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        7.0 * scale,
+        x * scale + inset,
+        y * scale + inset,
+        (w * scale - inset * 2.0).max(2.0),
+        (h * scale - inset * 2.0).max(2.0),
+        (8.0 * scale - inset).max(3.0),
         bg,
         border,
     );

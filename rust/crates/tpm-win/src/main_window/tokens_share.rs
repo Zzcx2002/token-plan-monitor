@@ -7,8 +7,8 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    estimate_text_width_dp, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion,
-    TextBufItem,
+    draw_inset_group_card, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
+    HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::main_window::tokens_charts::{build_model_color_map, dim_palette, model_palette};
@@ -16,7 +16,7 @@ use crate::main_window::tokens_legends::{
     compute_share_bar_widths, draw_dim_legend, draw_three_segment_bar,
 };
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color};
+use crate::render::canvas::{fill_rounded_rect, hex_color};
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state_m3::{model_palette_slot, TokenDims, TokenModelRow};
 use crate::win32_sys::dwrite::TextRole;
@@ -72,16 +72,7 @@ pub(super) fn render_model_share_card(
     if flow.alloc(share_card_h, 10.0).is_none() {
         return share_card_h + 10.0;
     }
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        share_card_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
-    );
+    draw_inset_group_card(pm, origin_x, y, content_w, share_card_h, scale, palette);
     push_text(
         texts,
         "模型占比与构成",
@@ -103,21 +94,33 @@ pub(super) fn render_model_share_card(
         hex_color(palette.trough, 255),
     );
     let color_map = build_model_color_map(&shown);
-    let total_shown: u64 = shown.iter().map(|m| m.dims.total()).sum();
-    let widths = compute_share_bar_widths(
-        &shown.iter().map(|m| m.dims.total()).collect::<Vec<_>>(),
-        bar_w,
-    );
+    let is_session = ts.range == crate::state_m3::TokenRange::Session;
+    let eff_totals: Vec<u64> = shown
+        .iter()
+        .map(|m| {
+            if is_session {
+                crate::main_window::tokens_charts::subtract_token_baseline(
+                    m.dims,
+                    ts.session_baseline.get(&m.model_key),
+                )
+                .total()
+            } else {
+                m.dims.total()
+            }
+        })
+        .collect();
+    let total_shown: u64 = eff_totals.iter().copied().sum();
+    let widths = compute_share_bar_widths(&eff_totals, bar_w);
     let _ = sum;
     let mut sx = bar_x;
-    for (m, sw) in shown.iter().copied().zip(widths) {
+    for ((m, sw), mtot) in shown.iter().copied().zip(widths).zip(eff_totals) {
         if sw <= 0.1 {
             continue;
         }
         let frac = if total_shown == 0 {
             0.0
         } else {
-            (m.dims.total() as f32 / total_shown as f32).clamp(0.0, 1.0)
+            (mtot as f32 / total_shown as f32).clamp(0.0, 1.0)
         };
         let is_dimmed = ts
             .model_filter
@@ -153,7 +156,7 @@ pub(super) fn render_model_share_card(
                 m.display_name.clone(),
                 format!(
                     "{} Token ({:.1}%)",
-                    format_tokens_compact(m.dims.total()),
+                    format_tokens_compact(mtot),
                     frac * 100.0
                 ),
             ]),

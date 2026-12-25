@@ -532,4 +532,63 @@ mod tests {
             Some(55.0)
         );
     }
+
+    #[test]
+    fn history_exports_and_wheel_honor_account_and_window_kind() {
+        let mut st = (*crate::state::fixture_m3_view_state(true)).clone();
+        if let Some(m3) = st.m3.as_mut().map(std::sync::Arc::make_mut) {
+            let mut by_acc = std::collections::BTreeMap::new();
+            by_acc.insert("m_a".to_string(), vec![metered_pt("2026-12-20", 12)]);
+            by_acc.insert("m_b".to_string(), vec![metered_pt("2026-12-20", 34)]);
+            m3.history = HistoryViewData {
+                cycles: vec![
+                    HistoryCycle {
+                        account_id: Some("p_a".to_string()),
+                        samples: vec![
+                            HistorySample {
+                                timestamp_label: "10:00".to_string(),
+                                absolute_label: Some("5h · 10/100".to_string()),
+                                ..sample("10:00", 80.0)
+                            },
+                            HistorySample {
+                                timestamp_label: "11:00".to_string(),
+                                absolute_label: Some("7d · 20/100".to_string()),
+                                ..sample("11:00", 60.0)
+                            },
+                        ],
+                    },
+                    HistoryCycle {
+                        account_id: Some("p_b".to_string()),
+                        samples: vec![HistorySample {
+                            timestamp_label: "12:00".to_string(),
+                            absolute_label: Some("5h · 30/100".to_string()),
+                            ..sample("12:00", 40.0)
+                        }],
+                    },
+                ],
+                metered_points: vec![metered_pt("2026-12-20", 46)],
+                metered_points_by_account: by_acc,
+                metered_account_options: vec![
+                    ("m_a".to_string(), "DeepSeek".to_string()),
+                    ("m_b".to_string(), "Bailian".to_string()),
+                ],
+                ..HistoryViewData::default()
+            };
+        }
+        let mut ht = HistoryTabState {
+            range: crate::state_m3::HistoryRange::Days90,
+            account_filter: Some("p_a".to_string()),
+            window_kind: 1,
+            ..HistoryTabState::default()
+        };
+        let p_csv = ht.export_csv(&st);
+        assert!(p_csv.contains("5h") && !p_csv.contains("7d") && !p_csv.contains("12:00"));
+        let p_json = ht.export_json(&st);
+        assert!(p_json.contains("5h") && !p_json.contains("7d") && !p_json.contains("12:00"));
+
+        ht.mode = HistoryMode::Metered;
+        ht.metered_account_filter = Some("m_b".to_string());
+        let m_csv = ht.export_csv(&st);
+        assert!(m_csv.contains(",34,") && !m_csv.contains(",12,") && !m_csv.contains(",46,"));
+    }
 }

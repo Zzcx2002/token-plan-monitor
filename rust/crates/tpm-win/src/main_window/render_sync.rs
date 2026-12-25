@@ -18,7 +18,7 @@ use crate::main_window::tab_tokens::render_tokens_tab;
 use crate::main_window::MainWindowSurface;
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
-use crate::surfaces::{clamp_to_work_area, fill_active_rect, hex_rgb, SharedRenderer};
+use crate::surfaces::{clamp_to_work_area, hex_rgb, SharedRenderer};
 
 impl MainWindowSurface {
     pub fn clamp_to_work_area(&self, work: (i32, i32, i32, i32)) {
@@ -63,6 +63,8 @@ impl MainWindowSurface {
 
         let theme_switched = self.last_chrome_dark != Some(is_dark);
         if theme_switched {
+            self.anim.snap_all();
+            self.kill_anim_timer();
             self.win.set_surface_rgb(hex_rgb(palette.surface));
             self.win
                 .set_edit_colors(hex_rgb(palette.field), hex_rgb(palette.text));
@@ -70,16 +72,24 @@ impl MainWindowSurface {
                 .update_chrome(is_dark, hex_rgb(palette.border), false);
             self.last_chrome_dark = Some(is_dark);
         }
+        let nav_idx = MainTab::ALL
+            .iter()
+            .position(|t| *t == self.active_tab)
+            .unwrap_or(0);
+        if self.anim.nav_thumb_pos(nav_idx).is_nan() {
+            self.anim.set_nav_target(nav_idx, true);
+        }
 
         let body_y = self.body_y_dp();
         let settings_vp_top = self.settings_viewport_top_dp();
         let (dib, pm) = self.backing.ensure(w_px, h_px)?;
-        fill_active_rect(pm, w_px, h_px, hex_rgb(palette.surface));
+        fill_main_l0_canvas(pm, w_px, h_px, scale, is_dark, palette);
 
         self.hits.clear();
         self.texts.clear();
         self.edits_buf.clear();
         let now = Instant::now();
+        let _anim_guard = crate::main_window::anim::AnimFrameGuard::enter(self.anim);
         let mut pmut = pm.as_mut();
 
         let content_w =
@@ -300,6 +310,265 @@ impl MainWindowSurface {
         if let Some(fid) = focus_target {
             let _ = self.edit_host.focus_field(fid);
         }
+        self.sync_anim_timer(scale);
         res
     }
+
+    pub(super) fn kill_anim_timer(&mut self) {
+        self.win.kill_timer(crate::main_window::MAIN_ANIM_TIMER_ID);
+        self.anim.set_timer_state(false, 0);
+        self.last_anim_tick = None;
+    }
+
+    pub(super) fn sync_anim_timer(&mut self, scale: f32) {
+        let needs = self.visible
+            && !self.should_snap_instant()
+            && (self.anim.is_active() || self.settings.is_shake_active());
+        if !needs {
+            if self.anim.timer_armed() {
+                self.win.kill_timer(crate::main_window::MAIN_ANIM_TIMER_ID);
+                self.anim.set_timer_state(false, 0);
+            }
+            self.last_anim_tick = None;
+            return;
+        }
+        let period = crate::main_window::anim::anim_timer_period_ms(scale);
+        if !self.anim.timer_armed() || self.anim.timer_period_ms() != period {
+            self.win
+                .set_timer(crate::main_window::MAIN_ANIM_TIMER_ID, period);
+            self.anim.set_timer_state(true, period);
+            self.last_anim_tick = Some(Instant::now());
+        }
+    }
+
+    /// Unified animation tick for `MAIN_ANIM_TIMER_ID (0x3044)` (wired by R7-2 in `app.rs`).
+    #[allow(dead_code)] // Wired by R7-2
+    pub fn on_anim_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        if !self.visible || self.should_snap_instant() {
+            self.anim.snap_all();
+            self.kill_anim_timer();
+            return;
+        }
+        let now = Instant::now();
+        let dt_s = self
+            .last_anim_tick
+            .map_or(0.016, |prev| {
+                now.saturating_duration_since(prev).as_secs_f32()
+            })
+            .clamp(0.001, 0.05);
+        self.last_anim_tick = Some(now);
+        if !self.anim.step(dt_s) && !self.settings.is_shake_active() {
+            self.anim.snap_all();
+            self.kill_anim_timer();
+        }
+        let _ = self.render(state, renderer);
+    }
+
+    /// Update `reduce_motion` preference dynamically (wired by R7-2 on `MotionSettingChanged`).
+    #[allow(dead_code)] // Wired by R7-2
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.anim.set_reduce_motion(reduce);
+        if reduce {
+            self.kill_anim_timer();
+        }
+    }
+
+    /// Handle titlebar `WM_LBUTTONDBLCLK` maximize/restore toggle (wired by R7-2).
+    #[allow(dead_code)] // Wired by R7-2
+    pub fn on_titlebar_dblclk(
+        &mut self,
+        x_px: i32,
+        y_px: i32,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> bool {
+        if !is_titlebar_dblclk_zone(self, x_px, y_px) {
+            return false;
+        }
+        if self.win.is_maximized() {
+            self.win.restore();
+        } else {
+            self.win.maximize();
+        }
+        if self.visible {
+            let _ = self.render(state, renderer);
+        }
+        true
+    }
+}
+
+pub(super) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
+    if is_dark {
+        tiny_skia::Color::from_rgba8(0x16, 0x16, 0x18, 255)
+    } else {
+        tiny_skia::Color::from_rgba8(0xEC, 0xEE, 0xF2, 255)
+    }
+}
+
+/// D-37 L0 canvas: lock `y < 32dp` strictly to `pal.surface`, fade `y >= 32dp` to L0 bottom.
+pub(super) fn fill_main_l0_canvas(
+    pm: &mut tiny_skia::Pixmap,
+    w_px: u32,
+    h_px: u32,
+    scale: f32,
+    is_dark: bool,
+    pal: &tpm_core::presentation::SemanticPalette,
+) {
+    crate::surfaces::fill_active_rect(pm, w_px, h_px, hex_rgb(pal.surface));
+    let lock_px = (32.0 * scale).ceil().clamp(1.0, h_px as f32);
+    if (h_px as f32) > lock_px {
+        crate::render::gradients::fill_v_grad_rrect(
+            &mut pm.as_mut(),
+            [0.0, lock_px, w_px as f32, h_px as f32 - lock_px, 0.0],
+            crate::render::canvas::hex_color(pal.surface, 255),
+            l0_bottom_color(is_dark),
+        );
+    }
+}
+
+pub(super) fn is_titlebar_dblclk_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32) -> bool {
+    let scale = mw.win.dpi_scale().max(0.5) as f32;
+    let m = chrome_button_size(mw.width_dp);
+    let x = x_px as f32 / scale;
+    let y = y_px as f32 / scale;
+    let theme_left =
+        (mw.width_dp as f32 - 3.0 * m.width_dp as f32 - m.theme_width_dp as f32 - 4.0).max(80.0);
+    y >= 0.0 && y <= m.height_dp as f32 && x >= 0.0 && x < theme_left
+}
+
+pub(super) fn is_titlebar_drag_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32) -> bool {
+    !mw.win.is_maximized() && is_titlebar_dblclk_zone(mw, x_px, y_px)
+}
+
+/// Draw a D-37 macOS Sequoia Inset Grouped card (`12dp`, `card_top -> card_bottom`, `0` dark shadow).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_inset_group_card(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+) {
+    draw_inset_group_card_inner(pm, x, y, w, h, scale, palette, false);
+}
+
+/// Focused variant of `draw_inset_group_card` with an accent border.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_inset_group_card_accent(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+) {
+    draw_inset_group_card_inner(pm, x, y, w, h, scale, palette, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_inset_group_card_inner(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+    focused: bool,
+) {
+    use crate::render::canvas::hex_color;
+    use tiny_skia::Color;
+    let is_dark = palette.name == "dark";
+    let border = if focused {
+        [
+            hex_color(palette.accent, 255),
+            hex_color(palette.accent, 210),
+        ]
+    } else if is_dark {
+        [
+            Color::from_rgba8(255, 255, 255, 28),
+            Color::from_rgba8(255, 255, 255, 10),
+        ]
+    } else {
+        [
+            Color::from_rgba8(15, 23, 42, 16),
+            Color::from_rgba8(15, 23, 42, 33),
+        ]
+    };
+    let r = 12.0 * scale;
+    crate::render::gradients::draw_soft_card(
+        pm,
+        [x * scale, y * scale, w * scale, h * scale, r],
+        [
+            hex_color(palette.card_top, 255),
+            hex_color(palette.card_bottom, 255),
+        ],
+        border,
+        is_dark,
+    );
+    let rim = if is_dark {
+        Color::from_rgba8(255, 255, 255, 24)
+    } else {
+        Color::from_rgba8(255, 255, 255, 190)
+    };
+    crate::render::gradients::stroke_top_rim(pm, x * scale, y * scale + 1.0, w * scale, r, rim);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_seg_thumb(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    press_t: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+) {
+    use crate::render::canvas::{hex_color, rgb_color};
+    use tpm_core::presentation::{mix_rgb, parse_hex_rgb};
+    let is_dark = palette.name == "dark";
+    let inset = crate::main_window::anim::press_inset_px(press_t, scale);
+    let (tx, ty) = (x * scale + inset, y * scale + inset);
+    let (tw, th) = (
+        (w * scale - inset * 2.0).max(2.0),
+        (h * scale - inset * 2.0).max(2.0),
+    );
+    let tr = (r * scale - inset).max(3.0);
+    let thumb_top = hex_color(palette.seg_thumb, 255);
+    let thumb_bot_rgb = mix_rgb(
+        parse_hex_rgb(palette.seg_thumb).unwrap_or((255, 255, 255)),
+        if is_dark { (0, 0, 0) } else { (15, 23, 42) },
+        if is_dark { 0.08 } else { 0.03 },
+    );
+    let thumb_bd = if is_dark {
+        [
+            tiny_skia::Color::from_rgba8(255, 255, 255, 32),
+            tiny_skia::Color::from_rgba8(255, 255, 255, 12),
+        ]
+    } else {
+        [
+            hex_color(palette.seg_thumb_border, 255),
+            tiny_skia::Color::from_rgba8(15, 23, 42, 34),
+        ]
+    };
+    crate::render::gradients::draw_soft_card(
+        pm,
+        [tx, ty, tw, th, tr],
+        [thumb_top, rgb_color(thumb_bot_rgb, 255)],
+        thumb_bd,
+        is_dark,
+    );
+    let rim = if is_dark {
+        tiny_skia::Color::from_rgba8(255, 255, 255, 28)
+    } else {
+        tiny_skia::Color::from_rgba8(255, 255, 255, 210)
+    };
+    crate::render::gradients::stroke_top_rim(pm, tx, ty + 1.0, tw, tr, rim);
 }

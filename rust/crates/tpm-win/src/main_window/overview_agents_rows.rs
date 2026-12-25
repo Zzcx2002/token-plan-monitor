@@ -20,11 +20,14 @@ use crate::win32_sys::dwrite::TextRole;
 
 const PARENT_TITLE_OFFSET_DP: f32 = 60.0;
 const MAIN_BADGE_W_DP: f32 = 20.0;
+const BOT_BADGE_W_DP: f32 = 40.0;
+const ELAPSED_COL_W_DP: f32 = 42.0;
 
 pub(super) struct ParentBadgeMetrics<'a> {
     pub has_waiting_sub: bool,
     pub branch_txt: String,
     pub branch_w: f32,
+    pub bot_w: f32,
     pub orca_w: f32,
     pub src_txt: &'a str,
     pub src_w: f32,
@@ -50,6 +53,11 @@ pub(super) fn parent_badge_metrics<'a>(
     } else {
         0.0
     };
+    let bot_w = if grp.parent.is_bot {
+        BOT_BADGE_W_DP
+    } else {
+        0.0
+    };
     let orca_w = if grp.parent.is_orca { 44.0 } else { 0.0 };
     // Avoid redundant `"Orca 会话"` chip when the `Orca` brand badge is already shown.
     let src_txt = if grp.parent.is_orca && grp.parent.source == "orca_session" {
@@ -65,12 +73,14 @@ pub(super) fn parent_badge_metrics<'a>(
     let reserve_w = MAIN_BADGE_W_DP
         + 4.0
         + if branch_w > 0.0 { branch_w + 4.0 } else { 0.0 }
+        + if bot_w > 0.0 { bot_w + 4.0 } else { 0.0 }
         + if orca_w > 0.0 { orca_w + 4.0 } else { 0.0 }
         + if src_w > 0.0 { src_w + 4.0 } else { 0.0 };
     ParentBadgeMetrics {
         has_waiting_sub,
         branch_txt,
         branch_w,
+        bot_w,
         orca_w,
         src_txt,
         src_w,
@@ -87,7 +97,9 @@ pub(super) fn compute_parent_badge_col_x(
     parent_wrap: bool,
 ) -> f32 {
     let title_cx = origin_x + PARENT_TITLE_OFFSET_DP;
-    let right_edge = origin_x + content_w - 14.0 - if parent_wrap { 0.0 } else { 42.0 + 96.0 };
+    // AR-R6-3: Always reserve `ELAPSED_COL_W_DP` on line 1 even under narrow `parent_wrap`.
+    let right_edge =
+        origin_x + content_w - 14.0 - ELAPSED_COL_W_DP - if parent_wrap { 0.0 } else { 96.0 };
     let mut max_title_w = 0.0_f32;
     let mut max_allowed_x = right_edge;
     for grp in groups {
@@ -169,8 +181,8 @@ pub(super) fn render_parent_row(
     cx += 19.0;
 
     let elapsed_txt = &grp.parent.elapsed_label;
-    // Fixed right columns align status & elapsed cleanly across every row.
-    let elapsed_col_w = if parent_wrap { 0.0 } else { 42.0 };
+    // Fixed right columns align status & elapsed cleanly across every row (AR-R6-3).
+    let elapsed_col_w = ELAPSED_COL_W_DP;
     let status_txt = grp.display_status();
     let status_col_w = if parent_wrap { 0.0 } else { 96.0 };
     let right_edge = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
@@ -238,6 +250,19 @@ pub(super) fn render_parent_row(
         bx += bm.branch_w + 4.0;
     }
 
+    if bm.bot_w > 0.0 && bx + bm.bot_w <= right_edge + 2.0 {
+        crate::main_window::overview_agents::draw_bot_pill(
+            pm,
+            texts,
+            hits,
+            bx,
+            ay + 8.0,
+            scale,
+            is_dark,
+        );
+        bx += bm.bot_w + 4.0;
+    }
+
     if bm.orca_w > 0.0 && bx + bm.orca_w <= right_edge + 2.0 {
         draw_orca_pill(pm, texts, icons, bx, ay + 8.0, scale, is_dark, palette);
         bx += bm.orca_w + 4.0;
@@ -250,7 +275,7 @@ pub(super) fn render_parent_row(
             ay + 8.0,
             bm.src_w,
             16.0,
-            4.0,
+            8.0,
             palette.well_inset,
             Some(palette.border_subtle),
             scale,

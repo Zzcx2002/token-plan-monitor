@@ -12,7 +12,7 @@ use crate::main_window::controls::{
 use crate::main_window::tab_tokens::TokensTabState;
 pub(super) use crate::main_window::tokens_legends::{draw_cache_hit_ring, fold_three_dims};
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, rgb_color};
+use crate::render::canvas::{fill_rounded_rect, hex_color, rgb_color};
 use crate::render::icons::stroke_line;
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::ViewState;
@@ -148,15 +148,8 @@ pub(super) fn render_sparkline_card(
     if flow.alloc(spark_h, 10.0).is_none() {
         return spark_h + 10.0;
     }
-    draw_card(
-        pm,
-        origin_x * scale,
-        y * scale,
-        content_w * scale,
-        spark_h * scale,
-        12.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
+    crate::main_window::controls::draw_inset_group_card(
+        pm, origin_x, y, content_w, spark_h, scale, palette,
     );
     push_text(
         texts,
@@ -214,8 +207,9 @@ pub(super) fn render_sparkline_card(
         let has_filter = ts.source_id != "all" || ts.model_filter.is_some();
         let active_keys: std::collections::HashSet<&str> =
             active_models.iter().map(|m| m.model_key.as_str()).collect();
+        let is_session = ts.range == crate::state_m3::TokenRange::Session;
         let total_raw: u64 = m3.token_stats.models.iter().map(|m| m.dims.total()).sum();
-        let total_base: u64 = if ts.session_baseline.is_empty() {
+        let total_base: u64 = if !is_session || ts.session_baseline.is_empty() {
             0
         } else {
             m3.token_stats
@@ -226,7 +220,7 @@ pub(super) fn render_sparkline_card(
                 })
                 .sum()
         };
-        let base_ratio = if !ts.session_baseline.is_empty() && total_raw > 0 {
+        let base_ratio = if is_session && !ts.session_baseline.is_empty() && total_raw > 0 {
             (total_base as f32 / total_raw as f32).clamp(0.0, 1.0)
         } else {
             1.0
