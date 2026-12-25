@@ -20,19 +20,20 @@ for (const name of uniqueNames) {
   const prefix = `bis-${name}-`;
   let markup = entry.inner
     .replace(/id="([^"]+)"/g, `id="${prefix}$1"`)
-    .replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`);
+    .replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`)
+    .replace(/(\b(?:xlink:)?href=")#([^"]+)"/g, `$1#${prefix}$2"`);
 
   markup = compactBrandInner(markup, markup.length > 1000);
 
-  // Safari compatibility: hoist ALL <defs>...</defs> contents to the sprite's top-level <defs>.
-  markup = markup.replace(/<defs>([\s\S]*?)<\/defs>/g, (_, innerDefs: string) => {
+  // Safari compatibility: hoist ALL <defs ...>...</defs> contents to the sprite's top-level <defs>.
+  markup = markup.replace(/<defs\b[^>]*>([\s\S]*?)<\/defs>/g, (_, innerDefs: string) => {
     hoistedDefs.push(innerDefs);
     return '';
   });
 
-  // Safari compatibility: hoist ALL <mask>...</mask> elements out of <symbol> into top-level <defs>.
-  markup = markup.replace(/<mask\b[\s\S]*?<\/mask>/g, (maskEl: string) => {
-    hoistedDefs.push(maskEl);
+  // Safari compatibility: hoist any standalone gradient/mask/clipPath/filter out of <symbol> into top-level <defs>.
+  markup = markup.replace(/<(mask|linearGradient|radialGradient|clipPath|filter)\b[\s\S]*?<\/\1>/g, (el: string) => {
+    hoistedDefs.push(el);
     return '';
   });
 

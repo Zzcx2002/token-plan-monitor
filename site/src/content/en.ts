@@ -422,7 +422,7 @@ export const en = {
       },
       {
         question: 'What stack powers each platform, and when will Windows Rust v0.4.0 ship?',
-        answer: 'macOS is currently a native AppKit / PyObjC menu bar and notch Dynamic Island app (not SwiftUI), published as v0.4.0 DMG. The published Windows release is still the v0.3.0 portable ZIP, while native Rust single-file v0.4.0 (5.84 MiB / 6,125,568 B, PrivWS ~10–14 MiB, GDI 20 / USER 14, 67 ClearType scenes, 184/184 Oracle 0 diff) is merged and verified on main awaiting the next release tag.',
+        answer: 'macOS is currently a native AppKit / PyObjC menu bar and notch Dynamic Island app, published as v0.4.0 DMG. The published Windows release is still the v0.3.0 portable ZIP, while native Rust single-file v0.4.0 (5.84 MiB / 6,125,568 B, PrivWS ~10–14 MiB, GDI 20 / USER 14, 67 ClearType scenes, 184/184 Oracle 0 diff) is merged and verified on main awaiting the next release tag.',
       },
       {
         question: 'Why are Token Stats grouped into 3 categories (Input / Output / Cache read)?',

@@ -287,21 +287,26 @@ html[lang="zh-CN"] .hero-description { max-width: 490px; line-height: 1.82; }
 /* Tab 3: All-Weather Obsidian Dynamic Island (#14161B immutable across themes) */
 .island-mode-switch {
   display: inline-flex;
-  gap: 3px;
-  padding: 3px;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--surface-well);
 }
 .island-mode-btn {
-  min-height: 30px;
-  padding: 3px 10px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.2;
   cursor: pointer;
   white-space: nowrap;
 }

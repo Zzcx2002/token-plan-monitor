@@ -25,7 +25,7 @@ const viewports = [
 ] as const;
 
 const BANNED_DOM_RE =
-  /缓存写|缓存读\/写|cache_write|cache write|5\.74|6,021,120|GDI 7|D-22|PLANNER_RESPONSE|api_key\/key_env|Agent 浮岛|四边缩放|\bOC\b/i;
+  /缓存写|缓存读\/写|cache_write|cache write|5\.74|6,021,120|GDI 7|D-22|PLANNER_RESPONSE|api_key\/key_env|Agent 浮岛|四边缩放|\bOC\b|SwiftUI/i;
 
 function parseRgba(input: string): [number, number, number, number] {
   const m = input.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
@@ -247,23 +247,33 @@ for (const item of pages) {
     const tabs = page.locator('[data-hero-tablist] [role="tab"]');
     await expect(tabs).toHaveCount(4);
 
-    // Keyboard wrap
+    // Keyboard wrap + Home/End
     await tabs.nth(3).focus();
     await page.keyboard.press('ArrowRight');
     await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
     await expect(tabs.nth(0)).toBeFocused();
     await page.keyboard.press('ArrowLeft');
     await expect(tabs.nth(3)).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Home');
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(0)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(tabs.nth(3)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(3)).toBeFocused();
 
     // Token Stats: strictly 3 segments
     await expect(page.locator('[data-token-segment]')).toHaveCount(3);
 
-    // Dynamic Island: check #14161B in Light, System-Dark, and Forced-Dark + Idle <-> Expanded toggle
+    // Dynamic Island: check #14161B in Light, System-Dark, and Forced-Dark + Idle <-> Expanded toggle + >=44px touch targets
     await page.locator('#hero-tab-island').click();
     const islandSurface = page.locator('.island-capsule-demo[data-island-surface]');
     await expect(islandSurface).toBeVisible();
     await expect(islandSurface).toContainText('Bot');
     await expect(islandSurface).toHaveCSS('background-color', 'rgb(20, 22, 27)');
+    for (const modeBtn of await page.locator('.island-mode-btn').all()) {
+      const box = await modeBtn.boundingBox();
+      expect(box && box.height, '.island-mode-btn height >= 44').toBeGreaterThanOrEqual(44);
+    }
 
     await page.locator('[data-island-mode="idle"]').click();
     const idleCapsule = page.locator('.island-idle-capsule[data-island-surface]');
@@ -396,6 +406,15 @@ for (const item of pages) {
     expect(rm.transform).toBe('none');
     expect(rm.transProp).toContain('color');
     expect(rm.transDur).toBeCloseTo(0.08, 2);
+    // Regression guard: hover under reduced motion must keep 80ms color transition and transform: none
+    const primaryBtn = page.locator('.button-primary').first();
+    await primaryBtn.hover();
+    const rmHover = await primaryBtn.evaluate((btn) => ({
+      transform: getComputedStyle(btn).transform,
+      transDur: parseFloat(getComputedStyle(btn).transitionDuration),
+    }));
+    expect(rmHover.transform).toBe('none');
+    expect(rmHover.transDur).toBeCloseTo(0.08, 2);
     // Regression guard: skip-link must remain offscreen until focused even under reduced motion
     const skipBottom = await page.locator('.skip-link').evaluate((el) => el.getBoundingClientRect().bottom);
     expect(skipBottom).toBeLessThanOrEqual(0);

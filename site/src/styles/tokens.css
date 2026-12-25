@@ -52,8 +52,8 @@
   --shadow-btn: 0 4px 12px rgba(0, 102, 214, 0.18);
   --shadow-btn-hover: 0 6px 18px rgba(0, 102, 214, 0.26);
 
-  --openclaw-backing: transparent;
-  --openclaw-backing-border: transparent;
+  --openclaw-backing: var(--surface-subtle);
+  --openclaw-backing-border: var(--border);
 
   --header-bg: rgba(242, 242, 245, 0.78);
   --closing-bg: #14161B;

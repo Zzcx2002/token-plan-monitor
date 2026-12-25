@@ -422,7 +422,7 @@ export const zh = {
       },
       {
         question: 'macOS 与 Windows 分别采用什么技术实现？Windows Rust v0.4.0 何时可下载？',
-        answer: 'macOS 版目前为原生 AppKit / PyObjC 菜单栏与刘海灵动岛应用（非 SwiftUI），公开 Release 为 v0.4.0 DMG。Windows 公开 Release 目前为 v0.3.0 便携 ZIP；而原生 Rust 单文件 v0.4.0（5.84 MiB / 6,125,568 B、PrivWS ~10–14 MiB、GDI 20 / USER 14、67 ClearType 场景、184/184 Oracle 0 diff）已在 main 合入实测，待下次正式打 tag 发布。',
+        answer: 'macOS 版目前为原生 AppKit / PyObjC 菜单栏与刘海灵动岛应用，公开 Release 为 v0.4.0 DMG。Windows 公开 Release 目前为 v0.3.0 便携 ZIP；而原生 Rust 单文件 v0.4.0（5.84 MiB / 6,125,568 B、PrivWS ~10–14 MiB、GDI 20 / USER 14、67 ClearType 场景、184/184 Oracle 0 diff）已在 main 合入实测，待下次正式打 tag 发布。',
       },
       {
         question: 'Token 统计为什么只分“输入 / 输出 / 缓存读”3 类？',
