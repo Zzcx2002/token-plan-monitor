@@ -4,6 +4,7 @@
 
 #[path = "card_render_metered.rs"]
 mod card_render_metered;
+pub(super) use card_render_metered::compute_resize_step;
 
 use std::borrow::Cow;
 use tiny_skia::PixmapMut;
@@ -11,7 +12,21 @@ use tpm_core::presentation::layout::{compute_card_layout_spec, CardDensity, Card
 use tpm_core::presentation::{display_remaining, headroom_level, SemanticPalette, CARD_BAR_HEIGHT};
 
 use super::card::card_anim::{CardAnimPose, CardControlId};
-use super::card::CardHitAction;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardHitAction {
+    None,
+    ThemeToggle,
+    Refresh,
+    ModePlans,
+    ModeMetered,
+    ToggleStyle,
+    PrevPlan,
+    NextPlan,
+    PlanRow(usize),
+    MeteredRow(usize),
+    /// `R7-2` contract: open Main Window Overview Agent section (do NOT toggle Dynamic Island).
+    AgentFooter,
+}
 use super::card_chips::{
     card_has_agents, draw_agent_chips_footer, draw_bordered_box, draw_l0_canvas_gradient,
     draw_l1_active_slot, draw_l1_interactive, put_c, CardCx,

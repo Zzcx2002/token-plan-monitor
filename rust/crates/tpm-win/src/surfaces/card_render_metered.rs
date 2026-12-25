@@ -364,7 +364,7 @@ pub(super) fn draw_metered_card_body(
     let hero_fills = if cx.is_dark {
         (cx.pal.card_elevated, cx.pal.card)
     } else {
-        ("#FFFFFF", "#F6F8FC")
+        (cx.pal.card_top, cx.pal.card_bottom)
     };
     draw_l1_interactive(
         v,
@@ -566,4 +566,33 @@ pub(super) fn draw_metered_card_body(
             hex_rgb(cx.pal.accent_link),
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_resize_step(
+    min_px: [i32; 2],
+    work: (i32, i32, i32, i32),
+    cur_px: [i32; 2],
+    cur_h_dp: f64,
+    dh: f64,
+    w_dp: f64,
+    scale: f64,
+    flags: [bool; 2],
+) -> ([i32; 2], Option<[i32; 2]>) {
+    let ([min_w, min_h], [cw0, ch0], [pres, force_h]) = (min_px, cur_px, flags);
+    let (ww, wh) = ((work.2 - work.0).max(1), (work.3 - work.1).max(1));
+    let th = ((dh * scale).round() as i32).clamp(min_h, wh);
+    let tw = ((w_dp * scale).ceil() as i32).min(ww);
+    let need_h = if force_h {
+        ch0 <= 0 || th != ch0
+    } else {
+        (dh - cur_h_dp).abs() > 0.75
+    };
+    let need = if !pres || need_h || (cw0 > 0 && cw0 < min_w) {
+        let cw = if pres && cw0 > 0 { cw0 } else { tw }.max(min_w).min(ww);
+        (!pres || cw != cw0 || th != ch0).then_some([cw, th])
+    } else {
+        None
+    };
+    ([tw, th], need)
 }

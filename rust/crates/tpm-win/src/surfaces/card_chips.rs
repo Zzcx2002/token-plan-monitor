@@ -554,3 +554,41 @@ pub(super) fn draw_agent_chips_footer(
         );
     }
 }
+
+/// 2-slot FIFO distinguishing programmatic spring `WM_SIZE` echoes from external resizes.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ProgSizeEcho {
+    slots: [(i32, i32); 2],
+    len: u8,
+}
+
+impl ProgSizeEcho {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slots: [(0, 0); 2],
+            len: 0,
+        }
+    }
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+    pub(crate) fn push(&mut self, w_px: i32, h_px: i32) {
+        if self.len < 2 {
+            self.slots[self.len as usize] = (w_px, h_px);
+            self.len += 1;
+        } else {
+            self.slots = [self.slots[1], (w_px, h_px)];
+        }
+    }
+    pub(crate) fn take(&mut self, w_px: i32, h_px: i32) -> bool {
+        let n = self.len as usize;
+        if let Some(i) = (0..n).find(|&k| self.slots[k] == (w_px, h_px)) {
+            if i == 0 && n == 2 {
+                self.slots[0] = self.slots[1];
+            }
+            self.len -= 1;
+            return true;
+        }
+        false
+    }
+}

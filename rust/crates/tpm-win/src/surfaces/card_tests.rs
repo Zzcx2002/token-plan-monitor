@@ -15,7 +15,7 @@ use crate::surfaces::card_render::{
     bar_slot_vertical_geom, display_window_label, draw_card_body_animated, lowest_headroom_index,
 };
 use crate::surfaces::hex_rgb;
-use tpm_core::presentation::layout::{compute_card_layout_spec, CardLayoutMode};
+use tpm_core::presentation::layout::{card_min_track_px, compute_card_layout_spec, CardLayoutMode};
 use tpm_core::presentation::resolve_palette;
 
 #[test]
@@ -356,5 +356,171 @@ fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Resu
         124.0,
     );
     assert_eq!((po.visible_rows, po.overflow_count), (1, 2));
+    Ok(())
+}
+
+#[test]
+fn card_height_spring_wm_size_echo_midflight_render_and_expand() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(crate::win32_sys::window::no_activate_test_mode());
+    let renderer = SharedRenderer::new();
+    let mut state = (*fixture_view_state(true, false)).clone();
+    assert!(
+        state.accounts.len() >= 2,
+        "fixture must contain >=2 plan accounts"
+    );
+    while state.accounts.len() < 4 {
+        let mut extra = state.accounts[0].clone();
+        extra.name = format!("套餐 {}", state.accounts.len() + 1);
+        state.accounts.push(extra);
+    }
+    state.card_tab_mode = CardTabMode::Plans;
+    state.card_plan_mode = CardPlanMode::Single;
+
+    let mut card = DesktopCardSurface::new(100, 100, 384, 168, true, false)?;
+    assert_ne!(card.window().ex_style() & 0x0800_0000, 0);
+    card.force_motion_in_test = true;
+    card.show(&state, &renderer)?;
+    let sc = card.scale;
+    let px = move |v: f64| (v * sc).round() as i32;
+    let base_h_px = card.window().get_client_size().1;
+    let base_h_dp = base_h_px as f64 / sc;
+
+    // (c) Single -> Stacked expand: relax min_track, no 0ms teleport, settle to exact pixel height.
+    state.card_plan_mode = CardPlanMode::Stacked;
+    let spec_stacked = card_min_size_dp(card_layout_mode_for(&state), card_has_agents(&state));
+    let stacked_min_px = card_min_track_px(spec_stacked.min_h_dp, sc);
+    assert!(spec_stacked.min_h_dp > base_h_dp + 12.0);
+    card.render(&state, &renderer)?;
+    assert!(card.anim.height_active());
+    assert!((f64::from(card.anim.target_height_dp()) - spec_stacked.min_h_dp).abs() < 0.01);
+    assert!(card.window().get_client_size().1 < stacked_min_px - 2);
+    assert!(card.min_track_cache.get().is_none());
+    assert!(card.anim_timer_armed);
+
+    let (mut last_w, mut last_h) = card.window().get_client_size();
+    card.step_anim_dt(0.016, &state, &renderer);
+    let (cw1, ch1) = card.window().get_client_size();
+    assert!(
+        ch1 > base_h_px && ch1 < stacked_min_px,
+        "expand step1={ch1} base={base_h_px} tgt={stacked_min_px}"
+    );
+    if (cw1, ch1) != (last_w, last_h) {
+        card.on_size(cw1, ch1, &state, &renderer);
+        (last_w, last_h) = (cw1, ch1);
+    }
+    assert!(card.anim.height_active());
+    for _ in 0..120 {
+        if !card.anim.height_active() {
+            break;
+        }
+        card.step_anim_dt(0.016, &state, &renderer);
+        let (cw, ch) = card.window().get_client_size();
+        if (cw, ch) != (last_w, last_h) {
+            card.on_size(cw, ch, &state, &renderer);
+            (last_w, last_h) = (cw, ch);
+        }
+    }
+    assert!(!card.anim.height_active());
+    assert_eq!(card.window().get_client_size().1, stacked_min_px);
+    assert_eq!(
+        card.min_track_cache.get().map(|c| c.4),
+        Some(stacked_min_px)
+    );
+    for _ in 0..80 {
+        if !card.anim.needs_tick() {
+            break;
+        }
+        card.step_anim_dt(0.016, &state, &renderer);
+    }
+    assert!(!card.anim.needs_tick() && !card.anim_timer_armed);
+    assert_eq!(card.window().get_client_size().1, stacked_min_px);
+
+    // (a) + (b) Stacked -> Single shrink with frame-1 WM_SIZE echo and mid-flight hover render().
+    state.card_plan_mode = CardPlanMode::Single;
+    card.render(&state, &renderer)?;
+    assert!(card.anim.height_active());
+    let single_tgt_dp = f64::from(card.anim.target_height_dp());
+    assert!((single_tgt_dp - base_h_dp).abs() < 1.0);
+    card.step_anim_dt(0.016, &state, &renderer);
+    let (sw1, sh1) = card.window().get_client_size();
+    assert!(
+        sh1 < stacked_min_px && sh1 > base_h_px,
+        "shrink step1={sh1} base={base_h_px} top={stacked_min_px}"
+    );
+    card.on_size(sw1, sh1, &state, &renderer);
+    (last_w, last_h) = (sw1, sh1);
+    assert!(
+        card.anim.height_active(),
+        "programmatic WM_SIZE echo must not kill shrink spring"
+    );
+    assert!((f64::from(card.anim.target_height_dp()) - single_tgt_dp).abs() < 0.01);
+
+    for _ in 0..2 {
+        card.step_anim_dt(0.016, &state, &renderer);
+        let (cw, ch) = card.window().get_client_size();
+        if (cw, ch) != (last_w, last_h) {
+            card.on_size(cw, ch, &state, &renderer);
+            (last_w, last_h) = (cw, ch);
+        }
+    }
+    assert!(card.anim.height_active() && card.window().get_client_size().1 > base_h_px + 2);
+    let _ = card.set_hover(px(14.0), px(14.0));
+    card.render(&state, &renderer)?;
+    assert!(
+        card.anim.height_active(),
+        "mid-flight render must not hijack target height"
+    );
+    assert!((f64::from(card.anim.target_height_dp()) - single_tgt_dp).abs() < 0.01);
+
+    for _ in 0..120 {
+        if !card.anim.height_active() {
+            break;
+        }
+        card.step_anim_dt(0.016, &state, &renderer);
+        let (cw, ch) = card.window().get_client_size();
+        if (cw, ch) != (last_w, last_h) {
+            card.on_size(cw, ch, &state, &renderer);
+            (last_w, last_h) = (cw, ch);
+        }
+    }
+    let single_tgt_px = (single_tgt_dp * sc).round() as i32;
+    assert!(!card.anim.height_active());
+    assert_eq!(card.window().get_client_size().1, single_tgt_px);
+    for _ in 0..80 {
+        if !card.anim.needs_tick() {
+            break;
+        }
+        card.step_anim_dt(0.016, &state, &renderer);
+    }
+    assert!(!card.anim.needs_tick() && !card.anim_timer_armed);
+    assert_eq!(card.window().get_client_size().1, single_tgt_px);
+
+    // Non-echo external WM_SIZE still snaps immediately.
+    state.card_plan_mode = CardPlanMode::Stacked;
+    card.render(&state, &renderer)?;
+    assert!(card.anim.height_active());
+    card.on_size(px(360.0), px(250.0), &state, &renderer);
+    assert!(!card.anim.height_active());
+    assert!((card.anim.current_height_dp() - 250.0).abs() < 1.5);
+    card.hide();
+
+    // (L-2) Plans -> Metered clears hidden quota_active_mask immediately.
+    state.card_tab_mode = CardTabMode::Plans;
+    state.card_plan_mode = CardPlanMode::Single;
+    state.accounts[0].windows[0].used_percent = 80.0;
+    let mut anim = CardAnimState::new(168.0);
+    anim.snap_from_state(&state, 168.0);
+    state.accounts[0].windows[0].used_percent = 20.0;
+    assert!(anim.sync_from_state(&state, 168.0, false));
+    assert!(anim.quota_active());
+    state.card_tab_mode = CardTabMode::Metered;
+    anim.sync_from_state(&state, 168.0, false);
+    assert!(
+        !anim.quota_active(),
+        "hidden quota animation must stop on Metered tab"
+    );
     Ok(())
 }

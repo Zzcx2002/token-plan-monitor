@@ -394,9 +394,17 @@ impl CardAnimState {
         self.height_dp.value()
     }
 
-    #[allow(dead_code)]
+    pub(crate) const fn target_height_dp(&self) -> f32 {
+        self.height_dp.target()
+    }
+
     pub(crate) const fn height_active(&self) -> bool {
         self.height_dp.is_active()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn quota_active(&self) -> bool {
+        self.quota_active_mask != 0
     }
 
     pub(crate) fn sync_from_state(
@@ -415,26 +423,32 @@ impl CardAnimState {
         } else if (self.height_dp.target() - target_h_dp).abs() > 0.75 {
             active |= self.height_dp.set_target(target_h_dp, false);
         }
-        for (i, &target) in state_quota_targets(state).iter().enumerate() {
-            let bit = 1u8 << i;
-            if instant {
-                self.quota_val[i] = target;
-                self.quota_tgt[i] = target;
-                self.quota_vel[i] = 0.0;
-                self.quota_active_mask &= !bit;
-            } else if (target - self.quota_tgt[i]).abs() >= QUOTA_DELTA_THRESHOLD
-                || (self.quota_active_mask & bit) != 0
-            {
-                self.quota_tgt[i] = target;
-                if (self.quota_val[i] - target).abs() > PRESET_CARD_QUOTA.eps_pos
-                    || self.quota_vel[i].abs() > PRESET_CARD_QUOTA.eps_vel
+        if state.card_tab_mode != CardTabMode::Plans {
+            self.quota_val = self.quota_tgt;
+            self.quota_vel = [0.0; 4];
+            self.quota_active_mask = 0;
+        } else {
+            for (i, &target) in state_quota_targets(state).iter().enumerate() {
+                let bit = 1u8 << i;
+                if instant {
+                    self.quota_val[i] = target;
+                    self.quota_tgt[i] = target;
+                    self.quota_vel[i] = 0.0;
+                    self.quota_active_mask &= !bit;
+                } else if (target - self.quota_tgt[i]).abs() >= QUOTA_DELTA_THRESHOLD
+                    || (self.quota_active_mask & bit) != 0
                 {
-                    self.quota_active_mask |= bit;
-                    active = true;
+                    self.quota_tgt[i] = target;
+                    if (self.quota_val[i] - target).abs() > PRESET_CARD_QUOTA.eps_pos
+                        || self.quota_vel[i].abs() > PRESET_CARD_QUOTA.eps_vel
+                    {
+                        self.quota_active_mask |= bit;
+                        active = true;
+                    }
+                } else {
+                    self.quota_val[i] = target;
+                    self.quota_tgt[i] = target;
                 }
-            } else {
-                self.quota_val[i] = target;
-                self.quota_tgt[i] = target;
             }
         }
         active |= self.set_refreshing(state.is_refreshing, instant);
@@ -557,4 +571,23 @@ pub(crate) fn should_snap_instant(reduce_motion: bool) -> bool {
     cfg!(feature = "ui-snapshot")
         || reduce_motion
         || crate::win32_sys::window::no_activate_test_mode()
+}
+
+pub(crate) fn compute_min_track_px(
+    min_w_dp: f64,
+    min_h_dp: f64,
+    scale: f64,
+    work: (i32, i32, i32, i32),
+    relax_h_dp: Option<f64>,
+    floor_h_dp: f64,
+) -> (i32, i32, bool) {
+    let (ww, wh) = ((work.2 - work.0).max(1), (work.3 - work.1).max(1));
+    let mw = ((min_w_dp * scale).ceil() as i32).min(ww);
+    match relax_h_dp.filter(|&h| h < min_h_dp) {
+        Some(rh) => {
+            let mh = ((rh.max(floor_h_dp) * scale).floor() as i32).clamp(1, wh);
+            (mw, mh, true)
+        }
+        None => (mw, ((min_h_dp * scale).ceil() as i32).min(wh), false),
+    }
 }

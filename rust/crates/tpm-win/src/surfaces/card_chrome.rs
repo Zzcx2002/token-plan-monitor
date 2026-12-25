@@ -6,7 +6,7 @@ use std::f32::consts::PI;
 use tiny_skia::{Color, LineCap, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::{
     adaptive_ring_card_layout, chrome_button_size, display_remaining, headroom_level,
-    headroom_palette, headroom_threshold_color, parse_hex_rgb, SemanticPalette,
+    headroom_palette, headroom_threshold_color, parse_hex_rgb, resolve_palette, SemanticPalette,
 };
 
 use super::card::card_anim::{CardAnimPose, CardControlId};
@@ -15,7 +15,7 @@ use super::card_chips::{
     inset_rect_px, put_c, stroke_top_specular_rim, tint_for, window_has_real_risk, CardCx,
 };
 use super::card_render::draw_card_account_subheader;
-use super::{hex_rgb, hex_rgba, TextRow};
+use super::{dp_to_px, hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::fit_dp;
 use crate::render::canvas::{arc_path, fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::{draw_chord_ring_grad, fill_v_grad_rrect};
@@ -25,6 +25,7 @@ use crate::render::icons::{
 use crate::render::layout_kit::{format_pct_rounded, format_ratio_pair, TypeTier};
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
+use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CardChromeLayout {
@@ -309,7 +310,7 @@ pub(super) fn draw_card_header_chrome_animated(
     ];
     let [tx, ty, tw, th] = inset_rect_px(trect, pose.press_inset_px(act, s), s);
     let (t0, t1) = if is_dark {
-        (rgb8(0x353842), rgb8(0x2C2F38))
+        (hex_rgba(pal.card_elevated, 255), hex_rgba(pal.card, 255))
     } else {
         (rgb8(0xFFFFFF), rgb8(0xF6F7FA))
     };
@@ -551,4 +552,38 @@ pub(super) fn draw_ring_card_body(
             muted_rgb,
         );
     }
+}
+
+pub(super) fn create_card_window(
+    x: i32,
+    y: i32,
+    w: f64,
+    h: f64,
+    is_dark: bool,
+    topmost: bool,
+) -> Result<(Win32Window, f64, i32, i32), String> {
+    let pal = resolve_palette(is_dark);
+    let win = Win32Window::create_with_topmost(
+        &WindowSpec {
+            title: "Token Plan Monitor Card",
+            x,
+            y,
+            width: w as i32,
+            height: h as i32,
+            layered: false,
+            tool_window: true,
+            resizable: true,
+            is_dark,
+            surface_rgb: hex_rgb(pal.surface),
+            border_rgb: hex_rgb(pal.border),
+            small_round: false,
+        },
+        topmost,
+    )?;
+    let sc = win.dpi_scale();
+    let (w_px, h_px) = (dp_to_px(w, sc), dp_to_px(h, sc));
+    if (sc - 1.0).abs() > 0.01 {
+        win.resize(w_px, h_px);
+    }
+    Ok((win, sc, w_px, h_px))
 }

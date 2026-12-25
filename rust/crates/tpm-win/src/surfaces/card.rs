@@ -7,9 +7,7 @@ pub(crate) mod card_anim;
 
 use std::cell::Cell;
 use std::time::Instant;
-use tpm_core::presentation::layout::{
-    card_min_size_dp, card_min_track_px, CardLayoutMode, CardLayoutSpec,
-};
+use tpm_core::presentation::layout::{card_min_size_dp, CardLayoutMode, CardLayoutSpec};
 use tpm_core::presentation::{resolve_palette, CARD_MIN_HEIGHT, CARD_MIN_WIDTH};
 
 pub const CARD_ANIM_TIMER_ID: usize = card_anim::CARD_ANIM_TIMER_ID;
@@ -17,44 +15,24 @@ pub const CARD_ANIM_TIMER_ID: usize = card_anim::CARD_ANIM_TIMER_ID;
 pub const CARD_SPINNER_TIMER_ID: usize = CARD_ANIM_TIMER_ID;
 
 pub(crate) use super::card_chips::card_min_size_for;
-use super::card_chips::CardCx;
 use super::card_chips::{
     card_has_agents, card_layout_mode_for, card_shows_style_toggle, is_single_card_mode,
-    resolve_mode_transition_height,
+    resolve_mode_transition_height, CardCx, ProgSizeEcho,
 };
-use super::card_chrome::card_chrome_layout;
-use super::card_render::paint_card_frame;
+use super::card_chrome::{card_chrome_layout, create_card_window};
+pub use super::card_render::CardHitAction;
+use super::card_render::{compute_resize_step, paint_card_frame};
 use super::{
     clamp_to_work_area, dp_to_px, dpi_scale_from, hex_rgb, SharedRenderer, SurfaceBacking,
 };
 use crate::state::{CardPlanMode, CardTabMode, ViewState};
-use crate::win32_sys::window::{Win32Window, WindowSpec};
-use card_anim::{should_snap_instant, CardAnimState, CardControlId, CARD_ANIM_TICK_MS};
+use crate::win32_sys::window::Win32Window;
+use card_anim::{compute_min_track_px, should_snap_instant, CardAnimState, CardControlId};
+const TICK_MS: u32 = card_anim::CARD_ANIM_TICK_MS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardHitAction {
-    None,
-    ThemeToggle,
-    Refresh,
-    ModePlans,
-    ModeMetered,
-    ToggleStyle,
-    PrevPlan,
-    NextPlan,
-    PlanRow(usize),
-    MeteredRow(usize),
-    /// `R7-2` contract: open Main Window Overview Agent section (do NOT toggle Dynamic Island).
-    AgentFooter,
-}
-
-type MinTrackCache = (CardLayoutMode, bool, u64, i32, i32, (i32, i32, i32, i32));
-type MinTrackSync = (
-    CardLayoutMode,
-    CardLayoutSpec,
-    i32,
-    i32,
-    (i32, i32, i32, i32),
-);
+type WorkRect = (i32, i32, i32, i32);
+type MinTrackCache = (CardLayoutMode, bool, u64, i32, i32, WorkRect);
+type MinTrackSync = (CardLayoutMode, CardLayoutSpec, i32, i32, WorkRect);
 
 pub struct DesktopCardSurface {
     win: Win32Window,
@@ -66,6 +44,9 @@ pub struct DesktopCardSurface {
     is_dark: bool,
     topmost: bool,
     anim: CardAnimState,
+    prog_echo: ProgSizeEcho,
+    #[cfg(test)]
+    force_motion_in_test: bool,
     anim_timer_armed: bool,
     last_anim_tick: Option<Instant>,
     row_hits: Vec<(f64, f64, CardHitAction, CardControlId)>,
@@ -88,36 +69,11 @@ impl DesktopCardSurface {
         is_dark: bool,
         topmost: bool,
     ) -> Result<Self, String> {
-        let pal = resolve_palette(is_dark);
         let (w, h) = (
             width_dp.max(CARD_MIN_WIDTH as u32) as f64,
             height_dp.max(CARD_MIN_HEIGHT as u32) as f64,
         );
-        let win = Win32Window::create_with_topmost(
-            &WindowSpec {
-                title: "Token Plan Monitor Card",
-                x,
-                y,
-                width: w as i32,
-                height: h as i32,
-                layered: false,
-                tool_window: true,
-                resizable: true,
-                is_dark,
-                surface_rgb: hex_rgb(pal.surface),
-                border_rgb: hex_rgb(pal.border),
-                small_round: false,
-            },
-            topmost,
-        )?;
-        let (scale, w_px, h_px) = (
-            win.dpi_scale(),
-            dp_to_px(w, win.dpi_scale()),
-            dp_to_px(h, win.dpi_scale()),
-        );
-        if (scale - 1.0).abs() > 0.01 {
-            win.resize(w_px, h_px);
-        }
+        let (win, scale, _w_px, _h_px) = create_card_window(x, y, w, h, is_dark, topmost)?;
         let s = Self {
             win,
             backing: SurfaceBacking::new(),
@@ -128,6 +84,9 @@ impl DesktopCardSurface {
             is_dark,
             topmost,
             anim: CardAnimState::new(h as f32),
+            prog_echo: ProgSizeEcho::new(),
+            #[cfg(test)]
+            force_motion_in_test: false,
             anim_timer_armed: false,
             last_anim_tick: None,
             row_hits: Vec::new(),
@@ -140,12 +99,7 @@ impl DesktopCardSurface {
             min_track_cache: Cell::new(None),
         };
         let (_, _, work) = s.apply_min_track_for(card_min_size_dp(CardLayoutMode::Empty, false));
-        let (l, t, r, b) = s.win.get_rect();
-        let (rw, rh) = ((r - l).max(w_px), (b - t).max(h_px));
-        let (nx, ny) = clamp_to_work_area(l, t, rw, rh, work, 8);
-        if nx != l || ny != t {
-            s.win.set_position(nx, ny, rw, rh);
-        }
+        s.clamp_to_work_area(work);
         s.win.set_topmost(topmost);
         Ok(s)
     }
@@ -181,48 +135,57 @@ impl DesktopCardSurface {
         self.min_track_cache.set(None);
     }
 
-    pub(crate) fn apply_min_track_for(
-        &self,
-        spec: CardLayoutSpec,
-    ) -> (i32, i32, (i32, i32, i32, i32)) {
-        let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
-        let mw = card_min_track_px(spec.min_w_dp, self.scale).min((work.2 - work.0).max(1));
-        let mh = card_min_track_px(spec.min_h_dp, self.scale).min((work.3 - work.1).max(1));
-        self.win.set_min_track_size(mw, mh);
-        (mw, mh, work)
+    pub(crate) fn apply_min_track_for(&self, spec: CardLayoutSpec) -> (i32, i32, WorkRect) {
+        let (mw, mh, w, _) = self.mt_rel(spec, None);
+        (mw, mh, w)
     }
 
-    fn sync_header_flags(&mut self, state: &ViewState) {
-        self.can_page = state.card_tab_mode == CardTabMode::Plans
-            && state.card_plan_mode == CardPlanMode::Single
-            && state.accounts.len() > 1;
-        self.can_toggle_style = card_shows_style_toggle(state);
+    fn sync_header_flags(&mut self, st: &ViewState) {
+        self.can_page = st.card_tab_mode == CardTabMode::Plans
+            && st.card_plan_mode == CardPlanMode::Single
+            && st.accounts.len() > 1;
+        self.can_toggle_style = card_shows_style_toggle(st);
     }
 
     fn cur_height_dp(&self) -> f64 {
-        let (_, ch0) = self.win.get_client_size();
-        if ch0 > 0 {
-            ch0 as f64 / self.scale
+        let ch = self.win.get_client_size().1;
+        if ch > 0 {
+            ch as f64 / self.scale
         } else {
             self.height_dp
         }
     }
 
     pub(crate) fn sync_min_track_for_state(&mut self, state: &ViewState) -> MinTrackSync {
+        self.sync_min_track_with_floor(state, None)
+    }
+
+    fn sync_min_track_with_floor(&mut self, st: &ViewState, rel: Option<f64>) -> MinTrackSync {
         self.scale = self.win.dpi_scale().max(0.5);
-        let (mode, has_agents) = (card_layout_mode_for(state), card_has_agents(state));
-        let scale_bits = self.scale.to_bits();
-        self.sync_header_flags(state);
-        let spec = card_min_size_dp(mode, has_agents);
-        if let Some((cm, ca, cb, mw, mh, w)) = self.min_track_cache.get() {
-            if cm == mode && ca == has_agents && cb == scale_bits {
+        let (mode, ha, sb) = (
+            card_layout_mode_for(st),
+            card_has_agents(st),
+            self.scale.to_bits(),
+        );
+        self.sync_header_flags(st);
+        let spec = card_min_size_dp(mode, ha);
+        if let (None, Some((cm, ca, cb, mw, mh, w))) = (rel, self.min_track_cache.get()) {
+            if cm == mode && ca == ha && cb == sb {
                 return (mode, spec, mw, mh, w);
             }
         }
-        let (mw, mh, work) = self.apply_min_track_for(spec);
+        let (mw, mh, work, ir) = self.mt_rel(spec, rel);
         self.min_track_cache
-            .set(Some((mode, has_agents, scale_bits, mw, mh, work)));
+            .set((!ir).then_some((mode, ha, sb, mw, mh, work)));
         (mode, spec, mw, mh, work)
+    }
+
+    fn mt_rel(&self, sp: CardLayoutSpec, rel: Option<f64>) -> (i32, i32, WorkRect, bool) {
+        let w = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
+        let (sc, fh) = (self.scale, CARD_MIN_HEIGHT as f64);
+        let (mw, mh, ir) = compute_min_track_px(sp.min_w_dp, sp.min_h_dp, sc, w, rel, fh);
+        self.win.set_min_track_size(mw, mh);
+        (mw, mh, w, ir)
     }
 
     pub fn sync_size_from_window(&mut self) -> (u32, u32) {
@@ -238,21 +201,21 @@ impl DesktopCardSurface {
         } else {
             (fw.max(1), fh.max(1))
         };
-        let scale = self.scale.max(0.5);
-        self.width_dp = rw as f64 / scale;
-        self.height_dp = rh as f64 / scale;
+        let sc = self.scale.max(0.5);
+        (self.width_dp, self.height_dp) = (rw as f64 / sc, rh as f64 / sc);
         (rw as u32, rh as u32)
     }
 
-    pub fn show(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
+    pub fn show(&mut self, st: &ViewState, ren: &SharedRenderer) -> Result<(), String> {
         self.visible = true;
+        self.prog_echo.clear();
         self.invalidate_min_track_cache();
-        self.sync_theme(state.effective_is_dark());
-        let (mode, spec, min_w, _, work) = self.sync_min_track_for_state(state);
+        self.sync_theme(st.effective_is_dark());
+        let (mode, spec, mw, mh, work) = self.sync_min_track_for_state(st);
         self.prev_single_mode = is_single_card_mode(mode);
-        let desired_h = self.height_dp.max(spec.min_h_dp);
-        self.anim.snap_from_state(state, desired_h as f32);
-        self.resize_and_render(spec, min_w, work, desired_h, state, renderer, false)?;
+        let dh = self.height_dp.max(spec.min_h_dp);
+        self.anim.snap_from_state(st, dh as f32);
+        self.rz_render((spec.min_w_dp, [mw, mh], work), dh, st, ren, [false, true])?;
         self.win.show_no_activate();
         self.win.set_topmost(self.topmost);
         let res = self.backing.present_opaque(&self.win);
@@ -261,8 +224,7 @@ impl DesktopCardSurface {
     }
 
     pub fn hide(&mut self) {
-        self.anim.snap_all();
-        self.kill_anim_timer();
+        self.reset_motion();
         self.invalidate_min_track_cache();
         self.backing.hide_surface(&self.win, &mut self.visible);
     }
@@ -270,9 +232,14 @@ impl DesktopCardSurface {
     pub fn set_reduce_motion(&mut self, reduce: bool) {
         self.reduce_motion = reduce;
         if reduce {
-            self.anim.snap_all();
-            self.kill_anim_timer();
+            self.reset_motion();
         }
+    }
+
+    fn reset_motion(&mut self) {
+        self.anim.snap_all();
+        self.prog_echo.clear();
+        self.kill_anim_timer();
     }
 
     fn kill_anim_timer(&mut self) {
@@ -295,7 +262,7 @@ impl DesktopCardSurface {
             self.visible && !self.snap() && !self.anim.is_resizing() && self.anim.needs_tick();
         if want && !self.anim_timer_armed {
             self.last_anim_tick = Some(Instant::now());
-            self.win.set_timer(CARD_ANIM_TIMER_ID, CARD_ANIM_TICK_MS);
+            self.win.set_timer(CARD_ANIM_TIMER_ID, TICK_MS);
             self.anim_timer_armed = true;
         } else if !want && self.anim_timer_armed {
             self.kill_anim_timer();
@@ -308,54 +275,65 @@ impl DesktopCardSurface {
         self.sync_anim_timer();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn resize_and_render(
+    fn rz_render(
         &mut self,
-        spec: CardLayoutSpec,
-        min_w: i32,
-        work: (i32, i32, i32, i32),
-        desired_h: f64,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-        present_now: bool,
+        bx: (f64, [i32; 2], (i32, i32, i32, i32)),
+        dh: f64,
+        st: &ViewState,
+        ren: &SharedRenderer,
+        fl: [bool; 2],
     ) -> Result<(), String> {
-        let (ww, wh) = ((work.2 - work.0).max(1), (work.3 - work.1).max(1));
-        let (cw0, _) = self.win.get_client_size();
-        let cur_h = self.cur_height_dp();
-        let th_px = card_min_track_px(desired_h, self.scale).min(wh);
-        let tw_px = card_min_track_px(self.width_dp.max(spec.min_w_dp), self.scale).min(ww);
-        if !present_now || (desired_h - cur_h).abs() > 0.75 || (cw0 > 0 && cw0 < min_w) {
-            let cw = if present_now && cw0 > 0 { cw0 } else { tw_px };
-            self.win.resize(cw.max(min_w).min(ww), th_px);
+        let (min_w_dp, min_px, work) = bx;
+        let (cw0, ch0) = self.win.get_client_size();
+        let (w_dp, ch_dp) = (self.width_dp.max(min_w_dp), self.cur_height_dp());
+        let ([tw, th], rz) =
+            compute_resize_step(min_px, work, [cw0, ch0], ch_dp, dh, w_dp, self.scale, fl);
+        if let Some([cw, nh]) = rz {
+            self.win.resize(cw, nh);
             self.clamp_to_work_area(work);
+            let (aw, ah) = self.win.get_client_size();
+            if fl[0] && aw > 0 && ah > 0 && (aw != cw0 || ah != ch0) {
+                self.prog_echo.push(aw, ah);
+            }
         }
-        let (w, h) = self.sync_client_dp(tw_px, th_px);
-        if !present_now {
+        let (w, h) = self.sync_client_dp(tw, th);
+        if !fl[0] {
             self.anim.snap_height(self.height_dp as f32);
         }
-        self.render_inner_present(w, h, state, renderer, present_now)
+        self.render_inner_present(w, h, st, ren, fl[0])
     }
 
-    pub fn on_anim_tick(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+    pub(crate) fn step_anim_dt(&mut self, dt_s: f32, st: &ViewState, ren: &SharedRenderer) {
+        let was_h = self.anim.height_active();
+        let _ = self.anim.step(dt_s);
+        let sp = self.anim.height_active() && !self.anim.is_resizing();
+        let rh = f64::from(self.anim.current_height_dp()).max(CARD_MIN_HEIGHT as f64);
+        let (_, spec, mw, mh, w) = self.sync_min_track_with_floor(st, sp.then_some(rh));
+        let dh = if sp { rh } else { rh.max(spec.min_h_dp) };
+        let _ = self.rz_render(
+            (spec.min_w_dp, [mw, mh], w),
+            dh,
+            st,
+            ren,
+            [true, was_h || sp],
+        );
+        self.sync_anim_timer();
+    }
+
+    pub fn on_anim_tick(&mut self, st: &ViewState, ren: &SharedRenderer) {
         if !self.visible || self.snap() || self.anim.is_resizing() {
-            self.anim.snap_all();
-            self.kill_anim_timer();
+            self.reset_motion();
             if self.visible {
-                let _ = self.render(state, renderer);
+                let _ = self.render(st, ren);
             }
             return;
         }
         let now = Instant::now();
-        let dt_s = self
+        let dt = self
             .last_anim_tick
-            .map_or(0.016, |p| now.saturating_duration_since(p).as_secs_f32())
-            .clamp(0.0, 0.05);
+            .map_or(0.016, |p| now.saturating_duration_since(p).as_secs_f32());
         self.last_anim_tick = Some(now);
-        let _ = self.anim.step(dt_s);
-        let (_, spec, min_w, _, work) = self.sync_min_track_for_state(state);
-        let dh = f64::from(self.anim.current_height_dp()).max(spec.min_h_dp);
-        let _ = self.resize_and_render(spec, min_w, work, dh, state, renderer, true);
-        self.sync_anim_timer();
+        self.step_anim_dt(dt.clamp(0.0, 0.05), st, ren);
     }
 
     pub fn on_spinner_tick(&mut self, state: &ViewState, renderer: &SharedRenderer) {
@@ -365,6 +343,7 @@ impl DesktopCardSurface {
     /// `R7-2` hook: pause `0x512` and bypass height spring during manual resize drag (`0ms`).
     #[allow(dead_code)]
     pub fn on_enter_size_move(&mut self) {
+        self.prog_echo.clear();
         self.anim.set_resizing(true, self.height_dp as f32);
         self.kill_anim_timer();
     }
@@ -382,7 +361,12 @@ impl DesktopCardSurface {
         self.scale = self.win.dpi_scale().max(0.5);
         self.width_dp = w_px as f64 / self.scale;
         self.height_dp = h_px as f64 / self.scale;
+        if self.prog_echo.take(w_px, h_px) {
+            return;
+        }
+        self.prog_echo.clear();
         self.anim.snap_height(self.height_dp as f32);
+        self.sync_anim_timer();
         if self.visible {
             let _ = self.render_inner_present(w_px as u32, h_px as u32, state, renderer, true);
         }
@@ -398,8 +382,7 @@ impl DesktopCardSurface {
             return;
         }
         self.is_dark = is_dark;
-        self.anim.snap_all();
-        self.kill_anim_timer();
+        self.reset_motion();
         let pal = resolve_palette(is_dark);
         self.win.set_surface_rgb(hex_rgb(pal.surface));
         self.win.update_chrome(is_dark, hex_rgb(pal.border), false);
@@ -416,6 +399,7 @@ impl DesktopCardSurface {
         let (w, h) = (w_px.max(1), h_px.max(1));
         self.width_dp = w as f64 / self.scale.max(0.5);
         self.height_dp = h as f64 / self.scale.max(0.5);
+        self.prog_echo.clear();
         self.anim.snap_height(self.height_dp as f32);
         self.win.resize(w as i32, h as i32);
         let tp0 = Instant::now();
@@ -439,6 +423,7 @@ impl DesktopCardSurface {
         if dpi >= 48 {
             self.scale = dpi_scale_from(dpi);
         }
+        self.prog_echo.clear();
         self.invalidate_min_track_cache();
         if !self.visible {
             return;
@@ -459,22 +444,16 @@ impl DesktopCardSurface {
     }
 
     fn snap(&self) -> bool {
+        #[cfg(test)]
+        if self.force_motion_in_test {
+            return self.reduce_motion;
+        }
         should_snap_instant(self.reduce_motion)
     }
 
-    pub(crate) fn hit_test_with_control(
-        &self,
-        x_px: i32,
-        y_px: i32,
-    ) -> (CardHitAction, CardControlId) {
+    pub(crate) fn hit_test_with_control(&self, x: i32, y: i32) -> (CardHitAction, CardControlId) {
         let s = self.scale;
-        let g = [
-            x_px as f64 / s,
-            y_px as f64 / s,
-            self.width_dp,
-            self.height_dp,
-            s,
-        ];
+        let g = [x as f64 / s, y as f64 / s, self.width_dp, self.height_dp, s];
         let f = [
             self.can_toggle_style,
             self.has_live_pager(),
@@ -488,13 +467,11 @@ impl DesktopCardSurface {
     }
 
     #[allow(dead_code)]
-    pub fn can_start_body_drag(&self, x_px: i32, y_px: i32) -> bool {
+    pub fn can_start_body_drag(&self, x: i32, y: i32) -> bool {
+        use CardHitAction as A;
         matches!(
-            self.hit_test(x_px, y_px),
-            CardHitAction::None
-                | CardHitAction::PlanRow(_)
-                | CardHitAction::MeteredRow(_)
-                | CardHitAction::AgentFooter
+            self.hit_test(x, y),
+            A::None | A::PlanRow(_) | A::MeteredRow(_) | A::AgentFooter
         )
     }
 
@@ -533,29 +510,42 @@ impl DesktopCardSurface {
         self.apply_anim_change(ch)
     }
 
-    pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
-        let (mode, spec, min_w, _, work) = self.sync_min_track_for_state(state);
+    pub fn render(&mut self, st: &ViewState, ren: &SharedRenderer) -> Result<(), String> {
         if !self.visible {
+            let _ = self.sync_min_track_for_state(st);
             return Ok(());
         }
-        self.sync_theme(state.effective_is_dark());
-        let (now_single, cur_h_dp) = (is_single_card_mode(mode), self.cur_height_dp());
-        let target_h = resolve_mode_transition_height(
-            cur_h_dp,
-            spec.min_h_dp,
+        self.sync_theme(st.effective_is_dark());
+        self.scale = self.win.dpi_scale().max(0.5);
+        let mode = card_layout_mode_for(st);
+        let spec = card_min_size_dp(mode, card_has_agents(st));
+        let bh = if self.anim.height_active() && !self.anim.is_resizing() {
+            f64::from(self.anim.target_height_dp())
+        } else {
+            self.cur_height_dp()
+        };
+        let (ns, pm, sv) = (
+            is_single_card_mode(mode),
             self.prev_single_mode,
-            now_single,
             &mut self.single_card_height_dp,
         );
-        self.prev_single_mode = now_single;
-        let instant = self.snap() || self.anim.is_resizing();
-        self.anim.sync_from_state(state, target_h as f32, instant);
-        let desired_h = if instant {
-            target_h
+        let th = resolve_mode_transition_height(bh, spec.min_h_dp, pm, ns, sv);
+        self.prev_single_mode = ns;
+        let inst = self.snap() || self.anim.is_resizing();
+        self.anim.sync_from_state(st, th as f32, inst);
+        let sp = !inst && self.anim.height_active();
+        let ch = f64::from(self.anim.current_height_dp());
+        let dh = if inst {
+            th
         } else {
-            f64::from(self.anim.current_height_dp()).max(spec.min_h_dp)
+            ch.max(if sp {
+                CARD_MIN_HEIGHT as f64
+            } else {
+                spec.min_h_dp
+            })
         };
-        let res = self.resize_and_render(spec, min_w, work, desired_h, state, renderer, true);
+        let (_, spec, mw, mh, w) = self.sync_min_track_with_floor(st, sp.then_some(dh));
+        let res = self.rz_render((spec.min_w_dp, [mw, mh], w), dh, st, ren, [true, inst]);
         self.sync_anim_timer();
         res
     }
@@ -564,14 +554,14 @@ impl DesktopCardSurface {
         &mut self,
         w: u32,
         h: u32,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-        present_now: bool,
+        st: &ViewState,
+        ren: &SharedRenderer,
+        pres: bool,
     ) -> Result<(), String> {
-        let (is_dark, s) = (state.effective_is_dark(), self.scale as f32);
-        let (pal, pose) = (resolve_palette(is_dark), self.anim.pose(state));
+        let (is_dark, s) = (st.effective_is_dark(), self.scale as f32);
+        let (pal, pose) = (resolve_palette(is_dark), self.anim.pose(st));
         let dp = [w as f64 / self.scale, h as f64 / self.scale];
-        self.sync_header_flags(state);
+        self.sync_header_flags(st);
         let cx = CardCx {
             pal,
             is_dark,
@@ -579,10 +569,10 @@ impl DesktopCardSurface {
             pose: &pose,
         };
         let (reduce, hits) = (self.reduce_motion, &mut self.row_hits);
-        self.has_agent_footer = self.backing.with_scratch(renderer, w, h, |dib, pm| {
-            paint_card_frame(dib, pm, [w, h], dp, cx, state, renderer, reduce, hits)
+        self.has_agent_footer = self.backing.with_scratch(ren, w, h, |dib, pm| {
+            paint_card_frame(dib, pm, [w, h], dp, cx, st, ren, reduce, hits)
         })?;
-        if present_now {
+        if pres {
             self.backing.present_opaque(&self.win)
         } else {
             self.backing.sync_paint_backing(&self.win);
