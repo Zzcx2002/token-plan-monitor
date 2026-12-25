@@ -364,4 +364,215 @@ mod tests {
         assert!(!mw.anim.is_active());
         Ok(())
     }
+
+    #[test]
+    fn width_lock_preserves_manual_width_across_tab_switches() {
+        use crate::main_window::body_clip::compute_tab_width_dp;
+        use crate::state_m3::MainTab;
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
+            720.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
+            520.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
+            600.0
+        );
+        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
+    }
+
+    #[test]
+    fn press_releases_on_mouse_leave_and_snaps_on_hide() -> Result<(), String> {
+        use crate::main_window::anim::{hit_action_key, MainAnimState};
+        use crate::main_window::controls::HitAction;
+
+        let k = hit_action_key(&HitAction::RefreshNow);
+        let mut st = MainAnimState::new(false);
+        st.on_press(k);
+        assert!(st.press_held() && st.press_val(k) == 1.0);
+        assert!(st.on_release(false));
+        assert!(!st.press_held() && st.is_active());
+        for _ in 0..20 {
+            st.step(0.016);
+        }
+        assert!(st.press_val(k) == 0.0 && !st.is_active());
+        assert!(!st.on_release(false));
+
+        st.on_press(k);
+        assert!(st.press_held() && st.press_val(k) == 1.0);
+        st.snap_all();
+        assert!(!st.press_held() && st.press_val(k) == 0.0 && !st.is_active());
+
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let r = crate::surfaces::SharedRenderer::new();
+        let vs = crate::state::fixture_m3_view_state(true);
+        let mut mw = crate::main_window::MainWindowSurface::new(40, 40, None, true)?;
+        mw.anim.on_press(k);
+        assert!(mw.anim.press_held() && mw.anim.press_val(k) == 1.0);
+        crate::main_window::body_clip::handle_mouse_leave(&mut mw, &vs, &r);
+        assert!(!mw.anim.press_held() && mw.anim.press_val(k) == 0.0 && !mw.anim.is_active());
+
+        mw.anim.on_press(k);
+        assert!(mw.anim.press_held() && mw.anim.press_val(k) == 1.0);
+        mw.hide();
+        assert!(!mw.anim.press_held() && mw.anim.press_val(k) == 0.0 && !mw.anim.is_active());
+        Ok(())
+    }
+
+    #[test]
+    fn toggle_slots_evict_on_settle_respect_external_flip_and_rapid_four() {
+        use crate::main_window::anim::MainAnimState;
+
+        let mut st = MainAnimState::new(false);
+        assert!(st.set_toggle(11, true, false) && st.step(0.085));
+        let mid = st.toggle_t(11, true);
+        assert!(mid > 0.2 && mid < 0.9);
+        assert_eq!(st.toggle_t(11, false), 0.0);
+        for _ in 0..12 {
+            st.step(0.016);
+        }
+        assert!(!st.is_active());
+        assert_eq!(st.toggle_t(11, true), 1.0);
+        assert_eq!(st.toggle_t(11, false), 0.0);
+
+        assert!(st.set_toggle(12, true, false) && st.step(0.050));
+        st.snap_all();
+        assert!(!st.is_active());
+        assert_eq!(st.toggle_t(12, true), 1.0);
+        assert_eq!(st.toggle_t(12, false), 0.0);
+
+        assert!(st.set_toggle(1, true, false) && st.step(0.032));
+        assert!(st.set_toggle(2, true, false) && st.step(0.032));
+        assert!(st.set_toggle(3, true, false));
+        let t2 = st.toggle_t(2, true);
+        let t3 = st.toggle_t(3, true);
+        assert!(t2 > 0.1 && t2 < 0.9, "toggle 2 should keep animating: {t2}");
+        assert!(t3 < 0.1, "toggle 3 should start near 0: {t3}");
+        assert!(st.step(0.032));
+        assert!(st.set_toggle(4, true, false));
+        let t3_after = st.toggle_t(3, true);
+        let t4 = st.toggle_t(4, true);
+        assert!(
+            t3_after > 0.1 && t3_after < 0.9,
+            "toggle 3 must not be clobbered by toggle 4: {t3_after}"
+        );
+        assert!(t4 < 0.1, "toggle 4 should start near 0: {t4}");
+        for _ in 0..20 {
+            st.step(0.016);
+        }
+        assert!(!st.is_active());
+        for k in [1, 2, 3, 4] {
+            assert_eq!(st.toggle_t(k, false), 0.0);
+            assert_eq!(st.toggle_t(k, true), 1.0);
+        }
+    }
+
+    #[test]
+    fn non_animated_hits_and_absent_scrollbar_do_not_arm_anim_timer() -> Result<(), String> {
+        use crate::main_window::anim::{hit_action_key, supports_hover_press, MainAnimState};
+        use crate::main_window::controls::{HitAction, HitRegion};
+        use crate::state_m3::{MainTab, TokenRange};
+
+        for act in [
+            HitAction::RefreshNow,
+            HitAction::SwitchTab(MainTab::Overview),
+            HitAction::OpenAgentsSettings,
+            HitAction::TogglePlanDropdown,
+            HitAction::SelectTokenRange(TokenRange::Today),
+            HitAction::SettingsSavePrefs,
+        ] {
+            assert!(supports_hover_press(&act), "expected animated: {act:?}");
+        }
+        for act in [
+            HitAction::None,
+            HitAction::ChromeClose,
+            HitAction::ChromeTheme,
+            HitAction::ScrollbarTrack,
+            HitAction::SelectTokenModel(None),
+            HitAction::SortHistoryTable(0),
+            HitAction::JumpModelTokens("m1".to_string()),
+            HitAction::ToggleAgentExpandAll,
+            HitAction::ToggleGroupCollapse("g1".to_string()),
+            HitAction::ToggleTopmost,
+            HitAction::SettingsToggleSection("sec".to_string()),
+        ] {
+            assert!(!supports_hover_press(&act), "expected static: {act:?}");
+        }
+
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let r = crate::surfaces::SharedRenderer::new();
+        let vs = crate::state::fixture_m3_view_state(true);
+        let mut mw = crate::main_window::MainWindowSurface::new(40, 40, None, true)?;
+        let scale = mw.win.dpi_scale().max(0.5) as f32;
+        let edge_x = ((mw.width_dp as f32 - 6.0) * scale) as i32;
+        let edge_y = (140.0 * scale) as i32;
+
+        mw.content_h = 200.0;
+        crate::main_window::body_clip::handle_mouse_move(&mut mw, edge_x, edge_y, &vs, &r);
+        assert_eq!(mw.anim.scrollbar_hover_t(), 0.0);
+        assert!(!mw.anim.is_active() && !mw.anim.timer_armed());
+
+        mw.content_h = mw.viewport_h() + 120.0;
+        crate::main_window::body_clip::handle_mouse_move(&mut mw, edge_x, edge_y, &vs, &r);
+        assert_eq!(mw.anim.scrollbar_hover_t(), 1.0);
+
+        let non_anim = HitAction::SelectTokenModel(None);
+        let anim_act = HitAction::OpenAgentsSettings;
+        let (k_non, k_anim) = (hit_action_key(&non_anim), hit_action_key(&anim_act));
+        mw.hits = vec![
+            HitRegion {
+                x: 20.0,
+                y: 120.0,
+                w: 120.0,
+                h: 40.0,
+                action: non_anim,
+                tooltip: None,
+            },
+            HitRegion {
+                x: 200.0,
+                y: 120.0,
+                w: 80.0,
+                h: 30.0,
+                action: anim_act,
+                tooltip: None,
+            },
+        ];
+        mw.anim.snap_all();
+        crate::main_window::body_clip::handle_mouse_move(
+            &mut mw,
+            (40.0 * scale) as i32,
+            (135.0 * scale) as i32,
+            &vs,
+            &r,
+        );
+        mw.on_mouse_down((40.0 * scale) as i32, (135.0 * scale) as i32, &vs, &r);
+        assert_eq!(mw.anim.hover_val(k_non), 0.0);
+        assert!(!mw.anim.press_held() && mw.anim.press_val(k_non) == 0.0);
+        assert!(!mw.anim.is_active() && !mw.anim.timer_armed());
+
+        crate::main_window::body_clip::handle_mouse_move(
+            &mut mw,
+            (220.0 * scale) as i32,
+            (135.0 * scale) as i32,
+            &vs,
+            &r,
+        );
+        mw.on_mouse_down((220.0 * scale) as i32, (135.0 * scale) as i32, &vs, &r);
+        assert_eq!(mw.anim.hover_val(k_anim), 1.0);
+        assert!(mw.anim.press_held() && mw.anim.press_val(k_anim) == 1.0);
+        mw.hide();
+
+        let mut live = MainAnimState::new(false);
+        assert!(!live.set_hover(0, false) && !live.set_scrollbar_hover(false, false));
+        assert!(!live.is_active());
+        assert!(live.set_hover(k_anim, false) && live.is_active());
+        Ok(())
+    }
 }

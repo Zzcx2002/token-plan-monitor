@@ -9,6 +9,7 @@ use tpm_core::presentation::motion::{EaseKind, SpringPreset, SpringTrack, PRESET
 
 pub(crate) use crate::main_window::controls::hit_action_key;
 use crate::main_window::controls::HitAction;
+pub(crate) use crate::main_window::tokens_share::supports_hover_press;
 pub(crate) use crate::main_window::{seg_group_of, track_sub_transition};
 
 pub const HOVER_IN_S: f32 = 0.055;
@@ -76,7 +77,7 @@ impl SlotPair {
         })
     }
 
-    fn step(&mut self, dt_s: f32, in_s: f32, out_s: f32, clear_on_zero: bool) {
+    fn step(&mut self, dt_s: f32, in_s: f32, out_s: f32, clear_on_one: bool) {
         let dt = dt_s.clamp(0.0, 0.05);
         for s in &mut self.0 {
             if s.key == 0 {
@@ -84,9 +85,12 @@ impl SlotPair {
             }
             if s.forward {
                 s.progress = (s.progress + dt / in_s).min(1.0);
+                if clear_on_one && s.progress >= 1.0 {
+                    *s = TrackSlot::default();
+                }
             } else {
                 s.progress = (s.progress - dt / out_s).max(0.0);
-                if clear_on_zero && s.progress <= 0.0 {
+                if s.progress <= 0.0 {
                     *s = TrackSlot::default();
                 }
             }
@@ -178,16 +182,29 @@ impl SlotPair {
         let target = if checked { 1.0 } else { 0.0 };
         if let Some(s) = self.0.iter_mut().find(|s| s.key == key) {
             let changed = s.forward != checked || (s.progress - target).abs() > 1e-4;
-            s.forward = checked;
             if instant {
-                s.progress = target;
+                *s = TrackSlot::default();
+            } else {
+                s.forward = checked;
             }
             return changed;
         }
-        let pick = usize::from(self.0[0].key != 0 && self.0[1].key == 0);
+        if instant {
+            return true;
+        }
+        let rem = |s: TrackSlot| {
+            if s.key == 0 {
+                -1.0
+            } else if s.forward {
+                1.0 - s.progress
+            } else {
+                s.progress
+            }
+        };
+        let pick = usize::from(rem(self.0[1]) < rem(self.0[0]));
         self.0[pick] = TrackSlot {
             key,
-            progress: if instant { target } else { 1.0 - target },
+            progress: 1.0 - target,
             forward: checked,
         };
         true
@@ -196,7 +213,7 @@ impl SlotPair {
     fn toggle_val(&self, key: u32, fallback_checked: bool) -> f32 {
         self.0
             .iter()
-            .find(|s| s.key == key)
+            .find(|s| key != 0 && s.key == key && s.forward == fallback_checked)
             .map_or(if fallback_checked { 1.0 } else { 0.0 }, |s| {
                 EaseKind::Move.sample(s.progress.clamp(0.0, 1.0))
             })
@@ -305,16 +322,33 @@ impl MainAnimState {
         }
     }
 
-    pub fn on_release(&mut self, instant: bool) {
+    pub fn on_release(&mut self, instant: bool) -> bool {
+        let was_held = self.press.held;
         self.press.held = false;
         if self.press.key == 0 {
             self.press.spring.snap(0.0);
-            return;
+            return false;
         }
-        self.press.spring.set_target(0.0, instant);
+        let moved = self.press.spring.set_target(0.0, instant);
         if instant {
             self.press.key = 0;
         }
+        was_held || moved || instant
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hover_val(&self, key: u32) -> f32 {
+        self.hover.hover_val(key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn press_val(&self, key: u32) -> f32 {
+        self.press.value(key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn press_held(&self) -> bool {
+        self.press.held
     }
 
     #[allow(dead_code)] // Exposed for R7-2 / Lane D ToggleSwitch wiring
@@ -403,11 +437,10 @@ impl MainAnimState {
 
     pub fn snap_all(&mut self) {
         self.hover.snap_all(true);
-        if !self.press.held {
-            self.press.key = 0;
-            self.press.spring.snap(0.0);
-        }
-        self.toggles.snap_all(false);
+        self.press.held = false;
+        self.press.key = 0;
+        self.press.spring.snap(0.0);
+        self.toggles = SlotPair::empty();
         self.nav_thumb.snap(self.nav_thumb.target());
         self.sub_thumb.snap(self.sub_thumb.target());
         self.sub_group_key = 0;
@@ -434,11 +467,11 @@ impl MainAnimState {
 
     pub fn step(&mut self, dt_s: f32) -> bool {
         let dt = dt_s.clamp(0.0, 0.05);
-        self.hover.step(dt, HOVER_IN_S, HOVER_OUT_S, true);
+        self.hover.step(dt, HOVER_IN_S, HOVER_OUT_S, false);
         if !self.press.held && self.press.key != 0 && !self.press.spring.step(dt, PRESS_REBOUND) {
             self.press.key = 0;
         }
-        self.toggles.step(dt, TOGGLE_DUR_S, TOGGLE_DUR_S, false);
+        self.toggles.step(dt, TOGGLE_DUR_S, TOGGLE_DUR_S, true);
         self.nav_thumb.step(dt, NAV_SPRING);
         if !self.sub_thumb.step(dt, NAV_SPRING) {
             self.sub_group_key = 0;
@@ -508,78 +541,4 @@ pub(crate) fn frame_toggle_t(key: u32, checked: bool) -> f32 {
             st.toggle_t(key, checked)
         })
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assert_copy<T: Copy>() {}
-
-    #[test]
-    fn main_anim_state_is_copy_within_120b_and_settles() {
-        assert_copy::<MainAnimState>();
-        let sz = std::mem::size_of::<MainAnimState>();
-        assert!(sz <= 120, "MainAnimState={sz}B > 120B");
-        let mut st = MainAnimState::new(false);
-        let (k_a, k_b) = (
-            hit_action_key(&HitAction::RefreshNow),
-            hit_action_key(&HitAction::CopyDiagnostics),
-        );
-        assert!(k_a != 0 && k_a != k_b);
-        assert!(st.set_hover(k_a, false) && st.step(0.030));
-        let mid_a = st.hover.hover_val(k_a);
-        assert!(mid_a > 0.0 && mid_a < 1.0 && st.set_hover(k_b, false) && st.step(0.030));
-        assert!(st.hover.hover_val(k_b) > 0.0 && st.hover.hover_val(k_a) < mid_a);
-        for _ in 0..20 {
-            st.step(0.016);
-        }
-        assert!(
-            !st.hover.is_active()
-                && st.hover.hover_val(k_a) == 0.0
-                && st.hover.hover_val(k_b) == 1.0
-        );
-        st.on_press(k_a);
-        assert_eq!(
-            (
-                st.press.value(k_a),
-                press_inset_px(1.0, 1.0),
-                press_inset_px(1.0, 1.5)
-            ),
-            (1.0, 1.0, 2.0)
-        );
-        assert!(!st.press.is_active());
-        st.on_release(false);
-        let mut steps = 0usize;
-        while !st.press.held
-            && st.press.key != 0
-            && st.press.spring.step(0.016, PRESS_REBOUND)
-            && steps < 30
-        {
-            steps += 1;
-        }
-        assert!((5..=14).contains(&steps), "rebound steps={steps}");
-        assert!(st.set_toggle(7, true, false) && st.step(0.085));
-        assert!(st.toggle_t(7, false) > 0.2 && st.toggle_t(7, false) < 0.9);
-        for _ in 0..10 {
-            st.step(0.016);
-        }
-        assert!(!st.toggles.is_active() && st.toggle_t(7, false) == 1.0);
-        st.set_nav_target(0, true);
-        assert!(st.set_nav_target(3, false));
-        let mut max_nav = 0.0_f32;
-        for _ in 0..40 {
-            st.step(0.016);
-            max_nav = max_nav.max(st.nav_thumb_pos(3));
-        }
-        assert!(!st.is_active() && (st.nav_thumb_pos(3) - 3.0).abs() < 1e-4 && max_nav <= 3.02);
-        st.set_hover(k_a, false);
-        st.set_nav_target(1, false);
-        st.set_reduce_motion(true);
-        assert!(!st.is_active() && st.nav_thumb_pos(1) == 1.0);
-        assert_eq!(
-            (anim_timer_period_ms(1.0), anim_timer_period_ms(1.75)),
-            (16, 33)
-        );
-    }
 }

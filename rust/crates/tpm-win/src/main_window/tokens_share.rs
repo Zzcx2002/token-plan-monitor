@@ -218,3 +218,151 @@ pub(super) fn render_model_share_card(
     draw_dim_legend(pm, texts, bar_x, legend_y, bar_w, scale, &dim_cols, palette);
     share_card_h + 10.0
 }
+
+/// Returns `true` only for `HitAction` variants rendered by widgets that consume
+/// `anim::frame_hover_press` (`draw_segmented_bar`, `draw_fluent_select`, `draw_action_button`).
+pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
+    matches!(
+        action,
+        HitAction::SwitchTab(_)
+            | HitAction::SelectPlan(_)
+            | HitAction::SelectOverviewMode(_)
+            | HitAction::ToggleOverviewSort
+            | HitAction::CopyDiagnostics
+            | HitAction::RefreshNow
+            | HitAction::TogglePlanDropdown
+            | HitAction::HookupMenu(_)
+            | HitAction::ToggleMeteredBreakdown
+            | HitAction::OpenAgentsSettings
+            | HitAction::SelectTokenRange(_)
+            | HitAction::ToggleTokenCurrency
+            | HitAction::ToggleTokenSourceDropdown
+            | HitAction::ToggleTokenModelDropdown
+            | HitAction::SelectTokenSort(_)
+            | HitAction::ResetTokenSession
+            | HitAction::ClearTokenModelFilter
+            | HitAction::CopyTokenSummary
+            | HitAction::ExportTokenCsv
+            | HitAction::ToggleSparklineMode(_)
+            | HitAction::SelectHistoryMode(_)
+            | HitAction::SelectHistoryRange(_)
+            | HitAction::SelectHistoryWindowKind(_)
+            | HitAction::ToggleHistoryCurrency
+            | HitAction::ToggleHistoryMetricDropdown
+            | HitAction::ToggleHistoryAccountDropdown
+            | HitAction::ToggleHistoryTable
+            | HitAction::ExportHistoryCsv
+            | HitAction::ExportHistoryJson
+            | HitAction::SelectSettingsSubtab(_)
+            | HitAction::ToggleCardStyle
+            | HitAction::SettingsAddPlanAccount
+            | HitAction::SettingsSelectAccountProvider(_)
+            | HitAction::SettingsSelectAccountRegion(_)
+            | HitAction::SettingsSelectAccountScope(_)
+            | HitAction::SettingsTestAccountConnectivity
+            | HitAction::SettingsSaveAccount
+            | HitAction::SettingsDeletePlanAccount
+            | HitAction::SettingsPushPlanToHookup(_)
+            | HitAction::SettingsRefreshBalances
+            | HitAction::SettingsAddMeteredAccount
+            | HitAction::SettingsDeleteMeteredAccount
+            | HitAction::SettingsToggleMeteredCurrency
+            | HitAction::SettingsToggleMeteredAccount(_)
+            | HitAction::SettingsCopyProxyToken
+            | HitAction::SettingsSaveMetered
+            | HitAction::SettingsSetTheme(_)
+            | HitAction::SettingsSavePrefs
+            | HitAction::SettingsExportConfig
+            | HitAction::SettingsInstallClaudeHook
+            | HitAction::SettingsRemoveClaudeHook
+            | HitAction::SettingsCopyAntigravityHook
+            | HitAction::SettingsCopyGenericHook
+            | HitAction::SettingsProbeAgentsNow
+            | HitAction::SettingsSaveAgents
+            | HitAction::SettingsSelectHookupCli(_)
+            | HitAction::SettingsSelectHookupProvider(_)
+            | HitAction::SettingsSelectHookupSource(_)
+            | HitAction::SettingsFetchHookupModels
+            | HitAction::SettingsApplyHookup
+            | HitAction::SettingsRestoreHookup
+            | HitAction::SettingsSelectHookupApiMode(_)
+            | HitAction::SettingsSelectHookupAuthStyle(_)
+            | HitAction::SettingsSelectHookupEffort(_)
+            | HitAction::SettingsSelectHookupRegion(_)
+            | HitAction::SettingsSelectHookupModel(_)
+            | HitAction::SettingsSelectHookupPlanAccount(_)
+            | HitAction::SettingsSelectHookupOpenclawAgent(_)
+            | HitAction::SettingsOpenHookupConfigDir
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::main_window::anim::{
+        anim_timer_period_ms, hit_action_key, press_inset_px, MainAnimState,
+    };
+
+    fn assert_copy<T: Copy>() {}
+
+    #[test]
+    fn main_anim_state_is_copy_within_120b_and_settles() {
+        assert_copy::<MainAnimState>();
+        let sz = std::mem::size_of::<MainAnimState>();
+        assert!(sz <= 120, "MainAnimState={sz}B > 120B");
+        let mut st = MainAnimState::new(false);
+        let (k_a, k_b) = (
+            hit_action_key(&HitAction::RefreshNow),
+            hit_action_key(&HitAction::CopyDiagnostics),
+        );
+        assert!(k_a != 0 && k_a != k_b);
+        assert!(st.set_hover(k_a, false) && st.step(0.030));
+        let mid_a = st.hover_val(k_a);
+        assert!(mid_a > 0.0 && mid_a < 1.0 && st.set_hover(k_b, false) && st.step(0.030));
+        assert!(st.hover_val(k_b) > 0.0 && st.hover_val(k_a) < mid_a);
+        for _ in 0..20 {
+            st.step(0.016);
+        }
+        assert!(!st.is_active() && st.hover_val(k_a) == 0.0 && st.hover_val(k_b) == 1.0);
+        st.on_press(k_a);
+        assert_eq!(
+            (
+                st.press_val(k_a),
+                press_inset_px(1.0, 1.0),
+                press_inset_px(1.0, 1.5)
+            ),
+            (1.0, 1.0, 2.0)
+        );
+        assert!(st.press_held() && !st.is_active());
+        assert!(st.on_release(false));
+        let mut steps = 0usize;
+        while st.step(0.016) && steps < 30 {
+            steps += 1;
+        }
+        assert!((5..=14).contains(&steps), "rebound steps={steps}");
+        assert!(st.press_val(k_a) == 0.0 && !st.is_active());
+        assert!(st.set_toggle(7, true, false) && st.step(0.085));
+        assert!(st.toggle_t(7, true) > 0.2 && st.toggle_t(7, true) < 0.9);
+        assert_eq!(st.toggle_t(7, false), 0.0);
+        for _ in 0..10 {
+            st.step(0.016);
+        }
+        assert!(!st.is_active() && st.toggle_t(7, true) == 1.0 && st.toggle_t(7, false) == 0.0);
+        st.set_nav_target(0, true);
+        assert!(st.set_nav_target(3, false));
+        let mut max_nav = 0.0_f32;
+        for _ in 0..40 {
+            st.step(0.016);
+            max_nav = max_nav.max(st.nav_thumb_pos(3));
+        }
+        assert!(!st.is_active() && (st.nav_thumb_pos(3) - 3.0).abs() < 1e-4 && max_nav <= 3.02);
+        st.set_hover(k_a, false);
+        st.set_nav_target(1, false);
+        st.set_reduce_motion(true);
+        assert!(!st.is_active() && st.nav_thumb_pos(1) == 1.0);
+        assert_eq!(
+            (anim_timer_period_ms(1.0), anim_timer_period_ms(1.75)),
+            (16, 33)
+        );
+    }
+}

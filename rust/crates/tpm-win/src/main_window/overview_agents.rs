@@ -7,8 +7,8 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_inset_group_card, draw_seam, estimate_text_width_dp, fit_dp, push_text, HitAction,
-    HitRegion, TextBufItem,
+    draw_action_button, draw_inset_group_card, draw_seam, estimate_text_width_dp, fit_dp,
+    push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::overview_agents_rows::{
     compute_parent_badge_col_x, draw_pill, render_child_row, render_parent_row,
@@ -126,37 +126,23 @@ pub(super) fn render_agent_panel(
     let cfg_w = 54.0_f32;
     let cfg_x = origin_x + content_w - 14.0 - cfg_w;
     let cfg_y = y + 7.0;
-    draw_pill(
+    draw_action_button(
         pm,
+        texts,
+        hits,
         cfg_x,
         cfg_y,
         cfg_w,
         24.0,
-        8.0,
-        palette.card,
-        Some(palette.border),
         scale,
-    );
-    let cfg_tw = estimate_text_width_dp("配置…", 11.0);
-    push_text(
-        texts,
         "配置…",
-        cfg_x + (cfg_w - cfg_tw) * 0.5,
-        cfg_y + 4.5,
-        cfg_tw + 4.0,
-        15.0,
-        TextRole::Body,
-        11.0,
-        palette.text_secondary,
+        false,
+        HitAction::OpenAgentsSettings,
+        palette,
     );
-    hits.push(HitRegion {
-        x: cfg_x,
-        y: cfg_y,
-        w: cfg_w,
-        h: 24.0,
-        action: HitAction::OpenAgentsSettings,
-        tooltip: Some(vec!["打开 Agent 监控设置".to_string()]),
-    });
+    if let Some(last) = hits.last_mut() {
+        last.tooltip = Some(vec!["打开 Agent 监控设置".to_string()]);
+    }
 
     let mut ay = y + 36.0;
     draw_seam(

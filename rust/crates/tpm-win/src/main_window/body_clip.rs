@@ -83,10 +83,13 @@ pub(super) fn handle_mouse_move(
         .iter()
         .rev()
         .find(|r| r.contains(x, y))
+        .filter(|r| crate::main_window::anim::supports_hover_press(&r.action))
         .map_or(0, |r| crate::main_window::anim::hit_action_key(&r.action));
     let instant = mw.should_snap_instant();
-    let anim_dirty =
-        mw.anim.set_hover(hit_key, instant) | mw.anim.set_scrollbar_hover(x >= w - 18.0, instant);
+    let has_sb = mw.content_h > mw.viewport_h() + 1.0;
+    let anim_dirty = mw.anim.set_hover(hit_key, instant)
+        | mw.anim
+            .set_scrollbar_hover(has_sb && x >= w - 18.0, instant);
     let dirty = update_hover_state(mw, x, y, prev_pos) || changed || anim_dirty;
     if dirty && mw.visible {
         let _ = mw.render(state, renderer);
@@ -109,7 +112,9 @@ pub(super) fn handle_mouse_leave(
         || mw.close_state != ControlState::Normal
         || mw.theme_state != ControlState::Normal;
     let instant = mw.should_snap_instant();
-    let anim_dirty = mw.anim.clear_hover(instant) | mw.anim.set_scrollbar_hover(false, instant);
+    let anim_dirty = mw.anim.clear_hover(instant)
+        | mw.anim.set_scrollbar_hover(false, instant)
+        | mw.anim.on_release(instant);
     mw.min_state = ControlState::Normal;
     mw.max_state = ControlState::Normal;
     mw.close_state = ControlState::Normal;
@@ -179,12 +184,13 @@ impl MainWindowSurface {
                     self.scroll_drag_anchor_y = y;
                     self.scroll_drag_start_y = self.scroll_y;
                     crate::win32_sys::tray_sys::capture_mouse(self.win.hwnd());
+                    changed = true;
                 }
-            } else {
+            } else if crate::main_window::anim::supports_hover_press(&act) {
                 self.anim
                     .on_press(crate::main_window::anim::hit_action_key(&act));
+                changed = true;
             }
-            changed = true;
         }
         if changed && self.visible {
             let _ = self.render(state, renderer);
@@ -501,24 +507,6 @@ mod tests {
     use crate::win32_sys::dwrite::TextRole;
     use tiny_skia::Pixmap;
     use tpm_core::presentation::resolve_palette;
-
-    #[test]
-    fn width_lock_preserves_manual_width_across_tab_switches() {
-        use crate::state_m3::MainTab;
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(720.0), MainTab::Overview),
-            720.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
-            520.0
-        );
-        assert_eq!(
-            compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
-            600.0
-        );
-        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
-    }
 
     #[test]
     fn clip_body_buffers_drops_scrolled_text_hits_and_clears_pixels() -> Result<(), &'static str> {

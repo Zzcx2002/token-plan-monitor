@@ -273,7 +273,10 @@ impl MainWindowSurface {
             self.edit_host.hide_all();
         }
         self.scroll_y = 0.0;
-        self.scroll_dragging = false;
+        if self.scroll_dragging {
+            self.scroll_dragging = false;
+            crate::win32_sys::tray_sys::release_mouse_capture();
+        }
         self.close_any_dropdown();
 
         let (min_w, min_h) = tab.min_size_dp();

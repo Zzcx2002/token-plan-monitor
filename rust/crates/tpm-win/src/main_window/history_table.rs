@@ -420,15 +420,39 @@ pub(super) fn render_history_table(
     for (vi, row) in rows.iter().skip(start).take(vis_rows).enumerate() {
         let ry = y + (vi + 1) as f32 * TABLE_ROW_HEIGHT_DP;
         if vi % 2 == 1 {
-            fill_rounded_rect(
-                pm,
-                (origin_x + 1.0) * scale,
-                ry * scale,
-                (content_w - 2.0) * scale,
-                TABLE_ROW_HEIGHT_DP * scale,
-                0.0,
-                hex_color(palette.hud_slot, 255),
-            );
+            let slot_rgba = hex_color(palette.hud_slot, 255);
+            if vi + 1 == vis_rows {
+                let h = (TABLE_ROW_HEIGHT_DP - 1.0).max(1.0);
+                let r = 11.0_f32.min(h * 0.5);
+                fill_rounded_rect(
+                    pm,
+                    (origin_x + 1.0) * scale,
+                    ry * scale,
+                    (content_w - 2.0) * scale,
+                    h * scale,
+                    r * scale,
+                    slot_rgba,
+                );
+                fill_rounded_rect(
+                    pm,
+                    (origin_x + 1.0) * scale,
+                    ry * scale,
+                    (content_w - 2.0) * scale,
+                    r * scale,
+                    0.0,
+                    slot_rgba,
+                );
+            } else {
+                fill_rounded_rect(
+                    pm,
+                    (origin_x + 1.0) * scale,
+                    ry * scale,
+                    (content_w - 2.0) * scale,
+                    TABLE_ROW_HEIGHT_DP * scale,
+                    0.0,
+                    slot_rgba,
+                );
+            }
         }
         let mut rcx = origin_x;
         for (ci, cell) in row.iter().enumerate() {
