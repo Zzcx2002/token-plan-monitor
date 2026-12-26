@@ -125,7 +125,7 @@ pub(super) fn ensure_class_registered(class_name: &str, with_icon: bool) -> Resu
 
 /// Keys forwarded from focused child `EDIT` controls to the parent `MainWindowSurface` (`P1-16`).
 pub(crate) const fn should_forward_edit_keydown(vk: u16, ctrl_down: bool) -> bool {
-    matches!(vk, 0x09 | 0x1B | 0x74) || (ctrl_down && matches!(vk, 0x52 | 0x31..=0x34))
+    matches!(vk, 0x09 | 0x1B | 0x74) || (ctrl_down && matches!(vk, 0x52 | 0x42 | 0x31..=0x35))
 }
 
 /// Drain pending Win32 messages without blocking.

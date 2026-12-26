@@ -17,6 +17,7 @@ mod overview_agents_rows;
 mod overview_metered;
 pub(crate) mod render_sync;
 pub mod settings;
+pub(crate) mod sidebar_anim;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
 pub mod tab_history;

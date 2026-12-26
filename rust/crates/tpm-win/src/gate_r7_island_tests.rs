@@ -339,12 +339,17 @@ fn gate_r7_8_bot_dims_and_win32_wiring_contracts() {
     assert_eq!(hit_test_resize_border(496, 110, rc, 1.0), HTCLIENT);
     assert_ne!(hit_test_resize_border(499, 110, rc, 1.0), HTCLIENT);
 
-    // P1-16: EDIT forwards Tab/Esc/F5/Ctrl+R/Ctrl+1..4.
+    // P1-16 / R9-0C: EDIT forwards Tab/Esc/F5/Ctrl+R/Ctrl+B/Ctrl+1..5 (not Ctrl+6).
     assert!(should_forward_edit_keydown(0x1B, false));
     assert!(should_forward_edit_keydown(0x74, false));
     assert!(should_forward_edit_keydown(0x52, true));
+    assert!(should_forward_edit_keydown(0x42, true));
+    assert!(!should_forward_edit_keydown(0x42, false));
     assert!(should_forward_edit_keydown(0x31, true));
     assert!(should_forward_edit_keydown(0x34, true));
+    assert!(should_forward_edit_keydown(0x35, true));
+    assert!(!should_forward_edit_keydown(0x35, false));
+    assert!(!should_forward_edit_keydown(0x36, true));
     assert!(!should_forward_edit_keydown(0x41, false));
 
     // P1-1: clean AppPersistence is not dirty.
