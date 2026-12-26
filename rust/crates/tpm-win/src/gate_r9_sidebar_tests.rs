@@ -29,18 +29,15 @@ use crate::win32_sys::window_proc_nc::{hit_test_resize_border, HTCLIENT};
 const HTLEFT: isize = 10;
 
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let rd = fs::read_dir(dir).map_err(|e| e.to_string())?;
-    let mut ps: Vec<PathBuf> = rd
+    let mut ps = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
         .map(|e| e.map(|x| x.path()).map_err(|er| er.to_string()))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     ps.sort();
     for p in ps {
-        if p.file_name().and_then(|s| s.to_str()) == Some("target") {
-            continue;
-        }
-        if p.is_dir() {
+        if p.is_dir() && p.file_name() != Some("target".as_ref()) {
             collect_rs(&p, out)?;
-        } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+        } else if p.extension() == Some("rs".as_ref()) {
             out.push(p);
         }
     }
@@ -72,7 +69,7 @@ fn lit_end(b: &[u8], i: usize) -> Option<usize> {
             }
             Some(b.len())
         }
-        b'\'' if b.get(i + 1) == Some(&b'\\') => (i + 2..b.len().min(i + 11))
+        b'\'' if b.get(i + 1) == Some(&b'\\') => (i + 3..b.len().min(i + 12))
             .find(|&j| b[j] == b'\'')
             .map(|j| j + 1),
         b'\'' => {
@@ -84,12 +81,8 @@ fn lit_end(b: &[u8], i: usize) -> Option<usize> {
 }
 
 fn strip_rust(src: &str, drop_str: bool, drop_test: bool) -> String {
-    let (b, mut out, mut i, mut bd) = (
-        src.as_bytes(),
-        String::with_capacity(src.len()),
-        0usize,
-        0usize,
-    );
+    let (b, mut i, mut bd) = (src.as_bytes(), 0usize, 0usize);
+    let mut out = String::with_capacity(src.len());
     let (mut pend, mut td): (bool, Option<usize>) = (false, None);
     while i < b.len() {
         let pair = (b[i], b.get(i + 1).copied());
@@ -117,9 +110,19 @@ fn strip_rust(src: &str, drop_str: bool, drop_test: bool) -> String {
             continue;
         }
         if drop_test && pair == (b'#', Some(b'[')) && td.is_none() {
-            let e = (i + 2..b.len()).find(|&k| b[k] == b']').unwrap_or(b.len());
-            pend = src[i..e].replace(' ', "").starts_with("#[cfg(test");
-            i = (e + 1).min(b.len());
+            let (mut j, mut ad) = (i + 2, 1usize);
+            while j < b.len() && ad > 0 {
+                if let Some(end) = lit_end(b, j) {
+                    j = end;
+                } else {
+                    ad += usize::from(b[j] == b'[');
+                    ad -= usize::from(b[j] == b']');
+                    j += 1;
+                }
+            }
+            let at: String = src[i..j].split_ascii_whitespace().collect();
+            pend |= at.starts_with("#[cfg(test") || at.starts_with("#[cfg(all(test");
+            i = j;
             continue;
         }
         if let Some(end) = lit_end(b, i) {
@@ -160,10 +163,19 @@ fn find_half_dp(code: &str) -> Option<String> {
     let c: String = code.chars().filter(|x| !x.is_ascii_whitespace()).collect();
     let has_h = |s: &str| {
         let b = s.as_bytes();
-        let ok = |i| matches!(b.get(i + 2), None | Some(b',' | b')' | b';' | b']' | b'_'));
+        let ok = |i| b.get(i + 2).is_none_or(|c| b",);]}_".contains(c));
         (1..b.len()).any(|i| {
             b[i] == b'.' && b.get(i + 1) == Some(&b'5') && ok(i) && b[i - 1].is_ascii_digit()
         })
+    };
+    let bal = |a: &str, op: u8, cl: u8| {
+        let mut d = 1i32;
+        a.bytes()
+            .position(|ch| {
+                d += i32::from(ch == op) - i32::from(ch == cl);
+                d == 0
+            })
+            .unwrap_or(a.len())
     };
     let mut r = c.as_str();
     while let Some(p) = r.find("TextRole::") {
@@ -178,11 +190,11 @@ fn find_half_dp(code: &str) -> Option<String> {
     }
     let fns = "fit_dp(,estimate_text_width_dp(,select_non_overlapping_x_ticks(,forfdpin[";
     for call in fns.split(',') {
-        let stop = if call.ends_with('[') { ']' } else { ')' };
+        let [op, cl] = if call.ends_with('[') { *b"[]" } else { *b"()" };
         let mut s = c.as_str();
         while let Some(p) = s.find(call) {
             let a = &s[p + call.len()..];
-            let seg = &a[..a.find(stop).unwrap_or(a.len())];
+            let seg = &a[..bal(a, op, cl)];
             if has_h(seg) {
                 return Some(format!("{call}{seg}"));
             }
@@ -237,19 +249,15 @@ fn sb_json(c: &ct::SidebarColorTokens) -> Value {
 #[test]
 fn gate_r9_1_zero_radial_gradient_and_prof_across_rust_crates() -> Result<(), String> {
     let (rad, prof) = (concat!("Radial", "Gradient"), concat!("PR", "OF_"));
-    let clean = strip_rust(
-        &format!("// {rad}\n/// {prof}A\n/* /* {rad} */ {prof}B */\n\"https://x\""),
-        false,
-        false,
-    );
+    let s = format!("// {rad}\n/// {prof}A\n/* /* {rad} */ {prof}B */\n\"https://x\"");
+    let clean = strip_rust(&s, false, false);
     assert!(!clean.contains(rad) && !clean.contains(prof) && clean.contains("https://x"));
     assert!(strip_rust(&format!("tiny_skia::{rad}::new()"), false, false).contains(rad));
     assert!(strip_rust(&format!("let _ = \"{prof}X\";"), false, false).contains(prof));
+    assert!(strip_rust(&format!("['\\'','\"'] {rad}"), true, false).contains(rad));
     let mut files = Vec::new();
-    collect_rs(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
-        &mut files,
-    )?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    collect_rs(&dir, &mut files)?;
     assert!(files.len() > 200);
     let mut hits = Vec::new();
     for p in files {
@@ -258,8 +266,8 @@ fn gate_r9_1_zero_radial_gradient_and_prof_across_rust_crates() -> Result<(), St
         if all.contains(prof) {
             hits.push(format!("{prof}: {}", p.display()));
         }
-        let is_t = p.to_string_lossy().ends_with("_tests.rs");
-        let rs = if is_t {
+        let t = p.to_string_lossy().ends_with("_tests.rs");
+        let rs = if t {
             strip_rust(&src, true, false)
         } else {
             all
@@ -275,12 +283,14 @@ fn gate_r9_1_zero_radial_gradient_and_prof_across_rust_crates() -> Result<(), St
 fn gate_r9_2_zero_half_dp_fonts_and_prod_from_rgba8_in_main_window() -> Result<(), String> {
     let fr8 = concat!("Color::", "from_rgba8");
     let ok = strip_rust(
-        "// TextRole::Body, 11.5,\n#[cfg(test)]\nmod t { fn f() { Color::from_rgba8(1,2,3,4); } }",
+        "// TextRole::Body, 11.5,\n#[doc = \"a[0]b\"]\n#[cfg(test)]\n#[allow(dead_code)]\nfn h() { Color::from_rgba8(1,2,3,4); }\n#[cfg(all(test, windows))]\nmod t { fn f() { Color::from_rgba8(1,2,3,4); } }",
         false,
         true,
     );
     assert!(!ok.contains(fr8) && find_half_dp(&ok).is_none());
-    for bad in "TextRole::Body, 11.5,|fit_dp(s, w, 10.5)|estimate_text_width_dp(s, 9.5)|for fdp in [16.0_f32, 14.5, 13.0] {}".split('|') {
+    let d = "#[doc = \"a[0]b\"] fn p() { Color::from_rgba8(1,2,3,4); }";
+    assert!(strip_rust(d, true, true).contains(fr8));
+    for bad in "TextRole::Body, 11.5,|TextRole::Body, if c { 10.5 } else { 11.0 },|fit_dp(s, w, 10.5)|fit_dp(lbl, (w - 24.0).max(10.0), 11.5)|estimate_text_width_dp(s, 9.5)|for fdp in [16.0_f32, 14.5, 13.0] {}".split('|') {
         assert!(find_half_dp(bad).is_some(), "{bad}");
     }
     let mut hits = Vec::new();
@@ -370,40 +380,24 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
     assert!(st::InsetCardTokens::resolve(true) == di && st::InsetCardTokens::resolve(false) == li);
     assert!(st::SegTrackTokens::resolve(true) == dtr && st::SegTrackTokens::resolve(false) == ltr);
     assert!(st::SegThumbTokens::resolve(true) == dth && st::SegThumbTokens::resolve(false) == lth);
-    assert_eq!(
-        json!([
-            sp.expanded_w,
-            sp.rail_w,
-            sp.auto_collapse_w,
-            sp.auto_restore_w,
-            sp.item_h,
-            sp.item_r,
-            sp.pad_x,
-            sp.icon_exp,
-            sp.icon_rail,
-            sp.indicator_w,
-            sp.indicator_h,
-            sp.focus_w,
-            sp.lockup_icon,
-            sp.footer_btn_h
-        ]),
-        json!([
-            c::SIDEBAR_EXPANDED_W_DP as f32,
-            c::SIDEBAR_RAIL_W_DP as f32,
-            c::SIDEBAR_AUTO_COLLAPSE_W_DP as f32,
-            c::SIDEBAR_AUTO_RESTORE_W_DP as f32,
-            c::SIDEBAR_ITEM_H_DP as f32,
-            c::SIDEBAR_ITEM_R_DP as f32,
-            c::SIDEBAR_PAD_X_DP as f32,
-            c::SIDEBAR_ICON_EXP_DP as f32,
-            c::SIDEBAR_ICON_RAIL_DP as f32,
-            c::SIDEBAR_INDICATOR_W_DP as f32,
-            c::SIDEBAR_INDICATOR_H_DP as f32,
-            c::SIDEBAR_FOCUS_W_DP as f32,
-            c::SIDEBAR_LOCKUP_ICON_DP as f32,
-            c::SIDEBAR_FOOTER_BTN_H_DP as f32
-        ])
-    );
+    for (a, b) in [
+        (sp.expanded_w, c::SIDEBAR_EXPANDED_W_DP),
+        (sp.rail_w, c::SIDEBAR_RAIL_W_DP),
+        (sp.auto_collapse_w, c::SIDEBAR_AUTO_COLLAPSE_W_DP),
+        (sp.auto_restore_w, c::SIDEBAR_AUTO_RESTORE_W_DP),
+        (sp.item_h, c::SIDEBAR_ITEM_H_DP),
+        (sp.item_r, c::SIDEBAR_ITEM_R_DP),
+        (sp.pad_x, c::SIDEBAR_PAD_X_DP),
+        (sp.icon_exp, c::SIDEBAR_ICON_EXP_DP),
+        (sp.icon_rail, c::SIDEBAR_ICON_RAIL_DP),
+        (sp.indicator_w, c::SIDEBAR_INDICATOR_W_DP),
+        (sp.indicator_h, c::SIDEBAR_INDICATOR_H_DP),
+        (sp.focus_w, c::SIDEBAR_FOCUS_W_DP),
+        (sp.lockup_icon, c::SIDEBAR_LOCKUP_ICON_DP),
+        (sp.footer_btn_h, c::SIDEBAR_FOOTER_BTN_H_DP),
+    ] {
+        assert_eq!(a, b as f32);
+    }
     Ok(())
 }
 
@@ -496,12 +490,7 @@ impl Drop for TempDirGuard {
 fn gate_r9_6_sidebar_persistence_roundtrip_and_motion10_wiring() -> Result<(), String> {
     let dir = TempDirGuard(std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string()));
     fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
-    let gc = |a: &AppPersistence| {
-        a.appearance
-            .extra
-            .get("main_sidebar_collapsed")
-            .and_then(Value::as_bool)
-    };
+    let gc = |a: &AppPersistence| a.appearance.extra.get("main_sidebar_collapsed")?.as_bool();
     let mut p = AppPersistence::load(&dir.0);
     assert_eq!(gc(&p), None);
     sync_main_sidebar_to_persistence(&mut p, true, Instant::now());
@@ -509,15 +498,19 @@ fn gate_r9_6_sidebar_persistence_roundtrip_and_motion10_wiring() -> Result<(), S
     let mut p2 = AppPersistence::load(&dir.0);
     assert_eq!(gc(&p2), Some(true));
     let mut sc = SidebarState::new(true, 920.0);
-    let _ = sc.sync_window_width(760.0, false, true);
-    let _ = sc.sync_window_width(920.0, false, true);
+    let _ = (
+        sc.sync_window_width(760.0, false, true),
+        sc.sync_window_width(920.0, false, true),
+    );
     assert!(sc.user_collapsed() && sc.effective_collapsed() && sc.width_dp() == 56.0);
     sync_main_sidebar_to_persistence(&mut p2, false, Instant::now());
     p2.save_all().map_err(|e| e.to_string())?;
     assert_eq!(gc(&AppPersistence::load(&dir.0)), Some(false));
     let mut sb = SidebarState::new(false, 920.0);
-    let _ = sb.sync_window_width(799.0, false, true);
-    let _ = sb.sync_window_width(820.0, false, true);
+    let _ = (
+        sb.sync_window_width(799.0, false, true),
+        sb.sync_window_width(820.0, false, true),
+    );
     assert!(!sb.user_collapsed() && sb.effective_collapsed());
     let _ = sb.sync_window_width(840.0, false, true);
     assert!(!sb.effective_collapsed());
@@ -535,8 +528,7 @@ fn gate_r9_6_sidebar_persistence_roundtrip_and_motion10_wiring() -> Result<(), S
     assert!(!rd("tab_tokens.rs")?.contains("Wired post-1B merge"));
     let (renderer, state) = (SharedRenderer::new(), fixture_m3_view_state(true));
     let pal = resolve_palette(true);
-    let ov = OverviewTabState::default();
-    let ts = TokensTabState::default();
+    let (ov, ts) = (OverviewTabState::default(), TokensTabState::default());
     let now = Instant::now();
     sb.sync_refreshing(true, false, false);
     sb.sync_refreshing(false, false, false);
