@@ -325,6 +325,11 @@ const RAIL_LABELS: [&str; 9] = [
     "切换主题",
 ];
 
+fn rail_tooltip_width_dp(label: &str, max_tw: f32) -> f32 {
+    let est = crate::main_window::controls::estimate_text_width_dp(label, 11.0);
+    (est * 1.15 + 22.0).ceil().clamp(44.0, max_tw)
+}
+
 /// In-surface `tiny-skia` Rail tooltip overlay (`+0` GDI / `+0` HWND).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_rail_tooltip(
@@ -335,9 +340,7 @@ pub(crate) fn draw_rail_tooltip(
     scale: f32,
     pal: &tpm_core::presentation::SemanticPalette,
 ) {
-    use crate::main_window::controls::{
-        draw_popup_shadow, estimate_text_width_dp, fit_dp, push_text,
-    };
+    use crate::main_window::controls::{draw_popup_shadow, fit_dp, push_text_centered};
     use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
     use crate::win32_sys::dwrite::TextRole;
 
@@ -357,7 +360,7 @@ pub(crate) fn draw_rail_tooltip(
     };
     let label = RAIL_LABELS[idx as usize];
     let max_tw = (layout.win_w - layout.sidebar_w - 16.0).max(44.0);
-    let tw = (estimate_text_width_dp(label, 11.0) + 16.0).clamp(44.0, max_tw);
+    let tw = rail_tooltip_width_dp(label, max_tw);
     let th = 24.0_f32;
     let tx = layout.sidebar_w + 6.0;
     let ty = (anchor[1] + (anchor[3] - th) * 0.5).clamp(8.0, (layout.win_h - th - 8.0).max(8.0));
@@ -383,12 +386,13 @@ pub(crate) fn draw_rail_tooltip(
         hex_color(pal.border_subtle, a),
     );
     if a >= 96 {
-        push_text(
+        let text_w = (tw - 14.0).max(20.0);
+        push_text_centered(
             texts,
-            fit_dp(label, tw - 16.0, 11.0),
-            tx + 8.0,
+            fit_dp(label, text_w, 11.0),
+            tx + 7.0,
             ty + 5.0,
-            tw - 16.0,
+            text_w,
             14.0,
             TextRole::BodyBold,
             11.0,
@@ -539,5 +543,58 @@ mod tests {
         assert!(focus_slot_rect(&hk, 8).is_none());
         let narrow = ShellLayout::compute(420.0, 340.0, 56.0, 56.0, MainTab::Overview);
         assert!(narrow.caption_buttons_left() >= narrow.sidebar_w);
+    }
+
+    #[test]
+    fn rail_tooltip_width_has_bold_cjk_headroom() -> Result<(), &'static str> {
+        use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
+        use crate::main_window::sidebar_anim::SidebarState;
+        use tpm_core::presentation::LIGHT_PALETTE;
+
+        assert!(RAIL_LABELS.contains(&"Agent 接入"));
+        assert!(RAIL_LABELS.contains(&"Token Plan Monitor"));
+        for label in RAIL_LABELS {
+            let est = estimate_text_width_dp(label, 11.0);
+            let tw = rail_tooltip_width_dp(label, 348.0);
+            let text_w = (tw - 14.0).max(20.0);
+            assert!(
+                (44.0..=348.0).contains(&tw),
+                "{label}: tw={tw} out of bounds"
+            );
+            assert!(
+                text_w >= est * 1.15 + 6.0,
+                "{label}: text_w={text_w} < est*1.15+6 ({})",
+                est * 1.15 + 6.0
+            );
+            assert_eq!(fit_dp(label, text_w, 11.0), label);
+        }
+
+        let mut pm = tiny_skia::Pixmap::new(760, 620).ok_or("Pixmap::new failed")?;
+        let layout = ShellLayout::compute(760.0, 620.0, 56.0, 56.0, MainTab::Tokens);
+        for idx in [3u8, 5u8] {
+            let label = RAIL_LABELS[idx as usize];
+            let est = estimate_text_width_dp(label, 11.0);
+            let mut sb = SidebarState::new(true, 760.0);
+            sb.on_rail_hover_enter(idx, false, true);
+            let mut texts = Vec::new();
+            draw_rail_tooltip(
+                &mut pm.as_mut(),
+                &mut texts,
+                &layout,
+                &sb,
+                1.0,
+                &LIGHT_PALETTE,
+            );
+            let item = texts.first().ok_or("missing tooltip text item")?;
+            assert_eq!(item.text, label);
+            assert!(item.centered);
+            assert!(
+                item.max_w >= est * 1.15 + 6.0,
+                "{label}: max_w={} < {}",
+                item.max_w,
+                est * 1.15 + 6.0
+            );
+        }
+        Ok(())
     }
 }
