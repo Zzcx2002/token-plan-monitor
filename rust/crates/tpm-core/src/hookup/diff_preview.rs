@@ -118,8 +118,10 @@ pub fn inspect_existing_cli_state(
             (m, u)
         }
         "codex" => {
-            let tbl: toml::Table = toml::from_str(text).map_err(|e| {
-                CoreError::Validation(format!("Codex 配置文件 TOML 语法无效：{}", e.message()))
+            let tbl: toml::Table = toml::from_str(text).map_err(|_| {
+                CoreError::Validation(
+                    "Codex 配置文件 TOML 语法无效，请检查并修正后重试".to_string(),
+                )
             })?;
             let m = tbl
                 .get("model")
@@ -181,8 +183,10 @@ pub fn inspect_existing_cli_state(
             (m, u)
         }
         "openclaw" => {
-            let val: Value = serde_json::from_str(text).map_err(|e| {
-                CoreError::Validation(format!("OpenClaw openclaw.json JSON 语法无效：{e}"))
+            let val: Value = serde_json::from_str(text).map_err(|_| {
+                CoreError::Validation(
+                    "OpenClaw openclaw.json JSON 语法无效，请检查并修正后重试".to_string(),
+                )
             })?;
             let Some(doc) = val.as_object() else {
                 return Err(CoreError::Validation(

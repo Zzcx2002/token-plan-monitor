@@ -184,11 +184,11 @@ fn fetch_volc_openapi(
         .send(&http_req)
         .map_err(|e| (map_transport_err(&e), false))?;
     if resp.status != 200 {
-        let (detail, agree) = extract_http_error_snippet(&resp, true);
+        let (reason, agree) = extract_http_error_snippet(&resp, true);
         if agree {
             return Err((PLAN_AGREEMENT_REQUIRED_NOTICE.to_string(), true));
         }
-        return Err((classify_http_status(resp.status, &detail), false));
+        return Err((classify_http_status(resp.status, reason), false));
     }
     let payload = decode_response_json(&resp).map_err(|m| (m, false))?;
     match parse_volcengine_plan_models(&payload, true, CATALOG_MAX_MODELS) {
@@ -206,6 +206,18 @@ fn fetch_rest_models(
     proxy_token: &str,
     transport: &dyn HttpTransport,
 ) -> Result<Vec<CatalogModelEntry>, (String, bool)> {
+    if !api_key.is_empty() && !validate_ascii_secret(api_key) {
+        return Err((
+            "推理密钥包含空白或非 ASCII 字符，请检查后重试".to_string(),
+            false,
+        ));
+    }
+    if !proxy_token.is_empty() && ep.is_own_local_proxy && !validate_ascii_secret(proxy_token) {
+        return Err((
+            "本地代理令牌包含空白或非 ASCII 字符，请检查后重试".to_string(),
+            false,
+        ));
+    }
     let deadline = Instant::now() + Duration::from_secs(CATALOG_TOTAL_DEADLINE_SECS);
     let mut remaining = CATALOG_MAX_BODY_BYTES;
     let mut next_url = if ep.protocol == CatalogProtocol::Anthropic {
@@ -249,11 +261,11 @@ fn fetch_rest_models(
             return Err(("模型列表响应体超过 2 MiB 上限".to_string(), false));
         }
         if resp.status != 200 {
-            let (detail, agree) = extract_http_error_snippet(&resp, false);
+            let (reason, agree) = extract_http_error_snippet(&resp, false);
             if agree {
                 return Err((PLAN_AGREEMENT_REQUIRED_NOTICE.to_string(), true));
             }
-            return Err((classify_http_status(resp.status, &detail), false));
+            return Err((classify_http_status(resp.status, reason), false));
         }
         remaining = remaining.saturating_sub(resp.body.len());
         let payload = decode_response_json(&resp).map_err(|m| (m, false))?;
@@ -325,13 +337,13 @@ pub fn fetch_hookup_models(
                 &req.provider,
                 cached_ids,
                 String::new(),
-                e.to_string(),
+                e.to_user_zh(),
                 true,
                 false,
             );
         }
     };
-    let manual_key = req.manual_api_key.trim();
+    let manual_key = req.manual_api_key.as_str();
     let cred_vault = CredentialVault::new(vault);
     let mut secrets: Vec<String> = Vec::new();
     if !manual_key.is_empty() {
@@ -422,6 +434,16 @@ pub fn fetch_hookup_models(
             );
         }
         secrets.push(key.clone());
+        if !validate_ascii_secret(&key) {
+            return outcome_from_fallback(
+                &req.provider,
+                cached_ids,
+                ep.models_url,
+                "推理密钥包含空白或非 ASCII 字符，请检查后重试".to_string(),
+                true,
+                false,
+            );
+        }
         if guard_mimo_plan_key(&key).is_err() {
             return outcome_from_fallback(
                 &req.provider,

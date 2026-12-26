@@ -464,3 +464,132 @@ fn codex_tpm_restore_and_volc_normalize_and_claude_three_way_restore() -> CoreRe
     assert_eq!(onb_val["hasCompletedOnboarding"], true);
     Ok(())
 }
+
+#[test]
+fn h_arch_1_l_arch_1_and_f2_batch_onboarding_mimo_id_and_pure_zh_syntax_err() -> CoreResult<()> {
+    let tmp = TempDirGuard::new("r81b")?;
+    let data_dir = tmp.path().join("data");
+    let claude_path = tmp.path().join(".claude").join("settings.json");
+    let claude_json = tmp.path().join(".claude.json");
+    fs::write(
+        &claude_json,
+        r#"{"existingKey":"keep","projects":{"/a":1}}"#,
+    )?;
+    let req = MultiCliApplyRequest {
+        plan_scope: PlanScopeKind::VolcCodingPersonal,
+        region: "cn-beijing".into(),
+        targets: vec![make_target(
+            "claude",
+            claude_path.clone(),
+            None,
+            "kimi-k2.5",
+            "ark-demo-key",
+        )],
+        confirm_out_of_allowlist: false,
+        plan_agreement_required: false,
+    };
+    let report = execute_multi_cli_apply(&data_dir, &plan_multi_cli_apply(&req)?, 40.0);
+    assert!(report.succeeded, "{report:?}");
+    let onb_val: serde_json::Value = serde_json::from_str(&fs::read_to_string(&claude_json)?)?;
+    assert_eq!(onb_val["hasCompletedOnboarding"], true);
+    assert_eq!(onb_val["existingKey"], "keep");
+    assert_eq!(onb_val["projects"]["/a"], 1);
+
+    // Corrupt .claude.json must not fail apply or overwrite existing bytes.
+    fs::write(&claude_json, "{corrupt")?;
+    let report2 = execute_multi_cli_apply(&data_dir, &plan_multi_cli_apply(&req)?, 50.0);
+    assert!(report2.succeeded, "{report2:?}");
+    assert_eq!(fs::read_to_string(&claude_json)?, "{corrupt");
+
+    // L-ARCH-1: Codex MiMo batch writes `tpm-mimo` (not `tpm-xiaomi_mimo`).
+    let codex_path = tmp.path().join(".codex").join("config.toml");
+    let mimo_req = MultiCliApplyRequest {
+        plan_scope: PlanScopeKind::MimoToken,
+        region: "cn".into(),
+        targets: vec![make_target(
+            "codex",
+            codex_path.clone(),
+            None,
+            "mimo-v2-pro",
+            "tp-mimo-demo-1234",
+        )],
+        confirm_out_of_allowlist: false,
+        plan_agreement_required: false,
+    };
+    let mimo_rep = execute_multi_cli_apply(&data_dir, &plan_multi_cli_apply(&mimo_req)?, 60.0);
+    assert!(mimo_rep.succeeded, "{mimo_rep:?}");
+    let codex_text = fs::read_to_string(&codex_path)?;
+    assert!(codex_text.contains(r#"model_provider = "tpm-mimo""#));
+    assert!(codex_text.contains("[model_providers.tpm-mimo]"));
+    assert!(!codex_text.contains("tpm-xiaomi_mimo"));
+
+    // F-2: corrupt TOML/JSON errors must be pure Chinese without raw parser English/snake_case.
+    let bad_toml = tmp.path().join("bad.toml");
+    let bad_json = tmp.path().join("bad.json");
+    fs::write(&bad_toml, "model = [unclosed\n")?;
+    fs::write(&bad_json, "{invalid_json")?;
+    let toml_err = crate::hookup::diff_preview::inspect_existing_cli_state("codex", &bad_toml)
+        .err()
+        .map(|e| e.to_user_zh())
+        .unwrap_or_default();
+    let json_err = crate::hookup::diff_preview::inspect_existing_cli_state("openclaw", &bad_json)
+        .err()
+        .map(|e| e.to_user_zh())
+        .unwrap_or_default();
+    let oc = openclaw_paths(tmp.path());
+    if let Some(parent) = oc.config_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&oc.config_path, "{invalid_json")?;
+    let oc_err = crate::hookup::openclaw_io::apply_openclaw_config_checked(
+        &data_dir,
+        &oc,
+        &crate::hookup::openclaw_cli::OpenClawApplyRequest {
+            provider: "volcengine".into(),
+            provider_id: "tpm-volcengine".into(),
+            provider_name: "火山方舟".into(),
+            base_url: "https://ark.cn-beijing.volces.com/api/coding/v3".into(),
+            model: "kimi-k2.5".into(),
+            api: "openai-completions".into(),
+            auth_style: "api_key".into(),
+            api_key: "ark-k".into(),
+            env_key: String::new(),
+            agent_id: "main".into(),
+            rewritten_from: None,
+            base_url_verified: true,
+        },
+        70.0,
+        crate::hookup::openclaw_io::OpenClawExpectedVersions {
+            config: None,
+            auth_profiles: None,
+            models: None,
+        },
+    )
+    .err()
+    .map(|e| e.to_user_zh())
+    .unwrap_or_default();
+    let codex_err = crate::hookup::codex_cli::patch_restore_openai_default("model = [unclosed")
+        .err()
+        .map(|e| e.to_user_zh())
+        .unwrap_or_default();
+    for msg in [&toml_err, &json_err, &oc_err, &codex_err] {
+        assert!(!msg.is_empty() && !msg.contains('_'), "leaked `_`: {msg}");
+        for bad in [
+            "expected",
+            "invalid",
+            "line ",
+            "column",
+            "EOF",
+            "parse",
+            "validation error",
+            "unsafe path",
+            "lock timeout",
+            "I/O error",
+            "JSON error",
+            "refusing symlink",
+        ] {
+            assert!(!msg.contains(bad), "leaked `{bad}` in {msg}");
+        }
+    }
+    Ok(())
+}

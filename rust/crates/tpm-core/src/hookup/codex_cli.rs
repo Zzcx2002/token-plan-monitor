@@ -197,7 +197,7 @@ fn render_provider_section(
 pub fn patch_codex_toml(original_text: &str, request: &CodexApplyRequest) -> CoreResult<String> {
     if !VALID_WIRE_APIS.contains(&request.wire_api.as_str()) {
         return Err(CoreError::Validation(crate::error::join2(
-            "不支持的 wire_api：",
+            "不支持的协议模式：",
             &request.wire_api,
         )));
     }
@@ -214,11 +214,8 @@ pub fn patch_codex_toml(original_text: &str, request: &CodexApplyRequest) -> Cor
         )));
     }
     if !original_text.trim().is_empty() {
-        toml::from_str::<toml::Table>(original_text).map_err(|e| {
-            CoreError::Validation(crate::error::join2(
-                "Codex 配置文件 TOML 语法无效：",
-                &e.to_string(),
-            ))
+        toml::from_str::<toml::Table>(original_text).map_err(|_| {
+            CoreError::Validation("Codex 配置文件 TOML 语法无效，请检查并修正后重试".to_string())
         })?;
     }
 
@@ -322,8 +319,9 @@ pub fn patch_restore_openai_default(original_text: &str) -> CoreResult<String> {
     let parsed: toml::Table = if original_text.trim().is_empty() {
         toml::Table::new()
     } else {
-        toml::from_str(original_text)
-            .map_err(|e| CoreError::Validation(format!("Codex 配置文件 TOML 语法无效：{e}")))?
+        toml::from_str(original_text).map_err(|_| {
+            CoreError::Validation("Codex 配置文件 TOML 语法无效，请检查并修正后重试".to_string())
+        })?
     };
 
     let mut removals: HashSet<&str> = HashSet::from(["model_provider"]);
@@ -357,15 +355,11 @@ pub fn patch_restore_openai_default(original_text: &str) -> CoreResult<String> {
         s
     };
 
-    let verified: toml::Table = toml::from_str(&rendered).map_err(|e| {
-        CoreError::Validation(crate::error::join2(
-            "恢复默认后的 TOML 校验失败：",
-            &e.to_string(),
-        ))
-    })?;
+    let verified: toml::Table = toml::from_str(&rendered)
+        .map_err(|_| CoreError::Validation("恢复默认后的 TOML 校验失败".to_string()))?;
     if verified.contains_key("model_provider") {
         return Err(CoreError::Validation(
-            "未能移除顶层 model_provider 配置".to_string(),
+            "未能移除顶层服务商标识配置".to_string(),
         ));
     }
     Ok(rendered)
@@ -380,8 +374,9 @@ fn read_codex_bytes(path: &Path) -> CoreResult<(toml::Table, String, Vec<u8>, St
     let raw_str = std::str::from_utf8(&raw)
         .map_err(|_| CoreError::Validation("Codex 配置文件不是有效的 UTF-8 文本".to_string()))?;
     let text = raw_str.strip_prefix('\u{feff}').unwrap_or(raw_str);
-    let parsed: toml::Table = toml::from_str(text)
-        .map_err(|e| CoreError::Validation(format!("Codex 配置文件 TOML 语法无效：{e}")))?;
+    let parsed: toml::Table = toml::from_str(text).map_err(|_| {
+        CoreError::Validation("Codex 配置文件 TOML 语法无效，请检查并修正后重试".to_string())
+    })?;
     let digest = sha256_hex(&raw);
     Ok((parsed, text.to_string(), raw, digest))
 }

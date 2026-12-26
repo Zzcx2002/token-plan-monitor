@@ -22,7 +22,9 @@ use crate::main_window::settings::page_hookup::render_hookup_page;
 use crate::main_window::settings::page_hookup_confirm::{
     render_hookup_confirm_card, HookupApplyConfirmState, HookupConfirmState,
 };
-use crate::main_window::settings::page_hookup_models::draw_catalog_meta_and_dropdown;
+use crate::main_window::settings::page_hookup_models::{
+    draw_catalog_meta_and_dropdown, is_current_model_out_of_allowlist,
+};
 use crate::main_window::settings::r8_blind_review_tests::{approve_apply, mk_plan, TempGuard};
 use crate::main_window::settings::{SettingsState, EDIT_HOOK_KEY};
 
@@ -325,5 +327,236 @@ fn l1_l3_l4_l5_alignment_placeholder_badge_and_key_guard() -> Result<(), String>
         |_, _, _| Ok(()),
     );
     assert!(!called, "manual mode must not call load_inf_key");
+    Ok(())
+}
+
+#[test]
+fn h_arch_1_l_arch_2_l_arch_3_and_f2_ui_regressions() -> Result<(), String> {
+    let data = TempGuard::new("r81bd")?;
+    let home = TempGuard::new("r81bh")?;
+    let claude_dir = home.path().join(".claude");
+    std::fs::create_dir_all(&claude_dir).map_err(|e| e.to_string())?;
+    let settings = claude_dir.join("settings.json");
+    let claude_json = home.path().join(".claude.json");
+    std::fs::write(&settings, r#"{"env":{"USER_KEEP":"yes"}}"#).map_err(|e| e.to_string())?;
+    std::fs::write(&claude_json, r#"{"existing":"preserve","num":42}"#)
+        .map_err(|e| e.to_string())?;
+
+    let mut st = SettingsState {
+        plan_accounts: vec![mk_plan("va", "volcengine", "cn-beijing", "coding_plan")],
+        hookup_cli: "claude".to_string(),
+        hookup_provider: "volcengine".to_string(),
+        hookup_source_kind: "plan".to_string(),
+        hookup_plan_account_id: Some("va".to_string()),
+        hookup_plan_scope_override: "coding_plan".to_string(),
+        hookup_base_url: "https://ark.cn-beijing.volces.com/api/coding".to_string(),
+        hookup_model: "ark-code-latest".to_string(),
+        hookup_api_key: "ark-demo-key-1234".to_string(),
+        hookup_catalog_models: vec![CatalogModelEntry {
+            id: "kimi-k2.5".to_string(),
+            label: "kimi-k2.5".to_string(),
+            lightweight: false,
+            multiplier: None,
+        }],
+        ..SettingsState::default()
+    };
+    // L-ARCH-3: volcengine exempts `ark-code-latest`; bailian does not.
+    assert!(!is_current_model_out_of_allowlist(&st));
+    st.hookup_provider = "bailian".to_string();
+    assert!(is_current_model_out_of_allowlist(&st));
+    st.hookup_provider = "volcengine".to_string();
+
+    let Some(confirm) =
+        prepare_hookup_apply_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None))
+    else {
+        return Err("expected claude confirm".to_string());
+    };
+    st.hookup_confirm = Some(confirm);
+    approve_apply(&mut st);
+    assert!(execute_hookup_confirm_with(
+        &mut st,
+        data.path(),
+        Some(home.path()),
+        |_, _| Ok(None),
+        |_, _, _| Ok(()),
+    ));
+    assert!(st.hookup_claude_baseline.is_some());
+    let onb: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_json).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(onb["hasCompletedOnboarding"], true);
+    assert_eq!(onb["existing"], "preserve");
+    assert_eq!(onb["num"], 42);
+
+    // Corrupt .claude.json must not fail Claude apply or overwrite .claude.json.
+    std::fs::write(&claude_json, "{broken").map_err(|e| e.to_string())?;
+    let Some(confirm2) =
+        prepare_hookup_apply_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None))
+    else {
+        return Err("expected second claude confirm".to_string());
+    };
+    st.hookup_confirm = Some(confirm2);
+    approve_apply(&mut st);
+    assert!(execute_hookup_confirm_with(
+        &mut st,
+        data.path(),
+        Some(home.path()),
+        |_, _| Ok(None),
+        |_, _, _| Ok(()),
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&claude_json).map_err(|e| e.to_string())?,
+        "{broken"
+    );
+
+    // F-2: corrupt Codex TOML & OpenClaw JSON yield pure-Chinese hard_blocked_reason.
+    let codex_cfg = resolve_codex_config_path(None, home.path());
+    if let Some(p) = codex_cfg.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&codex_cfg, "model = [unclosed\n").map_err(|e| e.to_string())?;
+    let mut c_st = SettingsState {
+        hookup_cli: "codex".to_string(),
+        hookup_provider: "volcengine".to_string(),
+        hookup_source_kind: "manual".to_string(),
+        hookup_base_url: "https://ark.cn-beijing.volces.com/api/coding/v3".to_string(),
+        hookup_model: "kimi-k2.5".to_string(),
+        hookup_api_key: "ark-demo-key".to_string(),
+        ..SettingsState::default()
+    };
+    let oc_dir = home.path().join(".openclaw");
+    std::fs::create_dir_all(&oc_dir).map_err(|e| e.to_string())?;
+    std::fs::write(oc_dir.join("openclaw.json"), "{broken_json").map_err(|e| e.to_string())?;
+    let mut o_st = SettingsState {
+        hookup_cli: "openclaw".to_string(),
+        hookup_provider: "volcengine".to_string(),
+        hookup_source_kind: "manual".to_string(),
+        hookup_base_url: "https://ark.cn-beijing.volces.com/api/coding/v3".to_string(),
+        hookup_model: "kimi-k2.5".to_string(),
+        hookup_api_key: "ark-demo-key".to_string(),
+        ..SettingsState::default()
+    };
+    for s in [&mut c_st, &mut o_st] {
+        let Some(HookupConfirmState::Apply(c)) =
+            prepare_hookup_apply_confirm_with(s, Some(home.path()), |_, _| Ok(None))
+        else {
+            return Err("expected blocked confirm".to_string());
+        };
+        let reason = c.hard_blocked_reason.unwrap_or_default();
+        assert!(
+            !reason.is_empty() && !reason.contains('_'),
+            "leaked `_`: {reason}"
+        );
+        assert_eq!(
+            crate::gate9_display_text_tests::check_display_text(&reason, false),
+            None
+        );
+        for bad in [
+            "expected",
+            "invalid",
+            "line ",
+            "column",
+            "EOF",
+            "validation error",
+            "unsafe path",
+            "lock timeout",
+            "I/O error",
+            "JSON error",
+            "refusing symlink",
+        ] {
+            assert!(!reason.contains(bad), "leaked `{bad}` in {reason}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn gate9_hookup_underscore_model_id_sanitized_in_ui_and_preserved_in_config() -> Result<(), String>
+{
+    use crate::gate9_display_text_tests::check_display_text;
+    use crate::main_window::settings::page_hookup_ide::resolve_ide_copy_model;
+    use crate::main_window::settings::EDIT_HOOK_MODEL;
+
+    let data = TempGuard::new("g9f1d")?;
+    let home = TempGuard::new("g9f1h")?;
+    let settings = home.path().join(".claude").join("settings.json");
+    std::fs::create_dir_all(home.path().join(".claude")).map_err(|e| e.to_string())?;
+    std::fs::write(&settings, r#"{"env":{"ANTHROPIC_MODEL":"old_model_v1"}}"#)
+        .map_err(|e| e.to_string())?;
+    let mut st = SettingsState {
+        hookup_cli: "claude".into(),
+        hookup_provider: "volcengine".into(),
+        hookup_source_kind: "plan".into(),
+        hookup_plan_scope_override: "coding_plan".into(),
+        hookup_model: "doubao_seed_code".into(),
+        hookup_base_url: "https://ark.cn-beijing.volces.com/api/coding".into(),
+        hookup_api_key: "ark-test-key-123456".into(),
+        hookup_model_dropdown_open: true,
+        hookup_models_source: ModelListSource::LiveOnline,
+        hookup_catalog_models: vec![CatalogModelEntry {
+            id: "doubao_seed_code".into(),
+            label: "doubao_seed_code".into(),
+            lightweight: false,
+            multiplier: None,
+        }],
+        ..SettingsState::default()
+    };
+    st.expanded_sections.insert("hookup:closed_ide".into());
+    let mut pm = Pixmap::new(760, 1200).ok_or("pixmap alloc failed")?;
+    let pal = resolve_palette(false);
+    let render = |pm: &mut Pixmap, s: &SettingsState| {
+        let (mut t, mut h, mut e) = (Vec::new(), Vec::new(), Vec::new());
+        render_hookup_page(
+            &mut pm.as_mut(),
+            &mut t,
+            &mut h,
+            &mut e,
+            s,
+            None,
+            false,
+            16.0,
+            0.0,
+            680.0,
+            0.0,
+            1200.0,
+            1.0,
+            pal,
+        );
+        for item in &t {
+            assert!(!item.text.contains('_'), "UI leaked `_` in {:?}", item.text);
+            assert_eq!(check_display_text(&item.text, true), None);
+        }
+        (h, e)
+    };
+    let (hits, edits) = render(&mut pm, &st);
+    assert!(hits.iter().any(|h| matches!(
+        &h.action,
+        HitAction::SettingsSelectHookupModel(id) if id == "doubao_seed_code"
+    )));
+    assert_eq!(
+        edits
+            .iter()
+            .find(|e| e.id == EDIT_HOOK_MODEL)
+            .map(|e| e.value.as_str()),
+        Some("doubao_seed_code")
+    );
+    assert_eq!(resolve_ide_copy_model(&st), "doubao_seed_code");
+    let confirm = prepare_hookup_apply_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None))
+        .ok_or("no confirm")?;
+    st.hookup_confirm = Some(confirm);
+    approve_apply(&mut st);
+    let _ = render(&mut pm, &st);
+    assert!(execute_hookup_confirm_with(
+        &mut st,
+        data.path(),
+        Some(home.path()),
+        |_, _| Ok(None),
+        |_, _, _| Ok(()),
+    ));
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(saved["env"]["ANTHROPIC_MODEL"], "doubao_seed_code");
+    assert_eq!(saved["model"], "doubao_seed_code");
     Ok(())
 }

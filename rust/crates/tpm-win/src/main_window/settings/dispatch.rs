@@ -397,11 +397,11 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsInstallClaudeHook => {
-            confirm_install_claude_hook(st, owner);
+            confirm_install_claude_hook(st, data_dir, owner);
             SettingsEffect::None
         }
         HitAction::SettingsRemoveClaudeHook => {
-            remove_claude_hook_action(st, owner);
+            remove_claude_hook_action(st, data_dir, owner);
             SettingsEffect::None
         }
         HitAction::SettingsCopyAntigravityHook => {

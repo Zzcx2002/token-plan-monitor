@@ -218,9 +218,9 @@ pub(super) fn render_closed_ide_section(
 
     let copy_model = resolve_ide_copy_model(st);
     let model_disp = if copy_model.is_empty() {
-        "未选择模型"
+        "未选择模型".to_string()
     } else {
-        copy_model
+        copy_model.replace('_', "-")
     };
     push_text(
         texts,
@@ -235,7 +235,7 @@ pub(super) fn render_closed_ide_section(
     );
     push_text(
         texts,
-        fit_dp(model_disp, (gw - 64.0).max(120.0), 10.5),
+        fit_dp(&model_disp, (gw - 64.0).max(120.0), 10.5),
         gx + 64.0,
         y + 4.0,
         (gw - 64.0).max(120.0),

@@ -187,7 +187,7 @@ fn validate_request(req: &HermesApplyRequest) -> CoreResult<()> {
         || req.model.trim().is_empty()
     {
         return Err(CoreError::Validation(
-            "Hermes 模型、api_mode、认证方式或 reasoning_effort 无效".to_string(),
+            "Hermes 模型、接口协议、认证方式或推理强度无效".to_string(),
         ));
     }
     parse_validated_base_url(&req.base_url)?;

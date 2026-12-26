@@ -269,13 +269,17 @@ pub fn extract_volc_openapi_error(payload: &Map<String, Value>) -> Option<(Strin
 pub fn extract_payload_error(payload: &Map<String, Value>) -> Option<String> {
     if let Some(err) = payload.get("error") {
         if let Some(obj) = err.as_object() {
-            for key in ["message", "msg", "code"] {
+            let mut parts: Vec<String> = Vec::new();
+            for key in ["code", "type", "message", "msg"] {
                 if let Some(s) = obj.get(key).and_then(Value::as_str) {
                     let clean = sanitize_error_snippet(s, 120);
-                    if !clean.is_empty() {
-                        return Some(clean);
+                    if !clean.is_empty() && !parts.contains(&clean) {
+                        parts.push(clean);
                     }
                 }
+            }
+            if !parts.is_empty() {
+                return Some(parts.join(": "));
             }
         } else if let Some(s) = err.as_str() {
             let clean = sanitize_error_snippet(s, 120);
@@ -302,12 +306,23 @@ pub fn extract_payload_error(payload: &Map<String, Value>) -> Option<String> {
             let is_ok = matches!(code.as_i64(), Some(0 | 200))
                 || matches!(code.as_str(), Some("0" | "200"));
             if !code.is_null() && !is_ok {
-                let raw = payload
+                let code_s = code
+                    .as_str()
+                    .map(|s| sanitize_error_snippet(s, 80))
+                    .unwrap_or_else(|| sanitize_error_snippet(&code.to_string(), 80));
+                let msg_s = payload
                     .get("message")
                     .or_else(|| payload.get("msg"))
                     .and_then(Value::as_str)
                     .map(|s| sanitize_error_snippet(s, 120))
-                    .unwrap_or_else(|| sanitize_error_snippet(&code.to_string(), 80));
+                    .unwrap_or_default();
+                let raw = if !code_s.is_empty() && !msg_s.is_empty() {
+                    format!("{code_s}: {msg_s}")
+                } else if !msg_s.is_empty() {
+                    msg_s
+                } else {
+                    code_s
+                };
                 if !raw.is_empty() {
                     return Some(raw);
                 }
@@ -359,21 +374,14 @@ pub fn parse_volcengine_plan_models(
         if is_agreement_required_marker(&code) || is_agreement_required_marker(&msg) {
             return Err(CatalogParseError::PlanAgreementRequired);
         }
-        let detail = if !code.is_empty() && !msg.is_empty() {
-            format!("{code}: {msg}")
-        } else if !code.is_empty() {
-            code.clone()
-        } else {
-            msg
-        };
         if is_volc_auth_error(&code) {
-            return Err(CatalogParseError::Auth(format!(
-                "火山方舟密钥鉴权失败，请检查账号页凭据：{detail}"
-            )));
+            return Err(CatalogParseError::Auth(
+                "火山方舟密钥鉴权失败，请检查账号页凭据".to_string(),
+            ));
         }
-        return Err(CatalogParseError::Invalid(format!(
-            "火山方舟接口错误：{detail}"
-        )));
+        return Err(CatalogParseError::Invalid(
+            crate::hookup::catalog_http::format_volc_api_error(&code, &msg),
+        ));
     }
     let result = obj
         .get("Result")
@@ -453,9 +461,9 @@ pub fn parse_openai_or_anthropic_models(
         if is_agreement_required_marker(&err_msg) {
             return Err(CatalogParseError::PlanAgreementRequired);
         }
-        return Err(CatalogParseError::Invalid(format!(
-            "模型列表接口返回错误：{err_msg}"
-        )));
+        return Err(CatalogParseError::Invalid(
+            crate::hookup::catalog_http::format_rest_api_error(&err_msg),
+        ));
     }
     let (items, allow_name) = if let Some(v) = obj.get("data") {
         let Some(arr) = v.as_array() else {

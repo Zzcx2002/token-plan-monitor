@@ -102,8 +102,11 @@ fn find_underscore_leak(text: &str) -> Option<String> {
         }
         // Path or config filename context surrounding this token (e.g. `~/.claude/my_cfg.json`).
         let seg_start = text[..start]
-            .rfind(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';'))
-            .map_or(0, |p| p + 1);
+            .rmatch_indices(|c: char| {
+                c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';')
+            })
+            .next()
+            .map_or(0, |(p, m)| p + m.len());
         let seg_end = text[end..]
             .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';'))
             .map_or(text.len(), |p| end + p);
@@ -140,7 +143,7 @@ fn find_fx_dot_leak(text: &str) -> Option<String> {
 }
 
 /// Check one rendered UI string against every Gate #9 / G2 rule.
-fn check_display_text(text: &str, allow_edit_url: bool) -> Option<String> {
+pub(crate) fn check_display_text(text: &str, allow_edit_url: bool) -> Option<String> {
     if let Some(tok) = find_underscore_leak(text) {
         return Some(format!("underscore slug `{tok}` in `{text}`"));
     }

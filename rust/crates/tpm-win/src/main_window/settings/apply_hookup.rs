@@ -10,8 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::main_window::settings::security::{is_official_mimo_https, safe_url_origin};
 #[cfg(test)]
 use crate::main_window::settings::{EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY};
+use tpm_core::atomic_io::{guard_safe_config_path, read_file_bounded, MAX_CONFIG_FILE_BYTES};
 use tpm_core::hookup::claude_code::{
-    apply_claude_request, parse_settings_document, resolve_settings_path, ClaudeApplyRequest,
+    apply_claude_request, mark_onboarding_completed, parse_settings_document,
+    resolve_onboarding_path, resolve_settings_path, ClaudeApplyRequest,
 };
 use tpm_core::hookup::claude_restore::{restore_claude_managed_default, ClaudeManagedBaseline};
 use tpm_core::hookup::codex_cli::{
@@ -57,7 +59,7 @@ pub fn resolve_openclaw_paths_for_state(
     home: &Path,
 ) -> Result<OpenClawPaths, String> {
     resolve_openclaw_paths(None, None, None, home, resolve_openclaw_agent_id(st))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_user_zh())
 }
 
 fn now_secs() -> f64 {
@@ -267,7 +269,7 @@ fn load_vault_inference_key(
     let vault = CredentialVault::new(WinVaultKeyring::production());
     vault
         .load_inference_key(provider, account_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_user_zh())
 }
 
 fn save_vault_inference_key(
@@ -281,7 +283,7 @@ fn save_vault_inference_key(
     let vault = CredentialVault::new(WinVaultKeyring::production());
     vault
         .save_inference_key(provider, key.trim(), account_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_user_zh())
 }
 
 pub fn execute_hookup_confirm_with<FL, FS>(
@@ -331,14 +333,13 @@ fn run_cli_apply(
         "claude" => {
             let candidate_baseline = if st.hookup_claude_baseline.is_none() {
                 if c.resolved_path.exists() {
-                    std::fs::read_to_string(&c.resolved_path)
+                    guard_safe_config_path(&c.resolved_path)
+                        .and_then(|()| read_file_bounded(&c.resolved_path, MAX_CONFIG_FILE_BYTES))
                         .ok()
-                        .and_then(|raw| {
-                            parse_settings_document(
-                                raw.strip_prefix('\u{feff}').unwrap_or(&raw),
-                                false,
-                            )
-                            .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .and_then(|s| {
+                            parse_settings_document(s.strip_prefix('\u{feff}').unwrap_or(&s), false)
+                                .ok()
                         })
                         .filter(|doc| !is_claude_doc_tpm_managed(doc))
                         .map(|doc| ClaudeManagedBaseline::capture(Some(&doc)))
@@ -361,11 +362,12 @@ fn run_cli_apply(
             };
             let res = apply_claude_request(data_dir, &req, &c.resolved_path, ts, expected)
                 .map(|_| ())
-                .map_err(|e| e.to_string());
-            if res.is_ok() && st.hookup_claude_baseline.is_none() {
-                if let Some(b) = candidate_baseline {
-                    st.hookup_claude_baseline = Some(b);
+                .map_err(|e| e.to_user_zh());
+            if res.is_ok() {
+                if st.hookup_claude_baseline.is_none() {
+                    st.hookup_claude_baseline = candidate_baseline;
                 }
+                let _ = mark_onboarding_completed(data_dir, &resolve_onboarding_path(home), ts);
             }
             res
         }
@@ -390,7 +392,7 @@ fn run_cli_apply(
             };
             apply_codex_request(data_dir, &c.resolved_path, &req, ts, expected)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_user_zh())
         }
         "hermes" => {
             let slug = hermes_provider_slug(&c.eff_provider);
@@ -410,11 +412,11 @@ fn run_cli_apply(
             };
             apply_hermes_config(data_dir, &c.resolved_path, &req, ts, expected)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_user_zh())
         }
         _ => {
             let paths = resolve_openclaw_paths(None, None, None, home, &c.eff_openclaw_agent_id)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_user_zh())?;
             let req = OpenClawApplyRequest {
                 provider: c.eff_provider.clone(),
                 provider_id: openclaw_provider_id(&c.eff_provider).to_string(),
@@ -441,7 +443,7 @@ fn run_cli_apply(
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_user_zh())
         }
     }
 }
@@ -464,16 +466,16 @@ fn run_cli_restore(
             expected,
         )
         .map(|_| ())
-        .map_err(|e| e.to_string()),
+        .map_err(|e| e.to_user_zh()),
         "codex" => restore_codex_openai_default(data_dir, &r.resolved_path, ts, expected)
             .map(|_| ())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_user_zh()),
         "hermes" => restore_hermes_default(data_dir, &r.resolved_path, ts, expected)
             .map(|_| ())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_user_zh()),
         _ => {
             let paths = resolve_openclaw_paths(None, None, None, home, &r.openclaw_agent_id)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_user_zh())?;
             restore_openclaw_default_checked(
                 data_dir,
                 &paths,
@@ -485,7 +487,7 @@ fn run_cli_restore(
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_user_zh())
         }
     }
 }

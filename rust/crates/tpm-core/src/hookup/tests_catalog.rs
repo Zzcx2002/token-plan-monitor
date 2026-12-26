@@ -380,3 +380,190 @@ fn catalog_mimo_bailian_tier3_anthropic_errors_and_cache() -> CoreResult<()> {
     assert!(!cache_raw.contains(SENTINEL_SECRET));
     Ok(())
 }
+
+#[test]
+fn f2_http_and_parse_errors_are_pure_chinese_without_snake_case_leaks() -> CoreResult<()> {
+    let ring = new_ring();
+    let cv = CredentialVault::new(&ring);
+    cv.save_plan_credentials("volcengine", &Credentials::new("ak", "sk")?, Some("v1"))?;
+    let sb: &dyn SecretBackend = &ring;
+    let ds_req = CatalogFetchRequest {
+        provider: "deepseek".into(),
+        cli_id: "codex".into(),
+        api_mode: "".into(),
+        source_kind: "manual".into(),
+        base_url: "https://api.deepseek.com".into(),
+        region: "".into(),
+        plan_scope: "".into(),
+        plan_account_id: None,
+        manual_api_key: "sk-secret-123".into(),
+        running_proxy_port: None,
+        allow_unofficial_manual: false,
+    };
+    let rest_cases = [
+        (
+            401u16,
+            r#"{"error":{"code":"invalid_api_key","message":"Incorrect API key provided: sk-secret-123"}}"#,
+            "密钥无效或已过期",
+        ),
+        (
+            403,
+            r#"{"error":{"code":"permission_denied","message":"Forbidden access_denied"}}"#,
+            "当前凭据无权访问该接口",
+        ),
+        (
+            429,
+            r#"{"error":{"code":"rate_limit_exceeded","message":"Rate limit reached"}}"#,
+            "请求过于频繁",
+        ),
+        (
+            500,
+            r#"{"error":{"code":"internal_server_error","message":"upstream_crash"}}"#,
+            "服务端异常",
+        ),
+        (
+            200,
+            r#"{"error":{"code":"invalid_api_key","message":"bad key"}}"#,
+            "密钥无效或已过期",
+        ),
+        (
+            200,
+            r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
+            "触发服务端频率限制",
+        ),
+    ];
+    let forbidden = [
+        "_",
+        "invalid_api_key",
+        "rate_limit_exceeded",
+        "Incorrect",
+        "Forbidden",
+        "upstream",
+        "signature",
+        "sk-secret-123",
+    ];
+    for (status, body, expected_zh) in rest_cases {
+        let mock = MockTransport::from_responses(vec![Ok(HttpResponse::json(status, body))]);
+        let out = fetch_hookup_models(&ds_req, &mock, sb, &[], sample_time());
+        assert!(out.is_error, "status={status} body={body}");
+        assert!(
+            out.notice.contains(expected_zh),
+            "expected `{expected_zh}` in `{}`",
+            out.notice
+        );
+        for tok in forbidden {
+            assert!(
+                !out.notice.contains(tok),
+                "leaked `{tok}` in `{}`",
+                out.notice
+            );
+        }
+    }
+    let volc_req = CatalogFetchRequest {
+        provider: "volcengine".into(),
+        cli_id: "claude".into(),
+        api_mode: "".into(),
+        source_kind: "plan".into(),
+        base_url: "https://ark.cn-beijing.volces.com/api/coding".into(),
+        region: "cn-beijing".into(),
+        plan_scope: "coding_plan".into(),
+        plan_account_id: Some("v1".into()),
+        manual_api_key: String::new(),
+        running_proxy_port: None,
+        allow_unofficial_manual: false,
+    };
+    let volc_cases = [
+        r#"{"ResponseMetadata":{"Error":{"Code":"InvalidAccessKeyId","Message":"signature_mismatch"}}}"#,
+        r#"{"ResponseMetadata":{"Error":{"Code":"Throttling","Message":"rate_limit_exceeded"}}}"#,
+    ];
+    for body in volc_cases {
+        let mock = MockTransport::from_responses(vec![Ok(HttpResponse::json(200, body))]);
+        let out = fetch_hookup_models(&volc_req, &mock, sb, &[], sample_time());
+        assert!(out.is_error);
+        for tok in forbidden {
+            assert!(
+                !out.notice.contains(tok),
+                "leaked `{tok}` in `{}`",
+                out.notice
+            );
+        }
+    }
+    let ssrf_req = CatalogFetchRequest {
+        base_url: "http://127.0.0.1:9999/v1".into(),
+        ..ds_req
+    };
+    let ssrf_mock = MockTransport::from_responses(vec![]);
+    let ssrf_out = fetch_hookup_models(&ssrf_req, &ssrf_mock, sb, &[], sample_time());
+    assert!(ssrf_out.is_error && ssrf_mock.recorded_requests().is_empty());
+    for tok in [
+        "validation error",
+        "unsafe path",
+        "lock timeout",
+        "I/O error",
+        "JSON error",
+        "refusing symlink",
+        "_",
+    ] {
+        assert!(
+            !ssrf_out.notice.contains(tok),
+            "leaked `{tok}` in `{}`",
+            ssrf_out.notice
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn f3_rest_validate_ascii_secret_preflight_blocks_before_http() -> CoreResult<()> {
+    let ring = new_ring();
+    let sb: &dyn SecretBackend = &ring;
+    for bad_key in ["密钥-123", "sk-bad key", " sk-leading", "sk-crlf\r\n"] {
+        let req = CatalogFetchRequest {
+            provider: "deepseek".into(),
+            cli_id: "codex".into(),
+            api_mode: "".into(),
+            source_kind: "manual".into(),
+            base_url: "https://api.deepseek.com".into(),
+            region: "".into(),
+            plan_scope: "".into(),
+            plan_account_id: None,
+            manual_api_key: bad_key.into(),
+            running_proxy_port: None,
+            allow_unofficial_manual: false,
+        };
+        let mock = MockTransport::from_responses(vec![]);
+        let out = fetch_hookup_models(&req, &mock, sb, &[], sample_time());
+        assert!(out.is_error);
+        assert!(
+            mock.recorded_requests().is_empty(),
+            "sent HTTP for {bad_key:?}"
+        );
+        assert!(!out.notice.contains(bad_key) && !out.notice.contains('_'));
+        assert!(out.notice.contains("推理密钥包含空白或非 ASCII 字符"));
+    }
+    // Proxy token pre-flight validation.
+    let cv = CredentialVault::new(&ring);
+    for bad_tok in ["令牌-123", "tok with space"] {
+        cv.save_metered_proxy_token(bad_tok)?;
+        let req = CatalogFetchRequest {
+            provider: "deepseek".into(),
+            cli_id: "codex".into(),
+            api_mode: "".into(),
+            source_kind: "proxy".into(),
+            base_url: "http://127.0.0.1:4190/p/acct1".into(),
+            region: "".into(),
+            plan_scope: "".into(),
+            plan_account_id: None,
+            manual_api_key: String::new(),
+            running_proxy_port: Some(4190),
+            allow_unofficial_manual: false,
+        };
+        let mock = MockTransport::from_responses(vec![]);
+        let out = fetch_hookup_models(&req, &mock, sb, &[], sample_time());
+        assert!(out.is_error);
+        assert!(mock.recorded_requests().is_empty());
+        assert!(!out.notice.contains(bad_tok) && !out.notice.contains('_'));
+        assert!(out.notice.contains("本地代理令牌包含空白或非 ASCII 字符"));
+    }
+    Ok(())
+}
