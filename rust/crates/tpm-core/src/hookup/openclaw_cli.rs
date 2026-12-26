@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::hermes_cli::normalize_hermes_base_url;
 pub use crate::hookup::openclaw_io::{apply_openclaw_config, restore_openclaw_default};
-use crate::hookup::url_util::{is_valid_env_key, parse_validated_base_url};
+use crate::hookup::url_util::{expand_tilde, is_valid_env_key, parse_validated_base_url};
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
 
 pub const OPENCLAW_CUSTOM_PROVIDER_ID: &str = "tpm-custom";
@@ -106,16 +106,6 @@ fn is_valid_id(s: &str, allow_dot: bool) -> bool {
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || (allow_dot && b == b'.')
         })
-}
-
-fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
-    if raw == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        home.join(rest)
-    } else {
-        PathBuf::from(raw)
-    }
 }
 
 pub fn resolve_openclaw_paths(

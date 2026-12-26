@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! 4-CLI comment-preserving configuration hookup writers (Claude Code, Codex CLI,
-//! Hermes Agent, OpenClaw), target specifications, and direct/proxy preset derivation.
+//! 5-CLI comment-preserving configuration hookup writers (Claude Code, Codex CLI,
+//! Hermes Agent, OpenClaw, OpenCode), target specifications, and direct/proxy preset derivation.
 
 pub mod batch;
+pub(crate) mod batch_exec;
 pub(crate) mod batch_rollback;
 pub mod catalog;
 pub(crate) mod catalog_cache;
@@ -19,8 +20,10 @@ pub mod hermes_cli;
 pub mod hermes_yaml;
 pub mod matrix;
 pub(crate) mod matrix_table;
+pub(crate) mod matrix_url;
 pub mod openclaw_cli;
 pub mod openclaw_io;
+pub mod opencode_cli;
 pub mod presets;
 pub mod targets;
 pub mod url_util;
@@ -33,5 +36,9 @@ mod tests_batch_restore;
 mod tests_catalog;
 #[cfg(test)]
 mod tests_matrix;
+#[cfg(test)]
+mod tests_opencode;
+#[cfg(test)]
+mod tests_r8_2_batch;
 #[cfg(test)]
 mod tests_r8_regression;

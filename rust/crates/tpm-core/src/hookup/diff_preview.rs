@@ -86,7 +86,11 @@ pub fn inspect_existing_cli_state(
     cli_target: &str,
     path: &Path,
 ) -> CoreResult<ExistingCliSnapshot> {
-    guard_safe_config_path(path)?;
+    if cli_target == "opencode" {
+        crate::hookup::opencode_cli::validate_opencode_target_path(path)?;
+    } else {
+        guard_safe_config_path(path)?;
+    }
     if !path.exists() {
         return Ok(ExistingCliSnapshot {
             exists: false,
@@ -220,6 +224,7 @@ pub fn inspect_existing_cli_state(
                 .map(ToString::to_string);
             (m, u)
         }
+        "opencode" => crate::hookup::opencode_cli::inspect_opencode_document(text)?,
         other => {
             return Err(CoreError::Validation(format!("未知的接入目标：{other}")));
         }

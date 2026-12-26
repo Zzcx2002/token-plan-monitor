@@ -6,8 +6,8 @@
 use crate::error::{CoreError, CoreResult};
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
 
-pub const HOOKUP_TARGET_ORDER: &[&str] = &["claude", "codex", "hermes", "openclaw"];
-pub const GENERIC_HOOKUP_TARGET_IDS: &[&str] = &["hermes", "openclaw"];
+pub const HOOKUP_TARGET_ORDER: &[&str] = &["claude", "codex", "hermes", "openclaw", "opencode"];
+pub const GENERIC_HOOKUP_TARGET_IDS: &[&str] = &["hermes", "openclaw", "opencode"];
 pub const SUPPORTED_GENERIC_PROVIDERS: &[&str] =
     &[PROVIDER_VOLCENGINE, PROVIDER_BAILIAN, PROVIDER_XIAOMI_MIMO];
 
@@ -50,7 +50,7 @@ impl HookupTargetSpec {
 
     pub fn managed_provider_id<'a>(&self, provider: &'a str) -> &'a str {
         match self.id {
-            "hermes" | "openclaw" => match provider {
+            "hermes" | "openclaw" | "opencode" => match provider {
                 PROVIDER_VOLCENGINE => "tpm-volcengine",
                 PROVIDER_BAILIAN => "tpm-bailian",
                 PROVIDER_XIAOMI_MIMO => "tpm-mimo",
@@ -126,6 +126,26 @@ pub const HOOKUP_TARGETS: &[HookupTargetSpec] = &[
         auth_styles: &[
             ("api_key", "直写 API Key (0o600)"),
             ("env_key", "环境变量 SecretRef"),
+        ],
+        default_auth_style: "api_key",
+        supports_reasoning_effort: false,
+        supports_local_proxy: true,
+        supports_restore_default: true,
+    },
+    HookupTargetSpec {
+        id: "opencode",
+        display_name: "OpenCode",
+        brand_icon: "opencode",
+        catalog_scope: "openai",
+        supported_providers: SUPPORTED_GENERIC_PROVIDERS,
+        api_modes: &[
+            ("openai-completions", "OpenAI Completions"),
+            ("openai-responses", "OpenAI Responses"),
+        ],
+        default_api_mode: "openai-completions",
+        auth_styles: &[
+            ("api_key", "直写 API Key (0o600)"),
+            ("env_key", "环境变量 {env:VAR}"),
         ],
         default_auth_style: "api_key",
         supports_reasoning_effort: false,

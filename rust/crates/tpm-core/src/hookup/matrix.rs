@@ -4,9 +4,10 @@
 //! exact official Plan host helpers, and pure-Chinese compliance disclosures.
 
 use crate::hookup::catalog_parse::is_valid_model_id;
-pub use crate::hookup::matrix_table::{
-    canonicalize_plan_base_url, is_plan_endpoint_for_proxy_blacklist, lookup_plan_cli_route,
-    resolve_route_base_url, resolve_route_base_url_for_mode, PLAN_CLI_MATRIX,
+pub use crate::hookup::matrix_table::{lookup_plan_cli_route, PLAN_CLI_MATRIX};
+pub use crate::hookup::matrix_url::{
+    canonicalize_plan_base_url, is_plan_endpoint_for_proxy_blacklist, resolve_route_base_url,
+    resolve_route_base_url_for_mode,
 };
 use crate::hookup::url_util::{
     is_exact_bailian_coding_host, is_exact_bailian_token_host, is_exact_volc_ark_host,
@@ -271,6 +272,10 @@ fn validate_cli_mode_and_auth(
                 mode_lower,
                 "" | "openai-completions" | "openai-responses" | "anthropic-messages"
             ),
+            matches!(auth_lower, "" | "api_key" | "env_key"),
+        ),
+        "opencode" => (
+            matches!(mode_lower, "" | "openai-completions" | "openai-responses"),
             matches!(auth_lower, "" | "api_key" | "env_key"),
         ),
         _ => (false, false),

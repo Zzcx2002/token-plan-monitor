@@ -25,8 +25,8 @@ use crate::hookup::hermes_yaml::{
     upsert_top_block, yaml_str,
 };
 use crate::hookup::url_util::{
-    codex_provider_for_base_url, is_valid_env_key, parse_validated_base_url, provider_for_base_url,
-    require_verified_base_url, unsplit_url, MIMO_TOKEN_PLAN_HOSTS,
+    codex_provider_for_base_url, expand_tilde, is_valid_env_key, parse_validated_base_url,
+    provider_for_base_url, require_verified_base_url, unsplit_url, MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::providers::signing::sha256_hex;
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
@@ -109,16 +109,6 @@ pub fn resolve_hermes_config_path(
         return base.join("hermes").join("config.yaml");
     }
     home.join(".hermes").join("config.yaml")
-}
-
-fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
-    if raw == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        home.join(rest)
-    } else {
-        PathBuf::from(raw)
-    }
 }
 
 pub fn normalize_hermes_base_url(

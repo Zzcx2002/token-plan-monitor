@@ -16,8 +16,8 @@ use crate::atomic_io::{
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::codex_toml::{filter_or_replace_keys, split_toml_sections, toml_quote};
 use crate::hookup::url_util::{
-    codex_provider_for_base_url, parse_validated_base_url, require_verified_base_url, unsplit_url,
-    MIMO_TOKEN_PLAN_HOSTS,
+    codex_provider_for_base_url, expand_tilde, parse_validated_base_url, require_verified_base_url,
+    unsplit_url, MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::providers::signing::sha256_hex;
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
@@ -86,12 +86,8 @@ pub fn resolve_codex_config_path(codex_home: Option<&str>, home: &Path) -> PathB
     let raw = codex_home.map(str::trim).unwrap_or("");
     let root = if raw.is_empty() {
         home.join(".codex")
-    } else if raw == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        home.join(rest)
     } else {
-        PathBuf::from(raw)
+        expand_tilde(raw, home)
     };
     root.join("config.toml")
 }

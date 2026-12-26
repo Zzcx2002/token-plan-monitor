@@ -11,7 +11,7 @@ use crate::atomic_io::{
     acquire_external_config_lock, atomic_write_bytes, guard_safe_config_path, read_file_bounded,
     with_external_config_lock, MAX_CONFIG_FILE_BYTES,
 };
-use crate::error::CoreError;
+use crate::error::{CoreError, CoreResult};
 use crate::hookup::matrix::PlanScopeKind;
 use crate::providers::signing::sha256_hex;
 
@@ -75,7 +75,7 @@ pub(crate) fn reverse_rollback_snapshots(
                 }
             });
         if let Err(err) = res {
-            errors.push(format!("{}: {err}", snap.path.display()));
+            errors.push(format!("{}: {}", snap.path.display(), err.to_user_zh()));
         }
     }
     errors
@@ -94,7 +94,43 @@ pub(crate) fn find_backup_for(backups: &[PathBuf], target_path: &Path) -> Option
         .cloned()
 }
 
-/// Undo an entire batch (including Claude Code) by restoring verified `.bak.*` files or deleting created files.
+fn verify_rollback_entry(entry: &BatchRollbackEntry) -> CoreResult<Option<Vec<u8>>> {
+    guard_safe_config_path(&entry.file_path)?;
+    if !entry.file_path.exists() {
+        return Err(CoreError::Validation(format!(
+            "{} 在批处理后已被删除或移动，已拒绝回滚覆盖",
+            entry.file_path.display()
+        )));
+    }
+    let cur_bytes = read_file_bounded(&entry.file_path, MAX_CONFIG_FILE_BYTES)?;
+    if sha256_hex(&cur_bytes) != entry.post_write_digest {
+        return Err(CoreError::Validation(format!(
+            "{} 在批处理后已被其他程序修改，已拒绝回滚覆盖",
+            entry.file_path.display()
+        )));
+    }
+    if !entry.existed_before {
+        return Ok(None);
+    }
+    let Some(ref bak) = entry.backup_path else {
+        return Err(CoreError::Validation(format!(
+            "缺少 {} 的备份路径，无法回滚",
+            entry.file_path.display()
+        )));
+    };
+    guard_safe_config_path(bak)?;
+    let bak_bytes = read_file_bounded(bak, MAX_CONFIG_FILE_BYTES)?;
+    if sha256_hex(&bak_bytes) != entry.pre_write_digest {
+        return Err(CoreError::Validation(format!(
+            "备份 {} 校验摘要不一致，已拒绝覆盖",
+            bak.display()
+        )));
+    }
+    Ok(Some(bak_bytes))
+}
+
+/// Undo an entire batch (including Claude Code) after read-only pre-flight digest checks across
+/// every entry so an external edit on any file leaves zero files mutated.
 #[inline(never)]
 pub fn rollback_batch_journal(
     data_dir: &Path,
@@ -111,10 +147,33 @@ pub fn rollback_batch_journal(
                 succeeded: false,
                 restored_files: Vec::new(),
                 removed_files: Vec::new(),
-                errors: vec![err.to_string()],
+                errors: vec![err.to_user_zh()],
             };
         }
     };
+
+    let mut preflight_errors = Vec::new();
+    for entry in &journal.entries {
+        let res =
+            with_external_config_lock(data_dir, &entry.lock_path, Duration::from_secs(10), |_| {
+                verify_rollback_entry(entry).map(|_| ())
+            });
+        if let Err(err) = res {
+            preflight_errors.push(format!(
+                "{}: {}",
+                entry.file_path.display(),
+                err.to_user_zh()
+            ));
+        }
+    }
+    if !preflight_errors.is_empty() {
+        return BatchRollbackReport {
+            succeeded: false,
+            restored_files: Vec::new(),
+            removed_files: Vec::new(),
+            errors: preflight_errors,
+        };
+    }
 
     let mut restored_files = Vec::new();
     let mut removed_files = Vec::new();
@@ -123,48 +182,26 @@ pub fn rollback_batch_journal(
     for entry in journal.entries.iter().rev() {
         let res =
             with_external_config_lock(data_dir, &entry.lock_path, Duration::from_secs(10), |_| {
-                guard_safe_config_path(&entry.file_path)?;
-                if !entry.file_path.exists() {
-                    return Err(CoreError::Validation(format!(
-                        "{} 在批处理后已被删除或移动，已拒绝回滚覆盖",
-                        entry.file_path.display()
-                    )));
-                }
-                let cur_bytes = read_file_bounded(&entry.file_path, MAX_CONFIG_FILE_BYTES)?;
-                if sha256_hex(&cur_bytes) != entry.post_write_digest {
-                    return Err(CoreError::Validation(format!(
-                        "{} 在批处理后已被其他程序修改，已拒绝回滚覆盖",
-                        entry.file_path.display()
-                    )));
-                }
-                if !entry.existed_before {
-                    match fs::remove_file(&entry.file_path) {
-                        Ok(()) => return Ok(false),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-                        Err(e) => return Err(CoreError::Io(e)),
+                match verify_rollback_entry(entry)? {
+                    None => match fs::remove_file(&entry.file_path) {
+                        Ok(()) => Ok(false),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                        Err(e) => Err(CoreError::Io(e)),
+                    },
+                    Some(bak_bytes) => {
+                        atomic_write_bytes(&entry.file_path, &bak_bytes, true)?;
+                        Ok(true)
                     }
                 }
-                let Some(ref bak) = entry.backup_path else {
-                    return Err(CoreError::Validation(format!(
-                        "缺少 {} 的备份路径，无法回滚",
-                        entry.file_path.display()
-                    )));
-                };
-                guard_safe_config_path(bak)?;
-                let bak_bytes = read_file_bounded(bak, MAX_CONFIG_FILE_BYTES)?;
-                if sha256_hex(&bak_bytes) != entry.pre_write_digest {
-                    return Err(CoreError::Validation(format!(
-                        "备份 {} 校验摘要不一致，已拒绝覆盖",
-                        bak.display()
-                    )));
-                }
-                atomic_write_bytes(&entry.file_path, &bak_bytes, true)?;
-                Ok(true)
             });
         match res {
             Ok(true) => restored_files.push(entry.file_path.clone()),
             Ok(false) => removed_files.push(entry.file_path.clone()),
-            Err(err) => errors.push(format!("{}: {err}", entry.file_path.display())),
+            Err(err) => errors.push(format!(
+                "{}: {}",
+                entry.file_path.display(),
+                err.to_user_zh()
+            )),
         }
     }
 
