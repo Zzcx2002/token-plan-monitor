@@ -112,8 +112,8 @@ pub(super) fn render_sparkline_card(
                 .get(m.model_key.as_str())
                 .copied()
                 .unwrap_or_else(|| model_palette_slot(&m.model_key));
-            let lbl = fit_dp(&m.display_name, 88.0, 9.5);
-            let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 9.5);
+            let lbl = fit_dp(&m.display_name, 88.0, 10.0);
+            let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 10.0);
             let item_w = 24.0 + lw;
             if lx > base_lx && lx + item_w > max_lx {
                 if row + 1 >= max_rows {
@@ -129,12 +129,12 @@ pub(super) fn render_sparkline_card(
         }
         if active_models.len() > placed {
             let extra = format!("+{}", active_models.len() - placed);
-            let ew = crate::main_window::controls::estimate_text_width_dp(&extra, 9.5);
+            let ew = crate::main_window::controls::estimate_text_width_dp(&extra, 10.0);
             if lx + ew + 4.0 > max_lx && !legend_items.is_empty() {
                 if let Some((last_x, last_y, ..)) = legend_items.pop() {
                     let next_extra = format!("+{}", active_models.len() - (placed - 1));
                     let next_ew =
-                        crate::main_window::controls::estimate_text_width_dp(&next_extra, 9.5);
+                        crate::main_window::controls::estimate_text_width_dp(&next_extra, 10.0);
                     overflow_badge = Some((last_x, last_y, next_ew, next_extra));
                 }
             } else {
@@ -350,7 +350,7 @@ pub(super) fn render_sparkline_card(
         // Top-left backed max_txt pill anchored clear of centered single bucket bar.
         let max_txt = format_tokens_compact(max_v as u64);
         let mw =
-            (crate::main_window::controls::estimate_text_width_dp(&max_txt, 9.5) + 10.0).max(28.0);
+            (crate::main_window::controls::estimate_text_width_dp(&max_txt, 10.0) + 10.0).max(28.0);
         let pill_x = plot_x + 2.0;
         let pill_y = plot_y + 2.0;
         fill_rounded_rect(
@@ -358,7 +358,7 @@ pub(super) fn render_sparkline_card(
             pill_x * scale,
             pill_y * scale,
             mw * scale,
-            15.0 * scale,
+            16.0 * scale,
             4.0 * scale,
             hex_color(palette.well_inset, 238),
         );
@@ -366,11 +366,11 @@ pub(super) fn render_sparkline_card(
             texts,
             max_txt,
             pill_x + 5.0,
-            pill_y + 1.0,
+            pill_y + 0.5,
             mw - 6.0,
-            13.0,
+            15.0,
             TextRole::Numeric,
-            9.5,
+            10.0,
             palette.muted,
         );
         // Non-overlapping adaptive X ticks
@@ -379,7 +379,7 @@ pub(super) fn render_sparkline_card(
             &labels,
             plot_x,
             plot_w,
-            9.5,
+            10.0,
             crate::main_window::tab_tokens::chart_axis::DEFAULT_MIN_EDGE_GAP_DP,
         );
         for tk in ticks {
@@ -389,9 +389,9 @@ pub(super) fn render_sparkline_card(
                 tk.x_dp,
                 plot_y + plot_h + 3.0,
                 tk.w_dp + 4.0,
-                14.0,
+                15.0,
                 TextRole::Numeric,
-                9.5,
+                10.0,
                 palette.muted,
             );
         }
@@ -439,9 +439,9 @@ pub(super) fn render_sparkline_card(
                     lx + 20.0,
                     ly,
                     lw + 4.0,
-                    13.0,
+                    15.0,
                     TextRole::SubheadLatin,
-                    9.5,
+                    10.0,
                     palette.muted,
                 );
             }
@@ -451,7 +451,7 @@ pub(super) fn render_sparkline_card(
                     ox * scale,
                     oy * scale,
                     (ow + 6.0) * scale,
-                    13.0 * scale,
+                    15.0 * scale,
                     4.0 * scale,
                     hex_color(palette.well_inset, 255),
                 );
@@ -461,9 +461,9 @@ pub(super) fn render_sparkline_card(
                     ox + 3.0,
                     oy,
                     ow + 4.0,
-                    13.0,
+                    15.0,
                     TextRole::Numeric,
-                    9.5,
+                    10.0,
                     palette.muted,
                 );
             }

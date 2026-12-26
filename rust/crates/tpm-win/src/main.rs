@@ -61,6 +61,8 @@ mod gate_r6_hierarchy_tests;
 #[cfg(all(test, windows))]
 mod gate_r7_island_tests;
 #[cfg(all(test, windows))]
+mod gate_r9_sidebar_tests;
+#[cfg(all(test, windows))]
 mod live_hwnd_invariants_tests;
 #[cfg(all(test, windows))]
 mod live_hwnd_tray_tests;

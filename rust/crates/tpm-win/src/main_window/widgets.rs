@@ -555,7 +555,7 @@ pub fn draw_action_button(
         bg,
         border,
     );
-    let clipped = fit_dp(label, w - 10.0, 11.5);
+    let clipped = fit_dp(label, w - 10.0, 11.0);
     push_text_centered(
         texts,
         clipped,
@@ -564,7 +564,7 @@ pub fn draw_action_button(
         (w - 6.0).max(4.0),
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         fg,
     );
     hits.push(HitRegion {

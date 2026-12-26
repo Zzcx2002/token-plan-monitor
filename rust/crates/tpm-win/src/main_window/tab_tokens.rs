@@ -174,6 +174,7 @@ pub(crate) fn apply_numeric_pulse(items: &mut [TextBufItem], accent_hex: &str, p
     }
 }
 
+#[cfg(feature = "ui-snapshot")]
 #[allow(clippy::too_many_arguments)]
 pub fn render_tokens_tab(
     pm: &mut PixmapMut<'_>,
@@ -210,7 +211,6 @@ pub fn render_tokens_tab(
     )
 }
 
-#[allow(dead_code)] // Wired post-1B merge
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_tokens_tab_with_pulse(
     pm: &mut PixmapMut<'_>,

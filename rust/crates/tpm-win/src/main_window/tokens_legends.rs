@@ -38,10 +38,10 @@ pub(super) fn draw_dim_legend(
     let mut cx = x;
     let mut cy = y;
     for (i, label) in DIM_LABELS.iter().enumerate() {
-        let lw = estimate_text_width_dp(label, 9.5) + 16.0;
+        let lw = estimate_text_width_dp(label, 10.0) + 16.0;
         if cx > x && cx + lw > x + max_w {
             cx = x;
-            cy += 13.0;
+            cy += 15.0;
         }
         fill_circle(
             pm,
@@ -56,9 +56,9 @@ pub(super) fn draw_dim_legend(
             cx + 8.0,
             cy + 0.5,
             lw - 8.0,
-            12.0,
+            15.0,
             TextRole::Body,
-            9.5,
+            10.0,
             palette.muted,
         );
         cx += lw + 6.0;
