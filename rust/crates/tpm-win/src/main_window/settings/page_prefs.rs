@@ -221,6 +221,8 @@ pub fn render_prefs_page(
     );
     y = body_y;
     if expanded {
+        let _defer_edits =
+            crate::main_window::tokens_share::SectionEditDeferGuard::enter("prefs:advanced");
         let guide_top = y;
         let gx = origin_x + 22.0;
         y += draw_edit_field(

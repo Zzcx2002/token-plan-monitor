@@ -116,7 +116,7 @@ pub fn render_metered_page(
             content_w - 28.0,
             18.0,
             TextRole::Body,
-            11.5,
+            11.0,
             palette.muted,
         );
         y += 48.0;
@@ -153,13 +153,13 @@ pub fn render_metered_page(
             };
             push_text(
                 texts,
-                fit_dp(title, content_w - 190.0, 12.5),
+                fit_dp(title, content_w - 190.0, 13.0),
                 origin_x + 40.0,
-                y + 8.0,
+                y + 7.0,
                 (content_w - 190.0).max(60.0),
-                17.0,
+                18.0,
                 TextRole::BodyBold,
-                12.5,
+                13.0,
                 palette.text,
             );
             let sub = format!(
@@ -175,7 +175,7 @@ pub fn render_metered_page(
                 (content_w - 190.0).max(60.0),
                 14.0,
                 TextRole::Body,
-                10.5,
+                11.0,
                 palette.muted,
             );
             hits.push(HitRegion {

@@ -101,6 +101,11 @@ impl MainWindowSurface {
         self.edits_buf.clear();
         let now = Instant::now();
         let _anim_guard = crate::main_window::anim::AnimFrameGuard::enter(self.anim);
+        let _sidebar_anim_guard =
+            crate::main_window::tokens_share::SidebarAnimFrameGuard::enter(self.sidebar);
+        let _pulse_guard = crate::main_window::tokens_share::FrameRefreshPulseGuard::enter(
+            self.sidebar.refresh_pulse_t,
+        );
         let _edit_x_guard =
             body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, self.sidebar.edits_deferred());
         let mut pmut = pm.as_mut();

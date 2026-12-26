@@ -4,7 +4,7 @@
 //! - 2-col uniform agent grid (`6dp` AA dot, brand icon + checkbox, channel badge)
 //! - Responsive 1-row/2-row `well_inset` Hook blocks (Claude Code & Antigravity).
 
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
@@ -104,7 +104,6 @@ pub(super) fn draw_agent_grid_2col(
             y += row_h + 6.0;
         }
     }
-    let _ = Color::WHITE;
     y - start_y
 }
 
@@ -151,11 +150,11 @@ pub(super) fn draw_hook_well_block(
         texts,
         title,
         x + 36.0,
-        y + 11.0,
+        y + 10.0,
         140.0,
-        16.0,
+        18.0,
         TextRole::BodyBold,
-        12.5,
+        13.0,
         palette.text,
     );
     draw_badge_pill(
@@ -174,13 +173,13 @@ pub(super) fn draw_hook_well_block(
     );
     push_text(
         texts,
-        fit_dp(path_hint, w - 124.0, 10.5),
+        fit_dp(path_hint, w - 124.0, 11.0),
         x + 36.0,
         y + 28.0,
         (w - 124.0).max(80.0),
         14.0,
         TextRole::Mono,
-        10.5,
+        11.0,
         palette.muted,
     );
     let (py1, py2, sx2) = if wrapped {

@@ -178,7 +178,7 @@ pub fn render_hookup_page(
         62.0,
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         palette.muted,
     );
     let prov_items: Vec<(&str, HitAction)> = HOOKUP_PROVIDERS
@@ -229,7 +229,7 @@ pub fn render_hookup_page(
         62.0,
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         palette.muted,
     );
     let src_items = [
@@ -336,7 +336,7 @@ pub fn render_hookup_page(
         (iw - badge_w - 10.0).max(120.0),
         18.0,
         TextRole::BodyBold,
-        12.5,
+        13.0,
         palette.text,
     );
     draw_badge_pill(
@@ -357,13 +357,13 @@ pub fn render_hookup_page(
         );
         push_text(
             texts,
-            fit_dp(&hint, iw, 10.5),
+            fit_dp(&hint, iw, 11.0),
             ix,
             fy,
             iw,
             15.0,
             TextRole::Numeric,
-            10.5,
+            11.0,
             palette.muted,
         );
         hits.push(HitRegion {

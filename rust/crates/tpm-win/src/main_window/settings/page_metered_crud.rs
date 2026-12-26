@@ -65,7 +65,7 @@ pub fn render_metered_editor_card(
         140.0,
         18.0,
         TextRole::BodyBold,
-        12.5,
+        13.0,
         palette.text,
     );
     draw_action_button(

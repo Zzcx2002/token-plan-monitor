@@ -113,6 +113,29 @@ impl PartialEq for SettingsEffect {
 
 impl Eq for SettingsEffect {}
 
+/// Current boolean value for any Settings `ToggleSwitch` action (used to animate Motion `#8`).
+pub fn settings_toggle_state(st: &SettingsState, hit: &HitAction) -> Option<bool> {
+    Some(match hit {
+        HitAction::SettingsToggleAccountNotify => st.acc_notify_enabled,
+        HitAction::SettingsToggleProxy => st.met_proxy_enabled,
+        HitAction::SettingsToggleMeteredIncludeUsage => st.met_include_usage,
+        HitAction::SettingsToggleMeteredUnauthPassthrough => st.met_allow_unauth_passthrough,
+        HitAction::SettingsToggleMeteredFxEnabled => st.met_fx_enabled,
+        HitAction::SettingsToggleMeteredAlert => st.met_alert_enabled,
+        HitAction::SettingsToggleStartup => st.launch_at_startup,
+        HitAction::SettingsToggleDefaultCard => st.default_show_card,
+        HitAction::SettingsToggleAgentMaster => st.agent_enabled,
+        HitAction::SettingsToggleAgentIsland => st.agent_show_island,
+        HitAction::SettingsToggleAgentOnCard => st.agent_show_on_card,
+        HitAction::SettingsToggleAgentIdleIsland => st.agent_island_show_idle,
+        HitAction::SettingsToggleAgentNotifyComplete => st.agent_notify_complete,
+        HitAction::SettingsToggleAgentNotifySubagent => st.agent_notify_subagent,
+        HitAction::SettingsToggleAgentNotifyApproval => st.agent_notify_approval,
+        HitAction::SettingsToggleAgentOrca => st.agent_monitor_orca,
+        _ => return None,
+    })
+}
+
 #[inline(never)]
 pub fn dispatch_settings_hit(
     st: &mut SettingsState,

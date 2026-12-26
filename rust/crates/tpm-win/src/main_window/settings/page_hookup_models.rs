@@ -127,13 +127,13 @@ pub(super) fn draw_catalog_meta_and_dropdown(
         };
         push_text(
             texts,
-            fit_dp(&count_lbl, (iw - (hx - ix)).max(60.0), 10.5),
+            fit_dp(&count_lbl, (iw - (hx - ix)).max(60.0), 11.0),
             hx,
             y + 3.0,
             (iw - (hx - ix)).max(60.0),
             15.0,
             TextRole::Body,
-            10.5,
+            11.0,
             if st.hookup_models_cache_stale {
                 palette.status_warning_text
             } else {
@@ -154,14 +154,14 @@ pub(super) fn draw_catalog_meta_and_dropdown(
             fit_dp(
                 "自定义模型将在确认卡进行二次风险确认",
                 (iw - ww - 8.0).max(80.0),
-                10.5,
+                11.0,
             ),
             ix + ww + 8.0,
             y + 3.0,
             (iw - ww - 8.0).max(80.0),
             14.0,
             TextRole::Body,
-            10.5,
+            11.0,
             palette.status_warning_text,
         );
         y += 22.0;
@@ -358,7 +358,7 @@ pub(super) fn draw_catalog_meta_and_dropdown(
                         iw - 24.0,
                         16.0,
                         TextRole::BodyBold,
-                        10.5,
+                        11.0,
                         palette.accent_link,
                     );
                     hits.push(HitRegion {
@@ -399,14 +399,14 @@ pub(super) fn draw_mimo_reuse_controls(
             fit_dp(
                 "刷新目录单次只读 MiMo 套餐密钥（限 3 个官方域名），不回填输入框且不用于写入。",
                 (iw - 64.0).max(120.0),
-                10.5,
+                11.0,
             ),
             ix + 64.0,
             y + 78.0,
             (iw - 64.0).max(120.0),
             16.0,
             TextRole::Body,
-            10.5,
+            11.0,
             palette.muted,
         );
     } else if is_mimo && is_proxy {
@@ -418,7 +418,7 @@ pub(super) fn draw_mimo_reuse_controls(
             (iw - 64.0).max(120.0),
             16.0,
             TextRole::Body,
-            10.5,
+            11.0,
             palette.muted,
         );
     } else if st.hookup_source_kind == "plan"

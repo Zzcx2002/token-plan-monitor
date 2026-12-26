@@ -92,7 +92,7 @@ pub(super) fn draw_alert_strip(
             w - 24.0,
             15.0,
             TextRole::BodyBold,
-            10.5,
+            11.0,
             fg,
         );
     }
@@ -183,7 +183,7 @@ pub(super) fn draw_cancel_default_focused(
         w - 8.0,
         16.0,
         TextRole::BodyBold,
-        11.5,
+        11.0,
         palette.text,
     );
     hits.push(HitRegion {
@@ -231,7 +231,7 @@ pub(super) fn draw_disabled_confirm_btn(
         w - 8.0,
         16.0,
         TextRole::BodyBold,
-        11.5,
+        11.0,
         fg,
     );
 }

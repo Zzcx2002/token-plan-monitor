@@ -153,9 +153,9 @@ pub fn render_agents_page(
         origin_x,
         y + 4.0,
         content_w * 0.52,
-        16.0,
+        18.0,
         TextRole::BodyBold,
-        12.5,
+        13.0,
         palette.text,
     );
     let probe_hint = if st.probe_in_flight {
@@ -171,7 +171,7 @@ pub fn render_agents_page(
         72.0,
         14.0,
         TextRole::Body,
-        10.5,
+        11.0,
         palette.muted,
     );
     draw_action_button(
@@ -200,9 +200,9 @@ pub fn render_agents_page(
         origin_x,
         y,
         content_w,
-        16.0,
+        18.0,
         TextRole::BodyBold,
-        12.5,
+        13.0,
         palette.text,
     );
     y += 22.0;
@@ -266,6 +266,8 @@ pub fn render_agents_page(
     );
     y = body_y;
     if notif_exp {
+        let _defer_edits =
+            crate::main_window::tokens_share::SectionEditDeferGuard::enter("agents:notif");
         let guide_top = y;
         let gx = origin_x + 22.0;
         let gw = content_w - 26.0;
@@ -351,6 +353,8 @@ pub fn render_agents_page(
     );
     y = body_y;
     if ext_exp {
+        let _defer_edits =
+            crate::main_window::tokens_share::SectionEditDeferGuard::enter("agents:extended");
         let guide_top = y;
         let gx = origin_x + 22.0;
         let gw = content_w - 26.0;

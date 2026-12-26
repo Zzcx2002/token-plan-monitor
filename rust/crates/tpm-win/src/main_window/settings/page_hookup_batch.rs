@@ -122,7 +122,7 @@ pub(super) fn render_hookup_batch_card(
         140.0,
         18.0,
         TextRole::BodyBold,
-        12.5,
+        13.0,
         palette.text,
     );
     let cnt_lbl = format!("已选 {selected_n} / 5 项");
@@ -249,7 +249,7 @@ pub(super) fn render_hookup_batch_card(
                 ew,
                 14.0,
                 TextRole::Body,
-                10.5,
+                11.0,
                 palette.accent_link,
             );
             hits.push(HitRegion {
@@ -266,13 +266,13 @@ pub(super) fn render_hookup_batch_card(
             let hw = (iw - 26.0).max(80.0);
             push_text(
                 texts,
-                fit_dp(&hint, hw, 10.5),
+                fit_dp(&hint, hw, 11.0),
                 ix + 26.0,
                 ry + 26.0,
                 hw,
                 15.0,
                 TextRole::Numeric,
-                10.5,
+                11.0,
                 palette.muted,
             );
             hits.push(HitRegion {
@@ -313,7 +313,7 @@ pub(super) fn render_hookup_batch_card(
             bw - 8.0,
             16.0,
             TextRole::BodyBold,
-            11.5,
+            11.0,
             fg,
         );
     } else if selected_n == 1 {
@@ -352,13 +352,13 @@ pub(super) fn render_hookup_batch_card(
         let nw = (ix + iw - nx).max(80.0);
         push_text(
             texts,
-            fit_dp("本地代理模式请使用上方单端写入", nw, 10.5),
+            fit_dp("本地代理模式请使用上方单端写入", nw, 11.0),
             nx,
             btn_y + 8.0,
             nw,
             15.0,
             TextRole::Body,
-            10.5,
+            11.0,
             palette.muted,
         );
     }

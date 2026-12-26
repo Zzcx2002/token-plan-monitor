@@ -55,6 +55,8 @@ mod r8_blind_review_tests;
 mod r8_lane_ui_extra_tests;
 #[cfg(test)]
 mod r8_lane_ui_tests;
+#[cfg(test)]
+mod r9_1b1_tests;
 pub mod security;
 mod surface_chrome;
 mod validation;

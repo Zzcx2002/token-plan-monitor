@@ -3,13 +3,14 @@
 //! macOS Sequoia (`v1.1-frozen` `D-37`) Inset Grouped cards, `1px` inset hairlines,
 //! capsule model chips, and `D-35` high-contrast cyan `"Bot"` badge pill for Settings.
 
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{push_text, HitAction, HitRegion, TextBufItem};
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::gradients::{draw_soft_card, stroke_top_rim};
 use crate::render::icons::{draw_bot_glyph, stroke_line};
+use crate::render::surface_tokens::{rgba_color, BotBadgeTokens, InsetCardTokens};
 use crate::win32_sys::dwrite::TextRole;
 
 /// Draw an Inset Grouped `12dp` Settings card with 2-stop fill/border and `1px` top specular rim.
@@ -32,21 +33,14 @@ pub(super) fn draw_settings_group_card(
         hex_color(palette.card_top, 255),
         hex_color(palette.card_bottom, 255),
     ];
+    let ct = InsetCardTokens::resolve(is_dark);
     let border = if selected {
         [
             hex_color(palette.accent, 255),
             hex_color(palette.accent_active, 255),
         ]
-    } else if is_dark {
-        [
-            Color::from_rgba8(255, 255, 255, 28),
-            Color::from_rgba8(255, 255, 255, 10),
-        ]
     } else {
-        [
-            Color::from_rgba8(15, 23, 42, 15),
-            Color::from_rgba8(15, 23, 42, 33),
-        ]
+        [rgba_color(ct.border_top), rgba_color(ct.border_bottom)]
     };
     draw_soft_card(
         pm,
@@ -55,12 +49,14 @@ pub(super) fn draw_settings_group_card(
         border,
         is_dark,
     );
-    let rim_col = if is_dark {
-        Color::from_rgba8(255, 255, 255, 26)
-    } else {
-        Color::from_rgba8(255, 255, 255, 220)
-    };
-    stroke_top_rim(pm, x * scale, y * scale, w * scale, rad, rim_col);
+    stroke_top_rim(
+        pm,
+        x * scale,
+        y * scale,
+        w * scale,
+        rad,
+        rgba_color(ct.top_rim),
+    );
 }
 
 /// Draw a `1px` inset hairline separator inside a grouped Settings card.
@@ -96,21 +92,13 @@ pub(super) fn draw_bot_badge_pill(
     scale: f32,
     is_dark: bool,
 ) -> f32 {
-    let (bg, border, fg_hex, fg_col) = if is_dark {
-        (
-            hex_color("#153438", 255),
-            Color::from_rgba8(45, 212, 191, 140),
-            "#67E8F9",
-            hex_color("#67E8F9", 255),
-        )
-    } else {
-        (
-            hex_color("#E0F2F1", 255),
-            hex_color("#0F766E", 255),
-            "#0D5C56",
-            hex_color("#0D5C56", 255),
-        )
-    };
+    let bt = BotBadgeTokens::resolve(is_dark);
+    let (bg, border, fg_hex, fg_col) = (
+        rgba_color(bt.bg),
+        rgba_color(bt.border),
+        bt.fg_hex,
+        rgba_color(bt.fg),
+    );
     let w = 46.0;
     let h = 20.0;
     let r = h * 0.5;

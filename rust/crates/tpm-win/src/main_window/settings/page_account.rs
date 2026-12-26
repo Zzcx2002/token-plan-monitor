@@ -11,7 +11,9 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::settings::components::{draw_badge_pill, draw_edit_field, BadgeTone};
+use crate::main_window::settings::components::{
+    badge_pill_width, draw_badge_pill, draw_edit_field, BadgeTone,
+};
 use crate::main_window::settings::surface_chrome::draw_settings_group_card;
 use crate::main_window::settings::{SettingsState, EDIT_ACC_KEY, EDIT_ACC_REMARK, EDIT_ACC_SK};
 use crate::win32_sys::dwrite::TextRole;
@@ -116,13 +118,13 @@ pub fn render_account_page(
         };
         push_text(
             texts,
-            fit_dp(title, (content_w - 230.0).max(60.0), 12.5),
+            fit_dp(title, (content_w - 230.0).max(60.0), 13.0),
             origin_x + 40.0,
-            y + 8.0,
+            y + 7.0,
             (content_w - 230.0).max(60.0),
-            17.0,
+            18.0,
             TextRole::BodyBold,
-            12.5,
+            13.0,
             palette.text,
         );
         let region_label = tpm_core::presentation::labels::region_display_name(&acc.region);
@@ -135,7 +137,7 @@ pub fn render_account_page(
             180.0,
             14.0,
             TextRole::Body,
-            10.5,
+            11.0,
             palette.muted,
         );
         hits.push(HitRegion {
@@ -156,9 +158,7 @@ pub fn render_account_page(
         let bw = draw_badge_pill(
             pm,
             texts,
-            origin_x + content_w
-                - badge_right_off
-                - (badge_lbl.chars().count() as f32 * 9.5 + 24.0).clamp(52.0, 100.0),
+            origin_x + content_w - badge_right_off - badge_pill_width(badge_lbl),
             y + 13.0,
             badge_lbl,
             if acc.enabled {
@@ -247,7 +247,7 @@ pub fn render_account_page(
         36.0,
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         palette.muted,
     );
     let reg_opts = region_options_for_provider(&st.acc_provider);

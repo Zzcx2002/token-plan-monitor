@@ -240,7 +240,7 @@ pub(super) fn draw_hookup_batch_banner(
             let pw = draw_badge_pill(pm, texts, lx, ry + 1.0, pill_txt, pill_tone, scale, palette);
             lx += pw + 8.0;
             let detail_w = (x + w - 12.0 - lx).max(60.0);
-            let shown = fit_dp(&row.detail, detail_w, 10.5);
+            let shown = fit_dp(&row.detail, detail_w, 11.0);
             push_text(
                 texts,
                 shown.clone(),
@@ -249,7 +249,7 @@ pub(super) fn draw_hookup_batch_banner(
                 detail_w,
                 15.0,
                 TextRole::Body,
-                10.5,
+                11.0,
                 if matches!(row.kind, BatchRowOutcomeKind::Failed) {
                     palette.danger_text
                 } else {
