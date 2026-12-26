@@ -73,7 +73,7 @@ pub(super) fn render_batch_confirm_card(
     let scroll_y = b.scroll_y.clamp(0.0, max_scroll);
     b.well_max_scroll_dp.set(max_scroll);
 
-    let foot_chars = (iw / 10.6).floor().max(22.0) as usize;
+    let foot_chars = (iw / 11.6).floor().max(22.0) as usize;
     let privacy_line = if b.is_personal_data_auth {
         PERSONAL_DATA_PRIVACY_NOTICE
     } else {

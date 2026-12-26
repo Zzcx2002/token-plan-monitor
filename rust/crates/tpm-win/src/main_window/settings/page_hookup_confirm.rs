@@ -78,7 +78,7 @@ pub(super) fn render_hookup_confirm_card_with_vp(
     }
     let ix = x + 16.0;
     let iw = (w - 32.0).max(200.0);
-    let foot_chars = (iw / 10.6).floor().max(22.0) as usize;
+    let foot_chars = (iw / 11.6).floor().max(22.0) as usize;
     // Pre-compute exact wrapped Slot 2 footer lines & card height before painting background (M-3).
     let (footer_lines, est_h) = match confirm {
         HookupConfirmState::Apply(c) => {
