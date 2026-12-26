@@ -527,6 +527,43 @@ pub fn draw_theme_button_only(
     );
 }
 
+/// Pure Win11 minimize/maximize/close caption buttons (`states = [min, max, close]`, no theme button).
+#[allow(dead_code)] // Wired in R9-1a
+pub fn draw_window_caption_buttons(
+    pm: &mut PixmapMut<'_>,
+    window_w: f32,
+    scale: f32,
+    p: &SemanticPalette,
+    maximized: bool,
+    states: [ControlState; 3],
+) {
+    use self::{ChromeGlyphKind as G, ControlState as S};
+    let m = chrome_button_size((window_w / scale.max(0.5)) as f64);
+    let (bw, bh) = (m.width_dp as f32 * scale, m.height_dp as f32 * scale);
+    let mid = if maximized { G::Restore } else { G::Maximize };
+    let btns = [
+        (G::Close, states[2], true),
+        (mid, states[1], false),
+        (G::Minimize, states[0], false),
+    ];
+    for (idx, (kind, st, close)) in btns.into_iter().enumerate() {
+        let bx = window_w - (idx as f32 + 1.0) * bw;
+        let (bg, fg) = match (close, st) {
+            (true, S::Hover) => (Some(p.chrome_close_hover), p.chrome_close_fg),
+            (true, S::Pressed) => (Some(p.chrome_close_pressed), p.chrome_close_fg),
+            (false, S::Hover) => (Some(p.hover), p.text),
+            (false, S::Pressed) => (Some(p.pressed), p.text),
+            _ => (None, p.text),
+        };
+        if let Some(hex) = bg {
+            let fill = hex_color(hex, 255);
+            fill_rounded_rect(pm, bx, 0.0, bw, bh, 0.0, fill);
+        }
+        let (cx, cy, g, col) = (bx + bw * 0.5, bh * 0.5, 10.0 * scale, hex_color(fg, 255));
+        draw_chrome_glyph(pm, cx, cy, g, kind, col);
+    }
+}
+
 /// Computed rectangle in physical or logical pixels for vertical stack layout.
 #[cfg(feature = "bench-harness")]
 #[derive(Debug, Clone, Copy, PartialEq)]

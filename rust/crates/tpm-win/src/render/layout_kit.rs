@@ -160,6 +160,66 @@ pub fn draw_switch_pill(
     }
 }
 
+/// Smoothly interpolated toggle switch pill (`t` in `0.0..=1.0`, `mix_rgb` track lerp).
+/// Wired in R9-1a; keeps [`draw_switch_pill`] pixel-identical for `surfaces/menu_render.rs`.
+#[inline(never)]
+#[allow(dead_code, clippy::too_many_arguments)] // Wired in R9-1a
+pub fn draw_switch_pill_t(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    knob_inset: f32,
+    t: f32,
+    track_off: Color,
+    track_on: Color,
+    knob: Color,
+    outline: Option<Color>,
+) {
+    let k = t.clamp(0.0, 1.0);
+    let to_rgb = |c: Color| {
+        [
+            (c.red() * 255.0).round() as u8,
+            (c.green() * 255.0).round() as u8,
+            (c.blue() * 255.0).round() as u8,
+        ]
+    };
+    let [r, g, b] = mix_rgb(to_rgb(track_off), to_rgb(track_on), k);
+    let a = ((track_off.alpha() + (track_on.alpha() - track_off.alpha()) * k) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let track = Color::from_rgba8(r, g, b, a);
+    super::canvas::fill_rounded_rect(pm, x, y, w, h, h * 0.5, track);
+    if let Some(oc) = outline {
+        super::canvas::stroke_rounded_rect(
+            pm,
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            (h - 1.0) * 0.5,
+            1.0,
+            oc,
+        );
+    }
+    let kd = (h - knob_inset * 2.0).max(2.0);
+    let kx_off = x + knob_inset;
+    let kx_on = x + w - knob_inset - kd;
+    let kx = if k <= 0.0 {
+        kx_off
+    } else if k >= 1.0 {
+        kx_on
+    } else {
+        kx_off + (kx_on - kx_off) * k
+    };
+    let ky = y + knob_inset;
+    super::canvas::fill_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, knob);
+    if let Some(oc) = outline {
+        super::canvas::stroke_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, 1.0, oc);
+    }
+}
+
 /// Concatenate two string slices without pulling in `core::fmt`.
 #[inline(never)]
 pub fn concat2(a: &str, b: &str) -> String {
@@ -476,5 +536,56 @@ mod tests {
             SurfaceTier::Inset,
             SurfaceTier::Pill,
         );
+    }
+
+    #[test]
+    fn draw_switch_pill_t_endpoints_and_midpoint() -> Result<(), &'static str> {
+        use tiny_skia::Pixmap;
+        let off = Color::from_rgba8(0x64, 0x6E, 0x82, 255);
+        let on = Color::from_rgba8(0x00, 0x7A, 0xFF, 255);
+        let knob = Color::from_rgba8(255, 255, 255, 255);
+        let draw_ref = |flag: bool, tr: Color| -> Result<Pixmap, &'static str> {
+            let mut pm = Pixmap::new(40, 22).ok_or("Pixmap::new failed")?;
+            let mut v = pm.as_mut();
+            draw_switch_pill(&mut v, 1.0, 1.0, 38.0, 20.0, 3.0, flag, tr, knob, None);
+            Ok(pm)
+        };
+        let draw_t = |t: f32| -> Result<Pixmap, &'static str> {
+            let mut pm = Pixmap::new(40, 22).ok_or("Pixmap::new failed")?;
+            let mut v = pm.as_mut();
+            draw_switch_pill_t(&mut v, 1.0, 1.0, 38.0, 20.0, 3.0, t, off, on, knob, None);
+            Ok(pm)
+        };
+        let (ref_off, ref_on) = (draw_ref(false, off)?, draw_ref(true, on)?);
+        let (t0, t_neg, t_mid) = (draw_t(0.0)?, draw_t(-0.25)?, draw_t(0.5)?);
+        let (t1, t_over) = (draw_t(1.0)?, draw_t(1.25)?);
+        assert_eq!(t0.data(), ref_off.data());
+        assert_eq!(t_neg.data(), ref_off.data());
+        assert_eq!(t1.data(), ref_on.data());
+        assert_eq!(t_over.data(), ref_on.data());
+        assert!(t_mid.data() != ref_off.data() && t_mid.data() != ref_on.data());
+        let knob_cx = |pm: &Pixmap| -> f32 {
+            let (mut sx, mut cnt) = (0.0_f32, 0.0_f32);
+            for y in 0..pm.height() {
+                for x in 0..pm.width() {
+                    if let Some(p) = pm.pixel(x, y) {
+                        if p.red() > 240 && p.green() > 240 && p.blue() > 240 && p.alpha() > 240 {
+                            sx += x as f32;
+                            cnt += 1.0;
+                        }
+                    }
+                }
+            }
+            sx / cnt.max(1.0)
+        };
+        let (cx0, cx_mid, cx1) = (knob_cx(&t0), knob_cx(&t_mid), knob_cx(&t1));
+        assert!(
+            cx0 < cx_mid && cx_mid < cx1,
+            "cx0={cx0} mid={cx_mid} cx1={cx1}"
+        );
+        let exp = mix_rgb([0x64, 0x6E, 0x82], [0x00, 0x7A, 0xFF], 0.5);
+        let px = t_mid.pixel(3, 11).ok_or("track pixel missing")?;
+        assert_eq!([px.red(), px.green(), px.blue()], exp);
+        Ok(())
     }
 }
