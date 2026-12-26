@@ -144,6 +144,10 @@ pub(crate) fn compute_ring_grid(
     }
 }
 
+pub(crate) fn ring_pct_font_dp(diameter: f32) -> f32 {
+    (diameter * 0.22).round().clamp(12.0, 14.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_ring_grid(
     pm: &mut PixmapMut<'_>,
@@ -158,7 +162,7 @@ pub(crate) fn render_ring_grid(
 ) {
     let m = compute_ring_grid(content_w, windows.len(), banner_h);
     let grid_top_y = card_y + 40.0 + banner_h;
-    let pct_font = (m.diameter * 0.22).clamp(11.5, 14.5);
+    let pct_font = ring_pct_font_dp(m.diameter);
     let pct_line_h = pct_font + 4.0;
     for (wi, w) in windows.iter().enumerate() {
         let col = wi % m.cols;
@@ -197,8 +201,8 @@ pub(crate) fn render_ring_grid(
         } else {
             crate::render::layout_kit::concat3(&w.label, " · ", clean_r)
         };
-        let lbl = fit_dp(&raw_lbl, (m.col_w - 8.0).max(24.0), 10.5);
-        let lw = estimate_text_width_dp(&lbl, 10.5).min((m.col_w - 8.0).max(24.0));
+        let lbl = fit_dp(&raw_lbl, (m.col_w - 8.0).max(24.0), 11.0);
+        let lw = estimate_text_width_dp(&lbl, 11.0).min((m.col_w - 8.0).max(24.0));
         push_text(
             texts,
             lbl,
@@ -207,7 +211,7 @@ pub(crate) fn render_ring_grid(
             (m.col_w - 8.0).max(24.0),
             16.0,
             TextRole::Numeric,
-            10.5,
+            11.0,
             palette.muted,
         );
     }

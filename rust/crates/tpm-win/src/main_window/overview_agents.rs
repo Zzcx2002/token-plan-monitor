@@ -96,7 +96,7 @@ pub(super) fn render_agent_panel(
     );
     let (pill_txt, pill_tone) = resolve_summary_pill(m3);
     let (pill_bg, pill_fg) = tone_pill_colors(palette, &pill_tone);
-    let pill_w = (estimate_text_width_dp(&pill_txt, 10.5) + 16.0).clamp(44.0, 168.0);
+    let pill_w = (estimate_text_width_dp(&pill_txt, 11.0) + 16.0).clamp(44.0, 168.0);
     let pill_x = origin_x + 14.0 + header_tw + 8.0;
     if pill_x + pill_w < origin_x + content_w - 68.0 {
         draw_pill(
@@ -112,13 +112,13 @@ pub(super) fn render_agent_panel(
         );
         push_text(
             texts,
-            fit_dp(&pill_txt, pill_w - 10.0, 10.5),
+            fit_dp(&pill_txt, pill_w - 10.0, 11.0),
             pill_x + 8.0,
             y + 11.0,
             pill_w - 10.0,
             16.0,
             TextRole::BodyBold,
-            10.5,
+            11.0,
             pill_fg,
         );
     }
@@ -256,7 +256,7 @@ pub(super) fn render_agent_panel(
                         content_w - 64.0,
                         16.0,
                         TextRole::BodyBold,
-                        11.5,
+                        11.0,
                         palette.accent_link,
                     );
                     hits.push(HitRegion {
@@ -406,15 +406,7 @@ pub(super) fn draw_bot_pill(
     is_dark: bool,
 ) {
     const BOT_W: f32 = 40.0;
-    let (bg_hex, fg_hex, bd_col) = if is_dark {
-        (
-            "#153438",
-            "#67E8F9",
-            tiny_skia::Color::from_rgba8(45, 212, 191, 140),
-        )
-    } else {
-        ("#E0F2F1", "#0D5C56", hex_color("#0F766E", 255))
-    };
+    let tok = crate::render::surface_tokens::BotBadgeTokens::resolve(is_dark);
     crate::render::canvas::fill_rounded_rect(
         pm,
         x * scale,
@@ -422,7 +414,7 @@ pub(super) fn draw_bot_pill(
         BOT_W * scale,
         16.0 * scale,
         8.0 * scale,
-        hex_color(bg_hex, 255),
+        crate::render::surface_tokens::rgba_color(tok.bg),
     );
     crate::render::canvas::stroke_rounded_rect(
         pm,
@@ -432,14 +424,14 @@ pub(super) fn draw_bot_pill(
         (16.0 * scale - 1.0).max(0.0),
         (8.0 * scale - 0.5).max(0.0),
         1.0,
-        bd_col,
+        crate::render::surface_tokens::rgba_color(tok.border),
     );
     crate::render::icons::draw_bot_glyph(
         pm,
         (x + 9.0) * scale,
         (y + 8.0) * scale,
         10.0 * scale,
-        hex_color(fg_hex, 255),
+        crate::render::surface_tokens::rgba_color(tok.fg),
     );
     push_text(
         texts,
@@ -450,7 +442,7 @@ pub(super) fn draw_bot_pill(
         14.0,
         TextRole::BodyBold,
         10.0,
-        fg_hex,
+        tok.fg_hex,
     );
     hits.push(HitRegion {
         x,

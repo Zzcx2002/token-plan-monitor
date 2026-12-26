@@ -20,6 +20,10 @@ use crate::main_window::controls::{
     TextBufItem,
 };
 use crate::main_window::overview_agents::render_agent_panel;
+use crate::main_window::overview_metered::render_metered_overview_card;
+use crate::main_window::tab_tokens::apply_numeric_pulse;
+#[allow(unused_imports)] // Wired post-1B merge
+pub(crate) use crate::main_window::tab_tokens::pulse_numeric_color;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_progress_bar, hex_color};
 use crate::state::{CardStyle, ViewState};
@@ -54,6 +58,31 @@ pub fn render_overview_tab(
     scroll_y: f32,
     scale: f32,
     palette: &SemanticPalette,
+) -> f32 {
+    let args = (origin_x, start_y, content_w, viewport_bottom, scroll_y);
+    render_overview_tab_with_pulse(
+        pm, texts, hits, state, ov, icons, args.0, args.1, args.2, args.3, args.4, scale, palette,
+        0.0,
+    )
+}
+
+#[allow(dead_code)] // Wired post-1B merge
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_overview_tab_with_pulse(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    state: &ViewState,
+    ov: &OverviewTabState,
+    icons: &BrandIconPool,
+    origin_x: f32,
+    start_y: f32,
+    content_w: f32,
+    viewport_bottom: f32,
+    scroll_y: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+    refresh_pulse_t: f32,
 ) -> f32 {
     let mut y = start_y - scroll_y;
     let is_dark = state.effective_is_dark();
@@ -244,6 +273,7 @@ pub fn render_overview_tab(
     }
 
     // 2. Quota window cards.
+    let pulse_start = texts.len();
     let mut hookup_anchor_y: Option<f32> = None;
     if !show_plans {
         // Hidden when overview_mode == Metered.
@@ -376,13 +406,13 @@ pub fn render_overview_tab(
                 };
                 push_text(
                     texts,
-                    fit_dp(bmsg, content_w - 28.0, 10.5),
+                    fit_dp(bmsg, content_w - 28.0, 11.0),
                     origin_x + 14.0,
                     y + 36.0,
                     content_w - 28.0,
-                    15.0,
+                    16.0,
                     TextRole::Body,
-                    10.5,
+                    11.0,
                     bcol,
                 );
             }
@@ -411,7 +441,7 @@ pub fn render_overview_tab(
                         } else {
                             format!("剩余 {:.0}% · {clean_r} 后重置", rem)
                         };
-                        let mw = estimate_text_width_dp(&meta, 11.5);
+                        let mw = estimate_text_width_dp(&meta, 11.0);
                         push_text(
                             texts,
                             meta,
@@ -420,7 +450,7 @@ pub fn render_overview_tab(
                             mw + 8.0,
                             16.0,
                             TextRole::Numeric,
-                            11.5,
+                            11.0,
                             palette.muted,
                         );
                         draw_progress_bar(
@@ -456,7 +486,7 @@ pub fn render_overview_tab(
     }
 
     if show_metered {
-        y += crate::main_window::overview_metered::render_metered_overview_card(
+        y += render_metered_overview_card(
             pm,
             texts,
             hits,
@@ -473,7 +503,7 @@ pub fn render_overview_tab(
             palette,
         );
     }
-
+    apply_numeric_pulse(&mut texts[pulse_start..], palette.accent, refresh_pulse_t);
     // 4. Agent panel.
     y += render_agent_panel(
         pm,

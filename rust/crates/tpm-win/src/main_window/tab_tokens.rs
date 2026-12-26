@@ -7,7 +7,7 @@ pub(crate) mod chart_axis;
 
 use std::time::Instant;
 
-use tiny_skia::PixmapMut;
+use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
@@ -20,6 +20,7 @@ use crate::main_window::tokens_charts::{
 use crate::main_window::tokens_kpi::render_token_kpis;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::hex_color;
+use crate::render::surface_tokens::rgba_color;
 use crate::state::ViewState;
 use crate::state_m3::{
     SparklineMode, TokenDims, TokenModelRow, TokenRange, TokenSort, TOKEN_SOURCES,
@@ -133,6 +134,46 @@ fn subtract_baseline(rows: &[&TokenModelRow], ts: &TokensTabState) -> TokenDims 
     )
 }
 
+/// Subtle post-refresh numeric tint (Motion #10, 220ms linear decay, zero layout shift).
+/// Returns exact `base` when `pulse_t <= 0.0` (or `NaN`); clamps `pulse_t` to `0.0..=1.0`,
+/// blends RGB gently toward `accent`, and preserves `base.alpha()`.
+pub(crate) fn pulse_numeric_color(base: Color, accent: Color, pulse_t: f32) -> Color {
+    if pulse_t.is_nan() || pulse_t <= 0.0 {
+        return base;
+    }
+    const MAX_TINT: f32 = 0.32;
+    let w = pulse_t.clamp(0.0, 1.0) * MAX_TINT;
+    let lerp = |a: f32, b: f32| (a + (b - a) * w).clamp(0.0, 1.0);
+    Color::from_rgba(
+        lerp(base.red(), accent.red()),
+        lerp(base.green(), accent.green()),
+        lerp(base.blue(), accent.blue()),
+        base.alpha(),
+    )
+    .unwrap_or(base)
+}
+
+/// Apply `pulse_numeric_color` in-place to `Numeric` / `NumericBold` text items only,
+/// preserving exact coordinates, box sizes, font sizes, and `tnum` `TextRole`.
+pub(crate) fn apply_numeric_pulse(items: &mut [TextBufItem], accent_hex: &str, pulse_t: f32) {
+    if pulse_t.is_nan() || pulse_t <= 0.0 {
+        return;
+    }
+    let accent = hex_color(accent_hex, 255);
+    for item in items {
+        if !matches!(item.role, TextRole::Numeric | TextRole::NumericBold) {
+            continue;
+        }
+        let (r, g, b) = item.rgb;
+        let tinted = pulse_numeric_color(rgba_color([r, g, b, 255]), accent, pulse_t);
+        item.rgb = (
+            (tinted.red() * 255.0).round().clamp(0.0, 255.0) as u8,
+            (tinted.green() * 255.0).round().clamp(0.0, 255.0) as u8,
+            (tinted.blue() * 255.0).round().clamp(0.0, 255.0) as u8,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_tokens_tab(
     pm: &mut PixmapMut<'_>,
@@ -149,6 +190,44 @@ pub fn render_tokens_tab(
     scale: f32,
     palette: &SemanticPalette,
     now: Instant,
+) -> f32 {
+    render_tokens_tab_with_pulse(
+        pm,
+        texts,
+        hits,
+        state,
+        ts,
+        icons,
+        origin_x,
+        start_y,
+        content_w,
+        viewport_bottom,
+        scroll_y,
+        scale,
+        palette,
+        now,
+        0.0,
+    )
+}
+
+#[allow(dead_code)] // Wired post-1B merge
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_tokens_tab_with_pulse(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    state: &ViewState,
+    ts: &TokensTabState,
+    icons: &BrandIconPool,
+    origin_x: f32,
+    start_y: f32,
+    content_w: f32,
+    viewport_bottom: f32,
+    scroll_y: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+    now: Instant,
+    refresh_pulse_t: f32,
 ) -> f32 {
     let mut y = start_y - scroll_y;
     let is_dark = state.effective_is_dark();
@@ -363,6 +442,7 @@ pub fn render_tokens_tab(
         .as_ref()
         .map(|m| m.token_stats.delta_tokens)
         .unwrap_or(0);
+    let kpi_start = texts.len();
     y += render_token_kpis(
         pm,
         texts,
@@ -376,6 +456,7 @@ pub fn render_tokens_tab(
         scale,
         palette,
     );
+    apply_numeric_pulse(&mut texts[kpi_start..], palette.accent, refresh_pulse_t);
 
     y += render_model_share_card(
         pm,
@@ -421,9 +502,9 @@ pub fn render_tokens_tab(
                 origin_x + 14.0,
                 top + 19.0,
                 content_w - 28.0,
-                18.0,
+                19.0,
                 TextRole::Body,
-                12.5,
+                13.0,
                 palette.muted,
             );
         }

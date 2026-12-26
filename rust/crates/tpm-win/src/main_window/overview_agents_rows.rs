@@ -49,7 +49,7 @@ pub(super) fn parent_badge_metrics<'a>(
         format!("{sub_total} 子")
     };
     let branch_w = if sub_total > 0 {
-        (estimate_text_width_dp(&branch_txt, 9.5) + 12.0).max(30.0)
+        (estimate_text_width_dp(&branch_txt, 10.0) + 12.0).max(30.0)
     } else {
         0.0
     };
@@ -66,7 +66,7 @@ pub(super) fn parent_badge_metrics<'a>(
         source_label(&grp.parent.source)
     };
     let src_w = if !parent_wrap && !src_txt.is_empty() {
-        (estimate_text_width_dp(src_txt, 9.5) + 10.0).min(64.0)
+        (estimate_text_width_dp(src_txt, 10.0) + 10.0).min(68.0)
     } else {
         0.0
     };
@@ -223,7 +223,7 @@ pub(super) fn render_parent_row(
             12.0,
             14.0,
             TextRole::BodyBold,
-            9.5,
+            10.0,
             palette.text_secondary,
         );
         bx += MAIN_BADGE_W_DP + 4.0;
@@ -244,7 +244,7 @@ pub(super) fn render_parent_row(
             bm.branch_w - 8.0,
             14.0,
             TextRole::BodyBold,
-            9.5,
+            10.0,
             bfg,
         );
         bx += bm.branch_w + 4.0;
@@ -282,13 +282,13 @@ pub(super) fn render_parent_row(
         );
         push_text(
             texts,
-            fit_dp(bm.src_txt, bm.src_w - 8.0, 9.5),
+            fit_dp(bm.src_txt, bm.src_w - 8.0, 10.0),
             bx + 5.0,
             ay + 9.0,
             bm.src_w - 6.0,
             14.0,
             TextRole::Body,
-            9.5,
+            10.0,
             palette.muted,
         );
     }
@@ -322,16 +322,16 @@ pub(super) fn render_parent_row(
         );
     }
     if !elapsed_txt.is_empty() {
-        let ew = estimate_text_width_dp(elapsed_txt, 10.5);
+        let ew = estimate_text_width_dp(elapsed_txt, 11.0);
         push_text(
             texts,
             elapsed_txt,
             origin_x + content_w - 14.0 - ew,
             ay + 9.0,
             ew + 4.0,
-            14.0,
+            16.0,
             TextRole::Numeric,
-            10.5,
+            11.0,
             palette.muted,
         );
     }
@@ -386,7 +386,7 @@ pub(super) fn render_child_row(
     );
     let mut sx = origin_x + 82.0;
     let role_txt = tpm_core::presentation::labels::format_subagent_role_zh(&sub.subagent_kind);
-    let role_w = (estimate_text_width_dp(&role_txt, 9.5) + 10.0).clamp(32.0, 68.0);
+    let role_w = (estimate_text_width_dp(&role_txt, 10.0) + 10.0).clamp(32.0, 68.0);
     draw_pill(
         pm,
         sx,
@@ -400,13 +400,13 @@ pub(super) fn render_child_row(
     );
     push_text(
         texts,
-        fit_dp(&role_txt, role_w - 8.0, 9.5),
+        fit_dp(&role_txt, role_w - 8.0, 10.0),
         sx + 5.0,
         ay + 6.0,
         role_w - 6.0,
         14.0,
         TextRole::BodyBold,
-        9.5,
+        10.0,
         palette.subagent,
     );
     sx += role_w + 5.0;
@@ -426,55 +426,55 @@ pub(super) fn render_child_row(
     let smax = (origin_x + content_w - sx - right_reserve).max(40.0);
     push_text(
         texts,
-        fit_dp(&sub.title, smax, 11.5),
+        fit_dp(&sub.title, smax, 11.0),
         sx,
         ay + 5.0,
         smax + 2.0,
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         palette.text_secondary,
     );
     if sub_wrap {
         push_text(
             texts,
-            fit_dp(&sub.status_text, content_w - 94.0, 10.5),
+            fit_dp(&sub.status_text, content_w - 94.0, 11.0),
             origin_x + 82.0,
             ay + 21.0,
             content_w - 94.0,
-            14.0,
+            16.0,
             TextRole::Body,
-            10.5,
+            11.0,
             stext_hex,
         );
     } else {
         if !sub.status_text.is_empty() {
             let stx = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
-            let st_fit = fit_dp(&sub.status_text, status_col_w - 6.0, 10.5);
-            let st_w = estimate_text_width_dp(&st_fit, 10.5).min(status_col_w - 6.0);
+            let st_fit = fit_dp(&sub.status_text, status_col_w - 6.0, 11.0);
+            let st_w = estimate_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
             push_text(
                 texts,
                 st_fit,
                 stx + (status_col_w - 6.0 - st_w).max(0.0),
                 ay + 6.0,
                 status_col_w,
-                14.0,
+                16.0,
                 TextRole::Body,
-                10.5,
+                11.0,
                 stext_hex,
             );
         }
         if !sub.elapsed_label.is_empty() {
-            let ew = estimate_text_width_dp(&sub.elapsed_label, 10.5);
+            let ew = estimate_text_width_dp(&sub.elapsed_label, 11.0);
             push_text(
                 texts,
                 &sub.elapsed_label,
                 origin_x + content_w - 14.0 - ew,
                 ay + 6.0,
                 ew + 4.0,
-                14.0,
+                16.0,
                 TextRole::Numeric,
-                10.5,
+                11.0,
                 palette.muted,
             );
         }
