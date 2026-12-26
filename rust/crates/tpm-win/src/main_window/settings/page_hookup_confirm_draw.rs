@@ -11,19 +11,35 @@ use crate::main_window::controls::{
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::win32_sys::dwrite::TextRole;
 
+const fn is_cjk_no_line_start(ch: char) -> bool {
+    matches!(
+        ch,
+        '，' | '。' | '；' | '：' | '、' | '）' | '】' | '》' | '”' | '’'
+    )
+}
+
 #[inline(never)]
 pub(super) fn wrap_zh_lines(text: &str, max_chars: usize) -> Vec<String> {
-    let limit = max_chars.max(16);
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for ch in text.chars() {
-        cur.push(ch);
-        if cur.chars().count() >= limit {
-            lines.push(std::mem::take(&mut cur));
-        }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return Vec::new();
     }
-    if !cur.is_empty() {
-        lines.push(cur);
+    let limit = max_chars.max(1);
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let mut end = (start + limit).min(chars.len());
+        if end < chars.len() && is_cjk_no_line_start(chars[end]) {
+            let mut back = end;
+            while back > start + 1 && is_cjk_no_line_start(chars[back]) {
+                back -= 1;
+            }
+            if !is_cjk_no_line_start(chars[back]) {
+                end = back;
+            }
+        }
+        lines.push(chars[start..end].iter().collect());
+        start = end;
     }
     lines
 }
@@ -234,4 +250,76 @@ pub(super) fn draw_disabled_confirm_btn(
         11.0,
         fg,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_cjk_no_line_start, wrap_zh_lines};
+    use tpm_core::hookup::matrix::GENERAL_INTERACTIVE_NOTICE;
+
+    #[test]
+    fn wrap_zh_lines_general_interactive_notice_all_widths() {
+        for max_chars in 22..=70 {
+            let lines = wrap_zh_lines(GENERAL_INTERACTIVE_NOTICE, max_chars);
+            assert!(!lines.is_empty(), "empty lines for max_chars={max_chars}");
+            for line in &lines {
+                assert!(
+                    line.chars().count() <= max_chars,
+                    "line exceeds {max_chars} chars: {line:?}"
+                );
+                if let Some(first) = line.chars().next() {
+                    assert!(
+                        !is_cjk_no_line_start(first),
+                        "forbidden line start {first:?} for max_chars={max_chars}: {lines:?}"
+                    );
+                }
+            }
+            assert_eq!(lines.concat(), GENERAL_INTERACTIVE_NOTICE);
+        }
+    }
+
+    #[test]
+    fn wrap_zh_lines_consecutive_closing_punctuation() {
+        let sample = "配置文件（不经中转代理、不修改客户端标识）；请仅限本人交互式编程使用";
+        let chars: Vec<char> = sample.chars().collect();
+        assert_eq!(chars[20], '）');
+        assert_eq!(chars[21], '；');
+        for max_chars in 6..=32 {
+            let lines = wrap_zh_lines(sample, max_chars);
+            for line in &lines {
+                assert!(
+                    line.chars().count() <= max_chars,
+                    "line exceeds {max_chars} chars: {line:?}"
+                );
+                if let Some(first) = line.chars().next() {
+                    assert!(
+                        !is_cjk_no_line_start(first),
+                        "forbidden line start {first:?} for max_chars={max_chars}: {lines:?}"
+                    );
+                }
+            }
+            assert_eq!(lines.concat(), sample);
+        }
+    }
+
+    #[test]
+    fn wrap_zh_lines_edge_inputs_no_panic_no_dropped_chars() {
+        for max_chars in [0, 1, 2, 22] {
+            assert!(wrap_zh_lines("", max_chars).is_empty());
+        }
+        for sample in ["，，，", "标识）；请", "AB，C"] {
+            for max_chars in [0, 1, 2] {
+                let lines = wrap_zh_lines(sample, max_chars);
+                assert_eq!(lines.concat(), sample);
+                if max_chars >= 1 {
+                    for line in &lines {
+                        let count = line.chars().count();
+                        assert!((1..=max_chars).contains(&count));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrap_zh_lines("AB，C", 2), vec!["A", "B，", "C"]);
+        assert_eq!(wrap_zh_lines("，，，", 2), vec!["，，", "，"]);
+    }
 }
