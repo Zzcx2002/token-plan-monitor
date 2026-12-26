@@ -264,6 +264,7 @@ fn delete_plan_account_dyn(
     }
     st.sync_selected_plan_or_reset();
     st.invalidate_connectivity_test(false);
+    st.hookup_batch.clear_journal_and_banner();
     if let Err(e) = delete_cred(&target.provider, &target.account_id) {
         st.status_feedback = Some((
             crate::render::layout_kit::concat2("账号已移除，但清理凭据失败：", &e.to_string()),

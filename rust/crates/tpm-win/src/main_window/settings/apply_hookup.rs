@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Safe 4-CLI TOCTOU-guarded hookup execution, Claude 3-way restore, and
+//! Safe 5-CLI TOCTOU-guarded hookup execution, Claude 3-way restore, and
 //! ephemeral `plan_inference:*` Vault key reuse (zero plaintext leak, zero bypasses).
 
 use std::path::{Path, PathBuf};
@@ -13,32 +13,31 @@ use crate::main_window::settings::{EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY};
 use tpm_core::atomic_io::{guard_safe_config_path, read_file_bounded, MAX_CONFIG_FILE_BYTES};
 use tpm_core::hookup::claude_code::{
     apply_claude_request, mark_onboarding_completed, parse_settings_document,
-    resolve_onboarding_path, resolve_settings_path, ClaudeApplyRequest,
+    resolve_onboarding_path, ClaudeApplyRequest,
 };
-use tpm_core::hookup::claude_restore::{restore_claude_managed_default, ClaudeManagedBaseline};
-use tpm_core::hookup::codex_cli::{
-    apply_codex_request, resolve_codex_config_path, restore_codex_openai_default, CodexApplyRequest,
-};
-use tpm_core::hookup::hermes_cli::{
-    apply_hermes_config, hermes_provider_slug, restore_hermes_default, HermesApplyRequest,
-};
+use tpm_core::hookup::claude_restore::ClaudeManagedBaseline;
+use tpm_core::hookup::codex_cli::{apply_codex_request, CodexApplyRequest};
+use tpm_core::hookup::hermes_cli::{apply_hermes_config, hermes_provider_slug, HermesApplyRequest};
 use tpm_core::hookup::matrix::PlanScopeKind;
-use tpm_core::hookup::openclaw_cli::{
-    openclaw_provider_id, resolve_openclaw_paths, OpenClawApplyRequest, OpenClawPaths,
-};
-use tpm_core::hookup::openclaw_io::{
-    apply_openclaw_config_checked, restore_openclaw_default_checked, OpenClawExpectedVersions,
-};
+use tpm_core::hookup::openclaw_cli::{openclaw_provider_id, OpenClawApplyRequest, OpenClawPaths};
+use tpm_core::hookup::openclaw_io::{apply_openclaw_config_checked, OpenClawExpectedVersions};
 #[cfg(test)]
 use tpm_core::vault::slots::{guard_mimo_metered_key, guard_mimo_plan_key};
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
+use crate::main_window::settings::apply_hookup_batch::execute_hookup_batch_confirm_dyn;
+#[cfg(test)]
+pub use crate::main_window::settings::apply_hookup_batch::execute_hookup_batch_undo_with;
+pub use crate::main_window::settings::apply_hookup_batch::{
+    execute_hookup_batch_undo_action, prepare_hookup_batch_confirm_with,
+};
+use crate::main_window::settings::apply_hookup_batch_undo::{run_cli_restore, run_opencode_apply};
 use crate::main_window::settings::apply_hookup_preview::is_claude_doc_tpm_managed;
 pub use crate::main_window::settings::apply_hookup_preview::{
     prepare_hookup_apply_confirm_with, prepare_hookup_restore_confirm,
 };
 use crate::main_window::settings::hookup_drafts::{persist_hookup_prefs, resolve_plan_scope_kind};
-use crate::main_window::settings::hookup_probe::resolve_hermes_config_path_env;
+use crate::main_window::settings::hookup_paths::{resolve_home, HookupEnv};
 use crate::main_window::settings::page_hookup_confirm::{
     can_confirm_hookup_apply, HookupConfirmState,
 };
@@ -54,29 +53,22 @@ pub fn resolve_openclaw_agent_id(st: &SettingsState) -> &str {
     }
 }
 
+#[cfg(test)]
 pub fn resolve_openclaw_paths_for_state(
     st: &SettingsState,
     home: &Path,
 ) -> Result<OpenClawPaths, String> {
-    resolve_openclaw_paths(None, None, None, home, resolve_openclaw_agent_id(st))
-        .map_err(|e| e.to_user_zh())
+    HookupEnv::empty().openclaw_paths(home, resolve_openclaw_agent_id(st))
 }
 
-fn now_secs() -> f64 {
+pub(super) fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
 }
 
-pub(crate) fn user_home() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn auth_style_for(auth: &str, fallback: &str) -> String {
+pub(super) fn auth_style_for(auth: &str, fallback: &str) -> String {
     if auth == "env_key" {
         "env_key"
     } else {
@@ -234,12 +226,14 @@ pub(crate) fn mimo_reuse_disclosure(
     })
 }
 
-pub(crate) fn target_cli_static(cli: &str) -> &'static str {
+pub(crate) fn target_cli_strict(cli: &str) -> Result<&'static str, String> {
     match cli {
-        "codex" => "codex",
-        "hermes" => "hermes",
-        "openclaw" => "openclaw",
-        _ => "claude",
+        "claude" => Ok("claude"),
+        "codex" => Ok("codex"),
+        "hermes" => Ok("hermes"),
+        "openclaw" => Ok("openclaw"),
+        "opencode" => Ok("opencode"),
+        other => Err(format!("未知的接入目标：{other}")),
     }
 }
 
@@ -247,16 +241,9 @@ pub(crate) fn resolve_target_path(
     st: &SettingsState,
     cli: &str,
     home: &Path,
+    env: &HookupEnv,
 ) -> Result<(PathBuf, Option<OpenClawPaths>), String> {
-    match cli {
-        "codex" => Ok((resolve_codex_config_path(None, home), None)),
-        "hermes" => Ok((resolve_hermes_config_path_env(home), None)),
-        "openclaw" => {
-            let paths = resolve_openclaw_paths_for_state(st, home)?;
-            Ok((paths.config_path.clone(), Some(paths)))
-        }
-        _ => Ok((resolve_settings_path(None, home), None)),
-    }
+    env.resolve_target_path(cli, home, resolve_openclaw_agent_id(st))
 }
 
 fn load_vault_inference_key(
@@ -316,13 +303,14 @@ where
 
 pub(crate) type LoadInfKeyFn<'a> =
     dyn FnMut(&str, Option<&str>) -> Result<Option<String>, String> + 'a;
-type SaveInfKeyFn<'a> = dyn FnMut(&str, Option<&str>, &str) -> Result<(), String> + 'a;
+pub(crate) type SaveInfKeyFn<'a> = dyn FnMut(&str, Option<&str>, &str) -> Result<(), String> + 'a;
 
 #[inline(never)]
 fn run_cli_apply(
     st: &mut SettingsState,
     data_dir: &Path,
     home: &Path,
+    env: &HookupEnv,
     ts: f64,
     c: &crate::main_window::settings::page_hookup_confirm::HookupApplyConfirmState,
     effective_key: &str,
@@ -414,9 +402,8 @@ fn run_cli_apply(
                 .map(|_| ())
                 .map_err(|e| e.to_user_zh())
         }
-        _ => {
-            let paths = resolve_openclaw_paths(None, None, None, home, &c.eff_openclaw_agent_id)
-                .map_err(|e| e.to_user_zh())?;
+        "openclaw" => {
+            let paths = env.openclaw_paths(home, &c.eff_openclaw_agent_id)?;
             let req = OpenClawApplyRequest {
                 provider: c.eff_provider.clone(),
                 provider_id: openclaw_provider_id(&c.eff_provider).to_string(),
@@ -445,50 +432,8 @@ fn run_cli_apply(
             .map(|_| ())
             .map_err(|e| e.to_user_zh())
         }
-    }
-}
-
-#[inline(never)]
-fn run_cli_restore(
-    st: &SettingsState,
-    data_dir: &Path,
-    home: &Path,
-    ts: f64,
-    r: &crate::main_window::settings::page_hookup_confirm::HookupRestoreConfirmState,
-) -> Result<(), String> {
-    let expected = Some(r.expected_digest.as_str());
-    match r.cli_target {
-        "claude" => restore_claude_managed_default(
-            data_dir,
-            &r.resolved_path,
-            st.hookup_claude_baseline.as_ref(),
-            ts,
-            expected,
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_user_zh()),
-        "codex" => restore_codex_openai_default(data_dir, &r.resolved_path, ts, expected)
-            .map(|_| ())
-            .map_err(|e| e.to_user_zh()),
-        "hermes" => restore_hermes_default(data_dir, &r.resolved_path, ts, expected)
-            .map(|_| ())
-            .map_err(|e| e.to_user_zh()),
-        _ => {
-            let paths = resolve_openclaw_paths(None, None, None, home, &r.openclaw_agent_id)
-                .map_err(|e| e.to_user_zh())?;
-            restore_openclaw_default_checked(
-                data_dir,
-                &paths,
-                ts,
-                OpenClawExpectedVersions {
-                    config: expected,
-                    auth_profiles: r.expected_auth_digest.as_deref(),
-                    models: r.expected_models_digest.as_deref(),
-                },
-            )
-            .map(|_| ())
-            .map_err(|e| e.to_user_zh())
-        }
+        "opencode" => run_opencode_apply(data_dir, ts, c, effective_key),
+        other => Err(format!("未知的接入目标：{other}")),
     }
 }
 
@@ -503,7 +448,8 @@ fn execute_hookup_confirm_dyn(
     let Some(confirm) = st.hookup_confirm.take() else {
         return false;
     };
-    let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
+    let env = HookupEnv::for_home(home_override);
+    let home = resolve_home(home_override);
     let ts = now_secs();
     match confirm {
         HookupConfirmState::Apply(c) => {
@@ -527,7 +473,7 @@ fn execute_hookup_confirm_dyn(
             } else {
                 String::new()
             };
-            match run_cli_apply(st, data_dir, &home, ts, &c, &effective_key) {
+            match run_cli_apply(st, data_dir, &home, &env, ts, &c, &effective_key) {
                 Ok(()) => {
                     if c.save_inference_key
                         && c.base_url_verified
@@ -541,7 +487,9 @@ fn execute_hookup_confirm_dyn(
                         );
                     }
                     let _ = persist_hookup_prefs(st, data_dir);
+                    st.hookup_batch.clear_journal_and_banner();
                     st.hookup_confirm = None;
+                    st.refresh_batch_cli_probes(home_override);
                     st.hookup_status_badge = "TPM 已接管".to_string();
                     st.hookup_feedback =
                         Some((concat3("已安全写入 ", c.cli_label, " 配置。"), false));
@@ -560,12 +508,14 @@ fn execute_hookup_confirm_dyn(
                 st.hookup_confirm = Some(HookupConfirmState::Restore(r));
                 return false;
             }
-            match run_cli_restore(st, data_dir, &home, ts, &r) {
+            match run_cli_restore(st, data_dir, &home, &env, ts, &r) {
                 Ok(()) => {
                     if r.cli_target == "claude" {
                         st.hookup_claude_baseline = None;
                     }
+                    st.hookup_batch.clear_journal_and_banner();
                     st.hookup_confirm = None;
+                    st.refresh_batch_cli_probes(home_override);
                     st.hookup_status_badge = "原生默认".to_string();
                     st.hookup_feedback =
                         Some((concat3("已恢复 ", r.cli_label, " 默认配置。"), false));
@@ -579,6 +529,14 @@ fn execute_hookup_confirm_dyn(
                 }
             }
         }
+        HookupConfirmState::Batch(b) => execute_hookup_batch_confirm_dyn(
+            st,
+            data_dir,
+            home_override,
+            *b,
+            load_inf_key,
+            save_inf_key,
+        ),
     }
 }
 

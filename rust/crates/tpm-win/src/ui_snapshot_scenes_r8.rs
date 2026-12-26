@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave R8-1 6 new UI snapshot scenes (Light + Dark, expanding baseline `67 -> 73`):
+//! Wave R8-1 6 new UI snapshot scenes (Light + Dark, expanding baseline `67 -> 73`; R8-2B adds `#74..#81` -> `81`):
 //! - `settings_r8_hookup_dropdown`: Volcengine Agent Plan + Slot 1 overage + inline live dropdown
 //! - `settings_r8_hookup_confirm`: inline diff/compliance confirm card + Slot 2 privacy footer
 //! - `settings_r8_hookup_ide`: Slot 3 `plan_agreement_required` + collapsed/expanded closed-source IDE copy
@@ -123,13 +123,13 @@ fn push_r8_main_scene(
     });
 }
 
-/// Register the 6 Wave R8-1 scenes (`67 -> 73`).
+/// Register the 6 Wave R8-1 scenes (`67 -> 73`) and delegate 8 Wave R8-2B scenes (`73 -> 81`).
 pub(crate) fn push_r8_scenes(
     out: &mut Vec<SnapshotScene>,
     dark_base: ViewState,
     light_base: ViewState,
 ) {
-    for (base, is_dark) in [(light_base, false), (dark_base, true)] {
+    for (base, is_dark) in [(light_base.clone(), false), (dark_base.clone(), true)] {
         // #68/#69: inline live model dropdown + 3-state badge + Slot 1 overage warning.
         push_r8_main_scene(
             out,
@@ -212,4 +212,5 @@ pub(crate) fn push_r8_scenes(
             },
         );
     }
+    crate::ui_snapshot_scenes_r8_2::push_r8_2_scenes(out, dark_base, light_base);
 }

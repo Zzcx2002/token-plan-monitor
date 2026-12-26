@@ -7,6 +7,8 @@
 pub mod apply;
 mod apply_claude_hook;
 pub mod apply_hookup;
+mod apply_hookup_batch;
+mod apply_hookup_batch_undo;
 mod apply_hookup_preview;
 #[cfg(all(test, windows))]
 mod apply_tests;
@@ -16,7 +18,9 @@ pub mod connectivity;
 pub mod dispatch;
 mod dispatch_hookup;
 mod hookup_anim;
+pub mod hookup_batch_state;
 pub mod hookup_drafts;
+pub mod hookup_paths;
 pub mod hookup_probe;
 mod hydrate;
 pub mod page_account;
@@ -25,7 +29,10 @@ pub mod page_agents;
 mod page_agents_widgets;
 pub mod page_hookup;
 pub(crate) mod page_hookup_adv;
+mod page_hookup_batch;
+mod page_hookup_batch_banner;
 pub mod page_hookup_confirm;
+mod page_hookup_confirm_batch;
 mod page_hookup_confirm_draw;
 mod page_hookup_confirm_state;
 pub mod page_hookup_ide;
@@ -38,6 +45,8 @@ pub mod page_prefs;
 mod r7_lane_d_tests;
 #[cfg(test)]
 mod r7_lane_d_ui_tests;
+#[cfg(test)]
+mod r8_2_ui_tests;
 #[cfg(test)]
 mod r8_blind_review_extra_tests;
 #[cfg(test)]
@@ -214,6 +223,7 @@ pub struct SettingsState {
     pub hookup_dropdown_anim: Option<(Instant, bool, f32)>,
     pub hookup_success_pulse_at: Option<Instant>,
     pub hookup_confirm: Option<page_hookup_confirm::HookupConfirmState>,
+    pub hookup_batch: hookup_batch_state::HookupBatchUiState,
     pub hookup_claude_baseline: Option<tpm_core::hookup::claude_restore::ClaudeManagedBaseline>,
     pub status_feedback: Option<(String, bool)>,
     pub pending_focus_field: Option<u16>,
@@ -325,6 +335,7 @@ impl Default for SettingsState {
             hookup_dropdown_anim: None,
             hookup_success_pulse_at: None,
             hookup_confirm: None,
+            hookup_batch: hookup_batch_state::HookupBatchUiState::default(),
             hookup_claude_baseline: None,
             status_feedback: None,
             pending_focus_field: None,

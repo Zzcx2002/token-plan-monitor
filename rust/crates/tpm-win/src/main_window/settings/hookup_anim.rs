@@ -92,6 +92,14 @@ impl SettingsState {
         dd_active || pulse_active
     }
 
+    /// Unified window-hide cleanup: cancel pending fetches, zero transient secrets, drop batch journal.
+    pub fn on_window_hide(&mut self) {
+        self.invalidate_hookup_models_fetch(None);
+        self.hookup_api_key.clear();
+        self.hookup_claude_baseline = None;
+        self.hookup_batch.clear_journal_and_banner();
+    }
+
     /// Unified 9-point catalog fetch invalidation preserving `CON-2` monotonic generation guard.
     pub fn invalidate_hookup_models_fetch(&mut self, data_dir: Option<&Path>) {
         self.hookup_models_gen = self.hookup_models_gen.saturating_add(1);

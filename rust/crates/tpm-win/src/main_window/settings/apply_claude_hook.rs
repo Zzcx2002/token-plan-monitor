@@ -5,9 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use tpm_core::hookup::claude_code::resolve_settings_path;
-
 use super::apply::user_home;
+use super::hookup_paths::HookupEnv;
 use super::security::{
     install_claude_hook_file_in, is_non_official_https, remove_claude_hook_file_in, safe_url_origin,
 };
@@ -36,14 +35,16 @@ fn confirm_install_claude_hook_dyn(
     confirm: &mut dyn FnMut(&ConfirmDialogSpec) -> bool,
 ) -> bool {
     let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
-    let path = resolve_settings_path(None, &home);
+    let path = HookupEnv::for_home(home_override).claude_settings_path(&home);
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "TokenPlanMonitor.exe".to_string());
     let cmd = format!("\"{exe}\" agent-hook --agent claude_code");
     let spec = spec_confirm_claude_hook_install(
         &path.display().to_string(),
-        &[format!("hooks.UserPromptSubmit/Stop/Notification -> {cmd}")],
+        &[format!(
+            "hooks.UserPromptSubmit/Stop/Notification 指向 {cmd}"
+        )],
     );
     if !confirm(&spec) {
         st.status_feedback = Some(("已取消安装".to_string(), false));
@@ -139,7 +140,7 @@ fn remove_claude_hook_dyn(
     remove_file: &mut dyn FnMut(&Path) -> Result<usize, String>,
 ) -> bool {
     let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
-    let path = resolve_settings_path(None, &home);
+    let path = HookupEnv::for_home(home_override).claude_settings_path(&home);
     let spec = spec_confirm_claude_hook_remove(&path.display().to_string());
     if !confirm(&spec) {
         st.status_feedback = Some(("已取消移除".to_string(), false));

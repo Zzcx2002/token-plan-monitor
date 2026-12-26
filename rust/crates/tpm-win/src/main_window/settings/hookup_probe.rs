@@ -1,25 +1,21 @@
 #![forbid(unsafe_code)]
 
-//! Real 4-CLI disk hookup status badge probe & config directory opener.
+//! Real 5-CLI disk hookup status badge probe & config directory opener.
 
 use std::path::{Path, PathBuf};
 
 use tpm_core::schema::config::PlanAccountConfig;
 
+use crate::main_window::settings::hookup_batch_state::BatchCliProbe;
+use crate::main_window::settings::hookup_paths::{user_home, HookupEnv};
 use crate::main_window::settings::SettingsState;
 
-fn user_home() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-pub const HOOKUP_CLIS: [(&str, &str); 4] = [
+pub const HOOKUP_CLIS: [(&str, &str); 5] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("hermes", "Hermes"),
     ("openclaw", "OpenClaw"),
+    ("opencode", "OpenCode"),
 ];
 
 pub const HOOKUP_PROVIDERS: [(&str, &str); 4] = [
@@ -77,6 +73,16 @@ pub fn cli_capabilities(cli_id: &str) -> CliCapabilities {
             primary_btn: "写入 OpenClaw 配置",
             restore_btn: "恢复 OpenClaw 默认",
         },
+        "opencode" => CliCapabilities {
+            id: "opencode",
+            display_name: "OpenCode",
+            has_restore: true,
+            has_reasoning_effort: false,
+            api_modes: &["openai-completions", "openai-responses"],
+            auth_styles: &["api_key", "env_key"],
+            primary_btn: "写入 OpenCode 配置",
+            restore_btn: "恢复 OpenCode 默认",
+        },
         _ => CliCapabilities {
             id: "claude",
             display_name: "Claude Code",
@@ -91,15 +97,9 @@ pub fn cli_capabilities(cli_id: &str) -> CliCapabilities {
 }
 
 /// Resolve Hermes config path respecting `$HERMES_HOME` then `%LOCALAPPDATA%\hermes\config.yaml` (`P0-6`/`B-10`).
+#[cfg(test)]
 pub fn resolve_hermes_config_path_env(home: &Path) -> PathBuf {
-    let hermes_home = std::env::var("HERMES_HOME").ok();
-    let local_app = std::env::var("LOCALAPPDATA").ok();
-    tpm_core::hookup::hermes_cli::resolve_hermes_config_path(
-        hermes_home.as_deref(),
-        local_app.as_deref(),
-        home,
-        cfg!(windows),
-    )
+    HookupEnv::from_process().hermes_config_path(home)
 }
 
 /// Returns `false` for local-only monitor providers without external CLI hookup endpoints (`P1-6`).
@@ -132,26 +132,20 @@ pub fn active_hookup_plan_picker_index(
         .unwrap_or(0)
 }
 
-/// Resolve the primary config file path for a given hookup CLI under an explicit home dir.
-pub fn cli_config_path_with_home(cli_id: &str, home: &Path) -> PathBuf {
-    match cli_id {
-        "codex" => home.join(".codex").join("config.toml"),
-        "hermes" => resolve_hermes_config_path_env(home),
-        "openclaw" => home.join(".openclaw").join("openclaw.json"),
-        _ => tpm_core::hookup::claude_code::resolve_settings_path(None, home),
-    }
-}
-
 /// Resolve the primary config file path for a given hookup CLI.
 pub fn cli_config_path(cli_id: &str) -> PathBuf {
-    cli_config_path_with_home(cli_id, &user_home())
+    HookupEnv::from_process().cli_primary_path(cli_id, &user_home())
 }
 
-/// Probe real disk state for a CLI config file and return an honest status badge label.
-pub fn probe_cli_hookup_badge(cli_id: &str) -> String {
-    let path = cli_config_path(cli_id);
+/// Probe disk state using explicit `home` and `env`, distinguishing `"未安装"` vs `"原生默认"`.
+pub fn probe_cli_hookup_badge_with_env(cli_id: &str, home: &Path, env: &HookupEnv) -> String {
+    let path = env.cli_primary_path(cli_id, home);
     if !path.is_file() {
-        return "原生默认".to_string();
+        return if env.is_cli_installed(cli_id, home) {
+            "原生默认".to_string()
+        } else {
+            "未安装".to_string()
+        };
     }
     let Ok(text) = std::fs::read_to_string(&path) else {
         return "无法读取".to_string();
@@ -174,6 +168,26 @@ pub fn probe_cli_hookup_badge(cli_id: &str) -> String {
     } else {
         "已检测到配置".to_string()
     }
+}
+
+/// Probe real disk state for a CLI config file and return an honest status badge label.
+pub fn probe_cli_hookup_badge(cli_id: &str) -> String {
+    let env = HookupEnv::from_process();
+    probe_cli_hookup_badge_with_env(cli_id, &user_home(), &env)
+}
+
+/// Probe all 5 CLIs in canonical order using explicit `home` and `env`.
+pub fn probe_all_batch_clis_with_env(home: &Path, env: &HookupEnv) -> Vec<BatchCliProbe> {
+    HOOKUP_CLIS
+        .iter()
+        .map(|&(id, label)| BatchCliProbe {
+            cli_id: id,
+            cli_label: label,
+            installed: env.is_cli_installed(id, home),
+            resolved_path: env.cli_primary_path(id, home),
+            status_badge: probe_cli_hookup_badge_with_env(id, home, env),
+        })
+        .collect()
 }
 
 /// Friendly Chinese/short label for raw API protocol enums.

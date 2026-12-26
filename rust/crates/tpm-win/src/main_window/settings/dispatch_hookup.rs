@@ -9,7 +9,8 @@ use tpm_core::vault::slots::guard_mimo_plan_key;
 use crate::main_window::controls::HitAction;
 use crate::main_window::settings::apply::confirm_fetch_models_action;
 use crate::main_window::settings::apply_hookup::{
-    execute_hookup_confirm_action, prepare_hookup_apply_confirm_with,
+    execute_hookup_batch_undo_action, execute_hookup_confirm_action,
+    prepare_hookup_apply_confirm_with, prepare_hookup_batch_confirm_with,
     prepare_hookup_restore_confirm,
 };
 use crate::main_window::settings::connectivity::{
@@ -170,11 +171,13 @@ pub(super) fn dispatch_hookup_hit(
             }
             seed_hookup_fields_for_context(st, None, data_dir);
             st.invalidate_hookup_models_fetch(data_dir);
+            st.hookup_batch.clear_journal_and_banner();
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupSource(s) => {
             save_current_hookup_draft(st);
             st.hookup_source_kind = s.clone();
+            st.hookup_batch.clear_journal_and_banner();
             if s == "proxy" {
                 st.hookup_plan_account_id = None;
                 st.hookup_reuse_mimo_key = false;
@@ -228,11 +231,13 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_plan_scope_override = sc.clone();
             st.hookup_base_url = derive_hookup_url_from_matrix(st);
             st.invalidate_hookup_models_fetch(data_dir);
+            st.hookup_batch.clear_journal_and_banner();
             SettingsEffect::None
         }
         HitAction::SettingsToggleHookupTeamPlan => {
             st.hookup_plan_is_team = !st.hookup_plan_is_team;
             st.invalidate_hookup_models_fetch(data_dir);
+            st.hookup_batch.clear_journal_and_banner();
             SettingsEffect::None
         }
         HitAction::SettingsToggleHookupSaveInferenceKey => {
@@ -303,21 +308,66 @@ pub(super) fn dispatch_hookup_hit(
             SettingsEffect::None
         }
         HitAction::SettingsToggleConfirmInteractive => {
-            if let Some(HookupConfirmState::Apply(c)) = st.hookup_confirm.as_mut() {
-                c.interactive_checked = !c.interactive_checked;
+            match st.hookup_confirm.as_mut() {
+                Some(HookupConfirmState::Apply(c)) => {
+                    c.interactive_checked = !c.interactive_checked
+                }
+                Some(HookupConfirmState::Batch(b)) => {
+                    b.interactive_checked = !b.interactive_checked
+                }
+                _ => {}
             }
             SettingsEffect::None
         }
         HitAction::SettingsToggleConfirmOutOfAllowlist => {
-            if let Some(HookupConfirmState::Apply(c)) = st.hookup_confirm.as_mut() {
-                c.out_of_allowlist_checked = !c.out_of_allowlist_checked;
+            match st.hookup_confirm.as_mut() {
+                Some(HookupConfirmState::Apply(c)) => {
+                    c.out_of_allowlist_checked = !c.out_of_allowlist_checked
+                }
+                Some(HookupConfirmState::Batch(b)) => {
+                    b.out_of_allowlist_checked = !b.out_of_allowlist_checked
+                }
+                _ => {}
             }
             SettingsEffect::None
         }
         HitAction::SettingsToggleConfirmUnofficialDomain => {
-            if let Some(HookupConfirmState::Apply(c)) = st.hookup_confirm.as_mut() {
-                c.unofficial_domain_checked = !c.unofficial_domain_checked;
+            match st.hookup_confirm.as_mut() {
+                Some(HookupConfirmState::Apply(c)) => {
+                    c.unofficial_domain_checked = !c.unofficial_domain_checked
+                }
+                Some(HookupConfirmState::Batch(b)) => {
+                    b.unofficial_domain_checked = !b.unofficial_domain_checked
+                }
+                _ => {}
             }
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleBatchCli(cli_id) => {
+            st.hookup_batch.toggle_cli(cli_id);
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleBatchUninstalledExpand(cli_id) => {
+            st.hookup_batch.toggle_expand_uninstalled(cli_id);
+            SettingsEffect::None
+        }
+        HitAction::SettingsPreviewBatchHookup => {
+            let loader = if cfg!(test) {
+                load_inf_key_noop
+            } else {
+                load_inf_key_prod
+            };
+            st.hookup_confirm = prepare_hookup_batch_confirm_with(st, None, loader);
+            SettingsEffect::None
+        }
+        HitAction::SettingsUndoBatchHookup => {
+            if let Some(dir) = data_dir {
+                let _ = execute_hookup_batch_undo_action(st, dir);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsDismissBatchBanner => {
+            st.hookup_batch.clear_journal_and_banner();
             SettingsEffect::None
         }
         HitAction::SettingsConfirmHookup => {

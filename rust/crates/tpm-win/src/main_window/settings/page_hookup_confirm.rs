@@ -11,7 +11,8 @@ use tpm_core::presentation::brand::{canonical_brand_icon_id, format_model_displa
 use tpm_core::presentation::SemanticPalette;
 
 pub use crate::main_window::settings::page_hookup_confirm_state::{
-    can_confirm_hookup_apply, from_preview_entry, HookupApplyConfirmState, HookupConfirmState,
+    can_confirm_hookup_apply, can_confirm_hookup_batch, from_preview_entry,
+    HookupApplyConfirmState, HookupBatchConfirmRow, HookupBatchConfirmState, HookupConfirmState,
     HookupRestoreConfirmState,
 };
 
@@ -33,6 +34,7 @@ use crate::win32_sys::dwrite::TextRole;
 const OUT_OF_ALLOWLIST_WARN: &str =
     "检测到模型不在当前实时或内置套餐目录中，可能返回 403 或触发异常扣费。";
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn render_hookup_confirm_card(
@@ -48,6 +50,32 @@ pub fn render_hookup_confirm_card(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
+    render_hookup_confirm_card_with_vp(
+        pm, texts, hits, confirm, icons, is_dark, x, y, w, None, scale, palette,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn render_hookup_confirm_card_with_vp(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    confirm: &HookupConfirmState,
+    icons: Option<&BrandIconPool>,
+    is_dark: bool,
+    x: f32,
+    y: f32,
+    w: f32,
+    viewport_h: Option<f32>,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    if let HookupConfirmState::Batch(b) = confirm {
+        return crate::main_window::settings::page_hookup_confirm_batch::render_batch_confirm_card(
+            pm, texts, hits, b, icons, is_dark, x, y, w, viewport_h, scale, palette,
+        );
+    }
     let ix = x + 16.0;
     let iw = (w - 32.0).max(200.0);
     let foot_chars = (iw / 10.6).floor().max(22.0) as usize;
@@ -85,6 +113,7 @@ pub fn render_hookup_confirm_card(
             }
             (Vec::new(), h)
         }
+        HookupConfirmState::Batch(_) => return 0.0,
     };
     draw_settings_group_card(pm, x, y, w, est_h, false, scale, is_dark, palette);
 
@@ -114,6 +143,7 @@ pub fn render_hookup_confirm_card(
             BadgeTone::Warning,
             None,
         ),
+        HookupConfirmState::Batch(_) => return 0.0,
     };
     let brand_key = if cli_target == "claude" {
         "claude_code"
@@ -215,7 +245,7 @@ pub fn render_hookup_confirm_card(
                 .unwrap_or_else(|| "未设置".to_string());
             let readable = format_model_display_name(&c.new_model).replace('_', "-");
             let display_new = c.new_model.replace('_', "-");
-            let model_diff = format!("{old_s} -> {readable} ({display_new})");
+            let model_diff = format!("{old_s} 改为 {readable} ({display_new})");
             cy += draw_kv_row(
                 texts,
                 ix,
@@ -440,6 +470,7 @@ pub fn render_hookup_confirm_card(
             }
             cy += 38.0;
         }
+        HookupConfirmState::Batch(_) => return 0.0,
     }
     est_h.max(cy - y + 10.0)
 }

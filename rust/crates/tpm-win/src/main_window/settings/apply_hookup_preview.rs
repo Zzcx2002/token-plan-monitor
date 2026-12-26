@@ -16,12 +16,13 @@ use tpm_core::hookup::matrix::{
     QuotaGuardVerdict,
 };
 use tpm_core::hookup::openclaw_cli::normalize_openclaw_base_url;
+use tpm_core::hookup::opencode_cli::normalize_opencode_base_url;
 
 use crate::main_window::settings::apply_hookup::{
-    resolve_effective_hookup_url, resolve_openclaw_agent_id, resolve_openclaw_paths_for_state,
-    resolve_target_path, target_cli_static, user_home,
+    resolve_effective_hookup_url, resolve_openclaw_agent_id, resolve_target_path, target_cli_strict,
 };
 use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
+use crate::main_window::settings::hookup_paths::{resolve_home, HookupEnv};
 use crate::main_window::settings::hookup_probe::cli_capabilities;
 use crate::main_window::settings::page_hookup_confirm::{
     from_preview_entry, HookupApplyConfirmState, HookupConfirmState, HookupRestoreConfirmState,
@@ -36,10 +37,12 @@ fn normalize_url_for_cli(
     api_mode: &str,
 ) -> Result<String, String> {
     match cli {
+        "claude" => normalize_claude_base_url(raw, provider).map(|(u, _)| u),
         "codex" => normalize_codex_base_url(raw, provider).map(|(u, _)| u),
         "hermes" => normalize_hermes_base_url(raw, provider, api_mode).map(|(u, _)| u),
         "openclaw" => normalize_openclaw_base_url(raw, provider, api_mode).map(|(u, _)| u),
-        _ => normalize_claude_base_url(raw, provider).map(|(u, _)| u),
+        "opencode" => normalize_opencode_base_url(raw, provider).map(|(u, _)| u),
+        other => return Err(format!("未知的接入目标：{other}")),
     }
     .map_err(|e| e.to_user_zh())
 }
@@ -47,8 +50,9 @@ fn normalize_url_for_cli(
 fn inspect_openclaw_sidecars(
     st: &SettingsState,
     home: &Path,
+    env: &HookupEnv,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let paths = resolve_openclaw_paths_for_state(st, home)?;
+    let paths = env.openclaw_paths(home, resolve_openclaw_agent_id(st))?;
     let auth =
         inspect_optional_json_object(&paths.auth_profiles_path, "OpenClaw auth-profiles.json")
             .map_err(|e| e.to_user_zh())?;
@@ -89,10 +93,17 @@ fn prepare_hookup_apply_confirm_dyn(
     home_override: Option<&Path>,
     load_inf_key: &mut crate::main_window::settings::apply_hookup::LoadInfKeyFn<'_>,
 ) -> Option<HookupConfirmState> {
-    let cli = target_cli_static(&st.hookup_cli);
+    let cli = match target_cli_strict(&st.hookup_cli) {
+        Ok(c) => c,
+        Err(e) => {
+            st.hookup_feedback = Some((e, true));
+            return None;
+        }
+    };
     let caps = cli_capabilities(cli);
-    let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
-    let (resolved_path, _) = match resolve_target_path(st, cli, &home) {
+    let env = HookupEnv::for_home(home_override);
+    let home = resolve_home(home_override);
+    let (resolved_path, _) = match resolve_target_path(st, cli, &home, &env) {
         Ok(p) => p,
         Err(e) => {
             st.hookup_feedback = Some((e, true));
@@ -115,7 +126,7 @@ fn prepare_hookup_apply_confirm_dyn(
         }
     };
     let (exp_auth_digest, exp_models_digest) = if cli == "openclaw" {
-        match inspect_openclaw_sidecars(st, &home) {
+        match inspect_openclaw_sidecars(st, &home, &env) {
             Ok(pair) => pair,
             Err(e) => {
                 if hard_blocked_reason.is_none() {
@@ -367,10 +378,17 @@ pub fn prepare_hookup_restore_confirm(
     st: &mut SettingsState,
     home_override: Option<&Path>,
 ) -> Option<HookupConfirmState> {
-    let cli = target_cli_static(&st.hookup_cli);
+    let cli = match target_cli_strict(&st.hookup_cli) {
+        Ok(c) => c,
+        Err(e) => {
+            st.hookup_feedback = Some((e, true));
+            return None;
+        }
+    };
     let caps = cli_capabilities(cli);
-    let home = home_override.map(PathBuf::from).unwrap_or_else(user_home);
-    let (resolved_path, _) = match resolve_target_path(st, cli, &home) {
+    let env = HookupEnv::for_home(home_override);
+    let home = resolve_home(home_override);
+    let (resolved_path, _) = match resolve_target_path(st, cli, &home, &env) {
         Ok(p) => p,
         Err(e) => {
             st.hookup_feedback = Some((e, true));
@@ -382,7 +400,7 @@ pub fn prepare_hookup_restore_confirm(
         Err(e) => (String::new(), Some(e.to_user_zh())),
     };
     let (exp_auth_digest, exp_models_digest) = if cli == "openclaw" {
-        match inspect_openclaw_sidecars(st, &home) {
+        match inspect_openclaw_sidecars(st, &home, &env) {
             Ok(pair) => pair,
             Err(e) => {
                 if err.is_none() {
@@ -398,7 +416,12 @@ pub fn prepare_hookup_restore_confirm(
         "claude" => "三方安全还原受管字段，保留用户自定义 Hook、权限与 MCP",
         "codex" => "移除顶层受管模型与提供方，保留其他提供方与认证文件",
         "hermes" => "仅移除 TPM 托管提供方，保留其他设置与环境变量文件",
-        _ => "仅移除 TPM 托管配置，保留其他用户设置与 OAuth 凭据",
+        "openclaw" => "仅移除 TPM 托管配置，保留其他用户设置与 OAuth 凭据",
+        "opencode" => "仅移除 TPM 托管提供方与受管模型，保留其他设置与 OAuth 凭据",
+        other => {
+            st.hookup_feedback = Some((format!("未知的接入目标：{other}"), true));
+            return None;
+        }
     };
     Some(HookupConfirmState::Restore(Box::new(
         HookupRestoreConfirmState {

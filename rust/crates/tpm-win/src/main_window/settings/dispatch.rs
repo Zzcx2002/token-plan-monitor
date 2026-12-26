@@ -202,6 +202,7 @@ pub fn dispatch_settings_hit(
                 st.selected_plan_idx = st.selected_plan_idx.saturating_sub(1);
                 st.sync_selected_plan_or_reset();
                 st.invalidate_connectivity_test(false);
+                st.hookup_batch.clear_journal_and_banner();
                 true
             } else {
                 false

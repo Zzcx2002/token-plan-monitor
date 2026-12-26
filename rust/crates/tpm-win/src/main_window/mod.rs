@@ -127,6 +127,11 @@ impl MainWindowSurface {
             (init_h * scale).round() as i32,
         );
 
+        let reduce_motion = !crate::win32_sys::dwm::client_area_animations_enabled();
+        let settings = SettingsState {
+            prefers_reduced_motion: reduce_motion,
+            ..SettingsState::default()
+        };
         Ok(Self {
             win,
             backing: SurfaceBacking::new(),
@@ -146,12 +151,12 @@ impl MainWindowSurface {
             close_state: ControlState::Normal,
             theme_state: ControlState::Normal,
             last_chrome_dark: Some(is_dark),
-            anim: anim::MainAnimState::new(!crate::win32_sys::dwm::client_area_animations_enabled()),
+            anim: anim::MainAnimState::new(reduce_motion),
             last_anim_tick: None,
             overview: OverviewTabState::default(),
             tokens: TokensTabState::default(),
             history: HistoryTabState::default(),
-            settings: SettingsState::default(),
+            settings,
             export_feedback: None,
             pending_hotkey_refresh: false,
             pending_hotkey_tab: None,
@@ -322,9 +327,7 @@ impl MainWindowSurface {
         self.kill_anim_timer();
         self.anim.snap_all();
         self.last_anim_tick = None;
-        self.settings.invalidate_hookup_models_fetch(None);
-        self.settings.hookup_api_key.clear();
-        self.settings.hookup_claude_baseline = None;
+        self.settings.on_window_hide();
         self.edit_host.destroy_all();
         self.win.hide();
         self.backing.release();
@@ -377,10 +380,14 @@ impl MainWindowSurface {
 
     pub fn on_mouse_wheel(&mut self, delta: i16, state: &ViewState, renderer: &SharedRenderer) {
         let max_scroll = (self.content_h - self.viewport_h()).max(0.0);
-        if self.active_tab == MainTab::History
+        let inner_scrolled = (self.active_tab == MainTab::History
             && self.history.table_open
-            && body_clip::try_scroll_history_table(self, delta, max_scroll, state)
-        {
+            && body_clip::try_scroll_history_table(self, delta, max_scroll, state))
+            || (self.active_tab == MainTab::Settings
+                && self
+                    .settings
+                    .try_scroll_batch_confirm(delta, self.hover_pos, max_scroll));
+        if inner_scrolled {
             if self.visible {
                 let _ = self.render(state, renderer);
             }
