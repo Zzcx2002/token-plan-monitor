@@ -157,13 +157,13 @@ pub(super) fn render_batch_confirm_card(
     let summary = format!("凭据：{key_part}  ·  {}", b.backup_policy);
     push_text(
         texts,
-        fit_dp(&summary, iw - 20.0, 10.5),
+        fit_dp(&summary, iw - 20.0, 11.0),
         ix + 10.0,
         cy + 9.0,
         iw - 20.0,
         16.0,
         TextRole::Numeric,
-        10.5,
+        11.0,
         palette.text_secondary,
     );
     cy += 38.0;
@@ -253,7 +253,7 @@ pub(super) fn render_batch_confirm_card(
                     82.0,
                     16.0,
                     TextRole::BodyBold,
-                    11.5,
+                    11.0,
                     palette.text,
                 );
                 let mut px_x = abs_lx + 84.0;
@@ -304,13 +304,13 @@ pub(super) fn render_batch_confirm_card(
                 let diff_w = (ix + rx + rw - 8.0 - px_x).max(60.0);
                 push_text(
                     texts,
-                    fit_dp(&diff_txt, diff_w, 10.5),
+                    fit_dp(&diff_txt, diff_w, 11.0),
                     px_x,
                     l1_abs + 1.0,
                     diff_w,
                     15.0,
                     TextRole::Body,
-                    10.5,
+                    11.0,
                     palette.text_secondary,
                 );
             }
@@ -507,7 +507,7 @@ pub(super) fn render_batch_confirm_card(
             iw,
             14.5,
             TextRole::Body,
-            10.5,
+            11.0,
             palette.text_secondary,
         );
         cy += 14.5;

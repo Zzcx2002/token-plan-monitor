@@ -110,14 +110,14 @@ pub(super) fn render_closed_ide_section(
         fit_dp(
             "仅复制官方专属端点与模型 ID；绝不修改 IDE 私有配置、不建反代、不复制明文密钥。",
             gw - 20.0,
-            10.5,
+            11.0,
         ),
         gx + 10.0,
         y + 8.0,
         gw - 20.0,
         15.0,
         TextRole::Body,
-        10.5,
+        11.0,
         palette.text_secondary,
     );
     y += 38.0;
@@ -157,7 +157,9 @@ pub(super) fn render_closed_ide_section(
                     16.0 * scale,
                     16.0 * scale,
                     4.0 * scale,
-                    tiny_skia::Color::from_rgba8(240, 244, 250, 220),
+                    crate::render::surface_tokens::rgba_color(
+                        crate::render::surface_tokens::QODER_DARK_BACKING,
+                    ),
                 );
             }
             draw_resolved_icon_dp(
@@ -180,7 +182,7 @@ pub(super) fn render_closed_ide_section(
             (pill_w - (tx - px) - 6.0).max(20.0),
             14.0,
             TextRole::BodyBold,
-            10.5,
+            11.0,
             palette.text,
         );
     }
@@ -211,7 +213,7 @@ pub(super) fn render_closed_ide_section(
         (gw - 64.0).max(120.0),
         15.0,
         TextRole::Numeric,
-        10.5,
+        11.0,
         palette.text,
     );
     y += 22.0;
@@ -235,13 +237,13 @@ pub(super) fn render_closed_ide_section(
     );
     push_text(
         texts,
-        fit_dp(&model_disp, (gw - 64.0).max(120.0), 10.5),
+        fit_dp(&model_disp, (gw - 64.0).max(120.0), 11.0),
         gx + 64.0,
         y + 4.0,
         (gw - 64.0).max(120.0),
         15.0,
         TextRole::Numeric,
-        10.5,
+        11.0,
         palette.text,
     );
     y += 26.0;

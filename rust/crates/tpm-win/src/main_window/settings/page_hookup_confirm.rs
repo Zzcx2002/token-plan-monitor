@@ -389,7 +389,7 @@ pub(super) fn render_hookup_confirm_card_with_vp(
                     iw,
                     15.0,
                     TextRole::Body,
-                    10.5,
+                    11.0,
                     palette.text_secondary,
                 );
                 cy += 15.0;

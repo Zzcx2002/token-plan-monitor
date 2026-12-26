@@ -65,6 +65,8 @@ pub(super) fn render_metered_advanced_sections(
         palette,
     );
     if pipe_expanded {
+        let _defer_edits =
+            crate::main_window::tokens_share::SectionEditDeferGuard::enter("metered:pipeline");
         let guide_top = y;
         let gx = origin_x + 22.0;
         let gw = content_w - 26.0;
@@ -182,7 +184,7 @@ pub(super) fn render_metered_advanced_sections(
             gw,
             16.0,
             TextRole::BodyBold,
-            11.5,
+            11.0,
             palette.text,
         );
         y += 22.0;
@@ -267,6 +269,8 @@ pub(super) fn render_metered_advanced_sections(
         palette,
     );
     if bud_expanded {
+        let _defer_edits =
+            crate::main_window::tokens_share::SectionEditDeferGuard::enter("metered:budgets");
         let guide_top = y;
         let gx = origin_x + 22.0;
         let gw = content_w - 26.0;

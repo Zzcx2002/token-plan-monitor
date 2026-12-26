@@ -53,6 +53,8 @@ pub(super) fn render_account_advanced_section(
     );
     y = body_y;
     if expanded {
+        let _defer_edits =
+            crate::main_window::tokens_share::SectionEditDeferGuard::enter("account:advanced");
         let guide_top = y;
         let gx = origin_x + 22.0;
         let gw = content_w - 26.0;

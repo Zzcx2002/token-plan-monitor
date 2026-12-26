@@ -130,6 +130,8 @@ pub(super) fn render_hookup_advanced_section(
         return y - start_y;
     }
 
+    let _defer_edits =
+        crate::main_window::tokens_share::SectionEditDeferGuard::enter("hookup:advanced");
     let guide_top = y;
     let gx = origin_x + 22.0;
     let gw = content_w - 26.0;
@@ -142,13 +144,13 @@ pub(super) fn render_hookup_advanced_section(
         .unwrap_or_else(|| cli_config_path(&st.hookup_cli).display().to_string());
     push_text(
         texts,
-        fit_dp(&format!("写入目标：{target_path}"), gw, 10.5),
+        fit_dp(&format!("写入目标：{target_path}"), gw, 11.0),
         gx,
         y + 2.0,
         gw,
         15.0,
         TextRole::Numeric,
-        10.5,
+        11.0,
         palette.muted,
     );
     y += 20.0;
@@ -162,7 +164,7 @@ pub(super) fn render_hookup_advanced_section(
             68.0,
             16.0,
             TextRole::Body,
-            11.5,
+            11.0,
             palette.muted,
         );
         let m_items: Vec<(&str, HitAction)> = caps
@@ -215,7 +217,7 @@ pub(super) fn render_hookup_advanced_section(
                 (gw - 70.0).max(120.0),
                 15.0,
                 TextRole::BodyBold,
-                10.5,
+                11.0,
                 palette.danger_text,
             );
             y += 16.0;
@@ -230,7 +232,7 @@ pub(super) fn render_hookup_advanced_section(
             68.0,
             16.0,
             TextRole::Body,
-            11.5,
+            11.0,
             palette.muted,
         );
         let a_labels: Vec<(String, HitAction)> = caps
@@ -279,7 +281,7 @@ pub(super) fn render_hookup_advanced_section(
             68.0,
             16.0,
             TextRole::Body,
-            11.5,
+            11.0,
             palette.muted,
         );
         const EFFORTS: [(&str, &str); 4] = [
@@ -326,7 +328,7 @@ pub(super) fn render_hookup_advanced_section(
             68.0,
             16.0,
             TextRole::Body,
-            11.5,
+            11.0,
             palette.muted,
         );
         let r_items: Vec<(&str, HitAction)> = reg_opts

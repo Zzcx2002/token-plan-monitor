@@ -28,7 +28,7 @@ pub enum BadgeTone {
 
 /// Shared width calculation for `draw_badge_pill` so right-aligned callers match 100%.
 pub fn badge_pill_width(label: &str) -> f32 {
-    (estimate_text_width_dp(label, 10.5) + 20.0).clamp(48.0, 180.0)
+    (estimate_text_width_dp(label, 11.0) + 20.0).clamp(48.0, 180.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -86,8 +86,8 @@ pub fn draw_badge_pill(
         1.0,
         hex_color(border, 255),
     );
-    let text_fit = fit_dp(label, w - 12.0, 10.5);
-    let text_w = (estimate_text_width_dp(&text_fit, 10.5) / 1.06).min(w - 10.0);
+    let text_fit = fit_dp(label, w - 12.0, 11.0);
+    let text_w = (estimate_text_width_dp(&text_fit, 11.0) / 1.06).min(w - 10.0);
     let tx = x + ((w - text_w) * 0.5).max(4.0);
     push_text(
         texts,
@@ -97,7 +97,7 @@ pub fn draw_badge_pill(
         (w - (tx - x)).max(12.0),
         14.0,
         TextRole::BodyBold,
-        10.5,
+        11.0,
         fg,
     );
     w
@@ -137,13 +137,13 @@ pub fn draw_feedback_banner(
     );
     push_text(
         texts,
-        fit_dp(message, w - 24.0, 11.5),
+        fit_dp(message, w - 24.0, 11.0),
         x + 12.0,
         y + 10.0,
         w - 24.0,
         16.0,
         TextRole::BodyBold,
-        11.5,
+        11.0,
         fg,
     );
     h
@@ -171,7 +171,9 @@ pub fn draw_collapsible_header(
     draw_seam(pm, x, y, w, scale, palette);
     let hy = y + 2.0;
     let hh = 34.0;
-    if expanded {
+    let open_t = crate::main_window::tokens_share::frame_section_open_t(section_key, expanded);
+    if open_t > 0.01 {
+        let a = (110.0 * open_t).round().clamp(0.0, 255.0) as u8;
         fill_rounded_rect(
             pm,
             x * scale,
@@ -179,15 +181,15 @@ pub fn draw_collapsible_header(
             w * scale,
             hh * scale,
             8.0 * scale,
-            hex_color(palette.well_inset, 110),
+            hex_color(palette.well_inset, a),
         );
     }
-    crate::render::icons::draw_chevron(
+    crate::render::icons::draw_chevron_rotated(
         pm,
         (x + 14.0) * scale,
         (hy + hh * 0.5) * scale,
         11.0 * scale,
-        expanded,
+        open_t * 90.0,
         hex_color(palette.muted, 255),
     );
     push_text(
@@ -198,12 +200,12 @@ pub fn draw_collapsible_header(
         w * 0.55,
         18.0,
         TextRole::BodyBold,
-        12.5,
+        13.0,
         palette.text,
     );
     let mut right_edge = x + w - 8.0;
     if let Some((b_label, b_tone)) = badge {
-        let est_w = (b_label.chars().count() as f32 * 9.5 + 16.0).clamp(44.0, 148.0);
+        let est_w = badge_pill_width(b_label);
         let bx = right_edge - est_w;
         draw_badge_pill(pm, texts, bx, hy + 7.0, b_label, b_tone, scale, palette);
         right_edge = bx - 8.0;
@@ -287,20 +289,20 @@ pub fn draw_toggle_switch(
     let sh = 20.0;
     let sx = x + w - sw;
     let sy = y + 4.0;
-    let track = if checked {
-        palette.button_top
-    } else {
-        palette.field_outline
-    };
-    crate::render::layout_kit::draw_switch_pill(
+    let t = crate::main_window::anim::frame_toggle_t(
+        crate::main_window::anim::hit_action_key(&action),
+        checked,
+    );
+    crate::render::layout_kit::draw_switch_pill_t(
         pm,
         sx * scale,
         sy * scale,
         sw * scale,
         sh * scale,
         3.0 * scale,
-        checked,
-        hex_color(track, 255),
+        t,
+        hex_color(palette.field_outline, 255),
+        hex_color(palette.button_top, 255),
         hex_color(palette.button_text, 255),
         None,
     );
@@ -374,13 +376,13 @@ pub fn draw_checkbox(
     }
     push_text(
         texts,
-        fit_dp(label, w - 24.0, 11.5),
+        fit_dp(label, w - 24.0, 11.0),
         x + 22.0,
         y + 4.0,
         (w - 24.0).max(24.0),
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         palette.text,
     );
     hits.push(HitRegion {
@@ -429,14 +431,15 @@ pub fn draw_edit_field(
         w,
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         palette.muted,
     );
     let fy = y + 18.0;
     let fh = 29.0;
     let (sidebar_w_dp, w_dp, edits_deferred) =
         crate::main_window::body_clip::current_edit_x_bounds();
-    let visible = crate::main_window::body_clip::is_edit_visual_visible(
+    let section_deferred = crate::main_window::tokens_share::frame_section_edits_deferred();
+    let visual_visible = crate::main_window::body_clip::is_edit_visual_visible(
         sx,
         w,
         fy,
@@ -452,7 +455,7 @@ pub fn draw_edit_field(
     } else {
         palette.field_outline
     };
-    if visible {
+    if visual_visible {
         fill_rounded_rect(
             pm,
             sx * scale,
@@ -475,7 +478,7 @@ pub fn draw_edit_field(
     }
 
     let eye_reserve = if password {
-        if visible {
+        if visual_visible {
             let ex = sx + w - 28.0;
             let ey = fy + 5.0;
             push_text(
@@ -503,6 +506,33 @@ pub fn draw_edit_field(
         0.0
     };
 
+    if visual_visible && section_deferred {
+        let (preview, color) = if !value.is_empty() {
+            let txt = if password && !revealed {
+                "••••••"
+            } else {
+                value
+            };
+            (txt, palette.text)
+        } else {
+            (placeholder, palette.muted)
+        };
+        if !preview.is_empty() {
+            let pw = (w - 16.0 - eye_reserve).max(8.0);
+            push_text(
+                texts,
+                fit_dp(preview, pw, 12.0),
+                sx + 9.0,
+                fy + 6.0,
+                pw,
+                16.0,
+                TextRole::Body,
+                12.0,
+                color,
+            );
+        }
+    }
+
     let edit_x = ((sx + 8.0) * scale).round() as i32;
     let edit_y = ((fy + 5.0) * scale).round() as i32;
     let edit_w = ((w - 16.0 - eye_reserve).max(20.0) * scale).round() as i32;
@@ -519,19 +549,19 @@ pub fn draw_edit_field(
         placeholder: placeholder.to_string(),
         password,
         revealed,
-        visible,
+        visible: visual_visible && !section_deferred,
     });
 
     if let Some(err) = error_msg {
         push_text(
             texts,
-            fit_dp(err, w, 10.5),
+            fit_dp(err, w, 11.0),
             sx + 2.0,
             fy + fh + 3.0,
             w,
             14.0,
             TextRole::Body,
-            10.5,
+            11.0,
             palette.danger_text,
         );
         fh + 18.0 + 18.0

@@ -3,8 +3,12 @@
 //! Token Stats model-share card renderer
 //! (extracted from `tokens_charts.rs` to keep both files well under 520 LOC).
 
+use std::cell::Cell;
+
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
+
+use crate::main_window::sidebar_anim::SidebarState;
 
 use crate::main_window::controls::{
     draw_inset_group_card, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
@@ -217,6 +221,91 @@ pub(super) fn render_model_share_card(
     draw_three_segment_bar(pm, bar_x, bar_y, bar_w, 8.0, sum, scale, &dim_cols, palette);
     draw_dim_legend(pm, texts, bar_x, legend_y, bar_w, scale, &dim_cols, palette);
     share_card_h + 10.0
+}
+
+/// Deterministic non-zero key for a collapsible section (`0` is reserved for empty/none).
+pub(crate) fn section_anim_key(section_key: &str) -> u32 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    if section_key.is_empty() {
+        return 0;
+    }
+    let mut h = DefaultHasher::new();
+    section_key.hash(&mut h);
+    (h.finish() as u32).max(1)
+}
+
+thread_local! {
+    static FRAME_REFRESH_PULSE: Cell<f32> = const { Cell::new(0.0) };
+    static FRAME_SIDEBAR_ANIM: Cell<Option<SidebarState>> = const { Cell::new(None) };
+    static FRAME_SECTION_EDIT_DEFER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Set the per-frame post-refresh numeric pulse intensity (`0.0..=1.0`, Motion `#10`).
+pub(crate) fn set_frame_refresh_pulse(t: f32) {
+    FRAME_REFRESH_PULSE.with(|c| c.set(t.clamp(0.0, 1.0)));
+}
+
+/// Read the per-frame post-refresh numeric pulse intensity (`0.0..=1.0`, Motion `#10`).
+#[allow(dead_code)] // Wired post-merge to Overview/Tokens numeric pulse (Lane 1B-2 / R9-2)
+pub(crate) fn frame_refresh_pulse() -> f32 {
+    FRAME_REFRESH_PULSE.with(Cell::get)
+}
+
+pub(crate) struct FrameRefreshPulseGuard(f32);
+impl FrameRefreshPulseGuard {
+    pub(crate) fn enter(t: f32) -> Self {
+        let prev = FRAME_REFRESH_PULSE.with(|c| c.replace(t.clamp(0.0, 1.0)));
+        Self(prev)
+    }
+}
+impl Drop for FrameRefreshPulseGuard {
+    fn drop(&mut self) {
+        set_frame_refresh_pulse(self.0);
+    }
+}
+
+pub(crate) struct SidebarAnimFrameGuard(Option<SidebarState>);
+impl SidebarAnimFrameGuard {
+    pub(crate) fn enter(snapshot: SidebarState) -> Self {
+        Self(FRAME_SIDEBAR_ANIM.with(|c| c.replace(Some(snapshot))))
+    }
+}
+impl Drop for SidebarAnimFrameGuard {
+    fn drop(&mut self) {
+        FRAME_SIDEBAR_ANIM.with(|c| c.set(self.0));
+    }
+}
+
+pub(crate) fn frame_section_open_t(section_key: &str, expanded: bool) -> f32 {
+    let key = section_anim_key(section_key);
+    FRAME_SIDEBAR_ANIM.with(|c| {
+        c.get().map_or(f32::from(u8::from(expanded)), |sb| {
+            sb.section_open_t(key, expanded)
+        })
+    })
+}
+
+pub(crate) fn frame_is_section_settled(section_key: &str) -> bool {
+    let key = section_anim_key(section_key);
+    FRAME_SIDEBAR_ANIM.with(|c| c.get().is_none_or(|sb| sb.is_section_settled(key)))
+}
+
+pub(crate) struct SectionEditDeferGuard(bool);
+impl SectionEditDeferGuard {
+    pub(crate) fn enter(section_key: &str) -> Self {
+        let defer = !frame_is_section_settled(section_key);
+        Self(FRAME_SECTION_EDIT_DEFER.with(|c| c.replace(defer)))
+    }
+}
+impl Drop for SectionEditDeferGuard {
+    fn drop(&mut self) {
+        FRAME_SECTION_EDIT_DEFER.with(|c| c.set(self.0));
+    }
+}
+
+pub(crate) fn frame_section_edits_deferred() -> bool {
+    FRAME_SECTION_EDIT_DEFER.with(Cell::get)
 }
 
 /// Deterministic non-zero key for a `HitAction` (`0` is reserved for empty slot / `None`).

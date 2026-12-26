@@ -501,15 +501,59 @@ pub(super) fn apply_hit_action(
             contents: mw.history.export_json(state),
         },
         HitAction::ToggleCardStyle => MainWindowAction::ToggleCardStyle,
-        HitAction::ToggleTopmost => MainWindowAction::ToggleTopmost,
+        HitAction::ToggleTopmost => {
+            let instant = mw.should_snap_instant();
+            mw.anim.set_toggle(
+                crate::main_window::anim::hit_action_key(&HitAction::ToggleTopmost),
+                !state.top_most,
+                instant,
+            );
+            MainWindowAction::ToggleTopmost
+        }
         HitAction::ScrollbarTrack => MainWindowAction::None,
         other => {
+            let instant = mw.should_snap_instant();
+            let prev_toggle =
+                crate::main_window::settings::dispatch::settings_toggle_state(&mw.settings, &other);
+            let section_key = match &other {
+                HitAction::SettingsToggleSection(k) => Some(k.as_str()),
+                _ => None,
+            };
+            let proxy_err_forced = section_key == Some("metered:pipeline")
+                && state.m3.as_ref().is_some_and(|m| m.proxy_error.is_some());
             if let Some(eff) = dispatch_settings_hit(
                 &mut mw.settings,
                 &other,
                 mw.data_dir.as_deref(),
                 mw.win.hwnd(),
             ) {
+                if let (Some(prev_on), Some(new_on)) = (
+                    prev_toggle,
+                    crate::main_window::settings::dispatch::settings_toggle_state(
+                        &mw.settings,
+                        &other,
+                    ),
+                ) {
+                    if new_on != prev_on {
+                        mw.anim.set_toggle(
+                            crate::main_window::anim::hit_action_key(&other),
+                            new_on,
+                            instant,
+                        );
+                    }
+                }
+                if let Some(sec_key) = section_key {
+                    if !proxy_err_forced {
+                        mw.sidebar.trigger_section_anim(
+                            crate::main_window::tokens_share::section_anim_key(sec_key),
+                            mw.settings.is_expanded(sec_key),
+                            instant,
+                        );
+                    }
+                } else if mw.settings.pending_focus_field.is_some() && !mw.sidebar.is_sec_settled()
+                {
+                    mw.sidebar.trigger_section_anim(0, false, true);
+                }
                 match eff {
                     SettingsEffect::ResetScroll => {
                         mw.scroll_y = 0.0;
