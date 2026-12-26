@@ -23,7 +23,7 @@ use crate::render::canvas::{hex_color, ControlState};
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::surfaces::snapshot_hooks::RawSurfaceFrame;
-use crate::surfaces::{SharedRenderer, SurfaceBacking};
+use crate::surfaces::{dib_pixmap_mut, SharedRenderer, SurfaceBacking};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
@@ -72,8 +72,11 @@ pub(crate) fn render_main_window_snapshot_with_opts(
     let h_px = (h_dp * scale).round().max(1.0) as u32;
 
     let mut backing = SurfaceBacking::new();
-    let (dib, pm) = backing.ensure(w_px, h_px)?;
-    crate::main_window::render_sync::fill_main_l0_canvas(pm, w_px, h_px, scale, is_dark, palette);
+    let dib = backing.ensure_dib(w_px, h_px)?;
+    let mut pmut = dib_pixmap_mut(dib)?;
+    crate::main_window::render_sync::fill_main_l0_canvas(
+        &mut pmut, w_px, h_px, scale, is_dark, palette,
+    );
 
     let nav_idx = MainTab::ALL
         .iter()
@@ -88,7 +91,6 @@ pub(crate) fn render_main_window_snapshot_with_opts(
     let mut texts: Vec<TextBufItem> = Vec::with_capacity(128);
     let mut edits: Vec<EditFieldSpec> = Vec::with_capacity(16);
     let now = Instant::now();
-    let mut pmut = pm.as_mut();
 
     let mut sb = SidebarState::new(opts.user_collapsed, w_dp);
     if let Some(tip_idx) = opts.rail_tooltip_item {
@@ -255,8 +257,8 @@ pub(crate) fn render_main_window_snapshot_with_opts(
     );
     sidebar::draw_rail_tooltip(&mut pmut, &mut texts, &shell, &sb, scale, palette);
 
-    let pm_w = pm.width();
-    dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
+    let _ = (pmut,);
+    dib.swizzle_rgba_to_bgra_in_place();
     chrome::draw_main_texts(dib, &texts, renderer.dwrite.as_ref(), scale);
 
     let stride = dib.stride_bytes();

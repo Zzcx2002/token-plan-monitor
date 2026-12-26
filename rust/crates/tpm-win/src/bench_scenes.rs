@@ -443,12 +443,12 @@ fn render_island_frame(
 fn clear_active_rect(pm: &mut Pixmap, active_w: u32, active_h: u32, color: Color) {
     let rgba = color.to_color_u8();
     if rgba.alpha() == 0 {
-        crate::surfaces::clear_active_rect(pm, active_w, active_h);
+        crate::surfaces::clear_active_rect(&mut pm.as_mut(), active_w, active_h);
         return;
     }
     if rgba.alpha() == 255 {
         crate::surfaces::fill_active_rect(
-            pm,
+            &mut pm.as_mut(),
             active_w,
             active_h,
             (rgba.red(), rgba.green(), rgba.blue()),

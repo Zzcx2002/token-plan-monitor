@@ -23,7 +23,7 @@ use crate::render::surface_tokens::{
 };
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
-use crate::surfaces::{clamp_to_work_area, hex_rgb, SharedRenderer};
+use crate::surfaces::{clamp_to_work_area, dib_pixmap_mut, hex_rgb, SharedRenderer};
 
 impl MainWindowSurface {
     pub fn clamp_to_work_area(&self, work: (i32, i32, i32, i32)) {
@@ -94,8 +94,9 @@ impl MainWindowSurface {
         );
         let (body_y, vp_top, vp_bot) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
         let slide_y = body_y + self.sidebar.tab_enter_offset_dp();
-        let (dib, pm) = self.backing.ensure(w_px, h_px)?;
-        fill_main_l0_canvas(pm, w_px, h_px, scale, is_dark, palette);
+        let dib = self.backing.ensure_dib(w_px, h_px)?;
+        let mut pmut = dib_pixmap_mut(dib)?;
+        fill_main_l0_canvas(&mut pmut, w_px, h_px, scale, is_dark, palette);
         self.hits.clear();
         self.texts.clear();
         self.edits_buf.clear();
@@ -108,7 +109,6 @@ impl MainWindowSurface {
         );
         let _edit_x_guard =
             body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, self.sidebar.edits_deferred());
-        let mut pmut = pm.as_mut();
         let is_settings = self.active_tab == MainTab::Settings;
         let is_edit_tab = matches!(self.active_tab, MainTab::Settings | MainTab::Hookup);
         let vh = shell.viewport_h();
@@ -322,7 +322,7 @@ impl MainWindowSurface {
             self.pending_scroll_to_bottom = false;
             if (max_scroll - self.scroll_y).abs() > 0.5 {
                 self.scroll_y = max_scroll;
-                let _ = (dib, pm);
+                let _ = (pmut,);
                 return self.render_inner(state, renderer, false);
             }
         }
@@ -349,7 +349,7 @@ impl MainWindowSurface {
             }
         }
         if needs_refocus {
-            let _ = (dib, pm);
+            let _ = (pmut,);
             let res = self.render_inner(state, renderer, false);
             if res.is_ok() && !self.sidebar.edits_deferred() {
                 if let Some(fid) = focus_after_refocus {
@@ -358,15 +358,14 @@ impl MainWindowSurface {
             }
             return res;
         }
-        let pm_w = pm.width();
-        dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
-        let _ = (dib, pm);
+        let _ = (pmut,);
+        dib.swizzle_rgba_to_bgra_in_place();
         let refocused_fid = if allow_refocus && is_edit_tab && self.visible {
             self.settings.pending_focus_field.take()
         } else {
             None
         };
-        if let Some((dib, _)) = self.backing.dib_mut() {
+        if let Some(dib) = self.backing.dib_mut() {
             chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);
         }
         // Move/hide/destroy child EDIT HWNDs BEFORE present_opaque so WS_CLIPCHILDREN clips R_new.
@@ -403,7 +402,7 @@ pub(crate) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
 
 /// D-37 L0 canvas: lock `y < 32dp` strictly to `pal.surface`, fade `y >= 32dp` to L0 bottom.
 pub(crate) fn fill_main_l0_canvas(
-    pm: &mut tiny_skia::Pixmap,
+    pm: &mut tiny_skia::PixmapMut<'_>,
     w_px: u32,
     h_px: u32,
     scale: f32,
@@ -415,7 +414,7 @@ pub(crate) fn fill_main_l0_canvas(
     crate::surfaces::fill_active_rect(pm, w_px, lock_px, top_rgb);
     if h_px > lock_px {
         let bot_rgb = rgb_tuple(l0_bottom(is_dark));
-        crate::surfaces::fill_v_grad_rows(&mut pm.as_mut(), w_px, lock_px, h_px, top_rgb, bot_rgb);
+        crate::surfaces::fill_v_grad_rows(pm, w_px, lock_px, h_px, top_rgb, bot_rgb);
     }
 }
 

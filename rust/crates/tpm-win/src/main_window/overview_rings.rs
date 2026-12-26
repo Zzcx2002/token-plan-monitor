@@ -278,7 +278,12 @@ mod tests {
                 let mut pm = tiny_skia::Pixmap::new(w, h)
                     .ok_or_else(|| "pixmap alloc failed".to_string())?;
                 crate::main_window::render_sync::fill_main_l0_canvas(
-                    &mut pm, w, h, scale, is_dark, pal,
+                    &mut pm.as_mut(),
+                    w,
+                    h,
+                    scale,
+                    is_dark,
+                    pal,
                 );
                 let lock_rows = (32.0 * scale).ceil().clamp(1.0, h as f32) as u32;
                 for y in 0..lock_rows {

@@ -300,8 +300,8 @@ fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Resu
 
     let renderer = SharedRenderer::new();
     let mut backing = crate::surfaces::SurfaceBacking::new();
-    let (_dib, pm) = backing.ensure(384, 168)?;
-    let mut view = pm.as_mut();
+    let dib = backing.ensure_dib(384, 168)?;
+    let mut view = crate::surfaces::dib_pixmap_mut(dib)?;
     let (mut text_items, mut mask, mut hits) = (Vec::new(), 0u64, Vec::new());
     let pose = CardAnimPose::settled(&state);
     let cx = crate::surfaces::card_chips::CardCx {

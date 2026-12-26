@@ -23,7 +23,8 @@ use super::card_chrome::{card_chrome_layout, create_card_window};
 pub use super::card_render::CardHitAction;
 use super::card_render::{compute_resize_step, paint_card_frame};
 use super::{
-    clamp_to_work_area, dp_to_px, dpi_scale_from, hex_rgb, SharedRenderer, SurfaceBacking,
+    clamp_to_work_area, dp_to_px, dpi_scale_from, flush_text_rows, hex_rgb, SharedRenderer,
+    SurfaceBacking,
 };
 use crate::state::{CardPlanMode, CardTabMode, ViewState};
 use crate::win32_sys::window::Win32Window;
@@ -565,9 +566,16 @@ impl DesktopCardSurface {
             pose: &pose,
         };
         let (reduce, hits) = (self.reduce_motion, &mut self.row_hits);
-        self.has_agent_footer = self.backing.with_scratch(ren, w, h, |dib, pm| {
-            paint_card_frame(dib, pm, [w, h], dp, cx, st, ren, reduce, hits)
-        })?;
+        self.has_agent_footer = self.backing.with_single_buffer(
+            w,
+            h,
+            |mut view| paint_card_frame(&mut view, [w, h], dp, cx, st, ren, reduce, hits),
+            |dib, (items, mask, footer)| {
+                dib.swizzle_rgba_to_bgra_in_place();
+                flush_text_rows(dib, ren.dwrite.as_ref(), &items, mask, cx.s);
+                footer
+            },
+        )?;
         if pres {
             self.backing.present_opaque(&self.win)
         } else {

@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::Color;
 use tpm_core::presentation::{resolve_palette, EaseKind, Tween1D};
 
 use super::island::IslandSurface;
@@ -476,87 +476,83 @@ impl IslandMenuSurface {
         let w = cw + (pad as u32) * 2;
         let h = ch + (pad as u32) * 2;
         let radius = RADIUS_DP as f32 * s;
-        self.backing.with_scratch(renderer, w, h, |dib, pm| {
-            clear_active_rect(pm, w, h);
-            let mut view: PixmapMut<'_> = pm.as_mut();
-            draw_layered_shadow(
-                &mut view,
-                cw,
-                ch,
-                pad,
-                radius,
-                s,
-                popup_shadow_spec(is_dark),
-            );
-            fill_v_grad_rrect(
-                &mut view,
-                [pf, pf, cw as f32, ch as f32, radius],
-                hex_rgba(pal.card_top, 255),
-                hex_rgba(pal.card_bottom, 255),
-            );
-            stroke_rounded_rect(
-                &mut view,
-                pf + 0.5,
-                pf + 0.5,
-                cw as f32 - 1.0,
-                ch as f32 - 1.0,
-                (radius - 0.5).max(0.0),
-                1.0,
-                hex_rgba(pal.border, 255),
-            );
-            stroke_top_rim(
-                &mut view,
-                pf,
-                pf + 0.5,
-                cw as f32,
-                radius,
-                Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
-            );
-            let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
-            for (i, (_, label, checked)) in self.items.iter().enumerate() {
-                let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
-                if self.hover_idx == Some(i) {
-                    fill_rounded_rect(
-                        &mut view,
-                        pf + PAD_DP as f32 * s,
-                        pf + ry * s,
-                        (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
-                        ROW_H_DP as f32 * s,
-                        ROW_RADIUS_DP * s,
-                        hex_rgba(pal.hover, 255),
-                    );
+        self.backing.with_single_buffer(
+            w,
+            h,
+            |mut view| {
+                clear_active_rect(&mut view, w, h);
+                draw_layered_shadow(
+                    &mut view,
+                    cw,
+                    ch,
+                    pad,
+                    radius,
+                    s,
+                    popup_shadow_spec(is_dark),
+                );
+                fill_v_grad_rrect(
+                    &mut view,
+                    [pf, pf, cw as f32, ch as f32, radius],
+                    hex_rgba(pal.card_top, 255),
+                    hex_rgba(pal.card_bottom, 255),
+                );
+                stroke_rounded_rect(
+                    &mut view,
+                    pf + 0.5,
+                    pf + 0.5,
+                    cw as f32 - 1.0,
+                    ch as f32 - 1.0,
+                    (radius - 0.5).max(0.0),
+                    1.0,
+                    hex_rgba(pal.border, 255),
+                );
+                stroke_top_rim(
+                    &mut view,
+                    pf,
+                    pf + 0.5,
+                    cw as f32,
+                    radius,
+                    Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
+                );
+                let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
+                for (i, (_, label, checked)) in self.items.iter().enumerate() {
+                    let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
+                    if self.hover_idx == Some(i) {
+                        fill_rounded_rect(
+                            &mut view,
+                            pf + PAD_DP as f32 * s,
+                            pf + ry * s,
+                            (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
+                            ROW_H_DP as f32 * s,
+                            ROW_RADIUS_DP * s,
+                            hex_rgba(pal.hover, 255),
+                        );
+                    }
+                    if *checked {
+                        draw_checkmark(
+                            &mut view,
+                            pf + (MENU_W_DP as f32 - 18.0) * s,
+                            pf + (ry + ROW_H_DP as f32 * 0.5) * s,
+                            10.0 * s,
+                            hex_rgba(pal.accent, 255),
+                        );
+                    }
+                    text_items.push((
+                        label.clone(),
+                        pdp + 12.0,
+                        pdp + ry + 6.0,
+                        MENU_W_DP as f32 - 38.0,
+                        TextRole::Body,
+                        11.0,
+                        hex_rgb(pal.text),
+                    ));
                 }
-                if *checked {
-                    draw_checkmark(
-                        &mut view,
-                        pf + (MENU_W_DP as f32 - 18.0) * s,
-                        pf + (ry + ROW_H_DP as f32 * 0.5) * s,
-                        10.0 * s,
-                        hex_rgba(pal.accent, 255),
-                    );
-                }
-                text_items.push((
-                    label.clone(),
-                    pdp + 12.0,
-                    pdp + ry + 6.0,
-                    MENU_W_DP as f32 - 38.0,
-                    TextRole::Body,
-                    11.0,
-                    hex_rgb(pal.text),
-                ));
-            }
-            flush_text_rows_alpha(
-                dib,
-                pm,
-                w,
-                h,
-                renderer.dwrite.as_ref(),
-                &text_items,
-                20.0,
-                0,
-                s,
-            );
-        })?;
+                text_items
+            },
+            |dib, text_items| {
+                flush_text_rows_alpha(dib, renderer.dwrite.as_ref(), &text_items, 20.0, 0, s);
+            },
+        )?;
         let present_pos = if self.fade.alpha.is_active() {
             self.current_shift_pos()
         } else {

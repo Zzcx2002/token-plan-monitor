@@ -15,7 +15,8 @@ use super::island_render::render_island_frame;
 use super::menu::FluentMenuSurface;
 use super::menu_render::render_menu_frame;
 use super::{
-    dp_to_px, fill_active_rect, flush_text_rows, hex_rgb, SharedRenderer, SurfaceBacking, TextRow,
+    dib_pixmap_mut, dp_to_px, fill_active_rect, flush_text_rows, hex_rgb, SharedRenderer,
+    SurfaceBacking, TextRow,
 };
 use crate::state::ViewState;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
@@ -95,9 +96,9 @@ pub(crate) fn render_card_snapshot(
     let h = dp_to_px(h_dp, scale) as u32;
 
     let mut backing = SurfaceBacking::new();
-    let (dib, pm) = backing.ensure(w, h)?;
-    fill_active_rect(pm, w, h, hex_rgb(pal.surface));
-    let mut view = pm.as_mut();
+    let dib = backing.ensure_dib(w, h)?;
+    let mut view = dib_pixmap_mut(dib)?;
+    fill_active_rect(&mut view, w, h, hex_rgb(pal.surface));
     let mut text_items: Vec<TextRow> = Vec::new();
     let mut centered_mask = 0u64;
     let g = card_chrome_layout(w_dp, h_dp, scale);
@@ -131,7 +132,8 @@ pub(crate) fn render_card_snapshot(
         s,
     );
 
-    dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
+    let _ = (view,);
+    dib.swizzle_rgba_to_bgra_in_place();
     flush_text_rows(dib, renderer.dwrite.as_ref(), &text_items, centered_mask, s);
     extract_frame(&backing, true)
 }

@@ -238,296 +238,298 @@ pub(super) fn render_island_frame_morphed(
     let pad_dp = pad_f / s;
     let w = cw + (pad as u32) * 2;
     let h = ch + (pad as u32) * 2;
-    backing.with_scratch(renderer, w, h, |dib, pm| {
-        clear_active_rect(pm, w, h);
-
-        let mut view: PixmapMut<'_> = pm.as_mut();
-        let radius = radius_override_dp
-            .unwrap_or_else(|| island_corner_radius_dp(expanded, h_dp as f32))
-            .min(h_dp as f32 * 0.5)
-            * s;
-        draw_layered_shadow(
-            &mut view,
-            cw,
-            ch,
-            pad,
-            radius,
-            s,
-            ShadowSpec {
-                max_alpha: ISLAND_DARK.shadow_max_alpha,
-                ..island_shadow_spec(true)
-            },
-        );
-        let sa = snap_alpha.clamp(0.0, 1.0);
-        let border_rgb = mix_rgb(rgb_tuple(ISLAND_DARK.border), hex_rgb(pal.accent), sa);
-        let bg_col = rgb_color(ISLAND_DARK.shell, 255);
-        draw_bordered_rounded_rect(
-            &mut view,
-            pad_f,
-            pad_f,
-            cw as f32,
-            ch as f32,
-            radius,
-            1.0,
-            bg_col,
-            Color::from_rgba8(border_rgb.0, border_rgb.1, border_rgb.2, 255),
-        );
-        stroke_top_rim(
-            &mut view,
-            pad_f,
-            pad_f + 0.5,
-            cw as f32,
-            radius,
-            Color::from_rgba8(255, 255, 255, 26),
-        );
-        if sa > 0.01 {
-            draw_snap_indicator(
+    backing.with_single_buffer(
+        w,
+        h,
+        |mut view| {
+            clear_active_rect(&mut view, w, h);
+            let radius = radius_override_dp
+                .unwrap_or_else(|| island_corner_radius_dp(expanded, h_dp as f32))
+                .min(h_dp as f32 * 0.5)
+                * s;
+            draw_layered_shadow(
                 &mut view,
-                pad_f + cw as f32 * 0.5,
-                pad_f + 4.0 * s,
+                cw,
+                ch,
+                pad,
+                radius,
                 s,
-                hex_rgba(pal.accent, (220.0 * sa).round() as u8),
+                ShadowSpec {
+                    max_alpha: ISLAND_DARK.shadow_max_alpha,
+                    ..island_shadow_spec(true)
+                },
             );
-        }
+            let sa = snap_alpha.clamp(0.0, 1.0);
+            let border_rgb = mix_rgb(rgb_tuple(ISLAND_DARK.border), hex_rgb(pal.accent), sa);
+            let bg_col = rgb_color(ISLAND_DARK.shell, 255);
+            draw_bordered_rounded_rect(
+                &mut view,
+                pad_f,
+                pad_f,
+                cw as f32,
+                ch as f32,
+                radius,
+                1.0,
+                bg_col,
+                Color::from_rgba8(border_rgb.0, border_rgb.1, border_rgb.2, 255),
+            );
+            stroke_top_rim(
+                &mut view,
+                pad_f,
+                pad_f + 0.5,
+                cw as f32,
+                radius,
+                Color::from_rgba8(255, 255, 255, 26),
+            );
+            if sa > 0.01 {
+                draw_snap_indicator(
+                    &mut view,
+                    pad_f + cw as f32 * 0.5,
+                    pad_f + 4.0 * s,
+                    s,
+                    hex_rgba(pal.accent, (220.0 * sa).round() as u8),
+                );
+            }
 
-        let mut text_items: Vec<TextRow> = Vec::new();
-        let mut centered_mask: u64 = 0;
-        let (text_rgb, muted_rgb) = (hex_rgb(pal.text), hex_rgb(pal.muted));
-        let wf = w_dp as f32;
-        let hf = h_dp as f32;
-        let mid_y = hf * 0.5;
-        row_hits.clear();
-        *footer_hit = None;
+            let mut text_items: Vec<TextRow> = Vec::new();
+            let mut centered_mask: u64 = 0;
+            let (text_rgb, muted_rgb) = (hex_rgb(pal.text), hex_rgb(pal.muted));
+            let wf = w_dp as f32;
+            let hf = h_dp as f32;
+            let mid_y = hf * 0.5;
+            row_hits.clear();
+            *footer_hit = None;
 
-        let shell_only = matches!(morph_stage, super::island::MorphStage::ShellOnly);
-        if shell_only {
-            if expanded && wf >= 120.0 && hf >= 40.0 {
-                let _ = draw_expanded_header(
+            let shell_only = matches!(morph_stage, super::island::MorphStage::ShellOnly);
+            if shell_only {
+                if expanded && wf >= 120.0 && hf >= 40.0 {
+                    let _ = draw_expanded_header(
+                        &mut view,
+                        &mut text_items,
+                        &mut centered_mask,
+                        pin_hit,
+                        state,
+                        pal,
+                        wf,
+                        pad_f,
+                        pad_dp,
+                        s,
+                        pinned,
+                        false,
+                    );
+                }
+            } else if !expanded {
+                if is_idle_compact(state, delta_tokens) {
+                    let label = idle_compact_label(state.metered.today_tokens);
+                    let tw = renderer
+                        .dwrite
+                        .as_ref()
+                        .and_then(|d| {
+                            d.measure_text_width_dp(&label, TextRole::Body, 11.0, wf, 18.0, s)
+                        })
+                        .unwrap_or_else(|| estimate_text_width_dp(&label, 11.0));
+                    let (icon_cx, text_x) = idle_compact_layout_for_w_dp(wf, tw);
+                    draw_app_icon(
+                        &mut view,
+                        pad_f + (icon_cx - 7.0) * s,
+                        pad_f + (mid_y - 7.0) * s,
+                        14.0 * s,
+                        AppIconStatus::Ok,
+                    );
+                    text_items.push((
+                        label,
+                        text_x,
+                        mid_y - 7.5,
+                        (tw + 4.0).max(24.0),
+                        TextRole::Body,
+                        11.0,
+                        muted_rgb,
+                    ));
+                } else {
+                    let lead = state.agents.first();
+                    let phase = lead.map_or(AgentPhase::Idle, |a| a.phase);
+                    // Left slot: arc-safe padding >= 17dp before icons.
+                    draw_phase_indicator(
+                        &mut view,
+                        phase,
+                        pulse_running,
+                        pulse_phase,
+                        20.0,
+                        mid_y,
+                        10.0,
+                        pad_f,
+                        s,
+                        bg_col,
+                        pal,
+                    );
+                    if let Some(a) = lead {
+                        draw_island_brand_icon(
+                            &mut view,
+                            renderer.icons,
+                            &a.brand_id,
+                            pad_dp,
+                            30.0,
+                            mid_y - 8.0,
+                            16.0,
+                            s,
+                            is_dark,
+                        );
+                    }
+                    // Right slot: reserve non-truncating +Delta, Orca, Bot micro-icon, and status pill FIRST.
+                    let mut rx = wf - 12.0;
+                    if delta_tokens > 0 {
+                        let dw = draw_delta_badge(
+                            &mut view,
+                            &mut text_items,
+                            &mut centered_mask,
+                            delta_tokens,
+                            delta_alpha,
+                            rx,
+                            mid_y,
+                            pad_f,
+                            s,
+                        );
+                        rx -= dw + 5.0;
+                    }
+                    if lead.is_some_and(|a| a.is_orca) {
+                        rx -= 10.0;
+                        draw_resolved_icon_dp(
+                            &mut view,
+                            renderer.icons,
+                            IconRef::Brand("orca"),
+                            pad_dp + rx,
+                            pad_dp + mid_y - 5.0,
+                            10.0,
+                            s,
+                            is_dark,
+                        );
+                        rx -= 4.0;
+                    }
+                    if lead.is_some_and(|a| a.is_bot && a.phase != AgentPhase::Idle) {
+                        rx -= 14.0;
+                        draw_bordered_rounded_rect(
+                            &mut view,
+                            pad_f + rx * s,
+                            pad_f + (mid_y - 7.0) * s,
+                            14.0 * s,
+                            14.0 * s,
+                            4.0 * s,
+                            1.0,
+                            rgb_color(ISLAND_BOT_CYAN_BG, 255),
+                            rgba_color(ISLAND_BOT_CYAN_BORDER),
+                        );
+                        draw_bot_glyph(
+                            &mut view,
+                            pad_f + (rx + 7.0) * s,
+                            pad_f + mid_y * s,
+                            10.0 * s,
+                            rgb_color(ISLAND_BOT_CYAN_FG, 255),
+                        );
+                        rx -= 4.0;
+                    }
+                    if let Some(a) = lead {
+                        let st_lbl = status_pill_label(a);
+                        let pv = phase_visual(a.phase, pal);
+                        let is_approval = a.phase == AgentPhase::WaitingApproval;
+                        let pw = (estimate_text_width_dp(st_lbl, 10.0) + 12.0).max(40.0);
+                        let px = rx - pw;
+                        let ph = 18.0_f32;
+                        let py = mid_y - ph * 0.5;
+                        let (pill_bg, pill_fg, pill_role) = if is_approval {
+                            (
+                                rgb_color(ISLAND_DARK.approval_pill, 255),
+                                rgb_tuple(ISLAND_DARK.approval_pill_text),
+                                TextRole::BodyBold,
+                            )
+                        } else {
+                            (
+                                hex_rgba(pv.tint_hex, 255),
+                                hex_rgb(pv.text_hex),
+                                TextRole::Body,
+                            )
+                        };
+                        draw_bordered_rounded_rect(
+                            &mut view,
+                            pad_f + px * s,
+                            pad_f + py * s,
+                            pw * s,
+                            ph * s,
+                            (ph * 0.5) * s,
+                            1.0,
+                            pill_bg,
+                            pill_border_color(a.phase, pal, is_approval),
+                        );
+                        push_centered_text(
+                            &mut text_items,
+                            &mut centered_mask,
+                            (
+                                st_lbl.to_string(),
+                                px,
+                                py + 2.0,
+                                pw,
+                                pill_role,
+                                10.0,
+                                pill_fg,
+                            ),
+                        );
+                        rx = px - 6.0;
+                    }
+                    // Middle slot: ONLY truncatable title.
+                    let title_x = 51.0_f32;
+                    let title_w = (rx - title_x).max(24.0);
+                    let raw_title = lead.map_or("等待中", |a| a.title.as_str());
+                    text_items.push((
+                        fit_dp(&island_clean_title(raw_title), title_w, 12.0),
+                        title_x,
+                        mid_y - 8.0,
+                        title_w,
+                        TextRole::BodyBold,
+                        12.0,
+                        text_rgb,
+                    ));
+                }
+            } else {
+                render_island_expanded(
                     &mut view,
                     &mut text_items,
                     &mut centered_mask,
+                    row_hits,
                     pin_hit,
+                    footer_hit,
                     state,
+                    renderer,
                     pal,
+                    is_dark,
                     wf,
                     pad_f,
-                    pad_dp,
                     s,
                     pinned,
-                    false,
-                );
-            }
-        } else if !expanded {
-            if is_idle_compact(state, delta_tokens) {
-                let label = idle_compact_label(state.metered.today_tokens);
-                let tw = renderer
-                    .dwrite
-                    .as_ref()
-                    .and_then(|d| {
-                        d.measure_text_width_dp(&label, TextRole::Body, 11.0, wf, 18.0, s)
-                    })
-                    .unwrap_or_else(|| estimate_text_width_dp(&label, 11.0));
-                let (icon_cx, text_x) = idle_compact_layout_for_w_dp(wf, tw);
-                draw_app_icon(
-                    &mut view,
-                    pad_f + (icon_cx - 7.0) * s,
-                    pad_f + (mid_y - 7.0) * s,
-                    14.0 * s,
-                    AppIconStatus::Ok,
-                );
-                text_items.push((
-                    label,
-                    text_x,
-                    mid_y - 7.5,
-                    (tw + 4.0).max(24.0),
-                    TextRole::Body,
-                    11.0,
-                    muted_rgb,
-                ));
-            } else {
-                let lead = state.agents.first();
-                let phase = lead.map_or(AgentPhase::Idle, |a| a.phase);
-                // Left slot: arc-safe padding >= 17dp before icons.
-                draw_phase_indicator(
-                    &mut view,
-                    phase,
-                    pulse_running,
                     pulse_phase,
-                    20.0,
-                    mid_y,
-                    10.0,
-                    pad_f,
-                    s,
-                    bg_col,
-                    pal,
+                    pulse_running,
+                    delta_tokens,
+                    delta_alpha,
+                    work_h_dp,
+                    tick_delta_secs,
+                    collapsed,
                 );
-                if let Some(a) = lead {
-                    draw_island_brand_icon(
-                        &mut view,
-                        renderer.icons,
-                        &a.brand_id,
-                        pad_dp,
-                        30.0,
-                        mid_y - 8.0,
-                        16.0,
-                        s,
-                        is_dark,
-                    );
-                }
-                // Right slot: reserve non-truncating +Delta, Orca, Bot micro-icon, and status pill FIRST.
-                let mut rx = wf - 12.0;
-                if delta_tokens > 0 {
-                    let dw = draw_delta_badge(
-                        &mut view,
-                        &mut text_items,
-                        &mut centered_mask,
-                        delta_tokens,
-                        delta_alpha,
-                        rx,
-                        mid_y,
-                        pad_f,
-                        s,
-                    );
-                    rx -= dw + 5.0;
-                }
-                if lead.is_some_and(|a| a.is_orca) {
-                    rx -= 10.0;
-                    draw_resolved_icon_dp(
-                        &mut view,
-                        renderer.icons,
-                        IconRef::Brand("orca"),
-                        pad_dp + rx,
-                        pad_dp + mid_y - 5.0,
-                        10.0,
-                        s,
-                        is_dark,
-                    );
-                    rx -= 4.0;
-                }
-                if lead.is_some_and(|a| a.is_bot && a.phase != AgentPhase::Idle) {
-                    rx -= 14.0;
-                    draw_bordered_rounded_rect(
-                        &mut view,
-                        pad_f + rx * s,
-                        pad_f + (mid_y - 7.0) * s,
-                        14.0 * s,
-                        14.0 * s,
-                        4.0 * s,
-                        1.0,
-                        rgb_color(ISLAND_BOT_CYAN_BG, 255),
-                        rgba_color(ISLAND_BOT_CYAN_BORDER),
-                    );
-                    draw_bot_glyph(
-                        &mut view,
-                        pad_f + (rx + 7.0) * s,
-                        pad_f + mid_y * s,
-                        10.0 * s,
-                        rgb_color(ISLAND_BOT_CYAN_FG, 255),
-                    );
-                    rx -= 4.0;
-                }
-                if let Some(a) = lead {
-                    let st_lbl = status_pill_label(a);
-                    let pv = phase_visual(a.phase, pal);
-                    let is_approval = a.phase == AgentPhase::WaitingApproval;
-                    let pw = (estimate_text_width_dp(st_lbl, 10.0) + 12.0).max(40.0);
-                    let px = rx - pw;
-                    let ph = 18.0_f32;
-                    let py = mid_y - ph * 0.5;
-                    let (pill_bg, pill_fg, pill_role) = if is_approval {
-                        (
-                            rgb_color(ISLAND_DARK.approval_pill, 255),
-                            rgb_tuple(ISLAND_DARK.approval_pill_text),
-                            TextRole::BodyBold,
-                        )
-                    } else {
-                        (
-                            hex_rgba(pv.tint_hex, 255),
-                            hex_rgb(pv.text_hex),
-                            TextRole::Body,
-                        )
-                    };
-                    draw_bordered_rounded_rect(
-                        &mut view,
-                        pad_f + px * s,
-                        pad_f + py * s,
-                        pw * s,
-                        ph * s,
-                        (ph * 0.5) * s,
-                        1.0,
-                        pill_bg,
-                        pill_border_color(a.phase, pal, is_approval),
-                    );
-                    push_centered_text(
-                        &mut text_items,
-                        &mut centered_mask,
-                        (
-                            st_lbl.to_string(),
-                            px,
-                            py + 2.0,
-                            pw,
-                            pill_role,
-                            10.0,
-                            pill_fg,
-                        ),
-                    );
-                    rx = px - 6.0;
-                }
-                // Middle slot: ONLY truncatable title.
-                let title_x = 51.0_f32;
-                let title_w = (rx - title_x).max(24.0);
-                let raw_title = lead.map_or("等待中", |a| a.title.as_str());
-                text_items.push((
-                    fit_dp(&island_clean_title(raw_title), title_w, 12.0),
-                    title_x,
-                    mid_y - 8.0,
-                    title_w,
-                    TextRole::BodyBold,
-                    12.0,
-                    text_rgb,
-                ));
             }
-        } else {
-            render_island_expanded(
-                &mut view,
-                &mut text_items,
-                &mut centered_mask,
-                row_hits,
-                pin_hit,
-                footer_hit,
-                state,
-                renderer,
-                pal,
-                is_dark,
-                wf,
-                pad_f,
-                s,
-                pinned,
-                pulse_phase,
-                pulse_running,
-                delta_tokens,
-                delta_alpha,
-                work_h_dp,
-                tick_delta_secs,
-                collapsed,
-            );
-        }
 
-        for item in &mut text_items {
-            item.1 += pad_dp;
-            item.2 += pad_dp;
-        }
-        flush_text_rows_alpha(
-            dib,
-            pm,
-            w,
-            h,
-            renderer.dwrite.as_ref(),
-            &text_items,
-            22.0,
-            centered_mask,
-            s,
-        );
-    })?;
+            for item in &mut text_items {
+                item.1 += pad_dp;
+                item.2 += pad_dp;
+            }
+            (text_items, centered_mask)
+        },
+        |dib, (text_items, centered_mask)| {
+            flush_text_rows_alpha(
+                dib,
+                renderer.dwrite.as_ref(),
+                &text_items,
+                22.0,
+                centered_mask,
+                s,
+            );
+        },
+    )?;
     backing.present_layered(win, window_pos_from_content(pos, pad), 255)
 }

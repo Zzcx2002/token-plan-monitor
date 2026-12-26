@@ -214,9 +214,12 @@ fn wm_paint_clears_update_rect_and_blits_cached_dib_zero_gdi_leak() -> Result<()
     })?;
     win.show_no_activate();
     let mut backing = SurfaceBacking::new();
-    let (dib, pm) = backing.ensure(160, 120)?;
-    crate::surfaces::fill_active_rect(pm, 160, 120, (28, 30, 36));
-    dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), 160, 120);
+    let dib = backing.ensure_dib(160, 120)?;
+    {
+        let mut pmut = crate::surfaces::dib_pixmap_mut(dib)?;
+        crate::surfaces::fill_active_rect(&mut pmut, 160, 120, (28, 30, 36));
+    }
+    dib.swizzle_rgba_to_bgra_in_place();
     backing.present_opaque(&win)?;
 
     let ui = user32_ui().ok_or("user32_ui missing")?;
