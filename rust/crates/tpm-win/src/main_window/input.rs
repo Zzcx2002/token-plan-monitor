@@ -1,0 +1,352 @@
+#![forbid(unsafe_code)]
+
+//! Unified keyboard & focus FSM for Wave R9 (`main_window/input.rs`).
+//! Mouse handlers stay in `body_clip.rs` (zero thin wrappers).
+
+use crate::main_window::MainWindowSurface;
+use crate::state_m3::MainTab;
+use crate::win32_sys::edit_host::{is_ctrl_down, is_shift_down};
+
+pub(crate) const VK_TAB: u16 = 0x09;
+pub(crate) const VK_RETURN: u16 = 0x0D;
+pub(crate) const VK_ESCAPE: u16 = 0x1B;
+pub(crate) const VK_SPACE: u16 = 0x20;
+pub(crate) const VK_END: u16 = 0x23;
+pub(crate) const VK_HOME: u16 = 0x24;
+pub(crate) const VK_UP: u16 = 0x26;
+pub(crate) const VK_DOWN: u16 = 0x28;
+pub(crate) const VK_B: u16 = 0x42;
+pub(crate) const VK_R: u16 = 0x52;
+pub(crate) const VK_F5: u16 = 0x74;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusZone {
+    None,
+    Sidebar,
+    Content,
+}
+
+/// Number of keyboard-focusable sidebar slots (`0..=4` nav, `5` toggle, `6` refresh, `7` theme, `8` version).
+pub(crate) const fn sidebar_slot_count(collapsed: bool) -> u8 {
+    if collapsed {
+        8
+    } else {
+        9
+    }
+}
+
+fn active_tab_slot(tab: MainTab) -> u8 {
+    MainTab::ALL.iter().position(|t| *t == tab).unwrap_or(0) as u8
+}
+
+fn focus_parent_for_sidebar(mw: &mut MainWindowSurface) {
+    if !crate::win32_sys::window::no_activate_test_mode() {
+        mw.win.focus();
+    }
+}
+
+fn try_focus_edge_edit(mw: &mut MainWindowSurface, backwards: bool) -> bool {
+    if !matches!(mw.active_tab, MainTab::Settings | MainTab::Hookup) || mw.edits_buf.is_empty() {
+        return false;
+    }
+    let id = if backwards {
+        mw.edits_buf.last().map(|s| s.id)
+    } else {
+        mw.edits_buf.first().map(|s| s.id)
+    };
+    let Some(target) = id else {
+        return false;
+    };
+    if mw.edit_host.focus_field(target) {
+        mw.focus_zone = FocusZone::Content;
+        return true;
+    }
+    let scale = mw.win.dpi_scale().max(0.5) as f32;
+    let vp_top = mw.shell_layout().clip_top;
+    if mw.scroll_edit_into_view(target, vp_top, scale) {
+        mw.settings.pending_focus_field = Some(target);
+        mw.focus_zone = FocusZone::Content;
+        return true;
+    }
+    false
+}
+
+fn handle_tab_key(mw: &mut MainWindowSurface, backwards: bool) -> bool {
+    let count = sidebar_slot_count(mw.sidebar.effective_collapsed());
+    let last_slot = count.saturating_sub(1);
+    let has_edit_tab = matches!(mw.active_tab, MainTab::Settings | MainTab::Hookup);
+
+    if has_edit_tab {
+        if let Some(cur_id) = mw.edit_host.focused_field_id() {
+            if !mw.edits_buf.is_empty() {
+                if let Some(pos) = mw.edits_buf.iter().position(|s| s.id == cur_id) {
+                    let at_edge =
+                        (backwards && pos == 0) || (!backwards && pos + 1 >= mw.edits_buf.len());
+                    if at_edge {
+                        focus_parent_for_sidebar(mw);
+                        mw.focus_zone = FocusZone::Sidebar;
+                        mw.sidebar.focus_slot = if backwards { last_slot } else { 0 };
+                        return true;
+                    }
+                    let next_pos = if backwards { pos - 1 } else { pos + 1 };
+                    let next_id = mw.edits_buf[next_pos].id;
+                    if mw.edit_host.focus_field(next_id) {
+                        mw.focus_zone = FocusZone::Content;
+                        return true;
+                    }
+                    let scale = mw.win.dpi_scale().max(0.5) as f32;
+                    let vp_top = mw.shell_layout().clip_top;
+                    if mw.scroll_edit_into_view(next_id, vp_top, scale) {
+                        mw.settings.pending_focus_field = Some(next_id);
+                        mw.focus_zone = FocusZone::Content;
+                        return true;
+                    }
+                }
+            }
+            return mw.edit_host.cycle_focus(backwards);
+        }
+    }
+
+    match mw.focus_zone {
+        FocusZone::None => {
+            mw.focus_zone = FocusZone::Sidebar;
+            mw.sidebar.focus_slot = if backwards {
+                last_slot
+            } else {
+                active_tab_slot(mw.active_tab)
+            };
+            true
+        }
+        FocusZone::Sidebar => {
+            let slot = mw.sidebar.focus_slot.min(last_slot);
+            if backwards {
+                if slot == 0 {
+                    if !try_focus_edge_edit(mw, true) {
+                        mw.sidebar.focus_slot = last_slot;
+                    }
+                } else {
+                    mw.sidebar.focus_slot = slot - 1;
+                }
+            } else if slot >= last_slot {
+                if !try_focus_edge_edit(mw, false) {
+                    mw.sidebar.focus_slot = 0;
+                }
+            } else {
+                mw.sidebar.focus_slot = slot + 1;
+            }
+            true
+        }
+        FocusZone::Content => {
+            if !try_focus_edge_edit(mw, backwards) {
+                mw.focus_zone = FocusZone::Sidebar;
+                mw.sidebar.focus_slot = active_tab_slot(mw.active_tab);
+            }
+            true
+        }
+    }
+}
+
+fn activate_sidebar_slot(mw: &mut MainWindowSurface) -> bool {
+    let count = sidebar_slot_count(mw.sidebar.effective_collapsed());
+    let slot = mw.sidebar.focus_slot.min(count.saturating_sub(1));
+    match slot {
+        0..=4 => {
+            if let Some(&tab) = MainTab::ALL.get(slot as usize) {
+                mw.pending_hotkey_tab = Some(tab);
+            }
+        }
+        5 => {
+            mw.toggle_sidebar_user();
+        }
+        6 => {
+            mw.pending_hotkey_refresh = true;
+        }
+        7 => {
+            mw.pending_hotkey_toggle_theme = true;
+        }
+        8 => {
+            mw.settings.active_subtab = 2;
+            mw.pending_scroll_to_bottom = true;
+            mw.pending_hotkey_tab = Some(MainTab::Settings);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Complete keyboard & focus FSM for `MainWindowSurface`.
+pub(crate) fn handle_key_down(mw: &mut MainWindowSurface, vk: u16) -> bool {
+    // Esc priority: Hookup confirm card -> Hookup model dropdown -> generic dropdown -> hide.
+    if vk == VK_ESCAPE {
+        if mw.active_tab == MainTab::Hookup {
+            if mw.settings.hookup_confirm.is_some() {
+                mw.settings.hookup_confirm = None;
+                mw.settings.hookup_feedback = Some(("已取消操作".to_string(), false));
+                return true;
+            }
+            if mw.settings.hookup_model_dropdown_open {
+                mw.settings.set_hookup_model_dropdown(false);
+                return true;
+            }
+        }
+        if mw.close_any_dropdown() {
+            return true;
+        }
+        mw.hide();
+        return false;
+    }
+
+    let ctrl_down = is_ctrl_down();
+    if vk == VK_F5 || (ctrl_down && vk == VK_R) {
+        mw.pending_hotkey_refresh = true;
+        return true;
+    }
+    if ctrl_down && vk == VK_B {
+        mw.toggle_sidebar_user();
+        return true;
+    }
+    if ctrl_down && (0x31..=0x35).contains(&vk) {
+        let idx = (vk - 0x31) as usize;
+        if let Some(&tab) = MainTab::ALL.get(idx) {
+            mw.sidebar.focus_slot = idx as u8;
+            mw.pending_hotkey_tab = Some(tab);
+            return true;
+        }
+    }
+
+    if vk == VK_TAB {
+        return handle_tab_key(mw, is_shift_down());
+    }
+
+    if mw.edit_host.focused_field_id().is_none() {
+        let count = sidebar_slot_count(mw.sidebar.effective_collapsed());
+        let last_slot = count.saturating_sub(1);
+        match vk {
+            VK_UP => {
+                mw.focus_zone = FocusZone::Sidebar;
+                let cur = mw.sidebar.focus_slot.min(last_slot);
+                mw.sidebar.focus_slot = if cur == 0 { last_slot } else { cur - 1 };
+                return true;
+            }
+            VK_DOWN => {
+                mw.focus_zone = FocusZone::Sidebar;
+                let cur = mw.sidebar.focus_slot.min(last_slot);
+                mw.sidebar.focus_slot = if cur >= last_slot { 0 } else { cur + 1 };
+                return true;
+            }
+            VK_HOME => {
+                mw.focus_zone = FocusZone::Sidebar;
+                mw.sidebar.focus_slot = 0;
+                return true;
+            }
+            VK_END => {
+                mw.focus_zone = FocusZone::Sidebar;
+                mw.sidebar.focus_slot = last_slot;
+                return true;
+            }
+            VK_RETURN | VK_SPACE if mw.focus_zone == FocusZone::Sidebar => {
+                return activate_sidebar_slot(mw);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::main_window::settings::page_hookup_confirm::{
+        HookupApplyConfirmState, HookupConfirmState,
+    };
+    use std::path::PathBuf;
+
+    fn dummy_confirm() -> HookupConfirmState {
+        HookupConfirmState::Apply(Box::new(HookupApplyConfirmState {
+            cli_target: "claude",
+            cli_label: "Claude Code",
+            resolved_path: PathBuf::from("C:\\demo\\settings.json"),
+            will_create: false,
+            expected_digest: String::new(),
+            expected_auth_digest: None,
+            expected_models_digest: None,
+            protocol_label: "Anthropic",
+            canonical_base_url: "https://example.invalid".to_string(),
+            billing_attribution: "套餐抵扣",
+            old_model: None,
+            new_model: "m".to_string(),
+            masked_key: "sk-•••".to_string(),
+            key_source_note: "",
+            backup_policy: "",
+            is_personal_data_auth: false,
+            out_of_allowlist: false,
+            base_url_verified: true,
+            hard_blocked_reason: None,
+            interactive_checked: false,
+            out_of_allowlist_checked: false,
+            unofficial_domain_checked: false,
+            in_progress: false,
+            eff_provider: String::new(),
+            eff_api_mode: String::new(),
+            eff_auth_style: String::new(),
+            eff_env_key: String::new(),
+            eff_reasoning_effort: String::new(),
+            eff_subagent_model: String::new(),
+            eff_auto_mode_model: String::new(),
+            eff_openclaw_agent_id: String::new(),
+            save_inference_key: false,
+        }))
+    }
+
+    #[test]
+    fn esc_priority_and_sidebar_keyboard_fsm() -> Result<(), String> {
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut mw = MainWindowSurface::new(40, 40, None, true)?;
+        mw.active_tab = MainTab::Hookup;
+        mw.settings.hookup_confirm = Some(dummy_confirm());
+        mw.settings.hookup_model_dropdown_open = true;
+        mw.tokens.model_dropdown_open = true;
+
+        assert!(handle_key_down(&mut mw, VK_ESCAPE));
+        assert!(mw.settings.hookup_confirm.is_none());
+        assert!(mw.settings.hookup_model_dropdown_open);
+        assert!(handle_key_down(&mut mw, VK_ESCAPE));
+        assert!(!mw.settings.hookup_model_dropdown_open);
+        assert!(mw.tokens.model_dropdown_open);
+        assert!(handle_key_down(&mut mw, VK_ESCAPE));
+        assert!(!mw.tokens.model_dropdown_open);
+        assert!(!handle_key_down(&mut mw, VK_ESCAPE));
+
+        // Arrows, Home, End, Enter/Space, and Tab cycling with zero traps.
+        assert!(handle_key_down(&mut mw, VK_HOME));
+        assert_eq!(
+            (mw.focus_zone, mw.sidebar.focus_slot),
+            (FocusZone::Sidebar, 0)
+        );
+        assert!(handle_key_down(&mut mw, VK_DOWN));
+        assert_eq!(mw.sidebar.focus_slot, 1);
+        assert!(handle_key_down(&mut mw, VK_END));
+        assert_eq!(mw.sidebar.focus_slot, 8);
+        assert!(handle_key_down(&mut mw, VK_RETURN));
+        assert_eq!(mw.take_hotkey_tab(), Some(MainTab::Settings));
+        assert_eq!(mw.settings.active_subtab, 2);
+        assert!(mw.pending_scroll_to_bottom);
+        mw.pending_scroll_to_bottom = false;
+
+        mw.sidebar.focus_slot = 7;
+        assert!(handle_key_down(&mut mw, VK_SPACE));
+        assert!(mw.take_hotkey_toggle_theme());
+
+        // Focus slot clamped cleanly when toggling from expanded (slot 8) to rail (max 7).
+        mw.sidebar.focus_slot = 8;
+        mw.toggle_sidebar_user();
+        assert!(mw.sidebar.effective_collapsed());
+        assert_eq!(mw.sidebar.focus_slot, 7);
+        assert!(handle_key_down(&mut mw, VK_TAB));
+        assert_eq!(mw.sidebar.focus_slot, 0);
+        mw.hide();
+        Ok(())
+    }
+}

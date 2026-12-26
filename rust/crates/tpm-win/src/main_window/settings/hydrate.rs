@@ -238,7 +238,6 @@ impl SettingsState {
         data_dir: Option<&std::path::Path>,
     ) {
         hookup_drafts::save_current_hookup_draft(self);
-        self.active_subtab = 4; // Page 5 (`Agent 接入`)
         if let Some(cli) = cli_id {
             self.hookup_cli = cli.to_string();
         }
@@ -314,7 +313,6 @@ impl SettingsState {
         self.hookup_plan_account_id = new_account_id.clone();
         self.hookup_plan_scope_override = new_scope_override.clone();
         self.hookup_plan_is_team = new_is_team;
-        self.active_subtab = 4;
         if let Some(cli) = cli_id {
             self.hookup_cli = cli.to_string();
         }

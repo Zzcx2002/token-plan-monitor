@@ -545,6 +545,13 @@ pub(crate) fn init_resident_surfaces(
         persistence.geometry.get("main").copied(),
         state.effective_is_dark(),
     )?;
+    let sidebar_collapsed = persistence
+        .appearance
+        .extra
+        .get("main_sidebar_collapsed")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    main_win.restore_sidebar_collapsed(sidebar_collapsed);
     main_win.set_reduce_motion(reduce_motion);
     main_win.settings.prefers_reduced_motion = reduce_motion;
     main_win.set_data_dir(data_dir.to_path_buf());
@@ -571,4 +578,16 @@ pub(crate) fn init_resident_surfaces(
         .unwrap_or(false);
     island.restore_ui_state(pinned, expanded);
     Ok((card, main_win, island))
+}
+
+pub(crate) fn sync_main_sidebar_to_persistence(
+    persistence: &mut crate::state::AppPersistence,
+    collapsed: bool,
+    now: std::time::Instant,
+) {
+    persistence.appearance.extra.insert(
+        "main_sidebar_collapsed".to_string(),
+        serde_json::Value::Bool(collapsed),
+    );
+    persistence.mark_dirty(now);
 }

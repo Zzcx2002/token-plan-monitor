@@ -28,6 +28,8 @@ pub enum HitAction {
     ChromeMaximize,
     ChromeClose,
     ChromeTheme,
+    ToggleSidebar,
+    OpenAboutPrefs,
     SwitchTab(MainTab),
     // Overview
     SelectPlan(Option<usize>),

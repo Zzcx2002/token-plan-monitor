@@ -72,7 +72,6 @@ fn synthetic_probes() -> Vec<BatchCliProbe> {
 
 fn base_r8_2_settings() -> SettingsState {
     let mut st = SettingsState {
-        active_subtab: 4,
         prefers_reduced_motion: true,
         plan_accounts: vec![PlanAccountConfig {
             account_id: "volc-demo".to_string(),
@@ -164,7 +163,7 @@ fn push_r8_2_scene(
             let frame = render_main_window_snapshot(
                 MainSnapshotParams {
                     state: &base,
-                    tab: MainTab::Settings,
+                    tab: MainTab::Hookup,
                     w_dp,
                     h_dp,
                     dpi_pct,

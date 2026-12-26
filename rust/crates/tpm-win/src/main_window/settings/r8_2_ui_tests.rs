@@ -73,7 +73,6 @@ fn mk_journal(home: &Path, clis: &[&str]) -> BatchRollbackJournal {
 
 fn mk_batch_state(home: &Path) -> SettingsState {
     let mut st = SettingsState {
-        active_subtab: 4,
         prefers_reduced_motion: true,
         plan_accounts: vec![mk_plan_acc("acc-1")],
         hookup_cli: "opencode".to_string(),

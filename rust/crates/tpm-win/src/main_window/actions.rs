@@ -11,7 +11,6 @@ use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::clipboard::set_clipboard_text;
-use crate::win32_sys::edit_host::is_shift_down;
 #[cfg(feature = "bench-harness")]
 use crate::win32_sys::edit_host::EditHostStats;
 
@@ -21,23 +20,53 @@ impl MainWindowSurface {
         self.data_dir = Some(dir);
     }
 
+    pub fn restore_sidebar_collapsed(&mut self, collapsed: bool) {
+        self.sidebar =
+            crate::main_window::sidebar_anim::SidebarState::new(collapsed, self.width_dp as f32);
+    }
+
+    pub(crate) fn toggle_sidebar_user(&mut self) {
+        let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
+        let scale = self.win.dpi_scale().max(0.5);
+        let max_w_dp = ((work.2 - work.0).max(1) as f64 / scale) as f32;
+        let edit_focus = self.edit_host.focused_field_id().is_some();
+        let instant = self.should_snap_instant();
+        let out =
+            self.sidebar
+                .toggle_user_collapsed(self.width_dp as f32, max_w_dp, edit_focus, instant);
+        self.sidebar_collapsed_dirty = Some(out.user_collapsed);
+        if self.sidebar.effective_collapsed() && self.sidebar.focus_slot >= 8 {
+            self.sidebar.focus_slot = 7;
+        }
+        if let Some(target_w) = out.widen_window_to_dp {
+            self.width_dp = f64::from(target_w);
+            self.win.resize(
+                (self.width_dp * scale).round() as i32,
+                (self.height_dp * scale).round() as i32,
+            );
+            self.clamp_to_work_area(work);
+        }
+        if self.sidebar.edits_deferred()
+            && matches!(self.active_tab, MainTab::Settings | MainTab::Hookup)
+        {
+            self.sidebar.defer_edits(self.edit_host.focused_field_id());
+            self.edit_host.hide_all();
+        }
+    }
+
     #[cfg(feature = "bench-harness")]
     pub fn edit_host_stats(&self) -> EditHostStats {
         self.edit_host.stats()
     }
 
+    #[cfg_attr(not(any(test, feature = "bench-harness")), allow(dead_code))]
     pub fn select_settings_subtab(
         &mut self,
         idx: usize,
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
-        let next = idx.min(4);
-        if next != self.settings.active_subtab && (self.settings.active_subtab == 4 || next == 4) {
-            self.settings
-                .invalidate_hookup_models_fetch(self.data_dir.as_deref());
-        }
-        self.settings.active_subtab = next;
+        self.settings.active_subtab = idx.min(3);
         self.edit_host.hide_all();
         self.scroll_y = 0.0;
         if self.visible {
@@ -62,6 +91,43 @@ impl MainWindowSurface {
         self.win.kill_timer(crate::main_window::MAIN_TOAST_TIMER_ID);
         self.export_feedback = None;
         if self.visible {
+            let _ = self.render(state, renderer);
+        }
+    }
+
+    pub fn on_copy_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        let now = Instant::now();
+        let mut redraw = false;
+        if self.tokens.copied_until.is_some_and(|t| now >= t) {
+            self.tokens.copied_until = None;
+            redraw |= self.active_tab == MainTab::Tokens;
+        }
+        if self
+            .overview
+            .feedback
+            .as_ref()
+            .is_some_and(|(_, t)| now >= *t)
+        {
+            self.overview.feedback = None;
+            redraw |= self.active_tab == MainTab::Overview;
+        }
+        let next_rem = [
+            self.tokens.copied_until,
+            self.overview.feedback.as_ref().map(|(_, t)| *t),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|t| t.saturating_duration_since(now).as_millis() as u32)
+        .min();
+        if let Some(ms) = next_rem {
+            self.win.set_timer(
+                crate::main_window::MAIN_COPY_TIMER_ID,
+                ms.saturating_add(50),
+            );
+        } else {
+            self.win.kill_timer(crate::main_window::MAIN_COPY_TIMER_ID);
+        }
+        if self.visible && redraw {
             let _ = self.render(state, renderer);
         }
     }
@@ -93,16 +159,12 @@ impl MainWindowSurface {
         (self.scroll_y - prev).abs() > 0.5
     }
 
-    pub fn sync_settings_edits_and_shake(&mut self, body_y: f32, scale: f32) -> Option<u16> {
+    pub fn sync_settings_edits_and_shake(&mut self, vp_top: f32, scale: f32) -> Option<u16> {
         self.edit_host
             .sync_fields(self.win.hwnd(), &self.edits_buf, scale);
         let mut focus_after_rerender = None;
         if let Some(fid) = self.settings.pending_focus_field.take() {
-            let _ = self.scroll_edit_into_view(
-                fid,
-                body_y + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP,
-                scale,
-            );
+            let _ = self.scroll_edit_into_view(fid, vp_top, scale);
             focus_after_rerender = Some(fid);
         }
         self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
@@ -139,68 +201,7 @@ impl MainWindowSurface {
     }
 
     pub fn on_key_down(&mut self, vk: u16) -> bool {
-        // VK_ESCAPE cancels inline hookup confirm / closes dropdown before hiding the window.
-        if vk == 0x1B {
-            if self.active_tab == MainTab::Settings && self.settings.active_subtab == 4 {
-                if self.settings.hookup_confirm.is_some() {
-                    self.settings.hookup_confirm = None;
-                    self.settings.hookup_feedback = Some(("已取消操作".to_string(), false));
-                    return true;
-                }
-                if self.settings.hookup_model_dropdown_open {
-                    self.settings.set_hookup_model_dropdown(false);
-                    return true;
-                }
-            }
-            if self.close_any_dropdown() {
-                return true;
-            }
-            self.hide();
-            return false;
-        }
-        // Global shortcuts: F5 (0x74) / Ctrl+R (0x52) refresh, Ctrl+1..4 switch tab.
-        let ctrl_down = crate::win32_sys::edit_host::is_ctrl_down();
-        if vk == 0x74 || (ctrl_down && vk == 0x52) {
-            self.pending_hotkey_refresh = true;
-            return true;
-        }
-        if ctrl_down && (0x31..=0x34).contains(&vk) {
-            let idx = (vk - 0x31) as usize;
-            if let Some(&tab) = MainTab::ALL.get(idx) {
-                self.pending_hotkey_tab = Some(tab);
-                return true;
-            }
-        }
-        if vk == 0x09 && self.active_tab == MainTab::Settings {
-            let backwards = is_shift_down();
-            if let Some(cur_id) = self.edit_host.focused_field_id() {
-                if !self.edits_buf.is_empty() {
-                    let order: Vec<u16> = self.edits_buf.iter().map(|s| s.id).collect();
-                    if let Some(pos) = order.iter().position(|id| *id == cur_id) {
-                        let next_pos = if backwards {
-                            (pos + order.len() - 1) % order.len()
-                        } else {
-                            (pos + 1) % order.len()
-                        };
-                        let next_id = order[next_pos];
-                        if self.edit_host.focus_field(next_id) {
-                            return true;
-                        }
-                        let scale = self.win.dpi_scale().max(0.5) as f32;
-                        let vp_top = tpm_core::presentation::chrome_button_size(self.width_dp)
-                            .height_dp as f32
-                            + 48.0
-                            + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP;
-                        if self.scroll_edit_into_view(next_id, vp_top, scale) {
-                            self.settings.pending_focus_field = Some(next_id);
-                            return true;
-                        }
-                    }
-                }
-            }
-            return self.edit_host.cycle_focus(backwards);
-        }
-        false
+        crate::main_window::input::handle_key_down(self, vk)
     }
 }
 
@@ -231,6 +232,16 @@ pub(super) fn apply_hit_action(
         }
         HitAction::ChromeClose => MainWindowAction::Hide,
         HitAction::ChromeTheme => MainWindowAction::ToggleTheme,
+        HitAction::ToggleSidebar => {
+            mw.toggle_sidebar_user();
+            MainWindowAction::None
+        }
+        HitAction::OpenAboutPrefs => {
+            mw.settings.active_subtab = 2;
+            mw.pending_scroll_to_bottom = true;
+            let _ = mw.switch_tab_inner(MainTab::Settings, state, renderer, false);
+            MainWindowAction::None
+        }
         HitAction::SwitchTab(t) => {
             let _ = mw.switch_tab_inner(t, state, renderer, false);
             MainWindowAction::None
@@ -499,6 +510,10 @@ pub(super) fn apply_hit_action(
                 match eff {
                     SettingsEffect::ResetScroll => {
                         mw.scroll_y = 0.0;
+                        MainWindowAction::None
+                    }
+                    SettingsEffect::OpenHookup => {
+                        let _ = mw.switch_tab_inner(MainTab::Hookup, state, renderer, false);
                         MainWindowAction::None
                     }
                     SettingsEffect::SetTheme(pref) => MainWindowAction::SetTheme(pref),

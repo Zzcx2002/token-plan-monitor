@@ -7,8 +7,8 @@ use rust_decimal::Decimal;
 
 use crate::state::{AgentPhase, AgentRowView};
 
-pub const MAIN_INITIAL_WIDTH_DP: f64 = 600.0;
-pub const MAIN_INITIAL_HEIGHT_DP: f64 = 500.0;
+pub const MAIN_INITIAL_WIDTH_DP: f64 = 920.0;
+pub const MAIN_INITIAL_HEIGHT_DP: f64 = 640.0;
 
 pub const POPUP_MAX_DEFAULT_GROUPS: usize = 24;
 pub const POPUP_MAX_DEFAULT_SUBAGENTS: usize = 12;
@@ -18,11 +18,18 @@ pub enum MainTab {
     Overview,
     Tokens,
     History,
+    Hookup,
     Settings,
 }
 
 impl MainTab {
-    pub const ALL: [Self; 4] = [Self::Overview, Self::Tokens, Self::History, Self::Settings];
+    pub const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Tokens,
+        Self::History,
+        Self::Hookup,
+        Self::Settings,
+    ];
 
     #[allow(dead_code)]
     pub const fn id(self) -> &'static str {
@@ -30,6 +37,7 @@ impl MainTab {
             Self::Overview => "overview",
             Self::Tokens => "tokens",
             Self::History => "history",
+            Self::Hookup => "hookup",
             Self::Settings => "settings",
         }
     }
@@ -39,17 +47,19 @@ impl MainTab {
             Self::Overview => "概览",
             Self::Tokens => "Token 统计",
             Self::History => "用量历史",
+            Self::Hookup => "Agent 接入",
             Self::Settings => "设置",
         }
     }
 
-    /// Exact `MAIN_VIEW_MINIMUMS` in logical `dp` (`win32_ui_parity_spec.md` §4.1).
+    /// Exact `MAIN_VIEW_MINIMUMS` in logical `dp` (Wave R9 frozen spec).
     pub const fn min_size_dp(self) -> (f64, f64) {
         match self {
-            Self::Overview => (360.0, 340.0),
-            Self::Tokens => (520.0, 440.0),
-            Self::History => (480.0, 420.0),
-            Self::Settings => (600.0, 340.0),
+            Self::Overview => (420.0, 340.0),
+            Self::Tokens => (540.0, 440.0),
+            Self::History => (540.0, 420.0),
+            Self::Hookup => (640.0, 340.0),
+            Self::Settings => (640.0, 340.0),
         }
     }
 }
@@ -362,10 +372,16 @@ mod tests {
 
     #[test]
     fn main_view_minimums_match_frozen_spec() {
-        assert_eq!(MainTab::Overview.min_size_dp(), (360.0, 340.0));
-        assert_eq!(MainTab::Tokens.min_size_dp(), (520.0, 440.0));
-        assert_eq!(MainTab::History.min_size_dp(), (480.0, 420.0));
-        assert_eq!(MainTab::Settings.min_size_dp(), (600.0, 340.0));
+        assert_eq!(MainTab::ALL.len(), 5);
+        assert_eq!(MAIN_INITIAL_WIDTH_DP, 920.0);
+        assert_eq!(MAIN_INITIAL_HEIGHT_DP, 640.0);
+        assert_eq!(MainTab::Hookup.id(), "hookup");
+        assert_eq!(MainTab::Hookup.label(), "Agent 接入");
+        assert_eq!(MainTab::Overview.min_size_dp(), (420.0, 340.0));
+        assert_eq!(MainTab::Tokens.min_size_dp(), (540.0, 440.0));
+        assert_eq!(MainTab::History.min_size_dp(), (540.0, 420.0));
+        assert_eq!(MainTab::Hookup.min_size_dp(), (640.0, 340.0));
+        assert_eq!(MainTab::Settings.min_size_dp(), (640.0, 340.0));
     }
 
     #[test]

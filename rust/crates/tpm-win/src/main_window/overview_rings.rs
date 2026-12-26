@@ -321,20 +321,17 @@ mod tests {
         let mut mw = crate::main_window::MainWindowSurface::new(40, 40, None, true)?;
 
         let scale = mw.win.dpi_scale().max(0.5) as f32;
-        let m = tpm_core::presentation::chrome_button_size(mw.width_dp);
-        let theme_left =
-            (mw.width_dp as f32 - 3.0 * m.width_dp as f32 - m.theme_width_dp as f32 - 4.0)
-                .max(80.0);
-        let mid_y = (m.height_dp as f32 * 0.5 * scale) as i32;
-        let below_y = ((m.height_dp as f32 + 2.0) * scale).ceil() as i32;
-        let inside_x = ((theme_left - 2.0) * scale).floor() as i32;
-        let theme_x = ((theme_left + 1.0) * scale).ceil() as i32;
-
+        let shell = mw.shell_layout();
+        let cap_left = shell.caption_buttons_left();
+        let mid_y = (shell.caption_h * 0.5 * scale) as i32;
+        let below_y = ((shell.caption_h + 2.0) * scale).ceil() as i32;
+        let inside_x = ((cap_left - 2.0) * scale).floor() as i32;
+        let cap_x = ((cap_left + 1.0) * scale).ceil() as i32;
         assert!(crate::main_window::render_sync::is_titlebar_dblclk_zone(
             &mw, inside_x, mid_y
         ));
         assert!(!crate::main_window::render_sync::is_titlebar_dblclk_zone(
-            &mw, theme_x, mid_y
+            &mw, cap_x, mid_y
         ));
         assert!(!crate::main_window::render_sync::is_titlebar_dblclk_zone(
             &mw, inside_x, below_y
@@ -343,8 +340,18 @@ mod tests {
             &mw, inside_x, mid_y
         ));
         assert!(!crate::main_window::render_sync::is_titlebar_drag_zone(
-            &mw, theme_x, mid_y
+            &mw, cap_x, mid_y
         ));
+        if let Some(cb) = shell.collapse_btn {
+            let cbx = ((cb[0] + 4.0) * scale).round() as i32;
+            let cby = ((cb[1] + 4.0) * scale).round() as i32;
+            assert!(!crate::main_window::render_sync::is_titlebar_dblclk_zone(
+                &mw, cbx, cby
+            ));
+            assert!(!crate::main_window::render_sync::is_titlebar_drag_zone(
+                &mw, cbx, cby
+            ));
+        }
 
         let _ = crate::main_window::actions::apply_hit_action(
             &mut mw,
@@ -375,13 +382,17 @@ mod tests {
         );
         assert_eq!(
             compute_tab_width_dp(600.0, Some(400.0), MainTab::Tokens),
-            520.0
+            540.0
+        );
+        assert_eq!(
+            compute_tab_width_dp(400.0, Some(400.0), MainTab::Hookup),
+            640.0
         );
         assert_eq!(
             compute_tab_width_dp(400.0, Some(400.0), MainTab::Settings),
-            600.0
+            640.0
         );
-        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 480.0);
+        assert_eq!(compute_tab_width_dp(380.0, None, MainTab::History), 540.0);
     }
 
     #[test]
@@ -481,6 +492,9 @@ mod tests {
         for act in [
             HitAction::RefreshNow,
             HitAction::SwitchTab(MainTab::Overview),
+            HitAction::ToggleSidebar,
+            HitAction::ChromeTheme,
+            HitAction::OpenAboutPrefs,
             HitAction::OpenAgentsSettings,
             HitAction::TogglePlanDropdown,
             HitAction::SelectTokenRange(TokenRange::Today),
@@ -491,7 +505,6 @@ mod tests {
         for act in [
             HitAction::None,
             HitAction::ChromeClose,
-            HitAction::ChromeTheme,
             HitAction::ScrollbarTrack,
             HitAction::SelectTokenModel(None),
             HitAction::SortHistoryTable(0),

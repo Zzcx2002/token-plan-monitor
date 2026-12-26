@@ -269,15 +269,15 @@ pub fn run_scroll_bench() -> Result<(), String> {
         (MainTab::Overview, None),
         (MainTab::Tokens, None),
         (MainTab::History, None),
+        (MainTab::Hookup, None),
         (MainTab::Settings, Some(0usize)),
         (MainTab::Settings, Some(1usize)),
         (MainTab::Settings, Some(2usize)),
         (MainTab::Settings, Some(3usize)),
-        (MainTab::Settings, Some(4usize)),
     ];
 
     // Warm up all tabs, Settings child EDIT pool, and DWrite layout cache at both sizes.
-    for (ww, wh) in [(600u32, 600u32), (1200, 1200)] {
+    for (ww, wh) in [(640u32, 600u32), (1280, 1200)] {
         mw.resize_px(ww, wh, &state, &renderer)?;
         for &(tab, sub) in &tabs {
             let _ = mw.switch_tab(tab, &state, &renderer);
@@ -322,8 +322,8 @@ pub fn run_scroll_bench() -> Result<(), String> {
         Ok(samples)
     };
 
-    let mut ms_100 = measure_pass(600, 600)?;
-    let mut ms_200 = measure_pass(1200, 1200)?;
+    let mut ms_100 = measure_pass(640, 600)?;
+    let mut ms_200 = measure_pass(1280, 1200)?;
     let _ = mw.switch_tab(MainTab::Overview, &state, &renderer);
     for _ in 0..8 {
         let _ = pump_messages();
@@ -361,8 +361,8 @@ pub fn run_scroll_bench() -> Result<(), String> {
         json!({
             "bench": "scroll-bench",
             "scroll_frames": 60,
-            "tabs_covered": 4,
-            "settings_subtabs_covered": 5,
+            "tabs_covered": 5,
+            "settings_subtabs_covered": 4,
             "scroll_100_avg_ms": round3(avg_100),
             "scroll_100_p95_ms": round3(p95_100),
             "scroll_200_avg_ms": round3(avg_200),

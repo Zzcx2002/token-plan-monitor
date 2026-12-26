@@ -23,6 +23,7 @@ use crate::win32_sys::dynload::Hwnd;
 pub enum SettingsEffect {
     None,
     ResetScroll,
+    OpenHookup,
     SetTheme(String),
     RefreshNow,
     PrefsSaved {
@@ -44,6 +45,7 @@ impl std::fmt::Debug for SettingsEffect {
         match self {
             Self::None => f.write_str("None"),
             Self::ResetScroll => f.write_str("ResetScroll"),
+            Self::OpenHookup => f.write_str("OpenHookup"),
             Self::SetTheme(t) => f.debug_tuple("SetTheme").field(t).finish(),
             Self::RefreshNow => f.write_str("RefreshNow"),
             Self::PrefsSaved {
@@ -73,6 +75,7 @@ impl PartialEq for SettingsEffect {
         match (self, other) {
             (Self::None, Self::None)
             | (Self::ResetScroll, Self::ResetScroll)
+            | (Self::OpenHookup, Self::OpenHookup)
             | (Self::RefreshNow, Self::RefreshNow)
             | (Self::ExportConfig, Self::ExportConfig) => true,
             (Self::SetTheme(a), Self::SetTheme(b)) => a == b,
@@ -119,12 +122,9 @@ pub fn dispatch_settings_hit(
 ) -> Option<SettingsEffect> {
     let eff = match hit {
         HitAction::SelectSettingsSubtab(i) => {
-            let next = (*i).min(4);
+            let next = (*i).min(3);
             if next != st.active_subtab {
                 st.invalidate_connectivity_test(true);
-                if st.active_subtab == 4 || next == 4 {
-                    st.invalidate_hookup_models_fetch(data_dir);
-                }
             }
             st.active_subtab = next;
             SettingsEffect::ResetScroll
@@ -224,7 +224,7 @@ pub fn dispatch_settings_hit(
                 let prov = st.acc_provider.clone();
                 st.apply_plan_to_hookup(&prov, None, data_dir);
             }
-            SettingsEffect::ResetScroll
+            SettingsEffect::OpenHookup
         }
         HitAction::SettingsRefreshBalances => SettingsEffect::RefreshNow,
         HitAction::SettingsAddMeteredAccount => {

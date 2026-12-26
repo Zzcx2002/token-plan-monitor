@@ -75,17 +75,11 @@ pub fn draw_segmented_bar(
     icon_ctx: Option<(&crate::render::brand_icons::BrandIconPool, bool, &[&str])>,
     palette: &SemanticPalette,
 ) {
+    use crate::render::surface_tokens::{rgba_color, SegTrackTokens};
     let is_dark = palette.name == "dark";
-    let track_bg = if is_dark {
-        tiny_skia::Color::from_rgba8(0, 0, 0, 72)
-    } else {
-        tiny_skia::Color::from_rgba8(15, 23, 42, 14)
-    };
-    let track_bd = if is_dark {
-        tiny_skia::Color::from_rgba8(255, 255, 255, 16)
-    } else {
-        tiny_skia::Color::from_rgba8(15, 23, 42, 20)
-    };
+    let st = SegTrackTokens::resolve(is_dark);
+    let track_bg = rgba_color(st.bg);
+    let track_bd = rgba_color(st.border);
     fill_rounded_rect(
         pm,
         x * scale,

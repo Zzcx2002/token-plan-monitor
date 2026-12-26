@@ -25,7 +25,6 @@ use crate::ui_snapshot_scenes::SnapshotScene;
 
 fn base_volc_agent_settings() -> SettingsState {
     let mut st = SettingsState {
-        active_subtab: 4,
         prefers_reduced_motion: true,
         plan_accounts: vec![
             PlanAccountConfig {
@@ -106,7 +105,7 @@ fn push_r8_main_scene(
             let frame = render_main_window_snapshot(
                 MainSnapshotParams {
                     state: &base,
-                    tab: MainTab::Settings,
+                    tab: MainTab::Hookup,
                     w_dp,
                     h_dp,
                     dpi_pct: 100,
@@ -201,7 +200,7 @@ pub(crate) fn push_r8_scenes(
             is_dark,
             base,
             900.0,
-            0.0,
+            220.0,
             || {
                 let mut st = base_volc_agent_settings();
                 st.hookup_plan_scope_override = "coding_plan".to_string();

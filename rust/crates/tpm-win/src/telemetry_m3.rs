@@ -46,7 +46,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
         main_win.switch_tab(tab, &state, &renderer)?;
     }
     main_win.switch_tab(MainTab::Settings, &state, &renderer)?;
-    for sub in 0..5usize {
+    for sub in 0..4usize {
         main_win.select_settings_subtab(sub, &state, &renderer)?;
     }
     main_win.select_settings_subtab(0, &state, &renderer)?;
@@ -66,7 +66,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
     for tab in MainTab::ALL {
         main_win.switch_tab(tab, &state, &renderer)?;
         if tab == MainTab::Settings {
-            for sub in 0..5usize {
+            for sub in 0..4usize {
                 main_win.select_settings_subtab(sub, &state, &renderer)?;
             }
         }
@@ -87,7 +87,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
         for tab in MainTab::ALL {
             main_win.switch_tab(tab, &state, &renderer)?;
             if tab == MainTab::Settings {
-                for sub in 0..5usize {
+                for sub in 0..4usize {
                     main_win.select_settings_subtab(sub, &state, &renderer)?;
                 }
                 // Collapse/expand check: ensure DeferWindowPos hides collapsed EDIT controls.
@@ -120,9 +120,8 @@ pub fn run_m3_telemetry() -> Result<(), String> {
     let cycle_gdi_delta = post_cycles.gdi_objects as i64 - pre_cycles.gdi_objects as i64;
     let cycle_user_delta = post_cycles.user_objects as i64 - pre_cycles.user_objects as i64;
 
-    // Sample concurrent active metrics WITH Settings + native EDITs visible alongside Card + Island!
-    main_win.switch_tab(MainTab::Settings, &state, &renderer)?;
-    main_win.select_settings_subtab(4, &state, &renderer)?; // Agent 接入 with EDIT controls
+    // Sample concurrent active metrics WITH Hookup + native EDITs visible alongside Card + Island!
+    main_win.switch_tab(MainTab::Hookup, &state, &renderer)?;
     pump_messages();
     let active_metrics = collect_process_metrics();
     let active_private_ws_mb = active_metrics.private_ws_bytes as f64 / (1024.0 * 1024.0);
@@ -142,7 +141,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
         } else {
             (59 - i) as f64 / (half - 1) as f64
         };
-        let w = (360.0 + (780.0 - 360.0) * t).round() as u32;
+        let w = (420.0 + (780.0 - 420.0) * t).round() as u32;
         let h = (340.0 + (640.0 - 340.0) * t).round() as u32;
         resize_ms.push(main_win.resize_px(w, h, &state, &renderer)?);
     }
@@ -191,8 +190,8 @@ pub fn run_m3_telemetry() -> Result<(), String> {
             "mode": "m3_telemetry",
             "engine": renderer.engine_name,
             "cold_first_frame_ms": round3(cold_first_frame_ms),
-            "tabs_verified": ["overview", "tokens", "history", "settings"],
-            "settings_subtabs_verified": ["account", "metered", "preferences", "agents", "claude"],
+            "tabs_verified": ["overview", "tokens", "history", "hookup", "settings"],
+            "settings_subtabs_verified": ["account", "metered", "preferences", "agents"],
             "edit_host": {
                 "created_total": edit_after_settings.created_total,
                 "defer_batches_total": edit_after_settings.defer_batches_total,
