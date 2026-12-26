@@ -22,8 +22,6 @@ use crate::main_window::controls::{
 use crate::main_window::overview_agents::render_agent_panel;
 use crate::main_window::overview_metered::render_metered_overview_card;
 use crate::main_window::tab_tokens::apply_numeric_pulse;
-#[allow(unused_imports)] // Wired post-1B merge
-pub(crate) use crate::main_window::tab_tokens::pulse_numeric_color;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{draw_progress_bar, hex_color};
 use crate::state::{CardStyle, ViewState};
@@ -43,6 +41,7 @@ pub struct OverviewTabState {
     pub feedback: Option<(String, std::time::Instant)>,
 }
 
+#[cfg(feature = "ui-snapshot")]
 #[allow(clippy::too_many_arguments)]
 pub fn render_overview_tab(
     pm: &mut PixmapMut<'_>,
@@ -66,7 +65,6 @@ pub fn render_overview_tab(
     )
 }
 
-#[allow(dead_code)] // Wired post-1B merge
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_overview_tab_with_pulse(
     pm: &mut PixmapMut<'_>,

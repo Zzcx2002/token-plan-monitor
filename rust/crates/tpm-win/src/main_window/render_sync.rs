@@ -15,8 +15,8 @@ use crate::main_window::input::FocusZone;
 use crate::main_window::settings::{render_hookup_page, render_settings_tab};
 use crate::main_window::sidebar;
 use crate::main_window::tab_history::render_history_tab;
-use crate::main_window::tab_overview::render_overview_tab;
-use crate::main_window::tab_tokens::render_tokens_tab;
+use crate::main_window::tab_overview::render_overview_tab_with_pulse;
+use crate::main_window::tab_tokens::render_tokens_tab_with_pulse;
 use crate::main_window::MainWindowSurface;
 use crate::render::surface_tokens::{
     l0_bottom, rgb_tuple, rgba_color, InsetCardTokens, SegThumbTokens,
@@ -115,7 +115,7 @@ impl MainWindowSurface {
         let ox = shell.content_x;
         let cw_dp = shell.content_w;
         self.content_h = match self.active_tab {
-            MainTab::Overview => render_overview_tab(
+            MainTab::Overview => render_overview_tab_with_pulse(
                 &mut pmut,
                 &mut self.texts,
                 &mut self.hits,
@@ -129,8 +129,9 @@ impl MainWindowSurface {
                 self.scroll_y,
                 scale,
                 palette,
+                crate::main_window::tokens_share::frame_refresh_pulse(),
             ),
-            MainTab::Tokens => render_tokens_tab(
+            MainTab::Tokens => render_tokens_tab_with_pulse(
                 &mut pmut,
                 &mut self.texts,
                 &mut self.hits,
@@ -145,6 +146,7 @@ impl MainWindowSurface {
                 scale,
                 palette,
                 now,
+                crate::main_window::tokens_share::frame_refresh_pulse(),
             ),
             MainTab::History => render_history_tab(
                 &mut pmut,

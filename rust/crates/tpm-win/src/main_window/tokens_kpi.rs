@@ -248,7 +248,7 @@ pub(super) fn render_token_kpis(
         let vw = if i == 3 { kw - 58.0 } else { kw - 24.0 };
         if let Some((left, right)) = val.split_once(" / ") {
             let mut chosen_dp = None;
-            for fdp in [16.0_f32, 14.5, 13.0] {
+            for fdp in [16.0_f32, 14.0, 13.0] {
                 if content_w >= 420.0
                     && crate::main_window::controls::estimate_text_width_dp(val, fdp) <= vw
                 {
@@ -308,13 +308,13 @@ pub(super) fn render_token_kpis(
         if !sub.is_empty() {
             push_text(
                 texts,
-                fit_dp(sub, kw - 24.0, 10.5),
+                fit_dp(sub, kw - 24.0, 11.0),
                 kx + 12.0,
                 ky + 51.0,
                 kw - 24.0,
-                14.0,
+                16.0,
                 TextRole::Numeric,
-                10.5,
+                11.0,
                 if i == 0 {
                     palette.success
                 } else {
