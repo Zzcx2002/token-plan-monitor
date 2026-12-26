@@ -174,7 +174,8 @@ pub fn provider_error_category_label(category: &str) -> String {
 /// Localize OpenClaw agent slot names without exposing raw underscores.
 pub fn openclaw_agent_slot_label(slot: &str) -> String {
     match slot.trim().to_ascii_lowercase().as_str() {
-        "default" | "main" | "" => "主代理".to_string(),
+        "default" | "" => "默认代理".to_string(),
+        "main" => "主代理".to_string(),
         "subagent" | "sub" => "子代理".to_string(),
         "worker" => "执行槽".to_string(),
         "planner" | "plan" => "规划槽".to_string(),

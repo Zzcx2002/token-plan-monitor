@@ -3,6 +3,8 @@
 //! URL splitting/validation helpers with exact parity to Python `urllib.parse.urlsplit`
 //! and `core/claude_code.py` / `core/codex_cli.py` host recognition.
 
+use std::path::{Path, PathBuf};
+
 use crate::error::{CoreError, CoreResult};
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
 
@@ -400,4 +402,15 @@ pub fn is_exact_official_remote_host(parsed: &UrlParts) -> bool {
         || host == DEEPSEEK_OFFICIAL_HOST
         || host == "api.anthropic.com"
         || host == "api.openai.com"
+}
+
+/// Expand a leading `~`, `~/`, or `~\` against `home`.
+pub(crate) fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
+    if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        home.join(rest)
+    } else {
+        PathBuf::from(raw)
+    }
 }

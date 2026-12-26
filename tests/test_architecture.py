@@ -727,7 +727,7 @@ def _blank_rust_comments_and_literals(source: str) -> str:
         q_idx = i + 1 if (ch == "b" and nxt == "'" and not _is_ident_char(i - 1)) else (i if ch == "'" else -1)
         if q_idx != -1:
             if q_idx + 1 < n and source[q_idx + 1] == "\\":
-                j = q_idx + 2
+                j = q_idx + 1
                 while j < n and source[j] != "\n":
                     if source[j] == "\\":
                         j += 2
@@ -738,7 +738,7 @@ def _blank_rust_comments_and_literals(source: str) -> str:
                     j += 1
                 else:
                     j = q_idx + 1
-                if j <= n and source[j - 1] == "'":
+                if j > q_idx + 1 and j <= n and source[j - 1] == "'":
                     _emit_blank(i, j)
                     i = j
                     continue
@@ -991,6 +991,15 @@ def test_rust_release_win_panic_abort_guardrails() -> None:
     )] == [2]
     assert [ln for ln, _ in _find_rust_prod_catch_unwind(
         "#[cfg(test)]\n#[allow(unclosed\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [3]
+    # Escaped char literals (R3-L2): '\'' and '\\' must not desync lexer.
+    assert _find_rust_prod_catch_unwind(
+        "#[cfg(test)]\nfn t() { let _ = '\\''; let _ = '\\\\'; let _ = std::panic::catch_unwind(|| {}); }\n"
+        "fn prod() {}\n"
+    ) == []
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(test)]\nfn t() { let _ = '\\\\'; }\n"
+        "fn prod() { let _ = '\\''; let _ = '\\\\'; let _ = std::panic::catch_unwind(|| {}); }\n"
     )] == [3]
 
     hits: list[str] = []

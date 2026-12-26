@@ -15,8 +15,8 @@ use crate::atomic_io::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::url_util::{
-    parse_validated_base_url, provider_for_base_url, require_verified_base_url, unsplit_url,
-    MIMO_TOKEN_PLAN_HOSTS,
+    expand_tilde, parse_validated_base_url, provider_for_base_url, require_verified_base_url,
+    unsplit_url, MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::providers::signing::sha256_hex;
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
@@ -416,12 +416,8 @@ pub fn resolve_settings_path(claude_config_dir: Option<&str>, home: &Path) -> Pa
     let cfg = claude_config_dir.map(str::trim).unwrap_or("");
     let base = if cfg.is_empty() {
         home.join(".claude")
-    } else if cfg == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = cfg.strip_prefix("~/").or_else(|| cfg.strip_prefix("~\\")) {
-        home.join(rest)
     } else {
-        PathBuf::from(cfg)
+        expand_tilde(cfg, home)
     };
     base.join("settings.json")
 }
