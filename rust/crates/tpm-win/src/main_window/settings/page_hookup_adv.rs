@@ -135,7 +135,11 @@ pub(super) fn render_hookup_advanced_section(
     let gw = content_w - 26.0;
 
     // Target config file path preview
-    let target_path = cli_config_path(&st.hookup_cli).display().to_string();
+    let target_path = st
+        .hookup_batch
+        .probe_for(&st.hookup_cli)
+        .map(|p| p.resolved_path.display().to_string())
+        .unwrap_or_else(|| cli_config_path(&st.hookup_cli).display().to_string());
     push_text(
         texts,
         fit_dp(&format!("写入目标：{target_path}"), gw, 10.5),
@@ -193,9 +197,13 @@ pub(super) fn render_hookup_advanced_section(
             palette,
         );
         y += 34.0;
-        if st.hookup_cli == "codex"
+        let is_bailian_responses = matches!(st.hookup_cli.as_str(), "codex" | "opencode")
+            && matches!(
+                st.hookup_api_mode.as_str(),
+                "responses" | "openai-responses"
+            );
+        if is_bailian_responses
             && st.hookup_provider == "bailian"
-            && st.hookup_api_mode == "responses"
             && crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st)
                 == Some(tpm_core::hookup::matrix::PlanScopeKind::BailianCoding)
         {

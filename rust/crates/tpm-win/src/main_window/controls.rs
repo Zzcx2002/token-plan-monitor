@@ -150,6 +150,12 @@ pub enum HitAction {
     SettingsCancelHookupConfirm,
     SettingsCopyIdeBaseUrl,
     SettingsCopyIdeModel,
+    SettingsToggleBatchCli(String),
+    SettingsToggleBatchUninstalledExpand(String),
+    SettingsPreviewBatchHookup,
+    SettingsUndoBatchHookup,
+    SettingsDismissBatchBanner,
+    SettingsBatchConfirmScrollWell,
     // Scrollbar thumb
     ScrollbarTrack,
 }

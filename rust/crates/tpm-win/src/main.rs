@@ -98,6 +98,8 @@ mod ui_snapshot;
 mod ui_snapshot_scenes;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_extra;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_r8_2;
 #[cfg(all(test, windows))]
 mod wave_r3b_tests;
 #[cfg(windows)]

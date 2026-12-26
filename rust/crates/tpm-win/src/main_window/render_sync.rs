@@ -373,7 +373,10 @@ impl MainWindowSurface {
     #[allow(dead_code)] // Wired by R7-2
     pub fn set_reduce_motion(&mut self, reduce: bool) {
         self.anim.set_reduce_motion(reduce);
+        self.settings.prefers_reduced_motion = reduce;
         if reduce {
+            self.settings.hookup_dropdown_anim = None;
+            self.settings.hookup_success_pulse_at = None;
             self.kill_anim_timer();
         }
     }

@@ -22,7 +22,8 @@ use tpm_core::hookup::url_util::provider_for_base_url;
 use tpm_core::schema::config::SCHEMA_VERSION;
 use tpm_core::schema::read_json_value;
 
-use crate::main_window::settings::hookup_probe::{cli_capabilities, cli_config_path_with_home};
+use crate::main_window::settings::hookup_paths::HookupEnv;
+use crate::main_window::settings::hookup_probe::cli_capabilities;
 use crate::main_window::settings::SettingsState;
 
 /// Non-secret in-memory draft keyed by `(cli_target, provider)`.
@@ -366,7 +367,7 @@ pub fn seed_hookup_fields_for_context(
                 .map(std::path::PathBuf::from)
         };
         if let Some(home) = probe_home {
-            let path = cli_config_path_with_home(&cli, &home);
+            let path = HookupEnv::for_home(home_override).cli_primary_path(&cli, &home);
             if let Ok(snap) = inspect_existing_cli_state(&cli, &path) {
                 let matches_prov = snap
                     .old_base_url

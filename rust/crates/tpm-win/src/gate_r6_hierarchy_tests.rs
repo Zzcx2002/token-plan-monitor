@@ -88,6 +88,23 @@ fn gate_r6_1_palette_wcag_aa_hierarchy_contrasts() {
         dark_l0_l1_bot >= 1.11,
         "Dark L0->L1_bot={dark_l0_l1_bot:.3}"
     );
+    // R8-2B checked checkbox border (`palette.accent` >= 3.0:1 non-text WCAG AA) & checkmark fill.
+    let dark_cb_top = contrast_ratio(hex(DARK_PALETTE.accent), hex(DARK_PALETTE.card_top));
+    let dark_cb_card = contrast_ratio(hex(DARK_PALETTE.accent), hex(DARK_PALETTE.card));
+    let light_cb_card = contrast_ratio(hex(LIGHT_PALETTE.accent), hex(LIGHT_PALETTE.card));
+    let dark_btn_fg = contrast_ratio(hex(DARK_PALETTE.button_text), hex(DARK_PALETTE.button_top));
+    let light_btn_fg = contrast_ratio(
+        hex(LIGHT_PALETTE.button_text),
+        hex(LIGHT_PALETTE.button_top),
+    );
+    assert!(dark_cb_top >= 4.5, "Dark accent/card_top={dark_cb_top:.2}");
+    assert!(dark_cb_card >= 4.5, "Dark accent/card={dark_cb_card:.2}");
+    assert!(light_cb_card >= 3.5, "Light accent/card={light_cb_card:.2}");
+    assert!(dark_btn_fg >= 4.5, "Dark button_text/top={dark_btn_fg:.2}");
+    assert!(
+        light_btn_fg >= 4.5,
+        "Light button_text/top={light_btn_fg:.2}"
+    );
 
     let dark_br = hex(DARK_PALETTE.border);
     for (name, fill_hex, dot_hex) in [
@@ -338,7 +355,7 @@ fn gate_r6_3_all_67_scenes_alpha_and_obsidian_island() -> Result<(), String> {
         .unwrap_or_else(|e| e.into_inner());
     let renderer = SharedRenderer::new();
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 73, "expected 73 scenes, got {}", scenes.len());
+    assert_eq!(scenes.len(), 81, "expected 81 scenes, got {}", scenes.len());
 
     let mut light_islands = 0usize;
     for scene in scenes {

@@ -169,6 +169,7 @@ pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
+    let hookup_env = super::hookup_paths::HookupEnv::from_process();
     for entry in AGENT_CATALOG {
         let proc_hit = entry.process_names.iter().any(|n| {
             let low = n.to_ascii_lowercase();
@@ -177,25 +178,30 @@ pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
         let (file_hit, channel) = match (entry.agent_id, home.as_ref()) {
             ("claude_code", Some(h)) => {
                 let hooked = crate::main_window::settings::security::has_tpm_claude_hook(
-                    &h.join(".claude").join("settings.json"),
+                    &hookup_env.claude_settings_path(h),
                 );
                 (hooked, if hooked { "Hook" } else { "进程" })
             }
-            ("codex", Some(h)) => (h.join(".codex").join("config.toml").is_file(), "JSONL"),
+            ("codex", Some(h)) => (hookup_env.codex_config_path(h).is_file(), "JSONL"),
             ("antigravity", Some(h)) => {
                 let hooked = super::security::has_tpm_antigravity_hook(
                     &h.join(".gemini").join("config").join("hooks.json"),
                 );
                 (hooked, if hooked { "Hook" } else { "进程" })
             }
-            ("opencode", Some(h)) => (h.join(".opencode").exists(), "SQLite"),
+            ("opencode", Some(h)) => {
+                let oc_cfg = hookup_env.opencode_config_path(h);
+                let hit = oc_cfg.parent().is_some_and(std::path::Path::exists)
+                    || hookup_env.opencode_db_path(h).exists();
+                (hit, "SQLite")
+            }
             ("hermes", Some(h)) => {
-                let cfg_path = super::hookup_probe::resolve_hermes_config_path_env(h);
-                let exists =
-                    cfg_path.parent().is_some_and(|p| p.exists()) || h.join(".hermes").exists();
+                let cfg_path = hookup_env.hermes_config_path(h);
+                let exists = cfg_path.parent().is_some_and(std::path::Path::exists)
+                    || h.join(".hermes").exists();
                 (exists, "SQLite")
             }
-            ("openclaw", Some(h)) => (h.join(".openclaw").exists(), "JSONL"),
+            ("openclaw", Some(h)) => (hookup_env.is_cli_installed("openclaw", h), "JSONL"),
             _ => (false, "进程"),
         };
         out.insert(

@@ -333,14 +333,14 @@ pub fn draw_checkbox(
     let h = 24.0;
     let bx = x;
     let by = y + 4.0;
-    let bs = 15.0;
+    let bs = 16.0;
     let fill = if checked {
         palette.button_top
     } else {
         palette.field
     };
     let border = if checked {
-        palette.button_top
+        palette.accent
     } else {
         palette.field_outline
     };

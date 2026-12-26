@@ -262,7 +262,9 @@ pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
         | A::SettingsSelectHookupRegion(s)
         | A::SettingsSelectHookupModel(s)
         | A::SettingsSelectHookupOpenclawAgent(s)
-        | A::SettingsSelectHookupPlanScope(s) => s.hash(&mut h),
+        | A::SettingsSelectHookupPlanScope(s)
+        | A::SettingsToggleBatchCli(s)
+        | A::SettingsToggleBatchUninstalledExpand(s) => s.hash(&mut h),
         A::SelectTokenModel(o) | A::SelectHistoryAccount(o) => o.hash(&mut h),
         A::SelectTokenRange(r) => (*r as u8).hash(&mut h),
         A::SelectTokenSort(st) => (*st as u8).hash(&mut h),
@@ -358,6 +360,11 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsCancelHookupConfirm
             | HitAction::SettingsCopyIdeBaseUrl
             | HitAction::SettingsCopyIdeModel
+            | HitAction::SettingsToggleBatchCli(_)
+            | HitAction::SettingsToggleBatchUninstalledExpand(_)
+            | HitAction::SettingsPreviewBatchHookup
+            | HitAction::SettingsUndoBatchHookup
+            | HitAction::SettingsDismissBatchBanner
     )
 }
 

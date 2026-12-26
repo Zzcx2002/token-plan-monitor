@@ -527,8 +527,9 @@ pub fn render_overview_tab(
         let targets = [
             ("claude", "Claude Code"),
             ("codex", "Codex CLI"),
-            ("openclaw", "OpenClaw"),
             ("hermes", "Hermes"),
+            ("openclaw", "OpenClaw"),
+            ("opencode", "OpenCode"),
         ];
         let opts: Vec<(String, bool, HitAction)> = targets
             .into_iter()
@@ -541,8 +542,8 @@ pub fn render_overview_tab(
             })
             .collect();
         let anchor_y = hookup_anchor_y.unwrap_or(start_y + 32.0);
-        let pop_y = if anchor_y + 112.0 > viewport_bottom {
-            (anchor_y - 26.0 - 112.0).max(start_y + 4.0)
+        let pop_y = if anchor_y + 138.0 > viewport_bottom {
+            (anchor_y - 26.0 - 138.0).max(start_y + 4.0)
         } else {
             anchor_y
         };

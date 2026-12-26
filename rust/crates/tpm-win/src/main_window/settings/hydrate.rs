@@ -134,13 +134,15 @@ impl SettingsState {
             .or_else(|| std::env::var_os("HOME"))
             .map(std::path::PathBuf::from)
         {
-            let claude_path = tpm_core::hookup::claude_code::resolve_settings_path(None, &home);
+            let env = crate::main_window::settings::hookup_paths::HookupEnv::from_process();
+            let claude_path = env.claude_settings_path(&home);
             self.claude_hook_installed = has_tpm_claude_hook(&claude_path);
             let agy_path = home.join(".gemini").join("config").join("hooks.json");
             self.antigravity_hook_installed = has_tpm_antigravity_hook(&agy_path);
         }
         hookup_drafts::hydrate_hookup_prefs(self, data_dir);
         hookup_drafts::reload_cached_or_static_models(self, Some(data_dir));
+        self.refresh_batch_cli_probes(None);
     }
 
     /// Re-hydrate currently selected plan account, or reset editor fields when none remain (`P1-9`).
@@ -279,6 +281,7 @@ impl SettingsState {
         }
         self.hookup_base_url = hookup_drafts::derive_hookup_url_from_matrix(self);
         self.invalidate_hookup_models_fetch(data_dir);
+        self.hookup_batch.clear_journal_and_banner();
         let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
             format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
@@ -332,6 +335,7 @@ impl SettingsState {
         self.hookup_base_url = hookup_drafts::derive_hookup_url_from_matrix(self);
         hookup_drafts::save_current_hookup_draft(self);
         self.invalidate_hookup_models_fetch(data_dir);
+        self.hookup_batch.clear_journal_and_banner();
         let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
             format!("已预填 {prov_label} 套餐来源，请确认后写入。"),

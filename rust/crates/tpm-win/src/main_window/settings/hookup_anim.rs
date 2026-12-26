@@ -10,6 +10,13 @@ use crate::main_window::settings::hookup_drafts::reload_cached_or_static_models;
 use crate::main_window::settings::SettingsState;
 
 impl SettingsState {
+    pub fn with_reduced_motion(reduce: bool) -> Self {
+        Self {
+            prefers_reduced_motion: reduce,
+            ..Self::default()
+        }
+    }
+
     fn instant_hookup_motion(&self) -> bool {
         self.prefers_reduced_motion
             || cfg!(feature = "ui-snapshot")
@@ -90,6 +97,14 @@ impl SettingsState {
             .hookup_success_pulse_at
             .is_some_and(|s| s.elapsed() < Duration::from_millis(220));
         dd_active || pulse_active
+    }
+
+    /// Unified window-hide cleanup: cancel pending fetches, zero transient secrets, drop batch journal.
+    pub fn on_window_hide(&mut self) {
+        self.invalidate_hookup_models_fetch(None);
+        self.hookup_api_key.clear();
+        self.hookup_claude_baseline = None;
+        self.hookup_batch.clear_journal_and_banner();
     }
 
     /// Unified 9-point catalog fetch invalidation preserving `CON-2` monotonic generation guard.

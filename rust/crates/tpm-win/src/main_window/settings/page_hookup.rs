@@ -1,25 +1,27 @@
 #![forbid(unsafe_code)]
 
 //! Settings Page 5 — **`Agent 接入` (`claude`)**:
-//! - Top 4-CLI switcher (`Claude Code` / `Codex` / `Hermes` / `OpenClaw`) + `"TPM 已接管"` badge
-//! - Compliance Slot 1: read-only amber-bordered Volcengine Agent Plan overage notice
-//! - Compliance Slot 3: inline read-only `plan_agreement_required` guidance card
-//! - Inline model dropdown (`160ms`/`120ms` via `0x3044`, 3-state badges, out-of-allowlist amber)
-//! - Inline replacement diff/compliance confirm card (hides native `EDIT`s — zero bleed)
-//! - Collapsed read-only closed-source IDE copy section (`Cursor`/`Windsurf`/`Trae`/`Qoder`).
+//! - Full-width 5-CLI switcher (`Claude Code` / `Codex` / `Hermes` / `OpenClaw` / `OpenCode`)
+//! - L1 core form title row with right-aligned status badge + uninstalled path notice
+//! - In-flow `批量同步多端` card + honest 3-state top undo/auto-rollback banner
+//! - Compliance Slot 1/2/3, inline live model dropdown, inline confirm card (zero `EDIT` bleed).
 
 use tiny_skia::PixmapMut;
 use tpm_core::hookup::matrix::{PLAN_AGREEMENT_REQUIRED_NOTICE, VOLC_AGENT_OVERAGE_NOTICE};
 use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
 use crate::main_window::controls::{
-    draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    badge_pill_width, draw_badge_pill, draw_edit_field, draw_feedback_banner, BadgeTone,
+    badge_pill_width, draw_badge_pill, draw_edit_field, draw_feedback_banner,
 };
 use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
-use crate::main_window::settings::page_hookup_confirm::render_hookup_confirm_card;
+use crate::main_window::settings::page_hookup_batch::{
+    badge_tone_for_status, draw_hookup_batch_banner, effective_batch_selected_count,
+    render_hookup_batch_card,
+};
+use crate::main_window::settings::page_hookup_confirm::render_hookup_confirm_card_with_vp;
 use crate::main_window::settings::page_hookup_confirm_draw::{
     alert_strip_height, draw_alert_strip,
 };
@@ -60,7 +62,7 @@ pub fn render_hookup_page(
     let mut y = start_y;
     let caps = cli_capabilities(&st.hookup_cli);
 
-    // Top 4-CLI switcher with 16px brand icons + status pill
+    // Full-width 5-CLI switcher (`bar_w = content_w`, zero clipping at 760dp and 600dp).
     let cli_labels: Vec<(&str, HitAction)> = HOOKUP_CLIS
         .iter()
         .map(|(id, lbl)| (*lbl, HitAction::SettingsSelectHookupCli((*id).to_string())))
@@ -73,7 +75,6 @@ pub fn render_hookup_page(
         .iter()
         .position(|(id, _)| *id == st.hookup_cli)
         .unwrap_or(0);
-    let badge_w = badge_pill_width(&st.hookup_status_badge);
     let cli_icon_ctx = icons.map(|pool| (pool, is_dark, cli_brands.as_slice()));
     draw_segmented_bar(
         pm,
@@ -81,7 +82,7 @@ pub fn render_hookup_page(
         hits,
         origin_x,
         y,
-        (content_w - badge_w - 10.0).max(200.0),
+        content_w,
         30.0,
         15.0,
         scale,
@@ -91,31 +92,37 @@ pub fn render_hookup_page(
         cli_icon_ctx,
         palette,
     );
-    let badge_tone = if st.hookup_status_badge == "TPM 已接管" {
-        BadgeTone::Success
-    } else {
-        BadgeTone::Info
-    };
-    draw_badge_pill(
-        pm,
-        texts,
-        origin_x + content_w - badge_w,
-        y + 5.0,
-        &st.hookup_status_badge,
-        badge_tone,
-        scale,
-        palette,
-    );
     y += 40.0;
 
     // Inline replacement confirmation card (hides all native EDIT controls to avoid bleed).
     if let Some(confirm) = st.hookup_confirm.as_ref() {
-        y += render_hookup_confirm_card(
-            pm, texts, hits, confirm, icons, is_dark, origin_x, y, content_w, scale, palette,
+        let vp_h = (viewport_bot - viewport_top).max(120.0);
+        y += render_hookup_confirm_card_with_vp(
+            pm,
+            texts,
+            hits,
+            confirm,
+            icons,
+            is_dark,
+            origin_x,
+            y,
+            content_w,
+            Some(vp_h),
+            scale,
+            palette,
         );
         return y - start_y + 12.0;
     }
 
+    if st.hookup_batch.banner.is_some() {
+        y += draw_hookup_batch_banner(
+            pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
+        ) + if st.hookup_feedback.is_some() {
+            8.0
+        } else {
+            10.0
+        };
+    }
     if let Some((msg, is_err)) = st.hookup_feedback.as_ref() {
         y += draw_feedback_banner(
             pm, texts, origin_x, y, content_w, msg, *is_err, scale, palette,
@@ -283,7 +290,7 @@ pub fn render_hookup_page(
         pm, texts, hits, st, origin_x, y, content_w, scale, palette,
     ) + 4.0;
 
-    // L1 Core Hookup Form (dynamic card height + 220ms emerald pulse border on success).
+    // L1 Core Hookup Form (title row with right-aligned status badge + 220ms emerald pulse).
     let form_y = y;
     let err_extra = [EDIT_HOOK_MODEL, EDIT_HOOK_KEY, EDIT_HOOK_BASE_URL]
         .iter()
@@ -291,7 +298,14 @@ pub fn render_hookup_page(
         .count() as f32
         * 18.0;
     let meta_h = catalog_meta_height(st);
-    let form_h = 228.0 + err_extra + meta_h;
+    let active_probe_path = st
+        .hookup_batch
+        .probe_for(&st.hookup_cli)
+        .map(|p| p.resolved_path.display().to_string())
+        .unwrap_or_default();
+    let show_uninst_hint = st.hookup_status_badge == "未安装" && !active_probe_path.is_empty();
+    let header_h = 30.0 + if show_uninst_hint { 18.0 } else { 0.0 };
+    let form_h = 228.0 + header_h + err_extra + meta_h;
     draw_settings_group_card(
         pm, origin_x, form_y, content_w, form_h, false, scale, is_dark, palette,
     );
@@ -312,7 +326,58 @@ pub fn render_hookup_page(
         );
     }
 
-    let mut fy = form_y + 12.0;
+    let mut fy = form_y + 10.0;
+    let badge_w = badge_pill_width(&st.hookup_status_badge);
+    push_text(
+        texts,
+        format!("{} 接入配置", caps.display_name),
+        ix,
+        fy + 2.0,
+        (iw - badge_w - 10.0).max(120.0),
+        18.0,
+        TextRole::BodyBold,
+        12.5,
+        palette.text,
+    );
+    draw_badge_pill(
+        pm,
+        texts,
+        ix + iw - badge_w,
+        fy,
+        &st.hookup_status_badge,
+        badge_tone_for_status(&st.hookup_status_badge),
+        scale,
+        palette,
+    );
+    fy += 24.0;
+    if show_uninst_hint {
+        let hint = format!(
+            "未检测到 {} · 写入将新建：{active_probe_path}",
+            caps.display_name
+        );
+        push_text(
+            texts,
+            fit_dp(&hint, iw, 10.5),
+            ix,
+            fy,
+            iw,
+            15.0,
+            TextRole::Numeric,
+            10.5,
+            palette.muted,
+        );
+        hits.push(HitRegion {
+            x: ix,
+            y: fy - 1.0,
+            w: iw,
+            h: 17.0,
+            action: HitAction::None,
+            tooltip: Some(vec![hint]),
+        });
+        fy += 18.0;
+    }
+    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
+    fy += 8.0;
     let dd_w = 72.0;
     let ref_w = 82.0;
     let model_w = (iw - dd_w - ref_w - 12.0).max(120.0);
@@ -429,6 +494,7 @@ pub fn render_hookup_page(
         palette,
     );
 
+    let single_is_primary = effective_batch_selected_count(st) < 2;
     draw_action_button(
         pm,
         texts,
@@ -439,7 +505,7 @@ pub fn render_hookup_page(
         28.0,
         scale,
         caps.primary_btn,
-        true,
+        single_is_primary,
         HitAction::SettingsApplyHookup,
         palette,
     );
@@ -477,6 +543,10 @@ pub fn render_hookup_page(
         );
     }
     y = form_y + form_h + 12.0;
+
+    y += render_hookup_batch_card(
+        pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
+    ) + 12.0;
 
     y += crate::main_window::settings::page_hookup_adv::render_hookup_advanced_section(
         pm,
