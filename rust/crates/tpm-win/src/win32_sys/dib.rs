@@ -143,7 +143,6 @@ impl DibSurface {
         self.height
     }
 
-    #[allow(dead_code)]
     pub const fn capacity(&self) -> (u32, u32) {
         (self.cap_width, self.cap_height)
     }
@@ -184,7 +183,33 @@ impl DibSurface {
         self.copy_from_rgba_premul_strided(rgba, self.width, self.width, self.height);
     }
 
+    /// Flush queued GDI operations (e.g. async `BitBlt` / `TextOutW`) before CPU pixel writes.
+    pub fn gdi_flush(&self) {
+        if let Some(gdi) = gdi32() {
+            // SAFETY: `GdiFlush` flushes the calling thread's GDI command batch; safe anytime.
+            unsafe {
+                let _ = (gdi.gdi_flush)();
+            }
+        }
+    }
+
+    /// Swizzle the active `(width, height)` rectangle in-place from premultiplied RGBA to BGRA.
+    pub fn swizzle_rgba_to_bgra_in_place(&mut self) {
+        let row_bytes = self.width as usize * 4;
+        let h = self.height as usize;
+        let stride = self.stride_bytes();
+        let dst = self.pixels_mut();
+        for row in 0..h {
+            let off = row * stride;
+            if off + row_bytes > dst.len() {
+                break;
+            }
+            swizzle_rgba_bgra_in_place_row(&mut dst[off..off + row_bytes]);
+        }
+    }
+
     /// Copy an active `(active_w, active_h)` rectangle from a strided RGBA buffer into BGRA DIB.
+    #[allow(dead_code)]
     pub fn copy_from_rgba_premul_strided(
         &mut self,
         rgba: &[u8],
@@ -339,6 +364,53 @@ fn swizzle_rgba_bgra_row(dst_bgra: &mut [u8], src_rgba: &[u8]) {
     swizzle_rgba_bgra_scalar(dst_bgra, src_rgba);
 }
 
+#[inline(always)]
+fn swizzle_rgba_bgra_in_place_scalar(row: &mut [u8]) {
+    for px in row.as_chunks_mut::<4>().0 {
+        let v = u32::from_ne_bytes(*px);
+        *px = ((v & 0xFF00_FF00) | ((v & 0x00FF_0000) >> 16) | ((v & 0x0000_00FF) << 16))
+            .to_ne_bytes();
+    }
+}
+
+/// Baseline x86_64 SSE2 4-pixel-wide in-place premultiplied RGBA -> BGRA row swizzle.
+/// Uses a single mutable pointer to guarantee zero aliasing UB under `opt-level = "z"`.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn swizzle_rgba_bgra_in_place_row(row: &mut [u8]) {
+    use std::arch::x86_64::{
+        _mm_and_si128, _mm_loadu_si128, _mm_or_si128, _mm_set1_epi32, _mm_slli_epi32,
+        _mm_srli_epi32, _mm_storeu_si128,
+    };
+    let n_px = row.len() / 4;
+    let simd_px = n_px & !3;
+    let simd_bytes = simd_px * 4;
+    // SAFETY: SSE2 is baseline/mandatory on all x86_64 CPUs; `ptr` advances strictly within
+    // `simd_bytes <= row.len()` using a single pointer with unaligned load/store.
+    unsafe {
+        let mask_ga = _mm_set1_epi32(0xFF00_FF00u32 as i32);
+        let mask_r = _mm_set1_epi32(0x0000_00FF);
+        let mask_b = _mm_set1_epi32(0x00FF_0000);
+        let mut ptr = row.as_mut_ptr();
+        let end = ptr.add(simd_bytes);
+        while ptr < end {
+            let v = _mm_loadu_si128(ptr.cast_const().cast());
+            let ga = _mm_and_si128(v, mask_ga);
+            let r = _mm_slli_epi32(_mm_and_si128(v, mask_r), 16);
+            let b = _mm_srli_epi32(_mm_and_si128(v, mask_b), 16);
+            _mm_storeu_si128(ptr.cast(), _mm_or_si128(ga, _mm_or_si128(r, b)));
+            ptr = ptr.add(16);
+        }
+    }
+    swizzle_rgba_bgra_in_place_scalar(&mut row[simd_bytes..n_px * 4]);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn swizzle_rgba_bgra_in_place_row(row: &mut [u8]) {
+    swizzle_rgba_bgra_in_place_scalar(row);
+}
+
 impl Drop for DibSurface {
     fn drop(&mut self) {
         let Some(gdi) = gdi32() else {
@@ -403,6 +475,20 @@ mod tests {
             swizzle_rgba_bgra_row(&mut dst_simd, &src);
             swizzle_rgba_bgra_scalar(&mut dst_scalar, &src);
             assert_eq!(dst_simd, dst_scalar, "mismatch at n_px={n_px}");
+        }
+    }
+
+    #[test]
+    fn swizzle_in_place_sse2_matches_copy_for_all_tails() {
+        for n_px in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65] {
+            let src: Vec<u8> = (0..n_px * 4)
+                .map(|i| ((i * 37 + 13) & 0xFF) as u8)
+                .collect();
+            let mut in_place = src.clone();
+            let mut copied = vec![0xAAu8; n_px * 4];
+            swizzle_rgba_bgra_in_place_row(&mut in_place);
+            swizzle_rgba_bgra_row(&mut copied, &src);
+            assert_eq!(in_place, copied, "in-place mismatch at n_px={n_px}");
         }
     }
 }

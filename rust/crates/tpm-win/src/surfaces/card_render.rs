@@ -34,19 +34,14 @@ use super::card_chips::{
 use super::card_chrome::{
     card_chrome_layout, draw_card_header_chrome_animated, draw_ring_card_body,
 };
-use super::{
-    dp_to_px, fill_top_band, flush_text_rows, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer,
-    TextRow,
-};
+use super::{dp_to_px, fill_top_band, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::layout_kit::{
     draw_resolved_icon_dp, format_pct_rounded, format_plus_count, push_u64_dec, IconRef, TypeTier,
 };
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, PlanAccountView, ViewState};
-use crate::win32_sys::dib::DibSurface;
 use crate::win32_sys::dwrite::TextRole;
 use card_render_metered::draw_card_progress_bar;
-use tiny_skia::Pixmap;
 
 const HERO_BAR_KPI_H_DP: f32 = 20.0;
 
@@ -152,8 +147,7 @@ pub(super) fn hit_test_card(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_card_frame(
-    dib: &mut DibSurface,
-    pm: &mut Pixmap,
+    v: &mut PixmapMut<'_>,
     px: [u32; 2],
     dp: [f64; 2],
     cx: CardCx<'_>,
@@ -161,21 +155,18 @@ pub(super) fn paint_card_frame(
     renderer: &SharedRenderer,
     reduce: bool,
     row_hits: &mut Vec<(f64, f64, CardHitAction, CardControlId)>,
-) -> bool {
+) -> (Vec<TextRow>, u64, bool) {
     let ([w, h], [w_dp, h_dp]) = (px, dp);
     let (mut items, mut mask) = (Vec::<TextRow>::new(), 0u64);
     let g = card_chrome_layout(w_dp, h_dp, f64::from(cx.s));
-    fill_top_band(pm, w, h, cx.s, hex_rgb(cx.pal.surface));
-    let mut v = pm.as_mut();
-    draw_card_header_chrome_animated(&mut v, &mut items, &mut mask, &g, state, cx, w, reduce);
+    fill_top_band(v, w, h, cx.s, hex_rgb(cx.pal.surface));
+    draw_card_header_chrome_animated(v, &mut items, &mut mask, &g, state, cx, w, reduce);
     row_hits.clear();
     let footer = card_has_agents(state);
     draw_card_body_animated(
-        &mut v, &mut items, &mut mask, row_hits, state, renderer, cx, px, dp,
+        v, &mut items, &mut mask, row_hits, state, renderer, cx, px, dp,
     );
-    dib.copy_from_rgba_premul_strided(pm.data(), pm.width(), w, h);
-    flush_text_rows(dib, renderer.dwrite.as_ref(), &items, mask, cx.s);
-    footer
+    (items, mask, footer)
 }
 
 pub(crate) fn normalize_reset_label(raw: &str) -> &str {

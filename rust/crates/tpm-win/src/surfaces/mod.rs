@@ -25,13 +25,12 @@ mod menu_render;
 pub(crate) mod snapshot_hooks;
 pub mod tray;
 
+pub(crate) use backing::dib_pixmap_mut;
 #[cfg(test)]
 pub(crate) use backing::RowAlphaStats;
 pub use backing::SurfaceBacking;
 
-use std::cell::RefCell;
-
-use tiny_skia::Pixmap;
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::parse_hex_rgb;
 
 use crate::render::brand_icons::BrandIconPool;
@@ -46,7 +45,6 @@ pub struct SharedRenderer {
     #[cfg(feature = "bench-harness")]
     pub engine_name: &'static str,
     pub icons: &'static BrandIconPool,
-    pub(super) scratch_pm: RefCell<Option<Pixmap>>,
 }
 
 impl SharedRenderer {
@@ -60,13 +58,12 @@ impl SharedRenderer {
             #[cfg(feature = "bench-harness")]
             engine_name: _engine_name,
             icons: BrandIconPool::global(),
-            scratch_pm: RefCell::new(None),
         }
     }
 }
 
-/// Fill the active `(w, h)` rows of a strided premultiplied RGBA `Pixmap` with a solid color.
-pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
+/// Fill the active `(w, h)` rows of a strided premultiplied RGBA `PixmapMut` with a solid color.
+pub fn fill_active_rect(pm: &mut PixmapMut<'_>, w: u32, h: u32, rgb: (u8, u8, u8)) {
     let stride = pm.width() as usize * 4;
     let active_bytes = (w.min(pm.width()) as usize) * 4;
     let rows = h.min(pm.height()) as usize;
@@ -92,8 +89,8 @@ pub fn fill_active_rect(pm: &mut Pixmap, w: u32, h: u32, rgb: (u8, u8, u8)) {
     }
 }
 
-/// Fill the top 32dp solid lock band (`0..lock_px`) of a surface `Pixmap`.
-pub fn fill_top_band(pm: &mut Pixmap, w: u32, h: u32, s: f32, rgb: (u8, u8, u8)) {
+/// Fill the top 32dp solid lock band (`0..lock_px`) of a surface `PixmapMut`.
+pub fn fill_top_band(pm: &mut PixmapMut<'_>, w: u32, h: u32, s: f32, rgb: (u8, u8, u8)) {
     fill_active_rect(pm, w, (32.0 * s).round().clamp(1.0, h as f32) as u32, rgb);
 }
 
@@ -202,8 +199,8 @@ pub fn blend_h_fading_line(
     }
 }
 
-/// Zero the active `(w, h)` rows of a strided premultiplied RGBA `Pixmap`.
-pub fn clear_active_rect(pm: &mut Pixmap, w: u32, h: u32) {
+/// Zero the active `(w, h)` rows of a strided premultiplied RGBA `PixmapMut`.
+pub fn clear_active_rect(pm: &mut PixmapMut<'_>, w: u32, h: u32) {
     let stride = pm.width() as usize * 4;
     let row_bytes = (w.min(pm.width()) as usize) * 4;
     let rows = h.min(pm.height()) as usize;
@@ -282,27 +279,25 @@ pub(super) fn flush_text_rows(
 
 /// Flush grayscale text rows with a `centered_mask` bitmask (bit `i` = row `i`) and dynamic `max_h`.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn flush_text_rows_alpha(
     dib: &mut DibSurface,
-    pm: &mut Pixmap,
-    w: u32,
-    h: u32,
     dw: Option<&DWriteEngine>,
     rows: &[TextRow],
     max_h: f32,
     centered_mask: u64,
     scale: f32,
 ) {
-    let (pw, ph) = (pm.width(), pm.height());
     if let Some(dw) = dw {
+        let (cap_w, _) = dib.capacity();
+        let active_h = dib.height();
+        let px = dib.pixels_mut();
         for (i, (text, x, y, mw, role, font_px, rgb)) in rows.iter().enumerate() {
             let is_centered = i < 64 && ((centered_mask >> i) & 1) != 0;
             let row_max_h = text_box_max_h_dp(*font_px).max(max_h);
             let _ = dw.draw_text_grayscale_dpi(
-                pm.data_mut(),
-                pw,
-                ph,
+                px,
+                cap_w,
+                active_h,
                 text,
                 *x,
                 *y,
@@ -315,9 +310,9 @@ pub(super) fn flush_text_rows_alpha(
                 is_centered,
             );
         }
-        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
+        dib.swizzle_rgba_to_bgra_in_place();
     } else {
-        dib.copy_from_rgba_premul_strided(pm.data(), pw, w, h);
+        dib.swizzle_rgba_to_bgra_in_place();
         for (text, x, y, _, role, font_px, rgb) in rows {
             let _ = dib.draw_gdi_fallback_text_alpha(
                 text,

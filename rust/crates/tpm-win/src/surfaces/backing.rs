@@ -1,17 +1,24 @@
 #![forbid(unsafe_code)]
 
-//! Backing `DibSurface` / `Pixmap` management with de-monomorphized scratch allocation
+//! Unified single-buffer `DibSurface` backing management with de-monomorphized allocation
 //! and O(1) layered-surface alpha/opacity guards.
 
-use std::cell::{Cell, RefMut};
+use std::cell::Cell;
 use std::rc::Weak;
 
-use tiny_skia::Pixmap;
+use tiny_skia::PixmapMut;
 
-use super::SharedRenderer;
-use crate::win32_sys::dib::{align_up_64, DibSurface};
+use crate::win32_sys::dib::DibSurface;
 use crate::win32_sys::window::Win32Window;
 use crate::win32_sys::window_proc_paint::PaintBacking;
+
+/// View `dib`'s full capacity backing buffer directly as a premultiplied RGBA `PixmapMut`.
+#[inline(never)]
+pub(crate) fn dib_pixmap_mut(dib: &mut DibSurface) -> Result<PixmapMut<'_>, String> {
+    let (cw, ch) = dib.capacity();
+    PixmapMut::from_bytes(dib.pixels_mut(), cw, ch)
+        .ok_or_else(|| "PixmapMut::from_bytes failed".to_string())
+}
 
 #[cfg(test)]
 pub(crate) struct RowAlphaStats {
@@ -67,10 +74,9 @@ pub(crate) fn validate_layered_frame(
     Ok(())
 }
 
-/// Optional backing `DibSurface` + `Pixmap` pair released cleanly whenever a surface hides.
+/// Optional single-buffer `DibSurface` released cleanly whenever a surface hides.
 pub struct SurfaceBacking {
-    buf: Option<(DibSurface, Pixmap)>,
-    dib_only: Option<DibSurface>,
+    dib: Option<DibSurface>,
     shrink_hits: u8,
     paint_slot: Option<Weak<Cell<PaintBacking>>>,
     pub active_w: u32,
@@ -92,8 +98,7 @@ impl Drop for SurfaceBacking {
 impl SurfaceBacking {
     pub const fn new() -> Self {
         Self {
-            buf: None,
-            dib_only: None,
+            dib: None,
             shrink_hits: 0,
             paint_slot: None,
             active_w: 0,
@@ -102,9 +107,7 @@ impl SurfaceBacking {
     }
 
     pub(super) fn active_dib(&self) -> Option<&DibSurface> {
-        self.dib_only
-            .as_ref()
-            .or_else(|| self.buf.as_ref().map(|(d, _)| d))
+        self.dib.as_ref()
     }
 
     fn clear_paint_slot(&self) {
@@ -127,14 +130,13 @@ impl SurfaceBacking {
 
     #[cfg(any(test, feature = "bench-harness"))]
     pub const fn is_allocated(&self) -> bool {
-        self.buf.is_some() || self.dib_only.is_some()
+        self.dib.is_some()
     }
 
-    /// Free backing DIB and Pixmap buffers immediately (used on hide/dismiss).
+    /// Free the backing DIB immediately (used on hide/dismiss).
     pub fn release(&mut self) {
         self.clear_paint_slot();
-        self.buf = None;
-        self.dib_only = None;
+        self.dib = None;
         self.shrink_hits = 0;
         self.active_w = 0;
         self.active_h = 0;
@@ -149,134 +151,89 @@ impl SurfaceBacking {
         self.release();
     }
 
-    /// Ensure backing buffers fit `(width, height)` using 128px growth bucketing on resize.
-    pub fn ensure(
+    /// Non-generic single-buffer DIB allocation kernel avoiding per-closure monomorphization bloat.
+    #[inline(never)]
+    fn prepare_dib(
         &mut self,
         width: u32,
         height: u32,
-    ) -> Result<(&mut DibSurface, &mut Pixmap), String> {
+        shrinkable: bool,
+    ) -> Result<&mut DibSurface, String> {
         let w = width.max(1);
         let h = height.max(1);
-        if self.buf.is_none() {
-            let dib = DibSurface::new(w, h)?;
-            let cw = align_up_64(w);
-            let ch = align_up_64(h);
-            let pm = Pixmap::new(cw, ch).ok_or_else(|| "Pixmap::new failed".to_string())?;
-            self.buf = Some((dib, pm));
-        } else if let Some((dib, pm)) = self.buf.as_mut() {
-            let (cur_w, cur_h) = dib.capacity();
-            if w > cur_w || h > cur_h {
-                if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
-                    slot.set(PaintBacking::default());
-                }
-                let gw = if w > cur_w {
-                    w.max(cur_w.saturating_add(192)).saturating_add(127) & !127
-                } else {
-                    cur_w
-                };
-                let gh = if h > cur_h {
-                    h.max(cur_h.saturating_add(192)).saturating_add(127) & !127
-                } else {
-                    cur_h
-                };
-                dib.resize(gw, gh)?;
-                if gw > pm.width() || gh > pm.height() {
-                    *pm = Pixmap::new(gw.max(pm.width()), gh.max(pm.height()))
-                        .ok_or_else(|| "Pixmap resize failed".to_string())?;
-                }
-            }
-            dib.resize(w, h)?;
-        }
-        self.active_w = w;
-        self.active_h = h;
-        let Some((dib, pm)) = self.buf.as_mut() else {
-            return Err("backing buffer unavailable".to_string());
-        };
-        Ok((dib, pm))
-    }
-
-    /// Non-generic scratch allocation kernel so `with_scratch` avoids per-closure monomorphization bloat.
-    #[inline(never)]
-    pub(super) fn prepare_scratch<'a>(
-        &'a mut self,
-        renderer: &'a SharedRenderer,
-        width: u32,
-        height: u32,
-    ) -> Result<(&'a mut DibSurface, RefMut<'a, Option<Pixmap>>), String> {
-        let w = width.max(1);
-        let h = height.max(1);
-        self.buf = None;
-        if self.dib_only.is_none() {
-            self.dib_only = Some(DibSurface::new(w, h)?);
-        } else if let Some(dib) = self.dib_only.as_mut() {
-            let (cur_w, cur_h) = dib.capacity();
-            if w > cur_w || h > cur_h {
+        match self.dib.as_ref().map(DibSurface::capacity) {
+            None => {
                 self.shrink_hits = 0;
-                if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
-                    slot.set(PaintBacking::default());
-                }
-                let gw = w.max(cur_w).saturating_add(127) & !127;
-                let gh = h.max(cur_h).saturating_add(127) & !127;
-                dib.resize(gw, gh)?;
-            } else if (w as u64) * (h as u64) * 3 < (cur_w as u64) * (cur_h as u64) {
-                self.shrink_hits = self.shrink_hits.saturating_add(1);
-                if self.shrink_hits >= 16 {
+                self.dib = Some(DibSurface::new(w, h)?);
+            }
+            Some((cur_w, cur_h)) => {
+                if w > cur_w || h > cur_h {
                     self.shrink_hits = 0;
-                    if let Some(slot) = self.paint_slot.as_ref().and_then(Weak::upgrade) {
-                        slot.set(PaintBacking::default());
+                    self.clear_paint_slot();
+                    let (gw, gh) = if shrinkable {
+                        (
+                            w.max(cur_w).saturating_add(127) & !127,
+                            h.max(cur_h).saturating_add(127) & !127,
+                        )
+                    } else {
+                        (
+                            if w > cur_w {
+                                w.max(cur_w.saturating_add(192)).saturating_add(127) & !127
+                            } else {
+                                cur_w
+                            },
+                            if h > cur_h {
+                                h.max(cur_h.saturating_add(192)).saturating_add(127) & !127
+                            } else {
+                                cur_h
+                            },
+                        )
+                    };
+                    if let Some(dib) = self.dib.as_mut() {
+                        dib.resize(gw, gh)?;
                     }
-                    self.dib_only = Some(DibSurface::new(w, h)?);
+                } else if shrinkable
+                    && (w as u64) * (h as u64) * 3 < (cur_w as u64) * (cur_h as u64)
+                {
+                    self.shrink_hits = self.shrink_hits.saturating_add(1);
+                    if self.shrink_hits >= 16 {
+                        self.shrink_hits = 0;
+                        self.clear_paint_slot();
+                        self.dib = Some(DibSurface::new(w, h)?);
+                    }
+                } else {
+                    self.shrink_hits = 0;
                 }
-            } else {
-                self.shrink_hits = 0;
-            }
-            if let Some(dib) = self.dib_only.as_mut() {
-                dib.resize(w, h)?;
+                if let Some(dib) = self.dib.as_mut() {
+                    dib.resize(w, h)?;
+                }
             }
         }
         self.active_w = w;
         self.active_h = h;
-        let mut scratch = renderer
-            .scratch_pm
-            .try_borrow_mut()
-            .map_err(|_| "scratch pixmap already borrowed".to_string())?;
-        let need_alloc = scratch
-            .as_ref()
-            .is_none_or(|p| p.width() < w || p.height() < h);
-        if need_alloc {
-            let (cur_pw, cur_ph) = scratch.as_ref().map_or((0, 0), |p| (p.width(), p.height()));
-            let pw = if cur_pw == 0 {
-                align_up_64(w)
-            } else {
-                w.max(cur_pw).saturating_add(127) & !127
-            };
-            let ph = if cur_ph == 0 {
-                align_up_64(h)
-            } else {
-                h.max(cur_ph).saturating_add(127) & !127
-            };
-            *scratch =
-                Some(Pixmap::new(pw, ph).ok_or_else(|| "scratch Pixmap::new failed".to_string())?);
-        }
-        let Some(dib) = self.dib_only.as_mut() else {
+        let Some(dib) = self.dib.as_mut() else {
             return Err("backing DIB unavailable".to_string());
         };
-        Ok((dib, scratch))
+        dib.gdi_flush();
+        Ok(dib)
     }
 
-    /// Render into an owned `DibSurface` using `renderer`'s single shared scratch `Pixmap`.
-    pub(super) fn with_scratch<R>(
+    /// Ensure the single-buffer backing DIB fits `(width, height)` (`+192/128px` grow, no shrink).
+    pub fn ensure_dib(&mut self, width: u32, height: u32) -> Result<&mut DibSurface, String> {
+        self.prepare_dib(width, height, false)
+    }
+
+    /// Render RGBA vector passes directly into the owned `DibSurface`, then finish on `&mut DibSurface`.
+    pub(super) fn with_single_buffer<T, R>(
         &mut self,
-        renderer: &SharedRenderer,
         width: u32,
         height: u32,
-        f: impl FnOnce(&mut DibSurface, &mut Pixmap) -> R,
+        draw_rgba: impl FnOnce(PixmapMut<'_>) -> T,
+        finish: impl FnOnce(&mut DibSurface, T) -> R,
     ) -> Result<R, String> {
-        let (dib, mut scratch) = self.prepare_scratch(renderer, width, height)?;
-        let Some(pm) = scratch.as_mut() else {
-            return Err("scratch pixmap unavailable".to_string());
-        };
-        Ok(f(dib, pm))
+        let dib = self.prepare_dib(width, height, true)?;
+        let token = draw_rgba(dib_pixmap_mut(dib)?);
+        Ok(finish(dib, token))
     }
 
     #[cfg(test)]
@@ -335,8 +292,8 @@ impl SurfaceBacking {
         Some(mx)
     }
 
-    pub fn dib_mut(&mut self) -> Option<(&mut DibSurface, &mut Pixmap)> {
-        self.buf.as_mut().map(|(d, p)| (d, p))
+    pub fn dib_mut(&mut self) -> Option<&mut DibSurface> {
+        self.dib.as_mut()
     }
 
     pub fn present_opaque(&mut self, win: &Win32Window) -> Result<(), String> {

@@ -58,176 +58,172 @@ pub(super) fn render_hover_frame_opacity(
             radius_px: radius,
         }),
     );
-    backing.with_scratch(renderer, w, h, |dib, pm| {
-        clear_active_rect(pm, w, h);
-        let mut view = pm.as_mut();
-        draw_layered_shadow(
-            &mut view,
-            cw,
-            ch,
-            pad,
-            radius,
-            s,
-            if is_dark {
-                ShadowSpec {
-                    y_off_dp: 3.0,
-                    max_alpha: 0.28,
-                }
-            } else {
-                popup_shadow_spec(false)
-            },
-        );
-        fill_v_grad_rrect(
-            &mut view,
-            [pf, pf, cw as f32, ch as f32, radius],
-            hex_rgba(pal.card_top, 255),
-            hex_rgba(pal.card_bottom, 255),
-        );
-        stroke_rounded_rect(
-            &mut view,
-            pf + 0.5,
-            pf + 0.5,
-            cw as f32 - 1.0,
-            ch as f32 - 1.0,
-            (radius - 0.5).max(0.0),
-            1.0,
-            hex_rgba(pal.border, 255),
-        );
-        stroke_top_rim(
-            &mut view,
-            pf,
-            pf + 0.5,
-            cw as f32,
-            radius,
-            Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
-        );
-        let mut text_items: Vec<TextRow> = Vec::new();
-        let (text_rgb, muted_rgb, pad_dp) = (hex_rgb(pal.text), hex_rgb(pal.muted), 12.0_f32);
-        draw_app_icon(
-            &mut view,
-            pf + 12.0 * s,
-            pf + 11.0 * s,
-            14.0 * s,
-            AppIconStatus::Ok,
-        );
-        text_items.push((
-            "配额预览".to_string(),
-            32.0,
-            10.0,
-            120.0,
-            TextRole::BodyBold,
-            12.0,
-            text_rgb,
-        ));
-        let upd_w =
-            crate::main_window::controls::estimate_text_width_dp(&state.updated_label, 11.0)
-                .clamp(28.0, 110.0);
-        let upd_fit = crate::main_window::controls::fit_dp(&state.updated_label, upd_w, 11.0);
-        let (ux, umw) = trailing_text_x(
-            renderer.dwrite.as_ref(),
-            &upd_fit,
-            TextRole::Body,
-            11.0,
-            upd_w,
-            20.0,
-            s,
-            w_dp - pad_dp,
-        );
-        text_items.push((upd_fit, ux, 11.0, umw, TextRole::Body, 11.0, muted_rgb));
-        let mut cy_dp = 34.0_f32;
-        if state.accounts.is_empty() && !state.metered.enabled && state.agents.is_empty() {
-            let msg = if state.is_refreshing {
-                "正在拉取配额与用量…"
-            } else {
-                "暂未配置套餐或按量账号"
-            };
+    backing.with_single_buffer(
+        w,
+        h,
+        |mut view| {
+            clear_active_rect(&mut view, w, h);
+            draw_layered_shadow(
+                &mut view,
+                cw,
+                ch,
+                pad,
+                radius,
+                s,
+                if is_dark {
+                    ShadowSpec {
+                        y_off_dp: 3.0,
+                        max_alpha: 0.28,
+                    }
+                } else {
+                    popup_shadow_spec(false)
+                },
+            );
+            fill_v_grad_rrect(
+                &mut view,
+                [pf, pf, cw as f32, ch as f32, radius],
+                hex_rgba(pal.card_top, 255),
+                hex_rgba(pal.card_bottom, 255),
+            );
+            stroke_rounded_rect(
+                &mut view,
+                pf + 0.5,
+                pf + 0.5,
+                cw as f32 - 1.0,
+                ch as f32 - 1.0,
+                (radius - 0.5).max(0.0),
+                1.0,
+                hex_rgba(pal.border, 255),
+            );
+            stroke_top_rim(
+                &mut view,
+                pf,
+                pf + 0.5,
+                cw as f32,
+                radius,
+                Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
+            );
+            let mut text_items: Vec<TextRow> = Vec::new();
+            let (text_rgb, muted_rgb, pad_dp) = (hex_rgb(pal.text), hex_rgb(pal.muted), 12.0_f32);
+            draw_app_icon(
+                &mut view,
+                pf + 12.0 * s,
+                pf + 11.0 * s,
+                14.0 * s,
+                AppIconStatus::Ok,
+            );
             text_items.push((
-                msg.to_string(),
-                pad_dp,
-                cy_dp + 6.0,
-                w_dp - pad_dp * 2.0,
+                "配额预览".to_string(),
+                32.0,
+                10.0,
+                120.0,
+                TextRole::BodyBold,
+                12.0,
+                text_rgb,
+            ));
+            let upd_w =
+                crate::main_window::controls::estimate_text_width_dp(&state.updated_label, 11.0)
+                    .clamp(28.0, 110.0);
+            let upd_fit = crate::main_window::controls::fit_dp(&state.updated_label, upd_w, 11.0);
+            let (ux, umw) = trailing_text_x(
+                renderer.dwrite.as_ref(),
+                &upd_fit,
                 TextRole::Body,
                 11.0,
-                muted_rgb,
-            ));
-            cy_dp += 30.0;
-        } else if state.accounts.is_empty() {
-            let msg = if state.is_refreshing {
-                "正在加载套餐配额…"
+                upd_w,
+                20.0,
+                s,
+                w_dp - pad_dp,
+            );
+            text_items.push((upd_fit, ux, 11.0, umw, TextRole::Body, 11.0, muted_rgb));
+            let mut cy_dp = 34.0_f32;
+            if state.accounts.is_empty() && !state.metered.enabled && state.agents.is_empty() {
+                let msg = if state.is_refreshing {
+                    "正在拉取配额与用量…"
+                } else {
+                    "暂未配置套餐或按量账号"
+                };
+                text_items.push((
+                    msg.to_string(),
+                    pad_dp,
+                    cy_dp + 6.0,
+                    w_dp - pad_dp * 2.0,
+                    TextRole::Body,
+                    11.0,
+                    muted_rgb,
+                ));
+                cy_dp += 30.0;
+            } else if state.accounts.is_empty() {
+                let msg = if state.is_refreshing {
+                    "正在加载套餐配额…"
+                } else {
+                    "暂无套餐账号"
+                };
+                text_items.push((
+                    msg.to_string(),
+                    pad_dp,
+                    cy_dp + 6.0,
+                    w_dp - pad_dp * 2.0,
+                    TextRole::Body,
+                    11.0,
+                    muted_rgb,
+                ));
+                cy_dp += 30.0;
             } else {
-                "暂无套餐账号"
-            };
-            text_items.push((
-                msg.to_string(),
-                pad_dp,
-                cy_dp + 6.0,
-                w_dp - pad_dp * 2.0,
-                TextRole::Body,
-                11.0,
-                muted_rgb,
-            ));
-            cy_dp += 30.0;
-        } else {
-            draw_hover_plan_accounts(
-                &mut view,
-                &mut text_items,
-                state,
-                renderer,
-                pal,
-                is_dark,
-                pf,
-                pad_dp,
-                w_dp,
-                &mut cy_dp,
-                s,
-            );
-        }
-        if state.metered.enabled {
-            draw_hover_metered_section(
-                &mut view,
-                &mut text_items,
-                state,
-                renderer,
-                pal,
-                is_dark,
-                pf,
-                pad_dp,
-                w_dp,
-                &mut cy_dp,
-                s,
-            );
-        }
-        if state.agent_enabled {
-            draw_hover_agent_row(
-                &mut view,
-                &mut text_items,
-                state,
-                renderer,
-                pal,
-                is_dark,
-                pf,
-                pad_dp,
-                w_dp,
-                cy_dp,
-                s,
-            );
-        }
-        for item in &mut text_items {
-            item.1 += pdp;
-            item.2 += pdp;
-        }
-        flush_text_rows_alpha(
-            dib,
-            pm,
-            w,
-            h,
-            renderer.dwrite.as_ref(),
-            &text_items,
-            20.0,
-            0,
-            s,
-        );
-    })?;
+                draw_hover_plan_accounts(
+                    &mut view,
+                    &mut text_items,
+                    state,
+                    renderer,
+                    pal,
+                    is_dark,
+                    pf,
+                    pad_dp,
+                    w_dp,
+                    &mut cy_dp,
+                    s,
+                );
+            }
+            if state.metered.enabled {
+                draw_hover_metered_section(
+                    &mut view,
+                    &mut text_items,
+                    state,
+                    renderer,
+                    pal,
+                    is_dark,
+                    pf,
+                    pad_dp,
+                    w_dp,
+                    &mut cy_dp,
+                    s,
+                );
+            }
+            if state.agent_enabled {
+                draw_hover_agent_row(
+                    &mut view,
+                    &mut text_items,
+                    state,
+                    renderer,
+                    pal,
+                    is_dark,
+                    pf,
+                    pad_dp,
+                    w_dp,
+                    cy_dp,
+                    s,
+                );
+            }
+            for item in &mut text_items {
+                item.1 += pdp;
+                item.2 += pdp;
+            }
+            text_items
+        },
+        |dib, text_items| {
+            flush_text_rows_alpha(dib, renderer.dwrite.as_ref(), &text_items, 20.0, 0, s);
+        },
+    )?;
     backing.present_layered(win, window_pos_from_content(present_pos, pad), opacity)
 }
 
