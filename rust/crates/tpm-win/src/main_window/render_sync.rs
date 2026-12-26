@@ -101,7 +101,8 @@ impl MainWindowSurface {
         self.edits_buf.clear();
         let now = Instant::now();
         let _anim_guard = crate::main_window::anim::AnimFrameGuard::enter(self.anim);
-        let _edit_x_guard = body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp);
+        let _edit_x_guard =
+            body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, self.sidebar.edits_deferred());
         let mut pmut = pm.as_mut();
         let is_settings = self.active_tab == MainTab::Settings;
         let is_edit_tab = matches!(self.active_tab, MainTab::Settings | MainTab::Hookup);
@@ -192,10 +193,11 @@ impl MainWindowSurface {
         };
         if is_edit_tab {
             if self.sidebar.edits_deferred() {
-                chrome::draw_static_edit_previews(
+                crate::main_window::sidebar_layout::draw_static_edit_previews(
                     &mut self.texts,
                     &self.edits_buf,
                     shell.sidebar_w,
+                    w_dp,
                     vp_top,
                     vp_bot,
                     scale,

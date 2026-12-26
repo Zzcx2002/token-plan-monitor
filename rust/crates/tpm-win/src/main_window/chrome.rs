@@ -299,57 +299,6 @@ pub(super) fn draw_right_caption(
     );
 }
 
-/// Static text/placeholder preview drawn inside visible `EditFieldSpec` rects while transitions hide native `EDIT` HWNDs.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_static_edit_previews(
-    texts: &mut Vec<TextBufItem>,
-    edits: &[crate::win32_sys::edit_host::EditFieldSpec],
-    sidebar_w_dp: f32,
-    clip_top_dp: f32,
-    viewport_bottom_dp: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    let min_x_px = sidebar_w_dp * scale;
-    let min_y_px = clip_top_dp * scale;
-    let max_y_px = viewport_bottom_dp * scale;
-    for spec in edits {
-        if !spec.visible || spec.w_px <= 4 || spec.h_px <= 4 {
-            continue;
-        }
-        let fx = spec.x_px as f32;
-        let fy = spec.y_px as f32;
-        let fw = spec.w_px as f32;
-        let fh = spec.h_px as f32;
-        if fx < min_x_px || fy < min_y_px || fy + fh > max_y_px {
-            continue;
-        }
-        let (label, color_hex) = if !spec.value.is_empty() {
-            if spec.password && !spec.revealed {
-                ("••••••".to_string(), palette.text)
-            } else {
-                (spec.value.clone(), palette.text)
-            }
-        } else if !spec.placeholder.is_empty() {
-            (spec.placeholder.clone(), palette.muted)
-        } else {
-            continue;
-        };
-        let mw_dp = (fw / scale - 4.0).max(8.0);
-        push_text(
-            texts,
-            crate::main_window::controls::fit_dp(&label, mw_dp, 12.0),
-            fx / scale + 1.0,
-            fy / scale + ((fh / scale - 16.0) * 0.5).max(0.0),
-            mw_dp,
-            16.0,
-            TextRole::Body,
-            12.0,
-            color_hex,
-        );
-    }
-}
-
 /// Draw an in-surface `HoverTooltip` (`card` bg, `border_subtle`, `4dp` radius, zero extra HWND).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_hover_tooltip(

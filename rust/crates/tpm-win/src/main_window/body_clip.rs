@@ -20,14 +20,15 @@ use crate::state::ViewState;
 use crate::surfaces::SharedRenderer;
 
 thread_local! {
-    static FRAME_EDIT_X_BOUNDS: Cell<(f32, f32)> = const { Cell::new((0.0, f32::INFINITY)) };
+    static FRAME_EDIT_X_BOUNDS: Cell<(f32, f32, bool)> =
+        const { Cell::new((0.0, f32::INFINITY, false)) };
 }
 
-pub(crate) struct EditClipXGuard((f32, f32));
+pub(crate) struct EditClipXGuard((f32, f32, bool));
 
 impl EditClipXGuard {
-    pub(crate) fn enter(sidebar_w_dp: f32, win_w_dp: f32) -> Self {
-        Self(FRAME_EDIT_X_BOUNDS.with(|c| c.replace((sidebar_w_dp, win_w_dp))))
+    pub(crate) fn enter(sidebar_w_dp: f32, win_w_dp: f32, edits_deferred: bool) -> Self {
+        Self(FRAME_EDIT_X_BOUNDS.with(|c| c.replace((sidebar_w_dp, win_w_dp, edits_deferred))))
     }
 }
 
@@ -38,8 +39,13 @@ impl Drop for EditClipXGuard {
 }
 
 #[inline]
-pub(crate) fn current_edit_x_bounds() -> (f32, f32) {
+pub(crate) fn current_edit_x_bounds() -> (f32, f32, bool) {
     FRAME_EDIT_X_BOUNDS.with(Cell::get)
+}
+
+#[inline]
+pub(crate) fn should_focus_parent_on_mouse_down(hit: Option<&HitAction>) -> bool {
+    !matches!(hit, Some(HitAction::ToggleSidebar))
 }
 
 pub(super) fn handle_mouse_move(
@@ -149,16 +155,29 @@ impl MainWindowSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) {
-        // L1-P0-2: Return focus from child EDIT to parent HWND so `EditHost::sync_fields` refreshes.
-        if !crate::win32_sys::window::no_activate_test_mode() {
-            self.win.focus();
-        }
         let scale = self.win.dpi_scale().max(0.5) as f32;
         let x = x_px as f32 / scale;
         let y = y_px as f32 / scale;
         let shell = self.shell_layout();
+        let chrome_hit = shell.hit_chrome_button(x, y, scale);
+        let body_hit = if chrome_hit.is_none() {
+            self.hits
+                .iter()
+                .rev()
+                .find(|r| r.contains(x, y))
+                .map(|r| r.action.clone())
+        } else {
+            None
+        };
+        let resolved_hit = chrome_hit.as_ref().or(body_hit.as_ref());
+        // L1-P0-2: Return focus from child EDIT to parent HWND except on ToggleSidebar (H-1).
+        if !crate::win32_sys::window::no_activate_test_mode()
+            && should_focus_parent_on_mouse_down(resolved_hit)
+        {
+            self.win.focus();
+        }
         let mut changed = false;
-        match shell.hit_chrome_button(x, y, scale) {
+        match chrome_hit {
             Some(HitAction::ChromeClose) => {
                 self.close_state = ControlState::Pressed;
                 changed = true;
@@ -172,13 +191,7 @@ impl MainWindowSurface {
                 changed = true;
             }
             _ => {
-                if let Some(act) = self
-                    .hits
-                    .iter()
-                    .rev()
-                    .find(|r| r.contains(x, y))
-                    .map(|r| r.action.clone())
-                {
+                if let Some(act) = body_hit {
                     if act == HitAction::ScrollbarTrack {
                         let vh = self.viewport_h().max(1.0);
                         let max_s = (self.content_h - vh).max(0.0);
@@ -237,14 +250,19 @@ pub(super) fn handle_on_size(
     if mw
         .sidebar
         .sync_window_width(mw.width_dp as f32, edit_focus, instant)
-        && mw.sidebar.edits_deferred()
-        && matches!(
-            mw.active_tab,
-            crate::state_m3::MainTab::Settings | crate::state_m3::MainTab::Hookup
-        )
     {
-        mw.sidebar.defer_edits(mw.edit_host.focused_field_id());
-        mw.edit_host.hide_all();
+        if mw.sidebar.effective_collapsed() && mw.sidebar.focus_slot >= 8 {
+            mw.sidebar.focus_slot = 7;
+        }
+        if mw.sidebar.edits_deferred()
+            && matches!(
+                mw.active_tab,
+                crate::state_m3::MainTab::Settings | crate::state_m3::MainTab::Hookup
+            )
+        {
+            mw.sidebar.defer_edits(mw.edit_host.focused_field_id());
+            mw.edit_host.hide_all();
+        }
     }
     if mw.visible {
         let _ = mw.render(state, renderer);
@@ -275,35 +293,39 @@ pub(crate) fn is_edit_field_visible(
         && fy_dp + fh_dp <= viewport_bot_dp
 }
 
-pub(super) fn draw_focused_edit_outline(
-    pm: &mut PixmapMut<'_>,
-    edits: &[crate::win32_sys::edit_host::EditFieldSpec],
-    focused_id: Option<u16>,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    let Some(fid) = focused_id else {
-        return;
-    };
-    let Some(spec) = edits.iter().find(|s| s.id == fid && s.visible) else {
-        return;
-    };
-    let ring_w = if spec.frame_w_px > 0 {
-        spec.frame_w_px as f32
-    } else {
-        spec.w_px as f32 + 16.0 * scale
-    };
-    crate::render::canvas::stroke_rounded_rect(
-        pm,
-        spec.x_px as f32 - 8.0 * scale,
-        spec.y_px as f32 - 5.0 * scale,
-        ring_w,
-        spec.h_px as f32 + 10.0 * scale,
-        7.0 * scale,
-        1.5,
-        hex_color(palette.focus, 255),
-    );
+/// Visual visibility during `edits_deferred` transitions vs settled native HWND check (`H-2`).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn is_edit_visual_visible(
+    fx_dp: f32,
+    fw_dp: f32,
+    fy_dp: f32,
+    fh_dp: f32,
+    sidebar_w_dp: f32,
+    w_dp: f32,
+    viewport_top_dp: f32,
+    viewport_bot_dp: f32,
+    edits_deferred: bool,
+) -> bool {
+    if !edits_deferred {
+        return is_edit_field_visible(
+            fx_dp,
+            fw_dp,
+            fy_dp,
+            fh_dp,
+            sidebar_w_dp,
+            w_dp,
+            viewport_top_dp,
+            viewport_bot_dp,
+        );
+    }
+    fx_dp + fw_dp > sidebar_w_dp
+        && fx_dp < w_dp
+        && fy_dp >= viewport_top_dp
+        && fy_dp + fh_dp <= viewport_bot_dp
 }
+
+pub(super) use crate::main_window::sidebar_layout::draw_focused_edit_outline;
 
 /// Single shared height of the sticky Settings subtab bar (`46.0dp` with `6dp` top breathing gap).
 pub(crate) const SETTINGS_SUBTAB_BAR_H_DP: f32 = 46.0;
@@ -437,7 +459,7 @@ pub(super) fn clip_body_buffers(
     crate::main_window::chrome::set_body_clip_bottom(viewport_bottom);
     texts.retain(|item| {
         let item_bot = item.y + item.max_h;
-        if item.x < sidebar_w - 0.5 || item.x + item.max_w <= sidebar_w {
+        if item.x < sidebar_w - 0.5 || item.x + item.max_w <= sidebar_w || item.x >= w_dp {
             return false;
         }
         if item.y < body_y - 1.0 || item.y >= viewport_bottom {

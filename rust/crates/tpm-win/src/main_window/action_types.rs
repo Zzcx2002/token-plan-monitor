@@ -438,4 +438,102 @@ mod tests {
         mw.hide();
         Ok(())
     }
+
+    #[test]
+    fn r9_1a_blind_review_regressions_h1_h2_m1_l1_l2() -> Result<(), String> {
+        use crate::main_window::body_clip::{
+            handle_on_size, is_edit_field_visible, is_edit_visual_visible,
+            should_focus_parent_on_mouse_down,
+        };
+        use crate::main_window::controls::HitAction;
+        use crate::main_window::sidebar_anim::SidebarState;
+        use crate::main_window::sidebar_layout::draw_static_edit_previews;
+        use crate::win32_sys::edit_host::EditFieldSpec;
+
+        // H-1: ToggleSidebar must not steal parent focus on mouse-down; edit_focus snaps 0ms.
+        assert!(!should_focus_parent_on_mouse_down(Some(
+            &HitAction::ToggleSidebar
+        )));
+        assert!(should_focus_parent_on_mouse_down(Some(
+            &HitAction::RefreshNow
+        )));
+        assert!(should_focus_parent_on_mouse_down(None));
+        let mut sb = SidebarState::new(false, 920.0);
+        let out = sb.toggle_user_collapsed(920.0, 1920.0, true, false);
+        assert!(out.effective_collapsed && !sb.edits_deferred() && !sb.is_width_animating());
+
+        // H-2: Mid-collapse visual/preview stays visible and clamped; settled HWND stays strict.
+        assert!(is_edit_visual_visible(
+            180.0, 804.0, 120.0, 29.0, 150.0, 920.0, 78.0, 620.0, true
+        ));
+        assert!(!is_edit_visual_visible(
+            180.0, 804.0, 120.0, 29.0, 150.0, 920.0, 78.0, 620.0, false
+        ));
+        assert!(!is_edit_field_visible(
+            180.0, 804.0, 120.0, 29.0, 150.0, 920.0, 78.0, 620.0
+        ));
+        let pal = tpm_core::presentation::resolve_palette(true);
+        let mk_spec = |id: u16, x_px: i32, w_px: i32| EditFieldSpec {
+            id,
+            x_px,
+            y_px: 120,
+            w_px,
+            h_px: 20,
+            frame_w_px: w_px,
+            value: "demo-value".to_string(),
+            placeholder: String::new(),
+            password: false,
+            revealed: false,
+            visible: true,
+        };
+        let mut texts = Vec::new();
+        draw_static_edit_previews(
+            &mut texts,
+            &[
+                mk_spec(1, 180, 804),
+                mk_spec(2, 20, 100),
+                mk_spec(3, 930, 80),
+            ],
+            150.0,
+            920.0,
+            78.0,
+            620.0,
+            1.0,
+            pal,
+        );
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].x >= 150.0 && texts[0].x + texts[0].max_w <= 920.0);
+
+        // M-1, L-1, L-2 on real MainWindowSurface (no-activate test mode).
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (r, st) = (
+            crate::surfaces::SharedRenderer::new(),
+            crate::state::fixture_m3_view_state(true),
+        );
+        let mut mw = MainWindowSurface::new(40, 40, Some([760.0, 620.0]), true)?;
+        mw.user_locked_width_dp = Some(760.0);
+        mw.sidebar.sync_window_width(760.0, false, true);
+        mw.toggle_sidebar_user();
+        assert!(mw.width_dp >= 840.0);
+        assert!(mw.user_locked_width_dp.is_some_and(|w| w >= 840.0));
+        mw.switch_tab(MainTab::History, &st, &r)?;
+        assert!(mw.size_dp().0 >= 840.0 && !mw.sidebar.effective_collapsed());
+
+        // L-1: Auto-collapse via handle_on_size clamps focus_slot 8 -> 7.
+        let s = mw.win.dpi_scale();
+        mw.sidebar.focus_slot = 8;
+        handle_on_size(&mut mw, (760.0 * s) as i32, (620.0 * s) as i32, &st, &r);
+        assert!(mw.sidebar.effective_collapsed() && mw.sidebar.focus_slot == 7);
+
+        // L-2: switch_tab_inner clears stale pre_transition_focus.
+        mw.switch_tab(MainTab::Settings, &st, &r)?;
+        mw.sidebar.defer_edits(Some(1001));
+        assert_eq!(mw.sidebar.pre_transition_focus(), Some(1001));
+        mw.switch_tab(MainTab::Overview, &st, &r)?;
+        assert!(mw.sidebar.pre_transition_focus().is_none());
+        mw.hide();
+        Ok(())
+    }
 }

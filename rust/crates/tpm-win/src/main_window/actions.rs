@@ -40,6 +40,9 @@ impl MainWindowSurface {
         }
         if let Some(target_w) = out.widen_window_to_dp {
             self.width_dp = f64::from(target_w);
+            if let Some(locked) = &mut self.user_locked_width_dp {
+                *locked = locked.max(f64::from(target_w));
+            }
             self.win.resize(
                 (self.width_dp * scale).round() as i32,
                 (self.height_dp * scale).round() as i32,

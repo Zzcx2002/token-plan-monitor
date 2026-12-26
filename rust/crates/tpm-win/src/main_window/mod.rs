@@ -328,16 +328,17 @@ impl MainWindowSurface {
         } else {
             None
         };
-        if prev_tab != tab
-            && self.sidebar.begin_tab_enter(
+        if prev_tab != tab {
+            let _ = self.sidebar.take_pre_transition_focus();
+            if self.sidebar.begin_tab_enter(
                 prev_idx,
                 nav_idx,
                 target_has_edits,
                 focused_edit,
                 instant,
-            )
-        {
-            self.edit_host.hide_all();
+            ) {
+                self.edit_host.hide_all();
+            }
         }
         self.scroll_y = 0.0;
         if self.scroll_dragging {

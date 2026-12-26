@@ -83,7 +83,7 @@ pub(crate) fn render_main_window_snapshot(
     let sb = SidebarState::new(false, w_dp);
     let (body_y, clip_top, viewport_bottom) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
     let (pad_x, content_w) = (shell.content_x, shell.content_w);
-    let _edit_x_guard = body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp);
+    let _edit_x_guard = body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, false);
     let content_h = match params.tab {
         MainTab::Overview => render_overview_tab(
             &mut pmut,
