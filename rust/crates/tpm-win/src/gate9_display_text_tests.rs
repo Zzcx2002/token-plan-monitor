@@ -2,7 +2,7 @@
 
 //! Gate #9 / G2: Zero-underscore & copy-consistency enforcement.
 //! - Exhaustively checks `tpm-core` presentation catalogs (`labels.rs`, `brand.rs`, `grouping_format.rs`).
-//! - Scans every rendered `TextBufItem` / `TextRow` across all 44 `ui-snapshot` scenes
+//! - Scans every rendered `TextBufItem` / `TextRow` across all 91 `ui-snapshot` scenes
 //!   (compiled with `--features ui-snapshot`) plus adversarial raw-slug fixtures.
 //! - Uses a strict exact allowlist (never a broad `[A-Z][A-Z0-9_]+` regex).
 
@@ -481,7 +481,7 @@ fn gate9_adversarial_raw_slug_fixture_is_sanitized() {
 
 #[cfg(feature = "ui-snapshot")]
 #[test]
-fn gate9_all_67_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String> {
+fn gate9_all_91_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String> {
     use crate::surfaces::SharedRenderer;
     use crate::ui_snapshot_scenes::build_snapshot_scenes;
     use crate::win32_sys::dwrite::{begin_test_text_capture, take_test_text_capture};
@@ -497,8 +497,8 @@ fn gate9_all_67_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String
     let scenes = build_snapshot_scenes();
     assert_eq!(
         scenes.len(),
-        81,
-        "Gate #9 requires scanning all 81 ui-snapshot scenes, got {}",
+        91,
+        "Gate #9 requires scanning all 91 ui-snapshot scenes, got {}",
         scenes.len()
     );
 
@@ -510,7 +510,8 @@ fn gate9_all_67_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String
         let captured = take_test_text_capture();
         res?;
         total_items += captured.len();
-        let allow_edit_url = scene.surface == "main" && scene.variant.starts_with("settings_");
+        let allow_edit_url = scene.surface == "main"
+            && (scene.variant.starts_with("settings_") || scene.variant.contains("hookup"));
         for text in captured {
             if let Some(reason) = check_display_text(&text, allow_edit_url) {
                 violations.push(format!("[{}] {}", scene.id, reason));
@@ -524,7 +525,7 @@ fn gate9_all_67_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String
     // Verify we actually captured TextBufItem / TextRow strings across surfaces.
     assert!(
         violations.is_empty(),
-        "Gate #9 violations across 81 ui-snapshot scenes ({} total):\n{}",
+        "Gate #9 violations across 91 ui-snapshot scenes ({} total):\n{}",
         violations.len(),
         violations.join("\n")
     );

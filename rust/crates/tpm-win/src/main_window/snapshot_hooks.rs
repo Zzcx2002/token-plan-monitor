@@ -41,9 +41,26 @@ pub(crate) struct MainSnapshotParams<'a> {
     pub settings: &'a SettingsState,
 }
 
+/// Optional settled Wave R9 sidebar state overrides for snapshot scenes (`#82..#91`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SidebarSnapshotOpts {
+    pub user_collapsed: bool,
+    pub rail_tooltip_item: Option<u8>,
+    pub focus_slot: Option<u8>,
+}
+
 /// Render a Main Window tab offscreen with real production renderers + dashed `EDIT` placeholders.
 pub(crate) fn render_main_window_snapshot(
     params: MainSnapshotParams<'_>,
+    renderer: &SharedRenderer,
+) -> Result<RawSurfaceFrame, String> {
+    render_main_window_snapshot_with_opts(params, SidebarSnapshotOpts::default(), renderer)
+}
+
+/// Render a Main Window tab offscreen with settled Wave R9 sidebar state overrides.
+pub(crate) fn render_main_window_snapshot_with_opts(
+    params: MainSnapshotParams<'_>,
+    opts: SidebarSnapshotOpts,
     renderer: &SharedRenderer,
 ) -> Result<RawSurfaceFrame, String> {
     let scale = (f64::from(params.dpi_pct) / 100.0).max(0.5) as f32;
@@ -73,14 +90,12 @@ pub(crate) fn render_main_window_snapshot(
     let now = Instant::now();
     let mut pmut = pm.as_mut();
 
-    let shell = sidebar::ShellLayout::compute(
-        w_dp,
-        h_dp,
-        SidebarState::new(false, w_dp).width_dp(),
-        SidebarState::new(false, w_dp).target_width_dp(),
-        params.tab,
-    );
-    let sb = SidebarState::new(false, w_dp);
+    let mut sb = SidebarState::new(opts.user_collapsed, w_dp);
+    if let Some(tip_idx) = opts.rail_tooltip_item {
+        sb.on_rail_hover_enter(tip_idx, false, true);
+    }
+    let shell =
+        sidebar::ShellLayout::compute(w_dp, h_dp, sb.width_dp(), sb.target_width_dp(), params.tab);
     let (body_y, clip_top, viewport_bottom) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
     let (pad_x, content_w) = (shell.content_x, shell.content_w);
     let _edit_x_guard = body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, false);
@@ -220,7 +235,7 @@ pub(crate) fn render_main_window_snapshot(
         &sb,
         params.tab,
         is_dark,
-        None,
+        opts.focus_slot,
         scale,
         palette,
     );
@@ -238,6 +253,7 @@ pub(crate) fn render_main_window_snapshot(
         false,
         palette,
     );
+    sidebar::draw_rail_tooltip(&mut pmut, &mut texts, &shell, &sb, scale, palette);
 
     let pm_w = pm.width();
     dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);

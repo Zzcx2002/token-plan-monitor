@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave R6 automated hierarchy, contrast, typography, and 56-scene pixel gates (R6-1/2/3).
+//! Wave R6 automated hierarchy, contrast, typography, and 91-scene pixel gates (R6-1/2/3 + R9).
 
 use tpm_core::presentation::{mix_rgb, parse_hex_rgb, DARK_PALETTE, LIGHT_PALETTE};
 
@@ -345,7 +345,7 @@ fn gate_r6_2_pure_integer_typography_and_max_h_zero_clip() {
 
 #[cfg(feature = "ui-snapshot")]
 #[test]
-fn gate_r6_3_all_67_scenes_alpha_and_obsidian_island() -> Result<(), String> {
+fn gate_r6_3_all_91_scenes_alpha_and_obsidian_island() -> Result<(), String> {
     use crate::surfaces::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
     use crate::surfaces::SharedRenderer;
     use crate::ui_snapshot_scenes::build_snapshot_scenes;
@@ -355,7 +355,7 @@ fn gate_r6_3_all_67_scenes_alpha_and_obsidian_island() -> Result<(), String> {
         .unwrap_or_else(|e| e.into_inner());
     let renderer = SharedRenderer::new();
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 81, "expected 81 scenes, got {}", scenes.len());
+    assert_eq!(scenes.len(), 91, "expected 91 scenes, got {}", scenes.len());
 
     let mut light_islands = 0usize;
     for scene in scenes {
@@ -424,4 +424,99 @@ fn gate_r6_3_all_67_scenes_alpha_and_obsidian_island() -> Result<(), String> {
         "expected >=5 island__*__light* scenes, got {light_islands}"
     );
     Ok(())
+}
+
+#[test]
+fn gate_r6_4_side_nav_spec_wcag_and_light_accent_non_text() {
+    use crate::main_window::sidebar::SIDE_NAV_SPEC;
+    use crate::render::surface_tokens::{rgb_tuple, SIDEBAR_DARK, SIDEBAR_LIGHT};
+
+    let s = SIDE_NAV_SPEC;
+    assert_eq!(s.expanded_w, 184.0);
+    assert_eq!(s.rail_w, 56.0);
+    assert_eq!(s.auto_collapse_w, 800.0);
+    assert_eq!(s.auto_restore_w, 840.0);
+    assert_eq!(s.item_h, 34.0);
+    assert_eq!(s.item_r, 8.0);
+    assert!(s.pad_x >= 8.0, "pad_x={} must clear HTLEFT", s.pad_x);
+    assert_eq!(s.icon_exp, 16.0);
+    assert_eq!(s.icon_rail, 18.0);
+    assert_eq!(s.indicator_w, 3.0);
+    assert_eq!(s.indicator_h, 16.0);
+    assert_eq!(s.focus_w, 2.0);
+    assert_eq!(s.lockup_icon, 24.0);
+    assert_eq!(s.footer_btn_h, 30.0);
+
+    let max_delta = |a: (u8, u8, u8), b: (u8, u8, u8)| {
+        a.0.abs_diff(b.0)
+            .max(a.1.abs_diff(b.1))
+            .max(a.2.abs_diff(b.2))
+    };
+    for (name, tok, surf_hex) in [
+        ("dark", &SIDEBAR_DARK, DARK_PALETTE.surface),
+        ("light", &SIDEBAR_LIGHT, LIGHT_PALETTE.surface),
+    ] {
+        for (field, c) in [
+            ("bg", tok.bg),
+            ("hover_bg", tok.hover_bg),
+            ("active_bg", tok.active_bg),
+            ("active_fg", tok.active_fg),
+            ("active_icon", tok.active_icon),
+            ("indicator", tok.indicator),
+            ("text", tok.text),
+            ("muted", tok.muted),
+            ("focus", tok.focus),
+            ("divider", tok.divider),
+            ("obsidian_outline", tok.obsidian_outline),
+        ] {
+            assert_eq!(c[3], 255, "{name}.{field} must be opaque");
+        }
+        if let Some(bd) = tok.active_border {
+            assert_eq!(bd[3], 255, "{name}.active_border must be opaque");
+        }
+        assert!(
+            max_delta(rgb_tuple(tok.bg), hex(surf_hex)) <= 6,
+            "{name} sidebar bg must be within 6 sRGB of surface {surf_hex}"
+        );
+    }
+    assert!(SIDEBAR_DARK.active_border.is_none());
+    assert_eq!(SIDEBAR_LIGHT.active_bg, [0xFF, 0xFF, 0xFF, 255]);
+    assert_eq!(SIDEBAR_LIGHT.active_border, Some([0xD2, 0xD8, 0xE2, 255]));
+
+    let d = &SIDEBAR_DARK;
+    assert!(contrast_ratio(rgb_tuple(d.text), rgb_tuple(d.bg)) >= 12.40);
+    assert!(contrast_ratio(rgb_tuple(d.text), rgb_tuple(d.hover_bg)) >= 9.25);
+    assert!(contrast_ratio(rgb_tuple(d.active_fg), rgb_tuple(d.active_bg)) >= 12.30);
+    assert!(contrast_ratio(rgb_tuple(d.active_icon), rgb_tuple(d.active_bg)) >= 6.85);
+    assert!(contrast_ratio(rgb_tuple(d.indicator), rgb_tuple(d.active_bg)) >= 4.55);
+    assert!(contrast_ratio(rgb_tuple(d.muted), rgb_tuple(d.bg)) >= 9.00);
+    assert!(contrast_ratio(rgb_tuple(d.focus), rgb_tuple(d.bg)) >= 8.75);
+    assert!(contrast_ratio(rgb_tuple(d.focus), rgb_tuple(d.active_bg)) >= 6.45);
+    assert!(contrast_ratio(rgb_tuple(d.obsidian_outline), rgb_tuple(d.bg)) >= 4.85);
+
+    let l = &SIDEBAR_LIGHT;
+    assert!(contrast_ratio(rgb_tuple(l.text), rgb_tuple(l.bg)) >= 11.30);
+    assert!(contrast_ratio(rgb_tuple(l.text), rgb_tuple(l.hover_bg)) >= 10.60);
+    assert!(contrast_ratio(rgb_tuple(l.active_fg), rgb_tuple(l.active_bg)) >= 18.40);
+    assert!(contrast_ratio(rgb_tuple(l.active_icon), rgb_tuple(l.active_bg)) >= 6.75);
+    assert!(contrast_ratio(rgb_tuple(l.indicator), rgb_tuple(l.active_bg)) >= 4.00);
+    assert!(contrast_ratio(rgb_tuple(l.muted), rgb_tuple(l.bg)) >= 7.30);
+    assert!(contrast_ratio(rgb_tuple(l.focus), rgb_tuple(l.bg)) >= 3.45);
+    assert!(contrast_ratio(rgb_tuple(l.obsidian_outline), rgb_tuple(l.bg)) >= 3.10);
+
+    // Light #007AFF non-text rule: fails AA normal-text (4.5:1) on #ECEEF2, allowed only for indicator/focus/icon.
+    let blue = [0x00u8, 0x7A, 0xFF, 255];
+    assert!(
+        contrast_ratio(rgb_tuple(blue), rgb_tuple(l.bg)) < 4.5,
+        "expected Light #007AFF on #ECEEF2 < 4.5:1 text threshold"
+    );
+    assert_ne!(l.text, blue);
+    assert_ne!(l.active_fg, blue);
+    assert_ne!(l.muted, blue);
+    assert!(!l.text_hex.eq_ignore_ascii_case("#007AFF"));
+    assert!(!l.active_fg_hex.eq_ignore_ascii_case("#007AFF"));
+    assert!(!l.muted_hex.eq_ignore_ascii_case("#007AFF"));
+    assert!(!LIGHT_PALETTE.accent_link.eq_ignore_ascii_case("#007AFF"));
+    assert_eq!(l.indicator, blue);
+    assert_eq!(l.focus, blue);
 }
