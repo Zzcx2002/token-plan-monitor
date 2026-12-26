@@ -525,3 +525,74 @@ pub fn draw_bot_glyph(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, c
     fill_circle(pixmap, cx - eye_dx, eye_y, eye_r, color);
     fill_circle(pixmap, cx + eye_dx, eye_y, eye_r, color);
 }
+
+/// 18. Sidebar panel-left collapse/expand linear icon (`<= 16dp` crisp).
+#[allow(dead_code)] // Wired in R9-1a
+pub fn draw_sidebar_toggle_icon(
+    pixmap: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    collapsed: bool,
+    color: Color,
+) {
+    if size <= 1.0 {
+        return;
+    }
+    let sw = (size * 0.085).clamp(1.1, 1.8);
+    let (w, h, r) = (size * 0.80, size * 0.68, size * 0.14);
+    let (x, y) = (cx - w * 0.5, cy - h * 0.5);
+    stroke_rounded_rect(pixmap, x, y, w, h, r, sw, color);
+    let (div_x, y0, y1) = (x + w * 0.34, y + sw * 0.5, y + h - sw * 0.5);
+    stroke_line(pixmap, &[(div_x, y0), (div_x, y1)], sw, color);
+    let (pane_cx, ch) = (div_x + (x + w - div_x) * 0.5, size * 0.13);
+    let dx = if collapsed { ch * 0.55 } else { -ch * 0.55 };
+    let pts = [
+        (pane_cx - dx, cy - ch),
+        (pane_cx + dx, cy),
+        (pane_cx - dx, cy + ch),
+    ];
+    stroke_line(pixmap, &pts, sw, color);
+}
+
+/// 19. Angle-interpolated accordion chevron (`0.0` = right/collapsed, `90.0` = down/expanded).
+#[allow(dead_code)] // Wired in R9-1a
+pub fn draw_chevron_rotated(
+    pixmap: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    angle_deg: f32,
+    color: Color,
+) {
+    let h = size * 0.25;
+    let (s, c) = (angle_deg * PI / 180.0).sin_cos();
+    let rot = |dx: f32, dy: f32| (cx + dx * c - dy * s, cy + dx * s + dy * c);
+    let pts = [rot(-h * 0.6, -h), rot(h * 0.7, 0.0), rot(-h * 0.6, h)];
+    stroke_line(pixmap, &pts, 1.5, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiny_skia::Pixmap;
+
+    #[test]
+    fn sidebar_toggle_and_rotated_chevron_render_distinct() -> Result<(), &'static str> {
+        let ok = |p: &Pixmap| p.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0);
+        let mk = |f: &dyn Fn(&mut PixmapMut<'_>)| -> Result<Pixmap, &'static str> {
+            let mut pm = Pixmap::new(24, 24).ok_or("Pixmap::new failed")?;
+            f(&mut pm.as_mut());
+            Ok(pm)
+        };
+        let exp = mk(&|v| draw_sidebar_toggle_icon(v, 12.0, 12.0, 16.0, false, Color::WHITE))?;
+        let col = mk(&|v| draw_sidebar_toggle_icon(v, 12.0, 12.0, 16.0, true, Color::WHITE))?;
+        assert!(ok(&exp) && ok(&col) && exp.data() != col.data());
+        let ch = |a| mk(&|v| draw_chevron_rotated(v, 12.0, 12.0, 16.0, a, Color::WHITE));
+        let (c0, c45, c90) = (ch(0.0)?, ch(45.0)?, ch(90.0)?);
+        let c_ref = mk(&|v| draw_chevron(v, 12.0, 12.0, 16.0, false, Color::WHITE))?;
+        assert!(ok(&c0) && ok(&c45) && ok(&c90) && c0.data() == c_ref.data());
+        assert!(c0.data() != c45.data() && c45.data() != c90.data() && c0.data() != c90.data());
+        Ok(())
+    }
+}

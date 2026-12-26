@@ -2,7 +2,7 @@
 
 //! Minimal wireframe 16x16dp menu icon glyphs (`MenuIconKind`).
 
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::{Color, LineCap, LineJoin, PathBuilder, PixmapMut, Stroke, Transform};
 
 use super::canvas::{fill_circle, stroke_rounded_rect};
 use super::icons::{draw_refresh_icon, stroke_line};
@@ -22,6 +22,7 @@ pub enum MenuIconKind {
     Tune,
     Switch,
     Snap,
+    Link,
     Exit,
 }
 
@@ -333,6 +334,76 @@ pub fn draw_menu_icon(
                 color,
             );
         }
+        MenuIconKind::Link => draw_link_icon(pixmap, cx, cy, size, color),
+    }
+}
+
+/// Crisp diagonal 16dp linear chain-link glyph (zero `RadialGradient`).
+fn draw_link_icon(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color: Color) {
+    let r = size * 0.17;
+    let k = 0.552_284_8 * r;
+    let sw = (size * 0.088).max(1.3);
+    let inner = size * 0.08;
+    let outer = size * 0.23;
+    let bar = size * 0.15;
+    let mut pb = PathBuilder::new();
+    // Left open rounded U-loop.
+    pb.move_to(cx - inner, cy - r);
+    pb.line_to(cx - outer, cy - r);
+    pb.cubic_to(
+        cx - outer - k,
+        cy - r,
+        cx - outer - r,
+        cy - k,
+        cx - outer - r,
+        cy,
+    );
+    pb.cubic_to(
+        cx - outer - r,
+        cy + k,
+        cx - outer - k,
+        cy + r,
+        cx - outer,
+        cy + r,
+    );
+    pb.line_to(cx - inner, cy + r);
+    // Right open rounded U-loop.
+    pb.move_to(cx + inner, cy - r);
+    pb.line_to(cx + outer, cy - r);
+    pb.cubic_to(
+        cx + outer + k,
+        cy - r,
+        cx + outer + r,
+        cy - k,
+        cx + outer + r,
+        cy,
+    );
+    pb.cubic_to(
+        cx + outer + r,
+        cy + k,
+        cx + outer + k,
+        cy + r,
+        cx + outer,
+        cy + r,
+    );
+    pb.line_to(cx + inner, cy + r);
+    // Center bridge segment.
+    pb.move_to(cx - bar, cy);
+    pb.line_to(cx + bar, cy);
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint {
+            anti_alias: true,
+            ..tiny_skia::Paint::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: sw,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        let xf = Transform::from_rotate_at(-45.0, cx, cy);
+        pixmap.stroke_path(&path, &paint, &stroke, xf, None);
     }
 }
 
@@ -354,6 +425,7 @@ mod tests {
             MenuIconKind::Hide,
             MenuIconKind::Switch,
             MenuIconKind::Snap,
+            MenuIconKind::Link,
             MenuIconKind::Refresh,
             MenuIconKind::Settings,
             MenuIconKind::Exit,
