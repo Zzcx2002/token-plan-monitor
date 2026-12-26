@@ -148,7 +148,7 @@ pub fn pump_messages() -> bool {
             if msg.message == WM_QUIT {
                 return true;
             }
-            // Intercept Tab/Esc/F5/Ctrl+R/Ctrl+1..4 strictly on EditHost-managed child EDITs.
+            // Intercept Tab/Esc/F5/Ctrl+R/Ctrl+B/Ctrl+1..5 strictly on EditHost-managed child EDITs.
             if msg.message == 0x0100 && super::edit_host::is_edit_host_hwnd(msg.hwnd as usize) {
                 let vk = (msg.wparam & 0xFFFF) as u16;
                 if let Some(ui) = user32_ui() {

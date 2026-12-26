@@ -31,18 +31,6 @@ pub enum TooltipPhase {
     FadingOut = 4,
 }
 
-impl TooltipPhase {
-    const fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::PendingDelay,
-            2 => Self::FadingIn,
-            3 => Self::Showing,
-            4 => Self::FadingOut,
-            _ => Self::Idle,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToggleOutcome {
     pub user_collapsed: bool,
@@ -86,11 +74,7 @@ fn adv(v: &mut f32, dt: f32, dur: f32) -> bool {
 impl SidebarState {
     pub fn new(user_collapsed: bool, initial_win_w_dp: f32) -> Self {
         let eff = user_collapsed || initial_win_w_dp < SIDEBAR_AUTO_COLLAPSE_DP;
-        let w = to_q4(if eff {
-            SIDEBAR_RAIL_DP
-        } else {
-            SIDEBAR_EXPANDED_DP
-        });
+        let w = to_q4(if eff { 56.0 } else { 184.0 });
         Self {
             width_t: 1.0,
             tab_enter_t: 1.0,
@@ -112,11 +96,11 @@ impl SidebarState {
         }
     }
     fn set_flag(&mut self, bit: u8, on: bool) {
-        if on {
-            self.flags |= bit;
+        self.flags = if on {
+            self.flags | bit
         } else {
-            self.flags &= !bit;
-        }
+            self.flags & !bit
+        };
     }
     pub const fn user_collapsed(&self) -> bool {
         (self.flags & F_USER_COL) != 0
@@ -137,7 +121,9 @@ impl SidebarState {
         self.sec_anim_key != k || self.sec_anim_t >= 1.0
     }
     pub const fn tooltip_phase(&self) -> TooltipPhase {
-        TooltipPhase::from_u8(self.tooltip_phase)
+        use TooltipPhase::*;
+        [Idle, PendingDelay, FadingIn, Showing, FadingOut]
+            [(self.tooltip_phase * (self.tooltip_phase < 5) as u8) as usize]
     }
     pub fn tooltip_item_idx(&self) -> Option<u8> {
         (self.tooltip_item_idx != TOOLTIP_NONE).then_some(self.tooltip_item_idx)
@@ -162,16 +148,18 @@ impl SidebarState {
         let (a, b) = (f32::from(self.width_from_q4) * 0.25, self.target_width_dp());
         a + (b - a) * EaseKind::Move.sample(self.width_t.clamp(0.0, 1.0))
     }
+    fn sync_edits_deferred(&mut self) {
+        if self.width_t >= 1.0 && self.tab_enter_t >= 1.0 {
+            self.set_flag(F_EDITS_DEF, false);
+        }
+    }
     fn begin_width(&mut self, dp: f32, edit_focus: bool, instant: bool) {
-        let to = to_q4(dp);
-        if instant || edit_focus {
-            self.width_from_q4 = to;
-            self.width_to_q4 = to;
-            self.width_t = 1.0;
+        let (to, snap) = (to_q4(dp), instant || edit_focus);
+        self.width_from_q4 = if snap { to } else { to_q4(self.width_dp()) };
+        (self.width_to_q4, self.width_t) = (to, f32::from(u8::from(snap)));
+        if snap {
+            self.sync_edits_deferred();
         } else {
-            self.width_from_q4 = to_q4(self.width_dp());
-            self.width_to_q4 = to;
-            self.width_t = 0.0;
             self.set_flag(F_EDITS_DEF, true);
         }
     }
@@ -197,26 +185,20 @@ impl SidebarState {
         true
     }
     /// Toggle user collapse preference while preserving `focus_slot`.
-    pub fn toggle_user_collapsed(
-        &mut self,
-        w: f32,
-        mx: f32,
-        ef: bool,
-        inst: bool,
-    ) -> ToggleOutcome {
+    pub fn toggle_user_collapsed(&mut self, w: f32, mx: f32, ef: bool, i: bool) -> ToggleOutcome {
         let mut widen = None;
         if !self.effective_collapsed() {
             self.flags |= F_USER_COL | F_EFF_COL;
-            self.begin_width(SIDEBAR_RAIL_DP, ef, inst);
+            self.begin_width(SIDEBAR_RAIL_DP, ef, i);
         } else {
             self.set_flag(F_USER_COL, false);
-            widen = (w < SIDEBAR_AUTO_COLLAPSE_DP).then(|| SIDEBAR_AUTO_RESTORE_DP.min(mx));
-            if !widen.is_some_and(|t| t < SIDEBAR_AUTO_COLLAPSE_DP) {
+            widen = (w < SIDEBAR_AUTO_COLLAPSE_DP)
+                .then(|| SIDEBAR_AUTO_RESTORE_DP.min(mx))
+                .filter(|&t| t >= SIDEBAR_AUTO_COLLAPSE_DP);
+            if w >= SIDEBAR_AUTO_COLLAPSE_DP || widen.is_some() {
                 self.set_flag(F_EFF_COL, false);
                 self.cancel_tooltip();
-                self.begin_width(SIDEBAR_EXPANDED_DP, ef, inst);
-            } else {
-                widen = None;
+                self.begin_width(SIDEBAR_EXPANDED_DP, ef, i);
             }
         }
         ToggleOutcome {
@@ -230,23 +212,19 @@ impl SidebarState {
         &mut self,
         f: usize,
         t: usize,
-        ed: bool,
-        id: Option<u16>,
+        e: bool,
+        k: Option<u16>,
         i: bool,
     ) -> bool {
         if f == t {
             return false;
         }
         self.tab_enter_t = f32::from(u8::from(i));
-        self.tab_enter_dir = if i {
-            0
-        } else if t > f {
-            1
-        } else {
-            -1
-        };
-        if !i && ed {
-            self.defer_edits(id);
+        self.tab_enter_dir = if i { 0 } else { i8::from(t > f) * 2 - 1 };
+        if i {
+            self.sync_edits_deferred();
+        } else if e {
+            self.defer_edits(k);
         }
         !i
     }
@@ -262,19 +240,16 @@ impl SidebarState {
         let was = (self.flags & F_WAS_REF) != 0;
         self.set_flag(F_WAS_REF, refreshing);
         self.set_flag(F_SPIN, refreshing && !inst);
-        if refreshing {
-            self.refresh_pulse_t = 0.0;
-            if inst {
-                self.spinner_deg = 0.0;
-            }
-        } else {
+        if !refreshing || inst {
             self.spinner_deg = 0.0;
-            if was && !err && !inst {
-                self.refresh_pulse_t = 1.0;
-            } else if err || inst {
-                self.refresh_pulse_t = 0.0;
-            }
         }
+        self.refresh_pulse_t = if refreshing || err || inst {
+            0.0
+        } else if was {
+            1.0
+        } else {
+            self.refresh_pulse_t
+        };
         self.is_spinning() || self.refresh_pulse_t > 0.0
     }
     pub fn trigger_theme_icon_pop(&mut self, inst: bool) {
@@ -304,10 +279,8 @@ impl SidebarState {
         }
     }
     fn set_tooltip(&mut self, idx: u8, ph: TooltipPhase, delay: u16, alpha: f32) {
-        self.tooltip_item_idx = idx;
-        self.tooltip_phase = ph as u8;
-        self.tooltip_delay_ms = delay;
-        self.tooltip_alpha = alpha;
+        (self.tooltip_item_idx, self.tooltip_phase) = (idx, ph as u8);
+        (self.tooltip_delay_ms, self.tooltip_alpha) = (delay, alpha);
     }
     pub fn on_rail_hover_enter(&mut self, idx: u8, warmup: bool, inst: bool) {
         use TooltipPhase::*;
@@ -315,7 +288,9 @@ impl SidebarState {
             return self.cancel_tooltip();
         }
         let ph = self.tooltip_phase();
-        if self.tooltip_item_idx == idx && matches!(ph, PendingDelay | FadingIn | Showing) {
+        if self.tooltip_item_idx == idx
+            && (ph == Showing || (!inst && matches!(ph, PendingDelay | FadingIn)))
+        {
             return;
         }
         if inst {
@@ -335,7 +310,7 @@ impl SidebarState {
     pub fn on_rail_hover_leave(&mut self, inst: bool) -> bool {
         use TooltipPhase::*;
         let ph = self.tooltip_phase();
-        if ph == PendingDelay || (inst && ph != Idle) {
+        if ph == PendingDelay || (ph != Idle && (inst || self.tooltip_alpha <= 0.0)) {
             self.cancel_tooltip();
         } else if ph != Idle {
             self.tooltip_phase = FadingOut as u8;
@@ -365,9 +340,7 @@ impl SidebarState {
         if adv(&mut self.tab_enter_t, dt, 0.110) {
             self.tab_enter_dir = 0;
         }
-        if self.width_t >= 1.0 && self.tab_enter_t >= 1.0 {
-            self.set_flag(F_EDITS_DEF, false);
-        }
+        self.sync_edits_deferred();
         if self.is_spinning() {
             self.spinner_deg = (self.spinner_deg + 420.0 * dt).rem_euclid(360.0);
         }
@@ -375,11 +348,7 @@ impl SidebarState {
             self.refresh_pulse_t = (self.refresh_pulse_t - dt / 0.220).max(0.0);
         }
         adv(&mut self.theme_scale_t, dt, 0.180);
-        let sd = if self.flags & F_SEC_EXP != 0 {
-            0.160
-        } else {
-            0.120
-        };
+        let sd = [0.12, 0.16][usize::from(self.flags & F_SEC_EXP != 0)];
         if adv(&mut self.sec_anim_t, dt, sd) {
             self.sec_anim_key = 0;
         }
@@ -427,14 +396,9 @@ impl SidebarState {
     }
     fn reset_tracks(&mut self) {
         self.width_from_q4 = self.width_to_q4;
-        self.width_t = 1.0;
-        self.tab_enter_t = 1.0;
-        self.tab_enter_dir = 0;
-        self.spinner_deg = 0.0;
-        self.refresh_pulse_t = 0.0;
-        self.theme_scale_t = 1.0;
-        self.sec_anim_key = 0;
-        self.sec_anim_t = 1.0;
+        (self.width_t, self.tab_enter_t, self.tab_enter_dir) = (1.0, 1.0, 0);
+        (self.spinner_deg, self.refresh_pulse_t, self.theme_scale_t) = (0.0, 0.0, 1.0);
+        (self.sec_anim_key, self.sec_anim_t) = (0, 1.0);
     }
     pub fn snap_all(&mut self) {
         use TooltipPhase::*;
@@ -464,14 +428,9 @@ mod tests {
             s.step(0.05, 50);
         }
     }
-    fn tog(w: f32, mx: f32) -> (bool, bool, Option<f32>) {
-        let mut s = SidebarState::new(true, w);
-        let o = s.toggle_user_collapsed(w, mx, false, true);
-        (
-            o.user_collapsed,
-            o.effective_collapsed,
-            o.widen_window_to_dp,
-        )
+    fn tog(w: f32, mx: f32, u: bool, e: bool, exp: Option<f32>) {
+        let o = SidebarState::new(true, w).toggle_user_collapsed(w, mx, false, true);
+        assert!(o.user_collapsed == u && o.effective_collapsed == e && o.widen_window_to_dp == exp);
     }
 
     #[test]
@@ -484,11 +443,8 @@ mod tests {
         s.focus_slot = 3;
         let ws = [920u16, 840, 839, 800, 799, 760, 800, 839, 840];
         for (w, bits) in ws.into_iter().zip([0u8, 0, 0, 0, 3, 1, 1, 1, 2]) {
-            assert_eq!(
-                s.sync_window_width(f32::from(w), f, t),
-                bits & 2 != 0,
-                "w={w}"
-            );
+            let chg = s.sync_window_width(f32::from(w), f, t);
+            assert_eq!(chg, bits & 2 != 0, "w={w}");
             assert!(s.effective_collapsed() == (bits & 1 != 0) && !s.user_collapsed());
         }
         let mut u = SidebarState::new(t, 920.0);
@@ -500,9 +456,9 @@ mod tests {
         let o2 = s.toggle_user_collapsed(760.0, 1920.0, f, t);
         assert_eq!(o2.widen_window_to_dp, Some(840.0));
         assert!(!o2.user_collapsed && !o2.effective_collapsed && s.focus_slot == 3);
-        assert_eq!(tog(760.0, 820.0), (f, f, Some(820.0)));
-        assert_eq!(tog(760.0, 780.0), (f, t, None));
-        assert_eq!(tog(810.0, 1920.0), (f, f, None));
+        tog(760.0, 820.0, f, f, Some(820.0));
+        tog(760.0, 780.0, f, t, None);
+        tog(810.0, 1920.0, f, f, None);
     }
 
     #[test]
@@ -550,24 +506,35 @@ mod tests {
 
     #[test]
     fn tooltip_instant_and_on_hide() {
+        let d = |s: &SidebarState| s.desired_timer_period_ms(16);
         let mut s = SidebarState::new(true, 760.0);
-        assert_eq!(s.desired_timer_period_ms(16), None);
+        assert!(d(&s).is_none());
         s.on_rail_hover_enter(1, false, false);
         assert!(s.tooltip_phase() == PendingDelay && s.tooltip_item_idx() == Some(1));
-        assert_eq!(s.desired_timer_period_ms(16), Some(350));
+        assert_eq!(d(&s), Some(350));
         s.step(0.05, 200);
-        assert!(s.tooltip_delay_ms == 150 && s.desired_timer_period_ms(16) == Some(150));
+        assert!(s.tooltip_delay_ms == 150 && d(&s) == Some(150));
         s.step(0.05, 142);
-        assert_eq!(s.desired_timer_period_ms(16), Some(16));
+        assert_eq!(d(&s), Some(16));
         s.step(0.008, 8);
-        assert!(s.tooltip_phase() == FadingIn && s.desired_timer_period_ms(16) == Some(16));
+        assert!(s.tooltip_phase() == FadingIn && d(&s) == Some(16));
         steps(&mut s, 3);
-        assert!(s.tooltip_phase() == Showing && s.desired_timer_period_ms(16).is_none());
-        assert!(s.on_rail_hover_leave(false) && s.desired_timer_period_ms(16) == Some(16));
+        assert!(s.tooltip_phase() == Showing && d(&s).is_none());
+        assert!(s.on_rail_hover_leave(false) && d(&s) == Some(16));
         steps(&mut s, 2);
         assert!(s.tooltip_phase() == Idle && s.tooltip_item_idx().is_none());
         s.on_rail_hover_enter(2, true, false);
         assert!(s.tooltip_phase() == FadingIn && !s.on_rail_hover_leave(false));
+        assert!(s.tooltip_phase() == Idle && d(&s).is_none() && s.tooltip_item_idx().is_none());
+        s.on_rail_hover_enter(2, true, false);
+        s.step(0.05, 50);
+        assert!(!s.on_rail_hover_leave(false) && s.tooltip_phase() == FadingOut);
+        for warm in [false, true] {
+            s.cancel_tooltip();
+            s.on_rail_hover_enter(3, warm, false);
+            s.on_rail_hover_enter(3, false, true);
+            assert!(s.tooltip_phase() == Showing && s.tooltip_alpha() == 1.0 && d(&s).is_none());
+        }
         s.cancel_tooltip();
         s.on_rail_hover_enter(3, false, false);
         s.step(0.35, 350);
@@ -585,7 +552,7 @@ mod tests {
         };
         s.sync_window_width(920.0, false, true);
         arm(&mut s, true);
-        assert!(!s.has_active_anim() && s.desired_timer_period_ms(16).is_none());
+        assert!(!s.has_active_anim() && d(&s).is_none());
         let mut h = SidebarState::new(false, 920.0);
         h.toggle_user_collapsed(920.0, 1920.0, false, false);
         arm(&mut h, false);
@@ -595,5 +562,36 @@ mod tests {
         assert!(h.effective_collapsed() && h.tooltip_item_idx().is_none());
         assert!(h.tooltip_phase() == Idle && h.pre_transition_focus().is_none());
         assert!(h.spinner_deg == 0.0 && h.refresh_pulse_t == 0.0 && h.tooltip_alpha() == 0.0);
+    }
+
+    #[test]
+    fn mid_flight_snap_and_partial_settle_edits_deferred() {
+        let idle =
+            |s: &SidebarState| !s.has_active_anim() && s.desired_timer_period_ms(16).is_none();
+        for (ef, inst) in [(false, true), (true, false)] {
+            let mut s = SidebarState::new(false, 920.0);
+            assert!(s.sync_window_width(760.0, false, false) && s.edits_deferred());
+            s.step(0.05, 50);
+            assert!(s.sync_window_width(900.0, ef, inst) && !s.edits_deferred());
+            assert!(idle(&s) && s.width_dp() == 184.0);
+        }
+        let mut t = SidebarState::new(false, 920.0);
+        assert!(t.begin_tab_enter(0, 2, true, Some(77), false) && t.edits_deferred());
+        t.step(0.05, 50);
+        assert!(!t.begin_tab_enter(2, 4, true, None, true) && !t.edits_deferred() && idle(&t));
+        assert!(t.tab_enter_offset_dp() == 0.0 && t.take_pre_transition_focus() == Some(77));
+        for v in [true, false] {
+            let mut x = SidebarState::new(false, 920.0);
+            x.sync_window_width(760.0, false, false);
+            x.begin_tab_enter(0, 2, true, Some(88), false);
+            if v {
+                x.begin_tab_enter(2, 3, true, None, true);
+            } else {
+                x.sync_window_width(900.0, true, false);
+            }
+            assert!(x.edits_deferred() && x.is_width_animating() == v);
+            steps(&mut x, 4);
+            assert!(!x.edits_deferred() && idle(&x) && x.take_pre_transition_focus() == Some(88));
+        }
     }
 }
