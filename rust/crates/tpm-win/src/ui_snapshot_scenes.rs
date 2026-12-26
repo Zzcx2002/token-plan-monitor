@@ -34,6 +34,8 @@ mod ui_snapshot_scenes_r6;
 mod ui_snapshot_scenes_r7;
 #[path = "ui_snapshot_scenes_r8.rs"]
 mod ui_snapshot_scenes_r8;
+#[path = "ui_snapshot_scenes_r9.rs"]
+mod ui_snapshot_scenes_r9;
 
 pub(crate) type SceneRenderFn =
     Box<dyn FnOnce(&SharedRenderer) -> Result<(f64, f64, RawSurfaceFrame), String>>;
@@ -392,9 +394,9 @@ fn push_main_scene(
     });
 }
 
-/// Build the full 56-scene matrix spanning all 4 UI surface families.
+/// Build the full 91-scene matrix spanning all 4 UI surface families.
 pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
-    let mut out = Vec::with_capacity(56);
+    let mut out = Vec::with_capacity(91);
 
     // 1. Desktop Card (10 scenes: 8 at 100% + 2 at 150% DPI incl. stretched card).
     for is_dark in [false, true] {
@@ -593,5 +595,6 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
     ui_snapshot_scenes_r6::push_r6_scenes(&mut out, synthetic_state(true), synthetic_state(false));
     ui_snapshot_scenes_r7::push_r7_scenes(&mut out, synthetic_state(true), synthetic_state(false));
     ui_snapshot_scenes_r8::push_r8_scenes(&mut out, synthetic_state(true), synthetic_state(false));
+    ui_snapshot_scenes_r9::push_r9_scenes(&mut out, synthetic_state(true), synthetic_state(false));
     out
 }
