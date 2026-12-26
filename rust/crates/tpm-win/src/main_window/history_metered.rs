@@ -75,7 +75,7 @@ pub(super) fn render_metered_chart(
             38.0,
             12.0,
             TextRole::Numeric,
-            9.5,
+            10.0,
             palette.muted,
         );
     };
@@ -165,7 +165,7 @@ pub(super) fn render_metered_chart(
                     110.0,
                     13.0,
                     TextRole::Numeric,
-                    9.5,
+                    10.0,
                     palette.warning,
                 );
             }
@@ -307,7 +307,7 @@ pub(super) fn render_metered_chart(
             &labels,
             plot_x,
             plot_w,
-            9.5,
+            10.0,
             crate::main_window::tab_tokens::chart_axis::DEFAULT_MIN_EDGE_GAP_DP,
         );
         for tk in ticks {
@@ -319,7 +319,7 @@ pub(super) fn render_metered_chart(
                 tk.w_dp + 4.0,
                 14.0,
                 TextRole::Numeric,
-                9.5,
+                10.0,
                 palette.muted,
             );
         }
@@ -372,7 +372,7 @@ pub(super) fn draw_plan_x_ticks_and_crosshair(
             &xs_norm,
             plot_x,
             plot_w,
-            9.5,
+            10.0,
             crate::main_window::tab_tokens::chart_axis::DEFAULT_MIN_EDGE_GAP_DP,
         );
         for tk in ticks {
@@ -384,7 +384,7 @@ pub(super) fn draw_plan_x_ticks_and_crosshair(
                 tk.w_dp + 4.0,
                 14.0,
                 TextRole::Numeric,
-                9.5,
+                10.0,
                 palette.muted,
             );
         }

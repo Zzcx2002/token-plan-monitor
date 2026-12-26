@@ -80,13 +80,13 @@ pub(super) fn render_metered_overview_card(
     );
     push_text(
         texts,
-        fit_dp(&today_str, content_w - 28.0, 13.5),
+        fit_dp(&today_str, content_w - 28.0, 14.0),
         origin_x + 14.0,
         y + 34.0,
         content_w - 28.0,
         22.0,
         TextRole::NumericBold,
-        13.5,
+        14.0,
         palette.text,
     );
     if !m.accounts.is_empty() {
@@ -156,7 +156,7 @@ pub(super) fn render_metered_overview_card(
         } else {
             format!("  按模型拆解 ({model_n})")
         };
-        let bw = (estimate_text_width_dp(&toggle_lbl, 11.5) + 22.0).min(content_w - 130.0);
+        let bw = (estimate_text_width_dp(&toggle_lbl, 11.0) + 22.0).min(content_w - 130.0);
         let bx = origin_x + content_w - bw - 12.0;
         draw_action_button(
             pm,
@@ -248,7 +248,7 @@ pub(super) fn render_metered_overview_card(
                 palette.text,
             );
             let right_meta = format!("{} · {:.0}%", format_tokens_compact(m.tokens), m.share_pct);
-            let rmw = estimate_text_width_dp(&right_meta, 11.5);
+            let rmw = estimate_text_width_dp(&right_meta, 11.0);
             push_text(
                 texts,
                 right_meta,
@@ -257,7 +257,7 @@ pub(super) fn render_metered_overview_card(
                 rmw + 6.0,
                 18.0,
                 TextRole::Numeric,
-                11.5,
+                11.0,
                 palette.muted,
             );
             hits.push(HitRegion {
@@ -275,4 +275,263 @@ pub(super) fn render_metered_overview_card(
         }
     }
     metered_h + 10.0
+}
+
+#[cfg(test)]
+mod r9_1b2_tests {
+    use super::*;
+    use crate::main_window::overview_agents_rows::parent_badge_metrics;
+    use crate::main_window::tab_overview::overview_rings::{
+        compute_ring_grid, render_ring_grid, ring_pct_font_dp,
+    };
+    use crate::main_window::tab_overview::render_overview_tab_with_pulse;
+    use crate::main_window::tab_tokens::{
+        pulse_numeric_color, render_tokens_tab_with_pulse, TokensTabState,
+    };
+    use crate::render::surface_tokens::rgba_color;
+    use crate::state::{
+        fixture_m3_view_state, AgentPhase, AgentRowView, CardStyle, WindowQuotaView,
+    };
+    use crate::state_m3::AgentGroupView;
+    use std::time::Instant;
+    use tpm_core::presentation::resolve_palette;
+
+    #[test]
+    fn pulse_numeric_color_math_clamp_and_alpha() {
+        let base = rgba_color([220, 224, 232, 180]);
+        let accent = rgba_color([64, 156, 255, 255]);
+        assert_eq!(pulse_numeric_color(base, accent, 0.0), base);
+        assert_eq!(pulse_numeric_color(base, accent, -0.5), base);
+        assert_eq!(pulse_numeric_color(base, accent, f32::NAN), base);
+        let mid = pulse_numeric_color(base, accent, 0.5);
+        let full = pulse_numeric_color(base, accent, 1.0);
+        let over = pulse_numeric_color(base, accent, 2.5);
+        assert_ne!(mid, base);
+        assert_ne!(mid, full);
+        assert_eq!(over, full);
+        for c in [mid, full, over] {
+            assert!((c.alpha() - base.alpha()).abs() < 1e-6);
+        }
+        assert!(mid.blue() > base.blue() && mid.blue() < full.blue());
+        assert!(mid.red() < base.red() && mid.red() > full.red());
+    }
+
+    #[test]
+    fn render_tokens_tab_with_pulse_tints_only_kpis_without_layout_shift() -> Result<(), String> {
+        let mut pm = tiny_skia::Pixmap::new(720, 640).ok_or("Pixmap::new failed")?;
+        let (state, ts, icons) = (
+            fixture_m3_view_state(true),
+            TokensTabState::default(),
+            BrandIconPool::global(),
+        );
+        let (pal, now) = (resolve_palette(true), Instant::now());
+        let (mut t0, mut h0, mut t1, mut h1) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let ch0 = render_tokens_tab_with_pulse(
+            &mut pm.as_mut(),
+            &mut t0,
+            &mut h0,
+            &state,
+            &ts,
+            icons,
+            16.0,
+            32.0,
+            680.0,
+            620.0,
+            0.0,
+            1.0,
+            pal,
+            now,
+            0.0,
+        );
+        let ch1 = render_tokens_tab_with_pulse(
+            &mut pm.as_mut(),
+            &mut t1,
+            &mut h1,
+            &state,
+            &ts,
+            icons,
+            16.0,
+            32.0,
+            680.0,
+            620.0,
+            0.0,
+            1.0,
+            pal,
+            now,
+            0.8,
+        );
+        assert_eq!((ch0, t0.len()), (ch1, t1.len()));
+        let mut tinted = 0usize;
+        for (a, b) in t0.iter().zip(t1.iter()) {
+            assert_eq!(
+                (&a.text, a.x, a.y, a.max_w, a.max_h, a.role, a.font_dp, a.centered),
+                (&b.text, b.x, b.y, b.max_w, b.max_h, b.role, b.font_dp, b.centered)
+            );
+            if matches!(a.role, TextRole::Numeric | TextRole::NumericBold) {
+                tinted += usize::from(a.rgb != b.rgb);
+            } else {
+                assert_eq!(a.rgb, b.rgb);
+            }
+        }
+        assert!(tinted > 0, "expected >=1 numeric KPI item tinted");
+        Ok(())
+    }
+
+    fn mk_group(source: &str) -> AgentGroupView {
+        AgentGroupView {
+            id: "g".into(),
+            parent: AgentRowView {
+                title: "Session".into(),
+                brand_id: "claude_code".into(),
+                phase: AgentPhase::Running,
+                status_text: "运行中".into(),
+                is_subagent: false,
+                is_last_child: false,
+                elapsed_label: "1m".into(),
+                subagent_count: 0,
+                subagent_kind: String::new(),
+                elapsed_base_secs: None,
+                is_orca: false,
+                is_bot: false,
+                source: source.into(),
+            },
+            subagents: Vec::new(),
+            collapsed_phase: AgentPhase::Running,
+            raw_status: String::new(),
+            waiting_for_subagents: false,
+        }
+    }
+
+    #[test]
+    fn overview_agents_src_w_cap_is_68_dp() {
+        let long_grp = mk_group("CustomLongSourceTag");
+        let long_bm = parent_badge_metrics(&long_grp, false, 0);
+        assert!(
+            (long_bm.src_w - 68.0).abs() < 1e-4,
+            "src_w={}",
+            long_bm.src_w
+        );
+        let short_grp = mk_group("local");
+        let short_bm = parent_badge_metrics(&short_grp, false, 0);
+        assert!(short_bm.src_w > 0.0 && short_bm.src_w <= 68.0);
+    }
+
+    #[test]
+    fn overview_ring_font_size_is_integer_across_widths() -> Result<(), String> {
+        for content_w in [
+            320.0_f32, 360.0, 392.0, 420.0, 480.0, 552.0, 640.0, 704.0, 920.0,
+        ] {
+            for win_count in 1..=5 {
+                let m = compute_ring_grid(content_w, win_count, 0.0);
+                let fp = ring_pct_font_dp(m.diameter);
+                assert!((12.0..=14.0).contains(&fp), "fp={fp} d={}", m.diameter);
+                assert!(fp.fract().abs() < 1e-6, "non-integer fp={fp}");
+            }
+        }
+        let mut pm = tiny_skia::Pixmap::new(800, 320).ok_or("Pixmap::new failed")?;
+        let pal = resolve_palette(true);
+        let wins: Vec<WindowQuotaView> = (0..4)
+            .map(|i| WindowQuotaView {
+                label: format!("W{i}"),
+                used_percent: 25.0 + i as f64 * 10.0,
+                reset_label: "2h".into(),
+                tone: "ok".into(),
+                risk: "low".into(),
+                threshold_percent: 20.0,
+            })
+            .collect();
+        for cw in [392.0_f32, 704.0] {
+            let mut texts = Vec::new();
+            render_ring_grid(
+                &mut pm.as_mut(),
+                &mut texts,
+                &wins,
+                16.0,
+                16.0,
+                0.0,
+                cw,
+                1.0,
+                pal,
+            );
+            assert!(!texts.is_empty());
+            for item in &texts {
+                assert!(
+                    item.font_dp.fract().abs() < 1e-6,
+                    "cw={cw} item={} non-integer font_dp={}",
+                    item.text,
+                    item.font_dp
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn render_overview_tab_with_pulse_tints_numeric_without_layout_shift() -> Result<(), String> {
+        let mut pm = tiny_skia::Pixmap::new(720, 640).ok_or("Pixmap::new failed")?;
+        let ov = OverviewTabState::default();
+        let icons = BrandIconPool::global();
+        let pal = resolve_palette(true);
+        for style in [CardStyle::Bar, CardStyle::Ring] {
+            let mut state = (*fixture_m3_view_state(true)).clone();
+            state.card_style = style;
+            let (mut t0, mut h0) = (Vec::new(), Vec::new());
+            let (mut t1, mut h1) = (Vec::new(), Vec::new());
+            let ch0 = render_overview_tab_with_pulse(
+                &mut pm.as_mut(),
+                &mut t0,
+                &mut h0,
+                &state,
+                &ov,
+                icons,
+                16.0,
+                32.0,
+                680.0,
+                620.0,
+                0.0,
+                1.0,
+                pal,
+                0.0,
+            );
+            let ch1 = render_overview_tab_with_pulse(
+                &mut pm.as_mut(),
+                &mut t1,
+                &mut h1,
+                &state,
+                &ov,
+                icons,
+                16.0,
+                32.0,
+                680.0,
+                620.0,
+                0.0,
+                1.0,
+                pal,
+                0.8,
+            );
+            assert_eq!(ch0, ch1);
+            assert_eq!(t0.len(), t1.len());
+            let mut tinted = 0usize;
+            for (a, b) in t0.iter().zip(t1.iter()) {
+                assert_eq!(a.text, b.text);
+                assert_eq!((a.x, a.y, a.max_w, a.max_h), (b.x, b.y, b.max_w, b.max_h));
+                assert_eq!(
+                    (a.role, a.font_dp, a.centered),
+                    (b.role, b.font_dp, b.centered)
+                );
+                if matches!(a.role, TextRole::Numeric | TextRole::NumericBold) {
+                    if a.rgb != b.rgb {
+                        tinted += 1;
+                    }
+                } else {
+                    assert_eq!(a.rgb, b.rgb);
+                }
+            }
+            assert!(
+                tinted > 0,
+                "style={style:?}: expected >=1 numeric readout tinted"
+            );
+        }
+        Ok(())
+    }
 }

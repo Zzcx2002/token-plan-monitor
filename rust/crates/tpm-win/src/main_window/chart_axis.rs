@@ -397,7 +397,7 @@ mod tests {
                 302.0_f32, 360.0, 422.0, 480.0, 542.0, 600.0, 768.0, 960.0, 1200.0,
             ] {
                 let plot_left = 44.0;
-                let ticks = select_non_overlapping_x_ticks(&labels, plot_left, plot_w, 9.5, 12.0);
+                let ticks = select_non_overlapping_x_ticks(&labels, plot_left, plot_w, 10.0, 12.0);
                 assert!(
                     (2..=7).contains(&ticks.len()),
                     "count={} plot_w={plot_w} buckets={bucket_count}",
@@ -426,7 +426,7 @@ mod tests {
             "2026-11-15".to_string(),
             "2026-12-23".to_string(),
         ];
-        let narrow_120 = select_non_overlapping_x_ticks(&narrow_labels, 44.0, 120.0, 9.5, 12.0);
+        let narrow_120 = select_non_overlapping_x_ticks(&narrow_labels, 44.0, 120.0, 10.0, 12.0);
         assert!(narrow_120.len() >= 2 && narrow_120.len() <= 3);
         assert!(
             narrow_120[narrow_120.len() - 1].x_dp + narrow_120[narrow_120.len() - 1].w_dp <= 164.05
@@ -434,7 +434,7 @@ mod tests {
         for pair in narrow_120.windows(2) {
             assert!(pair[1].x_dp - (pair[0].x_dp + pair[0].w_dp) >= 12.0 - 0.01);
         }
-        let narrow_90 = select_non_overlapping_x_ticks(&narrow_labels, 44.0, 90.0, 9.5, 12.0);
+        let narrow_90 = select_non_overlapping_x_ticks(&narrow_labels, 44.0, 90.0, 10.0, 12.0);
         assert_eq!(narrow_90.len(), 2);
         assert!(narrow_90[1].x_dp + narrow_90[1].w_dp <= 134.05);
     }
