@@ -860,7 +860,7 @@ def _find_cfg_test_item_end(cleaned: str, start: int) -> int:
         if j + 1 < n and cleaned[j] == "#" and cleaned[j + 1] == "[":
             close = _find_matching_delim(cleaned, j + 1, "[", "]")
             if close == -1:
-                return n
+                return start
             j = close + 1
             continue
         break
@@ -989,6 +989,9 @@ def test_rust_release_win_panic_abort_guardrails() -> None:
     assert [ln for ln, _ in _find_rust_prod_catch_unwind(
         "#[cfg(all(test, not(windows))]\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
     )] == [2]
+    assert [ln for ln, _ in _find_rust_prod_catch_unwind(
+        "#[cfg(test)]\n#[allow(unclosed\nfn prod() { let _ = std::panic::catch_unwind(|| {}); }\n"
+    )] == [3]
 
     hits: list[str] = []
     for crate in ("tpm-win", "tpm-core"):

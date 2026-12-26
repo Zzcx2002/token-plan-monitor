@@ -120,8 +120,11 @@ fn sanitize_slug_tokens(text: &str) -> String {
         }
         let is_flag = start >= 2 && &bytes[start - 2..start] == b"--";
         let seg_start = text[..start]
-            .rfind(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';'))
-            .map_or(0, |p| p + 1);
+            .rmatch_indices(|c: char| {
+                c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';')
+            })
+            .next()
+            .map_or(0, |(p, m)| p + m.len());
         let seg_end = text[i..]
             .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';'))
             .map_or(text.len(), |p| i + p);
@@ -163,6 +166,12 @@ fn sanitize_user_zh_message(raw: &str) -> String {
     }
     if lower.contains("timed out waiting for advisory lock") {
         return "配置文件锁等待超时，请稍后重试".to_string();
+    }
+    if lower.contains("exceeds maximum allowed size") {
+        return "配置文件体积超出安全上限，已拒绝读取".to_string();
+    }
+    if lower.contains("path has no parent") || lower.contains("invalid filename") {
+        return "配置文件路径无效，请检查后重试".to_string();
     }
     let cleaned = sanitize_slug_tokens(s).trim().to_string();
     if cleaned.is_empty() {
@@ -320,6 +329,28 @@ mod tests {
         let kept =
             CoreError::Validation("请检查 HTTPS_PROXY 与 auth_profiles.json".into()).to_user_zh();
         assert!(kept.contains("HTTPS_PROXY") && kept.contains("auth_profiles.json"));
+        let path_zh =
+            CoreError::Validation("无法读取 C:\\Users\\张\u{3000}三\\my_dir\\settings.json".into())
+                .to_user_zh();
+        assert!(path_zh.contains("无法读取") && path_zh.contains("settings.json"));
+        let nbsp_zh = CoreError::Validation("错误\u{00A0}api_mode".into()).to_user_zh();
+        assert_eq!(nbsp_zh, "错误\u{00A0}接口协议");
+        assert!(!nbsp_zh.contains('_'));
+        assert_eq!(
+            CoreError::Validation(
+                "file C:\\x\\settings.json exceeds maximum allowed size of 16777216 bytes".into()
+            )
+            .to_user_zh(),
+            "配置文件体积超出安全上限，已拒绝读取"
+        );
+        assert_eq!(
+            CoreError::Validation("path has no parent: /".into()).to_user_zh(),
+            "配置文件路径无效，请检查后重试"
+        );
+        assert_eq!(
+            CoreError::Validation("invalid filename: ..".into()).to_user_zh(),
+            "配置文件路径无效，请检查后重试"
+        );
         Ok(())
     }
 }
