@@ -128,10 +128,6 @@ impl MainWindowSurface {
         );
 
         let reduce_motion = !crate::win32_sys::dwm::client_area_animations_enabled();
-        let settings = SettingsState {
-            prefers_reduced_motion: reduce_motion,
-            ..SettingsState::default()
-        };
         Ok(Self {
             win,
             backing: SurfaceBacking::new(),
@@ -156,7 +152,7 @@ impl MainWindowSurface {
             overview: OverviewTabState::default(),
             tokens: TokensTabState::default(),
             history: HistoryTabState::default(),
-            settings,
+            settings: SettingsState::with_reduced_motion(reduce_motion),
             export_feedback: None,
             pending_hotkey_refresh: false,
             pending_hotkey_tab: None,
@@ -380,20 +376,18 @@ impl MainWindowSurface {
 
     pub fn on_mouse_wheel(&mut self, delta: i16, state: &ViewState, renderer: &SharedRenderer) {
         let max_scroll = (self.content_h - self.viewport_h()).max(0.0);
-        let inner_scrolled = (self.active_tab == MainTab::History
-            && self.history.table_open
-            && body_clip::try_scroll_history_table(self, delta, max_scroll, state))
-            || (self.active_tab == MainTab::Settings
+        let handled = if self.active_tab == MainTab::History && self.history.table_open {
+            body_clip::try_scroll_history_table(self, delta, max_scroll, state)
+        } else {
+            let (st_ok, pos) = (self.active_tab == MainTab::Settings, self.hover_pos);
+            st_ok
                 && self
                     .settings
-                    .try_scroll_batch_confirm(delta, self.hover_pos, max_scroll));
-        if inner_scrolled {
-            if self.visible {
-                let _ = self.render(state, renderer);
-            }
-            return;
+                    .try_scroll_batch_confirm(delta, pos, max_scroll)
+        };
+        if !handled {
+            self.scroll_y = (self.scroll_y - (delta as f32 / 120.0) * 44.0).clamp(0.0, max_scroll);
         }
-        self.scroll_y = (self.scroll_y - (delta as f32 / 120.0) * 44.0).clamp(0.0, max_scroll);
         if self.visible {
             let _ = self.render(state, renderer);
         }

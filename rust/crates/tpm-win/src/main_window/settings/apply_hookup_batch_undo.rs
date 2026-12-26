@@ -62,7 +62,9 @@ pub(super) fn resolve_per_cli_fields(
         .find(|d| d.cli == cli_id && d.provider == st.hookup_provider);
     let is_active = st.hookup_cli == cli_id;
     let pick = |raw: &str, allowed: &[&str], def: &str| -> String {
-        if allowed.is_empty() || (!raw.is_empty() && allowed.contains(&raw)) {
+        if allowed.is_empty() {
+            def.to_string()
+        } else if !raw.is_empty() && allowed.contains(&raw) {
             raw.to_string()
         } else if !def.is_empty() && allowed.contains(&def) {
             def.to_string()

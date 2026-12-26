@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Wave R8-2B 8 new UI snapshot scenes (Light + Dark, expanding baseline `73 -> 81`):
-//! - `#74/#75` `settings_r8_2_opencode_uninstalled` (`760x680dp @ 100%`)
+//! - `#74/#75` `settings_r8_2_opencode_uninstalled` (`760x980dp @ 100%`)
 //! - `#76/#77` `settings_r8_2_batch_confirm` (`760x620dp @ 100%`)
 //! - `#78/#79` `settings_r8_2_batch_rollback` (`760x700dp @ 100%`)
 //! - `#80/#81` `settings_r8_2_openclaw_slots_150pct` (`760x680dp @ 150%`)
@@ -194,7 +194,7 @@ pub(crate) fn push_r8_2_scenes(
             "settings_r8_2_opencode_uninstalled",
             is_dark,
             base.clone(),
-            680.0,
+            980.0,
             100,
             base_r8_2_settings,
         );
@@ -336,6 +336,7 @@ pub(crate) fn push_r8_2_scenes(
                 st.hookup_cli = "openclaw".to_string();
                 st.hookup_openclaw_agent_id = "default".to_string();
                 st.hookup_status_badge = "TPM 已接管".to_string();
+                st.hookup_save_inference_key = true;
                 st.hookup_batch.journal = Some(BatchRollbackJournal {
                     plan_scope: PlanScopeKind::VolcCodingPersonal,
                     applied_at_secs: 1_700_000_000.0,

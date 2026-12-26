@@ -12,7 +12,8 @@ use tpm_core::presentation::labels::plan_scope_display_name;
 use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
 use crate::main_window::controls::{
-    draw_action_button, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion,
+    TextBufItem,
 };
 use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_checkbox, BadgeTone,
@@ -316,13 +317,17 @@ pub(super) fn render_batch_confirm_card(
             if l2_vis {
                 let l2_w = (rw - 16.0).max(80.0);
                 let path_s = row.resolved_path.display().to_string();
-                let path_w = (l2_w * 0.48).max(60.0);
-                let sep_x = ix + rx + 8.0 + path_w + 2.0;
+                let path_cap_w = (l2_w * 0.52).max(60.0);
+                let path_fit = fit_dp(&path_s, path_cap_w, 10.0);
+                let path_w = estimate_text_width_dp(&path_fit, 10.0)
+                    .min(path_cap_w)
+                    .max(40.0);
+                let sep_x = ix + rx + 8.0 + path_w + 6.0;
                 let url_x = sep_x + 10.0;
-                let url_w = (l2_w - path_w - 14.0).max(40.0);
+                let url_w = (ix + rx + rw - 8.0 - url_x).max(40.0);
                 push_text(
                     texts,
-                    fit_dp(&path_s, path_w, 10.0),
+                    path_fit,
                     ix + rx + 8.0,
                     l2_abs,
                     path_w,

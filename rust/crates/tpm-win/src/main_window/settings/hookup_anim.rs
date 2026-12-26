@@ -10,6 +10,13 @@ use crate::main_window::settings::hookup_drafts::reload_cached_or_static_models;
 use crate::main_window::settings::SettingsState;
 
 impl SettingsState {
+    pub fn with_reduced_motion(reduce: bool) -> Self {
+        Self {
+            prefers_reduced_motion: reduce,
+            ..Self::default()
+        }
+    }
+
     fn instant_hookup_motion(&self) -> bool {
         self.prefers_reduced_motion
             || cfg!(feature = "ui-snapshot")

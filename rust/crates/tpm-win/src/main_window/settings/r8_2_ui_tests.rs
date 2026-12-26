@@ -519,3 +519,77 @@ fn honest_rollback_banner_journal_lifecycle_scroll_and_cta() -> Result<(), Strin
     assert!(!rm.has_active_hookup_anim());
     Ok(())
 }
+
+#[test]
+fn batch_repreview_failure_surfaces_feedback_alongside_active_banner() -> Result<(), String> {
+    let (data, home) = (TempGuard::new("r82-m1-d")?, TempGuard::new("r82-m1-h")?);
+    let mut st = mk_batch_state(home.path());
+    let rb = MultiCliApplyReport {
+        succeeded: false,
+        applied_clis: vec!["claude".into()],
+        failed_cli: Some("hermes".into()),
+        error_message: Some("语法错误".into()),
+        rolled_back: true,
+        rollback_errors: Vec::new(),
+        journal: None,
+    };
+    st.hookup_batch.banner = Some(build_batch_banner_from_report(&rb, SENTINEL));
+    st.hookup_source_kind = "proxy".into();
+    let act = HitAction::SettingsPreviewBatchHookup;
+    let _ = dispatch_settings_hit(&mut st, &act, Some(data.path()), std::ptr::null_mut());
+    assert!(st.hookup_confirm.is_none());
+    assert!(st.hookup_batch.banner.is_some() && st.hookup_feedback.is_some());
+    let (texts, _, _) = render_page(&st, 728.0)?;
+    let joined = texts.join(" ");
+    assert!(joined.contains("已自动回滚") && joined.contains("批量同步仅支持官方套餐模式"));
+    assert!(texts.iter().all(|t| !t.contains('_')));
+    Ok(())
+}
+
+#[test]
+fn batch_prepare_claude_ignores_stale_codex_opencode_mode_and_auth() -> Result<(), String> {
+    use crate::main_window::settings::hookup_drafts::HookupDraft;
+    use tpm_core::hookup::matrix::lookup_plan_cli_route;
+    let home = TempGuard::new("r82-m2-h")?;
+    let p = HookupEnv::empty().cli_primary_path("claude", home.path());
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let body = r#"{"env":{"ANTHROPIC_BASE_URL":"https://ark.cn-beijing.volces.com/api/coding","ANTHROPIC_MODEL":"doubao-seed-code"}}"#;
+    std::fs::write(&p, body).map_err(|e| e.to_string())?;
+    let spec = lookup_plan_cli_route(PlanScopeKind::VolcCodingPersonal, "claude").ok_or("route")?;
+    let mut st = mk_batch_state(home.path());
+    (st.hookup_cli, st.hookup_api_mode, st.hookup_auth_style) =
+        ("codex".into(), "responses".into(), "bearer".into());
+    st.hookup_drafts.push(HookupDraft {
+        cli: "claude".into(),
+        provider: "volcengine".into(),
+        api_mode: "openai-completions".into(),
+        auth_style: "bearer".into(),
+        ..HookupDraft::default()
+    });
+    st.hookup_batch.selected_clis = ["claude", "codex", "opencode"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for cli in ["codex", "claude"] {
+        (st.hookup_cli, st.hookup_api_mode, st.hookup_auth_style) =
+            (cli.into(), "responses".into(), "bearer".into());
+        let conf = prepare_hookup_batch_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None))
+            .ok_or_else(|| format!("batch failed: {:?}", st.hookup_feedback))?;
+        let HookupConfirmState::Batch(b) = conf else {
+            return Err("not batch".into());
+        };
+        let row = b
+            .rows
+            .iter()
+            .find(|r| r.cli_target == "claude")
+            .ok_or("claude")?;
+        assert!(st.hookup_feedback.is_none());
+        assert_eq!(
+            (row.eff_api_mode.as_str(), row.eff_auth_style.as_str()),
+            (spec.api_mode, spec.auth_style)
+        );
+    }
+    Ok(())
+}

@@ -117,8 +117,13 @@ pub fn render_hookup_page(
     if st.hookup_batch.banner.is_some() {
         y += draw_hookup_batch_banner(
             pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
-        ) + 10.0;
-    } else if let Some((msg, is_err)) = st.hookup_feedback.as_ref() {
+        ) + if st.hookup_feedback.is_some() {
+            8.0
+        } else {
+            10.0
+        };
+    }
+    if let Some((msg, is_err)) = st.hookup_feedback.as_ref() {
         y += draw_feedback_banner(
             pm, texts, origin_x, y, content_w, msg, *is_err, scale, palette,
         ) + 10.0;
