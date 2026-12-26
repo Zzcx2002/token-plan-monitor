@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Unified 4-Tab opaque Win32 Main Window shell (`600×500dp`, Win11 titlebar, immediate hide release).
+//! Unified 5-Tab opaque Win32 Main Window shell (`920×640dp`, grouped sidebar, Win11 caption).
 
 pub mod action_types;
 pub mod actions;
@@ -12,12 +12,15 @@ mod history_filters;
 mod history_metered;
 mod history_plan;
 mod history_table;
+pub(crate) mod input;
 mod overview_agents;
 mod overview_agents_rows;
 mod overview_metered;
 pub(crate) mod render_sync;
 pub mod settings;
+pub(crate) mod sidebar;
 pub(crate) mod sidebar_anim;
+pub(crate) mod sidebar_layout;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
 pub mod tab_history;
@@ -32,7 +35,7 @@ pub mod widgets;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tpm_core::presentation::{chrome_button_size, resolve_palette};
+use tpm_core::presentation::resolve_palette;
 
 use crate::main_window::actions::apply_hit_action;
 use crate::main_window::controls::{HitAction, HitRegion, TextBufItem};
@@ -71,9 +74,12 @@ pub struct MainWindowSurface {
     min_state: ControlState,
     max_state: ControlState,
     close_state: ControlState,
-    theme_state: ControlState,
     last_chrome_dark: Option<bool>,
     anim: anim::MainAnimState,
+    pub(crate) sidebar: sidebar_anim::SidebarState,
+    tooltip_warmup_until: Option<Instant>,
+    pub(crate) focus_zone: input::FocusZone,
+    sidebar_collapsed_dirty: Option<bool>,
     last_anim_tick: Option<Instant>,
     pub overview: OverviewTabState,
     pub tokens: TokensTabState,
@@ -82,6 +88,8 @@ pub struct MainWindowSurface {
     pub export_feedback: Option<(String, bool, Instant)>,
     pending_hotkey_refresh: bool,
     pending_hotkey_tab: Option<MainTab>,
+    pending_hotkey_toggle_theme: bool,
+    pub(crate) pending_scroll_to_bottom: bool,
     edit_host: EditHost,
     edits_buf: Vec<EditFieldSpec>,
     data_dir: Option<PathBuf>,
@@ -146,9 +154,12 @@ impl MainWindowSurface {
             min_state: ControlState::Normal,
             max_state: ControlState::Normal,
             close_state: ControlState::Normal,
-            theme_state: ControlState::Normal,
             last_chrome_dark: Some(is_dark),
             anim: anim::MainAnimState::new(reduce_motion),
+            sidebar: sidebar_anim::SidebarState::new(false, init_w as f32),
+            tooltip_warmup_until: None,
+            focus_zone: input::FocusZone::None,
+            sidebar_collapsed_dirty: None,
             last_anim_tick: None,
             overview: OverviewTabState::default(),
             tokens: TokensTabState::default(),
@@ -157,6 +168,8 @@ impl MainWindowSurface {
             export_feedback: None,
             pending_hotkey_refresh: false,
             pending_hotkey_tab: None,
+            pending_hotkey_toggle_theme: false,
+            pending_scroll_to_bottom: false,
             edit_host: EditHost::new(),
             edits_buf: Vec::with_capacity(16),
             data_dir: None,
@@ -266,6 +279,25 @@ impl MainWindowSurface {
         self.switch_tab_inner(tab, state, renderer, true)
     }
 
+    pub(crate) fn shell_layout(&self) -> sidebar::ShellLayout {
+        sidebar::ShellLayout::compute(
+            self.width_dp as f32,
+            self.height_dp as f32,
+            self.sidebar.width_dp(),
+            self.sidebar.target_width_dp(),
+            self.active_tab,
+        )
+    }
+
+    pub(crate) fn switch_tab_animated(
+        &mut self,
+        tab: MainTab,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> Result<(), String> {
+        self.switch_tab_inner(tab, state, renderer, false)
+    }
+
     pub(super) fn switch_tab_inner(
         &mut self,
         tab: MainTab,
@@ -273,12 +305,40 @@ impl MainWindowSurface {
         renderer: &SharedRenderer,
         snap_nav: bool,
     ) -> Result<(), String> {
-        self.active_tab = tab;
+        let prev_tab = self.active_tab;
+        let prev_idx = MainTab::ALL
+            .iter()
+            .position(|t| *t == prev_tab)
+            .unwrap_or(0);
         let nav_idx = MainTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
         let instant = snap_nav || self.should_snap_instant();
+        if (prev_tab == MainTab::Hookup) != (tab == MainTab::Hookup) {
+            self.settings
+                .invalidate_hookup_models_fetch(self.data_dir.as_deref());
+        }
+        self.active_tab = tab;
+        self.sidebar.focus_slot = nav_idx as u8;
         self.anim.set_nav_target(nav_idx, instant);
-        if tab != MainTab::Settings {
+        let target_has_edits = matches!(tab, MainTab::Settings | MainTab::Hookup);
+        if !target_has_edits || prev_tab != tab {
             self.edit_host.hide_all();
+        }
+        let focused_edit = if prev_tab == tab {
+            self.edit_host.focused_field_id()
+        } else {
+            None
+        };
+        if prev_tab != tab {
+            let _ = self.sidebar.take_pre_transition_focus();
+            if self.sidebar.begin_tab_enter(
+                prev_idx,
+                nav_idx,
+                target_has_edits,
+                focused_edit,
+                instant,
+            ) {
+                self.edit_host.hide_all();
+            }
         }
         self.scroll_y = 0.0;
         if self.scroll_dragging {
@@ -299,6 +359,8 @@ impl MainWindowSurface {
         if (next_w - self.width_dp).abs() > 0.5 || (next_h - self.height_dp).abs() > 0.5 {
             self.width_dp = next_w;
             self.height_dp = next_h;
+            self.sidebar
+                .sync_window_width(next_w as f32, false, instant);
             self.win.resize(
                 (next_w * scale).round() as i32,
                 (next_h * scale).round() as i32,
@@ -323,6 +385,11 @@ impl MainWindowSurface {
         self.win.kill_timer(MAIN_TOAST_TIMER_ID);
         self.kill_anim_timer();
         self.anim.snap_all();
+        self.sidebar.on_hide();
+        self.tooltip_warmup_until = None;
+        self.focus_zone = input::FocusZone::None;
+        self.pending_scroll_to_bottom = false;
+        self.pending_hotkey_toggle_theme = false;
         self.last_anim_tick = None;
         self.settings.on_window_hide();
         self.edit_host.destroy_all();
@@ -370,6 +437,8 @@ impl MainWindowSurface {
         let scale = self.win.dpi_scale().max(0.5);
         self.width_dp = width_px.max(1) as f64 / scale;
         self.height_dp = height_px.max(1) as f64 / scale;
+        self.sidebar
+            .sync_window_width(self.width_dp as f32, false, self.should_snap_instant());
         self.win.resize(width_px as i32, height_px as i32);
         self.render(state, renderer)?;
         Ok(t0.elapsed().as_secs_f64() * 1000.0)
@@ -380,8 +449,8 @@ impl MainWindowSurface {
         let handled = if self.active_tab == MainTab::History && self.history.table_open {
             body_clip::try_scroll_history_table(self, delta, max_scroll, state)
         } else {
-            let (st_ok, pos) = (self.active_tab == MainTab::Settings, self.hover_pos);
-            st_ok
+            let (hk_ok, pos) = (self.active_tab == MainTab::Hookup, self.hover_pos);
+            hk_ok
                 && self
                     .settings
                     .try_scroll_batch_confirm(delta, pos, max_scroll)
@@ -408,41 +477,6 @@ impl MainWindowSurface {
         body_clip::handle_mouse_leave(self, state, renderer);
     }
 
-    pub fn on_copy_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        let now = Instant::now();
-        let mut redraw = false;
-        if self.tokens.copied_until.is_some_and(|t| now >= t) {
-            self.tokens.copied_until = None;
-            redraw |= self.active_tab == MainTab::Tokens;
-        }
-        if self
-            .overview
-            .feedback
-            .as_ref()
-            .is_some_and(|(_, t)| now >= *t)
-        {
-            self.overview.feedback = None;
-            redraw |= self.active_tab == MainTab::Overview;
-        }
-        let next_rem = [
-            self.tokens.copied_until,
-            self.overview.feedback.as_ref().map(|(_, t)| *t),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|t| t.saturating_duration_since(now).as_millis() as u32)
-        .min();
-        if let Some(ms) = next_rem {
-            self.win
-                .set_timer(MAIN_COPY_TIMER_ID, ms.saturating_add(50));
-        } else {
-            self.win.kill_timer(MAIN_COPY_TIMER_ID);
-        }
-        if self.visible && redraw {
-            let _ = self.render(state, renderer);
-        }
-    }
-
     pub fn on_click(
         &mut self,
         x_px: i32,
@@ -452,6 +486,7 @@ impl MainWindowSurface {
     ) -> MainWindowAction {
         let instant = self.should_snap_instant();
         self.anim.on_release(instant);
+        self.focus_zone = input::FocusZone::None;
         if self.scroll_dragging {
             self.scroll_dragging = false;
             crate::win32_sys::tray_sys::release_mouse_capture();
@@ -505,89 +540,19 @@ impl MainWindowSurface {
         self.pending_hotkey_tab.take()
     }
 
+    pub fn take_hotkey_toggle_theme(&mut self) -> bool {
+        std::mem::take(&mut self.pending_hotkey_toggle_theme)
+    }
+
+    pub fn take_sidebar_collapsed_dirty(&mut self) -> Option<bool> {
+        self.sidebar_collapsed_dirty.take()
+    }
+
     pub(super) fn viewport_h(&self) -> f32 {
-        let cm = chrome_button_size(self.width_dp);
-        (self.height_dp as f32 - (cm.height_dp as f32 + 48.0) - 8.0).max(40.0)
+        self.shell_layout().viewport_h()
     }
 }
+pub(crate) use crate::main_window::action_types::track_sub_transition;
 pub(crate) use crate::main_window::widgets::seg_group_of;
 
-pub(crate) fn track_sub_transition(mw: &mut MainWindowSurface, hit: &HitAction) {
-    use crate::state_m3::{HistoryMode, HistoryRange, SparklineMode, TokenRange, TokenSort};
-    let (grp, cur, next) = match hit {
-        HitAction::SelectOverviewMode(m) => (
-            1,
-            mw.overview.overview_mode.min(2) as usize,
-            (*m).min(2) as usize,
-        ),
-        HitAction::SelectPlan(p) => (
-            2,
-            mw.overview.selected_plan.map_or(0, |i| i + 1),
-            p.map_or(0, |i| i + 1),
-        ),
-        HitAction::SelectTokenRange(r) => {
-            let p = |v: TokenRange| TokenRange::ALL.iter().position(|x| *x == v).unwrap_or(0);
-            (3, p(mw.tokens.range), p(*r))
-        }
-        HitAction::SelectTokenSort(s) => {
-            let p = |v: TokenSort| TokenSort::ALL.iter().position(|x| *x == v).unwrap_or(0);
-            (4, p(mw.tokens.sort), p(*s))
-        }
-        HitAction::ToggleSparklineMode(m) => (
-            5,
-            usize::from(mw.tokens.sparkline_mode != SparklineMode::Dimension),
-            usize::from(*m != SparklineMode::Dimension),
-        ),
-        HitAction::SelectHistoryMode(m) => (
-            6,
-            usize::from(mw.history.mode != HistoryMode::Plans),
-            usize::from(*m != HistoryMode::Plans),
-        ),
-        HitAction::SelectHistoryRange(r) => {
-            let p = |v: HistoryRange| HistoryRange::ALL.iter().position(|x| *x == v).unwrap_or(0);
-            (7, p(mw.history.range), p(*r))
-        }
-        HitAction::SelectHistoryWindowKind(wk) => (
-            8,
-            mw.history.window_kind.min(2) as usize,
-            (*wk).min(2) as usize,
-        ),
-        HitAction::SelectSettingsSubtab(i) => (9, mw.settings.active_subtab.min(4), (*i).min(4)),
-        _ => return,
-    };
-    let instant = mw.should_snap_instant();
-    mw.anim.set_sub_target(grp, cur, next, instant);
-}
-
 pub use crate::main_window::body_clip::compute_tab_width_dp;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hover_move_sets_crosshair_and_leave_clears_it() -> Result<(), String> {
-        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let (r, st) = (
-            SharedRenderer::new(),
-            crate::state::fixture_m3_view_state(true),
-        );
-        let mut mw = MainWindowSurface::new(40, 40, None, true)?;
-        mw.open_tab(MainTab::History, None, &st, &r)?;
-        let (tx, ty) = mw
-            .hits
-            .iter()
-            .find(|h| h.tooltip.is_some())
-            .map(|h| (h.x + h.w * 0.5, h.y + h.h * 0.5))
-            .ok_or("missing tooltip")?;
-        let s = mw.win.dpi_scale() as f32;
-        mw.on_mouse_move((tx * s) as i32, (ty * s) as i32, &st, &r);
-        assert!(mw.history.hover_x_dp.is_some());
-        mw.on_mouse_leave(&st, &r);
-        assert!(mw.history.hover_x_dp.is_none() && mw.hover_pos.is_none());
-        mw.hide();
-        Ok(())
-    }
-}

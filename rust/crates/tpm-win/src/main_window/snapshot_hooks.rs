@@ -6,14 +6,16 @@
 
 use std::time::Instant;
 
-use tpm_core::presentation::{chrome_button_size, resolve_palette};
+use tpm_core::presentation::resolve_palette;
 
 use crate::main_window::body_clip;
 use crate::main_window::chrome;
 use crate::main_window::controls::{
     draw_dashed_rounded_rect, draw_fluent_scrollbar, fit_dp, push_text, HitRegion, TextBufItem,
 };
-use crate::main_window::settings::{render_settings_tab, SettingsState};
+use crate::main_window::settings::{render_hookup_page, render_settings_tab, SettingsState};
+use crate::main_window::sidebar;
+use crate::main_window::sidebar_anim::SidebarState;
 use crate::main_window::tab_history::{render_history_tab, HistoryTabState};
 use crate::main_window::tab_overview::{render_overview_tab, OverviewTabState};
 use crate::main_window::tab_tokens::{render_tokens_tab, TokensTabState};
@@ -71,12 +73,17 @@ pub(crate) fn render_main_window_snapshot(
     let now = Instant::now();
     let mut pmut = pm.as_mut();
 
-    let cm = chrome_button_size(params.w_dp);
-    let body_y = cm.height_dp as f32 + 48.0;
-    let pad_x = crate::render::layout_kit::Space::CONTENT_PAD_X_DP;
-    let content_w = (w_dp - 2.0 * pad_x).max(180.0);
-    let viewport_bottom = (h_dp - 8.0).max(body_y + 40.0);
-
+    let shell = sidebar::ShellLayout::compute(
+        w_dp,
+        h_dp,
+        SidebarState::new(false, w_dp).width_dp(),
+        SidebarState::new(false, w_dp).target_width_dp(),
+        params.tab,
+    );
+    let sb = SidebarState::new(false, w_dp);
+    let (body_y, clip_top, viewport_bottom) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
+    let (pad_x, content_w) = (shell.content_x, shell.content_w);
+    let _edit_x_guard = body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, false);
     let content_h = match params.tab {
         MainTab::Overview => render_overview_tab(
             &mut pmut,
@@ -124,6 +131,24 @@ pub(crate) fn render_main_window_snapshot(
             scale,
             palette,
         ),
+        MainTab::Hookup => {
+            8.0 + render_hookup_page(
+                &mut pmut,
+                &mut texts,
+                &mut hits,
+                &mut edits,
+                params.settings,
+                Some(renderer.icons),
+                is_dark,
+                pad_x,
+                body_y + 8.0 - params.scroll_y,
+                content_w,
+                clip_top,
+                viewport_bottom,
+                scale,
+                palette,
+            )
+        }
         MainTab::Settings => render_settings_tab(
             &mut pmut,
             &mut texts,
@@ -141,66 +166,65 @@ pub(crate) fn render_main_window_snapshot(
             palette,
         ),
     };
-
-    let clip_top = if params.tab == MainTab::Settings {
-        body_y + body_clip::SETTINGS_SUBTAB_BAR_H_DP
-    } else {
-        body_y
-    };
-    body_clip::clip_body_buffers(
+    let is_settings = params.tab == MainTab::Settings;
+    let is_edit_tab = matches!(params.tab, MainTab::Settings | MainTab::Hookup);
+    body_clip::finalize_body_clip(
         &mut pmut,
         &mut texts,
         &mut hits,
+        is_settings,
+        params.settings.active_subtab,
+        shell.sidebar_w,
+        pad_x,
         w_dp,
         h_dp,
-        clip_top,
+        body_y,
+        content_w,
         viewport_bottom,
         scale,
         palette,
     );
-
-    if params.tab == MainTab::Settings {
-        body_clip::draw_settings_subtab_bar(
-            &mut pmut,
-            &mut texts,
-            &mut hits,
-            params.settings.active_subtab,
-            16.0,
-            body_y,
-            content_w,
-            scale,
-            palette,
-        );
+    if is_edit_tab {
         draw_edit_placeholders(
             &mut pmut,
             &mut texts,
             &edits,
             params.settings,
+            shell.sidebar_w,
             clip_top,
             viewport_bottom,
             scale,
             palette,
         );
     }
-
-    let _ = chrome::draw_titlebar_and_nav(
+    chrome::draw_right_caption(
         &mut pmut,
         &mut texts,
         &mut hits,
-        params.w_dp,
-        w_dp,
+        &shell,
         scale,
         palette,
-        is_dark,
         params.tab,
-        ControlState::Normal,
+        params.settings.active_subtab,
         ControlState::Normal,
         ControlState::Normal,
         ControlState::Normal,
         false,
     );
-
-    let vh = (h_dp - body_y - 8.0).max(40.0);
+    sidebar::draw_sidebar(
+        &mut pmut,
+        &mut texts,
+        &mut hits,
+        &shell,
+        params.state,
+        &sb,
+        params.tab,
+        is_dark,
+        None,
+        scale,
+        palette,
+    );
+    let vh = shell.viewport_h();
     draw_fluent_scrollbar(
         &mut pmut,
         &mut hits,
@@ -246,11 +270,13 @@ fn draw_edit_placeholders(
     texts: &mut Vec<TextBufItem>,
     edits: &[EditFieldSpec],
     settings: &SettingsState,
+    sidebar_w_dp: f32,
     body_y_dp: f32,
     viewport_bottom_dp: f32,
     scale: f32,
     palette: &tpm_core::presentation::SemanticPalette,
 ) {
+    let min_x_px = sidebar_w_dp * scale;
     let min_y_px = body_y_dp * scale;
     let max_y_px = viewport_bottom_dp * scale;
     for spec in edits {
@@ -261,7 +287,7 @@ fn draw_edit_placeholders(
         let fy = spec.y_px as f32;
         let fw = spec.w_px as f32;
         let fh = spec.h_px as f32;
-        if fy < min_y_px || fy + fh > max_y_px {
+        if fx < min_x_px || fy < min_y_px || fy + fh > max_y_px {
             continue;
         }
         let is_err = settings.field_error(spec.id).is_some();

@@ -71,14 +71,14 @@ use tpm_core::vault::slots::guard_mimo_plan_key;
 use crate::main_window::controls::{HitRegion, TextBufItem};
 use crate::main_window::settings::page_account::render_account_page;
 use crate::main_window::settings::page_agents::render_agents_page;
-use crate::main_window::settings::page_hookup::render_hookup_page;
+pub use crate::main_window::settings::page_hookup::render_hookup_page;
 use crate::main_window::settings::page_metered::render_metered_page;
 use crate::main_window::settings::page_prefs::render_prefs_page;
 use crate::render::brand_icons::BrandIconPool;
 use crate::state::ViewState;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
-pub const SETTINGS_SUBTABS: [&str; 5] = ["套餐", "按量", "偏好", "Agent 监控", "Agent 接入"];
+pub const SETTINGS_SUBTABS: [&str; 4] = ["套餐", "按量", "偏好", "Agent 监控"];
 pub const SHAKE_DURATION_MS: u64 = 220;
 
 // Native Win32 EDIT control IDs.
@@ -528,17 +528,15 @@ pub fn render_settings_tab(
     let is_dark = state.effective_is_dark();
     let proxy_err = state.m3.as_ref().and_then(|m| m.proxy_error.as_deref());
     let mut banner_h = 0.0;
-    if st.active_subtab != 4 {
-        if let Some((msg, is_err)) = st.status_feedback.as_ref() {
-            let bh = crate::main_window::settings::components::draw_feedback_banner(
-                pm, texts, origin_x, body_y, content_w, msg, *is_err, scale, palette,
-            );
-            body_y += bh + 8.0;
-            banner_h = bh + 8.0;
-        }
+    if let Some((msg, is_err)) = st.status_feedback.as_ref() {
+        let bh = crate::main_window::settings::components::draw_feedback_banner(
+            pm, texts, origin_x, body_y, content_w, msg, *is_err, scale, palette,
+        );
+        body_y += bh + 8.0;
+        banner_h = bh + 8.0;
     }
 
-    let page_h = match st.active_subtab.min(4) {
+    let page_h = match st.active_subtab.min(3) {
         0 => render_account_page(
             pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, content_w, vp_top,
             vp_bot, scale, palette,
@@ -551,7 +549,7 @@ pub fn render_settings_tab(
             pm, texts, hits, edits, st, state, origin_x, body_y, content_w, vp_top, vp_bot, scale,
             palette,
         ),
-        3 => render_agents_page(
+        _ => render_agents_page(
             pm,
             texts,
             hits,
@@ -567,10 +565,6 @@ pub fn render_settings_tab(
             vp_bot,
             scale,
             palette,
-        ),
-        _ => render_hookup_page(
-            pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, content_w, vp_top,
-            vp_bot, scale, palette,
         ),
     };
     crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP + banner_h + page_h

@@ -417,8 +417,7 @@ pub(crate) fn handle_main_window_action(
             true
         }
         MainWindowAction::HookupMenu => {
-            let _ = main_win.open_tab(MainTab::Settings, None, state, renderer);
-            let _ = main_win.select_settings_subtab(4, state, renderer);
+            let _ = main_win.open_tab(MainTab::Hookup, None, state, renderer);
             false
         }
         MainWindowAction::ExportReady { kind, contents } => {

@@ -421,6 +421,7 @@ pub enum ControlState {
 
 /// Render Track 2 titlebar control cluster (optional Close / Minimize / Maximize + Theme button).
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "bench-harness"), allow(dead_code))]
 pub fn draw_titlebar_controls(
     pixmap: &mut PixmapMut<'_>,
     window_w: f32,
@@ -488,6 +489,7 @@ pub fn draw_titlebar_controls(
 }
 
 /// Standalone theme switch button (`28×26dp`, `4dp` radius), usable without titlebar cluster.
+#[cfg_attr(not(feature = "bench-harness"), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_theme_button_only(
     pixmap: &mut PixmapMut<'_>,
@@ -528,7 +530,6 @@ pub fn draw_theme_button_only(
 }
 
 /// Pure Win11 minimize/maximize/close caption buttons (`states = [min, max, close]`, no theme button).
-#[allow(dead_code)] // Wired in R9-1a
 pub fn draw_window_caption_buttons(
     pm: &mut PixmapMut<'_>,
     window_w: f32,
@@ -556,8 +557,7 @@ pub fn draw_window_caption_buttons(
             _ => (None, p.text),
         };
         if let Some(hex) = bg {
-            let fill = hex_color(hex, 255);
-            fill_rounded_rect(pm, bx, 0.0, bw, bh, 0.0, fill);
+            fill_rounded_rect(pm, bx, 0.0, bw, bh, 0.0, hex_color(hex, 255));
         }
         let (cx, cy, g, col) = (bx + bw * 0.5, bh * 0.5, 10.0 * scale, hex_color(fg, 255));
         draw_chrome_glyph(pm, cx, cy, g, kind, col);

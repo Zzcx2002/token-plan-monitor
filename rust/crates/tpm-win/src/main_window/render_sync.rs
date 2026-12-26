@@ -6,16 +6,21 @@
 
 use std::time::Instant;
 
-use tpm_core::presentation::{chrome_button_size, resolve_palette};
+use tpm_core::presentation::resolve_palette;
 
 use crate::main_window::body_clip;
-use crate::main_window::chrome::{self, draw_titlebar_and_nav};
+use crate::main_window::chrome;
 use crate::main_window::controls::{draw_fluent_scrollbar, draw_hover_tooltip};
-use crate::main_window::settings::render_settings_tab;
+use crate::main_window::input::FocusZone;
+use crate::main_window::settings::{render_hookup_page, render_settings_tab};
+use crate::main_window::sidebar;
 use crate::main_window::tab_history::render_history_tab;
 use crate::main_window::tab_overview::render_overview_tab;
 use crate::main_window::tab_tokens::render_tokens_tab;
 use crate::main_window::MainWindowSurface;
+use crate::render::surface_tokens::{
+    l0_bottom, rgb_tuple, rgba_color, InsetCardTokens, SegThumbTokens,
+};
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::surfaces::{clamp_to_work_area, hex_rgb, SharedRenderer};
@@ -31,11 +36,7 @@ impl MainWindowSurface {
     }
 
     pub(super) fn body_y_dp(&self) -> f32 {
-        chrome_button_size(self.width_dp).height_dp as f32 + 48.0
-    }
-
-    pub(super) fn settings_viewport_top_dp(&self) -> f32 {
-        self.body_y_dp() + body_clip::SETTINGS_SUBTAB_BAR_H_DP
+        self.shell_layout().body_y
     }
 
     pub(super) fn render_inner(
@@ -60,11 +61,12 @@ impl MainWindowSurface {
                 hd,
             )
         };
-
+        let instant = self.should_snap_instant();
         let theme_switched = self.last_chrome_dark != Some(is_dark);
         if theme_switched {
             self.anim.snap_all();
             self.kill_anim_timer();
+            self.sidebar.trigger_theme_icon_pop(instant);
             self.win.set_surface_rgb(hex_rgb(palette.surface));
             self.win
                 .set_edit_colors(hex_rgb(palette.field), hex_rgb(palette.text));
@@ -72,6 +74,10 @@ impl MainWindowSurface {
                 .update_chrome(is_dark, hex_rgb(palette.border), false);
             self.last_chrome_dark = Some(is_dark);
         }
+        let has_err = state.m3.as_ref().is_some_and(|m| m.proxy_error.is_some())
+            || state.accounts.iter().any(|a| a.last_error.is_some());
+        self.sidebar
+            .sync_refreshing(state.is_refreshing, has_err, instant);
         let nav_idx = MainTab::ALL
             .iter()
             .position(|t| *t == self.active_tab)
@@ -79,24 +85,30 @@ impl MainWindowSurface {
         if self.anim.nav_thumb_pos(nav_idx).is_nan() {
             self.anim.set_nav_target(nav_idx, true);
         }
-
-        let body_y = self.body_y_dp();
-        let settings_vp_top = self.settings_viewport_top_dp();
+        let shell = sidebar::ShellLayout::compute(
+            w_dp,
+            h_dp,
+            self.sidebar.width_dp(),
+            self.sidebar.target_width_dp(),
+            self.active_tab,
+        );
+        let (body_y, vp_top, vp_bot) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
+        let slide_y = body_y + self.sidebar.tab_enter_offset_dp();
         let (dib, pm) = self.backing.ensure(w_px, h_px)?;
         fill_main_l0_canvas(pm, w_px, h_px, scale, is_dark, palette);
-
         self.hits.clear();
         self.texts.clear();
         self.edits_buf.clear();
         let now = Instant::now();
         let _anim_guard = crate::main_window::anim::AnimFrameGuard::enter(self.anim);
+        let _edit_x_guard =
+            body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, self.sidebar.edits_deferred());
         let mut pmut = pm.as_mut();
-
-        let content_w =
-            (w_dp - 2.0 * crate::render::layout_kit::Space::CONTENT_PAD_X_DP).max(180.0);
-        let viewport_bottom = (h_dp - 8.0).max(body_y + 40.0);
-
-        // Render active tab body FIRST so chrome + surface mask strictly clip scrolled pixels.
+        let is_settings = self.active_tab == MainTab::Settings;
+        let is_edit_tab = matches!(self.active_tab, MainTab::Settings | MainTab::Hookup);
+        let vh = shell.viewport_h();
+        let ox = shell.content_x;
+        let cw_dp = shell.content_w;
         self.content_h = match self.active_tab {
             MainTab::Overview => render_overview_tab(
                 &mut pmut,
@@ -105,10 +117,10 @@ impl MainWindowSurface {
                 state,
                 &self.overview,
                 renderer.icons,
-                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
-                body_y,
-                content_w,
-                viewport_bottom,
+                ox,
+                slide_y,
+                cw_dp,
+                vp_bot,
                 self.scroll_y,
                 scale,
                 palette,
@@ -120,10 +132,10 @@ impl MainWindowSurface {
                 state,
                 &self.tokens,
                 renderer.icons,
-                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
-                body_y,
-                content_w,
-                viewport_bottom,
+                ox,
+                slide_y,
+                cw_dp,
+                vp_bot,
                 self.scroll_y,
                 scale,
                 palette,
@@ -136,14 +148,32 @@ impl MainWindowSurface {
                 state,
                 &mut self.history,
                 renderer.icons,
-                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
-                body_y,
-                content_w,
-                viewport_bottom,
+                ox,
+                slide_y,
+                cw_dp,
+                vp_bot,
                 self.scroll_y,
                 scale,
                 palette,
             ),
+            MainTab::Hookup => {
+                8.0 + render_hookup_page(
+                    &mut pmut,
+                    &mut self.texts,
+                    &mut self.hits,
+                    &mut self.edits_buf,
+                    &self.settings,
+                    Some(renderer.icons),
+                    is_dark,
+                    ox,
+                    slide_y + 8.0 - self.scroll_y,
+                    cw_dp,
+                    vp_top,
+                    vp_bot,
+                    scale,
+                    palette,
+                )
+            }
             MainTab::Settings => render_settings_tab(
                 &mut pmut,
                 &mut self.texts,
@@ -152,57 +182,81 @@ impl MainWindowSurface {
                 state,
                 &self.settings,
                 Some(renderer.icons),
-                crate::render::layout_kit::Space::CONTENT_PAD_X_DP,
-                body_y,
-                content_w,
+                ox,
+                slide_y,
+                cw_dp,
                 self.scroll_y,
-                (viewport_bottom - body_y).max(40.0),
+                (vp_bot - body_y).max(40.0),
                 scale,
                 palette,
             ),
         };
-        if self.active_tab == MainTab::Settings {
-            body_clip::draw_focused_edit_outline(
-                &mut pmut,
-                &self.edits_buf,
-                self.edit_host.focused_field_id(),
-                scale,
-                palette,
-            );
+        if is_edit_tab {
+            if self.sidebar.edits_deferred() {
+                crate::main_window::sidebar_layout::draw_static_edit_previews(
+                    &mut self.texts,
+                    &self.edits_buf,
+                    shell.sidebar_w,
+                    w_dp,
+                    vp_top,
+                    vp_bot,
+                    scale,
+                    palette,
+                );
+            } else {
+                body_clip::draw_focused_edit_outline(
+                    &mut pmut,
+                    &self.edits_buf,
+                    self.edit_host.focused_field_id(),
+                    scale,
+                    palette,
+                );
+            }
         }
         body_clip::finalize_body_clip(
             &mut pmut,
             &mut self.texts,
             &mut self.hits,
-            self.active_tab == MainTab::Settings,
+            is_settings,
             self.settings.active_subtab,
+            shell.sidebar_w,
+            ox,
             w_dp,
             h_dp,
             body_y,
-            content_w,
-            viewport_bottom,
+            cw_dp,
+            vp_bot,
             scale,
             palette,
         );
-
-        let _ = draw_titlebar_and_nav(
+        chrome::draw_right_caption(
             &mut pmut,
             &mut self.texts,
             &mut self.hits,
-            self.width_dp,
-            w_dp,
+            &shell,
             scale,
             palette,
-            is_dark,
             self.active_tab,
+            self.settings.active_subtab,
             self.min_state,
             self.max_state,
             self.close_state,
-            self.theme_state,
             self.win.is_maximized(),
         );
-
-        let vh = (h_dp - body_y - 8.0).max(40.0);
+        let focus_slot = (self.focus_zone == FocusZone::Sidebar).then_some(self.sidebar.focus_slot);
+        sidebar::draw_sidebar(
+            &mut pmut,
+            &mut self.texts,
+            &mut self.hits,
+            &shell,
+            state,
+            &self.sidebar,
+            self.active_tab,
+            is_dark,
+            focus_slot,
+            scale,
+            palette,
+        );
         draw_fluent_scrollbar(
             &mut pmut,
             &mut self.hits,
@@ -216,7 +270,14 @@ impl MainWindowSurface {
             self.scroll_dragging,
             palette,
         );
-
+        sidebar::draw_rail_tooltip(
+            &mut pmut,
+            &mut self.texts,
+            &shell,
+            &self.sidebar,
+            scale,
+            palette,
+        );
         if let Some((hx, hy)) = self.hover_pos {
             if let Some(lines) = self
                 .hits
@@ -238,29 +299,36 @@ impl MainWindowSurface {
                 );
             }
         }
-
         chrome::draw_export_toast_opt(
             &mut pmut,
             &mut self.texts,
             self.export_feedback.as_ref(),
             now,
+            shell.pane_x,
             w_dp,
             h_dp,
             scale,
             palette,
         );
-        // Handle pending focus scrolling BEFORE copying pixels to the DIB (eliminates redundant blit).
+        let max_scroll = (self.content_h - vh).max(0.0);
+        if allow_refocus && self.pending_scroll_to_bottom && self.visible {
+            self.pending_scroll_to_bottom = false;
+            if (max_scroll - self.scroll_y).abs() > 0.5 {
+                self.scroll_y = max_scroll;
+                let _ = (dib, pm);
+                return self.render_inner(state, renderer, false);
+            }
+        }
         let mut focus_after_refocus = None;
         let mut needs_refocus = false;
-        if allow_refocus && self.active_tab == MainTab::Settings && self.visible {
+        if allow_refocus && is_edit_tab && self.visible {
             if let Some(fid) = self.settings.pending_focus_field {
                 if let Some(spec) = self.edits_buf.iter().find(|s| s.id == fid) {
                     let fy_dp = spec.y_px as f32 / scale.max(0.5);
-                    let max_scroll = (self.content_h - vh).max(0.0);
                     let mut next_scroll = self.scroll_y;
-                    if fy_dp < settings_vp_top + 4.0 {
-                        next_scroll = (self.scroll_y - (settings_vp_top + 4.0 - fy_dp))
-                            .clamp(0.0, max_scroll);
+                    if fy_dp < vp_top + 4.0 {
+                        next_scroll =
+                            (self.scroll_y - (vp_top + 4.0 - fy_dp)).clamp(0.0, max_scroll);
                     } else if fy_dp + 44.0 > body_y + vh {
                         next_scroll =
                             (self.scroll_y + (fy_dp + 44.0 - (body_y + vh))).clamp(0.0, max_scroll);
@@ -276,7 +344,7 @@ impl MainWindowSurface {
         if needs_refocus {
             let _ = (dib, pm);
             let res = self.render_inner(state, renderer, false);
-            if res.is_ok() {
+            if res.is_ok() && !self.sidebar.edits_deferred() {
                 if let Some(fid) = focus_after_refocus {
                     let _ = self.edit_host.focus_field(fid);
                 }
@@ -286,8 +354,7 @@ impl MainWindowSurface {
         let pm_w = pm.width();
         dib.copy_from_rgba_premul_strided(pm.data(), pm_w, w_px, h_px);
         let _ = (dib, pm);
-        let refocused_fid = if allow_refocus && self.active_tab == MainTab::Settings && self.visible
-        {
+        let refocused_fid = if allow_refocus && is_edit_tab && self.visible {
             self.settings.pending_focus_field.take()
         } else {
             None
@@ -295,12 +362,20 @@ impl MainWindowSurface {
         if let Some((dib, _)) = self.backing.dib_mut() {
             chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);
         }
-
         // Move/hide/destroy child EDIT HWNDs BEFORE present_opaque so WS_CLIPCHILDREN clips R_new.
-        let focus_target = if self.active_tab == MainTab::Settings && self.visible {
-            self.sync_settings_edits_and_shake(body_y, scale)
-                .or(refocused_fid)
+        let focus_target = if is_edit_tab && self.visible {
+            if self.sidebar.edits_deferred() {
+                self.edit_host.hide_all();
+                None
+            } else {
+                self.edit_host
+                    .set_clip_left_px(Some((shell.sidebar_w * scale).ceil() as i32));
+                self.sync_settings_edits_and_shake(vp_top, scale)
+                    .or_else(|| self.sidebar.take_pre_transition_focus())
+                    .or(refocused_fid)
+            }
         } else {
+            self.edit_host.set_clip_left_px(None);
             None
         };
         let res = self.backing.present_opaque(&self.win);
@@ -313,104 +388,10 @@ impl MainWindowSurface {
         self.sync_anim_timer(scale);
         res
     }
-
-    pub(super) fn kill_anim_timer(&mut self) {
-        self.win.kill_timer(crate::main_window::MAIN_ANIM_TIMER_ID);
-        self.anim.set_timer_state(false, 0);
-        self.last_anim_tick = None;
-    }
-
-    pub(super) fn sync_anim_timer(&mut self, scale: f32) {
-        let needs = self.visible
-            && !self.should_snap_instant()
-            && (self.anim.is_active()
-                || self.settings.is_shake_active()
-                || self.settings.has_active_hookup_anim());
-        if !needs {
-            if self.anim.timer_armed() {
-                self.win.kill_timer(crate::main_window::MAIN_ANIM_TIMER_ID);
-                self.anim.set_timer_state(false, 0);
-            }
-            self.last_anim_tick = None;
-            return;
-        }
-        let period = crate::main_window::anim::anim_timer_period_ms(scale);
-        if !self.anim.timer_armed() || self.anim.timer_period_ms() != period {
-            self.win
-                .set_timer(crate::main_window::MAIN_ANIM_TIMER_ID, period);
-            self.anim.set_timer_state(true, period);
-            self.last_anim_tick = Some(Instant::now());
-        }
-    }
-
-    /// Unified animation tick for `MAIN_ANIM_TIMER_ID (0x3044)` (wired by R7-2 in `app.rs`).
-    #[allow(dead_code)] // Wired by R7-2
-    pub fn on_anim_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        if !self.visible || self.should_snap_instant() {
-            self.anim.snap_all();
-            self.kill_anim_timer();
-            return;
-        }
-        let now = Instant::now();
-        let dt_s = self
-            .last_anim_tick
-            .map_or(0.016, |prev| {
-                now.saturating_duration_since(prev).as_secs_f32()
-            })
-            .clamp(0.001, 0.05);
-        self.last_anim_tick = Some(now);
-        if !self.anim.step(dt_s)
-            && !self.settings.is_shake_active()
-            && !self.settings.has_active_hookup_anim()
-        {
-            self.anim.snap_all();
-            self.kill_anim_timer();
-        }
-        let _ = self.render(state, renderer);
-    }
-
-    /// Update `reduce_motion` preference dynamically (wired by R7-2 on `MotionSettingChanged`).
-    #[allow(dead_code)] // Wired by R7-2
-    pub fn set_reduce_motion(&mut self, reduce: bool) {
-        self.anim.set_reduce_motion(reduce);
-        self.settings.prefers_reduced_motion = reduce;
-        if reduce {
-            self.settings.hookup_dropdown_anim = None;
-            self.settings.hookup_success_pulse_at = None;
-            self.kill_anim_timer();
-        }
-    }
-
-    /// Handle titlebar `WM_LBUTTONDBLCLK` maximize/restore toggle (wired by R7-2).
-    #[allow(dead_code)] // Wired by R7-2
-    pub fn on_titlebar_dblclk(
-        &mut self,
-        x_px: i32,
-        y_px: i32,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> bool {
-        if !is_titlebar_dblclk_zone(self, x_px, y_px) {
-            return false;
-        }
-        if self.win.is_maximized() {
-            self.win.restore();
-        } else {
-            self.win.maximize();
-        }
-        if self.visible {
-            let _ = self.render(state, renderer);
-        }
-        true
-    }
 }
 
 pub(crate) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
-    if is_dark {
-        tiny_skia::Color::from_rgba8(0x16, 0x16, 0x18, 255)
-    } else {
-        tiny_skia::Color::from_rgba8(0xEC, 0xEE, 0xF2, 255)
-    }
+    rgba_color(l0_bottom(is_dark))
 }
 
 /// D-37 L0 canvas: lock `y < 32dp` strictly to `pal.surface`, fade `y >= 32dp` to L0 bottom.
@@ -426,27 +407,24 @@ pub(crate) fn fill_main_l0_canvas(
     let lock_px = (32.0 * scale).ceil().clamp(1.0, h_px as f32) as u32;
     crate::surfaces::fill_active_rect(pm, w_px, lock_px, top_rgb);
     if h_px > lock_px {
-        let bot_rgb = if is_dark {
-            (0x16, 0x16, 0x18)
-        } else {
-            (0xEC, 0xEE, 0xF2)
-        };
+        let bot_rgb = rgb_tuple(l0_bottom(is_dark));
         crate::surfaces::fill_v_grad_rows(&mut pm.as_mut(), w_px, lock_px, h_px, top_rgb, bot_rgb);
     }
 }
 
 pub(super) fn is_titlebar_dblclk_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32) -> bool {
     let scale = mw.win.dpi_scale().max(0.5) as f32;
-    let m = chrome_button_size(mw.width_dp);
-    let x = x_px as f32 / scale;
-    let y = y_px as f32 / scale;
-    let theme_left =
-        (mw.width_dp as f32 - 3.0 * m.width_dp as f32 - m.theme_width_dp as f32 - 4.0).max(80.0);
-    y >= 0.0 && y <= m.height_dp as f32 && x >= 0.0 && x < theme_left
+    mw.shell_layout()
+        .is_caption_dblclk_zone(x_px as f32 / scale, y_px as f32 / scale)
 }
 
 pub(super) fn is_titlebar_drag_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32) -> bool {
-    !mw.win.is_maximized() && is_titlebar_dblclk_zone(mw, x_px, y_px)
+    let scale = mw.win.dpi_scale().max(0.5) as f32;
+    mw.shell_layout().is_caption_drag_zone(
+        x_px as f32 / scale,
+        y_px as f32 / scale,
+        mw.win.is_maximized(),
+    )
 }
 
 /// Draw a D-37 macOS Sequoia Inset Grouped card (`12dp`, `card_top -> card_bottom`, `0` dark shadow).
@@ -491,23 +469,15 @@ fn draw_inset_group_card_inner(
     focused: bool,
 ) {
     use crate::render::canvas::hex_color;
-    use tiny_skia::Color;
     let is_dark = palette.name == "dark";
+    let ct = InsetCardTokens::resolve(is_dark);
     let border = if focused {
         [
             hex_color(palette.accent, 255),
-            hex_color(palette.accent, 210),
-        ]
-    } else if is_dark {
-        [
-            Color::from_rgba8(255, 255, 255, 28),
-            Color::from_rgba8(255, 255, 255, 10),
+            hex_color(palette.accent, ct.focus_border_alpha_bottom),
         ]
     } else {
-        [
-            Color::from_rgba8(15, 23, 42, 16),
-            Color::from_rgba8(15, 23, 42, 33),
-        ]
+        [rgba_color(ct.border_top), rgba_color(ct.border_bottom)]
     };
     let r = 12.0 * scale;
     crate::render::gradients::draw_soft_card(
@@ -520,12 +490,14 @@ fn draw_inset_group_card_inner(
         border,
         is_dark,
     );
-    let rim = if is_dark {
-        Color::from_rgba8(255, 255, 255, 24)
-    } else {
-        Color::from_rgba8(255, 255, 255, 190)
-    };
-    crate::render::gradients::stroke_top_rim(pm, x * scale, y * scale + 1.0, w * scale, r, rim);
+    crate::render::gradients::stroke_top_rim(
+        pm,
+        x * scale,
+        y * scale + 1.0,
+        w * scale,
+        r,
+        rgba_color(ct.top_rim),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -543,6 +515,7 @@ pub(super) fn draw_seg_thumb(
     use crate::render::canvas::{hex_color, rgb_color};
     use tpm_core::presentation::{mix_rgb, parse_hex_rgb};
     let is_dark = palette.name == "dark";
+    let st = SegThumbTokens::resolve(is_dark);
     let inset = crate::main_window::anim::press_inset_px(press_t, scale);
     let (tx, ty) = (x * scale + inset, y * scale + inset);
     let (tw, th) = (
@@ -553,18 +526,15 @@ pub(super) fn draw_seg_thumb(
     let thumb_top = hex_color(palette.seg_thumb, 255);
     let thumb_bot_rgb = mix_rgb(
         parse_hex_rgb(palette.seg_thumb).unwrap_or((255, 255, 255)),
-        if is_dark { (0, 0, 0) } else { (15, 23, 42) },
-        if is_dark { 0.08 } else { 0.03 },
+        (st.mix_target[0], st.mix_target[1], st.mix_target[2]),
+        st.mix_ratio,
     );
     let thumb_bd = if is_dark {
-        [
-            tiny_skia::Color::from_rgba8(255, 255, 255, 32),
-            tiny_skia::Color::from_rgba8(255, 255, 255, 12),
-        ]
+        [rgba_color(st.border_top), rgba_color(st.border_bottom)]
     } else {
         [
             hex_color(palette.seg_thumb_border, 255),
-            tiny_skia::Color::from_rgba8(15, 23, 42, 34),
+            rgba_color(st.border_bottom),
         ]
     };
     crate::render::gradients::draw_soft_card(
@@ -574,10 +544,5 @@ pub(super) fn draw_seg_thumb(
         thumb_bd,
         is_dark,
     );
-    let rim = if is_dark {
-        tiny_skia::Color::from_rgba8(255, 255, 255, 28)
-    } else {
-        tiny_skia::Color::from_rgba8(255, 255, 255, 210)
-    };
-    crate::render::gradients::stroke_top_rim(pm, tx, ty + 1.0, tw, tr, rim);
+    crate::render::gradients::stroke_top_rim(pm, tx, ty + 1.0, tw, tr, rgba_color(st.top_rim));
 }

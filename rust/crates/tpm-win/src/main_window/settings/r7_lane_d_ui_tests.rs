@@ -342,7 +342,7 @@ fn d34_d35_and_p2_checks() -> Result<(), String> {
     assert!(!hk.hookup_status_badge.is_empty());
     let _ = dispatch_settings_hit(
         &mut hk,
-        &HitAction::SelectSettingsSubtab(0),
+        &HitAction::SelectSettingsSubtab(1),
         None,
         std::ptr::null_mut(),
     );

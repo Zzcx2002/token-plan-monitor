@@ -434,11 +434,18 @@ pub fn draw_edit_field(
     );
     let fy = y + 18.0;
     let fh = 29.0;
-    let visible = crate::main_window::body_clip::is_edit_field_visible(
+    let (sidebar_w_dp, w_dp, edits_deferred) =
+        crate::main_window::body_clip::current_edit_x_bounds();
+    let visible = crate::main_window::body_clip::is_edit_visual_visible(
+        sx,
+        w,
         fy,
         fh,
+        sidebar_w_dp,
+        w_dp,
         viewport_top_dp,
         viewport_bot_dp,
+        edits_deferred,
     );
     let border_hex = if error_msg.is_some() {
         palette.danger_border

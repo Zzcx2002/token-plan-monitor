@@ -559,9 +559,9 @@ pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
         &mut out,
         "settings_hookup",
         false,
-        MainTab::Settings,
+        MainTab::Hookup,
         0.0,
-        || synthetic_settings(4),
+        || synthetic_settings(0),
     );
 
     push_main_scene(

@@ -101,6 +101,8 @@ fn classify_hit_action(act: &HitAction) -> &'static str {
         HitAction::ChromeMaximize => "max",
         HitAction::ChromeClose => "close",
         HitAction::ChromeTheme => "theme",
+        HitAction::ToggleSidebar => "tog_sidebar",
+        HitAction::OpenAboutPrefs => "open_about",
         HitAction::SwitchTab(_) => "tab",
         HitAction::SelectPlan(_) => "sel_plan",
         HitAction::SelectOverviewMode(_) => "ov_mode",

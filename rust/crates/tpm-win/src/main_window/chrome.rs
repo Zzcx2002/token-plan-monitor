@@ -7,12 +7,11 @@ use std::path::Path;
 
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::controls::{
-    draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
-};
+use crate::main_window::controls::{push_text, HitAction, HitRegion, TextBufItem};
 use crate::main_window::settings::SettingsState;
-use crate::render::canvas::{draw_titlebar_controls, fill_rounded_rect, hex_color, ControlState};
-use crate::render::icons::{draw_chrome_glyph, ChromeGlyphKind};
+use crate::render::canvas::{
+    draw_window_caption_buttons, fill_rounded_rect, hex_color, ControlState,
+};
 use crate::state_m3::MainTab;
 use crate::win32_sys::dwrite::TextRole;
 
@@ -78,6 +77,7 @@ pub(super) fn draw_export_toast_opt(
     texts: &mut Vec<TextBufItem>,
     fb: Option<&(String, bool, std::time::Instant)>,
     now: std::time::Instant,
+    pane_x: f32,
     w_dp: f32,
     h_dp: f32,
     scale: f32,
@@ -89,8 +89,9 @@ pub(super) fn draw_export_toast_opt(
     if now >= *until {
         return;
     }
-    let tw = (w_dp - 48.0).clamp(160.0, 460.0);
-    let tx = (w_dp - tw) * 0.5;
+    let pane_w = (w_dp - pane_x).max(160.0);
+    let tw = (pane_w - 48.0).clamp(160.0, 460.0);
+    let tx = pane_x + (pane_w - tw) * 0.5;
     let ty = (h_dp - 42.0).max(60.0);
     let bg = palette.card;
     let bd = if *is_err {
@@ -119,13 +120,13 @@ pub(super) fn draw_export_toast_opt(
     );
     push_text(
         texts,
-        crate::main_window::controls::fit_dp(msg, tw - 20.0, 11.5),
+        crate::main_window::controls::fit_dp(msg, tw - 20.0, 11.0),
         tx + 10.0,
         ty + 6.0,
         tw - 20.0,
         16.0,
         TextRole::Body,
-        11.5,
+        11.0,
         if *is_err { palette.error } else { palette.text },
     );
 }
@@ -209,84 +210,60 @@ pub(super) fn build_sanitized_export_json(st: &SettingsState, data_dir: Option<&
     .unwrap_or_else(|_| "{}".to_string())
 }
 
+/// Draw the right-pane caption breadcrumb and pure Win11 `—/□/×` controls (zero theme button).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_titlebar_and_nav(
+pub(super) fn draw_right_caption(
     pmut: &mut tiny_skia::PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
-    width_dp: f64,
-    w_dp: f32,
+    shell: &crate::main_window::sidebar::ShellLayout,
     scale: f32,
     palette: &SemanticPalette,
-    is_dark: bool,
     active_tab: MainTab,
+    active_subtab: usize,
     min_state: ControlState,
     max_state: ControlState,
     close_state: ControlState,
-    theme_state: ControlState,
     is_maximized: bool,
-) -> (f32, f32) {
-    let cm = tpm_core::presentation::chrome_button_size(width_dp);
-    let bw = cm.width_dp as f32;
-    let bh = cm.height_dp as f32;
-    let body_y = bh + 48.0;
-    // Top [0..body_y] is already filled with 100% opaque `palette.surface` by `clip_body_buffers`;
-    // paint crisp 1px bottom divider line so scrolled body content never bleeds through.
-    if let Some(div) =
-        tiny_skia::Rect::from_xywh(0.0, (body_y * scale - 1.0).max(0.0), w_dp * scale, 1.0)
-    {
-        let mut p = tiny_skia::Paint::default();
+) {
+    let bh = shell.caption_h;
+    let bw = shell.caption_btn_w;
+    if let Some(div) = tiny_skia::Rect::from_xywh(
+        shell.pane_x * scale,
+        (bh * scale - 1.0).max(0.0),
+        (shell.pane_w * scale).max(0.0),
+        1.0,
+    ) {
+        let mut p = tiny_skia::Paint {
+            anti_alias: false,
+            ..tiny_skia::Paint::default()
+        };
         p.set_color(hex_color(palette.border_subtle, 255));
         pmut.fill_rect(div, &p, tiny_skia::Transform::identity(), None);
     }
-    draw_titlebar_controls(
+    draw_window_caption_buttons(
         pmut,
-        w_dp * scale,
+        shell.win_w * scale,
         scale,
         palette,
-        is_dark,
-        true,
-        true,
-        min_state,
-        max_state,
-        close_state,
-        theme_state,
+        is_maximized,
+        [min_state, max_state, close_state],
     );
-    if is_maximized {
-        let bx = w_dp - 2.0 * bw;
-        let bg = match max_state {
-            ControlState::Pressed => palette.pressed,
-            ControlState::Hover => palette.hover,
-            ControlState::Normal => palette.surface,
-        };
-        fill_rounded_rect(
-            pmut,
-            bx * scale,
-            0.0,
-            bw * scale,
-            bh * scale,
-            0.0,
-            hex_color(bg, 255),
-        );
-        draw_chrome_glyph(
-            pmut,
-            (bx + bw * 0.5) * scale,
-            bh * 0.5 * scale,
-            10.0 * scale,
-            ChromeGlyphKind::Restore,
-            hex_color(palette.text, 255),
-        );
-    }
     let chrome_regions = [
-        (w_dp - bw, 0.0, bw, bh, HitAction::ChromeClose),
-        (w_dp - 2.0 * bw, 0.0, bw, bh, HitAction::ChromeMaximize),
-        (w_dp - 3.0 * bw, 0.0, bw, bh, HitAction::ChromeMinimize),
+        (shell.win_w - bw, 0.0, bw, bh, HitAction::ChromeClose),
         (
-            w_dp - 3.0 * bw - cm.theme_width_dp as f32 - 4.0,
-            (bh - cm.theme_height_dp as f32) * 0.5,
-            cm.theme_width_dp as f32,
-            cm.theme_height_dp as f32,
-            HitAction::ChromeTheme,
+            shell.win_w - 2.0 * bw,
+            0.0,
+            bw,
+            bh,
+            HitAction::ChromeMaximize,
+        ),
+        (
+            shell.win_w - 3.0 * bw,
+            0.0,
+            bw,
+            bh,
+            HitAction::ChromeMinimize,
         ),
     ];
     for (cx, cy, cw, ch, act) in chrome_regions {
@@ -299,22 +276,20 @@ pub(super) fn draw_titlebar_and_nav(
             tooltip: None,
         });
     }
-    let icon_sz = if bh <= 30.5 { 16.0_f32 } else { 18.0_f32 };
-    let icon_y = ((bh - icon_sz) * 0.5).round();
-    crate::render::app_icon::draw_app_icon_dp(
-        pmut,
-        14.0,
-        icon_y,
-        icon_sz,
-        scale,
-        crate::render::app_icon::AppIconStatus::Ok,
-    );
-    let title_x = 14.0 + icon_sz + 8.0;
-    let title_w = (w_dp - 3.0 * bw - cm.theme_width_dp as f32 - title_x - 12.0).max(80.0);
+    let breadcrumb = if active_tab == MainTab::Settings {
+        let sub = crate::main_window::settings::SETTINGS_SUBTABS
+            .get(active_subtab.min(3))
+            .copied()
+            .unwrap_or("套餐");
+        format!("设置 / {sub}")
+    } else {
+        active_tab.label().to_string()
+    };
+    let title_w = (shell.caption_buttons_left() - shell.content_x - 12.0).max(60.0);
     push_text(
         texts,
-        "Token Plan Monitor",
-        title_x,
+        crate::main_window::controls::fit_dp(&breadcrumb, title_w, 13.0),
+        shell.content_x,
         (bh - 18.0) * 0.5,
         title_w,
         18.0,
@@ -322,32 +297,6 @@ pub(super) fn draw_titlebar_and_nav(
         13.0,
         palette.text,
     );
-    let nav_y = bh + 6.0;
-    let nav_items: Vec<(&str, HitAction)> = MainTab::ALL
-        .iter()
-        .map(|t| (t.label(), HitAction::SwitchTab(*t)))
-        .collect();
-    let active_idx = MainTab::ALL
-        .iter()
-        .position(|t| *t == active_tab)
-        .unwrap_or(0);
-    draw_segmented_bar(
-        pmut,
-        texts,
-        hits,
-        16.0,
-        nav_y,
-        (w_dp - 32.0).max(160.0),
-        32.0,
-        16.0,
-        scale,
-        &nav_items,
-        active_idx,
-        None,
-        None,
-        palette,
-    );
-    (nav_y + 42.0, (w_dp - 36.0).max(180.0))
 }
 
 /// Draw an in-surface `HoverTooltip` (`card` bg, `border_subtle`, `4dp` radius, zero extra HWND).

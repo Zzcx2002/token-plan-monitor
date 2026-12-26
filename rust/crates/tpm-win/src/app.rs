@@ -327,7 +327,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                         );
                     }
                     WindowEvent::KeyDown { vk } if hwnd_key == main_win.hwnd_key() => {
-                        handle_main_key_down(
+                        if handle_main_key_down(
                             vk,
                             &mut state,
                             &mut card,
@@ -336,7 +336,23 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             &settings_mailbox,
                             wake_hwnd_key,
                             &renderer,
-                        );
+                        ) {
+                            let _ = crate::app_dispatch::handle_main_window_action(
+                                crate::main_window::MainWindowAction::ToggleTheme,
+                                &mut state,
+                                &mut main_win,
+                                &mut card,
+                                &mut island,
+                                &mut hover,
+                                &mut persistence,
+                                &renderer,
+                                &collector,
+                                &settings_mailbox,
+                                wake_hwnd_key,
+                                &data_dir_buf,
+                                now,
+                            );
+                        }
                     }
                     WindowEvent::EditChanged { id } if hwnd_key == main_win.hwnd_key() => {
                         main_win.on_edit_changed(id);
@@ -529,6 +545,9 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
         );
         if let Some((pinned, expanded)) = island.take_ui_state_dirty() {
             sync_island_ui_state_to_persistence(&mut persistence, pinned, expanded, now);
+        }
+        if let Some(collapsed) = main_win.take_sidebar_collapsed_dirty() {
+            crate::app_drag::sync_main_sidebar_to_persistence(&mut persistence, collapsed, now);
         }
         if persistence.is_dirty() {
             let _ = persistence.flush_if_due(now);

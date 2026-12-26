@@ -250,13 +250,14 @@ pub(crate) fn handle_main_key_down(
     settings_mailbox: &Arc<crate::main_window::settings::async_ops::SettingsAsyncMailbox>,
     wake_hwnd_key: usize,
     renderer: &SharedRenderer,
-) {
+) -> bool {
     if !main_win.on_key_down(vk) {
-        return;
+        return false;
     }
     if main_win.take_hotkey_refresh() {
         start_refresh(state, card, main_win, collector, renderer);
     }
+    let toggle_theme = main_win.take_hotkey_toggle_theme();
     if let Some(tab) = main_win.take_hotkey_tab() {
         if tab == MainTab::Settings {
             if let Some(gen) = main_win.ensure_agent_probe_fresh() {
@@ -267,10 +268,11 @@ pub(crate) fn handle_main_key_down(
                 );
             }
         }
-        let _ = main_win.switch_tab(tab, state, renderer);
-    } else {
+        let _ = main_win.switch_tab_animated(tab, state, renderer);
+    } else if !toggle_theme {
         let _ = main_win.render(state, renderer);
     }
+    toggle_theme
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -284,6 +284,9 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
     matches!(
         action,
         HitAction::SwitchTab(_)
+            | HitAction::ToggleSidebar
+            | HitAction::ChromeTheme
+            | HitAction::OpenAboutPrefs
             | HitAction::SelectPlan(_)
             | HitAction::SelectOverviewMode(_)
             | HitAction::ToggleOverviewSort

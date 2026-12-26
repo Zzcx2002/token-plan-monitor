@@ -305,14 +305,19 @@ fn settings_edits_clip_zero_on_switch_and_ctlcoloredit_opaque() -> Result<(), St
     // Check child EDIT rects stay strictly inside viewport clip and vanish on subtab/tab switch.
     let (_l, t, _r, b) = mw.rect();
     let scale = mw.window().dpi_scale();
-    let clip_top_px = (120.0 * scale).floor() as i32 - 2;
+    let clip_top_px = (78.0 * scale).floor() as i32 - 2;
     let clip_bot_px = ((b - t) as f64 - 8.0 * scale).ceil() as i32 + 2;
+    let left_bound_px = (mw.sidebar.width_dp() as f64 * scale).floor() as i32;
     let rects = mw.visible_edit_rects();
     assert!(
         !rects.is_empty(),
         "Settings subtab 0 must show EDIT controls"
     );
-    for (id, (_x, y, _w, h)) in rects {
+    for (id, (x, y, _w, h)) in rects {
+        assert!(
+            x >= left_bound_px,
+            "Settings EDIT id={id} x={x} overlaps sidebar {left_bound_px}"
+        );
         assert!(
             y >= clip_top_px && y + h <= clip_bot_px,
             "EDIT id={id} y={y}..{} outside clip {clip_top_px}..{clip_bot_px}",
@@ -330,6 +335,23 @@ fn settings_edits_clip_zero_on_switch_and_ctlcoloredit_opaque() -> Result<(), St
         0,
         "switching to Prefs subtab must hide all previous EDITs"
     );
+    mw.switch_tab(MainTab::Hookup, &state, &renderer)?;
+    pump_messages();
+    let hk_top_px = (32.0 * scale).floor() as i32 - 2;
+    let hk_left_px = (mw.sidebar.width_dp() as f64 * scale).floor() as i32;
+    let hk_rects = mw.visible_edit_rects();
+    assert!(!hk_rects.is_empty(), "Hookup must show EDIT controls");
+    for (id, (x, y, _w, h)) in hk_rects {
+        assert!(
+            x >= hk_left_px,
+            "Hookup EDIT id={id} x={x} overlaps sidebar {hk_left_px}"
+        );
+        assert!(
+            y >= hk_top_px && y + h <= clip_bot_px,
+            "Hookup EDIT id={id} y={y}..{} outside clip {hk_top_px}..{clip_bot_px}",
+            y + h
+        );
+    }
     mw.switch_tab(MainTab::Overview, &state, &renderer)?;
     pump_messages();
     assert_eq!(mw.visible_edit_rects().len(), 0);
