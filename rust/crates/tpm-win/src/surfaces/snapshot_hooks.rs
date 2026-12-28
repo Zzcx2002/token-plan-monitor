@@ -118,6 +118,7 @@ pub(crate) fn render_card_snapshot(
         false,
     );
     let mut row_hits = Vec::new();
+    let _card_snap_guard = super::card_chips::CardPhaseFrameGuard::enter(true, true);
     draw_card_body_centered(
         &mut view,
         &mut text_items,

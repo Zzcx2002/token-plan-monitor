@@ -102,6 +102,7 @@ pub(crate) fn render_main_window_snapshot_with_opts(
     let (body_y, clip_top, viewport_bottom) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
     let (pad_x, content_w) = (shell.content_x, shell.content_w);
     let _edit_x_guard = body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, false);
+    let _phase_snap_guard = crate::render::agent_phase_anim::PhaseSlotFrameGuard::enter(true, true);
     let (content_h, mut overlay_queue) = {
         let og =
             crate::main_window::overlay::OverlayFrameGuard::enter(clip_top, viewport_bottom, w_dp);

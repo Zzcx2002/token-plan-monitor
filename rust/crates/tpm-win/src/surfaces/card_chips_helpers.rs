@@ -2,10 +2,70 @@
 
 //! Pure color, tint, gradient, and text-centering helpers extracted from `card_chips.rs`.
 
+use std::cell::Cell;
+
 use tiny_skia::{Color, PixmapMut};
 
 use super::{hex_rgb, CardCx, TextRow};
+use crate::render::agent_phase_anim::{PhaseIconSlot, PhaseSlotList, MAX_CARD_PHASE_SLOTS};
 use crate::win32_sys::dwrite::TextRole;
+
+thread_local! {
+    static ACTIVE_CARD_SLOTS: Cell<Option<PhaseSlotList<MAX_CARD_PHASE_SLOTS>>> = const { Cell::new(None) };
+    static CARD_SNAPSHOT_MODE: Cell<bool> = const { Cell::new(false) };
+    static CARD_REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(in crate::surfaces) struct CardPhaseFrameGuard {
+    prev_slots: Option<PhaseSlotList<MAX_CARD_PHASE_SLOTS>>,
+    prev_snap: bool,
+    prev_reduce: bool,
+}
+
+impl CardPhaseFrameGuard {
+    pub(in crate::surfaces) fn enter(snapshot_mode: bool, reduce_motion: bool) -> Self {
+        Self {
+            prev_slots: ACTIVE_CARD_SLOTS.with(|c| c.replace(Some(PhaseSlotList::new()))),
+            prev_snap: CARD_SNAPSHOT_MODE.with(|c| c.replace(snapshot_mode)),
+            prev_reduce: CARD_REDUCE_MOTION.with(|c| c.replace(reduce_motion)),
+        }
+    }
+
+    pub(in crate::surfaces) fn take(self) -> PhaseSlotList<MAX_CARD_PHASE_SLOTS> {
+        let out = ACTIVE_CARD_SLOTS
+            .with(|c| c.replace(self.prev_slots))
+            .unwrap_or_default();
+        CARD_SNAPSHOT_MODE.with(|c| c.set(self.prev_snap));
+        CARD_REDUCE_MOTION.with(|c| c.set(self.prev_reduce));
+        std::mem::forget(self);
+        out
+    }
+}
+
+impl Drop for CardPhaseFrameGuard {
+    fn drop(&mut self) {
+        ACTIVE_CARD_SLOTS.with(|c| c.set(self.prev_slots));
+        CARD_SNAPSHOT_MODE.with(|c| c.set(self.prev_snap));
+        CARD_REDUCE_MOTION.with(|c| c.set(self.prev_reduce));
+    }
+}
+
+pub(in crate::surfaces) fn record_card_phase_slot(slot: PhaseIconSlot) {
+    ACTIVE_CARD_SLOTS.with(|c| {
+        if let Some(mut list) = c.get() {
+            list.push_slot(slot);
+            c.set(Some(list));
+        }
+    });
+}
+
+pub(in crate::surfaces) fn card_frame_snapshot_mode() -> bool {
+    CARD_SNAPSHOT_MODE.with(Cell::get)
+}
+
+pub(in crate::surfaces) fn card_frame_reduce_motion() -> bool {
+    CARD_REDUCE_MOTION.with(Cell::get)
+}
 
 const L0_BOT_DARK: (u8, u8, u8) = (0x16, 0x16, 0x18);
 const L0_BOT_LIGHT: (u8, u8, u8) = (0xEC, 0xEE, 0xF2);

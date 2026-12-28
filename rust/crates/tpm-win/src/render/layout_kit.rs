@@ -420,6 +420,13 @@ pub fn phase_visual(phase: AgentPhase, pal: &SemanticPalette) -> PhaseVisual {
             tint_hex: pal.status_ok_tint,
             text_hex: pal.status_ok_text,
         },
+        AgentPhase::Error => PhaseVisual {
+            icon: PhaseIconKind::Error,
+            label: "异常",
+            color_hex: pal.status_error_dot,
+            tint_hex: pal.status_error_tint,
+            text_hex: pal.status_error_text,
+        },
         AgentPhase::Idle => PhaseVisual {
             icon: PhaseIconKind::Idle,
             label: "等待中",
@@ -467,6 +474,7 @@ pub const fn phase_short_pill_label(phase: AgentPhase) -> &'static str {
         AgentPhase::WaitingApproval => "待审批",
         AgentPhase::Running => "执行中",
         AgentPhase::Completed => "已完成",
+        AgentPhase::Error => "异常",
         AgentPhase::Waiting | AgentPhase::Idle => "等待中",
     }
 }

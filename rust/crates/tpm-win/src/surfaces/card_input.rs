@@ -46,7 +46,6 @@ impl DesktopCardSurface {
         if dpi >= 48 {
             self.scale = dpi_scale_from(dpi);
         }
-        self.prog_echo.clear();
         self.invalidate_min_track_cache();
         if !self.visible {
             return;

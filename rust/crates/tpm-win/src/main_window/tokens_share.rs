@@ -548,7 +548,7 @@ mod tests {
         assert!(!st.is_active() && st.nav_thumb_pos(1) == 1.0);
         assert_eq!(
             (anim_timer_period_ms(1.0), anim_timer_period_ms(1.75)),
-            (16, 33)
+            (15, 15)
         );
     }
 }

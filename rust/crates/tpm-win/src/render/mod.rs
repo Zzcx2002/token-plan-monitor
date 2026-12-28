@@ -3,6 +3,7 @@
 //! Pure CPU anti-aliased rendering layer (`tiny-skia` + 33 zero-GDI brand icons).
 //! Zero `unsafe`, zero GPU DLLs, zero GDI objects.
 
+pub mod agent_phase_anim;
 pub mod agent_row_grid;
 pub mod app_icon;
 pub mod brand_icons;

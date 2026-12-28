@@ -386,7 +386,7 @@ impl SidebarState {
             || self.sec_anim_t < 1.0
             || matches!(ph, FadingIn | FadingOut);
         if cont {
-            Some(base_ms.max(16))
+            Some(base_ms.max(10))
         } else {
             (ph == PendingDelay).then(|| self.tooltip_delay_ms.clamp(16, TOOLTIP_DELAY_MS))
         }

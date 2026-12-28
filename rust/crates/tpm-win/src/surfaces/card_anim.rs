@@ -9,7 +9,7 @@ use crate::state::{CardPlanMode, CardTabMode, ViewState};
 
 /// Single demand-driven card animation timer (absorbs legacy `0x511` spinner).
 pub const CARD_ANIM_TIMER_ID: usize = 0x512;
-pub const CARD_ANIM_TICK_MS: u32 = 16;
+pub const CARD_ANIM_TICK_MS: u32 = 15;
 
 /// Critically damped segmented-thumb & height spring (`k=510, ζ=1.0`, zero bounce).
 pub const PRESET_CARD_THUMB_HEIGHT: SpringPreset = SpringPreset {
@@ -47,7 +47,7 @@ pub(crate) use self::trackers::{CardControlId, HoverTracker, PressTracker};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CardAnimState {
     thumb: SpringTrack,
-    height_dp: SpringTrack,
+    height_dp: f32,
     quota_val: [f32; 4],
     quota_vel: [f32; 4],
     quota_tgt: [f32; 4],
@@ -92,7 +92,7 @@ impl CardAnimState {
     pub(crate) const fn new(initial_height_dp: f32) -> Self {
         Self {
             thumb: SpringTrack::new(0.0),
-            height_dp: SpringTrack::new(initial_height_dp),
+            height_dp: initial_height_dp,
             quota_val: [0.0; 4],
             quota_vel: [0.0; 4],
             quota_tgt: [0.0; 4],
@@ -107,7 +107,7 @@ impl CardAnimState {
 
     pub(crate) fn snap_from_state(&mut self, state: &ViewState, height_dp: f32) {
         self.thumb.snap(state_thumb_target(state));
-        self.height_dp.snap(height_dp);
+        self.height_dp = height_dp;
         let q = state_quota_targets(state);
         self.quota_val = q;
         self.quota_tgt = q;
@@ -127,7 +127,6 @@ impl CardAnimState {
 
     pub(crate) fn snap_all(&mut self) {
         self.thumb.snap(self.thumb.target());
-        self.height_dp.snap(self.height_dp.target());
         self.quota_val = self.quota_tgt;
         self.quota_vel = [0.0; 4];
         self.quota_active_mask = 0;
@@ -139,7 +138,7 @@ impl CardAnimState {
     }
 
     pub(crate) fn snap_height(&mut self, h_dp: f32) {
-        self.height_dp.snap(h_dp);
+        self.height_dp = h_dp;
     }
 
     pub(crate) const fn is_resizing(&self) -> bool {
@@ -156,7 +155,7 @@ impl CardAnimState {
         } else {
             self.flags & !FLAG_RESIZING
         };
-        self.height_dp.snap(cur_h_dp);
+        self.height_dp = cur_h_dp;
     }
 
     pub(crate) fn set_refreshing(&mut self, active: bool, instant: bool) -> bool {
@@ -178,15 +177,15 @@ impl CardAnimState {
     }
 
     pub(crate) const fn current_height_dp(&self) -> f32 {
-        self.height_dp.value()
+        self.height_dp
     }
 
     pub(crate) const fn target_height_dp(&self) -> f32 {
-        self.height_dp.target()
+        self.height_dp
     }
 
     pub(crate) const fn height_active(&self) -> bool {
-        self.height_dp.is_active()
+        false
     }
 
     #[cfg(test)]
@@ -205,11 +204,8 @@ impl CardAnimState {
             return false;
         }
         let mut active = self.thumb.set_target(state_thumb_target(state), instant);
-        if instant || self.is_resizing() {
-            self.height_dp.snap(target_h_dp);
-        } else if (self.height_dp.target() - target_h_dp).abs() > 0.75 {
-            active |= self.height_dp.set_target(target_h_dp, false);
-        }
+        // R10E-1 (A2/C-02): DesktopCard outer-frame height spring retired; atomic SetWindowPos.
+        self.height_dp = target_h_dp;
         if state.card_tab_mode != CardTabMode::Plans {
             self.quota_val = self.quota_tgt;
             self.quota_vel = [0.0; 4];
@@ -248,9 +244,6 @@ impl CardAnimState {
         }
         let dt = dt_s.min(MAX_DT_S);
         let mut moving = self.thumb.is_active() && self.thumb.step(dt, PRESET_CARD_THUMB_HEIGHT);
-        if self.height_dp.is_active() && !self.is_resizing() {
-            moving |= self.height_dp.step(dt, PRESET_CARD_THUMB_HEIGHT);
-        }
         for i in 0..4 {
             let bit = 1u8 << i;
             if (self.quota_active_mask & bit) == 0 {
@@ -291,7 +284,6 @@ impl CardAnimState {
 
     pub(crate) const fn needs_tick(&self) -> bool {
         self.thumb.is_active()
-            || (self.height_dp.is_active() && !self.is_resizing())
             || self.quota_active_mask != 0
             || self.hover.is_active()
             || self.press.is_active()

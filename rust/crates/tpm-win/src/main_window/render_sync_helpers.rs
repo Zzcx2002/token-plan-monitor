@@ -24,7 +24,11 @@ impl MainWindowSurface {
             self.win.kill_timer(id);
         }
         self.kill_agent_clock_timer();
+        self.kill_agent_phase_timer();
         self.kill_anim_timer();
+        self.is_resizing = false;
+        self.phase_slots.clear();
+        self.last_overlay_rects_len = 0;
         self.anim.snap_all();
         self.sidebar.on_hide();
         self.tooltip_warmup_until = None;
@@ -53,6 +57,7 @@ impl Drop for MainWindowSurface {
         self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
         self.win.kill_timer(crate::main_window::MAIN_TOAST_TIMER_ID);
         self.kill_agent_clock_timer();
+        self.kill_agent_phase_timer();
         self.kill_anim_timer();
     }
 }

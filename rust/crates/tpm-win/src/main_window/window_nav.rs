@@ -66,6 +66,7 @@ impl MainWindowSurface {
     }
 
     pub fn on_user_resize_exit(&mut self) {
+        self.is_resizing = false;
         let (l, t, r, b) = self.win.get_rect();
         let scale = self.win.dpi_scale().max(0.5);
         self.width_dp = ((r - l).max(1) as f64) / scale;

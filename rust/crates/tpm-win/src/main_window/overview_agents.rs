@@ -83,6 +83,21 @@ pub(super) fn render_agent_panel(
         return panel_h + 12.0;
     }
     draw_inset_group_card(pm, origin_x, y, content_w, panel_h, scale, palette);
+    crate::render::agent_phase_anim::set_main_panel_grad(
+        crate::render::agent_phase_anim::MainPanelGrad {
+            top_rgb: crate::surfaces::hex_rgb(palette.card_top).into(),
+            bot_rgb: crate::surfaces::hex_rgb(palette.card_bottom).into(),
+            y0_px: (y * scale + 0.5)
+                .round()
+                .clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+            y1_px: ((y + panel_h) * scale - 0.5)
+                .round()
+                .clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+            vp_top_px: (body_y * scale).ceil().max(0.0) as i32,
+            vp_bot_px: (viewport_bottom * scale).floor().max(0.0) as i32,
+            surf_px: [pm.width(), pm.height()],
+        },
+    );
 
     let mut header_title = String::from("Agent 会话 (");
     crate::render::layout_kit::push_u64_dec(&mut header_title, total_groups as u64);
@@ -367,7 +382,7 @@ fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
                 AgentPhase::Running => r_m += 1,
                 AgentPhase::Completed => c_m += 1,
                 AgentPhase::Waiting => standby += 1,
-                AgentPhase::Idle => {}
+                AgentPhase::Error | AgentPhase::Idle => {}
             }
         }
         for s in &g.subagents {
@@ -376,7 +391,7 @@ fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
                 AgentPhase::Running => r_s += 1,
                 AgentPhase::Completed => c_s += 1,
                 AgentPhase::Waiting => standby += 1,
-                AgentPhase::Idle => {}
+                AgentPhase::Error | AgentPhase::Idle => {}
             }
         }
     }

@@ -393,6 +393,7 @@ pub(crate) fn str_to_phase(s: &str) -> AgentPhase {
         "waiting_approval" => AgentPhase::WaitingApproval,
         "waiting" => AgentPhase::Waiting,
         "completed" => AgentPhase::Completed,
+        "error" | "failed" => AgentPhase::Error,
         _ => AgentPhase::Idle,
     }
 }

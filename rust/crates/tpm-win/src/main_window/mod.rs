@@ -17,6 +17,7 @@ pub(crate) mod overlay;
 mod overview_agents;
 mod overview_agents_rows;
 mod overview_metered;
+mod overview_phase_timer;
 pub(crate) mod render_sync;
 pub mod settings;
 pub(crate) mod sidebar;
@@ -58,6 +59,7 @@ pub const MAIN_TOAST_TIMER_ID: usize = 0x3043;
 /// Unified `60Hz` / `30Hz` (`scale >= 1.75`) animation timer absorbing `0x3042`.
 pub const MAIN_ANIM_TIMER_ID: usize = 0x3044;
 pub const MAIN_AGENT_CLOCK_TIMER_ID: usize = 0x3045;
+pub const MAIN_AGENT_PHASE_TIMER_ID: usize = 0x3046;
 
 pub struct MainWindowSurface {
     win: Win32Window,
@@ -103,6 +105,15 @@ pub struct MainWindowSurface {
     last_overlay_popup_max_scroll: f32,
     pub(super) snapshot_received_at: Instant,
     pub(super) agent_clock_armed: bool,
+    pub(super) agent_phase_armed: bool,
+    pub(super) is_resizing: bool,
+    pub(super) slow_anim_frames: u8,
+    pub(super) anim_backed_off: bool,
+    pub(super) last_overlay_rects_px: [[i32; 4]; 8],
+    pub(super) last_overlay_rects_len: u8,
+    pub(super) phase_slots: crate::render::agent_phase_anim::PhaseSlotList<
+        { crate::render::agent_phase_anim::MAX_MAIN_PHASE_SLOTS },
+    >,
 }
 
 impl MainWindowSurface {
@@ -189,6 +200,13 @@ impl MainWindowSurface {
             last_overlay_popup_max_scroll: 0.0,
             snapshot_received_at: Instant::now(),
             agent_clock_armed: false,
+            agent_phase_armed: false,
+            is_resizing: false,
+            slow_anim_frames: 0,
+            anim_backed_off: false,
+            last_overlay_rects_px: [[0; 4]; 8],
+            last_overlay_rects_len: 0,
+            phase_slots: crate::render::agent_phase_anim::PhaseSlotList::new(),
         })
     }
 
@@ -290,6 +308,8 @@ impl MainWindowSurface {
         }
         if tab != MainTab::Overview {
             self.kill_agent_clock_timer();
+            self.kill_agent_phase_timer();
+            self.phase_slots.clear();
         }
         self.active_tab = tab;
         self.sidebar.focus_slot = nav_idx as u8;

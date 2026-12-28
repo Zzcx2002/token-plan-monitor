@@ -454,10 +454,10 @@ fn truth_table_01_05_timers_0x3045_0x501_and_snapshot_received_at_reset() -> Res
     assert_eq!(island.pulse_interval_ms(), 0);
     island.hide();
 
-    // Island normal mode (`!reduce_motion`): 125ms pulse.
+    // Island normal mode (`!reduce_motion`): 30ms pulse (R10E-1).
     let mut island_anim = IslandSurface::new(200, 20, true, false)?;
     island_anim.show(&st, &renderer)?;
-    assert_eq!(island_anim.pulse_interval_ms(), 125);
+    assert_eq!(island_anim.pulse_interval_ms(), 30);
     island_anim.hide();
     assert_eq!(island_anim.pulse_interval_ms(), 0);
 

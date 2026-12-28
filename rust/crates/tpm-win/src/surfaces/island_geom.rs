@@ -155,6 +155,7 @@ pub(super) fn status_pill_label(row: &AgentRowView) -> &'static str {
         AgentPhase::WaitingApproval => "待审批",
         AgentPhase::Running => "执行中",
         AgentPhase::Completed => "已完成",
+        AgentPhase::Error => "异常",
         AgentPhase::Waiting => {
             if row.status_text.contains("子任务") {
                 "等待子任务"
@@ -204,7 +205,7 @@ pub(crate) fn island_summary_pill(agents: &[AgentRowView]) -> (String, &'static 
             (AgentPhase::Completed, false) => done_m += 1,
             (AgentPhase::Completed, true) => done_s += 1,
             (AgentPhase::Waiting, _) => standby += 1,
-            (AgentPhase::Idle, _) => {}
+            (AgentPhase::Error | AgentPhase::Idle, _) => {}
         }
     }
     if wait_m + wait_s > 0 {

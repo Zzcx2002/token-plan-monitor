@@ -114,6 +114,10 @@ impl MainWindowSurface {
         let ox = shell.content_x;
         let cw_dp = shell.content_w;
         self.overview.tick_delta_secs = self.snapshot_received_at.elapsed().as_secs();
+        let phase_slot_guard = crate::render::agent_phase_anim::PhaseSlotFrameGuard::enter(
+            false,
+            self.anim.reduce_motion(),
+        );
         let mut overlay_queue = {
             let og = overlay::OverlayFrameGuard::enter(vp_top, vp_bot, w_dp);
             self.content_h = match self.active_tab {
@@ -207,6 +211,12 @@ impl MainWindowSurface {
                 ),
             };
             og.take_queue()
+        };
+        self.phase_slots = if self.active_tab == MainTab::Overview {
+            phase_slot_guard.take()
+        } else {
+            let _ = phase_slot_guard.take();
+            crate::render::agent_phase_anim::PhaseSlotList::new()
         };
         let max_scroll = (self.content_h - vh).max(0.0);
         if allow_refocus && self.pending_scroll_to_bottom && self.visible {
@@ -452,8 +462,23 @@ impl MainWindowSurface {
         if let Some(fid) = focus_target {
             let _ = self.edit_host.focus_field(fid);
         }
+        let pad_px = (overlay::OVERLAY_SHADOW_PAD_DP * scale).ceil() as i32;
+        self.last_overlay_rects_len = 0;
+        for &[rx, ry, rw, rh] in &overlay_layout.overlay_rects_px {
+            let idx = self.last_overlay_rects_len as usize;
+            if idx < self.last_overlay_rects_px.len() {
+                self.last_overlay_rects_px[idx] = [
+                    rx.saturating_sub(pad_px),
+                    ry.saturating_sub(pad_px),
+                    rx.saturating_add(rw).saturating_add(pad_px),
+                    ry.saturating_add(rh).saturating_add(pad_px),
+                ];
+                self.last_overlay_rects_len += 1;
+            }
+        }
         self.sync_anim_timer(scale);
         self.sync_agent_clock_timer(state);
+        self.sync_agent_phase_timer(state);
         res
     }
 }

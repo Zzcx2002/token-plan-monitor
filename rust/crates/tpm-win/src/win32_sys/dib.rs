@@ -286,6 +286,38 @@ impl DibSurface {
         }
     }
 
+    /// Blit a clamped sub-rectangle `(x, y, w, h)` to `dst_dc` via `BitBlt(SRCCOPY)` (`+0 GDI`).
+    /// Never calls `ValidateRect`; zero-area rectangles are a no-op.
+    pub fn blit_rect_to(&self, dst_dc: Hdc, x: u32, y: u32, w: u32, h: u32) -> Result<(), String> {
+        let x0 = x.min(self.width);
+        let y0 = y.min(self.height);
+        let x1 = x.saturating_add(w).min(self.width);
+        let y1 = y.saturating_add(h).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return Ok(());
+        }
+        let gdi = gdi32().ok_or_else(|| "failed to load gdi32.dll".to_string())?;
+        // SAFETY: Clamped `(x0, y0, x1-x0, y1-y0)` stays strictly inside `(self.width, self.height)`.
+        let ok = unsafe {
+            (gdi.bit_blt)(
+                dst_dc,
+                x0 as i32,
+                y0 as i32,
+                (x1 - x0) as i32,
+                (y1 - y0) as i32,
+                self.hdc,
+                x0 as i32,
+                y0 as i32,
+                SRCCOPY,
+            )
+        };
+        if ok == 0 {
+            Err("BitBlt(SRCCOPY) rect failed".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Present the active `(width, height)` transparent overlay via `UpdateLayeredWindow(ULW_ALPHA)`.
     pub fn update_layered(
         &self,

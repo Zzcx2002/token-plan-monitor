@@ -297,6 +297,7 @@ impl IslandSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> (Option<i32>, Option<i32>) {
+        self.is_dragging = false;
         if self.snapped {
             let (dx, dy, cdx, is_primary) = self.snap.last_dock.unwrap_or_else(|| {
                 let work = monitor_work_area_for_window(self.win.hwnd());

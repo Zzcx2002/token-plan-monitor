@@ -15,7 +15,7 @@ use crate::main_window::controls::{
 use crate::render::agent_row_grid::{OverviewRowCols, OVERVIEW_RAIL_END_OFF_DP};
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::hex_color;
-use crate::render::icons::{draw_branch_rail, draw_phase_icon};
+use crate::render::icons::draw_branch_rail;
 use crate::render::layout_kit::{
     display_role_badge_zh, draw_resolved_icon_dp, phase_visual, role_badge_width_dp, IconRef,
 };
@@ -75,14 +75,18 @@ pub(in crate::main_window) fn render_orphan_row(
 ) {
     let spv = phase_visual(sub.phase, palette);
     let cols = OverviewRowCols::compute(origin_x, content_w, false);
-    draw_phase_icon(
+    crate::main_window::overview_phase_timer::draw_and_record_overview_phase(
         pm,
+        sub.phase,
         cols.phase_cx * scale,
         (ay + 15.0) * scale,
-        10.0 * scale,
-        spv.icon,
-        hex_color(spv.color_hex, 255),
-        hex_color(palette.card, 255),
+        10.0,
+        scale,
+        false,
+        (origin_x * scale).ceil() as i32,
+        ((origin_x + 41.0) * scale).floor() as i32,
+        is_dark,
+        palette,
     );
     draw_resolved_icon_dp(
         pm,
@@ -232,14 +236,19 @@ pub(in crate::main_window) fn render_child_row(
     let phase_cx_px = (cols.phase_cx * scale)
         .max(rail_end_px + half)
         .min(cols.brand_x * scale - half - 1.0);
-    draw_phase_icon(
+    // MainWindow Overview sub-row WaitingApproval strictly uses `W-C` (never `W-A`).
+    crate::main_window::overview_phase_timer::draw_and_record_overview_phase(
         pm,
+        sub.phase,
         phase_cx_px,
         (ay + 13.0) * scale,
-        8.5 * scale,
-        spv.icon,
-        hex_color(spv.color_hex, 255),
-        hex_color(palette.card, 255),
+        8.5,
+        scale,
+        true,
+        rail_end_px as i32,
+        (cols.brand_x * scale).floor() as i32,
+        is_dark,
+        palette,
     );
     draw_resolved_icon_dp(
         pm,

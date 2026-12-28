@@ -8,7 +8,8 @@
 use std::time::Instant;
 
 use tpm_core::presentation::{
-    clamp_island_position, EaseKind, SpringPreset, SpringTrack, Tween1D, DUR_FAST,
+    clamp_island_position, EaseKind, SpringTrack, Tween1D, DUR_FAST, PRESET_ISLAND_CLOSE,
+    PRESET_ISLAND_OPEN,
 };
 
 use super::super::island_geom::{
@@ -23,38 +24,30 @@ use crate::win32_sys::tray_sys::monitor_work_area_for_window;
 use crate::win32_sys::window_proc_nc::set_layered_hit_pad;
 
 pub const ISLAND_MOTION_TIMER_ID: usize = 0x506;
-pub(super) const ISLAND_MOTION_TICK_MS: u32 = 16;
-pub(in crate::surfaces) const ISLAND_MORPH_REVEAL_T: f32 = 0.85;
+pub(super) const ISLAND_MOTION_TICK_MS: u32 = 15;
+pub(in crate::surfaces) const ISLAND_MORPH_FADE_IN_START: f32 = 0.45;
+pub(in crate::surfaces) const ISLAND_MORPH_FADE_IN_END: f32 = 0.85;
+pub(in crate::surfaces) const ISLAND_MORPH_FADE_OUT_END: f32 = 0.65;
 
 const SLIDE_DUR_S: f32 = 0.160;
 const FADE_DUR_S: f32 = DUR_FAST as f32 / 1000.0;
-const DEFAULT_DT_S: f32 = 0.016;
+const DEFAULT_DT_S: f32 = 0.015;
 
-/// Normalized `[0.0, 1.0]` open spring (`k=340, c=29.0`, soft underdamped overshoot `< 6%`).
-pub(super) const ISLAND_MORPH_OPEN_PRESET: SpringPreset = SpringPreset {
-    stiffness: 340.0,
-    damping: 29.0,
-    eps_pos: 0.002,
-    eps_vel: 0.01,
-};
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
-/// Normalized `[0.0, 1.0]` close spring (`k=560, c=47.3`, critically damped zero overshoot).
-pub(super) const ISLAND_MORPH_CLOSE_PRESET: SpringPreset = SpringPreset {
-    stiffness: 560.0,
-    damping: 47.3,
-    eps_pos: 0.002,
-    eps_vel: 0.01,
-};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::surfaces) enum MorphStage {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum MorphStage {
     Settled,
-    ShellOnly,
+    Crossfade(f32),
 }
 
 /// Zero-allocation unified motion tracker for island morph, snap slide, and snap bar fade.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::surfaces) struct IslandMorphTracker {
+pub(crate) struct IslandMorphTracker {
     morph: SpringTrack,
     collapsed_w_dp: f32,
     collapsed_h_dp: f32,
@@ -124,12 +117,27 @@ impl IslandMorphTracker {
         self.snap_alpha.value()
     }
 
+    pub fn content_alpha(&self) -> f32 {
+        if !self.morph.is_active() {
+            return 1.0;
+        }
+        let v = self.morph.value();
+        if self.opening {
+            smoothstep(ISLAND_MORPH_FADE_IN_START, ISLAND_MORPH_FADE_IN_END, v)
+        } else {
+            smoothstep(ISLAND_MORPH_FADE_OUT_END, 1.0, v)
+        }
+    }
+
     pub fn morph_stage(&self) -> MorphStage {
-        if !self.morph.is_active() || (self.opening && self.morph.value() >= ISLAND_MORPH_REVEAL_T)
-        {
+        if !self.morph.is_active() {
+            return MorphStage::Settled;
+        }
+        let a = self.content_alpha();
+        if self.opening && a >= 0.999 {
             MorphStage::Settled
         } else {
-            MorphStage::ShellOnly
+            MorphStage::Crossfade(a)
         }
     }
 
@@ -215,9 +223,9 @@ impl IslandMorphTracker {
     pub fn step(&mut self, dt_s: f32) -> (Option<(i32, i32)>, bool) {
         if self.morph.is_active() {
             let preset = if self.opening {
-                ISLAND_MORPH_OPEN_PRESET
+                PRESET_ISLAND_OPEN
             } else {
-                ISLAND_MORPH_CLOSE_PRESET
+                PRESET_ISLAND_CLOSE
             };
             self.morph.step(dt_s, preset);
         }
@@ -244,7 +252,13 @@ impl IslandMorphTracker {
     }
 
     pub fn interpolated_size_dp(&self) -> (f64, f64, f32) {
-        let t = self.morph.value();
+        let raw_t = self.morph.value();
+        let t = if self.opening {
+            raw_t
+        } else {
+            // Hold expanded shell while content fades out over `[1.0, 0.65]`, then shrink `[0.65, 0.0]`.
+            (raw_t / ISLAND_MORPH_FADE_OUT_END).clamp(0.0, 1.0)
+        };
         let w = (self.collapsed_w_dp + (self.expanded_w_dp - self.collapsed_w_dp) * t).max(24.0);
         let h = (self.collapsed_h_dp + (self.expanded_h_dp - self.collapsed_h_dp) * t).max(24.0);
         let r0 = island_corner_radius_dp(false, self.collapsed_h_dp);
@@ -435,8 +449,15 @@ impl IslandSurface {
             Some(island_hit_pad(self.expanded, h_dp, self.scale)),
         );
         let tick_delta_secs = self.snapshot_received_at.elapsed().as_secs();
+        self.last_rendered_bucket =
+            crate::surfaces::island_pulse_dirty::island_elapsed_bucket(state, tick_delta_secs);
         let delta_alpha = if self.delta_pulse_until_ms.is_some() {
-            0.35 + 0.65 * (self.pulse.phase() * std::f32::consts::TAU).sin().abs()
+            let u = crate::render::agent_phase_anim::monotonic_phase(
+                crate::render::agent_phase_anim::now_phase_ms(),
+                crate::render::agent_phase_anim::PERIOD_RA_MS,
+            );
+            let s = (std::f32::consts::PI * u).sin();
+            0.55 + 0.45 * s * s
         } else {
             1.0
         };
@@ -445,6 +466,8 @@ impl IslandSurface {
         } else {
             self.morph.snap_alpha()
         };
+        self.phase_slots.clear();
+        let capture_slots = !self.reduce_motion && !self.morph.is_morphing();
         render_island_frame_morphed(
             &self.win,
             &mut self.backing,
@@ -467,6 +490,9 @@ impl IslandSurface {
             h_dp,
             r_override,
             morph_stage,
+            self.reduce_motion,
+            false,
+            capture_slots.then_some(&mut self.phase_slots),
             state,
             renderer,
         )

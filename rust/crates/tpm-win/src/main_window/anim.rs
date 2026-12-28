@@ -30,12 +30,8 @@ const BIT_NAV_INIT: u8 = 1 << 1;
 const BIT_REDUCE_MOTION: u8 = 1 << 2;
 const BIT_TIMER_ARMED: u8 = 1 << 3;
 
-pub(crate) fn anim_timer_period_ms(scale: f32) -> u32 {
-    if scale >= 1.75 {
-        33
-    } else {
-        16
-    }
+pub(crate) fn anim_timer_period_ms(_scale: f32) -> u32 {
+    15
 }
 
 pub(crate) fn press_inset_px(press_t: f32, scale: f32) -> f32 {
