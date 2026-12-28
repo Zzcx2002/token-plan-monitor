@@ -67,13 +67,13 @@ fn draw_switch_pill_t_endpoints_and_midpoint() -> Result<(), &'static str> {
     let draw_ref = |flag: bool, tr: Color| -> Result<Pixmap, &'static str> {
         let mut pm = Pixmap::new(40, 22).ok_or("Pixmap::new failed")?;
         let mut v = pm.as_mut();
-        draw_switch_pill(&mut v, 1.0, 1.0, 38.0, 20.0, 3.0, flag, tr, knob, None);
+        draw_switch_pill(&mut v, 1.0, 1.0, 38.0, 20.0, 3.0, flag, tr, knob);
         Ok(pm)
     };
     let draw_t = |t: f32| -> Result<Pixmap, &'static str> {
         let mut pm = Pixmap::new(40, 22).ok_or("Pixmap::new failed")?;
         let mut v = pm.as_mut();
-        draw_switch_pill_t(&mut v, 1.0, 1.0, 38.0, 20.0, 3.0, t, off, on, knob, None);
+        draw_switch_pill_t(&mut v, 1.0, 1.0, 38.0, 20.0, 3.0, t, off, on, knob);
         Ok(pm)
     };
     let (ref_off, ref_on) = (draw_ref(false, off)?, draw_ref(true, on)?);

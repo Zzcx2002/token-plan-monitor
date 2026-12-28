@@ -92,7 +92,6 @@ fn draw_toggle_switch(
         on,
         track,
         Color::from_rgba8(255, 255, 255, 255),
-        None,
     );
 }
 

@@ -32,9 +32,9 @@ const MENU_ANIM_TICK_MS: u32 = 16;
 const MENU_FADE_IN_S: f32 = 0.110;
 const MENU_SHIFT_DP: f32 = 4.0;
 
-const MENU_W_DP: f64 = 168.0;
-const ROW_H_DP: f64 = 28.0;
-const PAD_DP: f64 = 6.0;
+pub(super) const MENU_W_DP: f64 = 168.0;
+pub(super) const ROW_H_DP: f64 = 28.0;
+pub(super) const PAD_DP: f64 = 6.0;
 const RADIUS_DP: f64 = 10.0;
 const ROW_RADIUS_DP: f32 = 8.0;
 
@@ -463,86 +463,13 @@ impl IslandMenuSurface {
         let Some(ref win) = self.win else {
             return Ok(());
         };
-        let is_dark = state.effective_is_dark();
-        let pal = resolve_palette(is_dark);
-        let s = self.scale as f32;
-        let h_dp = PAD_DP * 2.0 + self.items.len() as f64 * ROW_H_DP;
-        let cw = dp_to_px(MENU_W_DP, self.scale) as u32;
-        let ch = dp_to_px(h_dp, self.scale) as u32;
-        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let pf = pad as f32;
-        let pdp = pf / s;
-        let w = cw + (pad as u32) * 2;
-        let h = ch + (pad as u32) * 2;
-        let radius = RADIUS_DP as f32 * s;
-        self.backing.with_single_buffer(
-            w,
-            h,
-            |mut view| {
-                clear_active_rect(&mut view, w, h);
-                draw_layered_shadow(
-                    &mut view,
-                    cw,
-                    ch,
-                    pad,
-                    radius,
-                    s,
-                    popup_shadow_spec(is_dark),
-                );
-                fill_v_grad_rrect(
-                    &mut view,
-                    [pf, pf, cw as f32, ch as f32, radius],
-                    hex_rgba(pal.card_top, 255),
-                    hex_rgba(pal.card_bottom, 255),
-                );
-                stroke_rounded_rect(
-                    &mut view,
-                    pf,
-                    pf,
-                    cw as f32,
-                    ch as f32,
-                    radius,
-                    1.0,
-                    super::surface_chrome::soft_surface_border(is_dark),
-                );
-                let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
-                for (i, (_, label, checked)) in self.items.iter().enumerate() {
-                    let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
-                    if self.hover_idx == Some(i) {
-                        fill_rounded_rect(
-                            &mut view,
-                            pf + PAD_DP as f32 * s,
-                            pf + ry * s,
-                            (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
-                            ROW_H_DP as f32 * s,
-                            ROW_RADIUS_DP * s,
-                            hex_rgba(pal.hover, 255),
-                        );
-                    }
-                    if *checked {
-                        draw_checkmark(
-                            &mut view,
-                            pf + (MENU_W_DP as f32 - 18.0) * s,
-                            pf + (ry + ROW_H_DP as f32 * 0.5) * s,
-                            10.0 * s,
-                            hex_rgba(pal.accent, 255),
-                        );
-                    }
-                    text_items.push((
-                        label.clone(),
-                        pdp + 12.0,
-                        pdp + ry + 6.0,
-                        MENU_W_DP as f32 - 38.0,
-                        TextRole::Body,
-                        11.0,
-                        hex_rgb(pal.text),
-                    ));
-                }
-                text_items
-            },
-            |dib, text_items| {
-                flush_text_rows_alpha(dib, renderer.dwrite.as_ref(), &text_items, 20.0, 0, s);
-            },
+        let pad = render_island_menu_backing(
+            &mut self.backing,
+            &self.items,
+            self.hover_idx,
+            self.scale,
+            state,
+            renderer,
         )?;
         let present_pos = if self.fade.alpha.is_active() {
             self.current_shift_pos()
@@ -557,6 +484,98 @@ impl IslandMenuSurface {
     pub(super) fn hover_idx(&self) -> Option<usize> {
         self.hover_idx
     }
+}
+
+pub(super) fn render_island_menu_backing(
+    backing: &mut SurfaceBacking,
+    items: &[(IslandMenuAction, String, bool)],
+    hover_idx: Option<usize>,
+    scale: f64,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) -> Result<i32, String> {
+    let is_dark = state.effective_is_dark();
+    let pal = resolve_palette(is_dark);
+    let s = scale as f32;
+    let h_dp = PAD_DP * 2.0 + items.len() as f64 * ROW_H_DP;
+    let cw = dp_to_px(MENU_W_DP, scale) as u32;
+    let ch = dp_to_px(h_dp, scale) as u32;
+    let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, scale);
+    let pf = pad as f32;
+    let pdp = pf / s;
+    let w = cw + (pad as u32) * 2;
+    let h = ch + (pad as u32) * 2;
+    let radius = RADIUS_DP as f32 * s;
+    backing.with_single_buffer(
+        w,
+        h,
+        |mut view| {
+            clear_active_rect(&mut view, w, h);
+            draw_layered_shadow(
+                &mut view,
+                cw,
+                ch,
+                pad,
+                radius,
+                s,
+                popup_shadow_spec(is_dark),
+            );
+            fill_v_grad_rrect(
+                &mut view,
+                [pf, pf, cw as f32, ch as f32, radius],
+                hex_rgba(pal.card_top, 255),
+                hex_rgba(pal.card_bottom, 255),
+            );
+            stroke_rounded_rect(
+                &mut view,
+                pf,
+                pf,
+                cw as f32,
+                ch as f32,
+                radius,
+                1.0,
+                super::surface_chrome::soft_surface_border(is_dark),
+            );
+            let mut text_items: Vec<TextRow> = Vec::with_capacity(items.len());
+            for (i, (_, label, checked)) in items.iter().enumerate() {
+                let ry = (PAD_DP + i as f64 * ROW_H_DP) as f32;
+                if hover_idx == Some(i) {
+                    fill_rounded_rect(
+                        &mut view,
+                        pf + PAD_DP as f32 * s,
+                        pf + ry * s,
+                        (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
+                        ROW_H_DP as f32 * s,
+                        ROW_RADIUS_DP * s,
+                        hex_rgba(pal.hover, 255),
+                    );
+                }
+                if *checked {
+                    draw_checkmark(
+                        &mut view,
+                        pf + (MENU_W_DP as f32 - 18.0) * s,
+                        pf + (ry + ROW_H_DP as f32 * 0.5) * s,
+                        10.0 * s,
+                        hex_rgba(pal.accent, 255),
+                    );
+                }
+                text_items.push((
+                    label.clone(),
+                    pdp + 12.0,
+                    pdp + ry + 6.0,
+                    MENU_W_DP as f32 - 38.0,
+                    TextRole::Body,
+                    11.0,
+                    hex_rgb(pal.text),
+                ));
+            }
+            text_items
+        },
+        |dib, text_items| {
+            flush_text_rows_alpha(dib, renderer.dwrite.as_ref(), &text_items, 20.0, 0, s);
+        },
+    )?;
+    Ok(pad)
 }
 
 #[allow(unused_imports)]

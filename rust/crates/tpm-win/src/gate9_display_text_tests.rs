@@ -481,7 +481,7 @@ fn gate9_adversarial_raw_slug_fixture_is_sanitized() {
 
 #[cfg(feature = "ui-snapshot")]
 #[test]
-fn gate9_all_91_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String> {
+fn gate9_all_104_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String> {
     use crate::surfaces::SharedRenderer;
     use crate::ui_snapshot_scenes::build_snapshot_scenes;
     use crate::win32_sys::dwrite::{begin_test_text_capture, take_test_text_capture};
@@ -497,8 +497,8 @@ fn gate9_all_91_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String
     let scenes = build_snapshot_scenes();
     assert_eq!(
         scenes.len(),
-        91,
-        "Gate #9 requires scanning all 91 ui-snapshot scenes, got {}",
+        104,
+        "Gate #9 requires scanning all 104 ui-snapshot scenes, got {}",
         scenes.len()
     );
 
@@ -525,7 +525,7 @@ fn gate9_all_91_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String
     // Verify we actually captured TextBufItem / TextRow strings across surfaces.
     assert!(
         violations.is_empty(),
-        "Gate #9 violations across 91 ui-snapshot scenes ({} total):\n{}",
+        "Gate #9 violations across 104 ui-snapshot scenes ({} total):\n{}",
         violations.len(),
         violations.join("\n")
     );

@@ -365,7 +365,7 @@ pub fn render_history_tab(
                 texts,
                 thresh_lbl,
                 plot_x + 8.0,
-                thresh_ly + 1.0,
+                thresh_ly,
                 thresh_w - 4.0,
                 13.0,
                 TextRole::Body,

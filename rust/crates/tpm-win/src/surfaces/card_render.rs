@@ -3,7 +3,7 @@
 //! Body rendering helpers for `DesktopCardSurface` (split to keep `card.rs <= 600 LOC`).
 
 #[path = "card_render_metered.rs"]
-mod card_render_metered;
+pub(crate) mod card_render_metered;
 pub(super) use card_render_metered::compute_resize_step;
 
 use std::borrow::Cow;

@@ -313,6 +313,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
     let raw =
         fs::read_to_string(root.join("assets/design-tokens.json")).map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    assert!(!raw.contains("#CFD6E3") && !raw.contains("#D2D8E2") && !raw.contains("#7E8799"));
     let mut rs = Vec::new();
     collect_rs(&root.join("rust/crates"), &mut rs)?;
     for p in rs
@@ -324,10 +325,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
     }
     let dj = sb_json(&c::DARK_SIDEBAR_TOKENS);
     let lj = sb_json(&c::LIGHT_SIDEBAR_TOKENS);
-    let (di, li) = (&st::INSET_CARD_DARK, &st::INSET_CARD_LIGHT);
-    let (dtr, ltr) = (&st::SEG_TRACK_DARK, &st::SEG_TRACK_LIGHT);
-    let (dth, lth) = (&st::SEG_THUMB_DARK, &st::SEG_THUMB_LIGHT);
-    let (dbb, lbb) = (&st::BOT_BADGE_DARK, &st::BOT_BADGE_LIGHT);
+    let (smd, sml) = (&st::SOFT_MAIN_DARK, &st::SOFT_MAIN_LIGHT);
     let (sd, sl) = (&st::SIDEBAR_DARK, &st::SIDEBAR_LIGHT);
     let sp = &SIDE_NAV_SPEC;
     let mk = |t| ShellLayout::compute(920.0, 640.0, sp.expanded_w, sp.expanded_w, t);
@@ -339,7 +337,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
             "color": {
                 "sidebar": {"dark": dj, "light": lj},
                 "canvasBottom": {"dark": {"hex": c::L0_CANVAS_BOTTOM_DARK, "rgba": st::L0_BOTTOM_DARK}, "light": {"hex": c::L0_CANVAS_BOTTOM_LIGHT, "rgba": st::L0_BOTTOM_LIGHT}},
-                "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "borderRgba": dbb.border}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": c::BOT_BADGE_LIGHT_BORDER, "borderRgba": lbb.border}},
+                "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "border": null, "borderRgba": null}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": null, "borderRgba": null}},
                 "obsidianGauge": {"bodyTop": c::OBSIDIAN_GAUGE_BODY_TOP, "bodyBottom": c::OBSIDIAN_GAUGE_BODY_BOTTOM, "opticalBodyTop": c::OBSIDIAN_GAUGE_OPTICAL_BODY_TOP, "opticalBodyBottom": c::OBSIDIAN_GAUGE_OPTICAL_BODY_BOTTOM, "track": c::OBSIDIAN_GAUGE_TRACK, "arcStart": c::OBSIDIAN_GAUGE_ARC_START, "arcEnd": c::OBSIDIAN_GAUGE_ARC_END, "bevelTopRgba": c::OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, "bevelBottomRgba": c::OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA},
             },
             "spacingDp": {"scale": c::SPACING_SCALE_DP}, "radiusDp": {"scale": c::RADIUS_SCALE_DP},
@@ -348,10 +346,11 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
         },
         "semantic": {
             "surface": {"dark": {"sidebarBg": c::SIDEBAR_DARK_BG, "l0Bottom": c::L0_CANVAS_BOTTOM_DARK}, "light": {"sidebarBg": c::SIDEBAR_LIGHT_BG, "l0Bottom": c::L0_CANVAS_BOTTOM_LIGHT}},
-            "insetCard": {"dark": {"borderTopRgba": di.border_top, "borderBottomRgba": di.border_bottom, "topRimRgba": di.top_rim}, "light": {"borderTopRgba": li.border_top, "borderBottomRgba": li.border_bottom, "topRimRgba": li.top_rim}},
-            "segTrack": {"dark": {"fillRgba": dtr.bg, "borderRgba": dtr.border}, "light": {"fillRgba": ltr.bg, "borderRgba": ltr.border}},
-            "segThumb": {"dark": {"bottomMixTargetRgb": dth.mix_target, "bottomMixAmount": dth.mix_ratio, "borderTopRgba": dth.border_top, "borderBottomRgba": dth.border_bottom, "topRimRgba": dth.top_rim}, "light": {"bottomMixTargetRgb": lth.mix_target, "bottomMixAmount": lth.mix_ratio, "borderTop": rhex(lth.border_top), "borderBottomRgba": lth.border_bottom, "topRimRgba": lth.top_rim}},
-            "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "borderRgba": dbb.border}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": c::BOT_BADGE_LIGHT_BORDER, "borderRgba": lbb.border}},
+            "insetCard": {"dark": {"borderTopRgba": smd.card_border_top, "borderBottomRgba": smd.card_border_bottom, "topRimRgba": smd.card_top_rim}, "light": {"borderTopRgba": sml.card_border_top, "borderBottomRgba": sml.card_border_bottom, "topRimRgba": sml.card_top_rim}},
+            "segTrack": {"dark": {"fillRgba": smd.seg_track_bg, "borderRgba": null}, "light": {"fillRgba": sml.seg_track_bg, "borderRgba": null}},
+            "segThumb": {"dark": {"bg": rhex(smd.seg_thumb_bg), "borderRgba": smd.seg_thumb_border, "shadowRgba": smd.seg_thumb_shadow}, "light": {"bg": rhex(sml.seg_thumb_bg), "borderRgba": sml.seg_thumb_border, "shadowRgba": sml.seg_thumb_shadow}},
+            "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "border": null, "borderRgba": null}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": null, "borderRgba": null}},
+            "r10Soft": {"dark": {"fieldOutline": rhex(smd.field_outline), "cardElevated": "#2C2E36", "warningBorderRgba": smd.warning_border, "headroomTickRgba": smd.headroom_tick}, "light": {"fieldOutline": rhex(sml.field_outline), "cardElevated": "#FFFFFF", "warningBorderRgba": sml.warning_border, "headroomTickRgba": sml.headroom_tick}},
             "obsidianBevel": {"topRgba": c::OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, "bottomRgba": c::OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA},
             "contrastRules": {"lightAccentHexBannedAsText": "#007AFF"},
         },
@@ -366,7 +365,16 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
         }},
     });
     assert_json_subset(&v, &expected, "");
-    let sj = |s: &st::SidebarSurfaceTokens| json!({"bg": rhex(s.bg), "hover": rhex(s.hover_bg), "activeBg": rhex(s.active_bg), "activeBorder": s.active_border.map(rhex), "activeText": rhex(s.active_fg), "activeIcon": rhex(s.active_icon), "activeBar": rhex(s.indicator), "inactiveText": rhex(s.text), "mutedText": rhex(s.muted), "focusRing": rhex(s.focus)});
+    let bd_css = |b: Option<[u8; 4]>| {
+        b.map(|x| {
+            if x == [15, 23, 42, 20] {
+                "rgba(15, 23, 42, 0.08)".to_string()
+            } else {
+                rhex(x)
+            }
+        })
+    };
+    let sj = |s: &st::SidebarSurfaceTokens| json!({"bg": rhex(s.bg), "hover": rhex(s.hover_bg), "activeBg": rhex(s.active_bg), "activeBorder": bd_css(s.active_border), "activeText": rhex(s.active_fg), "activeIcon": rhex(s.active_icon), "activeBar": rhex(s.indicator), "inactiveText": rhex(s.text), "mutedText": rhex(s.muted), "focusRing": rhex(s.focus)});
     assert!(dj == sj(sd) && lj == sj(sl));
     assert!(
         st::L0_BOTTOM_DARK == c::L0_CANVAS_BOTTOM_DARK_RGBA
@@ -376,10 +384,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
         st::SidebarSurfaceTokens::resolve(true) == sd
             && st::SidebarSurfaceTokens::resolve(false) == sl
     );
-    assert!(st::BotBadgeTokens::resolve(true) == dbb && st::BotBadgeTokens::resolve(false) == lbb);
-    assert!(st::InsetCardTokens::resolve(true) == di && st::InsetCardTokens::resolve(false) == li);
-    assert!(st::SegTrackTokens::resolve(true) == dtr && st::SegTrackTokens::resolve(false) == ltr);
-    assert!(st::SegThumbTokens::resolve(true) == dth && st::SegThumbTokens::resolve(false) == lth);
+    assert!(st::SoftMainTokens::resolve(true) == smd && st::SoftMainTokens::resolve(false) == sml);
     for (a, b) in [
         (sp.expanded_w, c::SIDEBAR_EXPANDED_W_DP),
         (sp.rail_w, c::SIDEBAR_RAIL_W_DP),

@@ -40,7 +40,7 @@ pub(super) fn menu_summary_subtitle(state: &ViewState) -> String {
 
 /// Draw the tray menu's top summary card and return the vertical advance in physical pixels.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_menu_summary_card(
+pub(crate) fn draw_menu_summary_card(
     view: &mut PixmapMut<'_>,
     text_items: &mut Vec<TextRow>,
     centered_mask: &mut u64,

@@ -183,6 +183,7 @@ pub(crate) fn push_r9_scenes(
                 user_collapsed: false,
                 rail_tooltip_item: Some(3),
                 focus_slot: None,
+                hover_tooltip: None,
             },
             SettingsState::default,
         );
@@ -229,8 +230,10 @@ pub(crate) fn push_r9_scenes(
                 user_collapsed: false,
                 rail_tooltip_item: None,
                 focus_slot: Some(3),
+                hover_tooltip: None,
             },
             SettingsState::default,
         );
     }
+    crate::ui_snapshot_scenes_r10::push_r10_scenes(out, dark_base, light_base);
 }
