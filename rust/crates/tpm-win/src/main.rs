@@ -37,6 +37,9 @@ mod collector_live;
 #[cfg(all(test, windows))]
 mod collector_live_tests;
 #[cfg(windows)]
+#[allow(dead_code)]
+mod collector_local_providers;
+#[cfg(windows)]
 mod collector_metered;
 #[cfg(windows)]
 mod collector_metered_agg;
@@ -44,6 +47,9 @@ mod collector_metered_agg;
 mod collector_metered_balance;
 #[cfg(windows)]
 mod collector_orca_agents;
+#[cfg(windows)]
+#[allow(dead_code)]
+mod collector_plan_view;
 #[cfg(windows)]
 mod collector_proxy;
 #[cfg(windows)]
