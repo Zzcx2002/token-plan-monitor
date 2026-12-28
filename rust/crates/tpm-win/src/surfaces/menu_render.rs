@@ -3,7 +3,7 @@
 //! Rendering helpers for `FluentMenuSurface` (split to keep every file `<= 600 LOC`).
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::{display_remaining, headroom_level, resolve_palette, SemanticPalette};
+use tpm_core::presentation::{resolve_palette, SemanticPalette};
 
 use super::layered_shadow::{
     draw_layered_shadow, pad_px as shadow_pad_px, popup_shadow_spec, window_pos_from_content,
@@ -17,10 +17,7 @@ use super::{
     clear_active_rect, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking,
     TextRow,
 };
-use crate::render::app_icon::{draw_app_icon, AppIconStatus};
-use crate::render::canvas::{
-    draw_progress_bar, fill_circle, fill_rounded_rect, stroke_rounded_rect,
-};
+use crate::render::canvas::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::{fill_v_grad_rrect, stroke_top_rim};
 use crate::render::icons::draw_theme_icon;
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
@@ -145,7 +142,6 @@ pub(super) fn render_menu_frame_opacity(
     let s = scale as f32;
     let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, scale);
     let pf = pad as f32;
-    let pdp = pf / s;
     let w = cw + (pad as u32) * 2;
     let h = ch + (pad as u32) * 2;
     backing.with_single_buffer(
@@ -200,6 +196,21 @@ pub(super) fn render_menu_frame_opacity(
             let radio_ring_col = hex_rgba(pal.field_outline, 255);
 
             let mut text_items: Vec<TextRow> = Vec::new();
+            let card_w = cw as f32 - mpad * 2.0;
+            let pad = pf + mpad;
+            let content_right = pf + cw as f32;
+            cy += super::menu_summary::draw_menu_summary_card(
+                &mut view,
+                &mut text_items,
+                state,
+                renderer,
+                pal,
+                is_dark,
+                pad,
+                cy,
+                card_w,
+                s,
+            );
             let mut push_text =
                 |text: String, x: f32, y: f32, mw: f32, rgb: (u8, u8, u8), bold: bool| {
                     let role = if bold {
@@ -209,148 +220,6 @@ pub(super) fn render_menu_frame_opacity(
                     };
                     text_items.push((text, x / s, y / s, mw / s, role, 11.5, rgb));
                 };
-
-            // Rich top summary card: brand icon + status pill + quota bar + metered & Agent lines.
-            let sum_h = (SUMMARY_H_DP as f32) * s;
-            let card_w = cw as f32 - mpad * 2.0;
-            let pad = pf + mpad;
-            let content_right = pf + cw as f32;
-            let _ = pdp;
-            fill_rounded_rect(
-                &mut view,
-                pad,
-                cy,
-                card_w,
-                sum_h,
-                8.0 * s,
-                hex_rgba(pal.hud_slot, 255),
-            );
-            let tone = state.worst_quota_tone();
-            let active_tone = state.active_plan().map(|a| a.tone.as_str()).unwrap_or(tone);
-            let is_global_diff = active_tone != tone && (tone == "error" || tone == "warning");
-            let (pill_label, pill_bg, pill_fg) = match tone {
-                "error" if is_global_diff => {
-                    ("全局危急", pal.status_error_tint, pal.status_error_text)
-                }
-                "error" => ("危急", pal.status_error_tint, pal.status_error_text),
-                "warning" if is_global_diff => {
-                    ("全局偏低", pal.status_warning_tint, pal.status_warning_text)
-                }
-                "warning" => ("偏低", pal.status_warning_tint, pal.status_warning_text),
-                "ok" => ("正常", pal.status_ok_tint, pal.status_ok_text),
-                _ => ("未配置", pal.well_inset, pal.muted),
-            };
-            let pill_w = if is_global_diff { 60.0 * s } else { 44.0 * s };
-            if let Some(acc) = state.active_plan() {
-                draw_resolved_icon_dp(
-                    &mut view,
-                    renderer.icons,
-                    IconRef::resolve(&acc.brand_id),
-                    (pad + 8.0 * s) / s,
-                    (cy + 8.0 * s) / s,
-                    16.0,
-                    s,
-                    is_dark,
-                );
-                push_text(
-                    crate::main_window::controls::fit_dp(
-                        &acc.name,
-                        ((card_w - pill_w - 42.0 * s) / s).max(40.0),
-                        11.5,
-                    ),
-                    pad + 28.0 * s,
-                    cy + 6.0 * s,
-                    (card_w - pill_w - 42.0 * s).max(40.0 * s),
-                    hex_rgb(pal.text),
-                    true,
-                );
-                if let Some(wq) = acc.windows.first() {
-                    let rem = display_remaining(wq.used_percent);
-                    let lvl =
-                        headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
-                    draw_progress_bar(
-                        &mut view,
-                        pad + 10.0 * s,
-                        cy + 28.0 * s,
-                        card_w - 64.0 * s,
-                        4.5 * s,
-                        rem,
-                        wq.threshold_percent,
-                        lvl,
-                        pal,
-                    );
-                    push_text(
-                        crate::render::layout_kit::format_pct_rounded(rem),
-                        pad + card_w - 48.0 * s,
-                        cy + 22.0 * s,
-                        40.0 * s,
-                        hex_rgb(pal.text_secondary),
-                        false,
-                    );
-                }
-            } else {
-                draw_app_icon(
-                    &mut view,
-                    pad + 8.0 * s,
-                    cy + 8.0 * s,
-                    16.0 * s,
-                    AppIconStatus::Ok,
-                );
-                push_text(
-                    "Token Plan Monitor".to_string(),
-                    pad + 28.0 * s,
-                    cy + 6.0 * s,
-                    (card_w - pill_w - 42.0 * s).max(40.0 * s),
-                    hex_rgb(pal.text),
-                    true,
-                );
-            }
-            fill_rounded_rect(
-                &mut view,
-                pad + card_w - pill_w - 8.0 * s,
-                cy + 6.0 * s,
-                pill_w,
-                17.0 * s,
-                8.5 * s,
-                hex_rgba(pill_bg, 255),
-            );
-            push_text(
-                pill_label.to_string(),
-                pad + card_w - pill_w - 2.0 * s,
-                cy + 6.5 * s,
-                pill_w - 10.0 * s,
-                hex_rgb(pill_fg),
-                true,
-            );
-            let met_txt = if state.metered.enabled {
-                crate::render::layout_kit::concat3(
-                    "按量 ",
-                    &super::format_cost(
-                        &state.metered.currency_symbol,
-                        state.metered.today_cost,
-                        state.metered.is_estimated,
-                    ),
-                    " · ",
-                )
-            } else {
-                String::new()
-            };
-            let mut sum_sub = crate::render::layout_kit::concat2(&met_txt, "Agent ");
-            crate::render::layout_kit::push_u64_dec(
-                &mut sum_sub,
-                (state.agents.len() + state.agent_overflow) as u64,
-            );
-            sum_sub.push_str(" · ");
-            sum_sub.push_str(&state.updated_label);
-            push_text(
-                sum_sub,
-                pad + 10.0 * s,
-                cy + 40.0 * s,
-                card_w - 20.0 * s,
-                hex_rgb(pal.muted),
-                false,
-            );
-            cy += sum_h + 6.0 * s;
 
             for (i, entry) in items.iter().enumerate() {
                 match entry {

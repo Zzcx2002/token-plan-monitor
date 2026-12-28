@@ -11,6 +11,7 @@ pub(crate) mod card_chrome;
 mod card_render;
 pub mod hover_preview;
 mod hover_render;
+mod hover_sections;
 pub mod island;
 pub mod island_geom;
 pub mod island_menu;
@@ -21,6 +22,7 @@ pub mod layered_shadow;
 pub mod menu;
 mod menu_input;
 mod menu_render;
+mod menu_summary;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
 pub mod tray;
