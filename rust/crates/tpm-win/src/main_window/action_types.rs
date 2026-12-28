@@ -399,6 +399,7 @@ pub(super) fn dismiss_outside_dropdowns(
             | HitAction::SettingsToggleHookupMixedModels
     ) {
         mw.settings.set_hookup_model_dropdown(false);
+        mw.settings.reset_hookup_dd_scroll();
     }
     if !(mw.overview.plan_dropdown_open
         || mw.overview.hookup_menu_for.is_some()
@@ -426,6 +427,7 @@ pub(crate) fn close_all_dropdowns(mw: &mut MainWindowSurface) -> bool {
     mw.history.metric_dropdown_open = false;
     mw.history.account_dropdown_open = false;
     mw.settings.set_hookup_model_dropdown(false);
+    mw.settings.reset_hookup_dd_scroll();
     mw.overlay_popup_scroll = 0.0;
     had
 }

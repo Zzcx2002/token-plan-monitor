@@ -98,3 +98,23 @@ fn overlay_occlusion_hides_intersecting_specs_and_tracks_focus() {
     assert!(host.overlay_rects_px.is_empty());
     assert_eq!(host.occluded_focus_id, None);
 }
+
+#[test]
+fn take_restored_overlay_focus_clears_when_scrolled_off() {
+    let mut s = sample_spec(100, 120, 24, true);
+    s.id = 10;
+    let overlay = [[150, 45, 80, 30]];
+    let mut host = EditHost::new();
+    host.set_overlay_rects_px(&overlay);
+    host.remember_occluded_focus(10);
+
+    // Still occluded by active overlay -> keep remembered ID.
+    assert_eq!(host.take_restored_overlay_focus(&[s.clone()]), None);
+    assert_eq!(host.occluded_focus_id(), Some(10));
+
+    // Overlay closed while field is scrolled off-screen -> clear ID with no restore.
+    host.set_overlay_rects_px(&[]);
+    s.visible = false;
+    assert_eq!(host.take_restored_overlay_focus(&[s]), None);
+    assert_eq!(host.occluded_focus_id(), None);
+}

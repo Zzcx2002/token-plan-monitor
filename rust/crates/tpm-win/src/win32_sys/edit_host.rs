@@ -98,13 +98,24 @@ impl EditHost {
         self.occluded_focus_id = Some(id);
     }
 
-    pub fn take_restored_overlay_focus(&mut self) -> Option<u16> {
+    pub const fn occluded_focus_id(&self) -> Option<u16> {
+        self.occluded_focus_id
+    }
+
+    pub fn take_restored_overlay_focus(&mut self, specs: &[EditFieldSpec]) -> Option<u16> {
         let fid = self.occluded_focus_id?;
-        if self.controls.get(&fid).is_some_and(|c| c.last_visible) {
-            self.occluded_focus_id = None;
-            return Some(fid);
+        let still_occluded = specs
+            .iter()
+            .find(|s| s.id == fid)
+            .is_some_and(|s| Self::spec_intersects_overlays(s, &self.overlay_rects_px));
+        if still_occluded {
+            return None;
         }
-        None
+        self.occluded_focus_id = None;
+        self.controls
+            .get(&fid)
+            .is_some_and(|c| c.last_visible)
+            .then_some(fid)
     }
 
     pub fn spec_intersects_overlays(spec: &EditFieldSpec, rects: &[[i32; 4]]) -> bool {

@@ -27,8 +27,7 @@ use crate::main_window::settings::page_hookup_confirm_draw::{
 };
 use crate::main_window::settings::page_hookup_ide::render_closed_ide_section;
 use crate::main_window::settings::page_hookup_models::{
-    catalog_meta_height, defer_shifted_edits_during_dd_anim, draw_catalog_meta_and_dropdown,
-    draw_mimo_reuse_controls,
+    catalog_meta_height, draw_catalog_meta_and_dropdown, draw_mimo_reuse_controls,
 };
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::{
@@ -447,12 +446,10 @@ pub fn render_hookup_page(
     fy += model_h;
     let dd_prog = st.dropdown_progress();
     let dd_animating = dd_prog > 0.0 && dd_prog < 1.0;
-    let _dd_defer = dd_animating
-        .then(|| crate::main_window::tokens_share::SectionEditDeferGuard::enter("hookup:models"));
     fy += draw_catalog_meta_and_dropdown(
         pm, texts, hits, st, icons, is_dark, ix, fy, iw, scale, palette,
     );
-    let edits_after_dd = edits.len();
+    let _dd_defer = crate::main_window::tokens_share::SectionEditDeferGuard::enter_if(dd_animating);
     fy += draw_edit_field(
         pm,
         texts,
@@ -569,16 +566,6 @@ pub fn render_hookup_page(
         scale,
         palette,
     ) + 8.0;
-    if dd_animating {
-        defer_shifted_edits_during_dd_anim(
-            texts,
-            &mut edits[edits_after_dd..],
-            viewport_top,
-            viewport_bot,
-            scale,
-            palette,
-        );
-    }
 
     y += render_closed_ide_section(
         pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,

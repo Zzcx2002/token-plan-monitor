@@ -294,10 +294,15 @@ impl MainWindowSurface {
                 ) {
                     self.edit_host.remember_occluded_focus(fid);
                 }
+                let outline_fid = focused_fid.or_else(|| {
+                    self.edit_host
+                        .occluded_focus_id()
+                        .filter(|&fid| self.edits_buf.iter().any(|s| s.id == fid && s.visible))
+                });
                 body_clip::draw_focused_edit_outline(
                     &mut pmut,
                     &self.edits_buf,
-                    focused_fid,
+                    outline_fid,
                     scale,
                     palette,
                 );
@@ -408,7 +413,6 @@ impl MainWindowSurface {
                 &mut self.hits,
                 renderer.icons,
                 renderer.dwrite.as_ref(),
-                Some((&shell, &self.sidebar)),
                 self.hover_pos,
                 h_dp,
                 scale,
@@ -427,7 +431,7 @@ impl MainWindowSurface {
                     .set_overlay_rects_px(&overlay_layout.overlay_rects_px);
                 self.sync_settings_edits_and_shake(vp_top, scale)
                     .or_else(|| self.sidebar.take_pre_transition_focus())
-                    .or_else(|| self.edit_host.take_restored_overlay_focus())
+                    .or_else(|| self.edit_host.take_restored_overlay_focus(&self.edits_buf))
                     .or(refocused_fid)
             }
         } else {

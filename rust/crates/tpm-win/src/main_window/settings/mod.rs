@@ -222,7 +222,8 @@ pub struct SettingsState {
     pub hookup_plan_agreement_required: bool,
     pub hookup_model_dropdown_open: bool,
     pub hookup_mixed_models_expanded: bool,
-    pub hookup_dd_scroll_y: f32,
+    pub hookup_dd_scroll_y: std::cell::Cell<f32>,
+    pub hookup_dd_scroll_gen: std::cell::Cell<u64>,
     pub hookup_dd_well_rect_dp: std::cell::Cell<Option<[f32; 4]>>,
     pub hookup_dd_max_scroll: std::cell::Cell<f32>,
     pub hookup_dropdown_anim: Option<(Instant, bool, f32)>,
@@ -337,7 +338,8 @@ impl Default for SettingsState {
             hookup_plan_agreement_required: false,
             hookup_model_dropdown_open: false,
             hookup_mixed_models_expanded: false,
-            hookup_dd_scroll_y: 0.0,
+            hookup_dd_scroll_y: std::cell::Cell::new(0.0),
+            hookup_dd_scroll_gen: std::cell::Cell::new(0),
             hookup_dd_well_rect_dp: std::cell::Cell::new(None),
             hookup_dd_max_scroll: std::cell::Cell::new(0.0),
             hookup_dropdown_anim: None,
@@ -352,6 +354,11 @@ impl Default for SettingsState {
 }
 
 impl SettingsState {
+    pub fn reset_hookup_dd_scroll(&self) {
+        self.hookup_dd_scroll_y.set(0.0);
+        self.hookup_dd_scroll_gen.set(self.hookup_models_gen);
+    }
+
     pub fn is_expanded(&self, key: &str) -> bool {
         self.expanded_sections.contains(key)
     }
@@ -492,6 +499,7 @@ impl SettingsState {
                     self.hookup_reuse_mimo_key = false;
                 }
                 self.invalidate_hookup_models_fetch(None);
+                self.reset_hookup_dd_scroll();
             }
             EDIT_HOOK_ENV_KEY => self.hookup_env_key = value,
             EDIT_HOOK_SUBAGENT_MODEL => self.hookup_subagent_model = value,

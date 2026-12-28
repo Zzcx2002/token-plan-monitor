@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 
-use std::time::Instant;
-
 use super::*;
+use crate::main_window::settings::dispatch::dispatch_settings_hit;
 use crate::main_window::settings::page_hookup_models::{
-    catalog_meta_height, draw_catalog_meta_and_dropdown,
+    catalog_meta_height, draw_catalog_meta_and_dropdown_with_progress,
 };
 use crate::main_window::settings::SettingsState;
 use crate::main_window::sidebar_anim::SidebarState;
@@ -60,6 +59,21 @@ fn two_pass_dib_blocks_base_text_bleed_and_preserves_outside_rb() -> Result<(), 
         crate::main_window::chrome::set_body_clip_bottom(h as f32);
         crate::main_window::chrome::draw_main_texts(&mut dib, &base_texts, dwrite.as_ref(), scale);
 
+        // Non-vacuous check: Pass 1 must actually have painted red text pixels outside popup.
+        let mut pass1_red_outside = 0usize;
+        for py in 50..120 {
+            for px in (40..52).chain(230..255) {
+                let p = pixel_bgra(&dib, px, py);
+                if p != [20, 60, 220, 255] && p[2] > 180 {
+                    pass1_red_outside += 1;
+                }
+            }
+        }
+        assert!(
+            pass1_red_outside > 0,
+            "dark={is_dark}: Pass 1 painted zero red text pixels outside popup"
+        );
+
         let shell = ShellLayout::compute(w as f32, h as f32, 56.0, 56.0, MainTab::Overview);
         let queue = OverlayQueue {
             vp_top: 32.0,
@@ -91,7 +105,6 @@ fn two_pass_dib_blocks_base_text_bleed_and_preserves_outside_rb() -> Result<(), 
             &mut hits,
             icons,
             dwrite.as_ref(),
-            None,
             None,
             h as f32,
             scale,
@@ -129,6 +142,57 @@ fn two_pass_dib_blocks_base_text_bleed_and_preserves_outside_rb() -> Result<(), 
             }
         }
         assert!(checked > 10_000);
+
+        // L2: verify non-empty Pass 2 overlay text actually renders on top of interior fill.
+        let text_queue = OverlayQueue {
+            vp_top: 32.0,
+            vp_bot: h as f32 - 8.0,
+            win_w: w as f32,
+            select_popups: vec![SelectPopupSpec {
+                x: 60.0,
+                anchor_top: 20.0,
+                anchor_bottom: 48.0,
+                w: 160.0,
+                items: vec![(
+                    "Option Alpha".to_string(),
+                    false,
+                    HitAction::SelectPlan(Some(0)),
+                )],
+                brand_ids: Vec::new(),
+                is_dark,
+            }],
+            rail_tooltip: None,
+            export_toast: None,
+        };
+        let text_layout = layout_overlays(&text_queue, &shell, scale, 0.0);
+        let mut ov_texts = Vec::new();
+        let mut ov_hits = Vec::new();
+        render_overlays_pass2(
+            &mut dib,
+            &text_layout,
+            &mut ov_texts,
+            &mut ov_hits,
+            icons,
+            dwrite.as_ref(),
+            None,
+            h as f32,
+            scale,
+            palette,
+        )?;
+        assert!(ov_texts.iter().any(|t| t.text.contains("Option Alpha")));
+        let mut painted_glyph = false;
+        for py in 54..76 {
+            for px in 70..190 {
+                if pixel_bgra(&dib, px, py) != expected_interior {
+                    painted_glyph = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            painted_glyph,
+            "dark={is_dark}: Pass 2 text drew zero pixels"
+        );
     }
     Ok(())
 }
@@ -194,23 +258,37 @@ fn topmost_hit_none_backdrop_blocks_underlying_tooltip() -> Result<(), String> {
 }
 
 #[test]
-fn rail_tooltip_alpha_threshold_and_slide() {
+fn rail_tooltip_alpha_threshold_and_slide() -> Result<(), &'static str> {
     let shell = ShellLayout::compute(760.0, 620.0, 56.0, 56.0, MainTab::Overview);
-    let mut sb = SidebarState::new(true, 760.0);
-    // Below 0.35 -> hidden; >= 0.35 -> opaque card with <= 2dp slide.
-    sb.on_rail_hover_enter(1, false, true);
-    let full = layout_rail_tooltip(&shell, &sb);
-    assert!(full.is_some());
-    assert_eq!(full.as_ref().map(|s| s.label), Some("Token 统计"));
+    let mut sb_full = SidebarState::new(true, 760.0);
+    sb_full.on_rail_hover_enter(1, false, true);
+    let full = layout_rail_tooltip(&shell, &sb_full).ok_or("missing full tooltip")?;
+    assert_eq!(full.label, "Token 统计");
 
-    // Verify helper formula bounds directly.
-    const {
-        assert!(RAIL_TOOLTIP_MIN_ALPHA_T == 0.35);
-        assert!(RAIL_TOOLTIP_SLIDE_DP == 2.0);
-    }
-    let mut sb_hidden = SidebarState::new(true, 760.0);
-    sb_hidden.on_rail_hover_enter(1, false, false);
-    assert!(layout_rail_tooltip(&shell, &sb_hidden).is_none());
+    // Step FadingIn across 0.35 threshold and confirm <= 2dp Y slide.
+    let mut sb = SidebarState::new(true, 760.0);
+    sb.on_rail_hover_enter(1, true, false);
+    sb.step(0.005, 5);
+    let a_low = sb.tooltip_alpha();
+    assert!(
+        a_low > 0.0 && a_low < 0.35,
+        "expected low alpha, got {a_low}"
+    );
+    assert!(layout_rail_tooltip(&shell, &sb).is_none());
+
+    sb.step(0.025, 25);
+    let a_mid = sb.tooltip_alpha();
+    assert!(
+        (0.35..1.0).contains(&a_mid),
+        "expected mid alpha, got {a_mid}"
+    );
+    let mid = layout_rail_tooltip(&shell, &sb).ok_or("missing mid-fade tooltip")?;
+    let dy = mid.rect[1] - full.rect[1];
+    assert!(
+        dy > 0.0 && dy <= RAIL_TOOLTIP_SLIDE_DP,
+        "unexpected dy={dy}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -240,7 +318,7 @@ fn hookup_dropdown_caps_224dp_and_clips_rows_during_anim() -> Result<(), String>
     );
 
     let (mut texts, mut hits) = (Vec::new(), Vec::new());
-    let _ = draw_catalog_meta_and_dropdown(
+    let _ = draw_catalog_meta_and_dropdown_with_progress(
         &mut pm.as_mut(),
         &mut texts,
         &mut hits,
@@ -252,6 +330,7 @@ fn hookup_dropdown_caps_224dp_and_clips_rows_during_anim() -> Result<(), String>
         640.0,
         1.0,
         resolve_palette(false),
+        1.0,
     );
     let well = st.hookup_dd_well_rect_dp.get().ok_or("missing well rect")?;
     assert!((well[3] - 224.0).abs() < 0.5);
@@ -260,11 +339,9 @@ fn hookup_dropdown_caps_224dp_and_clips_rows_during_anim() -> Result<(), String>
         assert!(hr.y >= well[1] && hr.y + hr.h <= well[1] + well[3] + 0.5);
     }
 
-    // Mid-animation progress (`0.4`): every hit must stay inside `[well_top, well_bot]`.
-    st.hookup_dropdown_anim = Some((Instant::now(), true, 0.4));
-    let mut sb_texts = Vec::new();
-    let mut sb_hits = Vec::new();
-    let _ = draw_catalog_meta_and_dropdown(
+    // M2: explicit progress `0.4` bypasses instant_hookup_motion() and clips hits.
+    let (mut sb_texts, mut sb_hits) = (Vec::new(), Vec::new());
+    let _ = draw_catalog_meta_and_dropdown_with_progress(
         &mut pm.as_mut(),
         &mut sb_texts,
         &mut sb_hits,
@@ -276,13 +353,122 @@ fn hookup_dropdown_caps_224dp_and_clips_rows_during_anim() -> Result<(), String>
         640.0,
         1.0,
         resolve_palette(false),
+        0.4,
     );
     let mid_well = st.hookup_dd_well_rect_dp.get().ok_or("missing mid well")?;
+    assert!(
+        mid_well[3] < 120.0,
+        "expected mid_well < 120dp: {mid_well:?}"
+    );
+    assert!(
+        sb_hits.len() < hits.len(),
+        "expected fewer hits at prog=0.4"
+    );
     for hr in &sb_hits {
         assert!(
             hr.y >= mid_well[1] && hr.y + hr.h <= mid_well[1] + mid_well[3] + 0.5,
             "mid-anim hit leaked: {hr:?} outside {mid_well:?}"
         );
     }
+
+    // M1 regression: expanded mixed models at `prog = 0.18` shows warning header without footer.
+    st.hookup_mixed_models_expanded = true;
+    let (mut ov_texts, mut ov_hits) = (Vec::new(), Vec::new());
+    let _ = draw_catalog_meta_and_dropdown_with_progress(
+        &mut pm.as_mut(),
+        &mut ov_texts,
+        &mut ov_hits,
+        &st,
+        None,
+        false,
+        16.0,
+        16.0,
+        640.0,
+        1.0,
+        resolve_palette(false),
+        0.18,
+    );
+    assert!(ov_texts.iter().any(|t| t.text.contains("混排或扩展模型")));
+    assert!(!ov_hits
+        .iter()
+        .any(|r| r.action == HitAction::SettingsToggleHookupMixedModels));
     Ok(())
+}
+
+#[test]
+fn hookup_dropdown_scroll_reset_and_first_notch_up() -> Result<(), String> {
+    let mut pm = Pixmap::new(760, 700).ok_or("Pixmap::new failed")?;
+    let mut st = SettingsState {
+        hookup_cli: "claude".to_string(),
+        hookup_provider: "volcengine".to_string(),
+        hookup_source_kind: "plan".to_string(),
+        hookup_model_dropdown_open: true,
+        ..SettingsState::default()
+    };
+    st.hookup_dd_well_rect_dp
+        .set(Some([16.0, 40.0, 300.0, 224.0]));
+    st.hookup_dd_max_scroll.set(56.0);
+    st.hookup_dd_scroll_gen.set(st.hookup_models_gen);
+    st.hookup_dd_scroll_y.set(336.0);
+    assert!(st.try_scroll_hookup_dropdown(120, Some((60.0, 80.0))));
+    assert!((st.hookup_dd_scroll_y.get() - 28.0).abs() < 0.01);
+
+    let _ = dispatch_settings_hit(
+        &mut st,
+        &HitAction::SettingsToggleHookupMixedModels,
+        None,
+        std::ptr::null_mut(),
+    );
+    assert_eq!(st.hookup_dd_scroll_y.get(), 0.0);
+
+    st.hookup_dd_scroll_y.set(84.0);
+    let _ = dispatch_settings_hit(
+        &mut st,
+        &HitAction::SettingsSelectHookupProvider("bailian".to_string()),
+        None,
+        std::ptr::null_mut(),
+    );
+    assert_eq!(st.hookup_dd_scroll_y.get(), 0.0);
+
+    st.hookup_model_dropdown_open = false;
+    st.hookup_dd_scroll_y.set(56.0);
+    let (mut t, mut h) = (Vec::new(), Vec::new());
+    let _ = draw_catalog_meta_and_dropdown_with_progress(
+        &mut pm.as_mut(),
+        &mut t,
+        &mut h,
+        &st,
+        None,
+        false,
+        16.0,
+        16.0,
+        640.0,
+        1.0,
+        resolve_palette(false),
+        0.0,
+    );
+    assert_eq!(st.hookup_dd_scroll_y.get(), 0.0);
+    Ok(())
+}
+
+#[test]
+fn overlay_record_rect_fractional_dpi_no_gap() {
+    let shell = ShellLayout::compute(920.0, 640.0, 56.0, 56.0, MainTab::Overview);
+    let rect = [10.3_f32, 20.1, 100.3, 28.3];
+    for s in [1.25_f32, 1.5] {
+        let queue = OverlayQueue {
+            vp_top: 32.0,
+            vp_bot: 632.0,
+            win_w: 920.0,
+            select_popups: Vec::new(),
+            rail_tooltip: Some(RailTooltipSpec { rect, label: "t" }),
+            export_toast: None,
+        };
+        let layout = layout_overlays(&queue, &shell, s, 0.0);
+        let px = layout.overlay_rects_px[0];
+        assert!(px[0] <= (rect[0] * s).floor() as i32);
+        assert!(px[0] + px[2] >= ((rect[0] + rect[2]) * s).ceil() as i32);
+        assert!(px[1] <= (rect[1] * s).floor() as i32);
+        assert!(px[1] + px[3] >= ((rect[1] + rect[3]) * s).ceil() as i32);
+    }
 }

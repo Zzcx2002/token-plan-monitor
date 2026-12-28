@@ -546,14 +546,9 @@ mod tests {
             let mut sb = SidebarState::new(true, 760.0);
             sb.on_rail_hover_enter(idx, false, true);
             let mut texts = Vec::new();
-            draw_rail_tooltip(
-                &mut pm.as_mut(),
-                &mut texts,
-                &layout,
-                &sb,
-                1.0,
-                &LIGHT_PALETTE,
-            );
+            let rt = crate::main_window::overlay::layout_rail_tooltip(&layout, &sb)
+                .ok_or("missing rail tooltip layout")?;
+            draw_rail_tooltip(&mut pm.as_mut(), &mut texts, &rt, 1.0, &LIGHT_PALETTE);
             let item = texts.first().ok_or("missing tooltip text item")?;
             assert_eq!(item.text, label);
             assert!(item.centered);

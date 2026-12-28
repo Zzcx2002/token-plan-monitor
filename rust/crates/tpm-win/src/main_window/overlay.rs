@@ -18,12 +18,11 @@ use crate::main_window::chrome::{paint_export_toast, paint_hover_tooltip};
 use crate::main_window::controls::{
     fit_dp, push_text, push_text_centered, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::sidebar_anim::SidebarState;
 use crate::main_window::sidebar_layout::ShellLayout;
 pub(crate) use crate::main_window::widgets::{layout_rail_tooltip, RailTooltipSpec};
 #[cfg(test)]
 pub(crate) use crate::main_window::widgets::{
-    rail_tooltip_width_dp, RAIL_LABELS, RAIL_TOOLTIP_MIN_ALPHA_T, RAIL_TOOLTIP_SLIDE_DP,
+    rail_tooltip_width_dp, RAIL_LABELS, RAIL_TOOLTIP_SLIDE_DP,
 };
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{fill_rounded_rect, hex_color, rgb_color, stroke_rounded_rect};
@@ -102,12 +101,11 @@ impl OverlayLayout {
             let (x1, y1) = ((bx + bw).max(r[0] + r[2]), (by + bh).max(r[1] + r[3]));
             [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
         }));
-        let px = [
-            (r[0] * s).floor() as i32,
-            (r[1] * s).floor() as i32,
-            (r[2] * s).ceil().max(0.0) as i32,
-            (r[3] * s).ceil().max(0.0) as i32,
-        ];
+        let x0 = (r[0] * s).floor() as i32;
+        let y0 = (r[1] * s).floor() as i32;
+        let x1 = ((r[0] + r[2]) * s).ceil() as i32;
+        let y1 = ((r[1] + r[3]) * s).ceil() as i32;
+        let px = [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)];
         self.overlay_rects_px.push(px);
         px
     }
@@ -359,29 +357,6 @@ fn paint_select_popup(
     }
 }
 
-fn paint_rail_tooltip(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    spec: &RailTooltipSpec,
-    scale: f32,
-    pal: &SemanticPalette,
-) {
-    let [tx, ty, tw, _] = spec.rect;
-    draw_l3_panel(pm, spec.rect, 6.0, None, scale, pal.name == "dark");
-    let w = (tw - 14.0).max(20.0);
-    push_text_centered(
-        texts,
-        fit_dp(spec.label, w, 11.0),
-        tx + 7.0,
-        ty + 5.0,
-        w,
-        14.0,
-        TextRole::BodyBold,
-        11.0,
-        pal.text,
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_overlays_pass2(
     dib: &mut DibSurface,
@@ -390,7 +365,6 @@ pub(crate) fn render_overlays_pass2(
     hits: &mut Vec<HitRegion>,
     icons: &BrandIconPool,
     dwrite: Option<&DWriteEngine>,
-    rail_ctx: Option<(&ShellLayout, &SidebarState)>,
     hover_pos: Option<(f32, f32)>,
     h_dp: f32,
     scale: f32,
@@ -420,19 +394,14 @@ pub(crate) fn render_overlays_pass2(
                 palette,
             );
         }
-        if layout.rail_tooltip.is_some() {
-            if let Some((sh, sb)) = rail_ctx {
-                crate::main_window::sidebar::draw_rail_tooltip(
-                    &mut pmut,
-                    overlay_texts,
-                    sh,
-                    sb,
-                    scale,
-                    palette,
-                );
-            } else if let Some(rt) = &layout.rail_tooltip {
-                paint_rail_tooltip(&mut pmut, overlay_texts, rt, scale, palette);
-            }
+        if let Some(rt) = &layout.rail_tooltip {
+            crate::main_window::sidebar::draw_rail_tooltip(
+                &mut pmut,
+                overlay_texts,
+                rt,
+                scale,
+                palette,
+            );
         }
         if let Some(ht) = &layout.hover_tooltip {
             paint_hover_tooltip(&mut pmut, overlay_texts, ht, scale, palette);
@@ -515,14 +484,24 @@ pub(crate) fn enqueue_or_draw_select_popup(
 pub(crate) fn draw_rail_tooltip(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
-    layout: &ShellLayout,
-    sidebar: &SidebarState,
+    spec: &RailTooltipSpec,
     scale: f32,
     pal: &SemanticPalette,
 ) {
-    if let Some(spec) = layout_rail_tooltip(layout, sidebar) {
-        paint_rail_tooltip(pm, texts, &spec, scale, pal);
-    }
+    let [tx, ty, tw, _] = spec.rect;
+    draw_l3_panel(pm, spec.rect, 6.0, None, scale, pal.name == "dark");
+    let w = (tw - 14.0).max(20.0);
+    push_text_centered(
+        texts,
+        fit_dp(spec.label, w, 11.0),
+        tx + 7.0,
+        ty + 5.0,
+        w,
+        14.0,
+        TextRole::BodyBold,
+        11.0,
+        pal.text,
+    );
 }
 
 #[cfg(test)]

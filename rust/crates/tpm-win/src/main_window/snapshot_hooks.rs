@@ -101,90 +101,112 @@ pub(crate) fn render_main_window_snapshot_with_opts(
     let (body_y, clip_top, viewport_bottom) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
     let (pad_x, content_w) = (shell.content_x, shell.content_w);
     let _edit_x_guard = body_clip::EditClipXGuard::enter(shell.sidebar_w, w_dp, false);
-    let content_h = match params.tab {
-        MainTab::Overview => render_overview_tab(
-            &mut pmut,
-            &mut texts,
-            &mut hits,
-            params.state,
-            params.overview,
-            renderer.icons,
-            pad_x,
-            body_y,
-            content_w,
-            viewport_bottom,
-            params.scroll_y,
-            scale,
-            palette,
-        ),
-        MainTab::Tokens => render_tokens_tab(
-            &mut pmut,
-            &mut texts,
-            &mut hits,
-            params.state,
-            params.tokens,
-            renderer.icons,
-            pad_x,
-            body_y,
-            content_w,
-            viewport_bottom,
-            params.scroll_y,
-            scale,
-            palette,
-            now,
-        ),
-        MainTab::History => render_history_tab(
-            &mut pmut,
-            &mut texts,
-            &mut hits,
-            params.state,
-            params.history,
-            renderer.icons,
-            pad_x,
-            body_y,
-            content_w,
-            viewport_bottom,
-            params.scroll_y,
-            scale,
-            palette,
-        ),
-        MainTab::Hookup => {
-            8.0 + render_hookup_page(
+    let (content_h, mut overlay_queue) = {
+        let og =
+            crate::main_window::overlay::OverlayFrameGuard::enter(clip_top, viewport_bottom, w_dp);
+        let h = match params.tab {
+            MainTab::Overview => render_overview_tab(
+                &mut pmut,
+                &mut texts,
+                &mut hits,
+                params.state,
+                params.overview,
+                renderer.icons,
+                pad_x,
+                body_y,
+                content_w,
+                viewport_bottom,
+                params.scroll_y,
+                scale,
+                palette,
+            ),
+            MainTab::Tokens => render_tokens_tab(
+                &mut pmut,
+                &mut texts,
+                &mut hits,
+                params.state,
+                params.tokens,
+                renderer.icons,
+                pad_x,
+                body_y,
+                content_w,
+                viewport_bottom,
+                params.scroll_y,
+                scale,
+                palette,
+                now,
+            ),
+            MainTab::History => render_history_tab(
+                &mut pmut,
+                &mut texts,
+                &mut hits,
+                params.state,
+                params.history,
+                renderer.icons,
+                pad_x,
+                body_y,
+                content_w,
+                viewport_bottom,
+                params.scroll_y,
+                scale,
+                palette,
+            ),
+            MainTab::Hookup => {
+                8.0 + render_hookup_page(
+                    &mut pmut,
+                    &mut texts,
+                    &mut hits,
+                    &mut edits,
+                    params.settings,
+                    Some(renderer.icons),
+                    is_dark,
+                    pad_x,
+                    body_y + 8.0 - params.scroll_y,
+                    content_w,
+                    clip_top,
+                    viewport_bottom,
+                    scale,
+                    palette,
+                )
+            }
+            MainTab::Settings => render_settings_tab(
                 &mut pmut,
                 &mut texts,
                 &mut hits,
                 &mut edits,
+                params.state,
                 params.settings,
                 Some(renderer.icons),
-                is_dark,
                 pad_x,
-                body_y + 8.0 - params.scroll_y,
+                body_y,
                 content_w,
-                clip_top,
-                viewport_bottom,
+                params.scroll_y,
+                (viewport_bottom - body_y).max(40.0),
                 scale,
                 palette,
-            )
-        }
-        MainTab::Settings => render_settings_tab(
-            &mut pmut,
-            &mut texts,
-            &mut hits,
-            &mut edits,
-            params.state,
-            params.settings,
-            Some(renderer.icons),
-            pad_x,
-            body_y,
-            content_w,
-            params.scroll_y,
-            (viewport_bottom - body_y).max(40.0),
-            scale,
-            palette,
-        ),
+            ),
+        };
+        (h, og.take_queue())
     };
+    overlay_queue.rail_tooltip = crate::main_window::overlay::layout_rail_tooltip(&shell, &sb);
+    let overlay_layout =
+        crate::main_window::overlay::layout_overlays(&overlay_queue, &shell, scale, 0.0);
     let is_settings = params.tab == MainTab::Settings;
     let is_edit_tab = matches!(params.tab, MainTab::Settings | MainTab::Hookup);
+    if is_edit_tab && !overlay_layout.overlay_rects_px.is_empty() {
+        let _ = chrome::apply_overlay_edit_occlusion(
+            &mut texts,
+            &mut edits,
+            &overlay_layout.overlay_rects_px,
+            None,
+            shell.sidebar_w,
+            w_dp,
+            clip_top,
+            viewport_bottom,
+            scale,
+            palette,
+        );
+    }
     body_clip::finalize_body_clip(
         &mut pmut,
         &mut texts,
@@ -255,11 +277,22 @@ pub(crate) fn render_main_window_snapshot_with_opts(
         false,
         palette,
     );
-    sidebar::draw_rail_tooltip(&mut pmut, &mut texts, &shell, &sb, scale, palette);
-
     let _ = (pmut,);
     dib.swizzle_rgba_to_bgra_in_place();
     chrome::draw_main_texts(dib, &texts, renderer.dwrite.as_ref(), scale);
+    let mut overlay_texts: Vec<TextBufItem> = Vec::with_capacity(32);
+    crate::main_window::overlay::render_overlays_pass2(
+        dib,
+        &overlay_layout,
+        &mut overlay_texts,
+        &mut hits,
+        renderer.icons,
+        renderer.dwrite.as_ref(),
+        None,
+        h_dp,
+        scale,
+        palette,
+    )?;
 
     let stride = dib.stride_bytes();
     let row_bytes = (w_px as usize) * 4;

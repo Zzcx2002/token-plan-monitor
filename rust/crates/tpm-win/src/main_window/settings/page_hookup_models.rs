@@ -28,6 +28,11 @@ impl SettingsState {
         delta: i16,
         hover_pos: Option<(f32, f32)>,
     ) -> bool {
+        if !self.hookup_model_dropdown_open
+            || self.hookup_dd_scroll_gen.get() != self.hookup_models_gen
+        {
+            self.reset_hookup_dd_scroll();
+        }
         let Some([wx, wy, ww, wh]) = self.hookup_dd_well_rect_dp.get() else {
             return false;
         };
@@ -39,26 +44,9 @@ impl SettingsState {
             return false;
         }
         let step = (delta as f32 / 120.0) * ROW_H_DP;
-        self.hookup_dd_scroll_y = (self.hookup_dd_scroll_y - step).clamp(0.0, max_s);
+        let cur = self.hookup_dd_scroll_y.get().clamp(0.0, max_s);
+        self.hookup_dd_scroll_y.set((cur - step).clamp(0.0, max_s));
         true
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn defer_shifted_edits_during_dd_anim(
-    texts: &mut Vec<TextBufItem>,
-    edits: &mut [crate::win32_sys::edit_host::EditFieldSpec],
-    vp_top: f32,
-    vp_bot: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    let (sb_w, w_dp, _) = crate::main_window::body_clip::current_edit_x_bounds();
-    crate::main_window::sidebar_layout::draw_static_edit_previews(
-        texts, edits, sb_w, w_dp, vp_top, vp_bot, scale, palette,
-    );
-    for spec in edits {
-        spec.visible = false;
     }
 }
 
@@ -139,10 +127,42 @@ pub(crate) fn draw_catalog_meta_and_dropdown(
     icons: Option<&BrandIconPool>,
     is_dark: bool,
     ix: f32,
+    y: f32,
+    iw: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
+    draw_catalog_meta_and_dropdown_with_progress(
+        pm,
+        texts,
+        hits,
+        st,
+        icons,
+        is_dark,
+        ix,
+        y,
+        iw,
+        scale,
+        palette,
+        st.dropdown_progress(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn draw_catalog_meta_and_dropdown_with_progress(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    st: &SettingsState,
+    icons: Option<&BrandIconPool>,
+    is_dark: bool,
+    ix: f32,
     mut y: f32,
     iw: f32,
     scale: f32,
     palette: &SemanticPalette,
+    prog: f32,
 ) -> f32 {
     let start_y = y;
 
@@ -209,7 +229,9 @@ pub(crate) fn draw_catalog_meta_and_dropdown(
         y += 22.0;
     }
 
-    let prog = st.dropdown_progress();
+    if !st.hookup_model_dropdown_open || st.hookup_dd_scroll_gen.get() != st.hookup_models_gen {
+        st.reset_hookup_dd_scroll();
+    }
     if prog > 0.01 {
         let matches = filtered_models(st);
         let has_overflow = matches.len() > PRIMARY_VISIBLE_MODELS;
@@ -278,7 +300,7 @@ pub(crate) fn draw_catalog_meta_and_dropdown(
             }
         } else {
             let show_header = header_h > 0.0 && vis_h >= 28.0;
-            let show_footer = has_overflow && vis_h >= 34.0;
+            let show_footer = has_overflow && vis_h >= 34.0 + header_h;
             let mut ry = inner_top;
             if show_header {
                 fill_rounded_rect(
@@ -310,7 +332,7 @@ pub(crate) fn draw_catalog_meta_and_dropdown(
             let list_top = ry;
             let list_bot = (inner_bot - if show_footer { footer_h } else { 0.0 }).max(list_top);
             let avail_rows = ((list_bot - list_top) / ROW_H_DP).floor() as usize;
-            let scroll_y = st.hookup_dd_scroll_y.clamp(0.0, max_scroll);
+            let scroll_y = st.hookup_dd_scroll_y.get().clamp(0.0, max_scroll);
             let first_row = ((scroll_y / ROW_H_DP).round() as usize).min(max_first);
             let scroll_gutter = if max_scroll > 0.5 { 6.0 } else { 0.0 };
             let mult_col_w = if matches.iter().take(show_n).any(|m| m.multiplier.is_some()) {
@@ -456,6 +478,7 @@ pub(crate) fn draw_catalog_meta_and_dropdown(
         }
         y += vis_h + 6.0;
     } else {
+        st.reset_hookup_dd_scroll();
         st.hookup_dd_well_rect_dp.set(None);
         st.hookup_dd_max_scroll.set(0.0);
     }

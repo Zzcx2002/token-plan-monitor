@@ -324,6 +324,7 @@ impl MainWindowSurface {
         if (prev_tab == MainTab::Hookup) != (tab == MainTab::Hookup) {
             self.settings
                 .invalidate_hookup_models_fetch(self.data_dir.as_deref());
+            self.settings.reset_hookup_dd_scroll();
         }
         self.active_tab = tab;
         self.sidebar.focus_slot = nav_idx as u8;
@@ -401,6 +402,7 @@ impl MainWindowSurface {
         self.pending_hotkey_toggle_theme = false;
         self.last_anim_tick = None;
         self.settings.on_window_hide();
+        self.settings.reset_hookup_dd_scroll();
         self.edit_host.destroy_all();
         self.win.hide();
         self.backing.release();
