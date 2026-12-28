@@ -9,9 +9,7 @@ use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{push_text, HitAction, HitRegion, TextBufItem};
 use crate::main_window::settings::SettingsState;
-use crate::render::canvas::{
-    draw_window_caption_buttons, fill_rounded_rect, hex_color, ControlState,
-};
+use crate::render::canvas::{draw_window_caption_buttons, hex_color, ControlState};
 use crate::state_m3::MainTab;
 use crate::win32_sys::dwrite::TextRole;
 
@@ -69,66 +67,6 @@ pub(super) fn draw_main_texts(
             );
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_export_toast_opt(
-    pmut: &mut tiny_skia::PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    fb: Option<&(String, bool, std::time::Instant)>,
-    now: std::time::Instant,
-    pane_x: f32,
-    w_dp: f32,
-    h_dp: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    let Some((msg, is_err, until)) = fb else {
-        return;
-    };
-    if now >= *until {
-        return;
-    }
-    let pane_w = (w_dp - pane_x).max(160.0);
-    let tw = (pane_w - 48.0).clamp(160.0, 460.0);
-    let tx = pane_x + (pane_w - tw) * 0.5;
-    let ty = (h_dp - 42.0).max(60.0);
-    let bg = palette.card;
-    let bd = if *is_err {
-        palette.error
-    } else {
-        palette.accent
-    };
-    fill_rounded_rect(
-        pmut,
-        tx * scale,
-        ty * scale,
-        tw * scale,
-        28.0 * scale,
-        8.0 * scale,
-        hex_color(bg, 255),
-    );
-    crate::render::canvas::stroke_rounded_rect(
-        pmut,
-        tx * scale,
-        ty * scale,
-        tw * scale,
-        28.0 * scale,
-        8.0 * scale,
-        1.0,
-        hex_color(bd, 255),
-    );
-    push_text(
-        texts,
-        crate::main_window::controls::fit_dp(msg, tw - 20.0, 11.0),
-        tx + 10.0,
-        ty + 6.0,
-        tw - 20.0,
-        16.0,
-        TextRole::Body,
-        11.0,
-        if *is_err { palette.error } else { palette.text },
-    );
 }
 
 /// Build a sanitized JSON configuration snapshot (ZERO API keys / tokens / passwords).
@@ -299,21 +237,28 @@ pub(super) fn draw_right_caption(
     );
 }
 
-/// Draw an in-surface `HoverTooltip` (`card` bg, `border_subtle`, `4dp` radius, zero extra HWND).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_hover_tooltip(
-    pm: &mut tiny_skia::PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
+#[derive(Debug, Clone)]
+pub(crate) struct HoverTooltipSpec {
+    pub rect: [f32; 4],
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExportToastSpec {
+    pub rect: [f32; 4],
+    pub msg: String,
+    pub is_err: bool,
+}
+
+pub(crate) fn layout_hover_tooltip(
     lines: &[String],
-    anchor_x: f32,
-    anchor_y: f32,
+    ax: f32,
+    ay: f32,
     win_w: f32,
     win_h: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
+) -> Option<HoverTooltipSpec> {
     if lines.is_empty() {
-        return;
+        return None;
     }
     let (pad_x, pad_y, line_h) = (8.0_f32, 6.0_f32, 15.0_f32);
     let max_lw = lines
@@ -322,43 +267,67 @@ pub fn draw_hover_tooltip(
         .fold(40.0_f32, f32::max);
     let tw = (max_lw + pad_x * 2.0).min((win_w - 16.0).max(80.0));
     let th = lines.len() as f32 * line_h + pad_y * 2.0;
-    let tx = if anchor_x + 12.0 + tw > win_w - 8.0 {
-        (anchor_x - tw - 12.0).max(8.0)
+    let tx = if ax + 12.0 + tw > win_w - 8.0 {
+        (ax - tw - 12.0).max(8.0)
     } else {
-        anchor_x + 12.0
+        ax + 12.0
     };
-    let ty = if anchor_y - th - 10.0 < 8.0 {
-        (anchor_y + 14.0).min((win_h - th - 8.0).max(8.0))
+    let ty = if ay - th - 10.0 < 8.0 {
+        (ay + 14.0).min((win_h - th - 8.0).max(8.0))
     } else {
-        anchor_y - th - 10.0
+        ay - th - 10.0
     };
-    crate::main_window::controls::draw_popup_shadow(
-        pm,
-        [tx, ty, tw, th],
-        4.0,
-        scale,
-        palette.name == "dark",
-    );
-    crate::render::canvas::draw_card(
-        pm,
-        tx * scale,
-        ty * scale,
-        tw * scale,
-        th * scale,
-        4.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border_subtle, 255),
-    );
-    for (i, line) in lines.iter().enumerate() {
-        let color = if i == 0 { palette.text } else { palette.muted };
-        let role = if i == 0 {
-            TextRole::BodyBold
+    Some(HoverTooltipSpec {
+        rect: [tx, ty, tw, th],
+        lines: lines.to_vec(),
+    })
+}
+
+pub(crate) fn layout_export_toast(
+    fb: Option<&(String, bool, std::time::Instant)>,
+    now: std::time::Instant,
+    pane_x: f32,
+    w_dp: f32,
+    h_dp: f32,
+) -> Option<ExportToastSpec> {
+    let (msg, is_err, until) = fb?;
+    if now >= *until {
+        return None;
+    }
+    let pane_w = (w_dp - pane_x).max(160.0);
+    let tw = (pane_w - 48.0).clamp(160.0, 460.0);
+    Some(ExportToastSpec {
+        rect: [
+            pane_x + (pane_w - tw) * 0.5,
+            (h_dp - 42.0).max(60.0),
+            tw,
+            28.0,
+        ],
+        msg: msg.clone(),
+        is_err: *is_err,
+    })
+}
+
+pub(crate) fn paint_hover_tooltip(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    spec: &HoverTooltipSpec,
+    scale: f32,
+    pal: &SemanticPalette,
+) {
+    let [tx, ty, tw, _] = spec.rect;
+    crate::main_window::overlay::draw_l3_panel(pm, spec.rect, 6.0, None, scale, pal.name == "dark");
+    let (pad_x, pad_y, line_h) = (8.0_f32, 6.0_f32, 15.0_f32);
+    for (i, line) in spec.lines.iter().enumerate() {
+        let (color, role) = if i == 0 {
+            (pal.text, TextRole::BodyBold)
         } else {
-            TextRole::Numeric
+            (pal.muted, TextRole::Numeric)
         };
+        let txt = crate::main_window::controls::fit_dp(line, tw - pad_x * 2.0, 11.0);
         push_text(
             texts,
-            crate::main_window::controls::fit_dp(line, tw - pad_x * 2.0, 11.0),
+            txt,
             tx + pad_x,
             ty + pad_y + i as f32 * line_h,
             tw - pad_x * 2.0,
@@ -368,6 +337,66 @@ pub fn draw_hover_tooltip(
             color,
         );
     }
+}
+
+pub(crate) fn paint_export_toast(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    spec: &ExportToastSpec,
+    scale: f32,
+    pal: &SemanticPalette,
+) {
+    let [tx, ty, tw, _] = spec.rect;
+    let bd = spec.is_err.then(|| hex_color(pal.error, 255));
+    crate::main_window::overlay::draw_l3_panel(pm, spec.rect, 8.0, bd, scale, pal.name == "dark");
+    let fg = if spec.is_err { pal.error } else { pal.text };
+    let txt = crate::main_window::controls::fit_dp(&spec.msg, tw - 20.0, 11.0);
+    push_text(
+        texts,
+        txt,
+        tx + 10.0,
+        ty + 6.0,
+        tw - 20.0,
+        16.0,
+        TextRole::Body,
+        11.0,
+        fg,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_overlay_edit_occlusion(
+    texts: &mut Vec<TextBufItem>,
+    edits: &mut [crate::win32_sys::edit_host::EditFieldSpec],
+    rects: &[[i32; 4]],
+    focused_fid: Option<u16>,
+    sidebar_w: f32,
+    w_dp: f32,
+    vp_top: f32,
+    vp_bot: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> Option<u16> {
+    if rects.is_empty() {
+        return None;
+    }
+    let occ: Vec<usize> = edits
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s.visible && crate::win32_sys::edit_host::EditHost::spec_intersects_overlays(s, rects)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if occ.is_empty() {
+        return None;
+    }
+    let remember = focused_fid.filter(|fid| occ.iter().any(|&i| edits[i].id == *fid));
+    crate::main_window::sidebar_layout::draw_static_edit_previews_indices(
+        texts, edits, &occ, sidebar_w, w_dp, vp_top, vp_bot, scale, palette,
+    );
+    crate::win32_sys::edit_host::EditHost::occlude_specs_for_overlays(edits, rects);
+    remember
 }
 
 #[cfg(test)]

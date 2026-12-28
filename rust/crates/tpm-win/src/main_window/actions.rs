@@ -188,19 +188,7 @@ impl MainWindowSurface {
     }
 
     pub fn close_any_dropdown(&mut self) -> bool {
-        let had = self.overview.plan_dropdown_open
-            || self.overview.hookup_menu_for.is_some()
-            || self.tokens.source_dropdown_open
-            || self.tokens.model_dropdown_open
-            || self.history.metric_dropdown_open
-            || self.history.account_dropdown_open;
-        self.overview.plan_dropdown_open = false;
-        self.overview.hookup_menu_for = None;
-        self.tokens.source_dropdown_open = false;
-        self.tokens.model_dropdown_open = false;
-        self.history.metric_dropdown_open = false;
-        self.history.account_dropdown_open = false;
-        had
+        crate::main_window::action_types::close_all_dropdowns(self)
     }
 
     pub fn on_key_down(&mut self, vk: u16) -> bool {

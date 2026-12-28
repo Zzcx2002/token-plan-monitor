@@ -13,6 +13,7 @@ mod history_metered;
 mod history_plan;
 mod history_table;
 pub(crate) mod input;
+pub(crate) mod overlay;
 mod overview_agents;
 mod overview_agents_rows;
 mod overview_metered;
@@ -95,6 +96,10 @@ pub struct MainWindowSurface {
     data_dir: Option<PathBuf>,
     hits: Vec<HitRegion>,
     texts: Vec<TextBufItem>,
+    overlay_texts: Vec<TextBufItem>,
+    overlay_popup_scroll: f32,
+    last_overlay_popup_rect: Option<[f32; 4]>,
+    last_overlay_popup_max_scroll: f32,
 }
 
 impl MainWindowSurface {
@@ -175,6 +180,10 @@ impl MainWindowSurface {
             data_dir: None,
             hits: Vec::with_capacity(64),
             texts: Vec::with_capacity(128),
+            overlay_texts: Vec::with_capacity(32),
+            overlay_popup_scroll: 0.0,
+            last_overlay_popup_rect: None,
+            last_overlay_popup_max_scroll: 0.0,
         })
     }
 
@@ -315,6 +324,7 @@ impl MainWindowSurface {
         if (prev_tab == MainTab::Hookup) != (tab == MainTab::Hookup) {
             self.settings
                 .invalidate_hookup_models_fetch(self.data_dir.as_deref());
+            self.settings.reset_hookup_dd_scroll();
         }
         self.active_tab = tab;
         self.sidebar.focus_slot = nav_idx as u8;
@@ -392,11 +402,16 @@ impl MainWindowSurface {
         self.pending_hotkey_toggle_theme = false;
         self.last_anim_tick = None;
         self.settings.on_window_hide();
+        self.settings.reset_hookup_dd_scroll();
         self.edit_host.destroy_all();
         self.win.hide();
         self.backing.release();
         self.hits.clear();
         self.texts.clear();
+        self.overlay_texts.clear();
+        self.overlay_popup_scroll = 0.0;
+        self.last_overlay_popup_rect = None;
+        self.last_overlay_popup_max_scroll = 0.0;
         self.edits_buf.clear();
     }
 
@@ -446,7 +461,28 @@ impl MainWindowSurface {
 
     pub fn on_mouse_wheel(&mut self, delta: i16, state: &ViewState, renderer: &SharedRenderer) {
         let max_scroll = (self.content_h - self.viewport_h()).max(0.0);
-        let handled = if self.active_tab == MainTab::History && self.history.table_open {
+        let in_overlay_popup = self
+            .last_overlay_popup_rect
+            .zip(self.hover_pos)
+            .is_some_and(|([px, py, pw, ph], (hx, hy))| {
+                self.last_overlay_popup_max_scroll > 0.5
+                    && hx >= px
+                    && hx <= px + pw
+                    && hy >= py
+                    && hy <= py + ph
+            });
+        let handled = if in_overlay_popup {
+            let step = (delta as f32 / 120.0) * 28.0;
+            self.overlay_popup_scroll =
+                (self.overlay_popup_scroll - step).clamp(0.0, self.last_overlay_popup_max_scroll);
+            true
+        } else if self.active_tab == MainTab::Hookup
+            && self
+                .settings
+                .try_scroll_hookup_dropdown(delta, self.hover_pos)
+        {
+            true
+        } else if self.active_tab == MainTab::History && self.history.table_open {
             body_clip::try_scroll_history_table(self, delta, max_scroll, state)
         } else {
             let (hk_ok, pos) = (self.active_tab == MainTab::Hookup, self.hover_pos);

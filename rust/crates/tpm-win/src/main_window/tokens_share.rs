@@ -294,8 +294,15 @@ pub(crate) fn frame_is_section_settled(section_key: &str) -> bool {
 pub(crate) struct SectionEditDeferGuard(bool);
 impl SectionEditDeferGuard {
     pub(crate) fn enter(section_key: &str) -> Self {
-        let defer = !frame_is_section_settled(section_key);
-        Self(FRAME_SECTION_EDIT_DEFER.with(|c| c.replace(defer)))
+        Self::enter_if(!frame_is_section_settled(section_key))
+    }
+
+    pub(crate) fn enter_if(defer: bool) -> Self {
+        Self(FRAME_SECTION_EDIT_DEFER.with(|c| {
+            let prev = c.get();
+            c.set(prev || defer);
+            prev
+        }))
     }
 }
 impl Drop for SectionEditDeferGuard {

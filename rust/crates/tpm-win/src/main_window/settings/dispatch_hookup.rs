@@ -145,6 +145,7 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_feedback = None;
             seed_hookup_fields_for_context(st, None, data_dir);
             st.invalidate_hookup_models_fetch(data_dir);
+            st.reset_hookup_dd_scroll();
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupProvider(p) => {
@@ -171,6 +172,7 @@ pub(super) fn dispatch_hookup_hit(
             }
             seed_hookup_fields_for_context(st, None, data_dir);
             st.invalidate_hookup_models_fetch(data_dir);
+            st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
             SettingsEffect::None
         }
@@ -183,6 +185,7 @@ pub(super) fn dispatch_hookup_hit(
                 st.hookup_reuse_mimo_key = false;
                 st.hookup_base_url = derive_hookup_url_from_matrix(st);
                 st.invalidate_hookup_models_fetch(data_dir);
+                st.reset_hookup_dd_scroll();
                 st.hookup_feedback = Some((
                     "已填入本地按量代理地址（套餐模式禁止接入本地代理）。".to_string(),
                     false,
@@ -204,14 +207,17 @@ pub(super) fn dispatch_hookup_hit(
                 if let Some(acc) = target {
                     let cli = st.hookup_cli.clone();
                     st.apply_plan_account_to_hookup(&acc, Some(&cli), data_dir);
+                    st.reset_hookup_dd_scroll();
                 } else {
                     st.hookup_plan_account_id = None;
                     st.hookup_base_url = derive_hookup_url_from_matrix(st);
                     st.invalidate_hookup_models_fetch(data_dir);
+                    st.reset_hookup_dd_scroll();
                 }
             } else {
                 st.hookup_plan_account_id = None;
                 st.invalidate_hookup_models_fetch(data_dir);
+                st.reset_hookup_dd_scroll();
             }
             SettingsEffect::None
         }
@@ -224,6 +230,7 @@ pub(super) fn dispatch_hookup_hit(
             {
                 let cli = st.hookup_cli.clone();
                 st.apply_plan_account_to_hookup(&acc, Some(&cli), data_dir);
+                st.reset_hookup_dd_scroll();
             }
             SettingsEffect::None
         }
@@ -231,12 +238,14 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_plan_scope_override = sc.clone();
             st.hookup_base_url = derive_hookup_url_from_matrix(st);
             st.invalidate_hookup_models_fetch(data_dir);
+            st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
             SettingsEffect::None
         }
         HitAction::SettingsToggleHookupTeamPlan => {
             st.hookup_plan_is_team = !st.hookup_plan_is_team;
             st.invalidate_hookup_models_fetch(data_dir);
+            st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
             SettingsEffect::None
         }
@@ -283,15 +292,18 @@ pub(super) fn dispatch_hookup_hit(
         HitAction::SettingsToggleHookupModelDropdown => {
             let next = !st.hookup_model_dropdown_open;
             st.set_hookup_model_dropdown(next);
+            st.reset_hookup_dd_scroll();
             SettingsEffect::None
         }
         HitAction::SettingsToggleHookupMixedModels => {
             st.hookup_mixed_models_expanded = !st.hookup_mixed_models_expanded;
+            st.reset_hookup_dd_scroll();
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupModel(m) => {
             st.hookup_model = m.clone();
             st.set_hookup_model_dropdown(false);
+            st.reset_hookup_dd_scroll();
             SettingsEffect::None
         }
         HitAction::SettingsApplyHookup => {
@@ -411,6 +423,7 @@ pub(super) fn dispatch_hookup_hit(
                 }
             }
             st.invalidate_hookup_models_fetch(data_dir);
+            st.reset_hookup_dd_scroll();
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupAuthStyle(a) => {
@@ -436,6 +449,7 @@ pub(super) fn dispatch_hookup_hit(
                     &st.hookup_base_url,
                 );
             st.invalidate_hookup_models_fetch(data_dir);
+            st.reset_hookup_dd_scroll();
             SettingsEffect::None
         }
         _ => return None,

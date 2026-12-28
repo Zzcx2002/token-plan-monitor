@@ -11,8 +11,8 @@ use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_inset_group_card,
-    draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_fluent_select, draw_inset_group_card, draw_segmented_bar, push_text,
+    HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tokens_charts::{
     dim_palette, render_model_share_card, render_sparkline_card,
@@ -548,11 +548,12 @@ pub(crate) fn render_tokens_tab_with_pulse(
             }
             ids
         };
-        draw_fluent_select_popup(
+        crate::main_window::overlay::enqueue_or_draw_select_popup(
             pm,
             texts,
             hits,
             pop_x,
+            src_dd_y,
             src_dd_y + 28.0,
             pop_w,
             scale,

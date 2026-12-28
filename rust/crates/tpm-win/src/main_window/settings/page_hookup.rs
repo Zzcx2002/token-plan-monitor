@@ -444,9 +444,12 @@ pub fn render_hookup_page(
         palette,
     );
     fy += model_h;
+    let dd_prog = st.dropdown_progress();
+    let dd_animating = dd_prog > 0.0 && dd_prog < 1.0;
     fy += draw_catalog_meta_and_dropdown(
         pm, texts, hits, st, icons, is_dark, ix, fy, iw, scale, palette,
     );
+    let _dd_defer = crate::main_window::tokens_share::SectionEditDeferGuard::enter_if(dd_animating);
     fy += draw_edit_field(
         pm,
         texts,

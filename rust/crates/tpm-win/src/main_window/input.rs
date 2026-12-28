@@ -186,6 +186,7 @@ pub(crate) fn handle_key_down(mw: &mut MainWindowSurface, vk: u16) -> bool {
             }
             if mw.settings.hookup_model_dropdown_open {
                 mw.settings.set_hookup_model_dropdown(false);
+                mw.settings.reset_hookup_dd_scroll();
                 return true;
             }
         }
@@ -317,6 +318,11 @@ mod tests {
         assert!(mw.tokens.model_dropdown_open);
         assert!(handle_key_down(&mut mw, VK_ESCAPE));
         assert!(!mw.tokens.model_dropdown_open);
+        // Esc from a non-Hookup tab must also close `hookup_model_dropdown_open`.
+        mw.active_tab = MainTab::Overview;
+        mw.settings.hookup_model_dropdown_open = true;
+        assert!(handle_key_down(&mut mw, VK_ESCAPE));
+        assert!(!mw.settings.hookup_model_dropdown_open);
         assert!(!handle_key_down(&mut mw, VK_ESCAPE));
 
         // Arrows, Home, End, Enter/Space, and Tab cycling with zero traps.

@@ -57,6 +57,8 @@ pub struct EditHost {
     font: Hfont,
     font_px: i32,
     clip_left_px: Option<i32>,
+    overlay_rects_px: Vec<[i32; 4]>,
+    occluded_focus_id: Option<u16>,
     last_dark: Option<bool>,
     stats: EditHostStats,
 }
@@ -76,14 +78,67 @@ impl EditHost {
             font: ptr::null_mut(),
             font_px: 0,
             clip_left_px: None,
+            overlay_rects_px: Vec::new(),
+            occluded_focus_id: None,
             last_dark: None,
             stats: EditHostStats::default(),
         }
     }
 
-    #[allow(dead_code)] // Wired in R9-1a
     pub fn set_clip_left_px(&mut self, clip_left_px: Option<i32>) {
         self.clip_left_px = clip_left_px;
+    }
+
+    pub fn set_overlay_rects_px(&mut self, rects: &[[i32; 4]]) {
+        self.overlay_rects_px.clear();
+        self.overlay_rects_px.extend_from_slice(rects);
+    }
+
+    pub fn remember_occluded_focus(&mut self, id: u16) {
+        self.occluded_focus_id = Some(id);
+    }
+
+    pub const fn occluded_focus_id(&self) -> Option<u16> {
+        self.occluded_focus_id
+    }
+
+    pub fn take_restored_overlay_focus(&mut self, specs: &[EditFieldSpec]) -> Option<u16> {
+        let fid = self.occluded_focus_id?;
+        let still_occluded = specs
+            .iter()
+            .find(|s| s.id == fid)
+            .is_some_and(|s| Self::spec_intersects_overlays(s, &self.overlay_rects_px));
+        if still_occluded {
+            return None;
+        }
+        self.occluded_focus_id = None;
+        self.controls
+            .get(&fid)
+            .is_some_and(|c| c.last_visible)
+            .then_some(fid)
+    }
+
+    pub fn spec_intersects_overlays(spec: &EditFieldSpec, rects: &[[i32; 4]]) -> bool {
+        spec.w_px > 0
+            && spec.h_px > 0
+            && rects.iter().any(|&[ox, oy, ow, oh]| {
+                ow > 0
+                    && oh > 0
+                    && spec.x_px < ox.saturating_add(ow)
+                    && spec.x_px.saturating_add(spec.w_px) > ox
+                    && spec.y_px < oy.saturating_add(oh)
+                    && spec.y_px.saturating_add(spec.h_px) > oy
+            })
+    }
+
+    pub fn occlude_specs_for_overlays(specs: &mut [EditFieldSpec], rects: &[[i32; 4]]) -> usize {
+        specs
+            .iter_mut()
+            .filter(|s| s.visible && Self::spec_intersects_overlays(s, rects))
+            .fold(0, |acc, s| {
+                s.visible = false;
+                acc + 1
+            })
     }
 
     pub(crate) const fn is_spec_visible_with_clip(
@@ -154,7 +209,8 @@ impl EditHost {
         let focused_hwnd = eu.query_focus();
 
         for spec in specs {
-            let eff_vis = Self::is_spec_visible_with_clip(spec, self.clip_left_px);
+            let eff_vis = Self::is_spec_visible_with_clip(spec, self.clip_left_px)
+                && !Self::spec_intersects_overlays(spec, &self.overlay_rects_px);
             if eff_vis {
                 self.tab_order.push(spec.id);
             }
@@ -223,6 +279,9 @@ impl EditHost {
         }
         for i in 0..self.stale_ids_buf.len() {
             let sid = self.stale_ids_buf[i];
+            if self.occluded_focus_id == Some(sid) {
+                self.occluded_focus_id = None;
+            }
             if let Some(removed) = self.controls.remove(&sid) {
                 if !removed.hwnd.is_null() {
                     if !focused_hwnd.is_null() && removed.hwnd == focused_hwnd {
@@ -242,17 +301,21 @@ impl EditHost {
             return;
         }
         self.moves_buf.clear();
+        let mut focused_other_edit = false;
         for (&id, ctrl) in &mut self.controls {
-            let (x, y, w, h, flags, now_vis) = match specs.iter().find(|s| s.id == id) {
-                Some(s) if Self::is_spec_visible_with_clip(s, self.clip_left_px) => (
-                    s.x_px,
-                    s.y_px,
-                    s.w_px,
-                    s.h_px,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    true,
-                ),
-                _ => (
+            if !focused_hwnd.is_null()
+                && ctrl.hwnd == focused_hwnd
+                && self.occluded_focus_id != Some(id)
+            {
+                focused_other_edit = true;
+            }
+            let matched = specs.iter().find(|s| s.id == id);
+            let occluded =
+                matched.is_some_and(|s| Self::spec_intersects_overlays(s, &self.overlay_rects_px));
+            let vis = matched
+                .filter(|s| Self::is_spec_visible_with_clip(s, self.clip_left_px) && !occluded);
+            let (x, y, w, h, flags, now_vis) = vis.map_or(
+                (
                     0,
                     0,
                     1,
@@ -260,12 +323,25 @@ impl EditHost {
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
                     false,
                 ),
-            };
+                |s| {
+                    (
+                        s.x_px,
+                        s.y_px,
+                        s.w_px,
+                        s.h_px,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        true,
+                    )
+                },
+            );
             if ctrl.last_visible == now_vis && ctrl.last_rect == (x, y, w, h) {
                 continue;
             }
             if !now_vis && ctrl.last_visible {
                 if !focused_hwnd.is_null() && ctrl.hwnd == focused_hwnd {
+                    if occluded && self.occluded_focus_id.is_none() {
+                        self.occluded_focus_id = Some(id);
+                    }
                     eu.apply_focus(parent);
                 }
                 self.stats.hide_ops_total += 1;
@@ -273,6 +349,9 @@ impl EditHost {
             ctrl.last_visible = now_vis;
             ctrl.last_rect = (x, y, w, h);
             self.moves_buf.push((ctrl.hwnd, x, y, w, h, flags));
+        }
+        if focused_other_edit {
+            self.occluded_focus_id = None;
         }
         if self.moves_buf.is_empty() {
             return;
@@ -341,6 +420,8 @@ impl EditHost {
             }
         }
         self.tab_order.clear();
+        self.overlay_rects_px.clear();
+        self.occluded_focus_id = None;
     }
 
     /// Read current text of child `EDIT` `id` (UTF-16 -> UTF-8, safe for Chinese IME).
@@ -450,6 +531,8 @@ impl EditHost {
             self.controls.clear();
         }
         self.tab_order.clear();
+        self.overlay_rects_px.clear();
+        self.occluded_focus_id = None;
         self.release_font();
     }
 

@@ -91,3 +91,37 @@ fn clip_body_buffers_drops_scrolled_text_hits_and_clears_pixels() -> Result<(), 
     ));
     Ok(())
 }
+
+#[test]
+fn clip_body_buffers_drops_partial_bottom_line_zero_shear() -> Result<(), &'static str> {
+    let mut pm = Pixmap::new(200, 220).ok_or("Pixmap::new failed")?;
+    let pal = resolve_palette(false);
+    let mk = |text: &str, y: f32| TextBufItem {
+        text: text.to_string(),
+        x: 10.0,
+        y,
+        max_w: 100.0,
+        max_h: 16.0,
+        role: TextRole::Body,
+        font_dp: 12.0,
+        rgb: (0, 0, 0),
+        centered: false,
+    };
+    let mut texts = vec![mk("full", 178.0), mk("sheared", 182.0)];
+    let mut hits = Vec::new();
+    clip_body_buffers(
+        &mut pm.as_mut(),
+        &mut texts,
+        &mut hits,
+        0.0,
+        200.0,
+        220.0,
+        32.0,
+        190.0,
+        1.0,
+        pal,
+    );
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].text, "full");
+    Ok(())
+}
