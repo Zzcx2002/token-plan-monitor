@@ -130,60 +130,31 @@ fn truth_table_01_02_03_04_elapsed_format_phase_gate_and_placeholder() -> Result
         .ok_or("bad date")?;
     let start = now - chrono::Duration::seconds(83);
     let snap = AgentActivitySnapshot {
-        sessions: vec![
+        sessions: [
+            ("running", "w1"),
+            ("completed", "w2"),
+            ("waiting", "w3"),
+            ("idle", "w4"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (ph, ws))| {
+            let k = format!("k{}", i + 1);
             mk_sess(
                 "codex",
-                "running",
+                ph,
                 "hook",
-                "k1",
+                &k,
                 Some(start),
                 now,
                 false,
                 None,
                 None,
                 "",
-                "w1",
-            ),
-            mk_sess(
-                "codex",
-                "completed",
-                "hook",
-                "k2",
-                Some(start),
-                now,
-                false,
-                None,
-                None,
-                "",
-                "w2",
-            ),
-            mk_sess(
-                "codex",
-                "waiting",
-                "hook",
-                "k3",
-                Some(start),
-                now,
-                false,
-                None,
-                None,
-                "",
-                "w3",
-            ),
-            mk_sess(
-                "codex",
-                "idle",
-                "hook",
-                "k4",
-                Some(start),
-                now,
-                false,
-                None,
-                None,
-                "",
-                "w4",
-            ),
-        ],
+                ws,
+            )
+        })
+        .collect(),
         observed_at: Some(now),
     };
     let b = build_agent_bundle(&snap, None, true, now);
@@ -193,18 +164,16 @@ fn truth_table_01_02_03_04_elapsed_format_phase_gate_and_placeholder() -> Result
             .find(|g| g.parent.title.contains(ws))
             .map(|g| (g.parent.elapsed_label.clone(), g.parent.elapsed_base_secs))
     };
-    assert_eq!(find_el("w1"), Some(("01:23".to_string(), Some(83))));
+    assert_eq!(find_el("w1"), Some(("01:23".into(), Some(83))));
     assert_eq!(find_el("w2"), Some((String::new(), None)));
     assert_eq!(find_el("w3"), Some((String::new(), None)));
     assert_eq!(find_el("w4"), Some((String::new(), None)));
-
-    // Truth table #2: `orca_discovery` never yields `UNIX_EPOCH` for fresh live sessions.
     let zero_info = OrcaSessionInfo {
-        orca_session_id: "o-fresh".to_string(),
-        agent_id: "codex".to_string(),
-        native_session_ids: vec!["nat-o-fresh".to_string()],
+        orca_session_id: "o-fresh".into(),
+        agent_id: "codex".into(),
+        native_session_ids: vec!["nat-o-fresh".into()],
         lease_live: true,
-        last_turn_state: "open".to_string(),
+        last_turn_state: "open".into(),
         ..OrcaSessionInfo::default()
     };
     let mut idx = OrcaSessionIndex::new(
@@ -215,39 +184,37 @@ fn truth_table_01_02_03_04_elapsed_format_phase_gate_and_placeholder() -> Result
         BTreeMap::new(),
     );
     let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        "CREATE TABLE sessions(id TEXT, record_json TEXT);
-         CREATE TABLE journal_items (session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER, turn_completed_at INTEGER, payload_json TEXT, hidden INTEGER DEFAULT 0);
-         INSERT INTO journal_items VALUES ('o-fresh', 'tool-call', 'running', 1, NULL, '{\"body\":{\"name\":\"rg\"}}', 0);",
-    )
-    .map_err(|e| e.to_string())?;
+    conn.execute_batch("CREATE TABLE sessions(id TEXT, record_json TEXT); CREATE TABLE journal_items (session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER, turn_completed_at INTEGER, payload_json TEXT, hidden INTEGER DEFAULT 0); INSERT INTO journal_items VALUES ('o-fresh', 'tool-call', 'running', 1, NULL, '{\"body\":{\"name\":\"rg\"}}', 0);").map_err(|e| e.to_string())?;
     let acts: Vec<OrcaLiveActivity> =
         tpm_core::agent::orca_discovery::try_poll_live_activities_on_conn(
             &conn, &mut idx, now, 180.0, 15.0,
         )
         .map_err(|e| e.to_string())?;
-    assert!(!acts.is_empty());
-    assert!(acts[0]
-        .started_at
-        .is_some_and(|dt| dt > chrono::DateTime::UNIX_EPOCH));
+    assert!(
+        !acts.is_empty()
+            && acts[0]
+                .started_at
+                .is_some_and(|dt| dt > chrono::DateTime::UNIX_EPOCH)
+    );
     Ok(())
 }
 
 #[test]
 fn truth_table_06_07_08_09_10_naming_fusion_orphan_and_worktree_backfill() -> Result<(), String> {
     // Row #6 & #7: snake_case preserved, lifecycle noise and internal IDs stripped.
-    assert_eq!(normalize_subagent_role_zh("code_reviewer", false).0, "审查");
-    assert_eq!(normalize_subagent_role_zh("working", false).1, None);
-    assert_eq!(normalize_subagent_role_zh("task_a1b2c3d4", false).1, None);
+    let n = normalize_subagent_role_zh;
+    assert_eq!(n("code_reviewer", false).0, "审查");
+    assert_eq!(n("working", false).1, None);
+    assert_eq!(n("task_a1b2c3d4", false), ("子代理".into(), None));
     assert_eq!(
-        normalize_subagent_role_zh("task_a1b2c3d4", false).0,
-        "子代理"
+        (n("verifier", true).0, n("CLI", false).0),
+        ("验证".into(), "命令".into())
     );
-    assert_eq!(normalize_subagent_role_zh("verifier", true).0, "验证");
-    assert_eq!(normalize_subagent_role_zh("CLI", false).0, "命令");
     assert_eq!(display_role_badge_zh("code_reviewer", false), "审查");
-    assert_eq!(role_badge_width_dp("审查"), 36.0);
-    assert_eq!(role_badge_width_dp("子代理"), 48.0);
+    assert_eq!(
+        (role_badge_width_dp("审查"), role_badge_width_dp("子代理")),
+        (36.0, 48.0)
+    );
     assert_eq!(
         island_subagent_action_suffix("等待审批 · Bash"),
         Some("Bash")
@@ -259,91 +226,85 @@ fn truth_table_06_07_08_09_10_naming_fusion_orphan_and_worktree_backfill() -> Re
         .with_ymd_and_hms(2026, 12, 29, 4, 0, 0)
         .single()
         .ok_or("bad date")?;
-    let hook = mk_sess(
+    let ms =
+        |a, s, k, sub, p, id, t, ws| mk_sess(a, "running", s, k, Some(now), now, sub, p, id, t, ws);
+    let hook = ms(
         "claude_code",
-        "running",
         "hook",
         "hook:claude_code:s1:sub:a1",
-        Some(now),
-        now,
         true,
         Some("s1"),
         Some("a1"),
         "Explore",
         "",
     );
-    let orca = mk_sess(
+    let orca = ms(
         "claude_code",
-        "running",
         "orca_session",
         "orca:claude_code:a1",
-        Some(now),
-        now,
         true,
         Some("s1"),
         Some("a1"),
         "Worker",
         "elkhorn",
     );
-    let mut merged = BTreeMap::new();
-    merged.insert(hook.session_key.clone(), hook);
+    let mut merged = BTreeMap::from([(hook.session_key.clone(), hook)]);
     merge_orca_sessions(&[orca], &BTreeMap::new(), &mut merged);
     assert_eq!(
         merged.values().next().map(|s| s.subagent_type.as_str()),
         Some("Explore")
     );
-
-    // Row #9: sibling disambiguation produces `#1` / `#2`.
-    let t = format_subagent_title("Claude", None, "elkhorn", "elkhorn", false);
-    assert_eq!(t, "Claude");
-    let dis = disambiguate_sibling_titles(&[
-        ("claude_code", "探索", "Claude"),
-        ("claude_code", "探索", "Claude"),
-    ]);
-    assert_eq!(dis, vec!["Claude · #1", "Claude · #2"]);
+    let f = format_subagent_title;
+    assert_eq!(f("Claude", None, "elkhorn", "elkhorn", false), "Claude");
+    let d = disambiguate_sibling_titles(&[("claude_code", "探索", "Claude"); 2]);
+    assert_eq!(d, vec!["Claude · #1", "Claude · #2"]);
     assert_eq!(
-        format_subagent_title("Codex", Some("Track1Worker"), "elkhorn", "elkhorn", false),
+        f("Codex", Some("Track1Worker"), "e", "e", false),
         "Codex · Track1Worker"
     );
     assert_eq!(
-        format_subagent_title("Antigravity", None, "elephantfish", "bonnethead", false),
+        f("Antigravity", None, "elephantfish", "bonnethead", false),
         "Antigravity · elephantfish"
     );
-
-    // Row #10: orphan subagent (`g.parent == None`) emits single unindented row & `"1 个子代理活跃"`.
-    let orph_snap = AgentActivitySnapshot {
-        sessions: vec![mk_sess(
-            "codex",
-            "running",
-            "orca_session",
-            "orca:codex:orph1",
-            Some(now - chrono::Duration::seconds(35)),
-            now,
-            true,
-            Some("missing-parent"),
-            Some("orph1"),
-            "Verifier",
-            "walrus",
-        )],
-        observed_at: Some(now),
-    };
-    let bundle = build_agent_bundle(&orph_snap, None, true, now);
-    assert_eq!(bundle.overview_groups.len(), 1);
-    assert!(bundle.overview_groups[0].is_orphan);
-    assert_eq!(
-        bundle.island_rows.len(),
-        1,
-        "orphan must never synthesize fake parent row"
+    let mut orph_s = ms(
+        "codex",
+        "orca_session",
+        "orca:codex:orph1",
+        true,
+        Some("missing-parent"),
+        Some("orph1"),
+        "Verifier",
+        "walrus",
     );
-    assert!(bundle.island_rows[0].is_subagent);
-    assert_eq!(bundle.island_rows[0].subagent_kind, "验证");
-    assert_eq!(bundle.island_rows[0].title, "Codex · walrus");
-    assert_eq!(bundle.summary_pill_text, "1 个子代理活跃");
-    assert_eq!(island_summary_pill(&bundle.island_rows).0, "1 个子代理活跃");
-
-    // Worktree backfill when `info.workspace_label` and `act.workspace_label` are empty.
-    let mut wt_map = BTreeMap::new();
-    wt_map.insert("wt-42".to_string(), "walrus".to_string());
+    orph_s.started_at = Some(now - chrono::Duration::seconds(35));
+    let bundle = build_agent_bundle(
+        &AgentActivitySnapshot {
+            sessions: vec![orph_s],
+            observed_at: Some(now),
+        },
+        None,
+        true,
+        now,
+    );
+    let r0 = &bundle.island_rows[0];
+    assert!(
+        bundle.overview_groups.len() == 1
+            && bundle.overview_groups[0].is_orphan
+            && bundle.island_rows.len() == 1
+            && r0.is_subagent
+    );
+    assert_eq!(
+        (r0.subagent_kind.as_str(), r0.title.as_str()),
+        ("验证", "Codex · walrus")
+    );
+    assert_eq!(
+        (
+            bundle.summary_pill_text.as_str(),
+            island_summary_pill(&bundle.island_rows).0.as_str()
+        ),
+        ("1 个子代理活跃", "1 个子代理活跃")
+    );
+    let wt_map = BTreeMap::from([("wt-42".to_string(), "walrus".to_string())]);
     assert_eq!(
         resolve_orca_ws_label("", "", "wt-42", None, Some(&wt_map)),
         "walrus"
@@ -483,17 +444,9 @@ fn truth_table_01_05_timers_0x3045_0x501_and_snapshot_received_at_reset() -> Res
     // Island `reduce_motion`: 1000ms when expanded + pulsing, 0 when collapsed or inactive.
     let mut island = IslandSurface::new(200, 20, true, true)?;
     island.show(&st, &renderer)?;
-    assert_eq!(
-        island.pulse_interval_ms(),
-        0,
-        "collapsed reduce_motion must not arm 0x501"
-    );
+    assert_eq!(island.pulse_interval_ms(), 0);
     island.set_expanded(true, &st, &renderer)?;
-    assert_eq!(
-        island.pulse_interval_ms(),
-        1000,
-        "expanded reduce_motion with pulsing agent arms 1000ms"
-    );
+    assert_eq!(island.pulse_interval_ms(), 1000);
     island.set_snapshot_received_at_for_test(Instant::now() - Duration::from_secs(2400));
     island.mark_snapshot_received();
     assert!(island.snapshot_received_at_elapsed() < Duration::from_secs(2));
@@ -534,5 +487,111 @@ fn truth_table_01_05_timers_0x3045_0x501_and_snapshot_received_at_reset() -> Res
     assert!(mw.agent_clock_armed());
     mw.hide();
     assert!(!mw.agent_clock_armed(), "hide() must kill 0x3045");
+    Ok(())
+}
+
+#[test]
+fn wide_overview_emits_non_generic_status_text_keeping_grid_invariant() -> Result<(), String> {
+    use crate::main_window::tab_overview::{render_overview_tab_with_pulse, OverviewTabState};
+    use crate::render::brand_icons::BrandIconPool;
+    use crate::state::AgentPhase as P;
+    let mut st = (*fixture_view_state(true, false)).clone();
+    st.accounts.clear();
+    (st.metered.enabled, st.agent_enabled) = (false, true);
+    let r = |t: &str, p, s: &str, sub, el: &str, bs| {
+        let mut x = mk_row(p, sub, bs, el);
+        (x.title, x.status_text) = (t.into(), s.into());
+        x
+    };
+    let g = |id: &str, p: AgentRowView, cp, w, o, s| AgentGroupView {
+        id: id.into(),
+        raw_status: p.status_text.clone(),
+        parent: p,
+        collapsed_phase: cp,
+        waiting_for_subagents: w,
+        is_orphan: o,
+        subagents: s,
+    };
+    let mut parent = r("Claude · elk", P::Waiting, "等待子任务", false, "", None);
+    parent.subagent_count = 2;
+    let mut c0 = r(
+        "Codex",
+        P::WaitingApproval,
+        "等待审批 · 命令",
+        true,
+        "00:48",
+        Some(48),
+    );
+    c0.is_last_child = false;
+    let c1 = r("Ag", P::Running, "执行中", true, "01:05", Some(65));
+    let orph = r(
+        "Codex · walrus",
+        P::Running,
+        "核验快照",
+        true,
+        "02:14",
+        Some(134),
+    );
+    let m3 = M3ViewData {
+        agent_groups: vec![
+            g("g0", parent, P::WaitingApproval, true, false, vec![c0, c1]),
+            g("g1", orph.clone(), P::Running, false, true, vec![orph]),
+        ],
+        ..M3ViewData::default()
+    };
+    st.m3 = Some(Arc::new(m3));
+    let mut pm = tiny_skia::Pixmap::new(700, 400).ok_or("pixmap")?;
+    let (mut texts, mut hits, icons) = (Vec::new(), Vec::new(), BrandIconPool::global());
+    let (ox, cw, ov) = (16.0_f32, 640.0_f32, OverviewTabState::default());
+    let pal = tpm_core::presentation::palette::DARK_PALETTE;
+    render_overview_tab_with_pulse(
+        &mut pm.as_mut(),
+        &mut texts,
+        &mut hits,
+        &st,
+        &ov,
+        icons,
+        ox,
+        0.0,
+        cw,
+        400.0,
+        0.0,
+        1.0,
+        &pal,
+        0.0,
+    );
+    let op = OverviewRowCols::compute(ox, cw, false);
+    let os = OverviewRowCols::compute(ox, cw, true);
+    for (s, x0) in [
+        ("等待子任务", op.title_x),
+        ("等待审批 · 命令", os.title_x),
+        ("核验快照", op.title_x),
+    ] {
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.text == s && t.x > x0 && t.x + t.max_w <= op.col4_right_x + 0.5),
+            "{s}"
+        );
+    }
+    assert!(!texts
+        .iter()
+        .any(|t| t.text == "执行中" && t.x < op.status_x - 1.0));
+    for p in ["等待中", "待审批", "执行中"] {
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.text == p && (t.x - op.status_x).abs() < 0.5),
+            "{p}"
+        );
+    }
+    for e in [ELAPSED_PLACEHOLDER, "00:48", "01:05", "02:14"] {
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.text == e && t.x >= op.time_x - 0.5 && t.x <= op.time_right_x + 0.5),
+            "{e}"
+        );
+    }
     Ok(())
 }

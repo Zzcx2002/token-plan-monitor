@@ -402,12 +402,13 @@ pub(super) fn render_parent_row(
     }
     let avail = (rx - cols.title_x).max(32.0);
     let shown_title = fit_dp(&grp.parent.title, avail, 12.0);
+    let fitted_title_w = estimate_text_width_dp(&shown_title, 12.0).min(avail);
     push_text(
         texts,
         shown_title,
         cols.title_x,
         ay + 7.5,
-        avail + 2.0,
+        (fitted_title_w + 2.0).min(avail + 2.0),
         18.0,
         TextRole::BodyBold,
         12.0,
@@ -425,6 +426,54 @@ pub(super) fn render_parent_row(
             11.0,
             pv.text_hex,
         );
+    } else {
+        push_wide_inline_status(
+            texts,
+            &status_txt,
+            eff_phase,
+            cols.title_x,
+            fitted_title_w,
+            rx,
+            ay + 8.0,
+            11.0,
+            palette,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_wide_inline_status(
+    texts: &mut Vec<TextBufItem>,
+    raw_status: &str,
+    eff_phase: AgentPhase,
+    title_x: f32,
+    fitted_title_w: f32,
+    rx: f32,
+    y: f32,
+    font_dp: f32,
+    palette: &SemanticPalette,
+) {
+    let trimmed = raw_status.trim();
+    if trimmed.is_empty() || trimmed == phase_short_pill_label(eff_phase) {
+        return;
+    }
+    let sx = title_x + fitted_title_w + 8.0;
+    let rem = rx - sx;
+    if rem >= 48.0 {
+        let shown = fit_dp(trimmed, rem, font_dp);
+        if !shown.is_empty() {
+            push_text(
+                texts,
+                shown,
+                sx,
+                y,
+                rem,
+                16.0,
+                TextRole::Body,
+                font_dp,
+                palette.muted,
+            );
+        }
     }
 }
 

@@ -5,8 +5,13 @@
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
-use super::{draw_orca_pill, draw_overview_right_cols, draw_pill, BOT_BADGE_W_DP, ORCA_PILL_W_DP};
-use crate::main_window::controls::{fit_dp, push_text, push_text_centered, HitRegion, TextBufItem};
+use super::{
+    draw_orca_pill, draw_overview_right_cols, draw_pill, push_wide_inline_status, BOT_BADGE_W_DP,
+    ORCA_PILL_W_DP,
+};
+use crate::main_window::controls::{
+    estimate_text_width_dp, fit_dp, push_text, push_text_centered, HitRegion, TextBufItem,
+};
 use crate::render::agent_row_grid::{OverviewRowCols, OVERVIEW_RAIL_END_OFF_DP};
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::hex_color;
@@ -139,12 +144,14 @@ pub(in crate::main_window) fn render_orphan_row(
         palette,
     );
     let avail = (rx - cols.title_x).max(32.0);
+    let shown_title = fit_dp(&sub.title, avail, 12.0);
+    let fitted_title_w = estimate_text_width_dp(&shown_title, 12.0).min(avail);
     push_text(
         texts,
-        fit_dp(&sub.title, avail, 12.0),
+        shown_title,
         cols.title_x,
         ay + 7.0,
-        avail + 2.0,
+        (fitted_title_w + 2.0).min(avail + 2.0),
         16.0,
         TextRole::BodyBold,
         12.0,
@@ -162,6 +169,18 @@ pub(in crate::main_window) fn render_orphan_row(
             TextRole::Body,
             10.0,
             spv.text_hex,
+        );
+    } else if !sub_wrap {
+        push_wide_inline_status(
+            texts,
+            &sub.status_text,
+            sub.phase,
+            cols.title_x,
+            fitted_title_w,
+            rx,
+            ay + 7.5,
+            11.0,
+            palette,
         );
     }
 }
@@ -280,12 +299,14 @@ pub(in crate::main_window) fn render_child_row(
         palette,
     );
     let smax = (rx - cols.title_x).max(32.0);
+    let shown_title = fit_dp(&sub.title, smax, 11.0);
+    let fitted_title_w = estimate_text_width_dp(&shown_title, 11.0).min(smax);
     push_text(
         texts,
-        fit_dp(&sub.title, smax, 11.0),
+        shown_title,
         cols.title_x,
         ay + 5.0,
-        smax + 2.0,
+        (fitted_title_w + 2.0).min(smax + 2.0),
         16.0,
         TextRole::Body,
         11.0,
@@ -303,6 +324,18 @@ pub(in crate::main_window) fn render_child_row(
             TextRole::Body,
             10.0,
             spv.text_hex,
+        );
+    } else if !sub_wrap {
+        push_wide_inline_status(
+            texts,
+            &sub.status_text,
+            sub.phase,
+            cols.title_x,
+            fitted_title_w,
+            rx,
+            ay + 6.0,
+            10.0,
+            palette,
         );
     }
 }

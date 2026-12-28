@@ -243,7 +243,17 @@ pub(in crate::surfaces) fn render_island_expanded(
             let ry_top = pad_f + (cy_dp - 4.0) * s;
             let ry_mid = pad_f + r_mid * s;
             let r_col = hex_rgba(pal.subagent_rail, 255);
-            stroke_line(view, &[(rx_l, ry_top), (rx_l, ry_mid)], 1.2 * s, r_col);
+            let continues = !row.is_last_child
+                && idx + 1 < shown_n
+                && visible_rows
+                    .get(idx + 1)
+                    .is_some_and(|(nr, nk, no)| nr.is_subagent && !*no && nk == parent_key);
+            let ry_bot = if continues {
+                pad_f + (cy_dp + row_h_dp) * s
+            } else {
+                ry_mid
+            };
+            stroke_line(view, &[(rx_l, ry_top), (rx_l, ry_bot)], 1.2 * s, r_col);
             stroke_line(
                 view,
                 &[(rx_l, ry_mid), (pad_f + (rail_x + 10.0) * s, ry_mid)],
