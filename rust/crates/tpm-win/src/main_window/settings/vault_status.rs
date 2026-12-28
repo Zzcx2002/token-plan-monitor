@@ -108,8 +108,13 @@ impl SecretPresenceCache {
             self.plan_ak_hint = None;
             return;
         }
+        let Some(id) = account_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            self.plan_account = SlotPresence::default();
+            self.plan_ak_hint = None;
+            return;
+        };
         let cv = CredentialVault::new(vault);
-        match cv.load_plan_credentials(provider, account_id) {
+        match cv.load_plan_credentials(provider, Some(id)) {
             Ok(Some(creds)) => {
                 let is_mimo = provider.trim() == "xiaomi_mimo";
                 self.plan_ak_hint = if is_mimo {
@@ -208,7 +213,7 @@ impl SecretPresenceCache {
                 account_id,
             } => {
                 let include_legacy =
-                    default_plan_account_id(&provider).ok().as_deref() == Some(account_id.as_str());
+                    default_plan_account_id(&provider).ok().as_deref() == Some(account_id.trim());
                 cv.delete_plan_credentials(&provider, &account_id, include_legacy)?;
                 self.plan_account = SlotPresence::default();
                 self.plan_ak_hint = None;
@@ -339,6 +344,21 @@ mod tests {
         assert!(cache.metered_account.saved && cache.metered_account.masked_hint.is_some());
         assert!(cache.hookup_key.saved && cache.hookup_key.masked_hint.is_some());
 
+        // M-2: None or blank account_id must NEVER leak legacy default credentials.
+        cv.save_plan_credentials(
+            "volcengine",
+            &Credentials::new(ak, sk)?,
+            Some("default_volcengine"),
+        )?;
+        for blank in [None, Some(""), Some("   ")] {
+            cache.refresh_plan_account(&backend, "volcengine", blank);
+            assert!(!cache.plan_account.saved);
+            assert_eq!(cache.plan_account.masked_hint, None);
+            assert_eq!(cache.plan_ak_hint, None);
+        }
+        cache.refresh_plan_account(&backend, "volcengine", Some("default_volcengine"));
+        assert!(cache.plan_account.saved && cache.plan_ak_hint.is_some());
+
         let dbg = format!("{cache:?}");
         for raw in [ak, sk, met, hk_plan, hk_man, mimo_mon] {
             assert!(!dbg.contains(raw), "raw secret leaked in cache Debug");
@@ -406,12 +426,20 @@ mod tests {
             .load_plan_credentials("volcengine", Some("default_volcengine"))?
             .is_some());
 
-        // Confirm clears each target variant.
-        cache.arm_clear(plan_target);
+        // L-2: padded account_id still clears legacy slots for default_volcengine.
+        let padded_plan_target = ClearSecretTarget::PlanAccount {
+            provider: "volcengine".into(),
+            account_id: " default_volcengine ".into(),
+        };
+        cache.arm_clear(padded_plan_target);
         assert!(cache.confirm_clear(&backend)?);
         assert!(!cache.plan_account.saved);
         assert!(cv
             .load_plan_credentials("volcengine", Some("default_volcengine"))?
+            .is_none());
+        assert!(backend.get_password("volcengine_access_key_id")?.is_none());
+        assert!(backend
+            .get_password("volcengine_secret_access_key")?
             .is_none());
 
         cache.arm_clear(ClearSecretTarget::MeteredAccount {

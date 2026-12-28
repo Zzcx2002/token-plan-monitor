@@ -87,7 +87,7 @@ pub struct CatalogFetchOutcome {
 fn outcome_from_fallback(
     provider: &str,
     cached_ids: &[String],
-    url_key: String,
+    resolved_url_key: String,
     notice: String,
     is_error: bool,
     plan_agreement_required: bool,
@@ -105,19 +105,20 @@ fn outcome_from_fallback(
             .collect();
         (m, ModelListSource::LocalCache)
     } else {
-        let fallback = static_fallback_models(provider);
-        let src = if fallback.is_empty() {
+        let fb = static_fallback_models(provider);
+        let s = if fb.is_empty() {
             ModelListSource::Empty
         } else {
             ModelListSource::StaticFallback
         };
-        (fallback, src)
+        (fb, s)
     };
+    let source_badge = source.badge_label();
     CatalogFetchOutcome {
         models,
         source,
-        source_badge: source.badge_label(),
-        resolved_url_key: url_key,
+        source_badge,
+        resolved_url_key,
         notice,
         is_error,
         plan_agreement_required,
@@ -201,27 +202,23 @@ fn fetch_rest_models(
     proxy_token: &str,
     transport: &dyn HttpTransport,
 ) -> Result<Vec<CatalogModelEntry>, (String, bool)> {
+    let err = |m: &str| Err((m.to_string(), false));
     if !api_key.is_empty() && !validate_ascii_secret(api_key) {
-        return Err((
-            "推理密钥包含空白或非 ASCII 字符，请检查后重试".to_string(),
-            false,
-        ));
+        return err("推理密钥包含空白或非 ASCII 字符，请检查后重试");
     }
     if !proxy_token.is_empty() && ep.is_own_local_proxy && !validate_ascii_secret(proxy_token) {
-        return Err((
-            "本地代理令牌包含空白或非 ASCII 字符，请检查后重试".to_string(),
-            false,
-        ));
+        return err("本地代理令牌包含空白或非 ASCII 字符，请检查后重试");
     }
     let deadline = Instant::now() + Duration::from_secs(CATALOG_TOTAL_DEADLINE_SECS);
     let mut remaining = CATALOG_MAX_BODY_BYTES;
-    let mut next_url = if ep.protocol == CatalogProtocol::Anthropic {
-        append_query_param(&ep.models_url, "limit", "100")
+    let anth = ep.protocol == CatalogProtocol::Anthropic;
+    let base_anth = || append_query_param(&ep.models_url, "limit", "100");
+    let mut next_url = if anth {
+        base_anth()
     } else {
         ep.models_url.clone()
     };
-    let mut all = Vec::new();
-    let mut seen_cursors = Vec::new();
+    let (mut all, mut seen_cursors) = (Vec::new(), Vec::new());
 
     for _ in 0..CATALOG_MAX_PAGES {
         let left_ms = deadline
@@ -231,20 +228,20 @@ fn fetch_rest_models(
             break;
         }
         let clamped_ms = left_ms.min(u32::MAX as u128) as u32;
-        let connect_ms = CATALOG_CONNECT_TIMEOUT_MS.min(clamped_ms).max(1);
-        let read_ms = CATALOG_READ_TIMEOUT_MS.min(clamped_ms).max(1);
         let mut req = HttpRequest::get(next_url.clone())
             .with_header("Accept", "application/json")
-            .with_timeouts(connect_ms, read_ms)
+            .with_timeouts(
+                CATALOG_CONNECT_TIMEOUT_MS.min(clamped_ms).max(1),
+                CATALOG_READ_TIMEOUT_MS.min(clamped_ms).max(1),
+            )
             .with_max_response_bytes(remaining);
         if !api_key.is_empty() {
-            if ep.protocol == CatalogProtocol::Anthropic {
-                req = req
-                    .with_header("x-api-key", api_key)
-                    .with_header("anthropic-version", ANTHROPIC_API_VERSION);
+            req = if anth {
+                req.with_header("x-api-key", api_key)
+                    .with_header("anthropic-version", ANTHROPIC_API_VERSION)
             } else {
-                req = req.with_header("Authorization", format!("Bearer {api_key}"));
-            }
+                req.with_header("Authorization", format!("Bearer {api_key}"))
+            };
         }
         if !proxy_token.is_empty() && ep.is_own_local_proxy {
             req = req.with_header("X-TPM-Proxy-Token", proxy_token);
@@ -253,7 +250,7 @@ fn fetch_rest_models(
             .send(&req)
             .map_err(|e| (map_transport_err(&e), false))?;
         if resp.body.len() > remaining {
-            return Err(("模型列表响应体超过 2 MiB 上限".to_string(), false));
+            return err("模型列表响应体超过 2 MiB 上限");
         }
         if resp.status != 200 {
             return Err(map_non_200(&resp, false));
@@ -270,35 +267,18 @@ fn fetch_rest_models(
                 all.push(m);
             }
         }
-        let Some(cur) = cursor.filter(|c| {
-            ep.protocol == CatalogProtocol::Anthropic
-                && !seen_cursors.contains(c)
-                && all.len() < CATALOG_MAX_MODELS
-        }) else {
+        let Some(cur) =
+            cursor.filter(|c| anth && !seen_cursors.contains(c) && all.len() < CATALOG_MAX_MODELS)
+        else {
             break;
         };
         seen_cursors.push(cur.clone());
-        next_url = append_query_param(
-            &append_query_param(&ep.models_url, "limit", "100"),
-            "after_id",
-            &cur,
-        );
+        next_url = append_query_param(&base_anth(), "after_id", &cur);
     }
     if all.is_empty() {
-        return Err(("模型列表为空".to_string(), false));
+        return err("模型列表为空");
     }
     Ok(all)
-}
-
-fn volc_scope_slug<'a>(plan_scope: &'a str, volc_action: Option<&'static str>) -> Option<&'a str> {
-    if crate::vault::slots::is_valid_scope_slug(plan_scope) {
-        return Some(plan_scope.trim());
-    }
-    match volc_action {
-        Some("ListArkAgentPlanModel") => Some("agent_plan"),
-        Some("ListArkCodingPlanModel") => Some("coding_plan"),
-        _ => None,
-    }
 }
 
 /// Fetch live Plan models using `&dyn` dispatch to prevent LLVM monomorphization bloat.
@@ -310,8 +290,8 @@ pub fn fetch_hookup_models(
     cached_ids: &[String],
     now: DateTime<Utc>,
 ) -> CatalogFetchOutcome {
-    let fb = |url: String, msg: &str, err: bool| {
-        outcome_from_fallback(&req.provider, cached_ids, url, msg.to_string(), err, false)
+    let fb = |url, msg: &str, err| {
+        outcome_from_fallback(&req.provider, cached_ids, url, msg.into(), err, false)
     };
     if matches!(req.provider.as_str(), PROVIDER_CODEX | PROVIDER_ANTIGRAVITY) {
         return fb(
@@ -329,8 +309,7 @@ pub fn fetch_hookup_models(
         Ok(ep) => ep,
         Err(e) => return fb(String::new(), &e.to_user_zh(), true),
     };
-    let manual_key = req.manual_api_key.as_str();
-    let cv = CredentialVault::new(vault);
+    let (manual_key, cv) = (req.manual_api_key.as_str(), CredentialVault::new(vault));
     let mut secrets: Vec<String> = (!manual_key.is_empty())
         .then(|| manual_key.to_string())
         .into_iter()
@@ -354,15 +333,16 @@ pub fn fetch_hookup_models(
         let res = fetch_rest_models(&ep, manual_key, &tok, transport);
         return finalize_fetch(&req.provider, cached_ids, ep.models_url, res, &secrets);
     }
-    let acct = req.plan_account_id.as_deref();
+    let (acct, is_plan) = (req.plan_account_id.as_deref(), req.source_kind == "plan");
     let load_scoped = |prov, slug| {
         cv.load_inference_key_scoped(prov, acct, slug, &req.plan_scope)
             .ok()
             .flatten()
     };
-    let (key, empty_msg, empty_err) = if ep.protocol == CatalogProtocol::VolcengineOpenApi
-        && ep.is_official_for_provider
-    {
+    let manual_opt = (!manual_key.is_empty()).then(|| manual_key.to_string());
+    let is_volc_api =
+        is_plan && ep.protocol == CatalogProtocol::VolcengineOpenApi && ep.is_official_for_provider;
+    if is_volc_api {
         if let Some(c) = cv
             .load_plan_credentials(PROVIDER_VOLCENGINE, acct)
             .ok()
@@ -379,82 +359,79 @@ pub fn fetch_hookup_models(
             );
             return finalize_fetch(&req.provider, cached_ids, ep.models_url, res, &secrets);
         }
-        let k = (!manual_key.is_empty())
-            .then(|| manual_key.to_string())
-            .or_else(|| {
-                volc_scope_slug(&req.plan_scope, ep.volc_action)
-                    .and_then(|s| load_scoped(PROVIDER_VOLCENGINE, s))
-            })
-            .unwrap_or_default();
-        (
-            k,
-            "需先在账号页配置火山方舟凭据或填入推理密钥后再刷新模型列表。",
-            true,
-        )
-    } else if req.provider == PROVIDER_XIAOMI_MIMO {
-        if !ep.is_official_for_provider {
-            return fb(
-                ep.models_url,
-                "已拦截：小米 MiMo 套餐凭据仅允许发往官方三个区域域名",
-                true,
-            );
+    }
+    let resolved: Result<String, (&'static str, bool)> = (|| {
+        if is_volc_api {
+            let slug = if crate::vault::slots::is_valid_scope_slug(&req.plan_scope) {
+                Some(req.plan_scope.trim())
+            } else {
+                match ep.volc_action {
+                    Some("ListArkAgentPlanModel") => Some("agent_plan"),
+                    Some("ListArkCodingPlanModel") => Some("coding_plan"),
+                    _ => None,
+                }
+            };
+            return manual_opt
+                .or_else(|| slug.and_then(|s| load_scoped(PROVIDER_VOLCENGINE, s)))
+                .ok_or((
+                    "需先在账号页配置火山方舟凭据或填入推理密钥后再刷新模型列表。",
+                    true,
+                ));
         }
-        let k = (!manual_key.is_empty())
-            .then(|| manual_key.to_string())
-            .or_else(|| load_scoped(PROVIDER_XIAOMI_MIMO, "token_plan"))
-            .or_else(|| {
-                cv.load_plan_credentials(PROVIDER_XIAOMI_MIMO, acct)
-                    .ok()
-                    .flatten()
-                    .map(|c| c.secret_access_key)
-            })
-            .unwrap_or_default();
-        (
-            k,
-            "未找到小米 MiMo 套餐密钥，当前显示缓存或内置目录。",
-            false,
-        )
-    } else if req.provider == PROVIDER_BAILIAN {
-        if !ep.is_official_for_provider {
-            return fb(
-                ep.models_url,
-                "已拦截：阿里云百炼套餐仅允许查询官方专属域名",
-                true,
-            );
+        if is_plan && req.provider == PROVIDER_XIAOMI_MIMO {
+            if !ep.is_official_for_provider {
+                return Err(("已拦截：小米 MiMo 套餐凭据仅允许发往官方三个区域域名", true));
+            }
+            let k = manual_opt
+                .or_else(|| load_scoped(PROVIDER_XIAOMI_MIMO, "token_plan"))
+                .or_else(|| {
+                    cv.load_plan_credentials(PROVIDER_XIAOMI_MIMO, acct)
+                        .ok()
+                        .flatten()
+                        .map(|c| c.secret_access_key)
+                });
+            return k.ok_or(("未找到小米 MiMo 套餐密钥，当前显示缓存或内置目录。", false));
         }
-        let slug = match req.plan_scope.trim() {
-            "coding_plan" => "coding_plan",
-            "token_plan" => "token_plan",
-            _ if ep.models_url.contains("coding") => "coding_plan",
-            _ => "token_plan",
-        };
-        let k = (!manual_key.is_empty())
-            .then(|| manual_key.to_string())
-            .or_else(|| load_scoped(PROVIDER_BAILIAN, slug))
-            .unwrap_or_default();
-        (k, "阿里云百炼监控密钥与推理密钥独立；填入推理密钥后可刷新最新模型，当前显示缓存或内置目录。", false)
-    } else {
+        if is_plan && req.provider == PROVIDER_BAILIAN {
+            if !ep.is_official_for_provider {
+                return Err(("已拦截：阿里云百炼套餐仅允许查询官方专属域名", true));
+            }
+            let slug = match req.plan_scope.trim() {
+                "coding_plan" => "coding_plan",
+                "token_plan" => "token_plan",
+                _ if ep.origin.contains("coding") => "coding_plan",
+                _ => "token_plan",
+            };
+            return manual_opt.or_else(|| load_scoped(PROVIDER_BAILIAN, slug))
+                .ok_or(("阿里云百炼监控密钥与推理密钥独立；填入推理密钥后可刷新最新模型，当前显示缓存或内置目录。", false));
+        }
         if !ep.is_official_for_provider
             && !ep.is_official_remote_host
             && !req.allow_unofficial_manual
         {
-            return fb(
-                ep.models_url,
-                "已拦截：非官方自定义地址需先确认后才能查询模型列表",
-                true,
-            );
+            return Err(("已拦截：非官方自定义地址需先确认后才能查询模型列表", true));
         }
-        (
-            manual_key.to_string(),
-            "请先填写推理密钥后再查询模型列表。",
-            true,
-        )
+        let can_load = req.provider.trim().eq_ignore_ascii_case("custom")
+            || ep.is_official_remote_host
+            || ep.is_official_for_provider;
+        manual_opt
+            .or_else(|| {
+                can_load
+                    .then(|| {
+                        cv.load_manual_hookup_key(&req.provider, Some(&req.base_url))
+                            .ok()
+                            .flatten()
+                    })
+                    .flatten()
+            })
+            .ok_or(("请先填写推理密钥后再查询模型列表。", true))
+    })();
+    let key = match resolved {
+        Ok(k) => k,
+        Err((msg, err)) => return fb(ep.models_url, msg, err),
     };
-    if key.is_empty() {
-        return fb(ep.models_url, empty_msg, empty_err);
-    }
     secrets.push(key.clone());
-    if req.provider == PROVIDER_XIAOMI_MIMO {
+    if is_plan && req.provider == PROVIDER_XIAOMI_MIMO {
         if !validate_ascii_secret(&key) {
             return fb(
                 ep.models_url,
@@ -477,28 +454,35 @@ pub fn fetch_hookup_models(
 fn finalize_fetch(
     provider: &str,
     cached_ids: &[String],
-    url_key: String,
+    resolved_url_key: String,
     result: Result<Vec<CatalogModelEntry>, (String, bool)>,
     secrets: &[String],
 ) -> CatalogFetchOutcome {
     match result {
         Ok(raw_models) => {
-            let merged = merge_with_static_catalog(provider, raw_models, true);
-            let count = merged.len();
+            let models = merge_with_static_catalog(provider, raw_models, true);
+            let notice = format!("已获取 {} 个最新可用模型。", models.len());
+            let source = ModelListSource::LiveOnline;
             CatalogFetchOutcome {
-                models: merged,
-                source: ModelListSource::LiveOnline,
-                source_badge: ModelListSource::LiveOnline.badge_label(),
-                resolved_url_key: url_key,
-                notice: format!("已获取 {count} 个最新可用模型。"),
+                models,
+                source,
+                source_badge: source.badge_label(),
+                resolved_url_key,
+                notice,
                 is_error: false,
                 plan_agreement_required: false,
             }
         }
         Err((msg, agree)) => {
             let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-            let safe_msg = redact_secret_in_text(&msg, &refs);
-            outcome_from_fallback(provider, cached_ids, url_key, safe_msg, true, agree)
+            outcome_from_fallback(
+                provider,
+                cached_ids,
+                resolved_url_key,
+                redact_secret_in_text(&msg, &refs),
+                true,
+                agree,
+            )
         }
     }
 }
@@ -506,9 +490,11 @@ fn finalize_fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::CoreResult;
-    use crate::http::{HttpResponse, MockTransport};
-    use crate::vault::Credentials;
+    use crate::{
+        error::CoreResult,
+        http::{HttpResponse, MockTransport},
+        vault::Credentials,
+    };
     use std::{cell::RefCell, collections::BTreeMap};
 
     #[derive(Default)]
@@ -527,22 +513,23 @@ mod tests {
     }
 
     #[test]
-    fn volc_scoped_fallback_and_mimo_override_with_mock_vault() -> CoreResult<()> {
+    fn volc_scoped_fallback_mimo_override_and_manual_isolation() -> CoreResult<()> {
         let mv = MemVault::default();
         let cv = CredentialVault::new(&mv);
-        let run = |p: &str, u: &str, sc: &str, a: &str, m: &str, st: u16, body: &str| {
+        let run = |spec: &str, st: u16, body: &str| {
+            let f: Vec<&str> = spec.split('|').collect();
             let req = CatalogFetchRequest {
-                provider: p.into(),
+                source_kind: f[0].into(),
+                provider: f[1].into(),
+                base_url: f[2].into(),
+                plan_scope: f[3].into(),
+                plan_account_id: (!f[4].is_empty()).then(|| f[4].into()),
+                manual_api_key: f[5].into(),
+                allow_unofficial_manual: f[6] == "1",
                 cli_id: "claude".into(),
                 api_mode: String::new(),
-                source_kind: "plan".into(),
-                base_url: u.into(),
                 region: "cn-beijing".into(),
-                plan_scope: sc.into(),
-                plan_account_id: Some(a.into()),
-                manual_api_key: m.into(),
                 running_proxy_port: None,
-                allow_unofficial_manual: false,
             };
             let mock = MockTransport::from_responses(if st == 0 {
                 vec![]
@@ -557,31 +544,56 @@ mod tests {
                     .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
                     .map(|(_, v)| v.clone())
             });
-            (out, auth)
+            (out, auth, hdrs.len())
         };
-        let vu = "https://ark.cn-beijing.volces.com/api/coding";
-        let mu = "https://token-plan-cn.xiaomimimo.com/anthropic";
-        let vb = r#"{"data":[{"id":"glm-5"}]}"#;
         let mb = r#"{"data":[{"id":"mimo-v2.6-pro"}]}"#;
-        cv.save_inference_key_scoped("volcengine", "vk-sc", Some("v1"), "coding_plan")?;
-        let (_, a1) = run("volcengine", vu, "coding_plan", "v1", "", 200, vb);
-        assert_eq!(a1.as_deref(), Some("Bearer vk-sc"));
-        let err_b = r#"{"error":{"message":"bad vk-sc"}}"#;
-        assert!(!run("volcengine", vu, "coding_plan", "v1", "", 401, err_b)
-            .0
-            .notice
-            .contains("vk-sc"));
+        cv.save_plan_credentials("xiaomi_mimo", &Credentials::new("t", "tp-mon")?, Some("m1"))?;
+        cv.save_plan_credentials(
+            "volcengine",
+            &Credentials::new("a", "s")?,
+            Some("default_volcengine"),
+        )?;
+        for (p, k, a, s) in [
+            ("volcengine", "vk-sc", "v1", "coding_plan"),
+            ("bailian", "sk-sp-d", "default_bailian", "coding_plan"),
+            ("xiaomi_mimo", "tp-d", "default_xiaomi_mimo", "token_plan"),
+        ] {
+            cv.save_inference_key_scoped(p, k, Some(a), s)?;
+        }
         mv.set_password("plan_inference:v2", "vk-leg")?;
-        assert!(run("volcengine", vu, "all", "v2", "", 0, "").0.is_error);
-        let mon = Credentials::new("token_plan", "tp-mon")?;
-        cv.save_plan_credentials("xiaomi_mimo", &mon, Some("m1"))?;
-        for (mk, want) in [("tp-ovr", "Bearer tp-ovr"), ("", "Bearer tp-mon")] {
-            let (_, got) = run("xiaomi_mimo", mu, "token_plan", "m1", mk, 200, mb);
-            assert_eq!(got.as_deref(), Some(want));
+        cv.save_manual_hookup_key("deepseek", None, "sk-ds-s")?;
+        cv.save_manual_hookup_key("custom", Some("https://a.example/v1"), "sk-ca-s")?;
+        let vu_s = "plan|volcengine|https://ark.cn-beijing.volces.com/api/coding|coding_plan|v1||0";
+        let mu_s =
+            "plan|xiaomi_mimo|https://token-plan-cn.xiaomimimo.com/anthropic|token_plan|m1||0";
+        let ca_s = "manual|custom|https://a.example/v1||||1";
+        for (spec, want) in [
+            (vu_s, "Bearer vk-sc"),
+            ("plan|xiaomi_mimo|https://token-plan-cn.xiaomimimo.com/anthropic|token_plan|m1|tp-ovr|0", "Bearer tp-ovr"),
+            (mu_s, "Bearer tp-mon"),
+            ("manual|deepseek|https://api.deepseek.com||||0", "Bearer sk-ds-s"),
+            (ca_s, "Bearer sk-ca-s"),
+        ] {
+            assert_eq!(run(spec, 200, mb).1.as_deref(), Some(want), "{spec}");
         }
         cv.save_inference_key_scoped("xiaomi_mimo", "tp-inf", Some("m1"), "token_plan")?;
-        let (_, got) = run("xiaomi_mimo", mu, "token_plan", "m1", "", 200, mb);
-        assert_eq!(got.as_deref(), Some("Bearer tp-inf"));
+        assert_eq!(run(mu_s, 200, mb).1.as_deref(), Some("Bearer tp-inf"));
+        let e1 = run(vu_s, 401, r#"{"error":{"message":"vk-sc"}}"#).0.notice;
+        let e2 = run(ca_s, 401, r#"{"error":{"message":"sk-ca-s"}}"#)
+            .0
+            .notice;
+        assert!(!e1.contains("vk-sc") && !e2.contains("sk-ca-s"));
+        for spec in [
+            "plan|volcengine|https://ark.cn-beijing.volces.com/api/coding|all|v2||0",
+            "manual|volcengine|https://ark.cn-beijing.volces.com/api/coding|coding_plan|||0",
+            "manual|bailian|https://coding.dashscope.aliyuncs.com/apps/anthropic|coding_plan|||0",
+            "manual|xiaomi_mimo|https://token-plan-cn.xiaomimimo.com/anthropic|token_plan|||0",
+            "manual|custom|https://b.example/v1||||1",
+            "manual|deepseek|https://evil.example/v1||||1",
+        ] {
+            let (out, _, n) = run(spec, 0, "");
+            assert!(out.is_error && n == 0, "expected block for {spec}");
+        }
         Ok(())
     }
 }
