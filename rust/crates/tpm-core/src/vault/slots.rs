@@ -5,11 +5,24 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, CoreResult};
 use crate::vault::SecretBackend;
 
+#[path = "slots_hookup.rs"]
+pub mod hookup;
+pub use hookup::*;
+
 /// Control-plane credential pair stored in OS keyring.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     pub access_key_id: String,
     pub secret_access_key: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("access_key_id", &"<redacted>")
+            .field("secret_access_key", &"<redacted>")
+            .finish()
+    }
 }
 
 impl Credentials {
@@ -535,6 +548,19 @@ mod tests {
                 .as_deref(),
             Some("sk-right")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn credentials_debug_redacts_ak_and_sk() -> CoreResult<()> {
+        let creds = Credentials::new("AKIA-SENTINEL-1234", "SK-SENTINEL-9876")?;
+        let compact = format!("{creds:?}");
+        let pretty = format!("{creds:#?}");
+        for out in [compact, pretty] {
+            assert!(out.contains("<redacted>"));
+            assert!(!out.contains("AKIA-SENTINEL-1234"));
+            assert!(!out.contains("SK-SENTINEL-9876"));
+        }
         Ok(())
     }
 }

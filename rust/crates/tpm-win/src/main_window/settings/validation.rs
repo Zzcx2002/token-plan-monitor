@@ -67,6 +67,30 @@ impl SettingsState {
         true
     }
 
+    /// Strict save validation (`D-51`): blocks saving a NEW non-keyless plan account
+    /// with empty credentials while allowing existing accounts to omit credentials
+    /// to preserve stored Vault secrets. Wired into `apply.rs`/`dispatch.rs` in R10B-2.
+    #[allow(dead_code)] // Wired in R10B-2
+    pub fn validate_account_for_save(&mut self) -> bool {
+        if !self.validate_account() {
+            return false;
+        }
+        let is_new = self.plan_accounts.get(self.selected_plan_idx).is_none();
+        let is_keyless = matches!(self.acc_provider.as_str(), "antigravity" | "codex");
+        if is_new && !is_keyless {
+            let creds_empty = if matches!(self.acc_provider.as_str(), "volcengine" | "bailian") {
+                self.acc_key.trim().is_empty() && self.acc_sk.trim().is_empty()
+            } else {
+                self.acc_key.trim().is_empty()
+            };
+            if creds_empty {
+                self.raise_validation_error(EDIT_ACC_KEY, "新建该服务商账号时请先填写监控凭据");
+                return false;
+            }
+        }
+        true
+    }
+
     /// Validate metered account label requirement (`B-05`), proxy port & budgets.
     pub fn validate_metered(&mut self) -> bool {
         if self.met_edit_label.trim().is_empty()
@@ -169,6 +193,88 @@ impl SettingsState {
             self.agent_probe_cache = results;
             self.probe_in_flight = false;
             self.probe_last_at = Some(Instant::now());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use tpm_core::schema::config::PlanAccountConfig;
+
+    use super::*;
+
+    fn mk_account(provider: &str) -> PlanAccountConfig {
+        PlanAccountConfig {
+            account_id: format!("default_{provider}"),
+            provider: provider.to_string(),
+            region: "cn-beijing".to_string(),
+            label: "Existing".to_string(),
+            enabled: true,
+            plan_scope: "all".to_string(),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn validate_account_for_save_blocks_new_empty_and_allows_existing_or_keyless() {
+        for provider in ["volcengine", "bailian", "xiaomi_mimo"] {
+            let mut st = SettingsState {
+                acc_provider: provider.to_string(),
+                ..SettingsState::default()
+            };
+            assert!(
+                !st.validate_account_for_save(),
+                "expected reject for {provider}"
+            );
+            assert_eq!(st.pending_focus_field, Some(EDIT_ACC_KEY));
+            let err = st.field_error(EDIT_ACC_KEY).unwrap_or_default();
+            assert!(!err.is_empty() && !err.contains('_') && !err.contains('\u{2192}'));
+
+            // Existing account edit with empty credentials keeps stored Vault secret.
+            st.validation_error = None;
+            st.plan_accounts.push(mk_account(provider));
+            st.selected_plan_idx = 0;
+            assert!(
+                st.validate_account_for_save(),
+                "expected allow edit for {provider}"
+            );
+        }
+
+        for (provider, ak, sk) in [
+            ("volcengine", "AKTEST", "SKTEST"),
+            ("bailian", "LTAITEST", "SKTEST"),
+            ("xiaomi_mimo", "tp-valid-123", ""),
+        ] {
+            let mut st = SettingsState {
+                acc_provider: provider.to_string(),
+                acc_key: ak.to_string(),
+                acc_sk: sk.to_string(),
+                ..SettingsState::default()
+            };
+            assert!(
+                st.validate_account_for_save(),
+                "expected allow new for {provider}"
+            );
+        }
+
+        let mut bad_mimo = SettingsState {
+            acc_provider: "xiaomi_mimo".to_string(),
+            acc_key: "sk-metered-wrong".to_string(),
+            ..SettingsState::default()
+        };
+        assert!(!bad_mimo.validate_account_for_save());
+
+        for provider in ["antigravity", "codex"] {
+            let mut st = SettingsState {
+                acc_provider: provider.to_string(),
+                ..SettingsState::default()
+            };
+            assert!(
+                st.validate_account_for_save(),
+                "expected keyless allow for {provider}"
+            );
         }
     }
 }

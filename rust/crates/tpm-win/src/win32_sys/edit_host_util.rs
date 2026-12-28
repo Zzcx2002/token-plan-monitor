@@ -298,7 +298,7 @@ pub(crate) fn edit_gdi32_set_bk_color(hdc: Hdc, colorref: u32) {
 }
 
 /// Desired placement and state for one native borderless Win32 `EDIT` control.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EditFieldSpec {
     pub id: u16,
     pub x_px: i32,
@@ -312,6 +312,24 @@ pub struct EditFieldSpec {
     pub password: bool,
     pub revealed: bool,
     pub visible: bool,
+}
+
+impl std::fmt::Debug for EditFieldSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditFieldSpec")
+            .field("id", &self.id)
+            .field("x_px", &self.x_px)
+            .field("y_px", &self.y_px)
+            .field("w_px", &self.w_px)
+            .field("h_px", &self.h_px)
+            .field("frame_w_px", &self.frame_w_px)
+            .field("value", &"<redacted>")
+            .field("placeholder", &self.placeholder)
+            .field("password", &self.password)
+            .field("revealed", &self.revealed)
+            .field("visible", &self.visible)
+            .finish()
+    }
 }
 
 /// Pure per-field echo matcher handling both sync and async queued `EN_CHANGE` notifications.
@@ -432,5 +450,28 @@ mod tests {
         assert!(q.is_empty());
         // Real user IME edit arrives right afterward and must NOT be dropped.
         assert!(!consume_programmatic_echo(&mut q, "你好"));
+    }
+
+    #[test]
+    fn edit_field_spec_debug_redacts_value() {
+        for password in [true, false] {
+            let spec = super::EditFieldSpec {
+                id: 5002,
+                x_px: 10,
+                y_px: 20,
+                w_px: 200,
+                h_px: 28,
+                frame_w_px: 230,
+                value: "sk-SENTINEL-VALUE-9999".to_string(),
+                placeholder: "请输入密钥".to_string(),
+                password,
+                revealed: password,
+                visible: true,
+            };
+            for out in [format!("{spec:?}"), format!("{spec:#?}")] {
+                assert!(out.contains("<redacted>"));
+                assert!(!out.contains("sk-SENTINEL-VALUE-9999"));
+            }
+        }
     }
 }
