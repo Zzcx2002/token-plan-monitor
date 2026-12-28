@@ -136,16 +136,8 @@ pub fn draw_switch_pill(
 ) {
     super::canvas::fill_rounded_rect(pm, x, y, w, h, h * 0.5, track);
     if let Some(oc) = outline {
-        super::canvas::stroke_rounded_rect(
-            pm,
-            x + 0.5,
-            y + 0.5,
-            w - 1.0,
-            h - 1.0,
-            (h - 1.0) * 0.5,
-            1.0,
-            oc,
-        );
+        let (sx, sy, sw, sh) = (x.round(), y.round(), w.round(), h.round());
+        super::canvas::stroke_rounded_rect(pm, sx, sy, sw, sh, sh * 0.5, 1.0, oc);
     }
     let kd = (h - knob_inset * 2.0).max(2.0);
     let kx = if on {
@@ -192,16 +184,8 @@ pub fn draw_switch_pill_t(
     let track = Color::from_rgba8(r, g, b, a);
     super::canvas::fill_rounded_rect(pm, x, y, w, h, h * 0.5, track);
     if let Some(oc) = outline {
-        super::canvas::stroke_rounded_rect(
-            pm,
-            x + 0.5,
-            y + 0.5,
-            w - 1.0,
-            h - 1.0,
-            (h - 1.0) * 0.5,
-            1.0,
-            oc,
-        );
+        let (sx, sy, sw, sh) = (x.round(), y.round(), w.round(), h.round());
+        super::canvas::stroke_rounded_rect(pm, sx, sy, sw, sh, sh * 0.5, 1.0, oc);
     }
     let kd = (h - knob_inset * 2.0).max(2.0);
     let kx_off = x + knob_inset;
@@ -239,7 +223,7 @@ pub fn concat3(a: &str, b: &str, c: &str) -> String {
     s
 }
 
-/// Draw a crisp 1px horizontal hairline divider (`pal.seam`) between `x1_dp` and `x2_dp`.
+/// Draw a crisp physical-1px horizontal hairline divider snapped to `(y_dp * scale).round() + 0.5`.
 pub fn draw_hairline(
     pm: &mut PixmapMut<'_>,
     x1_dp: f32,

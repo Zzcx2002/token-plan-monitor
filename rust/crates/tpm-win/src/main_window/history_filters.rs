@@ -70,6 +70,7 @@ pub(super) fn draw_history_mode_and_range_bars(
 ) -> (f32, f32) {
     use crate::main_window::controls::{draw_segmented_bar, HitAction};
     use crate::state_m3::HistoryRange;
+    let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
     draw_segmented_bar(
         pm,
         texts,
@@ -77,7 +78,7 @@ pub(super) fn draw_history_mode_and_range_bars(
         origin_x,
         y,
         108.0,
-        28.0,
+        tb_h,
         8.0,
         scale,
         &[
@@ -100,7 +101,7 @@ pub(super) fn draw_history_mode_and_range_bars(
     let rw = if ht.mode == HistoryMode::Metered {
         (content_w - 118.0 - 96.0).clamp(120.0, 240.0)
     } else {
-        (content_w - 118.0 - 54.0).clamp(120.0, 240.0)
+        (content_w - 118.0).clamp(120.0, 240.0)
     };
     draw_segmented_bar(
         pm,
@@ -109,7 +110,7 @@ pub(super) fn draw_history_mode_and_range_bars(
         origin_x + 116.0,
         y,
         rw,
-        28.0,
+        tb_h,
         8.0,
         scale,
         &range_items,
@@ -142,18 +143,19 @@ pub(super) fn draw_history_account_popup_for_layout(
     scale: f32,
     palette: &tpm_core::presentation::SemanticPalette,
 ) {
+    let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
     let (ax, ay, aw) = match ht.mode {
         HistoryMode::Plans if plans_acc_inline => (
             metric_dd_x,
-            metric_dd_y + 30.0,
-            (origin_x + content_w - 62.0 - metric_dd_x).clamp(112.0, 180.0),
+            metric_dd_y + tb_h + 2.0,
+            (origin_x + content_w - metric_dd_x).clamp(112.0, 180.0),
         ),
         HistoryMode::Plans => (
-            origin_x + 174.0,
-            metric_dd_y + 58.0,
-            (content_w - 174.0).clamp(112.0, 180.0),
+            origin_x + 176.0,
+            metric_dd_y + tb_h * 2.0 + 8.0,
+            (content_w - 176.0).clamp(112.0, 180.0),
         ),
-        HistoryMode::Metered => (origin_x + 152.0, metric_dd_y + 58.0, 156.0),
+        HistoryMode::Metered => (origin_x + 92.0, metric_dd_y + tb_h * 2.0 + 8.0, 156.0),
     };
     crate::main_window::history_table::draw_history_account_popup(
         pm, texts, hits, state, history, ht, icons, is_dark, ax, ay, aw, scale, palette,

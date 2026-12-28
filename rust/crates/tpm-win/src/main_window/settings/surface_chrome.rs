@@ -6,11 +6,12 @@
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::controls::{push_text, HitAction, HitRegion, TextBufItem};
-use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
-use crate::render::gradients::{draw_soft_card, stroke_top_rim};
-use crate::render::icons::{draw_bot_glyph, stroke_line};
-use crate::render::surface_tokens::{rgba_color, BotBadgeTokens, InsetCardTokens};
+use crate::main_window::controls::{push_text_centered, HitAction, HitRegion, TextBufItem};
+use crate::render::canvas::{fill_rounded_rect, hex_color};
+use crate::render::canvas_chrome::stroke_soft_top_rim;
+use crate::render::gradients::draw_soft_card;
+use crate::render::icons::draw_bot_glyph;
+use crate::render::surface_tokens::{rgba_color, BotBadgeTokens, SoftMainTokens};
 use crate::win32_sys::dwrite::TextRole;
 
 /// Draw an Inset Grouped `12dp` Settings card with 2-stop fill/border and `1px` top specular rim.
@@ -29,18 +30,28 @@ pub(super) fn draw_settings_group_card(
     palette: &SemanticPalette,
 ) {
     let rad = 12.0 * scale;
-    let fill = [
-        hex_color(palette.card_top, 255),
-        hex_color(palette.card_bottom, 255),
-    ];
-    let ct = InsetCardTokens::resolve(is_dark);
-    let border = if selected {
+    let soft = SoftMainTokens::resolve(is_dark);
+    let fill = if selected {
         [
-            hex_color(palette.accent, 255),
-            hex_color(palette.accent_active, 255),
+            rgba_color(soft.selected_acc_bg),
+            rgba_color(soft.selected_acc_bg),
         ]
     } else {
-        [rgba_color(ct.border_top), rgba_color(ct.border_bottom)]
+        [
+            hex_color(palette.card_top, 255),
+            hex_color(palette.card_bottom, 255),
+        ]
+    };
+    let border = if selected {
+        [
+            rgba_color(soft.selected_acc_border),
+            rgba_color(soft.selected_acc_border),
+        ]
+    } else {
+        [
+            rgba_color(soft.card_border_top),
+            rgba_color(soft.card_border_bottom),
+        ]
     };
     draw_soft_card(
         pm,
@@ -49,13 +60,13 @@ pub(super) fn draw_settings_group_card(
         border,
         is_dark,
     );
-    stroke_top_rim(
+    stroke_soft_top_rim(
         pm,
         x * scale,
-        y * scale,
+        y * scale + 1.0,
         w * scale,
         rad,
-        rgba_color(ct.top_rim),
+        rgba_color(soft.card_top_rim),
     );
 }
 
@@ -70,17 +81,19 @@ pub(super) fn draw_inset_hairline(
     scale: f32,
     palette: &SemanticPalette,
 ) {
-    let x0 = (x + inset_dp) * scale;
-    let x1 = (x + w - inset_dp) * scale;
-    if x1 <= x0 + 1.0 {
-        return;
-    }
-    let py = (y * scale).round() + 0.5;
-    stroke_line(pm, &[(x0, py), (x1, py)], 1.0, hex_color(palette.seam, 255));
+    let soft = SoftMainTokens::resolve(palette.name == "dark");
+    crate::render::layout_kit::draw_hairline(
+        pm,
+        x + inset_dp,
+        x + w - inset_dp,
+        y,
+        scale,
+        rgba_color(soft.hairline_card),
+    );
 }
 
 /// Draw the `D-35` cyan high-contrast `"Bot"` capsule badge (`draw_bot_glyph` + `"Bot"`).
-/// Uses pure integer font/glyph sizes `>= 10dp` (`gate_r6_2`).
+/// Uses pure integer font/glyph sizes `>= 10dp` (`gate_r6_2`) and borderless tonal fill (`v1.4-frozen`).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn draw_bot_badge_pill(
@@ -93,14 +106,9 @@ pub(super) fn draw_bot_badge_pill(
     is_dark: bool,
 ) -> f32 {
     let bt = BotBadgeTokens::resolve(is_dark);
-    let (bg, border, fg_hex, fg_col) = (
-        rgba_color(bt.bg),
-        rgba_color(bt.border),
-        bt.fg_hex,
-        rgba_color(bt.fg),
-    );
-    let w = 46.0;
-    let h = 20.0;
+    let (bg, fg_hex, fg_col) = (rgba_color(bt.bg), bt.fg_hex, rgba_color(bt.fg));
+    let w = 48.0;
+    let h = 22.0;
     let r = h * 0.5;
     fill_rounded_rect(
         pm,
@@ -111,29 +119,19 @@ pub(super) fn draw_bot_badge_pill(
         r * scale,
         bg,
     );
-    stroke_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        r * scale,
-        1.0,
-        border,
-    );
     draw_bot_glyph(
         pm,
-        (x + 11.0) * scale,
-        (y + 10.0) * scale,
+        (x + 12.0) * scale,
+        (y + 11.0) * scale,
         11.0 * scale,
         fg_col,
     );
-    push_text(
+    push_text_centered(
         texts,
         "Bot",
-        x + 20.0,
-        y + 3.0,
-        24.0,
+        x + 18.0,
+        y + 4.0,
+        26.0,
         14.0,
         TextRole::BodyBold,
         10.0,

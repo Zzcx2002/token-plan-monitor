@@ -193,7 +193,7 @@ pub(super) fn render_token_kpis(
     let cols = if content_w >= 640.0 { 4usize } else { 2usize };
     let gap = 8.0_f32;
     let kw = (content_w - gap * (cols as f32 - 1.0)) / cols as f32;
-    let kh = 68.0_f32;
+    let kh = 76.0_f32;
     let total_h = 4usize.div_ceil(cols) as f32 * (kh + gap) + 2.0;
     let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
     if flow.alloc(total_h, 0.0).is_none() {
@@ -227,7 +227,11 @@ pub(super) fn render_token_kpis(
         (
             "缓存命中率",
             format!("{:.1}%", sum.cache_hit_rate()),
-            String::new(),
+            if sum.total() > 0 {
+                format!("读 {}", format_tokens_compact(d_cr))
+            } else {
+                "暂无采样".to_string()
+            },
         ),
     ];
     for (i, (title, val, sub)) in kpis.iter().enumerate() {
@@ -238,7 +242,7 @@ pub(super) fn render_token_kpis(
             texts,
             *title,
             kx + 12.0,
-            ky + 10.0,
+            ky + 12.0,
             kw - 54.0,
             15.0,
             TextRole::Body,
@@ -308,11 +312,11 @@ pub(super) fn render_token_kpis(
         if !sub.is_empty() {
             push_text(
                 texts,
-                fit_dp(sub, kw - 24.0, 11.0),
+                fit_dp(sub, vw, 11.0),
                 kx + 12.0,
-                ky + 51.0,
-                kw - 24.0,
-                16.0,
+                ky + 52.0,
+                vw,
+                14.0,
                 TextRole::Numeric,
                 11.0,
                 if i == 0 {
@@ -326,7 +330,7 @@ pub(super) fn render_token_kpis(
             draw_cache_hit_ring(
                 pm,
                 (kx + kw - 28.0) * scale,
-                (ky + 34.0) * scale,
+                (ky + 38.0) * scale,
                 36.0 * scale,
                 4.0 * scale,
                 sum.cache_hit_rate(),
@@ -363,7 +367,7 @@ pub(super) fn draw_token_filter_reset_buttons(
             bx,
             y,
             64.0,
-            26.0,
+            28.0,
             scale,
             "重置会话",
             false,
@@ -384,7 +388,7 @@ pub(super) fn draw_token_filter_reset_buttons(
             bx,
             y,
             64.0,
-            26.0,
+            28.0,
             scale,
             "返回全部",
             true,

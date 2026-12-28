@@ -12,8 +12,7 @@ use tpm_core::presentation::labels::plan_scope_display_name;
 use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
 use crate::main_window::controls::{
-    draw_action_button, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion,
-    TextBufItem,
+    draw_action_button, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_checkbox, BadgeTone,
@@ -67,7 +66,7 @@ pub(super) fn render_batch_confirm_card(
     } else if n <= 3 {
         well_content_h
     } else {
-        well_content_h.min(148.0)
+        well_content_h.min(168.0)
     };
     let max_scroll = (well_content_h - well_h).max(0.0);
     let scroll_y = b.scroll_y.clamp(0.0, max_scroll);
@@ -139,6 +138,7 @@ pub(super) fn render_batch_confirm_card(
         8.0 * scale,
         hex_color(palette.well_inset, 255),
     );
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(is_dark);
     stroke_rounded_rect(
         pm,
         ix * scale,
@@ -147,7 +147,7 @@ pub(super) fn render_batch_confirm_card(
         34.0 * scale,
         8.0 * scale,
         1.0,
-        hex_color(palette.border_subtle, 255),
+        crate::render::surface_tokens::rgba_color(soft.border),
     );
     let key_part = if !b.masked_key.is_empty() {
         format!("{}（{}）", b.masked_key, b.key_source_note)
@@ -217,7 +217,7 @@ pub(super) fn render_batch_confirm_card(
                 ROW_H_DP * scale,
                 6.0 * scale,
                 1.0,
-                hex_color(palette.border_subtle, 255),
+                crate::render::surface_tokens::rgba_color(soft.border),
             );
             let mut lx = rx + 8.0;
             if let Some(pool) = icons {
@@ -315,46 +315,43 @@ pub(super) fn render_batch_confirm_card(
                 );
             }
             if l2_vis {
+                let mono_w = |s: &str| -> f32 {
+                    s.chars()
+                        .map(|c| if (c as u32) >= 0x2100 { 10.0 } else { 5.86 })
+                        .sum()
+                };
                 let l2_w = (rw - 16.0).max(80.0);
                 let path_s = row.resolved_path.display().to_string();
-                let path_cap_w = (l2_w * 0.52).max(60.0);
-                let path_fit = fit_dp(&path_s, path_cap_w, 10.0);
-                let path_w = estimate_text_width_dp(&path_fit, 10.0)
-                    .min(path_cap_w)
-                    .max(40.0);
-                let sep_x = ix + rx + 8.0 + path_w + 6.0;
-                let url_x = sep_x + 10.0;
-                let url_w = (ix + rx + rw - 8.0 - url_x).max(40.0);
+                let path_cap_w = (l2_w * 0.54).max(60.0);
+                let path_fit =
+                    crate::main_window::controls::fit_label_text(&path_s, path_cap_w, &mono_w);
+                let prefix = format!("{path_fit} · ");
+                let prefix_w = mono_w(&prefix).min(l2_w - 40.0).max(24.0);
+                let url_w = (l2_w - prefix_w).max(40.0);
+                let url_fit = crate::main_window::controls::fit_label_text(
+                    &row.canonical_base_url,
+                    url_w,
+                    &mono_w,
+                );
                 push_text(
                     texts,
-                    path_fit,
+                    prefix,
                     ix + rx + 8.0,
                     l2_abs,
-                    path_w,
+                    prefix_w + 4.0,
                     14.0,
-                    TextRole::Numeric,
+                    TextRole::Mono,
                     10.0,
                     palette.muted,
                 );
                 push_text(
                     texts,
-                    "·",
-                    sep_x,
-                    l2_abs,
-                    8.0,
-                    14.0,
-                    TextRole::Body,
-                    10.0,
-                    palette.muted,
-                );
-                push_text(
-                    texts,
-                    fit_dp(&row.canonical_base_url, url_w, 10.0),
-                    url_x,
+                    url_fit,
+                    ix + rx + 8.0 + prefix_w,
                     l2_abs,
                     url_w,
                     14.0,
-                    TextRole::Numeric,
+                    TextRole::Mono,
                     10.0,
                     palette.muted,
                 );
@@ -377,16 +374,6 @@ pub(super) fn render_batch_confirm_card(
             None,
         );
     }
-    stroke_rounded_rect(
-        pm,
-        ix * scale,
-        cy * scale,
-        iw * scale,
-        well_h * scale,
-        8.0 * scale,
-        1.0,
-        hex_color(palette.border_subtle, 255),
-    );
     if max_scroll > 0.5 {
         let track_h = (well_h - 10.0).max(16.0);
         let thumb_h = (track_h * (well_h / well_content_h).clamp(0.18, 1.0)).max(22.0);

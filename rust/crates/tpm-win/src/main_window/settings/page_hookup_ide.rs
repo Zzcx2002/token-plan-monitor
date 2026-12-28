@@ -95,6 +95,7 @@ pub(super) fn render_closed_ide_section(
         8.0 * scale,
         hex_color(palette.well_inset, 255),
     );
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(is_dark);
     stroke_rounded_rect(
         pm,
         gx * scale,
@@ -103,7 +104,7 @@ pub(super) fn render_closed_ide_section(
         30.0 * scale,
         8.0 * scale,
         1.0,
-        hex_color(palette.border_subtle, 255),
+        crate::render::surface_tokens::rgba_color(soft.border),
     );
     push_text(
         texts,
@@ -144,7 +145,7 @@ pub(super) fn render_closed_ide_section(
             24.0 * scale,
             12.0 * scale,
             1.0,
-            hex_color(palette.border, 255),
+            crate::render::surface_tokens::rgba_color(soft.border),
         );
         let mut tx = px + 10.0;
         if let Some(pool) = icons {

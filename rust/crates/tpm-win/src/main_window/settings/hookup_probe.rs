@@ -226,74 +226,152 @@ pub fn render_hookup_context_pickers(
     texts: &mut Vec<crate::main_window::controls::TextBufItem>,
     hits: &mut Vec<crate::main_window::controls::HitRegion>,
     st: &crate::main_window::settings::SettingsState,
+    icons: Option<&crate::render::brand_icons::BrandIconPool>,
+    is_dark: bool,
     x: f32,
-    mut y: f32,
+    y: f32,
     w: f32,
     scale: f32,
     palette: &tpm_core::presentation::SemanticPalette,
 ) -> f32 {
-    use crate::main_window::controls::{draw_segmented_bar, push_text, HitAction};
+    use crate::main_window::controls::{
+        draw_segmented_bar, estimate_text_width_dp, fit_dp, push_text, HitAction,
+    };
+    use crate::main_window::settings::surface_chrome::draw_settings_group_card;
+    use crate::render::surface_tokens::{rgba_color, SoftMainTokens};
     use crate::win32_sys::dwrite::TextRole;
-    let start_y = y;
+
     let eligible = hookup_eligible_plan_accounts(st);
-    if st.hookup_source_kind == "plan" && !eligible.is_empty() {
-        let active_global = active_hookup_plan_picker_index(st, &eligible);
+    let has_accounts = st.hookup_source_kind == "plan" && !eligible.is_empty();
+    let has_scope = st.hookup_source_kind == "plan"
+        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian");
+    let has_openclaw = st.hookup_cli == "openclaw";
+    if !has_accounts && !has_scope && !has_openclaw {
+        return 0.0;
+    }
+
+    let mut inner_h = 0.0_f32;
+    if has_accounts {
+        inner_h += if eligible.len() == 1 {
+            28.0
+        } else {
+            eligible.chunks(4).count() as f32 * 28.0 + 2.0
+        };
+    }
+    if has_scope {
+        inner_h += 30.0;
+    }
+    if has_openclaw {
+        inner_h += 28.0;
+    }
+    let card_h = 10.0 + inner_h + 6.0;
+    draw_settings_group_card(pm, x, y, w, card_h, false, scale, is_dark, palette);
+
+    let ix = x + 14.0;
+    let iw = (w - 28.0).max(160.0);
+    let mut fy = y + 10.0;
+    if has_accounts {
         push_text(
             texts,
             "关联账号",
-            x,
-            y + 4.0,
+            ix,
+            fy + 4.0,
             60.0,
             16.0,
             TextRole::Body,
             11.0,
             palette.muted,
         );
-        // Render ALL eligible accounts in rows of 4 (zero `.take(4)` truncation).
-        for (row_idx, chunk) in eligible.chunks(4).enumerate() {
-            let row_start = row_idx * 4;
-            let row_active =
-                if active_global >= row_start && active_global < row_start + chunk.len() {
-                    active_global - row_start
-                } else {
-                    usize::MAX
-                };
-            let opts: Vec<(String, HitAction)> = chunk
-                .iter()
-                .map(|(orig_idx, a)| {
-                    let lbl = if a.label.trim().is_empty() {
-                        crate::main_window::settings::friendly_provider_label(&a.provider)
-                    } else {
-                        a.label.clone()
-                    };
-                    (lbl, HitAction::SettingsSelectHookupPlanAccount(*orig_idx))
-                })
-                .collect();
-            let refs: Vec<(&str, HitAction)> =
-                opts.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
-            draw_segmented_bar(
+        if eligible.len() == 1 {
+            let (_, a) = eligible[0];
+            let lbl = if a.label.trim().is_empty() {
+                crate::main_window::settings::friendly_provider_label(&a.provider)
+            } else {
+                a.label.clone()
+            };
+            let soft = SoftMainTokens::resolve(is_dark);
+            let icon_pad = if icons.is_some() { 20.0 } else { 0.0 };
+            let cap_w = (estimate_text_width_dp(&lbl, 11.0) + 22.0 + icon_pad)
+                .clamp(96.0, (iw - 64.0).clamp(96.0, 220.0));
+            crate::render::canvas::fill_rounded_rect(
                 pm,
-                texts,
-                hits,
-                x + 64.0,
-                y,
-                (w - 64.0).max(160.0),
-                24.0,
-                12.0,
-                scale,
-                &refs,
-                row_active,
-                None,
-                None,
-                palette,
+                (ix + 64.0) * scale,
+                fy * scale,
+                cap_w * scale,
+                24.0 * scale,
+                12.0 * scale,
+                rgba_color(soft.card_well_bg),
             );
-            y += 28.0;
+            if let Some(pool) = icons {
+                crate::render::layout_kit::draw_resolved_icon_dp(
+                    pm,
+                    pool,
+                    crate::render::layout_kit::IconRef::resolve(&a.provider),
+                    ix + 74.0,
+                    fy + 5.0,
+                    14.0,
+                    scale,
+                    is_dark,
+                );
+            }
+            push_text(
+                texts,
+                fit_dp(&lbl, cap_w - 18.0 - icon_pad, 11.0),
+                ix + 74.0 + icon_pad,
+                fy + 4.0,
+                cap_w - 18.0 - icon_pad,
+                16.0,
+                TextRole::BodyBold,
+                11.0,
+                palette.text,
+            );
+            fy += 28.0;
+        } else {
+            let active_global = active_hookup_plan_picker_index(st, &eligible);
+            // Render ALL eligible accounts in rows of 4 (zero `.take(4)` truncation).
+            for (row_idx, chunk) in eligible.chunks(4).enumerate() {
+                let row_start = row_idx * 4;
+                let row_active =
+                    if active_global >= row_start && active_global < row_start + chunk.len() {
+                        active_global - row_start
+                    } else {
+                        usize::MAX
+                    };
+                let opts: Vec<(String, HitAction)> = chunk
+                    .iter()
+                    .map(|(orig_idx, a)| {
+                        let lbl = if a.label.trim().is_empty() {
+                            crate::main_window::settings::friendly_provider_label(&a.provider)
+                        } else {
+                            a.label.clone()
+                        };
+                        (lbl, HitAction::SettingsSelectHookupPlanAccount(*orig_idx))
+                    })
+                    .collect();
+                let refs: Vec<(&str, HitAction)> =
+                    opts.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
+                draw_segmented_bar(
+                    pm,
+                    texts,
+                    hits,
+                    ix + 64.0,
+                    fy,
+                    (iw - 64.0).max(160.0),
+                    24.0,
+                    12.0,
+                    scale,
+                    &refs,
+                    row_active,
+                    None,
+                    None,
+                    palette,
+                );
+                fy += 28.0;
+            }
+            fy += 2.0;
         }
-        y += 2.0;
     }
-    if st.hookup_source_kind == "plan"
-        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian")
-    {
+    if has_scope {
         let active_scope = crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st);
         let scope_opts: &[(&str, &str)] = if st.hookup_provider == "volcengine" {
             &[("Coding Plan", "coding_plan"), ("Agent Plan", "agent_plan")]
@@ -319,8 +397,8 @@ pub fn render_hookup_context_pickers(
         push_text(
             texts,
             "套餐类型",
-            x,
-            y + 4.0,
+            ix,
+            fy + 4.0,
             60.0,
             16.0,
             TextRole::Body,
@@ -328,16 +406,16 @@ pub fn render_hookup_context_pickers(
             palette.muted,
         );
         let bar_w = if st.hookup_provider == "volcengine" {
-            (w - 196.0).clamp(150.0, 220.0)
+            (iw - 196.0).clamp(150.0, 220.0)
         } else {
-            (w - 64.0).clamp(160.0, 240.0)
+            (iw - 64.0).clamp(160.0, 240.0)
         };
         draw_segmented_bar(
             pm,
             texts,
             hits,
-            x + 64.0,
-            y,
+            ix + 64.0,
+            fy,
             bar_w,
             24.0,
             12.0,
@@ -350,14 +428,14 @@ pub fn render_hookup_context_pickers(
         );
         if st.hookup_provider == "volcengine" {
             let is_team = active_scope.is_some_and(|s| s.is_team());
-            let tx = x + 64.0 + bar_w + 12.0;
-            let tw = (w - (tx - x)).max(88.0);
+            let tx = ix + 64.0 + bar_w + 12.0;
+            let tw = (iw - (tx - ix)).max(88.0);
             crate::main_window::settings::components::draw_checkbox(
                 pm,
                 texts,
                 hits,
                 tx,
-                y,
+                fy,
                 tw,
                 "企业版席位",
                 is_team,
@@ -366,14 +444,14 @@ pub fn render_hookup_context_pickers(
                 palette,
             );
         }
-        y += 30.0;
+        fy += 30.0;
     }
-    if st.hookup_cli == "openclaw" {
+    if has_openclaw {
         push_text(
             texts,
             "代理槽位",
-            x,
-            y + 4.0,
+            ix,
+            fy + 4.0,
             60.0,
             16.0,
             TextRole::Body,
@@ -397,9 +475,9 @@ pub fn render_hookup_context_pickers(
             pm,
             texts,
             hits,
-            x + 64.0,
-            y,
-            160.0_f32.min((w - 64.0).max(120.0)),
+            ix + 64.0,
+            fy,
+            160.0_f32.min((iw - 64.0).max(120.0)),
             24.0,
             12.0,
             scale,
@@ -409,9 +487,8 @@ pub fn render_hookup_context_pickers(
             None,
             palette,
         );
-        y += 30.0;
     }
-    y - start_y
+    card_h + 6.0
 }
 
 #[cfg(test)]

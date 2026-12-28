@@ -492,7 +492,7 @@ fn honest_rollback_banner_journal_lifecycle_scroll_and_cta() -> Result<(), Strin
         _ => (None, 0.0),
     };
     let r = well_rect.ok_or("missing well rect")?;
-    assert!(max_s > 0.0 && (r[3] - 148.0).abs() < 0.5);
+    assert!(max_s > 0.0 && (r[3] - 168.0).abs() < 0.5);
     assert!(!st.try_scroll_batch_confirm(-120, Some((1.0, 1.0)), 120.0));
     assert!(st.try_scroll_batch_confirm(-120, Some((r[0] + 10.0, r[1] + 10.0)), 120.0));
     let cur_scroll = match st.hookup_confirm.as_ref() {

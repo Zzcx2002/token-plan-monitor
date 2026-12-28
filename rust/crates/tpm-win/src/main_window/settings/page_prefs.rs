@@ -72,7 +72,7 @@ pub fn render_prefs_page(
         fy + 2.0,
         100.0,
         16.0,
-        TextRole::BodyBold,
+        TextRole::Body,
         12.0,
         palette.text,
     );
@@ -89,13 +89,14 @@ pub fn render_prefs_page(
         "dark" => 2,
         _ => 0,
     };
+    let theme_w = (iw - 100.0).clamp(180.0, 260.0);
     draw_segmented_bar(
         pm,
         texts,
         hits,
-        ix + 100.0,
+        ix + iw - theme_w,
         fy - 2.0,
-        (iw - 100.0).max(160.0),
+        theme_w,
         26.0,
         13.0,
         scale,
@@ -167,13 +168,14 @@ pub fn render_prefs_page(
         CardStyle::Bar => 0,
         CardStyle::Ring => 1,
     };
+    let style_w = (iw - 100.0).clamp(140.0, 200.0);
     draw_segmented_bar(
         pm,
         texts,
         hits,
-        ix + 100.0,
+        ix + iw - style_w,
         fy - 1.0,
-        (iw - 100.0).clamp(140.0, 200.0),
+        style_w,
         26.0,
         13.0,
         scale,
@@ -236,7 +238,7 @@ pub fn render_prefs_page(
             "15",
             gx,
             y,
-            240.0,
+            120.0,
             false,
             false,
             st.field_error(EDIT_PREFS_REFRESH_MINUTES),
@@ -257,7 +259,7 @@ pub fn render_prefs_page(
             "90",
             gx,
             y,
-            180.0,
+            120.0,
             false,
             false,
             st.field_error(EDIT_PREFS_RETENTION),

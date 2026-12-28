@@ -264,6 +264,92 @@ impl SegThumbTokens {
     }
 }
 
+/// Wave R10A softened MainWindow surface & control tokens (UI v1.4-frozen §2.1).
+/// Coexists with legacy R9 constants until R10A-3 parity sync retires them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoftMainTokens {
+    pub field_outline: [u8; 4],
+    pub warning_border: [u8; 4],
+    pub error_border: [u8; 4],
+    pub border: [u8; 4],
+    pub sec_btn_border: [u8; 4],
+    pub hairline_section: [u8; 4],
+    pub hairline_card: [u8; 4],
+    pub card_well_bg: [u8; 4],
+    pub selected_acc_bg: [u8; 4],
+    pub selected_acc_border: [u8; 4],
+    pub toggle_off_track: [u8; 4],
+    pub headroom_tick: [u8; 4],
+    pub sidebar_active_border: Option<[u8; 4]>,
+    pub focus_ring: [u8; 4],
+    pub seg_track_bg: [u8; 4],
+    pub seg_thumb_bg: [u8; 4],
+    pub seg_thumb_border: [u8; 4],
+    pub seg_thumb_shadow: [u8; 4],
+    pub card_border_top: [u8; 4],
+    pub card_border_bottom: [u8; 4],
+    pub card_top_rim: [u8; 4],
+}
+
+pub const SOFT_MAIN_DARK: SoftMainTokens = SoftMainTokens {
+    field_outline: [0x6F, 0x77, 0x88, 255],
+    warning_border: [255, 159, 10, 61],
+    error_border: [255, 69, 58, 61],
+    border: [255, 255, 255, 23],
+    sec_btn_border: [255, 255, 255, 23],
+    hairline_section: [255, 255, 255, 15],
+    hairline_card: [255, 255, 255, 13],
+    card_well_bg: [0x1F, 0x22, 0x29, 255],
+    selected_acc_bg: [0x1E, 0x2C, 0x3F, 255],
+    selected_acc_border: [64, 156, 255, 115],
+    toggle_off_track: [0x39, 0x3B, 0x44, 255],
+    headroom_tick: [255, 255, 255, 26],
+    sidebar_active_border: None,
+    focus_ring: [0x70, 0xBE, 0xFF, 255],
+    seg_track_bg: [0, 0, 0, 71],
+    seg_thumb_bg: [0x35, 0x38, 0x42, 255],
+    seg_thumb_border: [255, 255, 255, 18],
+    seg_thumb_shadow: [0, 0, 0, 0],
+    card_border_top: [255, 255, 255, 18],
+    card_border_bottom: [255, 255, 255, 8],
+    card_top_rim: [255, 255, 255, 15],
+};
+
+pub const SOFT_MAIN_LIGHT: SoftMainTokens = SoftMainTokens {
+    field_outline: [0x75, 0x7D, 0x8F, 255],
+    warning_border: [217, 119, 6, 56],
+    error_border: [220, 38, 38, 56],
+    border: [15, 23, 42, 20],
+    sec_btn_border: [15, 23, 42, 20],
+    hairline_section: [15, 23, 42, 15],
+    hairline_card: [15, 23, 42, 13],
+    card_well_bg: [0xEA, 0xEC, 0xEF, 255],
+    selected_acc_bg: [0xEF, 0xF5, 0xFF, 255],
+    selected_acc_border: [0, 122, 255, 115],
+    toggle_off_track: [0xD8, 0xDC, 0xE5, 255],
+    headroom_tick: [15, 23, 42, 31],
+    sidebar_active_border: Some([15, 23, 42, 20]),
+    focus_ring: [0x00, 0x7A, 0xFF, 255],
+    seg_track_bg: [15, 23, 42, 15],
+    seg_thumb_bg: [0xFF, 0xFF, 0xFF, 255],
+    seg_thumb_border: [15, 23, 42, 13],
+    seg_thumb_shadow: [20, 23, 31, 15],
+    card_border_top: [15, 23, 42, 10],
+    card_border_bottom: [15, 23, 42, 18],
+    card_top_rim: [255, 255, 255, 191],
+};
+
+impl SoftMainTokens {
+    #[inline]
+    pub const fn resolve(is_dark: bool) -> &'static Self {
+        if is_dark {
+            &SOFT_MAIN_DARK
+        } else {
+            &SOFT_MAIN_LIGHT
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

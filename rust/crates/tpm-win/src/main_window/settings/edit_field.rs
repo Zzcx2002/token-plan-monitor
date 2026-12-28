@@ -64,10 +64,11 @@ pub fn draw_edit_field(
         viewport_bot_dp,
         edits_deferred,
     );
-    let border_hex = if error_msg.is_some() {
-        palette.danger_border
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
+    let border_col = if error_msg.is_some() {
+        hex_color(palette.danger_border, 255)
     } else {
-        palette.field_outline
+        crate::render::surface_tokens::rgba_color(soft.field_outline)
     };
     if visual_visible {
         fill_rounded_rect(
@@ -87,7 +88,7 @@ pub fn draw_edit_field(
             fh * scale,
             8.0 * scale,
             1.0,
-            hex_color(border_hex, 255),
+            border_col,
         );
     }
 
@@ -171,14 +172,14 @@ pub fn draw_edit_field(
             texts,
             fit_dp(err, w, 11.0),
             sx + 2.0,
-            fy + fh + 3.0,
+            fy + fh + 6.0,
             w,
             14.0,
             TextRole::Body,
             11.0,
             palette.danger_text,
         );
-        fh + 18.0 + 18.0
+        fh + 18.0 + 26.0
     } else {
         fh + 18.0 + 6.0
     }

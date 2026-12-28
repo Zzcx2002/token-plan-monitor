@@ -166,19 +166,15 @@ pub(super) fn draw_right_caption(
 ) {
     let bh = shell.caption_h;
     let bw = shell.caption_btn_w;
-    if let Some(div) = tiny_skia::Rect::from_xywh(
-        shell.pane_x * scale,
-        (bh * scale - 1.0).max(0.0),
-        (shell.pane_w * scale).max(0.0),
-        1.0,
-    ) {
-        let mut p = tiny_skia::Paint {
-            anti_alias: false,
-            ..tiny_skia::Paint::default()
-        };
-        p.set_color(hex_color(palette.border_subtle, 255));
-        pmut.fill_rect(div, &p, tiny_skia::Transform::identity(), None);
-    }
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
+    crate::render::layout_kit::draw_hairline(
+        pmut,
+        shell.pane_x,
+        shell.pane_x + shell.pane_w,
+        bh - 1.0 / scale.max(0.5),
+        scale,
+        crate::render::surface_tokens::rgba_color(soft.hairline_card),
+    );
     draw_window_caption_buttons(
         pmut,
         shell.win_w * scale,

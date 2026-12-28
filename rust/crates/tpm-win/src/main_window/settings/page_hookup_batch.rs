@@ -148,12 +148,19 @@ pub(super) fn render_hookup_batch_card(
         let bs = 16.0;
         let bx = ix;
         let by = ry + 8.0;
-        let (fill, border) = if !row.route_ok {
-            (palette.well_inset, palette.sec_btn_disabled_fg)
+        let soft = crate::render::surface_tokens::SoftMainTokens::resolve(is_dark);
+        let (fill, border_col) = if !row.route_ok {
+            (
+                palette.well_inset,
+                hex_color(palette.sec_btn_disabled_fg, 255),
+            )
         } else if row.checked {
-            (palette.button_top, palette.accent)
+            (palette.button_top, hex_color(palette.accent, 255))
         } else {
-            (palette.field, palette.field_outline)
+            (
+                palette.field,
+                crate::render::surface_tokens::rgba_color(soft.field_outline),
+            )
         };
         fill_rounded_rect(
             pm,
@@ -172,7 +179,7 @@ pub(super) fn render_hookup_batch_card(
             bs * scale,
             4.0 * scale,
             1.0,
-            hex_color(border, 255),
+            border_col,
         );
         if row.checked {
             crate::render::icons::draw_checkmark(

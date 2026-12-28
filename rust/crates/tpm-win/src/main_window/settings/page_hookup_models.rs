@@ -274,6 +274,7 @@ pub(crate) fn draw_catalog_meta_and_dropdown_with_progress(
             8.0 * scale,
             hex_color(palette.card, 255),
         );
+        let soft = crate::render::surface_tokens::SoftMainTokens::resolve(is_dark);
         stroke_rounded_rect(
             pm,
             ix * scale,
@@ -282,7 +283,7 @@ pub(crate) fn draw_catalog_meta_and_dropdown_with_progress(
             vis_h * scale,
             8.0 * scale,
             1.0,
-            hex_color(palette.border, 255),
+            crate::render::surface_tokens::rgba_color(soft.border),
         );
         if matches.is_empty() {
             if vis_h >= 28.0 {

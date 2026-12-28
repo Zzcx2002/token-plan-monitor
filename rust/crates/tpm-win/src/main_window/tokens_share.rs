@@ -57,7 +57,7 @@ pub(super) fn render_model_share_card(
     for m in &shown {
         let lbl = fit_dp(&m.display_name, (bar_w * 0.48).clamp(72.0, 140.0), 10.0);
         let tw = estimate_text_width_dp(&lbl, 10.0);
-        let iw = (24.0 + tw + 6.0).min(bar_w);
+        let iw = (27.0 + tw + 6.0).min(bar_w);
         if lx > bar_x && lx + iw > bar_x + bar_w {
             lx = bar_x;
             ly += row_h;
@@ -71,7 +71,7 @@ pub(super) fn render_model_share_card(
         ly + row_h + 6.0
     };
     let legend_y = bar_y + 12.0;
-    let share_card_h = (legend_y - y) + 18.0;
+    let share_card_h = (legend_y - y) + 26.0;
     let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
     if flow.alloc(share_card_h, 10.0).is_none() {
         return share_card_h + 10.0;
@@ -187,7 +187,7 @@ pub(super) fn render_model_share_card(
             pm,
             icons,
             IconRef::resolve(&m.brand_id),
-            ix + 6.0,
+            ix + 9.0,
             iy + 1.5,
             12.0,
             scale,
@@ -196,9 +196,9 @@ pub(super) fn render_model_share_card(
         push_text(
             texts,
             lbl,
-            ix + 21.0,
+            ix + 24.0,
             iy + 1.0,
-            (iw - 21.0).max(20.0),
+            (iw - 24.0).max(20.0),
             14.0,
             TextRole::Body,
             10.0,

@@ -189,16 +189,23 @@ pub fn render_account_page(
         y += ch + 8.0;
     }
 
-    // L1 Current account editor card (reserve height for validation errors, `P2-10`)
+    // L1 Current account editor card (exact content fit eliminating 39dp dead whitespace, P0 #5)
     let card_y = y;
     let needs_ak_sk = matches!(st.acc_provider.as_str(), "volcengine" | "bailian");
+    let is_local_rpc = matches!(st.acc_provider.as_str(), "antigravity" | "codex");
     let err_extra = [EDIT_ACC_REMARK, EDIT_ACC_KEY, EDIT_ACC_SK]
         .iter()
         .filter(|id| st.field_error(**id).is_some())
         .count() as f32
-        * 18.0;
-    let fields_h =
-        34.0 + 32.0 + 38.0 + 54.0 * if needs_ak_sk { 3.0 } else { 2.0 } + 42.0 + err_extra;
+        * 20.0;
+    let rows_h = if is_local_rpc {
+        53.0 + 28.0
+    } else if needs_ak_sk {
+        53.0 * 3.0
+    } else {
+        53.0 * 2.0
+    };
+    let fields_h = 12.0 + 32.0 + 30.0 + rows_h + 28.0 + 8.0 + err_extra;
     draw_settings_group_card(
         pm, origin_x, card_y, content_w, fields_h, false, scale, is_dark, palette,
     );
@@ -237,7 +244,7 @@ pub fn render_account_page(
         prov_icon_ctx,
         palette,
     );
-    fy += 34.0;
+    fy += 32.0;
     // L1 region selector (includes sgp / ams / local depending on provider, M-14).
     push_text(
         texts,
@@ -275,7 +282,7 @@ pub fn render_account_page(
         None,
         palette,
     );
-    fy += 32.0;
+    fy += 30.0;
 
     fy += draw_edit_field(
         pm,
@@ -299,8 +306,8 @@ pub fn render_account_page(
         palette,
     );
 
-    let is_local_rpc = matches!(st.acc_provider.as_str(), "antigravity" | "codex");
-    if is_local_rpc {
+    let is_local_rpc_check = is_local_rpc;
+    if is_local_rpc_check {
         push_text(
             texts,
             "本地 RPC 自动发现（无需填写 API Key / 密码）",
@@ -374,7 +381,7 @@ pub fn render_account_page(
         texts,
         hits,
         inner_x,
-        fy + 4.0,
+        fy,
         118.0,
         28.0,
         scale,
@@ -388,7 +395,7 @@ pub fn render_account_page(
         texts,
         hits,
         inner_x + 126.0,
-        fy + 4.0,
+        fy,
         88.0,
         28.0,
         scale,
@@ -402,7 +409,7 @@ pub fn render_account_page(
         texts,
         hits,
         inner_x + 222.0,
-        fy + 4.0,
+        fy,
         84.0,
         28.0,
         scale,

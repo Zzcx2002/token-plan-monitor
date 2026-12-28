@@ -173,19 +173,19 @@ pub(crate) fn nav_icon(tab: MainTab) -> MenuIconKind {
 pub(crate) fn nav_item_y(idx: usize, expanded_labels: bool) -> f32 {
     if expanded_labels {
         match idx {
-            0 => 66.0,
-            1 => 102.0,
+            0 => 62.0,
+            1 => 100.0,
             2 => 138.0,
-            3 => 202.0,
-            _ => 238.0,
+            3 => 199.0,
+            _ => 237.0,
         }
     } else {
         match idx {
             0 => 42.0,
-            1 => 78.0,
-            2 => 114.0,
-            3 => 157.0,
-            _ => 193.0,
+            1 => 80.0,
+            2 => 118.0,
+            3 => 160.0,
+            _ => 198.0,
         }
     }
 }
@@ -194,12 +194,12 @@ pub(crate) fn nav_divider_y(expanded_labels: bool) -> f32 {
     if expanded_labels {
         178.0
     } else {
-        152.0
+        156.0
     }
 }
 
 pub(crate) fn footer_divider_y(h_dp: f32, expanded_labels: bool) -> f32 {
-    h_dp - if expanded_labels { 62.0 } else { 108.0 }
+    h_dp - if expanded_labels { 66.0 } else { 106.0 }
 }
 
 pub(crate) fn nav_item_rect(layout: &ShellLayout, idx: usize) -> [f32; 4] {
@@ -226,7 +226,7 @@ pub(crate) fn footer_refresh_rect(layout: &ShellLayout) -> [f32; 4] {
     if layout.show_expanded_labels() {
         [
             SIDE_NAV_SPEC.pad_x,
-            layout.win_h - 56.0,
+            layout.win_h - 60.0,
             (layout.sidebar_w - 58.0).max(24.0),
             SIDE_NAV_SPEC.footer_btn_h,
         ]
@@ -244,7 +244,7 @@ pub(crate) fn footer_theme_rect(layout: &ShellLayout) -> [f32; 4] {
     if layout.show_expanded_labels() {
         [
             layout.sidebar_w - 44.0,
-            layout.win_h - 56.0,
+            layout.win_h - 60.0,
             36.0,
             SIDE_NAV_SPEC.footer_btn_h,
         ]
@@ -261,9 +261,9 @@ pub(crate) fn footer_theme_rect(layout: &ShellLayout) -> [f32; 4] {
 pub(crate) fn footer_version_rect(layout: &ShellLayout) -> Option<[f32; 4]> {
     layout.show_expanded_labels().then_some([
         SIDE_NAV_SPEC.pad_x,
-        layout.win_h - 24.0,
+        layout.win_h - 26.0,
         (layout.sidebar_w - 16.0).max(24.0),
-        20.0,
+        14.0,
     ])
 }
 
@@ -449,6 +449,7 @@ pub(crate) fn draw_focused_edit_outline(
     } else {
         spec.w_px as f32 + 16.0 * scale
     };
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
     crate::render::canvas::stroke_rounded_rect(
         pm,
         spec.x_px as f32 - 8.0 * scale,
@@ -456,8 +457,8 @@ pub(crate) fn draw_focused_edit_outline(
         ring_w,
         spec.h_px as f32 + 10.0 * scale,
         7.0 * scale,
-        1.5,
-        crate::render::canvas::hex_color(palette.focus, 255),
+        2.0,
+        crate::render::surface_tokens::rgba_color(soft.focus_ring),
     );
 }
 

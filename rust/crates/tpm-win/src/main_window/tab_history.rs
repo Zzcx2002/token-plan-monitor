@@ -59,9 +59,10 @@ pub fn render_history_tab(
             .len();
     let scoped_arc = crate::main_window::history_filters::scope_history_cached(raw_history, ht);
     let history: &crate::state_m3::HistoryViewData = scoped_arc.as_deref().unwrap_or(raw_history);
+    let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
     let plans_acc_inline = ht.mode == HistoryMode::Plans
         && acc_opts_len > 1
-        && (origin_x + content_w - 56.0) - metric_dd_x >= 118.0;
+        && (origin_x + content_w) - metric_dd_x >= 112.0;
     let plans_acc_row2 = ht.mode == HistoryMode::Plans && acc_opts_len > 1 && !plans_acc_inline;
     if ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
         draw_fluent_select(
@@ -71,7 +72,7 @@ pub fn render_history_tab(
             metric_dd_x,
             y,
             metric_dd_w,
-            28.0,
+            tb_h,
             scale,
             ht.metric.label(),
             None,
@@ -80,43 +81,26 @@ pub fn render_history_tab(
             HitAction::ToggleHistoryMetricDropdown,
             palette,
         );
-    } else if ht.mode == HistoryMode::Plans {
-        let rx = origin_x + content_w - 56.0;
-        if plans_acc_inline {
-            let aw = (rx - metric_dd_x - 6.0).clamp(112.0, 180.0);
-            crate::main_window::history_table::draw_history_account_select(
-                pm,
-                texts,
-                hits,
-                state,
-                history,
-                ht,
-                icons,
-                is_dark,
-                metric_dd_x,
-                y,
-                aw,
-                28.0,
-                scale,
-                palette,
-            );
-        }
-        crate::main_window::controls::draw_action_button(
+    } else if ht.mode == HistoryMode::Plans && plans_acc_inline {
+        let aw = (origin_x + content_w - metric_dd_x).clamp(112.0, 180.0);
+        crate::main_window::history_table::draw_history_account_select(
             pm,
             texts,
             hits,
-            rx,
+            state,
+            history,
+            ht,
+            icons,
+            is_dark,
+            metric_dd_x,
             y,
-            56.0,
-            28.0,
+            aw,
+            tb_h,
             scale,
-            "刷新",
-            false,
-            HitAction::RefreshNow,
             palette,
         );
     }
-    y += 34.0;
+    y += tb_h + 6.0;
     if ht.mode == HistoryMode::Plans {
         draw_segmented_bar(
             pm,
@@ -125,8 +109,8 @@ pub fn render_history_tab(
             origin_x,
             y,
             168.0,
-            22.0,
-            6.0,
+            tb_h,
+            8.0,
             scale,
             &[
                 ("全部", HitAction::SelectHistoryWindowKind(0)),
@@ -139,7 +123,7 @@ pub fn render_history_tab(
             palette,
         );
         if plans_acc_row2 {
-            let aw = (content_w - 174.0).clamp(112.0, 180.0);
+            let aw = (content_w - 176.0).clamp(112.0, 180.0);
             crate::main_window::history_table::draw_history_account_select(
                 pm,
                 texts,
@@ -149,15 +133,15 @@ pub fn render_history_tab(
                 ht,
                 icons,
                 is_dark,
-                origin_x + 174.0,
+                origin_x + 176.0,
                 y,
                 aw,
-                22.0,
+                tb_h,
                 scale,
                 palette,
             );
         }
-        y += 28.0;
+        y += tb_h + 6.0;
     } else {
         crate::main_window::controls::draw_action_button(
             pm,
@@ -166,7 +150,7 @@ pub fn render_history_tab(
             origin_x,
             y,
             84.0,
-            22.0,
+            tb_h,
             scale,
             if ht.currency_usd {
                 "币种：USD"
@@ -177,21 +161,7 @@ pub fn render_history_tab(
             HitAction::ToggleHistoryCurrency,
             palette,
         );
-        crate::main_window::controls::draw_action_button(
-            pm,
-            texts,
-            hits,
-            origin_x + 90.0,
-            y,
-            56.0,
-            22.0,
-            scale,
-            "刷新",
-            false,
-            HitAction::RefreshNow,
-            palette,
-        );
-        if acc_opts_len > 1 && content_w >= 310.0 {
+        if acc_opts_len > 1 && content_w >= 256.0 {
             crate::main_window::history_table::draw_history_account_select(
                 pm,
                 texts,
@@ -201,15 +171,15 @@ pub fn render_history_tab(
                 ht,
                 icons,
                 is_dark,
-                origin_x + 152.0,
+                origin_x + 92.0,
                 y,
                 156.0,
-                22.0,
+                tb_h,
                 scale,
                 palette,
             );
         }
-        y += 28.0;
+        y += tb_h + 6.0;
     }
 
     if state.m3.is_none() {
@@ -290,13 +260,13 @@ pub fn render_history_tab(
             }
         }
 
-        let chart_h = PLOT_HEIGHT_DP + 42.0;
+        let chart_h = PLOT_HEIGHT_DP + 50.0;
         if let Some(chart_top) = flow.alloc(chart_h, 10.0) {
             draw_inset_group_card(pm, origin_x, chart_top, content_w, chart_h, scale, palette);
-            let plot_x = origin_x + 36.0;
-            // Extra 8dp headroom keeps "重置" pills strictly above the 100% curve.
-            let plot_y = chart_top + 20.0;
-            let plot_w = (content_w - 50.0).max(80.0);
+            let plot_x = origin_x + 40.0;
+            // 26dp top pad keeps "重置" pills strictly clear of card top and 100% curve.
+            let plot_y = chart_top + 26.0;
+            let plot_w = (content_w - 54.0).max(80.0);
             let plot_h = PLOT_HEIGHT_DP;
 
             for pct in [0, 25, 50, 75, 100] {
@@ -315,7 +285,7 @@ pub fn render_history_tab(
                     format!("{pct}%"),
                     origin_x + 6.0,
                     gy - 6.0,
-                    28.0,
+                    30.0,
                     12.0,
                     TextRole::Numeric,
                     10.0,
@@ -342,44 +312,6 @@ pub fn render_history_tab(
                 }
             }
 
-            let thresh_y =
-                plot_y + plot_h * (1.0 - history.threshold_pct.clamp(0.0, 100.0) as f32 / 100.0);
-            draw_dashed_line(
-                pm,
-                plot_x * scale,
-                thresh_y * scale,
-                (plot_x + plot_w) * scale,
-                thresh_y * scale,
-                1.0,
-                [5.0 * scale, 4.0 * scale],
-                hex_color(palette.warning, 255),
-            );
-            let thresh_lbl = format!("告警线 · 剩余 {:.0}%", history.threshold_pct);
-            let thresh_w =
-                (crate::main_window::controls::estimate_text_width_dp(&thresh_lbl, 10.0) + 8.0)
-                    .clamp(68.0, 136.0);
-            let thresh_ly = (thresh_y - 15.0).max(plot_y + 2.0);
-            crate::render::canvas::fill_rounded_rect(
-                pm,
-                (plot_x + 4.0) * scale,
-                thresh_ly * scale,
-                thresh_w * scale,
-                14.0 * scale,
-                3.0 * scale,
-                hex_color(palette.card, 232),
-            );
-            push_text(
-                texts,
-                thresh_lbl,
-                plot_x + 8.0,
-                thresh_ly + 1.0,
-                thresh_w - 4.0,
-                13.0,
-                TextRole::Body,
-                10.0,
-                palette.warning,
-            );
-
             // Honest reset cycle breaks: draw each filtered `HistoryCycle` independently!
             crate::main_window::history_plan::draw_plan_cycles_and_last_dot(
                 pm,
@@ -396,18 +328,63 @@ pub fn render_history_tab(
                 palette,
             );
 
-            // Draw "重置" pills AFTER curves, parked strictly above plot_y inside card padding.
+            // Draw alert dashed line ABOVE area fill so it stays crisp across all intervals.
+            let thresh_y =
+                plot_y + plot_h * (1.0 - history.threshold_pct.clamp(0.0, 100.0) as f32 / 100.0);
+            draw_dashed_line(
+                pm,
+                plot_x * scale,
+                thresh_y * scale,
+                (plot_x + plot_w) * scale,
+                thresh_y * scale,
+                1.0,
+                [5.0 * scale, 4.0 * scale],
+                hex_color(palette.warning, 255),
+            );
+
+            // Draw alert pill AFTER dashed line and curves with opaque backing & >=4dp clearance.
+            let thresh_lbl = format!("告警线 · 剩余 {:.0}%", history.threshold_pct);
+            let thresh_w =
+                (crate::main_window::controls::estimate_text_width_dp(&thresh_lbl, 10.0) + 8.0)
+                    .clamp(68.0, 136.0);
+            let thresh_ly = if thresh_y - 19.0 >= plot_y + 2.0 {
+                thresh_y - 19.0
+            } else {
+                (thresh_y + 4.0).min(plot_y + plot_h - 16.0)
+            };
+            crate::render::canvas::fill_rounded_rect(
+                pm,
+                (plot_x + 4.0) * scale,
+                thresh_ly * scale,
+                thresh_w * scale,
+                14.0 * scale,
+                3.0 * scale,
+                hex_color(palette.card, 255),
+            );
+            push_text(
+                texts,
+                thresh_lbl,
+                plot_x + 8.0,
+                thresh_ly + 1.0,
+                thresh_w - 4.0,
+                13.0,
+                TextRole::Body,
+                10.0,
+                palette.warning,
+            );
+
+            // Draw "重置" pills AFTER curves, with 4dp top clearance and clear of 100% line.
             for rx in reset_cap_xs {
                 let pill_w = 28.0_f32;
                 let pill_x =
                     (rx - pill_w * 0.5).clamp(plot_x, (plot_x + plot_w - pill_w).max(plot_x));
-                let pill_y = chart_top + 3.0;
+                let pill_y = chart_top + 6.0;
                 crate::render::canvas::fill_rounded_rect(
                     pm,
                     pill_x * scale,
                     pill_y * scale,
                     pill_w * scale,
-                    13.5 * scale,
+                    14.0 * scale,
                     3.0 * scale,
                     hex_color(palette.card, 255),
                 );
@@ -415,9 +392,9 @@ pub fn render_history_tab(
                     texts,
                     "重置",
                     pill_x + 3.0,
-                    pill_y + 0.5,
+                    pill_y + 1.0,
                     pill_w - 2.0,
-                    12.5,
+                    12.0,
                     TextRole::Body,
                     10.0,
                     palette.muted,
@@ -456,7 +433,7 @@ pub fn render_history_tab(
     };
     let est_table_h = 32.0
         + if ht.table_open {
-            TABLE_ROW_HEIGHT_DP * (est_rows.min(TABLE_MAX_VISIBLE_ROWS) as f32 + 1.0) + 20.0
+            TABLE_ROW_HEIGHT_DP * (est_rows.min(TABLE_MAX_VISIBLE_ROWS) as f32 + 1.0) + 28.0
         } else {
             0.0
         };

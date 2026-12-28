@@ -181,13 +181,14 @@ pub(super) fn draw_history_popups(
             .collect();
         let mw = metric_dd_w.max(120.0);
         let mx = metric_dd_x.min(origin_x + content_w - mw);
+        let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
         crate::main_window::overlay::enqueue_or_draw_select_popup(
             pm,
             texts,
             hits,
             mx,
             metric_dd_y,
-            metric_dd_y + 30.0,
+            metric_dd_y + tb_h + 2.0,
             mw,
             scale,
             &opts,

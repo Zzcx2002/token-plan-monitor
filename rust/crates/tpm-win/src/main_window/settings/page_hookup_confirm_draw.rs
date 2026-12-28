@@ -18,6 +18,27 @@ const fn is_cjk_no_line_start(ch: char) -> bool {
     )
 }
 
+fn rebalance_zh_orphan(lines: &mut [String]) {
+    if lines.len() < 2 {
+        return;
+    }
+    let last_idx = lines.len() - 1;
+    let prev_idx = last_idx - 1;
+    let mut prev: Vec<char> = lines[prev_idx].chars().collect();
+    let mut last: Vec<char> = lines[last_idx].chars().collect();
+    while last.len() <= 3 && prev.len() >= 6 {
+        let Some(ch) = prev.pop() else { break };
+        last.insert(0, ch);
+        if is_cjk_no_line_start(ch) && prev.len() >= 4 {
+            if let Some(ch2) = prev.pop() {
+                last.insert(0, ch2);
+            }
+        }
+    }
+    lines[prev_idx] = prev.into_iter().collect();
+    lines[last_idx] = last.into_iter().collect();
+}
+
 #[inline(never)]
 pub(super) fn wrap_zh_lines(text: &str, max_chars: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
@@ -41,6 +62,42 @@ pub(super) fn wrap_zh_lines(text: &str, max_chars: usize) -> Vec<String> {
         lines.push(chars[start..end].iter().collect());
         start = end;
     }
+    rebalance_zh_orphan(&mut lines);
+    lines
+}
+
+#[inline(never)]
+pub(super) fn wrap_zh_lines_dp(text: &str, max_w_dp: f32, font_dp: f32) -> Vec<String> {
+    use crate::main_window::controls::estimate_text_width_dp;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    let limit_w = max_w_dp.max(font_dp * 4.0);
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let mut end = start + 1;
+        while end < chars.len() {
+            let candidate: String = chars[start..=end].iter().collect();
+            if estimate_text_width_dp(&candidate, font_dp) > limit_w {
+                break;
+            }
+            end += 1;
+        }
+        if end < chars.len() && is_cjk_no_line_start(chars[end]) {
+            let mut back = end;
+            while back > start + 1 && is_cjk_no_line_start(chars[back]) {
+                back -= 1;
+            }
+            if !is_cjk_no_line_start(chars[back]) {
+                end = back;
+            }
+        }
+        lines.push(chars[start..end].iter().collect());
+        start = end;
+    }
+    rebalance_zh_orphan(&mut lines);
     lines
 }
 
@@ -80,6 +137,13 @@ pub(super) fn draw_alert_strip(
             palette.status_warning_text,
         )
     };
+    let _ = border;
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
+    let border_col = if is_red {
+        crate::render::surface_tokens::rgba_color(soft.error_border)
+    } else {
+        crate::render::surface_tokens::rgba_color(soft.warning_border)
+    };
     fill_rounded_rect(
         pm,
         x * scale,
@@ -97,7 +161,7 @@ pub(super) fn draw_alert_strip(
         h * scale,
         8.0 * scale,
         1.0,
-        hex_color(border, 255),
+        border_col,
     );
     for (i, line) in lines.iter().enumerate() {
         push_text(
@@ -181,6 +245,7 @@ pub(super) fn draw_cancel_default_focused(
         8.0 * scale,
         hex_color(palette.sec_btn_bg, 255),
     );
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
     stroke_rounded_rect(
         pm,
         x * scale,
@@ -188,8 +253,8 @@ pub(super) fn draw_cancel_default_focused(
         w * scale,
         h * scale,
         8.0 * scale,
-        1.5,
-        hex_color(palette.focus, 255),
+        2.0,
+        crate::render::surface_tokens::rgba_color(soft.focus_ring),
     );
     push_text_centered(
         texts,

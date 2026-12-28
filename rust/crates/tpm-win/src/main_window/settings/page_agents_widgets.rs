@@ -16,7 +16,6 @@ use crate::main_window::settings::surface_chrome::{
 };
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_card, hex_color};
 use crate::state::{AgentPhase, AgentRowView};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -38,22 +37,26 @@ pub(super) fn draw_agent_grid_2col(
     if entries.is_empty() {
         return 0.0;
     }
-    let gap = 8.0;
-    let col_w = (w - gap) * 0.5;
-    let row_h = 30.0;
-    let mut y = start_y;
+    let pad_y = 6.0;
+    let row_h = 34.0;
+    let rows = entries.len().div_ceil(2);
+    let card_h = pad_y * 2.0 + rows as f32 * row_h;
+    draw_settings_group_card(pm, x, start_y, w, card_h, false, scale, is_dark, palette);
+    let col_gap = 16.0;
+    let inner_x = x + 14.0;
+    let col_w = ((w - 28.0 - col_gap) * 0.5).max(100.0);
+    for r in 1..rows {
+        let hy = start_y + pad_y + r as f32 * row_h;
+        draw_inset_hairline(pm, x, hy, w, 14.0, scale, palette);
+    }
     for (i, entry) in entries.iter().enumerate() {
-        let cx = if i % 2 == 0 { x } else { x + col_w + gap };
-        draw_card(
-            pm,
-            cx * scale,
-            y * scale,
-            col_w * scale,
-            row_h * scale,
-            8.0 * scale,
-            hex_color(palette.card, 255),
-            hex_color(palette.border_subtle, 255),
-        );
+        let r = i / 2;
+        let ry = start_y + pad_y + r as f32 * row_h;
+        let cx = if i % 2 == 0 {
+            inner_x
+        } else {
+            inner_x + col_w + col_gap
+        };
         let probe = st.agent_probe_cache.get(entry.agent_id);
         let detected = probe.is_some_and(|p| p.detected);
         let channel = probe.map(|p| p.channel.as_str()).unwrap_or("进程");
@@ -63,22 +66,22 @@ pub(super) fn draw_agent_grid_2col(
                 pm,
                 pool,
                 crate::render::layout_kit::IconRef::resolve(entry.brand_icon),
-                cx + 10.0,
-                y + 7.0,
+                cx,
+                ry + 9.0,
                 16.0,
                 scale,
                 is_dark,
             );
         }
         let badge_w = crate::main_window::settings::components::badge_pill_width(channel);
-        let badge_x = cx + col_w - badge_w - 4.0;
-        let check_w = (badge_x - (cx + 30.0) - 6.0).max(40.0);
+        let badge_x = cx + col_w - badge_w;
+        let check_w = (badge_x - (cx + 24.0) - 6.0).max(40.0);
         draw_checkbox(
             pm,
             texts,
             hits,
-            cx + 30.0,
-            y + 3.0,
+            cx + 24.0,
+            ry + 5.0,
             check_w,
             entry.label,
             enabled,
@@ -90,7 +93,7 @@ pub(super) fn draw_agent_grid_2col(
             pm,
             texts,
             badge_x,
-            y + 5.0,
+            ry + 6.0,
             channel,
             if detected {
                 BadgeTone::Success
@@ -100,11 +103,8 @@ pub(super) fn draw_agent_grid_2col(
             scale,
             palette,
         );
-        if i % 2 == 1 || i + 1 == entries.len() {
-            y += row_h + 6.0;
-        }
     }
-    y - start_y
+    card_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -132,7 +132,7 @@ pub(super) fn draw_hook_well_block(
     let s_w = (secondary_label.chars().count() as f32 * 11.0 + 24.0).max(88.0);
     let avail = (w - 24.0).max(120.0);
     let wrapped = p_w + 8.0 + s_w > avail;
-    let h = if wrapped { 104.0 } else { 74.0 };
+    let h = if wrapped { 112.0 } else { 82.0 };
     crate::main_window::controls::draw_card_well(pm, x, y, w, h, scale, palette);
     if let Some(pool) = icons {
         crate::render::layout_kit::draw_resolved_icon_dp(
@@ -183,9 +183,9 @@ pub(super) fn draw_hook_well_block(
         palette.muted,
     );
     let (py1, py2, sx2) = if wrapped {
-        (y + 46.0, y + 76.0, x + 12.0)
+        (y + 48.0, y + 78.0, x + 12.0)
     } else {
-        (y + 44.0, y + 44.0, x + 12.0 + p_w + 8.0)
+        (y + 48.0, y + 48.0, x + 12.0 + p_w + 8.0)
     };
     draw_action_button(
         pm,

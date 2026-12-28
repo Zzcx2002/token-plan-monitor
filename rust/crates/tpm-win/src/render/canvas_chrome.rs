@@ -2,7 +2,7 @@
 
 //! Titlebar and caption button chrome controls extracted from `canvas.rs`.
 
-use tiny_skia::PixmapMut;
+use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::{chrome_button_size, SemanticPalette};
 
 use super::canvas::{fill_rounded_rect, hex_color};
@@ -159,5 +159,68 @@ pub fn draw_window_caption_buttons(
         }
         let (cx, cy, g, col) = (bx + bw * 0.5, bh * 0.5, 10.0 * scale, hex_color(fg, 255));
         draw_chrome_glyph(pm, cx, cy, g, kind, col);
+    }
+}
+
+/// Blend a single-row top specular rim that fades smoothly along rounded corners (zero alloc).
+pub fn stroke_soft_top_rim(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, r: f32, color: Color) {
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && r.is_finite())
+        || w <= 4.0
+        || color.alpha() <= 0.001
+    {
+        return;
+    }
+    let yi = y.round() as i32;
+    let pm_w = pm.width() as usize;
+    let pm_h = pm.height() as i32;
+    if pm_w == 0 || yi < 0 || yi >= pm_h {
+        return;
+    }
+    let rad = r.clamp(0.0, w * 0.5);
+    let dy = 1.0_f32.min(rad);
+    let corner_dx = if rad > 0.5 {
+        (rad - (2.0 * rad * dy - dy * dy).max(0.0).sqrt()).max(0.0)
+    } else {
+        0.0
+    };
+    let start = x + corner_dx + 0.5;
+    let end = x + w - corner_dx - 0.5;
+    let span = end - start;
+    if span <= 2.0 {
+        return;
+    }
+    let fade = (rad * 0.9 + 8.0).min(span * 0.45);
+    let x0 = start.floor().max(0.0) as usize;
+    let x1 = end.ceil().min(pm_w as f32).max(0.0) as usize;
+    let row_off = yi as usize * pm_w * 4;
+    let peak_a = color.alpha() * 255.0;
+    let (cr, cg, cb) = (color.red(), color.green(), color.blue());
+    let data = pm.data_mut();
+    for xi in x0..x1 {
+        let cx = xi as f32 + 0.5;
+        let dist = (cx - start).min(end - cx).max(0.0);
+        let t = if fade > 0.5 {
+            (dist / fade).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let sa_f = (peak_a * smooth).clamp(0.0, 255.0);
+        let sa = sa_f.round() as u32;
+        if sa == 0 {
+            continue;
+        }
+        let sr = (cr * sa_f).round().clamp(0.0, 255.0) as u32;
+        let sg = (cg * sa_f).round().clamp(0.0, 255.0) as u32;
+        let sb = (cb * sa_f).round().clamp(0.0, 255.0) as u32;
+        let off = row_off + xi * 4;
+        if off + 4 > data.len() {
+            break;
+        }
+        let inv = 255 - sa;
+        data[off] = (sr + (u32::from(data[off]) * inv + 127) / 255).min(255) as u8;
+        data[off + 1] = (sg + (u32::from(data[off + 1]) * inv + 127) / 255).min(255) as u8;
+        data[off + 2] = (sb + (u32::from(data[off + 2]) * inv + 127) / 255).min(255) as u8;
+        data[off + 3] = (sa + (u32::from(data[off + 3]) * inv + 127) / 255).min(255) as u8;
     }
 }

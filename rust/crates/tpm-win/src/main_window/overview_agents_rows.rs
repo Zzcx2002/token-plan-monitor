@@ -49,7 +49,7 @@ pub(super) fn parent_badge_metrics<'a>(
         format!("{sub_total} 子")
     };
     let branch_w = if sub_total > 0 {
-        (estimate_text_width_dp(&branch_txt, 10.0) + 12.0).max(30.0)
+        (estimate_text_width_dp(&branch_txt, 10.0) / 1.06 + 10.0).max(32.0)
     } else {
         0.0
     };
@@ -188,20 +188,22 @@ pub(super) fn render_parent_row(
     let right_edge = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
 
     let bm = parent_badge_metrics(grp, parent_wrap, sub_total);
-    let title_budget = (badge_col_x - cx - 6.0).max(34.0);
-    let shown_title = fit_dp(&grp.parent.title, title_budget, 12.0);
+    let _ = badge_col_x;
+    let max_title_budget = (right_edge - bm.reserve_w - cx - 8.0).max(40.0);
+    let shown_title = fit_dp(&grp.parent.title, max_title_budget, 12.0);
+    let shown_title_w = (estimate_text_width_dp(&shown_title, 12.0) / 1.06).min(max_title_budget);
     push_text(
         texts,
         shown_title,
         cx,
         ay + 7.5,
-        title_budget + 2.0,
+        max_title_budget + 2.0,
         18.0,
         TextRole::BodyBold,
         12.0,
         palette.text,
     );
-    let mut bx = badge_col_x;
+    let mut bx = cx + shown_title_w + 8.0;
 
     if bx + MAIN_BADGE_W_DP <= right_edge + 2.0 {
         draw_pill(
@@ -215,12 +217,12 @@ pub(super) fn render_parent_row(
             None,
             scale,
         );
-        push_text(
+        crate::main_window::controls::push_text_centered(
             texts,
             "主",
-            bx + 5.0,
+            bx,
             ay + 9.0,
-            12.0,
+            MAIN_BADGE_W_DP,
             14.0,
             TextRole::BodyBold,
             10.0,
@@ -236,12 +238,12 @@ pub(super) fn render_parent_row(
             (palette.subagent_surface, palette.subagent)
         };
         draw_pill(pm, bx, ay + 8.0, bm.branch_w, 16.0, 8.0, bbg, None, scale);
-        push_text(
+        crate::main_window::controls::push_text_centered(
             texts,
             bm.branch_txt,
-            bx + 6.0,
+            bx,
             ay + 9.0,
-            bm.branch_w - 8.0,
+            bm.branch_w,
             14.0,
             TextRole::BodyBold,
             10.0,
@@ -277,15 +279,15 @@ pub(super) fn render_parent_row(
             16.0,
             8.0,
             palette.well_inset,
-            Some(palette.border_subtle),
+            None,
             scale,
         );
-        push_text(
+        crate::main_window::controls::push_text_centered(
             texts,
-            fit_dp(bm.src_txt, bm.src_w - 8.0, 10.0),
-            bx + 5.0,
+            fit_dp(bm.src_txt, bm.src_w - 6.0, 10.0),
+            bx,
             ay + 9.0,
-            bm.src_w - 6.0,
+            bm.src_w,
             14.0,
             TextRole::Body,
             10.0,
@@ -308,7 +310,7 @@ pub(super) fn render_parent_row(
     } else {
         let sx = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
         let st_fit = fit_dp(&status_txt, status_col_w - 6.0, 11.0);
-        let st_w = estimate_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
+        let st_w = status_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
         push_text(
             texts,
             st_fit,
@@ -398,12 +400,12 @@ pub(super) fn render_child_row(
         None,
         scale,
     );
-    push_text(
+    crate::main_window::controls::push_text_centered(
         texts,
-        fit_dp(&role_txt, role_w - 8.0, 10.0),
-        sx + 5.0,
+        fit_dp(&role_txt, role_w - 6.0, 10.0),
+        sx,
         ay + 6.0,
-        role_w - 6.0,
+        role_w,
         14.0,
         TextRole::BodyBold,
         10.0,
@@ -451,7 +453,7 @@ pub(super) fn render_child_row(
         if !sub.status_text.is_empty() {
             let stx = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
             let st_fit = fit_dp(&sub.status_text, status_col_w - 6.0, 11.0);
-            let st_w = estimate_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
+            let st_w = status_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
             push_text(
                 texts,
                 st_fit,
@@ -562,4 +564,20 @@ pub(super) fn draw_pill(
             hex_color(bg_hex, 255),
         );
     }
+}
+
+/// Calibrated advance width for right-aligned YaHei UI status labels (tightens `·` separator).
+fn status_text_width_dp(text: &str, font_dp: f32) -> f32 {
+    let mut w = 0.0_f32;
+    for ch in text.chars() {
+        let adv = if (ch as u32) >= 0x2100 {
+            0.96
+        } else if matches!(ch, ' ' | '·' | '.' | ',' | ':' | 'i' | 'l' | 'I') {
+            0.30
+        } else {
+            0.54
+        };
+        w += adv * font_dp;
+    }
+    w
 }

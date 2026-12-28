@@ -14,7 +14,7 @@ use crate::main_window::controls::{
 use crate::main_window::settings::components::{draw_badge_pill, BadgeTone};
 use crate::main_window::settings::hookup_batch_state::{BatchBannerKind, BatchRowOutcomeKind};
 use crate::main_window::settings::page_hookup_batch::brand_key_for_cli;
-use crate::main_window::settings::page_hookup_confirm_draw::wrap_zh_lines;
+use crate::main_window::settings::page_hookup_confirm_draw::wrap_zh_lines_dp;
 use crate::main_window::settings::surface_chrome::draw_inset_hairline;
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;
@@ -96,13 +96,12 @@ pub(super) fn draw_hookup_batch_banner(
     };
     let btns_w = close_w + if action_w > 0.0 { action_w + 6.0 } else { 0.0 };
     let text_w = (w - 24.0 - btns_w - 10.0).max(120.0);
-    let chars_per_line = (text_w / 11.2).floor().max(18.0) as usize;
-    let head_lines = wrap_zh_lines(&headline, chars_per_line);
+    let head_lines = wrap_zh_lines_dp(&headline, text_w, 11.0);
     let show_rows =
         !matches!(banner.kind, BatchBannerKind::Success { .. }) && !banner.rows.is_empty();
     let head_h = (head_lines.len().max(1) as f32 * 16.0).max(26.0);
     let rows_h = if show_rows {
-        6.0 + banner.rows.len() as f32 * 24.0
+        6.0 + banner.rows.len() as f32 * 28.0
     } else {
         0.0
     };
@@ -117,12 +116,23 @@ pub(super) fn draw_hookup_batch_banner(
         8.0 * scale,
         hex_color(bg, 255),
     );
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(is_dark);
     let stroke_col = if pulse_ok > 0.01 {
         let base_rgb = parse_hex_rgb(border).unwrap_or((16, 185, 129));
         let acc_rgb = parse_hex_rgb(palette.accent).unwrap_or(base_rgb);
         rgb_color(mix_rgb(base_rgb, acc_rgb, pulse_ok * 0.35), 255)
     } else {
-        hex_color(border, 255)
+        match &banner.kind {
+            BatchBannerKind::Success { .. } => {
+                crate::render::surface_tokens::rgba_color(soft.border)
+            }
+            BatchBannerKind::RolledBack { .. } => {
+                crate::render::surface_tokens::rgba_color(soft.warning_border)
+            }
+            BatchBannerKind::Error { .. } => {
+                crate::render::surface_tokens::rgba_color(soft.error_border)
+            }
+        }
     };
     stroke_rounded_rect(
         pm,
@@ -266,7 +276,7 @@ pub(super) fn draw_hookup_batch_banner(
                     tooltip: Some(vec![row.detail.clone()]),
                 });
             }
-            ry += 24.0;
+            ry += 28.0;
         }
     }
     h

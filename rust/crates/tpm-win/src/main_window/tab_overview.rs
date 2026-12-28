@@ -84,8 +84,9 @@ pub(crate) fn render_overview_tab_with_pulse(
     let mut y = start_y - scroll_y;
     let is_dark = state.effective_is_dark();
 
-    // 0. Top action bar: overview_mode + sort + Refresh + Copy Diagnostics.
-    let mode_w = 156.0_f32.min((content_w - 154.0).max(120.0));
+    // 0. Top action bar: overview_mode + sort + Copy Diagnostics (sidebar hosts persistent Refresh).
+    let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
+    let mode_w = 156.0_f32.min((content_w - 130.0).max(120.0));
     draw_segmented_bar(
         pm,
         texts,
@@ -93,8 +94,8 @@ pub(crate) fn render_overview_tab_with_pulse(
         origin_x,
         y,
         mode_w,
-        24.0,
-        6.0,
+        tb_h,
+        8.0,
         scale,
         &[
             ("全部", HitAction::SelectOverviewMode(0)),
@@ -107,22 +108,7 @@ pub(crate) fn render_overview_tab_with_pulse(
         palette,
     );
     let mut rbx = origin_x + content_w;
-    rbx -= 46.0;
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        rbx,
-        y,
-        46.0,
-        24.0,
-        scale,
-        "刷新",
-        state.is_refreshing,
-        HitAction::RefreshNow,
-        palette,
-    );
-    rbx -= 62.0;
+    rbx -= 56.0;
     draw_action_button(
         pm,
         texts,
@@ -130,7 +116,7 @@ pub(crate) fn render_overview_tab_with_pulse(
         rbx,
         y,
         56.0,
-        24.0,
+        tb_h,
         scale,
         "诊断",
         false,
@@ -138,7 +124,7 @@ pub(crate) fn render_overview_tab_with_pulse(
         palette,
     );
     if content_w >= 340.0 {
-        rbx -= 64.0;
+        rbx -= 66.0;
         draw_action_button(
             pm,
             texts,
@@ -146,7 +132,7 @@ pub(crate) fn render_overview_tab_with_pulse(
             rbx,
             y,
             58.0,
-            24.0,
+            tb_h,
             scale,
             if ov.sort_by_headroom {
                 "按余量"
@@ -158,7 +144,7 @@ pub(crate) fn render_overview_tab_with_pulse(
             palette,
         );
     }
-    y += 30.0;
+    y += tb_h + 6.0;
     if let Some((ref msg, until)) = ov.feedback {
         if std::time::Instant::now() < until {
             push_text(
@@ -327,7 +313,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                 CardStyle::Ring => {
                     overview_rings::compute_ring_grid(content_w, win_count, banner_h).card_h
                 }
-                CardStyle::Bar => 48.0 + banner_h + win_count as f32 * 36.0,
+                CardStyle::Bar => 54.0 + banner_h + win_count as f32 * 36.0,
             };
             if y > viewport_bottom || y + card_h < start_y - 1.0 {
                 y += card_h + 10.0;
@@ -405,7 +391,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                     texts,
                     fit_dp(bmsg, content_w - 28.0, 11.0),
                     origin_x + 14.0,
-                    y + 36.0,
+                    y + 42.0,
                     content_w - 28.0,
                     16.0,
                     TextRole::Body,
@@ -415,7 +401,7 @@ pub(crate) fn render_overview_tab_with_pulse(
             }
             match state.card_style {
                 CardStyle::Bar => {
-                    let mut wy = y + 40.0 + banner_h;
+                    let mut wy = y + 46.0 + banner_h;
                     for w in &acc.windows {
                         let rem = (100.0 - w.used_percent).clamp(0.0, 100.0);
                         let lvl =

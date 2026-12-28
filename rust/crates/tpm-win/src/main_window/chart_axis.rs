@@ -122,7 +122,7 @@ pub(crate) fn build_token_dropdown_popup(
             HitAction::SelectTokenModel(Some(m.model_key.clone())),
         ));
     }
-    let pop_x = origin_x + sel_w + 6.0;
+    let pop_x = origin_x + sel_w + 8.0;
     let pop_w = (origin_x + content_w - pop_x)
         .max(96.0)
         .min(sel_w.max(160.0));
@@ -190,6 +190,17 @@ pub(crate) struct XTick {
     pub w_dp: f32,
 }
 
+fn estimate_tick_width_dp(label: &str, font_dp: f32) -> f32 {
+    if label
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, ':' | '/' | '-' | '.' | ' '))
+    {
+        label.chars().count() as f32 * font_dp * 0.56
+    } else {
+        estimate_text_width_dp(label, font_dp)
+    }
+}
+
 fn layout_tick(
     index: usize,
     n: usize,
@@ -199,10 +210,12 @@ fn layout_tick(
     plot_right: f32,
     font_dp: f32,
 ) -> XTick {
-    let w_dp = estimate_text_width_dp(&label, font_dp);
-    let x_dp = if index == 0 {
+    let w_dp = estimate_tick_width_dp(&label, font_dp);
+    let x_dp = if n <= 1 {
+        (center_x - w_dp * 0.5).clamp(plot_left, (plot_right - w_dp).max(plot_left))
+    } else if index == 0 {
         plot_left
-    } else if index + 1 == n && n > 1 {
+    } else if index + 1 == n {
         (plot_right - w_dp).max(plot_left)
     } else {
         (center_x - w_dp * 0.5).clamp(plot_left, (plot_right - w_dp).max(plot_left))
@@ -269,9 +282,8 @@ pub(crate) fn select_non_overlapping_x_ticks_at_x(
     let plot_right = plot_left + plot_w.max(1.0);
     if n == 1 {
         let lbl = format_axis_label(&labels[0], 0);
-        return vec![layout_tick(
-            0, 1, lbl, plot_left, plot_left, plot_right, font_dp,
-        )];
+        let cx = plot_left + xs_norm[0].clamp(0.0, 1.0) * plot_w;
+        return vec![layout_tick(0, 1, lbl, cx, plot_left, plot_right, font_dp)];
     }
 
     let target_max = ((plot_w / 48.0).round() as usize + 1).clamp(2, 7).min(n);
