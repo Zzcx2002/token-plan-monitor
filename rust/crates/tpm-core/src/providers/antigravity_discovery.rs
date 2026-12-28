@@ -15,6 +15,14 @@ use crate::paths::home_directory;
 use crate::providers::antigravity::LocalServerEndpoint;
 
 const MAX_DAEMON_JSON_BYTES: u64 = 65_536;
+/// Lowercase extensionless executable stems matching `process_spi::normalize_win_exe`.
+pub const ANTIGRAVITY_EXES: &[&str] = &[
+    "language_server",
+    "language_server_windows_x64",
+    "language_server_windows_arm64",
+    "agy",
+    "antigravity",
+];
 const ANTIGRAVITY_PROCESS_STEMS: &[&str] = &[
     "language_server",
     "language_server_windows_x64",
@@ -90,6 +98,16 @@ pub fn discover_daemon_file_servers(
     live_processes: &[(u32, &str, &str)],
     daemon_dirs: &[PathBuf],
 ) -> Vec<LocalServerEndpoint> {
+    discover_daemon_file_servers_with_ports(live_processes, daemon_dirs, |_| Vec::new())
+}
+
+/// Discover local Antigravity servers from daemon JSON files, calling `port_lookup(pid)`
+/// only when a matched daemon file omits both explicit HTTPS and HTTP ports.
+pub fn discover_daemon_file_servers_with_ports(
+    live_processes: &[(u32, &str, &str)],
+    daemon_dirs: &[PathBuf],
+    port_lookup: impl Fn(u32) -> Vec<u16>,
+) -> Vec<LocalServerEndpoint> {
     if live_processes.is_empty() {
         return Vec::new();
     }
@@ -123,6 +141,7 @@ pub fn discover_daemon_file_servers(
     crate::small_sort::sort_by_key(&mut candidates, |a| std::cmp::Reverse(a.0));
 
     let mut seen: HashSet<(u32, String, u16, String)> = HashSet::new();
+    let mut port_cache: HashMap<u32, Vec<u16>> = HashMap::new();
     let mut endpoints = Vec::new();
     for (_, path) in candidates {
         let Ok(raw) = fs::read(&path) else {
@@ -152,16 +171,107 @@ pub fn discover_daemon_file_servers(
             .or_else(|| parse_valid_port(obj.get("https_port")));
         let http_port = parse_valid_port(obj.get("httpPort"))
             .or_else(|| parse_valid_port(obj.get("http_port")));
-        for (port, scheme) in [(https_port, "https"), (http_port, "http")]
-            .into_iter()
-            .filter_map(|(p, s)| p.map(|v| (v, s)))
-        {
+        let mut push_ep = |port: u16, scheme: &str| {
             if let Ok(ep) = LocalServerEndpoint::new(pid, "127.0.0.1", port, csrf, scheme) {
                 if seen.insert((ep.pid, ep.host.clone(), ep.port, ep.scheme.clone())) {
                     endpoints.push(ep);
                 }
             }
+        };
+        if https_port.is_none() && http_port.is_none() {
+            let ports = port_cache.entry(pid).or_insert_with(|| port_lookup(pid));
+            for &port in ports.iter().filter(|&&p| p != 0) {
+                push_ep(port, "https");
+                push_ep(port, "http");
+            }
+        } else {
+            for (port, scheme) in [(https_port, "https"), (http_port, "http")]
+                .into_iter()
+                .filter_map(|(p, s)| p.map(|v| (v, s)))
+            {
+                push_ep(port, scheme);
+            }
         }
     }
     endpoints
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn stems_match_normalized_exes_and_accept_arm64_and_agy() {
+        assert_eq!(
+            ANTIGRAVITY_EXES,
+            &[
+                "language_server",
+                "language_server_windows_x64",
+                "language_server_windows_arm64",
+                "agy",
+                "antigravity",
+            ]
+        );
+        assert!(is_antigravity_process(
+            "language_server_windows_arm64",
+            "--csrf_token abc"
+        ));
+        assert!(is_antigravity_process(
+            "language_server_windows_arm64.exe",
+            "--app_data_dir antigravity"
+        ));
+        assert!(is_antigravity_process("agy", "usage --json"));
+        assert!(is_antigravity_process("agy.exe", ""));
+        assert!(!is_antigravity_process(
+            "language_server.exe",
+            "language_server.exe --http_server_port 1234"
+        ));
+    }
+
+    #[test]
+    fn discover_with_ports_uses_lookup_only_when_daemon_omits_ports() {
+        let dir =
+            std::env::temp_dir().join(format!("tpm-ag-ports-{}", uuid::Uuid::new_v4().simple()));
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(
+            dir.join("missing_ports.json"),
+            r#"{"pid":101,"httpsPort":0,"httpPort":0,"csrfToken":"tok-a"}"#,
+        );
+        let _ = fs::write(
+            dir.join("explicit_port.json"),
+            r#"{"pid":202,"httpsPort":0,"httpPort":55123,"csrfToken":"tok-b"}"#,
+        );
+        let _ = fs::write(
+            dir.join("stale_pid.json"),
+            r#"{"pid":999,"csrfToken":"tok-stale"}"#,
+        );
+        let live = [
+            (101u32, "agy", ""),
+            (
+                202u32,
+                "language_server_windows_arm64",
+                "--csrf_token tok-b",
+            ),
+        ];
+        let calls = Cell::new(0usize);
+        let eps =
+            discover_daemon_file_servers_with_ports(&live, std::slice::from_ref(&dir), |pid| {
+                calls.set(calls.get() + 1);
+                assert_eq!(pid, 101);
+                vec![0, 44123, 44123]
+            });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(eps.len(), 3);
+        assert!(eps
+            .iter()
+            .any(|e| e.pid == 101 && e.port == 44123 && e.scheme == "https"));
+        assert!(eps
+            .iter()
+            .any(|e| e.pid == 101 && e.port == 44123 && e.scheme == "http"));
+        assert!(eps
+            .iter()
+            .any(|e| e.pid == 202 && e.port == 55123 && e.scheme == "http"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
