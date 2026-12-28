@@ -97,12 +97,15 @@ impl Drop for JobGuard {
             self.job = std::ptr::null_mut();
         } else if self.fallback && matches!(self.child.try_wait(), Ok(None)) {
             if self.denied {
-                let mut tk = Command::new("taskkill");
-                tk.args(["/F", "/T", "/PID", &self.child.id().to_string()]);
-                tk.stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                let _ = tk.creation_flags(CREATE_NO_WINDOW).status();
+                let tk_path = system32_exe("taskkill.exe");
+                if abs_file(&tk_path) {
+                    let mut tk = Command::new(&tk_path);
+                    tk.args(["/F", "/T", "/PID", &self.child.id().to_string()]);
+                    tk.stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    let _ = tk.creation_flags(CREATE_NO_WINDOW).status();
+                }
             }
             let _ = self.child.kill();
         }
@@ -110,6 +113,15 @@ impl Drop for JobGuard {
     }
 }
 
+pub(crate) fn normalize_win_path(p: &Path) -> PathBuf {
+    PathBuf::from(p.to_string_lossy().replace('/', "\\"))
+}
+fn system32_exe(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+        .unwrap_or_else(|| r"C:\Windows".into());
+    normalize_win_path(&PathBuf::from(root).join("System32").join(name))
+}
 fn has_meta(p: &Path) -> bool {
     p.to_string_lossy()
         .bytes()
@@ -154,13 +166,13 @@ pub(crate) fn resolve_windows_cli_in(
             if d.is_absolute() && !is_unsafe_path(d) {
                 let c = d.join(&name);
                 if ok(&c) {
-                    return Some(c);
+                    return Some(normalize_win_path(&c));
                 }
             }
         }
         for c in wl {
             if is_ext(c, ext) && ok(c) {
-                return Some(c.clone());
+                return Some(normalize_win_path(c));
             }
         }
     }
@@ -180,16 +192,16 @@ fn spawn_guarded(
     args: &'static [&'static str],
     pipe_in: bool,
 ) -> ProviderResult<(JobGuard, ChildStdout)> {
-    let mut cmd = if abs_file(exe) && is_ext(exe, "exe") {
-        Command::new(exe)
-    } else if abs_file(exe) && is_ext(exe, "cmd") && !has_meta(exe) {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let exe = normalize_win_path(exe);
+    let mut cmd = if abs_file(&exe) && is_ext(&exe, "exe") {
+        Command::new(&exe)
+    } else if abs_file(&exe) && is_ext(&exe, "cmd") && !has_meta(&exe) {
         let sh = std::env::var_os("ComSpec")
-            .map(PathBuf::from)
+            .map(|v| normalize_win_path(&PathBuf::from(v)))
             .filter(|p| abs_file(p))
-            .unwrap_or_else(|| PathBuf::from(root).join(r"System32\cmd.exe"));
+            .unwrap_or_else(|| system32_exe("cmd.exe"));
         let mut c = Command::new(sh);
-        c.args(["/d", "/c"]).arg(exe);
+        c.args(["/d", "/c"]).arg(&exe);
         c
     } else {
         return Err(ErrD::configuration("命令路径未通过安全校验"));
@@ -278,14 +290,19 @@ impl Default for CodexAppServerRpc {
     }
 }
 impl CodexAppServerRpc {
-    fn rpc_once(&self, exe: &Path, args: &'static [&'static str]) -> ProviderResult<Value> {
+    fn rpc_once(
+        &self,
+        exe: &Path,
+        args: &'static [&'static str],
+        dl: Instant,
+    ) -> ProviderResult<Value> {
+        if Instant::now() >= dl {
+            return Err(ErrD::network("codex app-server 查询超时"));
+        }
         let (mut g, stdout) = spawn_guarded(exe, args, true)?;
-        let (max_b, dl, (tx, rx)) = (
-            self.max_bytes,
-            Instant::now() + self.timeout,
-            mpsc::sync_channel::<Option<Result<String, ()>>>(64),
-        );
+        let max_b = self.max_bytes;
         std::thread::scope(|s| {
+            let (tx, rx) = mpsc::sync_channel::<Option<Result<String, ()>>>(64);
             s.spawn(move || {
                 let (mut rdr, mut seen, mut line) =
                     (BufReader::new(stdout.take(max_b + 1)), 0u64, String::new());
@@ -319,6 +336,7 @@ impl CodexAppServerRpc {
                 classify_codex_rpc_error(&resp)?;
                 Ok(resp)
             })();
+            drop(rx);
             drop(g.child.stdin.take());
             if out.is_err() {
                 g.mark_err();
@@ -331,9 +349,10 @@ impl CodexAppServerRpc {
 impl CodexRpcSource for CodexAppServerRpc {
     fn read_rate_limits(&self) -> ProviderResult<Value> {
         let exe = resolve_bin(&self.explicit_bin, "codex")?;
-        match self.rpc_once(&exe, CODEX_PRIMARY_ARGS) {
+        let dl = Instant::now() + self.timeout;
+        match self.rpc_once(&exe, CODEX_PRIMARY_ARGS, dl) {
             Err(e) if e.category == ErrorCategory::Provider => {
-                self.rpc_once(&exe, CODEX_FALLBACK_ARGS)
+                self.rpc_once(&exe, CODEX_FALLBACK_ARGS, dl)
             }
             other => other,
         }
@@ -360,8 +379,8 @@ impl AgyCliQuotaSource {
         let exe = resolve_bin(&self.explicit_bin, "agy")?;
         let (mut g, stdout) = spawn_guarded(&exe, AGY_USAGE_ARGS, false)?;
         let (max_b, to) = (self.max_bytes, self.timeout);
-        let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, ()>>(1);
         let raw = std::thread::scope(|s| {
+            let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, ()>>(1);
             s.spawn(move || {
                 let mut b = Vec::new();
                 let r = stdout.take(max_b + 1).read_to_end(&mut b);
@@ -373,6 +392,7 @@ impl AgyCliQuotaSource {
                 Err(mpsc::RecvTimeoutError::Timeout) => Err(ErrD::network("CLI 查询超时")),
                 _ => Err(ErrD::network("CLI 输出读取失败")),
             };
+            drop(rx);
             if out.is_err() {
                 g.mark_err();
             }
@@ -404,18 +424,32 @@ impl LocalProviderAccountCache {
     }
 }
 
-/// Read-only Codex session roots: `~/.codex/sessions` plus Orca managed runtime sessions.
-pub(crate) fn codex_session_roots() -> Vec<PathBuf> {
-    let base = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".codex")));
-    let orca = crate::collector_orca_agents::default_orca_user_data_dir()
-        .map(|d| d.join(r"codex-runtime-home\sessions"));
+fn nonempty_os_path(v: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let raw = v?;
+    (!raw.to_string_lossy().trim().is_empty()).then(|| normalize_win_path(&PathBuf::from(raw)))
+}
+
+fn codex_session_roots_from(
+    codex_home: Option<&std::ffi::OsStr>,
+    userprofile: Option<&std::ffi::OsStr>,
+    orca_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let base = nonempty_os_path(codex_home)
+        .or_else(|| nonempty_os_path(userprofile).map(|h| h.join(".codex")));
+    let orca = orca_dir.map(|d| normalize_win_path(&d.join(r"codex-runtime-home\sessions")));
     [base.map(|b| b.join("sessions")), orca]
         .into_iter()
         .flatten()
         .filter(|p| !is_unsafe_path(p))
         .collect()
+}
+
+/// Read-only Codex session roots: `~/.codex/sessions` plus Orca managed runtime sessions.
+pub(crate) fn codex_session_roots() -> Vec<PathBuf> {
+    let ch = std::env::var_os("CODEX_HOME");
+    let up = std::env::var_os("USERPROFILE");
+    let orca = crate::collector_orca_agents::default_orca_user_data_dir();
+    codex_session_roots_from(ch.as_deref(), up.as_deref(), orca)
 }
 
 #[cfg(test)]
@@ -506,5 +540,50 @@ mod tests {
         );
         assert_eq!(ec(ar(&ag, 3000, 32)), Some(ErrorCategory::Parse));
         assert_eq!(ec(ar(&sl, 350, 4096)), Some(ErrorCategory::Network));
+    }
+
+    #[test]
+    fn burst_stdout_slash_norm_and_empty_codex_home() {
+        let d = std::env::temp_dir().join(format!("tpm-lpr2-{}", uuid::Uuid::new_v4().simple()));
+        let tmp = Tmp(d);
+        let _ = fs::create_dir_all(&tmp.0);
+        let (b_ok, b_err) = (tmp.0.join("burst_ok.cmd"), tmp.0.join("burst_err.cmd"));
+        let _ = fs::write(tmp.0.join("codex.cmd"), "@echo off\r\n");
+        let _ = fs::write(&b_ok, "@echo off\r\necho {\"id\":1,\"result\":{}}\r\necho {\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"used_percent\":25}}}}\r\nfor /L %%i in (1,1,100) do echo {\"noise\":%%i}\r\n");
+        let _ = fs::write(&b_err, "@echo off\r\nfor /L %%i in (1,1,100) do echo {\"noise\":%%i}\r\nping -n 10 127.0.0.1 >nul\r\n");
+        let t0 = Instant::now();
+        let ok_v = cr(&b_ok, 3000).ok();
+        assert_eq!(
+            ok_v.and_then(|v| v["result"]["rateLimits"]["primary"]["used_percent"].as_u64()),
+            Some(25)
+        );
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        let t1 = Instant::now();
+        assert_eq!(ec(cr(&b_err, 400)), Some(ErrorCategory::Network));
+        assert!(t1.elapsed() < Duration::from_secs(3));
+        let fwd_dir = PathBuf::from(tmp.0.to_string_lossy().replace('\\', "/"));
+        let resolved = resolve_windows_cli_in("codex", &[fwd_dir], &[]);
+        let r_str = resolved
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        assert!(!r_str.contains('/') && r_str.ends_with(r"\codex.cmd"));
+        let fwd_ok = PathBuf::from(b_ok.to_string_lossy().replace('\\', "/"));
+        assert_eq!(
+            cr(&fwd_ok, 3000)
+                .ok()
+                .and_then(|v| v["result"]["rateLimits"]["primary"]["used_percent"].as_u64()),
+            Some(25)
+        );
+        let exp = vec![PathBuf::from(r"C:\Users\demo\.codex\sessions")];
+        let up = Some(std::ffi::OsStr::new(r"C:\Users\demo"));
+        assert_eq!(
+            codex_session_roots_from(Some(std::ffi::OsStr::new("")), up, None),
+            exp
+        );
+        assert_eq!(
+            codex_session_roots_from(Some(std::ffi::OsStr::new("  ")), up, None),
+            exp
+        );
     }
 }

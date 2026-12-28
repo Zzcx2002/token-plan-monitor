@@ -175,7 +175,10 @@ pub(crate) fn format_updated_hint_with_offset(
 }
 
 pub(crate) fn format_updated_hint(queried_at: DateTime<Utc>) -> String {
-    format_updated_hint_with_offset(queried_at, *Local::now().offset())
+    queried_at
+        .with_timezone(&Local)
+        .format("上次更新 %m-%d %H:%M")
+        .to_string()
 }
 
 /// Format `"缓存 · HH:MM"` with an explicit offset.
@@ -190,14 +193,20 @@ pub(crate) fn format_compact_updated_hint_with_offset(
 }
 
 pub(crate) fn format_compact_updated_hint(queried_at: DateTime<Utc>) -> String {
-    format_compact_updated_hint_with_offset(queried_at, *Local::now().offset())
+    queried_at
+        .with_timezone(&Local)
+        .format("缓存 · %H:%M")
+        .to_string()
 }
 
 /// Map a refresh error into a sanitized pure-Chinese tooltip string (never echoes raw details).
 pub(crate) fn format_stale_hint(provider: &str, err: Option<&ProviderErrorDetail>) -> String {
     match err.map(|e| e.category) {
         Some(ErrorCategory::Authentication) => "未登录或会话已过期，展示最近缓存",
-        Some(ErrorCategory::Configuration) => "未安装命令行工具，展示最近缓存",
+        Some(ErrorCategory::Configuration) if matches!(provider, "antigravity" | "codex") => {
+            "未安装命令行工具，展示最近缓存"
+        }
+        Some(ErrorCategory::Configuration) => "账号配置未完成，展示最近缓存",
         Some(ErrorCategory::NoActivePlan) => "当前账号暂无活跃套餐，展示最近缓存",
         Some(ErrorCategory::Parse) => "响应格式异常，展示最近缓存",
         Some(ErrorCategory::Network | ErrorCategory::TransientProvider)
@@ -268,7 +277,7 @@ pub(crate) fn cached_json_to_plan_view(
                 .get("used_percent")
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite())
-                .unwrap_or(0.0);
+                .map_or(0.0, |v| v.clamp(0.0, 100.0));
             let label = w
                 .get("label")
                 .and_then(Value::as_str)
@@ -410,7 +419,11 @@ mod tests {
                 Some(&auth),
                 "未登录或会话已过期，展示最近缓存",
             ),
+            ("antigravity", Some(&cfg), "未安装命令行工具，展示最近缓存"),
             ("codex", Some(&cfg), "未安装命令行工具，展示最近缓存"),
+            ("volcengine", Some(&cfg), "账号配置未完成，展示最近缓存"),
+            ("bailian", Some(&cfg), "账号配置未完成，展示最近缓存"),
+            ("xiaomi_mimo", Some(&cfg), "账号配置未完成，展示最近缓存"),
             (
                 "antigravity",
                 Some(&err),
@@ -427,6 +440,22 @@ mod tests {
                     && !h.contains('_')
                     && !h.contains('\u{2192}')
             );
+        }
+        let clamp_raw = json!({"windows":[{"kind":"five_hour","used_percent":150.0},{"kind":"weekly","used_percent":-12.0}]});
+        let clamped = cached_json_to_plan_view(
+            &clamp_raw,
+            "volcengine",
+            "v1",
+            "Volc",
+            "volcengine",
+            10.0,
+            now,
+            None,
+        );
+        assert!(clamped.is_some());
+        if let Some(m) = clamped {
+            assert_eq!(m.view.windows[0].used_percent, 100.0);
+            assert_eq!(m.view.windows[1].used_percent, 0.0);
         }
     }
 }
