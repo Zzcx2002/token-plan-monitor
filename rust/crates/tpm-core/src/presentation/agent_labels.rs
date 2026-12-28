@@ -94,7 +94,7 @@ fn lookup_badge_token(lower: &str) -> Option<&'static str> {
     Some(match lower {
         "explore" | "explorer" | "search" | "searcher" => "探索",
         "research" | "researcher" | "investigate" | "investigator" => "调研",
-        "plan" | "planner" | "architect" | "architecture" => "规划",
+        "plan" | "planner" | "planning" | "architect" | "architecture" => "规划",
         "review" | "reviewer" | "audit" | "auditor" => "审查",
         "verify" | "verifier" | "verification" | "test" | "tester" | "testing" | "qa" => "验证",
         "debug" | "debugger" | "troubleshoot" => "调试",
@@ -107,23 +107,15 @@ fn lookup_badge_token(lower: &str) -> Option<&'static str> {
     })
 }
 
-fn lookup_generic_phrase(phrase: &str, fb: &'static str) -> Option<&'static str> {
+fn lookup_generic_phrase(phrase: &str) -> Option<&'static str> {
     Some(match phrase {
-        "codebase researcher"
-        | "codebase explorer"
-        | "code explorer"
-        | "explore agent"
-        | "search agent" => "探索",
-        "research agent" => "调研",
-        "plan agent" | "planning agent" => "规划",
-        "code reviewer" | "code review" | "review agent" | "audit agent" => "审查",
-        "test runner" | "verify agent" | "qa agent" | "qa verifier" | "qa tester" => "验证",
-        "debug agent" => "调试",
+        "codebase researcher" | "codebase explorer" | "code explorer" => "探索",
+        "code reviewer" | "code review" => "审查",
+        "test runner" | "qa verifier" | "qa tester" => "验证",
         "general purpose" => "执行",
         "shell command" | "cli runner" | "bash runner" => "命令",
         "product manager" => "产品",
         "ui designer" | "ux designer" | "ui ux" => "设计",
-        "sub agent" => fb,
         _ => return None,
     })
 }
@@ -135,7 +127,7 @@ fn infer_camel_badge(token: &str) -> Option<&'static str> {
         let (prev, cur) = (bytes[i - 1], bytes[i]);
         let next_lo = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
         if cur.is_ascii_uppercase()
-            && (prev.is_ascii_lowercase() || prev.is_ascii_digit() || next_lo)
+            && (!prev.is_ascii() || prev.is_ascii_lowercase() || prev.is_ascii_digit() || next_lo)
         {
             parts.push(&token[start..i]);
             start = i;
@@ -146,6 +138,69 @@ fn infer_camel_badge(token: &str) -> Option<&'static str> {
         .iter()
         .rev()
         .find_map(|p| lookup_badge_token(&p.to_ascii_lowercase()))
+}
+
+fn exact_badge(tok: &str) -> Option<&'static str> {
+    if KNOWN_BADGES.contains(&tok) {
+        KNOWN_BADGES.iter().copied().find(|&b| b == tok)
+    } else {
+        lookup_badge_token(&tok.to_ascii_lowercase())
+    }
+}
+
+fn token_badge(tok: &str) -> Option<&'static str> {
+    exact_badge(tok).or_else(|| infer_camel_badge(tok))
+}
+
+fn is_coarse_sep(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '→' | '/' | ',' | ';' | '|' | ':')
+}
+
+fn trim_enclosing_punct(s: &str) -> &str {
+    s.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+fn strip_embedded_id_tail(chunk: &str) -> &str {
+    for (idx, c) in chunk.char_indices() {
+        if matches!(c, '_' | '-') {
+            let tail = &chunk[idx + c.len_utf8()..];
+            if !tail.is_empty() && is_internal_id(tail) {
+                return chunk[..idx].trim_end_matches(['_', '-']);
+            }
+        }
+    }
+    chunk
+}
+
+fn extract_role_tokens(raw: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    for raw_chunk in raw.split(is_coarse_sep) {
+        let chunk = trim_enclosing_punct(raw_chunk);
+        if chunk.is_empty() || is_internal_id(chunk) {
+            continue;
+        }
+        let head = strip_embedded_id_tail(chunk);
+        if head.is_empty() || is_internal_id(head) {
+            continue;
+        }
+        for piece in head.split('_') {
+            let piece = trim_enclosing_punct(piece);
+            if piece.is_empty() || is_internal_id(piece) {
+                continue;
+            }
+            for seg in piece.split('-') {
+                let t = trim_enclosing_punct(seg);
+                if !t.is_empty()
+                    && t.chars().any(char::is_alphanumeric)
+                    && !is_lifecycle_noise(t)
+                    && !is_internal_id(t)
+                {
+                    tokens.push(t);
+                }
+            }
+        }
+    }
+    tokens
 }
 
 fn strip_forbidden_chars(raw: &str) -> String {
@@ -186,37 +241,35 @@ fn format_custom_name(tokens: &[&str]) -> Option<String> {
 }
 
 /// Normalize a raw subagent role into `(pure_zh_badge, optional_custom_name)`.
-/// Splits on `_`, `-`, `→`, and whitespace before vocabulary lookup so `snake_case` is preserved.
+/// Uses two-stage splitting so internal IDs, punctuation, and `snake_case` are handled cleanly.
 pub fn normalize_subagent_role_zh(
     raw_role: &str,
     is_orca_dispatch: bool,
 ) -> (String, Option<String>) {
     let fb = fallback_badge(is_orca_dispatch);
     let trimmed = raw_role.trim();
-    if trimmed.is_empty() || trimmed == "子代理" || is_internal_id(trimmed) {
+    let core = trim_enclosing_punct(trimmed);
+    if trimmed.is_empty()
+        || core.is_empty()
+        || core == "子代理"
+        || is_internal_id(trimmed)
+        || is_internal_id(core)
+    {
         return (fb.to_string(), None);
     }
-    if KNOWN_BADGES.contains(&trimmed) {
-        return (trimmed.to_string(), None);
+    if KNOWN_BADGES.contains(&core) {
+        return (core.to_string(), None);
     }
-    let tokens: Vec<&str> = trimmed
-        .split(|c: char| matches!(c, '_' | '-' | '→') || c.is_whitespace())
-        .filter(|s| {
-            !s.is_empty()
-                && s.chars().any(char::is_alphanumeric)
-                && !is_lifecycle_noise(s)
-                && !is_internal_id(s)
-        })
-        .collect();
+    let tokens = extract_role_tokens(trimmed);
     if tokens.is_empty() {
         return (fb.to_string(), None);
     }
     if tokens.len() == 1 {
         let tok = tokens[0];
-        if KNOWN_BADGES.contains(&tok) {
-            return (tok.to_string(), None);
+        if tok.eq_ignore_ascii_case("agent") {
+            return (fb.to_string(), None);
         }
-        if let Some(badge) = lookup_badge_token(&tok.to_ascii_lowercase()) {
+        if let Some(badge) = exact_badge(tok) {
             return (badge.to_string(), None);
         }
         return (
@@ -224,13 +277,39 @@ pub fn normalize_subagent_role_zh(
             format_custom_name(&tokens),
         );
     }
-    let lowers: Vec<String> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
-    if let Some(badge) = lookup_generic_phrase(&lowers.join(" "), fb) {
+    if tokens
+        .last()
+        .is_some_and(|t| t.eq_ignore_ascii_case("agent"))
+    {
+        let prefix = &tokens[..tokens.len() - 1];
+        if prefix.iter().all(|s| s.eq_ignore_ascii_case("agent")) {
+            return (fb.to_string(), None);
+        }
+        let prefix_phrase = prefix
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(badge) = lookup_generic_phrase(&prefix_phrase) {
+            return (badge.to_string(), None);
+        }
+        if let Some(badge) = exact_badge(prefix[0]) {
+            if prefix.iter().all(|s| exact_badge(s) == Some(badge)) {
+                return (badge.to_string(), None);
+            }
+        }
+    }
+    let phrase = tokens
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(badge) = lookup_generic_phrase(&phrase) {
         return (badge.to_string(), None);
     }
-    let matched = lowers.iter().rev().find_map(|s| lookup_badge_token(s));
+    let matched = tokens.iter().rev().find_map(|s| token_badge(s));
     if let Some(badge) = matched {
-        if lowers.iter().all(|s| lookup_badge_token(s) == Some(badge)) {
+        if tokens.iter().all(|s| exact_badge(s) == Some(badge)) {
             return (badge.to_string(), None);
         }
     }
@@ -241,25 +320,88 @@ pub fn normalize_subagent_role_zh(
 }
 
 fn clean_title_fragment(raw: &str, reject_noise: bool) -> String {
-    let trimmed = strip_forbidden_chars(raw);
-    if trimmed.is_empty() || is_internal_id(raw) || is_internal_id(&trimmed) {
+    if !reject_noise {
+        let trimmed = strip_forbidden_chars(raw);
+        let core = trim_enclosing_punct(&trimmed);
+        if trimmed.is_empty()
+            || core.is_empty()
+            || is_internal_id(raw)
+            || is_internal_id(core)
+            || is_internal_id(&trimmed)
+        {
+            return String::new();
+        }
+        let sanitized = if raw.contains('_') {
+            sanitize_display_label(&raw.replace('→', " "))
+        } else {
+            trimmed
+        };
+        let clean = strip_forbidden_chars(&sanitized);
+        let clean_core = trim_enclosing_punct(&clean);
+        return if clean_core.is_empty() || is_internal_id(&clean) || is_internal_id(clean_core) {
+            String::new()
+        } else {
+            clean
+        };
+    }
+    let mut parts = Vec::new();
+    for raw_chunk in raw.split(is_coarse_sep) {
+        let chunk = trim_enclosing_punct(raw_chunk);
+        if chunk.is_empty() || is_internal_id(chunk) {
+            continue;
+        }
+        let head = strip_embedded_id_tail(chunk);
+        if head.is_empty() || is_internal_id(head) {
+            continue;
+        }
+        let has_us = head.contains('_');
+        let has_dash = head.contains('-');
+        if !has_us && !has_dash {
+            if !is_lifecycle_noise(head) {
+                parts.push(head.to_string());
+            }
+            continue;
+        }
+        let mut any_dropped = head.len() != chunk.len();
+        let mut surviving = Vec::new();
+        for piece in head.split('_') {
+            let piece = trim_enclosing_punct(piece);
+            if piece.is_empty() || is_internal_id(piece) {
+                any_dropped = true;
+                continue;
+            }
+            for seg in piece.split('-') {
+                let t = trim_enclosing_punct(seg);
+                if t.is_empty()
+                    || !t.chars().any(char::is_alphanumeric)
+                    || is_internal_id(t)
+                    || is_lifecycle_noise(t)
+                {
+                    any_dropped = true;
+                } else {
+                    surviving.push(t);
+                }
+            }
+        }
+        if surviving.is_empty() {
+            continue;
+        }
+        if !has_us && !any_dropped {
+            parts.push(head.to_string());
+        } else if has_us {
+            if let Some(name) = format_custom_name(&surviving) {
+                parts.push(name);
+            }
+        } else {
+            parts.push(surviving.join(" "));
+        }
+    }
+    if parts.len() == 1 && parts[0].eq_ignore_ascii_case("agent") {
         return String::new();
     }
-    if reject_noise
-        && !raw
-            .split(|c: char| matches!(c, '_' | '-' | '→') || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .any(|s| !is_lifecycle_noise(s) && !is_internal_id(s))
-    {
-        return String::new();
-    }
-    let sanitized = if raw.contains('_') {
-        sanitize_display_label(&raw.replace('→', " "))
-    } else {
-        trimmed
-    };
-    let clean = strip_forbidden_chars(&sanitized);
-    if is_internal_id(&clean) {
+    let clean = strip_forbidden_chars(&parts.join(" "));
+    let clean_core = trim_enclosing_punct(&clean);
+    if clean_core.is_empty() || is_internal_id(&clean) || is_internal_id(clean_core) {
         String::new()
     } else {
         clean
@@ -277,10 +419,12 @@ pub fn format_subagent_title(
     let brand = clean_title_fragment(brand_short, false);
     let custom = custom_name
         .map(|s| clean_title_fragment(s, true))
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty() && (brand.is_empty() || !s.eq_ignore_ascii_case(&brand)));
     let ws = clean_title_fragment(child_ws, false);
     let pws = clean_title_fragment(parent_ws, false);
-    let has_ws = !ws.is_empty() && (is_orphan || pws.is_empty() || !ws.eq_ignore_ascii_case(&pws));
+    let has_ws = !ws.is_empty()
+        && (brand.is_empty() || !ws.eq_ignore_ascii_case(&brand))
+        && (is_orphan || pws.is_empty() || !ws.eq_ignore_ascii_case(&pws));
     let join_brand = |tail: String| {
         if brand.is_empty() {
             tail
@@ -309,20 +453,22 @@ pub fn format_subagent_title(
 /// Append `#1`, `#2`, ... in stable order only when `(brand_id, subagent_kind, title)` collides.
 pub fn disambiguate_sibling_titles(siblings: &[(&str, &str, &str)]) -> Vec<String> {
     let mut totals: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
-    for &key in siblings {
-        *totals.entry(key).or_insert(0) += 1;
+    for &(brand, kind, title) in siblings {
+        *totals.entry((brand, kind, title.trim())).or_insert(0) += 1;
     }
     let mut seen: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
     siblings
         .iter()
-        .map(|&key @ (_, _, title)| {
+        .map(|&(brand, kind, title)| {
+            let clean = title.trim();
+            let key = (brand, kind, clean);
             if totals.get(&key).copied().unwrap_or(0) < 2 {
-                return title.to_string();
+                return clean.to_string();
             }
             let n = seen.entry(key).and_modify(|v| *v += 1).or_insert(1);
-            let mut s = String::with_capacity(title.len() + 8);
-            if !title.is_empty() {
-                s.push_str(title);
+            let mut s = String::with_capacity(clean.len() + 8);
+            if !clean.is_empty() {
+                s.push_str(clean);
                 s.push_str(" · ");
             }
             s.push('#');
@@ -333,201 +479,5 @@ pub fn disambiguate_sibling_titles(siblings: &[(&str, &str, &str)]) -> Vec<Strin
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn elapsed_format_and_active_gating() {
-        for (s, exp) in [
-            (0, "00:00"),
-            (5, "00:05"),
-            (59, "00:59"),
-            (60, "01:00"),
-            (83, "01:23"),
-            (192, "03:12"),
-            (3599, "59:59"),
-            (3600, "1h00"),
-            (3900, "1h05"),
-            (36000, "10h00"),
-        ] {
-            assert_eq!(format_agent_elapsed_display(s), exp, "secs={s}");
-        }
-        assert_eq!(resolve_agent_elapsed(true, Some(5), 0), "00:05");
-        assert_eq!(resolve_agent_elapsed(true, Some(5), 78), "01:23");
-        assert_eq!(resolve_agent_elapsed(true, Some(3595), 5), "1h00");
-        assert_eq!(
-            resolve_agent_elapsed(true, Some(u64::MAX), 10),
-            "5124095576030431h00"
-        );
-        assert_eq!(resolve_agent_elapsed(false, Some(42), 10), "");
-        assert_eq!(resolve_agent_elapsed(true, None, 10), "");
-        assert_eq!(resolve_agent_elapsed(false, None, 0), "");
-    }
-
-    #[test]
-    fn normalize_role_handles_separators_camel_noise_ids_and_gate9() {
-        let cases = [
-            ("explore", false, "探索", None),
-            ("Explore", false, "探索", None),
-            ("codebase_researcher", false, "探索", None),
-            ("researcher", false, "调研", None),
-            ("planner", false, "规划", None),
-            ("code_reviewer", false, "审查", None),
-            ("code-reviewer", false, "审查", None),
-            ("Verifier", false, "验证", None),
-            ("test_runner", false, "验证", None),
-            ("debugger", false, "调试", None),
-            ("general-purpose", false, "执行", None),
-            ("Worker", false, "执行", None),
-            ("CLI", false, "命令", None),
-            ("bash_runner", false, "命令", None),
-            ("product_manager", false, "产品", None),
-            ("ui_designer", false, "设计", None),
-            ("Track1Worker", true, "执行", Some("Track1Worker")),
-            ("SchemaVerifier", false, "验证", Some("SchemaVerifier")),
-            ("PM Audit", false, "审查", Some("PM Audit")),
-            (
-                "Database Debugger",
-                false,
-                "调试",
-                Some("Database Debugger"),
-            ),
-            ("Backend Worker", true, "执行", Some("Backend Worker")),
-            ("pm_audit", false, "审查", Some("PM Audit")),
-            ("mystery_kind", false, "子代理", Some("Mystery Kind")),
-            ("custom_role", false, "子代理", Some("Custom Role")),
-            ("审查", false, "审查", None),
-            ("子代理", false, "子代理", None),
-            ("子代理", true, "执行", None),
-            ("explore_a1b2c3d4", false, "探索", None),
-            ("working_code_reviewer", true, "审查", None),
-            ("pm→audit", false, "审查", Some("PM Audit")),
-        ];
-        for (raw, is_orca, exp_badge, exp_custom) in cases {
-            let (badge, custom) = normalize_subagent_role_zh(raw, is_orca);
-            assert!(
-                KNOWN_BADGES.contains(&badge.as_str()) || badge == "子代理",
-                "{raw}->{badge}"
-            );
-            assert!(!badge.contains('_') && !badge.contains('→'));
-            assert_eq!(
-                (badge.as_str(), custom.as_deref()),
-                (exp_badge, exp_custom),
-                "raw={raw}"
-            );
-            if let Some(name) = custom {
-                assert!(
-                    !name.contains('_') && !name.contains('→'),
-                    "raw={raw}->{name}"
-                );
-            }
-        }
-        for noise in [
-            "",
-            "working",
-            "running",
-            "dispatched",
-            "pending",
-            "starting",
-            "active",
-            "waiting",
-            "done",
-            "completed",
-            "idle",
-            "subagent",
-            "sub",
-            "call_1234",
-            "grp-1",
-            "ctx_abc",
-            "task_a1b2c3d4",
-            "agent-42",
-            "a1b2c3d4",
-            "550e8400-e29b-41d4-a716-446655440000",
-        ] {
-            assert_eq!(
-                normalize_subagent_role_zh(noise, false),
-                ("子代理".into(), None),
-                "{noise}"
-            );
-            assert_eq!(
-                normalize_subagent_role_zh(noise, true),
-                ("执行".into(), None),
-                "{noise}"
-            );
-        }
-    }
-
-    #[test]
-    fn title_priority_and_sibling_disambiguation() {
-        assert_eq!(
-            format_subagent_title("Codex", Some("Track1Worker"), "elkhorn", "elkhorn", false),
-            "Codex · Track1Worker"
-        );
-        assert_eq!(
-            format_subagent_title("Codex", Some("Track1Worker"), "elkhorn", "saithe", false),
-            "Codex · Track1Worker (elkhorn)"
-        );
-        assert_eq!(
-            format_subagent_title("Codex", Some("elkhorn"), "elkhorn", "saithe", false),
-            "Codex · elkhorn"
-        );
-        assert_eq!(
-            format_subagent_title("Antigravity", None, "elephantfish", "saithe", false),
-            "Antigravity · elephantfish"
-        );
-        assert_eq!(
-            format_subagent_title("Codex", None, "walrus", "walrus", true),
-            "Codex · walrus"
-        );
-        assert_eq!(
-            format_subagent_title("Claude", None, "saithe", "saithe", false),
-            "Claude"
-        );
-        assert_eq!(
-            format_subagent_title("Claude", Some("working"), "saithe", "saithe", false),
-            "Claude"
-        );
-        assert_eq!(
-            format_subagent_title("Claude", Some("task_a1b2c3d4"), "diatom", "saithe", false),
-            "Claude · diatom"
-        );
-        let dirty = format_subagent_title("Claude", Some("my_role→x"), "ws_a", "ws_b", false);
-        assert!(!dirty.contains('_') && !dirty.contains('→'), "{dirty}");
-        assert_eq!(format_subagent_title("", None, "", "", false), "子代理");
-
-        assert!(disambiguate_sibling_titles(&[]).is_empty());
-        assert_eq!(
-            disambiguate_sibling_titles(&[("claude", "探索", "Claude")]),
-            vec!["Claude"]
-        );
-        assert_eq!(
-            disambiguate_sibling_titles(&[
-                ("claude", "探索", "Claude"),
-                ("claude", "审查", "Claude"),
-                ("codex", "探索", "Claude"),
-            ]),
-            vec!["Claude", "Claude", "Claude"]
-        );
-        assert_eq!(
-            disambiguate_sibling_titles(&[
-                ("claude", "探索", "Claude"),
-                ("codex", "执行", "Codex · elkhorn"),
-                ("claude", "探索", "Claude"),
-                ("claude", "探索", "Claude"),
-            ]),
-            vec![
-                "Claude · #1",
-                "Codex · elkhorn",
-                "Claude · #2",
-                "Claude · #3"
-            ]
-        );
-        assert_eq!(
-            disambiguate_sibling_titles(&[
-                ("codex", "执行", "Codex · elkhorn"),
-                ("codex", "执行", "Codex · elkhorn")
-            ]),
-            vec!["Codex · elkhorn · #1", "Codex · elkhorn · #2"]
-        );
-    }
-}
+#[path = "agent_labels_tests.rs"]
+mod tests;
