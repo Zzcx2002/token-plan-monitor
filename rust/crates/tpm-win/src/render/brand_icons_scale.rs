@@ -173,6 +173,14 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
         key: "xiaomi_mimo_dark",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/xiaomi_mimo_dark.png"),
     },
+    EmbeddedBrandIcon {
+        key: "zcode",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/zcode.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "zcode_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/zcode_dark.png"),
+    },
 ];
 
 pub(super) fn decode_png_premul(bytes: &[u8]) -> Option<Pixmap> {

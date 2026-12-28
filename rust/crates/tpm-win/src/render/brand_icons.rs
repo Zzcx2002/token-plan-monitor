@@ -2,9 +2,9 @@
 
 //! Process-global zero-GDI brand icon pool (`Vec<tiny_skia::Pixmap>`).
 //!
-//! Lazily decodes all 40 embedded `assets/brand_icons/*.png` icons once via `OnceLock`,
+//! Lazily decodes all 42 embedded `assets/brand_icons/*.png` icons once via `OnceLock`,
 //! ensuring zero decoding and zero memory overhead on the `agent-hook` fast path.
-//! Supports all 15 light/dark adaptive pairs and the borderless circular Dynamic Island badge.
+//! Supports all 16 light/dark adaptive pairs and the borderless circular Dynamic Island badge.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -15,7 +15,7 @@ use super::brand_icons_scale::{
     decode_png_premul, downsample_box_premul, draw_openclaw_shaped_into, EMBEDDED_ICONS,
 };
 
-/// The 15 brand icon IDs that ship separate light and dark PNG assets.
+/// The 16 brand icon IDs that ship separate light and dark PNG assets.
 pub const DARK_PAIR_IDS: &[&str] = &[
     "xiaomi_mimo",
     "cursor",
@@ -32,6 +32,7 @@ pub const DARK_PAIR_IDS: &[&str] = &[
     "codex",
     "gemini_cli",
     "kiro",
+    "zcode",
 ];
 
 /// Explicit memory budget for `BrandIconPool::scaled_cache`.
@@ -322,17 +323,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_all_40_brand_icons_with_15_adaptive_pairs() {
+    fn loads_all_42_brand_icons_with_16_adaptive_pairs() {
         let pool = BrandIconPool::global();
         assert!(!pool.is_empty());
-        assert_eq!(pool.len(), 40);
-        assert_eq!(DARK_PAIR_IDS.len(), 15);
+        assert_eq!(pool.len(), 42);
+        assert_eq!(DARK_PAIR_IDS.len(), 16);
         assert!(pool.decoded_bytes() > 0);
         for &id in DARK_PAIR_IDS {
             assert!(pool.get(id, false).is_some(), "missing light icon for {id}");
             assert!(pool.get(id, true).is_some(), "missing dark icon for {id}");
         }
         assert!(pool.get("openclaw", true).is_some());
+        assert!(pool.get("zcode", false).is_some());
+        assert!(pool.get("zcode", true).is_some());
     }
 
     #[test]

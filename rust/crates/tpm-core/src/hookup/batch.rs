@@ -24,11 +24,8 @@ use crate::hookup::openclaw_cli::OpenClawPaths;
 use crate::hookup::zcode_probe::{probe_zcode_running, ZCodeProbeResult, ZCODE_RUNNING_BLOCK_MSG};
 use crate::providers::get_provider;
 
-/// Legacy 5-CLI lock/execution order kept intact for `tpm-win` backward compatibility.
-pub const BATCH_CLI_ORDER: &[&str] = &["claude", "codex", "hermes", "openclaw", "opencode"];
-
 /// Fixed 9-CLI total lock/execution order preventing cross-CLI deadlocks.
-pub const BATCH_CLI_ORDER_9: &[&str] = &[
+pub const BATCH_CLI_ORDER: &[&str] = &[
     "claude",
     "codex",
     "hermes",
@@ -144,7 +141,7 @@ pub struct MultiCliApplyReport {
 }
 
 fn cli_order_rank(cli: &str) -> Option<usize> {
-    BATCH_CLI_ORDER_9.iter().position(|&c| c == cli)
+    BATCH_CLI_ORDER.iter().position(|&c| c == cli)
 }
 
 fn provider_display(provider: &str) -> &'static str {

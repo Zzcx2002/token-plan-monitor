@@ -55,7 +55,7 @@ fn is_word_char(b: u8) -> bool {
 
 /// Returns `true` if `s` contains a banned raw-slug token matching
 /// `\b[a-zA-Z][a-zA-Z0-9]*_[a-zA-Z0-9_]+\b` outside the strict exact allowlist.
-fn find_underscore_leak(text: &str) -> Option<String> {
+pub(crate) fn find_underscore_leak(text: &str) -> Option<String> {
     if text.contains("agent-hook ") {
         // Keep checking non-CLI segments after splitting only if needed; CLI invocation strings
         // starting with `agent-hook ` are explicitly whitelisted.
@@ -103,12 +103,44 @@ fn find_underscore_leak(text: &str) -> Option<String> {
         // Path or config filename context surrounding this token (e.g. `~/.claude/my_cfg.json`).
         let seg_start = text[..start]
             .rmatch_indices(|c: char| {
-                c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';')
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '(' | ')'
+                            | '（'
+                            | '）'
+                            | '，'
+                            | '。'
+                            | '：'
+                            | '；'
+                            | '、'
+                            | '"'
+                            | '\''
+                            | ','
+                            | ';'
+                    )
             })
             .next()
             .map_or(0, |(p, m)| p + m.len());
         let seg_end = text[end..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';'))
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '(' | ')'
+                            | '（'
+                            | '）'
+                            | '，'
+                            | '。'
+                            | '：'
+                            | '；'
+                            | '、'
+                            | '"'
+                            | '\''
+                            | ','
+                            | ';'
+                    )
+            })
             .map_or(text.len(), |p| end + p);
         let segment = &text[seg_start..seg_end];
         if is_path_or_config_filename(segment) || segment.starts_with("--") {
@@ -153,9 +185,11 @@ pub(crate) fn check_display_text(text: &str, allow_edit_url: bool) -> Option<Str
     if text.contains("OpenAI Compatible") {
         return Some(format!("forbidden `OpenAI Compatible` in `{text}`"));
     }
-    let has_url_region =
-        allow_edit_url && (text.starts_with("http://") || text.starts_with("https://"));
-    if text.contains("cn-beijing") && !has_url_region {
+    let has_bare_region = text.split_whitespace().any(|tok| {
+        tok.contains("cn-beijing")
+            && !(allow_edit_url && (tok.starts_with("http://") || tok.starts_with("https://")))
+    });
+    if has_bare_region {
         return Some(format!("bare region slug `cn-beijing` in `{text}`"));
     }
     if text.contains("k tok") {
@@ -481,7 +515,7 @@ fn gate9_adversarial_raw_slug_fixture_is_sanitized() {
 
 #[cfg(feature = "ui-snapshot")]
 #[test]
-fn gate9_all_104_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String> {
+fn gate9_all_112_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), String> {
     use crate::surfaces::SharedRenderer;
     use crate::ui_snapshot_scenes::build_snapshot_scenes;
     use crate::win32_sys::dwrite::{begin_test_text_capture, take_test_text_capture};
@@ -497,8 +531,8 @@ fn gate9_all_104_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), Strin
     let scenes = build_snapshot_scenes();
     assert_eq!(
         scenes.len(),
-        104,
-        "Gate #9 requires scanning all 104 ui-snapshot scenes, got {}",
+        112,
+        "Gate #9 requires scanning all 112 ui-snapshot scenes, got {}",
         scenes.len()
     );
 
@@ -525,7 +559,7 @@ fn gate9_all_104_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), Strin
     // Verify we actually captured TextBufItem / TextRow strings across surfaces.
     assert!(
         violations.is_empty(),
-        "Gate #9 violations across 104 ui-snapshot scenes ({} total):\n{}",
+        "Gate #9 violations across 112 ui-snapshot scenes ({} total):\n{}",
         violations.len(),
         violations.join("\n")
     );

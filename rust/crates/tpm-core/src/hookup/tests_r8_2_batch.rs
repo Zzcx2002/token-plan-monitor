@@ -127,7 +127,7 @@ fn assert_sanitized_zh_errors(errors: &[String]) {
 #[test]
 fn five_cli_batch_apply_order_redaction_and_clean_undo() -> CoreResult<()> {
     assert_eq!(
-        BATCH_CLI_ORDER,
+        &BATCH_CLI_ORDER[..5],
         &["claude", "codex", "hermes", "openclaw", "opencode"]
     );
     let tmp = TempDirGuard::new("tpm-r8-2-batch-ok")?;
@@ -142,7 +142,7 @@ fn five_cli_batch_apply_order_redaction_and_clean_undo() -> CoreResult<()> {
     let plan = plan_multi_cli_apply(&req)?;
     assert!(!format!("{plan:?}").contains(SENTINEL_SECRET));
     let planned_order: Vec<&str> = plan.preview.entries.iter().map(|e| e.cli_target).collect();
-    assert_eq!(planned_order, BATCH_CLI_ORDER);
+    assert_eq!(planned_order, &BATCH_CLI_ORDER[..5]);
 
     let report = execute_multi_cli_apply(&data_dir, &plan, 1_700_000_500.0);
     assert!(report.succeeded, "{report:?}");
