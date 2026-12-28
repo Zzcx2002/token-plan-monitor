@@ -79,7 +79,7 @@ pub(super) fn render_account_advanced_section(
             scale,
             palette,
         );
-        let half = (gw - 12.0) * 0.5;
+        let num_w = ((gw - 12.0) * 0.5).clamp(96.0, 128.0);
         let h1 = draw_edit_field(
             pm,
             texts,
@@ -91,7 +91,7 @@ pub(super) fn render_account_advanced_section(
             "60",
             gx,
             y,
-            half,
+            num_w,
             false,
             false,
             st.field_error(EDIT_ACC_INTERVAL),
@@ -110,9 +110,9 @@ pub(super) fn render_account_advanced_section(
             "低余量告警阈值（%）",
             &st.acc_alert_threshold,
             "10",
-            gx + half + 12.0,
+            gx + num_w + 16.0,
             y,
-            half,
+            num_w,
             false,
             false,
             st.field_error(EDIT_ACC_THRESH),

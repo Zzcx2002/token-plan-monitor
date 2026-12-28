@@ -9,10 +9,12 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_seam, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    draw_seam, estimate_text_width_dp, fit_dp, push_text, push_text_centered, HitAction, HitRegion,
+    TextBufItem,
 };
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::icons::stroke_line;
+use crate::render::surface_tokens::{rgba_color, SoftMainTokens};
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(dead_code)]
@@ -41,60 +43,53 @@ pub fn draw_badge_pill(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
+    let soft = SoftMainTokens::resolve(palette.name == "dark");
     let (bg, border, fg) = match tone {
-        BadgeTone::Info => (
-            palette.status_info_tint,
-            palette.accent,
-            palette.status_info_text,
-        ),
+        BadgeTone::Info => (palette.status_info_tint, None, palette.status_info_text),
         BadgeTone::Warning => (
             palette.status_warning_tint,
-            palette.warning,
+            Some(rgba_color(soft.warning_border)),
             palette.status_warning_text,
         ),
         BadgeTone::Error => (
             palette.danger_bg,
-            palette.danger_border,
+            Some(rgba_color(soft.error_border)),
             palette.danger_text,
         ),
-        BadgeTone::Success => (
-            palette.status_ok_tint,
-            palette.success,
-            palette.status_ok_text,
-        ),
-        BadgeTone::Muted => (palette.well_inset, palette.border_subtle, palette.muted),
+        BadgeTone::Success => (palette.status_ok_tint, None, palette.status_ok_text),
+        BadgeTone::Muted => (palette.well_inset, None, palette.muted),
     };
     let w = badge_pill_width(label);
-    let h = 20.0;
+    let h = 22.0;
     fill_rounded_rect(
         pm,
         x * scale,
         y * scale,
         w * scale,
         h * scale,
-        10.0 * scale,
+        11.0 * scale,
         hex_color(bg, 255),
     );
-    stroke_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        10.0 * scale,
-        1.0,
-        hex_color(border, 255),
-    );
+    if let Some(bd) = border {
+        stroke_rounded_rect(
+            pm,
+            x * scale,
+            y * scale,
+            w * scale,
+            h * scale,
+            11.0 * scale,
+            1.0,
+            bd,
+        );
+    }
     let text_fit = fit_dp(label, w - 12.0, 11.0);
-    let text_w = (estimate_text_width_dp(&text_fit, 11.0) / 1.06).min(w - 10.0);
-    let tx = x + ((w - text_w) * 0.5).max(4.0);
-    push_text(
+    push_text_centered(
         texts,
         text_fit,
-        tx,
+        x,
         y + 3.0,
-        (w - (tx - x)).max(12.0),
-        14.0,
+        w,
+        16.0,
         TextRole::BodyBold,
         11.0,
         fg,
@@ -114,14 +109,19 @@ pub fn draw_feedback_banner(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
+    let soft = SoftMainTokens::resolve(palette.name == "dark");
     let (bg, border, fg) = if is_error {
         (
             palette.danger_bg,
-            palette.danger_border,
+            rgba_color(soft.error_border),
             palette.danger_text,
         )
     } else {
-        (palette.well_inset, palette.accent, palette.accent_link)
+        (
+            palette.well_inset,
+            rgba_color(soft.border),
+            palette.accent_link,
+        )
     };
     let h = 36.0;
     draw_card(
@@ -132,7 +132,7 @@ pub fn draw_feedback_banner(
         h * scale,
         8.0 * scale,
         hex_color(bg, 255),
-        hex_color(border, 255),
+        border,
     );
     push_text(
         texts,
@@ -249,11 +249,12 @@ pub fn draw_collapsible_guide(
         return;
     }
     let gx = (x + 12.0) * scale;
+    let soft = SoftMainTokens::resolve(palette.name == "dark");
     stroke_line(
         pm,
         &[(gx, y_top * scale), (gx, y_bottom * scale)],
         2.0 * scale,
-        hex_color(palette.border_subtle, 255),
+        rgba_color(soft.border),
     );
 }
 
@@ -292,6 +293,7 @@ pub fn draw_toggle_switch(
         crate::main_window::anim::hit_action_key(&action),
         checked,
     );
+    let soft = SoftMainTokens::resolve(palette.name == "dark");
     crate::render::layout_kit::draw_switch_pill_t(
         pm,
         sx * scale,
@@ -300,7 +302,7 @@ pub fn draw_toggle_switch(
         sh * scale,
         3.0 * scale,
         t,
-        hex_color(palette.field_outline, 255),
+        rgba_color(soft.toggle_off_track),
         hex_color(palette.button_top, 255),
         hex_color(palette.button_text, 255),
         None,
@@ -340,10 +342,11 @@ pub fn draw_checkbox(
     } else {
         palette.field
     };
+    let soft = SoftMainTokens::resolve(palette.name == "dark");
     let border = if checked {
-        palette.accent
+        hex_color(palette.accent, 255)
     } else {
-        palette.field_outline
+        rgba_color(soft.field_outline)
     };
     fill_rounded_rect(
         pm,
@@ -362,7 +365,7 @@ pub fn draw_checkbox(
         bs * scale,
         4.0 * scale,
         1.0,
-        hex_color(border, 255),
+        border,
     );
     if checked {
         crate::render::icons::draw_checkmark(

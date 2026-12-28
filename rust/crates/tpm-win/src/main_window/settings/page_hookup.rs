@@ -59,6 +59,7 @@ pub fn render_hookup_page(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
+    let content_w = content_w.min(720.0);
     let mut y = start_y;
     let caps = cli_capabilities(&st.hookup_cli);
 
@@ -287,7 +288,7 @@ pub fn render_hookup_page(
     y += sb_h + 8.0;
 
     y += crate::main_window::settings::hookup_probe::render_hookup_context_pickers(
-        pm, texts, hits, st, origin_x, y, content_w, scale, palette,
+        pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
     ) + 4.0;
 
     // L1 Core Hookup Form (title row with right-aligned status badge + 220ms emerald pulse).
@@ -296,7 +297,7 @@ pub fn render_hookup_page(
         .iter()
         .filter(|id| st.field_error(**id).is_some())
         .count() as f32
-        * 18.0;
+        * 20.0;
     let meta_h = catalog_meta_height(st);
     let active_probe_path = st
         .hookup_batch

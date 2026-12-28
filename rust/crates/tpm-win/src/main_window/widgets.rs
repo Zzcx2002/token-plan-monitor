@@ -118,16 +118,19 @@ fn draw_inset_group_card_inner(
     palette: &SemanticPalette,
     focused: bool,
 ) {
-    use crate::render::surface_tokens::{rgba_color, InsetCardTokens};
+    use crate::render::surface_tokens::{rgba_color, SoftMainTokens};
     let is_dark = palette.name == "dark";
-    let ct = InsetCardTokens::resolve(is_dark);
+    let soft = SoftMainTokens::resolve(is_dark);
     let border = if focused {
         [
-            hex_color(palette.accent, 255),
-            hex_color(palette.accent, ct.focus_border_alpha_bottom),
+            rgba_color(soft.selected_acc_border),
+            rgba_color(soft.selected_acc_border),
         ]
     } else {
-        [rgba_color(ct.border_top), rgba_color(ct.border_bottom)]
+        [
+            rgba_color(soft.card_border_top),
+            rgba_color(soft.card_border_bottom),
+        ]
     };
     let r = 12.0 * scale;
     crate::render::gradients::draw_soft_card(
@@ -140,13 +143,13 @@ fn draw_inset_group_card_inner(
         border,
         is_dark,
     );
-    crate::render::gradients::stroke_top_rim(
+    crate::render::canvas_chrome::stroke_soft_top_rim(
         pm,
         x * scale,
         y * scale + 1.0,
         w * scale,
         r,
-        rgba_color(ct.top_rim),
+        rgba_color(soft.card_top_rim),
     );
 }
 
@@ -184,11 +187,10 @@ pub fn draw_segmented_bar(
     icon_ctx: Option<(&crate::render::brand_icons::BrandIconPool, bool, &[&str])>,
     palette: &SemanticPalette,
 ) {
-    use crate::render::surface_tokens::{rgba_color, SegTrackTokens};
+    use crate::render::surface_tokens::{rgba_color, SoftMainTokens};
     let is_dark = palette.name == "dark";
-    let st = SegTrackTokens::resolve(is_dark);
-    let track_bg = rgba_color(st.bg);
-    let track_bd = rgba_color(st.border);
+    let soft = SoftMainTokens::resolve(is_dark);
+    let track_bg = rgba_color(soft.seg_track_bg);
     fill_rounded_rect(
         pm,
         x * scale,
@@ -197,16 +199,6 @@ pub fn draw_segmented_bar(
         h * scale,
         radius * scale,
         track_bg,
-    );
-    crate::render::canvas::stroke_rounded_rect(
-        pm,
-        x * scale + 0.5,
-        y * scale + 0.5,
-        (w * scale - 1.0).max(0.0),
-        (h * scale - 1.0).max(0.0),
-        (radius * scale - 0.5).max(0.0),
-        1.0,
-        track_bd,
     );
     let count = items.len().max(1);
     let pad = 3.0_f32;
@@ -368,10 +360,11 @@ pub fn draw_fluent_select(
     } else {
         rgb_color(field_rgb, 255)
     };
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
     let border = if open {
-        hex_color(palette.focus, 255)
+        crate::render::surface_tokens::rgba_color(soft.focus_ring)
     } else {
-        hex_color(palette.field_outline, 255)
+        crate::render::surface_tokens::rgba_color(soft.field_outline)
     };
     let inset = crate::main_window::anim::press_inset_px(press_t, scale);
     draw_card(
@@ -542,9 +535,10 @@ pub fn draw_action_button(
         } else {
             base_bg
         };
+        let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
         (
             rgb_color(rgb, 255),
-            hex_color(palette.sec_btn_border, 255),
+            crate::render::surface_tokens::rgba_color(soft.sec_btn_border),
             palette.text_secondary,
         )
     };

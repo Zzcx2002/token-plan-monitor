@@ -23,7 +23,7 @@ use crate::render::icons::{
     draw_refresh_icon, draw_sidebar_toggle_icon, draw_theme_icon, ThemeIconKind,
 };
 use crate::render::menu_icons::draw_menu_icon;
-use crate::render::surface_tokens::{rgba_color, SidebarSurfaceTokens};
+use crate::render::surface_tokens::{rgba_color, SidebarSurfaceTokens, SoftMainTokens};
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::win32_sys::dwrite::TextRole;
@@ -103,15 +103,15 @@ fn draw_footer_controls(
     pal: &SemanticPalette,
 ) {
     let exp = layout.show_expanded_labels();
+    let soft = SoftMainTokens::resolve(is_dark);
     let div_y = footer_divider_y(layout.win_h, exp);
-    let div_w = (layout.sidebar_w - 20.0).max(16.0) * scale;
-    fill_px_rect(
+    crate::render::layout_kit::draw_hairline(
         pm,
-        10.0 * scale,
-        (div_y * scale).round(),
-        div_w,
-        1.0,
-        rgba_color(tok.divider),
+        10.0,
+        layout.sidebar_w - 10.0,
+        div_y,
+        scale,
+        rgba_color(soft.hairline_section),
     );
     if let Some(er) = footer_expand_rect(layout) {
         draw_tool_btn_bg(pm, er, 6.0, &HitAction::ToggleSidebar, scale, tok);
@@ -124,11 +124,16 @@ fn draw_footer_controls(
     let ok_rgb = parse_hex_rgb(pal.status_ok_dot).unwrap_or((48, 209, 88));
     if sidebar.refresh_pulse_t > 0.01 {
         let a = (sidebar.refresh_pulse_t.clamp(0.0, 1.0) * 230.0).round() as u8;
-        let rx = rr[0] * scale + 0.5;
-        let ry = rr[1] * scale + 0.5;
-        let rw = (rr[2] * scale - 1.0).max(2.0);
-        let rh = (rr[3] * scale - 1.0).max(2.0);
-        stroke_rounded_rect(pm, rx, ry, rw, rh, 6.0 * scale, 1.5, rgb_color(ok_rgb, a));
+        stroke_rounded_rect(
+            pm,
+            rr[0] * scale,
+            rr[1] * scale,
+            rr[2] * scale.max(0.5),
+            rr[3] * scale.max(0.5),
+            6.0 * scale,
+            1.5,
+            rgb_color(ok_rgb, a),
+        );
     }
     let has_err = state.m3.as_ref().is_some_and(|m| m.proxy_error.is_some())
         || state.accounts.iter().any(|a| a.last_error.is_some());
@@ -141,7 +146,7 @@ fn draw_footer_controls(
     };
     let rcy = rr[1] + rr[3] * 0.5;
     let rcx = if exp {
-        rr[0] + 24.0
+        rr[0] + 27.0
     } else {
         rr[0] + rr[2] * 0.5
     };
@@ -192,11 +197,11 @@ fn draw_footer_controls(
         } else {
             "立即刷新"
         };
-        let tw = (rr[2] - 40.0).max(20.0);
+        let tw = (rr[2] - 42.0).max(20.0);
         push_text(
             texts,
             lbl,
-            rr[0] + 35.0,
+            rr[0] + 38.0,
             rr[1] + 7.0,
             tw,
             16.0,
@@ -239,7 +244,7 @@ fn draw_footer_controls(
             texts,
             APP_VERSION_LABEL,
             vr[0] + 6.0,
-            vr[1] + 3.0,
+            vr[1],
             vw,
             14.0,
             TextRole::Numeric,
@@ -266,6 +271,7 @@ pub(crate) fn draw_sidebar(
     pal: &SemanticPalette,
 ) {
     let tok = SidebarSurfaceTokens::resolve(is_dark);
+    let soft = SoftMainTokens::resolve(is_dark);
     let exp = layout.show_expanded_labels();
     let (sw_px, sh_px) = (layout.sidebar_w * scale, layout.win_h * scale);
     fill_px_rect(pm, 0.0, 0.0, sw_px, sh_px, rgba_color(tok.bg));
@@ -275,7 +281,7 @@ pub(crate) fn draw_sidebar(
         0.0,
         1.0,
         sh_px,
-        rgba_color(tok.divider),
+        rgba_color(soft.hairline_section),
     );
 
     let icon_x = if exp {
@@ -332,7 +338,7 @@ pub(crate) fn draw_sidebar(
             texts,
             "监控与分析",
             14.0,
-            49.0,
+            46.0,
             gw,
             14.0,
             TextRole::Body,
@@ -343,7 +349,7 @@ pub(crate) fn draw_sidebar(
             texts,
             "配置与管理",
             14.0,
-            185.0,
+            183.0,
             gw,
             14.0,
             TextRole::Body,
@@ -351,14 +357,13 @@ pub(crate) fn draw_sidebar(
             tok.muted_hex,
         );
     }
-    let ndy = (nav_divider_y(exp) * scale).round();
-    fill_px_rect(
+    crate::render::layout_kit::draw_hairline(
         pm,
-        10.0 * scale,
-        ndy,
-        (layout.sidebar_w - 20.0).max(16.0) * scale,
-        1.0,
-        rgba_color(tok.divider),
+        10.0,
+        layout.sidebar_w - 10.0,
+        nav_divider_y(exp),
+        scale,
+        rgba_color(soft.hairline_section),
     );
 
     let active_idx = MainTab::ALL
@@ -406,17 +411,8 @@ pub(crate) fn draw_sidebar(
     );
     let ar = (SIDE_NAV_SPEC.item_r * scale - a_in).max(3.0);
     fill_rounded_rect(pm, ax, ay, aw, ah, ar, rgba_color(tok.active_bg));
-    if let Some(bd) = tok.active_border {
-        stroke_rounded_rect(
-            pm,
-            ax + 0.5,
-            ay + 0.5,
-            (aw - 1.0).max(2.0),
-            (ah - 1.0).max(2.0),
-            ar,
-            1.0,
-            rgba_color(bd),
-        );
+    if let Some(bd) = soft.sidebar_active_border {
+        stroke_rounded_rect(pm, ax, ay, aw, ah, ar, 1.0, rgba_color(bd));
     }
     let ind_y = ay + (ah - SIDE_NAV_SPEC.indicator_h * scale) * 0.5;
     fill_rounded_rect(
@@ -549,7 +545,7 @@ pub(crate) fn draw_sidebar(
             fr[3] * scale + 2.0,
             (rad + 1.0) * scale,
             SIDE_NAV_SPEC.focus_w * scale,
-            rgba_color(tok.focus),
+            rgba_color(soft.focus_ring),
         );
     }
 }

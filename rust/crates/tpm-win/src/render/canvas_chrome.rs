@@ -2,7 +2,7 @@
 
 //! Titlebar and caption button chrome controls extracted from `canvas.rs`.
 
-use tiny_skia::PixmapMut;
+use tiny_skia::{Color, LineCap, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::{chrome_button_size, SemanticPalette};
 
 use super::canvas::{fill_rounded_rect, hex_color};
@@ -159,5 +159,72 @@ pub fn draw_window_caption_buttons(
         }
         let (cx, cy, g, col) = (bx + bw * 0.5, bh * 0.5, 10.0 * scale, hex_color(fg, 255));
         draw_chrome_glyph(pm, cx, cy, g, kind, col);
+    }
+}
+
+/// Draw a 1px top specular rim that fades smoothly along rounded corners (zero abrupt cutoff).
+pub fn stroke_soft_top_rim(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, r: f32, color: Color) {
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && r.is_finite()) || w <= 2.0 {
+        return;
+    }
+    let rad = r.clamp(0.0, w * 0.5);
+    let inner_l = x + rad;
+    let inner_r = x + w - rad;
+    let y_snap = y.round() + 0.5;
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    let stroke = Stroke {
+        width: 1.0,
+        line_cap: LineCap::Butt,
+        ..Stroke::default()
+    };
+    if inner_r > inner_l {
+        let mut pb = PathBuilder::new();
+        pb.move_to(inner_l, y_snap);
+        pb.line_to(inner_r, y_snap);
+        if let Some(path) = pb.finish() {
+            paint.set_color(color);
+            pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+    if rad < 1.0 {
+        return;
+    }
+    let base_a = color.alpha();
+    if base_a <= 0.001 {
+        return;
+    }
+    let steps: usize = 6;
+    let arc_r = (rad - 0.5).max(0.5);
+    let cy = y_snap + arc_r;
+    for side in [-1.0_f32, 1.0_f32] {
+        let cx = if side < 0.0 { inner_l } else { inner_r };
+        for i in 0..steps {
+            let t0 = i as f32 / steps as f32;
+            let t1 = (i + 1) as f32 / steps as f32;
+            let tm = (t0 + t1) * 0.5;
+            let fade = (1.0 - tm) * (1.0 - tm);
+            let a = (base_a * fade * 255.0).round().clamp(0.0, 255.0) as u8;
+            if a == 0 {
+                continue;
+            }
+            let a0 = t0 * std::f32::consts::FRAC_PI_2;
+            let a1 = t1 * std::f32::consts::FRAC_PI_2;
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx + side * arc_r * a0.sin(), cy - arc_r * a0.cos());
+            pb.line_to(cx + side * arc_r * a1.sin(), cy - arc_r * a1.cos());
+            if let Some(path) = pb.finish() {
+                let col = Color::from_rgba8(
+                    (color.red() * 255.0).round() as u8,
+                    (color.green() * 255.0).round() as u8,
+                    (color.blue() * 255.0).round() as u8,
+                    a,
+                );
+                paint.set_color(col);
+                pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
     }
 }

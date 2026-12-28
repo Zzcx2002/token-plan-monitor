@@ -46,7 +46,7 @@ pub(super) fn draw_dim_legend(
         fill_circle(
             pm,
             (cx + 3.0) * scale,
-            (cy + 6.0) * scale,
+            (cy + 8.0) * scale,
             2.5 * scale,
             hex_color(colors[i], 255),
         );
@@ -303,14 +303,16 @@ pub(super) fn render_token_model_card(
     for (ci, (k, v)) in items.iter().enumerate() {
         let cx = origin_x + 12.0 + ci as f32 * cw;
         if ci > 0 {
+            let soft =
+                crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
             stroke_line(
                 pm,
                 &[
-                    (cx * scale, (well_y + 6.0) * scale),
-                    (cx * scale, (well_y + 30.0) * scale),
+                    ((cx * scale).round() + 0.5, (well_y + 6.0) * scale),
+                    ((cx * scale).round() + 0.5, (well_y + 30.0) * scale),
                 ],
                 1.0,
-                hex_color(palette.seam, 255),
+                crate::render::surface_tokens::rgba_color(soft.hairline_card),
             );
         }
         push_text(

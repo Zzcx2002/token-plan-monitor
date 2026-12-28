@@ -19,7 +19,7 @@ use crate::main_window::tab_history::render_history_tab;
 use crate::main_window::tab_overview::render_overview_tab_with_pulse;
 use crate::main_window::tab_tokens::render_tokens_tab_with_pulse;
 use crate::main_window::MainWindowSurface;
-use crate::render::surface_tokens::{l0_bottom, rgb_tuple, rgba_color, SegThumbTokens};
+use crate::render::surface_tokens::{l0_bottom, rgb_tuple, rgba_color, SoftMainTokens};
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::surfaces::{clamp_to_work_area, dib_pixmap_mut, hex_rgb, SharedRenderer};
@@ -117,54 +117,60 @@ impl MainWindowSurface {
         let mut overlay_queue = {
             let og = overlay::OverlayFrameGuard::enter(vp_top, vp_bot, w_dp);
             self.content_h = match self.active_tab {
-                MainTab::Overview => render_overview_tab_with_pulse(
-                    &mut pmut,
-                    &mut self.texts,
-                    &mut self.hits,
-                    state,
-                    &self.overview,
-                    renderer.icons,
-                    ox,
-                    slide_y,
-                    cw_dp,
-                    vp_bot,
-                    self.scroll_y,
-                    scale,
-                    palette,
-                    crate::main_window::tokens_share::frame_refresh_pulse(),
-                ),
-                MainTab::Tokens => render_tokens_tab_with_pulse(
-                    &mut pmut,
-                    &mut self.texts,
-                    &mut self.hits,
-                    state,
-                    &self.tokens,
-                    renderer.icons,
-                    ox,
-                    slide_y,
-                    cw_dp,
-                    vp_bot,
-                    self.scroll_y,
-                    scale,
-                    palette,
-                    now,
-                    crate::main_window::tokens_share::frame_refresh_pulse(),
-                ),
-                MainTab::History => render_history_tab(
-                    &mut pmut,
-                    &mut self.texts,
-                    &mut self.hits,
-                    state,
-                    &mut self.history,
-                    renderer.icons,
-                    ox,
-                    slide_y,
-                    cw_dp,
-                    vp_bot,
-                    self.scroll_y,
-                    scale,
-                    palette,
-                ),
+                MainTab::Overview => {
+                    8.0 + render_overview_tab_with_pulse(
+                        &mut pmut,
+                        &mut self.texts,
+                        &mut self.hits,
+                        state,
+                        &self.overview,
+                        renderer.icons,
+                        ox,
+                        slide_y + 8.0,
+                        cw_dp,
+                        vp_bot,
+                        self.scroll_y,
+                        scale,
+                        palette,
+                        crate::main_window::tokens_share::frame_refresh_pulse(),
+                    )
+                }
+                MainTab::Tokens => {
+                    8.0 + render_tokens_tab_with_pulse(
+                        &mut pmut,
+                        &mut self.texts,
+                        &mut self.hits,
+                        state,
+                        &self.tokens,
+                        renderer.icons,
+                        ox,
+                        slide_y + 8.0,
+                        cw_dp,
+                        vp_bot,
+                        self.scroll_y,
+                        scale,
+                        palette,
+                        now,
+                        crate::main_window::tokens_share::frame_refresh_pulse(),
+                    )
+                }
+                MainTab::History => {
+                    8.0 + render_history_tab(
+                        &mut pmut,
+                        &mut self.texts,
+                        &mut self.hits,
+                        state,
+                        &mut self.history,
+                        renderer.icons,
+                        ox,
+                        slide_y + 8.0,
+                        cw_dp,
+                        vp_bot,
+                        self.scroll_y,
+                        scale,
+                        palette,
+                    )
+                }
                 MainTab::Hookup => {
                     8.0 + render_hookup_page(
                         &mut pmut,
@@ -183,22 +189,24 @@ impl MainWindowSurface {
                         palette,
                     )
                 }
-                MainTab::Settings => render_settings_tab(
-                    &mut pmut,
-                    &mut self.texts,
-                    &mut self.hits,
-                    &mut self.edits_buf,
-                    state,
-                    &self.settings,
-                    Some(renderer.icons),
-                    ox,
-                    slide_y,
-                    cw_dp,
-                    self.scroll_y,
-                    (vp_bot - body_y).max(40.0),
-                    scale,
-                    palette,
-                ),
+                MainTab::Settings => {
+                    8.0 + render_settings_tab(
+                        &mut pmut,
+                        &mut self.texts,
+                        &mut self.hits,
+                        &mut self.edits_buf,
+                        state,
+                        &self.settings,
+                        Some(renderer.icons),
+                        ox,
+                        slide_y + 8.0,
+                        cw_dp,
+                        self.scroll_y,
+                        (vp_bot - body_y).max(40.0),
+                        scale,
+                        palette,
+                    )
+                }
             };
             og.take_queue()
         };
@@ -502,10 +510,8 @@ pub(super) fn draw_seg_thumb(
     scale: f32,
     palette: &tpm_core::presentation::SemanticPalette,
 ) {
-    use crate::render::canvas::{hex_color, rgb_color};
-    use tpm_core::presentation::{mix_rgb, parse_hex_rgb};
     let is_dark = palette.name == "dark";
-    let st = SegThumbTokens::resolve(is_dark);
+    let soft = SoftMainTokens::resolve(is_dark);
     let inset = crate::main_window::anim::press_inset_px(press_t, scale);
     let (tx, ty) = (x * scale + inset, y * scale + inset);
     let (tw, th) = (
@@ -513,26 +519,32 @@ pub(super) fn draw_seg_thumb(
         (h * scale - inset * 2.0).max(2.0),
     );
     let tr = (r * scale - inset).max(3.0);
-    let thumb_top = hex_color(palette.seg_thumb, 255);
-    let thumb_bot_rgb = mix_rgb(
-        parse_hex_rgb(palette.seg_thumb).unwrap_or((255, 255, 255)),
-        (st.mix_target[0], st.mix_target[1], st.mix_target[2]),
-        st.mix_ratio,
-    );
-    let thumb_bd = if is_dark {
-        [rgba_color(st.border_top), rgba_color(st.border_bottom)]
-    } else {
-        [
-            hex_color(palette.seg_thumb_border, 255),
-            rgba_color(st.border_bottom),
-        ]
-    };
+    if !is_dark && soft.seg_thumb_shadow[3] > 0 {
+        crate::render::canvas::fill_rounded_rect(
+            pm,
+            tx,
+            ty + 1.0 * scale,
+            tw,
+            th,
+            tr,
+            rgba_color(soft.seg_thumb_shadow),
+        );
+    }
+    let thumb_bg = rgba_color(soft.seg_thumb_bg);
+    let thumb_bd = rgba_color(soft.seg_thumb_border);
     crate::render::gradients::draw_soft_card(
         pm,
         [tx, ty, tw, th, tr],
-        [thumb_top, rgb_color(thumb_bot_rgb, 255)],
-        thumb_bd,
-        is_dark,
+        [thumb_bg, thumb_bg],
+        [thumb_bd, thumb_bd],
+        true,
     );
-    crate::render::gradients::stroke_top_rim(pm, tx, ty + 1.0, tw, tr, rgba_color(st.top_rim));
+    crate::render::canvas_chrome::stroke_soft_top_rim(
+        pm,
+        tx,
+        ty + 1.0,
+        tw,
+        tr,
+        rgba_color(soft.card_top_rim),
+    );
 }

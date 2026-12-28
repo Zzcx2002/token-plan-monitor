@@ -7,8 +7,7 @@ use tiny_skia::{Color, LineCap, Paint, PathBuilder, PixmapMut, Stroke, StrokeDas
 use tpm_core::metered::csv_export::{csv_escape_field, sanitize_csv_cell};
 use tpm_core::presentation::{parse_hex_rgb, SemanticPalette};
 
-use crate::render::canvas::{fill_rounded_rect, hex_color, rounded_rect_path, stroke_rounded_rect};
-use crate::render::icons::stroke_line;
+use crate::render::canvas::{fill_rounded_rect, rounded_rect_path};
 use crate::state_m3::{
     HistoryMode, HistoryRange, MainTab, MeteredMetric, SparklineMode, TokenRange, TokenSort,
 };
@@ -468,11 +467,14 @@ pub fn draw_seam(
     scale: f32,
     palette: &SemanticPalette,
 ) {
-    stroke_line(
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
+    crate::render::layout_kit::draw_hairline(
         pm,
-        &[(x * scale, y * scale), ((x + w) * scale, y * scale)],
-        1.0,
-        hex_color(palette.seam, 255),
+        x,
+        x + w,
+        y,
+        scale,
+        crate::render::surface_tokens::rgba_color(soft.hairline_card),
     );
 }
 
@@ -485,6 +487,7 @@ pub fn draw_card_well(
     scale: f32,
     palette: &SemanticPalette,
 ) {
+    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
     fill_rounded_rect(
         pm,
         x * scale,
@@ -492,17 +495,7 @@ pub fn draw_card_well(
         w * scale,
         h * scale,
         10.0 * scale,
-        hex_color(palette.well_inset, 255),
-    );
-    stroke_rounded_rect(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        10.0 * scale,
-        1.0,
-        hex_color(palette.border_subtle, 255),
+        crate::render::surface_tokens::rgba_color(soft.card_well_bg),
     );
 }
 

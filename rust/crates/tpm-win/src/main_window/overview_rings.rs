@@ -133,7 +133,7 @@ pub(crate) fn compute_ring_grid(
     let diameter = (col_w * 0.48).clamp(52.0, 64.0);
     let row_h = diameter + 38.0;
     let rows = n.div_ceil(cols);
-    let card_h = 40.0 + banner_h + rows as f32 * row_h + 8.0;
+    let card_h = 46.0 + banner_h + rows as f32 * row_h + 8.0;
     RingGridMetrics {
         cols,
         rows,
@@ -161,7 +161,7 @@ pub(crate) fn render_ring_grid(
     palette: &SemanticPalette,
 ) {
     let m = compute_ring_grid(content_w, windows.len(), banner_h);
-    let grid_top_y = card_y + 40.0 + banner_h;
+    let grid_top_y = card_y + 46.0 + banner_h;
     let pct_font = ring_pct_font_dp(m.diameter);
     let pct_line_h = pct_font + 4.0;
     for (wi, w) in windows.iter().enumerate() {

@@ -206,13 +206,18 @@ pub fn render_agents_page(
         palette.text,
     );
     y += 22.0;
+    let claude_path = std::env::var("USERPROFILE")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!("{p}\\.claude\\settings.json"))
+        .unwrap_or_else(|| "%USERPROFILE%\\.claude\\settings.json".to_string());
     y += draw_hook_well_block(
         pm,
         texts,
         hits,
         "claude_code",
         "Claude Code",
-        "~/.claude/settings.json",
+        &claude_path,
         st.claude_hook_installed,
         "安装 Hook",
         "移除 Hook",

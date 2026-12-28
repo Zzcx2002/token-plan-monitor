@@ -199,11 +199,13 @@ pub(super) fn render_hookup_advanced_section(
             palette,
         );
         y += 34.0;
-        let is_bailian_responses = matches!(st.hookup_cli.as_str(), "codex" | "opencode")
-            && matches!(
-                st.hookup_api_mode.as_str(),
-                "responses" | "openai-responses"
-            );
+        let is_bailian_responses = matches!(
+            st.hookup_cli.as_str(),
+            "codex" | "opencode" | "hermes" | "openclaw"
+        ) && matches!(
+            st.hookup_api_mode.as_str(),
+            "responses" | "openai-responses"
+        );
         if is_bailian_responses
             && st.hookup_provider == "bailian"
             && crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st)

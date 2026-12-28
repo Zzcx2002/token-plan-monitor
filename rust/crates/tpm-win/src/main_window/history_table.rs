@@ -349,7 +349,7 @@ pub(super) fn render_history_table(
     };
     let total_rows = rows.len();
     let vis_rows = total_rows.min(TABLE_MAX_VISIBLE_ROWS);
-    let th = TABLE_ROW_HEIGHT_DP * (vis_rows as f32 + 1.0);
+    let th = TABLE_ROW_HEIGHT_DP * (vis_rows as f32 + 1.0) + 8.0;
     ht.table_bounds_y = Some((y, y + th));
     draw_inset_group_card(pm, origin_x, y, content_w, th, scale, palette);
     fill_rounded_rect(

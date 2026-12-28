@@ -50,7 +50,7 @@ pub(super) fn render_agent_panel(
     let parent_wrap = content_w < 430.0;
     let sub_wrap = content_w < 400.0;
 
-    let mut panel_h = 40.0_f32;
+    let mut panel_h = 50.0_f32;
     for grp in m3.agent_groups.iter().take(shown_groups) {
         let is_collapsed = ov.collapsed_groups.contains(&grp.id);
         panel_h += if parent_wrap { 48.0 } else { 32.0 };
@@ -102,20 +102,20 @@ pub(super) fn render_agent_panel(
         draw_pill(
             pm,
             pill_x,
-            y + 9.0,
+            y + 8.0,
             pill_w,
-            20.0,
-            10.0,
+            22.0,
+            11.0,
             pill_bg,
             None,
             scale,
         );
-        push_text(
+        crate::main_window::controls::push_text_centered(
             texts,
             fit_dp(&pill_txt, pill_w - 10.0, 11.0),
-            pill_x + 8.0,
+            pill_x,
             y + 11.0,
-            pill_w - 10.0,
+            pill_w,
             16.0,
             TextRole::BodyBold,
             11.0,
@@ -144,15 +144,15 @@ pub(super) fn render_agent_panel(
         last.tooltip = Some(vec!["打开 Agent 监控设置".to_string()]);
     }
 
-    let mut ay = y + 36.0;
     draw_seam(
         pm,
         origin_x + 12.0,
-        ay - 2.0,
+        y + 36.0,
         content_w - 24.0,
         scale,
         palette,
     );
+    let mut ay = y + 46.0;
 
     if total_groups == 0 {
         push_text(
@@ -416,16 +416,6 @@ pub(super) fn draw_bot_pill(
         8.0 * scale,
         crate::render::surface_tokens::rgba_color(tok.bg),
     );
-    crate::render::canvas::stroke_rounded_rect(
-        pm,
-        x * scale + 0.5,
-        y * scale + 0.5,
-        (BOT_W * scale - 1.0).max(0.0),
-        (16.0 * scale - 1.0).max(0.0),
-        (8.0 * scale - 0.5).max(0.0),
-        1.0,
-        crate::render::surface_tokens::rgba_color(tok.border),
-    );
     crate::render::icons::draw_bot_glyph(
         pm,
         (x + 9.0) * scale,
@@ -433,12 +423,12 @@ pub(super) fn draw_bot_pill(
         10.0 * scale,
         crate::render::surface_tokens::rgba_color(tok.fg),
     );
-    push_text(
+    crate::main_window::controls::push_text_centered(
         texts,
         "Bot",
-        x + 16.0,
+        x + 14.0,
         y + 1.0,
-        22.0,
+        24.0,
         14.0,
         TextRole::BodyBold,
         10.0,

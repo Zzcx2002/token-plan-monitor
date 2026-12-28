@@ -108,3 +108,91 @@ fn draw_switch_pill_t_endpoints_and_midpoint() -> Result<(), &'static str> {
     assert_eq!([px.red(), px.green(), px.blue()], exp);
     Ok(())
 }
+
+#[test]
+fn soft_main_tokens_contrast_and_hairline_snap() -> Result<(), &'static str> {
+    use super::super::canvas_chrome::stroke_soft_top_rim;
+    use super::super::surface_tokens::{
+        rgb_tuple, SoftMainTokens, SOFT_MAIN_DARK, SOFT_MAIN_LIGHT,
+    };
+    use tiny_skia::Pixmap;
+    use tpm_core::presentation::{parse_hex_rgb, DARK_PALETTE, LIGHT_PALETTE};
+
+    let lin = |c: u8| {
+        let v = f64::from(c) / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = |rgb: (u8, u8, u8)| 0.2126 * lin(rgb.0) + 0.7152 * lin(rgb.1) + 0.0722 * lin(rgb.2);
+    let cr = |a: (u8, u8, u8), b: (u8, u8, u8)| {
+        let (la, lb) = (lum(a), lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    };
+    let blend = |fg: [u8; 4], bg: (u8, u8, u8)| {
+        let a = f64::from(fg[3]) / 255.0;
+        let ch = |f: u8, b: u8| (f64::from(f) * a + f64::from(b) * (1.0 - a)).round() as u8;
+        (ch(fg[0], bg.0), ch(fg[1], bg.1), ch(fg[2], bg.2))
+    };
+
+    assert_eq!(SoftMainTokens::resolve(true), &SOFT_MAIN_DARK);
+    assert_eq!(SoftMainTokens::resolve(false), &SOFT_MAIN_LIGHT);
+    assert_ne!(
+        rgb_tuple(SOFT_MAIN_LIGHT.seg_thumb_border),
+        (0xCF, 0xD6, 0xE3)
+    );
+    let l_card = parse_hex_rgb(LIGHT_PALETTE.card).ok_or("bad light card")?;
+    let l_surf = parse_hex_rgb(LIGHT_PALETTE.surface).ok_or("bad light surface")?;
+    let d_card = parse_hex_rgb(DARK_PALETTE.card).ok_or("bad dark card")?;
+    let d_well = rgb_tuple(SOFT_MAIN_DARK.card_well_bg);
+    assert!(cr(rgb_tuple(SOFT_MAIN_LIGHT.field_outline), l_card) >= 3.9);
+    assert!(cr(rgb_tuple(SOFT_MAIN_LIGHT.field_outline), l_surf) >= 3.5);
+    assert!(cr(rgb_tuple(SOFT_MAIN_DARK.field_outline), d_card) >= 3.3);
+    assert!(cr(rgb_tuple(SOFT_MAIN_DARK.field_outline), d_well) >= 3.5);
+    assert!(cr(blend(SOFT_MAIN_LIGHT.warning_border, l_card), l_card) <= 2.2);
+    assert!(cr(blend(SOFT_MAIN_DARK.warning_border, d_card), d_card) <= 2.2);
+    assert!(cr(rgb_tuple(SOFT_MAIN_LIGHT.focus_ring), l_surf) >= 3.4);
+    assert!(cr(rgb_tuple(SOFT_MAIN_DARK.focus_ring), d_card) >= 6.4);
+
+    for sc in [1.0_f32, 1.25, 1.5, 2.0] {
+        let mut pm = Pixmap::new(60, 40).ok_or("Pixmap::new failed")?;
+        let mut v = pm.as_mut();
+        draw_hairline(
+            &mut v,
+            4.0,
+            40.0,
+            10.3,
+            sc,
+            Color::from_rgba8(15, 23, 42, 255),
+        );
+        let exp_y = (10.3_f32 * sc).round() as u32;
+        let rows_lit = (0..40u32)
+            .filter(|&y| pm.pixel(20, y).is_some_and(|p| p.alpha() > 0))
+            .count();
+        assert_eq!(rows_lit, 1, "scale={sc}");
+        assert!(
+            pm.pixel(20, exp_y).is_some_and(|p| p.alpha() == 255),
+            "scale={sc}"
+        );
+    }
+
+    let mut pm = Pixmap::new(80, 30).ok_or("Pixmap::new failed")?;
+    let mut v = pm.as_mut();
+    stroke_soft_top_rim(
+        &mut v,
+        2.0,
+        2.0,
+        76.0,
+        12.0,
+        Color::from_rgba8(255, 255, 255, 200),
+    );
+    let mid_a = pm.pixel(40, 2).map_or(0, |p| p.alpha());
+    let corner_a = pm.pixel(4, 10).map_or(0, |p| p.alpha());
+    assert!(
+        mid_a > 150 && corner_a < mid_a,
+        "mid={mid_a} corner={corner_a}"
+    );
+    Ok(())
+}

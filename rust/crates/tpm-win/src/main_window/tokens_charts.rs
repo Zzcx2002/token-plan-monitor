@@ -84,7 +84,7 @@ pub(super) fn render_sparkline_card(
     let dim_cols = dim_palette(palette);
     let mod_cols = model_palette(palette);
     let plot_x = origin_x + 6.0;
-    let plot_y = y + 32.0;
+    let plot_y = y + 36.0;
     let plot_w = content_w - 12.0;
     let plot_h = 104.0 - 24.0;
     // Pre-layout adaptive multi-row flex-wrap model legend (max 2 rows + "+N" overflow badge).
@@ -143,7 +143,7 @@ pub(super) fn render_sparkline_card(
         }
         legend_rows = row + 1;
     }
-    let spark_h = 152.0_f32 + (legend_rows.saturating_sub(1) as f32) * 15.0;
+    let spark_h = 160.0_f32 + (legend_rows.saturating_sub(1) as f32) * 15.0;
     let mut flow = crate::render::layout_kit::VFlow::new(y, body_y - 1.0, viewport_bottom);
     if flow.alloc(spark_h, 10.0).is_none() {
         return spark_h + 10.0;
@@ -169,8 +169,8 @@ pub(super) fn render_sparkline_card(
         origin_x + content_w - 126.0,
         y + 5.0,
         114.0,
-        22.0,
-        6.0,
+        26.0,
+        8.0,
         scale,
         &[
             (

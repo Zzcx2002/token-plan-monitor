@@ -543,10 +543,11 @@ pub fn render_settings_tab(
     let mut body_y = vp_top - scroll_y;
     let is_dark = state.effective_is_dark();
     let proxy_err = state.m3.as_ref().and_then(|m| m.proxy_error.as_deref());
+    let form_w = content_w.min(720.0);
     let mut banner_h = 0.0;
     if let Some((msg, is_err)) = st.status_feedback.as_ref() {
         let bh = crate::main_window::settings::components::draw_feedback_banner(
-            pm, texts, origin_x, body_y, content_w, msg, *is_err, scale, palette,
+            pm, texts, origin_x, body_y, form_w, msg, *is_err, scale, palette,
         );
         body_y += bh + 8.0;
         banner_h = bh + 8.0;
@@ -554,15 +555,15 @@ pub fn render_settings_tab(
 
     let page_h = match st.active_subtab.min(3) {
         0 => render_account_page(
-            pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, content_w, vp_top,
-            vp_bot, scale, palette,
+            pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, form_w, vp_top, vp_bot,
+            scale, palette,
         ),
         1 => render_metered_page(
-            pm, texts, hits, edits, st, proxy_err, icons, is_dark, origin_x, body_y, content_w,
+            pm, texts, hits, edits, st, proxy_err, icons, is_dark, origin_x, body_y, form_w,
             vp_top, vp_bot, scale, palette,
         ),
         2 => render_prefs_page(
-            pm, texts, hits, edits, st, state, origin_x, body_y, content_w, vp_top, vp_bot, scale,
+            pm, texts, hits, edits, st, state, origin_x, body_y, form_w, vp_top, vp_bot, scale,
             palette,
         ),
         _ => render_agents_page(
@@ -576,7 +577,7 @@ pub fn render_settings_tab(
             is_dark,
             origin_x,
             body_y,
-            content_w,
+            form_w,
             vp_top,
             vp_bot,
             scale,

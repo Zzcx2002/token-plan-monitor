@@ -247,8 +247,9 @@ pub(crate) fn render_tokens_tab_with_pulse(
 
     // Compact <= 2-row toolbar:
     // Row 1: Range SegmentedBar + currency / copy / export actions.
-    let actions_w = 200.0_f32;
-    let range_w = (content_w - actions_w - 6.0).max(240.0).min(content_w);
+    let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
+    let actions_w = 212.0_f32;
+    let range_w = (content_w - actions_w - 8.0).max(240.0).min(content_w);
     let range_items: Vec<(&str, HitAction)> = TokenRange::ALL
         .iter()
         .map(|r| (r.label(), HitAction::SelectTokenRange(*r)))
@@ -264,8 +265,8 @@ pub(crate) fn render_tokens_tab_with_pulse(
         origin_x,
         y,
         range_w,
-        26.0,
-        7.0,
+        tb_h,
+        8.0,
         scale,
         &range_items,
         range_idx,
@@ -282,14 +283,14 @@ pub(crate) fn render_tokens_tab_with_pulse(
         bx,
         y,
         70.0,
-        26.0,
+        tb_h,
         scale,
         "导出 CSV",
         false,
         HitAction::ExportTokenCsv,
         palette,
     );
-    bx -= 76.0;
+    bx -= 78.0;
     let copied = ts.is_copied(now);
     draw_action_button(
         pm,
@@ -298,7 +299,7 @@ pub(crate) fn render_tokens_tab_with_pulse(
         bx,
         y,
         70.0,
-        26.0,
+        tb_h,
         scale,
         if copied {
             "  已复制"
@@ -313,12 +314,12 @@ pub(crate) fn render_tokens_tab_with_pulse(
         crate::render::icons::draw_checkmark(
             pm,
             (bx + 12.0) * scale,
-            (y + 13.0) * scale,
+            (y + tb_h * 0.5) * scale,
             9.0 * scale,
             hex_color(palette.button_text, 255),
         );
     }
-    bx -= 54.0;
+    bx -= 56.0;
     draw_action_button(
         pm,
         texts,
@@ -326,17 +327,17 @@ pub(crate) fn render_tokens_tab_with_pulse(
         bx,
         y,
         48.0,
-        26.0,
+        tb_h,
         scale,
         if ts.currency_usd { "USD" } else { "CNY" },
         ts.currency_usd,
         HitAction::ToggleTokenCurrency,
         palette,
     );
-    y += 32.0;
+    y += tb_h + 6.0;
 
     // Row 2: Source select (14dp icon) + Model select (14dp icon) + Sort SegmentedBar (+ optional reset).
-    let sel_w = ((content_w - 246.0) * 0.5).clamp(96.0, 146.0);
+    let sel_w = ((content_w - 248.0) * 0.5).clamp(96.0, 146.0);
     let src_label = TOKEN_SOURCES
         .iter()
         .find(|(id, _)| *id == ts.source_id)
@@ -351,7 +352,7 @@ pub(crate) fn render_tokens_tab_with_pulse(
         origin_x,
         y,
         sel_w,
-        26.0,
+        tb_h,
         scale,
         src_label,
         src_icon,
@@ -383,10 +384,10 @@ pub(crate) fn render_tokens_tab_with_pulse(
         pm,
         texts,
         hits,
-        origin_x + sel_w + 6.0,
+        origin_x + sel_w + 8.0,
         y,
         sel_w,
-        26.0,
+        tb_h,
         scale,
         &model_label,
         model_icon,
@@ -395,7 +396,7 @@ pub(crate) fn render_tokens_tab_with_pulse(
         HitAction::ToggleTokenModelDropdown,
         palette,
     );
-    let sort_x = origin_x + sel_w * 2.0 + 12.0;
+    let sort_x = origin_x + sel_w * 2.0 + 16.0;
     let sort_w = (origin_x + content_w - sort_x).max(120.0);
     let sort_items: Vec<(&str, HitAction)> = TokenSort::ALL
         .iter()
@@ -412,8 +413,8 @@ pub(crate) fn render_tokens_tab_with_pulse(
         sort_x,
         y,
         sort_w,
-        26.0,
-        7.0,
+        tb_h,
+        8.0,
         scale,
         &sort_items,
         sort_idx,
@@ -421,7 +422,7 @@ pub(crate) fn render_tokens_tab_with_pulse(
         None,
         palette,
     );
-    y += 32.0;
+    y += tb_h + 6.0;
     if ts.range == TokenRange::Session || ts.model_filter.is_some() || ts.source_id != "all" {
         y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
             pm,

@@ -353,7 +353,9 @@ pub fn draw_progress_bar(
 
     // Quarter ticks (pixel-snapped axis-aligned fast path; avoids tiny-skia hairline_aa assert).
     let mut tick_paint = Paint::default();
-    tick_paint.set_color(hex_color(palette.headroom_tick, 220));
+    tick_paint.set_color(super::surface_tokens::rgba_color(
+        super::surface_tokens::SoftMainTokens::resolve(palette.name == "dark").headroom_tick,
+    ));
     let ty = y.round();
     let th = h.round().max(1.0);
     for frac in [0.25_f32, 0.50, 0.75] {
