@@ -10,17 +10,16 @@ use tpm_core::presentation::resolve_palette;
 
 use crate::main_window::body_clip;
 use crate::main_window::chrome;
-use crate::main_window::controls::{draw_fluent_scrollbar, draw_hover_tooltip};
+use crate::main_window::controls::draw_fluent_scrollbar;
 use crate::main_window::input::FocusZone;
+use crate::main_window::overlay;
 use crate::main_window::settings::{render_hookup_page, render_settings_tab};
 use crate::main_window::sidebar;
 use crate::main_window::tab_history::render_history_tab;
 use crate::main_window::tab_overview::render_overview_tab_with_pulse;
 use crate::main_window::tab_tokens::render_tokens_tab_with_pulse;
 use crate::main_window::MainWindowSurface;
-use crate::render::surface_tokens::{
-    l0_bottom, rgb_tuple, rgba_color, InsetCardTokens, SegThumbTokens,
-};
+use crate::render::surface_tokens::{l0_bottom, rgb_tuple, rgba_color, SegThumbTokens};
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::surfaces::{clamp_to_work_area, dib_pixmap_mut, hex_rgb, SharedRenderer};
@@ -99,6 +98,7 @@ impl MainWindowSurface {
         fill_main_l0_canvas(&mut pmut, w_px, h_px, scale, is_dark, palette);
         self.hits.clear();
         self.texts.clear();
+        self.overlay_texts.clear();
         self.edits_buf.clear();
         let now = Instant::now();
         let _anim_guard = crate::main_window::anim::AnimFrameGuard::enter(self.anim);
@@ -114,89 +114,158 @@ impl MainWindowSurface {
         let vh = shell.viewport_h();
         let ox = shell.content_x;
         let cw_dp = shell.content_w;
-        self.content_h = match self.active_tab {
-            MainTab::Overview => render_overview_tab_with_pulse(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                state,
-                &self.overview,
-                renderer.icons,
-                ox,
-                slide_y,
-                cw_dp,
-                vp_bot,
-                self.scroll_y,
-                scale,
-                palette,
-                crate::main_window::tokens_share::frame_refresh_pulse(),
-            ),
-            MainTab::Tokens => render_tokens_tab_with_pulse(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                state,
-                &self.tokens,
-                renderer.icons,
-                ox,
-                slide_y,
-                cw_dp,
-                vp_bot,
-                self.scroll_y,
-                scale,
-                palette,
-                now,
-                crate::main_window::tokens_share::frame_refresh_pulse(),
-            ),
-            MainTab::History => render_history_tab(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                state,
-                &mut self.history,
-                renderer.icons,
-                ox,
-                slide_y,
-                cw_dp,
-                vp_bot,
-                self.scroll_y,
-                scale,
-                palette,
-            ),
-            MainTab::Hookup => {
-                8.0 + render_hookup_page(
+        let mut overlay_queue = {
+            let og = overlay::OverlayFrameGuard::enter(vp_top, vp_bot, w_dp);
+            self.content_h = match self.active_tab {
+                MainTab::Overview => render_overview_tab_with_pulse(
+                    &mut pmut,
+                    &mut self.texts,
+                    &mut self.hits,
+                    state,
+                    &self.overview,
+                    renderer.icons,
+                    ox,
+                    slide_y,
+                    cw_dp,
+                    vp_bot,
+                    self.scroll_y,
+                    scale,
+                    palette,
+                    crate::main_window::tokens_share::frame_refresh_pulse(),
+                ),
+                MainTab::Tokens => render_tokens_tab_with_pulse(
+                    &mut pmut,
+                    &mut self.texts,
+                    &mut self.hits,
+                    state,
+                    &self.tokens,
+                    renderer.icons,
+                    ox,
+                    slide_y,
+                    cw_dp,
+                    vp_bot,
+                    self.scroll_y,
+                    scale,
+                    palette,
+                    now,
+                    crate::main_window::tokens_share::frame_refresh_pulse(),
+                ),
+                MainTab::History => render_history_tab(
+                    &mut pmut,
+                    &mut self.texts,
+                    &mut self.hits,
+                    state,
+                    &mut self.history,
+                    renderer.icons,
+                    ox,
+                    slide_y,
+                    cw_dp,
+                    vp_bot,
+                    self.scroll_y,
+                    scale,
+                    palette,
+                ),
+                MainTab::Hookup => {
+                    8.0 + render_hookup_page(
+                        &mut pmut,
+                        &mut self.texts,
+                        &mut self.hits,
+                        &mut self.edits_buf,
+                        &self.settings,
+                        Some(renderer.icons),
+                        is_dark,
+                        ox,
+                        slide_y + 8.0 - self.scroll_y,
+                        cw_dp,
+                        vp_top,
+                        vp_bot,
+                        scale,
+                        palette,
+                    )
+                }
+                MainTab::Settings => render_settings_tab(
                     &mut pmut,
                     &mut self.texts,
                     &mut self.hits,
                     &mut self.edits_buf,
+                    state,
                     &self.settings,
                     Some(renderer.icons),
-                    is_dark,
                     ox,
-                    slide_y + 8.0 - self.scroll_y,
+                    slide_y,
                     cw_dp,
-                    vp_top,
-                    vp_bot,
+                    self.scroll_y,
+                    (vp_bot - body_y).max(40.0),
                     scale,
                     palette,
-                )
+                ),
+            };
+            og.take_queue()
+        };
+        let max_scroll = (self.content_h - vh).max(0.0);
+        if allow_refocus && self.pending_scroll_to_bottom && self.visible {
+            self.pending_scroll_to_bottom = false;
+            if (max_scroll - self.scroll_y).abs() > 0.5 {
+                self.scroll_y = max_scroll;
+                let _ = (pmut,);
+                return self.render_inner(state, renderer, false);
             }
-            MainTab::Settings => render_settings_tab(
-                &mut pmut,
-                &mut self.texts,
-                &mut self.hits,
-                &mut self.edits_buf,
-                state,
-                &self.settings,
-                Some(renderer.icons),
-                ox,
-                slide_y,
-                cw_dp,
-                self.scroll_y,
-                (vp_bot - body_y).max(40.0),
-                scale,
-                palette,
-            ),
+        }
+        let mut focus_after_refocus = None;
+        let mut needs_refocus = false;
+        if allow_refocus && is_edit_tab && self.visible {
+            if let Some(fid) = self.settings.pending_focus_field {
+                if let Some(spec) = self.edits_buf.iter().find(|s| s.id == fid) {
+                    let fy_dp = spec.y_px as f32 / scale.max(0.5);
+                    let mut next_scroll = self.scroll_y;
+                    if fy_dp < vp_top + 4.0 {
+                        next_scroll =
+                            (self.scroll_y - (vp_top + 4.0 - fy_dp)).clamp(0.0, max_scroll);
+                    } else if fy_dp + 44.0 > body_y + vh {
+                        next_scroll =
+                            (self.scroll_y + (fy_dp + 44.0 - (body_y + vh))).clamp(0.0, max_scroll);
+                    }
+                    if (next_scroll - self.scroll_y).abs() > 0.5 {
+                        self.scroll_y = next_scroll;
+                        needs_refocus = true;
+                        focus_after_refocus = self.settings.pending_focus_field.take();
+                    }
+                }
+            }
+        }
+        if needs_refocus {
+            let _ = (pmut,);
+            let res = self.render_inner(state, renderer, false);
+            if res.is_ok() && !self.sidebar.edits_deferred() {
+                if let Some(fid) = focus_after_refocus {
+                    let _ = self.edit_host.focus_field(fid);
+                }
+            }
+            return res;
+        }
+        overlay_queue.rail_tooltip = overlay::layout_rail_tooltip(&shell, &self.sidebar);
+        overlay_queue.export_toast = overlay::layout_export_toast(
+            self.export_feedback.as_ref(),
+            now,
+            shell.pane_x,
+            w_dp,
+            h_dp,
+        );
+        let mut overlay_layout =
+            overlay::layout_overlays(&overlay_queue, &shell, scale, self.overlay_popup_scroll);
+        if let Some((rect, max_s)) = overlay_layout.primary_select_scroll_info() {
+            self.last_overlay_popup_rect = Some(rect);
+            self.last_overlay_popup_max_scroll = max_s;
+            self.overlay_popup_scroll = self.overlay_popup_scroll.clamp(0.0, max_s);
+        } else {
+            self.last_overlay_popup_rect = None;
+            self.last_overlay_popup_max_scroll = 0.0;
+            self.overlay_popup_scroll = 0.0;
+        }
+        let focused_fid = if is_edit_tab && !self.sidebar.edits_deferred() {
+            self.edit_host.focused_field_id()
+        } else {
+            None
         };
         if is_edit_tab {
             if self.sidebar.edits_deferred() {
@@ -211,10 +280,24 @@ impl MainWindowSurface {
                     palette,
                 );
             } else {
+                if let Some(fid) = chrome::apply_overlay_edit_occlusion(
+                    &mut self.texts,
+                    &mut self.edits_buf,
+                    &overlay_layout.overlay_rects_px,
+                    focused_fid,
+                    shell.sidebar_w,
+                    w_dp,
+                    vp_top,
+                    vp_bot,
+                    scale,
+                    palette,
+                ) {
+                    self.edit_host.remember_occluded_focus(fid);
+                }
                 body_clip::draw_focused_edit_outline(
                     &mut pmut,
                     &self.edits_buf,
-                    self.edit_host.focused_field_id(),
+                    focused_fid,
                     scale,
                     palette,
                 );
@@ -277,86 +360,37 @@ impl MainWindowSurface {
             self.scroll_dragging,
             palette,
         );
-        sidebar::draw_rail_tooltip(
-            &mut pmut,
-            &mut self.texts,
-            &shell,
-            &self.sidebar,
-            scale,
-            palette,
-        );
         if let Some((hx, hy)) = self.hover_pos {
-            if let Some(lines) = self
-                .hits
-                .iter()
-                .rev()
-                .find(|r| r.contains(hx, hy) && r.tooltip.is_some())
-                .and_then(|r| r.tooltip.as_deref())
-            {
-                draw_hover_tooltip(
-                    &mut pmut,
-                    &mut self.texts,
-                    lines,
-                    hx,
-                    hy,
-                    w_dp,
-                    h_dp,
-                    scale,
-                    palette,
-                );
-            }
-        }
-        chrome::draw_export_toast_opt(
-            &mut pmut,
-            &mut self.texts,
-            self.export_feedback.as_ref(),
-            now,
-            shell.pane_x,
-            w_dp,
-            h_dp,
-            scale,
-            palette,
-        );
-        let max_scroll = (self.content_h - vh).max(0.0);
-        if allow_refocus && self.pending_scroll_to_bottom && self.visible {
-            self.pending_scroll_to_bottom = false;
-            if (max_scroll - self.scroll_y).abs() > 0.5 {
-                self.scroll_y = max_scroll;
-                let _ = (pmut,);
-                return self.render_inner(state, renderer, false);
-            }
-        }
-        let mut focus_after_refocus = None;
-        let mut needs_refocus = false;
-        if allow_refocus && is_edit_tab && self.visible {
-            if let Some(fid) = self.settings.pending_focus_field {
-                if let Some(spec) = self.edits_buf.iter().find(|s| s.id == fid) {
-                    let fy_dp = spec.y_px as f32 / scale.max(0.5);
-                    let mut next_scroll = self.scroll_y;
-                    if fy_dp < vp_top + 4.0 {
-                        next_scroll =
-                            (self.scroll_y - (vp_top + 4.0 - fy_dp)).clamp(0.0, max_scroll);
-                    } else if fy_dp + 44.0 > body_y + vh {
-                        next_scroll =
-                            (self.scroll_y + (fy_dp + 44.0 - (body_y + vh))).clamp(0.0, max_scroll);
-                    }
-                    if (next_scroll - self.scroll_y).abs() > 0.5 {
-                        self.scroll_y = next_scroll;
-                        needs_refocus = true;
-                        focus_after_refocus = self.settings.pending_focus_field.take();
+            if !overlay_layout.hit_contains_popup(hx, hy) {
+                if let Some(lines) = self
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|r| r.contains(hx, hy))
+                    .and_then(|r| r.tooltip.as_deref())
+                {
+                    if let Some(tip_px) =
+                        overlay_layout.push_hover_tooltip(lines, hx, hy, w_dp, h_dp, scale)
+                    {
+                        if is_edit_tab && !self.sidebar.edits_deferred() {
+                            if let Some(fid) = chrome::apply_overlay_edit_occlusion(
+                                &mut self.texts,
+                                &mut self.edits_buf,
+                                &[tip_px],
+                                focused_fid,
+                                shell.sidebar_w,
+                                w_dp,
+                                vp_top,
+                                vp_bot,
+                                scale,
+                                palette,
+                            ) {
+                                self.edit_host.remember_occluded_focus(fid);
+                            }
+                        }
                     }
                 }
             }
-        }
-        if needs_refocus {
-            let _ = (pmut,);
-            let res = self.render_inner(state, renderer, false);
-            if res.is_ok() && !self.sidebar.edits_deferred() {
-                if let Some(fid) = focus_after_refocus {
-                    let _ = self.edit_host.focus_field(fid);
-                }
-            }
-            return res;
         }
         let _ = (pmut,);
         dib.swizzle_rgba_to_bgra_in_place();
@@ -367,6 +401,19 @@ impl MainWindowSurface {
         };
         if let Some(dib) = self.backing.dib_mut() {
             chrome::draw_main_texts(dib, &self.texts, renderer.dwrite.as_ref(), scale);
+            overlay::render_overlays_pass2(
+                dib,
+                &overlay_layout,
+                &mut self.overlay_texts,
+                &mut self.hits,
+                renderer.icons,
+                renderer.dwrite.as_ref(),
+                Some((&shell, &self.sidebar)),
+                self.hover_pos,
+                h_dp,
+                scale,
+                palette,
+            )?;
         }
         // Move/hide/destroy child EDIT HWNDs BEFORE present_opaque so WS_CLIPCHILDREN clips R_new.
         let focus_target = if is_edit_tab && self.visible {
@@ -376,12 +423,16 @@ impl MainWindowSurface {
             } else {
                 self.edit_host
                     .set_clip_left_px(Some((shell.sidebar_w * scale).ceil() as i32));
+                self.edit_host
+                    .set_overlay_rects_px(&overlay_layout.overlay_rects_px);
                 self.sync_settings_edits_and_shake(vp_top, scale)
                     .or_else(|| self.sidebar.take_pre_transition_focus())
+                    .or_else(|| self.edit_host.take_restored_overlay_focus())
                     .or(refocused_fid)
             }
         } else {
             self.edit_host.set_clip_left_px(None);
+            self.edit_host.set_overlay_rects_px(&[]);
             None
         };
         let res = self.backing.present_opaque(&self.win);
@@ -395,6 +446,8 @@ impl MainWindowSurface {
         res
     }
 }
+
+pub(crate) use crate::main_window::widgets::{draw_inset_group_card, draw_inset_group_card_accent};
 
 pub(crate) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
     rgba_color(l0_bottom(is_dark))
@@ -431,79 +484,6 @@ pub(super) fn is_titlebar_drag_zone(mw: &MainWindowSurface, x_px: i32, y_px: i32
         y_px as f32 / scale,
         mw.win.is_maximized(),
     )
-}
-
-/// Draw a D-37 macOS Sequoia Inset Grouped card (`12dp`, `card_top -> card_bottom`, `0` dark shadow).
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_inset_group_card(
-    pm: &mut tiny_skia::PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    palette: &tpm_core::presentation::SemanticPalette,
-) {
-    draw_inset_group_card_inner(pm, x, y, w, h, scale, palette, false);
-}
-
-/// Focused variant of `draw_inset_group_card` with an accent border.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_inset_group_card_accent(
-    pm: &mut tiny_skia::PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    palette: &tpm_core::presentation::SemanticPalette,
-) {
-    draw_inset_group_card_inner(pm, x, y, w, h, scale, palette, true);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_inset_group_card_inner(
-    pm: &mut tiny_skia::PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    palette: &tpm_core::presentation::SemanticPalette,
-    focused: bool,
-) {
-    use crate::render::canvas::hex_color;
-    let is_dark = palette.name == "dark";
-    let ct = InsetCardTokens::resolve(is_dark);
-    let border = if focused {
-        [
-            hex_color(palette.accent, 255),
-            hex_color(palette.accent, ct.focus_border_alpha_bottom),
-        ]
-    } else {
-        [rgba_color(ct.border_top), rgba_color(ct.border_bottom)]
-    };
-    let r = 12.0 * scale;
-    crate::render::gradients::draw_soft_card(
-        pm,
-        [x * scale, y * scale, w * scale, h * scale, r],
-        [
-            hex_color(palette.card_top, 255),
-            hex_color(palette.card_bottom, 255),
-        ],
-        border,
-        is_dark,
-    );
-    crate::render::gradients::stroke_top_rim(
-        pm,
-        x * scale,
-        y * scale + 1.0,
-        w * scale,
-        r,
-        rgba_color(ct.top_rim),
-    );
 }
 
 #[allow(clippy::too_many_arguments)]

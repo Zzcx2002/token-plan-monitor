@@ -70,3 +70,31 @@ fn clip_left_px_hides_overlapping_fields_and_preserves_defaults() {
         Some(184)
     ));
 }
+
+#[test]
+fn overlay_occlusion_hides_intersecting_specs_and_tracks_focus() {
+    let mut s_hit = sample_spec(100, 120, 24, true);
+    s_hit.id = 10;
+    let mut s_miss = sample_spec(300, 120, 24, true);
+    s_miss.id = 11;
+    let overlay = [[150, 45, 80, 30]];
+    assert!(EditHost::spec_intersects_overlays(&s_hit, &overlay));
+    assert!(!EditHost::spec_intersects_overlays(&s_miss, &overlay));
+
+    let mut specs = [s_hit, s_miss];
+    assert_eq!(
+        EditHost::occlude_specs_for_overlays(&mut specs, &overlay),
+        1
+    );
+    assert!(!specs[0].visible);
+    assert!(specs[1].visible);
+
+    let mut host = EditHost::new();
+    host.set_overlay_rects_px(&overlay);
+    assert_eq!(host.overlay_rects_px, overlay);
+    host.remember_occluded_focus(10);
+    assert_eq!(host.occluded_focus_id, Some(10));
+    host.hide_all();
+    assert!(host.overlay_rects_px.is_empty());
+    assert_eq!(host.occluded_focus_id, None);
+}

@@ -458,14 +458,13 @@ pub(super) fn clip_body_buffers(
 
     crate::main_window::chrome::set_body_clip_bottom(viewport_bottom);
     texts.retain(|item| {
-        let item_bot = item.y + item.max_h;
         if item.x < sidebar_w - 0.5 || item.x + item.max_w <= sidebar_w || item.x >= w_dp {
             return false;
         }
         if item.y < body_y - 1.0 || item.y >= viewport_bottom {
             return false;
         }
-        if item_bot > viewport_bottom && (viewport_bottom - item.y) < item.font_dp * 0.6 {
+        if item.y + item.font_dp > viewport_bottom + 1.0 {
             return false;
         }
         true
@@ -487,6 +486,104 @@ pub(super) fn clip_body_buffers(
         r.h = (clipped_bot - clipped_top).max(0.0);
         r.h > 0.5 && r.w > 0.5
     });
+}
+
+pub(crate) const SELECT_POPUP_PAD_DP: f32 = 4.0;
+pub(crate) const SELECT_POPUP_ROW_H_DP: f32 = 28.0;
+pub(crate) const SELECT_POPUP_MAX_H_DP: f32 = 224.0;
+
+thread_local! {
+    static ACTIVE_OVERLAY_QUEUE: std::cell::RefCell<Option<crate::main_window::overlay::OverlayQueue>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) struct OverlayFrameGuard {
+    prev: Option<crate::main_window::overlay::OverlayQueue>,
+    taken: bool,
+}
+
+impl OverlayFrameGuard {
+    pub(crate) fn enter(vp_top: f32, vp_bot: f32, win_w: f32) -> Self {
+        let q = crate::main_window::overlay::OverlayQueue {
+            vp_top,
+            vp_bot,
+            win_w,
+            ..Default::default()
+        };
+        Self {
+            prev: ACTIVE_OVERLAY_QUEUE.with(|s| s.replace(Some(q))),
+            taken: false,
+        }
+    }
+
+    pub(crate) fn take_queue(mut self) -> crate::main_window::overlay::OverlayQueue {
+        self.taken = true;
+        ACTIVE_OVERLAY_QUEUE
+            .with(|s| s.replace(self.prev.take()))
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for OverlayFrameGuard {
+    fn drop(&mut self) {
+        if !self.taken {
+            ACTIVE_OVERLAY_QUEUE.with(|s| drop(s.replace(self.prev.take())));
+        }
+    }
+}
+
+pub(crate) fn try_queue_select_popup(spec: &crate::main_window::overlay::SelectPopupSpec) -> bool {
+    ACTIVE_OVERLAY_QUEUE.with(|slot| {
+        slot.borrow_mut().as_mut().is_some_and(|q| {
+            q.select_popups.push(spec.clone());
+            true
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_select_popup(
+    x: f32,
+    anchor_top: f32,
+    anchor_bottom: f32,
+    w: f32,
+    item_count: usize,
+    vp_top: f32,
+    vp_bot: f32,
+    win_w: f32,
+    scroll_y: f32,
+) -> ([f32; 4], usize, usize, f32, f32) {
+    let count = item_count.max(1);
+    let (pad, rh) = (SELECT_POPUP_PAD_DP, SELECT_POPUP_ROW_H_DP);
+    let avail = (vp_bot - vp_top - 8.0).max(rh + pad * 2.0);
+    let h = (count as f32 * rh + pad * 2.0)
+        .min(SELECT_POPUP_MAX_H_DP)
+        .min(avail);
+    let eff_w = w.min((win_w - 16.0).max(80.0));
+    let eff_x = x.clamp(8.0, (win_w - eff_w - 8.0).max(8.0));
+    let (below, above) = (
+        (vp_bot - 4.0) - anchor_bottom,
+        (anchor_top - 2.0) - (vp_top + 4.0),
+    );
+    let max_y = (vp_bot - h - 4.0).max(vp_top + 4.0);
+    let eff_y = if anchor_bottom + h <= vp_bot - 4.0 {
+        anchor_bottom
+    } else if above >= h || above > below {
+        (anchor_top - 2.0 - h).clamp(vp_top + 4.0, max_y)
+    } else {
+        max_y
+    };
+    let vis = (((h - pad * 2.0) / rh).floor() as usize).max(1).min(count);
+    let max_first = item_count.saturating_sub(vis);
+    let max_s = max_first as f32 * rh;
+    let sc = scroll_y.clamp(0.0, max_s);
+    (
+        [eff_x, eff_y, eff_w, h],
+        ((sc / rh).round() as usize).min(max_first),
+        vis,
+        max_s,
+        sc,
+    )
 }
 
 #[cfg(test)]

@@ -6,9 +6,7 @@
 use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::controls::{
-    draw_fluent_select_popup, push_text, HitAction, HitRegion, TextBufItem,
-};
+use crate::main_window::controls::{push_text, HitAction, HitRegion, TextBufItem};
 use crate::main_window::history_table::HistoryTabState;
 use crate::render::canvas::{fill_circle, hex_color};
 use crate::state::ViewState;
@@ -183,11 +181,12 @@ pub(super) fn draw_history_popups(
             .collect();
         let mw = metric_dd_w.max(120.0);
         let mx = metric_dd_x.min(origin_x + content_w - mw);
-        draw_fluent_select_popup(
+        crate::main_window::overlay::enqueue_or_draw_select_popup(
             pm,
             texts,
             hits,
             mx,
+            metric_dd_y,
             metric_dd_y + 30.0,
             mw,
             scale,

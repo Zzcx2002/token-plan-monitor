@@ -168,11 +168,12 @@ pub(super) fn draw_history_account_popup(
             HitAction::SelectHistoryAccount(Some(oid.clone())),
         ));
     }
-    crate::main_window::controls::draw_fluent_select_popup(
+    crate::main_window::overlay::enqueue_or_draw_select_popup(
         pm,
         texts,
         hits,
         x,
+        y - 28.0,
         y,
         w,
         scale,

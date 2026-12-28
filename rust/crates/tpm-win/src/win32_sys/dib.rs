@@ -210,7 +210,6 @@ impl DibSurface {
 
     /// Swizzle a sub-rectangle `(x, y, w, h)` in-place between premultiplied RGBA and BGRA.
     /// Clamps strictly to `[0..width, 0..height]`; zero-area rectangles are a no-op.
-    #[allow(dead_code)]
     pub fn swizzle_rect_in_place(&mut self, x: u32, y: u32, w: u32, h: u32) {
         let x0 = x.min(self.width);
         let y0 = y.min(self.height);

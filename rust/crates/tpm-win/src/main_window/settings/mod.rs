@@ -36,7 +36,7 @@ mod page_hookup_confirm_batch;
 mod page_hookup_confirm_draw;
 mod page_hookup_confirm_state;
 pub mod page_hookup_ide;
-mod page_hookup_models;
+pub(super) mod page_hookup_models;
 pub mod page_metered;
 pub(crate) mod page_metered_adv;
 pub mod page_metered_crud;
@@ -222,6 +222,9 @@ pub struct SettingsState {
     pub hookup_plan_agreement_required: bool,
     pub hookup_model_dropdown_open: bool,
     pub hookup_mixed_models_expanded: bool,
+    pub hookup_dd_scroll_y: f32,
+    pub hookup_dd_well_rect_dp: std::cell::Cell<Option<[f32; 4]>>,
+    pub hookup_dd_max_scroll: std::cell::Cell<f32>,
     pub hookup_dropdown_anim: Option<(Instant, bool, f32)>,
     pub hookup_success_pulse_at: Option<Instant>,
     pub hookup_confirm: Option<page_hookup_confirm::HookupConfirmState>,
@@ -334,6 +337,9 @@ impl Default for SettingsState {
             hookup_plan_agreement_required: false,
             hookup_model_dropdown_open: false,
             hookup_mixed_models_expanded: false,
+            hookup_dd_scroll_y: 0.0,
+            hookup_dd_well_rect_dp: std::cell::Cell::new(None),
+            hookup_dd_max_scroll: std::cell::Cell::new(0.0),
             hookup_dropdown_anim: None,
             hookup_success_pulse_at: None,
             hookup_confirm: None,

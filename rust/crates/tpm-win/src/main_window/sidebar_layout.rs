@@ -313,92 +313,67 @@ pub(crate) fn focus_slot_rect(layout: &ShellLayout, slot: u8) -> Option<[f32; 4]
     }
 }
 
-const RAIL_LABELS: [&str; 9] = [
-    "概览",
-    "Token 统计",
-    "用量历史",
-    "Agent 接入",
-    "设置",
-    "Token Plan Monitor",
-    "展开侧边栏",
-    "立即刷新",
-    "切换主题",
-];
+pub(crate) use crate::main_window::overlay::draw_rail_tooltip;
+#[cfg(test)]
+use crate::main_window::overlay::{rail_tooltip_width_dp, RAIL_LABELS};
 
-fn rail_tooltip_width_dp(label: &str, max_tw: f32) -> f32 {
-    let est = crate::main_window::controls::estimate_text_width_dp(label, 11.0);
-    (est * 1.15 + 22.0).ceil().clamp(44.0, max_tw)
-}
-
-/// In-surface `tiny-skia` Rail tooltip overlay (`+0` GDI / `+0` HWND).
+/// Static text/placeholder preview for a single `EditFieldSpec` clamped to `[sidebar_w_dp, w_dp]`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_rail_tooltip(
-    pm: &mut tiny_skia::PixmapMut<'_>,
+fn push_static_edit_preview(
     texts: &mut Vec<crate::main_window::controls::TextBufItem>,
-    layout: &ShellLayout,
-    sidebar: &crate::main_window::sidebar_anim::SidebarState,
+    spec: &crate::win32_sys::edit_host::EditFieldSpec,
+    sidebar_w_dp: f32,
+    w_dp: f32,
+    clip_top_dp: f32,
+    viewport_bottom_dp: f32,
     scale: f32,
-    pal: &tpm_core::presentation::SemanticPalette,
+    palette: &tpm_core::presentation::SemanticPalette,
 ) {
-    use crate::main_window::controls::{draw_popup_shadow, fit_dp, push_text_centered};
-    use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
+    use crate::main_window::controls::{fit_dp, push_text};
     use crate::win32_sys::dwrite::TextRole;
 
-    let alpha_t = sidebar.tooltip_alpha();
-    let (true, Some(idx)) = (sidebar.effective_collapsed(), sidebar.tooltip_item_idx()) else {
-        return;
-    };
-    if alpha_t <= 0.01 || layout.show_expanded_labels() || idx as usize >= RAIL_LABELS.len() {
+    let (min_x_px, max_x_px) = (sidebar_w_dp * scale, w_dp * scale);
+    let (min_y_px, max_y_px) = (clip_top_dp * scale, viewport_bottom_dp * scale);
+    if !spec.visible || spec.w_px <= 4 || spec.h_px <= 4 {
         return;
     }
-    let anchor = match idx {
-        0..=4 => nav_item_rect(layout, idx as usize),
-        5 => rail_lockup_rect(layout),
-        6 => footer_expand_rect(layout).unwrap_or_else(|| rail_lockup_rect(layout)),
-        7 => footer_refresh_rect(layout),
-        _ => footer_theme_rect(layout),
-    };
-    let label = RAIL_LABELS[idx as usize];
-    let max_tw = (layout.win_w - layout.sidebar_w - 16.0).max(44.0);
-    let tw = rail_tooltip_width_dp(label, max_tw);
-    let th = 24.0_f32;
-    let tx = layout.sidebar_w + 6.0;
-    let ty = (anchor[1] + (anchor[3] - th) * 0.5).clamp(8.0, (layout.win_h - th - 8.0).max(8.0));
-    let a = (alpha_t.clamp(0.0, 1.0) * 255.0).round() as u8;
-    draw_popup_shadow(pm, [tx, ty, tw, th], 6.0, scale, pal.name == "dark");
-    fill_rounded_rect(
-        pm,
-        tx * scale,
-        ty * scale,
-        tw * scale,
-        th * scale,
-        6.0 * scale,
-        hex_color(pal.card, a),
+    let (fx, fy, fw, fh) = (
+        spec.x_px as f32,
+        spec.y_px as f32,
+        spec.w_px as f32,
+        spec.h_px as f32,
     );
-    stroke_rounded_rect(
-        pm,
-        tx * scale + 0.5,
-        ty * scale + 0.5,
-        (tw * scale - 1.0).max(2.0),
-        (th * scale - 1.0).max(2.0),
-        6.0 * scale,
-        1.0,
-        hex_color(pal.border_subtle, a),
-    );
-    if a >= 96 {
-        let text_w = (tw - 14.0).max(20.0);
-        push_text_centered(
-            texts,
-            fit_dp(label, text_w, 11.0),
-            tx + 7.0,
-            ty + 5.0,
-            text_w,
-            14.0,
-            TextRole::BodyBold,
-            11.0,
-            pal.text,
-        );
+    if fx + fw <= min_x_px || fx >= max_x_px || fy < min_y_px || fy + fh > max_y_px {
+        return;
     }
+    let (label, color_hex) = if !spec.value.is_empty() {
+        let txt = if spec.password && !spec.revealed {
+            "••••••".to_string()
+        } else {
+            spec.value.clone()
+        };
+        (txt, palette.text)
+    } else if !spec.placeholder.is_empty() {
+        (spec.placeholder.clone(), palette.muted)
+    } else {
+        return;
+    };
+    let draw_x = (fx / scale + 1.0).max(sidebar_w_dp + 1.0);
+    let mw_dp = ((fx + fw) / scale - 3.0).min(w_dp - 4.0) - draw_x;
+    if mw_dp < 8.0 {
+        return;
+    }
+    push_text(
+        texts,
+        fit_dp(&label, mw_dp, 12.0),
+        draw_x,
+        fy / scale + ((fh / scale - 16.0) * 0.5).max(0.0),
+        mw_dp,
+        16.0,
+        TextRole::Body,
+        12.0,
+        color_hex,
+    );
 }
 
 /// Static text/placeholder preview clamped to `[sidebar_w_dp, w_dp]` while transitions hide native `EDIT` HWNDs (`H-2`).
@@ -413,52 +388,46 @@ pub(crate) fn draw_static_edit_previews(
     scale: f32,
     palette: &tpm_core::presentation::SemanticPalette,
 ) {
-    use crate::main_window::controls::{fit_dp, push_text};
-    use crate::win32_sys::dwrite::TextRole;
-
-    let min_x_px = sidebar_w_dp * scale;
-    let max_x_px = w_dp * scale;
-    let min_y_px = clip_top_dp * scale;
-    let max_y_px = viewport_bottom_dp * scale;
     for spec in edits {
-        if !spec.visible || spec.w_px <= 4 || spec.h_px <= 4 {
-            continue;
-        }
-        let fx = spec.x_px as f32;
-        let fy = spec.y_px as f32;
-        let fw = spec.w_px as f32;
-        let fh = spec.h_px as f32;
-        if fx + fw <= min_x_px || fx >= max_x_px || fy < min_y_px || fy + fh > max_y_px {
-            continue;
-        }
-        let (label, color_hex) = if !spec.value.is_empty() {
-            if spec.password && !spec.revealed {
-                ("••••••".to_string(), palette.text)
-            } else {
-                (spec.value.clone(), palette.text)
-            }
-        } else if !spec.placeholder.is_empty() {
-            (spec.placeholder.clone(), palette.muted)
-        } else {
-            continue;
-        };
-        let draw_x = (fx / scale + 1.0).max(sidebar_w_dp + 1.0);
-        let right_dp = ((fx + fw) / scale - 3.0).min(w_dp - 4.0);
-        let mw_dp = right_dp - draw_x;
-        if mw_dp < 8.0 {
-            continue;
-        }
-        push_text(
+        push_static_edit_preview(
             texts,
-            fit_dp(&label, mw_dp, 12.0),
-            draw_x,
-            fy / scale + ((fh / scale - 16.0) * 0.5).max(0.0),
-            mw_dp,
-            16.0,
-            TextRole::Body,
-            12.0,
-            color_hex,
+            spec,
+            sidebar_w_dp,
+            w_dp,
+            clip_top_dp,
+            viewport_bottom_dp,
+            scale,
+            palette,
         );
+    }
+}
+
+/// Static text/placeholder preview only for the specified indices (e.g. overlay-occluded `EDIT`s).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_static_edit_previews_indices(
+    texts: &mut Vec<crate::main_window::controls::TextBufItem>,
+    edits: &[crate::win32_sys::edit_host::EditFieldSpec],
+    indices: &[usize],
+    sidebar_w_dp: f32,
+    w_dp: f32,
+    clip_top_dp: f32,
+    viewport_bottom_dp: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+) {
+    for &idx in indices {
+        if let Some(spec) = edits.get(idx) {
+            push_static_edit_preview(
+                texts,
+                spec,
+                sidebar_w_dp,
+                w_dp,
+                clip_top_dp,
+                viewport_bottom_dp,
+                scale,
+                palette,
+            );
+        }
     }
 }
 

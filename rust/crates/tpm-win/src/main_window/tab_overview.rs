@@ -15,9 +15,8 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::{headroom_level, SemanticPalette};
 
 use crate::main_window::controls::{
-    draw_action_button, draw_fluent_select, draw_fluent_select_popup, draw_inset_group_card,
-    draw_seam, draw_segmented_bar, estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion,
-    TextBufItem,
+    draw_action_button, draw_fluent_select, draw_inset_group_card, draw_seam, draw_segmented_bar,
+    estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::overview_agents::render_agent_panel;
 use crate::main_window::overview_metered::render_metered_overview_card;
@@ -533,11 +532,12 @@ pub(crate) fn render_overview_tab_with_pulse(
             })
             .collect();
         let brand_ids: Vec<&str> = state.accounts.iter().map(|a| a.brand_id.as_str()).collect();
-        crate::main_window::widgets::draw_fluent_select_popup(
+        crate::main_window::overlay::enqueue_or_draw_select_popup(
             pm,
             texts,
             hits,
             origin_x + 82.0,
+            plan_dd_y - 30.0,
             plan_dd_y,
             (content_w - 82.0).max(160.0),
             scale,
@@ -570,17 +570,13 @@ pub(crate) fn render_overview_tab_with_pulse(
             })
             .collect();
         let anchor_y = hookup_anchor_y.unwrap_or(start_y + 32.0);
-        let pop_y = if anchor_y + 138.0 > viewport_bottom {
-            (anchor_y - 26.0 - 138.0).max(start_y + 4.0)
-        } else {
-            anchor_y
-        };
-        draw_fluent_select_popup(
+        crate::main_window::overlay::enqueue_or_draw_select_popup(
             pm,
             texts,
             hits,
             (origin_x + content_w - 150.0).max(origin_x),
-            pop_y,
+            anchor_y - 26.0,
+            anchor_y,
             148.0,
             scale,
             &opts,

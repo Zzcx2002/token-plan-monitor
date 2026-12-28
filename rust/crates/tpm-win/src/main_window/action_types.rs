@@ -128,19 +128,12 @@ pub(super) fn update_hover_state(
     y: f32,
     prev_pos: Option<(f32, f32)>,
 ) -> bool {
-    let prev_tip = prev_pos.and_then(|(px, py)| {
-        mw.hits
-            .iter()
-            .rev()
-            .find(|r| r.contains(px, py) && r.tooltip.is_some())
-            .and_then(|r| r.tooltip.clone())
-    });
-    let next_tip = mw
-        .hits
-        .iter()
-        .rev()
-        .find(|r| r.contains(x, y) && r.tooltip.is_some())
-        .and_then(|r| r.tooltip.clone());
+    let prev_hit = prev_pos.and_then(|(px, py)| mw.hits.iter().rev().find(|r| r.contains(px, py)));
+    let next_hit = mw.hits.iter().rev().find(|r| r.contains(x, y));
+    let prev_tip = prev_hit.and_then(|r| r.tooltip.clone());
+    let next_tip = next_hit.and_then(|r| r.tooltip.clone());
+    let popup_hover_dirty = mw.last_overlay_popup_rect.is_some()
+        && prev_hit.map(|r| &r.action) != next_hit.map(|r| &r.action);
     let chart_dirty = match mw.active_tab {
         MainTab::Tokens => {
             let prev = mw.tokens.hover_x_dp;
@@ -154,7 +147,7 @@ pub(super) fn update_hover_state(
         }
         _ => false,
     };
-    chart_dirty || prev_tip != next_tip
+    chart_dirty || prev_tip != next_tip || popup_hover_dirty
 }
 
 pub(crate) fn track_sub_transition(
@@ -407,6 +400,34 @@ pub(super) fn dismiss_outside_dropdowns(
     ) {
         mw.settings.set_hookup_model_dropdown(false);
     }
+    if !(mw.overview.plan_dropdown_open
+        || mw.overview.hookup_menu_for.is_some()
+        || mw.tokens.source_dropdown_open
+        || mw.tokens.model_dropdown_open
+        || mw.history.metric_dropdown_open
+        || mw.history.account_dropdown_open)
+    {
+        mw.overlay_popup_scroll = 0.0;
+    }
+}
+
+pub(crate) fn close_all_dropdowns(mw: &mut MainWindowSurface) -> bool {
+    let had = mw.overview.plan_dropdown_open
+        || mw.overview.hookup_menu_for.is_some()
+        || mw.tokens.source_dropdown_open
+        || mw.tokens.model_dropdown_open
+        || mw.history.metric_dropdown_open
+        || mw.history.account_dropdown_open
+        || mw.settings.hookup_model_dropdown_open;
+    mw.overview.plan_dropdown_open = false;
+    mw.overview.hookup_menu_for = None;
+    mw.tokens.source_dropdown_open = false;
+    mw.tokens.model_dropdown_open = false;
+    mw.history.metric_dropdown_open = false;
+    mw.history.account_dropdown_open = false;
+    mw.settings.set_hookup_model_dropdown(false);
+    mw.overlay_popup_scroll = 0.0;
+    had
 }
 
 #[cfg(test)]

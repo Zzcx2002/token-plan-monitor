@@ -11,9 +11,144 @@ use crate::main_window::controls::{
     TextBufItem,
 };
 use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, rgb_color};
-use crate::render::icons::{draw_checkmark, draw_chevron_vertical};
+use crate::render::icons::draw_chevron_vertical;
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::win32_sys::dwrite::TextRole;
+
+pub(crate) const RAIL_LABELS: [&str; 9] = [
+    "概览",
+    "Token 统计",
+    "用量历史",
+    "Agent 接入",
+    "设置",
+    "Token Plan Monitor",
+    "展开侧边栏",
+    "立即刷新",
+    "切换主题",
+];
+
+pub(crate) const RAIL_TOOLTIP_MIN_ALPHA_T: f32 = 0.35;
+pub(crate) const RAIL_TOOLTIP_SLIDE_DP: f32 = 2.0;
+
+#[derive(Debug, Clone)]
+pub(crate) struct RailTooltipSpec {
+    pub rect: [f32; 4],
+    pub label: &'static str,
+}
+
+pub(crate) fn rail_tooltip_width_dp(label: &str, max_tw: f32) -> f32 {
+    (estimate_text_width_dp(label, 11.0) * 1.15 + 22.0)
+        .ceil()
+        .clamp(44.0, max_tw)
+}
+
+pub(crate) fn layout_rail_tooltip(
+    layout: &crate::main_window::sidebar_layout::ShellLayout,
+    sb: &crate::main_window::sidebar_anim::SidebarState,
+) -> Option<RailTooltipSpec> {
+    use crate::main_window::sidebar_layout::{
+        footer_expand_rect, footer_refresh_rect, footer_theme_rect, nav_item_rect, rail_lockup_rect,
+    };
+    let a = sb.tooltip_alpha();
+    let (true, Some(idx)) = (sb.effective_collapsed(), sb.tooltip_item_idx()) else {
+        return None;
+    };
+    if a < RAIL_TOOLTIP_MIN_ALPHA_T
+        || layout.show_expanded_labels()
+        || idx as usize >= RAIL_LABELS.len()
+    {
+        return None;
+    }
+    let anchor = match idx {
+        0..=4 => nav_item_rect(layout, idx as usize),
+        5 => rail_lockup_rect(layout),
+        6 => footer_expand_rect(layout).unwrap_or_else(|| rail_lockup_rect(layout)),
+        7 => footer_refresh_rect(layout),
+        _ => footer_theme_rect(layout),
+    };
+    let label = RAIL_LABELS[idx as usize];
+    let tw = rail_tooltip_width_dp(label, (layout.win_w - layout.sidebar_w - 16.0).max(44.0));
+    let sn = ((a - RAIL_TOOLTIP_MIN_ALPHA_T) / (1.0 - RAIL_TOOLTIP_MIN_ALPHA_T)).clamp(0.0, 1.0);
+    let ty = (anchor[1] + (anchor[3] - 24.0) * 0.5 + (1.0 - sn) * RAIL_TOOLTIP_SLIDE_DP)
+        .clamp(8.0, (layout.win_h - 32.0).max(8.0));
+    Some(RailTooltipSpec {
+        rect: [layout.sidebar_w + 6.0, ty, tw, 24.0],
+        label,
+    })
+}
+
+/// Draw a D-37 macOS Sequoia Inset Grouped card (`12dp`, `card_top -> card_bottom`, `0` dark shadow).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_inset_group_card(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    draw_inset_group_card_inner(pm, x, y, w, h, scale, palette, false);
+}
+
+/// Focused variant of `draw_inset_group_card` with an accent border.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_inset_group_card_accent(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    draw_inset_group_card_inner(pm, x, y, w, h, scale, palette, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_inset_group_card_inner(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+    focused: bool,
+) {
+    use crate::render::surface_tokens::{rgba_color, InsetCardTokens};
+    let is_dark = palette.name == "dark";
+    let ct = InsetCardTokens::resolve(is_dark);
+    let border = if focused {
+        [
+            hex_color(palette.accent, 255),
+            hex_color(palette.accent, ct.focus_border_alpha_bottom),
+        ]
+    } else {
+        [rgba_color(ct.border_top), rgba_color(ct.border_bottom)]
+    };
+    let r = 12.0 * scale;
+    crate::render::gradients::draw_soft_card(
+        pm,
+        [x * scale, y * scale, w * scale, h * scale, r],
+        [
+            hex_color(palette.card_top, 255),
+            hex_color(palette.card_bottom, 255),
+        ],
+        border,
+        is_dark,
+    );
+    crate::render::gradients::stroke_top_rim(
+        pm,
+        x * scale,
+        y * scale + 1.0,
+        w * scale,
+        r,
+        rgba_color(ct.top_rim),
+    );
+}
 
 pub(crate) fn seg_group_of(action: &HitAction) -> Option<u32> {
     match action {
@@ -27,32 +162,6 @@ pub(crate) fn seg_group_of(action: &HitAction) -> Option<u32> {
         HitAction::SelectHistoryWindowKind(_) => Some(8),
         HitAction::SelectSettingsSubtab(_) => Some(9),
         _ => None,
-    }
-}
-
-pub(super) fn draw_popup_shadow(
-    pm: &mut PixmapMut<'_>,
-    rect: [f32; 4],
-    radius: f32,
-    scale: f32,
-    is_dark: bool,
-) {
-    let [x, y, w, h] = rect;
-    let (rgb, layers): ((u8, u8, u8), [(f32, u8); 3]) = if is_dark {
-        ((0, 0, 0), [(5.0, 20), (3.0, 26), (1.5, 31)])
-    } else {
-        ((20, 23, 31), [(5.0, 6), (2.5, 9), (1.0, 12)])
-    };
-    for (spread, alpha) in layers {
-        fill_rounded_rect(
-            pm,
-            (x - spread) * scale,
-            (y + 2.0 - spread * 0.6) * scale,
-            (w + spread * 2.0) * scale,
-            (h + spread * 2.0) * scale,
-            (radius + spread * 0.6) * scale,
-            rgb_color(rgb, alpha),
-        );
     }
 }
 
@@ -319,109 +428,6 @@ pub fn draw_fluent_select(
     });
 }
 
-/// Draw an open `FluentSelect` popup list with `info_surface` selected row + `3×14dp` `accent` bar + checkmark,
-/// optionally prefixed with `14dp` brand icons.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub fn draw_fluent_select_popup(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    x: f32,
-    y: f32,
-    w: f32,
-    scale: f32,
-    items: &[(String, bool, HitAction)],
-    icon_ctx: Option<(&crate::render::brand_icons::BrandIconPool, bool, &[&str])>,
-    palette: &SemanticPalette,
-) {
-    let row_h = 26.0_f32;
-    let pad = 4.0_f32;
-    let h = items.len() as f32 * row_h + pad * 2.0;
-    let is_dark = palette.name == "dark";
-    draw_popup_shadow(pm, [x, y, w, h], 8.0, scale, is_dark);
-    draw_card(
-        pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-        8.0 * scale,
-        hex_color(palette.card, 255),
-        hex_color(palette.border, 255),
-    );
-    let has_icons = icon_ctx.is_some();
-    let text_x = if has_icons { x + 32.0 } else { x + 14.0 };
-    let text_w = if has_icons { w - 54.0 } else { w - 36.0 };
-    for (idx, (label, selected, action)) in items.iter().enumerate() {
-        let ry = y + pad + idx as f32 * row_h;
-        if *selected {
-            fill_rounded_rect(
-                pm,
-                (x + pad) * scale,
-                ry * scale,
-                (w - pad * 2.0) * scale,
-                row_h * scale,
-                6.0 * scale,
-                hex_color(palette.info_surface, 255),
-            );
-            fill_rounded_rect(
-                pm,
-                (x + pad + 2.0) * scale,
-                (ry + 6.0) * scale,
-                3.0 * scale,
-                14.0 * scale,
-                1.5 * scale,
-                hex_color(palette.accent, 255),
-            );
-            draw_checkmark(
-                pm,
-                (x + w - 16.0) * scale,
-                (ry + row_h * 0.5) * scale,
-                10.0 * scale,
-                hex_color(palette.accent, 255),
-            );
-        }
-        if let Some((pool, dark, ids)) = icon_ctx {
-            if let Some(bid) = ids.get(idx).copied().filter(|s| !s.is_empty()) {
-                draw_resolved_icon_dp(
-                    pm,
-                    pool,
-                    IconRef::resolve(bid),
-                    x + 13.0,
-                    ry + 6.0,
-                    14.0,
-                    scale,
-                    dark,
-                );
-            }
-        }
-        push_text(
-            texts,
-            fit_dp(label, text_w, 12.0),
-            text_x,
-            ry + 5.0,
-            text_w,
-            18.0,
-            if *selected {
-                TextRole::BodyBold
-            } else {
-                TextRole::Body
-            },
-            12.0,
-            palette.text,
-        );
-        hits.push(HitRegion {
-            x: x + pad,
-            y: ry,
-            w: w - pad * 2.0,
-            h: row_h,
-            action: action.clone(),
-            tooltip: None,
-        });
-    }
-}
-
 /// Draw a custom smooth `FluentScrollbar` (`mix(bg, muted, 0.44 / 0.78 / 1.0)`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_fluent_scrollbar(
@@ -491,8 +497,6 @@ pub fn draw_fluent_scrollbar(
         tooltip: None,
     });
 }
-
-pub use crate::main_window::chrome::draw_hover_tooltip;
 
 /// Draw a small secondary action pill button.
 #[inline(never)]

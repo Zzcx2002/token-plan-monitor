@@ -14,11 +14,8 @@ use crate::state_m3::{
 };
 use crate::win32_sys::dwrite::{TextDrawItem, TextRole};
 
-pub(super) use crate::main_window::widgets::draw_popup_shadow;
-
 pub use crate::main_window::widgets::{
-    draw_action_button, draw_fluent_scrollbar, draw_fluent_select, draw_fluent_select_popup,
-    draw_hover_tooltip, draw_segmented_bar,
+    draw_action_button, draw_fluent_scrollbar, draw_fluent_select, draw_segmented_bar,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
