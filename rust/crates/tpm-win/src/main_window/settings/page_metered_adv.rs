@@ -27,7 +27,7 @@ use crate::win32_sys::edit_host::EditFieldSpec;
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn render_metered_advanced_sections(
+pub(crate) fn render_metered_advanced_sections(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
@@ -130,85 +130,131 @@ pub(super) fn render_metered_advanced_sections(
             palette,
         );
         y += port_h + 4.0;
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "流式请求自动补全用量统计",
-            st.met_include_usage,
-            HitAction::SettingsToggleMeteredIncludeUsage,
-            scale,
-            palette,
-        ) + 4.0;
-        y += draw_checkbox(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "遵循系统代理环境变量",
-            st.met_proxy_respect_env_proxy,
-            HitAction::SettingsToggleMeteredRespectEnvProxy,
-            scale,
-            palette,
-        ) + 4.0;
-        // CRITICAL SECURITY GUARDRAIL #3: strictly inside default-collapsed L2 `metered:pipeline`.
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "允许未鉴权透传",
-            st.met_allow_unauth_passthrough,
-            HitAction::SettingsToggleMeteredUnauthPassthrough,
-            scale,
-            palette,
-        ) + 8.0;
-        push_text(
-            texts,
-            fit_dp(
-                "安全警告：启用后将禁用当前账号的本地代理 Bearer 鉴权，仅限受信任本机调试。",
+        if y + 28.0 <= viewport_bot {
+            draw_toggle_switch(
+                pm,
+                texts,
+                hits,
+                gx,
+                y,
                 gw,
+                "流式请求自动补全用量统计",
+                st.met_include_usage,
+                HitAction::SettingsToggleMeteredIncludeUsage,
+                scale,
+                palette,
+            );
+        }
+        y += 32.0;
+        if y + 24.0 <= viewport_bot {
+            draw_checkbox(
+                pm,
+                texts,
+                hits,
+                gx,
+                y,
+                gw,
+                "遵循系统代理环境变量",
+                st.met_proxy_respect_env_proxy,
+                HitAction::SettingsToggleMeteredRespectEnvProxy,
+                scale,
+                palette,
+            );
+        }
+        y += 28.0;
+        // CRITICAL SECURITY GUARDRAIL #3: strictly inside default-collapsed L2 `metered:pipeline`.
+        if y + 28.0 <= viewport_bot {
+            draw_toggle_switch(
+                pm,
+                texts,
+                hits,
+                gx,
+                y,
+                gw,
+                "允许未鉴权透传",
+                st.met_allow_unauth_passthrough,
+                HitAction::SettingsToggleMeteredUnauthPassthrough,
+                scale,
+                palette,
+            );
+        }
+        y += 36.0;
+        if y + 14.0 <= viewport_bot {
+            push_text(
+                texts,
+                fit_dp(
+                    "安全警告：启用后将禁用当前账号的本地代理 Bearer 鉴权，仅限受信任本机调试。",
+                    gw,
+                    10.0,
+                ),
+                gx,
+                y,
+                gw,
+                14.0,
+                TextRole::Body,
                 10.0,
-            ),
-            gx,
-            y,
-            gw,
-            14.0,
-            TextRole::Body,
-            10.0,
-            palette.danger_text,
-        );
+                palette.danger_text,
+            );
+        }
         y += 28.0;
 
-        push_text(
-            texts,
-            "被动本地日志源（7 项 + Orca）",
-            gx,
-            y,
-            gw,
-            16.0,
-            TextRole::BodyBold,
-            11.0,
-            palette.text,
-        );
+        if y + 16.0 <= viewport_bot {
+            push_text(
+                texts,
+                "被动本地日志源（7 项 + Orca）",
+                gx,
+                y,
+                gw,
+                16.0,
+                TextRole::BodyBold,
+                11.0,
+                palette.text,
+            );
+        }
         y += 22.0;
         let col_w = (gw - 12.0) * 0.5;
         for (i, (id, lbl)) in LOG_SOURCES.iter().enumerate() {
             let cx = if i % 2 == 0 { gx } else { gx + col_w + 12.0 };
             let checked = st.met_log_sources.get(i).copied().unwrap_or(false);
+            if y + 24.0 <= viewport_bot {
+                if let Some(pool) = icons {
+                    crate::render::layout_kit::draw_resolved_icon_dp(
+                        pm,
+                        pool,
+                        crate::render::layout_kit::IconRef::resolve(id),
+                        cx,
+                        y + 5.0,
+                        14.0,
+                        scale,
+                        is_dark,
+                    );
+                }
+                draw_checkbox(
+                    pm,
+                    texts,
+                    hits,
+                    cx + 22.0,
+                    y,
+                    (col_w - 22.0).max(40.0),
+                    lbl,
+                    checked,
+                    HitAction::SettingsToggleLogSource((*id).to_string()),
+                    scale,
+                    palette,
+                );
+            }
+            if i % 2 == 1 {
+                y += 26.0;
+            }
+        }
+        // Pair 7th log source with `Orca` checkbox in the 2-column grid.
+        if y + 24.0 <= viewport_bot {
             if let Some(pool) = icons {
                 crate::render::layout_kit::draw_resolved_icon_dp(
                     pm,
                     pool,
-                    crate::render::layout_kit::IconRef::resolve(id),
-                    cx,
+                    crate::render::layout_kit::IconRef::resolve("orca"),
+                    gx + col_w + 12.0,
                     y + 5.0,
                     14.0,
                     scale,
@@ -219,45 +265,16 @@ pub(super) fn render_metered_advanced_sections(
                 pm,
                 texts,
                 hits,
-                cx + 22.0,
+                gx + col_w + 34.0,
                 y,
                 (col_w - 22.0).max(40.0),
-                lbl,
-                checked,
-                HitAction::SettingsToggleLogSource((*id).to_string()),
+                "Orca 会话日志",
+                st.met_orca_enabled,
+                HitAction::SettingsToggleMeteredOrca,
                 scale,
                 palette,
             );
-            if i % 2 == 1 {
-                y += 26.0;
-            }
         }
-        // Pair 7th log source with `Orca` checkbox in the 2-column grid.
-        if let Some(pool) = icons {
-            crate::render::layout_kit::draw_resolved_icon_dp(
-                pm,
-                pool,
-                crate::render::layout_kit::IconRef::resolve("orca"),
-                gx + col_w + 12.0,
-                y + 5.0,
-                14.0,
-                scale,
-                is_dark,
-            );
-        }
-        draw_checkbox(
-            pm,
-            texts,
-            hits,
-            gx + col_w + 34.0,
-            y,
-            (col_w - 22.0).max(40.0),
-            "Orca 会话日志",
-            st.met_orca_enabled,
-            HitAction::SettingsToggleMeteredOrca,
-            scale,
-            palette,
-        );
         y += 30.0;
         draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
     }
@@ -394,32 +411,38 @@ pub(super) fn render_metered_advanced_sections(
             palette,
         );
         y += hb.max(hf);
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "启用汇率换算",
-            st.met_fx_enabled,
-            HitAction::SettingsToggleMeteredFxEnabled,
-            scale,
-            palette,
-        ) + 4.0;
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "启用预算与消费飙升告警",
-            st.met_alert_enabled,
-            HitAction::SettingsToggleMeteredAlert,
-            scale,
-            palette,
-        ) + 6.0;
+        if y + 28.0 <= viewport_bot {
+            draw_toggle_switch(
+                pm,
+                texts,
+                hits,
+                gx,
+                y,
+                gw,
+                "启用汇率换算",
+                st.met_fx_enabled,
+                HitAction::SettingsToggleMeteredFxEnabled,
+                scale,
+                palette,
+            );
+        }
+        y += 32.0;
+        if y + 28.0 <= viewport_bot {
+            draw_toggle_switch(
+                pm,
+                texts,
+                hits,
+                gx,
+                y,
+                gw,
+                "启用预算与消费飙升告警",
+                st.met_alert_enabled,
+                HitAction::SettingsToggleMeteredAlert,
+                scale,
+                palette,
+            );
+        }
+        y += 34.0;
         draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
     }
 

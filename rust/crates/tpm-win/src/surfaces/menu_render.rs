@@ -77,10 +77,10 @@ fn draw_toggle_switch(
     let y = cy - th * 0.5;
     let track = if on {
         hex_rgba(pal.accent, 255)
-    } else if is_dark {
-        Color::from_rgba8(0x39, 0x3B, 0x44, 255)
     } else {
-        Color::from_rgba8(0xD8, 0xDC, 0xE5, 255)
+        crate::render::surface_tokens::rgba_color(
+            crate::render::surface_tokens::SoftMainTokens::resolve(is_dark).toggle_off_track,
+        )
     };
     crate::render::layout_kit::draw_switch_pill(
         view,
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn dark_off_toggle_switch_is_borderless_solid() {
-        let off_rgb = (0x39, 0x3B, 0x44);
+        let off_rgb = (0x6D, 0x72, 0x80);
         let has_rgb = |pm: &Pixmap, target: (u8, u8, u8)| {
             pm.pixels()
                 .iter()
@@ -482,7 +482,7 @@ mod tests {
         );
         assert!(
             has_rgb(&pm_off, off_rgb),
-            "dark OFF switch must paint solid #393B44 track"
+            "dark OFF switch must paint solid #6D7280 track"
         );
         assert!(
             !has_rgb(&pm_off, outline_rgb),

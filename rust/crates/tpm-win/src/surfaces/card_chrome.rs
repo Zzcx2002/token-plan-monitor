@@ -11,7 +11,7 @@ use tpm_core::presentation::{
 
 use super::card::card_anim::{CardAnimPose, CardControlId};
 use super::card_chips::{
-    blend_color, card_shows_style_toggle, clamped_radius_dp, draw_l1_active_slot,
+    blend_color, card_shows_style_toggle, clamped_radius_dp, draw_l1_active_slot_uniform,
     draw_l1_interactive, ink_a, inset_rect_px, put_c, stroke_top_specular_rim, tint_for,
     window_has_real_risk, CardCx,
 };
@@ -470,7 +470,7 @@ pub(super) fn draw_ring_card_body(
         }
     }
     if let Some(wl) = worst_lvl {
-        draw_l1_active_slot(v, [pad_dp, cy0, cw, ch], wl, CardControlId::PlanRow0, cx);
+        draw_l1_active_slot_uniform(v, [pad_dp, cy0, cw, ch], wl, CardControlId::PlanRow0, cx);
     } else {
         let cs = (cx.pal.card_top, cx.pal.card_bottom);
         draw_l1_interactive(v, [pad_dp, cy0, cw, ch], cs, CardControlId::PlanRow0, cx);

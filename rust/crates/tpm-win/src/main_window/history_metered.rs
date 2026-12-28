@@ -157,12 +157,30 @@ pub(super) fn render_metered_chart(
                     [4.0 * scale, 3.0 * scale],
                     hex_color(palette.warning, 255),
                 );
+                let budget_lbl = format!("日预算 {approx_pfx}{sym}{budget:.0}");
+                let budget_w =
+                    (crate::main_window::controls::estimate_text_width_dp(&budget_lbl, 10.0) + 8.0)
+                        .clamp(58.0, 128.0);
+                let budget_ly = if by - 19.0 >= plot_y + 2.0 {
+                    by - 19.0
+                } else {
+                    (by + 4.0).min(plot_y + plot_h - 16.0)
+                };
+                fill_rounded_rect(
+                    pm,
+                    (plot_x + 4.0) * scale,
+                    budget_ly * scale,
+                    budget_w * scale,
+                    14.0 * scale,
+                    3.0 * scale,
+                    hex_color(palette.card, 255),
+                );
                 push_text(
                     texts,
-                    format!("日预算 {approx_pfx}{sym}{budget:.0}"),
-                    plot_x + 4.0,
-                    (by - 13.0).max(plot_y + 2.0),
-                    110.0,
+                    budget_lbl,
+                    plot_x + 8.0,
+                    budget_ly,
+                    budget_w - 4.0,
                     13.0,
                     TextRole::Numeric,
                     10.0,

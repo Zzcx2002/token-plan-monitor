@@ -7,7 +7,9 @@ use tpm_core::presentation::layout::{compute_card_layout_spec, CardLayoutMode};
 use tpm_core::presentation::{display_remaining, headroom_level, CARD_BAR_HEIGHT};
 
 use super::format_plan_summary;
-use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
+use crate::main_window::controls::{
+    estimate_text_width_dp, fit_dp, fit_label_text, format_tokens_compact,
+};
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::layout_kit::{draw_resolved_icon_dp, format_plus_count, IconRef, TypeTier};
 use crate::state::{CardMeteredMode, ViewState};
@@ -34,17 +36,36 @@ pub(crate) fn metered_summary_subtext(tokens_str: &str, tok_s: f64, avail_w: f32
         .map_or_else(String::new, |(m, _)| m.to_string())
 }
 
+#[cfg(test)]
 pub(crate) fn stacked_plan_row_geom(
     card_w: f32,
     pad_dp: f32,
     sum_w: f32,
 ) -> (f32, f32, Option<(f32, f32)>, f32) {
-    let (name_x, sum_x) = (pad_dp + 28.0, pad_dp + card_w - 6.0 - sum_w);
-    let base_w = (card_w * 0.36).clamp(88.0, 136.0);
-    let bar_x = name_x + base_w + 6.0;
-    let raw = sum_x - 8.0 - bar_x;
-    if raw >= 36.0 {
-        (name_x, base_w, Some((bar_x, raw)), sum_x)
+    stacked_plan_row_geom_adaptive(card_w, pad_dp, sum_w, None)
+}
+
+pub(crate) fn stacked_plan_row_geom_adaptive(
+    card_w: f32,
+    pad_dp: f32,
+    sum_w: f32,
+    desired_name_w: Option<f32>,
+) -> (f32, f32, Option<(f32, f32)>, f32) {
+    let name_x = pad_dp + 28.0;
+    let right_edge = pad_dp + card_w - 8.0;
+    let sum_x = (right_edge - sum_w).max(name_x + 44.0);
+    let avail_left = (sum_x - name_x).max(40.0);
+    let max_name_with_bar = avail_left - (36.0 + 6.0 + 8.0);
+    if max_name_with_bar >= 48.0 {
+        let nw = match desired_name_w {
+            Some(dw) => dw.clamp(48.0, max_name_with_bar.min((card_w * 0.42).max(96.0))),
+            None => (avail_left - 58.0)
+                .min((card_w * 0.36).clamp(88.0, 136.0))
+                .max(48.0),
+        };
+        let bar_x = name_x + nw + 6.0;
+        let bar_w = sum_x - 8.0 - bar_x;
+        (name_x, nw, Some((bar_x, bar_w)), sum_x)
     } else {
         (name_x, (sum_x - 6.0 - name_x).max(40.0), None, sum_x)
     }
@@ -107,6 +128,38 @@ pub(super) fn draw_stacked_plans_body(
         TypeTier::Body.font_dp(),
         TypeTier::Meta.font_dp(),
     );
+    let meas_num = |t: &str| {
+        renderer
+            .dwrite
+            .as_ref()
+            .and_then(|d| d.measure_text_width_dp(t, TextRole::Numeric, body_dp, 220.0, 18.0, s))
+            .unwrap_or_else(|| estimate_text_width_dp(t, body_dp))
+    };
+    let meas_name = |t: &str| {
+        renderer
+            .dwrite
+            .as_ref()
+            .and_then(|d| d.measure_text_width_dp(t, TextRole::BodyBold, title_dp, 220.0, 18.0, s))
+            .unwrap_or_else(|| estimate_text_width_dp(t, title_dp))
+    };
+    let max_compact_sum_w = (card_w - 28.0 - 8.0 - 48.0).clamp(44.0, 180.0);
+    let pre: Vec<(String, f32, f32)> = if two_line {
+        Vec::new()
+    } else {
+        state
+            .accounts
+            .iter()
+            .take(vis)
+            .map(|acc| {
+                let summary = format_plan_summary(acc, true);
+                let rw = (meas_num(&summary) + 4.0).clamp(44.0, max_compact_sum_w);
+                let nw = meas_name(&acc.name) + 4.0;
+                (summary, rw, nw)
+            })
+            .collect()
+    };
+    let col_sum_w = pre.iter().map(|x| x.1).fold(44.0_f32, f32::max);
+    let col_name_w = pre.iter().map(|x| x.2).fold(48.0_f32, f32::max);
     for (i, acc) in state.accounts.iter().take(vis).enumerate() {
         let (ry, id) = (
             body_top + i as f32 * (row_h + gap),
@@ -152,20 +205,6 @@ pub(super) fn draw_stacked_plans_body(
             wq.map(|x| x.risk.as_str()).unwrap_or(""),
             thresh,
         );
-        let summary = format_plan_summary(acc, true);
-        let est_sum = estimate_text_width_dp(&summary, body_dp);
-        let meas_sum = renderer
-            .dwrite
-            .as_ref()
-            .and_then(|d| {
-                d.measure_text_width_dp(&summary, TextRole::Numeric, body_dp, 180.0, 18.0, s)
-            })
-            .unwrap_or(est_sum);
-        let sum_w = if two_line {
-            (meas_sum.max(est_sum) + 6.0).clamp(44.0, 180.0)
-        } else {
-            (meas_sum + 6.0).clamp(44.0, 148.0)
-        };
         let sc = hex_rgb(if acc.last_error.is_some() {
             cx.pal.error
         } else if acc.is_stale {
@@ -173,18 +212,21 @@ pub(super) fn draw_stacked_plans_body(
         } else {
             cx.pal.text_secondary
         });
-        let sum_fit = fit_dp(&summary, sum_w, body_dp);
-        let (sx, sw) = trailing_text_x(
-            renderer.dwrite.as_ref(),
-            &sum_fit,
-            TextRole::Numeric,
-            body_dp,
-            sum_w,
-            24.0,
-            s,
-            pad_dp + card_w - 8.0,
-        );
         if two_line {
+            let summary = format_plan_summary(acc, true);
+            let est_sum = estimate_text_width_dp(&summary, body_dp);
+            let sum_w = (meas_num(&summary).max(est_sum) + 6.0).clamp(44.0, 180.0);
+            let sum_fit = fit_dp(&summary, sum_w, body_dp);
+            let (sx, sw) = trailing_text_x(
+                renderer.dwrite.as_ref(),
+                &sum_fit,
+                TextRole::Numeric,
+                body_dp,
+                sum_w,
+                24.0,
+                s,
+                pad_dp + card_w - 8.0,
+            );
             let nx = pad_dp + 28.0;
             let nw = (sx - 8.0 - nx).max(60.0);
             draw_card_progress_bar(
@@ -212,7 +254,25 @@ pub(super) fn draw_stacked_plans_body(
             ));
             items.push((sum_fit, sx, ry + 9.0, sw, TextRole::Numeric, body_dp, sc));
         } else {
-            let (nx, nw, bar_opt, _) = stacked_plan_row_geom(card_w, pad_dp, sum_w);
+            let (ref summary, row_sum_w, row_name_w) = pre[i];
+            let sum_fit = fit_label_text(summary, row_sum_w, &meas_num);
+            let (sx, sw) = trailing_text_x(
+                renderer.dwrite.as_ref(),
+                &sum_fit,
+                TextRole::Numeric,
+                body_dp,
+                row_sum_w,
+                24.0,
+                s,
+                pad_dp + card_w - 8.0,
+            );
+            let aligned =
+                stacked_plan_row_geom_adaptive(card_w, pad_dp, col_sum_w, Some(col_name_w));
+            let (nx, nw, bar_opt, _) = if aligned.2.is_some() {
+                aligned
+            } else {
+                stacked_plan_row_geom_adaptive(card_w, pad_dp, row_sum_w, Some(row_name_w))
+            };
             if let Some((bx, bw)) = bar_opt {
                 draw_card_progress_bar(
                     v,
@@ -230,7 +290,7 @@ pub(super) fn draw_stacked_plans_body(
                 );
             }
             items.push((
-                fit_dp(&acc.name, nw, title_dp),
+                fit_label_text(&acc.name, nw, &meas_name),
                 nx,
                 ry + (row_h - 17.0) * 0.5,
                 nw,

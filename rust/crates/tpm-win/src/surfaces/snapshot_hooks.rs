@@ -256,9 +256,8 @@ pub(crate) fn render_island_menu_snapshot(
     hover_idx: Option<usize>,
     dpi_pct: u32,
 ) -> Result<(f64, f64, RawSurfaceFrame), String> {
-    use super::island_menu::{
-        render_island_menu_backing, IslandMenuAction, MENU_W_DP, PAD_DP, ROW_H_DP,
-    };
+    use super::island_menu::{menu_height_dp, IslandMenuAction, MENU_W_DP};
+    use super::surface_chrome::render_island_menu_backing;
     let scale = (f64::from(dpi_pct) / 100.0).max(0.5);
     let items = vec![
         (
@@ -293,7 +292,7 @@ pub(crate) fn render_island_menu_snapshot(
         ),
         (IslandMenuAction::Hide, "隐藏灵动岛".to_string(), false),
     ];
-    let h_dp = PAD_DP * 2.0 + items.len() as f64 * ROW_H_DP;
+    let h_dp = menu_height_dp(items.len());
     let mut backing = SurfaceBacking::new();
     let _ = render_island_menu_backing(&mut backing, &items, hover_idx, scale, state, renderer)?;
     let frame = extract_frame(&backing, false)?;

@@ -8,9 +8,22 @@ use tpm_core::presentation::{
     headroom_palette, headroom_threshold_color, resolve_palette, HeadroomLevel, SemanticPalette,
 };
 
-use super::{dp_to_px, hex_rgb, hex_rgba};
-use crate::render::canvas::fill_rounded_rect;
+use super::island_menu::{
+    menu_height_dp, row_top_dp, IslandMenuAction, MENU_W_DP, PAD_DP, RADIUS_DP, ROW_H_DP,
+    ROW_RADIUS_DP, SEP_AFTER_IDX, SEP_H_DP,
+};
+use super::layered_shadow::{
+    draw_layered_shadow, pad_px as shadow_pad_px, popup_shadow_spec, POPUP_SHADOW_PAD_DP,
+};
+use super::{
+    clear_active_rect, dp_to_px, flush_text_rows_alpha, hex_rgb, hex_rgba, SharedRenderer,
+    SurfaceBacking, TextRow,
+};
+use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::{fill_h_grad_rrect, fill_v_grad_rrect};
+use crate::render::icons::draw_checkmark;
+use crate::state::ViewState;
+use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 /// Soft DWM window frame border RGB for `DesktopCard` (`#2B2D34` D / `#DCE0E7` L).
@@ -287,4 +300,112 @@ pub(super) fn draw_card_progress_bar(
             );
         }
     }
+}
+
+pub(super) fn render_island_menu_backing(
+    backing: &mut SurfaceBacking,
+    items: &[(IslandMenuAction, String, bool)],
+    hover_idx: Option<usize>,
+    scale: f64,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+) -> Result<i32, String> {
+    let is_dark = state.effective_is_dark();
+    let pal = resolve_palette(is_dark);
+    let s = scale as f32;
+    let h_dp = menu_height_dp(items.len());
+    let cw = dp_to_px(MENU_W_DP, scale) as u32;
+    let ch = dp_to_px(h_dp, scale) as u32;
+    let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, scale);
+    let pf = pad as f32;
+    let pdp = pf / s;
+    let w = cw + (pad as u32) * 2;
+    let h = ch + (pad as u32) * 2;
+    let radius = RADIUS_DP as f32 * s;
+    backing.with_single_buffer(
+        w,
+        h,
+        |mut view| {
+            clear_active_rect(&mut view, w, h);
+            draw_layered_shadow(
+                &mut view,
+                cw,
+                ch,
+                pad,
+                radius,
+                s,
+                popup_shadow_spec(is_dark),
+            );
+            fill_v_grad_rrect(
+                &mut view,
+                [pf, pf, cw as f32, ch as f32, radius],
+                hex_rgba(pal.card_top, 255),
+                hex_rgba(pal.card_bottom, 255),
+            );
+            stroke_rounded_rect(
+                &mut view,
+                pf,
+                pf,
+                cw as f32,
+                ch as f32,
+                radius,
+                1.0,
+                soft_surface_border(is_dark),
+            );
+            if items.len() > SEP_AFTER_IDX + 1 {
+                let sy = (PAD_DP + (SEP_AFTER_IDX + 1) as f64 * ROW_H_DP + SEP_H_DP * 0.5) as f32;
+                draw_inset_hairline_px(
+                    &mut view,
+                    pf + 10.0 * s,
+                    pf + sy * s,
+                    cw as f32 - 20.0 * s,
+                    is_dark,
+                    true,
+                );
+            }
+            let mut text_items: Vec<TextRow> = Vec::with_capacity(items.len());
+            for (i, (_, label, checked)) in items.iter().enumerate() {
+                let ry = row_top_dp(i) as f32;
+                if hover_idx == Some(i) {
+                    let hc = if is_dark {
+                        Color::from_rgba8(0x34, 0x37, 0x42, 255)
+                    } else {
+                        hex_rgba(pal.hover, 255)
+                    };
+                    fill_rounded_rect(
+                        &mut view,
+                        pf + PAD_DP as f32 * s,
+                        pf + ry * s,
+                        (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
+                        ROW_H_DP as f32 * s,
+                        ROW_RADIUS_DP * s,
+                        hc,
+                    );
+                }
+                if *checked {
+                    draw_checkmark(
+                        &mut view,
+                        pf + (MENU_W_DP as f32 - 18.0) * s,
+                        pf + (ry + ROW_H_DP as f32 * 0.5) * s,
+                        10.0 * s,
+                        hex_rgba(pal.accent, 255),
+                    );
+                }
+                text_items.push((
+                    label.clone(),
+                    pdp + 12.0,
+                    pdp + ry + 6.0,
+                    MENU_W_DP as f32 - 38.0,
+                    TextRole::Body,
+                    11.0,
+                    hex_rgb(pal.text),
+                ));
+            }
+            text_items
+        },
+        |dib, text_items| {
+            flush_text_rows_alpha(dib, renderer.dwrite.as_ref(), &text_items, 20.0, 0, s);
+        },
+    )?;
+    Ok(pad)
 }

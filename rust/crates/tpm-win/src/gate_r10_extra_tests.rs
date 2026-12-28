@@ -13,6 +13,9 @@ use tpm_core::presentation::tokens::{
 use tpm_core::presentation::DARK_PALETTE;
 
 use super::gate_r10_tests::{blend_over, cr, hex_rgb};
+
+#[path = "gate_r10_p12_tests.rs"]
+mod p12_tests;
 use crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP;
 use crate::main_window::controls::{HitAction, HitRegion};
 use crate::main_window::settings::page_account::render_account_page;
@@ -340,10 +343,8 @@ fn gate_r10_3_layout_thresholds() -> Result<(), String> {
     let (nx, nw, bar_opt, sx) = stacked_plan_row_geom(360.0, 12.0, 56.0);
     assert!(nw >= 110.0, "name_w={nw}");
     let (bx, bw) = bar_opt.ok_or("missing stacked plan bar")?;
-    assert!(
-        bw >= 36.0 && bx - (nx + nw) >= 4.0 && sx - (bx + bw) >= 4.0,
-        "bar clearance: nx={nx} nw={nw} bx={bx} bw={bw} sx={sx}"
-    );
+    assert!(bw >= 36.0 && bx - (nx + nw) >= 4.0 && sx - (bx + bw) >= 4.0);
+    p12_tests::assert_stacked_plans_4row_no_truncation(&st, &renderer)?;
 
     // Real HoverPreview top/bottom inner padding symmetry <= 2.0dp.
     {

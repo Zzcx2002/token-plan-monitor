@@ -84,9 +84,9 @@ pub(super) fn render_sparkline_card(
     let dim_cols = dim_palette(palette);
     let mod_cols = model_palette(palette);
     let plot_x = origin_x + 6.0;
-    let plot_y = y + 36.0;
+    let plot_y = y + 44.0;
     let plot_w = content_w - 12.0;
-    let plot_h = 104.0 - 24.0;
+    let plot_h = 72.0;
     // Pre-layout adaptive multi-row flex-wrap model legend (max 2 rows + "+N" overflow badge).
     let active_models = state
         .m3
@@ -112,9 +112,9 @@ pub(super) fn render_sparkline_card(
                 .get(m.model_key.as_str())
                 .copied()
                 .unwrap_or_else(|| model_palette_slot(&m.model_key));
-            let lbl = fit_dp(&m.display_name, 88.0, 10.0);
+            let lbl = fit_dp(&m.display_name, (plot_w * 0.48).clamp(96.0, 140.0), 10.0);
             let lw = crate::main_window::controls::estimate_text_width_dp(&lbl, 10.0);
-            let item_w = 24.0 + lw;
+            let item_w = 24.0 + lw + 4.0;
             if lx > base_lx && lx + item_w > max_lx {
                 if row + 1 >= max_rows {
                     break;
@@ -352,13 +352,13 @@ pub(super) fn render_sparkline_card(
         let mw =
             (crate::main_window::controls::estimate_text_width_dp(&max_txt, 10.0) + 10.0).max(28.0);
         let pill_x = plot_x + 2.0;
-        let pill_y = plot_y + 2.0;
+        let pill_y = y + 27.0;
         fill_rounded_rect(
             pm,
             pill_x * scale,
             pill_y * scale,
             mw * scale,
-            16.0 * scale,
+            14.0 * scale,
             4.0 * scale,
             hex_color(palette.well_inset, 238),
         );
@@ -368,7 +368,7 @@ pub(super) fn render_sparkline_card(
             pill_x + 5.0,
             pill_y + 0.5,
             mw - 6.0,
-            15.0,
+            13.0,
             TextRole::Numeric,
             10.0,
             palette.muted,
@@ -427,7 +427,7 @@ pub(super) fn render_sparkline_card(
                     pm,
                     icons,
                     IconRef::resolve(brand_id),
-                    lx + 6.0,
+                    lx + 9.0,
                     ly + 0.5,
                     12.0,
                     scale,
@@ -436,7 +436,7 @@ pub(super) fn render_sparkline_card(
                 push_text(
                     texts,
                     lbl,
-                    lx + 20.0,
+                    lx + 24.0,
                     ly,
                     lw + 4.0,
                     15.0,

@@ -107,7 +107,11 @@ fn clip_body_buffers_drops_partial_bottom_line_zero_shear() -> Result<(), &'stat
         rgb: (0, 0, 0),
         centered: false,
     };
-    let mut texts = vec![mk("full", 178.0), mk("sheared", 182.0)];
+    let mut texts = vec![
+        mk("full", 172.0),
+        mk("descender_clip", 178.0),
+        mk("sheared", 182.0),
+    ];
     let mut hits = Vec::new();
     clip_body_buffers(
         &mut pm.as_mut(),
@@ -123,6 +127,171 @@ fn clip_body_buffers_drops_partial_bottom_line_zero_shear() -> Result<(), &'stat
     );
     assert_eq!(texts.len(), 1);
     assert_eq!(texts[0].text, "full");
+    Ok(())
+}
+
+#[test]
+fn atomic_row_bottom_clip_preserves_heights() -> Result<(), &'static str> {
+    use crate::main_window::overview_agents::render_agent_panel;
+    use crate::main_window::settings::page_hookup_batch::render_hookup_batch_card;
+    use crate::main_window::settings::page_metered_adv::render_metered_advanced_sections;
+    use crate::main_window::settings::SettingsState;
+    use crate::main_window::tab_overview::OverviewTabState;
+    use crate::render::brand_icons::BrandIconPool;
+    use crate::state::fixture_m3_view_state;
+
+    let pal = resolve_palette(true);
+    let icons = BrandIconPool::global();
+    let mut pm = Pixmap::new(720, 640).ok_or("Pixmap::new")?;
+
+    // 1. page_metered_adv: expanded pipeline log-source row crossing vp_bot.
+    let mut mst = SettingsState::default();
+    mst.expanded_sections.insert("metered:pipeline".into());
+    let (mut t_full, mut h_full, mut e_full) = (Vec::new(), Vec::new(), Vec::new());
+    let full_h = render_metered_advanced_sections(
+        &mut pm.as_mut(),
+        &mut t_full,
+        &mut h_full,
+        &mut e_full,
+        &mst,
+        None,
+        Some(icons),
+        true,
+        16.0,
+        40.0,
+        640.0,
+        40.0,
+        620.0,
+        1.0,
+        pal,
+    );
+    let log_hit = h_full
+        .iter()
+        .find(|r| matches!(r.action, HitAction::SettingsToggleLogSource(_)))
+        .ok_or("no log hit")?;
+    let cut_y = log_hit.y + 12.0;
+    pm.fill(tiny_skia::Color::TRANSPARENT);
+    let (mut t_cut, mut h_cut, mut e_cut) = (Vec::new(), Vec::new(), Vec::new());
+    let cut_h = render_metered_advanced_sections(
+        &mut pm.as_mut(),
+        &mut t_cut,
+        &mut h_cut,
+        &mut e_cut,
+        &mst,
+        None,
+        Some(icons),
+        true,
+        16.0,
+        40.0,
+        640.0,
+        40.0,
+        cut_y,
+        1.0,
+        pal,
+    );
+    assert!((cut_h - full_h).abs() < 0.01);
+    assert!(!h_cut.iter().any(|r| (r.y - log_hit.y).abs() < 0.1
+        && matches!(r.action, HitAction::SettingsToggleLogSource(_))));
+    let band_ink = ((cut_y.ceil() as u32)..((log_hit.y + 24.0).ceil() as u32).min(640)).any(|y| {
+        (24..640u32).any(|x| {
+            pm.pixel(x, y)
+                .is_some_and(|p| p.alpha() > 0 && p.red() != 20)
+        })
+    });
+    assert!(
+        !band_ink
+            || h_cut.iter().all(|r| r.y + r.h <= cut_y + 1.0
+                || !matches!(r.action, HitAction::SettingsToggleLogSource(_)))
+    );
+
+    // 2. page_hookup_batch: CLI row crossing vp_bot.
+    let hst = SettingsState::default();
+    let (mut bt_f, mut bh_f) = (Vec::new(), Vec::new());
+    let b_full_h = render_hookup_batch_card(
+        &mut pm.as_mut(),
+        &mut bt_f,
+        &mut bh_f,
+        &hst,
+        Some(icons),
+        true,
+        16.0,
+        40.0,
+        640.0,
+        620.0,
+        1.0,
+        pal,
+    );
+    let row_hit = bh_f
+        .iter()
+        .find(|r| matches!(r.action, HitAction::SettingsToggleBatchCli(_)))
+        .ok_or("no batch hit")?;
+    let b_cut = row_hit.y + 12.0;
+    let (mut bt_c, mut bh_c) = (Vec::new(), Vec::new());
+    let b_cut_h = render_hookup_batch_card(
+        &mut pm.as_mut(),
+        &mut bt_c,
+        &mut bh_c,
+        &hst,
+        Some(icons),
+        true,
+        16.0,
+        40.0,
+        640.0,
+        b_cut,
+        1.0,
+        pal,
+    );
+    assert!((b_cut_h - b_full_h).abs() < 0.01);
+    assert!(!bh_c.iter().any(|r| (r.y - row_hit.y).abs() < 0.1));
+    assert!(!bt_c
+        .iter()
+        .any(|t| t.y >= row_hit.y && t.y < row_hit.y + 32.0));
+
+    // 3. overview_agents: parent & "展开其余" rows crossing vp_bot.
+    let st = fixture_m3_view_state(true);
+    let ov = OverviewTabState::default();
+    let (mut ot_f, mut oh_f) = (Vec::new(), Vec::new());
+    let o_full_h = render_agent_panel(
+        &mut pm.as_mut(),
+        &mut ot_f,
+        &mut oh_f,
+        &st,
+        &ov,
+        icons,
+        16.0,
+        40.0,
+        640.0,
+        40.0,
+        620.0,
+        1.0,
+        pal,
+    );
+    let first_grp_y = oh_f
+        .iter()
+        .find(|r| matches!(r.action, HitAction::ToggleGroupCollapse(_)))
+        .map(|r| r.y - 4.0)
+        .ok_or("no grp")?;
+    let (mut ot_c, mut oh_c) = (Vec::new(), Vec::new());
+    let o_cut_h = render_agent_panel(
+        &mut pm.as_mut(),
+        &mut ot_c,
+        &mut oh_c,
+        &st,
+        &ov,
+        icons,
+        16.0,
+        40.0,
+        640.0,
+        40.0,
+        first_grp_y + 16.0,
+        1.0,
+        pal,
+    );
+    assert!((o_cut_h - o_full_h).abs() < 0.01);
+    assert!(!oh_c
+        .iter()
+        .any(|r| r.y >= first_grp_y && matches!(r.action, HitAction::ToggleGroupCollapse(_))));
+    assert!(!ot_c.iter().any(|t| t.y >= first_grp_y));
     Ok(())
 }
 

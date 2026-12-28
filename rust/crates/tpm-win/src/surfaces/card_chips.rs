@@ -304,6 +304,27 @@ pub(super) fn draw_l1_active_slot(
     id: CardControlId,
     cx: CardCx<'_>,
 ) {
+    draw_l1_active_slot_inner(v, r_dp, lvl, id, cx, false);
+}
+
+pub(super) fn draw_l1_active_slot_uniform(
+    v: &mut PixmapMut<'_>,
+    r_dp: [f32; 4],
+    lvl: HeadroomLevel,
+    id: CardControlId,
+    cx: CardCx<'_>,
+) {
+    draw_l1_active_slot_inner(v, r_dp, lvl, id, cx, true);
+}
+
+fn draw_l1_active_slot_inner(
+    v: &mut PixmapMut<'_>,
+    r_dp: [f32; 4],
+    lvl: HeadroomLevel,
+    id: CardControlId,
+    cx: CardCx<'_>,
+    uniform_wash: bool,
+) {
     let is_warn = matches!(lvl, HeadroomLevel::Critical | HeadroomLevel::Tight);
     let (tone_hex, wash_rgb, wash_a) = match (lvl, cx.is_dark) {
         (HeadroomLevel::Critical, true) => (cx.pal.status_error_dot, (248, 113, 113), 22u8),
@@ -336,13 +357,23 @@ pub(super) fn draw_l1_active_slot(
     };
     draw_soft_card(v, [x, y, w, h, r], fill, border, cx.is_dark);
     if w > 2.0 && h > 2.0 {
-        let top_a = wash_a.saturating_add((ht * 6.0).round() as u8);
-        fill_diag_grad_rrect(
-            v,
-            [x + 1.0, y + 1.0, w - 2.0, h - 2.0, (r - 1.0).max(0.0)],
-            rgb_color(wash_rgb, top_a),
-            rgb_color(wash_rgb, 0),
-        );
+        let rect = [x + 1.0, y + 1.0, w - 2.0, h - 2.0, (r - 1.0).max(0.0)];
+        if uniform_wash {
+            let ua =
+                ((wash_a as f32 * 0.65).round() as u8).saturating_add((ht * 5.0).round() as u8);
+            fill_rounded_rect(
+                v,
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                rect[4],
+                rgb_color(wash_rgb, ua),
+            );
+        } else {
+            let top_a = wash_a.saturating_add((ht * 6.0).round() as u8);
+            fill_diag_grad_rrect(v, rect, rgb_color(wash_rgb, top_a), rgb_color(wash_rgb, 0));
+        }
     }
     stroke_top_specular_rim(v, x, y, w, r, cx.is_dark);
 }

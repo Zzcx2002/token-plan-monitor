@@ -29,7 +29,7 @@ pub mod page_agents;
 mod page_agents_widgets;
 pub mod page_hookup;
 pub(crate) mod page_hookup_adv;
-mod page_hookup_batch;
+pub(crate) mod page_hookup_batch;
 mod page_hookup_batch_banner;
 pub mod page_hookup_confirm;
 mod page_hookup_confirm_batch;
