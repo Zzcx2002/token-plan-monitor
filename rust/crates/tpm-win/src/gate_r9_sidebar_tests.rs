@@ -340,7 +340,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
                 "sidebar": {"dark": dj, "light": lj},
                 "canvasBottom": {"dark": {"hex": c::L0_CANVAS_BOTTOM_DARK, "rgba": st::L0_BOTTOM_DARK}, "light": {"hex": c::L0_CANVAS_BOTTOM_LIGHT, "rgba": st::L0_BOTTOM_LIGHT}},
                 "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "borderRgba": dbb.border}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": c::BOT_BADGE_LIGHT_BORDER, "borderRgba": lbb.border}},
-                "qoderDarkBackingRgba": st::QODER_DARK_BACKING,
+                "obsidianGauge": {"bodyTop": c::OBSIDIAN_GAUGE_BODY_TOP, "bodyBottom": c::OBSIDIAN_GAUGE_BODY_BOTTOM, "opticalBodyTop": c::OBSIDIAN_GAUGE_OPTICAL_BODY_TOP, "opticalBodyBottom": c::OBSIDIAN_GAUGE_OPTICAL_BODY_BOTTOM, "track": c::OBSIDIAN_GAUGE_TRACK, "arcStart": c::OBSIDIAN_GAUGE_ARC_START, "arcEnd": c::OBSIDIAN_GAUGE_ARC_END, "bevelTopRgba": c::OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, "bevelBottomRgba": c::OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA},
             },
             "spacingDp": {"scale": c::SPACING_SCALE_DP}, "radiusDp": {"scale": c::RADIUS_SCALE_DP},
             "typography": {"scale": c::TYPE_SCALE_DP, "fontSizeDp": {"display": c::FONT_DISPLAY_DP, "hero": c::FONT_HERO_DP, "title": c::FONT_TITLE_DP, "subhead": c::FONT_SUBHEAD_DP, "body": c::FONT_BODY_DP, "caption": c::FONT_CAPTION_DP, "micro": c::FONT_MICRO_DP}},
@@ -352,7 +352,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
             "segTrack": {"dark": {"fillRgba": dtr.bg, "borderRgba": dtr.border}, "light": {"fillRgba": ltr.bg, "borderRgba": ltr.border}},
             "segThumb": {"dark": {"bottomMixTargetRgb": dth.mix_target, "bottomMixAmount": dth.mix_ratio, "borderTopRgba": dth.border_top, "borderBottomRgba": dth.border_bottom, "topRimRgba": dth.top_rim}, "light": {"bottomMixTargetRgb": lth.mix_target, "bottomMixAmount": lth.mix_ratio, "borderTop": rhex(lth.border_top), "borderBottomRgba": lth.border_bottom, "topRimRgba": lth.top_rim}},
             "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "borderRgba": dbb.border}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": c::BOT_BADGE_LIGHT_BORDER, "borderRgba": lbb.border}},
-            "qoderDarkBacking": {"rgba": c::QODER_DARK_BACKING_RGBA},
+            "obsidianBevel": {"topRgba": c::OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, "bottomRgba": c::OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA},
             "contrastRules": {"lightAccentHexBannedAsText": "#007AFF"},
         },
         "component": {"sideNavSpec": {

@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! Minimal wireframe 16x16dp menu icon glyphs (`MenuIconKind`).
+//! Minimal wireframe menu icon glyphs (`MenuIconKind`) with optical stroke scaling
+//! `(size * 0.085).clamp(1.1, 2.4)` and round caps/joins.
 
-use tiny_skia::{Color, LineCap, LineJoin, PathBuilder, PixmapMut, Stroke, Transform};
+use std::f32::consts::PI;
+use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
-use super::canvas::{fill_circle, stroke_rounded_rect};
-use super::icons::{draw_refresh_icon, stroke_line};
+use super::canvas::{arc_path, fill_circle, rounded_rect_path};
+use super::icons::stroke_line;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +28,93 @@ pub enum MenuIconKind {
     Exit,
 }
 
-/// Draw a distinct wireframe menu icon (`16×16dp`) centered at `(cx, cy)`.
+/// Optical wireframe stroke width scaled linearly with icon size (`[1.1, 2.4]` px).
+pub(crate) fn optical_stroke_w(size: f32) -> f32 {
+    (size * 0.085).clamp(1.1, 2.4)
+}
+
+fn stroke_round_rrect(pixmap: &mut PixmapMut<'_>, rect: [f32; 5], sw: f32, color: Color) {
+    let [x, y, w, h, radius] = rect;
+    let inset = sw * 0.5;
+    let Some(path) = rounded_rect_path(
+        x + inset,
+        y + inset,
+        (w - sw).max(0.5),
+        (h - sw).max(0.5),
+        (radius - inset).max(0.0),
+    ) else {
+        return;
+    };
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(color);
+    let stroke = Stroke {
+        width: sw,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+}
+
+fn draw_refresh_menu_icon(
+    pixmap: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    sw: f32,
+    color: Color,
+) {
+    let r = size * 0.36;
+    if let Some(path) = arc_path(cx, cy, r, -42.0, 286.0) {
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: sw,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+    let (sy, sx) = (-42.0_f32 * PI / 180.0).sin_cos();
+    let (ax, ay) = (cx + r * sx, cy + r * sy);
+    let (tx, ty) = (-sy, sx);
+    let head = size * 0.24;
+    let wing = size * 0.16;
+    let mut pb = PathBuilder::new();
+    pb.move_to(ax + tx * head * 0.55, ay + ty * head * 0.55);
+    pb.line_to(
+        ax - tx * head * 0.45 + sx * wing,
+        ay - ty * head * 0.45 + sy * wing,
+    );
+    pb.line_to(
+        ax - tx * head * 0.45 - sx * wing,
+        ay - ty * head * 0.45 - sy * wing,
+    );
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        paint.set_color(color);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// Draw a distinct wireframe menu icon centered at `(cx, cy)` with unified optical strokes.
 #[allow(dead_code)]
 pub fn draw_menu_icon(
     pixmap: &mut PixmapMut<'_>,
@@ -36,10 +124,10 @@ pub fn draw_menu_icon(
     kind: MenuIconKind,
     color: Color,
 ) {
+    let sw = optical_stroke_w(size);
     match kind {
-        MenuIconKind::Refresh => draw_refresh_icon(pixmap, cx, cy, size, color),
+        MenuIconKind::Refresh => draw_refresh_menu_icon(pixmap, cx, cy, size, sw, color),
         MenuIconKind::Settings | MenuIconKind::Tune => {
-            // Wireframe gear icon (6 teeth + ring + center hole).
             let r_mid = size * 0.28;
             let r_tip = size * 0.39;
             for i in 0..6 {
@@ -51,28 +139,26 @@ pub fn draw_menu_icon(
                         (cx + sx * r_mid * 0.85, cy + sy * r_mid * 0.85),
                         (cx + sx * r_tip, cy + sy * r_tip),
                     ],
-                    (size * 0.13).max(1.6),
+                    sw,
                     color,
                 );
             }
-            stroke_rounded_rect(
+            stroke_round_rrect(
                 pixmap,
-                cx - r_mid,
-                cy - r_mid,
-                r_mid * 2.0,
-                r_mid * 2.0,
-                r_mid,
-                1.3,
+                [cx - r_mid, cy - r_mid, r_mid * 2.0, r_mid * 2.0, r_mid],
+                sw,
                 color,
             );
-            stroke_rounded_rect(
+            stroke_round_rrect(
                 pixmap,
-                cx - size * 0.10,
-                cy - size * 0.10,
-                size * 0.20,
-                size * 0.20,
-                size * 0.10,
-                1.1,
+                [
+                    cx - size * 0.10,
+                    cy - size * 0.10,
+                    size * 0.20,
+                    size * 0.20,
+                    size * 0.10,
+                ],
+                sw,
                 color,
             );
         }
@@ -83,7 +169,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.28, cy - size * 0.28),
                     (cx + size * 0.28, cy + size * 0.28),
                 ],
-                1.4,
+                sw,
                 color,
             );
             stroke_line(
@@ -92,19 +178,21 @@ pub fn draw_menu_icon(
                     (cx + size * 0.28, cy - size * 0.28),
                     (cx - size * 0.28, cy + size * 0.28),
                 ],
-                1.4,
+                sw,
                 color,
             );
         }
         MenuIconKind::Details => {
-            stroke_rounded_rect(
+            stroke_round_rrect(
                 pixmap,
-                cx - size * 0.30,
-                cy - size * 0.34,
-                size * 0.60,
-                size * 0.68,
-                size * 0.10,
-                1.3,
+                [
+                    cx - size * 0.30,
+                    cy - size * 0.34,
+                    size * 0.60,
+                    size * 0.68,
+                    size * 0.10,
+                ],
+                sw,
                 color,
             );
             stroke_line(
@@ -113,7 +201,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.16, cy - size * 0.10),
                     (cx + size * 0.16, cy - size * 0.10),
                 ],
-                1.2,
+                sw,
                 color,
             );
             stroke_line(
@@ -122,7 +210,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.16, cy + size * 0.12),
                     (cx + size * 0.10, cy + size * 0.12),
                 ],
-                1.2,
+                sw,
                 color,
             );
         }
@@ -131,7 +219,7 @@ pub fn draw_menu_icon(
             stroke_line(
                 pixmap,
                 &[(cx - size * 0.34, base_y), (cx + size * 0.34, base_y)],
-                1.2,
+                sw,
                 color,
             );
             stroke_line(
@@ -140,29 +228,31 @@ pub fn draw_menu_icon(
                     (cx - size * 0.22, base_y),
                     (cx - size * 0.22, cy + size * 0.04),
                 ],
-                2.0,
+                sw,
                 color,
             );
-            stroke_line(pixmap, &[(cx, base_y), (cx, cy - size * 0.28)], 2.0, color);
+            stroke_line(pixmap, &[(cx, base_y), (cx, cy - size * 0.28)], sw, color);
             stroke_line(
                 pixmap,
                 &[
                     (cx + size * 0.22, base_y),
                     (cx + size * 0.22, cy - size * 0.10),
                 ],
-                2.0,
+                sw,
                 color,
             );
         }
         MenuIconKind::History => {
-            stroke_rounded_rect(
+            stroke_round_rrect(
                 pixmap,
-                cx - size * 0.34,
-                cy - size * 0.34,
-                size * 0.68,
-                size * 0.68,
-                size * 0.34,
-                1.3,
+                [
+                    cx - size * 0.34,
+                    cy - size * 0.34,
+                    size * 0.68,
+                    size * 0.68,
+                    size * 0.34,
+                ],
+                sw,
                 color,
             );
             stroke_line(
@@ -172,33 +262,37 @@ pub fn draw_menu_icon(
                     (cx, cy),
                     (cx + size * 0.16, cy + size * 0.10),
                 ],
-                1.3,
+                sw,
                 color,
             );
         }
         MenuIconKind::Card => {
-            stroke_rounded_rect(
+            stroke_round_rrect(
                 pixmap,
-                cx - size * 0.36,
-                cy - size * 0.26,
-                size * 0.72,
-                size * 0.52,
-                size * 0.12,
-                1.3,
+                [
+                    cx - size * 0.36,
+                    cy - size * 0.26,
+                    size * 0.72,
+                    size * 0.52,
+                    size * 0.12,
+                ],
+                sw,
                 color,
             );
             fill_circle(pixmap, cx - size * 0.16, cy, size * 0.09, color);
-            stroke_line(pixmap, &[(cx, cy), (cx + size * 0.22, cy)], 1.4, color);
+            stroke_line(pixmap, &[(cx, cy), (cx + size * 0.22, cy)], sw, color);
         }
         MenuIconKind::Island => {
-            stroke_rounded_rect(
+            stroke_round_rrect(
                 pixmap,
-                cx - size * 0.40,
-                cy - size * 0.18,
-                size * 0.80,
-                size * 0.36,
-                size * 0.18,
-                1.3,
+                [
+                    cx - size * 0.40,
+                    cy - size * 0.18,
+                    size * 0.80,
+                    size * 0.36,
+                    size * 0.18,
+                ],
+                sw,
                 color,
             );
             fill_circle(pixmap, cx - size * 0.18, cy, size * 0.07, color);
@@ -210,7 +304,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.18, cy - size * 0.30),
                     (cx + size * 0.18, cy - size * 0.30),
                 ],
-                1.5,
+                sw,
                 color,
             );
             stroke_line(
@@ -219,7 +313,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.24, cy + size * 0.02),
                     (cx + size * 0.24, cy + size * 0.02),
                 ],
-                1.4,
+                sw,
                 color,
             );
             stroke_line(
@@ -228,7 +322,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.12, cy - size * 0.30),
                     (cx - size * 0.12, cy + size * 0.02),
                 ],
-                1.2,
+                sw,
                 color,
             );
             stroke_line(
@@ -237,25 +331,27 @@ pub fn draw_menu_icon(
                     (cx + size * 0.12, cy - size * 0.30),
                     (cx + size * 0.12, cy + size * 0.02),
                 ],
-                1.2,
+                sw,
                 color,
             );
             stroke_line(
                 pixmap,
                 &[(cx, cy + size * 0.02), (cx, cy + size * 0.34)],
-                1.3,
+                sw,
                 color,
             );
         }
         MenuIconKind::Hide => {
-            stroke_rounded_rect(
+            stroke_round_rrect(
                 pixmap,
-                cx - size * 0.34,
-                cy - size * 0.18,
-                size * 0.68,
-                size * 0.36,
-                size * 0.18,
-                1.2,
+                [
+                    cx - size * 0.34,
+                    cy - size * 0.18,
+                    size * 0.68,
+                    size * 0.36,
+                    size * 0.18,
+                ],
+                sw,
                 color,
             );
             fill_circle(pixmap, cx, cy, size * 0.08, color);
@@ -265,7 +361,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.30, cy + size * 0.26),
                     (cx + size * 0.30, cy - size * 0.26),
                 ],
-                1.4,
+                sw,
                 color,
             );
         }
@@ -276,7 +372,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.30, cy - size * 0.12),
                     (cx + size * 0.28, cy - size * 0.12),
                 ],
-                1.3,
+                sw,
                 color,
             );
             stroke_line(
@@ -285,7 +381,7 @@ pub fn draw_menu_icon(
                     (cx + size * 0.14, cy - size * 0.24),
                     (cx + size * 0.28, cy - size * 0.12),
                 ],
-                1.3,
+                sw,
                 color,
             );
             stroke_line(
@@ -294,7 +390,7 @@ pub fn draw_menu_icon(
                     (cx + size * 0.30, cy + size * 0.12),
                     (cx - size * 0.28, cy + size * 0.12),
                 ],
-                1.3,
+                sw,
                 color,
             );
             stroke_line(
@@ -303,7 +399,7 @@ pub fn draw_menu_icon(
                     (cx - size * 0.14, cy + size * 0.24),
                     (cx - size * 0.28, cy + size * 0.12),
                 ],
-                1.3,
+                sw,
                 color,
             );
         }
@@ -314,13 +410,13 @@ pub fn draw_menu_icon(
                     (cx - size * 0.32, cy - size * 0.26),
                     (cx + size * 0.32, cy - size * 0.26),
                 ],
-                1.8,
+                sw,
                 color,
             );
             stroke_line(
                 pixmap,
                 &[(cx, cy + size * 0.30), (cx, cy - size * 0.10)],
-                1.4,
+                sw,
                 color,
             );
             stroke_line(
@@ -330,24 +426,22 @@ pub fn draw_menu_icon(
                     (cx, cy - size * 0.10),
                     (cx + size * 0.16, cy + size * 0.04),
                 ],
-                1.4,
+                sw,
                 color,
             );
         }
-        MenuIconKind::Link => draw_link_icon(pixmap, cx, cy, size, color),
+        MenuIconKind::Link => draw_link_icon(pixmap, cx, cy, size, sw, color),
     }
 }
 
-/// Crisp diagonal 16dp linear chain-link glyph (zero `RadialGradient`).
-fn draw_link_icon(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color: Color) {
+/// Crisp diagonal linear chain-link glyph using optical stroke width.
+fn draw_link_icon(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, sw: f32, color: Color) {
     let r = size * 0.17;
     let k = 0.552_284_8 * r;
-    let sw = (size * 0.088).max(1.3);
     let inner = size * 0.08;
     let outer = size * 0.23;
     let bar = size * 0.15;
     let mut pb = PathBuilder::new();
-    // Left open rounded U-loop.
     pb.move_to(cx - inner, cy - r);
     pb.line_to(cx - outer, cy - r);
     pb.cubic_to(
@@ -367,7 +461,6 @@ fn draw_link_icon(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color
         cy + r,
     );
     pb.line_to(cx - inner, cy + r);
-    // Right open rounded U-loop.
     pb.move_to(cx + inner, cy - r);
     pb.line_to(cx + outer, cy - r);
     pb.cubic_to(
@@ -387,13 +480,12 @@ fn draw_link_icon(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, size: f32, color
         cy + r,
     );
     pb.line_to(cx + inner, cy + r);
-    // Center bridge segment.
     pb.move_to(cx - bar, cy);
     pb.line_to(cx + bar, cy);
     if let Some(path) = pb.finish() {
-        let mut paint = tiny_skia::Paint {
+        let mut paint = Paint {
             anti_alias: true,
-            ..tiny_skia::Paint::default()
+            ..Paint::default()
         };
         paint.set_color(color);
         let stroke = Stroke {
@@ -414,6 +506,14 @@ mod tests {
     use tiny_skia::Pixmap;
 
     #[test]
+    fn optical_stroke_width_clamps_expected_range() {
+        assert!((optical_stroke_w(10.0) - 1.1).abs() < 1e-4);
+        assert!((optical_stroke_w(16.0) - 1.36).abs() < 1e-4);
+        assert!((optical_stroke_w(24.0) - 2.04).abs() < 1e-4);
+        assert!((optical_stroke_w(32.0) - 2.4).abs() < 1e-4);
+    }
+
+    #[test]
     fn all_menu_icon_variants_render_non_empty_and_distinct() -> Result<(), &'static str> {
         let kinds = [
             MenuIconKind::Details,
@@ -430,17 +530,20 @@ mod tests {
             MenuIconKind::Settings,
             MenuIconKind::Exit,
         ];
-        let mut seen = HashSet::new();
-        for kind in kinds {
-            let mut pm = Pixmap::new(24, 24).ok_or("Pixmap::new failed")?;
-            let mut view = pm.as_mut();
-            draw_menu_icon(&mut view, 12.0, 12.0, 18.0, kind, Color::WHITE);
-            let non_empty = pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0);
-            assert!(non_empty, "icon {kind:?} rendered empty");
-            assert!(
-                seen.insert(pm.data().to_vec()),
-                "duplicate glyph for {kind:?}"
-            );
+        for sz in [16u32, 20, 24, 32] {
+            let mut seen = HashSet::new();
+            for kind in kinds {
+                let mut pm = Pixmap::new(sz, sz).ok_or("Pixmap::new failed")?;
+                let mut view = pm.as_mut();
+                let c = sz as f32 * 0.5;
+                draw_menu_icon(&mut view, c, c, sz as f32 * 0.85, kind, Color::WHITE);
+                let non_empty = pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0);
+                assert!(non_empty, "icon {kind:?} sz={sz} rendered empty");
+                assert!(
+                    seen.insert(pm.data().to_vec()),
+                    "duplicate glyph for {kind:?} sz={sz}"
+                );
+            }
         }
         Ok(())
     }

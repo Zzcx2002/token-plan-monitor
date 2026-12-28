@@ -17,10 +17,6 @@ pub const L0_BOTTOM_DARK: [u8; 4] = [0x16, 0x16, 0x18, 255];
 #[allow(dead_code)] // Wired in R9-1a
 pub const L0_BOTTOM_LIGHT: [u8; 4] = [0xEC, 0xEE, 0xF2, 255];
 
-/// Light backing pill behind dark-mode Qoder brand icon.
-#[allow(dead_code)] // Wired in R9-1a
-pub const QODER_DARK_BACKING: [u8; 4] = [240, 244, 250, 220];
-
 /// Convert `[r, g, b, a]` bytes into a `tiny_skia::Color`.
 #[allow(dead_code)] // Wired in R9-1a
 #[inline]
@@ -399,10 +395,6 @@ mod tests {
         assert_eq!(SegThumbTokens::resolve(false), &SEG_THUMB_LIGHT);
         assert_eq!(l0_bottom(true), L0_BOTTOM_DARK);
         assert_eq!(l0_bottom(false), L0_BOTTOM_LIGHT);
-        assert_eq!(
-            rgba_color(QODER_DARK_BACKING),
-            Color::from_rgba8(240, 244, 250, 220)
-        );
     }
 
     // Co-located here to keep render/canvas.rs <= 600 LOC without touching legacy helpers.

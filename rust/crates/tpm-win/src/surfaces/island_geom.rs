@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::brand::{brand_needs_dark_backing, canonical_brand_icon_id};
 use tpm_core::presentation::labels::{format_subagent_role_zh, sanitize_display_label};
 use tpm_core::presentation::{
     island_max_rows, ISLAND_COLLAPSED_MAX_WIDTH_DP, ISLAND_COLLAPSED_TOKEN_MAX_WIDTH_DP,
@@ -17,9 +16,7 @@ use super::island_render::visible_rows_with_groups;
 use super::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
 use crate::main_window::controls::{estimate_text_width_dp, format_tokens_compact};
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::layout_kit::{
-    draw_bordered_rounded_rect, draw_resolved_icon_dp, push_u64_dec, IconRef,
-};
+use crate::render::layout_kit::{draw_resolved_icon_dp, push_u64_dec, IconRef};
 use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::window_proc_nc::LayeredHitPad;
 
@@ -286,7 +283,7 @@ pub(super) fn has_models_strip(state: &ViewState, delta_tokens: u64) -> bool {
 }
 
 /// Draw a brand icon in Dynamic Island offset by `pad_dp` (matching capsule/row shadow pad).
-/// Always uses dark-theme assets and the `35%` circular backing (`alpha=90`, border `72`) for
+/// Always uses dark-theme assets and `BrandIconPool::draw_into_shaped` circular backing for
 /// `openclaw` so light desktop themes keep crisp contrast on Obsidian `#14161B`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -303,38 +300,12 @@ pub(super) fn draw_island_brand_icon(
 ) {
     let px_dp = pad_dp + x_dp;
     let py_dp = pad_dp + y_dp;
-    if canonical_brand_icon_id(brand_id).is_some_and(brand_needs_dark_backing) {
-        let (x, y, sz) = (px_dp * s, py_dp * s, size_dp * s);
-        let pad = 0.5_f32;
-        let d = (sz - pad * 2.0).max(1.0);
-        let r = d * 0.5;
-        draw_bordered_rounded_rect(
-            view,
-            x + pad,
-            y + pad,
-            d,
-            d,
-            r,
-            1.0,
-            Color::from_rgba8(255, 255, 255, ISLAND_DARK.openclaw_backing_alpha),
-            Color::from_rgba8(255, 255, 255, ISLAND_DARK.openclaw_border_alpha),
-        );
-        let inn = sz * 0.80;
-        let off = (sz - inn) * 0.5;
-        // Pass `is_dark = false` so `brand_icons_scale` omits its legacy 20% backing.
-        let _ = icons.draw_into(view, brand_id, false, x + off, y + off, inn);
-        return;
+    if let IconRef::Brand(id) = IconRef::resolve(brand_id) {
+        if icons.draw_into_shaped(view, id, true, true, px_dp * s, py_dp * s, size_dp * s) {
+            return;
+        }
     }
-    draw_resolved_icon_dp(
-        view,
-        icons,
-        IconRef::resolve(brand_id),
-        px_dp,
-        py_dp,
-        size_dp,
-        s,
-        true,
-    );
+    draw_resolved_icon_dp(view, icons, IconRef::Globe, px_dp, py_dp, size_dp, s, true);
 }
 
 /// Compute the target `(width_dp, height_dp)` for collapsed or expanded Dynamic Island.
