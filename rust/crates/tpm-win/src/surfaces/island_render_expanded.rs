@@ -24,7 +24,7 @@ use super::island_render::{
 };
 use super::island_snap::{format_cache_hit_label as fmt_cache_hit, has_models_row};
 use super::{hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
-use crate::main_window::controls::{estimate_text_width_dp, fit_dp, fit_label_text};
+use crate::main_window::controls::{estimate_text_width_dp, fit_label_text};
 use crate::render::agent_row_grid::{
     IslandRowCols, ELAPSED_COL_W_DP, ISLAND_ACTION_MIN_W_DP, ISLAND_STATUS_W_DP,
 };
@@ -45,6 +45,21 @@ pub(super) use super::island_snap::format_cache_hit_label;
 
 pub(super) fn expanded_token_strip_height_dp(state: &ViewState, delta_tokens: u64) -> f64 {
     island_token_strip::token_strip_height_dp(state, has_models_row(state, delta_tokens))
+}
+
+pub(super) fn fit_island_title(
+    dw: Option<&crate::win32_sys::dwrite::DWriteEngine>,
+    raw_title: &str,
+    max_w: f32,
+    role: TextRole,
+    font_sz: f32,
+    scale: f32,
+) -> String {
+    let budget = (max_w - 1.0).max(0.0);
+    fit_label_text(raw_title, budget, &|cand| {
+        dw.and_then(|d| d.measure_text_width_dp(cand, role, font_sz, 400.0, 18.0, scale))
+            .unwrap_or_else(|| estimate_text_width_dp(cand, font_sz))
+    })
 }
 
 #[inline(never)]
@@ -364,7 +379,14 @@ pub(in crate::surfaces) fn render_island_expanded(
             }
         }
         non_centered.push((
-            fit_dp(&raw_title, title_max_w, title_sz),
+            fit_island_title(
+                renderer.dwrite.as_ref(),
+                &raw_title,
+                title_max_w,
+                title_role,
+                title_sz,
+                s,
+            ),
             title_x,
             title_y,
             title_max_w,
