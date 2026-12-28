@@ -64,3 +64,39 @@ fn msg_wait_wakes_on_single_instance_raise_event_and_wm_app_wake() -> Result<(),
         .any(|(h, e)| *h == win.hwnd_key() && *e == WindowEvent::Wake));
     Ok(())
 }
+
+#[test]
+fn f01_island_non_drag_finish_clears_is_dragging() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("tpm-f01-drag-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut persistence = crate::state::AppPersistence::load(&dir);
+    let state = (*crate::state::fixture_view_state(true, false)).clone();
+    let renderer = crate::surfaces::SharedRenderer::new();
+    let card = crate::surfaces::card::DesktopCardSurface::new(100, 100, 384, 168, true, false)?;
+    let mut island = crate::surfaces::island::IslandSurface::new(200, 20, true, false)?;
+    island.on_drag_start();
+    assert!(island.is_dragging());
+    let res = super::finish_drag(
+        super::WindowDrag {
+            target: super::DragTarget::Island,
+            hwnd_key: island.hwnd_key(),
+            start_cursor: (210, 30),
+            start_pos: (200, 20),
+            dragging: false,
+        },
+        &card,
+        &mut island,
+        &mut persistence,
+        &dir,
+        &state,
+        &renderer,
+        std::time::Instant::now(),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(res, (false, false));
+    assert!(!island.is_dragging());
+    Ok(())
+}

@@ -11,6 +11,8 @@ mod brand_icons_scale;
 pub mod canvas;
 pub mod canvas_chrome;
 pub mod gradients;
+// `icons::draw_branch_rail` is still used by `bench_scenes.rs` (`bench-harness`); keep `icons.rs` 0 diff.
+#[cfg_attr(not(feature = "bench-harness"), allow(dead_code))]
 pub mod icons;
 pub mod layout_kit;
 pub mod menu_icons;

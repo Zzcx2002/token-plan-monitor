@@ -517,7 +517,8 @@ pub(super) fn render_island_frame_morphed(
                 }
             } else {
                 if fade_alpha < 0.995 {
-                    crossfade_body_y_px = Some((pad_f + 38.0 * s).round().max(0.0) as u32);
+                    let y_dp = if expanded { 38.0 } else { 2.0 };
+                    crossfade_body_y_px = Some((pad_f + y_dp * s).round().max(0.0) as u32);
                 }
                 render_island_expanded(
                     &mut view,
@@ -552,9 +553,15 @@ pub(super) fn render_island_frame_morphed(
                 item.1 += pad_dp;
                 item.2 += pad_dp;
             }
-            (text_items, centered_mask, crossfade_body_y_px, fade_alpha)
+            (
+                text_items,
+                centered_mask,
+                crossfade_body_y_px,
+                fade_alpha,
+                radius,
+            )
         },
-        |dib, (text_items, centered_mask, crossfade_body_y_px, fade_alpha)| {
+        |dib, (text_items, centered_mask, crossfade_body_y_px, fade_alpha, radius)| {
             flush_text_rows_alpha(
                 dib,
                 renderer.dwrite.as_ref(),
@@ -571,6 +578,8 @@ pub(super) fn render_island_frame_morphed(
                     cw,
                     ch,
                     y_start,
+                    radius,
+                    s,
                     fade_alpha,
                 );
             }

@@ -198,10 +198,10 @@ fn g_r10e_2_vector_geometry_silent_sonar_clamps_and_grayscale_distinction() -> R
     list.push_slot(big);
     assert!(list.needs_full_frame());
 
-    // 3. Overview rail clearance: child center 57.5dp clears 52.75dp rail end.
+    // 3. Overview rail clearance: child center 57.5dp clears 50.25dp rail end by >= 2.0dp.
     let os = OverviewRowCols::compute(16.0, 380.0, true);
     assert!((os.phase_cx - (16.0 + OVERVIEW_SUB_PHASE_CX_OFF_DP)).abs() < 0.01);
-    assert!(os.phase_cx - 4.25 > 16.0 + OVERVIEW_RAIL_END_OFF_DP);
+    assert!((os.phase_cx - 4.375) - (16.0 + OVERVIEW_RAIL_END_OFF_DP) >= 2.0);
 
     // 4. Grayscale 4-state shape distinction (R-A, W-A, W-C, ErrorCross, Completed).
     let pal = &tpm_core::presentation::palette::DARK_PALETTE;
@@ -375,7 +375,33 @@ fn g_r10e_4_5_6_mutex_buckets_card_atomic_and_size_of_invariants() -> Result<(),
     assert!(mw.last_overlay_rects_slice().is_empty());
     mw.on_enter_size_move();
     assert!(!mw.agent_phase_armed());
-    mw.on_user_resize_exit();
+    mw.on_user_resize_exit(&st_run);
+    assert!(mw.agent_phase_armed());
+    // Pass-2 overlay records 8dp-padded rects and skips covered dirty-rect slots.
+    if !st_run.accounts.is_empty() {
+        let scale = mw.win_dpi_scale_for_test();
+        mw.overview.hookup_menu_for = Some(0);
+        mw.render(&st_run, &ren)?;
+        let rects = mw.last_overlay_rects_slice();
+        if let Some(r) = rects.first() {
+            let min_w = ((176.0 + 2.0 * OVERLAY_SHADOW_PAD_DP) * scale).floor() as i32;
+            assert!(
+                r[2] - r[0] >= min_w,
+                "overlay width {} < {min_w}",
+                r[2] - r[0]
+            );
+        } else {
+            return Err("expected Pass-2 overlay rect when hookup_menu_for=Some(0)".to_string());
+        }
+        mw.set_test_overlay_covering_phase_slots();
+        let before_dib = mw.dib_bytes_snapshot();
+        assert_eq!(mw.tick_agent_phase_dirty(&st_run, &ren), 0);
+        assert_eq!(mw.dib_bytes_snapshot(), before_dib);
+        mw.overview.hookup_menu_for = None;
+        mw.render(&st_run, &ren)?;
+        assert!(mw.last_overlay_rects_slice().is_empty());
+        assert!(mw.tick_agent_phase_dirty(&st_run, &ren) >= 1);
+    }
     mw.switch_tab(MainTab::Tokens, &st_run, &ren)?;
     assert!(!mw.agent_clock_armed() && !mw.agent_phase_armed());
     mw.switch_tab(MainTab::Overview, &st_run, &ren)?;
@@ -383,10 +409,37 @@ fn g_r10e_4_5_6_mutex_buckets_card_atomic_and_size_of_invariants() -> Result<(),
     assert!(!mw.agent_clock_armed() && !mw.agent_phase_armed());
     mw.hide();
 
-    // Island 30ms normal cadence & reduce_motion 1000ms expanded / 0 collapsed.
+    // Island 30ms normal cadence, dirty-slot vs bucket/delta fallback, and reduce_motion 1000ms/0.
+    use crate::surfaces::island_pulse_dirty::IslandTickPath;
+    let mut isl_rm = IslandSurface::new(200, 20, true, true)?;
+    isl_rm.show(&st_run, &ren)?;
+    assert_eq!(isl_rm.pulse_interval_ms(), 0);
+    isl_rm.set_expanded(true, &st_run, &ren)?;
+    assert_eq!(isl_rm.pulse_interval_ms(), 1000);
+    isl_rm.on_timer_tick(1000, &st_run, &ren)?;
+    assert_eq!(isl_rm.last_tick_path(), IslandTickPath::None);
+    let mut st_bucket = st_run.clone();
+    st_bucket.agents[0].elapsed_base_secs = Some(999);
+    isl_rm.on_timer_tick(2000, &st_bucket, &ren)?;
+    assert_eq!(isl_rm.last_tick_path(), IslandTickPath::FullRender);
+    isl_rm.set_expanded(false, &st_run, &ren)?;
+    assert_eq!(isl_rm.pulse_interval_ms(), 0);
+    isl_rm.hide();
+
     let mut isl = IslandSurface::new(200, 20, true, false)?;
     isl.show(&st_run, &ren)?;
     assert_eq!(isl.pulse_interval_ms(), 30);
+    isl.on_timer_tick(30, &st_run, &ren)?;
+    assert!(matches!(isl.last_tick_path(), IslandTickPath::DirtySlots(n) if n >= 1));
+    isl.set_expanded(true, &st_run, &ren)?;
+    let mut st_exp_bucket = st_run.clone();
+    st_exp_bucket.agents[0].elapsed_base_secs = Some(777);
+    isl.on_timer_tick(60, &st_exp_bucket, &ren)?;
+    assert_eq!(isl.last_tick_path(), IslandTickPath::FullRender);
+    isl.note_tokens(100, 1000, &st_exp_bucket);
+    isl.note_tokens(250, 1000, &st_exp_bucket);
+    isl.on_timer_tick(1500, &st_exp_bucket, &ren)?;
+    assert_eq!(isl.last_tick_path(), IslandTickPath::FullRender);
     isl.on_drag_start();
     assert!(isl.is_dragging());
     isl.on_drag_cancel();
@@ -394,10 +447,16 @@ fn g_r10e_4_5_6_mutex_buckets_card_atomic_and_size_of_invariants() -> Result<(),
     isl.hide();
     assert_eq!(isl.pulse_interval_ms(), 0);
 
-    // DesktopCard atomic height (no height spring).
+    // DesktopCard atomic height (no height spring) and 30ms chip-only pulse timer.
     let mut card = DesktopCardSurface::new(100, 100, 384, 168, true, false)?;
+    card.set_force_motion_in_test(true);
     card.show(&st_run, &ren)?;
-    assert!(card.tick_phase_chips_dirty(&st_run, &ren) <= MAX_CARD_PHASE_SLOTS);
+    assert_eq!(card.anim_timer_period_ms(), PHASE_ANIM_TICK_MS);
+    let updated = card.tick_phase_chips_dirty(&st_run, &ren);
+    assert!(
+        (1..=MAX_CARD_PHASE_SLOTS).contains(&updated),
+        "expected 1..={MAX_CARD_PHASE_SLOTS} updated chips, got {updated}"
+    );
     card.hide();
     Ok(())
 }

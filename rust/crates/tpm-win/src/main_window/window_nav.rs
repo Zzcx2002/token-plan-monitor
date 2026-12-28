@@ -65,13 +65,14 @@ impl MainWindowSurface {
         Ok(())
     }
 
-    pub fn on_user_resize_exit(&mut self) {
+    pub fn on_user_resize_exit(&mut self, state: &ViewState) {
         self.is_resizing = false;
         let (l, t, r, b) = self.win.get_rect();
         let scale = self.win.dpi_scale().max(0.5);
         self.width_dp = ((r - l).max(1) as f64) / scale;
         self.height_dp = ((b - t).max(1) as f64) / scale;
         self.user_locked_width_dp = Some(self.width_dp);
+        self.sync_agent_phase_timer(state);
     }
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {

@@ -38,6 +38,15 @@ pub(crate) fn island_elapsed_bucket(state: &ViewState, tick_delta_secs: u64) -> 
     any.then_some(hash)
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IslandTickPath {
+    None,
+    DirtySlots(usize),
+    FullRender,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn blend_interior_to_shell(
     dib: &mut crate::win32_sys::dib::DibSurface,
     shell_rgb: [u8; 3],
@@ -45,16 +54,36 @@ pub(super) fn blend_interior_to_shell(
     cw: u32,
     ch: u32,
     y_start: u32,
+    radius_px: f32,
+    scale: f32,
     content_alpha: f32,
 ) {
     let a = content_alpha.clamp(0.0, 1.0);
-    let y0 = y_start.max(pad).min(pad.saturating_add(ch));
-    let y1 = pad.saturating_add(ch).saturating_sub(1).min(dib.height());
-    let x0 = pad.saturating_add(1).min(dib.width());
-    let x1 = pad.saturating_add(cw).saturating_sub(1).min(dib.width());
+    let inset = (1.5 * scale).ceil().max(2.0);
+    let ix0 = pad as f32 + inset;
+    let iy0 = pad as f32 + inset;
+    let ix1 = (pad.saturating_add(cw)) as f32 - inset;
+    let iy1 = (pad.saturating_add(ch)) as f32 - inset;
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return;
+    }
+    let ir = (radius_px - inset).max(0.0);
+    let y0 = (y_start as f32).max(iy0).floor() as u32;
+    let y1 = iy1.ceil().min(dib.height() as f32) as u32;
+    let x0 = ix0.floor().max(0.0) as u32;
+    let x1 = ix1.ceil().min(dib.width() as f32) as u32;
     if x0 >= x1 || y0 >= y1 {
         return;
     }
+    let (cx_lo, cx_hi) = (
+        (ix0 + ir).min((ix0 + ix1) * 0.5),
+        (ix1 - ir).max((ix0 + ix1) * 0.5),
+    );
+    let (cy_lo, cy_hi) = (
+        (iy0 + ir).min((iy0 + iy1) * 0.5),
+        (iy1 - ir).max((iy0 + iy1) * 0.5),
+    );
+    let ir_sq = ir * ir;
     let (sr, sg, sb) = (
         f32::from(shell_rgb[0]),
         f32::from(shell_rgb[1]),
@@ -63,8 +92,15 @@ pub(super) fn blend_interior_to_shell(
     let stride = dib.stride_bytes();
     let px = dib.pixels_mut();
     for y in y0 as usize..y1 as usize {
+        let py = y as f32 + 0.5;
+        let dy = py - py.clamp(cy_lo, cy_hi);
         let row = y * stride;
         for x in x0 as usize..x1 as usize {
+            let pxf = x as f32 + 0.5;
+            let dx = pxf - pxf.clamp(cx_lo, cx_hi);
+            if dx * dx + dy * dy > ir_sq {
+                continue;
+            }
             let off = row + x * 4;
             if px[off + 3] == 255 {
                 px[off] = (sb + (f32::from(px[off]) - sb) * a)
@@ -191,4 +227,157 @@ pub(super) fn update_island_dirty_slots(
         )?;
     }
     Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::state::{fixture_view_state, AgentPhase, AgentRowView};
+    use crate::surfaces::island::MorphStage;
+    use crate::surfaces::island_geom::ISLAND_SOFT;
+    use crate::surfaces::island_render::render_island_frame_morphed;
+    use crate::surfaces::SurfaceBacking;
+    use crate::win32_sys::dib::DibSurface;
+    use crate::win32_sys::window::{Win32Window, WindowSpec};
+
+    #[test]
+    fn blend_interior_fades_header_and_preserves_rounded_border() -> Result<(), String> {
+        let (pad, cw, ch) = (12u32, 120u32, 60u32);
+        let mut dib = DibSurface::new(cw + pad * 2, ch + pad * 2)?;
+        for px in dib.pixels_mut().as_chunks_mut::<4>().0 {
+            *px = [200, 200, 200, 255];
+        }
+        let before = dib.pixels().to_vec();
+        blend_interior_to_shell(
+            &mut dib,
+            ISLAND_SOFT.shell,
+            pad,
+            cw,
+            ch,
+            pad + 2,
+            16.0,
+            1.0,
+            0.5,
+        );
+        let stride = dib.stride_bytes();
+        // Header interior pixel (x=pad+40, y=pad+8) smoothly blends halfway toward shell.
+        let hdr = (pad as usize + 8) * stride + (pad as usize + 40) * 4;
+        assert!(dib.pixels()[hdr + 2] < 200 && dib.pixels()[hdr + 2] > ISLAND_SOFT.shell[0]);
+        // Outer perimeter 1px border (top, bottom, left, right, corner) stays untouched.
+        for (x, y) in [
+            (pad + 60, pad),
+            (pad + 60, pad + ch - 1),
+            (pad, pad + 30),
+            (pad + cw - 1, pad + 30),
+            (pad + 2, pad + 2),
+        ] {
+            let off = y as usize * stride + x as usize * 4;
+            assert_eq!(&dib.pixels()[off..off + 4], &before[off..off + 4]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn collapse_crossfade_smoothly_fades_header_without_border_dim() -> Result<(), String> {
+        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut st = (*fixture_view_state(true, false)).clone();
+        st.agent_enabled = true;
+        st.agent_show_island = true;
+        st.agents = vec![AgentRowView {
+            title: "Claude Code".to_string(),
+            brand_id: "claude_code".to_string(),
+            phase: AgentPhase::Running,
+            status_text: "运行中".to_string(),
+            is_subagent: false,
+            is_last_child: true,
+            elapsed_label: "00:12".to_string(),
+            subagent_count: 0,
+            subagent_kind: String::new(),
+            elapsed_base_secs: Some(12),
+            is_orca: false,
+            is_bot: false,
+            source: "hook".to_string(),
+        }];
+        let win = Win32Window::create(&WindowSpec {
+            title: "Crossfade Test",
+            x: 0,
+            y: 0,
+            width: 420,
+            height: 220,
+            layered: true,
+            tool_window: true,
+            resizable: false,
+            is_dark: true,
+            surface_rgb: (20, 22, 27),
+            border_rgb: (50, 54, 64),
+            small_round: false,
+        })?;
+        let ren = SharedRenderer::new();
+        let mut backing = SurfaceBacking::new();
+        let collapsed = BTreeSet::new();
+        let mut hits = Vec::new();
+        let mut pin = (0.0, 0.0, 0.0, 0.0);
+        let mut footer = None;
+        let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, 1.0) as usize;
+        let mut sample =
+            |backing: &mut SurfaceBacking, alpha: f32| -> Result<(u64, [u8; 4]), String> {
+                render_island_frame_morphed(
+                    &win,
+                    backing,
+                    (0, 0),
+                    1.0,
+                    false,
+                    false,
+                    0.0,
+                    0.25,
+                    true,
+                    0,
+                    0.0,
+                    600.0,
+                    0,
+                    &collapsed,
+                    &mut hits,
+                    &mut pin,
+                    &mut footer,
+                    392.0,
+                    120.0,
+                    Some(16.0),
+                    MorphStage::Crossfade(alpha),
+                    false,
+                    true,
+                    None,
+                    &st,
+                    &ren,
+                )?;
+                let dib = backing.dib_mut().ok_or("no dib")?;
+                let stride = dib.stride_bytes();
+                let px = dib.pixels();
+                let mut hdr_energy = 0u64;
+                for y in (pad + 6)..(pad + 34) {
+                    let row = y * stride;
+                    for x in (pad + 8)..(pad + 384) {
+                        let off = row + x * 4;
+                        hdr_energy += u64::from(px[off].saturating_sub(ISLAND_SOFT.shell[2]))
+                            + u64::from(px[off + 1].saturating_sub(ISLAND_SOFT.shell[1]))
+                            + u64::from(px[off + 2].saturating_sub(ISLAND_SOFT.shell[0]));
+                    }
+                }
+                let bot = (pad + 119) * stride + (pad + 196) * 4;
+                Ok((hdr_energy, [px[bot], px[bot + 1], px[bot + 2], px[bot + 3]]))
+            };
+        let (e95, b95) = sample(&mut backing, 0.95)?;
+        let (e50, b50) = sample(&mut backing, 0.50)?;
+        let (e05, b05) = sample(&mut backing, 0.05)?;
+        assert!(
+            e95 > e50 && e50 > e05,
+            "header must fade smoothly: {e95} > {e50} > {e05}"
+        );
+        assert_eq!(b95, b50);
+        assert_eq!(b50, b05);
+        Ok(())
+    }
 }

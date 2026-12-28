@@ -158,6 +158,9 @@ pub(crate) fn finish_drag(
 ) -> (bool, bool) {
     release_mouse_capture();
     if !drag.dragging {
+        if drag.target == DragTarget::Island {
+            island.on_drag_cancel();
+        }
         return (false, false);
     }
     let mut dirty = false;

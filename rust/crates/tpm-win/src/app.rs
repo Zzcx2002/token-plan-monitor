@@ -267,7 +267,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                         island.set_resizing(true, &state);
                     }
                     WindowEvent::ExitSizeMove if hwnd_key == main_win.hwnd_key() => {
-                        main_win.on_user_resize_exit();
+                        main_win.on_user_resize_exit(&state);
                         let (mw, mh) = main_win.size_dp();
                         persistence.geometry.insert("main".to_string(), [mw, mh]);
                         persistence.mark_dirty(now);

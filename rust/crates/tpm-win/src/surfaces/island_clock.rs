@@ -49,12 +49,23 @@ impl IslandSurface {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn last_tick_path(
+        &self,
+    ) -> crate::surfaces::island_pulse_dirty::IslandTickPath {
+        self.last_tick_path
+    }
+
     pub fn on_timer_tick(
         &mut self,
         now_ms: u64,
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
+        #[cfg(test)]
+        {
+            self.last_tick_path = crate::surfaces::island_pulse_dirty::IslandTickPath::None;
+        }
         let delta_expired = self.delta_pulse_until_ms.is_some_and(|u| now_ms >= u);
         if delta_expired {
             self.delta_pulse_until_ms = None;
@@ -64,6 +75,11 @@ impl IslandSurface {
         if self.pulse_interval_ms == 0 {
             if delta_expired && self.visible {
                 self.render(state, renderer)?;
+                #[cfg(test)]
+                {
+                    self.last_tick_path =
+                        crate::surfaces::island_pulse_dirty::IslandTickPath::FullRender;
+                }
             }
             return Ok(());
         }
@@ -76,6 +92,11 @@ impl IslandSurface {
         if self.pulse_interval_ms == 1000 {
             if bucket_changed || delta_expired {
                 self.render(state, renderer)?;
+                #[cfg(test)]
+                {
+                    self.last_tick_path =
+                        crate::surfaces::island_pulse_dirty::IslandTickPath::FullRender;
+                }
             }
             return Ok(());
         }
@@ -85,11 +106,22 @@ impl IslandSurface {
             || self.phase_slots.needs_full_frame()
         {
             self.render(state, renderer)?;
+            #[cfg(test)]
+            {
+                self.last_tick_path =
+                    crate::surfaces::island_pulse_dirty::IslandTickPath::FullRender;
+            }
             return Ok(());
         }
         if !self.phase_slots.is_empty() {
             let phase_ms = if now_ms == 0 { now_phase_ms() } else { now_ms };
-            let _ = update_island_dirty_slots(self, phase_ms, renderer)?;
+            let n = update_island_dirty_slots(self, phase_ms, renderer)?;
+            #[cfg(test)]
+            {
+                self.last_tick_path =
+                    crate::surfaces::island_pulse_dirty::IslandTickPath::DirtySlots(n);
+            }
+            let _ = n;
         }
         Ok(())
     }

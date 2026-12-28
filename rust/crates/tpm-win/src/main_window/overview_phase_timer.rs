@@ -197,9 +197,11 @@ impl MainWindowSurface {
         }
         let t0 = std::time::Instant::now();
         let _ = self.render(state, renderer);
-        self.note_anim_render_ms(t0.elapsed().as_secs_f64() * 1000.0);
-        if self.anim_backed_off && self.anim.timer_armed() && self.anim.timer_period_ms() != 30 {
-            self.sync_anim_timer(self.win.dpi_scale().max(0.5) as f32);
+        if self.anim.timer_armed() {
+            self.note_anim_render_ms(t0.elapsed().as_secs_f64() * 1000.0);
+            if self.anim_backed_off && self.anim.timer_period_ms() != 30 {
+                self.sync_anim_timer(self.win.dpi_scale().max(0.5) as f32);
+            }
         }
     }
 
@@ -264,35 +266,79 @@ impl MainWindowSurface {
         self.kill_agent_phase_timer();
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_overlay_covering_phase_slots(&mut self) {
+        if let Some(s) = self.phase_slots.iter().next() {
+            let pad = (crate::main_window::overlay::OVERLAY_SHADOW_PAD_DP
+                * self.win.dpi_scale().max(0.5) as f32)
+                .ceil() as i32;
+            let (mut x0, mut y0) = (i32::from(s.rect_x), i32::from(s.rect_y));
+            let (mut x1, mut y1) = (x0 + i32::from(s.rect_w), y0 + i32::from(s.rect_h));
+            for slot in self.phase_slots.iter().skip(1) {
+                x0 = x0.min(i32::from(slot.rect_x));
+                y0 = y0.min(i32::from(slot.rect_y));
+                x1 = x1.max(i32::from(slot.rect_x) + i32::from(slot.rect_w));
+                y1 = y1.max(i32::from(slot.rect_y) + i32::from(slot.rect_h));
+            }
+            self.last_overlay_rects_px[0] = [
+                x0.saturating_sub(pad),
+                y0.saturating_sub(pad),
+                x1.saturating_add(pad),
+                y1.saturating_add(pad),
+            ];
+            self.last_overlay_rects_len = 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn win_dpi_scale_for_test(&self) -> f32 {
+        self.win.dpi_scale().max(0.5) as f32
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dib_bytes_snapshot(&mut self) -> Vec<u8> {
+        self.backing
+            .dib_mut()
+            .map_or_else(Vec::new, |d| d.pixels().to_vec())
+    }
+
     /// Dirty-rect `0x3046` micro-icon pulse tick (`+0 GDI`, no `validate_full`).
     /// Skips while `0x3044` is active, resizing, or scroll-dragging.
     pub fn on_agent_phase_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        let _ = self.tick_agent_phase_dirty(state, renderer);
+    }
+
+    pub(crate) fn tick_agent_phase_dirty(
+        &mut self,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> usize {
         if !self.visible
             || self.active_tab != MainTab::Overview
             || self.anim.reduce_motion()
             || !has_active_overview_agent(state)
         {
             self.kill_agent_phase_timer();
-            return;
+            return 0;
         }
         if self.anim.timer_armed() || self.is_resizing || self.scroll_dragging {
-            return;
+            return 0;
         }
         if self.phase_slots.needs_full_frame() {
             let _ = self.render(state, renderer);
-            return;
+            return 0;
         }
         if self.phase_slots.is_empty() {
             self.kill_agent_phase_timer();
-            return;
+            return 0;
         }
         let overlays = &self.last_overlay_rects_px[..self.last_overlay_rects_len as usize];
         let now_ms = now_phase_ms();
         let Some(dib) = self.backing.dib_mut() else {
-            return;
+            return 0;
         };
         let Ok(mut micro) = renderer.phase_micro_buf.try_borrow_mut() else {
-            return;
+            return 0;
         };
         dib.gdi_flush();
         let mut blits = [(0u32, 0u32, 0u32, 0u32); MAX_MAIN_PHASE_SLOTS];
@@ -320,5 +366,6 @@ impl MainWindowSurface {
                 self.win.release_dc(dc);
             }
         }
+        blit_n
     }
 }

@@ -312,6 +312,14 @@ pub(crate) fn push_r10e_scenes(
         dpi_pct: 100,
         render: Box::new(move |renderer| {
             let mut st = build_r10e_state(&dark_base, true, true);
+            // Keep exactly 3 visible agents (W-C, R-A, ErrorCross) so none hide behind `+N` overflow.
+            st.agents.truncate(3);
+            if let Some(m3) = st.m3.as_mut() {
+                let m3 = Arc::make_mut(m3);
+                m3.island_group_keys.truncate(3);
+                m3.agent_groups.retain(|g| g.id != "r10e:g3");
+            }
+            st.agent_overflow = 0;
             st.accounts = dark_base.accounts.clone();
             st.card_style = crate::state::CardStyle::Bar;
             st.card_plan_mode = crate::state::CardPlanMode::Single;

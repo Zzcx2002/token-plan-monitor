@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Agent Dynamic Island (`WS_EX_LAYERED` + `UpdateLayeredWindow(ULW_ALPHA)`).
-//! `SharedPulseClock` locked to `125 ms (8 Hz)` auto-stops (`KillTimer`) whenever
+//! `SharedPulseClock` locked to `30 ms (32 Hz)` auto-stops (`KillTimer`) whenever
 //! hidden, idle, waiting-only, resizing, or reduced motion.
 //! Unified `0x506` motion controller handles two-stage open/close morph, snap slide,
 //! and snap indicator fade atomically in one `UpdateLayeredWindow` frame.
@@ -105,6 +105,8 @@ pub struct IslandSurface {
     >,
     pub(super) is_dragging: bool,
     pub(super) last_rendered_bucket: Option<u64>,
+    #[cfg(test)]
+    pub(super) last_tick_path: crate::surfaces::island_pulse_dirty::IslandTickPath,
 }
 
 impl IslandSurface {
@@ -188,6 +190,8 @@ impl IslandSurface {
             phase_slots: crate::render::agent_phase_anim::PhaseSlotList::new(),
             is_dragging: false,
             last_rendered_bucket: None,
+            #[cfg(test)]
+            last_tick_path: crate::surfaces::island_pulse_dirty::IslandTickPath::None,
         })
     }
 

@@ -9,7 +9,7 @@ use super::{hex_rgb, hex_rgba, SharedRenderer, TextRow};
 use crate::main_window::controls::format_tokens_compact;
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::icons::draw_bot_glyph;
-use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -32,8 +32,6 @@ pub(super) fn draw_hover_agent_row(
     let Some(a) = active_agents.first() else {
         return;
     };
-    let pv = phase_visual(a.phase, pal);
-    let (_kind, _col) = (pv.icon, hex_rgba(pv.color_hex, 255));
     fill_rounded_rect(
         view,
         pf + pad_dp * s,

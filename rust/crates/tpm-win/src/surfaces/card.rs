@@ -406,6 +406,16 @@ impl DesktopCardSurface {
         self.sync_anim_timer();
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_force_motion_in_test(&mut self, v: bool) {
+        self.force_motion_in_test = v;
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn anim_timer_period_ms(&self) -> u32 {
+        self.anim_timer_period_ms
+    }
+
     pub fn on_size(&mut self, w_px: i32, h_px: i32, state: &ViewState, renderer: &SharedRenderer) {
         if w_px <= 0 || h_px <= 0 {
             return;
@@ -414,10 +424,10 @@ impl DesktopCardSurface {
         self.width_dp = w_px as f64 / self.scale;
         self.height_dp = h_px as f64 / self.scale;
         self.anim.snap_height(self.height_dp as f32);
-        self.sync_anim_timer();
         if self.visible {
             let _ = self.render_inner_present(w_px as u32, h_px as u32, state, renderer, true);
         }
+        self.sync_anim_timer();
     }
 
     #[cfg(feature = "bench-harness")]
