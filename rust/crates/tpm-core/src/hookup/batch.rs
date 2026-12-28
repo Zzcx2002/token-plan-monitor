@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 
 use crate::error::{CoreError, CoreResult};
-pub use crate::hookup::batch_exec::execute_multi_cli_apply;
+pub use crate::hookup::batch_exec::{
+    execute_multi_cli_apply, execute_multi_cli_apply_with_zcode_probe,
+};
 pub use crate::hookup::batch_rollback::{
     rollback_batch_journal, BatchRollbackEntry, BatchRollbackJournal, BatchRollbackReport,
 };
@@ -19,10 +21,24 @@ use crate::hookup::matrix::{
     resolve_route_base_url_for_mode, PlanScopeKind, QuotaGuardInput, QuotaGuardVerdict,
 };
 use crate::hookup::openclaw_cli::OpenClawPaths;
+use crate::hookup::zcode_probe::{probe_zcode_running, ZCodeProbeResult, ZCODE_RUNNING_BLOCK_MSG};
 use crate::providers::get_provider;
 
-/// Fixed total lock/execution order preventing cross-CLI deadlocks.
+/// Legacy 5-CLI lock/execution order kept intact for `tpm-win` backward compatibility.
 pub const BATCH_CLI_ORDER: &[&str] = &["claude", "codex", "hermes", "openclaw", "opencode"];
+
+/// Fixed 9-CLI total lock/execution order preventing cross-CLI deadlocks.
+pub const BATCH_CLI_ORDER_9: &[&str] = &[
+    "claude",
+    "codex",
+    "hermes",
+    "openclaw",
+    "opencode",
+    "kimi_code",
+    "zcode",
+    "minimax_code",
+    "qwen_code",
+];
 
 #[derive(Clone)]
 pub struct MultiCliTargetInput {
@@ -128,7 +144,7 @@ pub struct MultiCliApplyReport {
 }
 
 fn cli_order_rank(cli: &str) -> Option<usize> {
-    BATCH_CLI_ORDER.iter().position(|&c| c == cli)
+    BATCH_CLI_ORDER_9.iter().position(|&c| c == cli)
 }
 
 fn provider_display(provider: &str) -> &'static str {
@@ -140,6 +156,18 @@ fn provider_display(provider: &str) -> &'static str {
 /// Validate all targets, check existing syntax and digests, and build a redacted `DryRunPreview`.
 #[inline(never)]
 pub fn plan_multi_cli_apply(req: &MultiCliApplyRequest) -> CoreResult<MultiCliApplyPlan> {
+    plan_multi_cli_apply_with_zcode_probe(req, |p| probe_zcode_running(Some(p)))
+}
+
+/// Validate all targets using an injectable ZCode running-process probe (`D-49`).
+#[inline(never)]
+pub fn plan_multi_cli_apply_with_zcode_probe<F>(
+    req: &MultiCliApplyRequest,
+    zcode_probe: F,
+) -> CoreResult<MultiCliApplyPlan>
+where
+    F: FnOnce(&std::path::Path) -> CoreResult<ZCodeProbeResult>,
+{
     if req.targets.is_empty() {
         return Err(CoreError::Validation(
             "请至少选择一个要配置的 CLI".to_string(),
@@ -162,6 +190,14 @@ pub fn plan_multi_cli_apply(req: &MultiCliApplyRequest) -> CoreResult<MultiCliAp
         ordered.push(target);
     }
     ordered.sort_by_key(|t| cli_order_rank(t.cli_target).unwrap_or(usize::MAX));
+
+    if let Some(z_target) = ordered.iter().find(|t| t.cli_target == "zcode") {
+        let res = zcode_probe(&z_target.config_path)
+            .map_err(|_| CoreError::Validation(ZCODE_RUNNING_BLOCK_MSG.to_string()))?;
+        if res.running || res.lock_dir_present {
+            return Err(CoreError::Validation(ZCODE_RUNNING_BLOCK_MSG.to_string()));
+        }
+    }
 
     let mut planned = Vec::with_capacity(ordered.len());
     let mut snapshots = Vec::with_capacity(ordered.len());

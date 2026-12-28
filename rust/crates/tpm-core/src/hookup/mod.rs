@@ -18,15 +18,20 @@ pub mod codex_toml;
 pub mod diff_preview;
 pub mod hermes_cli;
 pub mod hermes_yaml;
+pub mod kimi_cli;
 pub mod matrix;
 pub(crate) mod matrix_table;
 pub(crate) mod matrix_url;
+pub mod minimax_cli;
 pub mod openclaw_cli;
 pub mod openclaw_io;
 pub mod opencode_cli;
 pub mod presets;
+pub mod qwen_cli;
 pub mod targets;
 pub mod url_util;
+pub mod zcode_cli;
+pub mod zcode_probe;
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +43,12 @@ mod tests_catalog;
 mod tests_matrix;
 #[cfg(test)]
 mod tests_opencode;
+#[cfg(test)]
+mod tests_r10b_hookup;
+#[cfg(test)]
+mod tests_r10b_pict;
+#[cfg(test)]
+mod tests_r10b_pict_cases;
 #[cfg(test)]
 mod tests_r8_2_batch;
 #[cfg(test)]

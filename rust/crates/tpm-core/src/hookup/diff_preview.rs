@@ -88,6 +88,17 @@ pub fn inspect_existing_cli_state(
 ) -> CoreResult<ExistingCliSnapshot> {
     if cli_target == "opencode" {
         crate::hookup::opencode_cli::validate_opencode_target_path(path)?;
+    } else if matches!(
+        cli_target,
+        "kimi_code" | "zcode" | "minimax_code" | "qwen_code"
+    ) {
+        let label = match cli_target {
+            "kimi_code" => "Kimi Code 配置文件",
+            "zcode" => "ZCode 配置文件",
+            "minimax_code" => "MiniMax Code 配置文件",
+            _ => "Qwen Code 配置文件",
+        };
+        crate::hookup::url_util::validate_hookup_file_path(path, label)?;
     } else {
         guard_safe_config_path(path)?;
     }
@@ -225,6 +236,10 @@ pub fn inspect_existing_cli_state(
             (m, u)
         }
         "opencode" => crate::hookup::opencode_cli::inspect_opencode_document(text)?,
+        "kimi_code" => crate::hookup::kimi_cli::inspect_kimi_document(text)?,
+        "zcode" => crate::hookup::zcode_cli::inspect_zcode_document(text)?,
+        "minimax_code" => crate::hookup::minimax_cli::inspect_minimax_document(text)?,
+        "qwen_code" => crate::hookup::qwen_cli::inspect_qwen_document(text)?,
         other => {
             return Err(CoreError::Validation(format!("未知的接入目标：{other}")));
         }
@@ -277,12 +292,14 @@ fn protocol_label_for(cli_target: &str, api_mode: &str, fallback: ApiProtocol) -
         return ApiProtocol::AnthropicMessages.display_label();
     }
     match api_mode.trim().to_ascii_lowercase().as_str() {
-        "responses" | "codex_responses" | "openai-responses" => {
+        "responses" | "codex_responses" | "openai-responses" | "openai_responses" => {
             ApiProtocol::OpenAiResponses.display_label()
         }
-        "chat" | "chat_completions" | "openai-completions" => {
-            ApiProtocol::OpenAiChatCompletions.display_label()
-        }
+        "chat"
+        | "chat_completions"
+        | "openai"
+        | "openai-completions"
+        | "openai-chat-completions" => ApiProtocol::OpenAiChatCompletions.display_label(),
         "anthropic" | "anthropic_messages" | "anthropic-messages" => {
             ApiProtocol::AnthropicMessages.display_label()
         }

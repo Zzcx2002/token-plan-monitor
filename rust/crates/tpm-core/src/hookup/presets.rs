@@ -305,16 +305,18 @@ pub fn derive_hookup_preset(
             api_mode.to_string(),
         )
     } else if GENERIC_HOOKUP_TARGET_IDS.contains(&target_id) {
+        let target = get_hookup_target(target_id)?;
         let resolved_mode = if api_mode.is_empty() {
-            get_hookup_target(target_id)?.default_api_mode.to_string()
+            target.default_api_mode.to_string()
         } else {
             api_mode.to_string()
         };
-        (
-            spec.default_hookup_base_url(&region, &resolved_mode, &pt),
-            String::new(),
-            resolved_mode,
-        )
+        let url = if target.is_anthropic_mode(&resolved_mode) {
+            spec.default_claude_base_url(&region, &pt)
+        } else {
+            spec.default_openai_base_url(&region, &pt)
+        };
+        (url, String::new(), resolved_mode)
     } else {
         (
             spec.default_claude_base_url(&region, &pt),

@@ -414,3 +414,84 @@ pub(crate) fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
         PathBuf::from(raw)
     }
 }
+
+pub(crate) fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+pub(crate) fn validate_hookup_file_path(path: &Path, label: &str) -> CoreResult<()> {
+    let raw = path.as_os_str().to_string_lossy();
+    let missing = raw.is_empty()
+        || raw.ends_with('/')
+        || raw.ends_with('\\')
+        || path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_none_or(|n| n.trim().is_empty());
+    if missing {
+        return Err(CoreError::Validation(format!("{label} 路径无效")));
+    }
+    crate::atomic_io::guard_safe_config_path(path)?;
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(CoreError::Validation(format!("{label} 路径不能是目录")));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_hookup_api_key(raw: &str) -> CoreResult<String> {
+    let k = raw.trim();
+    if k.is_empty() {
+        return Err(CoreError::Validation("API Key 不能为空".into()));
+    }
+    if raw.contains(['\r', '\n']) || k.bytes().any(|b| !(33..=126).contains(&b)) {
+        return Err(CoreError::Validation(
+            "API Key 包含空白、换行或非 ASCII 非法字符".into(),
+        ));
+    }
+    Ok(k.to_string())
+}
+
+pub(crate) fn validate_managed_provider_id(pid: &str, prefix: &str, label: &str) -> CoreResult<()> {
+    let ok = !pid.is_empty()
+        && pid.len() <= 64
+        && !pid.starts_with("account:")
+        && pid.starts_with(prefix)
+        && pid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if !ok {
+        return Err(CoreError::Validation(format!(
+            "无效的 {label} 服务商标识：{pid}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_hookup_utf8_cas(
+    path: &Path,
+    label: &str,
+    expected: Option<&str>,
+) -> CoreResult<(Option<Vec<u8>>, String, String)> {
+    validate_hookup_file_path(path, label)?;
+    if !path.exists() {
+        if expected.is_some_and(|e| !e.is_empty()) {
+            return Err(CoreError::Validation(format!(
+                "{label} 刚刚被其他程序修改，请重新确认后再操作"
+            )));
+        }
+        return Ok((None, String::new(), String::new()));
+    }
+    let raw = crate::atomic_io::read_file_bounded(path, crate::atomic_io::MAX_CONFIG_FILE_BYTES)?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| CoreError::Validation(format!("{label} 不是有效 UTF-8 文本")))?
+        .strip_prefix('\u{feff}')
+        .map(ToString::to_string)
+        .unwrap_or_else(|| String::from_utf8_lossy(&raw).into_owned());
+    let digest = crate::providers::signing::sha256_hex(&raw);
+    if expected.is_some_and(|e| e != digest) {
+        return Err(CoreError::Validation(format!(
+            "{label} 刚刚被其他程序修改，请重新确认后再操作"
+        )));
+    }
+    Ok((Some(raw), text, digest))
+}
