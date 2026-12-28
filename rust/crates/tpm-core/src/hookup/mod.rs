@@ -48,6 +48,8 @@ mod tests_r10b_hookup;
 #[cfg(test)]
 mod tests_r10b_pict;
 #[cfg(test)]
+mod tests_r10b_pict_cases;
+#[cfg(test)]
 mod tests_r8_2_batch;
 #[cfg(test)]
 mod tests_r8_regression;

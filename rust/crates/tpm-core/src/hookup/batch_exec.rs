@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Fixed-lock-order multi-CLI batch executor (`claude -> codex -> hermes -> openclaw -> opencode`)
-//! with mandatory TOCTOU `expected_version` checks and strict full reverse rollback on failure.
+//! Fixed-lock-order multi-CLI batch executor (`BATCH_CLI_ORDER_9`:
+//! `claude -> codex -> hermes -> openclaw -> opencode -> kimi_code -> zcode -> minimax_code -> qwen_code`)
+//! with `D-49` ZCode running-process guard, mandatory TOCTOU `expected_version` checks,
+//! and strict full reverse rollback on failure.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

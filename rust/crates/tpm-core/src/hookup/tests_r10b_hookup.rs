@@ -128,6 +128,10 @@ fn registry_9cli_matrix_63_urls_and_presets_parity() -> CoreResult<()> {
     for &t in CliTarget::ALL {
         assert_eq!(CliTarget::from_id(t.as_str()), Some(t));
         assert_eq!(t.spec().target, t);
+        assert!(t.spec().supports_auth_style(t.spec().default_auth_style));
+        if !t.spec().default_api_mode.is_empty() {
+            assert!(t.spec().supports_api_mode(t.spec().default_api_mode));
+        }
         if !matches!(t, CliTarget::Claude | CliTarget::Codex) {
             assert_eq!(
                 t.spec().managed_provider_id(PROVIDER_VOLCENGINE),
@@ -241,6 +245,7 @@ fn kimi_cli_lifecycle_context_size_oauth_and_restore() -> CoreResult<()> {
         "[providers.\"managed:kimi-code\"]\ntype = \"kimi\"\n\n",
         "[providers.\"tpm-volcengine\"]\napi_key_env = \"OLD_ENV\"\n\n",
         "[providers.\"tpm-volcengine\".oauth]\ntoken = \"x\"\n\n",
+        "[providers.\"tpm-volcengine\".oauth.nested]\nrefresh = \"y\"\n\n",
         "[models.\"tpm-volcengine/ark-code-latest\"]\n",
         "provider = \"tpm-volcengine\"\nmodel = \"ark-code-latest\"\nmax_context_size = 131072\n",
     );

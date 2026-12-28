@@ -295,13 +295,15 @@ pub fn plan_qwen_patch(
 
 pub fn plan_qwen_restore(doc: &Map<String, Value>) -> CoreResult<(Map<String, Value>, bool)> {
     let mut next = doc.clone();
-    let (mut removed, mut rem) = (HashSet::new(), [false, false]);
+    let (mut removed, mut removed_in_bucket, mut rem) =
+        (HashSet::new(), [false, false], [false, false]);
     if let Some(mp) = next
         .get_mut("modelProviders")
         .and_then(Value::as_object_mut)
     {
         for (i, b) in ["openai", "anthropic"].iter().enumerate() {
             if let Some(arr) = mp.get_mut(*b).and_then(Value::as_array_mut) {
+                let before = arr.len();
                 arr.retain(|e| {
                     if is_tpm_entry(e) {
                         if let Some(id) = e.get("id").and_then(Value::as_str) {
@@ -312,6 +314,7 @@ pub fn plan_qwen_restore(doc: &Map<String, Value>) -> CoreResult<(Map<String, Va
                         true
                     }
                 });
+                removed_in_bucket[i] = arr.len() != before;
                 rem[i] = !arr.is_empty();
             }
         }
@@ -333,8 +336,12 @@ pub fn plan_qwen_restore(doc: &Map<String, Value>) -> CoreResult<(Map<String, Va
         .and_then(|s| s.get_mut("auth")?.as_object_mut())
     {
         if matches!(
-            (auth.get("selectedType").and_then(Value::as_str), rem),
-            (Some("openai"), [false, _]) | (Some("anthropic"), [_, false])
+            (
+                auth.get("selectedType").and_then(Value::as_str),
+                removed_in_bucket,
+                rem
+            ),
+            (Some("openai"), [true, _], [false, _]) | (Some("anthropic"), [_, true], [_, false])
         ) {
             auth.remove("selectedType");
         }

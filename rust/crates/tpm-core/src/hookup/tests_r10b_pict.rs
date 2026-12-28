@@ -13,11 +13,16 @@ use crate::hookup::batch::{
     rollback_batch_journal, MultiCliApplyRequest, MultiCliTargetInput, BATCH_CLI_ORDER,
     BATCH_CLI_ORDER_9,
 };
+use crate::hookup::diff_preview::inspect_existing_cli_state;
 use crate::hookup::matrix::{
-    evaluate_quota_guard, lookup_plan_cli_route, resolve_route_base_url_for_mode, PlanScopeKind,
-    QuotaGuardInput, QuotaGuardVerdict,
+    evaluate_quota_guard, PlanScopeKind, QuotaGuardInput, QuotaGuardVerdict,
 };
 use crate::hookup::openclaw_cli::resolve_openclaw_paths;
+use crate::hookup::tests_r10b_pict_cases::{
+    assert_order2_pairwise_coverage, assert_snapshot_match, make_target_input, nine_cli_paths,
+    parse_row, plan_defaults, seed_content, select_subset, snapshot_files, ENV_KEY_CLIS,
+    QA_PICT_48,
+};
 use crate::hookup::zcode_probe::{ZCodeProbeResult, ZCODE_RUNNING_BLOCK_MSG};
 use crate::providers::signing::sha256_hex;
 
@@ -232,140 +237,185 @@ fn d38_and_mimo_guards_block_invalid_modes_hosts_and_prefixes() -> CoreResult<()
     Ok(())
 }
 
-// Format: cli|scope|api_mode|auth_style|key_or_S|allow(1/0)|apply_disk(1/0)
-const PICT_48: &[&str] = &[
-    "claude|VC||api_key|S|1|1",
-    "claude|VT|anthropic|api_key|S|1|0",
-    "claude|BC|anthropic-messages|api_key|sk-sp-1|1|0",
-    "claude|MT|anthropic|api_key|tp-1234|1|0",
-    "claude|AP|anthropic|env_key||0|0",
-    "codex|VC|responses|bearer|S|1|1",
-    "codex|AT|responses|env_key||1|0",
-    "codex|BC|chat|bearer|sk-sp-1|1|0",
-    "codex|BC|responses|bearer|sk-sp-1|0|0",
-    "codex|MT|responses|bearer|sk-payg|0|0",
-    "hermes|VC|chat_completions|api_key|S|1|1",
-    "hermes|AP|codex_responses|env_key||1|0",
-    "hermes|BT|anthropic_messages|api_key|sk-tp-1|1|0",
-    "hermes|BC|codex_responses|api_key|sk-sp-1|0|0",
-    "hermes|MT|anthropic_messages|api_key|tp-9|1|0",
-    "openclaw|VT|openai-completions|api_key|S|1|0",
-    "openclaw|AT|openai-responses|env_key||1|0",
-    "openclaw|BC|anthropic-messages|api_key|sk-sp-1|1|0",
-    "openclaw|BC|openai-responses|api_key|sk-sp-1|0|0",
-    "openclaw|MT|openai-completions|api_key|ttp-1|1|0",
-    "opencode|VC|openai-completions|api_key|S|1|1",
-    "opencode|BT|openai-responses|env_key||1|0",
-    "opencode|BC|openai-completions|api_key|sk-sp-1|1|0",
-    "opencode|BC|openai-responses|api_key|sk-sp-1|0|0",
-    "opencode|MT|anthropic-messages|api_key|tp-1|0|0",
-    "kimi_code|VC|openai|api_key|S|1|1",
-    "kimi_code|AP|openai_responses|env_key||1|0",
-    "kimi_code|VT|anthropic|api_key|S|1|1",
-    "kimi_code|BC|openai|api_key|sk-sp-1|1|0",
-    "kimi_code|BC|openai_responses|api_key|sk-sp-1|0|0",
-    "kimi_code|MT|anthropic|api_key|sk-bad|0|0",
-    "zcode|VC|openai-chat-completions|api_key|S|1|1",
-    "zcode|AT|openai-responses|api_key|S|1|0",
-    "zcode|BT|anthropic-messages|api_key|sk-tp-1|1|0",
-    "zcode|BC|openai-responses|api_key|sk-sp-1|0|0",
-    "zcode|MT|anthropic-messages|api_key|tpp-1|1|0",
-    "zcode|VC|openai-chat-completions|env_key||0|0",
-    "minimax_code|VC|openai-completions|api_key|S|1|1",
-    "minimax_code|AP|openai-responses|api_key|S|1|0",
-    "minimax_code|BC|anthropic-messages|api_key|sk-sp-1|1|0",
-    "minimax_code|BC|openai-responses|api_key|sk-sp-1|0|0",
-    "minimax_code|MT|openai-completions|env_key||0|0",
-    "qwen_code|VC|openai-completions|api_key|S|1|1",
-    "qwen_code|AT|openai-responses|env_key||1|0",
-    "qwen_code|BC|anthropic-messages|api_key|sk-sp-1|1|0",
-    "qwen_code|BC|openai-responses|api_key|sk-sp-1|0|0",
-    "qwen_code|MT|anthropic-messages|api_key|tp-5|1|0",
-    "qwen_code|MT|openai-completions|api_key|sk-bad|0|0",
-];
-
 #[test]
 fn pict_48_pairwise_matrix_across_all_9_clis() -> CoreResult<()> {
-    assert_eq!(PICT_48.len(), 48);
+    assert_order2_pairwise_coverage()?;
     let tmp = TempGuard::new("tpm-r10b-pict48")?;
-    let (mut clis, mut scopes) = (HashSet::new(), HashSet::new());
-    for (idx, line) in PICT_48.iter().enumerate() {
-        let p: Vec<&str> = line.split('|').collect();
-        let (cli, scope, mode, auth) = (p[0], scope_of(p[1])?, p[2], p[3]);
-        let key = if p[4] == "S" { S } else { p[4] };
-        let (allow, disk) = (p[5] == "1", p[6] == "1");
-        clis.insert(cli);
-        scopes.insert(scope.display_label());
-        let route = lookup_plan_cli_route(scope, cli)
-            .ok_or_else(|| CoreError::Validation("no route".into()))?;
-        let url = resolve_route_base_url_for_mode(route, "", mode)?;
-        let model = match scope {
-            PlanScopeKind::BailianCoding | PlanScopeKind::BailianToken => "qwen-coder-plus",
-            PlanScopeKind::MimoToken => "mimo-v2.6-pro",
-            _ => "ark-code-latest",
-        };
-        let g = QuotaGuardInput {
-            plan_scope: scope,
-            cli_target: cli,
-            base_url: &url,
-            api_mode: mode,
-            auth_style: auth,
-            api_key: key,
-            env_key: if auth == "env_key" {
-                "TPM_TEST_KEY"
+    let (mut applied_clis, mut env_key_applied) = (HashSet::new(), HashSet::new());
+    for (idx, line) in QA_PICT_48.iter().enumerate() {
+        let r = parse_row(line)?;
+        let (scope, official_model, key, payg_url) = plan_defaults(r.plan, S)?;
+        let d = tmp.path().join(format!("r{idx}"));
+        let (data, home) = (d.join("data"), d.join("home"));
+        let (paths, oc) = nine_cli_paths(&home)?;
+        let selected = select_subset(idx, r.subset, r.cred);
+        let sel_set: HashSet<&str> = selected.iter().copied().collect();
+        let last_sel = selected.last().copied();
+        for (cli, p) in &paths {
+            let is_sel = sel_set.contains(cli);
+            let skip_create = is_sel
+                && (r.state == "FreshPreCreate"
+                    || (r.subset == "MixedInstalledAndUninstalled" && Some(*cli) == last_sel));
+            if skip_create {
+                continue;
+            }
+            if let Some(par) = p.parent() {
+                fs::create_dir_all(par)?;
+            }
+            let st = if !is_sel
+                || (r.state == "MalformedSyntax"
+                    && (r.rollback == "MidBatchFailureAutoRollback" || Some(*cli) != last_sel))
+            {
+                "NativeDefault"
             } else {
-                ""
-            },
-            model,
-            known_allowlist: None,
-            custom_headers: &[],
+                r.state
+            };
+            fs::write(p, seed_content(cli, st))?;
+        }
+        let before = snapshot_files(&paths)?;
+        let targets: Vec<MultiCliTargetInput> = paths
+            .iter()
+            .filter(|(c, _)| sel_set.contains(c))
+            .map(|(c, p)| make_target_input(c, p.clone(), &oc, r, (official_model, key, payg_url)))
+            .collect();
+        let req = MultiCliApplyRequest {
+            plan_scope: scope,
+            region: String::new(),
+            targets,
+            confirm_out_of_allowlist: r.model_val == "CustomConfirmed",
             plan_agreement_required: false,
         };
-        let v = evaluate_quota_guard(&g);
-        assert!(!format!("{g:?}").contains(S));
-        assert_eq!(
-            matches!(v, QuotaGuardVerdict::Allow { .. }),
-            allow,
-            "case {idx}: {line} => {v:?}"
-        );
-        if disk {
-            let d = tmp.path().join(format!("c{idx}"));
-            let data = d.join("data");
-            let req = MultiCliApplyRequest {
-                plan_scope: scope,
-                region: String::new(),
-                confirm_out_of_allowlist: false,
-                plan_agreement_required: false,
-                targets: vec![MultiCliTargetInput {
-                    cli_target: cli,
-                    config_path: d.join("cfg.file"),
-                    openclaw_paths: None,
-                    model: model.into(),
-                    base_url: None,
-                    api_mode: (!mode.is_empty()).then(|| mode.into()),
-                    auth_style: Some(auth.into()),
-                    api_key: key.into(),
-                    env_key: String::new(),
-                    reasoning_effort: String::new(),
-                    subagent_model: String::new(),
-                    auto_mode_model: String::new(),
-                    known_allowlist: None,
-                    custom_headers: Vec::new(),
-                }],
-            };
-            let plan = plan_multi_cli_apply_with_zcode_probe(&req, idle)?;
-            let rep =
-                execute_multi_cli_apply_with_zcode_probe(&data, &plan, 5000.0 + idx as f64, idle);
-            assert!(
-                rep.succeeded && !format!("{rep:?}").contains(S),
-                "case {idx}: {rep:?}"
+        let plan_res = plan_multi_cli_apply_with_zcode_probe(&req, idle);
+        if r.rollback == "NoOpBlockedBeforeWrite" {
+            let pre_blocked = r.subset == "ZeroSelected"
+                || matches!(
+                    r.model_val,
+                    "CustomUnconfirmed" | "PaygEndpointOrKeyBlocked"
+                )
+                || r.state == "MalformedSyntax";
+            if pre_blocked {
+                assert!(
+                    plan_res.is_err(),
+                    "row {idx} expected pre-flight block: {line}"
+                );
+            } else {
+                let plan = plan_res?;
+                let first_sel = plan.targets[0].config_path.clone();
+                let ext = format!(
+                    "{}\n",
+                    seed_content(plan.targets[0].cli_target, "CustomUserBaseUrl")
+                );
+                fs::write(&first_sel, &ext)?;
+                let rep = execute_multi_cli_apply_with_zcode_probe(
+                    &data,
+                    &plan,
+                    5000.0 + idx as f64,
+                    idle,
+                );
+                assert!(
+                    !rep.succeeded && rep.applied_clis.is_empty(),
+                    "row {idx}: {rep:?}"
+                );
+                assert_eq!(fs::read_to_string(&first_sel)?, ext);
+                for (cli, p) in &paths {
+                    if *cli != plan.targets[0].cli_target {
+                        assert_eq!(
+                            snapshot_files(&[(*cli, p.clone())])?[cli],
+                            before[cli],
+                            "row {idx} {cli}"
+                        );
+                    }
+                }
+                continue;
+            }
+            assert_eq!(
+                snapshot_files(&paths)?,
+                before,
+                "row {idx} mutated on block"
             );
-            if let Some(j) = rep.journal {
-                assert!(rollback_batch_journal(&data, &j).succeeded);
+            continue;
+        }
+        let plan =
+            plan_res.map_err(|e| CoreError::Validation(format!("row {idx} ({line}): {e}")))?;
+        assert!(
+            !format!("{plan:?}").contains(S),
+            "row {idx} leaked secret in plan"
+        );
+        if r.rollback == "MidBatchFailureAutoRollback" {
+            let last = plan
+                .targets
+                .last()
+                .ok_or_else(|| CoreError::Validation("empty".into()))?;
+            let ext = if r.state == "MalformedSyntax" {
+                seed_content(last.cli_target, "MalformedSyntax").to_string()
+            } else {
+                format!("{}\n", seed_content(last.cli_target, "CustomUserBaseUrl"))
+            };
+            if let Some(par) = last.config_path.parent() {
+                fs::create_dir_all(par)?;
+            }
+            fs::write(&last.config_path, &ext)?;
+            let rep =
+                execute_multi_cli_apply_with_zcode_probe(&data, &plan, 6000.0 + idx as f64, idle);
+            assert!(!rep.succeeded && rep.rolled_back, "row {idx}: {rep:?}");
+            assert_eq!(fs::read_to_string(&last.config_path)?, ext);
+            assert_snapshot_match(idx, &paths, &sel_set, Some(last.cli_target), &before)?;
+            continue;
+        }
+        let rep = execute_multi_cli_apply_with_zcode_probe(&data, &plan, 7000.0 + idx as f64, idle);
+        assert!(
+            rep.succeeded && !format!("{rep:?}").contains(S),
+            "row {idx} ({line}): {rep:?}"
+        );
+        for t in &plan.targets {
+            applied_clis.insert(t.cli_target);
+            if r.cred == "EnvKeyRef" {
+                env_key_applied.insert(t.cli_target);
+            }
+            let snap = inspect_existing_cli_state(t.cli_target, &t.config_path)?;
+            assert!(
+                snap.exists && snap.old_model.is_some(),
+                "row {idx} inspect {}",
+                t.cli_target
+            );
+        }
+        let after = snapshot_files(&paths)?;
+        for (cli, _) in &paths {
+            if !sel_set.contains(cli) {
+                assert_eq!(
+                    after[cli], before[cli],
+                    "row {idx} unselected {cli} mutated"
+                );
             }
         }
+        let j = rep
+            .journal
+            .ok_or_else(|| CoreError::Validation("missing journal".into()))?;
+        assert!(
+            !format!("{j:?}").contains(S),
+            "row {idx} leaked secret in journal"
+        );
+        if r.rollback == "PostApplyUserUndo" {
+            assert!(
+                rollback_batch_journal(&data, &j).succeeded,
+                "row {idx} undo"
+            );
+            assert_snapshot_match(idx, &paths, &sel_set, None, &before)?;
+        } else if r.rollback == "UndoBlockedByExternalEdit" {
+            let first = &plan.targets[0];
+            let ext = format!("{}\n", seed_content(first.cli_target, "CustomUserBaseUrl"));
+            fs::write(&first.config_path, &ext)?;
+            let ur = rollback_batch_journal(&data, &j);
+            assert!(!ur.succeeded, "row {idx} undo should be blocked");
+            assert_eq!(fs::read_to_string(&first.config_path)?, ext);
+        }
     }
-    assert_eq!((clis.len(), scopes.len()), (9, 7));
+    assert_eq!(applied_clis.len(), 9, "applied: {applied_clis:?}");
+    assert_eq!(
+        env_key_applied.len(),
+        ENV_KEY_CLIS.len(),
+        "env: {env_key_applied:?}"
+    );
     Ok(())
 }
 
@@ -423,9 +473,26 @@ fn cas_mismatch_dhm3_allowlist_and_windows_junction_guards() -> CoreResult<()> {
 
     #[cfg(windows)]
     {
+        use crate::hookup::kimi_cli::{apply_kimi_config, KimiApplyRequest};
+        use crate::hookup::minimax_cli::{apply_minimax_config, MiniMaxApplyRequest};
+        use crate::hookup::qwen_cli::{apply_qwen_config, QwenApplyRequest};
+        use crate::hookup::zcode_cli::{apply_zcode_config_with_probe, ZCodeApplyRequest};
+
         let real = tmp.path().join("real");
         let link = tmp.path().join("link");
         fs::create_dir_all(&real)?;
+        for cli in ["kimi_code", "zcode", "minimax_code", "qwen_code"] {
+            assert!(matches!(
+                inspect_existing_cli_state(cli, &real),
+                Err(CoreError::Validation(_))
+            ));
+            for tail in ["cfg/", "cfg\\"] {
+                assert!(matches!(
+                    inspect_existing_cli_state(cli, &real.join(tail)),
+                    Err(CoreError::Validation(_))
+                ));
+            }
+        }
         let st = std::process::Command::new("cmd")
             .args([
                 "/c",
@@ -434,14 +501,65 @@ fn cas_mismatch_dhm3_allowlist_and_windows_junction_guards() -> CoreResult<()> {
                 &link.to_string_lossy(),
                 &real.to_string_lossy(),
             ])
-            .status();
-        if st.is_ok_and(|x| x.success()) {
-            let p = link.join("cfg");
-            assert!(restore_kimi_default(&data, &p, 1.0, None).is_err());
-            assert!(restore_zcode_default_with_probe(&data, &p, 1.0, None, ok_p).is_err());
-            assert!(restore_minimax_default(&data, &p, 1.0, None).is_err());
-            assert!(restore_qwen_default(&data, &p, 1.0, None).is_err());
-        }
+            .status()?;
+        assert!(st.success(), "mklink /J failed: {st:?}");
+        let p = link.join("cfg");
+        let url = "https://ark.cn-beijing.volces.com/api/coding/v3".to_string();
+        let kr = KimiApplyRequest {
+            provider: "volcengine".into(),
+            provider_id: "tpm-volcengine".into(),
+            provider_name: "火山方舟".into(),
+            base_url: url.clone(),
+            model: "ark-code-latest".into(),
+            api_mode: "openai".into(),
+            auth_style: "api_key".into(),
+            api_key: S.into(),
+            env_key: String::new(),
+            max_context_size: None,
+            base_url_verified: true,
+        };
+        let zr = ZCodeApplyRequest {
+            provider: "volcengine".into(),
+            provider_id: "tpm-volcengine".into(),
+            provider_name: "火山方舟".into(),
+            base_url: url.clone(),
+            model: "ark-code-latest".into(),
+            api_mode: "openai-chat-completions".into(),
+            auth_style: "api_key".into(),
+            api_key: S.into(),
+            base_url_verified: true,
+        };
+        let mr = MiniMaxApplyRequest {
+            provider: "volcengine".into(),
+            provider_id: "tpm-volcengine".into(),
+            provider_name: "火山方舟".into(),
+            base_url: url.clone(),
+            model: "ark-code-latest".into(),
+            api_mode: "openai-completions".into(),
+            auth_style: "api_key".into(),
+            api_key: S.into(),
+            base_url_verified: true,
+        };
+        let qr = QwenApplyRequest {
+            provider: "volcengine".into(),
+            provider_id: "tpm-volcengine".into(),
+            provider_name: "火山方舟".into(),
+            base_url: url,
+            model: "ark-code-latest".into(),
+            api_mode: "openai-completions".into(),
+            auth_style: "api_key".into(),
+            api_key: S.into(),
+            env_key: String::new(),
+            base_url_verified: true,
+        };
+        assert!(apply_kimi_config(&data, &p, &kr, 1.0, None).is_err());
+        assert!(restore_kimi_default(&data, &p, 1.0, None).is_err());
+        assert!(apply_zcode_config_with_probe(&data, &p, &zr, 1.0, None, ok_p).is_err());
+        assert!(restore_zcode_default_with_probe(&data, &p, 1.0, None, ok_p).is_err());
+        assert!(apply_minimax_config(&data, &p, &mr, 1.0, None).is_err());
+        assert!(restore_minimax_default(&data, &p, 1.0, None).is_err());
+        assert!(apply_qwen_config(&data, &p, &qr, 1.0, None).is_err());
+        assert!(restore_qwen_default(&data, &p, 1.0, None).is_err());
     }
     Ok(())
 }

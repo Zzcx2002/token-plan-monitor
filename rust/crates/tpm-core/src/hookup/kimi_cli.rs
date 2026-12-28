@@ -246,8 +246,12 @@ pub fn plan_kimi_patch(text: &str, req: &KimiApplyRequest) -> CoreResult<String>
         &HashSet::new(),
         true,
     );
-    let oauth_p = vec!["providers".into(), pid.into(), "oauth".into()];
-    secs.retain(|(p, _)| p.as_ref() != Some(&oauth_p));
+    secs.retain(|(p, _)| {
+        !matches!(
+            p.as_deref(),
+            Some([r, k, sub, ..]) if r == "providers" && k == pid && sub == "oauth"
+        )
+    });
     let (ck, drop): (&str, HashSet<&str>) = if auth == "env_key" {
         ("api_key_env", ["api_key", "oauth"].into_iter().collect())
     } else {

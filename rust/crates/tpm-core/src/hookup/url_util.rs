@@ -420,7 +420,10 @@ pub(crate) fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
 }
 
 pub(crate) fn validate_hookup_file_path(path: &Path, label: &str) -> CoreResult<()> {
-    let missing = path.as_os_str().is_empty()
+    let raw = path.as_os_str().to_string_lossy();
+    let missing = raw.is_empty()
+        || raw.ends_with('/')
+        || raw.ends_with('\\')
         || path
             .file_name()
             .and_then(|s| s.to_str())

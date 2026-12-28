@@ -88,6 +88,17 @@ pub fn inspect_existing_cli_state(
 ) -> CoreResult<ExistingCliSnapshot> {
     if cli_target == "opencode" {
         crate::hookup::opencode_cli::validate_opencode_target_path(path)?;
+    } else if matches!(
+        cli_target,
+        "kimi_code" | "zcode" | "minimax_code" | "qwen_code"
+    ) {
+        let label = match cli_target {
+            "kimi_code" => "Kimi Code 配置文件",
+            "zcode" => "ZCode 配置文件",
+            "minimax_code" => "MiniMax Code 配置文件",
+            _ => "Qwen Code 配置文件",
+        };
+        crate::hookup::url_util::validate_hookup_file_path(path, label)?;
     } else {
         guard_safe_config_path(path)?;
     }

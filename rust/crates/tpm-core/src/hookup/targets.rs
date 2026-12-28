@@ -216,7 +216,7 @@ pub const HOOKUP_TARGETS: &[HookupTargetSpec] = &[
         default_api_mode: "",
         auth_styles: &[],
         allowed_auth_styles: &["bearer", "env_key"],
-        default_auth_style: "api_key",
+        default_auth_style: "bearer",
         supports_reasoning_effort: true,
         supports_local_proxy: true,
         supports_restore_default: true,
