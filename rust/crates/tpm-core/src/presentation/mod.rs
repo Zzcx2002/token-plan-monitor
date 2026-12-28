@@ -4,6 +4,7 @@
 //! Mirrors `src/token_plan_monitor/core/appearance.py`, `core/presentation.py`,
 //! `core/island_snap.py`, and `ui_tk/motion_core.py`.
 
+pub mod agent_labels;
 pub mod brand;
 pub mod labels;
 pub mod layout;
@@ -11,6 +12,10 @@ pub mod motion;
 pub mod palette;
 pub mod tokens;
 
+pub use agent_labels::{
+    disambiguate_sibling_titles, format_agent_elapsed_display, format_subagent_title,
+    normalize_subagent_role_zh, resolve_agent_elapsed,
+};
 pub use brand::{
     brand_display_name, brand_needs_dark_backing, canonical_brand_icon_id,
     format_model_display_name, format_short_model_label, metered_account_brand_icon,

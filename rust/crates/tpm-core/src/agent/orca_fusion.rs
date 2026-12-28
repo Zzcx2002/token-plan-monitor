@@ -203,6 +203,15 @@ fn fuse_phase(
     (target.phase.clone(), detail, target.started_at)
 }
 
+fn is_generic_role_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("worker")
+        || trimmed.eq_ignore_ascii_case("subagent")
+        || trimmed == "子代理"
+        || trimmed == "执行"
+}
+
 /// Merge Orca live/orchestration sessions into `merged` with in-place child promotion.
 pub fn merge_orca_sessions(
     orca_sessions: &[AgentSession],
@@ -251,9 +260,13 @@ pub fn merge_orca_sessions(
                     .or_else(|| orca_sess.subagent_id.clone())
                     .or_else(|| is_sub.then(|| matched_target.key_suffix().to_string()));
                 let sub_type = if is_sub {
-                    if !orca_sess.subagent_type.is_empty() {
+                    let orca_role = orca_sess.subagent_type.trim();
+                    let target_role = matched_target.subagent_type.trim();
+                    if !orca_role.is_empty()
+                        && (!is_generic_role_label(orca_role) || is_generic_role_label(target_role))
+                    {
                         orca_sess.subagent_type.clone()
-                    } else if !matched_target.subagent_type.is_empty() {
+                    } else if !target_role.is_empty() {
                         matched_target.subagent_type.clone()
                     } else {
                         "执行".to_string()
@@ -331,5 +344,83 @@ pub fn merge_orca_sessions(
         next.started_at = started_at;
         next.updated_at = updated_at;
         merged.insert(next.session_key.clone(), next.normalized());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_sess(key: &str, src: &str, is_sub: bool, role: &str, orca_sid: &str) -> AgentSession {
+        let now = DateTime::from_timestamp_millis(1_735_000_000_000).unwrap_or_else(Utc::now);
+        AgentSession {
+            agent_id: "claude_code".to_string(),
+            label: "Claude Code".to_string(),
+            phase: "running".to_string(),
+            source: src.to_string(),
+            session_key: key.to_string(),
+            detail: String::new(),
+            started_at: Some(now),
+            updated_at: now,
+            pid: None,
+            is_subagent: is_sub,
+            parent_session_id: is_sub.then(|| "p-1".to_string()),
+            subagent_id: is_sub.then(|| "c-1".to_string()),
+            subagent_type: role.to_string(),
+            host_app: if src == "orca_session" { "orca" } else { "" }.to_string(),
+            workspace_label: "saithe".to_string(),
+            orca_session_id: Some(orca_sid.to_string()),
+            parent_orca_session_id: is_sub.then(|| "p-1".to_string()),
+            is_bot: false,
+        }
+    }
+
+    #[test]
+    fn generic_orca_role_never_overwrites_concrete_hook_role() {
+        for hook_role in ["Explore", "code_reviewer"] {
+            for generic in ["Worker", "worker", "Subagent", "SUBAGENT", "子代理", "执行"] {
+                let mut merged = BTreeMap::new();
+                merged.insert(
+                    "hook:claude_code:c-1".to_string(),
+                    mk_sess("hook:claude_code:c-1", "hook", true, hook_role, "o-1"),
+                );
+                let orca = [mk_sess(
+                    "orca:claude_code:c-1",
+                    "orca_session",
+                    true,
+                    generic,
+                    "o-1",
+                )];
+                merge_orca_sessions(&orca, &BTreeMap::new(), &mut merged);
+                assert_eq!(
+                    merged["hook:claude_code:c-1"].subagent_type, hook_role,
+                    "hook={hook_role} orca={generic}"
+                );
+            }
+        }
+        for (hook_role, orca_role, expected) in [
+            ("Explore", "Track1Worker", "Track1Worker"),
+            ("Worker", "Verifier", "Verifier"),
+            ("", "Worker", "Worker"),
+            ("", "", "执行"),
+        ] {
+            let mut merged = BTreeMap::new();
+            merged.insert(
+                "hook:claude_code:c-1".to_string(),
+                mk_sess("hook:claude_code:c-1", "hook", true, hook_role, "o-1"),
+            );
+            let orca = [mk_sess(
+                "orca:claude_code:c-1",
+                "orca_session",
+                true,
+                orca_role,
+                "o-1",
+            )];
+            merge_orca_sessions(&orca, &BTreeMap::new(), &mut merged);
+            assert_eq!(
+                merged["hook:claude_code:c-1"].subagent_type, expected,
+                "hook={hook_role} orca={orca_role}"
+            );
+        }
     }
 }
