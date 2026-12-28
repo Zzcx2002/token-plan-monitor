@@ -18,7 +18,7 @@ use crate::main_window::settings::components::{
 };
 use crate::main_window::settings::page_hookup_confirm_draw::{
     alert_strip_height, draw_alert_strip, draw_cancel_default_focused, draw_disabled_confirm_btn,
-    wrap_zh_lines,
+    wrap_zh_lines, wrap_zh_lines_dp,
 };
 use crate::main_window::settings::page_hookup_confirm_state::{
     can_confirm_hookup_batch, HookupBatchConfirmState,
@@ -31,6 +31,7 @@ use crate::win32_sys::dwrite::TextRole;
 
 const OUT_OF_ALLOWLIST_BATCH_WARN: &str =
     "部分所选模型不在当前实时或内置套餐目录中，可能返回 403 或触发异常扣费。";
+const UNSELECTED_ZERO_CHANGE_NOTICE: &str = "未勾选的 Agent 配置文件逐字节零修改（SHA-256 不变）";
 const ROW_H_DP: f32 = 48.0;
 const ROW_GAP_DP: f32 = 6.0;
 const WELL_PAD_DP: f32 = 6.0;
@@ -82,7 +83,9 @@ pub(super) fn render_batch_confirm_card(
         .chain(wrap_zh_lines(GENERAL_INTERACTIVE_NOTICE, foot_chars))
         .collect();
 
-    let mut est_h = 46.0 + 36.0 + 4.0 + well_h + 8.0;
+    let zero_change_lines = wrap_zh_lines_dp(UNSELECTED_ZERO_CHANGE_NOTICE, iw, 11.0);
+    let zero_change_h = zero_change_lines.len() as f32 * 15.0 + 4.0;
+    let mut est_h = 46.0 + 36.0 + 4.0 + well_h + 8.0 + zero_change_h;
     if let Some(ref reason) = b.hard_blocked_reason {
         est_h += alert_strip_height(iw, reason) + 8.0;
     }
@@ -376,6 +379,21 @@ pub(super) fn render_batch_confirm_card(
         );
     }
     cy += well_h + 8.0;
+    for line in zero_change_lines {
+        push_text(
+            texts,
+            line,
+            ix,
+            cy,
+            iw,
+            15.0,
+            TextRole::Body,
+            11.0,
+            palette.text_secondary,
+        );
+        cy += 15.0;
+    }
+    cy += 4.0;
 
     if b.any_out_of_allowlist {
         cy += draw_alert_strip(

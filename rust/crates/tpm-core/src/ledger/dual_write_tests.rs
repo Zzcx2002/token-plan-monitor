@@ -273,3 +273,45 @@ fn append_events_jsonl_repairs_torn_tail_without_corrupting_lines() -> CoreResul
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }
+
+#[test]
+fn dual_write_with_cancel_rolls_back_after_256_rows_and_writes_no_jsonl() -> CoreResult<()> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "tpm-dual-write-cancel-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let events_dir = tmp.join("metered").join("events");
+    let db_path = tmp.join("metered").join("ledger.sqlite3");
+    let mut ledger = MeteredLedger::open(&db_path)?;
+
+    let batch: Vec<MeteredLedgerEvent> = (0..600usize)
+        .map(|i| sample_event(&format!("ev-dwc-{i}"), "2026-12-15T10:00:00Z"))
+        .collect();
+    // 3 checks during normalization (idx 0, 256, 512) + 1 after normalization;
+    // fire cancel inside the SQLite transaction loop (after idx 0 has already inserted).
+    let checks = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let res = upsert_events_dual_write_with_cancel(&mut ledger, &events_dir, &batch, &|| {
+        let n = checks.fetch_add(1, Ordering::Relaxed);
+        if n >= 6 {
+            cancelled.store(true, Ordering::Release);
+        }
+        cancelled.load(Ordering::Acquire)
+    })?;
+    assert!(res.is_none(), "expected cancel to return Ok(None)");
+    assert_eq!(ledger.compute_totals()?.distinct_count, 0);
+    assert!(!events_dir.join("ds_main.2026-12.jsonl").exists());
+    assert!(ledger.imported_jsonl_fingerprint()?.is_none());
+
+    let written =
+        upsert_events_dual_write_with_cancel(&mut ledger, &events_dir, &batch, &|| false)?;
+    assert_eq!(written, Some(600));
+    assert_eq!(ledger.compute_totals()?.distinct_count, 600);
+    assert!(events_dir.join("ds_main.2026-12.jsonl").is_file());
+
+    drop(ledger);
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}

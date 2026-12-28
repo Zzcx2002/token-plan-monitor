@@ -372,27 +372,61 @@ impl HermesSqliteTokenReader {
         local_proxy_ports: &[u16],
         now_utc: DateTime<Utc>,
     ) -> (Vec<MeteredLedgerEvent>, bool) {
+        self.poll_db_with_cancel(
+            db_path,
+            overrides,
+            orca_index,
+            root_is_orca,
+            local_proxy_ports,
+            now_utc,
+            &|| false,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Poll one Hermes `state.db` strictly read-only with cooperative cancellation.
+    /// Returns `None` without mutating any cursor if `is_cancelled()` fires.
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll_db_with_cancel(
+        &mut self,
+        db_path: &Path,
+        overrides: &[PriceRule],
+        orca_index: Option<&OrcaHintIndex>,
+        root_is_orca: bool,
+        local_proxy_ports: &[u16],
+        now_utc: DateTime<Utc>,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Option<(Vec<MeteredLedgerEvent>, bool)> {
+        if is_cancelled() {
+            return None;
+        }
         if is_unsafe_path(db_path) {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         }
         let sig = sqlite_mtime_signature(db_path);
         if sig.0 == 0 && sig.1 == 0 {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         }
         let prev_cur = self.cursors.get(db_path).cloned();
         if let Some(ref cur) = prev_cur {
             if cur.signature() == sig {
-                return (Vec::new(), false);
+                return Some((Vec::new(), false));
             }
         }
+        if is_cancelled() {
+            return None;
+        }
         let Some(conn) = open_sqlite_readonly(db_path, 250) else {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         };
         let raw_rows = match query_hermes_rows(&conn) {
             Ok(Some(rows)) => rows,
-            _ => return (Vec::new(), false),
+            _ => return Some((Vec::new(), false)),
         };
         drop(conn);
+        if is_cancelled() {
+            return None;
+        }
 
         let cutoff = now_utc - Duration::days(METERED_RETENTION_DAYS);
         let fallback_ts = if sig.0 > 0 {
@@ -418,7 +452,10 @@ impl HermesSqliteTokenReader {
             .collect();
 
         let mut events = Vec::new();
-        for row in raw_rows {
+        for (idx, row) in raw_rows.into_iter().enumerate() {
+            if (idx & 0xFF) == 0 && is_cancelled() {
+                return None;
+            }
             if row.session_id.is_empty() {
                 continue;
             }
@@ -525,7 +562,10 @@ impl HermesSqliteTokenReader {
             ));
         }
 
+        if is_cancelled() {
+            return None;
+        }
         self.cursors.insert(db_path.to_path_buf(), next_cur);
-        (events, true)
+        Some((events, true))
     }
 }

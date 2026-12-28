@@ -281,7 +281,7 @@ pub(crate) fn render_hookup_targets_and_cta(
                 (rgba_color(soft.card_well_bg), None)
             };
 
-            if gy + CARD_H_DP >= viewport_top - 4.0 && gy <= viewport_bot + 4.0 {
+            if gy + CARD_H_DP >= viewport_top - 4.0 && gy + CARD_H_DP <= viewport_bot {
                 fill_rounded_rect(
                     pm,
                     cx * scale,
@@ -412,44 +412,46 @@ pub(crate) fn render_hookup_targets_and_cta(
                 });
 
                 // Lower row: borderless status badge + protocol tag + optional "已微调"
-                let bw = badge_pill_width(&badge);
-                draw_badge_pill(
-                    pm,
-                    texts,
-                    bx + 22.0,
-                    gy + 26.0,
-                    &badge,
-                    badge_tone_for_status(&badge),
-                    scale,
-                    palette,
-                );
-                let px = bx + 22.0 + bw + 6.0;
-                let pw = estimate_text_width_dp(proto, 10.0) + 6.0;
-                if px + pw <= cx + col_w - 28.0 {
-                    push_text(
+                if gy + 48.0 <= viewport_bot {
+                    let bw = badge_pill_width(&badge);
+                    draw_badge_pill(
+                        pm,
                         texts,
-                        proto,
-                        px,
-                        gy + 30.0,
-                        pw,
-                        14.0,
-                        TextRole::Body,
-                        10.0,
-                        palette.muted,
+                        bx + 22.0,
+                        gy + 26.0,
+                        &badge,
+                        badge_tone_for_status(&badge),
+                        scale,
+                        palette,
                     );
-                }
-                if has_ovr && px + pw + 40.0 <= cx + col_w - 26.0 {
-                    push_text(
-                        texts,
-                        "已微调",
-                        px + pw + 4.0,
-                        gy + 30.0,
-                        38.0,
-                        14.0,
-                        TextRole::BodyBold,
-                        10.0,
-                        palette.accent_link,
-                    );
+                    let px = bx + 22.0 + bw + 6.0;
+                    let pw = estimate_text_width_dp(proto, 10.0) + 6.0;
+                    if px + pw <= cx + col_w - 28.0 {
+                        push_text(
+                            texts,
+                            proto,
+                            px,
+                            gy + 30.0,
+                            pw,
+                            14.0,
+                            TextRole::Body,
+                            10.0,
+                            palette.muted,
+                        );
+                    }
+                    if has_ovr && px + pw + 40.0 <= cx + col_w - 26.0 {
+                        push_text(
+                            texts,
+                            "已微调",
+                            px + pw + 4.0,
+                            gy + 30.0,
+                            38.0,
+                            14.0,
+                            TextRole::BodyBold,
+                            10.0,
+                            palette.accent_link,
+                        );
+                    }
                 }
             }
         }
@@ -493,59 +495,61 @@ pub(crate) fn render_hookup_targets_and_cta(
         format!("预览并一键接入 ({selected_n})")
     };
     let cta_w = (estimate_text_width_dp(&cta_lbl, 12.0) + 32.0).clamp(160.0, iw);
-    if selected_n == 0 {
-        fill_rounded_rect(
-            pm,
-            ix * scale,
-            btn_y * scale,
-            cta_w * scale,
-            32.0 * scale,
-            8.0 * scale,
-            hex_color(palette.button_disabled, 255),
-        );
-        push_text_centered(
-            texts,
-            &cta_lbl,
-            ix + 6.0,
-            btn_y + 8.0,
-            cta_w - 12.0,
-            16.0,
-            TextRole::BodyBold,
-            12.0,
-            if is_dark {
-                palette.text_tertiary
-            } else {
-                palette.text_secondary
-            },
-        );
-    } else {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            ix,
-            btn_y,
-            cta_w,
-            32.0,
-            scale,
-            &cta_lbl,
-            true,
-            HitAction::SettingsPreviewBatchHookup,
-            palette,
-        );
-    }
-    if zcode_sel_blocked && ix + cta_w + 110.0 <= ix + iw {
-        push_text(
-            texts,
-            fit_dp("ZCode 运行中，预览将阻止写入", iw - cta_w - 12.0, 11.0),
-            ix + cta_w + 12.0,
-            btn_y + 9.0,
-            iw - cta_w - 12.0,
-            15.0,
-            TextRole::Body,
-            11.0,
-            palette.status_warning_text,
-        );
+    if btn_y + 32.0 >= viewport_top - 4.0 && btn_y + 32.0 <= viewport_bot {
+        if selected_n == 0 {
+            fill_rounded_rect(
+                pm,
+                ix * scale,
+                btn_y * scale,
+                cta_w * scale,
+                32.0 * scale,
+                8.0 * scale,
+                hex_color(palette.button_disabled, 255),
+            );
+            push_text_centered(
+                texts,
+                &cta_lbl,
+                ix + 6.0,
+                btn_y + 8.0,
+                cta_w - 12.0,
+                16.0,
+                TextRole::BodyBold,
+                12.0,
+                if is_dark {
+                    palette.text_tertiary
+                } else {
+                    palette.text_secondary
+                },
+            );
+        } else {
+            draw_action_button(
+                pm,
+                texts,
+                hits,
+                ix,
+                btn_y,
+                cta_w,
+                32.0,
+                scale,
+                &cta_lbl,
+                true,
+                HitAction::SettingsPreviewBatchHookup,
+                palette,
+            );
+        }
+        if zcode_sel_blocked && ix + cta_w + 110.0 <= ix + iw {
+            push_text(
+                texts,
+                fit_dp("ZCode 运行中，预览将阻止写入", iw - cta_w - 12.0, 11.0),
+                ix + cta_w + 12.0,
+                btn_y + 9.0,
+                iw - cta_w - 12.0,
+                15.0,
+                TextRole::Body,
+                11.0,
+                palette.status_warning_text,
+            );
+        }
     }
     card_h
 }

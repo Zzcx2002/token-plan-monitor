@@ -13,6 +13,9 @@
 #[cfg(test)]
 #[path = "collector_audit_tests.rs"]
 mod collector_audit_tests;
+#[cfg(test)]
+#[path = "collector_cancel_tests.rs"]
+mod collector_cancel_tests;
 #[path = "collector_perf.rs"]
 pub(crate) mod collector_perf;
 #[cfg(test)]
@@ -21,6 +24,7 @@ mod collector_perf_tests;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -80,6 +84,7 @@ impl AlertMailbox {
 /// Cooperative background worker owning the optional lazy `tokio` runtime + loopback proxy.
 pub struct BackgroundCollector {
     tx: Sender<CollectorCmd>,
+    stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     pub alerts: Arc<AlertMailbox>,
 }
@@ -93,6 +98,8 @@ impl BackgroundCollector {
         system_is_dark: bool,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop_flag);
         let alerts = Arc::new(AlertMailbox::default());
         let alerts_bg = Arc::clone(&alerts);
         let worker = thread::Builder::new()
@@ -104,11 +111,17 @@ impl BackgroundCollector {
                     mailbox,
                     alerts_bg,
                     rx,
+                    stop_bg,
                     system_is_dark,
                 );
             })
             .ok();
-        Self { tx, worker, alerts }
+        Self {
+            tx,
+            stop_flag,
+            worker,
+            alerts,
+        }
     }
 
     pub fn trigger_refresh(&self) {
@@ -122,6 +135,7 @@ impl BackgroundCollector {
     }
 
     pub fn stop_and_join(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
         let _ = self.tx.send(CollectorCmd::Stop);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
@@ -205,6 +219,7 @@ fn collector_loop(
     mailbox: Arc<SharedStateHandle>,
     alerts: Arc<AlertMailbox>,
     rx: Receiver<CollectorCmd>,
+    stop_flag: Arc<AtomicBool>,
     system_is_dark: bool,
 ) {
     let mut evaluator = AlertEvaluator::new();
@@ -215,26 +230,32 @@ fn collector_loop(
     let mut last_proxy_error: Option<String> = None;
     let mut cycle_state = CycleState::new(&data_dir);
 
-    run_one_cycle(
-        &data_dir,
-        wake_hwnd_key,
-        &mailbox,
-        &alerts,
-        &mut evaluator,
-        &mut spi,
-        &mut watcher,
-        &mut proxy_handle,
-        &mut last_proxy_error,
-        &mut cycle_state,
-        resolve_live_system_is_dark(system_is_dark),
-        true,
-        true,
-    );
+    if !stop_flag.load(Ordering::Acquire) {
+        run_one_cycle(
+            &data_dir,
+            wake_hwnd_key,
+            &mailbox,
+            &alerts,
+            &mut evaluator,
+            &mut spi,
+            &mut watcher,
+            &mut proxy_handle,
+            &mut last_proxy_error,
+            &mut cycle_state,
+            resolve_live_system_is_dark(system_is_dark),
+            true,
+            true,
+            &stop_flag,
+        );
+    }
 
-    loop {
+    while !stop_flag.load(Ordering::Acquire) {
         match rx.recv_timeout(cycle_state.poll_interval) {
             Ok(CollectorCmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(CollectorCmd::SetHistoryAccountFilter(acc_id)) => {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
                 cycle_state.selected_history_account = acc_id;
                 run_one_cycle(
                     &data_dir,
@@ -250,9 +271,13 @@ fn collector_loop(
                     resolve_live_system_is_dark(system_is_dark),
                     false,
                     false,
+                    &stop_flag,
                 );
             }
             Ok(CollectorCmd::RefreshNow) => {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
                 run_one_cycle(
                     &data_dir,
                     wake_hwnd_key,
@@ -267,9 +292,13 @@ fn collector_loop(
                     resolve_live_system_is_dark(system_is_dark),
                     true,
                     true,
+                    &stop_flag,
                 );
             }
             Err(RecvTimeoutError::Timeout) => {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
                 run_one_cycle(
                     &data_dir,
                     wake_hwnd_key,
@@ -284,6 +313,7 @@ fn collector_loop(
                     resolve_live_system_is_dark(system_is_dark),
                     true,
                     false,
+                    &stop_flag,
                 );
             }
         }

@@ -138,6 +138,7 @@ fn batch_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_r8_2_scene(
     out: &mut Vec<SnapshotScene>,
     variant: &'static str,
@@ -145,6 +146,7 @@ fn push_r8_2_scene(
     base: ViewState,
     h_dp: f64,
     dpi_pct: u32,
+    scroll_y: f32,
     build_settings: impl FnOnce() -> SettingsState + 'static,
 ) {
     let theme = if is_dark { "dark" } else { "light" };
@@ -167,7 +169,7 @@ fn push_r8_2_scene(
                     w_dp,
                     h_dp,
                     dpi_pct,
-                    scroll_y: 0.0,
+                    scroll_y,
                     overview: &ov,
                     tokens: &tk,
                     history: &mut ht,
@@ -195,6 +197,7 @@ pub(crate) fn push_r8_2_scenes(
             base.clone(),
             980.0,
             100,
+            0.0,
             base_r8_2_settings,
         );
         // #76/#77: 5-CLI batch confirm card + 148dp scroll well + D-38 + Slot 2 at 760x620dp.
@@ -205,6 +208,7 @@ pub(crate) fn push_r8_2_scenes(
             base.clone(),
             620.0,
             100,
+            0.0,
             || {
                 let mut st = base_r8_2_settings();
                 st.hookup_confirm = Some(HookupConfirmState::Batch(Box::new(
@@ -287,6 +291,7 @@ pub(crate) fn push_r8_2_scenes(
             base.clone(),
             700.0,
             100,
+            0.0,
             || {
                 let mut st = base_r8_2_settings();
                 st.hookup_cli = "claude".to_string();
@@ -330,9 +335,11 @@ pub(crate) fn push_r8_2_scenes(
             base,
             680.0,
             150,
+            320.0,
             || {
                 let mut st = base_r8_2_settings();
                 st.hookup_cli = "openclaw".to_string();
+                st.hookup_batch.expanded_drawer_cli = Some("openclaw".to_string());
                 st.hookup_openclaw_agent_id = "default".to_string();
                 st.hookup_status_badge = "TPM 已接管".to_string();
                 st.hookup_save_inference_key = true;

@@ -44,6 +44,7 @@ fn run_cycle_once(
     let mut watcher = None;
     let mut ph = None;
     let mut err = None;
+    let stop_flag = std::sync::atomic::AtomicBool::new(false);
     run_one_cycle(
         dir,
         0,
@@ -58,6 +59,7 @@ fn run_cycle_once(
         true,
         false,
         force,
+        &stop_flag,
     );
 }
 
@@ -68,11 +70,24 @@ fn collector_stops_and_joins_cleanly_without_spawning_proxy_when_disabled() {
         uuid::Uuid::new_v4().simple()
     ));
     let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("metered.json"),
+        r#"{"schema_version":1,"log_reader":{"enabled":false}}"#,
+    );
     let mailbox = Arc::new(SharedStateHandle::new());
     let mut c = BackgroundCollector::start(dir.clone(), 0, Arc::clone(&mailbox), true);
     c.trigger_refresh();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got_snapshot = false;
+    while Instant::now() < deadline {
+        if mailbox.take_latest().is_some() {
+            got_snapshot = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     c.stop_and_join();
-    assert!(mailbox.take_latest().is_some());
+    assert!(got_snapshot);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
