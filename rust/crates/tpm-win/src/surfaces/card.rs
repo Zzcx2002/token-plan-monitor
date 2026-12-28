@@ -28,7 +28,7 @@ use super::{
 };
 use crate::state::{CardPlanMode, CardTabMode, ViewState};
 use crate::win32_sys::window::Win32Window;
-use card_anim::{compute_min_track_px, should_snap_instant, CardAnimState, CardControlId};
+use card_anim::{compute_min_track_px, CardAnimState, CardControlId};
 const TICK_MS: u32 = card_anim::CARD_ANIM_TICK_MS;
 
 type WorkRect = (i32, i32, i32, i32);
@@ -369,26 +369,6 @@ impl DesktopCardSurface {
         }
     }
 
-    pub fn set_topmost(&mut self, topmost: bool) {
-        self.topmost = topmost;
-        self.win.set_topmost(topmost);
-    }
-
-    pub fn sync_theme(&mut self, is_dark: bool) {
-        if self.is_dark == is_dark {
-            return;
-        }
-        self.is_dark = is_dark;
-        self.reset_motion();
-        let pal = resolve_palette(is_dark);
-        self.win.set_surface_rgb(hex_rgb(pal.surface));
-        self.win.update_chrome(
-            is_dark,
-            super::surface_chrome::card_outer_border_rgb(is_dark),
-            false,
-        );
-    }
-
     #[cfg(feature = "bench-harness")]
     pub fn resize_px(
         &mut self,
@@ -408,107 +388,6 @@ impl DesktopCardSurface {
             self.render_inner_present(w, h, state, renderer, true)?;
         }
         Ok(tp0.elapsed().as_secs_f64() * 1000.0)
-    }
-
-    pub fn clamp_to_work_area(&self, work: (i32, i32, i32, i32)) {
-        let (l, t, r, b) = self.win.get_rect();
-        let (w, h) = ((r - l).max(1), (b - t).max(1));
-        let (nx, ny) = clamp_to_work_area(l, t, w, h, work, 8);
-        if nx != l || ny != t {
-            self.win.set_position(nx, ny, w, h);
-        }
-    }
-
-    /// `P2-4`: never allocate backing buffers while hidden on DPI change.
-    pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
-        if dpi >= 48 {
-            self.scale = dpi_scale_from(dpi);
-        }
-        self.prog_echo.clear();
-        self.invalidate_min_track_cache();
-        if !self.visible {
-            return;
-        }
-        let (_, _, work) = self.apply_min_track_for(card_min_size_for(state));
-        self.clamp_to_work_area(work);
-        let (w, h) = self.sync_client_dp(
-            dp_to_px(self.width_dp.max(CARD_MIN_WIDTH as f64), self.scale),
-            dp_to_px(self.height_dp.max(CARD_MIN_HEIGHT as f64), self.scale),
-        );
-        self.anim.snap_height(self.height_dp as f32);
-        let _ = self.render_inner_present(w, h, state, renderer, true);
-    }
-
-    pub fn has_live_pager(&self) -> bool {
-        let g = card_chrome_layout(self.width_dp, self.height_dp, self.scale);
-        self.can_page && g.pager_x + g.pager_w <= g.theme_left - 2.0
-    }
-
-    fn snap(&self) -> bool {
-        #[cfg(test)]
-        if self.force_motion_in_test {
-            return self.reduce_motion;
-        }
-        should_snap_instant(self.reduce_motion)
-    }
-
-    pub(crate) fn hit_test_with_control(&self, x: i32, y: i32) -> (CardHitAction, CardControlId) {
-        let s = self.scale;
-        let g = [x as f64 / s, y as f64 / s, self.width_dp, self.height_dp, s];
-        let f = [
-            self.can_toggle_style,
-            self.has_live_pager(),
-            self.has_agent_footer,
-        ];
-        super::card_render::hit_test_card(g, f, &self.row_hits)
-    }
-
-    pub fn hit_test(&self, x_px: i32, y_px: i32) -> CardHitAction {
-        self.hit_test_with_control(x_px, y_px).0
-    }
-
-    #[allow(dead_code)]
-    pub fn can_start_body_drag(&self, x: i32, y: i32) -> bool {
-        use CardHitAction as A;
-        matches!(
-            self.hit_test(x, y),
-            A::None | A::PlanRow(_) | A::MeteredRow(_) | A::AgentFooter
-        )
-    }
-
-    #[allow(dead_code)]
-    pub const fn can_cycle_plan(&self) -> bool {
-        self.can_page
-    }
-
-    #[allow(dead_code)]
-    pub fn on_mouse_down(&mut self, x_px: i32, y_px: i32) -> bool {
-        let (_, ctrl) = self.hit_test_with_control(x_px, y_px);
-        let ch = self.anim.press.press_down(ctrl);
-        self.apply_anim_change(ch)
-    }
-
-    #[allow(dead_code)]
-    pub fn on_mouse_up(&mut self) -> bool {
-        let ch = self.anim.press.press_up(self.snap());
-        self.apply_anim_change(ch)
-    }
-
-    #[allow(dead_code)]
-    pub fn cancel_press(&mut self) -> bool {
-        let ch = self.anim.press.cancel();
-        self.apply_anim_change(ch)
-    }
-
-    pub fn set_hover(&mut self, x_px: i32, y_px: i32) -> bool {
-        let (_, ctrl) = self.hit_test_with_control(x_px, y_px);
-        let ch = self.anim.hover.set_target(ctrl, self.snap());
-        self.apply_anim_change(ch)
-    }
-
-    pub fn clear_hover(&mut self) -> bool {
-        let ch = self.anim.hover.clear(self.snap());
-        self.apply_anim_change(ch)
     }
 
     pub fn render(&mut self, st: &ViewState, ren: &SharedRenderer) -> Result<(), String> {
@@ -592,3 +471,6 @@ impl DesktopCardSurface {
 #[cfg(test)]
 #[path = "card_tests.rs"]
 mod tests;
+
+#[path = "card_input.rs"]
+mod card_input;

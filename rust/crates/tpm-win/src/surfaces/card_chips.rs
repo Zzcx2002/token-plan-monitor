@@ -33,132 +33,15 @@ pub(super) struct CardCx<'a> {
 
 /// Inner module radius strictly `<= 8dp` Win11 outer frame (`D-31` / `D-37`).
 pub(super) const CARD_INNER_RADIUS_DP: f32 = 6.0;
-const L0_BOT_DARK: (u8, u8, u8) = (0x16, 0x16, 0x18);
-const L0_BOT_LIGHT: (u8, u8, u8) = (0xEC, 0xEE, 0xF2);
 
-#[inline]
-pub(super) fn clamped_radius_dp(r_dp: f32, w_dp: f32, h_dp: f32) -> f32 {
-    r_dp.min(w_dp * 0.5).min(h_dp * 0.5).max(0.0)
-}
-
-#[inline]
-pub(super) fn ink_a(is_dark: bool, alpha: u8) -> Color {
-    if is_dark {
-        Color::from_rgba8(255, 255, 255, alpha)
-    } else {
-        Color::from_rgba8(15, 23, 42, alpha)
-    }
-}
-
-#[inline]
-pub(super) fn blend_color(a: Color, b: Color, t: f32) -> Color {
-    let k = t.clamp(0.0, 1.0);
-    let ch = |ca: f32, cb: f32| ((ca + (cb - ca) * k) * 255.0).round().clamp(0.0, 255.0) as u8;
-    Color::from_rgba8(
-        ch(a.red(), b.red()),
-        ch(a.green(), b.green()),
-        ch(a.blue(), b.blue()),
-        ch(a.alpha(), b.alpha()),
-    )
-}
-
-pub(super) fn tint_for(base: Color, ht: f32, pt: f32, is_dark: bool) -> Color {
-    let (hc, ha, pc, pa) = if is_dark {
-        (
-            Color::from_rgba8(255, 255, 255, 255),
-            0.06,
-            Color::from_rgba8(0, 0, 0, 255),
-            0.14,
-        )
-    } else {
-        let ink = Color::from_rgba8(15, 23, 42, 255);
-        (ink, 0.025, ink, 0.065)
-    };
-    blend_color(blend_color(base, hc, ht * ha), pc, pt * pa)
-}
-
-#[inline]
-pub(super) fn inset_rect_px(r: [f32; 4], inset: f32, s: f32) -> [f32; 4] {
-    let ci = inset
-        .min((r[2] * s - 4.0).max(0.0) * 0.5)
-        .min((r[3] * s - 4.0).max(0.0) * 0.5);
-    [
-        r[0] * s + ci,
-        r[1] * s + ci,
-        r[2] * s - ci * 2.0,
-        r[3] * s - ci * 2.0,
-    ]
-}
-
-/// L0 vertical 2-stop gradient strictly across `y >= 32dp` (`y < 32dp` locked to `pal.surface`).
-#[inline(never)]
-pub(super) fn draw_l0_canvas_gradient(v: &mut PixmapMut<'_>, w_px: u32, h_px: u32, cx: CardCx<'_>) {
-    let lock_y = (32.0 * cx.s).round().clamp(1.0, h_px as f32);
-    let rem_h = h_px as f32 - lock_y;
-    if rem_h > 0.0 && w_px > 0 {
-        let bot = if cx.is_dark {
-            L0_BOT_DARK
-        } else {
-            L0_BOT_LIGHT
-        };
-        crate::surfaces::fill_v_grad_rows(
-            v,
-            w_px,
-            lock_y as u32,
-            h_px,
-            hex_rgb(cx.pal.surface),
-            bot,
-        );
-    }
-}
-
-/// Mirrored double 2-stop horizontal fading line (`0 -> peak -> 0`).
-#[inline(never)]
-#[allow(dead_code)]
-pub(super) fn draw_h_fading_line(
-    v: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    rgb: (u8, u8, u8),
-    peak: u8,
-) {
-    crate::surfaces::blend_h_fading_line(v, x, y, w, rgb, peak);
-}
-
-#[inline(never)]
-pub(super) fn stroke_top_specular_rim(
-    v: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    r: f32,
-    is_dark: bool,
-) {
-    super::surface_chrome::stroke_smooth_top_rim(v, x, y, w, r, if is_dark { 15 } else { 191 });
-}
-
-#[inline]
-pub(super) fn push_centered(items: &mut Vec<TextRow>, mask: &mut u64, row: TextRow) {
-    let idx = items.len();
-    if idx < 64 {
-        *mask |= 1u64 << idx;
-    }
-    items.push(row);
-}
-
-#[inline]
-pub(super) fn put_c(
-    items: &mut Vec<TextRow>,
-    mask: &mut u64,
-    txt: String,
-    xyw: [f32; 3],
-    role: TextRole,
-    dp: f32,
-    rgb: (u8, u8, u8),
-) {
-    push_centered(items, mask, (txt, xyw[0], xyw[1], xyw[2], role, dp, rgb));
-}
+#[path = "card_chips_helpers.rs"]
+mod helpers;
+#[allow(unused_imports)]
+pub(in crate::surfaces) use self::helpers::{blend_color, draw_h_fading_line};
+pub(in crate::surfaces) use self::helpers::{
+    clamped_radius_dp, draw_l0_canvas_gradient, ink_a, inset_rect_px, put_c,
+    stroke_top_specular_rim, tint_for,
+};
 
 /// Strict real quota risk check (`QA-R7-1`: only `warning`/`error` tone or `warn`/`crit` risk).
 #[inline]
