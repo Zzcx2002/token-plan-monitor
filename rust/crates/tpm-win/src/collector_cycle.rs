@@ -484,6 +484,7 @@ pub(crate) fn run_one_cycle(
     }
     let mut m3 = M3ViewData {
         agent_groups: agent_bundle.overview_groups,
+        island_group_keys: agent_bundle.island_group_keys,
         agent_summary_text: agent_bundle.summary_pill_text,
         agent_summary_tone: agent_bundle.summary_pill_tone,
         history: load_plan_history_for_account(

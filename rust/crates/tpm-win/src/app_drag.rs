@@ -450,6 +450,8 @@ pub(crate) fn handle_wake_event(
             has_dirty_prefs,
         );
         *state = std::sync::Arc::new(merged);
+        island.mark_snapshot_received();
+        main_win.mark_snapshot_received();
         let delta_changed = island.note_tokens(state.metered.today_tokens, now_ms, state);
         if card.is_visible() {
             let _ = card.render(state, renderer);

@@ -311,25 +311,10 @@ pub fn format_ratio_pair(a: usize, b: usize) -> String {
     out
 }
 
-/// Format elapsed duration (`XhYYm`, `XmYYs`, or `Xs`) without `core::fmt`.
-#[inline(never)]
+/// Format elapsed duration (`MM:SS` / `HhMM`), delegating to `tpm_core::presentation::agent_labels`.
+#[allow(dead_code)]
 pub fn format_elapsed_compact(total: u64) -> String {
-    let mut out = String::with_capacity(8);
-    if total >= 3600 {
-        push_u64_dec(&mut out, total / 3600);
-        out.push('h');
-        push_u64_dec2(&mut out, (total % 3600) / 60);
-        out.push('m');
-    } else if total >= 60 {
-        push_u64_dec(&mut out, total / 60);
-        out.push('m');
-        push_u64_dec2(&mut out, total % 60);
-        out.push('s');
-    } else {
-        push_u64_dec(&mut out, total);
-        out.push('s');
-    }
-    out
+    tpm_core::presentation::agent_labels::format_agent_elapsed_display(total)
 }
 
 /// Canonical icon reference shared across Main Window and resident micro-surfaces.
@@ -443,6 +428,96 @@ pub fn phase_visual(phase: AgentPhase, pal: &SemanticPalette) -> PhaseVisual {
             text_hex: pal.status_muted_text,
         },
     }
+}
+
+pub const ELAPSED_PLACEHOLDER: &str = "—";
+pub const ISLAND_PLACEHOLDER_RGB: (u8, u8, u8) = (0x7A, 0x82, 0x94);
+const KNOWN_ROLES: &[&str] = &[
+    "探索",
+    "调研",
+    "规划",
+    "审查",
+    "验证",
+    "调试",
+    "执行",
+    "命令",
+    "产品",
+    "设计",
+    "子代理",
+];
+
+pub fn role_badge_width_dp(label: &str) -> f32 {
+    if label.chars().count() <= 2 {
+        36.0
+    } else {
+        48.0
+    }
+}
+
+pub fn display_role_badge_zh(kind: &str, is_orca: bool) -> String {
+    let t = kind.trim();
+    if KNOWN_ROLES.contains(&t) {
+        return t.to_string();
+    }
+    tpm_core::presentation::agent_labels::normalize_subagent_role_zh(t, is_orca).0
+}
+
+pub const fn phase_short_pill_label(phase: AgentPhase) -> &'static str {
+    match phase {
+        AgentPhase::WaitingApproval => "待审批",
+        AgentPhase::Running => "执行中",
+        AgentPhase::Completed => "已完成",
+        AgentPhase::Waiting | AgentPhase::Idle => "等待中",
+    }
+}
+
+pub fn calibrated_numeric_width_dp(text: &str, font_dp: f32) -> f32 {
+    if text == ELAPSED_PLACEHOLDER {
+        return font_dp * 0.96;
+    }
+    text.chars().fold(0.0_f32, |acc, ch| {
+        acc + match ch {
+            ':' => 0.26,
+            'h' => 0.56,
+            _ => 0.54,
+        } * font_dp
+    })
+}
+
+pub fn resolve_row_elapsed(row: &crate::state::AgentRowView, tick_delta_secs: u64) -> String {
+    if !row.phase.is_pulsing() {
+        return String::new();
+    }
+    if row.elapsed_base_secs.is_some() {
+        tpm_core::presentation::agent_labels::resolve_agent_elapsed(
+            true,
+            row.elapsed_base_secs,
+            tick_delta_secs,
+        )
+    } else {
+        row.elapsed_label.clone()
+    }
+}
+
+pub fn island_subagent_action_suffix(status_text: &str) -> Option<&str> {
+    let trimmed = status_text.trim();
+    let s = trimmed
+        .strip_prefix("等待审批 · ")
+        .or_else(|| trimmed.strip_prefix("等待中 · "))
+        .unwrap_or(trimmed)
+        .trim();
+    let generic = [
+        "",
+        "执行中",
+        "等待中",
+        "已完成",
+        "等待审批",
+        "等待子任务",
+        "等待输入",
+        "思考中",
+        "子进程活跃",
+    ];
+    (!generic.contains(&s)).then_some(s)
 }
 
 #[cfg(test)]

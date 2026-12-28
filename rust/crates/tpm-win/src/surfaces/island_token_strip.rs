@@ -104,3 +104,96 @@ pub(in crate::surfaces) fn draw_token_strip_row1(
     }
     ny + 10.0
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::surfaces) fn draw_island_inline_badges(
+    view: &mut PixmapMut<'_>,
+    non_centered: &mut Vec<TextRow>,
+    icons: &crate::render::brand_icons::BrandIconPool,
+    row: &crate::state::AgentRowView,
+    col3_x: f32,
+    mut rx: f32,
+    r_mid: f32,
+    pad_f: f32,
+    pad_dp: f32,
+    s: f32,
+) -> f32 {
+    use super::super::island_geom::{
+        rgb_color, rgb_tuple, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG, ISLAND_DARK,
+    };
+    use crate::render::icons::draw_bot_glyph;
+    use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
+    if row.is_orca {
+        if rx - 36.0 >= col3_x + 132.0 {
+            rx -= 36.0;
+            frr(
+                view,
+                pad_f + rx * s,
+                pad_f + (r_mid - 8.0) * s,
+                36.0 * s,
+                16.0 * s,
+                8.0 * s,
+                rgb_color(ISLAND_DARK.subagent_tag, 255),
+            );
+            draw_resolved_icon_dp(
+                view,
+                icons,
+                IconRef::Brand("orca"),
+                pad_dp + rx + 3.0,
+                pad_dp + r_mid - 4.5,
+                9.0,
+                s,
+                true,
+            );
+            non_centered.push((
+                "Orca".into(),
+                rx + 13.5,
+                r_mid - 6.0,
+                22.0,
+                R::BodyBold,
+                9.0,
+                rgb_tuple(ISLAND_DARK.subagent_tag_text),
+            ));
+        } else {
+            rx -= 12.0;
+            draw_resolved_icon_dp(
+                view,
+                icons,
+                IconRef::Brand("orca"),
+                pad_dp + rx,
+                pad_dp + r_mid - 5.5,
+                11.0,
+                s,
+                true,
+            );
+        }
+        rx -= 4.0;
+    }
+    if row.is_bot && row.phase != crate::state::AgentPhase::Idle {
+        let bw = 30.0_f32;
+        rx -= bw;
+        let bg = rgb_color(ISLAND_BOT_CYAN_BG, 255);
+        let fg = rgb_color(ISLAND_BOT_CYAN_FG, 255);
+        frr(
+            view,
+            pad_f + rx * s,
+            pad_f + (r_mid - 8.0) * s,
+            bw * s,
+            16.0 * s,
+            8.0 * s,
+            bg,
+        );
+        draw_bot_glyph(view, pad_f + (rx + 6.5) * s, pad_f + r_mid * s, 9.0 * s, fg);
+        non_centered.push((
+            "Bot".into(),
+            rx + 12.5,
+            r_mid - 6.5,
+            bw - 13.0,
+            R::BodyBold,
+            10.0,
+            rgb_tuple(ISLAND_BOT_CYAN_FG),
+        ));
+        rx -= 4.0;
+    }
+    rx
+}

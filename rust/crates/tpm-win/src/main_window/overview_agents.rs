@@ -11,7 +11,7 @@ use crate::main_window::controls::{
     push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::overview_agents_rows::{
-    compute_parent_badge_col_x, draw_pill, render_child_row, render_parent_row,
+    compute_parent_badge_col_x, draw_pill, render_child_row, render_orphan_row, render_parent_row,
 };
 use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
@@ -52,6 +52,11 @@ pub(super) fn render_agent_panel(
 
     let mut panel_h = 50.0_f32;
     for grp in m3.agent_groups.iter().take(shown_groups) {
+        if grp.is_orphan {
+            let sub_h = if sub_wrap { 40.0 } else { 32.0 };
+            panel_h += grp.subagents.len().max(1) as f32 * sub_h;
+            continue;
+        }
         let is_collapsed = ov.collapsed_groups.contains(&grp.id);
         panel_h += if parent_wrap { 48.0 } else { 32.0 };
         if !is_collapsed {
@@ -61,7 +66,7 @@ pub(super) fn render_agent_panel(
             } else {
                 sub_total.min(POPUP_MAX_DEFAULT_SUBAGENTS)
             };
-            panel_h += sub_shown as f32 * if sub_wrap { 38.0 } else { 26.0 };
+            panel_h += sub_shown as f32 * if sub_wrap { 40.0 } else { 26.0 };
             if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
                 panel_h += 24.0;
             }
@@ -172,6 +177,31 @@ pub(super) fn render_agent_panel(
     let badge_col_x = compute_parent_badge_col_x(visible_groups, origin_x, content_w, parent_wrap);
 
     for grp in visible_groups {
+        if grp.is_orphan {
+            let orph_h = if sub_wrap { 40.0 } else { 32.0 };
+            for sub in &grp.subagents {
+                if ay + orph_h >= body_y - 16.0 && ay + orph_h <= viewport_bottom {
+                    render_orphan_row(
+                        pm,
+                        texts,
+                        hits,
+                        sub,
+                        icons,
+                        origin_x,
+                        ay,
+                        content_w,
+                        orph_h,
+                        sub_wrap,
+                        ov.tick_delta_secs,
+                        scale,
+                        is_dark,
+                        palette,
+                    );
+                }
+                ay += orph_h;
+            }
+            continue;
+        }
         let is_collapsed = ov.collapsed_groups.contains(&grp.id);
         let row_h = if parent_wrap { 48.0 } else { 32.0 };
         let sub_total = grp.subagents.len();
@@ -183,7 +213,7 @@ pub(super) fn render_agent_panel(
         } else {
             sub_total.min(POPUP_MAX_DEFAULT_SUBAGENTS)
         };
-        let sub_h = if sub_wrap { 38.0 } else { 26.0 };
+        let sub_h = if sub_wrap { 40.0 } else { 26.0 };
         let group_h = row_h
             + sub_shown as f32 * sub_h
             + if !is_collapsed && sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
@@ -209,6 +239,7 @@ pub(super) fn render_agent_panel(
                 parent_wrap,
                 is_collapsed,
                 sub_total,
+                ov.tick_delta_secs,
                 scale,
                 is_dark,
                 palette,
@@ -224,8 +255,21 @@ pub(super) fn render_agent_panel(
                 }
                 let is_last = si + 1 == sub_shown && sub_total <= POPUP_MAX_DEFAULT_SUBAGENTS;
                 render_child_row(
-                    pm, texts, sub, icons, origin_x, ay, content_w, sub_h, sub_wrap, is_last,
-                    scale, is_dark, palette,
+                    pm,
+                    texts,
+                    hits,
+                    sub,
+                    icons,
+                    origin_x,
+                    ay,
+                    content_w,
+                    sub_h,
+                    sub_wrap,
+                    is_last,
+                    ov.tick_delta_secs,
+                    scale,
+                    is_dark,
+                    palette,
                 );
                 ay += sub_h;
             }
@@ -317,12 +361,14 @@ fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
     let (mut w_m, mut w_s, mut r_m, mut r_s, mut c_m, mut c_s, mut standby) =
         (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     for g in &m3.agent_groups {
-        match g.parent.phase {
-            AgentPhase::WaitingApproval => w_m += 1,
-            AgentPhase::Running => r_m += 1,
-            AgentPhase::Completed => c_m += 1,
-            AgentPhase::Waiting => standby += 1,
-            AgentPhase::Idle => {}
+        if !g.is_orphan {
+            match g.parent.phase {
+                AgentPhase::WaitingApproval => w_m += 1,
+                AgentPhase::Running => r_m += 1,
+                AgentPhase::Completed => c_m += 1,
+                AgentPhase::Waiting => standby += 1,
+                AgentPhase::Idle => {}
+            }
         }
         for s in &g.subagents {
             match s.phase {
@@ -408,7 +454,7 @@ pub(super) fn draw_bot_pill(
     scale: f32,
     is_dark: bool,
 ) {
-    const BOT_W: f32 = 40.0;
+    const BOT_W: f32 = 34.0;
     let tok = crate::render::surface_tokens::BotBadgeTokens::resolve(is_dark);
     crate::render::canvas::fill_rounded_rect(
         pm,
@@ -421,17 +467,17 @@ pub(super) fn draw_bot_pill(
     );
     crate::render::icons::draw_bot_glyph(
         pm,
-        (x + 9.0) * scale,
+        (x + 7.5) * scale,
         (y + 8.0) * scale,
-        10.0 * scale,
+        9.0 * scale,
         crate::render::surface_tokens::rgba_color(tok.fg),
     );
     crate::main_window::controls::push_text_centered(
         texts,
         "Bot",
-        x + 14.0,
+        x + 12.0,
         y + 1.0,
-        24.0,
+        20.0,
         14.0,
         TextRole::BodyBold,
         10.0,
@@ -480,6 +526,7 @@ mod badge_col_tests {
             collapsed_phase: AgentPhase::Running,
             raw_status: String::new(),
             waiting_for_subagents: false,
+            is_orphan: false,
         }
     }
 
@@ -526,6 +573,7 @@ mod badge_col_tests {
             collapsed_phase: AgentPhase::Running,
             raw_status: String::new(),
             waiting_for_subagents: false,
+            is_orphan: false,
         };
         let plain_res = parent_badge_metrics(&groups[1], false, 0).reserve_w;
         let bot_bm = parent_badge_metrics(&bot_group, false, 0);

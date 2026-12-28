@@ -1,0 +1,78 @@
+#![forbid(unsafe_code)]
+
+//! Dynamic Island `0x501` pulse / `reduce_motion` 1s elapsed timer lifecycle (`<= 80 LOC`).
+
+use std::time::Instant;
+
+use tpm_core::presentation::PULSE_INTERVAL_MS;
+
+use super::{IslandSurface, SharedRenderer, ISLAND_PULSE_TIMER_ID};
+use crate::state::ViewState;
+
+impl IslandSurface {
+    pub fn mark_snapshot_received(&mut self) {
+        self.snapshot_received_at = Instant::now();
+    }
+
+    pub fn sync_pulse_timer(&mut self, state: &ViewState) {
+        let has_pulsing = state.has_pulsing_agent();
+        let needs_anim = self.visible
+            && !self.reduce_motion
+            && (has_pulsing || self.delta_pulse_until_ms.is_some());
+        if needs_anim != self.pulse_subscribed {
+            if needs_anim {
+                self.pulse.subscribe();
+            } else {
+                self.pulse.unsubscribe();
+            }
+            self.pulse_subscribed = needs_anim;
+        }
+        let desired = if needs_anim && self.pulse.is_running() {
+            PULSE_INTERVAL_MS as u32
+        } else if self.visible && self.reduce_motion && self.expanded && has_pulsing {
+            1000
+        } else {
+            0
+        };
+        if desired > 0 && self.pulse_interval_ms != desired {
+            self.win.set_timer(ISLAND_PULSE_TIMER_ID, desired);
+            self.pulse_interval_ms = desired;
+        } else if desired == 0 {
+            self.disarm_timer();
+        }
+    }
+
+    pub(super) fn disarm_timer(&mut self) {
+        if self.pulse_interval_ms > 0 {
+            self.win.kill_timer(ISLAND_PULSE_TIMER_ID);
+            self.pulse_interval_ms = 0;
+        }
+    }
+
+    pub fn on_timer_tick(
+        &mut self,
+        now_ms: u64,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> Result<(), String> {
+        let delta_expired = self.delta_pulse_until_ms.is_some_and(|u| now_ms >= u);
+        if delta_expired {
+            self.delta_pulse_until_ms = None;
+            self.delta_tokens = 0;
+        }
+        self.sync_pulse_timer(state);
+        if self.pulse_interval_ms == 0 {
+            if delta_expired && self.visible {
+                self.render(state, renderer)?;
+            }
+            return Ok(());
+        }
+        if self.pulse_interval_ms == 1000
+            || self.pulse.advance_to(now_ms).is_some()
+            || delta_expired
+        {
+            self.render(state, renderer)?;
+        }
+        Ok(())
+    }
+}

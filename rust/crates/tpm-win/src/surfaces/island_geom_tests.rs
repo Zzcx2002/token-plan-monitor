@@ -278,7 +278,7 @@ fn elapsed_col_keeps_status_pill_right_edge_aligned_and_top3_models_fit() {
     let p0 = pill_right(false, false);
     assert!((p0 - pill_right(true, false)).abs() < f32::EPSILON);
     assert!((p0 - pill_right(true, true)).abs() < f32::EPSILON);
-    assert!((ISLAND_ELAPSED_COL_W_DP - 38.0).abs() < f32::EPSILON);
+    assert!((ISLAND_ELAPSED_COL_W_DP - 42.0).abs() < f32::EPSILON);
 
     let labels = ["DeepSeek V4 Pro", "Claude 3.7", "GPT-4.1"];
     let desired: [f32; 3] = labels.map(|l| 15.0 + estimate_text_width_dp(l, 10.0) + 1.0);

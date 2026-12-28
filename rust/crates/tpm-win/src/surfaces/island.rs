@@ -10,10 +10,10 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use tpm_core::presentation::{
-    clamp_island_position, SharedPulseClock, DARK_PALETTE, PULSE_INTERVAL_MS,
-};
+use tpm_core::presentation::{clamp_island_position, SharedPulseClock, DARK_PALETTE};
 
+#[path = "island_clock.rs"]
+mod island_clock;
 #[path = "island_morph.rs"]
 mod island_morph;
 #[cfg(not(test))]
@@ -86,7 +86,7 @@ pub struct IslandSurface {
     last_total_tokens: Option<u64>,
     pub(super) delta_tokens: u64,
     pub(super) delta_pulse_until_ms: Option<u64>,
-    timer_armed: bool,
+    pulse_interval_ms: u32,
     pub(super) expand_timer_armed: bool,
     pub(super) collapse_timer_armed: bool,
     menu_open: Cell<bool>,
@@ -97,7 +97,7 @@ pub struct IslandSurface {
     pub(super) row_hits: Vec<(f64, f64, String)>,
     pub(super) pin_hit: (f64, f64, f64, f64),
     pub(super) footer_hit: Option<(f64, f64)>,
-    pub(super) shown_at: Instant,
+    pub(super) snapshot_received_at: Instant,
 }
 
 impl IslandSurface {
@@ -166,7 +166,7 @@ impl IslandSurface {
             last_total_tokens: None,
             delta_tokens: 0,
             delta_pulse_until_ms: None,
-            timer_armed: false,
+            pulse_interval_ms: 0,
             expand_timer_armed: false,
             collapse_timer_armed: false,
             menu_open: Cell::new(false),
@@ -177,7 +177,7 @@ impl IslandSurface {
             row_hits: Vec::new(),
             pin_hit: (0.0, 0.0, 0.0, 0.0),
             footer_hit: None,
-            shown_at: Instant::now(),
+            snapshot_received_at: Instant::now(),
         })
     }
 
@@ -341,7 +341,22 @@ impl IslandSurface {
 
     #[cfg(any(test, feature = "bench-harness"))]
     pub const fn timer_armed(&self) -> bool {
-        self.timer_armed
+        self.pulse_interval_ms > 0
+    }
+
+    #[cfg(test)]
+    pub const fn pulse_interval_ms(&self) -> u32 {
+        self.pulse_interval_ms
+    }
+
+    #[cfg(test)]
+    pub fn set_snapshot_received_at_for_test(&mut self, t: Instant) {
+        self.snapshot_received_at = t;
+    }
+
+    #[cfg(test)]
+    pub fn snapshot_received_at_elapsed(&self) -> Duration {
+        self.snapshot_received_at.elapsed()
     }
 
     #[cfg(test)]
@@ -424,7 +439,7 @@ impl IslandSurface {
     /// Atomic show: `render_inner()? -> show_no_activate() -> ensure_topmost_no_activate() -> visible = true`.
     pub fn show(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
         let prev_visible = self.visible;
-        self.shown_at = Instant::now();
+        self.snapshot_received_at = Instant::now();
         self.scale = self.win.dpi_scale();
         let work = monitor_work_area_for_window(self.win.hwnd());
         let work_h_dp = ((work.3 - work.1).max(320) as f64) / self.scale.max(0.5);
@@ -475,61 +490,6 @@ impl IslandSurface {
         set_layered_hit_pad(self.win.hwnd_key(), None);
         self.backing.hide_surface(&self.win, &mut self.visible);
         self.sync_motion_timer();
-    }
-
-    pub fn sync_pulse_timer(&mut self, state: &ViewState) {
-        let needs_pulse =
-            self.visible && (state.has_pulsing_agent() || self.delta_pulse_until_ms.is_some());
-        if needs_pulse && !self.pulse_subscribed {
-            self.pulse.subscribe();
-            self.pulse_subscribed = true;
-        } else if !needs_pulse && self.pulse_subscribed {
-            self.pulse.unsubscribe();
-            self.pulse_subscribed = false;
-        }
-        if needs_pulse && self.pulse.is_running() {
-            if !self.timer_armed {
-                self.win
-                    .set_timer(ISLAND_PULSE_TIMER_ID, PULSE_INTERVAL_MS as u32);
-                self.timer_armed = true;
-            }
-        } else {
-            self.disarm_timer();
-        }
-    }
-
-    fn disarm_timer(&mut self) {
-        if self.timer_armed {
-            self.win.kill_timer(ISLAND_PULSE_TIMER_ID);
-            self.timer_armed = false;
-        }
-    }
-
-    pub fn on_timer_tick(
-        &mut self,
-        now_ms: u64,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> Result<(), String> {
-        let mut delta_expired = false;
-        if let Some(until) = self.delta_pulse_until_ms {
-            if now_ms >= until {
-                self.delta_pulse_until_ms = None;
-                self.delta_tokens = 0;
-                delta_expired = true;
-            }
-        }
-        self.sync_pulse_timer(state);
-        if !self.timer_armed {
-            if delta_expired && self.visible {
-                self.render(state, renderer)?;
-            }
-            return Ok(());
-        }
-        if self.pulse.advance_to(now_ms).is_some() || delta_expired {
-            self.render(state, renderer)?;
-        }
-        Ok(())
     }
 
     pub const fn window(&self) -> &Win32Window {

@@ -28,11 +28,7 @@ pub(super) fn draw_hover_agent_row(
     cy_dp: f32,
     s: f32,
 ) {
-    let active_agents: Vec<_> = state
-        .agents
-        .iter()
-        .filter(|a| a.phase != AgentPhase::Idle)
-        .collect();
+    let active_agents = crate::state_m3::visible_hover_agent_rows(state);
     let Some(a) = active_agents.first() else {
         return;
     };

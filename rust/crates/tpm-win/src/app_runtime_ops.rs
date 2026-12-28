@@ -296,7 +296,8 @@ pub(crate) fn handle_timer_event(
     renderer: &SharedRenderer,
 ) -> bool {
     use crate::main_window::{
-        MAIN_ANIM_TIMER_ID, MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID, MAIN_TOAST_TIMER_ID,
+        MAIN_AGENT_CLOCK_TIMER_ID, MAIN_ANIM_TIMER_ID, MAIN_COPY_TIMER_ID, MAIN_SHAKE_TIMER_ID,
+        MAIN_TOAST_TIMER_ID,
     };
     use crate::surfaces::card::CARD_ANIM_TIMER_ID;
     use crate::surfaces::hover_preview::{
@@ -366,6 +367,7 @@ pub(crate) fn handle_timer_event(
         MAIN_TOAST_TIMER_ID => main_win.on_toast_timer(state, renderer),
         MAIN_SHAKE_TIMER_ID => main_win.on_shake_timer(state, renderer),
         MAIN_ANIM_TIMER_ID => main_win.on_anim_timer(state, renderer),
+        MAIN_AGENT_CLOCK_TIMER_ID => main_win.on_agent_clock_timer(state, renderer),
         _ => return false,
     }
     true
