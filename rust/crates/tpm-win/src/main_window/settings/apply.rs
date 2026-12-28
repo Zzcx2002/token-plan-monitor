@@ -224,7 +224,9 @@ pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner
         vault
             .delete_plan_credentials(prov, id, include_legacy)
             .map_err(|e| e.to_string())?;
-        let _ = vault.delete_plan_inference_keys(prov, id);
+        vault
+            .delete_plan_inference_keys(prov, id)
+            .map_err(|e| e.to_string())?;
         Ok(())
     });
     st.revealed_fields.clear();

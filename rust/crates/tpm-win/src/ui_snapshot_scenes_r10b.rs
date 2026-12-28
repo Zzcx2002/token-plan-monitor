@@ -351,7 +351,14 @@ pub(crate) fn push_r10b_scenes(
             st.hookup_plan_account_id = Some("mimo-demo".to_string());
             st.hookup_provider = "xiaomi_mimo".to_string();
             st.hookup_plan_scope_override = "token_plan".to_string();
+            st.hookup_model = "mimo-v2-flash".to_string();
             st.hookup_base_url = "https://token-plan-cn.xiaomimimo.com/anthropic".to_string();
+            st.hookup_catalog_models = vec![CatalogModelEntry {
+                id: "mimo-v2-flash".to_string(),
+                label: "mimo-v2-flash".to_string(),
+                lightweight: false,
+                multiplier: Some(1.0),
+            }];
             st.vault_status.hookup_key = SlotPresence {
                 saved: true,
                 masked_hint: Some("tp-m•••9e2".to_string()),

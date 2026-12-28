@@ -34,8 +34,9 @@ pub use crate::main_window::settings::apply_hookup_batch::{
 #[cfg(test)]
 pub use crate::main_window::settings::apply_hookup_batch_undo::execute_hookup_batch_undo_with_zcode_probe;
 use crate::main_window::settings::apply_hookup_batch_undo::{run_cli_restore, run_opencode_apply};
-use crate::main_window::settings::apply_hookup_ext::{
-    account_plan_scope_for, load_hookup_key_from_vault, save_hookup_key_to_vault,
+use crate::main_window::settings::apply_hookup_ext::account_plan_scope_for;
+pub(crate) use crate::main_window::settings::apply_hookup_ext::{
+    hookup_vault_snapshot, load_hookup_key_from_vault, save_hookup_key_to_vault,
 };
 use crate::main_window::settings::apply_hookup_preview::is_claude_doc_tpm_managed;
 pub use crate::main_window::settings::apply_hookup_preview::{
@@ -440,14 +441,18 @@ fn execute_hookup_confirm_dyn(
                 st.hookup_feedback = Some(("请先完成合规风险勾选后再确认写入。".to_string(), true));
                 return false;
             }
+            let can_load_vault = (st.hookup_source_kind == "plan"
+                && matches!(
+                    c.eff_provider.as_str(),
+                    "volcengine" | "bailian" | "xiaomi_mimo"
+                )
+                && c.base_url_verified)
+                || st.hookup_source_kind == "manual";
             let effective_key = if c.eff_auth_style == "env_key" {
                 String::new()
             } else if !st.hookup_api_key.trim().is_empty() {
                 st.hookup_api_key.trim().to_string()
-            } else if st.hookup_source_kind == "plan"
-                && matches!(c.eff_provider.as_str(), "volcengine" | "bailian")
-                && c.base_url_verified
-            {
+            } else if can_load_vault {
                 load_inf_key(&c.eff_provider, st.hookup_plan_account_id.as_deref())
                     .ok()
                     .flatten()
@@ -458,8 +463,9 @@ fn execute_hookup_confirm_dyn(
             match run_cli_apply(st, data_dir, &home, &env, ts, &c, &effective_key) {
                 Ok(()) => {
                     if c.save_inference_key
-                        && c.base_url_verified
                         && !effective_key.trim().is_empty()
+                        && (c.base_url_verified
+                            || (st.hookup_source_kind == "manual" && c.unofficial_domain_checked))
                     {
                         let _ = save_inf_key(
                             &c.eff_provider,
@@ -474,7 +480,6 @@ fn execute_hookup_confirm_dyn(
                     st.hookup_batch.clear_journal_and_banner();
                     st.hookup_confirm = None;
                     st.refresh_batch_cli_probes(home_override);
-                    st.refresh_hookup_vault_status_prod();
                     st.hookup_status_badge = "TPM 已接管".to_string();
                     st.hookup_feedback =
                         Some((concat3("已安全写入 ", c.cli_label, " 配置。"), false));
@@ -531,16 +536,7 @@ pub fn execute_hookup_confirm_with_vault(
     home_override: Option<&Path>,
     vault: &dyn tpm_core::vault::SecretBackend,
 ) -> bool {
-    let snap = SettingsState {
-        hookup_source_kind: st.hookup_source_kind.clone(),
-        hookup_base_url: st.hookup_base_url.clone(),
-        hookup_provider: st.hookup_provider.clone(),
-        hookup_plan_account_id: st.hookup_plan_account_id.clone(),
-        hookup_plan_scope_override: st.hookup_plan_scope_override.clone(),
-        hookup_plan_is_team: st.hookup_plan_is_team,
-        plan_accounts: st.plan_accounts.clone(),
-        ..SettingsState::default()
-    };
+    let snap = hookup_vault_snapshot(st);
     let _ = account_plan_scope_for(&snap);
     let ok = execute_hookup_confirm_dyn(
         st,

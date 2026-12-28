@@ -350,7 +350,7 @@ pub fn compute_tab_width_dp(cur_w: f64, user_locked_w: Option<f64>, target: Main
     user_locked_w.map_or_else(|| cur_w.max(min_w), |l| l.max(min_w))
 }
 
-pub(super) fn dismiss_outside_dropdowns(
+pub(crate) fn dismiss_outside_dropdowns(
     mw: &mut MainWindowSurface,
     hit: &crate::main_window::controls::HitAction,
 ) {
@@ -401,12 +401,20 @@ pub(super) fn dismiss_outside_dropdowns(
         mw.settings.set_hookup_model_dropdown(false);
         mw.settings.reset_hookup_dd_scroll();
     }
+    if !matches!(
+        hit,
+        HitAction::SettingsToggleHookupAccountDropdown
+            | HitAction::SettingsSelectHookupPlanAccount(_)
+    ) {
+        mw.settings.hookup_batch.account_dropdown_open = false;
+    }
     if !(mw.overview.plan_dropdown_open
         || mw.overview.hookup_menu_for.is_some()
         || mw.tokens.source_dropdown_open
         || mw.tokens.model_dropdown_open
         || mw.history.metric_dropdown_open
-        || mw.history.account_dropdown_open)
+        || mw.history.account_dropdown_open
+        || mw.settings.hookup_batch.account_dropdown_open)
     {
         mw.overlay_popup_scroll = 0.0;
     }
@@ -419,7 +427,8 @@ pub(crate) fn close_all_dropdowns(mw: &mut MainWindowSurface) -> bool {
         || mw.tokens.model_dropdown_open
         || mw.history.metric_dropdown_open
         || mw.history.account_dropdown_open
-        || mw.settings.hookup_model_dropdown_open;
+        || mw.settings.hookup_model_dropdown_open
+        || mw.settings.hookup_batch.account_dropdown_open;
     mw.overview.plan_dropdown_open = false;
     mw.overview.hookup_menu_for = None;
     mw.tokens.source_dropdown_open = false;
@@ -428,6 +437,7 @@ pub(crate) fn close_all_dropdowns(mw: &mut MainWindowSurface) -> bool {
     mw.history.account_dropdown_open = false;
     mw.settings.set_hookup_model_dropdown(false);
     mw.settings.reset_hookup_dd_scroll();
+    mw.settings.hookup_batch.account_dropdown_open = false;
     mw.overlay_popup_scroll = 0.0;
     had
 }

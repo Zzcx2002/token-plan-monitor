@@ -113,23 +113,6 @@ pub(super) fn handle_test_connectivity(st: &mut SettingsState, owner: Hwnd) {
     spawn_connectivity_test_async(st.acc_connectivity_gen, req, owner as usize);
 }
 
-fn load_inf_key_noop(_provider: &str, _account_id: Option<&str>) -> Result<Option<String>, String> {
-    Ok(None)
-}
-
-fn load_inf_key_prod(provider: &str, account_id: Option<&str>) -> Result<Option<String>, String> {
-    if !crate::main_window::settings::vault_status::can_touch_real_vault()
-        || !matches!(provider, "volcengine" | "bailian")
-    {
-        return Ok(None);
-    }
-    let vault =
-        tpm_core::vault::CredentialVault::new(tpm_core::vault::WinVaultKeyring::production());
-    vault
-        .load_inference_key(provider, account_id)
-        .map_err(|e| e.to_string())
-}
-
 impl SettingsState {
     /// Discrete blur/Enter refresh for custom-URL Vault presence (`D-51`, zero per-keystroke I/O).
     pub fn on_edit_blur(&mut self, id: u16) -> bool {
@@ -467,10 +450,15 @@ pub(super) fn dispatch_hookup_hit(
             SettingsEffect::None
         }
         HitAction::SettingsPreviewBatchHookup => {
-            let loader = if crate::main_window::settings::vault_status::can_touch_real_vault() {
-                load_inf_key_prod
-            } else {
-                load_inf_key_noop
+            let snap = crate::main_window::settings::apply_hookup_ext::hookup_vault_snapshot(st);
+            let loader = |p: &str, a: Option<&str>| {
+                if !crate::main_window::settings::vault_status::can_touch_real_vault() {
+                    return Ok(None);
+                }
+                let kr = tpm_core::vault::WinVaultKeyring::production();
+                crate::main_window::settings::apply_hookup_ext::load_hookup_key_from_vault(
+                    &snap, &kr, p, a,
+                )
             };
             if st.hookup_source_kind != "plan" && st.hookup_batch.selected_ordered().len() == 1 {
                 st.hookup_cli = st.hookup_batch.selected_ordered()[0].to_string();

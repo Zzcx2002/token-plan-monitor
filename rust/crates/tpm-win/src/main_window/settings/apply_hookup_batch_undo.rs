@@ -142,7 +142,7 @@ pub(super) fn load_ephemeral_batch_key(
     if !manual.is_empty() {
         return (manual.to_string(), "当前输入密钥");
     }
-    if st.hookup_source_kind == "plan" {
+    if matches!(st.hookup_source_kind.as_str(), "plan" | "manual") {
         if let Ok(Some(k)) = load_inf_key(provider, st.hookup_plan_account_id.as_deref()) {
             let trimmed = k.trim();
             if !trimmed.is_empty() {

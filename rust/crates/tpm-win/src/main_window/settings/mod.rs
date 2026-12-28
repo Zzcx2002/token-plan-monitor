@@ -460,6 +460,14 @@ impl SettingsState {
 
     pub fn update_edit_value(&mut self, id: u16, value: String) {
         self.clear_validation_error(id);
+        if value.is_empty()
+            && matches!(
+                id,
+                EDIT_ACC_KEY | EDIT_ACC_SK | EDIT_MET_KEY | EDIT_HOOK_KEY
+            )
+        {
+            self.revealed_fields.remove(&id);
+        }
         match id {
             EDIT_ACC_REMARK => self.acc_remark = value,
             EDIT_ACC_KEY => {
@@ -499,9 +507,27 @@ impl SettingsState {
                 self.invalidate_hookup_models_fetch(None);
                 self.reset_hookup_dd_scroll();
             }
-            EDIT_HOOK_ENV_KEY => self.hookup_env_key = value,
-            EDIT_HOOK_SUBAGENT_MODEL => self.hookup_subagent_model = value,
-            EDIT_HOOK_AUTO_MODE_MODEL => self.hookup_auto_mode_model = value,
+            EDIT_HOOK_ENV_KEY => {
+                if let Some(cli) = self.hookup_batch.expanded_drawer_cli.clone() {
+                    let e = self.hookup_batch.cli_overrides.entry(cli).or_default();
+                    e.env_key = (!value.trim().is_empty()).then(|| value.clone());
+                }
+                self.hookup_env_key = value;
+            }
+            EDIT_HOOK_SUBAGENT_MODEL => {
+                if let Some(cli) = self.hookup_batch.expanded_drawer_cli.clone() {
+                    let e = self.hookup_batch.cli_overrides.entry(cli).or_default();
+                    e.subagent_model = (!value.trim().is_empty()).then(|| value.clone());
+                }
+                self.hookup_subagent_model = value;
+            }
+            EDIT_HOOK_AUTO_MODE_MODEL => {
+                if let Some(cli) = self.hookup_batch.expanded_drawer_cli.clone() {
+                    let e = self.hookup_batch.cli_overrides.entry(cli).or_default();
+                    e.auto_mode_model = (!value.trim().is_empty()).then(|| value.clone());
+                }
+                self.hookup_auto_mode_model = value;
+            }
             EDIT_HOOK_CLI_MODEL_OVERRIDE => {
                 if let Some(cli) = self.hookup_batch.expanded_drawer_cli.clone() {
                     let entry = self.hookup_batch.cli_overrides.entry(cli).or_default();

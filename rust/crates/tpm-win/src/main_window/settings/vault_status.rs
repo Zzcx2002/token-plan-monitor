@@ -264,6 +264,19 @@ pub(crate) fn can_touch_real_vault() -> bool {
         && !crate::win32_sys::window::no_activate_test_mode()
 }
 
+/// Canonical 5-scope Vault slot slug distinguishing Personal vs Team (`D-51` / `H-2`).
+pub(crate) fn vault_scope_slug(scope: tpm_core::hookup::matrix::PlanScopeKind) -> &'static str {
+    use tpm_core::hookup::matrix::PlanScopeKind;
+    match scope {
+        PlanScopeKind::VolcCodingPersonal => "coding_plan",
+        PlanScopeKind::VolcCodingTeam => "coding_plan_team",
+        PlanScopeKind::VolcAgentPersonal => "agent_plan",
+        PlanScopeKind::VolcAgentTeam => "agent_plan_team",
+        PlanScopeKind::BailianCoding => "coding_plan",
+        PlanScopeKind::BailianToken | PlanScopeKind::MimoToken => "token_plan",
+    }
+}
+
 pub(crate) fn current_hookup_clear_target(st: &SettingsState) -> Option<ClearSecretTarget> {
     match st.hookup_source_kind.as_str() {
         "plan" => {
@@ -277,7 +290,7 @@ pub(crate) fn current_hookup_clear_target(st: &SettingsState) -> Option<ClearSec
             Some(ClearSecretTarget::HookupPlanInference {
                 provider: st.hookup_provider.clone(),
                 account_id: st.hookup_plan_account_id.clone(),
-                scope_slug: scope.plan_type_str().to_string(),
+                scope_slug: vault_scope_slug(scope).to_string(),
                 account_plan_scope: acct_plan_scope,
             })
         }
@@ -325,7 +338,11 @@ pub(crate) fn metered_vault_meta(
 
 impl SettingsState {
     pub fn refresh_plan_vault_status_with(&mut self, vault: &dyn SecretBackend) {
-        if let Some(acc) = self.plan_accounts.get(self.selected_plan_idx) {
+        if let Some(acc) = self
+            .plan_accounts
+            .get(self.selected_plan_idx)
+            .filter(|a| a.provider == self.acc_provider)
+        {
             let prov = acc.provider.clone();
             let id = acc.account_id.clone();
             self.vault_status

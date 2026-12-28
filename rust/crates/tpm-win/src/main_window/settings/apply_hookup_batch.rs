@@ -69,9 +69,9 @@ fn prepare_hookup_batch_confirm_dyn(
     home_override: Option<&Path>,
     load_inf_key: &mut LoadInfKeyFn<'_>,
 ) -> Option<HookupConfirmState> {
-    if st.hookup_source_kind == "proxy" {
+    if st.hookup_source_kind != "plan" {
         st.hookup_feedback = Some((
-            "批量同步仅支持官方套餐模式，请先切换配置来源。".into(),
+            "批量同步仅支持官方套餐模式，自定义或代理模式请仅勾选 1 个客户端后再预览。".into(),
             true,
         ));
         return None;
@@ -412,7 +412,6 @@ pub(super) fn execute_hookup_batch_confirm_dyn(
         st.hookup_batch.banner = Some(banner);
         st.trigger_hookup_success_pulse();
         st.refresh_batch_cli_probes(home_override);
-        st.refresh_hookup_vault_status_prod();
         true
     } else {
         st.hookup_batch.journal = None;

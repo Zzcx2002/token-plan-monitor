@@ -128,8 +128,8 @@ pub fn resolve_catalog_endpoint(
                 ("/api/coding/v3/models", Some("ListArkCodingPlanModel"))
             } else if matches!(path, "/api/compatible" | "/api/v3" | "/api/v3/models") {
                 let inferred = match plan_scope {
-                    "agent_plan" => Some("ListArkAgentPlanModel"),
-                    "coding_plan" => Some("ListArkCodingPlanModel"),
+                    "agent_plan" | "agent_plan_team" => Some("ListArkAgentPlanModel"),
+                    "coding_plan" | "coding_plan_team" => Some("ListArkCodingPlanModel"),
                     _ => None,
                 };
                 ("/api/v3/models", inferred)

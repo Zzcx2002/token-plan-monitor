@@ -201,9 +201,15 @@ pub(super) fn render_target_drawer(
                 )
             })
             .collect();
+        let route = resolve_plan_scope_kind(st)
+            .and_then(|s| tpm_core::hookup::matrix::lookup_plan_cli_route(s, cli_id));
+        let spec = tpm_core::hookup::targets::CliTarget::from_id(cli_id)
+            .map(tpm_core::hookup::targets::CliTarget::spec);
         let cur_mode = ovr
             .and_then(|o| o.api_mode.as_deref())
-            .unwrap_or(st.hookup_api_mode.as_str());
+            .or_else(|| route.map(|r| r.api_mode))
+            .or_else(|| spec.map(|s| s.default_api_mode))
+            .unwrap_or_else(|| caps.api_modes.first().copied().unwrap_or(""));
         let m_idx = caps
             .api_modes
             .iter()
@@ -255,9 +261,15 @@ pub(super) fn render_target_drawer(
             .iter()
             .map(|(l, a)| (l.as_str(), a.clone()))
             .collect();
+        let route = resolve_plan_scope_kind(st)
+            .and_then(|s| tpm_core::hookup::matrix::lookup_plan_cli_route(s, cli_id));
+        let spec = tpm_core::hookup::targets::CliTarget::from_id(cli_id)
+            .map(tpm_core::hookup::targets::CliTarget::spec);
         let cur_auth = ovr
             .and_then(|o| o.auth_style.as_deref())
-            .unwrap_or(st.hookup_auth_style.as_str());
+            .or_else(|| route.map(|r| r.auth_style))
+            .or_else(|| spec.map(|s| s.default_auth_style))
+            .unwrap_or("api_key");
         let a_idx = caps
             .auth_styles
             .iter()
@@ -306,7 +318,7 @@ pub(super) fn render_target_drawer(
             .collect();
         let cur_eff = ovr
             .and_then(|o| o.reasoning_effort.as_deref())
-            .unwrap_or(st.hookup_reasoning_effort.as_str());
+            .unwrap_or("");
         let e_idx = EFFORTS.iter().position(|(v, _)| *v == cur_eff).unwrap_or(0);
         draw_segmented_bar(
             pm,
@@ -329,12 +341,8 @@ pub(super) fn render_target_drawer(
 
     if cli_id == "claude" {
         let half = (gw - 10.0) * 0.5;
-        let sub_val = ovr
-            .and_then(|o| o.subagent_model.as_deref())
-            .unwrap_or(&st.hookup_subagent_model);
-        let auto_val = ovr
-            .and_then(|o| o.auto_mode_model.as_deref())
-            .unwrap_or(&st.hookup_auto_mode_model);
+        let sub_val = ovr.and_then(|o| o.subagent_model.as_deref()).unwrap_or("");
+        let auto_val = ovr.and_then(|o| o.auto_mode_model.as_deref()).unwrap_or("");
         let h1 = draw_edit_field(
             pm,
             texts,
@@ -381,9 +389,7 @@ pub(super) fn render_target_drawer(
     }
 
     if caps.auth_styles.contains(&"env_key") {
-        let env_val = ovr
-            .and_then(|o| o.env_key.as_deref())
-            .unwrap_or(&st.hookup_env_key);
+        let env_val = ovr.and_then(|o| o.env_key.as_deref()).unwrap_or("");
         dy += draw_edit_field(
             pm,
             texts,

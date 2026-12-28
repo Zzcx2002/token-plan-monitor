@@ -330,8 +330,10 @@ pub fn render_hookup_page(
         );
         let url_hint = if st.hookup_base_url.trim().is_empty() {
             "官方套餐专属端点（防误落按量计费地址）".to_string()
-        } else {
+        } else if st.hookup_provider == "volcengine" {
             format!("{} · 已防误落 /api/v3", st.hookup_base_url.trim())
+        } else {
+            format!("{} · 官方套餐专属端点", st.hookup_base_url.trim())
         };
         push_text(
             texts,

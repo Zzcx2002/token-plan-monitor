@@ -61,6 +61,8 @@ mod gate_r10_extra_tests;
 #[cfg(all(test, windows))]
 mod gate_r10_tests;
 #[cfg(all(test, windows))]
+mod gate_r10b_extra_tests;
+#[cfg(all(test, windows))]
 mod gate_r10b_tests;
 #[cfg(all(test, windows))]
 mod gate_r6_hierarchy_tests;

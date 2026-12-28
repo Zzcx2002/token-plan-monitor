@@ -31,7 +31,7 @@ pub struct VaultEditMeta<'a> {
 /// Extra vertical height required by `draw_vault_edit_field` beyond `draw_edit_field`.
 /// Strictly `0.0` when `!saved && !clear_armed` so unsaved rows preserve exact height.
 pub const fn vault_edit_extra_h(saved: bool, clear_armed: bool) -> f32 {
-    (if saved { 6.0 } else { 0.0 }) + (if clear_armed { 50.0 } else { 0.0 })
+    (if saved { 10.0 } else { 0.0 }) + (if clear_armed { 50.0 } else { 0.0 })
 }
 
 /// Draw a `7dp` `1px` `field_outline`/`focus`/`error` rounded frame for a native borderless `EDIT`
@@ -61,17 +61,19 @@ pub fn draw_edit_field(
     palette: &SemanticPalette,
 ) -> f32 {
     let sx = x + shake_dx_dp;
-    push_text(
-        texts,
-        label,
-        sx,
-        y,
-        w,
-        16.0,
-        TextRole::Body,
-        11.0,
-        palette.muted,
-    );
+    if !label.is_empty() {
+        push_text(
+            texts,
+            label,
+            sx,
+            y,
+            w,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+    }
     let fy = y + 18.0;
     let fh = 29.0;
     let (sidebar_w_dp, w_dp, edits_deferred) =
@@ -277,14 +279,15 @@ pub fn draw_vault_edit_field(
     let lbl_fit = fit_dp(label, lbl_max_w, 11.0);
     let lbl_used_w = estimate_text_width_dp(&lbl_fit, 11.0).min(lbl_max_w);
 
-    let y_field = if show_saved { y + 6.0 } else { y };
+    // Place 22dp label/pill/button row at y..y+22 and input top border at y+28 (6dp clean gap, H-4).
+    let y_field = if show_saved { y + 10.0 } else { y };
     let base_h = draw_edit_field(
         pm,
         texts,
         hits,
         edits,
         id,
-        if show_saved { &lbl_fit } else { label },
+        if show_saved { "" } else { label },
         value,
         placeholder,
         x,
@@ -299,12 +302,24 @@ pub fn draw_vault_edit_field(
         scale,
         palette,
     );
-    let total_base_h = base_h + if show_saved { 6.0 } else { 0.0 };
+    let total_base_h = base_h + if show_saved { 10.0 } else { 0.0 };
 
     if show_saved {
-        let py = y_field - 3.0;
+        let py = y;
         let label_row_vis = py >= viewport_top_dp - 2.0 && py + 22.0 <= viewport_bot_dp + 2.0;
         if label_row_vis {
+            let soft = SoftMainTokens::resolve(is_dark);
+            push_text(
+                texts,
+                &lbl_fit,
+                sx,
+                py + 3.0,
+                lbl_max_w,
+                16.0,
+                TextRole::Body,
+                11.0,
+                palette.muted,
+            );
             let px = sx + lbl_used_w + 8.0;
             let pill_bg = if is_dark {
                 [48, 209, 88, 41]
@@ -354,6 +369,11 @@ pub fn draw_vault_edit_field(
             }
 
             if let Some(kind) = meta.clear_slot_kind.filter(|_| !meta.clear_armed) {
+                let clear_bg = if is_dark {
+                    hex_color(palette.card_elevated, 255)
+                } else {
+                    hex_color(palette.well_inset, 255)
+                };
                 fill_rounded_rect(
                     pm,
                     clear_x * scale,
@@ -361,7 +381,17 @@ pub fn draw_vault_edit_field(
                     clear_w * scale,
                     22.0 * scale,
                     6.0 * scale,
-                    hex_color(palette.well_inset, 255),
+                    clear_bg,
+                );
+                stroke_rounded_rect(
+                    pm,
+                    clear_x * scale,
+                    py * scale,
+                    clear_w * scale,
+                    22.0 * scale,
+                    6.0 * scale,
+                    1.0,
+                    rgba_color(soft.sec_btn_border),
                 );
                 push_text_centered(
                     texts,

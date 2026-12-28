@@ -174,6 +174,21 @@ pub(super) fn account_plan_scope_for(st: &crate::main_window::settings::Settings
         .unwrap_or_else(|| "all".to_string())
 }
 
+pub(crate) fn hookup_vault_snapshot(
+    st: &crate::main_window::settings::SettingsState,
+) -> crate::main_window::settings::SettingsState {
+    crate::main_window::settings::SettingsState {
+        hookup_source_kind: st.hookup_source_kind.clone(),
+        hookup_base_url: st.hookup_base_url.clone(),
+        hookup_provider: st.hookup_provider.clone(),
+        hookup_plan_account_id: st.hookup_plan_account_id.clone(),
+        hookup_plan_scope_override: st.hookup_plan_scope_override.clone(),
+        hookup_plan_is_team: st.hookup_plan_is_team,
+        plan_accounts: st.plan_accounts.clone(),
+        ..crate::main_window::settings::SettingsState::default()
+    }
+}
+
 pub(crate) fn load_hookup_key_from_vault(
     st: &crate::main_window::settings::SettingsState,
     vault: &dyn tpm_core::vault::SecretBackend,
@@ -187,7 +202,8 @@ pub(crate) fn load_hookup_key_from_vault(
             return Ok(None);
         };
         let acct_scope = account_plan_scope_for(st);
-        cv.load_inference_key_scoped(provider, account_id, scope.plan_type_str(), &acct_scope)
+        let slug = crate::main_window::settings::vault_status::vault_scope_slug(scope);
+        cv.load_inference_key_scoped(provider, account_id, slug, &acct_scope)
             .map_err(|e| e.to_user_zh())
     } else if st.hookup_source_kind == "manual" {
         let custom_url = (provider == "custom").then_some(st.hookup_base_url.as_str());
@@ -215,7 +231,8 @@ pub(crate) fn save_hookup_key_to_vault(
         else {
             return Ok(());
         };
-        cv.save_inference_key_scoped(provider, trimmed, account_id, scope.plan_type_str())
+        let slug = crate::main_window::settings::vault_status::vault_scope_slug(scope);
+        cv.save_inference_key_scoped(provider, trimmed, account_id, slug)
             .map_err(|e| e.to_user_zh())
     } else if st.hookup_source_kind == "manual" {
         let custom_url = (provider == "custom").then_some(st.hookup_base_url.as_str());

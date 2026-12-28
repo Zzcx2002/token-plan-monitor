@@ -545,7 +545,7 @@ fn d51_vault_masking_auto_relock_clear_cascade_and_zcode_icons() -> CoreResult<(
     };
     let _ = std::fs::write(
         tmp.join("config.json"),
-        r#"{"schema_version":2,"plan_accounts":[{"account_id":"b1","provider":"bailian","label":"百炼","plan_scope":"coding_plan"}]}"#,
+        r#"{"schema_version":2,"settings":{"accounts":[{"account_id":"b1","provider":"bailian","label":"百炼","plan_scope":"coding_plan"}]}}"#,
     );
     assert!(delete_plan_account_with_vault(&mut st_del, &tmp, &backend));
     assert!(cv

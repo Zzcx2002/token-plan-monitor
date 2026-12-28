@@ -385,7 +385,7 @@ pub fn build_catalog_fetch_request(
         .map(|s| resolve_plan_region(st, s))
         .unwrap_or_else(|| st.hookup_region_override.clone());
     let plan_scope = scope_opt
-        .map(|s| s.plan_type_str().to_string())
+        .map(|s| crate::main_window::settings::vault_status::vault_scope_slug(s).to_string())
         .unwrap_or_default();
     let running_proxy_port = (st.hookup_source_kind == "proxy" && st.met_proxy_enabled)
         .then(|| st.met_proxy_port.trim().parse::<u16>().ok())
