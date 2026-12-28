@@ -307,7 +307,7 @@ pub fn try_poll_live_activities_on_conn(
             .collect();
 
         let eff_ms = effective_activity_ms(s);
-        let eff_dt = epoch_ms_to_utc(eff_ms).unwrap_or(DateTime::UNIX_EPOCH);
+        let eff_dt: Option<DateTime<Utc>> = epoch_ms_to_utc(eff_ms);
         let live_work = !approvals.is_empty()
             || !questions.is_empty()
             || !running_tools.is_empty()
@@ -315,7 +315,7 @@ pub fn try_poll_live_activities_on_conn(
         let fallback_upd = if live_work && s.lease_live {
             now_utc
         } else {
-            eff_dt
+            eff_dt.unwrap_or(now_utc)
         };
         let is_embedded_sub = embedded_parents.contains_key(&s.orca_session_id);
         let effective_is_bot = if is_embedded_sub {
@@ -335,10 +335,14 @@ pub fn try_poll_live_activities_on_conn(
             } else {
                 "等待审批".to_string()
             };
-            let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
+            let start = timestamp_from_sql(&top.started_at)
+                .or(eff_dt)
+                .or(Some(now_utc));
             ("waiting_approval", det, start, fallback_upd)
         } else if let Some(top) = questions.first() {
-            let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
+            let start = timestamp_from_sql(&top.started_at)
+                .or(eff_dt)
+                .or(Some(now_utc));
             (
                 "waiting_approval",
                 "等待回答问题".to_string(),
@@ -357,7 +361,9 @@ pub fn try_poll_live_activities_on_conn(
             } else {
                 format!("执行 {tname}")
             };
-            let start = timestamp_from_sql(&top.started_at).or(Some(eff_dt));
+            let start = timestamp_from_sql(&top.started_at)
+                .or(eff_dt)
+                .or(Some(now_utc));
             ("running", det, start, fallback_upd)
         } else if !running_turns.is_empty()
             || (!effective_is_bot
@@ -369,7 +375,8 @@ pub fn try_poll_live_activities_on_conn(
                 .first()
                 .and_then(|r| timestamp_from_sql(&r.started_at))
                 .or_else(|| epoch_ms_to_utc(s.last_turn_at_ms))
-                .or(Some(eff_dt));
+                .or(eff_dt)
+                .or(Some(now_utc));
             ("running", "思考中".to_string(), start, fallback_upd)
         } else if let Some(top) = completed_turns.first() {
             let comp_dt = if matches!(top.turn_completed_at, SqlValue::Null) {
@@ -514,5 +521,64 @@ impl OrcaDiscoveryCache {
             lookback_seconds,
             completed_ttl_seconds,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_info(sid: &str, eff_ms: i64) -> OrcaSessionInfo {
+        OrcaSessionInfo {
+            orca_session_id: sid.to_string(),
+            agent_id: "codex".to_string(),
+            native_session_ids: vec![format!("nat-{sid}")],
+            lease_live: true,
+            last_turn_state: "open".to_string(),
+            last_turn_at_ms: eff_ms,
+            updated_at_ms: eff_ms,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn active_started_at_never_falls_back_to_unix_epoch() -> rusqlite::Result<()> {
+        let now = DateTime::from_timestamp_millis(1_735_000_000_000).unwrap_or_else(Utc::now);
+        let eff = DateTime::from_timestamp_millis(1_734_999_940_000).unwrap_or_else(Utc::now);
+        let explicit = DateTime::from_timestamp_millis(1_734_999_970_000).unwrap_or_else(Utc::now);
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE journal_items (session_id TEXT, kind TEXT, lifecycle_state TEXT, ordinal INTEGER, turn_completed_at INTEGER, payload_json TEXT, hidden INTEGER DEFAULT 0);
+             INSERT INTO journal_items VALUES ('s-tool', 'tool-call', 'running', 1, NULL, '{\"body\":{\"name\":\"rg\"}}', 0);
+             INSERT INTO journal_items VALUES ('s-appr', 'approval', 'pending', 1, NULL, '{\"body\":{\"displayName\":\"cargo\"}}', 0);
+             INSERT INTO journal_items VALUES ('s-ques', 'question', 'pending', 1, NULL, '{\"body\":{}}', 0);
+             INSERT INTO journal_items VALUES ('s-turn', 'turn', 'running', 1, NULL, '{\"body\":{}}', 0);
+             INSERT INTO journal_items VALUES ('s-body', 'tool-call', 'running', 1, NULL, '{\"body\":{\"name\":\"rg\",\"startedAt\":1734999970000}}', 0);
+             INSERT INTO journal_items VALUES ('s-eff', 'tool-call', 'running', 1, NULL, '{\"body\":{\"name\":\"rg\"}}', 0);",
+        )?;
+        let sessions = vec![
+            mk_info("s-tool", 0),
+            mk_info("s-appr", 0),
+            mk_info("s-ques", 0),
+            mk_info("s-turn", 0),
+            mk_info("s-body", eff.timestamp_millis()),
+            mk_info("s-eff", eff.timestamp_millis()),
+        ];
+        let mut idx =
+            OrcaSessionIndex::new(sessions, None, Vec::new(), BTreeMap::new(), BTreeMap::new());
+        let acts = try_poll_live_activities_on_conn(&conn, &mut idx, now, 180.0, 15.0)?;
+        let by_id: BTreeMap<_, _> = acts
+            .into_iter()
+            .map(|a| (a.orca_session_id.clone(), a))
+            .collect();
+        for sid in ["s-tool", "s-appr", "s-ques", "s-turn"] {
+            let a = &by_id[sid];
+            assert_eq!(a.started_at, Some(now), "{sid}");
+            assert_ne!(a.started_at, Some(DateTime::UNIX_EPOCH), "{sid}");
+            assert_eq!(a.updated_at, now, "{sid}");
+        }
+        assert_eq!(by_id["s-body"].started_at, Some(explicit));
+        assert_eq!(by_id["s-eff"].started_at, Some(eff));
+        Ok(())
     }
 }
