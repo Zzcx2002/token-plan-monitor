@@ -21,11 +21,18 @@ use crate::hookup::claude_code::{
 use crate::hookup::codex_cli::{apply_codex_request, CodexApplyRequest};
 use crate::hookup::diff_preview::redact_secret_in_text;
 use crate::hookup::hermes_cli::{apply_hermes_config, hermes_provider_slug, HermesApplyRequest};
+use crate::hookup::kimi_cli::{apply_kimi_config, kimi_provider_id, KimiApplyRequest};
+use crate::hookup::minimax_cli::{apply_minimax_config, minimax_provider_id, MiniMaxApplyRequest};
 use crate::hookup::openclaw_cli::{openclaw_provider_id, OpenClawApplyRequest};
 use crate::hookup::openclaw_io::{apply_openclaw_config_checked, OpenClawExpectedVersions};
 use crate::hookup::opencode_cli::{
     apply_opencode_config, opencode_provider_id, OpenCodeApplyRequest,
 };
+use crate::hookup::qwen_cli::{apply_qwen_config, qwen_provider_id, QwenApplyRequest};
+use crate::hookup::zcode_cli::{
+    apply_zcode_config_with_probe, zcode_provider_id, ZCodeApplyRequest,
+};
+use crate::hookup::zcode_probe::{probe_zcode_running, ZCodeProbeResult, ZCODE_RUNNING_BLOCK_MSG};
 use crate::providers::signing::sha256_hex;
 
 fn claude_onboarding_path(settings_path: &Path) -> Option<PathBuf> {
@@ -42,15 +49,30 @@ fn claude_onboarding_path(settings_path: &Path) -> Option<PathBuf> {
     Some(resolve_onboarding_path(home))
 }
 
-/// Execute a validated `MultiCliApplyPlan` in fixed order
-/// (`claude -> codex -> hermes -> openclaw -> opencode`) with mandatory TOCTOU
-/// `expected_version` checks and automatic full reverse rollback on failure.
+/// Execute a validated `MultiCliApplyPlan` in fixed 9-CLI order with mandatory TOCTOU
+/// `expected_version` checks, `D-49` ZCode running-process guard, and reverse rollback.
 #[inline(never)]
 pub fn execute_multi_cli_apply(
     data_dir: &Path,
     plan: &MultiCliApplyPlan,
     now_secs: f64,
 ) -> MultiCliApplyReport {
+    execute_multi_cli_apply_with_zcode_probe(data_dir, plan, now_secs, |p| {
+        probe_zcode_running(Some(p))
+    })
+}
+
+/// Execute a validated `MultiCliApplyPlan` with an injectable ZCode process probe (`D-49`).
+#[inline(never)]
+pub fn execute_multi_cli_apply_with_zcode_probe<F>(
+    data_dir: &Path,
+    plan: &MultiCliApplyPlan,
+    now_secs: f64,
+    zcode_probe: F,
+) -> MultiCliApplyReport
+where
+    F: Fn(&Path) -> CoreResult<ZCodeProbeResult>,
+{
     let _batch_lock = match acquire_external_config_lock(
         data_dir,
         &data_dir.join(BATCH_LOCK_NAME),
@@ -69,6 +91,24 @@ pub fn execute_multi_cli_apply(
             };
         }
     };
+
+    if let Some(z_target) = plan.targets.iter().find(|t| t.cli_target == "zcode") {
+        let blocked = match zcode_probe(&z_target.config_path) {
+            Ok(r) => r.running || r.lock_dir_present,
+            Err(_) => true,
+        };
+        if blocked {
+            return MultiCliApplyReport {
+                succeeded: false,
+                applied_clis: Vec::new(),
+                failed_cli: Some("zcode".to_string()),
+                error_message: Some(ZCODE_RUNNING_BLOCK_MSG.to_string()),
+                rolled_back: false,
+                rollback_errors: Vec::new(),
+                journal: None,
+            };
+        }
+    }
 
     let secrets: Vec<&str> = plan.targets.iter().map(|t| t.api_key.as_str()).collect();
     let mut applied_clis: Vec<String> = Vec::new();
@@ -237,6 +277,110 @@ pub fn execute_multi_cli_apply(
                                 r.backup_path,
                             )
                         })
+                }
+                "kimi_code" => {
+                    let req = KimiApplyRequest {
+                        provider: target.provider.to_string(),
+                        provider_id: kimi_provider_id(target.provider).to_string(),
+                        provider_name: target.provider_label.to_string(),
+                        base_url: target.normalized_base_url.clone(),
+                        model: target.model.clone(),
+                        api_mode: target.api_mode.clone(),
+                        auth_style: target.auth_style.clone(),
+                        api_key: target.api_key.clone(),
+                        env_key: target.env_key.clone(),
+                        max_context_size: None,
+                        base_url_verified: true,
+                    };
+                    apply_kimi_config(data_dir, &target.config_path, &req, now_secs, exp).and_then(
+                        |r| {
+                            record_single_file_apply(
+                                target.cli_target,
+                                &target.config_path,
+                                &target.expected_version,
+                                &r.written_digest,
+                                r.backup_path,
+                            )
+                        },
+                    )
+                }
+                "zcode" => {
+                    let req = ZCodeApplyRequest {
+                        provider: target.provider.to_string(),
+                        provider_id: zcode_provider_id(target.provider).to_string(),
+                        provider_name: target.provider_label.to_string(),
+                        base_url: target.normalized_base_url.clone(),
+                        model: target.model.clone(),
+                        api_mode: target.api_mode.clone(),
+                        auth_style: target.auth_style.clone(),
+                        api_key: target.api_key.clone(),
+                        base_url_verified: true,
+                    };
+                    apply_zcode_config_with_probe(
+                        data_dir,
+                        &target.config_path,
+                        &req,
+                        now_secs,
+                        exp,
+                        || zcode_probe(&target.config_path),
+                    )
+                    .and_then(|r| {
+                        record_single_file_apply(
+                            target.cli_target,
+                            &target.config_path,
+                            &target.expected_version,
+                            &r.written_digest,
+                            r.backup_path,
+                        )
+                    })
+                }
+                "minimax_code" => {
+                    let req = MiniMaxApplyRequest {
+                        provider: target.provider.to_string(),
+                        provider_id: minimax_provider_id(target.provider).to_string(),
+                        provider_name: target.provider_label.to_string(),
+                        base_url: target.normalized_base_url.clone(),
+                        model: target.model.clone(),
+                        api_mode: target.api_mode.clone(),
+                        auth_style: target.auth_style.clone(),
+                        api_key: target.api_key.clone(),
+                        base_url_verified: true,
+                    };
+                    apply_minimax_config(data_dir, &target.config_path, &req, now_secs, exp)
+                        .and_then(|r| {
+                            record_single_file_apply(
+                                target.cli_target,
+                                &target.config_path,
+                                &target.expected_version,
+                                &r.written_digest,
+                                r.backup_path,
+                            )
+                        })
+                }
+                "qwen_code" => {
+                    let req = QwenApplyRequest {
+                        provider: target.provider.to_string(),
+                        provider_id: qwen_provider_id(target.provider).to_string(),
+                        provider_name: target.provider_label.to_string(),
+                        base_url: target.normalized_base_url.clone(),
+                        model: target.model.clone(),
+                        api_mode: target.api_mode.clone(),
+                        auth_style: target.auth_style.clone(),
+                        api_key: target.api_key.clone(),
+                        env_key: target.env_key.clone(),
+                        base_url_verified: true,
+                    };
+                    apply_qwen_config(data_dir, &target.config_path, &req, now_secs, exp).and_then(
+                        |r| {
+                            record_single_file_apply(
+                                target.cli_target,
+                                &target.config_path,
+                                &target.expected_version,
+                                &r.written_digest,
+                                r.backup_path,
+                            )
+                        },
+                    )
                 }
                 other => Err(CoreError::Validation(format!("未知的 CLI 目标：{other}"))),
             };

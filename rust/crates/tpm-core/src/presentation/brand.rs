@@ -43,9 +43,10 @@ pub fn canonical_brand_icon_id(id: &str) -> Option<&'static str> {
         "kiro" => Some("kiro"),
         "qwen_code" | "qwen" | "alibaba" | "alibabacloud" => Some("qwen"),
         "doubao" | "bytedance" => Some("doubao"),
-        "kimi" | "moonshot" | "moonshotai" => Some("kimi"),
+        "kimi" | "kimi_code" | "moonshot" | "moonshotai" => Some("kimi"),
         "glm" | "zhipu" | "zhipuai" | "z-ai" => Some("glm"),
-        "minimax" => Some("minimax"),
+        "zcode" => Some("zcode"),
+        "minimax" | "minimax_code" => Some("minimax"),
         "openai" => Some("openai"),
         "orca" => Some("orca"),
         _ => {
@@ -192,6 +193,9 @@ pub fn brand_display_name(id: &str) -> &'static str {
         "windsurf" => "Windsurf",
         "kiro" => "Kiro",
         "qwen_code" => "Qwen Code",
+        "kimi_code" => "Kimi Code",
+        "zcode" => "ZCode",
+        "minimax_code" => "MiniMax Code",
         "orca" => "Orca",
         // 5 plan + 5 metered providers
         "volcengine" => "火山方舟",
@@ -254,6 +258,9 @@ mod tests {
             ("windsurf", "windsurf", "Windsurf"),
             ("kiro", "kiro", "Kiro"),
             ("qwen_code", "qwen", "Qwen Code"),
+            ("kimi_code", "kimi", "Kimi Code"),
+            ("zcode", "zcode", "ZCode"),
+            ("minimax_code", "minimax", "MiniMax Code"),
             ("orca", "orca", "Orca"),
         ];
         for (id, icon, name) in agents {

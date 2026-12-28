@@ -5,6 +5,7 @@
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::matrix::PlanCliRouteSpec;
 use crate::hookup::matrix_table::lookup_plan_cli_route;
+use crate::hookup::targets::{get_hookup_target, CliTarget};
 use crate::hookup::url_util::{
     normalize_single_trailing_dot, split_url, BAILIAN_CODING_HOSTS, BAILIAN_TOKEN_INTL_EXACT_HOST,
     MIMO_TOKEN_PLAN_HOSTS,
@@ -28,14 +29,14 @@ pub fn resolve_route_base_url_for_mode(
     region: &str,
     api_mode: &str,
 ) -> CoreResult<String> {
-    let mode_lower = api_mode.trim().to_ascii_lowercase();
-    let is_anthropic = matches!(
-        mode_lower.as_str(),
-        "anthropic_messages" | "anthropic-messages"
-    );
-    if is_anthropic && matches!(spec.cli_target, "hermes" | "openclaw") {
-        if let Some(anthropic_spec) = lookup_plan_cli_route(spec.plan_scope, "claude") {
-            return resolve_route_base_url(anthropic_spec, region);
+    if let Ok(target) = get_hookup_target(spec.cli_target) {
+        if target.target != CliTarget::Claude
+            && target.supports_anthropic_mode()
+            && target.is_anthropic_mode(api_mode)
+        {
+            if let Some(anthropic_spec) = lookup_plan_cli_route(spec.plan_scope, "claude") {
+                return resolve_route_base_url(anthropic_spec, region);
+            }
         }
     }
     resolve_route_base_url(spec, region)

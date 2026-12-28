@@ -317,10 +317,10 @@ fn non_object_shapes_fail_closed_with_opencode_zh_error() -> CoreResult<()> {
 
 #[test]
 fn five_cli_registry_matrix_modes_auth_and_d38_guards() -> CoreResult<()> {
-    assert_eq!(HOOKUP_TARGETS.len(), 5);
-    assert_eq!(HOOKUP_TARGET_ORDER.last().copied(), Some("opencode"));
-    assert_eq!(GENERIC_HOOKUP_TARGET_IDS.last().copied(), Some("opencode"));
-    assert_eq!(PLAN_CLI_MATRIX.len(), 35);
+    assert_eq!(HOOKUP_TARGETS.len(), 9);
+    assert!(HOOKUP_TARGET_ORDER.starts_with(&["claude", "codex", "hermes", "openclaw", "opencode"]));
+    assert!(GENERIC_HOOKUP_TARGET_IDS.contains(&"opencode"));
+    assert_eq!(PLAN_CLI_MATRIX.len(), 63);
 
     let spec = get_hookup_target("opencode")?;
     assert_eq!(

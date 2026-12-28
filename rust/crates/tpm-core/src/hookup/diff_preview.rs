@@ -225,6 +225,10 @@ pub fn inspect_existing_cli_state(
             (m, u)
         }
         "opencode" => crate::hookup::opencode_cli::inspect_opencode_document(text)?,
+        "kimi_code" => crate::hookup::kimi_cli::inspect_kimi_document(text)?,
+        "zcode" => crate::hookup::zcode_cli::inspect_zcode_document(text)?,
+        "minimax_code" => crate::hookup::minimax_cli::inspect_minimax_document(text)?,
+        "qwen_code" => crate::hookup::qwen_cli::inspect_qwen_document(text)?,
         other => {
             return Err(CoreError::Validation(format!("未知的接入目标：{other}")));
         }
@@ -277,12 +281,14 @@ fn protocol_label_for(cli_target: &str, api_mode: &str, fallback: ApiProtocol) -
         return ApiProtocol::AnthropicMessages.display_label();
     }
     match api_mode.trim().to_ascii_lowercase().as_str() {
-        "responses" | "codex_responses" | "openai-responses" => {
+        "responses" | "codex_responses" | "openai-responses" | "openai_responses" => {
             ApiProtocol::OpenAiResponses.display_label()
         }
-        "chat" | "chat_completions" | "openai-completions" => {
-            ApiProtocol::OpenAiChatCompletions.display_label()
-        }
+        "chat"
+        | "chat_completions"
+        | "openai"
+        | "openai-completions"
+        | "openai-chat-completions" => ApiProtocol::OpenAiChatCompletions.display_label(),
         "anthropic" | "anthropic_messages" | "anthropic-messages" => {
             ApiProtocol::AnthropicMessages.display_label()
         }

@@ -9,6 +9,7 @@ pub use crate::hookup::matrix_url::{
     canonicalize_plan_base_url, is_plan_endpoint_for_proxy_blacklist, resolve_route_base_url,
     resolve_route_base_url_for_mode,
 };
+use crate::hookup::targets::get_hookup_target;
 use crate::hookup::url_util::{
     is_exact_bailian_coding_host, is_exact_bailian_token_host, is_exact_volc_ark_host,
     is_valid_env_key, normalize_single_trailing_dot, split_url, MIMO_TOKEN_PLAN_HOSTS,
@@ -240,7 +241,7 @@ pub enum QuotaGuardVerdict {
 }
 
 fn is_anthropic_request(cli_target: &str, mode_lower: &str) -> bool {
-    cli_target == "claude" || matches!(mode_lower, "anthropic_messages" | "anthropic-messages")
+    get_hookup_target(cli_target).is_ok_and(|t| t.is_anthropic_mode(mode_lower))
 }
 
 fn validate_cli_mode_and_auth(
@@ -248,42 +249,13 @@ fn validate_cli_mode_and_auth(
     mode_lower: &str,
     auth_lower: &str,
 ) -> Result<(), &'static str> {
-    let (mode_ok, auth_ok) = match cli_target {
-        "claude" => (
-            matches!(
-                mode_lower,
-                "" | "anthropic" | "anthropic_messages" | "anthropic-messages"
-            ),
-            matches!(auth_lower, "" | "api_key"),
-        ),
-        "codex" => (
-            matches!(mode_lower, "" | "responses" | "chat"),
-            matches!(auth_lower, "" | "bearer" | "env_key"),
-        ),
-        "hermes" => (
-            matches!(
-                mode_lower,
-                "" | "chat_completions" | "codex_responses" | "anthropic_messages"
-            ),
-            matches!(auth_lower, "" | "api_key" | "env_key"),
-        ),
-        "openclaw" => (
-            matches!(
-                mode_lower,
-                "" | "openai-completions" | "openai-responses" | "anthropic-messages"
-            ),
-            matches!(auth_lower, "" | "api_key" | "env_key"),
-        ),
-        "opencode" => (
-            matches!(mode_lower, "" | "openai-completions" | "openai-responses"),
-            matches!(auth_lower, "" | "api_key" | "env_key"),
-        ),
-        _ => (false, false),
+    let Ok(spec) = get_hookup_target(cli_target) else {
+        return Err("已拦截：协议模式与目标客户端不兼容");
     };
-    if !mode_ok {
+    if !spec.supports_api_mode(mode_lower) {
         return Err("已拦截：协议模式与目标客户端不兼容");
     }
-    if !auth_ok {
+    if !spec.supports_auth_style(auth_lower) {
         return Err("已拦截：鉴权方式与目标客户端不兼容");
     }
     Ok(())
@@ -339,7 +311,7 @@ fn check_plan_host_and_path(
             }
             if matches!(
                 api_mode.trim(),
-                "responses" | "openai-responses" | "codex_responses"
+                "responses" | "openai-responses" | "openai_responses" | "codex_responses"
             ) {
                 return Err("已拦截：百炼 Coding Plan 不支持 Responses 协议，请改用 Chat 协议");
             }
