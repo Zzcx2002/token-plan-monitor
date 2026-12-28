@@ -9,9 +9,7 @@ use tpm_core::presentation::brand::{format_model_display_name, model_brand_icon_
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{fit_dp, push_text, HitAction, HitRegion, TextBufItem};
-use crate::main_window::settings::components::{
-    badge_pill_width, draw_badge_pill, draw_checkbox, BadgeTone,
-};
+use crate::main_window::settings::components::{badge_pill_width, draw_badge_pill, BadgeTone};
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
@@ -485,66 +483,4 @@ pub(crate) fn draw_catalog_meta_and_dropdown_with_progress(
     }
 
     y - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_mimo_reuse_controls(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    st: &SettingsState,
-    ix: f32,
-    y: f32,
-    iw: f32,
-    is_mimo: bool,
-    is_proxy: bool,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    if is_mimo && !is_proxy {
-        // D-HM-3: read-only single-use Vault key for /v1/models ONLY; never reused for write or EDIT_HOOK_KEY.
-        push_text(
-            texts,
-            fit_dp(
-                "刷新目录单次只读 MiMo 套餐密钥（限 3 个官方域名），不回填输入框且不用于写入。",
-                (iw - 64.0).max(120.0),
-                11.0,
-            ),
-            ix + 64.0,
-            y + 78.0,
-            (iw - 64.0).max(120.0),
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
-    } else if is_mimo && is_proxy {
-        push_text(
-            texts,
-            "按量本地代理模式不使用 MiMo 套餐密钥。",
-            ix + 64.0,
-            y + 78.0,
-            (iw - 64.0).max(120.0),
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
-    } else if st.hookup_source_kind == "plan"
-        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian")
-    {
-        draw_checkbox(
-            pm,
-            texts,
-            hits,
-            ix + 64.0,
-            y + 72.0,
-            (iw - 64.0).max(160.0),
-            "写入时安全保存推理密钥至凭据库供本账号复用（留空可瞬时读取）",
-            st.hookup_save_inference_key,
-            HitAction::SettingsToggleHookupSaveInferenceKey,
-            scale,
-            palette,
-        );
-    }
 }

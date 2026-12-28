@@ -9,11 +9,6 @@ use std::time::{Duration, Instant};
 use crate::main_window::settings::hookup_drafts::reload_cached_or_static_models;
 use crate::main_window::settings::SettingsState;
 
-// Hosted here during Wave R10B-0b to keep settings/mod.rs strictly 0 diff during Wave R10A;
-// R10B-2 moves this declaration to settings/mod.rs.
-#[path = "vault_status.rs"]
-pub(crate) mod vault_status;
-
 impl SettingsState {
     pub fn with_reduced_motion(reduce: bool) -> Self {
         Self {
@@ -105,7 +100,7 @@ impl SettingsState {
     }
 
     /// Unified window-hide cleanup: cancel pending fetches, zero transient secrets,
-    /// re-lock revealed fields, and drop batch journal.
+    /// re-lock revealed fields, cancel inline secret-clear confirm, and drop batch journal.
     pub fn on_window_hide(&mut self) {
         self.invalidate_hookup_models_fetch(None);
         self.acc_key.clear();
@@ -113,18 +108,9 @@ impl SettingsState {
         self.met_edit_key.clear();
         self.hookup_api_key.clear();
         self.revealed_fields.clear();
+        self.vault_status.cancel_clear();
         self.hookup_claude_baseline = None;
         self.hookup_batch.clear_journal_and_banner();
-    }
-
-    /// Window-hide cleanup that also cancels any armed inline 2-step secret clear confirmation.
-    #[allow(dead_code)] // Wired in R10B-2
-    pub fn on_window_hide_with_vault_status(
-        &mut self,
-        cache: &mut vault_status::SecretPresenceCache,
-    ) {
-        self.on_window_hide();
-        cache.cancel_clear();
     }
 
     /// Unified 9-point catalog fetch invalidation preserving `CON-2` monotonic generation guard.
@@ -142,7 +128,7 @@ impl SettingsState {
 
 #[cfg(test)]
 mod tests {
-    use super::vault_status::{ClearSecretTarget, SecretPresenceCache};
+    use crate::main_window::settings::vault_status::ClearSecretTarget;
     use crate::main_window::settings::{
         SettingsState, EDIT_ACC_KEY, EDIT_ACC_SK, EDIT_HOOK_KEY, EDIT_MET_KEY,
     };
@@ -159,22 +145,16 @@ mod tests {
         for id in [EDIT_ACC_KEY, EDIT_ACC_SK, EDIT_MET_KEY, EDIT_HOOK_KEY] {
             st.revealed_fields.insert(id);
         }
+        st.vault_status
+            .arm_clear(ClearSecretTarget::MeteredAccount {
+                account_id: "m1".to_string(),
+            });
         st.on_window_hide();
         assert!(st.acc_key.is_empty());
         assert!(st.acc_sk.is_empty());
         assert!(st.met_edit_key.is_empty());
         assert!(st.hookup_api_key.is_empty());
         assert!(st.revealed_fields.is_empty());
-
-        let mut cache = SecretPresenceCache::default();
-        cache.arm_clear(ClearSecretTarget::MeteredAccount {
-            account_id: "m1".to_string(),
-        });
-        st.acc_key = "ak-again".to_string();
-        st.revealed_fields.insert(EDIT_HOOK_KEY);
-        st.on_window_hide_with_vault_status(&mut cache);
-        assert!(st.acc_key.is_empty());
-        assert!(st.revealed_fields.is_empty());
-        assert!(cache.pending_clear_slot.is_none());
+        assert!(st.vault_status.pending_clear_slot.is_none());
     }
 }

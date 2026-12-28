@@ -321,6 +321,10 @@ impl MainWindowSurface {
             .unwrap_or(0);
         let nav_idx = MainTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
         let instant = snap_nav || self.should_snap_instant();
+        if prev_tab != tab {
+            self.settings.revealed_fields.clear();
+            self.settings.vault_status.cancel_clear();
+        }
         if (prev_tab == MainTab::Hookup) != (tab == MainTab::Hookup) {
             self.settings
                 .invalidate_hookup_models_fetch(self.data_dir.as_deref());

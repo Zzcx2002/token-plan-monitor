@@ -21,6 +21,7 @@ use crate::main_window::settings::{
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub const HOOKUP_REGION_OVERRIDES: [(&str, &str); 4] = [
     ("", "默认"),
     ("cn", "中国"),
@@ -29,6 +30,7 @@ pub const HOOKUP_REGION_OVERRIDES: [(&str, &str); 4] = [
 ];
 
 /// Regional override options restricted to providers with real regional endpoints (`M-2`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn region_overrides_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
     match provider {
         "xiaomi_mimo" => &HOOKUP_REGION_OVERRIDES,
@@ -94,6 +96,7 @@ pub fn effective_hookup_base_url(provider: &str, region_override: &str, fallback
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn render_hookup_advanced_section(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
@@ -199,13 +202,8 @@ pub(super) fn render_hookup_advanced_section(
             palette,
         );
         y += 34.0;
-        let is_bailian_responses = matches!(
-            st.hookup_cli.as_str(),
-            "codex" | "opencode" | "hermes" | "openclaw"
-        ) && matches!(
-            st.hookup_api_mode.as_str(),
-            "responses" | "openai-responses"
-        );
+        let is_bailian_responses =
+            st.hookup_cli != "claude" && st.hookup_api_mode.contains("responses");
         if is_bailian_responses
             && st.hookup_provider == "bailian"
             && crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st)

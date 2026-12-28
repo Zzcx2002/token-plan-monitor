@@ -15,6 +15,9 @@ use tpm_core::hookup::openclaw_io::{restore_openclaw_default_checked, OpenClawEx
 use tpm_core::hookup::opencode_cli::{
     apply_opencode_config, opencode_provider_id, restore_opencode_default, OpenCodeApplyRequest,
 };
+use tpm_core::hookup::zcode_probe::{
+    probe_zcode_running, ZCodeProbeResult, ZCODE_RUNNING_BLOCK_MSG,
+};
 
 use crate::main_window::settings::apply_hookup::{auth_style_for, LoadInfKeyFn};
 use crate::main_window::settings::hookup_batch_state::{
@@ -49,6 +52,8 @@ pub(super) struct PerCliDraftFields {
     pub(super) auto_mode_model: String,
 }
 
+/// Resolve per-CLI batch fields strictly from explicit Zone 2 drawer overrides
+/// or Zone 1 unified plan/model/endpoint (`FR-R10-11`: NEVER reads stale `hookup_drafts`).
 pub(super) fn resolve_per_cli_fields(
     st: &SettingsState,
     cli_id: &str,
@@ -56,11 +61,7 @@ pub(super) fn resolve_per_cli_fields(
 ) -> PerCliDraftFields {
     let caps = cli_capabilities(cli_id);
     let spec = lookup_plan_cli_route(scope, cli_id);
-    let draft = st
-        .hookup_drafts
-        .iter()
-        .find(|d| d.cli == cli_id && d.provider == st.hookup_provider);
-    let is_active = st.hookup_cli == cli_id;
+    let ovr = st.hookup_batch.cli_overrides.get(cli_id);
     let pick = |raw: &str, allowed: &[&str], def: &str| -> String {
         if allowed.is_empty() {
             def.to_string()
@@ -72,45 +73,47 @@ pub(super) fn resolve_per_cli_fields(
             allowed[0].to_string()
         }
     };
-    let model = if is_active && !st.hookup_model.trim().is_empty() {
-        st.hookup_model.trim().to_string()
-    } else if let Some(d) = draft.filter(|d| !d.model.trim().is_empty()) {
-        d.model.trim().to_string()
+    let model = if let Some(m) = ovr
+        .and_then(|o| o.model_override.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        m.to_string()
     } else if !st.hookup_model.trim().is_empty() {
         st.hookup_model.trim().to_string()
     } else {
         spec.map(|s| s.default_model.to_string())
             .unwrap_or_default()
     };
-    let (raw_mode, raw_auth, env_key, reasoning_effort, subagent_model, auto_mode_model) =
-        if is_active {
-            (
-                st.hookup_api_mode.as_str(),
-                st.hookup_auth_style.as_str(),
-                st.hookup_env_key.clone(),
-                st.hookup_reasoning_effort.clone(),
-                st.hookup_subagent_model.clone(),
-                st.hookup_auto_mode_model.clone(),
-            )
-        } else if let Some(d) = draft {
-            (
-                d.api_mode.as_str(),
-                d.auth_style.as_str(),
-                d.env_key.clone(),
-                d.reasoning_effort.clone(),
-                d.subagent_model.clone(),
-                d.auto_mode_model.clone(),
-            )
-        } else {
-            (
-                spec.map_or("", |s| s.api_mode),
-                spec.map_or("", |s| s.auth_style),
-                st.hookup_env_key.clone(),
-                String::new(),
-                String::new(),
-                String::new(),
-            )
-        };
+    let raw_mode = ovr
+        .and_then(|o| o.api_mode.as_deref())
+        .unwrap_or(spec.map_or("", |s| s.api_mode));
+    let raw_auth = ovr
+        .and_then(|o| o.auth_style.as_deref())
+        .unwrap_or(spec.map_or("", |s| s.auth_style));
+    let env_key = if caps.auth_styles.contains(&"env_key") {
+        ovr.and_then(|o| o.env_key.clone()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let reasoning_effort = if caps.has_reasoning_effort {
+        ovr.and_then(|o| o.reasoning_effort.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let subagent_model = if cli_id == "claude" {
+        ovr.and_then(|o| o.subagent_model.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let auto_mode_model = if cli_id == "claude" {
+        ovr.and_then(|o| o.auto_mode_model.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     PerCliDraftFields {
         model,
         api_mode: pick(raw_mode, caps.api_modes, spec.map_or("", |s| s.api_mode)),
@@ -139,7 +142,7 @@ pub(super) fn load_ephemeral_batch_key(
     if !manual.is_empty() {
         return (manual.to_string(), "当前输入密钥");
     }
-    if st.hookup_source_kind == "plan" && matches!(provider, "volcengine" | "bailian") {
+    if st.hookup_source_kind == "plan" {
         if let Ok(Some(k)) = load_inf_key(provider, st.hookup_plan_account_id.as_deref()) {
             let trimmed = k.trim();
             if !trimmed.is_empty() {
@@ -220,6 +223,14 @@ pub(super) fn run_cli_restore(
         "opencode" => restore_opencode_default(data_dir, &r.resolved_path, ts, expected)
             .map(|_| ())
             .map_err(|e| e.to_user_zh()),
+        "kimi_code" | "zcode" | "minimax_code" | "qwen_code" => {
+            crate::main_window::settings::apply_hookup_ext::run_ext_cli_restore(
+                data_dir,
+                ts,
+                r,
+                st.hookup_batch.zcode_running,
+            )
+        }
         other => Err(format!("未知的接入目标：{other}")),
     }
 }
@@ -315,13 +326,35 @@ pub fn build_batch_banner_from_report(
     }
 }
 
-/// Undo the live in-memory batch journal via `rollback_batch_journal` (always clears journal).
+/// Undo the live in-memory batch journal with injectable `zcode_probe` (`D-49`).
+/// Preserves the journal if ZCode is running or its `.lock` dir exists (`0` bytes changed).
 #[inline(never)]
-pub fn execute_hookup_batch_undo_with(
+pub fn execute_hookup_batch_undo_with_zcode_probe<F>(
     st: &mut SettingsState,
     data_dir: &Path,
     home_override: Option<&Path>,
-) -> bool {
+    zcode_probe: F,
+) -> bool
+where
+    F: Fn(&Path) -> tpm_core::error::CoreResult<ZCodeProbeResult>,
+{
+    let zcode_path_opt = st.hookup_batch.journal.as_ref().and_then(|j| {
+        j.entries
+            .iter()
+            .find(|e| e.cli_target == "zcode")
+            .map(|e| e.file_path.clone())
+    });
+    if let Some(ref zp) = zcode_path_opt {
+        let blocked = match zcode_probe(zp) {
+            Ok(r) => r.running || r.lock_dir_present,
+            Err(_) => true,
+        };
+        if blocked {
+            st.hookup_batch.zcode_running = true;
+            st.hookup_feedback = Some((ZCODE_RUNNING_BLOCK_MSG.to_string(), true));
+            return false;
+        }
+    }
     let Some(journal) = st.hookup_batch.journal.take() else {
         st.hookup_batch.banner = None;
         return false;
@@ -355,6 +388,38 @@ pub fn execute_hookup_batch_undo_with(
         st.refresh_batch_cli_probes(home_override);
         false
     }
+}
+
+/// Undo the live in-memory batch journal via `rollback_batch_journal` (test-safe probe).
+#[inline(never)]
+pub fn execute_hookup_batch_undo_with(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    home_override: Option<&Path>,
+) -> bool {
+    let ui_running = st.hookup_batch.zcode_running;
+    execute_hookup_batch_undo_with_zcode_probe(st, data_dir, home_override, |p| {
+        if ui_running {
+            return Ok(ZCodeProbeResult {
+                running: true,
+                matched_pids: Vec::new(),
+                matched_labels: Vec::new(),
+                lock_dir_present: false,
+            });
+        }
+        if cfg!(test)
+            || cfg!(feature = "ui-snapshot")
+            || crate::win32_sys::window::no_activate_test_mode()
+        {
+            return Ok(ZCodeProbeResult {
+                running: false,
+                matched_pids: Vec::new(),
+                matched_labels: Vec::new(),
+                lock_dir_present: false,
+            });
+        }
+        probe_zcode_running(Some(p))
+    })
 }
 
 pub fn execute_hookup_batch_undo_action(st: &mut SettingsState, data_dir: &Path) -> bool {

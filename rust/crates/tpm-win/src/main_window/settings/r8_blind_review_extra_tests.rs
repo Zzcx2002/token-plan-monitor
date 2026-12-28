@@ -390,6 +390,8 @@ fn h_arch_1_l_arch_2_l_arch_3_and_f2_ui_regressions() -> Result<(), String> {
 
     // Corrupt .claude.json must not fail Claude apply or overwrite .claude.json.
     std::fs::write(&claude_json, "{broken").map_err(|e| e.to_string())?;
+    // D-51 clears hookup_api_key after apply success; re-supply key or saved Vault slot for 2nd apply.
+    st.hookup_api_key = "ark-demo-key-1234".to_string();
     let Some(confirm2) =
         prepare_hookup_apply_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None))
     else {

@@ -13,7 +13,7 @@ use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 use crate::main_window::controls::{
     draw_action_button, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::main_window::settings::components::draw_edit_field;
+use crate::main_window::settings::components::{draw_edit_field, draw_vault_edit_field};
 use crate::main_window::settings::surface_chrome::draw_settings_group_card;
 use crate::main_window::settings::{
     SettingsState, EDIT_MET_BASE_URL, EDIT_MET_KEY, EDIT_MET_LABEL,
@@ -45,7 +45,8 @@ pub fn render_metered_editor_card(
         .filter(|id| st.field_error(**id).is_some())
         .count() as f32
         * 20.0;
-    let card_h = 236.0 + err_extra;
+    let (met_extra_h, met_meta) = super::vault_status::metered_vault_meta(st);
+    let card_h = 236.0 + err_extra + met_extra_h;
     draw_settings_group_card(
         pm, origin_x, y, content_w, card_h, false, scale, is_dark, palette,
     );
@@ -139,7 +140,7 @@ pub fn render_metered_editor_card(
         scale,
         palette,
     );
-    fy += draw_edit_field(
+    fy += draw_vault_edit_field(
         pm,
         texts,
         hits,
@@ -148,10 +149,10 @@ pub fn render_metered_editor_card(
         "API Key（仅存 Windows 凭据管理器）",
         &st.met_edit_key,
         "sk-...",
+        met_meta,
         ix,
         fy,
         iw,
-        true,
         st.is_revealed(EDIT_MET_KEY),
         st.field_error(EDIT_MET_KEY),
         st.shake_for(EDIT_MET_KEY),

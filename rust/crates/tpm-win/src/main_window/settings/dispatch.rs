@@ -15,7 +15,9 @@ use crate::main_window::settings::dispatch_hookup::{
     dispatch_hookup_hit, handle_test_connectivity,
 };
 use crate::main_window::settings::page_metered::LOG_SOURCES;
-use crate::main_window::settings::SettingsState;
+use crate::main_window::settings::{
+    SettingsState, EDIT_ACC_KEY, EDIT_ACC_SK, EDIT_HOOK_KEY, EDIT_MET_KEY,
+};
 use crate::win32_sys::dynload::Hwnd;
 
 /// Result returned from a Settings action back to `MainWindowSurface` / `app.rs`.
@@ -148,6 +150,8 @@ pub fn dispatch_settings_hit(
             let next = (*i).min(3);
             if next != st.active_subtab {
                 st.invalidate_connectivity_test(true);
+                st.revealed_fields.clear();
+                st.vault_status.cancel_clear();
             }
             st.active_subtab = next;
             SettingsEffect::ResetScroll
@@ -157,11 +161,51 @@ pub fn dispatch_settings_hit(
             SettingsEffect::None
         }
         HitAction::SettingsToggleReveal(id) => {
-            st.toggle_reveal(*id);
+            let non_empty = match *id {
+                EDIT_ACC_KEY => !st.acc_key.is_empty(),
+                EDIT_ACC_SK => !st.acc_sk.is_empty(),
+                EDIT_MET_KEY => !st.met_edit_key.is_empty(),
+                EDIT_HOOK_KEY => !st.hookup_api_key.is_empty(),
+                _ => true,
+            };
+            if non_empty {
+                st.toggle_reveal(*id);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsArmClearSecret(kind) => {
+            let target = match *kind {
+                0 => st.plan_accounts.get(st.selected_plan_idx).map(|a| {
+                    crate::main_window::settings::vault_status::ClearSecretTarget::PlanAccount {
+                        provider: a.provider.clone(),
+                        account_id: a.account_id.clone(),
+                    }
+                }),
+                1 => st.metered_accounts.get(st.selected_metered_idx).map(|a| {
+                    crate::main_window::settings::vault_status::ClearSecretTarget::MeteredAccount {
+                        account_id: a.account_id.clone(),
+                    }
+                }),
+                2 => crate::main_window::settings::vault_status::current_hookup_clear_target(st),
+                _ => None,
+            };
+            if let Some(t) = target {
+                st.vault_status.arm_clear(t);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsCancelClearSecret => {
+            st.vault_status.cancel_clear();
+            SettingsEffect::None
+        }
+        HitAction::SettingsConfirmClearSecret => {
+            let _ = st.confirm_clear_secret_prod();
             SettingsEffect::None
         }
         HitAction::SettingsAddPlanAccount => {
             st.invalidate_connectivity_test(true);
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
             st.selected_plan_idx = st.plan_accounts.len();
             st.acc_remark.clear();
             st.acc_key.clear();
@@ -169,23 +213,30 @@ pub fn dispatch_settings_hit(
             st.acc_base_url.clear();
             st.acc_poll_interval = "60".to_string();
             st.acc_notify_enabled = true;
+            st.refresh_plan_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsSelectPlanAccount(i) => {
             if let Some(acc) = st.plan_accounts.get(*i).cloned() {
                 st.invalidate_connectivity_test(true);
+                st.revealed_fields.clear();
+                st.vault_status.cancel_clear();
                 st.selected_plan_idx = *i;
                 st.sync_plan_account_fields(&acc);
+                st.refresh_plan_vault_status_prod();
             }
             SettingsEffect::None
         }
         HitAction::SettingsSelectAccountProvider(p) => {
             st.invalidate_connectivity_test(true);
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
             st.acc_provider = p.clone();
             st.acc_region = tpm_core::schema::config::default_region_for_provider(p).to_string();
             st.acc_plan_scope = "all".to_string();
             st.acc_key.clear();
             st.acc_sk.clear();
+            st.refresh_plan_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsSelectAccountRegion(r) => {
@@ -206,7 +257,12 @@ pub fn dispatch_settings_hit(
             let ok = if let Some(dir) = data_dir {
                 save_plan_account_action(st, dir)
             } else {
-                st.validate_account()
+                let valid = st.validate_account_for_save();
+                if valid {
+                    st.revealed_fields.clear();
+                    st.vault_status.cancel_clear();
+                }
+                valid
             };
             if ok {
                 SettingsEffect::RefreshNow
@@ -251,24 +307,37 @@ pub fn dispatch_settings_hit(
         }
         HitAction::SettingsRefreshBalances => SettingsEffect::RefreshNow,
         HitAction::SettingsAddMeteredAccount => {
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
             st.selected_metered_idx = st.metered_accounts.len();
             st.reset_metered_account_fields();
+            st.refresh_metered_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsSelectMeteredAccount(i) => {
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
             if let Some(acc) = st.metered_accounts.get(*i).cloned() {
                 st.selected_metered_idx = *i;
                 st.sync_metered_account_fields(&acc);
             } else {
                 st.reset_metered_account_fields();
             }
+            st.refresh_metered_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsDeleteMeteredAccount => {
             let ok = if let Some(dir) = data_dir {
-                crate::main_window::settings::page_metered_crud::delete_metered_account_action(
-                    st, dir, owner,
-                )
+                let del =
+                    crate::main_window::settings::page_metered_crud::delete_metered_account_action(
+                        st, dir, owner,
+                    );
+                if del {
+                    st.revealed_fields.clear();
+                    st.vault_status.cancel_clear();
+                    st.refresh_metered_vault_status_prod();
+                }
+                del
             } else {
                 false
             };
@@ -459,90 +528,5 @@ pub fn dispatch_settings_hit(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    use crate::main_window::settings::page_hookup::cli_capabilities;
-    use crate::main_window::settings::{AgentProbeEntry, SettingsState, EDIT_ACC_INTERVAL};
-
-    #[test]
-    fn validation_breakthrough_expands_collapsed_section_and_sets_focus() {
-        let mut st = SettingsState::default();
-        assert!(!st.is_expanded("account:advanced"));
-        st.acc_poll_interval = "5".to_string();
-        assert!(!st.validate_account());
-        assert!(st.is_expanded("account:advanced"));
-        assert_eq!(st.pending_focus_field, Some(EDIT_ACC_INTERVAL));
-        assert!(st.field_error(EDIT_ACC_INTERVAL).is_some());
-
-        st.prefers_reduced_motion = true;
-        assert_eq!(st.shake_for(EDIT_ACC_INTERVAL), 0.0);
-    }
-
-    #[test]
-    fn probe_generation_guard_ignores_stale_results() {
-        let mut st = SettingsState {
-            probe_gen: 3,
-            probe_in_flight: true,
-            ..SettingsState::default()
-        };
-        let mut stale = HashMap::new();
-        stale.insert(
-            "codex".to_string(),
-            AgentProbeEntry {
-                detected: true,
-                channel: "JSONL".to_string(),
-            },
-        );
-        st.apply_probe_results(2, stale);
-        assert!(st.probe_in_flight && !st.agent_probe_cache.contains_key("codex"));
-
-        let mut fresh = HashMap::new();
-        fresh.insert(
-            "codex".to_string(),
-            AgentProbeEntry {
-                detected: true,
-                channel: "JSONL".to_string(),
-            },
-        );
-        st.apply_probe_results(3, fresh);
-        assert!(!st.probe_in_flight && st.agent_probe_cache.contains_key("codex"));
-    }
-
-    #[test]
-    fn mimo_guard_rejects_sk_key_in_plan_mode_and_tp_in_proxy_mode() {
-        let mut st = SettingsState {
-            hookup_provider: "xiaomi_mimo".to_string(),
-            hookup_source_kind: "plan".to_string(),
-            hookup_api_key: "sk-metered-123".to_string(),
-            ..SettingsState::default()
-        };
-        assert!(!st.validate_hookup_key());
-
-        st.hookup_source_kind = "proxy".to_string();
-        st.hookup_api_key = "tp-plan-123".to_string();
-        assert!(!st.validate_hookup_key());
-    }
-
-    #[test]
-    fn capability_matrix_matches_frozen_spec() {
-        let claude = cli_capabilities("claude");
-        assert!(claude.has_restore, "Claude supports 3-way managed restore");
-        assert_eq!(claude.restore_btn, "恢复 Claude 默认");
-        assert!(!claude.has_reasoning_effort);
-
-        let codex = cli_capabilities("codex");
-        assert!(codex.has_restore && codex.has_reasoning_effort);
-        assert_eq!(codex.api_modes, &["responses", "chat"]);
-        assert_eq!(codex.restore_btn, "恢复 OpenAI 默认");
-
-        let hermes = cli_capabilities("hermes");
-        assert!(hermes.has_restore && hermes.has_reasoning_effort);
-        assert_eq!(hermes.api_modes.len(), 3);
-        assert_eq!(hermes.auth_styles, &["api_key", "env_key"]);
-
-        let openclaw = cli_capabilities("openclaw");
-        assert!(openclaw.has_restore && !openclaw.has_reasoning_effort);
-        assert_eq!(openclaw.api_modes.len(), 3);
-    }
-}
+#[path = "dispatch_tests.rs"]
+mod tests;

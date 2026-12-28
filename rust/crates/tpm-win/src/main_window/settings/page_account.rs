@@ -12,7 +12,8 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    badge_pill_width, draw_badge_pill, draw_edit_field, BadgeTone,
+    badge_pill_width, draw_badge_pill, draw_edit_field, draw_vault_edit_field, vault_edit_extra_h,
+    BadgeTone, VaultEditMeta,
 };
 use crate::main_window::settings::surface_chrome::draw_settings_group_card;
 use crate::main_window::settings::{SettingsState, EDIT_ACC_KEY, EDIT_ACC_REMARK, EDIT_ACC_SK};
@@ -198,12 +199,23 @@ pub fn render_account_page(
         .filter(|id| st.field_error(**id).is_some())
         .count() as f32
         * 20.0;
+    let plan_saved_empty =
+        st.vault_status.plan_account.saved && st.selected_plan_idx < st.plan_accounts.len();
+    let plan_clear_armed = matches!(
+        st.vault_status.pending_clear_slot,
+        Some(crate::main_window::settings::vault_status::ClearSecretTarget::PlanAccount { .. })
+    );
+    let ak_extra = vault_edit_extra_h(
+        plan_saved_empty && st.acc_key.is_empty(),
+        !needs_ak_sk && plan_clear_armed,
+    );
+    let sk_extra = vault_edit_extra_h(plan_saved_empty && st.acc_sk.is_empty(), plan_clear_armed);
     let rows_h = if is_local_rpc {
         53.0 + 28.0
     } else if needs_ak_sk {
-        53.0 * 3.0
+        53.0 * 3.0 + ak_extra + sk_extra
     } else {
-        53.0 * 2.0
+        53.0 * 2.0 + ak_extra
     };
     let fields_h = 12.0 + 32.0 + 30.0 + rows_h + 28.0 + 8.0 + err_extra;
     draw_settings_group_card(
@@ -322,11 +334,23 @@ pub fn render_account_page(
         fy += 28.0;
     } else {
         let key_label = if needs_ak_sk {
-            "Access Key ID（仅存 Windows 凭据管理器，不落盘明文）"
+            "Access Key ID（仅存 Windows 凭据库）"
         } else {
             "MiMo Token Plan API Key（tp- / ttp- 前缀，仅存凭据库）"
         };
-        fy += draw_edit_field(
+        let plan_saved =
+            st.vault_status.plan_account.saved && st.selected_plan_idx < st.plan_accounts.len();
+        let ak_meta = VaultEditMeta {
+            saved: plan_saved,
+            masked_hint: if needs_ak_sk {
+                st.vault_status.plan_ak_hint.as_deref()
+            } else {
+                st.vault_status.plan_account.masked_hint.as_deref()
+            },
+            clear_slot_kind: (!needs_ak_sk && plan_saved).then_some(0),
+            clear_armed: !needs_ak_sk && plan_clear_armed,
+        };
+        fy += draw_vault_edit_field(
             pm,
             texts,
             hits,
@@ -339,10 +363,10 @@ pub fn render_account_page(
             } else {
                 "AK..."
             },
+            ak_meta,
             inner_x,
             fy,
             inner_w,
-            true,
             st.is_revealed(EDIT_ACC_KEY),
             st.field_error(EDIT_ACC_KEY),
             st.shake_for(EDIT_ACC_KEY),
@@ -353,7 +377,15 @@ pub fn render_account_page(
         );
     }
     if needs_ak_sk {
-        fy += draw_edit_field(
+        let plan_saved =
+            st.vault_status.plan_account.saved && st.selected_plan_idx < st.plan_accounts.len();
+        let sk_meta = VaultEditMeta {
+            saved: plan_saved,
+            masked_hint: st.vault_status.plan_account.masked_hint.as_deref(),
+            clear_slot_kind: plan_saved.then_some(0),
+            clear_armed: plan_clear_armed,
+        };
+        fy += draw_vault_edit_field(
             pm,
             texts,
             hits,
@@ -362,10 +394,10 @@ pub fn render_account_page(
             "Secret Access Key（仅存凭据库）",
             &st.acc_sk,
             "SK...",
+            sk_meta,
             inner_x,
             fy,
             inner_w,
-            true,
             st.is_revealed(EDIT_ACC_SK),
             st.field_error(EDIT_ACC_SK),
             st.shake_for(EDIT_ACC_SK),

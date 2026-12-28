@@ -70,7 +70,6 @@ impl SettingsState {
     /// Strict save validation (`D-51`): blocks saving a NEW non-keyless plan account
     /// with empty credentials while allowing existing accounts to omit credentials
     /// to preserve stored Vault secrets. Wired into `apply.rs`/`dispatch.rs` in R10B-2.
-    #[allow(dead_code)] // Wired in R10B-2
     pub fn validate_account_for_save(&mut self) -> bool {
         if !self.validate_account() {
             return false;

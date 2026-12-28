@@ -1,21 +1,27 @@
 #![forbid(unsafe_code)]
 
-//! Real 5-CLI disk hookup status badge probe & config directory opener.
+//! Real 9-CLI disk hookup status badge probe & config directory opener.
 
 use std::path::{Path, PathBuf};
 
+use tpm_core::hookup::targets::{CliTarget, HOOKUP_TARGETS};
 use tpm_core::schema::config::PlanAccountConfig;
 
 use crate::main_window::settings::hookup_batch_state::BatchCliProbe;
 use crate::main_window::settings::hookup_paths::{user_home, HookupEnv};
 use crate::main_window::settings::SettingsState;
 
-pub const HOOKUP_CLIS: [(&str, &str); 5] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("hermes", "Hermes"),
-    ("openclaw", "OpenClaw"),
-    ("opencode", "OpenCode"),
+#[cfg_attr(not(test), allow(dead_code))]
+pub const HOOKUP_CLIS: [(&str, &str); 9] = [
+    (HOOKUP_TARGETS[0].id, HOOKUP_TARGETS[0].display_name),
+    (HOOKUP_TARGETS[1].id, HOOKUP_TARGETS[1].display_name),
+    (HOOKUP_TARGETS[2].id, HOOKUP_TARGETS[2].display_name),
+    (HOOKUP_TARGETS[3].id, HOOKUP_TARGETS[3].display_name),
+    (HOOKUP_TARGETS[4].id, HOOKUP_TARGETS[4].display_name),
+    (HOOKUP_TARGETS[5].id, HOOKUP_TARGETS[5].display_name),
+    (HOOKUP_TARGETS[6].id, HOOKUP_TARGETS[6].display_name),
+    (HOOKUP_TARGETS[7].id, HOOKUP_TARGETS[7].display_name),
+    (HOOKUP_TARGETS[8].id, HOOKUP_TARGETS[8].display_name),
 ];
 
 pub const HOOKUP_PROVIDERS: [(&str, &str); 4] = [
@@ -29,6 +35,7 @@ pub const HOOKUP_PROVIDERS: [(&str, &str); 4] = [
 pub struct CliCapabilities {
     pub id: &'static str,
     pub display_name: &'static str,
+    pub brand_icon: &'static str,
     pub has_restore: bool,
     pub has_reasoning_effort: bool,
     pub api_modes: &'static [&'static str],
@@ -38,61 +45,24 @@ pub struct CliCapabilities {
 }
 
 pub fn cli_capabilities(cli_id: &str) -> CliCapabilities {
-    match cli_id {
-        "codex" => CliCapabilities {
-            id: "codex",
-            display_name: "Codex",
-            has_restore: true,
-            has_reasoning_effort: true,
-            api_modes: &["responses", "chat"],
-            auth_styles: &["bearer", "env_key"],
-            primary_btn: "写入 Codex 配置",
-            restore_btn: "恢复 OpenAI 默认",
-        },
-        "hermes" => CliCapabilities {
-            id: "hermes",
-            display_name: "Hermes",
-            has_restore: true,
-            has_reasoning_effort: true,
-            api_modes: &["chat_completions", "codex_responses", "anthropic_messages"],
-            auth_styles: &["api_key", "env_key"],
-            primary_btn: "写入 Hermes 配置",
-            restore_btn: "恢复 Hermes 默认",
-        },
-        "openclaw" => CliCapabilities {
-            id: "openclaw",
-            display_name: "OpenClaw",
-            has_restore: true,
-            has_reasoning_effort: false,
-            api_modes: &[
-                "openai-completions",
-                "openai-responses",
-                "anthropic-messages",
-            ],
-            auth_styles: &["api_key", "env_key"],
-            primary_btn: "写入 OpenClaw 配置",
-            restore_btn: "恢复 OpenClaw 默认",
-        },
-        "opencode" => CliCapabilities {
-            id: "opencode",
-            display_name: "OpenCode",
-            has_restore: true,
-            has_reasoning_effort: false,
-            api_modes: &["openai-completions", "openai-responses"],
-            auth_styles: &["api_key", "env_key"],
-            primary_btn: "写入 OpenCode 配置",
-            restore_btn: "恢复 OpenCode 默认",
-        },
-        _ => CliCapabilities {
-            id: "claude",
-            display_name: "Claude Code",
-            has_restore: true,
-            has_reasoning_effort: false,
-            api_modes: &[],
-            auth_styles: &[],
-            primary_btn: "写入 Claude 配置",
-            restore_btn: "恢复 Claude 默认",
-        },
+    let spec = CliTarget::from_id(cli_id)
+        .unwrap_or(CliTarget::Claude)
+        .spec();
+    let (api_modes, auth_styles) = if spec.target == CliTarget::Claude {
+        (&[][..], &[][..])
+    } else {
+        (spec.allowed_api_modes, spec.allowed_auth_styles)
+    };
+    CliCapabilities {
+        id: spec.id,
+        display_name: spec.display_name,
+        brand_icon: spec.brand_icon,
+        has_restore: true,
+        has_reasoning_effort: spec.supports_reasoning_effort,
+        api_modes,
+        auth_styles,
+        primary_btn: spec.primary_button_label,
+        restore_btn: spec.restore_button_label,
     }
 }
 
@@ -176,16 +146,19 @@ pub fn probe_cli_hookup_badge(cli_id: &str) -> String {
     probe_cli_hookup_badge_with_env(cli_id, &user_home(), &env)
 }
 
-/// Probe all 5 CLIs in canonical order using explicit `home` and `env`.
+/// Probe all 9 CLIs in canonical order using explicit `home` and `env`.
 pub fn probe_all_batch_clis_with_env(home: &Path, env: &HookupEnv) -> Vec<BatchCliProbe> {
-    HOOKUP_CLIS
+    tpm_core::hookup::batch::BATCH_CLI_ORDER
         .iter()
-        .map(|&(id, label)| BatchCliProbe {
-            cli_id: id,
-            cli_label: label,
-            installed: env.is_cli_installed(id, home),
-            resolved_path: env.cli_primary_path(id, home),
-            status_badge: probe_cli_hookup_badge_with_env(id, home, env),
+        .map(|&id| {
+            let caps = cli_capabilities(id);
+            BatchCliProbe {
+                cli_id: caps.id,
+                cli_label: caps.display_name,
+                installed: env.is_cli_installed(id, home),
+                resolved_path: env.cli_primary_path(id, home),
+                status_badge: probe_cli_hookup_badge_with_env(id, home, env),
+            }
         })
         .collect()
 }
@@ -193,9 +166,13 @@ pub fn probe_all_batch_clis_with_env(home: &Path, env: &HookupEnv) -> Vec<BatchC
 /// Friendly Chinese/short label for raw API protocol enums.
 pub fn friendly_api_mode(raw: &str) -> &'static str {
     match raw {
-        "chat" | "chat_completions" | "openai-completions" => "Chat",
-        "responses" | "codex_responses" | "openai-responses" => "Responses",
-        "anthropic_messages" | "anthropic-messages" => "Anthropic",
+        "openai"
+        | "chat"
+        | "chat_completions"
+        | "openai-completions"
+        | "openai-chat-completions" => "Chat",
+        "responses" | "codex_responses" | "openai-responses" | "openai_responses" => "Responses",
+        "anthropic" | "anthropic_messages" | "anthropic-messages" => "Anthropic",
         _ => "默认",
     }
 }
@@ -218,26 +195,35 @@ pub fn open_cli_config_dir(cli_id: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Render optional plan-account selector (when `source_kind == "plan"`) and OpenClaw `agent_id`.
+/// Height consumed by Zone 1 inline plan account/scope rows (no outer card chrome).
+pub(super) fn hookup_zone1_picker_height(st: &SettingsState) -> f32 {
+    let eligible = hookup_eligible_plan_accounts(st);
+    let has_accounts = st.hookup_source_kind == "plan" && !eligible.is_empty();
+    let has_scope = st.hookup_source_kind == "plan"
+        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian");
+    (if has_accounts { 28.0 } else { 0.0 }) + (if has_scope { 30.0 } else { 0.0 })
+}
+
+/// Cardless account/scope/OpenClaw picker rows embedded directly inside Zone 1 or drawer.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub fn render_hookup_context_pickers(
+pub(super) fn render_hookup_context_pickers_inner(
     pm: &mut tiny_skia::PixmapMut<'_>,
     texts: &mut Vec<crate::main_window::controls::TextBufItem>,
     hits: &mut Vec<crate::main_window::controls::HitRegion>,
     st: &crate::main_window::settings::SettingsState,
     icons: Option<&crate::render::brand_icons::BrandIconPool>,
     is_dark: bool,
-    x: f32,
+    ix: f32,
     y: f32,
-    w: f32,
+    iw: f32,
+    show_openclaw: bool,
     scale: f32,
     palette: &tpm_core::presentation::SemanticPalette,
 ) -> f32 {
     use crate::main_window::controls::{
         draw_segmented_bar, estimate_text_width_dp, fit_dp, push_text, HitAction,
     };
-    use crate::main_window::settings::surface_chrome::draw_settings_group_card;
     use crate::render::surface_tokens::{rgba_color, SoftMainTokens};
     use crate::win32_sys::dwrite::TextRole;
 
@@ -245,31 +231,8 @@ pub fn render_hookup_context_pickers(
     let has_accounts = st.hookup_source_kind == "plan" && !eligible.is_empty();
     let has_scope = st.hookup_source_kind == "plan"
         && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian");
-    let has_openclaw = st.hookup_cli == "openclaw";
-    if !has_accounts && !has_scope && !has_openclaw {
-        return 0.0;
-    }
-
-    let mut inner_h = 0.0_f32;
-    if has_accounts {
-        inner_h += if eligible.len() == 1 {
-            28.0
-        } else {
-            eligible.chunks(4).count() as f32 * 28.0 + 2.0
-        };
-    }
-    if has_scope {
-        inner_h += 30.0;
-    }
-    if has_openclaw {
-        inner_h += 28.0;
-    }
-    let card_h = 10.0 + inner_h + 6.0;
-    draw_settings_group_card(pm, x, y, w, card_h, false, scale, is_dark, palette);
-
-    let ix = x + 14.0;
-    let iw = (w - 28.0).max(160.0);
-    let mut fy = y + 10.0;
+    let has_openclaw = show_openclaw && st.hookup_cli == "openclaw";
+    let mut fy = y;
     if has_accounts {
         push_text(
             texts,
@@ -326,49 +289,99 @@ pub fn render_hookup_context_pickers(
                 palette.text,
             );
             fy += 28.0;
-        } else {
+        } else if eligible.len() >= 4 {
             let active_global = active_hookup_plan_picker_index(st, &eligible);
-            // Render ALL eligible accounts in rows of 4 (zero `.take(4)` truncation).
-            for (row_idx, chunk) in eligible.chunks(4).enumerate() {
-                let row_start = row_idx * 4;
-                let row_active =
-                    if active_global >= row_start && active_global < row_start + chunk.len() {
-                        active_global - row_start
+            let cur_lbl = eligible
+                .get(active_global)
+                .map(|(_, a)| {
+                    if a.label.trim().is_empty() {
+                        crate::main_window::settings::friendly_provider_label(&a.provider)
                     } else {
-                        usize::MAX
-                    };
-                let opts: Vec<(String, HitAction)> = chunk
+                        a.label.clone()
+                    }
+                })
+                .unwrap_or_else(|| "选择套餐账号".to_string());
+            let sel_w = (iw - 64.0).clamp(160.0, 260.0);
+            crate::main_window::controls::draw_fluent_select(
+                pm,
+                texts,
+                hits,
+                ix + 64.0,
+                fy,
+                sel_w,
+                26.0,
+                scale,
+                &cur_lbl,
+                None,
+                st.hookup_batch.account_dropdown_open,
+                false,
+                HitAction::SettingsToggleHookupAccountDropdown,
+                palette,
+            );
+            if st.hookup_batch.account_dropdown_open {
+                let opts: Vec<(String, bool, HitAction)> = eligible
                     .iter()
-                    .map(|(orig_idx, a)| {
+                    .enumerate()
+                    .map(|(pos, (orig_idx, a))| {
                         let lbl = if a.label.trim().is_empty() {
                             crate::main_window::settings::friendly_provider_label(&a.provider)
                         } else {
                             a.label.clone()
                         };
-                        (lbl, HitAction::SettingsSelectHookupPlanAccount(*orig_idx))
+                        (
+                            lbl,
+                            pos == active_global,
+                            HitAction::SettingsSelectHookupPlanAccount(*orig_idx),
+                        )
                     })
                     .collect();
-                let refs: Vec<(&str, HitAction)> =
-                    opts.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
-                draw_segmented_bar(
+                crate::main_window::overlay::enqueue_or_draw_select_popup(
                     pm,
                     texts,
                     hits,
                     ix + 64.0,
                     fy,
-                    (iw - 64.0).max(160.0),
-                    24.0,
-                    12.0,
+                    fy + 28.0,
+                    sel_w,
                     scale,
-                    &refs,
-                    row_active,
-                    None,
+                    &opts,
                     None,
                     palette,
                 );
-                fy += 28.0;
             }
-            fy += 2.0;
+            fy += 28.0;
+        } else {
+            let active_global = active_hookup_plan_picker_index(st, &eligible);
+            let opts: Vec<(String, HitAction)> = eligible
+                .iter()
+                .map(|(orig_idx, a)| {
+                    let lbl = if a.label.trim().is_empty() {
+                        crate::main_window::settings::friendly_provider_label(&a.provider)
+                    } else {
+                        a.label.clone()
+                    };
+                    (lbl, HitAction::SettingsSelectHookupPlanAccount(*orig_idx))
+                })
+                .collect();
+            let refs: Vec<(&str, HitAction)> =
+                opts.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
+            draw_segmented_bar(
+                pm,
+                texts,
+                hits,
+                ix + 64.0,
+                fy,
+                (iw - 64.0).max(160.0),
+                24.0,
+                12.0,
+                scale,
+                &refs,
+                active_global,
+                None,
+                None,
+                palette,
+            );
+            fy += 28.0;
         }
     }
     if has_scope {
@@ -487,8 +500,9 @@ pub fn render_hookup_context_pickers(
             None,
             palette,
         );
+        fy += 28.0;
     }
-    card_h + 6.0
+    fy - y
 }
 
 #[cfg(test)]

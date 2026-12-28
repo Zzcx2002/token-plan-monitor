@@ -1,14 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! Unified 5-Tab Hybrid Settings Center (`tiny-skia` + native borderless Win32 `EDIT`).
-//! Exact sub-tabs & order:
-//! `套餐` (`account`) / `按量` (`metered`) / `偏好` (`preferences`) / `Agent 监控` (`agents`) / `Agent 接入` (`claude`).
+//! Unified 4-subtab Settings Center (`套餐`/`按量`/`偏好`/`Agent 监控`) + `Agent 接入`.
 
 pub mod apply;
 mod apply_claude_hook;
 pub mod apply_hookup;
 mod apply_hookup_batch;
 mod apply_hookup_batch_undo;
+mod apply_hookup_ext;
 mod apply_hookup_preview;
 #[cfg(all(test, windows))]
 mod apply_tests;
@@ -21,6 +20,7 @@ mod hookup_anim;
 pub mod hookup_batch_state;
 pub mod hookup_drafts;
 pub mod hookup_paths;
+pub mod hookup_prefs_io;
 pub mod hookup_probe;
 mod hydrate;
 pub mod page_account;
@@ -29,6 +29,7 @@ pub mod page_agents;
 mod page_agents_widgets;
 pub mod page_hookup;
 pub(crate) mod page_hookup_adv;
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod page_hookup_batch;
 mod page_hookup_batch_banner;
 pub mod page_hookup_confirm;
@@ -37,6 +38,7 @@ mod page_hookup_confirm_draw;
 mod page_hookup_confirm_state;
 pub mod page_hookup_ide;
 pub(super) mod page_hookup_models;
+pub(crate) mod page_hookup_targets;
 pub mod page_metered;
 pub(crate) mod page_metered_adv;
 pub mod page_metered_crud;
@@ -60,25 +62,16 @@ mod r9_1b1_tests;
 pub mod security;
 mod surface_chrome;
 mod validation;
+pub(crate) mod vault_status;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use tiny_skia::PixmapMut;
-use tpm_core::presentation::SemanticPalette;
 use tpm_core::schema::config::PlanAccountConfig;
 use tpm_core::schema::metered::MeteredAccountConfig;
 use tpm_core::vault::slots::guard_mimo_plan_key;
 
-use crate::main_window::controls::{HitRegion, TextBufItem};
-use crate::main_window::settings::page_account::render_account_page;
-use crate::main_window::settings::page_agents::render_agents_page;
 pub use crate::main_window::settings::page_hookup::render_hookup_page;
-use crate::main_window::settings::page_metered::render_metered_page;
-use crate::main_window::settings::page_prefs::render_prefs_page;
-use crate::render::brand_icons::BrandIconPool;
-use crate::state::ViewState;
-use crate::win32_sys::edit_host::EditFieldSpec;
 
 pub const SETTINGS_SUBTABS: [&str; 4] = ["套餐", "按量", "偏好", "Agent 监控"];
 pub const SHAKE_DURATION_MS: u64 = 220;
@@ -109,6 +102,7 @@ pub const EDIT_HOOK_BASE_URL: u16 = 5003;
 pub const EDIT_HOOK_ENV_KEY: u16 = 5004;
 pub const EDIT_HOOK_SUBAGENT_MODEL: u16 = 5005;
 pub const EDIT_HOOK_AUTO_MODE_MODEL: u16 = 5006;
+pub const EDIT_HOOK_CLI_MODEL_OVERRIDE: u16 = 5007;
 
 #[derive(Debug, Clone)]
 pub struct AgentProbeEntry {
@@ -207,6 +201,8 @@ pub struct SettingsState {
     pub hookup_plan_scope_override: String,
     pub hookup_plan_is_team: bool,
     pub hookup_save_inference_key: bool,
+    pub hookup_key_row_collapsed: bool,
+    pub vault_status: vault_status::SecretPresenceCache,
     pub hookup_drafts: Vec<hookup_drafts::HookupDraft>,
     pub hookup_prefs_claude: serde_json::Map<String, serde_json::Value>,
     pub hookup_prefs_codex: serde_json::Map<String, serde_json::Value>,
@@ -319,7 +315,9 @@ impl Default for SettingsState {
             hookup_plan_account_id: None,
             hookup_plan_scope_override: String::new(),
             hookup_plan_is_team: false,
-            hookup_save_inference_key: false,
+            hookup_save_inference_key: true,
+            hookup_key_row_collapsed: false,
+            vault_status: vault_status::SecretPresenceCache::default(),
             hookup_drafts: Vec::new(),
             hookup_prefs_claude: serde_json::Map::new(),
             hookup_prefs_codex: serde_json::Map::new(),
@@ -504,6 +502,12 @@ impl SettingsState {
             EDIT_HOOK_ENV_KEY => self.hookup_env_key = value,
             EDIT_HOOK_SUBAGENT_MODEL => self.hookup_subagent_model = value,
             EDIT_HOOK_AUTO_MODE_MODEL => self.hookup_auto_mode_model = value,
+            EDIT_HOOK_CLI_MODEL_OVERRIDE => {
+                if let Some(cli) = self.hookup_batch.expanded_drawer_cli.clone() {
+                    let entry = self.hookup_batch.cli_overrides.entry(cli).or_default();
+                    entry.model_override = Some(value);
+                }
+            }
             _ => {}
         }
     }
@@ -518,71 +522,4 @@ pub(crate) fn friendly_provider_label(id: &str) -> String {
     }
 }
 
-pub use crate::main_window::settings::hydrate::ancestor_section_for;
-
-#[allow(clippy::too_many_arguments)]
-pub fn render_settings_tab(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    edits: &mut Vec<EditFieldSpec>,
-    state: &ViewState,
-    st: &SettingsState,
-    icons: Option<&BrandIconPool>,
-    origin_x: f32,
-    start_y: f32,
-    content_w: f32,
-    scroll_y: f32,
-    viewport_h: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) -> f32 {
-    // Sticky subtab bar is drawn by `body_clip::draw_settings_subtab_bar` AFTER clipping.
-    let vp_top = start_y + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP;
-    let vp_bot = start_y + viewport_h;
-    let mut body_y = vp_top - scroll_y;
-    let is_dark = state.effective_is_dark();
-    let proxy_err = state.m3.as_ref().and_then(|m| m.proxy_error.as_deref());
-    let form_w = content_w.min(720.0);
-    let mut banner_h = 0.0;
-    if let Some((msg, is_err)) = st.status_feedback.as_ref() {
-        let bh = crate::main_window::settings::components::draw_feedback_banner(
-            pm, texts, origin_x, body_y, form_w, msg, *is_err, scale, palette,
-        );
-        body_y += bh + 8.0;
-        banner_h = bh + 8.0;
-    }
-
-    let page_h = match st.active_subtab.min(3) {
-        0 => render_account_page(
-            pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, form_w, vp_top, vp_bot,
-            scale, palette,
-        ),
-        1 => render_metered_page(
-            pm, texts, hits, edits, st, proxy_err, icons, is_dark, origin_x, body_y, form_w,
-            vp_top, vp_bot, scale, palette,
-        ),
-        2 => render_prefs_page(
-            pm, texts, hits, edits, st, state, origin_x, body_y, form_w, vp_top, vp_bot, scale,
-            palette,
-        ),
-        _ => render_agents_page(
-            pm,
-            texts,
-            hits,
-            edits,
-            st,
-            &state.agents,
-            icons,
-            is_dark,
-            origin_x,
-            body_y,
-            form_w,
-            vp_top,
-            vp_bot,
-            scale,
-            palette,
-        ),
-    };
-    crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP + banner_h + page_h
-}
+pub use crate::main_window::settings::hydrate::{ancestor_section_for, render_settings_tab};

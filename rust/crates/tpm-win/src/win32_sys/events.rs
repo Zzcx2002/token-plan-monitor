@@ -65,6 +65,9 @@ pub enum WindowEvent {
     EditChanged {
         id: u16,
     },
+    EditBlur {
+        id: u16,
+    },
     Activate {
         active: bool,
     },

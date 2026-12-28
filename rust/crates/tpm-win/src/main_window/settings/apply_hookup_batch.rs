@@ -6,13 +6,15 @@ use std::cell::Cell;
 use std::path::Path;
 
 use tpm_core::hookup::batch::{
-    execute_multi_cli_apply, plan_multi_cli_apply, MultiCliApplyRequest, MultiCliTargetInput,
+    execute_multi_cli_apply_with_zcode_probe, plan_multi_cli_apply_with_zcode_probe,
+    MultiCliApplyRequest, MultiCliTargetInput,
 };
 use tpm_core::hookup::diff_preview::{
     inspect_existing_cli_state, inspect_optional_json_object, mask_secret_for_display,
     redact_secret_in_text, BACKUP_POLICY_LABEL,
 };
 use tpm_core::hookup::matrix::lookup_plan_cli_route;
+use tpm_core::hookup::zcode_probe::{probe_zcode_running, ZCodeProbeResult};
 
 use crate::main_window::settings::apply_hookup::{
     now_secs, resolve_openclaw_agent_id, LoadInfKeyFn, SaveInfKeyFn,
@@ -172,7 +174,29 @@ fn prepare_hookup_batch_confirm_dyn(
         confirm_out_of_allowlist: true,
         plan_agreement_required: st.hookup_plan_agreement_required,
     };
-    let plan = match plan_multi_cli_apply(&req) {
+    let ui_zcode_running = st.hookup_batch.zcode_running;
+    let plan = match plan_multi_cli_apply_with_zcode_probe(&req, |p| {
+        if ui_zcode_running {
+            return Ok(ZCodeProbeResult {
+                running: true,
+                matched_pids: Vec::new(),
+                matched_labels: Vec::new(),
+                lock_dir_present: false,
+            });
+        }
+        if cfg!(test)
+            || cfg!(feature = "ui-snapshot")
+            || crate::win32_sys::window::no_activate_test_mode()
+        {
+            return Ok(ZCodeProbeResult {
+                running: false,
+                matched_pids: Vec::new(),
+                matched_labels: Vec::new(),
+                lock_dir_present: false,
+            });
+        }
+        probe_zcode_running(Some(p))
+    }) {
         Ok(p) => p,
         Err(e) => {
             let safe = redact_secret_in_text(&e.to_user_zh(), &[ephemeral_key.as_str()]);
@@ -336,7 +360,30 @@ pub(super) fn execute_hookup_batch_confirm_dyn(
         confirm_out_of_allowlist: b.out_of_allowlist_checked,
         plan_agreement_required: st.hookup_plan_agreement_required,
     };
-    let plan = match plan_multi_cli_apply(&req) {
+    let ui_zcode_running = st.hookup_batch.zcode_running;
+    let zcode_fn = |p: &Path| {
+        if ui_zcode_running {
+            return Ok(ZCodeProbeResult {
+                running: true,
+                matched_pids: Vec::new(),
+                matched_labels: Vec::new(),
+                lock_dir_present: false,
+            });
+        }
+        if cfg!(test)
+            || cfg!(feature = "ui-snapshot")
+            || crate::win32_sys::window::no_activate_test_mode()
+        {
+            return Ok(ZCodeProbeResult {
+                running: false,
+                matched_pids: Vec::new(),
+                matched_labels: Vec::new(),
+                lock_dir_present: false,
+            });
+        }
+        probe_zcode_running(Some(p))
+    };
+    let plan = match plan_multi_cli_apply_with_zcode_probe(&req, zcode_fn) {
         Ok(p) => p,
         Err(e) => {
             let safe = redact_secret_in_text(&e.to_user_zh(), &[effective_key.as_str()]);
@@ -345,16 +392,12 @@ pub(super) fn execute_hookup_batch_confirm_dyn(
             return false;
         }
     };
-    let report = execute_multi_cli_apply(data_dir, &plan, now_secs());
+    let report = execute_multi_cli_apply_with_zcode_probe(data_dir, &plan, now_secs(), zcode_fn);
     let banner = build_batch_banner_from_report(&report, &effective_key);
     st.hookup_confirm = None;
     st.hookup_feedback = None;
     if report.succeeded && !report.applied_clis.is_empty() {
-        if b.save_inference_key
-            && b.base_url_verified
-            && matches!(b.eff_provider.as_str(), "volcengine" | "bailian")
-            && !effective_key.trim().is_empty()
-        {
+        if b.save_inference_key && b.base_url_verified && !effective_key.trim().is_empty() {
             let _ = save_inf_key(
                 &b.eff_provider,
                 st.hookup_plan_account_id.as_deref(),
@@ -362,10 +405,14 @@ pub(super) fn execute_hookup_batch_confirm_dyn(
             );
         }
         let _ = persist_hookup_prefs(st, data_dir);
+        st.hookup_api_key.clear();
+        st.revealed_fields.clear();
+        st.vault_status.cancel_clear();
         st.hookup_batch.journal = report.journal.filter(|j| j.total_files() > 0);
         st.hookup_batch.banner = Some(banner);
         st.trigger_hookup_success_pulse();
         st.refresh_batch_cli_probes(home_override);
+        st.refresh_hookup_vault_status_prod();
         true
     } else {
         st.hookup_batch.journal = None;

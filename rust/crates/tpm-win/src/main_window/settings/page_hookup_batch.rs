@@ -14,7 +14,6 @@ use crate::main_window::controls::{
 use crate::main_window::settings::apply_hookup_batch::is_cli_route_supported_for_batch;
 use crate::main_window::settings::components::{badge_pill_width, draw_badge_pill, BadgeTone};
 use crate::main_window::settings::hookup_probe::cli_capabilities;
-pub(super) use crate::main_window::settings::page_hookup_batch_banner::draw_hookup_batch_banner;
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;
@@ -127,7 +126,7 @@ pub(crate) fn render_hookup_batch_card(
             13.0,
             palette.text,
         );
-        let cnt_lbl = format!("已选 {selected_n} / 5 项");
+        let cnt_lbl = format!("已选 {selected_n} / {} 项", BATCH_CLI_ORDER.len());
         let cnt_w = estimate_text_width_dp(&cnt_lbl, 11.0) + 6.0;
         push_text(
             texts,

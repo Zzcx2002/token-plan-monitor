@@ -118,7 +118,9 @@ fn load_inf_key_noop(_provider: &str, _account_id: Option<&str>) -> Result<Optio
 }
 
 fn load_inf_key_prod(provider: &str, account_id: Option<&str>) -> Result<Option<String>, String> {
-    if cfg!(test) || !matches!(provider, "volcengine" | "bailian") {
+    if !crate::main_window::settings::vault_status::can_touch_real_vault()
+        || !matches!(provider, "volcengine" | "bailian")
+    {
         return Ok(None);
     }
     let vault =
@@ -126,6 +128,20 @@ fn load_inf_key_prod(provider: &str, account_id: Option<&str>) -> Result<Option<
     vault
         .load_inference_key(provider, account_id)
         .map_err(|e| e.to_string())
+}
+
+impl SettingsState {
+    /// Discrete blur/Enter refresh for custom-URL Vault presence (`D-51`, zero per-keystroke I/O).
+    pub fn on_edit_blur(&mut self, id: u16) -> bool {
+        if id == crate::main_window::settings::EDIT_HOOK_BASE_URL
+            && self.hookup_source_kind == "manual"
+            && self.hookup_provider == "custom"
+        {
+            self.refresh_hookup_vault_status_prod();
+            return true;
+        }
+        false
+    }
 }
 
 /// Dispatch all Settings Page 5 (`Agent 接入`) hit actions with 9-point invalidation.
@@ -139,6 +155,8 @@ pub(super) fn dispatch_hookup_hit(
     let eff = match hit {
         HitAction::SettingsSelectHookupCli(cli) => {
             save_current_hookup_draft(st);
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
             st.hookup_cli = cli.clone();
             st.hookup_status_badge =
                 crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(cli);
@@ -150,6 +168,10 @@ pub(super) fn dispatch_hookup_hit(
         }
         HitAction::SettingsSelectHookupProvider(p) => {
             save_current_hookup_draft(st);
+            st.hookup_api_key.clear();
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
+            st.hookup_batch.account_dropdown_open = false;
             st.hookup_provider = p.clone();
             st.hookup_reuse_mimo_key = false;
             st.hookup_region_override.clear();
@@ -174,10 +196,15 @@ pub(super) fn dispatch_hookup_hit(
             st.invalidate_hookup_models_fetch(data_dir);
             st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
+            st.refresh_hookup_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupSource(s) => {
             save_current_hookup_draft(st);
+            st.hookup_api_key.clear();
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
+            st.hookup_batch.account_dropdown_open = false;
             st.hookup_source_kind = s.clone();
             st.hookup_batch.clear_journal_and_banner();
             if s == "proxy" {
@@ -219,9 +246,11 @@ pub(super) fn dispatch_hookup_hit(
                 st.invalidate_hookup_models_fetch(data_dir);
                 st.reset_hookup_dd_scroll();
             }
+            st.refresh_hookup_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupPlanAccount(i) => {
+            st.hookup_batch.account_dropdown_open = false;
             if let Some(acc) = st
                 .plan_accounts
                 .get(*i)
@@ -235,18 +264,24 @@ pub(super) fn dispatch_hookup_hit(
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupPlanScope(sc) => {
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
             st.hookup_plan_scope_override = sc.clone();
             st.hookup_base_url = derive_hookup_url_from_matrix(st);
             st.invalidate_hookup_models_fetch(data_dir);
             st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
+            st.refresh_hookup_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsToggleHookupTeamPlan => {
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
             st.hookup_plan_is_team = !st.hookup_plan_is_team;
             st.invalidate_hookup_models_fetch(data_dir);
             st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
+            st.refresh_hookup_vault_status_prod();
             SettingsEffect::None
         }
         HitAction::SettingsToggleHookupSaveInferenceKey => {
@@ -306,15 +341,6 @@ pub(super) fn dispatch_hookup_hit(
             st.reset_hookup_dd_scroll();
             SettingsEffect::None
         }
-        HitAction::SettingsApplyHookup => {
-            let loader = if cfg!(test) {
-                load_inf_key_noop
-            } else {
-                load_inf_key_prod
-            };
-            st.hookup_confirm = prepare_hookup_apply_confirm_with(st, None, loader);
-            SettingsEffect::None
-        }
         HitAction::SettingsRestoreHookup => {
             st.hookup_confirm = prepare_hookup_restore_confirm(st, None);
             SettingsEffect::None
@@ -357,6 +383,83 @@ pub(super) fn dispatch_hookup_hit(
         }
         HitAction::SettingsToggleBatchCli(cli_id) => {
             st.hookup_batch.toggle_cli(cli_id);
+            if let Some(dir) = data_dir {
+                let _ =
+                    crate::main_window::settings::hookup_prefs_io::persist_batch_selection(st, dir);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsBatchSelectInstalled => {
+            st.hookup_batch.select_installed_only();
+            if let Some(dir) = data_dir {
+                let _ =
+                    crate::main_window::settings::hookup_prefs_io::persist_batch_selection(st, dir);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsBatchSelectAll => {
+            st.hookup_batch.select_all();
+            if let Some(dir) = data_dir {
+                let _ =
+                    crate::main_window::settings::hookup_prefs_io::persist_batch_selection(st, dir);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsBatchClearAll => {
+            st.hookup_batch.clear_all();
+            if let Some(dir) = data_dir {
+                let _ =
+                    crate::main_window::settings::hookup_prefs_io::persist_batch_selection(st, dir);
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleTargetDrawer(cli_id) => {
+            st.revealed_fields.clear();
+            st.vault_status.cancel_clear();
+            st.hookup_batch.toggle_drawer(cli_id);
+            if st.hookup_batch.expanded_drawer_cli.as_deref() == Some(cli_id.as_str()) {
+                st.hookup_cli = cli_id.clone();
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleCliModelOverride(cli_id) => {
+            let entry = st
+                .hookup_batch
+                .cli_overrides
+                .entry(cli_id.clone())
+                .or_default();
+            if entry.model_override.is_some() {
+                entry.model_override = None;
+            } else {
+                entry.model_override = Some(st.hookup_model.clone());
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsClearCliOverride(cli_id) => {
+            st.hookup_batch.cli_overrides.remove(cli_id);
+            SettingsEffect::None
+        }
+        HitAction::SettingsReprobeZcode => {
+            st.refresh_batch_cli_probes(None);
+            if st.hookup_batch.zcode_running {
+                st.hookup_feedback = Some((
+                    tpm_core::hookup::zcode_probe::ZCODE_RUNNING_BLOCK_MSG.to_string(),
+                    true,
+                ));
+            } else {
+                st.hookup_feedback = Some((
+                    "已重新检测：ZCode 未运行，可以安全写入。".to_string(),
+                    false,
+                ));
+            }
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleHookupKeyRow => {
+            st.hookup_key_row_collapsed = !st.hookup_key_row_collapsed;
+            SettingsEffect::None
+        }
+        HitAction::SettingsToggleHookupAccountDropdown => {
+            st.hookup_batch.account_dropdown_open = !st.hookup_batch.account_dropdown_open;
             SettingsEffect::None
         }
         HitAction::SettingsToggleBatchUninstalledExpand(cli_id) => {
@@ -364,12 +467,17 @@ pub(super) fn dispatch_hookup_hit(
             SettingsEffect::None
         }
         HitAction::SettingsPreviewBatchHookup => {
-            let loader = if cfg!(test) {
-                load_inf_key_noop
-            } else {
+            let loader = if crate::main_window::settings::vault_status::can_touch_real_vault() {
                 load_inf_key_prod
+            } else {
+                load_inf_key_noop
             };
-            st.hookup_confirm = prepare_hookup_batch_confirm_with(st, None, loader);
+            if st.hookup_source_kind != "plan" && st.hookup_batch.selected_ordered().len() == 1 {
+                st.hookup_cli = st.hookup_batch.selected_ordered()[0].to_string();
+                st.hookup_confirm = prepare_hookup_apply_confirm_with(st, None, loader);
+            } else {
+                st.hookup_confirm = prepare_hookup_batch_confirm_with(st, None, loader);
+            }
             SettingsEffect::None
         }
         HitAction::SettingsUndoBatchHookup => {
@@ -416,6 +524,13 @@ pub(super) fn dispatch_hookup_hit(
         }
         HitAction::SettingsSelectHookupApiMode(m) => {
             st.hookup_api_mode = m.clone();
+            if let Some(cli) = st.hookup_batch.expanded_drawer_cli.clone() {
+                st.hookup_batch
+                    .cli_overrides
+                    .entry(cli)
+                    .or_default()
+                    .api_mode = Some(m.clone());
+            }
             if st.hookup_source_kind == "plan" || st.hookup_source_kind == "proxy" {
                 let derived = derive_hookup_url_from_matrix(st);
                 if !derived.is_empty() {
@@ -428,10 +543,24 @@ pub(super) fn dispatch_hookup_hit(
         }
         HitAction::SettingsSelectHookupAuthStyle(a) => {
             st.hookup_auth_style = a.clone();
+            if let Some(cli) = st.hookup_batch.expanded_drawer_cli.clone() {
+                st.hookup_batch
+                    .cli_overrides
+                    .entry(cli)
+                    .or_default()
+                    .auth_style = Some(a.clone());
+            }
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupEffort(e) => {
             st.hookup_reasoning_effort = e.clone();
+            if let Some(cli) = st.hookup_batch.expanded_drawer_cli.clone() {
+                st.hookup_batch
+                    .cli_overrides
+                    .entry(cli)
+                    .or_default()
+                    .reasoning_effort = Some(e.clone());
+            }
             SettingsEffect::None
         }
         HitAction::SettingsSelectHookupRegion(r) => {

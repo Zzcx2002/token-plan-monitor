@@ -143,6 +143,7 @@ impl SettingsState {
         hookup_drafts::hydrate_hookup_prefs(self, data_dir);
         hookup_drafts::reload_cached_or_static_models(self, Some(data_dir));
         self.refresh_batch_cli_probes(None);
+        self.refresh_all_vault_status_prod();
     }
 
     /// Re-hydrate currently selected plan account, or reset editor fields when none remain (`P1-9`).
@@ -238,8 +239,19 @@ impl SettingsState {
         data_dir: Option<&std::path::Path>,
     ) {
         hookup_drafts::save_current_hookup_draft(self);
+        self.hookup_api_key.clear();
+        self.revealed_fields.clear();
+        self.vault_status.cancel_clear();
+        self.hookup_batch.account_dropdown_open = false;
+        self.hookup_batch.clear_overrides();
         if let Some(cli) = cli_id {
-            self.hookup_cli = cli.to_string();
+            if cli == "batch" {
+                self.hookup_batch.expanded_drawer_cli = None;
+            } else if tpm_core::hookup::targets::CliTarget::from_id(cli).is_some() {
+                self.hookup_cli = cli.to_string();
+                self.hookup_batch.selected_clis.insert(cli.to_string());
+                self.hookup_batch.selection_initialized = true;
+            }
         }
         self.hookup_status_badge = hookup_probe::probe_cli_hookup_badge(&self.hookup_cli);
         self.hookup_provider = match provider {
@@ -281,6 +293,7 @@ impl SettingsState {
         self.hookup_base_url = hookup_drafts::derive_hookup_url_from_matrix(self);
         self.invalidate_hookup_models_fetch(data_dir);
         self.hookup_batch.clear_journal_and_banner();
+        self.refresh_hookup_vault_status_prod();
         let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
             format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
@@ -296,6 +309,11 @@ impl SettingsState {
         data_dir: Option<&std::path::Path>,
     ) {
         hookup_drafts::save_current_hookup_draft(self);
+        self.hookup_api_key.clear();
+        self.revealed_fields.clear();
+        self.vault_status.cancel_clear();
+        self.hookup_batch.account_dropdown_open = false;
+        self.hookup_batch.clear_overrides();
         let new_account_id = Some(acc.account_id.clone());
         let new_scope_override = match acc.plan_scope.as_str() {
             "agent_plan" | "agent_plan_team" => "agent_plan".to_string(),
@@ -314,7 +332,13 @@ impl SettingsState {
         self.hookup_plan_scope_override = new_scope_override.clone();
         self.hookup_plan_is_team = new_is_team;
         if let Some(cli) = cli_id {
-            self.hookup_cli = cli.to_string();
+            if cli == "batch" {
+                self.hookup_batch.expanded_drawer_cli = None;
+            } else if tpm_core::hookup::targets::CliTarget::from_id(cli).is_some() {
+                self.hookup_cli = cli.to_string();
+                self.hookup_batch.selected_clis.insert(cli.to_string());
+                self.hookup_batch.selection_initialized = true;
+            }
         }
         self.hookup_status_badge = hookup_probe::probe_cli_hookup_badge(&self.hookup_cli);
         self.hookup_provider = match acc.provider.as_str() {
@@ -334,6 +358,7 @@ impl SettingsState {
         hookup_drafts::save_current_hookup_draft(self);
         self.invalidate_hookup_models_fetch(data_dir);
         self.hookup_batch.clear_journal_and_banner();
+        self.refresh_hookup_vault_status_prod();
         let prov_label = friendly_provider_label(&self.hookup_provider);
         self.hookup_feedback = Some((
             format!("已预填 {prov_label} 套餐来源，请确认后写入。"),
@@ -355,9 +380,81 @@ pub fn ancestor_section_for(field_id: u16) -> Option<&'static str> {
         EDIT_PREFS_RETENTION | EDIT_PREFS_REFRESH_MINUTES => Some("prefs:advanced"),
         EDIT_AGENT_COOLDOWN => Some("agents:notif"),
         EDIT_AGENT_KEYWORDS => Some("agents:extended"),
-        EDIT_HOOK_ENV_KEY | EDIT_HOOK_SUBAGENT_MODEL | EDIT_HOOK_AUTO_MODE_MODEL => {
-            Some("hookup:advanced")
-        }
+        EDIT_HOOK_ENV_KEY
+        | EDIT_HOOK_SUBAGENT_MODEL
+        | EDIT_HOOK_AUTO_MODE_MODEL
+        | EDIT_HOOK_CLI_MODEL_OVERRIDE => Some("hookup:advanced"),
         _ => None,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_settings_tab(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<crate::main_window::controls::TextBufItem>,
+    hits: &mut Vec<crate::main_window::controls::HitRegion>,
+    edits: &mut Vec<crate::win32_sys::edit_host::EditFieldSpec>,
+    state: &crate::state::ViewState,
+    st: &SettingsState,
+    icons: Option<&crate::render::brand_icons::BrandIconPool>,
+    origin_x: f32,
+    start_y: f32,
+    content_w: f32,
+    scroll_y: f32,
+    viewport_h: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+) -> f32 {
+    use crate::main_window::settings::page_account::render_account_page;
+    use crate::main_window::settings::page_agents::render_agents_page;
+    use crate::main_window::settings::page_metered::render_metered_page;
+    use crate::main_window::settings::page_prefs::render_prefs_page;
+
+    let vp_top = start_y + crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP;
+    let vp_bot = start_y + viewport_h;
+    let mut body_y = vp_top - scroll_y;
+    let is_dark = state.effective_is_dark();
+    let proxy_err = state.m3.as_ref().and_then(|m| m.proxy_error.as_deref());
+    let form_w = content_w.min(720.0);
+    let mut banner_h = 0.0;
+    if let Some((msg, is_err)) = st.status_feedback.as_ref() {
+        let bh = crate::main_window::settings::components::draw_feedback_banner(
+            pm, texts, origin_x, body_y, form_w, msg, *is_err, scale, palette,
+        );
+        body_y += bh + 8.0;
+        banner_h = bh + 8.0;
+    }
+
+    let page_h = match st.active_subtab.min(3) {
+        0 => render_account_page(
+            pm, texts, hits, edits, st, icons, is_dark, origin_x, body_y, form_w, vp_top, vp_bot,
+            scale, palette,
+        ),
+        1 => render_metered_page(
+            pm, texts, hits, edits, st, proxy_err, icons, is_dark, origin_x, body_y, form_w,
+            vp_top, vp_bot, scale, palette,
+        ),
+        2 => render_prefs_page(
+            pm, texts, hits, edits, st, state, origin_x, body_y, form_w, vp_top, vp_bot, scale,
+            palette,
+        ),
+        _ => render_agents_page(
+            pm,
+            texts,
+            hits,
+            edits,
+            st,
+            &state.agents,
+            icons,
+            is_dark,
+            origin_x,
+            body_y,
+            form_w,
+            vp_top,
+            vp_bot,
+            scale,
+            palette,
+        ),
+    };
+    crate::main_window::body_clip::SETTINGS_SUBTAB_BAR_H_DP + banner_h + page_h
 }

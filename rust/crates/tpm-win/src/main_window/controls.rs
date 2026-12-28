@@ -120,17 +120,18 @@ pub enum HitAction {
     SettingsCopyGenericHook,
     SettingsProbeAgentsNow,
     SettingsSaveAgents,
+    #[cfg_attr(not(test), allow(dead_code))]
     SettingsSelectHookupCli(String),
     SettingsSelectHookupProvider(String),
     SettingsSelectHookupSource(String),
     #[cfg_attr(not(test), allow(dead_code))]
     SettingsToggleMimoReuse,
     SettingsFetchHookupModels,
-    SettingsApplyHookup,
     SettingsRestoreHookup,
     SettingsSelectHookupApiMode(String),
     SettingsSelectHookupAuthStyle(String),
     SettingsSelectHookupEffort(String),
+    #[cfg_attr(not(test), allow(dead_code))]
     SettingsSelectHookupRegion(String),
     SettingsSelectHookupModel(String),
     SettingsSelectHookupPlanAccount(usize),
@@ -154,6 +155,18 @@ pub enum HitAction {
     SettingsUndoBatchHookup,
     SettingsDismissBatchBanner,
     SettingsBatchConfirmScrollWell,
+    SettingsBatchSelectInstalled,
+    SettingsBatchSelectAll,
+    SettingsBatchClearAll,
+    SettingsToggleTargetDrawer(String),
+    SettingsToggleCliModelOverride(String),
+    SettingsClearCliOverride(String),
+    SettingsReprobeZcode,
+    SettingsToggleHookupKeyRow,
+    SettingsToggleHookupAccountDropdown,
+    SettingsArmClearSecret(u8),
+    SettingsCancelClearSecret,
+    SettingsConfirmClearSecret,
     // Scrollbar thumb
     ScrollbarTrack,
 }

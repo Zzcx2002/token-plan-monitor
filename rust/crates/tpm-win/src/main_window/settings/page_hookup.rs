@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Settings Page 5 — **`Agent 接入` (`claude`)**:
-//! - Full-width 5-CLI switcher (`Claude Code` / `Codex` / `Hermes` / `OpenClaw` / `OpenCode`)
-//! - L1 core form title row with right-aligned status badge + uninstalled path notice
-//! - In-flow `批量同步多端` card + honest 3-state top undo/auto-rollback banner
-//! - Compliance Slot 1/2/3, inline live model dropdown, inline confirm card (zero `EDIT` bleed).
+//! Settings Tab **`Agent 接入`** — Plan-First 3-Zone responsive 9-CLI architecture (`D-48`/`D-49`/`D-51`):
+//! - Zone 1: Single Inset Grouped source-plan card (source, compact account control,
+//!   compliance lock + `"套餐抵扣"` pill, unified model selector, collapsible vault key row).
+//! - Zone 2 & 3: Delegated to `page_hookup_targets` (2-col >=580dp / 1-col <580dp grid,
+//!   default-collapsed inline drawer, `D-49` ZCode block, unified primary CTA).
+//! - Bottom: Collapsed read-only closed-source IDE copy guide (`D-40`).
 
 use tiny_skia::PixmapMut;
 use tpm_core::hookup::matrix::{PLAN_AGREEMENT_REQUIRED_NOTICE, VOLC_AGENT_OVERAGE_NOTICE};
@@ -14,22 +15,27 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    badge_pill_width, draw_badge_pill, draw_edit_field, draw_feedback_banner,
+    draw_badge_pill, draw_checkbox, draw_edit_field, draw_feedback_banner, draw_vault_edit_field,
+    vault_edit_extra_h, BadgeTone, VaultEditMeta,
 };
 use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
-use crate::main_window::settings::page_hookup_batch::{
-    badge_tone_for_status, draw_hookup_batch_banner, effective_batch_selected_count,
-    render_hookup_batch_card,
+use crate::main_window::settings::hookup_probe::{
+    hookup_zone1_picker_height, render_hookup_context_pickers_inner,
 };
+use crate::main_window::settings::page_hookup_batch_banner::draw_hookup_batch_banner;
 use crate::main_window::settings::page_hookup_confirm::render_hookup_confirm_card_with_vp;
 use crate::main_window::settings::page_hookup_confirm_draw::{
     alert_strip_height, draw_alert_strip,
 };
 use crate::main_window::settings::page_hookup_ide::render_closed_ide_section;
 use crate::main_window::settings::page_hookup_models::{
-    catalog_meta_height, draw_catalog_meta_and_dropdown, draw_mimo_reuse_controls,
+    catalog_meta_height, draw_catalog_meta_and_dropdown,
 };
+use crate::main_window::settings::page_hookup_targets::render_hookup_targets_and_cta;
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
+use crate::main_window::settings::vault_status::{
+    ClearSecretTarget, HOOKUP_MIMO_ISOLATION_HINT, HOOKUP_SAVE_KEY_CHECKBOX_LABEL,
+};
 use crate::main_window::settings::{
     SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
 };
@@ -37,9 +43,9 @@ use crate::render::canvas::{rgb_color, stroke_rounded_rect};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
 
-pub use crate::main_window::settings::hookup_probe::{
-    cli_capabilities, HOOKUP_CLIS, HOOKUP_PROVIDERS,
-};
+#[cfg(test)]
+pub use crate::main_window::settings::hookup_probe::cli_capabilities;
+pub use crate::main_window::settings::hookup_probe::HOOKUP_PROVIDERS;
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -61,39 +67,6 @@ pub fn render_hookup_page(
 ) -> f32 {
     let content_w = content_w.min(720.0);
     let mut y = start_y;
-    let caps = cli_capabilities(&st.hookup_cli);
-
-    // Full-width 5-CLI switcher (`bar_w = content_w`, zero clipping at 760dp and 600dp).
-    let cli_labels: Vec<(&str, HitAction)> = HOOKUP_CLIS
-        .iter()
-        .map(|(id, lbl)| (*lbl, HitAction::SettingsSelectHookupCli((*id).to_string())))
-        .collect();
-    let cli_brands: Vec<&str> = HOOKUP_CLIS
-        .iter()
-        .map(|(id, _)| if *id == "claude" { "claude_code" } else { *id })
-        .collect();
-    let cli_idx = HOOKUP_CLIS
-        .iter()
-        .position(|(id, _)| *id == st.hookup_cli)
-        .unwrap_or(0);
-    let cli_icon_ctx = icons.map(|pool| (pool, is_dark, cli_brands.as_slice()));
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        origin_x,
-        y,
-        content_w,
-        30.0,
-        15.0,
-        scale,
-        &cli_labels,
-        cli_idx,
-        None,
-        cli_icon_ctx,
-        palette,
-    );
-    y += 40.0;
 
     // Inline replacement confirmation card (hides all native EDIT controls to avoid bleed).
     if let Some(confirm) = st.hookup_confirm.as_ref() {
@@ -129,8 +102,6 @@ pub fn render_hookup_page(
             pm, texts, origin_x, y, content_w, msg, *is_err, scale, palette,
         ) + 10.0;
     }
-
-    // Compliance Slot 3: inline read-only guidance when `plan_agreement_required` is detected.
     if st.hookup_plan_agreement_required {
         y += draw_alert_strip(
             pm,
@@ -145,88 +116,102 @@ pub fn render_hookup_page(
         ) + 10.0;
     }
 
-    // HookupSourceBar (Row 1 provider + Row 2 "配置来源" + optional key hint + Slot 1 overage)
-    let is_mimo = st.hookup_provider == "xiaomi_mimo";
+    // Zone 1: Single Inset Grouped Source-Plan Card
+    let ix = origin_x + 14.0;
+    let iw = (content_w - 28.0).max(180.0);
+    let is_plan = st.hookup_source_kind == "plan";
     let is_proxy = st.hookup_source_kind == "proxy";
-    let show_plan_inf_opt = st.hookup_source_kind == "plan"
-        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian");
-    let show_overage_slot = st.hookup_source_kind == "plan"
+    let is_mimo = st.hookup_provider == "xiaomi_mimo";
+    let show_save_opt = !is_proxy;
+    let show_overage_slot = is_plan
         && st.hookup_provider == "volcengine"
         && resolve_plan_scope_kind(st).is_some_and(|s| s.is_volc_agent());
-    let ix = origin_x + 14.0;
-    let iw = content_w - 28.0;
-    let mut sb_h = if is_mimo || show_plan_inf_opt {
-        104.0
+    let picker_h = if is_plan {
+        hookup_zone1_picker_height(st)
     } else {
-        76.0
+        30.0
     };
     let overage_h = if show_overage_slot {
-        let h = alert_strip_height(iw, VOLC_AGENT_OVERAGE_NOTICE);
-        sb_h += h + 10.0;
-        h
+        alert_strip_height(iw, VOLC_AGENT_OVERAGE_NOTICE) + 8.0
     } else {
         0.0
     };
-    draw_settings_group_card(
-        pm, origin_x, y, content_w, sb_h, false, scale, is_dark, palette,
+    let row2_h = if is_plan {
+        30.0
+    } else {
+        53.0 + if st.field_error(EDIT_HOOK_BASE_URL).is_some() {
+            20.0
+        } else {
+            0.0
+        }
+    };
+    let meta_h = catalog_meta_height(st);
+    let model_err = if st.field_error(EDIT_HOOK_MODEL).is_some() {
+        20.0
+    } else {
+        0.0
+    };
+    let hook_saved = st.vault_status.hookup_key.saved && !is_proxy;
+    let hook_armed = matches!(
+        st.vault_status.pending_clear_slot,
+        Some(
+            ClearSecretTarget::HookupPlanInference { .. } | ClearSecretTarget::HookupManual { .. }
+        )
     );
-    draw_inset_hairline(pm, origin_x, y + 39.0, content_w, 14.0, scale, palette);
-    push_text(
-        texts,
-        "服务商",
-        ix,
-        y + 14.0,
-        62.0,
-        16.0,
-        TextRole::Body,
-        11.0,
-        palette.muted,
-    );
-    let prov_items: Vec<(&str, HitAction)> = HOOKUP_PROVIDERS
-        .iter()
-        .map(|(id, lbl)| {
-            (
-                *lbl,
-                HitAction::SettingsSelectHookupProvider((*id).to_string()),
-            )
-        })
-        .collect();
-    let prov_idx = HOOKUP_PROVIDERS
-        .iter()
-        .position(|(id, _)| *id == st.hookup_provider)
-        .unwrap_or(0);
-    let prov_icon_ids: Vec<&str> = HOOKUP_PROVIDERS
-        .iter()
-        .map(|(id, _)| {
-            if *id == "custom" {
-                "openai_compatible"
+    let key_section_h = if st.hookup_key_row_collapsed {
+        24.0
+    } else {
+        24.0 + 53.0
+            + vault_edit_extra_h(hook_saved && st.hookup_api_key.is_empty(), hook_armed)
+            + if st.field_error(EDIT_HOOK_KEY).is_some() {
+                20.0
             } else {
-                *id
+                0.0
             }
-        })
-        .collect();
-    let prov_icon_ctx = icons.map(|pool| (pool, is_dark, prov_icon_ids.as_slice()));
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        ix + 64.0,
-        y + 10.0,
-        (iw - 64.0).max(160.0),
-        26.0,
-        13.0,
-        scale,
-        &prov_items,
-        prov_idx,
-        None,
-        prov_icon_ctx,
-        palette,
+            + if show_save_opt { 24.0 } else { 0.0 }
+            + if is_mimo && show_save_opt { 16.0 } else { 0.0 }
+    };
+    let z1_h = 12.0
+        + 32.0
+        + picker_h
+        + 6.0
+        + row2_h
+        + overage_h
+        + 10.0
+        + 53.0
+        + model_err
+        + meta_h
+        + 4.0
+        + key_section_h
+        + 10.0;
+
+    let z1_top = y;
+    draw_settings_group_card(
+        pm, origin_x, z1_top, content_w, z1_h, false, scale, is_dark, palette,
     );
+    let pulse_t = st.success_pulse_t();
+    if pulse_t > 0.01 {
+        let base_rgb = parse_hex_rgb(palette.border).unwrap_or((100, 110, 130));
+        let ok_rgb = parse_hex_rgb(palette.success).unwrap_or((16, 185, 129));
+        stroke_rounded_rect(
+            pm,
+            origin_x * scale,
+            z1_top * scale,
+            content_w * scale,
+            z1_h * scale,
+            12.0 * scale,
+            2.0,
+            rgb_color(mix_rgb(base_rgb, ok_rgb, pulse_t), (220.0 * pulse_t) as u8),
+        );
+    }
+
+    let mut fy = z1_top + 10.0;
+    // Row 1: source segmented
     push_text(
         texts,
         "配置来源",
         ix,
-        y + 46.0,
+        fy + 5.0,
         62.0,
         16.0,
         TextRole::Body,
@@ -235,21 +220,21 @@ pub fn render_hookup_page(
     );
     let src_items = [
         (
-            "手动填写",
-            HitAction::SettingsSelectHookupSource("manual".to_string()),
-        ),
-        (
-            "套餐账号",
+            "官方套餐账号",
             HitAction::SettingsSelectHookupSource("plan".to_string()),
         ),
         (
-            "本地代理",
+            "本地计量代理",
             HitAction::SettingsSelectHookupSource("proxy".to_string()),
+        ),
+        (
+            "自定义",
+            HitAction::SettingsSelectHookupSource("manual".to_string()),
         ),
     ];
     let src_idx = match st.hookup_source_kind.as_str() {
-        "plan" => 1,
-        "proxy" => 2,
+        "proxy" => 1,
+        "manual" => 2,
         _ => 0,
     };
     draw_segmented_bar(
@@ -257,7 +242,7 @@ pub fn render_hookup_page(
         texts,
         hits,
         ix + 64.0,
-        y + 42.0,
+        fy,
         (iw - 64.0).max(160.0),
         26.0,
         13.0,
@@ -268,119 +253,142 @@ pub fn render_hookup_page(
         None,
         palette,
     );
-    draw_mimo_reuse_controls(
-        pm, texts, hits, st, ix, y, iw, is_mimo, is_proxy, scale, palette,
-    );
-    // Compliance Slot 1: read-only amber-bordered Volcengine Agent Plan overage notice (zero toggle!).
-    if show_overage_slot {
-        draw_alert_strip(
+    fy += 32.0;
+
+    if is_plan {
+        fy += render_hookup_context_pickers_inner(
+            pm, texts, hits, st, icons, is_dark, ix, fy, iw, false, scale, palette,
+        );
+    } else {
+        push_text(
+            texts,
+            "服务商",
+            ix,
+            fy + 4.0,
+            62.0,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+        let prov_items: Vec<(&str, HitAction)> = HOOKUP_PROVIDERS
+            .iter()
+            .map(|(id, lbl)| {
+                (
+                    *lbl,
+                    HitAction::SettingsSelectHookupProvider((*id).to_string()),
+                )
+            })
+            .collect();
+        let prov_idx = HOOKUP_PROVIDERS
+            .iter()
+            .position(|(id, _)| *id == st.hookup_provider)
+            .unwrap_or(0);
+        let prov_icon_ids: Vec<&str> = HOOKUP_PROVIDERS
+            .iter()
+            .map(|(id, _)| {
+                if *id == "custom" {
+                    "openai_compatible"
+                } else {
+                    *id
+                }
+            })
+            .collect();
+        draw_segmented_bar(
+            pm,
+            texts,
+            hits,
+            ix + 64.0,
+            fy,
+            (iw - 64.0).max(160.0),
+            24.0,
+            12.0,
+            scale,
+            &prov_items,
+            prov_idx,
+            None,
+            icons.map(|pool| (pool, is_dark, prov_icon_ids.as_slice())),
+            palette,
+        );
+        fy += 30.0;
+    }
+
+    draw_inset_hairline(pm, origin_x, fy + 1.0, content_w, 14.0, scale, palette);
+    fy += 6.0;
+
+    // Row 2: compliance lock + "套餐抵扣" pill (plan) OR editable Base URL (manual/proxy)
+    if is_plan {
+        let bw = draw_badge_pill(
             pm,
             texts,
             ix,
-            y + sb_h - overage_h - 6.0,
+            fy + 2.0,
+            "套餐抵扣",
+            BadgeTone::Success,
+            scale,
+            palette,
+        );
+        let url_hint = if st.hookup_base_url.trim().is_empty() {
+            "官方套餐专属端点（防误落按量计费地址）".to_string()
+        } else {
+            format!("{} · 已防误落 /api/v3", st.hookup_base_url.trim())
+        };
+        push_text(
+            texts,
+            fit_dp(&url_hint, (iw - bw - 10.0).max(80.0), 11.0),
+            ix + bw + 8.0,
+            fy + 6.0,
+            (iw - bw - 10.0).max(80.0),
+            16.0,
+            TextRole::Numeric,
+            11.0,
+            palette.muted,
+        );
+        fy += 30.0;
+    } else {
+        fy += draw_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_HOOK_BASE_URL,
+            "Base URL",
+            &st.hookup_base_url,
+            "https://...",
+            ix,
+            fy,
+            iw,
+            false,
+            false,
+            st.field_error(EDIT_HOOK_BASE_URL),
+            st.shake_for(EDIT_HOOK_BASE_URL),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
+    }
+
+    if show_overage_slot {
+        fy += draw_alert_strip(
+            pm,
+            texts,
+            ix,
+            fy,
             iw,
             VOLC_AGENT_OVERAGE_NOTICE,
             false,
             scale,
             palette,
-        );
-    }
-    y += sb_h + 8.0;
-
-    y += crate::main_window::settings::hookup_probe::render_hookup_context_pickers(
-        pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
-    ) + 4.0;
-
-    // L1 Core Hookup Form (title row with right-aligned status badge + 220ms emerald pulse).
-    let form_y = y;
-    let err_extra = [EDIT_HOOK_MODEL, EDIT_HOOK_KEY, EDIT_HOOK_BASE_URL]
-        .iter()
-        .filter(|id| st.field_error(**id).is_some())
-        .count() as f32
-        * 20.0;
-    let meta_h = catalog_meta_height(st);
-    let active_probe_path = st
-        .hookup_batch
-        .probe_for(&st.hookup_cli)
-        .map(|p| p.resolved_path.display().to_string())
-        .unwrap_or_default();
-    let show_uninst_hint = st.hookup_status_badge == "未安装" && !active_probe_path.is_empty();
-    let header_h = 30.0 + if show_uninst_hint { 18.0 } else { 0.0 };
-    let form_h = 228.0 + header_h + err_extra + meta_h;
-    draw_settings_group_card(
-        pm, origin_x, form_y, content_w, form_h, false, scale, is_dark, palette,
-    );
-    let pulse_t = st.success_pulse_t();
-    if pulse_t > 0.01 {
-        let base_rgb = parse_hex_rgb(palette.border).unwrap_or((100, 110, 130));
-        let ok_rgb = parse_hex_rgb(palette.success).unwrap_or((16, 185, 129));
-        let col = rgb_color(mix_rgb(base_rgb, ok_rgb, pulse_t), (220.0 * pulse_t) as u8);
-        stroke_rounded_rect(
-            pm,
-            origin_x * scale,
-            form_y * scale,
-            content_w * scale,
-            form_h * scale,
-            12.0 * scale,
-            2.0,
-            col,
-        );
+        ) + 8.0;
     }
 
-    let mut fy = form_y + 10.0;
-    let badge_w = badge_pill_width(&st.hookup_status_badge);
-    push_text(
-        texts,
-        format!("{} 接入配置", caps.display_name),
-        ix,
-        fy + 2.0,
-        (iw - badge_w - 10.0).max(120.0),
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
-    draw_badge_pill(
-        pm,
-        texts,
-        ix + iw - badge_w,
-        fy,
-        &st.hookup_status_badge,
-        badge_tone_for_status(&st.hookup_status_badge),
-        scale,
-        palette,
-    );
-    fy += 24.0;
-    if show_uninst_hint {
-        let hint = format!(
-            "未检测到 {} · 写入将新建：{active_probe_path}",
-            caps.display_name
-        );
-        push_text(
-            texts,
-            fit_dp(&hint, iw, 11.0),
-            ix,
-            fy,
-            iw,
-            15.0,
-            TextRole::Numeric,
-            11.0,
-            palette.muted,
-        );
-        hits.push(HitRegion {
-            x: ix,
-            y: fy - 1.0,
-            w: iw,
-            h: 17.0,
-            action: HitAction::None,
-            tooltip: Some(vec![hint]),
-        });
-        fy += 18.0;
-    }
-    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
-    fy += 8.0;
-    let dd_w = 72.0;
-    let ref_w = 82.0;
+    draw_inset_hairline(pm, origin_x, fy + 1.0, content_w, 14.0, scale, palette);
+    fy += 10.0;
+
+    // Row 3: unified default model selector
+    let dd_w = 64.0;
+    let ref_w = 78.0;
     let model_w = (iw - dd_w - ref_w - 12.0).max(120.0);
     let model_h = draw_edit_field(
         pm,
@@ -388,7 +396,7 @@ pub fn render_hookup_page(
         hits,
         edits,
         EDIT_HOOK_MODEL,
-        "模型 ID（输入筛选或手动填自定义 ID）",
+        "统一默认模型 ID（未微调 Agent 均继承）",
         &st.hookup_model,
         "例如：ark-code-latest / kimi-k2.5",
         ix,
@@ -421,11 +429,6 @@ pub fn render_hookup_page(
         HitAction::SettingsToggleHookupModelDropdown,
         palette,
     );
-    let ref_action = if st.hookup_models_in_flight {
-        HitAction::None
-    } else {
-        HitAction::SettingsFetchHookupModels
-    };
     draw_action_button(
         pm,
         texts,
@@ -441,7 +444,11 @@ pub fn render_hookup_page(
             "刷新模型"
         },
         false,
-        ref_action,
+        if st.hookup_models_in_flight {
+            HitAction::None
+        } else {
+            HitAction::SettingsFetchHookupModels
+        },
         palette,
     );
     fy += model_h;
@@ -451,137 +458,132 @@ pub fn render_hookup_page(
         pm, texts, hits, st, icons, is_dark, ix, fy, iw, scale, palette,
     );
     let _dd_defer = crate::main_window::tokens_share::SectionEditDeferGuard::enter_if(dd_animating);
-    fy += draw_edit_field(
+    fy += 4.0;
+
+    // Collapsible Vault Key row (`D-51`)
+    crate::render::icons::draw_chevron_rotated(
         pm,
-        texts,
-        hits,
-        edits,
-        EDIT_HOOK_KEY,
-        "推理 API Key（仅传给预览确认，不写入 auth.json / .env / OAuth）",
-        &st.hookup_api_key,
-        if st.hookup_provider == "xiaomi_mimo" {
-            "手动填写写入 CLI 的 tp-... 密钥"
+        (ix + 6.0) * scale,
+        (fy + 10.0) * scale,
+        10.0 * scale,
+        if st.hookup_key_row_collapsed {
+            0.0
         } else {
-            "sk-..."
+            90.0
         },
-        ix,
-        fy,
-        iw,
-        true,
-        st.is_revealed(EDIT_HOOK_KEY),
-        st.field_error(EDIT_HOOK_KEY),
-        st.shake_for(EDIT_HOOK_KEY),
-        viewport_top,
-        viewport_bot,
-        scale,
-        palette,
+        crate::render::canvas::hex_color(palette.muted, 255),
     );
-    fy += draw_edit_field(
+    let key_hdr = if st.hookup_key_row_collapsed {
+        "凭据库密钥（展开填写或管理已保存密钥）"
+    } else {
+        "凭据库密钥"
+    };
+    push_text(
+        texts,
+        key_hdr,
+        ix + 14.0,
+        fy + 2.0,
+        (iw - 14.0).max(80.0),
+        16.0,
+        TextRole::BodyBold,
+        11.0,
+        palette.muted,
+    );
+    hits.push(HitRegion {
+        x: ix,
+        y: fy,
+        w: iw,
+        h: 22.0,
+        action: HitAction::SettingsToggleHookupKeyRow,
+        tooltip: None,
+    });
+    fy += 24.0;
+
+    if !st.hookup_key_row_collapsed {
+        let key_meta = VaultEditMeta {
+            saved: hook_saved,
+            masked_hint: st.vault_status.hookup_key.masked_hint.as_deref(),
+            clear_slot_kind: hook_saved.then_some(2),
+            clear_armed: hook_armed,
+        };
+        fy += draw_vault_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_HOOK_KEY,
+            "推理 API Key（仅存 Windows 凭据库，零明文落盘）",
+            &st.hookup_api_key,
+            if is_mimo {
+                "手动填写写入 CLI 的 tp-... 密钥"
+            } else {
+                "sk-..."
+            },
+            key_meta,
+            ix,
+            fy,
+            iw,
+            st.is_revealed(EDIT_HOOK_KEY),
+            st.field_error(EDIT_HOOK_KEY),
+            st.shake_for(EDIT_HOOK_KEY),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
+        if show_save_opt {
+            fy += draw_checkbox(
+                pm,
+                texts,
+                hits,
+                ix,
+                fy,
+                iw,
+                HOOKUP_SAVE_KEY_CHECKBOX_LABEL,
+                st.hookup_save_inference_key,
+                HitAction::SettingsToggleHookupSaveInferenceKey,
+                scale,
+                palette,
+            );
+            if is_mimo {
+                push_text(
+                    texts,
+                    HOOKUP_MIMO_ISOLATION_HINT,
+                    ix + 22.0,
+                    fy,
+                    (iw - 22.0).max(120.0),
+                    15.0,
+                    TextRole::Body,
+                    11.0,
+                    palette.muted,
+                );
+            }
+        }
+    }
+
+    y = z1_top + z1_h + 12.0;
+
+    // Zone 2 & Zone 3: Responsive 9-CLI grid + drawer + unified primary CTA
+    y += render_hookup_targets_and_cta(
         pm,
         texts,
         hits,
         edits,
-        EDIT_HOOK_BASE_URL,
-        "Base URL",
-        &st.hookup_base_url,
-        "https://...",
-        ix,
-        fy,
-        iw,
-        false,
-        false,
-        st.field_error(EDIT_HOOK_BASE_URL),
-        st.shake_for(EDIT_HOOK_BASE_URL),
-        viewport_top,
-        viewport_bot,
-        scale,
-        palette,
-    );
-
-    let single_is_primary = effective_batch_selected_count(st) < 2;
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        ix,
-        fy + 6.0,
-        142.0,
-        28.0,
-        scale,
-        caps.primary_btn,
-        single_is_primary,
-        HitAction::SettingsApplyHookup,
-        palette,
-    );
-    if caps.has_restore {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            ix + 150.0,
-            fy + 6.0,
-            142.0,
-            28.0,
-            scale,
-            caps.restore_btn,
-            false,
-            HitAction::SettingsRestoreHookup,
-            palette,
-        );
-    }
-    let dir_x = ix + if caps.has_restore { 300.0 } else { 150.0 };
-    if dir_x + 96.0 <= ix + iw {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            dir_x,
-            fy + 6.0,
-            96.0,
-            28.0,
-            scale,
-            "打开配置目录",
-            false,
-            HitAction::SettingsOpenHookupConfigDir,
-            palette,
-        );
-    }
-    y = form_y + form_h + 12.0;
-
-    y += render_hookup_batch_card(
-        pm,
-        texts,
-        hits,
         st,
         icons,
         is_dark,
         origin_x,
         y,
         content_w,
-        viewport_bot,
-        scale,
-        palette,
-    ) + 12.0;
-
-    y += crate::main_window::settings::page_hookup_adv::render_hookup_advanced_section(
-        pm,
-        texts,
-        hits,
-        edits,
-        st,
-        &caps,
-        origin_x,
-        y,
-        content_w,
         viewport_top,
         viewport_bot,
         scale,
         palette,
-    ) + 8.0;
+    ) + 10.0;
 
+    // Bottom collapsed closed-source IDE copy guide (`D-40`).
     y += render_closed_ide_section(
         pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
     );
-
     y - start_y + 12.0
 }

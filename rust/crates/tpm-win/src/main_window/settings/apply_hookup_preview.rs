@@ -11,12 +11,17 @@ use tpm_core::hookup::diff_preview::{
     mask_secret_for_display, ExistingCliSnapshot, PreviewEntryInput, BACKUP_POLICY_LABEL,
 };
 use tpm_core::hookup::hermes_cli::normalize_hermes_base_url;
+use tpm_core::hookup::kimi_cli::normalize_kimi_base_url;
 use tpm_core::hookup::matrix::{
     canonicalize_plan_base_url, evaluate_quota_guard, lookup_plan_cli_route, QuotaGuardInput,
     QuotaGuardVerdict,
 };
+use tpm_core::hookup::minimax_cli::normalize_minimax_base_url;
 use tpm_core::hookup::openclaw_cli::normalize_openclaw_base_url;
 use tpm_core::hookup::opencode_cli::normalize_opencode_base_url;
+use tpm_core::hookup::qwen_cli::normalize_qwen_base_url;
+use tpm_core::hookup::zcode_cli::normalize_zcode_base_url;
+use tpm_core::hookup::zcode_probe::{probe_zcode_running, ZCODE_RUNNING_BLOCK_MSG};
 
 use crate::main_window::settings::apply_hookup::{
     resolve_effective_hookup_url, resolve_openclaw_agent_id, resolve_target_path, target_cli_strict,
@@ -42,6 +47,10 @@ fn normalize_url_for_cli(
         "hermes" => normalize_hermes_base_url(raw, provider, api_mode).map(|(u, _)| u),
         "openclaw" => normalize_openclaw_base_url(raw, provider, api_mode).map(|(u, _)| u),
         "opencode" => normalize_opencode_base_url(raw, provider).map(|(u, _)| u),
+        "kimi_code" => normalize_kimi_base_url(raw, provider, api_mode).map(|(u, _)| u),
+        "zcode" => normalize_zcode_base_url(raw, provider, api_mode).map(|(u, _)| u),
+        "minimax_code" => normalize_minimax_base_url(raw, provider, api_mode).map(|(u, _)| u),
+        "qwen_code" => normalize_qwen_base_url(raw, provider, api_mode).map(|(u, _)| u),
         other => return Err(format!("未知的接入目标：{other}")),
     }
     .map_err(|e| e.to_user_zh())
@@ -62,7 +71,7 @@ fn inspect_openclaw_sidecars(
 }
 
 fn protocol_label(cli: &str, api_mode: &str) -> &'static str {
-    if cli == "claude" {
+    if cli == "claude" || api_mode.contains("anthropic") {
         "Anthropic"
     } else if api_mode.contains("responses") {
         "OpenAI Responses"
@@ -110,8 +119,11 @@ fn prepare_hookup_apply_confirm_dyn(
             return None;
         }
     };
-    let eff_url = resolve_effective_hookup_url(st);
     let mut hard_blocked_reason: Option<String> = None;
+    if cli == "zcode" && zcode_blocked_for_ui(st, &resolved_path) {
+        hard_blocked_reason = Some(ZCODE_RUNNING_BLOCK_MSG.to_string());
+    }
+    let eff_url = resolve_effective_hookup_url(st);
 
     let snap = match inspect_existing_cli_state(cli, &resolved_path) {
         Ok(s) => s,
@@ -418,11 +430,18 @@ pub fn prepare_hookup_restore_confirm(
         "hermes" => "仅移除 TPM 托管提供方，保留其他设置与环境变量文件",
         "openclaw" => "仅移除 TPM 托管配置，保留其他用户设置与 OAuth 凭据",
         "opencode" => "仅移除 TPM 托管提供方与受管模型，保留其他设置与 OAuth 凭据",
+        "kimi_code" => "仅移除 TPM 托管模型与提供方，保留其余 config.toml 配置",
+        "zcode" => "仅移除 TPM 托管条目，保留其他个人与内置服务商配置",
+        "minimax_code" => "仅移除 custom_provider 中的 TPM 项，保留其余 config.yaml 设置",
+        "qwen_code" => "仅移除 TPM 托管模型与隔离环境变量，保留其他 settings.json 配置",
         other => {
             st.hookup_feedback = Some((format!("未知的接入目标：{other}"), true));
             return None;
         }
     };
+    if cli == "zcode" && err.is_none() && zcode_blocked_for_ui(st, &resolved_path) {
+        err = Some(ZCODE_RUNNING_BLOCK_MSG.to_string());
+    }
     Some(HookupConfirmState::Restore(Box::new(
         HookupRestoreConfirmState {
             cli_target: cli,
@@ -438,4 +457,17 @@ pub fn prepare_hookup_restore_confirm(
             in_progress: false,
         },
     )))
+}
+
+fn zcode_blocked_for_ui(st: &SettingsState, path: &Path) -> bool {
+    if st.hookup_batch.zcode_running {
+        return true;
+    }
+    if cfg!(test)
+        || cfg!(feature = "ui-snapshot")
+        || crate::win32_sys::window::no_activate_test_mode()
+    {
+        return false;
+    }
+    probe_zcode_running(Some(path)).map_or(true, |r| r.running || r.lock_dir_present)
 }

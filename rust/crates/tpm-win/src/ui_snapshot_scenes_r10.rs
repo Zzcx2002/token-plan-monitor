@@ -344,6 +344,8 @@ pub(crate) fn push_r10_scenes(
     );
 
     // 12-13: Independent layered Dynamic Island right-click context menu (Dark + Light).
-    push_island_menu_r10a(out, true, dark_base);
-    push_island_menu_r10a(out, false, light_base);
+    push_island_menu_r10a(out, true, dark_base.clone());
+    push_island_menu_r10a(out, false, light_base.clone());
+
+    crate::ui_snapshot_scenes_r10b::push_r10b_scenes(out, dark_base, light_base);
 }

@@ -145,6 +145,7 @@ fn hookup_env_isolation_and_precedence() -> Result<(), String> {
         xdg_config_home: Some(alt.path().join("xdg").display().to_string()),
         xdg_data_home: Some(alt.path().join("data").display().to_string()),
         opencode_data_dir: None,
+        ..HookupEnv::default()
     };
     assert_eq!(
         env.claude_settings_path(home.path()),
@@ -302,7 +303,7 @@ fn batch_5cli_apply_undo_toctou_and_secret_hygiene() -> Result<(), String> {
     let HookupConfirmState::Batch(ref b) = confirm else {
         return Err("expected batch confirm".into());
     };
-    assert_eq!(b.rows.len(), 5);
+    assert_eq!(b.rows.len(), BATCH_CLI_ORDER.len());
     assert!(!can_confirm_hookup_batch(b));
     st.hookup_confirm = Some(confirm);
 
@@ -327,7 +328,7 @@ fn batch_5cli_apply_undo_toctou_and_secret_hygiene() -> Result<(), String> {
     assert!(st.hookup_batch.can_undo());
     assert!(matches!(
         st.hookup_batch.banner.as_ref().map(|x| &x.kind),
-        Some(BatchBannerKind::Success { written_count: 5 })
+        Some(BatchBannerKind::Success { written_count: 9 })
     ));
     let prefs_txt = std::fs::read_to_string(data.path().join("hookup_prefs.json"))
         .map_err(|e| e.to_string())?;
@@ -351,6 +352,8 @@ fn batch_5cli_apply_undo_toctou_and_secret_hygiene() -> Result<(), String> {
         .exists());
 
     // Pre-flight TOCTOU rejection: external edit on Codex leaves Claude untouched.
+    // D-51 clears hookup_api_key after apply success; re-supply key for 2nd batch apply.
+    st.hookup_api_key = SENTINEL.to_string();
     let c2 = prepare_hookup_batch_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None))
         .ok_or("no batch confirm 2")?;
     st.hookup_confirm = Some(c2);
@@ -470,15 +473,15 @@ fn honest_rollback_banner_journal_lifecycle_scroll_and_cta() -> Result<(), Strin
     st = mk_batch_state(home.path());
     st.hookup_batch.selected_clis.clear();
     let (t0, h0, _) = render_page(&st, 728.0)?;
-    assert!(t0.iter().any(|t| t == "批量应用已选 (0)"));
+    assert!(t0.iter().any(|t| t == "预览并一键接入 (0)"));
     assert!(!h0.contains(&HitAction::SettingsPreviewBatchHookup));
     st.hookup_batch.selected_clis.insert("claude".into());
     let (t1, h1, _) = render_page(&st, 728.0)?;
-    assert!(t1.iter().any(|t| t == "预览并应用已选 (1)"));
+    assert!(t1.iter().any(|t| t == "预览并接入 Claude Code"));
     assert!(h1.contains(&HitAction::SettingsPreviewBatchHookup));
     st.hookup_batch.selected_clis.insert("codex".into());
     let (t2, _, _) = render_page(&st, 728.0)?;
-    assert!(t2.iter().any(|t| t == "批量应用已选 (2)"));
+    assert!(t2.iter().any(|t| t == "预览并一键接入 (2)"));
 
     // Scroll well clamping + D-29 wheel routing + P3-2 reduced motion.
     for cli in BATCH_CLI_ORDER {

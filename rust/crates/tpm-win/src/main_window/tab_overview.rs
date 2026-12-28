@@ -546,32 +546,28 @@ pub(crate) fn render_overview_tab_with_pulse(
             !crate::main_window::settings::page_account::is_keyless_provider(&a.brand_id)
         })
     }) {
-        let targets = [
-            ("claude", "Claude Code"),
-            ("codex", "Codex CLI"),
-            ("hermes", "Hermes"),
-            ("openclaw", "OpenClaw"),
-            ("opencode", "OpenCode"),
-        ];
-        let opts: Vec<(String, bool, HitAction)> = targets
-            .into_iter()
-            .map(|(cli, lbl)| {
-                (
-                    lbl.to_string(),
-                    false,
-                    HitAction::HookupMenuTarget(acc_idx, cli.to_string()),
-                )
-            })
-            .collect();
+        let mut opts: Vec<(String, bool, HitAction)> = Vec::with_capacity(10);
+        opts.push((
+            "批量接入多个 Agent…".to_string(),
+            false,
+            HitAction::HookupMenuTarget(acc_idx, "batch".to_string()),
+        ));
+        for spec in tpm_core::hookup::targets::HOOKUP_TARGETS {
+            opts.push((
+                spec.display_name.to_string(),
+                false,
+                HitAction::HookupMenuTarget(acc_idx, spec.id.to_string()),
+            ));
+        }
         let anchor_y = hookup_anchor_y.unwrap_or(start_y + 32.0);
         crate::main_window::overlay::enqueue_or_draw_select_popup(
             pm,
             texts,
             hits,
-            (origin_x + content_w - 150.0).max(origin_x),
+            (origin_x + content_w - 178.0).max(origin_x),
             anchor_y - 26.0,
             anchor_y,
-            148.0,
+            176.0,
             scale,
             &opts,
             None,

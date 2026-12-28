@@ -3,10 +3,11 @@
 //! Strictly in-memory multi-CLI batch selection, rollback journal lifecycle,
 //! honest 3-state banner state, and inline confirm scroll-well routing (`D-29`, `D-40`).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use tpm_core::hookup::batch::{BatchRollbackJournal, BATCH_CLI_ORDER};
+use tpm_core::hookup::zcode_probe::probe_zcode_running;
 
 use crate::main_window::settings::hookup_paths::{resolve_home, HookupEnv};
 use crate::main_window::settings::hookup_probe::{
@@ -60,11 +61,42 @@ pub struct HookupBatchBanner {
     pub rows: Vec<BatchBannerRow>,
 }
 
-/// Pure in-memory batch UI state (NEVER serialized; zero plaintext secrets).
+/// Explicit per-CLI overrides configured inside Zone 2 inline `"微调/还原"` drawer.
+/// Unset fields ALWAYS inherit Zone 1 unified plan/model/endpoint (`FR-R10-11`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliDrawerOverride {
+    pub model_override: Option<String>,
+    pub api_mode: Option<String>,
+    pub auth_style: Option<String>,
+    pub env_key: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub subagent_model: Option<String>,
+    pub auto_mode_model: Option<String>,
+    pub openclaw_agent_id: Option<String>,
+}
+
+impl CliDrawerOverride {
+    pub fn is_active(&self) -> bool {
+        self.model_override.is_some()
+            || self.api_mode.is_some()
+            || self.auth_style.is_some()
+            || self.env_key.is_some()
+            || self.reasoning_effort.is_some()
+            || self.subagent_model.is_some()
+            || self.auto_mode_model.is_some()
+            || self.openclaw_agent_id.is_some()
+    }
+}
+
+/// Pure in-memory batch UI state (only `selected_clis` persists in `hookup_prefs.json`).
 #[derive(Debug, Default)]
 pub struct HookupBatchUiState {
     pub selected_clis: BTreeSet<String>,
     pub expanded_uninstalled: HashSet<String>,
+    pub expanded_drawer_cli: Option<String>,
+    pub cli_overrides: BTreeMap<String, CliDrawerOverride>,
+    pub zcode_running: bool,
+    pub account_dropdown_open: bool,
     pub cli_probes: Option<Vec<BatchCliProbe>>,
     pub selection_initialized: bool,
     pub journal: Option<BatchRollbackJournal>,
@@ -88,6 +120,46 @@ impl HookupBatchUiState {
             self.selected_clis.insert(cli_id.to_string());
         }
         self.selection_initialized = true;
+    }
+
+    pub fn select_installed_only(&mut self) {
+        self.selected_clis.clear();
+        if let Some(probes) = self.cli_probes.as_deref() {
+            for p in probes {
+                if p.installed && BATCH_CLI_ORDER.contains(&p.cli_id) {
+                    self.selected_clis.insert(p.cli_id.to_string());
+                }
+            }
+        }
+        self.selection_initialized = true;
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected_clis.clear();
+        for &id in BATCH_CLI_ORDER {
+            self.selected_clis.insert(id.to_string());
+        }
+        self.selection_initialized = true;
+    }
+
+    pub fn clear_all(&mut self) {
+        self.selected_clis.clear();
+        self.selection_initialized = true;
+    }
+
+    pub fn clear_overrides(&mut self) {
+        self.cli_overrides.clear();
+    }
+
+    pub fn toggle_drawer(&mut self, cli_id: &str) {
+        if !BATCH_CLI_ORDER.contains(&cli_id) {
+            return;
+        }
+        if self.expanded_drawer_cli.as_deref() == Some(cli_id) {
+            self.expanded_drawer_cli = None;
+        } else {
+            self.expanded_drawer_cli = Some(cli_id.to_string());
+        }
     }
 
     pub fn toggle_expand_uninstalled(&mut self, cli_id: &str) {
@@ -129,9 +201,29 @@ impl HookupBatchUiState {
 
 impl SettingsState {
     pub fn refresh_batch_cli_probes(&mut self, home_override: Option<&Path>) {
+        self.refresh_batch_cli_probes_with_zcode(home_override, None);
+    }
+
+    pub fn refresh_batch_cli_probes_with_zcode(
+        &mut self,
+        home_override: Option<&Path>,
+        zcode_running_override: Option<bool>,
+    ) {
         let env = HookupEnv::for_home(home_override);
         let home = resolve_home(home_override);
         let probes = probe_all_batch_clis_with_env(&home, &env);
+        let zcode_path = env.zcode_config_path(&home);
+        self.hookup_batch.zcode_running = match zcode_running_override {
+            Some(v) => v,
+            None if cfg!(test)
+                || cfg!(feature = "ui-snapshot")
+                || crate::win32_sys::window::no_activate_test_mode() =>
+            {
+                false
+            }
+            None => probe_zcode_running(Some(&zcode_path))
+                .map_or(true, |r| r.running || r.lock_dir_present),
+        };
         self.hookup_batch.apply_probes(probes);
         self.hookup_status_badge = probe_cli_hookup_badge_with_env(&self.hookup_cli, &home, &env);
     }
