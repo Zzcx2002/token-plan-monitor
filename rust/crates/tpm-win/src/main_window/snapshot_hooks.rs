@@ -105,52 +105,58 @@ pub(crate) fn render_main_window_snapshot_with_opts(
         let og =
             crate::main_window::overlay::OverlayFrameGuard::enter(clip_top, viewport_bottom, w_dp);
         let h = match params.tab {
-            MainTab::Overview => render_overview_tab(
-                &mut pmut,
-                &mut texts,
-                &mut hits,
-                params.state,
-                params.overview,
-                renderer.icons,
-                pad_x,
-                body_y,
-                content_w,
-                viewport_bottom,
-                params.scroll_y,
-                scale,
-                palette,
-            ),
-            MainTab::Tokens => render_tokens_tab(
-                &mut pmut,
-                &mut texts,
-                &mut hits,
-                params.state,
-                params.tokens,
-                renderer.icons,
-                pad_x,
-                body_y,
-                content_w,
-                viewport_bottom,
-                params.scroll_y,
-                scale,
-                palette,
-                now,
-            ),
-            MainTab::History => render_history_tab(
-                &mut pmut,
-                &mut texts,
-                &mut hits,
-                params.state,
-                params.history,
-                renderer.icons,
-                pad_x,
-                body_y,
-                content_w,
-                viewport_bottom,
-                params.scroll_y,
-                scale,
-                palette,
-            ),
+            MainTab::Overview => {
+                8.0 + render_overview_tab(
+                    &mut pmut,
+                    &mut texts,
+                    &mut hits,
+                    params.state,
+                    params.overview,
+                    renderer.icons,
+                    pad_x,
+                    body_y + 8.0,
+                    content_w,
+                    viewport_bottom,
+                    params.scroll_y,
+                    scale,
+                    palette,
+                )
+            }
+            MainTab::Tokens => {
+                8.0 + render_tokens_tab(
+                    &mut pmut,
+                    &mut texts,
+                    &mut hits,
+                    params.state,
+                    params.tokens,
+                    renderer.icons,
+                    pad_x,
+                    body_y + 8.0,
+                    content_w,
+                    viewport_bottom,
+                    params.scroll_y,
+                    scale,
+                    palette,
+                    now,
+                )
+            }
+            MainTab::History => {
+                8.0 + render_history_tab(
+                    &mut pmut,
+                    &mut texts,
+                    &mut hits,
+                    params.state,
+                    params.history,
+                    renderer.icons,
+                    pad_x,
+                    body_y + 8.0,
+                    content_w,
+                    viewport_bottom,
+                    params.scroll_y,
+                    scale,
+                    palette,
+                )
+            }
             MainTab::Hookup => {
                 8.0 + render_hookup_page(
                     &mut pmut,

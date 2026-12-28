@@ -189,24 +189,22 @@ impl MainWindowSurface {
                         palette,
                     )
                 }
-                MainTab::Settings => {
-                    8.0 + render_settings_tab(
-                        &mut pmut,
-                        &mut self.texts,
-                        &mut self.hits,
-                        &mut self.edits_buf,
-                        state,
-                        &self.settings,
-                        Some(renderer.icons),
-                        ox,
-                        slide_y + 8.0,
-                        cw_dp,
-                        self.scroll_y,
-                        (vp_bot - body_y).max(40.0),
-                        scale,
-                        palette,
-                    )
-                }
+                MainTab::Settings => render_settings_tab(
+                    &mut pmut,
+                    &mut self.texts,
+                    &mut self.hits,
+                    &mut self.edits_buf,
+                    state,
+                    &self.settings,
+                    Some(renderer.icons),
+                    ox,
+                    slide_y,
+                    cw_dp,
+                    self.scroll_y,
+                    (vp_bot - body_y).max(40.0),
+                    scale,
+                    palette,
+                ),
             };
             og.take_queue()
         };
@@ -539,12 +537,14 @@ pub(super) fn draw_seg_thumb(
         [thumb_bd, thumb_bd],
         true,
     );
-    crate::render::canvas_chrome::stroke_soft_top_rim(
-        pm,
-        tx,
-        ty + 1.0,
-        tw,
-        tr,
-        rgba_color(soft.card_top_rim),
-    );
+    if is_dark {
+        crate::render::canvas_chrome::stroke_soft_top_rim(
+            pm,
+            tx,
+            ty + 1.0,
+            tw,
+            tr,
+            rgba_color(soft.card_top_rim),
+        );
+    }
 }

@@ -122,7 +122,7 @@ pub(crate) fn build_token_dropdown_popup(
             HitAction::SelectTokenModel(Some(m.model_key.clone())),
         ));
     }
-    let pop_x = origin_x + sel_w + 6.0;
+    let pop_x = origin_x + sel_w + 8.0;
     let pop_w = (origin_x + content_w - pop_x)
         .max(96.0)
         .min(sel_w.max(160.0));

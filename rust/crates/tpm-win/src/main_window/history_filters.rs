@@ -70,6 +70,7 @@ pub(super) fn draw_history_mode_and_range_bars(
 ) -> (f32, f32) {
     use crate::main_window::controls::{draw_segmented_bar, HitAction};
     use crate::state_m3::HistoryRange;
+    let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
     draw_segmented_bar(
         pm,
         texts,
@@ -77,7 +78,7 @@ pub(super) fn draw_history_mode_and_range_bars(
         origin_x,
         y,
         108.0,
-        28.0,
+        tb_h,
         8.0,
         scale,
         &[
@@ -109,7 +110,7 @@ pub(super) fn draw_history_mode_and_range_bars(
         origin_x + 116.0,
         y,
         rw,
-        28.0,
+        tb_h,
         8.0,
         scale,
         &range_items,

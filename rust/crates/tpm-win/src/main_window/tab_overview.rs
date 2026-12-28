@@ -391,7 +391,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                     texts,
                     fit_dp(bmsg, content_w - 28.0, 11.0),
                     origin_x + 14.0,
-                    y + 36.0,
+                    y + 42.0,
                     content_w - 28.0,
                     16.0,
                     TextRole::Body,

@@ -555,7 +555,7 @@ pub(crate) fn render_tokens_tab_with_pulse(
             hits,
             pop_x,
             src_dd_y,
-            src_dd_y + 28.0,
+            src_dd_y + tb_h + 2.0,
             pop_w,
             scale,
             &opts,

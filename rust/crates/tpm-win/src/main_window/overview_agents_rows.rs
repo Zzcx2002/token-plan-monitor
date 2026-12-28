@@ -310,7 +310,7 @@ pub(super) fn render_parent_row(
     } else {
         let sx = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
         let st_fit = fit_dp(&status_txt, status_col_w - 6.0, 11.0);
-        let st_w = (estimate_text_width_dp(&st_fit, 11.0) / 1.06).min(status_col_w - 6.0);
+        let st_w = status_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
         push_text(
             texts,
             st_fit,
@@ -453,7 +453,7 @@ pub(super) fn render_child_row(
         if !sub.status_text.is_empty() {
             let stx = origin_x + content_w - 14.0 - elapsed_col_w - status_col_w;
             let st_fit = fit_dp(&sub.status_text, status_col_w - 6.0, 11.0);
-            let st_w = (estimate_text_width_dp(&st_fit, 11.0) / 1.06).min(status_col_w - 6.0);
+            let st_w = status_text_width_dp(&st_fit, 11.0).min(status_col_w - 6.0);
             push_text(
                 texts,
                 st_fit,
@@ -564,4 +564,20 @@ pub(super) fn draw_pill(
             hex_color(bg_hex, 255),
         );
     }
+}
+
+/// Calibrated advance width for right-aligned YaHei UI status labels (tightens `·` separator).
+fn status_text_width_dp(text: &str, font_dp: f32) -> f32 {
+    let mut w = 0.0_f32;
+    for ch in text.chars() {
+        let adv = if (ch as u32) >= 0x2100 {
+            0.96
+        } else if matches!(ch, ' ' | '·' | '.' | ',' | ':' | 'i' | 'l' | 'I') {
+            0.30
+        } else {
+            0.54
+        };
+        w += adv * font_dp;
+    }
+    w
 }

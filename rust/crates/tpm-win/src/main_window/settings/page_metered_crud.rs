@@ -44,7 +44,7 @@ pub fn render_metered_editor_card(
         .iter()
         .filter(|id| st.field_error(**id).is_some())
         .count() as f32
-        * 18.0;
+        * 20.0;
     let card_h = 236.0 + err_extra;
     draw_settings_group_card(
         pm, origin_x, y, content_w, card_h, false, scale, is_dark, palette,

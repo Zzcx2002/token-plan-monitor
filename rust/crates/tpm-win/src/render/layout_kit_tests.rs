@@ -189,10 +189,11 @@ fn soft_main_tokens_contrast_and_hairline_snap() -> Result<(), &'static str> {
         Color::from_rgba8(255, 255, 255, 200),
     );
     let mid_a = pm.pixel(40, 2).map_or(0, |p| p.alpha());
+    let edge_a = pm.pixel(12, 2).map_or(0, |p| p.alpha());
     let corner_a = pm.pixel(4, 10).map_or(0, |p| p.alpha());
     assert!(
-        mid_a > 150 && corner_a < mid_a,
-        "mid={mid_a} corner={corner_a}"
+        mid_a > 150 && edge_a > 0 && edge_a < mid_a && corner_a < mid_a,
+        "mid={mid_a} edge={edge_a} corner={corner_a}"
     );
     Ok(())
 }

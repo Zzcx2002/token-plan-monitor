@@ -260,13 +260,13 @@ pub fn render_history_tab(
             }
         }
 
-        let chart_h = PLOT_HEIGHT_DP + 48.0;
+        let chart_h = PLOT_HEIGHT_DP + 50.0;
         if let Some(chart_top) = flow.alloc(chart_h, 10.0) {
             draw_inset_group_card(pm, origin_x, chart_top, content_w, chart_h, scale, palette);
-            let plot_x = origin_x + 36.0;
-            // 24dp top pad keeps "重置" pills strictly clear of card top and 100% curve.
-            let plot_y = chart_top + 24.0;
-            let plot_w = (content_w - 50.0).max(80.0);
+            let plot_x = origin_x + 40.0;
+            // 26dp top pad keeps "重置" pills strictly clear of card top and 100% curve.
+            let plot_y = chart_top + 26.0;
+            let plot_w = (content_w - 54.0).max(80.0);
             let plot_h = PLOT_HEIGHT_DP;
 
             for pct in [0, 25, 50, 75, 100] {
@@ -285,7 +285,7 @@ pub fn render_history_tab(
                     format!("{pct}%"),
                     origin_x + 6.0,
                     gy - 6.0,
-                    28.0,
+                    30.0,
                     12.0,
                     TextRole::Numeric,
                     10.0,
@@ -347,8 +347,8 @@ pub fn render_history_tab(
             let thresh_w =
                 (crate::main_window::controls::estimate_text_width_dp(&thresh_lbl, 10.0) + 8.0)
                     .clamp(68.0, 136.0);
-            let thresh_ly = if thresh_y - 18.0 >= plot_y + 2.0 {
-                thresh_y - 18.0
+            let thresh_ly = if thresh_y - 19.0 >= plot_y + 2.0 {
+                thresh_y - 19.0
             } else {
                 (thresh_y + 4.0).min(plot_y + plot_h - 16.0)
             };
@@ -378,7 +378,7 @@ pub fn render_history_tab(
                 let pill_w = 28.0_f32;
                 let pill_x =
                     (rx - pill_w * 0.5).clamp(plot_x, (plot_x + plot_w - pill_w).max(plot_x));
-                let pill_y = chart_top + 4.0;
+                let pill_y = chart_top + 6.0;
                 crate::render::canvas::fill_rounded_rect(
                     pm,
                     pill_x * scale,
@@ -433,7 +433,7 @@ pub fn render_history_tab(
     };
     let est_table_h = 32.0
         + if ht.table_open {
-            TABLE_ROW_HEIGHT_DP * (est_rows.min(TABLE_MAX_VISIBLE_ROWS) as f32 + 1.0) + 20.0
+            TABLE_ROW_HEIGHT_DP * (est_rows.min(TABLE_MAX_VISIBLE_ROWS) as f32 + 1.0) + 28.0
         } else {
             0.0
         };
