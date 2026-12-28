@@ -93,6 +93,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             raw_status: raw_status.to_string(),
             waiting_for_subagents: i == 1,
             subagents,
+            is_orphan: false,
         });
     }
 
@@ -301,6 +302,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
 
     Arc::new(M3ViewData {
         agent_groups,
+        island_group_keys: Vec::new(),
         agent_summary_text: String::new(),
         agent_summary_tone: String::new(),
         metered_models,

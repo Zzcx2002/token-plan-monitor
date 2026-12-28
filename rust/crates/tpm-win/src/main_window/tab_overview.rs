@@ -40,6 +40,7 @@ pub struct OverviewTabState {
     pub expanded_subagents: BTreeSet<String>,
     pub collapsed_groups: BTreeSet<String>,
     pub feedback: Option<(String, std::time::Instant)>,
+    pub(crate) tick_delta_secs: u64,
 }
 
 #[cfg(feature = "ui-snapshot")]

@@ -15,22 +15,25 @@ use tpm_core::presentation::{island_max_rows, SemanticPalette, DARK_PALETTE};
 
 use super::island_geom::{
     approval_bar_rect_dp, draw_island_brand_icon, expanded_row_height_dp, island_clean_title,
-    island_row_gap_dp, layout_model_slots_dp, localized_subagent_role, rgb_color, rgb_tuple,
-    rgba_color, status_pill_label, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG, ISLAND_DARK,
-    ISLAND_ELAPSED_COL_W_DP, ISLAND_FOOTER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP, ISLAND_SOFT,
+    island_row_gap_dp, layout_model_slots_dp, rgb_color, rgb_tuple, rgba_color, ISLAND_DARK,
+    ISLAND_FOOTER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP, ISLAND_SOFT,
 };
 use super::island_render::{
-    draw_delta_badge, draw_phase_indicator, format_elapsed, pill_border_color, push_centered_text,
-    visible_rows_with_groups,
+    draw_delta_badge, draw_phase_indicator, format_elapsed, push_centered_text,
+    visible_rows_with_groups_keyed,
 };
 use super::island_snap::{format_cache_hit_label as fmt_cache_hit, has_models_row};
 use super::{hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, fit_label_text};
+use crate::render::agent_row_grid::{
+    IslandRowCols, ELAPSED_COL_W_DP, ISLAND_ACTION_MIN_W_DP, ISLAND_STATUS_W_DP,
+};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::fill_h_grad_rrect;
-use crate::render::icons::{draw_bot_glyph, draw_branch_rail, draw_chevron};
+use crate::render::icons::{draw_chevron, stroke_line};
 use crate::render::layout_kit::{
-    draw_bordered_rounded_rect, draw_resolved_icon_dp, phase_visual, push_u64_dec, IconRef,
+    display_role_badge_zh, island_subagent_action_suffix, phase_short_pill_label, phase_visual,
+    push_u64_dec, role_badge_width_dp, ELAPSED_PLACEHOLDER, ISLAND_PLACEHOLDER_RGB,
 };
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
@@ -90,17 +93,22 @@ pub(in crate::surfaces) fn render_island_expanded(
         true,
     );
 
-    let visible_rows = visible_rows_with_groups(&state.agents, collapsed);
+    let group_keys = state
+        .m3
+        .as_ref()
+        .map(|m| m.island_group_keys.as_slice())
+        .unwrap_or(&[]);
+    let visible_rows = visible_rows_with_groups_keyed(&state.agents, group_keys, collapsed);
     let shown_n = visible_rows.len().min(max_rows);
-    for (idx, (row, parent_key)) in visible_rows.iter().take(max_rows).enumerate() {
+    for (idx, (row, parent_key, is_orphan)) in visible_rows.iter().take(max_rows).enumerate() {
+        let is_nested_sub = row.is_subagent && !*is_orphan;
         if idx > 0 {
-            cy_dp += island_row_gap_dp(row.is_subagent) as f32;
+            cy_dp += island_row_gap_dp(is_nested_sub) as f32;
         }
-        let row_h_dp = expanded_row_height_dp(row.is_subagent) as f32;
-        let x_off_dp = if row.is_subagent { 24.0 } else { outer_pad };
-        let row_w_dp = wf - x_off_dp - outer_pad;
+        let row_h_dp = expanded_row_height_dp(is_nested_sub) as f32;
+        let cols = IslandRowCols::compute(wf, outer_pad, is_nested_sub);
         let is_approval = row.phase == AgentPhase::WaitingApproval;
-        let row_bg = if row.is_subagent {
+        let row_bg = if is_nested_sub {
             rgb_color(ISLAND_SOFT.child_row, 255)
         } else {
             rgb_color(ISLAND_SOFT.parent_row, 255)
@@ -112,21 +120,10 @@ pub(in crate::surfaces) fn render_island_expanded(
                 parent_key.clone().unwrap_or_default(),
             ));
         }
-        if row.is_subagent {
-            draw_branch_rail(
-                view,
-                pad_f + (outer_pad + 2.0) * s,
-                pad_f + cy_dp * s,
-                row_h_dp * s,
-                s,
-                row.is_last_child,
-                hex_rgba(pal.subagent_rail, 255),
-            );
-        }
         let (rx0, ry0, rw, rh, rad) = (
-            pad_f + x_off_dp * s,
+            pad_f + cols.row_x * s,
             pad_f + cy_dp * s,
-            row_w_dp * s,
+            (wf - outer_pad * 2.0) * s,
             row_h_dp * s,
             8.0 * s,
         );
@@ -150,12 +147,13 @@ pub(in crate::surfaces) fn render_island_expanded(
             );
         }
         let r_mid = cy_dp + row_h_dp * 0.5;
+        // Col 1: Phase glyph (protects 3dp amber bar, right clearance >= 4.22dp).
         draw_phase_indicator(
             view,
             row.phase,
             pulse_running,
             pulse_phase,
-            x_off_dp + 11.0,
+            cols.phase_cx,
             r_mid,
             8.5,
             pad_f,
@@ -163,48 +161,47 @@ pub(in crate::surfaces) fn render_island_expanded(
             row_bg,
             pal,
         );
+        // Col 2: Fixed 16x16dp brand icon aligned vertically across ALL rows.
         draw_island_brand_icon(
             view,
             renderer.icons,
             &row.brand_id,
             pad_dp,
-            x_off_dp + 21.0,
-            r_mid - 7.0,
-            14.0,
+            cols.brand_x,
+            r_mid - 8.0,
+            16.0,
             s,
             true,
         );
-        // Right-aligned slots: fixed 38dp elapsed col -> status pill (delta_x == 0) -> chevron -> Orca -> "N 子".
-        let mut rx = wf - outer_pad - 6.0;
+        // Col 5: Fixed 42.0dp right-aligned elapsed or muted `—` placeholder.
         let elapsed_txt = format_elapsed(row, tick_delta_secs);
-        let elapsed_x = rx - ISLAND_ELAPSED_COL_W_DP;
-        if !elapsed_txt.is_empty() {
-            let (tx, tmw) = trailing_text_x(
-                renderer.dwrite.as_ref(),
-                &elapsed_txt,
-                TextRole::Numeric,
-                10.0,
-                ISLAND_ELAPSED_COL_W_DP,
-                18.0,
-                s,
-                rx,
-            );
-            non_centered.push((
-                elapsed_txt,
-                tx,
-                r_mid - 6.5,
-                tmw,
-                TextRole::Numeric,
-                10.0,
-                muted_rgb,
-            ));
-        }
-        rx = elapsed_x - 6.0;
-
-        let st_lbl = status_pill_label(row);
+        let (disp_time, time_rgb) = if elapsed_txt.is_empty() {
+            (ELAPSED_PLACEHOLDER, ISLAND_PLACEHOLDER_RGB)
+        } else {
+            (elapsed_txt.as_str(), muted_rgb)
+        };
+        let (tx, tmw) = trailing_text_x(
+            renderer.dwrite.as_ref(),
+            disp_time,
+            TextRole::Numeric,
+            10.0,
+            ELAPSED_COL_W_DP,
+            18.0,
+            s,
+            cols.time_right_x,
+        );
+        non_centered.push((
+            disp_time.to_string(),
+            tx,
+            r_mid - 6.5,
+            tmw,
+            TextRole::Numeric,
+            10.0,
+            time_rgb,
+        ));
+        // Col 4: Fixed 52.0dp borderless tonal status pill (18dp high, aligned across ALL rows).
+        let st_lbl = phase_short_pill_label(row.phase);
         let pv = phase_visual(row.phase, pal);
-        let st_w = estimate_text_width_dp(st_lbl, 10.0) + 12.0;
-        let st_x = rx - st_w;
         let (st_bg, st_fg, st_role) = if is_approval {
             (
                 rgb_color(ISLAND_DARK.approval_pill, 255),
@@ -218,44 +215,53 @@ pub(in crate::surfaces) fn render_island_expanded(
                 TextRole::Body,
             )
         };
-        if is_approval {
-            draw_bordered_rounded_rect(
-                view,
-                pad_f + st_x * s,
-                pad_f + (r_mid - 8.5) * s,
-                st_w * s,
-                17.0 * s,
-                8.5 * s,
-                1.0,
-                st_bg,
-                pill_border_color(row.phase, pal, true),
-            );
-        } else {
-            fill_rounded_rect(
-                view,
-                pad_f + st_x * s,
-                pad_f + (r_mid - 8.5) * s,
-                st_w * s,
-                17.0 * s,
-                8.5 * s,
-                st_bg,
-            );
-        }
+        fill_rounded_rect(
+            view,
+            pad_f + cols.status_x * s,
+            pad_f + (r_mid - 9.0) * s,
+            ISLAND_STATUS_W_DP * s,
+            18.0 * s,
+            9.0 * s,
+            st_bg,
+        );
         push_centered_text(
             text_items,
             centered_mask,
             (
                 st_lbl.to_string(),
-                st_x,
+                cols.status_x,
                 r_mid - 6.5,
-                st_w,
+                ISLAND_STATUS_W_DP,
                 st_role,
                 10.0,
                 st_fg,
             ),
         );
-        rx = st_x - 5.0;
-
+        // Col 3: Optional L-rail strictly inside Col 3 (never shifts brand icon).
+        if let Some(rail_x) = cols.rail_x {
+            let rx_l = pad_f + (rail_x + 3.0) * s;
+            let ry_top = pad_f + (cy_dp - 4.0) * s;
+            let ry_mid = pad_f + r_mid * s;
+            let r_col = hex_rgba(pal.subagent_rail, 255);
+            let continues = !row.is_last_child
+                && idx + 1 < shown_n
+                && visible_rows
+                    .get(idx + 1)
+                    .is_some_and(|(nr, nk, no)| nr.is_subagent && !*no && nk == parent_key);
+            let ry_bot = if continues {
+                pad_f + (cy_dp + row_h_dp) * s
+            } else {
+                ry_mid
+            };
+            stroke_line(view, &[(rx_l, ry_top), (rx_l, ry_bot)], 1.2 * s, r_col);
+            stroke_line(
+                view,
+                &[(rx_l, ry_mid), (pad_f + (rail_x + 10.0) * s, ry_mid)],
+                1.2 * s,
+                r_col,
+            );
+        }
+        let mut rx = cols.col3_right_x;
         let has_chev = !row.is_subagent && row.subagent_count > 0;
         if has_chev {
             rx -= 10.0;
@@ -297,64 +303,29 @@ pub(in crate::surfaces) fn render_island_expanded(
             );
             rx = sx - 4.0;
         }
-        if row.is_orca {
-            rx -= 14.0;
-            draw_resolved_icon_dp(
-                view,
-                renderer.icons,
-                IconRef::Brand("orca"),
-                pad_dp + rx,
-                pad_dp + r_mid - 5.5,
-                11.0,
-                s,
-                true,
-            );
-            rx -= 4.0;
-        }
-        if row.is_bot && row.phase != AgentPhase::Idle {
-            let bw = (10.0 + 3.0 + estimate_text_width_dp("Bot", 10.0) + 9.0).max(36.0);
-            rx -= bw;
-            let bg = rgb_color(ISLAND_BOT_CYAN_BG, 255);
-            let fg = rgb_color(ISLAND_BOT_CYAN_FG, 255);
-            fill_rounded_rect(
-                view,
-                pad_f + rx * s,
-                pad_f + (r_mid - 8.0) * s,
-                bw * s,
-                16.0 * s,
-                8.0 * s,
-                bg,
-            );
-            draw_bot_glyph(
-                view,
-                pad_f + (rx + 9.0) * s,
-                pad_f + r_mid * s,
-                10.0 * s,
-                fg,
-            );
-            non_centered.push((
-                "Bot".into(),
-                rx + 17.0,
-                r_mid - 6.5,
-                bw - 20.0,
-                TextRole::BodyBold,
-                10.0,
-                rgb_tuple(ISLAND_BOT_CYAN_FG),
-            ));
-            rx -= 4.0;
-        }
-
-        let mut title_x = x_off_dp + 39.0;
-        if row.is_subagent && !row.subagent_kind.is_empty() {
-            let role_zh = localized_subagent_role(&row.subagent_kind);
-            let rw = estimate_text_width_dp(&role_zh, 10.0) + 10.0;
+        let rx = island_token_strip::draw_island_inline_badges(
+            view,
+            &mut non_centered,
+            renderer.icons,
+            row,
+            cols.col3_x,
+            rx,
+            r_mid,
+            pad_f,
+            pad_dp,
+            s,
+        );
+        let mut title_x = cols.col3_x;
+        if row.is_subagent {
+            let role_zh = display_role_badge_zh(&row.subagent_kind, row.is_orca);
+            let rw = role_badge_width_dp(&role_zh);
             fill_rounded_rect(
                 view,
                 pad_f + title_x * s,
-                pad_f + (r_mid - 8.0) * s,
+                pad_f + (r_mid - 9.0) * s,
                 rw * s,
-                16.0 * s,
-                4.0 * s,
+                18.0 * s,
+                5.0 * s,
                 rgb_color(ISLAND_DARK.subagent_tag, 255),
             );
             push_centered_text(
@@ -370,9 +341,9 @@ pub(in crate::surfaces) fn render_island_expanded(
                     rgb_tuple(ISLAND_DARK.subagent_tag_text),
                 ),
             );
-            title_x += rw + 5.0;
+            title_x += rw + 6.0;
         }
-        let title_max_w = (rx - title_x).max(32.0);
+        let title_max_w = (rx - title_x).max(28.0);
         let (title_sz, title_role, title_y, title_rgb) = if row.is_subagent {
             (
                 11.0,
@@ -383,8 +354,17 @@ pub(in crate::surfaces) fn render_island_expanded(
         } else {
             (12.0, TextRole::BodyBold, r_mid - 7.5, text_rgb)
         };
+        let mut raw_title = island_clean_title(&row.title);
+        if row.is_subagent && title_max_w >= ISLAND_ACTION_MIN_W_DP {
+            if let Some(action) = island_subagent_action_suffix(&row.status_text) {
+                if !raw_title.contains(action) {
+                    raw_title.push_str(" · ");
+                    raw_title.push_str(action);
+                }
+            }
+        }
         non_centered.push((
-            fit_dp(&island_clean_title(&row.title), title_max_w, title_sz),
+            fit_dp(&raw_title, title_max_w, title_sz),
             title_x,
             title_y,
             title_max_w,

@@ -12,9 +12,7 @@ use tpm_core::presentation::{clamp_island_position, evaluate_top_center_snap, Se
 use super::island::{IslandSurface, ISLAND_EMPTY_HIDE_GRACE_SECS};
 use super::island_geom::ISLAND_COLLAPSED_H_V2_DP;
 use super::{dp_to_px, dpi_scale_from, hex_rgba, SharedRenderer};
-use crate::render::layout_kit::{
-    format_elapsed_compact, format_pct_rounded, phase_visual, push_u64_dec,
-};
+use crate::render::layout_kit::{format_pct_rounded, phase_visual};
 use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::tray_sys::{monitor_dpi_for_point, monitor_work_area_for_window};
 
@@ -35,41 +33,64 @@ pub(super) fn ease_indicator(t: f32) -> f32 {
 }
 
 pub(super) fn format_elapsed(row: &AgentRowView, tick_delta_secs: u64) -> String {
-    if let Some(base) = row.elapsed_base_secs {
-        format_elapsed_compact(base.saturating_add(tick_delta_secs))
-    } else {
-        row.elapsed_label.clone()
-    }
+    crate::render::layout_kit::resolve_row_elapsed(row, tick_delta_secs)
 }
 
-/// Group rows by parent, disambiguating duplicate parent titles (`title` first, `title#N` after).
+/// Group rows by stable `group_key` (fallback to deduplicated `row.title`), keeping orphans unindented.
+pub(crate) fn visible_rows_with_groups_keyed<'a>(
+    agents: &'a [AgentRowView],
+    group_keys: &[String],
+    collapsed: &BTreeSet<String>,
+) -> Vec<(&'a AgentRowView, Option<String>, bool)> {
+    let mut out = Vec::with_capacity(agents.len());
+    let mut seen: Vec<(&'a str, usize)> = Vec::new();
+    let mut cur_parent: Option<String> = None;
+    for (i, row) in agents.iter().enumerate() {
+        let explicit = group_keys
+            .get(i)
+            .map(String::as_str)
+            .filter(|k| !k.is_empty());
+        if !row.is_subagent {
+            let key = match explicit {
+                Some(k) => k.to_string(),
+                None => match seen.iter_mut().find(|(t, _)| *t == row.title) {
+                    Some((_, c)) => {
+                        *c += 1;
+                        format!("{}#{c}", row.title)
+                    }
+                    None => {
+                        seen.push((row.title.as_str(), 1));
+                        row.title.clone()
+                    }
+                },
+            };
+            cur_parent = Some(key);
+            out.push((row, cur_parent.clone(), false));
+        } else {
+            let same_grp = cur_parent
+                .as_deref()
+                .is_some_and(|p| group_keys.is_empty() || Some(p) == explicit);
+            if !same_grp {
+                cur_parent = None;
+                out.push((row, None, true));
+            } else if !cur_parent.as_deref().is_some_and(|p| collapsed.contains(p)) {
+                out.push((row, cur_parent.clone(), false));
+            }
+        }
+    }
+    out
+}
+
+/// Legacy wrapper grouping by `row.title` when explicit `group_keys` are unavailable.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn visible_rows_with_groups<'a>(
     agents: &'a [AgentRowView],
     collapsed: &BTreeSet<String>,
 ) -> Vec<(&'a AgentRowView, Option<String>)> {
-    let mut out = Vec::with_capacity(agents.len());
-    let mut seen: Vec<(&'a str, usize)> = Vec::new();
-    let mut cur_parent: Option<String> = None;
-    for row in agents {
-        if !row.is_subagent {
-            let key = if let Some((_, count)) = seen.iter_mut().find(|(t, _)| *t == row.title) {
-                *count += 1;
-                let mut k = String::with_capacity(row.title.len() + 6);
-                k.push_str(&row.title);
-                k.push('#');
-                push_u64_dec(&mut k, *count as u64);
-                k
-            } else {
-                seen.push((row.title.as_str(), 1));
-                row.title.clone()
-            };
-            cur_parent = Some(key);
-            out.push((row, cur_parent.clone()));
-        } else if !cur_parent.as_deref().is_some_and(|p| collapsed.contains(p)) {
-            out.push((row, cur_parent.clone()));
-        }
-    }
-    out
+    visible_rows_with_groups_keyed(agents, &[], collapsed)
+        .into_iter()
+        .map(|(r, k, _)| (r, k))
+        .collect()
 }
 
 pub(super) fn tone_colors(tone: &str, pal: &SemanticPalette) -> (&'static str, &'static str) {

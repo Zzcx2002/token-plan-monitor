@@ -91,9 +91,23 @@ pub struct AgentGroupView {
     pub raw_status: String,
     pub waiting_for_subagents: bool,
     pub subagents: Vec<AgentRowView>,
+    pub is_orphan: bool,
 }
 
 impl AgentGroupView {
+    pub fn lead_row(&self) -> Option<&AgentRowView> {
+        if self.is_orphan {
+            self.subagents.first()
+        } else {
+            Some(&self.parent)
+        }
+    }
+
+    pub fn has_active_agent(&self) -> bool {
+        (!self.is_orphan && self.parent.phase.is_pulsing())
+            || self.subagents.iter().any(|s| s.phase.is_pulsing())
+    }
+
     pub fn display_status(&self) -> String {
         if self.parent.phase == AgentPhase::Waiting {
             waiting_detail_label(&self.raw_status, self.waiting_for_subagents)
@@ -345,12 +359,85 @@ pub struct HistoryViewData {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct M3ViewData {
     pub agent_groups: Vec<AgentGroupView>,
+    pub island_group_keys: Vec<String>,
     pub agent_summary_text: String,
     pub agent_summary_tone: String,
     pub metered_models: Vec<MeteredModelRowView>,
     pub token_stats: TokenStatsViewData,
     pub history: HistoryViewData,
     pub proxy_error: Option<String>,
+}
+
+pub(crate) fn has_active_overview_agent(state: &crate::state::ViewState) -> bool {
+    state
+        .m3
+        .as_ref()
+        .is_some_and(|m| m.agent_groups.iter().any(AgentGroupView::has_active_agent))
+}
+
+fn flat_lead_rows(agents: &[AgentRowView], skip_idle: bool) -> Vec<&AgentRowView> {
+    let mut out = Vec::with_capacity(agents.len());
+    let mut saw_parent = false;
+    for a in agents {
+        if !a.is_subagent {
+            saw_parent = true;
+            if (!skip_idle || a.phase != AgentPhase::Idle)
+                && !(a.is_bot && a.phase == AgentPhase::Idle)
+            {
+                out.push(a);
+            }
+        } else if !saw_parent
+            && (!skip_idle || a.phase != AgentPhase::Idle)
+            && !(a.is_bot && a.phase == AgentPhase::Idle)
+        {
+            out.push(a);
+        }
+    }
+    out
+}
+
+pub(crate) fn visible_card_agent_rows(state: &crate::state::ViewState) -> Vec<&AgentRowView> {
+    if !state.agent_enabled || !state.agent_show_on_card || state.agents.is_empty() {
+        return Vec::new();
+    }
+    if let Some(m3) = state.m3.as_ref().filter(|m| !m.agent_groups.is_empty()) {
+        return m3
+            .agent_groups
+            .iter()
+            .filter_map(|g| {
+                let r = g.lead_row()?;
+                let visible = !(r.is_bot && r.phase == AgentPhase::Idle)
+                    && (state.agent_island_show_idle
+                        || r.phase != AgentPhase::Idle
+                        || (!g.is_orphan && g.collapsed_phase != AgentPhase::Idle));
+                visible.then_some(r)
+            })
+            .collect();
+    }
+    flat_lead_rows(&state.agents, false)
+}
+
+pub(crate) fn visible_hover_agent_rows(state: &crate::state::ViewState) -> Vec<&AgentRowView> {
+    if !state.agent_enabled || state.agents.is_empty() {
+        return Vec::new();
+    }
+    if let Some(m3) = state.m3.as_ref().filter(|m| !m.agent_groups.is_empty()) {
+        return m3
+            .agent_groups
+            .iter()
+            .filter_map(|g| {
+                let r = g.lead_row()?;
+                let active = r.phase != AgentPhase::Idle
+                    || (!g.is_orphan && g.collapsed_phase != AgentPhase::Idle);
+                active.then_some(r)
+            })
+            .collect();
+    }
+    flat_lead_rows(&state.agents, true)
+}
+
+pub(crate) fn has_visible_hover_agents(state: &crate::state::ViewState) -> bool {
+    !visible_hover_agent_rows(state).is_empty()
 }
 
 /// Deterministic CRC32-like palette slot (`0..5`) matching `token_presentation.py:33-40`.

@@ -115,6 +115,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                     collapsed_phase: AgentPhase::WaitingApproval,
                     raw_status: "等待子任务".to_string(),
                     waiting_for_subagents: true,
+                    is_orphan: false,
                     subagents: vec![
                         AgentRowView {
                             title: "Codex".to_string(),
@@ -168,6 +169,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                     collapsed_phase: AgentPhase::WaitingApproval,
                     raw_status: "等待审批 · 命令".to_string(),
                     waiting_for_subagents: false,
+                    is_orphan: false,
                     subagents: Vec::new(),
                 },
                 AgentGroupView {
@@ -190,6 +192,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                     collapsed_phase: AgentPhase::Idle,
                     raw_status: "等待中".to_string(),
                     waiting_for_subagents: false,
+                    is_orphan: false,
                     subagents: Vec::new(),
                 },
             ];

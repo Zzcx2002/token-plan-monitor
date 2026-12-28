@@ -90,6 +90,13 @@ pub(crate) fn load_orca_domain_bundle(
     let mut native_entries = Vec::new();
     let mut ws_roots = profile_maps.ws_paths.clone();
     let mut ws_labels_by_path = BTreeMap::new();
+    for (wt_id, wt_label) in &profile_maps.worktree_labels {
+        let clean = wt_label.trim();
+        if !wt_id.is_empty() && !clean.is_empty() {
+            let key = tpm_core::agent::norm_path_key(Path::new(&format!("__wt__/{wt_id}")));
+            ws_labels_by_path.insert(key, clean.to_string());
+        }
+    }
     for s in &infos {
         if !s.workspace_path.is_empty() {
             let p = PathBuf::from(&s.workspace_path);
@@ -205,6 +212,37 @@ pub(crate) fn resolve_orca_db_dir(data_dir: &Path) -> Option<PathBuf> {
         return Some(data_dir.to_path_buf());
     }
     default_orca_user_data_dir()
+}
+
+/// Resolve workspace label preferring `info`, live `activity`, explicit `worktree_labels`, then index.
+pub(crate) fn resolve_orca_ws_label<'a>(
+    info_ws: &'a str,
+    act_ws: &'a str,
+    worktree_id: &str,
+    orca_index: Option<&'a OrcaSessionIndex>,
+    worktree_labels: Option<&'a BTreeMap<String, String>>,
+) -> &'a str {
+    if !info_ws.is_empty() {
+        return info_ws;
+    }
+    if !act_ws.is_empty() {
+        return act_ws;
+    }
+    if !worktree_id.is_empty() {
+        if let Some(lbl) = worktree_labels.and_then(|m| m.get(worktree_id)) {
+            if !lbl.is_empty() {
+                return lbl.as_str();
+            }
+        }
+        if let Some(idx) = orca_index {
+            let key = PathBuf::from(format!("__wt__/{worktree_id}"));
+            let lbl = idx.workspace_label_for_path(&key);
+            if !lbl.is_empty() {
+                return lbl;
+            }
+        }
+    }
+    ""
 }
 
 pub(crate) fn is_info_slept(info: &OrcaSessionInfo) -> bool {
@@ -384,11 +422,17 @@ pub(crate) fn fuse_orca_infos_full(
             .parent_native_session_id
             .as_deref()
             .or(parent_orca.as_deref());
-        let ws_label = if !info.workspace_label.is_empty() {
-            info.workspace_label.as_str()
-        } else {
-            act.map(|a| a.workspace_label.as_str()).unwrap_or("")
-        };
+        let wt_id = orch
+            .and_then(|o| o.parent_for_session(&info.orca_session_id))
+            .map(|r| r.worktree_id.as_str())
+            .unwrap_or("");
+        let ws_label = resolve_orca_ws_label(
+            &info.workspace_label,
+            act.map(|a| a.workspace_label.as_str()).unwrap_or(""),
+            wt_id,
+            orca_index,
+            None,
+        );
         let key_raw = if native_id.is_empty() {
             info.orca_session_id.as_str()
         } else {

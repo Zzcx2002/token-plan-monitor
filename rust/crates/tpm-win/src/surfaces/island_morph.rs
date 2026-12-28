@@ -383,6 +383,7 @@ impl IslandSurface {
         self.pos = clamp_island_position(raw_x, self.pos.1, fw, fh, work);
         self.last_content_px = (fw, fh);
         self.sync_motion_timer();
+        self.sync_pulse_timer(state);
         if self.visible {
             self.render_inner(state, renderer)
         } else {
@@ -440,7 +441,7 @@ impl IslandSurface {
             self.win.hwnd_key(),
             Some(island_hit_pad(self.expanded, h_dp, self.scale)),
         );
-        let tick_delta_secs = self.shown_at.elapsed().as_secs();
+        let tick_delta_secs = self.snapshot_received_at.elapsed().as_secs();
         let delta_alpha = if self.delta_pulse_until_ms.is_some() {
             0.35 + 0.65 * (self.pulse.phase() * std::f32::consts::TAU).sin().abs()
         } else {

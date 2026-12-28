@@ -57,6 +57,7 @@ pub const MAIN_SHAKE_TIMER_ID: usize = 0x3042;
 pub const MAIN_TOAST_TIMER_ID: usize = 0x3043;
 /// Unified `60Hz` / `30Hz` (`scale >= 1.75`) animation timer absorbing `0x3042`.
 pub const MAIN_ANIM_TIMER_ID: usize = 0x3044;
+pub const MAIN_AGENT_CLOCK_TIMER_ID: usize = 0x3045;
 
 pub struct MainWindowSurface {
     win: Win32Window,
@@ -100,6 +101,8 @@ pub struct MainWindowSurface {
     overlay_popup_scroll: f32,
     last_overlay_popup_rect: Option<[f32; 4]>,
     last_overlay_popup_max_scroll: f32,
+    pub(super) snapshot_received_at: Instant,
+    pub(super) agent_clock_armed: bool,
 }
 
 impl MainWindowSurface {
@@ -184,6 +187,8 @@ impl MainWindowSurface {
             overlay_popup_scroll: 0.0,
             last_overlay_popup_rect: None,
             last_overlay_popup_max_scroll: 0.0,
+            snapshot_received_at: Instant::now(),
+            agent_clock_armed: false,
         })
     }
 
@@ -238,6 +243,7 @@ impl MainWindowSurface {
             }
         } else {
             self.visible = true;
+            self.snapshot_received_at = Instant::now();
             self.win.show_activate();
         }
         self.win.focus();
@@ -245,7 +251,7 @@ impl MainWindowSurface {
         Ok(())
     }
 
-    #[cfg(feature = "bench-harness")]
+    #[cfg(any(test, feature = "bench-harness"))]
     pub fn open_tab_no_activate(
         &mut self,
         tab: MainTab,
@@ -255,6 +261,7 @@ impl MainWindowSurface {
         self.switch_tab(tab, state, renderer)?;
         if !self.visible {
             self.visible = true;
+            self.snapshot_received_at = Instant::now();
             self.win.show_no_activate();
         }
         self.render(state, renderer)?;
@@ -330,6 +337,9 @@ impl MainWindowSurface {
                 .invalidate_hookup_models_fetch(self.data_dir.as_deref());
             self.settings.reset_hookup_dd_scroll();
         }
+        if tab != MainTab::Overview {
+            self.kill_agent_clock_timer();
+        }
         self.active_tab = tab;
         self.sidebar.focus_slot = nav_idx as u8;
         self.anim.set_nav_target(nav_idx, instant);
@@ -386,38 +396,7 @@ impl MainWindowSurface {
         Ok(())
     }
 
-    /// Hide Main Window, stop all timers (`0x3041/0x3043/0x3044` & legacy `0x3042`),
-    /// snap animations, and release backing `DibSurface`/`Pixmap` and child `EDIT` HWNDs.
-    pub fn hide(&mut self) {
-        self.visible = false;
-        if self.scroll_dragging {
-            self.scroll_dragging = false;
-            crate::win32_sys::tray_sys::release_mouse_capture();
-        }
-        self.win.kill_timer(MAIN_COPY_TIMER_ID);
-        self.win.kill_timer(MAIN_SHAKE_TIMER_ID);
-        self.win.kill_timer(MAIN_TOAST_TIMER_ID);
-        self.kill_anim_timer();
-        self.anim.snap_all();
-        self.sidebar.on_hide();
-        self.tooltip_warmup_until = None;
-        self.focus_zone = input::FocusZone::None;
-        self.pending_scroll_to_bottom = false;
-        self.pending_hotkey_toggle_theme = false;
-        self.last_anim_tick = None;
-        self.settings.on_window_hide();
-        self.settings.reset_hookup_dd_scroll();
-        self.edit_host.destroy_all();
-        self.win.hide();
-        self.backing.release();
-        self.hits.clear();
-        self.texts.clear();
-        self.overlay_texts.clear();
-        self.overlay_popup_scroll = 0.0;
-        self.last_overlay_popup_rect = None;
-        self.last_overlay_popup_max_scroll = 0.0;
-        self.edits_buf.clear();
-    }
+    // `hide()` lives in `render_sync.rs`, agent clock helpers in `overview_agents.rs`.
 
     pub(super) fn should_snap_instant(&self) -> bool {
         anim::should_snap_instant(self.anim.reduce_motion())

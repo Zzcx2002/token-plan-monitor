@@ -6,13 +6,13 @@
 use std::collections::BTreeSet;
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::labels::{format_subagent_role_zh, sanitize_display_label};
+use tpm_core::presentation::labels::sanitize_display_label;
 use tpm_core::presentation::{
     island_max_rows, ISLAND_COLLAPSED_MAX_WIDTH_DP, ISLAND_COLLAPSED_TOKEN_MAX_WIDTH_DP,
     ISLAND_EXPANDED_MIN_WIDTH_DP,
 };
 
-use super::island_render::visible_rows_with_groups;
+use super::island_render::visible_rows_with_groups_keyed;
 use super::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
 use crate::main_window::controls::{estimate_text_width_dp, format_tokens_compact};
 use crate::render::brand_icons::BrandIconPool;
@@ -32,7 +32,8 @@ pub const ISLAND_PAD_DP: f64 = 12.0;
 pub const ISLAND_HEADER_H_DP: f64 = 22.0;
 pub const ISLAND_ROW_GAP_DP: f64 = 8.0;
 pub const ISLAND_GROUP_GAP_DP: f64 = 4.0;
-pub const ISLAND_ELAPSED_COL_W_DP: f32 = 38.0;
+#[cfg(test)]
+pub const ISLAND_ELAPSED_COL_W_DP: f32 = crate::render::agent_row_grid::ELAPSED_COL_W_DP;
 pub const ISLAND_MAIN_ROW_H_DP: f64 = 30.0;
 pub const ISLAND_SUB_ROW_H_DP: f64 = 26.0;
 #[allow(dead_code)]
@@ -167,9 +168,10 @@ pub(super) fn status_pill_label(row: &AgentRowView) -> &'static str {
     }
 }
 
-/// Localize subagent role using `tpm_core::presentation::labels::format_subagent_role_zh`.
+/// Localize subagent role using the shared `agent_row_grid::display_role_badge_zh` helper.
+#[cfg(test)]
 pub(super) fn localized_subagent_role(kind: &str) -> String {
-    format_subagent_role_zh(kind)
+    crate::render::layout_kit::display_role_badge_zh(kind, false)
 }
 
 /// Sanitize display titles inside Dynamic Island to eliminate raw underscores.
@@ -186,7 +188,7 @@ pub(super) fn island_clean_title(raw: &str) -> String {
 /// Compute top-bar summary pill strictly from `state.agents` (`island_rows`) with zero intermediate
 /// `Vec`/`AgentSession`/`Utc::now()` allocations, matching `D-24`/`D-27` and `agent_summary_pill`.
 #[inline(never)]
-pub(super) fn island_summary_pill(agents: &[AgentRowView]) -> (String, &'static str) {
+pub(crate) fn island_summary_pill(agents: &[AgentRowView]) -> (String, &'static str) {
     let ((mut wait_m, mut wait_s), (mut run_m, mut run_s)) = ((0usize, 0usize), (0usize, 0usize));
     let (mut done_m, mut done_s, mut standby, mut has_sub) = (0usize, 0usize, 0usize, false);
     for row in agents {
@@ -355,15 +357,21 @@ pub(super) fn island_target_size_dp(
             ISLAND_COLLAPSED_H_V2_DP,
         );
     }
-    let visible_rows = visible_rows_with_groups(&state.agents, collapsed);
+    let group_keys = state
+        .m3
+        .as_ref()
+        .map(|m| m.island_group_keys.as_slice())
+        .unwrap_or(&[]);
+    let visible_rows = visible_rows_with_groups_keyed(&state.agents, group_keys, collapsed);
     let max_rows = island_max_rows(work_h_dp);
     let shown: Vec<_> = visible_rows.iter().take(max_rows).collect();
     let mut rows_h = 0.0_f64;
-    for (i, (row, _)) in shown.iter().enumerate() {
+    for (i, (row, _, is_orphan)) in shown.iter().enumerate() {
+        let nested = row.is_subagent && !*is_orphan;
         if i > 0 {
-            rows_h += island_row_gap_dp(row.is_subagent);
+            rows_h += island_row_gap_dp(nested);
         }
-        rows_h += expanded_row_height_dp(row.is_subagent);
+        rows_h += expanded_row_height_dp(nested);
     }
     let strip_h =
         super::island_render_expanded::expanded_token_strip_height_dp(state, delta_tokens);

@@ -35,7 +35,9 @@ use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::Win32Window;
 
-pub(super) use super::island_snap::{format_elapsed, pill_border_color, visible_rows_with_groups};
+pub(super) use super::island_snap::{
+    format_elapsed, pill_border_color, visible_rows_with_groups_keyed,
+};
 
 pub(super) fn push_centered_text(items: &mut Vec<TextRow>, centered_mask: &mut u64, row: TextRow) {
     let idx = items.len();

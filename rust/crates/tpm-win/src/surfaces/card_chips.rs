@@ -15,9 +15,10 @@ use crate::render::icons::{draw_bot_glyph, draw_phase_icon};
 use crate::render::layout_kit::{
     draw_resolved_icon_dp, format_plus_count, phase_visual, IconRef, TypeTier,
 };
+#[cfg(test)]
+use crate::state::{AgentPhase, AgentRowView};
 use crate::state::{
-    AgentPhase, AgentRowView, CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, ViewState,
-    WindowQuotaView,
+    CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, ViewState, WindowQuotaView,
 };
 use crate::win32_sys::dwrite::TextRole;
 
@@ -169,16 +170,15 @@ pub(crate) fn window_has_real_risk(w: &WindowQuotaView) -> bool {
 }
 
 /// Dormant Orca Bots are completely hidden (`D-27`).
+#[cfg(test)]
 #[inline]
 pub(crate) const fn is_visible_card_agent(a: &AgentRowView) -> bool {
     !(a.is_bot && matches!(a.phase, AgentPhase::Idle))
 }
 
-#[inline]
+#[inline(never)]
 pub(crate) fn card_has_agents(state: &ViewState) -> bool {
-    state.agent_enabled
-        && state.agent_show_on_card
-        && state.agents.iter().any(is_visible_card_agent)
+    !crate::state_m3::visible_card_agent_rows(state).is_empty()
 }
 
 pub(crate) fn card_layout_mode_for(state: &ViewState) -> CardLayoutMode {
@@ -402,11 +402,7 @@ pub(super) fn draw_agent_chips_footer(
             cx.is_dark,
         );
     }
-    let visible: Vec<&AgentRowView> = state
-        .agents
-        .iter()
-        .filter(|a| is_visible_card_agent(a))
-        .collect();
+    let visible = crate::state_m3::visible_card_agent_rows(state);
     if visible.is_empty() {
         return;
     }

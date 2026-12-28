@@ -406,6 +406,7 @@ mod r9_1b2_tests {
             collapsed_phase: AgentPhase::Running,
             raw_status: String::new(),
             waiting_for_subagents: false,
+            is_orphan: false,
         }
     }
 

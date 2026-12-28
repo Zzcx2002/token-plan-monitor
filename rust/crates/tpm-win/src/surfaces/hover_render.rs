@@ -38,11 +38,7 @@ pub(crate) fn hover_content_height_dp(state: &ViewState, w_dp: f64) -> f64 {
     if state.metered.enabled {
         cy += 20.0 + state.metered.accounts.len().min(3) as f64 * 18.0 + 4.0;
     }
-    let has_active_agent = state.agent_enabled
-        && state
-            .agents
-            .iter()
-            .any(|a| a.phase != crate::state::AgentPhase::Idle);
+    let has_active_agent = crate::state_m3::has_visible_hover_agents(state);
     if has_active_agent {
         cy + 24.0 + 12.0
     } else {
@@ -215,7 +211,7 @@ pub(super) fn render_hover_frame_opacity(
                     s,
                 );
             }
-            if state.agent_enabled {
+            if crate::state_m3::has_visible_hover_agents(state) {
                 draw_hover_agent_row(
                     &mut view,
                     &mut text_items,

@@ -97,6 +97,7 @@ fn configure_r7_bot_state(st: &mut ViewState) {
             collapsed_phase: AgentPhase::WaitingApproval,
             raw_status: "执行中".to_string(),
             waiting_for_subagents: true,
+            is_orphan: false,
             subagents: vec![helper_child(AgentPhase::WaitingApproval, "等待审批")],
         },
         AgentGroupView {
@@ -119,6 +120,7 @@ fn configure_r7_bot_state(st: &mut ViewState) {
             collapsed_phase: AgentPhase::WaitingApproval,
             raw_status: "等待审批 · 命令".to_string(),
             waiting_for_subagents: false,
+            is_orphan: false,
             subagents: Vec::new(),
         },
     ];

@@ -12,13 +12,16 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tpm_core::agent::{
-    agent_display_label, agent_summary_pill, format_elapsed, group_agent_sessions,
-    merge_agent_signals, sanitize_detail, sanitize_id, session_status_text, subagent_display_role,
-    AgentActivitySnapshot, AgentSession, MergeConfig, ProcessActivityTracker, ACTIVE_PHASES,
-    AGENT_PHASES,
+    agent_display_label, agent_summary_pill, group_agent_sessions, merge_agent_signals,
+    sanitize_detail, sanitize_id, session_status_text, AgentActivitySnapshot, AgentSession,
+    MergeConfig, ProcessActivityTracker, ACTIVE_PHASES, AGENT_PHASES,
 };
 use tpm_core::atomic_io::is_unsafe_path;
 use tpm_core::hook::{HOOK_SCHEMA_VERSION, MAX_STATE_FILE_BYTES};
+use tpm_core::presentation::agent_labels::{
+    disambiguate_sibling_titles, format_agent_elapsed_display, format_subagent_title,
+    normalize_subagent_role_zh,
+};
 use tpm_core::schema::agents::AgentPreferences;
 
 use crate::state::{AgentPhase, AgentRowView};
@@ -396,87 +399,73 @@ pub(crate) fn str_to_phase(s: &str) -> AgentPhase {
 
 #[inline(never)]
 fn elapsed_pair(sess: &AgentSession, now: DateTime<Utc>) -> (String, Option<u64>) {
+    if !matches!(sess.phase.as_str(), "running" | "waiting_approval") {
+        return (String::new(), None);
+    }
     let Some(start) = sess.started_at else {
         return (String::new(), None);
     };
     let secs = (now - start).num_seconds().max(0) as u64;
-    (format_elapsed(Some(start), now), Some(secs))
+    (format_agent_elapsed_display(secs), Some(secs))
 }
 
-/// Project an `AgentActivitySnapshot` into grouped rows (`AgentGroupView`) and flat rows.
 #[inline(never)]
-pub(crate) fn build_agent_views_from_snapshot(
+fn build_agent_views_keyed(
     snap: &AgentActivitySnapshot,
     include_idle: bool,
     now: DateTime<Utc>,
-) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
+) -> (Vec<AgentRowView>, Vec<String>, Vec<AgentGroupView>) {
     let groups = group_agent_sessions(Some(snap), include_idle);
     let mut flat = Vec::new();
+    let mut flat_keys = Vec::new();
     let mut view_groups = Vec::new();
     for (idx, g) in groups.into_iter().enumerate() {
         let waiting_for_subagents = g.parent_waiting_subagents;
+        let group_id = if !g.group_key.is_empty() {
+            g.group_key.clone()
+        } else {
+            format!("grp-{idx}")
+        };
+        let is_orphan = g.parent.is_none();
+        let fallback_title = g.parent_title(false);
+        let parent_ws = g
+            .parent
+            .as_ref()
+            .map(|p| p.workspace_label.clone())
+            .unwrap_or_default();
         let parent_phase = str_to_phase(g.display_phase(false));
         let collapsed_phase = str_to_phase(g.display_phase(true));
-        let (brand_id, status_text, is_orca, is_bot, source, elapsed_label, elapsed_base_secs) =
-            match g.parent.as_ref() {
-                Some(p) => {
-                    let (el, eb) = elapsed_pair(p, now);
-                    (
-                        p.agent_id.clone(),
-                        session_status_text(p, false, waiting_for_subagents),
-                        is_orca_session(p) || g.host_app.eq_ignore_ascii_case("orca"),
-                        p.is_bot,
-                        p.source.clone(),
-                        el,
-                        eb,
-                    )
-                }
-                None => {
-                    let orphan_orca = g.host_app.eq_ignore_ascii_case("orca")
-                        || g.subagents.iter().any(is_orca_session);
-                    let src = g
-                        .subagents
-                        .first()
-                        .map(|s| s.source.clone())
-                        .unwrap_or_default();
-                    let status = g
-                        .subagents
-                        .first()
-                        .map(|s| session_status_text(s, false, false))
-                        .unwrap_or_else(|| "等待中".to_string());
-                    let (el, eb) = g
-                        .subagents
-                        .first()
-                        .map(|s| elapsed_pair(s, now))
-                        .unwrap_or_default();
-                    (g.agent_id.clone(), status, orphan_orca, false, src, el, eb)
-                }
-            };
         let sub_len = g.subagents.len();
-        let parent_row = AgentRowView {
-            title: g.parent_title(false),
-            brand_id,
-            phase: parent_phase,
-            status_text: status_text.clone(),
-            is_subagent: false,
-            is_last_child: false,
-            elapsed_label,
-            subagent_count: sub_len,
-            subagent_kind: String::new(),
-            elapsed_base_secs,
-            is_orca,
-            is_bot,
-            source,
-        };
-        flat.push(parent_row.clone());
-        let subs: Vec<AgentRowView> = g
-            .subagents
+        let mut sub_meta: Vec<(AgentSession, String, String, String, bool)> =
+            Vec::with_capacity(sub_len);
+        for s in g.subagents {
+            let child_orca = is_orca_session(&s);
+            let (badge_zh, custom_name) = normalize_subagent_role_zh(&s.subagent_type, child_orca);
+            let brand_short = agent_display_label(&s.agent_id, true);
+            let base_title = format_subagent_title(
+                &brand_short,
+                custom_name.as_deref(),
+                &s.workspace_label,
+                &parent_ws,
+                is_orphan,
+            );
+            sub_meta.push((s, badge_zh, base_title, String::new(), child_orca));
+        }
+        let disambig_in: Vec<(&str, &str, &str)> = sub_meta
+            .iter()
+            .map(|(s, badge, title, _, _)| (s.agent_id.as_str(), badge.as_str(), title.as_str()))
+            .collect();
+        let final_titles = disambiguate_sibling_titles(&disambig_in);
+        for (m, t) in sub_meta.iter_mut().zip(final_titles) {
+            m.3 = t;
+        }
+        let subs: Vec<AgentRowView> = sub_meta
             .into_iter()
             .enumerate()
-            .map(|(si, s)| {
+            .map(|(si, (s, badge_zh, _, title, child_orca))| {
                 let (el, eb) = elapsed_pair(&s, now);
-                let row = AgentRowView {
-                    title: agent_display_label(&s.agent_id, true),
+                AgentRowView {
+                    title,
                     brand_id: s.agent_id.clone(),
                     phase: str_to_phase(&s.phase),
                     status_text: session_status_text(&s, false, false),
@@ -484,34 +473,95 @@ pub(crate) fn build_agent_views_from_snapshot(
                     is_last_child: si + 1 == sub_len,
                     elapsed_label: el,
                     subagent_count: 0,
-                    subagent_kind: tpm_core::presentation::labels::format_subagent_role_zh(
-                        subagent_display_role(&s),
-                    ),
+                    subagent_kind: badge_zh,
                     elapsed_base_secs: eb,
-                    is_orca: is_orca_session(&s),
+                    is_orca: child_orca,
                     is_bot: s.is_bot,
                     source: s.source,
-                };
-                flat.push(row.clone());
-                row
+                }
             })
             .collect();
+        let (parent_row, raw_status) = match g.parent.as_ref() {
+            Some(p) => {
+                let (el, eb) = elapsed_pair(p, now);
+                let st = session_status_text(p, false, waiting_for_subagents);
+                let pr = AgentRowView {
+                    title: fallback_title,
+                    brand_id: p.agent_id.clone(),
+                    phase: parent_phase,
+                    status_text: st.clone(),
+                    is_subagent: false,
+                    is_last_child: false,
+                    elapsed_label: el,
+                    subagent_count: sub_len,
+                    subagent_kind: String::new(),
+                    elapsed_base_secs: eb,
+                    is_orca: is_orca_session(p) || g.host_app.eq_ignore_ascii_case("orca"),
+                    is_bot: p.is_bot,
+                    source: p.source.clone(),
+                };
+                flat.push(pr.clone());
+                flat_keys.push(group_id.clone());
+                for sub in &subs {
+                    flat.push(sub.clone());
+                    flat_keys.push(group_id.clone());
+                }
+                (pr, st)
+            }
+            None => {
+                for (si, sub) in subs.iter().enumerate() {
+                    flat.push(sub.clone());
+                    flat_keys.push(format!("orphan:{group_id}:{si}"));
+                }
+                let lead = subs.first().cloned().unwrap_or_else(|| AgentRowView {
+                    title: fallback_title,
+                    brand_id: g.agent_id.clone(),
+                    phase: parent_phase,
+                    status_text: "等待中".to_string(),
+                    is_subagent: true,
+                    is_last_child: true,
+                    elapsed_label: String::new(),
+                    subagent_count: 0,
+                    subagent_kind: "子代理".to_string(),
+                    elapsed_base_secs: None,
+                    is_orca: g.host_app.eq_ignore_ascii_case("orca"),
+                    is_bot: false,
+                    source: String::new(),
+                });
+                let st = lead.status_text.clone();
+                (lead, st)
+            }
+        };
         view_groups.push(AgentGroupView {
-            id: format!("grp-{idx}"),
+            id: group_id,
             parent: parent_row,
             collapsed_phase,
-            raw_status: status_text,
-            waiting_for_subagents,
+            raw_status,
+            waiting_for_subagents: !is_orphan && waiting_for_subagents,
             subagents: subs,
+            is_orphan,
         });
     }
-    (flat, view_groups)
+    (flat, flat_keys, view_groups)
+}
+
+/// Project an `AgentActivitySnapshot` into grouped rows (`AgentGroupView`) and flat rows.
+#[cfg(test)]
+#[inline(never)]
+pub(crate) fn build_agent_views_from_snapshot(
+    snap: &AgentActivitySnapshot,
+    include_idle: bool,
+    now: DateTime<Utc>,
+) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
+    let (flat, _, groups) = build_agent_views_keyed(snap, include_idle, now);
+    (flat, groups)
 }
 
 /// Output bundle decoupling Overview (`include_idle=true`) from Island (`island_show_idle`).
 #[derive(Debug, Default)]
 pub(crate) struct CollectedAgentBundle {
     pub(crate) island_rows: Vec<AgentRowView>,
+    pub(crate) island_group_keys: Vec<String>,
     pub(crate) overview_groups: Vec<AgentGroupView>,
     pub(crate) summary_pill_text: String,
     pub(crate) summary_pill_tone: String,
@@ -526,11 +576,13 @@ pub(crate) fn build_agent_bundle(
 ) -> CollectedAgentBundle {
     let ov_snap = filter_idle_sessions(snap, alive_pids, now, true);
     let isl_snap = filter_idle_sessions(snap, alive_pids, now, island_show_idle);
-    let (_, overview_groups) = build_agent_views_from_snapshot(&ov_snap, true, now);
-    let (island_rows, _) = build_agent_views_from_snapshot(&isl_snap, island_show_idle, now);
+    let (_, _, overview_groups) = build_agent_views_keyed(&ov_snap, true, now);
+    let (island_rows, island_group_keys, _) =
+        build_agent_views_keyed(&isl_snap, island_show_idle, now);
     let (pill_text, pill_tone) = agent_summary_pill(Some(&ov_snap));
     CollectedAgentBundle {
         island_rows,
+        island_group_keys,
         overview_groups,
         summary_pill_text: pill_text,
         summary_pill_tone: pill_tone.to_string(),

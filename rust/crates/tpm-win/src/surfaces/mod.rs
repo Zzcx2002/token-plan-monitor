@@ -28,6 +28,10 @@ pub(crate) mod snapshot_hooks;
 mod surface_chrome;
 pub mod tray;
 
+#[cfg(test)]
+pub(crate) use self::island_geom::island_summary_pill;
+#[cfg(test)]
+pub(crate) use self::island_snap::visible_rows_with_groups_keyed;
 pub(crate) use backing::dib_pixmap_mut;
 #[cfg(test)]
 pub(crate) use backing::RowAlphaStats;

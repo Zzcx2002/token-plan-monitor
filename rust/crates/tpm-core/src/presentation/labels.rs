@@ -107,17 +107,13 @@ pub fn region_display_name(region: &str) -> String {
 
 /// Localize subagent roles for Overview and Dynamic Island badges.
 pub fn format_subagent_role_zh(role: &str) -> String {
-    let key = role.trim().to_ascii_lowercase();
-    let label = match key.as_str() {
-        "explore" | "explorer" | "search" => "探索",
-        "worker" | "exec" | "execute" | "executor" => "执行",
-        "researcher" | "research" => "调研",
-        "plan" | "planner" => "规划",
-        "review" | "reviewer" => "审查",
-        "subagent" | "sub" | "" => "子代理",
-        _ => return sanitize_display_label(role),
-    };
-    label.to_string()
+    let (badge, custom) = super::agent_labels::normalize_subagent_role_zh(role, false);
+    if badge == "子代理" {
+        if let Some(name) = custom {
+            return name;
+        }
+    }
+    badge
 }
 
 /// Localize subscription plan scope filter/display labels.

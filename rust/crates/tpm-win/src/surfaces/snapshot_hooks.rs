@@ -186,7 +186,7 @@ pub(crate) fn render_island_snapshot_delta(
         delta_tokens,
         1.0,
         work_h_dp,
-        18,
+        0,
         &collapsed,
         &mut row_hits,
         &mut pin_hit,

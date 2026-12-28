@@ -25,6 +25,43 @@ use crate::state_m3::MainTab;
 use crate::surfaces::{clamp_to_work_area, dib_pixmap_mut, hex_rgb, SharedRenderer};
 
 impl MainWindowSurface {
+    /// Hide Main Window, stop all timers (`0x3041..0x3045`), and release backing buffers.
+    pub fn hide(&mut self) {
+        self.visible = false;
+        if self.scroll_dragging {
+            self.scroll_dragging = false;
+            crate::win32_sys::tray_sys::release_mouse_capture();
+        }
+        for id in [
+            crate::main_window::MAIN_COPY_TIMER_ID,
+            crate::main_window::MAIN_SHAKE_TIMER_ID,
+            crate::main_window::MAIN_TOAST_TIMER_ID,
+        ] {
+            self.win.kill_timer(id);
+        }
+        self.kill_agent_clock_timer();
+        self.kill_anim_timer();
+        self.anim.snap_all();
+        self.sidebar.on_hide();
+        self.tooltip_warmup_until = None;
+        self.focus_zone = FocusZone::None;
+        self.pending_scroll_to_bottom = false;
+        self.pending_hotkey_toggle_theme = false;
+        self.last_anim_tick = None;
+        self.settings.on_window_hide();
+        self.settings.reset_hookup_dd_scroll();
+        self.edit_host.destroy_all();
+        self.win.hide();
+        self.backing.release();
+        self.hits.clear();
+        self.texts.clear();
+        self.overlay_texts.clear();
+        self.overlay_popup_scroll = 0.0;
+        self.last_overlay_popup_rect = None;
+        self.last_overlay_popup_max_scroll = 0.0;
+        self.edits_buf.clear();
+    }
+
     pub fn clamp_to_work_area(&self, work: (i32, i32, i32, i32)) {
         let (l, t, r, b) = self.win.get_rect();
         let (w, h) = ((r - l).max(1), (b - t).max(1));
@@ -114,6 +151,7 @@ impl MainWindowSurface {
         let vh = shell.viewport_h();
         let ox = shell.content_x;
         let cw_dp = shell.content_w;
+        self.overview.tick_delta_secs = self.snapshot_received_at.elapsed().as_secs();
         let mut overlay_queue = {
             let og = overlay::OverlayFrameGuard::enter(vp_top, vp_bot, w_dp);
             self.content_h = match self.active_tab {
@@ -453,7 +491,18 @@ impl MainWindowSurface {
             let _ = self.edit_host.focus_field(fid);
         }
         self.sync_anim_timer(scale);
+        self.sync_agent_clock_timer(state);
         res
+    }
+}
+
+impl Drop for MainWindowSurface {
+    fn drop(&mut self) {
+        self.win.kill_timer(crate::main_window::MAIN_COPY_TIMER_ID);
+        self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
+        self.win.kill_timer(crate::main_window::MAIN_TOAST_TIMER_ID);
+        self.kill_agent_clock_timer();
+        self.kill_anim_timer();
     }
 }
 
