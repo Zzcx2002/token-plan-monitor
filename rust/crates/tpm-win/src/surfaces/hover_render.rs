@@ -2,7 +2,7 @@
 
 //! Agent footer row helper & tests extracted from `hover_preview.rs` (`<= 600 LOC`).
 
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::{resolve_palette, SemanticPalette};
 
 use super::hover_sections::{draw_hover_agent_row, draw_hover_metered_section};
@@ -16,12 +16,39 @@ use super::{
 };
 use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
-use crate::render::gradients::{fill_v_grad_rrect, stroke_top_rim};
+use crate::render::gradients::fill_v_grad_rrect;
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::Win32Window;
 use crate::win32_sys::window_proc_nc::{set_layered_hit_pad, LayeredHitPad};
+
+/// Compute exact content height (DP) with symmetric `12dp` top and bottom padding.
+pub(super) fn hover_content_height_dp(state: &ViewState, w_dp: f64) -> f64 {
+    let mut cy = 34.0_f64;
+    if state.accounts.is_empty() {
+        cy += 30.0;
+    } else {
+        let row_step = if w_dp < 290.0 { 44.0 } else { 34.0 };
+        cy += state.accounts.len().min(4) as f64 * row_step;
+        if state.accounts.len() > 4 {
+            cy += 16.0;
+        }
+    }
+    if state.metered.enabled {
+        cy += 20.0 + state.metered.accounts.len().min(3) as f64 * 18.0 + 4.0;
+    }
+    let has_active_agent = state.agent_enabled
+        && state
+            .agents
+            .iter()
+            .any(|a| a.phase != crate::state::AgentPhase::Idle);
+    if has_active_agent {
+        cy + 24.0 + 12.0
+    } else {
+        cy + 6.0
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_hover_frame_opacity(
@@ -84,35 +111,27 @@ pub(super) fn render_hover_frame_opacity(
             );
             stroke_rounded_rect(
                 &mut view,
-                pf + 0.5,
-                pf + 0.5,
-                cw as f32 - 1.0,
-                ch as f32 - 1.0,
-                (radius - 0.5).max(0.0),
-                1.0,
-                hex_rgba(pal.border, 255),
-            );
-            stroke_top_rim(
-                &mut view,
                 pf,
-                pf + 0.5,
+                pf,
                 cw as f32,
+                ch as f32,
                 radius,
-                Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
+                1.0,
+                super::surface_chrome::soft_surface_border(is_dark),
             );
             let mut text_items: Vec<TextRow> = Vec::new();
             let (text_rgb, muted_rgb, pad_dp) = (hex_rgb(pal.text), hex_rgb(pal.muted), 12.0_f32);
             draw_app_icon(
                 &mut view,
                 pf + 12.0 * s,
-                pf + 11.0 * s,
+                pf + 12.0 * s,
                 14.0 * s,
                 AppIconStatus::Ok,
             );
             text_items.push((
                 "配额预览".to_string(),
                 32.0,
-                10.0,
+                11.0,
                 120.0,
                 TextRole::BodyBold,
                 12.0,
@@ -132,7 +151,7 @@ pub(super) fn render_hover_frame_opacity(
                 s,
                 w_dp - pad_dp,
             );
-            text_items.push((upd_fit, ux, 11.0, umw, TextRole::Body, 11.0, muted_rgb));
+            text_items.push((upd_fit, ux, 12.0, umw, TextRole::Body, 11.0, muted_rgb));
             let mut cy_dp = 34.0_f32;
             if state.accounts.is_empty() && !state.metered.enabled && state.agents.is_empty() {
                 let msg = if state.is_refreshing {

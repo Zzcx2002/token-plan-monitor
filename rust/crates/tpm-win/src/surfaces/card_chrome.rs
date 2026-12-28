@@ -6,16 +6,18 @@ use std::f32::consts::PI;
 use tiny_skia::{Color, LineCap, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::{
     adaptive_ring_card_layout, chrome_button_size, display_remaining, headroom_level,
-    headroom_palette, headroom_threshold_color, parse_hex_rgb, resolve_palette, SemanticPalette,
+    headroom_palette, headroom_threshold_color, parse_hex_rgb, HeadroomLevel, SemanticPalette,
 };
 
 use super::card::card_anim::{CardAnimPose, CardControlId};
 use super::card_chips::{
-    blend_color, card_shows_style_toggle, clamped_radius_dp, draw_l1_interactive, ink_a,
-    inset_rect_px, put_c, stroke_top_specular_rim, tint_for, window_has_real_risk, CardCx,
+    blend_color, card_shows_style_toggle, clamped_radius_dp, draw_l1_active_slot,
+    draw_l1_interactive, ink_a, inset_rect_px, put_c, stroke_top_specular_rim, tint_for,
+    window_has_real_risk, CardCx,
 };
 use super::card_render::draw_card_account_subheader;
-use super::{dp_to_px, hex_rgb, hex_rgba, TextRow};
+pub(super) use super::surface_chrome::create_card_window;
+use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::fit_dp;
 use crate::render::app_icon::{draw_app_icon_dp, AppIconStatus};
 use crate::render::canvas::{arc_path, fill_circle, fill_rounded_rect, stroke_rounded_rect};
@@ -26,7 +28,6 @@ use crate::render::icons::{
 use crate::render::layout_kit::{format_pct_rounded, format_ratio_pair, TypeTier};
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, ViewState};
 use crate::win32_sys::dwrite::TextRole;
-use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CardChromeLayout {
@@ -75,7 +76,7 @@ pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, _scale: f64) -> CardChrom
         pager_w,
         theme_left,
         theme_right,
-        footer_top: (h_dp - 24.0).max(34.0),
+        footer_top: (h_dp - 26.0).max(34.0),
     }
 }
 
@@ -457,9 +458,23 @@ pub(super) fn draw_ring_card_body(
     let extra = acc.windows.len().saturating_sub(vis_rings);
     draw_card_account_subheader(v, items, mask, acc, icons, cx, w_dp, pad_dp, extra);
     let (cy0, cw) = (52.0_f32, (w_dp as f32 - pad_dp * 2.0).max(80.0));
-    let ch = (h_dp as f32 - if show_agents { 30.0 } else { 8.0 } - cy0).max(60.0);
-    let cs = (cx.pal.card_top, cx.pal.card_bottom);
-    draw_l1_interactive(v, [pad_dp, cy0, cw, ch], cs, CardControlId::PlanRow0, cx);
+    let ch = (h_dp as f32 - if show_agents { 34.0 } else { 8.0 } - cy0).max(60.0);
+    let mut worst_lvl: Option<HeadroomLevel> = None;
+    for wq in acc.windows.iter().take(vis_rings) {
+        let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
+        if matches!(lvl, HeadroomLevel::Critical) {
+            worst_lvl = Some(lvl);
+            break;
+        } else if matches!(lvl, HeadroomLevel::Tight) {
+            worst_lvl = Some(lvl);
+        }
+    }
+    if let Some(wl) = worst_lvl {
+        draw_l1_active_slot(v, [pad_dp, cy0, cw, ch], wl, CardControlId::PlanRow0, cx);
+    } else {
+        let cs = (cx.pal.card_top, cx.pal.card_bottom);
+        draw_l1_interactive(v, [pad_dp, cy0, cw, ch], cs, CardControlId::PlanRow0, cx);
+    }
     let mut tc = |t: String, xyw: [f32; 3], role, dp, c| put_c(items, mask, t, xyw, role, dp, c);
     if acc.windows.is_empty() {
         let msg = acc.last_error.as_deref().unwrap_or("暂无窗口配额数据");
@@ -559,38 +574,4 @@ pub(super) fn draw_ring_card_body(
             muted_rgb,
         );
     }
-}
-
-pub(super) fn create_card_window(
-    x: i32,
-    y: i32,
-    w: f64,
-    h: f64,
-    is_dark: bool,
-    topmost: bool,
-) -> Result<(Win32Window, f64, i32, i32), String> {
-    let pal = resolve_palette(is_dark);
-    let win = Win32Window::create_with_topmost(
-        &WindowSpec {
-            title: "Token Plan Monitor Card",
-            x,
-            y,
-            width: w as i32,
-            height: h as i32,
-            layered: false,
-            tool_window: true,
-            resizable: true,
-            is_dark,
-            surface_rgb: hex_rgb(pal.surface),
-            border_rgb: hex_rgb(pal.border),
-            small_round: false,
-        },
-        topmost,
-    )?;
-    let sc = win.dpi_scale();
-    let (w_px, h_px) = (dp_to_px(w, sc), dp_to_px(h, sc));
-    if (sc - 1.0).abs() > 0.01 {
-        win.resize(w_px, h_px);
-    }
-    Ok((win, sc, w_px, h_px))
 }

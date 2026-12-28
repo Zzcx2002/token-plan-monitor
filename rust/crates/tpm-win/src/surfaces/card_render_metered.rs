@@ -2,118 +2,23 @@
 
 //! Metered, Stacked-Plans, and card-local soft progress bar helpers for `DesktopCardSurface`.
 
-use tiny_skia::{Color, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::layout::{compute_card_layout_spec, CardLayoutMode};
-use tpm_core::presentation::{
-    display_remaining, headroom_level, headroom_palette, headroom_threshold_color, HeadroomLevel,
-    CARD_BAR_HEIGHT,
-};
+use tpm_core::presentation::{display_remaining, headroom_level, CARD_BAR_HEIGHT};
 
 use super::format_plan_summary;
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
 use crate::render::canvas::fill_rounded_rect;
-use crate::render::gradients::{fill_h_grad_rrect, fill_v_grad_rrect};
 use crate::render::layout_kit::{draw_resolved_icon_dp, format_plus_count, IconRef, TypeTier};
 use crate::state::{CardMeteredMode, ViewState};
 use crate::surfaces::card::card_anim::CardControlId;
 use crate::surfaces::card::CardHitAction;
 use crate::surfaces::card_chips::{
-    clamped_radius_dp, draw_h_fading_line, draw_l1_interactive, draw_l1_module, ink_a,
-    inset_rect_px, put_c, CardCx,
+    clamped_radius_dp, draw_l1_interactive, draw_l1_module, ink_a, inset_rect_px, put_c, CardCx,
 };
-use crate::surfaces::{format_cost, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
+use crate::surfaces::surface_chrome::{draw_card_progress_bar, draw_inset_hairline};
+use crate::surfaces::{format_cost, hex_rgb, trailing_text_x, SharedRenderer, TextRow};
 use crate::win32_sys::dwrite::TextRole;
-
-/// Card-local 2-stop soft progress bar (recessed trough, inset ticks, upper sheen, linear glow).
-#[inline(never)]
-pub(super) fn draw_card_progress_bar(
-    v: &mut PixmapMut<'_>,
-    rect: [f32; 4],
-    rem_pct: f64,
-    thresh_pct: f64,
-    level: HeadroomLevel,
-    cx: CardCx<'_>,
-) {
-    let [x, y, w, h] = rect;
-    if w <= 1.0 || h <= 1.0 {
-        return;
-    }
-    let radius = h * 0.5;
-    if rem_pct <= 0.0 {
-        fill_rounded_rect(v, x, y, w, h, radius, hex_rgba(cx.pal.depleted_trough, 255));
-    } else {
-        let (t0, t1) = if cx.is_dark {
-            (
-                Color::from_rgba8(0x1E, 0x22, 0x2B, 255),
-                Color::from_rgba8(0x2A, 0x2F, 0x3B, 255),
-            )
-        } else {
-            (
-                Color::from_rgba8(0xD9, 0xE0, 0xEC, 255),
-                Color::from_rgba8(0xE5, 0xEA, 0xF2, 255),
-            )
-        };
-        fill_v_grad_rrect(v, [x, y, w, h, radius], t0, t1);
-    }
-
-    let mut tp = Paint::default();
-    tp.set_color(hex_rgba(cx.pal.headroom_tick, 120));
-    let (ty, th) = (y.round() + 1.0, (h.round() - 2.0).max(1.0));
-    for frac in [0.25_f32, 0.50, 0.75] {
-        if let Some(r) = tiny_skia::Rect::from_xywh((x + w * frac).round(), ty, 1.0, th) {
-            v.fill_rect(r, &tp, Transform::identity(), None);
-        }
-    }
-
-    let fw = (w * (rem_pct.clamp(0.0, 100.0) / 100.0) as f32).max(0.0);
-    if fw >= 1.5 {
-        let (sh, eh) = headroom_palette(cx.pal, level);
-        let fr = radius.min(fw * 0.5);
-        fill_h_grad_rrect(v, [x, y, fw, h, fr], hex_rgba(sh, 255), hex_rgba(eh, 255));
-        let sheen_h = (h * 0.55).max(1.0);
-        fill_v_grad_rrect(
-            v,
-            [x, y, fw, sheen_h, fr.min(sheen_h * 0.5)],
-            Color::from_rgba8(255, 255, 255, if cx.is_dark { 42 } else { 56 }),
-            Color::from_rgba8(255, 255, 255, 0),
-        );
-        let gw = (h * 1.4).min(fw);
-        if gw >= 1.5 {
-            fill_h_grad_rrect(
-                v,
-                [x + fw - gw, y, gw, h, radius.min(gw * 0.5)],
-                Color::from_rgba8(255, 255, 255, 0),
-                Color::from_rgba8(255, 255, 255, 88),
-            );
-        }
-    }
-    if thresh_pct > 0.0 && thresh_pct < 100.0 {
-        let tx = x + w * (thresh_pct as f32 / 100.0);
-        let mut pb = PathBuilder::new();
-        pb.move_to(tx, y - 1.5);
-        pb.line_to(tx, y + h + 1.5);
-        if let Some(line) = pb.finish() {
-            let mut p = Paint {
-                anti_alias: true,
-                ..Paint::default()
-            };
-            p.set_color(hex_rgba(
-                headroom_threshold_color(cx.pal, rem_pct, thresh_pct),
-                255,
-            ));
-            v.stroke_path(
-                &line,
-                &p,
-                &Stroke {
-                    width: 1.3,
-                    ..Stroke::default()
-                },
-                Transform::identity(),
-                None,
-            );
-        }
-    }
-}
 
 pub(crate) fn metered_summary_subtext(tokens_str: &str, tok_s: f64, avail_w: f32) -> String {
     if avail_w < 36.0 {
@@ -135,7 +40,7 @@ pub(crate) fn stacked_plan_row_geom(
     sum_w: f32,
 ) -> (f32, f32, Option<(f32, f32)>, f32) {
     let (name_x, sum_x) = (pad_dp + 28.0, pad_dp + card_w - 6.0 - sum_w);
-    let base_w = (card_w * 0.27).clamp(72.0, 108.0);
+    let base_w = (card_w * 0.36).clamp(88.0, 136.0);
     let bar_x = name_x + base_w + 6.0;
     let raw = sum_x - 8.0 - bar_x;
     if raw >= 36.0 {
@@ -182,13 +87,21 @@ pub(super) fn draw_stacked_plans_body(
         w_dp,
         h_dp,
     );
-    let (vis, overflow, gap) = (spec.visible_rows, spec.overflow_count, 6.0_f32);
+    let (vis, overflow) = (spec.visible_rows, spec.overflow_count);
+    let gap = if vis <= 3 && body_h >= 136.0 {
+        8.0_f32
+    } else {
+        6.0_f32
+    };
     let extra_h = if overflow > 0 { 16.0 } else { 0.0 };
     let row_h = if vis > 0 {
-        ((body_h - extra_h - gap * vis.saturating_sub(1) as f32) / vis as f32).clamp(26.0, 36.0)
+        ((body_h - extra_h - gap * vis.saturating_sub(1) as f32) / vis as f32)
+            .clamp(26.0, 54.0)
+            .floor()
     } else {
         0.0
     };
+    let two_line = row_h >= 46.0;
     let (title_dp, body_dp, meta_dp) = (
         TypeTier::Title.font_dp(),
         TypeTier::Body.font_dp(),
@@ -212,12 +125,17 @@ pub(super) fn draw_stacked_plans_body(
             id,
             cx,
         );
+        let icon_y = if two_line {
+            ry + 9.0
+        } else {
+            ry + (row_h - 16.0) * 0.5
+        };
         draw_resolved_icon_dp(
             v,
             renderer.icons,
             IconRef::resolve(&acc.brand_id),
             pad_dp + 8.0,
-            ry + (row_h - 16.0) * 0.5,
+            icon_y,
             16.0,
             s,
             cx.is_dark,
@@ -235,32 +153,19 @@ pub(super) fn draw_stacked_plans_body(
             thresh,
         );
         let summary = format_plan_summary(acc, true);
-        let sum_w = (estimate_text_width_dp(&summary, body_dp) * 1.04 + 8.0).clamp(48.0, 148.0);
-        let (nx, nw, bar_opt, _) = stacked_plan_row_geom(card_w, pad_dp, sum_w);
-        if let Some((bx, bw)) = bar_opt {
-            draw_card_progress_bar(
-                v,
-                [
-                    bx * s,
-                    (ry + row_h * 0.5 - (CARD_BAR_HEIGHT as f32) * 0.5) * s,
-                    bw * s,
-                    (CARD_BAR_HEIGHT as f32) * s,
-                ],
-                rem,
-                thresh,
-                lvl,
-                cx,
-            );
-        }
-        items.push((
-            fit_dp(&acc.name, nw, title_dp),
-            nx,
-            ry + (row_h - 17.0) * 0.5,
-            nw,
-            TextRole::BodyBold,
-            title_dp,
-            text_rgb,
-        ));
+        let est_sum = estimate_text_width_dp(&summary, body_dp);
+        let meas_sum = renderer
+            .dwrite
+            .as_ref()
+            .and_then(|d| {
+                d.measure_text_width_dp(&summary, TextRole::Numeric, body_dp, 180.0, 18.0, s)
+            })
+            .unwrap_or(est_sum);
+        let sum_w = if two_line {
+            (meas_sum.max(est_sum) + 6.0).clamp(44.0, 180.0)
+        } else {
+            (meas_sum + 6.0).clamp(44.0, 148.0)
+        };
         let sc = hex_rgb(if acc.last_error.is_some() {
             cx.pal.error
         } else if acc.is_stale {
@@ -277,17 +182,72 @@ pub(super) fn draw_stacked_plans_body(
             sum_w,
             24.0,
             s,
-            pad_dp + card_w - 6.0,
+            pad_dp + card_w - 8.0,
         );
-        items.push((
-            sum_fit,
-            sx,
-            ry + (row_h - 16.0) * 0.5,
-            sw,
-            TextRole::Numeric,
-            body_dp,
-            sc,
-        ));
+        if two_line {
+            let nx = pad_dp + 28.0;
+            let nw = (sx - 8.0 - nx).max(60.0);
+            draw_card_progress_bar(
+                v,
+                [
+                    nx * s,
+                    (ry + 35.0) * s,
+                    (card_w - 36.0) * s,
+                    (CARD_BAR_HEIGHT as f32) * s,
+                ],
+                rem,
+                thresh,
+                lvl,
+                cx.pal,
+                cx.is_dark,
+            );
+            items.push((
+                fit_dp(&acc.name, nw, title_dp),
+                nx,
+                ry + 8.0,
+                nw,
+                TextRole::BodyBold,
+                title_dp,
+                text_rgb,
+            ));
+            items.push((sum_fit, sx, ry + 9.0, sw, TextRole::Numeric, body_dp, sc));
+        } else {
+            let (nx, nw, bar_opt, _) = stacked_plan_row_geom(card_w, pad_dp, sum_w);
+            if let Some((bx, bw)) = bar_opt {
+                draw_card_progress_bar(
+                    v,
+                    [
+                        bx * s,
+                        (ry + row_h * 0.5 - (CARD_BAR_HEIGHT as f32) * 0.5) * s,
+                        bw * s,
+                        (CARD_BAR_HEIGHT as f32) * s,
+                    ],
+                    rem,
+                    thresh,
+                    lvl,
+                    cx.pal,
+                    cx.is_dark,
+                );
+            }
+            items.push((
+                fit_dp(&acc.name, nw, title_dp),
+                nx,
+                ry + (row_h - 17.0) * 0.5,
+                nw,
+                TextRole::BodyBold,
+                title_dp,
+                text_rgb,
+            ));
+            items.push((
+                sum_fit,
+                sx,
+                ry + (row_h - 16.0) * 0.5,
+                sw,
+                TextRole::Numeric,
+                body_dp,
+                sc,
+            ));
+        }
     }
     if overflow > 0 {
         let oy = (body_top + vis as f32 * (row_h + gap) - if vis > 0 { 3.0 } else { 0.0 })
@@ -355,9 +315,28 @@ pub(super) fn draw_metered_card_body(
         return;
     }
 
+    let is_stacked = state.card_metered_mode == CardMeteredMode::Stacked && !m.accounts.is_empty();
+    let spec = compute_card_layout_spec(
+        CardLayoutMode::StackedMetered {
+            count: m.accounts.len(),
+        },
+        show_agents,
+        w_dp,
+        h_dp,
+    );
+    let (shown_n, hidden) = (spec.visible_rows, spec.overflow_count);
+    let ov_h = if hidden > 0 { 16.0 } else { 0.0 };
+    let tight = is_stacked
+        && (h_dp as f32 - footer_dp - (body_top + 36.0)) < (shown_n as f32 * 24.0 + ov_h - 0.1);
+    let (hero_h, hero_gap, hero_ty, sub_ty) = if tight {
+        (26.0, 4.0, body_top + 4.0, body_top + 7.0)
+    } else {
+        (30.0, 6.0, body_top + 6.0, body_top + 9.0)
+    };
+
     row_hits.push((
         body_top as f64,
-        (body_top + 30.0) as f64,
+        (body_top + hero_h) as f64,
         CardHitAction::MeteredRow(0),
         CardControlId::MeteredSummary,
     ));
@@ -368,7 +347,7 @@ pub(super) fn draw_metered_card_body(
     };
     draw_l1_interactive(
         v,
-        [pad_dp, body_top, card_w, 30.0],
+        [pad_dp, body_top, card_w, hero_h],
         hero_fills,
         CardControlId::MeteredSummary,
         cx,
@@ -384,7 +363,7 @@ pub(super) fn draw_metered_card_body(
     items.push((
         fit_dp(&hero_txt, card_w - 20.0, hero_dp),
         pad_dp + 10.0,
-        body_top + 6.0,
+        hero_ty,
         (card_w - 20.0).max(40.0),
         TextRole::NumericBold,
         hero_dp,
@@ -408,38 +387,20 @@ pub(super) fn draw_metered_card_body(
             s,
             pad_dp + card_w - 10.0,
         );
-        items.push((
-            sub_txt,
-            sx,
-            body_top + 9.0,
-            smw,
-            TextRole::Body,
-            meta_dp,
-            muted_rgb,
-        ));
+        items.push((sub_txt, sx, sub_ty, smw, TextRole::Body, meta_dp, muted_rgb));
     }
-    if state.card_metered_mode != CardMeteredMode::Stacked || m.accounts.is_empty() {
+    if !is_stacked {
         return;
     }
 
-    // UI Audit A: 6dp breathing gap matching Stacked Plans (`body_top + 36.0`).
-    let list_top = body_top + 36.0;
+    let list_top = body_top + hero_h + hero_gap;
     let avail_h = (h_dp as f32 - footer_dp - list_top).max(0.0);
-    let spec = compute_card_layout_spec(
-        CardLayoutMode::StackedMetered {
-            count: m.accounts.len(),
-        },
-        show_agents,
-        w_dp,
-        h_dp,
-    );
-    let (shown_n, hidden) = (spec.visible_rows, spec.overflow_count);
-    let ov_h = if hidden > 0 { 16.0 } else { 0.0 };
     if shown_n == 0 && hidden == 0 {
         return;
     }
     let row_h = if shown_n > 0 {
-        ((avail_h - ov_h) / shown_n as f32).clamp(24.0, 32.0)
+        let min_rh = if tight { 20.0 } else { 24.0 };
+        ((avail_h - ov_h) / shown_n as f32).clamp(min_rh, 32.0)
     } else {
         0.0
     };
@@ -448,25 +409,11 @@ pub(super) fn draw_metered_card_body(
         return;
     }
     draw_l1_module(v, [pad_dp, list_top, card_w, list_h], cx);
-    let (seam_rgb, body_dp) = (
-        if cx.is_dark {
-            (255, 255, 255)
-        } else {
-            (15, 23, 42)
-        },
-        TypeTier::Body.font_dp(),
-    );
+    let body_dp = TypeTier::Body.font_dp();
     for (i, ma) in m.accounts.iter().take(shown_n).enumerate() {
         let (ry, id) = (list_top + i as f32 * row_h, CardControlId::metered_row(i));
         if i > 0 {
-            draw_h_fading_line(
-                v,
-                (pad_dp + 8.0) * s,
-                ry * s,
-                (card_w - 16.0) * s,
-                seam_rgb,
-                18,
-            );
+            draw_inset_hairline(v, pad_dp, ry, card_w, 8.0, s, cx.is_dark);
         }
         draw_row_hl(
             v,
@@ -535,14 +482,7 @@ pub(super) fn draw_metered_card_body(
     if hidden > 0 {
         let oy = list_top + shown_n as f32 * row_h;
         if shown_n > 0 {
-            draw_h_fading_line(
-                v,
-                (pad_dp + 8.0) * s,
-                oy * s,
-                (card_w - 16.0) * s,
-                seam_rgb,
-                18,
-            );
+            draw_inset_hairline(v, pad_dp, oy, card_w, 8.0, s, cx.is_dark);
         }
         row_hits.push((
             oy as f64,

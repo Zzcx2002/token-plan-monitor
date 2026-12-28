@@ -8,7 +8,7 @@ mod island_token_strip;
 
 use std::collections::BTreeSet;
 
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::PixmapMut;
 use tpm_core::metered::model_display::format_model_display_name;
 use tpm_core::presentation::labels::sanitize_display_label;
 use tpm_core::presentation::{island_max_rows, SemanticPalette, DARK_PALETTE};
@@ -16,8 +16,8 @@ use tpm_core::presentation::{island_max_rows, SemanticPalette, DARK_PALETTE};
 use super::island_geom::{
     approval_bar_rect_dp, draw_island_brand_icon, expanded_row_height_dp, island_clean_title,
     island_row_gap_dp, layout_model_slots_dp, localized_subagent_role, rgb_color, rgb_tuple,
-    rgba_color, status_pill_label, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_BORDER, ISLAND_BOT_CYAN_FG,
-    ISLAND_DARK, ISLAND_ELAPSED_COL_W_DP, ISLAND_FOOTER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP,
+    rgba_color, status_pill_label, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG, ISLAND_DARK,
+    ISLAND_ELAPSED_COL_W_DP, ISLAND_FOOTER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP, ISLAND_SOFT,
 };
 use super::island_render::{
     draw_delta_badge, draw_phase_indicator, format_elapsed, pill_border_color, push_centered_text,
@@ -100,21 +100,10 @@ pub(in crate::surfaces) fn render_island_expanded(
         let x_off_dp = if row.is_subagent { 24.0 } else { outer_pad };
         let row_w_dp = wf - x_off_dp - outer_pad;
         let is_approval = row.phase == AgentPhase::WaitingApproval;
-        let (row_bg, row_border) = if is_approval {
-            (
-                rgb_color(ISLAND_DARK.approval_row, 255),
-                rgba_color(ISLAND_DARK.approval_border),
-            )
-        } else if row.is_subagent {
-            (
-                rgb_color(ISLAND_DARK.subagent_row, 255),
-                rgba_color(ISLAND_DARK.subagent_border),
-            )
+        let row_bg = if row.is_subagent {
+            rgb_color(ISLAND_SOFT.child_row, 255)
         } else {
-            (
-                rgb_color(ISLAND_DARK.parent_row, 255),
-                rgb_color(ISLAND_DARK.parent_border, 255),
-            )
+            rgb_color(ISLAND_SOFT.parent_row, 255)
         };
         if !row.is_subagent && row.subagent_count > 0 {
             row_hits.push((
@@ -122,62 +111,6 @@ pub(in crate::surfaces) fn render_island_expanded(
                 (cy_dp + row_h_dp) as f64,
                 parent_key.clone().unwrap_or_default(),
             ));
-        }
-        if is_approval {
-            let (rx0, ry0, rw, rh, rad) = (
-                pad_f + x_off_dp * s,
-                pad_f + cy_dp * s,
-                row_w_dp * s,
-                row_h_dp * s,
-                8.0 * s,
-            );
-            fill_rounded_rect(
-                view,
-                rx0,
-                ry0,
-                rw,
-                rh,
-                rad,
-                rgb_color(ISLAND_DARK.parent_row, 255),
-            );
-            fill_h_grad_rrect(
-                view,
-                [rx0, ry0, rw, rh, rad],
-                Color::from_rgba8(245, 158, 11, 41),
-                Color::from_rgba8(245, 158, 11, 5),
-            );
-            stroke_rounded_rect(
-                view,
-                rx0 + 0.5,
-                ry0 + 0.5,
-                rw - 1.0,
-                rh - 1.0,
-                (rad - 0.5).max(0.0),
-                1.0,
-                row_border,
-            );
-            let (bar_y, bar_h) = approval_bar_rect_dp(cy_dp, row_h_dp);
-            fill_rounded_rect(
-                view,
-                rx0,
-                pad_f + bar_y * s,
-                3.0 * s,
-                bar_h * s,
-                1.5 * s,
-                rgb_color(ISLAND_DARK.approval_bar, 255),
-            );
-        } else {
-            draw_bordered_rounded_rect(
-                view,
-                pad_f + x_off_dp * s,
-                pad_f + cy_dp * s,
-                row_w_dp * s,
-                row_h_dp * s,
-                8.0 * s,
-                1.0,
-                row_bg,
-                row_border,
-            );
         }
         if row.is_subagent {
             draw_branch_rail(
@@ -188,6 +121,32 @@ pub(in crate::surfaces) fn render_island_expanded(
                 s,
                 row.is_last_child,
                 hex_rgba(pal.subagent_rail, 255),
+            );
+        }
+        let (rx0, ry0, rw, rh, rad) = (
+            pad_f + x_off_dp * s,
+            pad_f + cy_dp * s,
+            row_w_dp * s,
+            row_h_dp * s,
+            8.0 * s,
+        );
+        fill_rounded_rect(view, rx0, ry0, rw, rh, rad, row_bg);
+        if is_approval {
+            fill_h_grad_rrect(
+                view,
+                [rx0, ry0, rw, rh, rad],
+                rgba_color(ISLAND_SOFT.approval_wash_left),
+                rgba_color(ISLAND_SOFT.approval_wash_right),
+            );
+            let (bar_y, bar_h) = approval_bar_rect_dp(cy_dp, row_h_dp);
+            fill_rounded_rect(
+                view,
+                rx0,
+                pad_f + bar_y * s,
+                3.0 * s,
+                bar_h * s,
+                1.5 * s,
+                rgb_color(ISLAND_SOFT.approval_bar, 255),
             );
         }
         let r_mid = cy_dp + row_h_dp * 0.5;
@@ -259,17 +218,29 @@ pub(in crate::surfaces) fn render_island_expanded(
                 TextRole::Body,
             )
         };
-        crate::render::layout_kit::draw_bordered_rounded_rect(
-            view,
-            pad_f + st_x * s,
-            pad_f + (r_mid - 8.5) * s,
-            st_w * s,
-            17.0 * s,
-            8.5 * s,
-            1.0,
-            st_bg,
-            pill_border_color(row.phase, pal, is_approval),
-        );
+        if is_approval {
+            draw_bordered_rounded_rect(
+                view,
+                pad_f + st_x * s,
+                pad_f + (r_mid - 8.5) * s,
+                st_w * s,
+                17.0 * s,
+                8.5 * s,
+                1.0,
+                st_bg,
+                pill_border_color(row.phase, pal, true),
+            );
+        } else {
+            fill_rounded_rect(
+                view,
+                pad_f + st_x * s,
+                pad_f + (r_mid - 8.5) * s,
+                st_w * s,
+                17.0 * s,
+                8.5 * s,
+                st_bg,
+            );
+        }
         push_centered_text(
             text_items,
             centered_mask,
@@ -345,16 +316,14 @@ pub(in crate::surfaces) fn render_island_expanded(
             rx -= bw;
             let bg = rgb_color(ISLAND_BOT_CYAN_BG, 255);
             let fg = rgb_color(ISLAND_BOT_CYAN_FG, 255);
-            draw_bordered_rounded_rect(
+            fill_rounded_rect(
                 view,
                 pad_f + rx * s,
                 pad_f + (r_mid - 8.0) * s,
                 bw * s,
                 16.0 * s,
                 8.0 * s,
-                1.0,
                 bg,
-                rgba_color(ISLAND_BOT_CYAN_BORDER),
             );
             draw_bot_glyph(
                 view,
@@ -433,7 +402,16 @@ pub(in crate::surfaces) fn render_island_expanded(
             cy_dp += ISLAND_ROW_GAP_DP as f32;
         }
         let well_w = wf - outer_pad * 2.0;
-        draw_bordered_rounded_rect(
+        fill_rounded_rect(
+            view,
+            pad_f + outer_pad * s,
+            pad_f + cy_dp * s,
+            well_w * s,
+            strip_h * s,
+            8.0 * s,
+            rgb_color(ISLAND_SOFT.token_well, 255),
+        );
+        stroke_rounded_rect(
             view,
             pad_f + outer_pad * s,
             pad_f + cy_dp * s,
@@ -441,8 +419,7 @@ pub(in crate::surfaces) fn render_island_expanded(
             strip_h * s,
             8.0 * s,
             1.0,
-            rgb_color(ISLAND_DARK.model_well, 255),
-            rgb_color(ISLAND_DARK.model_well_border, 255),
+            rgba_color(ISLAND_SOFT.token_well_border),
         );
         let m_mid = island_token_strip::draw_token_strip_row1(
             view,

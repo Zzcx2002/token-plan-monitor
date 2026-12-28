@@ -68,18 +68,18 @@ fn capsule_radius_and_adaptive_widths_match_v2_spec() {
     st.metered.today_tokens = 0;
     assert_eq!(
         island_target_size_dp(false, &empty, 0, &st, 900.0),
-        (132.0, 28.0)
+        (96.0, 28.0)
     );
     st.agents
         .push(sample_agent(AgentPhase::Idle, "Claude", "等待中"));
     assert_eq!(
         island_target_size_dp(false, &empty, 0, &st, 900.0),
-        (132.0, 28.0)
+        (96.0, 28.0)
     );
     st.metered.today_tokens = 1_240_000;
     let (tw_idle, th_idle) = island_target_size_dp(false, &empty, 0, &st, 900.0);
     assert!(
-        (176.0..=224.0).contains(&tw_idle),
+        (136.0..=212.0).contains(&tw_idle),
         "idle today width={tw_idle}"
     );
     assert!((th_idle - 28.0).abs() < f64::EPSILON);

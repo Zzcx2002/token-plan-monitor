@@ -23,7 +23,6 @@ use super::{clamp_island_frame_pos, IslandSurface};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::canvas::fill_rounded_rect;
-use crate::render::layout_kit::draw_hairline;
 use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
 use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
@@ -491,7 +490,7 @@ pub(in crate::surfaces) fn draw_expanded_header(
     pal: &SemanticPalette,
     wf: f32,
     pad_f: f32,
-    pad_dp: f32,
+    _pad_dp: f32,
     s: f32,
     pinned: bool,
     draw_divider: bool,
@@ -572,13 +571,13 @@ pub(in crate::surfaces) fn draw_expanded_header(
         ),
     );
     if draw_divider {
-        draw_hairline(
+        super::super::surface_chrome::draw_inset_hairline_px(
             view,
-            pad_dp + outer_pad,
-            pad_dp + wf - outer_pad,
-            pad_dp + cy_dp + ISLAND_HEADER_H_DP as f32 + 3.0,
-            s,
-            hex_rgba(pal.seam, 255),
+            pad_f + outer_pad * s,
+            pad_f + (cy_dp + ISLAND_HEADER_H_DP as f32 + 3.0) * s,
+            (wf - outer_pad * 2.0) * s,
+            true,
+            true,
         );
     }
     cy_dp + ISLAND_HEADER_H_DP as f32 + ISLAND_ROW_GAP_DP as f32

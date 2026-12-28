@@ -382,7 +382,11 @@ impl DesktopCardSurface {
         self.reset_motion();
         let pal = resolve_palette(is_dark);
         self.win.set_surface_rgb(hex_rgb(pal.surface));
-        self.win.update_chrome(is_dark, hex_rgb(pal.border), false);
+        self.win.update_chrome(
+            is_dark,
+            super::surface_chrome::card_outer_border_rgb(is_dark),
+            false,
+        );
     }
 
     #[cfg(feature = "bench-harness")]

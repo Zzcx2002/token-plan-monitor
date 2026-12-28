@@ -49,7 +49,7 @@ pub const VK_UP: u16 = 0x26;
 pub const VK_DOWN: u16 = 0x28;
 
 pub(super) const MENU_PAD_DP: f64 = 6.0;
-pub(super) const SUMMARY_H_DP: f64 = 58.0;
+pub(super) const SUMMARY_H_DP: f64 = 64.0;
 pub(super) const ROW_H_DP: f64 = 29.0;
 pub(super) const SEP_H_DP: f64 = 8.0;
 pub(super) const OUTER_RADIUS_DP: f64 = 10.0;
@@ -150,7 +150,7 @@ impl FluentMenuSurface {
             title: "TPM Fluent Menu",
             x: 0,
             y: 0,
-            width: 252,
+            width: 240,
             height: 280,
             layered: true,
             tool_window: true,
@@ -176,9 +176,9 @@ impl FluentMenuSurface {
             allow_motion_in_test: false,
             items: Vec::new(),
             selected_idx: None,
-            dpi_w: dp_to_px(252.0, scale),
+            dpi_w: dp_to_px(240.0, scale),
             dpi_h: 280,
-            width_dp: 252.0,
+            width_dp: 240.0,
             last_anchor_rect: (0, 0, 0, 0),
             last_work_area: (0, 0, 1920, 1040),
             last_align: MenuAlign::RightAbove,
@@ -343,6 +343,7 @@ impl FluentMenuSurface {
                 danger: false,
             });
         }
+        entries.push(MenuEntry::Separator);
         entries.push(item(
             MenuAction::OpenSettings,
             MenuIconKind::Settings,

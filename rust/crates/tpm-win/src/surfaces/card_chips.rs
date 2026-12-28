@@ -9,12 +9,11 @@ use tpm_core::presentation::{HeadroomLevel, SemanticPalette};
 use super::card::card_anim::{CardAnimPose, CardControlId, HoverTracker, PressTracker};
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
-use crate::render::canvas::{rgb_color, stroke_rounded_rect};
+use crate::render::canvas::{fill_rounded_rect, rgb_color};
 use crate::render::gradients::{draw_soft_card, fill_diag_grad_rrect, fill_v_grad_rrect};
 use crate::render::icons::{draw_bot_glyph, draw_phase_icon};
 use crate::render::layout_kit::{
-    draw_bordered_rounded_rect, draw_resolved_icon_dp, format_plus_count, phase_visual, IconRef,
-    TypeTier,
+    draw_resolved_icon_dp, format_plus_count, phase_visual, IconRef, TypeTier,
 };
 use crate::state::{
     AgentPhase, AgentRowView, CardMeteredMode, CardPlanMode, CardStyle, CardTabMode, ViewState,
@@ -114,6 +113,7 @@ pub(super) fn draw_l0_canvas_gradient(v: &mut PixmapMut<'_>, w_px: u32, h_px: u3
 
 /// Mirrored double 2-stop horizontal fading line (`0 -> peak -> 0`).
 #[inline(never)]
+#[allow(dead_code)]
 pub(super) fn draw_h_fading_line(
     v: &mut PixmapMut<'_>,
     x: f32,
@@ -134,17 +134,7 @@ pub(super) fn stroke_top_specular_rim(
     r: f32,
     is_dark: bool,
 ) {
-    let span = w - r * 2.0;
-    if span > 2.0 {
-        draw_h_fading_line(
-            v,
-            x + r,
-            y + 1.0,
-            span,
-            (255, 255, 255),
-            if is_dark { 26 } else { 230 },
-        );
-    }
+    super::surface_chrome::stroke_smooth_top_rim(v, x, y, w, r, if is_dark { 15 } else { 191 });
 }
 
 #[inline]
@@ -258,28 +248,6 @@ pub(crate) fn resolve_mode_transition_height(
     }
 }
 
-pub(super) fn draw_bordered_box(
-    v: &mut PixmapMut<'_>,
-    r_dp: [f32; 4],
-    rad: f32,
-    fill: Color,
-    bd: Color,
-    s: f32,
-) {
-    let rad = clamped_radius_dp(rad, r_dp[2], r_dp[3]);
-    draw_bordered_rounded_rect(
-        v,
-        r_dp[0] * s,
-        r_dp[1] * s,
-        r_dp[2] * s,
-        r_dp[3] * s,
-        rad * s,
-        1.0,
-        fill,
-        bd,
-    );
-}
-
 pub(super) fn draw_l1_interactive(
     v: &mut PixmapMut<'_>,
     r_dp: [f32; 4],
@@ -294,16 +262,16 @@ pub(super) fn draw_l1_interactive(
         tint_for(hex_rgba(fills.0, 255), ht, pt, cx.is_dark),
         tint_for(hex_rgba(fills.1, 255), ht, pt, cx.is_dark),
     ];
-    let boost = (ht.clamp(0.0, 1.0) * 14.0).round() as u8;
+    let boost = (ht.clamp(0.0, 1.0) * 10.0).round() as u8;
     let border = if cx.is_dark {
         [
-            ink_a(true, 28u8.saturating_add(boost)),
-            ink_a(true, 10u8.saturating_add(boost / 2)),
+            ink_a(true, 18u8.saturating_add(boost)),
+            ink_a(true, 8u8.saturating_add(boost / 2)),
         ]
     } else {
         [
-            ink_a(false, 15u8.saturating_add(boost / 2)),
-            ink_a(false, 33u8.saturating_add(boost / 2)),
+            ink_a(false, 10u8.saturating_add(boost / 2)),
+            ink_a(false, 18u8.saturating_add(boost / 2)),
         ]
     };
     draw_soft_card(v, [x, y, w, h, r], fill, border, cx.is_dark);
@@ -336,13 +304,14 @@ pub(super) fn draw_l1_active_slot(
     id: CardControlId,
     cx: CardCx<'_>,
 ) {
+    let is_warn = matches!(lvl, HeadroomLevel::Critical | HeadroomLevel::Tight);
     let (tone_hex, wash_rgb, wash_a) = match (lvl, cx.is_dark) {
-        (HeadroomLevel::Critical, true) => (cx.pal.status_error_dot, (248, 113, 113), 31u8),
-        (HeadroomLevel::Critical, false) => (cx.pal.status_error_dot, (239, 68, 68), 33u8),
-        (HeadroomLevel::Tight, true) => (cx.pal.status_warning_dot, (245, 158, 11), 28u8),
-        (HeadroomLevel::Tight, false) => (cx.pal.status_warning_dot, (245, 158, 11), 33u8),
-        (_, true) => (cx.pal.status_info_dot, (64, 156, 255), 28u8),
-        (_, false) => (cx.pal.status_info_dot, (0, 122, 255), 26u8),
+        (HeadroomLevel::Critical, true) => (cx.pal.status_error_dot, (248, 113, 113), 22u8),
+        (HeadroomLevel::Critical, false) => (cx.pal.status_error_dot, (239, 68, 68), 20u8),
+        (HeadroomLevel::Tight, true) => (cx.pal.status_warning_dot, (245, 158, 11), 22u8),
+        (HeadroomLevel::Tight, false) => (cx.pal.status_warning_dot, (245, 158, 11), 20u8),
+        (_, true) => (cx.pal.status_info_dot, (64, 156, 255), 16u8),
+        (_, false) => (cx.pal.status_info_dot, (0, 122, 255), 14u8),
     };
     let (ht, pt) = (cx.pose.hover_t(id), cx.pose.press_t(id));
     let [x, y, w, h] = inset_rect_px(r_dp, cx.pose.press_inset_px(id, cx.s), cx.s);
@@ -353,19 +322,21 @@ pub(super) fn draw_l1_active_slot(
     ];
     let tone = hex_rgb(tone_hex);
     let border = if cx.is_dark {
+        let base_a = if is_warn { 77u8 } else { 48u8 };
         [
-            rgb_color(tone, 107u8.saturating_add((ht * 24.0) as u8)),
-            ink_a(true, 13),
+            rgb_color(tone, base_a.saturating_add((ht * 14.0) as u8)),
+            ink_a(true, 8),
         ]
     } else {
+        let base_a = if is_warn { 71u8 } else { 42u8 };
         [
-            rgb_color(tone, 87u8.saturating_add((ht * 20.0) as u8)),
-            ink_a(false, 28),
+            rgb_color(tone, base_a.saturating_add((ht * 12.0) as u8)),
+            ink_a(false, 18),
         ]
     };
     draw_soft_card(v, [x, y, w, h, r], fill, border, cx.is_dark);
     if w > 2.0 && h > 2.0 {
-        let top_a = wash_a.saturating_add((ht * 8.0).round() as u8);
+        let top_a = wash_a.saturating_add((ht * 6.0).round() as u8);
         fill_diag_grad_rrect(
             v,
             [x + 1.0, y + 1.0, w - 2.0, h - 2.0, (r - 1.0).max(0.0)],
@@ -388,19 +359,16 @@ pub(super) fn draw_agent_chips_footer(
     h_dp: f64,
     pad_dp: f32,
 ) {
-    let fy = (h_dp as f32 - 24.0).max(34.0);
+    let fy = (h_dp as f32 - 26.0).max(34.0);
     if fy >= 38.0 {
-        draw_h_fading_line(
+        super::surface_chrome::draw_inset_hairline(
             v,
-            pad_dp * cx.s,
-            (fy - 4.0) * cx.s,
-            (w_dp as f32 - pad_dp * 2.0) * cx.s,
-            if cx.is_dark {
-                (255, 255, 255)
-            } else {
-                (15, 23, 42)
-            },
-            18,
+            pad_dp,
+            fy - 5.0,
+            w_dp as f32 - pad_dp * 2.0,
+            0.0,
+            cx.s,
+            cx.is_dark,
         );
     }
     let visible: Vec<&AgentRowView> = state
@@ -412,7 +380,7 @@ pub(super) fn draw_agent_chips_footer(
         return;
     }
     let (avail_w, gap) = ((w_dp as f32 - pad_dp * 2.0).max(60.0), 5.0_f32);
-    let min_chip_w = if w_dp < 348.0 { 72.0 } else { 88.0 };
+    let min_chip_w = if w_dp < 348.0 { 76.0 } else { 92.0 };
     let max_fit = ((avail_w + gap) / (min_chip_w + gap))
         .floor()
         .clamp(1.0, 5.0) as usize;
@@ -438,17 +406,15 @@ pub(super) fn draw_agent_chips_footer(
         cx.pose.press_t(CardControlId::AgentFooter),
     );
     let inset = cx.pose.press_inset_px(CardControlId::AgentFooter, cx.s);
-    let (c0, c1, bd) = if cx.is_dark {
+    let (c0, c1) = if cx.is_dark {
         (
-            Color::from_rgba8(0x1F, 0x20, 0x24, 255),
-            Color::from_rgba8(0x1B, 0x1C, 0x20, 255),
-            ink_a(true, 17u8.saturating_add((ht * 16.0) as u8)),
+            Color::from_rgba8(0x20, 0x22, 0x2A, 255),
+            Color::from_rgba8(0x1C, 0x1E, 0x25, 255),
         )
     } else {
         (
-            Color::from_rgba8(0xF7, 0xF7, 0xFA, 255),
-            Color::from_rgba8(0xEF, 0xEF, 0xF4, 255),
-            ink_a(false, 18u8.saturating_add((ht * 14.0) as u8)),
+            Color::from_rgba8(0xEC, 0xEE, 0xF3, 255),
+            Color::from_rgba8(0xE6, 0xE9, 0xF0, 255),
         )
     };
     let (top_fill, bot_fill) = (
@@ -458,7 +424,6 @@ pub(super) fn draw_agent_chips_footer(
     let draw_chip = |pm: &mut PixmapMut<'_>, x_dp: f32, w_c: f32| {
         let [x, y, w, h] = inset_rect_px([x_dp, fy, w_c, chip_h], inset, cx.s);
         fill_v_grad_rrect(pm, [x, y, w, h, h * 0.5], top_fill, bot_fill);
-        stroke_rounded_rect(pm, x, y, w, h, h * 0.5, 1.0, bd);
     };
     let (muted_rgb, icons) = (
         hex_rgb(cx.pal.muted),
@@ -470,9 +435,9 @@ pub(super) fn draw_agent_chips_footer(
         let pv = phase_visual(ag.phase, cx.pal);
         draw_phase_icon(
             v,
-            (cx_dp + 8.0) * cx.s,
+            (cx_dp + 9.0) * cx.s,
             (fy + chip_h * 0.5) * cx.s,
-            7.0 * cx.s,
+            6.0 * cx.s,
             pv.icon,
             hex_rgba(pv.color_hex, 255),
             top_fill,
@@ -481,23 +446,23 @@ pub(super) fn draw_agent_chips_footer(
             v,
             icons,
             IconRef::resolve(&ag.brand_id),
-            cx_dp + 14.0,
+            cx_dp + 16.5,
             fy + (chip_h - 12.0) * 0.5,
             12.0,
             cx.s,
             cx.is_dark,
         );
         let tail = if ag.is_bot {
-            17.0
+            18.0
         } else if ag.is_orca {
-            13.0
+            14.0
         } else {
             0.0
         };
-        let inner_w = (chip_w - 32.0 - tail).max(12.0);
+        let inner_w = (chip_w - 36.5 - tail).max(12.0);
         items.push((
             fit_dp(&ag.title, inner_w, meta_dp),
-            cx_dp + 28.0,
+            cx_dp + 32.5,
             fy + 3.0,
             inner_w,
             TextRole::Body,
@@ -505,21 +470,27 @@ pub(super) fn draw_agent_chips_footer(
             muted_rgb,
         ));
         if ag.is_bot {
-            let (bg, bdc, fg) = if cx.is_dark {
+            let (bg, fg) = if cx.is_dark {
                 (
                     Color::from_rgba8(0x15, 0x34, 0x38, 255),
-                    Color::from_rgba8(45, 212, 191, 140),
                     Color::from_rgba8(0x67, 0xE8, 0xF9, 255),
                 )
             } else {
                 (
                     Color::from_rgba8(0xE0, 0xF2, 0xF1, 255),
-                    Color::from_rgba8(0x0F, 0x76, 0x6E, 255),
                     Color::from_rgba8(0x0D, 0x5C, 0x56, 255),
                 )
             };
-            let (bx, by) = (cx_dp + chip_w - 17.0, fy + 3.0);
-            draw_bordered_box(v, [bx, by, 14.0, 14.0], 7.0, bg, bdc, cx.s);
+            let (bx, by) = (cx_dp + chip_w - 18.0, fy + 3.0);
+            fill_rounded_rect(
+                v,
+                bx * cx.s,
+                by * cx.s,
+                14.0 * cx.s,
+                14.0 * cx.s,
+                7.0 * cx.s,
+                bg,
+            );
             draw_bot_glyph(v, (bx + 7.0) * cx.s, (by + 7.0) * cx.s, 10.0 * cx.s, fg);
         } else if ag.is_orca {
             draw_resolved_icon_dp(
