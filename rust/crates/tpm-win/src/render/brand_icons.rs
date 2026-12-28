@@ -2,18 +2,20 @@
 
 //! Process-global zero-GDI brand icon pool (`Vec<tiny_skia::Pixmap>`).
 //!
-//! Lazily decodes all 33 embedded `assets/brand_icons/*.png` icons once via `OnceLock`,
+//! Lazily decodes all 40 embedded `assets/brand_icons/*.png` icons once via `OnceLock`,
 //! ensuring zero decoding and zero memory overhead on the `agent-hook` fast path.
-//! Supports all 8 light/dark adaptive pairs and the `openclaw` dark-mode rounded badge.
+//! Supports all 15 light/dark adaptive pairs and the borderless circular Dynamic Island badge.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
-use super::brand_icons_scale::{decode_png_premul, draw_openclaw_shaped_into, EMBEDDED_ICONS};
+use super::brand_icons_scale::{
+    decode_png_premul, downsample_box_premul, draw_openclaw_shaped_into, EMBEDDED_ICONS,
+};
 
-/// The 8 brand icon IDs that ship separate light and dark PNG assets.
+/// The 15 brand icon IDs that ship separate light and dark PNG assets.
 pub const DARK_PAIR_IDS: &[&str] = &[
     "xiaomi_mimo",
     "cursor",
@@ -23,6 +25,13 @@ pub const DARK_PAIR_IDS: &[&str] = &[
     "orca",
     "hermes",
     "windsurf",
+    "openclaw",
+    "qoder",
+    "qwen",
+    "trae",
+    "codex",
+    "gemini_cli",
+    "kiro",
 ];
 
 /// Explicit memory budget for `BrandIconPool::scaled_cache`.
@@ -194,7 +203,8 @@ impl BrandIconPool {
         let canonical = tpm_core::presentation::brand::canonical_brand_icon_id(brand_id);
         let needs_backing =
             canonical.is_some_and(tpm_core::presentation::brand::brand_needs_dark_backing);
-        let cache_id: Option<&'static str> = if needs_backing && circular_backing {
+        let use_circular_backing = needs_backing && is_dark && circular_backing;
+        let cache_id: Option<&'static str> = if use_circular_backing {
             Some("openclaw_circle")
         } else {
             canonical.or_else(|| self.keys.iter().copied().find(|&k| k == brand_id))
@@ -204,17 +214,24 @@ impl BrandIconPool {
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Bilinear,
         };
+        let blit = PixmapPaint {
+            opacity: 1.0,
+            blend_mode: tiny_skia::BlendMode::SourceOver,
+            quality: FilterQuality::Nearest,
+        };
         let target_px = (size.round() as u32).clamp(1, 256);
+        let should_box_down = target_px.saturating_mul(2) <= src.width()
+            && target_px.saturating_mul(2) <= src.height();
+        let backing_src = if use_circular_backing {
+            self.get(brand_id, false).unwrap_or(src)
+        } else {
+            src
+        };
         let cacheable = target_px <= SCALED_CACHE_MAX_DIM;
         if let (true, Some(cid)) = (cacheable, cache_id) {
             let cache_key = (cid, is_dark, target_px);
             if let Ok(mut cache) = self.scaled_cache.lock() {
                 if let Some(cached) = cache.get_lru(&cache_key) {
-                    let blit = PixmapPaint {
-                        opacity: 1.0,
-                        blend_mode: tiny_skia::BlendMode::SourceOver,
-                        quality: FilterQuality::Nearest,
-                    };
                     dst.draw_pixmap(
                         x.round() as i32,
                         y.round() as i32,
@@ -225,21 +242,23 @@ impl BrandIconPool {
                     );
                     return true;
                 }
-                if let Some(mut rendered) = Pixmap::new(target_px, target_px) {
+                let rendered_opt = if !use_circular_backing && should_box_down {
+                    downsample_box_premul(src, target_px, target_px)
+                } else if let Some(mut rendered) = Pixmap::new(target_px, target_px) {
                     let mut rv = rendered.as_mut();
-                    let sx = target_px as f32 / src.width() as f32;
-                    let sy = target_px as f32 / src.height() as f32;
-                    if needs_backing {
+                    if use_circular_backing {
                         draw_openclaw_shaped_into(
                             &mut rv,
-                            src,
-                            is_dark,
-                            circular_backing,
+                            backing_src,
+                            true,
+                            true,
                             0.0,
                             0.0,
                             target_px as f32,
                         );
                     } else {
+                        let sx = target_px as f32 / src.width() as f32;
+                        let sy = target_px as f32 / src.height() as f32;
                         rv.draw_pixmap(
                             0,
                             0,
@@ -249,11 +268,11 @@ impl BrandIconPool {
                             None,
                         );
                     }
-                    let blit = PixmapPaint {
-                        opacity: 1.0,
-                        blend_mode: tiny_skia::BlendMode::SourceOver,
-                        quality: FilterQuality::Nearest,
-                    };
+                    Some(rendered)
+                } else {
+                    None
+                };
+                if let Some(rendered) = rendered_opt {
                     dst.draw_pixmap(
                         x.round() as i32,
                         y.round() as i32,
@@ -267,9 +286,22 @@ impl BrandIconPool {
                 }
             }
         }
-        if needs_backing {
-            draw_openclaw_shaped_into(dst, src, is_dark, circular_backing, x, y, size);
+        if use_circular_backing {
+            draw_openclaw_shaped_into(dst, backing_src, true, true, x, y, size);
             return true;
+        }
+        if should_box_down {
+            if let Some(down) = downsample_box_premul(src, target_px, target_px) {
+                dst.draw_pixmap(
+                    x.round() as i32,
+                    y.round() as i32,
+                    down.as_ref(),
+                    &blit,
+                    Transform::identity(),
+                    None,
+                );
+                return true;
+            }
         }
         let sx = size / src.width() as f32;
         let sy = size / src.height() as f32;
@@ -290,10 +322,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_all_33_brand_icons_with_8_adaptive_pairs() {
+    fn loads_all_40_brand_icons_with_15_adaptive_pairs() {
         let pool = BrandIconPool::global();
         assert!(!pool.is_empty());
-        assert_eq!(pool.len(), 33);
+        assert_eq!(pool.len(), 40);
+        assert_eq!(DARK_PAIR_IDS.len(), 15);
         assert!(pool.decoded_bytes() > 0);
         for &id in DARK_PAIR_IDS {
             assert!(pool.get(id, false).is_some(), "missing light icon for {id}");
@@ -303,16 +336,40 @@ mod tests {
     }
 
     #[test]
-    fn openclaw_dark_mode_draws_translucent_badge_around_80_pct_icon() {
+    fn openclaw_dark_mode_uses_transparent_pair_and_borderless_circle_badge() {
         let pool = BrandIconPool::global();
         let Some(mut pm) = Pixmap::new(32, 32) else {
             return;
         };
-        let mut view = pm.as_mut();
-        assert!(pool.draw_into(&mut view, "openclaw", true, 0.0, 0.0, 32.0));
-        // Corner region just inside the rounded badge radius should have non-zero alpha.
-        let non_empty = pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0);
-        assert!(non_empty);
+        assert!(pool.draw_into(&mut pm.as_mut(), "openclaw", true, 0.0, 0.0, 32.0));
+        assert_eq!(pm.pixel(0, 0).map(|p| p.alpha()), Some(0));
+        assert!(pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+
+        let Some(mut circ) = Pixmap::new(40, 40) else {
+            return;
+        };
+        assert!(pool.draw_into_shaped(&mut circ.as_mut(), "openclaw", true, true, 0.0, 0.0, 40.0));
+        let alpha = circ.pixel(20, 2).map(|p| p.alpha()).unwrap_or(0);
+        assert!(
+            (86..=94).contains(&alpha),
+            "expected borderless alpha ~90, got {alpha}"
+        );
+    }
+
+    #[test]
+    fn scaled_cache_uses_downsample_box_premul_for_2x_or_more_reduction() {
+        let pool = BrandIconPool::decode_all();
+        let Some(src) = pool.get("qoder", false) else {
+            return;
+        };
+        let Some(expected) = downsample_box_premul(src, 16, 16) else {
+            return;
+        };
+        let Some(mut dst) = Pixmap::new(16, 16) else {
+            return;
+        };
+        assert!(pool.draw_into(&mut dst.as_mut(), "qoder", false, 0.0, 0.0, 16.0));
+        assert_eq!(dst.data(), expected.data());
     }
 
     #[test]

@@ -99,20 +99,24 @@ pub const fn resolve_sidebar_tokens(is_dark: bool) -> &'static SidebarColorToken
     }
 }
 
-/// Obsidian Gauge (`D-41`) outer rim stroke color.
-pub const OBSIDIAN_GAUGE_OUTLINE: &str = "#7E8799";
+/// Soft-Bevel Obsidian Gauge (`D-46`) inner micro-bevel top stop RGBA bytes.
+pub const OBSIDIAN_GAUGE_BEVEL_TOP_RGBA: [u8; 4] = [255, 255, 255, 51];
+/// Soft-Bevel Obsidian Gauge (`D-46`) inner micro-bevel bottom stop RGBA bytes.
+pub const OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA: [u8; 4] = [255, 255, 255, 8];
 /// Obsidian Gauge master profile top gradient stop.
-pub const OBSIDIAN_GAUGE_BODY_TOP: &str = "#2E313A";
+pub const OBSIDIAN_GAUGE_BODY_TOP: &str = "#343A46";
 /// Obsidian Gauge master profile bottom gradient stop.
-pub const OBSIDIAN_GAUGE_BODY_BOTTOM: &str = "#181A20";
-/// Obsidian Gauge optical-16 solid body fill.
-pub const OBSIDIAN_GAUGE_OPTICAL_BODY: &str = "#22252D";
+pub const OBSIDIAN_GAUGE_BODY_BOTTOM: &str = "#1E222B";
+/// Obsidian Gauge optical-16 top gradient stop.
+pub const OBSIDIAN_GAUGE_OPTICAL_BODY_TOP: &str = "#2E3440";
+/// Obsidian Gauge optical-16 bottom gradient stop.
+pub const OBSIDIAN_GAUGE_OPTICAL_BODY_BOTTOM: &str = "#1F232C";
 /// Obsidian Gauge inactive arc track color.
-pub const OBSIDIAN_GAUGE_TRACK: &str = "#353945";
+pub const OBSIDIAN_GAUGE_TRACK: &str = "#424A5C";
 /// Obsidian Gauge master active arc start color.
-pub const OBSIDIAN_GAUGE_ARC_START: &str = "#007AFF";
+pub const OBSIDIAN_GAUGE_ARC_START: &str = "#1D7CF2";
 /// Obsidian Gauge master active arc end color.
-pub const OBSIDIAN_GAUGE_ARC_END: &str = "#6BB6FF";
+pub const OBSIDIAN_GAUGE_ARC_END: &str = "#63B3FF";
 /// Obsidian Gauge optical-16 active arc solid color.
 pub const OBSIDIAN_GAUGE_OPTICAL_ARC: &str = "#3898FF";
 /// Obsidian Gauge inner "T" glyph color.
@@ -142,9 +146,6 @@ pub const BOT_BADGE_LIGHT_FG: &str = "#0D5C56";
 pub const BOT_BADGE_LIGHT_BORDER: &str = "#0F766E";
 /// Light `D-35` cyan Bot badge border RGBA bytes.
 pub const BOT_BADGE_LIGHT_BORDER_RGBA: [u8; 4] = [0x0F, 0x76, 0x6E, 255];
-
-/// Lightened backing pill RGBA bytes behind the Qoder icon in Dark mode.
-pub const QODER_DARK_BACKING_RGBA: [u8; 4] = [240, 244, 250, 220];
 
 // Spacing scale (dp)
 pub const SPACE_XXS_DP: u16 = 4;
@@ -349,7 +350,18 @@ mod tests {
         assert!(contrast_ratio(dark.muted_text, dark.bg) >= 9.00);
         assert!(contrast_ratio(dark.focus_ring, dark.bg) >= 8.75);
         assert!(contrast_ratio(dark.focus_ring, dark.active_bg) >= 6.45);
-        assert!(contrast_ratio(OBSIDIAN_GAUGE_OUTLINE, dark.bg) >= 4.85);
+        assert!(contrast_ratio(OBSIDIAN_GAUGE_OPTICAL_ARC, dark.bg) >= 5.00);
+        assert!(contrast_ratio(OBSIDIAN_GAUGE_GLYPH, dark.bg) >= 15.00);
+        assert!(contrast_ratio(OBSIDIAN_GAUGE_ARC_END, dark.bg) >= 5.00);
+        let (br, bg, bb) = hex_rgb(dark.bg);
+        let a = f64::from(OBSIDIAN_GAUGE_BEVEL_TOP_RGBA[3]) / 255.0;
+        let bevel_rgb = (
+            (255.0 * a + f64::from(br) * (1.0 - a)).round() as u8,
+            (255.0 * a + f64::from(bg) * (1.0 - a)).round() as u8,
+            (255.0 * a + f64::from(bb) * (1.0 - a)).round() as u8,
+        );
+        let (la, lb) = (rel_luminance(bevel_rgb), rel_luminance((br, bg, bb)));
+        assert!((la.max(lb) + 0.05) / (la.min(lb) + 0.05) <= 2.2);
     }
 
     #[test]
@@ -375,7 +387,8 @@ mod tests {
         assert!(contrast_ratio(light.muted_text, light.bg) >= 7.30);
         assert!(contrast_ratio(light.focus_ring, light.bg) >= 3.45);
         assert!(contrast_ratio(light.focus_ring, light.active_bg) >= 4.00);
-        assert!(contrast_ratio(OBSIDIAN_GAUGE_OUTLINE, light.bg) >= 3.10);
+        assert!(contrast_ratio(OBSIDIAN_GAUGE_BODY_TOP, light.bg) >= 9.50);
+        assert!(contrast_ratio(OBSIDIAN_GAUGE_OPTICAL_BODY_TOP, light.bg) >= 9.50);
     }
 
     #[test]
@@ -388,7 +401,8 @@ mod tests {
         let (br, bg, bb) = hex_rgb(BOT_BADGE_LIGHT_BORDER);
         assert_eq!(BOT_BADGE_LIGHT_BORDER_RGBA, [br, bg, bb, 255]);
         assert_eq!(BOT_BADGE_DARK_BORDER_RGBA, [45, 212, 191, 140]);
-        assert_eq!(QODER_DARK_BACKING_RGBA, [240, 244, 250, 220]);
+        assert_eq!(OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, [255, 255, 255, 51]);
+        assert_eq!(OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA, [255, 255, 255, 8]);
 
         assert!(contrast_ratio(BOT_BADGE_DARK_FG, BOT_BADGE_DARK_BG) >= 9.15);
         assert!(contrast_ratio(BOT_BADGE_LIGHT_FG, BOT_BADGE_LIGHT_BG) >= 6.75);

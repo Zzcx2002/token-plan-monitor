@@ -35,13 +35,15 @@
         }
       },
       "obsidianGauge": {
-        "outline": "#7E8799",
-        "bodyTop": "#2E313A",
-        "bodyBottom": "#181A20",
-        "opticalBody": "#22252D",
-        "track": "#353945",
-        "arcStart": "#007AFF",
-        "arcEnd": "#6BB6FF",
+        "bevelTopRgba": [255, 255, 255, 51],
+        "bevelBottomRgba": [255, 255, 255, 8],
+        "bodyTop": "#343A46",
+        "bodyBottom": "#1E222B",
+        "opticalBodyTop": "#2E3440",
+        "opticalBodyBottom": "#1F232C",
+        "track": "#424A5C",
+        "arcStart": "#1D7CF2",
+        "arcEnd": "#63B3FF",
         "opticalArc": "#3898FF",
         "glyph": "#F8FAFC",
         "statusDot": {
@@ -59,8 +61,7 @@
       "botBadge": {
         "dark": { "bg": "#153438", "fg": "#67E8F9", "borderRgba": [45, 212, 191, 140] },
         "light": { "bg": "#E0F2F1", "fg": "#0D5C56", "border": "#0F766E", "borderRgba": [15, 118, 110, 255] }
-      },
-      "qoderDarkBackingRgba": [240, 244, 250, 220]
+      }
     },
     "spacingDp": {
       "xxs": 4,
@@ -213,14 +214,18 @@
         "contrastRatio": 6.76
       }
     },
-    "qoderDarkBacking": {
-      "rgba": [240, 244, 250, 220]
+    "obsidianBevel": {
+      "topRgba": [255, 255, 255, 51],
+      "bottomRgba": [255, 255, 255, 8]
     },
     "contrastRules": {
       "opaqueEdgesRequired": true,
       "maxSidebarSurfaceChannelDelta": 6,
       "lightAccentHexBannedAsText": "#007AFF",
-      "obsidianOutlineNonTextMin": 3.0
+      "obsidianLightBodyMin": 9.5,
+      "obsidianDarkArcMin": 5.0,
+      "obsidianDarkGlyphMin": 15.0,
+      "obsidianDarkBevelMax": 2.2
     }
   },
   "component": {
@@ -289,7 +294,9 @@
           "mutedTextOnBg": 9.02,
           "focusRingOnBg": 8.78,
           "focusRingOnPill": 6.47,
-          "obsidianOutlineOnBg": 4.86
+          "obsidianBevelTopOnBg": 1.89,
+          "obsidianArcOnBg": 5.94,
+          "obsidianGlyphOnBg": 16.79
         },
         "light": {
           "inactiveTextOnBg": 11.36,
@@ -300,7 +307,8 @@
           "mutedTextOnBg": 7.31,
           "focusRingOnBg": 3.46,
           "focusRingOnCard": 4.02,
-          "obsidianOutlineOnBg": 3.11
+          "obsidianBodyTopOnBg": 9.83,
+          "obsidianOpticalBodyTopOnBg": 10.75
         }
       }
     }

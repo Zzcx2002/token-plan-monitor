@@ -59,34 +59,29 @@ def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
+FORBIDDEN_SVG_TOKENS = (
+    "fedropshadow",
+    "#7e8799",
+    "radialgradient",
+    "specleft",
+    "specright",
+)
+
+
 def _load_validated_svg(path: Path) -> str:
     text = path.read_text(encoding="utf-8")
     ET.fromstring(text)
+    lowered = text.lower()
+    for token in FORBIDDEN_SVG_TOKENS:
+        if token in lowered:
+            raise ValueError(f"{path.name} contains forbidden D-46 token: {token}")
     return text
 
 
-def _derive_svg(raw_svg: str, size: int, *, strip_shadow: bool, strip_specular: bool) -> str:
+def _derive_svg(raw_svg: str, size: int) -> str:
     root = ET.fromstring(raw_svg)
     root.set("width", str(size))
     root.set("height", str(size))
-
-    for parent in list(root.iter()):
-        for child in list(parent):
-            local = _local_name(child.tag)
-            cid = child.attrib.get("id", "")
-            stroke = child.attrib.get("stroke", "")
-            if strip_shadow and local == "filter" and cid == "dockShadow":
-                parent.remove(child)
-                continue
-            if strip_specular and (
-                (local == "linearGradient" and cid in {"specLeft", "specRight"})
-                or (local == "line" and ("#specLeft" in stroke or "#specRight" in stroke))
-            ):
-                parent.remove(child)
-                continue
-            if strip_shadow and child.attrib.get("filter") == "url(#dockShadow)":
-                del child.attrib["filter"]
-
     data = ET.tostring(root, encoding="unicode")
     ET.fromstring(data)
     return data
@@ -164,12 +159,7 @@ def _build_ico_jobs(
 ) -> list[dict[str, object]]:
     jobs: list[dict[str, object]] = []
     for sz in ICO_SIZES:
-        if sz <= 24:
-            svg = _derive_svg(optical_raw, sz, strip_shadow=False, strip_specular=False)
-        elif sz <= 48:
-            svg = _derive_svg(master_raw, sz, strip_shadow=True, strip_specular=True)
-        else:
-            svg = _derive_svg(master_raw, sz, strip_shadow=True, strip_specular=False)
+        svg = _derive_svg(optical_raw if sz <= 24 else master_raw, sz)
         jobs.append(
             {
                 "size": sz,
@@ -211,7 +201,7 @@ def main() -> None:
         jobs.append(
             {
                 "size": 512,
-                "svg": _derive_svg(master_raw, 512, strip_shadow=False, strip_specular=False),
+                "svg": _derive_svg(master_raw, 512),
                 "out": str(PNG_512_OUT),
                 "palette": False,
             }
@@ -219,7 +209,7 @@ def main() -> None:
         jobs.append(
             {
                 "size": 1024,
-                "svg": _derive_svg(master_raw, 1024, strip_shadow=False, strip_specular=False),
+                "svg": _derive_svg(master_raw, 1024),
                 "out": str(PNG_1024_OUT),
                 "palette": False,
             }

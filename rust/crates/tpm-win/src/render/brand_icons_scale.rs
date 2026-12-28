@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Symmetric premultiplied area-box downsampler and dark-mode badge helper for `openclaw`
+//! Symmetric premultiplied area-box downsampler and borderless circular badge helper
 //! (extracted from `brand_icons.rs` to keep it `<= 600 LOC`).
 
 use tiny_skia::{Color, Pixmap, PixmapMut, PixmapPaint, Transform};
 
-use super::canvas::{fill_rounded_rect, stroke_rounded_rect};
+use super::canvas::fill_rounded_rect;
 
 pub(super) struct EmbeddedBrandIcon {
     pub(super) key: &'static str,
@@ -34,6 +34,10 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
         png_bytes: include_bytes!("../../../../../assets/brand_icons/codex.png"),
     },
     EmbeddedBrandIcon {
+        key: "codex_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/codex_dark.png"),
+    },
+    EmbeddedBrandIcon {
         key: "cursor",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/cursor.png"),
     },
@@ -56,6 +60,10 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
     EmbeddedBrandIcon {
         key: "gemini_cli",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/gemini_cli.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "gemini_cli_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/gemini_cli_dark.png"),
     },
     EmbeddedBrandIcon {
         key: "glm",
@@ -82,6 +90,10 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
         png_bytes: include_bytes!("../../../../../assets/brand_icons/kiro.png"),
     },
     EmbeddedBrandIcon {
+        key: "kiro_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/kiro_dark.png"),
+    },
+    EmbeddedBrandIcon {
         key: "minimax",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/minimax.png"),
     },
@@ -96,6 +108,10 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
     EmbeddedBrandIcon {
         key: "openclaw",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/openclaw.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "openclaw_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/openclaw_dark.png"),
     },
     EmbeddedBrandIcon {
         key: "opencode",
@@ -118,12 +134,24 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
         png_bytes: include_bytes!("../../../../../assets/brand_icons/qoder.png"),
     },
     EmbeddedBrandIcon {
+        key: "qoder_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/qoder_dark.png"),
+    },
+    EmbeddedBrandIcon {
         key: "qwen",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/qwen.png"),
     },
     EmbeddedBrandIcon {
+        key: "qwen_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/qwen_dark.png"),
+    },
+    EmbeddedBrandIcon {
         key: "trae",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/trae.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "trae_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/trae_dark.png"),
     },
     EmbeddedBrandIcon {
         key: "volcengine",
@@ -281,31 +309,17 @@ pub(super) fn draw_openclaw_shaped_into(
         blend_mode: tiny_skia::BlendMode::SourceOver,
         quality: tiny_skia::FilterQuality::Bilinear,
     };
-    let (inner, off) = if is_dark {
+    let (inner, off) = if is_dark && circular {
         let pad = 0.5;
-        let radius = if circular {
-            (size - pad * 2.0) * 0.5
-        } else {
-            (size * 0.28).round()
-        };
+        let d = (size - pad * 2.0).max(1.0);
         fill_rounded_rect(
             dst,
             x + pad,
             y + pad,
-            size - pad * 2.0,
-            size - pad * 2.0,
-            radius,
+            d,
+            d,
+            d * 0.5,
             Color::from_rgba8(255, 255, 255, 90),
-        );
-        stroke_rounded_rect(
-            dst,
-            x + pad,
-            y + pad,
-            size - pad * 2.0,
-            size - pad * 2.0,
-            radius,
-            1.0,
-            Color::from_rgba8(255, 255, 255, 72),
         );
         let inn = size * 0.80;
         (inn, (size - inn) * 0.5)
@@ -386,7 +400,7 @@ mod tests {
                 panic!("Pixmap::new failed");
             };
             pm.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
-            draw_openclaw_shaped_into(&mut pm.as_mut(), &src, true, false, 0.0, 0.0, 40.0);
+            draw_openclaw_shaped_into(&mut pm.as_mut(), &src, true, true, 0.0, 0.0, 40.0);
             let sample = pm.pixel(2, 20);
             assert!(sample.is_some(), "backing sample pixel in bounds");
             if let Some(px) = sample {
@@ -397,5 +411,104 @@ mod tests {
                 );
             }
         }
+        // No harsh 1px outer ring: verify borderless fill alpha (~90) on a transparent canvas.
+        let Some(mut pm_alpha) = Pixmap::new(40, 40) else {
+            panic!("Pixmap::new failed");
+        };
+        draw_openclaw_shaped_into(&mut pm_alpha.as_mut(), &src, true, true, 0.0, 0.0, 40.0);
+        assert_eq!(pm_alpha.pixel(0, 0).map(|p| p.alpha()), Some(0));
+        if let Some(edge) = pm_alpha.pixel(20, 2) {
+            assert!(
+                (86..=94).contains(&edge.alpha()),
+                "expected borderless circular backing alpha ~90, got {}",
+                edge.alpha()
+            );
+        }
+    }
+
+    #[test]
+    fn all_seven_plus_one_brand_icons_meet_wcag_3_to_1_on_both_themes() -> Result<(), String> {
+        let pool = super::super::brand_icons::BrandIconPool::global();
+        let ids = [
+            "openclaw",
+            "qoder",
+            "qwen",
+            "trae",
+            "codex",
+            "gemini_cli",
+            "kiro",
+            "volcengine",
+        ];
+        let light_bgs = [(255u8, 255, 255), (0xF2, 0xF2, 0xF5)];
+        let dark_bgs = [(0x25u8, 0x26, 0x2B), (0x14, 0x16, 0x1B)];
+
+        let avg_rgb_and_border = |pm: &Pixmap| -> ((u8, u8, u8), f64) {
+            let (w, h) = (pm.width(), pm.height());
+            let data = pm.data();
+            let (mut r_sum, mut g_sum, mut b_sum, mut w_sum) = (0.0_f64, 0.0, 0.0, 0.0);
+            let (mut bdr_op, mut bdr_tot) = (0u32, 0u32);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    let a = data[i + 3];
+                    if x == 0 || x + 1 == w || y == 0 || y + 1 == h {
+                        bdr_tot += 1;
+                        if a >= 64 {
+                            bdr_op += 1;
+                        }
+                    }
+                    if a >= 64 {
+                        let af = f64::from(a);
+                        // Un-premultiply before averaging.
+                        r_sum += f64::from(data[i]) * 255.0;
+                        g_sum += f64::from(data[i + 1]) * 255.0;
+                        b_sum += f64::from(data[i + 2]) * 255.0;
+                        w_sum += af;
+                    }
+                }
+            }
+            let avg = if w_sum > 0.0 {
+                (
+                    (r_sum / w_sum).round().clamp(0.0, 255.0) as u8,
+                    (g_sum / w_sum).round().clamp(0.0, 255.0) as u8,
+                    (b_sum / w_sum).round().clamp(0.0, 255.0) as u8,
+                )
+            } else {
+                (0, 0, 0)
+            };
+            (avg, f64::from(bdr_op) / f64::from(bdr_tot.max(1)) * 100.0)
+        };
+
+        for id in ids {
+            for (is_dark, bgs) in [(false, &light_bgs), (true, &dark_bgs)] {
+                let pm = pool
+                    .get(id, is_dark)
+                    .ok_or_else(|| format!("missing icon {id} is_dark={is_dark}"))?;
+                let (avg, bdr_pct) = avg_rgb_and_border(pm);
+                assert!(
+                    bdr_pct <= 15.0,
+                    "{id} is_dark={is_dark} harsh border opaque={bdr_pct:.1}% > 15%"
+                );
+                for &bg in bgs {
+                    let cr = contrast_ratio(avg, bg);
+                    assert!(
+                        cr >= 3.0,
+                        "{id} is_dark={is_dark} avg={avg:?} vs {bg:?} CR={cr:.2}:1 < 3.0:1"
+                    );
+                }
+                let mut dst = Pixmap::new(16, 16).ok_or("Pixmap::new(16,16) failed")?;
+                assert!(pool.draw_into(&mut dst.as_mut(), id, is_dark, 0.0, 0.0, 16.0));
+                assert_eq!(
+                    dst.pixel(0, 0).map(|p| p.alpha()),
+                    Some(0),
+                    "{id} is_dark={is_dark} 16px corner must be transparent"
+                );
+                assert!(
+                    dst.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+                    "{id} is_dark={is_dark} 16px rendered empty"
+                );
+            }
+        }
+        Ok(())
     }
 }
