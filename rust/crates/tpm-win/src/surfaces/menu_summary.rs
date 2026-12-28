@@ -1,0 +1,173 @@
+#![forbid(unsafe_code)]
+
+//! Rich top summary card renderer extracted from `menu_render.rs`.
+
+use tiny_skia::PixmapMut;
+use tpm_core::presentation::{display_remaining, headroom_level, SemanticPalette};
+
+use super::menu::SUMMARY_H_DP;
+use super::{hex_rgb, hex_rgba, SharedRenderer, TextRow};
+use crate::render::app_icon::{draw_app_icon, AppIconStatus};
+use crate::render::canvas::{draw_progress_bar, fill_rounded_rect};
+use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
+use crate::state::ViewState;
+use crate::win32_sys::dwrite::TextRole;
+
+/// Draw the tray menu's top summary card and return the vertical advance in physical pixels.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_menu_summary_card(
+    view: &mut PixmapMut<'_>,
+    text_items: &mut Vec<TextRow>,
+    state: &ViewState,
+    renderer: &SharedRenderer,
+    pal: &SemanticPalette,
+    is_dark: bool,
+    pad: f32,
+    cy: f32,
+    card_w: f32,
+    s: f32,
+) -> f32 {
+    let mut push_text = |text: String, x: f32, y: f32, mw: f32, rgb: (u8, u8, u8), bold: bool| {
+        let role = if bold {
+            TextRole::BodyBold
+        } else {
+            TextRole::Body
+        };
+        text_items.push((text, x / s, y / s, mw / s, role, 11.5, rgb));
+    };
+
+    // Rich top summary card: brand icon + status pill + quota bar + metered & Agent lines.
+    let sum_h = (SUMMARY_H_DP as f32) * s;
+    fill_rounded_rect(
+        view,
+        pad,
+        cy,
+        card_w,
+        sum_h,
+        8.0 * s,
+        hex_rgba(pal.hud_slot, 255),
+    );
+    let tone = state.worst_quota_tone();
+    let active_tone = state.active_plan().map(|a| a.tone.as_str()).unwrap_or(tone);
+    let is_global_diff = active_tone != tone && (tone == "error" || tone == "warning");
+    let (pill_label, pill_bg, pill_fg) = match tone {
+        "error" if is_global_diff => ("全局危急", pal.status_error_tint, pal.status_error_text),
+        "error" => ("危急", pal.status_error_tint, pal.status_error_text),
+        "warning" if is_global_diff => {
+            ("全局偏低", pal.status_warning_tint, pal.status_warning_text)
+        }
+        "warning" => ("偏低", pal.status_warning_tint, pal.status_warning_text),
+        "ok" => ("正常", pal.status_ok_tint, pal.status_ok_text),
+        _ => ("未配置", pal.well_inset, pal.muted),
+    };
+    let pill_w = if is_global_diff { 60.0 * s } else { 44.0 * s };
+    if let Some(acc) = state.active_plan() {
+        draw_resolved_icon_dp(
+            view,
+            renderer.icons,
+            IconRef::resolve(&acc.brand_id),
+            (pad + 8.0 * s) / s,
+            (cy + 8.0 * s) / s,
+            16.0,
+            s,
+            is_dark,
+        );
+        push_text(
+            crate::main_window::controls::fit_dp(
+                &acc.name,
+                ((card_w - pill_w - 42.0 * s) / s).max(40.0),
+                11.5,
+            ),
+            pad + 28.0 * s,
+            cy + 6.0 * s,
+            (card_w - pill_w - 42.0 * s).max(40.0 * s),
+            hex_rgb(pal.text),
+            true,
+        );
+        if let Some(wq) = acc.windows.first() {
+            let rem = display_remaining(wq.used_percent);
+            let lvl = headroom_level(wq.used_percent, &wq.tone, &wq.risk, wq.threshold_percent);
+            draw_progress_bar(
+                view,
+                pad + 10.0 * s,
+                cy + 28.0 * s,
+                card_w - 64.0 * s,
+                4.5 * s,
+                rem,
+                wq.threshold_percent,
+                lvl,
+                pal,
+            );
+            push_text(
+                crate::render::layout_kit::format_pct_rounded(rem),
+                pad + card_w - 48.0 * s,
+                cy + 22.0 * s,
+                40.0 * s,
+                hex_rgb(pal.text_secondary),
+                false,
+            );
+        }
+    } else {
+        draw_app_icon(
+            view,
+            pad + 8.0 * s,
+            cy + 8.0 * s,
+            16.0 * s,
+            AppIconStatus::Ok,
+        );
+        push_text(
+            "Token Plan Monitor".to_string(),
+            pad + 28.0 * s,
+            cy + 6.0 * s,
+            (card_w - pill_w - 42.0 * s).max(40.0 * s),
+            hex_rgb(pal.text),
+            true,
+        );
+    }
+    fill_rounded_rect(
+        view,
+        pad + card_w - pill_w - 8.0 * s,
+        cy + 6.0 * s,
+        pill_w,
+        17.0 * s,
+        8.5 * s,
+        hex_rgba(pill_bg, 255),
+    );
+    push_text(
+        pill_label.to_string(),
+        pad + card_w - pill_w - 2.0 * s,
+        cy + 6.5 * s,
+        pill_w - 10.0 * s,
+        hex_rgb(pill_fg),
+        true,
+    );
+    let met_txt = if state.metered.enabled {
+        crate::render::layout_kit::concat3(
+            "按量 ",
+            &super::format_cost(
+                &state.metered.currency_symbol,
+                state.metered.today_cost,
+                state.metered.is_estimated,
+            ),
+            " · ",
+        )
+    } else {
+        String::new()
+    };
+    let mut sum_sub = crate::render::layout_kit::concat2(&met_txt, "Agent ");
+    crate::render::layout_kit::push_u64_dec(
+        &mut sum_sub,
+        (state.agents.len() + state.agent_overflow) as u64,
+    );
+    sum_sub.push_str(" · ");
+    sum_sub.push_str(&state.updated_label);
+    push_text(
+        sum_sub,
+        pad + 10.0 * s,
+        cy + 40.0 * s,
+        card_w - 20.0 * s,
+        hex_rgb(pal.muted),
+        false,
+    );
+    sum_h + 6.0 * s
+}
