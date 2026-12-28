@@ -105,7 +105,7 @@ fn render_page(st: &SettingsState, w: f32) -> Result<(Vec<String>, Vec<HitAction
         0.0,
         w,
         0.0,
-        800.0,
+        1200.0,
         1.0,
         resolve_palette(false),
     );

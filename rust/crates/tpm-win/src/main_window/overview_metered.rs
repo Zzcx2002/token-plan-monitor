@@ -51,7 +51,7 @@ pub(super) fn render_metered_overview_card(
         0.0
     };
     let metered_h = 68.0 + chips_h + breakdown_h;
-    if y > viewport_bottom || y + metered_h < body_y - 1.0 {
+    if y + 34.0 > viewport_bottom || y + metered_h < body_y - 1.0 {
         return metered_h + 10.0;
     }
     draw_inset_group_card(pm, origin_x, y, content_w, metered_h, scale, palette);
@@ -78,18 +78,20 @@ pub(super) fn render_metered_overview_card(
         "今日 {today_fmt} · 本月 {month_fmt} · {}{rate}",
         format_tokens_compact(m.today_tokens)
     );
-    push_text(
-        texts,
-        fit_dp(&today_str, content_w - 28.0, 14.0),
-        origin_x + 14.0,
-        y + 34.0,
-        content_w - 28.0,
-        22.0,
-        TextRole::NumericBold,
-        14.0,
-        palette.text,
-    );
-    if !m.accounts.is_empty() {
+    if y + 56.0 <= viewport_bottom {
+        push_text(
+            texts,
+            fit_dp(&today_str, content_w - 28.0, 14.0),
+            origin_x + 14.0,
+            y + 34.0,
+            content_w - 28.0,
+            22.0,
+            TextRole::NumericBold,
+            14.0,
+            palette.text,
+        );
+    }
+    if !m.accounts.is_empty() && y + 75.0 <= viewport_bottom {
         let mut cx = origin_x + 14.0;
         for ma in m.accounts.iter().take(4) {
             let bal_txt = if let Some(b) = ma.balance {
@@ -185,92 +187,97 @@ pub(super) fn render_metered_overview_card(
         let bar_x = origin_x + 14.0;
         let bar_y = y + 60.0 + chips_h;
         let bar_w = content_w - 28.0;
-        draw_seam(
-            pm,
-            origin_x + 12.0,
-            bar_y - 4.0,
-            content_w - 24.0,
-            scale,
-            palette,
-        );
-        let total_tok: u64 = m3_models.iter().map(|m| m.tokens).sum::<u64>().max(1);
-        let dim_hex = [
-            palette.metered_official,
-            palette.metered_cache,
-            palette.metered_estimate,
-            palette.metered_reasoning,
-            palette.metered_points,
-        ];
-        fill_rounded_rect(
-            pm,
-            bar_x * scale,
-            bar_y * scale,
-            bar_w * scale,
-            8.0 * scale,
-            4.0 * scale,
-            hex_color(palette.trough, 255),
-        );
-        let mut sx = bar_x;
-        for (i, m) in m3_models.iter().enumerate() {
-            let sw = (m.tokens as f32 / total_tok as f32 * bar_w).max(2.0);
+        if bar_y + 8.0 <= viewport_bottom {
+            draw_seam(
+                pm,
+                origin_x + 12.0,
+                bar_y - 4.0,
+                content_w - 24.0,
+                scale,
+                palette,
+            );
+            let total_tok: u64 = m3_models.iter().map(|m| m.tokens).sum::<u64>().max(1);
+            let dim_hex = [
+                palette.metered_official,
+                palette.metered_cache,
+                palette.metered_estimate,
+                palette.metered_reasoning,
+                palette.metered_points,
+            ];
             fill_rounded_rect(
                 pm,
-                sx * scale,
+                bar_x * scale,
                 bar_y * scale,
-                sw.min(bar_x + bar_w - sx) * scale,
+                bar_w * scale,
                 8.0 * scale,
-                3.0 * scale,
-                hex_color(dim_hex[i % 5], 255),
+                4.0 * scale,
+                hex_color(palette.trough, 255),
             );
-            sx += sw;
+            let mut sx = bar_x;
+            for (i, m) in m3_models.iter().enumerate() {
+                let sw = (m.tokens as f32 / total_tok as f32 * bar_w).max(2.0);
+                fill_rounded_rect(
+                    pm,
+                    sx * scale,
+                    bar_y * scale,
+                    sw.min(bar_x + bar_w - sx) * scale,
+                    8.0 * scale,
+                    3.0 * scale,
+                    hex_color(dim_hex[i % 5], 255),
+                );
+                sx += sw;
+            }
         }
         let mut ry = bar_y + 16.0;
         for m in m3_models.iter() {
-            crate::render::layout_kit::draw_resolved_icon_dp(
-                pm,
-                icons,
-                crate::render::layout_kit::IconRef::resolve(&m.brand_id),
-                origin_x + 14.0,
-                ry + 4.0,
-                14.0,
-                scale,
-                is_dark,
-            );
-            push_text(
-                texts,
-                fit_dp(&m.display_name, content_w - 196.0, 12.0),
-                origin_x + 34.0,
-                ry + 3.0,
-                content_w - 196.0,
-                18.0,
-                TextRole::SubheadLatin,
-                12.0,
-                palette.text,
-            );
-            let right_meta = format!("{} · {:.0}%", format_tokens_compact(m.tokens), m.share_pct);
-            let rmw = estimate_text_width_dp(&right_meta, 11.0);
-            push_text(
-                texts,
-                right_meta,
-                origin_x + content_w - 14.0 - rmw,
-                ry + 3.0,
-                rmw + 6.0,
-                18.0,
-                TextRole::Numeric,
-                11.0,
-                palette.muted,
-            );
-            hits.push(HitRegion {
-                x: origin_x + 10.0,
-                y: ry,
-                w: content_w - 20.0,
-                h: 24.0,
-                action: HitAction::JumpModelTokens(m.model_key.clone()),
-                tooltip: Some(vec![
-                    m.display_name.clone(),
-                    "点击跳转 Token 统计并筛选此模型".to_string(),
-                ]),
-            });
+            if ry + 24.0 <= viewport_bottom {
+                crate::render::layout_kit::draw_resolved_icon_dp(
+                    pm,
+                    icons,
+                    crate::render::layout_kit::IconRef::resolve(&m.brand_id),
+                    origin_x + 14.0,
+                    ry + 4.0,
+                    14.0,
+                    scale,
+                    is_dark,
+                );
+                push_text(
+                    texts,
+                    fit_dp(&m.display_name, content_w - 196.0, 12.0),
+                    origin_x + 34.0,
+                    ry + 3.0,
+                    content_w - 196.0,
+                    18.0,
+                    TextRole::SubheadLatin,
+                    12.0,
+                    palette.text,
+                );
+                let right_meta =
+                    format!("{} · {:.0}%", format_tokens_compact(m.tokens), m.share_pct);
+                let rmw = estimate_text_width_dp(&right_meta, 11.0);
+                push_text(
+                    texts,
+                    right_meta,
+                    origin_x + content_w - 14.0 - rmw,
+                    ry + 3.0,
+                    rmw + 6.0,
+                    18.0,
+                    TextRole::Numeric,
+                    11.0,
+                    palette.muted,
+                );
+                hits.push(HitRegion {
+                    x: origin_x + 10.0,
+                    y: ry,
+                    w: content_w - 20.0,
+                    h: 24.0,
+                    action: HitAction::JumpModelTokens(m.model_key.clone()),
+                    tooltip: Some(vec![
+                        m.display_name.clone(),
+                        "点击跳转 Token 统计并筛选此模型".to_string(),
+                    ]),
+                });
+            }
             ry += 26.0;
         }
     }

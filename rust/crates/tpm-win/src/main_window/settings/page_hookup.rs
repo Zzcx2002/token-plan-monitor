@@ -549,7 +549,18 @@ pub fn render_hookup_page(
     y = form_y + form_h + 12.0;
 
     y += render_hookup_batch_card(
-        pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
+        pm,
+        texts,
+        hits,
+        st,
+        icons,
+        is_dark,
+        origin_x,
+        y,
+        content_w,
+        viewport_bot,
+        scale,
+        palette,
     ) + 12.0;
 
     y += crate::main_window::settings::page_hookup_adv::render_hookup_advanced_section(

@@ -313,7 +313,12 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
     let raw =
         fs::read_to_string(root.join("assets/design-tokens.json")).map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    assert!(!raw.contains("#CFD6E3") && !raw.contains("#D2D8E2") && !raw.contains("#7E8799"));
+    assert!(
+        !raw.contains("#CFD6E3")
+            && !raw.contains("#D2D8E2")
+            && !raw.contains("#7E8799")
+            && !raw.contains("#393B44")
+    );
     let mut rs = Vec::new();
     collect_rs(&root.join("rust/crates"), &mut rs)?;
     for p in rs
@@ -350,7 +355,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
             "segTrack": {"dark": {"fillRgba": smd.seg_track_bg, "borderRgba": null}, "light": {"fillRgba": sml.seg_track_bg, "borderRgba": null}},
             "segThumb": {"dark": {"bg": rhex(smd.seg_thumb_bg), "borderRgba": smd.seg_thumb_border, "shadowRgba": smd.seg_thumb_shadow}, "light": {"bg": rhex(sml.seg_thumb_bg), "borderRgba": sml.seg_thumb_border, "shadowRgba": sml.seg_thumb_shadow}},
             "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "border": null, "borderRgba": null}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": null, "borderRgba": null}},
-            "r10Soft": {"dark": {"fieldOutline": rhex(smd.field_outline), "cardElevated": DARK_PALETTE.card_elevated, "warningBorderRgba": smd.warning_border, "headroomTickRgba": smd.headroom_tick}, "light": {"fieldOutline": rhex(sml.field_outline), "cardElevated": LIGHT_PALETTE.card_elevated, "warningBorderRgba": sml.warning_border, "headroomTickRgba": sml.headroom_tick}},
+            "r10Soft": {"dark": {"fieldOutline": rhex(smd.field_outline), "cardElevated": DARK_PALETTE.card_elevated, "toggleOffTrack": rhex(smd.toggle_off_track), "warningBorderRgba": smd.warning_border, "headroomTickRgba": smd.headroom_tick}, "light": {"fieldOutline": rhex(sml.field_outline), "cardElevated": LIGHT_PALETTE.card_elevated, "toggleOffTrack": rhex(sml.toggle_off_track), "warningBorderRgba": sml.warning_border, "headroomTickRgba": sml.headroom_tick}},
             "obsidianBevel": {"topRgba": c::OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, "bottomRgba": c::OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA},
             "contrastRules": {"lightAccentHexBannedAsText": "#007AFF"},
         },

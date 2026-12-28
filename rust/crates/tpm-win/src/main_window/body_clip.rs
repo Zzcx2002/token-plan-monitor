@@ -464,7 +464,7 @@ pub(super) fn clip_body_buffers(
         if item.y < body_y - 1.0 || item.y >= viewport_bottom {
             return false;
         }
-        if item.y + item.font_dp > viewport_bottom + 1.0 {
+        if item.y + item.max_h.min(item.font_dp * 1.35) > viewport_bottom {
             return false;
         }
         true

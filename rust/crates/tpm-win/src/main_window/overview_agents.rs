@@ -74,7 +74,7 @@ pub(super) fn render_agent_panel(
         panel_h += 32.0;
     }
 
-    if y > viewport_bottom || y + panel_h < body_y - 1.0 {
+    if y + 38.0 > viewport_bottom || y + panel_h < body_y - 1.0 {
         return panel_h + 12.0;
     }
     draw_inset_group_card(pm, origin_x, y, content_w, panel_h, scale, palette);
@@ -154,7 +154,7 @@ pub(super) fn render_agent_panel(
     );
     let mut ay = y + 46.0;
 
-    if total_groups == 0 {
+    if total_groups == 0 && ay + 24.0 <= viewport_bottom {
         push_text(
             texts,
             "当前无活跃 Agent 会话",
@@ -191,11 +191,11 @@ pub(super) fn render_agent_panel(
             } else {
                 0.0
             };
-        if ay > viewport_bottom + 16.0 || ay + group_h < body_y - 16.0 {
+        if ay > viewport_bottom || ay + group_h < body_y - 16.0 {
             ay += group_h;
             continue;
         }
-        if ay + row_h >= body_y - 16.0 && ay <= viewport_bottom + 16.0 {
+        if ay + row_h >= body_y - 16.0 && ay + row_h <= viewport_bottom {
             render_parent_row(
                 pm,
                 texts,
@@ -218,7 +218,7 @@ pub(super) fn render_agent_panel(
 
         if !is_collapsed {
             for (si, sub) in grp.subagents.iter().take(sub_shown).enumerate() {
-                if ay > viewport_bottom + 16.0 || ay + sub_h < body_y - 16.0 {
+                if ay + sub_h > viewport_bottom || ay + sub_h < body_y - 16.0 {
                     ay += sub_h;
                     continue;
                 }
@@ -230,7 +230,7 @@ pub(super) fn render_agent_panel(
                 ay += sub_h;
             }
             if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
-                if ay <= viewport_bottom + 16.0 && ay + 24.0 >= body_y - 16.0 {
+                if ay + 24.0 <= viewport_bottom && ay + 24.0 >= body_y - 16.0 {
                     let rem = sub_total - POPUP_MAX_DEFAULT_SUBAGENTS;
                     let lbl = if is_sub_exp {
                         "收起子代理".to_string()
@@ -272,7 +272,10 @@ pub(super) fn render_agent_panel(
             }
         }
     }
-    if total_groups > POPUP_MAX_DEFAULT_GROUPS {
+    if total_groups > POPUP_MAX_DEFAULT_GROUPS
+        && ay + 24.0 <= viewport_bottom
+        && ay + 24.0 >= body_y - 16.0
+    {
         let rem = total_groups - POPUP_MAX_DEFAULT_GROUPS;
         let lbl = if ov.agents_expand_all {
             "收起".to_string()

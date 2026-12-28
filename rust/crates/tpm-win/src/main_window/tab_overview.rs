@@ -315,7 +315,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                 }
                 CardStyle::Bar => 54.0 + banner_h + win_count as f32 * 36.0,
             };
-            if y > viewport_bottom || y + card_h < start_y - 1.0 {
+            if y + 36.0 > viewport_bottom || y + card_h < start_y - 1.0 {
                 y += card_h + 10.0;
                 continue;
             }
@@ -382,71 +382,79 @@ pub(crate) fn render_overview_tab_with_pulse(
             }
 
             if let Some(ref bmsg) = banner_msg {
-                let bcol = if acc.last_error.is_some() {
-                    palette.error
-                } else {
-                    palette.warning
-                };
-                push_text(
-                    texts,
-                    fit_dp(bmsg, content_w - 28.0, 11.0),
-                    origin_x + 14.0,
-                    y + 42.0,
-                    content_w - 28.0,
-                    16.0,
-                    TextRole::Body,
-                    11.0,
-                    bcol,
-                );
+                if y + 58.0 <= viewport_bottom {
+                    let bcol = if acc.last_error.is_some() {
+                        palette.error
+                    } else {
+                        palette.warning
+                    };
+                    push_text(
+                        texts,
+                        fit_dp(bmsg, content_w - 28.0, 11.0),
+                        origin_x + 14.0,
+                        y + 42.0,
+                        content_w - 28.0,
+                        16.0,
+                        TextRole::Body,
+                        11.0,
+                        bcol,
+                    );
+                }
             }
             match state.card_style {
                 CardStyle::Bar => {
                     let mut wy = y + 46.0 + banner_h;
                     for w in &acc.windows {
-                        let rem = (100.0 - w.used_percent).clamp(0.0, 100.0);
-                        let lvl =
-                            headroom_level(w.used_percent, &w.tone, &w.risk, w.threshold_percent);
-                        push_text(
-                            texts,
-                            &w.label,
-                            origin_x + 14.0,
-                            wy,
-                            60.0,
-                            16.0,
-                            TextRole::BodyBold,
-                            12.0,
-                            palette.text_secondary,
-                        );
-                        let clean_r =
-                            crate::surfaces::card_chrome::normalize_reset_label(&w.reset_label);
-                        let meta = if clean_r.is_empty() {
-                            format!("剩余 {:.0}%", rem)
-                        } else {
-                            format!("剩余 {:.0}% · {clean_r} 后重置", rem)
-                        };
-                        let mw = estimate_text_width_dp(&meta, 11.0);
-                        push_text(
-                            texts,
-                            meta,
-                            origin_x + content_w - 14.0 - mw,
-                            wy,
-                            mw + 8.0,
-                            16.0,
-                            TextRole::Numeric,
-                            11.0,
-                            palette.muted,
-                        );
-                        draw_progress_bar(
-                            pm,
-                            (origin_x + 14.0) * scale,
-                            (wy + 19.0) * scale,
-                            (content_w - 28.0) * scale,
-                            7.0 * scale,
-                            rem,
-                            w.threshold_percent,
-                            lvl,
-                            palette,
-                        );
+                        if wy + 26.0 <= viewport_bottom {
+                            let rem = (100.0 - w.used_percent).clamp(0.0, 100.0);
+                            let lvl = headroom_level(
+                                w.used_percent,
+                                &w.tone,
+                                &w.risk,
+                                w.threshold_percent,
+                            );
+                            push_text(
+                                texts,
+                                &w.label,
+                                origin_x + 14.0,
+                                wy,
+                                60.0,
+                                16.0,
+                                TextRole::BodyBold,
+                                12.0,
+                                palette.text_secondary,
+                            );
+                            let clean_r =
+                                crate::surfaces::card_chrome::normalize_reset_label(&w.reset_label);
+                            let meta = if clean_r.is_empty() {
+                                format!("剩余 {:.0}%", rem)
+                            } else {
+                                format!("剩余 {:.0}% · {clean_r} 后重置", rem)
+                            };
+                            let mw = estimate_text_width_dp(&meta, 11.0);
+                            push_text(
+                                texts,
+                                meta,
+                                origin_x + content_w - 14.0 - mw,
+                                wy,
+                                mw + 8.0,
+                                16.0,
+                                TextRole::Numeric,
+                                11.0,
+                                palette.muted,
+                            );
+                            draw_progress_bar(
+                                pm,
+                                (origin_x + 14.0) * scale,
+                                (wy + 19.0) * scale,
+                                (content_w - 28.0) * scale,
+                                7.0 * scale,
+                                rem,
+                                w.threshold_percent,
+                                lvl,
+                                palette,
+                            );
+                        }
                         wy += 36.0;
                     }
                 }

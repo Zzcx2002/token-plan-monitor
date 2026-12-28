@@ -52,7 +52,7 @@ pub(super) fn brand_key_for_cli(cli_id: &str) -> &str {
 /// Draw the in-flow L1 `Inset Grouped` `"批量同步多端"` card (`r = 12dp`, zero sticky footer).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn render_hookup_batch_card(
+pub(crate) fn render_hookup_batch_card(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
@@ -62,6 +62,7 @@ pub(super) fn render_hookup_batch_card(
     origin_x: f32,
     y: f32,
     content_w: f32,
+    viewport_bot: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
@@ -114,260 +115,266 @@ pub(super) fn render_hookup_batch_card(
     draw_settings_group_card(
         pm, origin_x, y, content_w, card_h, false, scale, is_dark, palette,
     );
-    push_text(
-        texts,
-        "批量同步多端",
-        ix,
-        y + 11.0,
-        140.0,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
-    let cnt_lbl = format!("已选 {selected_n} / 5 项");
-    let cnt_w = estimate_text_width_dp(&cnt_lbl, 11.0) + 6.0;
-    push_text(
-        texts,
-        cnt_lbl,
-        ix + iw - cnt_w,
-        y + 13.0,
-        cnt_w,
-        16.0,
-        TextRole::Numeric,
-        11.0,
-        palette.muted,
-    );
-    draw_inset_hairline(pm, origin_x, y + 36.0, content_w, 14.0, scale, palette);
+    if y + 36.0 <= viewport_bot {
+        push_text(
+            texts,
+            "批量同步多端",
+            ix,
+            y + 11.0,
+            140.0,
+            18.0,
+            TextRole::BodyBold,
+            13.0,
+            palette.text,
+        );
+        let cnt_lbl = format!("已选 {selected_n} / 5 项");
+        let cnt_w = estimate_text_width_dp(&cnt_lbl, 11.0) + 6.0;
+        push_text(
+            texts,
+            cnt_lbl,
+            ix + iw - cnt_w,
+            y + 13.0,
+            cnt_w,
+            16.0,
+            TextRole::Numeric,
+            11.0,
+            palette.muted,
+        );
+        draw_inset_hairline(pm, origin_x, y + 36.0, content_w, 14.0, scale, palette);
+    }
 
     let mut ry = y + 38.0;
     for (idx, row) in rows.iter().enumerate() {
-        if idx > 0 {
-            draw_inset_hairline(pm, origin_x, ry, content_w, 14.0, scale, palette);
-        }
-        let bs = 16.0;
-        let bx = ix;
-        let by = ry + 8.0;
-        let soft = crate::render::surface_tokens::SoftMainTokens::resolve(is_dark);
-        let (fill, border_col) = if !row.route_ok {
-            (
-                palette.well_inset,
-                hex_color(palette.sec_btn_disabled_fg, 255),
-            )
-        } else if row.checked {
-            (palette.button_top, hex_color(palette.accent, 255))
-        } else {
-            (
-                palette.field,
-                crate::render::surface_tokens::rgba_color(soft.field_outline),
-            )
-        };
-        fill_rounded_rect(
-            pm,
-            bx * scale,
-            by * scale,
-            bs * scale,
-            bs * scale,
-            4.0 * scale,
-            hex_color(fill, 255),
-        );
-        stroke_rounded_rect(
-            pm,
-            bx * scale,
-            by * scale,
-            bs * scale,
-            bs * scale,
-            4.0 * scale,
-            1.0,
-            border_col,
-        );
-        if row.checked {
-            crate::render::icons::draw_checkmark(
-                pm,
-                (bx + bs * 0.5) * scale,
-                (by + bs * 0.5) * scale,
-                9.5 * scale,
-                hex_color(palette.button_text, 255),
-            );
-        }
-        hits.push(HitRegion {
-            x: ix - 8.0,
-            y: ry,
-            w: 32.0,
-            h: 32.0,
-            action: if row.route_ok {
-                HitAction::SettingsToggleBatchCli(row.cli_id.to_string())
+        if ry + row.row_h <= viewport_bot {
+            if idx > 0 {
+                draw_inset_hairline(pm, origin_x, ry, content_w, 14.0, scale, palette);
+            }
+            let bs = 16.0;
+            let bx = ix;
+            let by = ry + 8.0;
+            let soft = crate::render::surface_tokens::SoftMainTokens::resolve(is_dark);
+            let (fill, border_col) = if !row.route_ok {
+                (
+                    palette.well_inset,
+                    hex_color(palette.sec_btn_disabled_fg, 255),
+                )
+            } else if row.checked {
+                (palette.button_top, hex_color(palette.accent, 255))
             } else {
-                HitAction::None
-            },
-            tooltip: None,
-        });
-
-        let mut tx = ix + 26.0;
-        if let Some(pool) = icons {
-            let bkey = brand_key_for_cli(row.cli_id);
-            let icon_id = canonical_brand_icon_id(bkey).unwrap_or(bkey);
-            draw_resolved_icon_dp(
+                (
+                    palette.field,
+                    crate::render::surface_tokens::rgba_color(soft.field_outline),
+                )
+            };
+            fill_rounded_rect(
                 pm,
-                pool,
-                IconRef::resolve(icon_id),
-                tx,
-                ry + 9.0,
-                14.0,
-                scale,
-                is_dark,
+                bx * scale,
+                by * scale,
+                bs * scale,
+                bs * scale,
+                4.0 * scale,
+                hex_color(fill, 255),
             );
-            tx += 20.0;
-        }
-        push_text(
-            texts,
-            row.label,
-            tx,
-            ry + 8.0,
-            120.0,
-            16.0,
-            TextRole::Body,
-            12.0,
-            if row.route_ok {
-                palette.text
-            } else {
-                palette.sec_btn_disabled_fg
-            },
-        );
-        let bw = badge_pill_width(&row.badge);
-        draw_badge_pill(
-            pm,
-            texts,
-            ix + iw - bw,
-            ry + 6.0,
-            &row.badge,
-            badge_tone_for_status(&row.badge),
-            scale,
-            palette,
-        );
-        if !row.installed && !row.show_path_line {
-            let ew = 54.0;
-            let ex = ix + iw - bw - ew - 8.0;
-            push_text(
-                texts,
-                "展开路径",
-                ex,
-                ry + 9.0,
-                ew,
-                14.0,
-                TextRole::Body,
-                11.0,
-                palette.accent_link,
+            stroke_rounded_rect(
+                pm,
+                bx * scale,
+                by * scale,
+                bs * scale,
+                bs * scale,
+                4.0 * scale,
+                1.0,
+                border_col,
             );
+            if row.checked {
+                crate::render::icons::draw_checkmark(
+                    pm,
+                    (bx + bs * 0.5) * scale,
+                    (by + bs * 0.5) * scale,
+                    9.5 * scale,
+                    hex_color(palette.button_text, 255),
+                );
+            }
             hits.push(HitRegion {
-                x: ex - 4.0,
-                y: ry + 2.0,
-                w: ew + 8.0,
-                h: 28.0,
-                action: HitAction::SettingsToggleBatchUninstalledExpand(row.cli_id.to_string()),
+                x: ix - 8.0,
+                y: ry,
+                w: 32.0,
+                h: 32.0,
+                action: if row.route_ok {
+                    HitAction::SettingsToggleBatchCli(row.cli_id.to_string())
+                } else {
+                    HitAction::None
+                },
                 tooltip: None,
             });
-        }
-        if row.show_path_line && !row.path_str.is_empty() {
-            let hint = format!("未检测到 {} · 勾选预写将新建：{}", row.label, row.path_str);
-            let hw = (iw - 26.0).max(80.0);
+
+            let mut tx = ix + 26.0;
+            if let Some(pool) = icons {
+                let bkey = brand_key_for_cli(row.cli_id);
+                let icon_id = canonical_brand_icon_id(bkey).unwrap_or(bkey);
+                draw_resolved_icon_dp(
+                    pm,
+                    pool,
+                    IconRef::resolve(icon_id),
+                    tx,
+                    ry + 9.0,
+                    14.0,
+                    scale,
+                    is_dark,
+                );
+                tx += 20.0;
+            }
             push_text(
                 texts,
-                fit_dp(&hint, hw, 11.0),
-                ix + 26.0,
-                ry + 26.0,
-                hw,
-                15.0,
-                TextRole::Numeric,
-                11.0,
-                palette.muted,
+                row.label,
+                tx,
+                ry + 8.0,
+                120.0,
+                16.0,
+                TextRole::Body,
+                12.0,
+                if row.route_ok {
+                    palette.text
+                } else {
+                    palette.sec_btn_disabled_fg
+                },
             );
-            hits.push(HitRegion {
-                x: ix + 26.0,
-                y: ry + 24.0,
-                w: hw,
-                h: 18.0,
-                action: HitAction::None,
-                tooltip: Some(vec![hint]),
-            });
+            let bw = badge_pill_width(&row.badge);
+            draw_badge_pill(
+                pm,
+                texts,
+                ix + iw - bw,
+                ry + 6.0,
+                &row.badge,
+                badge_tone_for_status(&row.badge),
+                scale,
+                palette,
+            );
+            if !row.installed && !row.show_path_line {
+                let ew = 54.0;
+                let ex = ix + iw - bw - ew - 8.0;
+                push_text(
+                    texts,
+                    "展开路径",
+                    ex,
+                    ry + 9.0,
+                    ew,
+                    14.0,
+                    TextRole::Body,
+                    11.0,
+                    palette.accent_link,
+                );
+                hits.push(HitRegion {
+                    x: ex - 4.0,
+                    y: ry + 2.0,
+                    w: ew + 8.0,
+                    h: 28.0,
+                    action: HitAction::SettingsToggleBatchUninstalledExpand(row.cli_id.to_string()),
+                    tooltip: None,
+                });
+            }
+            if row.show_path_line && !row.path_str.is_empty() {
+                let hint = format!("未检测到 {} · 勾选预写将新建：{}", row.label, row.path_str);
+                let hw = (iw - 26.0).max(80.0);
+                push_text(
+                    texts,
+                    fit_dp(&hint, hw, 11.0),
+                    ix + 26.0,
+                    ry + 26.0,
+                    hw,
+                    15.0,
+                    TextRole::Numeric,
+                    11.0,
+                    palette.muted,
+                );
+                hits.push(HitRegion {
+                    x: ix + 26.0,
+                    y: ry + 24.0,
+                    w: hw,
+                    h: 18.0,
+                    action: HitAction::None,
+                    tooltip: Some(vec![hint]),
+                });
+            }
         }
         ry += row.row_h;
     }
 
-    draw_inset_hairline(pm, origin_x, ry + 2.0, content_w, 14.0, scale, palette);
     let btn_y = ry + 10.0;
-    if selected_n == 0 {
-        let bw = 156.0;
-        fill_rounded_rect(
-            pm,
-            ix * scale,
-            btn_y * scale,
-            bw * scale,
-            30.0 * scale,
-            8.0 * scale,
-            hex_color(palette.button_disabled, 255),
-        );
-        let fg = if is_dark {
-            palette.text_tertiary
+    if btn_y + 30.0 <= viewport_bot {
+        draw_inset_hairline(pm, origin_x, ry + 2.0, content_w, 14.0, scale, palette);
+        if selected_n == 0 {
+            let bw = 156.0;
+            fill_rounded_rect(
+                pm,
+                ix * scale,
+                btn_y * scale,
+                bw * scale,
+                30.0 * scale,
+                8.0 * scale,
+                hex_color(palette.button_disabled, 255),
+            );
+            let fg = if is_dark {
+                palette.text_tertiary
+            } else {
+                palette.text_secondary
+            };
+            push_text_centered(
+                texts,
+                "批量应用已选 (0)",
+                ix + 4.0,
+                btn_y + 7.0,
+                bw - 8.0,
+                16.0,
+                TextRole::BodyBold,
+                11.0,
+                fg,
+            );
+        } else if selected_n == 1 {
+            draw_action_button(
+                pm,
+                texts,
+                hits,
+                ix,
+                btn_y,
+                164.0,
+                30.0,
+                scale,
+                "预览并应用已选 (1)",
+                false,
+                HitAction::SettingsPreviewBatchHookup,
+                palette,
+            );
         } else {
-            palette.text_secondary
-        };
-        push_text_centered(
-            texts,
-            "批量应用已选 (0)",
-            ix + 4.0,
-            btn_y + 7.0,
-            bw - 8.0,
-            16.0,
-            TextRole::BodyBold,
-            11.0,
-            fg,
-        );
-    } else if selected_n == 1 {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            ix,
-            btn_y,
-            164.0,
-            30.0,
-            scale,
-            "预览并应用已选 (1)",
-            false,
-            HitAction::SettingsPreviewBatchHookup,
-            palette,
-        );
-    } else {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            ix,
-            btn_y,
-            156.0,
-            30.0,
-            scale,
-            &format!("批量应用已选 ({selected_n})"),
-            true,
-            HitAction::SettingsPreviewBatchHookup,
-            palette,
-        );
-    }
-    if st.hookup_source_kind == "proxy" {
-        let nx = ix + 174.0;
-        let nw = (ix + iw - nx).max(80.0);
-        push_text(
-            texts,
-            fit_dp("本地代理模式请使用上方单端写入", nw, 11.0),
-            nx,
-            btn_y + 8.0,
-            nw,
-            15.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
+            draw_action_button(
+                pm,
+                texts,
+                hits,
+                ix,
+                btn_y,
+                156.0,
+                30.0,
+                scale,
+                &format!("批量应用已选 ({selected_n})"),
+                true,
+                HitAction::SettingsPreviewBatchHookup,
+                palette,
+            );
+        }
+        if st.hookup_source_kind == "proxy" {
+            let nx = ix + 174.0;
+            let nw = (ix + iw - nx).max(80.0);
+            push_text(
+                texts,
+                fit_dp("本地代理模式请使用上方单端写入", nw, 11.0),
+                nx,
+                btn_y + 8.0,
+                nw,
+                15.0,
+                TextRole::Body,
+                11.0,
+                palette.muted,
+            );
+        }
     }
     card_h
 }

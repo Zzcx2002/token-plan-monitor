@@ -546,6 +546,15 @@ fn gate_r10_2_soft_tokens_and_wcag() -> Result<(), String> {
             hex_rgb(DARK_PALETTE.card)?
         ) >= 6.45
     );
+    let dto = rgb_tuple(SOFT_MAIN_DARK.toggle_off_track);
+    assert_eq!(dto, (0x6D, 0x72, 0x80));
+    assert_eq!(SOFT_MAIN_LIGHT.toggle_off_track, [0xC6, 0xCC, 0xD8, 255]);
+    for bg in ["#26272C", "#25262B", "#171719", "#FFFFFF"] {
+        assert!(
+            cr(dto, hex_rgb(bg)?) >= 3.0,
+            "dark toggle OFF CR vs {bg} < 3.0"
+        );
+    }
     let light_text = [
         LIGHT_PALETTE.accent_link,
         LIGHT_PALETTE.text,
