@@ -248,6 +248,8 @@ fn l1_p0_3_history_filter_preserves_cached_plan_and_metered_balances() {
         }],
         last_error: None,
         is_stale: false,
+        stale_hint: None,
+        updated_hint: None,
     }]);
     cs.cached_plan_updated_label = Some("12:34".to_string());
     cs.cached_metered_balances

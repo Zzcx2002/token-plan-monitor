@@ -395,14 +395,32 @@ fn collect_jsonl_files(dir: &Path, out: &mut Vec<(PathBuf, SystemTime)>) {
 pub fn read_codex_session_rate_limits(
     sessions_root: &Path,
 ) -> Option<(Value, Option<DateTime<Utc>>)> {
-    if is_unsafe_path(sessions_root) || !sessions_root.is_dir() {
-        return None;
-    }
-    let mut files = Vec::new();
-    collect_jsonl_files(sessions_root, &mut files);
-    crate::small_sort::sort_by_key(&mut files, |a| std::cmp::Reverse(a.1));
+    read_codex_session_rate_limits_multi(std::slice::from_ref(&sessions_root.to_path_buf()))
+}
 
-    for (path, _) in files.into_iter().take(MAX_LOG_FILES_TO_SCAN) {
+/// Read-only tail scan across multiple session roots (e.g. primary + Orca runtime sessions).
+pub fn read_codex_session_rate_limits_multi(
+    roots: &[PathBuf],
+) -> Option<(Value, Option<DateTime<Utc>>)> {
+    let mut seen_roots = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for root in roots {
+        let key = root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !seen_roots.insert(key) || is_unsafe_path(root) || !root.is_dir() {
+            continue;
+        }
+        collect_jsonl_files(root, &mut files);
+    }
+    crate::small_sort::sort_by_key(&mut files, |a| std::cmp::Reverse(a.1));
+    let mut seen_files = std::collections::HashSet::new();
+    for (path, _) in files
+        .into_iter()
+        .filter(|(p, _)| seen_files.insert(p.clone()))
+        .take(MAX_LOG_FILES_TO_SCAN)
+    {
         if is_unsafe_path(&path) {
             continue;
         }
@@ -443,17 +461,30 @@ pub trait CodexRpcSource: Send + Sync {
 
 pub struct CodexClient<R: CodexRpcSource> {
     rpc_source: R,
-    sessions_root: Option<PathBuf>,
+    session_roots: Vec<PathBuf>,
     last_live_queried_at: Option<DateTime<Utc>>,
 }
 
 impl<R: CodexRpcSource> CodexClient<R> {
     pub fn new(rpc_source: R, sessions_root: Option<PathBuf>) -> Self {
+        Self::with_session_roots(rpc_source, sessions_root.into_iter().collect())
+    }
+
+    pub fn with_session_roots(rpc_source: R, session_roots: Vec<PathBuf>) -> Self {
         Self {
             rpc_source,
-            sessions_root,
+            session_roots,
             last_live_queried_at: None,
         }
+    }
+
+    pub fn with_last_live_queried_at(mut self, ts: Option<DateTime<Utc>>) -> Self {
+        self.last_live_queried_at = ts;
+        self
+    }
+
+    pub fn last_live_queried_at(&self) -> Option<DateTime<Utc>> {
+        self.last_live_queried_at
     }
 
     pub fn query(&mut self, now: DateTime<Utc>) -> ProviderResult<UsageSnapshot> {
@@ -477,8 +508,8 @@ impl<R: CodexRpcSource> CodexClient<R> {
             return Err(tier1_err);
         }
 
-        if let Some(ref root) = self.sessions_root {
-            if let Some((rl, ts)) = read_codex_session_rate_limits(root) {
+        if !self.session_roots.is_empty() {
+            if let Some((rl, ts)) = read_codex_session_rate_limits_multi(&self.session_roots) {
                 let observed_at = ts.unwrap_or(now);
                 if let Ok(snap) = parse_codex_rate_limits(&rl, observed_at) {
                     let regressed = self
@@ -510,5 +541,55 @@ impl<R: CodexRpcSource> CodexClient<R> {
             )));
         }
         Ok(vec![self.query(now)?])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rl_line(used: u32, ts: &str) -> String {
+        format!("{{\"type\":\"event_msg\",\"timestamp\":\"{ts}\",\"payload\":{{\"type\":\"token_count\",\"rate_limits\":{{\"primary\":{{\"used_percent\":{used},\"window_minutes\":300}}}}}}}}\n")
+    }
+
+    fn pct(h: &Option<(Value, Option<DateTime<Utc>>)>) -> Option<u64> {
+        h.as_ref()?.0["primary"]["used_percent"].as_u64()
+    }
+
+    #[test]
+    fn multi_root_picks_newest_respects_file_cap_and_tail_limit() {
+        let base = std::env::temp_dir().join(format!("tpm-cx-{}", uuid::Uuid::new_v4().simple()));
+        let (r1, r2) = (base.join("p"), base.join("orca").join("sessions"));
+        let (cap, tail) = (base.join("cap"), base.join("tail"));
+        for d in [&r1, &r2, &cap, &tail] {
+            let _ = fs::create_dir_all(d);
+        }
+        let _ = fs::write(r1.join("a.jsonl"), rl_line(11, "2026-12-28T01:00:00Z"));
+        let _ = fs::write(r2.join("x.txt"), rl_line(99, "2026-12-28T09:00:00Z"));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let _ = fs::write(r2.join("b.jsonl"), rl_line(44, "2026-12-28T02:00:00Z"));
+        let roots = vec![r1, r2.clone(), r2, base.join("missing")];
+        assert_eq!(pct(&read_codex_session_rate_limits_multi(&roots)), Some(44));
+        let _ = fs::write(cap.join("00.jsonl"), rl_line(77, "2026-12-28T03:00:00Z"));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        for i in 0..MAX_LOG_FILES_TO_SCAN {
+            let _ = fs::write(cap.join(format!("{i:02}.jsonl")), "{}\n");
+        }
+        assert!(read_codex_session_rate_limits_multi(&[cap]).is_none());
+        let pad = format!("{}\n", "x".repeat(MAX_TAIL_BYTES + 16 * 1024));
+        let _ = fs::write(
+            tail.join("a.jsonl"),
+            format!("{}{pad}", rl_line(55, "2026-12-28T04:00:00Z")),
+        );
+        assert!(read_codex_session_rate_limits_multi(std::slice::from_ref(&tail)).is_none());
+        let _ = fs::write(
+            tail.join("b.jsonl"),
+            format!("{pad}{}", rl_line(66, "2026-12-28T05:00:00Z")),
+        );
+        assert_eq!(
+            pct(&read_codex_session_rate_limits_multi(&[tail])),
+            Some(66)
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

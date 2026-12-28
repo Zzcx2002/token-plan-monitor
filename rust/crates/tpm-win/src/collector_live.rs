@@ -3,12 +3,21 @@
 //! Live 5-provider quota polling (`HttpTransport` + atomic snapshot/history persistence)
 //! and plan history cycle loader. Metered exact-`Decimal` aggregation lives in `collector_metered.rs`.
 
-use std::collections::HashSet;
+#[path = "collector_live_local.rs"]
+mod collector_live_local;
+
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use crate::collector_history_io::format_reset_countdown;
+pub(crate) use self::collector_live_local::{
+    has_live_antigravity_process, query_antigravity_local, query_antigravity_tier1_only,
+    query_antigravity_with_cli, query_codex_local, query_codex_with_rpc, sanitized_codex_error,
+    sanitized_provider_error, ANTIGRAVITY_EXES,
+};
+#[cfg(test)]
+pub(crate) use self::collector_live_local::{normalize_exe_stem, SliceAntigravityDiscovery};
 pub use crate::collector_history_io::load_plan_history_for_account;
 #[cfg(test)]
 pub(crate) use crate::collector_history_io::nested_history_path;
@@ -17,6 +26,8 @@ pub use crate::collector_history_io::{load_plan_history, load_plan_history_filte
 pub(crate) use crate::collector_history_io::{
     nested_snapshot_path, persist_snapshot_and_history, quota_account_hash,
 };
+use crate::collector_local_providers::LocalProviderAccountCache;
+use crate::collector_plan_view::{cached_json_to_plan_view, snapshot_to_plan_view};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -25,64 +36,18 @@ use tpm_core::http::{
 };
 use tpm_core::metered::proxy::is_forbidden_host;
 use tpm_core::presentation::brand::{brand_display_name, canonical_brand_icon_id};
-use tpm_core::providers::antigravity::{
-    default_daemon_dirs, discover_daemon_file_servers, parse_csrf_and_endpoints_from_args,
-    AntigravityClient, LocalServerEndpoint, ServerDiscovery,
-};
 use tpm_core::providers::bailian_client::BailianClient;
-use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
 use tpm_core::providers::mimo::XiaomiMiMoClient;
 use tpm_core::providers::models::{
-    Credentials, ProviderErrorDetail, ProviderResult, UsageSnapshot,
+    Credentials, ErrorCategory, ProviderErrorDetail, ProviderResult, UsageSnapshot,
 };
 use tpm_core::providers::signing::{ALIYUN_OFFICIAL_HOSTS, VOLCENGINE_OPENAPI_HOST};
 use tpm_core::providers::volcengine::VolcengineClient;
 use tpm_core::schema::config::PlanAccountConfig;
 use tpm_core::schema::read_json_value;
-use tpm_core::sys_win::process_spi::{SpiProcessRow, SpiProcessSampler};
+use tpm_core::sys_win::process_spi::SpiProcessRow;
 
-use crate::state::{PlanAccountView, WindowQuotaView};
-
-pub(crate) const ANTIGRAVITY_EXES: &[&str] = &[
-    "language_server.exe",
-    "language_server_windows_x64.exe",
-    "antigravity.exe",
-];
-
-/// Reuse already-polled `SpiProcessRow` entries for Antigravity loopback discovery.
-pub(crate) struct SliceAntigravityDiscovery<'a>(pub(crate) &'a [SpiProcessRow]);
-
-impl ServerDiscovery for SliceAntigravityDiscovery<'_> {
-    fn discover(&self) -> Vec<LocalServerEndpoint> {
-        let live: Vec<(u32, &str, &str)> = self
-            .0
-            .iter()
-            .filter(|r| ANTIGRAVITY_EXES.contains(&r.image_name.to_ascii_lowercase().as_str()))
-            .map(|r| (r.pid, r.image_name.as_str(), r.args.as_str()))
-            .collect();
-        if live.is_empty() {
-            return Vec::new();
-        }
-        let mut endpoints = discover_daemon_file_servers(&live, &default_daemon_dirs());
-        let daemon_pids: HashSet<u32> = endpoints.iter().map(|ep| ep.pid).collect();
-        for (pid, _name, args) in live {
-            if daemon_pids.contains(&pid) {
-                continue;
-            }
-            let (Some(csrf), port_schemes) = parse_csrf_and_endpoints_from_args(args) else {
-                continue;
-            };
-            for (port, scheme) in port_schemes {
-                if let Ok(ep) =
-                    LocalServerEndpoint::new(pid, "127.0.0.1", port, csrf.clone(), scheme)
-                {
-                    endpoints.push(ep);
-                }
-            }
-        }
-        endpoints
-    }
-}
+use crate::state::PlanAccountView;
 
 const MIMO_OFFICIAL_HOSTS: &[&str] = &[
     "token-plan-cn.xiaomimimo.com",
@@ -252,19 +217,37 @@ where
     T: HttpTransport,
     F: Fn(&str, &str) -> Option<Credentials>,
 {
-    let name = if !acc.label.trim().is_empty() {
-        acc.label.trim().to_string()
-    } else {
-        let bn = brand_display_name(&acc.provider);
-        if !bn.is_empty() {
-            bn.to_string()
-        } else {
-            tpm_core::presentation::labels::sanitize_display_label(&acc.provider)
-        }
-    };
-    let brand_id = canonical_brand_icon_id(&acc.provider)
-        .unwrap_or("")
-        .to_string();
+    let stop = AtomicBool::new(false);
+    poll_plan_account_full(
+        data_dir,
+        acc,
+        threshold_pct,
+        transport,
+        load_cred,
+        spi_rows,
+        None,
+        &stop,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn poll_plan_account_full<T, F>(
+    data_dir: &Path,
+    acc: &PlanAccountConfig,
+    threshold_pct: f64,
+    transport: T,
+    load_cred: &F,
+    spi_rows: Option<&[SpiProcessRow]>,
+    mut local_cache: Option<&mut LocalProviderAccountCache>,
+    stop_flag: &AtomicBool,
+    now: DateTime<Utc>,
+) -> PlanAccountView
+where
+    T: HttpTransport,
+    F: Fn(&str, &str) -> Option<Credentials>,
+{
+    let (name, brand_id) = resolve_account_display(acc);
     let mut account_hash = quota_account_hash(&acc.provider, None);
     let plan_scope = normalize_plan_scope(&acc.provider, &acc.plan_scope);
     let raw_base_url = acc
@@ -281,22 +264,22 @@ where
                     "collector",
                     &format!("rejected custom base_url for {}: {msg}", acc.provider),
                 );
-                return PlanAccountView {
-                    id: acc.account_id.clone(),
-                    name,
-                    brand_id,
-                    tone: "error".to_string(),
-                    windows: Vec::new(),
-                    last_error: Some(msg),
-                    is_stale: false,
-                };
+                return error_plan_view(&acc.account_id, &name, &brand_id, msg);
             }
         },
         None => None,
     };
-    let snap_opt = match acc.provider.as_str() {
-        "antigravity" => query_antigravity_local(transport, spi_rows, plan_scope, now),
-        "codex" => query_codex_local(plan_scope, now),
+    let poll_res: Result<UsageSnapshot, Option<ProviderErrorDetail>> = match acc.provider.as_str() {
+        "antigravity" => query_antigravity_local(
+            transport,
+            spi_rows,
+            plan_scope,
+            local_cache.as_deref_mut(),
+            stop_flag,
+            now,
+        )
+        .map_err(Some),
+        "codex" => query_codex_local(plan_scope, local_cache, stop_flag, now).map_err(Some),
         _ => match load_cred(&acc.provider, &acc.account_id) {
             Some(creds) => {
                 account_hash = quota_account_hash(&acc.provider, Some(&creds));
@@ -309,32 +292,93 @@ where
                     transport,
                     now,
                 )
+                .map_err(Some)
             }
-            None => None,
+            None => Err(None),
         },
     };
-    if let Some(snap) = snap_opt {
-        persist_snapshot_and_history(data_dir, acc, account_hash.as_deref(), &snap);
-        return snapshot_to_view(&acc.account_id, &name, &brand_id, &snap, threshold_pct, now);
+    match poll_res {
+        Ok(snap) => {
+            persist_snapshot_and_history(data_dir, acc, account_hash.as_deref(), &snap);
+            snapshot_to_plan_view(&acc.account_id, &name, &brand_id, &snap, threshold_pct, now)
+        }
+        Err(Some(err))
+            if acc.provider == "codex"
+                && matches!(
+                    err.category,
+                    ErrorCategory::Authentication | ErrorCategory::NoActivePlan
+                ) =>
+        {
+            error_plan_view(
+                &acc.account_id,
+                &name,
+                &brand_id,
+                sanitized_codex_error(&err).to_string(),
+            )
+        }
+        Err(err_opt) => {
+            if let Some(cached) = load_cached_snapshot_at(
+                data_dir,
+                acc,
+                account_hash.as_deref(),
+                &name,
+                &brand_id,
+                threshold_pct,
+                now,
+                err_opt.as_ref(),
+            ) {
+                return cached;
+            }
+            let (tone, msg) = match err_opt {
+                None => ("unconfigured", "无法获取配额数据".to_string()),
+                Some(ref e) => (
+                    "error",
+                    sanitized_provider_error(&acc.provider, e).to_string(),
+                ),
+            };
+            PlanAccountView {
+                id: acc.account_id.clone(),
+                name,
+                brand_id,
+                tone: tone.to_string(),
+                windows: Vec::new(),
+                last_error: Some(msg),
+                is_stale: false,
+                stale_hint: None,
+                updated_hint: None,
+            }
+        }
     }
-    if let Some(cached) = load_cached_snapshot(
-        data_dir,
-        acc,
-        account_hash.as_deref(),
-        &name,
-        &brand_id,
-        threshold_pct,
-    ) {
-        return cached;
-    }
+}
+
+pub(crate) fn resolve_account_display(acc: &PlanAccountConfig) -> (String, String) {
+    let name = if !acc.label.trim().is_empty() {
+        acc.label.trim().to_string()
+    } else {
+        let bn = brand_display_name(&acc.provider);
+        if !bn.is_empty() {
+            bn.to_string()
+        } else {
+            tpm_core::presentation::labels::sanitize_display_label(&acc.provider)
+        }
+    };
+    let brand_id = canonical_brand_icon_id(&acc.provider)
+        .unwrap_or("")
+        .to_string();
+    (name, brand_id)
+}
+
+fn error_plan_view(account_id: &str, name: &str, brand_id: &str, msg: String) -> PlanAccountView {
     PlanAccountView {
-        id: acc.account_id.clone(),
-        name,
-        brand_id,
-        tone: "unconfigured".to_string(),
+        id: account_id.to_string(),
+        name: name.to_string(),
+        brand_id: brand_id.to_string(),
+        tone: "error".to_string(),
         windows: Vec::new(),
-        last_error: Some("无法获取配额数据".to_string()),
+        last_error: Some(msg),
         is_stale: false,
+        stale_hint: None,
+        updated_hint: None,
     }
 }
 
@@ -347,7 +391,7 @@ fn query_provider<T: HttpTransport>(
     creds: Credentials,
     transport: T,
     now: DateTime<Utc>,
-) -> Option<UsageSnapshot> {
+) -> ProviderResult<UsageSnapshot> {
     let wrapped = DynHttpTransport {
         inner: &transport,
         base: custom_base,
@@ -363,7 +407,7 @@ pub(crate) fn query_provider_dyn(
     creds: Credentials,
     transport: DynHttpTransport<'_>,
     now: DateTime<Utc>,
-) -> Option<UsageSnapshot> {
+) -> ProviderResult<UsageSnapshot> {
     let plain = DynHttpTransport {
         inner: transport.inner,
         base: None,
@@ -376,56 +420,13 @@ pub(crate) fn query_provider_dyn(
         "xiaomi_mimo" => {
             XiaomiMiMoClient::new(region, Some(creds), transport).query_all(plan_scope, now)
         }
-        _ => return None,
+        _ => {
+            return Err(ProviderErrorDetail::configuration("不支持的服务商"));
+        }
     };
-    res.ok().and_then(|v| v.into_iter().next())
-}
-
-/// Poll local Antigravity language server via Connect loopback RPC (never reads `auth.json`).
-#[inline(never)]
-fn query_antigravity_local<T: HttpTransport>(
-    transport: T,
-    spi_rows: Option<&[SpiProcessRow]>,
-    plan_scope: &str,
-    now: DateTime<Utc>,
-) -> Option<UsageSnapshot> {
-    let owned_rows;
-    let rows = if let Some(r) = spi_rows {
-        r
-    } else {
-        let mut spi = SpiProcessSampler::new();
-        let targets: HashSet<String> = ANTIGRAVITY_EXES.iter().map(|s| (*s).to_string()).collect();
-        owned_rows = spi.poll(&targets, Some(std::process::id())).ok()?;
-        &owned_rows
-    };
-    AntigravityClient::new(transport, SliceAntigravityDiscovery(rows))
-        .query_all(plan_scope, now)
-        .ok()
-        .and_then(|v| v.into_iter().next())
-}
-
-struct CodexSessionOnlyRpc;
-
-impl CodexRpcSource for CodexSessionOnlyRpc {
-    fn read_rate_limits(&self) -> ProviderResult<Value> {
-        Err(ProviderErrorDetail::transient(
-            "codex app-server rpc disabled in passive poll",
-            None,
-        ))
-    }
-}
-
-/// Poll local Codex rate limits from session JSONL fallback (NEVER reads `~/.codex/auth.json`).
-#[inline(never)]
-fn query_codex_local(plan_scope: &str, now: DateTime<Utc>) -> Option<UsageSnapshot> {
-    let sessions_root = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".codex")))
-        .map(|base| base.join("sessions"));
-    CodexClient::new(CodexSessionOnlyRpc, sessions_root)
-        .query_all(plan_scope, now)
-        .ok()
-        .and_then(|v| v.into_iter().next())
+    res?.into_iter()
+        .next()
+        .ok_or_else(|| ProviderErrorDetail::parse("未返回配额窗口"))
 }
 
 #[inline(never)]
@@ -467,24 +468,7 @@ fn resolve_cached_snapshot_json(
     read_json_value(&flat).ok().flatten()
 }
 
-fn extract_snapshot_windows(raw: &Value) -> Option<&Vec<Value>> {
-    if let Some(arr) = raw
-        .get("snapshot")
-        .and_then(|s| s.get("windows"))
-        .and_then(Value::as_array)
-    {
-        return Some(arr);
-    }
-    if let Some(map) = raw.get("snapshots").and_then(Value::as_object) {
-        for v in map.values() {
-            if let Some(arr) = v.get("windows").and_then(Value::as_array) {
-                return Some(arr);
-            }
-        }
-    }
-    raw.get("windows").and_then(Value::as_array)
-}
-
+#[cfg(test)]
 #[inline(never)]
 pub(crate) fn load_cached_snapshot(
     data_dir: &Path,
@@ -494,99 +478,40 @@ pub(crate) fn load_cached_snapshot(
     brand_id: &str,
     threshold_pct: f64,
 ) -> Option<PlanAccountView> {
-    let raw = resolve_cached_snapshot_json(data_dir, acc, account_hash)?;
-    let windows_arr = extract_snapshot_windows(&raw)?;
-    let mut windows = Vec::with_capacity(windows_arr.len());
-    let mut worst = "ok";
-    for w in windows_arr {
-        let used = w.get("used_percent").and_then(Value::as_f64).unwrap_or(0.0);
-        let label = w
-            .get("label")
-            .and_then(Value::as_str)
-            .or_else(|| w.get("kind").and_then(Value::as_str))
-            .unwrap_or("window")
-            .to_string();
-        let rem = (100.0 - used).clamp(0.0, 100.0);
-        let tone = classify_tone(rem, threshold_pct, &mut worst);
-        windows.push(WindowQuotaView {
-            label,
-            used_percent: used,
-            tone: tone.to_string(),
-            risk: String::new(),
-            threshold_percent: threshold_pct,
-            reset_label: w
-                .get("reset_at")
-                .and_then(Value::as_str)
-                .map(|s| s.chars().take(10).collect())
-                .unwrap_or_default(),
-        });
-    }
-    Some(PlanAccountView {
-        id: acc.account_id.clone(),
-        name: name.to_string(),
-        brand_id: brand_id.to_string(),
-        tone: worst.to_string(),
-        windows,
-        last_error: None,
-        is_stale: true,
-    })
+    load_cached_snapshot_at(
+        data_dir,
+        acc,
+        account_hash,
+        name,
+        brand_id,
+        threshold_pct,
+        Utc::now(),
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn snapshot_to_view(
-    account_id: &str,
+pub(crate) fn load_cached_snapshot_at(
+    data_dir: &Path,
+    acc: &PlanAccountConfig,
+    account_hash: Option<&str>,
     name: &str,
     brand_id: &str,
-    snap: &UsageSnapshot,
     threshold_pct: f64,
     now: DateTime<Utc>,
-) -> PlanAccountView {
-    let mut worst = "ok";
-    let windows = snap
-        .windows
-        .iter()
-        .map(|w| {
-            let rem = w.remaining_percent().clamp(0.0, 100.0);
-            let tone = classify_tone(rem, threshold_pct, &mut worst);
-            WindowQuotaView {
-                label: w.label.clone().unwrap_or_else(|| match w.kind.as_str() {
-                    "five_hour" => "5 小时".to_string(),
-                    "weekly" | "seven_day" => "每周".to_string(),
-                    "monthly" => "每月".to_string(),
-                    other => tpm_core::presentation::labels::sanitize_display_label(other),
-                }),
-                used_percent: w.used_percent,
-                tone: tone.to_string(),
-                risk: String::new(),
-                threshold_percent: threshold_pct,
-                reset_label: w
-                    .reset_at
-                    .map(|ts| format_reset_countdown((ts - now).num_seconds()))
-                    .unwrap_or_default(),
-            }
-        })
-        .collect();
-    PlanAccountView {
-        id: account_id.to_string(),
-        name: name.to_string(),
-        brand_id: brand_id.to_string(),
-        tone: worst.to_string(),
-        windows,
-        last_error: None,
-        is_stale: false,
-    }
-}
-
-fn classify_tone(rem: f64, threshold_pct: f64, worst: &mut &str) -> &'static str {
-    if rem <= 0.0 {
-        *worst = "error";
-        "error"
-    } else if rem < threshold_pct {
-        if *worst != "error" {
-            *worst = "warning";
-        }
-        "warning"
-    } else {
-        "ok"
-    }
+    err: Option<&ProviderErrorDetail>,
+) -> Option<PlanAccountView> {
+    let raw = resolve_cached_snapshot_json(data_dir, acc, account_hash)?;
+    cached_json_to_plan_view(
+        &raw,
+        &acc.provider,
+        &acc.account_id,
+        name,
+        brand_id,
+        threshold_pct,
+        now,
+        err,
+    )
+    .map(|meta| meta.view)
 }

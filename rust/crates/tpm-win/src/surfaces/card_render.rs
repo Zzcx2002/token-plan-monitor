@@ -2,6 +2,8 @@
 
 //! Body rendering helpers for `DesktopCardSurface` (split to keep `card.rs <= 600 LOC`).
 
+#[path = "card_offline.rs"]
+pub(super) mod card_offline;
 #[path = "card_render_metered.rs"]
 pub(crate) mod card_render_metered;
 pub(super) use card_render_metered::compute_resize_step;
@@ -35,7 +37,7 @@ use super::card_chrome::{
     card_chrome_layout, draw_card_header_chrome_animated, draw_ring_card_body,
 };
 use super::surface_chrome::draw_card_progress_bar;
-use super::{dp_to_px, fill_top_band, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
+use super::{dp_to_px, fill_top_band, hex_rgb, hex_rgba, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::layout_kit::{
@@ -62,26 +64,21 @@ pub(super) fn draw_card_account_subheader(
     let iref = IconRef::resolve(&acc.brand_id);
     draw_resolved_icon_dp(v, icons, iref, pad_dp, hdr_y + 2.0, 14.0, cx.s, cx.is_dark);
     let (meta_dp, title_dp) = (TypeTier::Meta.font_dp(), TypeTier::Title.font_dp());
-    let hdr_name = if acc.is_stale {
-        format!("{} (旧)", acc.name)
-    } else {
-        acc.name.clone()
-    };
     let res = if extra_win > 0 { 54.0 } else { 0.0 };
-    let nw = (w_dp as f32 - pad_dp * 2.0 - 20.0 - res).max(40.0);
-    let nc = hex_rgb(if acc.is_stale {
-        cx.pal.warning
-    } else {
-        cx.pal.text
-    });
+    let stale_right = w_dp as f32 - pad_dp - if extra_win > 0 { res + 6.0 } else { 0.0 };
+    let max_stale_w = (stale_right - (pad_dp + 18.0 + 52.0)).max(0.0);
+    let stale_w =
+        card_offline::draw_card_stale_badge(items, acc, stale_right, hdr_y, max_stale_w, cx);
+    let stale_gap = if stale_w > 0.0 { stale_w + 6.0 } else { 0.0 };
+    let nw = (w_dp as f32 - pad_dp * 2.0 - 20.0 - res - stale_gap).max(40.0);
     items.push((
-        fit_dp(&hdr_name, nw, title_dp),
+        fit_dp(&acc.name, nw, title_dp),
         pad_dp + 18.0,
         hdr_y + 1.0,
         nw,
         TextRole::BodyBold,
         title_dp,
-        nc,
+        hex_rgb(cx.pal.text),
     ));
     if extra_win > 0 {
         let ptxt = format_plus_count(extra_win, " 窗口");
@@ -184,16 +181,7 @@ pub(crate) fn normalize_reset_label(raw: &str) -> &str {
     s.trim()
 }
 
-pub(crate) fn format_reset_after(raw: &str) -> String {
-    let clean = normalize_reset_label(raw);
-    if clean.is_empty() {
-        String::new()
-    } else {
-        let mut out = clean.to_string();
-        out.push_str(" 后重置");
-        out
-    }
-}
+pub(crate) use crate::collector_plan_view::format_reset_after;
 
 pub(crate) fn short_window_label(label: &str) -> Cow<'_, str> {
     let s = label.trim();
@@ -285,7 +273,10 @@ pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_labels: bool) -> S
     push_u64_dec(&mut out, rem);
     out.push('%');
     if !with_labels && acc.is_stale {
-        out.push_str(" · 旧");
+        if let Some(hint) = crate::collector_plan_view::compact_updated_hint_from_plan(acc) {
+            out.push_str(" · ");
+            out.push_str(&hint);
+        }
         return out;
     }
     if let Some(w2) = acc.windows.get(1) {
@@ -300,14 +291,18 @@ pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_labels: bool) -> S
         );
         out.push('%');
     } else if let Some(w1) = wq {
-        let clean_r = normalize_reset_label(&w1.reset_label);
-        if !clean_r.is_empty() {
+        let r_after = format_reset_after(&w1.reset_label);
+        let r_compact = r_after.strip_suffix(" 后重置").unwrap_or(&r_after);
+        if !r_compact.is_empty() {
             out.push_str(" · ");
-            out.push_str(clean_r);
+            out.push_str(r_compact);
         }
     }
     if with_labels && acc.is_stale {
-        out.push_str(" (旧)");
+        if let Some(hint) = crate::collector_plan_view::compact_updated_hint_from_plan(acc) {
+            out.push_str(" · ");
+            out.push_str(&hint);
+        }
     }
     out
 }
@@ -523,17 +518,10 @@ fn draw_bar_card_body(
         return;
     }
 
-    let mut pt = |t: String, xyw: [f32; 3], role, fdp, rgb| {
-        items.push((t, xyw[0], xyw[1], xyw[2], role, fdp, rgb))
-    };
     let (n, gutter) = (acc.windows.len().clamp(1, 2), 8.0_f32);
     let sw = (w_dp as f32 - pad * 2.0 - gutter * (n as f32 - 1.0)) / n as f32;
     let active_slot = lowest_headroom_index(&acc.windows);
-    let (hdp, bdp, mdp) = (
-        TypeTier::HeroBar.font_dp(),
-        TypeTier::Body.font_dp(),
-        TypeTier::Meta.font_dp(),
-    );
+    let (hdp, bdp) = (TypeTier::HeroBar.font_dp(), TypeTier::Body.font_dp());
     let (ly, py, by, show_rst) = bar_slot_vertical_geom(top, sh);
     let iw = (sw - 20.0).max(20.0);
 
@@ -548,51 +536,38 @@ fn draw_bar_card_body(
             let cs = (cx.pal.card_top, cx.pal.card_bottom);
             draw_l1_interactive(v, rect, cs, CardControlId::PlanRow0, cx);
         }
-        pt(
+        items.push((
             fit_dp(&display_window_label(&wq.label, compact), iw, bdp),
-            [sx + 10.0, ly, iw],
+            sx + 10.0,
+            ly,
+            iw,
             TextRole::Body,
             bdp,
             sec_c,
-        );
+        ));
         let ptxt = format_pct_rounded(rem);
         let pw = estimate_text_width_dp(&ptxt, hdp);
-        pt(
+        items.push((
             ptxt,
-            [sx + 10.0, py, iw.max(24.0)],
+            sx + 10.0,
+            py,
+            iw.max(24.0),
             TextRole::NumericBold,
             hdp,
             txt_c,
-        );
+        ));
         let br = [(sx + 10.0) * s, by * s, iw * s, CARD_BAR_HEIGHT as f32 * s];
         draw_card_progress_bar(v, br, rem, wq.threshold_percent, lvl, cx.pal, cx.is_dark);
-        let rmeta = format_reset_after(&wq.reset_label);
-        if !rmeta.is_empty() {
-            if sw < 156.0 {
-                if show_rst {
-                    let row = [sx + 10.0, py + HERO_BAR_KPI_H_DP, iw];
-                    pt(fit_dp(&rmeta, iw, mdp), row, TextRole::Body, mdp, mut_c);
-                }
-            } else {
-                let raw_mrw = (sw - 26.0 - pw).max(36.0);
-                let mrw = if raw_mrw >= 48.0 {
-                    (raw_mrw / 16.0).floor() * 16.0
-                } else {
-                    36.0
-                };
-                let fr = fit_dp(&rmeta, mrw, mdp);
-                let (rx, rmw) = trailing_text_x(
-                    ren.dwrite.as_ref(),
-                    &fr,
-                    TextRole::Body,
-                    mdp,
-                    mrw,
-                    20.0,
-                    s,
-                    sx + sw - 10.0,
-                );
-                pt(fr, [rx, py + 6.0, rmw], TextRole::Body, mdp, mut_c);
-            }
-        }
+        card_offline::draw_card_bar_reset(
+            v,
+            items,
+            mask,
+            ren.dwrite.as_ref(),
+            wq,
+            [sx, sw, py, pw, iw],
+            show_rst,
+            cx,
+            mut_c,
+        );
     }
 }

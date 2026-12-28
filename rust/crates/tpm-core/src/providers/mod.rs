@@ -3,6 +3,7 @@
 //! Subscription quota providers (5 vendors), shared models, registry metadata,
 //! and request signers (Volcengine SigV4 HMAC-SHA256 + Aliyun ACS3-HMAC-SHA256).
 
+pub mod agy_cli;
 pub mod antigravity;
 pub mod antigravity_discovery;
 pub mod antigravity_parser;

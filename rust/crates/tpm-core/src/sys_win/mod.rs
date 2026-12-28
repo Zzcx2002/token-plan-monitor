@@ -7,6 +7,7 @@ pub mod dir_watch;
 pub mod instance;
 #[cfg(windows)]
 pub mod process_spi;
+pub mod tcp_ports;
 #[cfg(windows)]
 pub mod wincred;
 #[cfg(windows)]

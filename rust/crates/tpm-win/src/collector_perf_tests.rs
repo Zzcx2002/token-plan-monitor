@@ -459,6 +459,8 @@ fn low_11_settings_wire_poll_interval_notify_enabled_and_default_budgets() {
             }],
             last_error: None,
             is_stale: false,
+            stale_hint: None,
+            updated_hint: None,
         },
         PlanAccountView {
             id: "a_mid".to_string(),
@@ -475,6 +477,8 @@ fn low_11_settings_wire_poll_interval_notify_enabled_and_default_budgets() {
             }],
             last_error: None,
             is_stale: false,
+            stale_hint: None,
+            updated_hint: None,
         },
     ];
     let fired =

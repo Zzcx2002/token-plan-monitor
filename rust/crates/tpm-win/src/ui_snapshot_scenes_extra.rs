@@ -272,6 +272,8 @@ pub(crate) fn push_r4c3_scenes(
         ],
         last_error: None,
         is_stale: false,
+        stale_hint: None,
+        updated_hint: None,
     };
 
     // #35: main__overview_rings_banner__dark__100pct.png

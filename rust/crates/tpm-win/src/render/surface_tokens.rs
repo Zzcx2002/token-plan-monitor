@@ -141,6 +141,12 @@ impl BotBadgeTokens {
     }
 }
 
+/// Wave R10C borderless soft amber pill tokens for `"重置待确认"` (`>= 4.5:1` contrast).
+pub const AMBER_PILL_BG_LIGHT: [u8; 4] = [217, 119, 6, 31];
+pub const AMBER_PILL_FG_LIGHT: &str = "#92400E";
+pub const AMBER_PILL_BG_DARK: [u8; 4] = [255, 159, 10, 41];
+pub const AMBER_PILL_FG_DARK: &str = "#FFBE63";
+
 /// Wave R10A softened MainWindow surface & control tokens (UI v1.4-frozen §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoftMainTokens {

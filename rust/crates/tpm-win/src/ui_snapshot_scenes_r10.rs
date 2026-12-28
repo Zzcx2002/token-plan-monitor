@@ -50,6 +50,8 @@ fn synthetic_five_accounts(base: &ViewState) -> Vec<PlanAccountView> {
             windows: vec![w],
             is_stale: false,
             last_error: None,
+            stale_hint: None,
+            updated_hint: None,
         });
     }
     accs
@@ -347,5 +349,111 @@ pub(crate) fn push_r10_scenes(
     push_island_menu_r10a(out, true, dark_base.clone());
     push_island_menu_r10a(out, false, light_base.clone());
 
-    crate::ui_snapshot_scenes_r10b::push_r10b_scenes(out, dark_base, light_base);
+    crate::ui_snapshot_scenes_r10b::push_r10b_scenes(out, dark_base.clone(), light_base.clone());
+    push_r10c_scenes(out, dark_base, light_base);
+}
+
+fn synthetic_r10c_offline_accounts() -> Vec<PlanAccountView> {
+    vec![
+        PlanAccountView {
+            id: "demo-r10c-agy".to_string(),
+            name: "Antigravity · 示例".to_string(),
+            brand_id: "antigravity".to_string(),
+            tone: "ok".to_string(),
+            windows: vec![
+                WindowQuotaView {
+                    label: "5h 窗口".to_string(),
+                    used_percent: 38.0,
+                    tone: "ok".to_string(),
+                    risk: "重置待确认".to_string(),
+                    threshold_percent: 10.0,
+                    reset_label: "重置待确认".to_string(),
+                },
+                WindowQuotaView {
+                    label: "本周窗口".to_string(),
+                    used_percent: 54.0,
+                    tone: "ok".to_string(),
+                    risk: String::new(),
+                    threshold_percent: 10.0,
+                    reset_label: "3d06h".to_string(),
+                },
+            ],
+            last_error: None,
+            is_stale: true,
+            stale_hint: Some("客户端未运行或刷新超时，展示最近缓存".to_string()),
+            updated_hint: Some("上次更新 12-28 14:30".to_string()),
+        },
+        PlanAccountView {
+            id: "demo-r10c-codex".to_string(),
+            name: "Codex · 示例".to_string(),
+            brand_id: "codex".to_string(),
+            tone: "warning".to_string(),
+            windows: vec![
+                WindowQuotaView {
+                    label: "5h 窗口".to_string(),
+                    used_percent: 82.0,
+                    tone: "warning".to_string(),
+                    risk: "重置待确认".to_string(),
+                    threshold_percent: 10.0,
+                    reset_label: "重置待确认".to_string(),
+                },
+                WindowQuotaView {
+                    label: "本周窗口".to_string(),
+                    used_percent: 29.0,
+                    tone: "ok".to_string(),
+                    risk: String::new(),
+                    threshold_percent: 10.0,
+                    reset_label: "2d18h".to_string(),
+                },
+            ],
+            last_error: None,
+            is_stale: true,
+            stale_hint: Some("未安装命令行工具，展示最近缓存".to_string()),
+            updated_hint: Some("上次更新 12-28 14:30".to_string()),
+        },
+    ]
+}
+
+fn push_r10c_scenes(out: &mut Vec<SnapshotScene>, dark_base: ViewState, light_base: ViewState) {
+    // Wave R10C (`112 -> 115`): Overview offline stale + reset-pending (Dark + Light)
+    for (is_dark, base) in [(true, dark_base.clone()), (false, light_base)] {
+        push_main_r10a(
+            out,
+            "overview_r10c_offline_stale_reset_pending",
+            is_dark,
+            base,
+            MainTab::Overview,
+            920.0,
+            640.0,
+            SidebarSnapshotOpts::default(),
+            |st, ov, _, _| {
+                st.accounts = synthetic_r10c_offline_accounts();
+                st.active_plan_index = 0;
+                st.updated_label = "14:30".to_string();
+                ov.overview_mode = 1;
+            },
+        );
+    }
+    // Wave R10C: DesktopCard compact stale + reset-pending (Dark)
+    out.push(SnapshotScene {
+        id: "card/card_r10c_stale_reset_pending/dark/100pct".to_string(),
+        surface: "card",
+        variant: "card_r10c_stale_reset_pending",
+        theme: "dark",
+        dpi_pct: 100,
+        render: Box::new(move |renderer| {
+            let mut st = dark_base;
+            st.theme_pref = "dark".to_string();
+            st.accounts = synthetic_r10c_offline_accounts();
+            st.active_plan_index = 0;
+            st.updated_label = "14:30".to_string();
+            st.card_style = crate::state::CardStyle::Bar;
+            st.card_plan_mode = crate::state::CardPlanMode::Single;
+            st.card_tab_mode = crate::state::CardTabMode::Plans;
+            let frame = crate::surfaces::snapshot_hooks::render_card_snapshot(
+                &st, renderer, 384.0, 168.0, 100,
+            )?;
+            Ok((384.0, 168.0, frame))
+        }),
+    });
 }

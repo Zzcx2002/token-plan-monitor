@@ -90,7 +90,7 @@ pub(crate) const fn ring_max_count(w_dp: f64) -> usize {
     }
 }
 
-pub(crate) use super::card_render::{format_reset_after, normalize_reset_label};
+pub(crate) use super::card_render::format_reset_after;
 
 fn rgb8(hex: u32) -> Color {
     Color::from_rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
@@ -551,27 +551,45 @@ pub(super) fn draw_ring_card_body(
                 stroke_s(v, &tick, hex_rgba(tc_hex, 255), 1.3, LineCap::Round);
             }
         }
-        tc(
+        put_c(
+            items,
+            mask,
             format_pct_rounded(rem),
             [cx_dp - diam_dp * 0.5, cy_dp - kpi_dp * 0.66, diam_dp],
             TextRole::NumericBold,
             kpi_dp,
             text_rgb,
         );
-        let reset_after = format_reset_after(&wq.reset_label);
-        let reset_txt = if reset_after.is_empty() {
-            wq.label.clone()
+        if super::card_render::card_offline::is_reset_pending(wq) {
+            let max_w = (col_w - 4.0).max(58.0);
+            super::card_render::card_offline::draw_card_reset_pending_pill(
+                v,
+                items,
+                mask,
+                cx_dp,
+                cy_dp + diam_dp * 0.5 + 3.0,
+                max_w,
+                1,
+                cx,
+            );
         } else {
-            format!("{} · {}", wq.label, reset_after)
-        };
-        let rst_w = (col_w - 4.0).max(48.0);
-        let rx = (cx_dp - rst_w * 0.5).clamp(pad_dp + 2.0, pad_dp + cw - rst_w - 2.0);
-        tc(
-            fit_dp(&reset_txt, rst_w, meta_dp),
-            [rx, cy_dp + diam_dp * 0.5 + 4.0, rst_w],
-            TextRole::Body,
-            meta_dp,
-            muted_rgb,
-        );
+            let reset_after = format_reset_after(&wq.reset_label);
+            let reset_txt = if reset_after.is_empty() {
+                wq.label.clone()
+            } else {
+                format!("{} · {}", wq.label, reset_after)
+            };
+            let rst_w = (col_w - 4.0).max(48.0);
+            let rx = (cx_dp - rst_w * 0.5).clamp(pad_dp + 2.0, pad_dp + cw - rst_w - 2.0);
+            put_c(
+                items,
+                mask,
+                fit_dp(&reset_txt, rst_w, meta_dp),
+                [rx, cy_dp + diam_dp * 0.5 + 4.0, rst_w],
+                TextRole::Body,
+                meta_dp,
+                muted_rgb,
+            );
+        }
     }
 }

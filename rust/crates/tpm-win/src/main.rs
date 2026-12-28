@@ -37,6 +37,8 @@ mod collector_live;
 #[cfg(all(test, windows))]
 mod collector_live_tests;
 #[cfg(windows)]
+mod collector_local_providers;
+#[cfg(windows)]
 mod collector_metered;
 #[cfg(windows)]
 mod collector_metered_agg;
@@ -44,6 +46,8 @@ mod collector_metered_agg;
 mod collector_metered_balance;
 #[cfg(windows)]
 mod collector_orca_agents;
+#[cfg(windows)]
+mod collector_plan_view;
 #[cfg(windows)]
 mod collector_proxy;
 #[cfg(windows)]
@@ -67,6 +71,8 @@ mod gate_r10b_extra_tests;
 #[cfg(all(test, windows))]
 mod gate_r10b_tests;
 #[cfg(all(test, windows))]
+mod gate_r10c_tests;
+#[cfg(all(test, windows))]
 mod gate_r6_hierarchy_tests;
 #[cfg(all(test, windows))]
 mod gate_r7_island_tests;
@@ -88,6 +94,8 @@ mod review_r1_gate1_tests;
 mod review_r1_gates_tests;
 #[cfg(windows)]
 mod state;
+#[cfg(all(windows, any(test, feature = "bench-harness")))]
+mod state_fixtures;
 #[cfg(windows)]
 mod state_load;
 #[cfg(windows)]

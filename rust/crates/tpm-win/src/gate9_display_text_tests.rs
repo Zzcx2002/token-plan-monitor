@@ -531,8 +531,8 @@ fn gate9_all_112_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), Strin
     let scenes = build_snapshot_scenes();
     assert_eq!(
         scenes.len(),
-        112,
-        "Gate #9 requires scanning all 112 ui-snapshot scenes, got {}",
+        115,
+        "Gate #9 requires scanning all 115 ui-snapshot scenes, got {}",
         scenes.len()
     );
 
@@ -559,7 +559,7 @@ fn gate9_all_112_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), Strin
     // Verify we actually captured TextBufItem / TextRow strings across surfaces.
     assert!(
         violations.is_empty(),
-        "Gate #9 violations across 112 ui-snapshot scenes ({} total):\n{}",
+        "Gate #9 violations across 115 ui-snapshot scenes ({} total):\n{}",
         violations.len(),
         violations.join("\n")
     );

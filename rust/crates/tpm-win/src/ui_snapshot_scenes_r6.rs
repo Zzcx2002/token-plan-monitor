@@ -72,6 +72,8 @@ fn extra_plan(id: &str, name: &str, brand_id: &str, used: f64, tone: &str) -> Pl
         }],
         last_error: None,
         is_stale: false,
+        stale_hint: None,
+        updated_hint: None,
     }
 }
 
@@ -207,6 +209,8 @@ pub(crate) fn push_r6_scenes(
                 ],
                 last_error: None,
                 is_stale: false,
+                stale_hint: None,
+                updated_hint: None,
             }];
         },
     );
@@ -295,6 +299,8 @@ pub(crate) fn push_r6_scenes(
                 windows: Vec::new(),
                 last_error: Some("请求超时 · 504 网关无响应".to_string()),
                 is_stale: false,
+                stale_hint: None,
+                updated_hint: None,
             }];
         },
     );
