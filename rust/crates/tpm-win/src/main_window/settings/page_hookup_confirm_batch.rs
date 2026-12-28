@@ -7,7 +7,6 @@ use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
 use tpm_core::hookup::matrix::{
     ENTERPRISE_DATA_PRIVACY_NOTICE, GENERAL_INTERACTIVE_NOTICE, PERSONAL_DATA_PRIVACY_NOTICE,
 };
-use tpm_core::presentation::brand::canonical_brand_icon_id;
 use tpm_core::presentation::labels::plan_scope_display_name;
 use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
@@ -221,12 +220,9 @@ pub(super) fn render_batch_confirm_card(
             );
             let mut lx = rx + 8.0;
             if let Some(pool) = icons {
-                let bkey = if row.cli_target == "claude" {
-                    "claude_code"
-                } else {
-                    row.cli_target
-                };
-                let icon_id = canonical_brand_icon_id(bkey).unwrap_or(bkey);
+                let icon_id = tpm_core::hookup::targets::CliTarget::from_id(row.cli_target)
+                    .map(|t| t.spec().brand_icon)
+                    .unwrap_or(row.cli_target);
                 draw_resolved_icon_dp(
                     &mut wpm,
                     pool,
@@ -335,21 +331,10 @@ pub(super) fn render_batch_confirm_card(
                 );
                 push_text(
                     texts,
-                    prefix,
+                    format!("{prefix}{url_fit}"),
                     ix + rx + 8.0,
                     l2_abs,
-                    prefix_w + 4.0,
-                    14.0,
-                    TextRole::Mono,
-                    10.0,
-                    palette.muted,
-                );
-                push_text(
-                    texts,
-                    url_fit,
-                    ix + rx + 8.0 + prefix_w,
-                    l2_abs,
-                    url_w,
+                    l2_w,
                     14.0,
                     TextRole::Mono,
                     10.0,

@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![allow(dead_code)] // Wired in R10B-2
 
 //! Zero-plaintext secret presence cache, dynamic Gate #9 pure-Chinese cue banner,
 //! and pure-software inline 2-step clear state helpers (`D-51`).
@@ -9,7 +8,10 @@
 
 use tpm_core::error::CoreResult;
 use tpm_core::hookup::diff_preview::mask_secret_for_display;
-use tpm_core::vault::{default_plan_account_id, CredentialVault, SecretBackend};
+use tpm_core::vault::{default_plan_account_id, CredentialVault, SecretBackend, WinVaultKeyring};
+
+use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
+use crate::main_window::settings::SettingsState;
 
 pub const SAVED_BADGE_LABEL: &str = "已保存";
 pub const CLEAR_SECRET_BUTTON_LABEL: &str = "清除密钥";
@@ -196,6 +198,7 @@ impl SecretPresenceCache {
     }
 
     /// Check whether inline clear confirmation is currently armed for `target`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_clear_armed_for(&self, target: &ClearSecretTarget) -> bool {
         self.pending_clear_slot.as_ref() == Some(target)
     }
@@ -254,222 +257,208 @@ impl SecretPresenceCache {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
+/// Guard ensuring tests and snapshot exports NEVER touch real Windows Credential Manager.
+pub(crate) fn can_touch_real_vault() -> bool {
+    !cfg!(test)
+        && !cfg!(feature = "ui-snapshot")
+        && !crate::win32_sys::window::no_activate_test_mode()
+}
 
-    use tpm_core::vault::Credentials;
-
-    use super::*;
-
-    #[derive(Default)]
-    struct MockBackend {
-        map: RefCell<BTreeMap<String, String>>,
-    }
-
-    impl SecretBackend for MockBackend {
-        fn get_password(&self, username: &str) -> CoreResult<Option<String>> {
-            Ok(self.map.borrow().get(username).cloned())
-        }
-
-        fn set_password(&self, username: &str, secret: &str) -> CoreResult<()> {
-            self.map
-                .borrow_mut()
-                .insert(username.to_string(), secret.to_string());
-            Ok(())
-        }
-
-        fn delete_password(&self, username: &str) -> CoreResult<bool> {
-            Ok(self.map.borrow_mut().remove(username).is_some())
-        }
-    }
-
-    #[test]
-    fn cue_banner_width_thresholds_and_gate9_chinese_copy() {
-        assert_eq!(
-            saved_secret_cue_banner(320.0),
-            "已安全保存（留空保持不变，输入新密钥将覆盖）"
-        );
-        assert_eq!(saved_secret_cue_banner(319.9), "已安全保存 · 留空保持不变");
-        for text in [
-            SAVED_BADGE_LABEL,
-            CLEAR_SECRET_BUTTON_LABEL,
-            CLEAR_CONFIRM_PROMPT,
-            CLEAR_CONFIRM_YES_LABEL,
-            CLEAR_CONFIRM_CANCEL_LABEL,
-            HOOKUP_SAVE_KEY_CHECKBOX_LABEL,
-            HOOKUP_MIMO_ISOLATION_HINT,
-            saved_secret_cue_banner(400.0),
-            saved_secret_cue_banner(200.0),
-        ] {
-            assert!(!text.contains('_'), "underscore leak in {text}");
-            assert!(!text.contains('\u{2192}'), "arrow tofu leak in {text}");
-        }
-        let p = SlotPresence {
-            saved: true,
-            masked_hint: Some("sk-a•••f2c".to_string()),
-        };
-        assert_eq!(masked_hint_if_wide(&p, 180.0), Some("sk-a•••f2c"));
-        assert_eq!(masked_hint_if_wide(&p, 179.9), None);
-        assert_eq!(masked_hint_if_wide(&SlotPresence::default(), 300.0), None);
-    }
-
-    #[test]
-    fn cache_stores_zero_raw_secrets_and_enforces_mimo_d_hm_3() -> CoreResult<()> {
-        let backend = MockBackend::default();
-        let cv = CredentialVault::new(&backend);
-        let ak = "AKIA-PLAN-SECRET-1111";
-        let sk = "SK-PLAN-SECRET-2222";
-        let met = "sk-METERED-SECRET-3333";
-        let hk_plan = "sk-sp-HOOKPLAN-4444";
-        let hk_man = "sk-CUSTOM-MANUAL-5555";
-        let mimo_mon = "tp-MIMO-MON-6666";
-
-        cv.save_plan_credentials("volcengine", &Credentials::new(ak, sk)?, Some("v1"))?;
-        cv.save_metered_secret("m_acct", "api_key", met, Some("deepseek"))?;
-        cv.save_inference_key_scoped("bailian", hk_plan, Some("b1"), "coding_plan")?;
-        cv.save_manual_hookup_key("custom", Some("https://a.example/v1"), hk_man)?;
-        cv.save_plan_credentials(
-            "xiaomi_mimo",
-            &Credentials::new("token_plan", mimo_mon)?,
-            Some("default_xiaomi_mimo"),
-        )?;
-
-        let mut cache = SecretPresenceCache::default();
-        cache.refresh_plan_account(&backend, "volcengine", Some("v1"));
-        cache.refresh_metered_account(&backend, Some("m_acct"));
-        cache.refresh_hookup_plan(&backend, "bailian", Some("b1"), "coding_plan", "all");
-        assert!(cache.plan_account.saved && cache.plan_ak_hint.is_some());
-        assert!(cache.metered_account.saved && cache.metered_account.masked_hint.is_some());
-        assert!(cache.hookup_key.saved && cache.hookup_key.masked_hint.is_some());
-
-        // M-2: None or blank account_id must NEVER leak legacy default credentials.
-        cv.save_plan_credentials(
-            "volcengine",
-            &Credentials::new(ak, sk)?,
-            Some("default_volcengine"),
-        )?;
-        for blank in [None, Some(""), Some("   ")] {
-            cache.refresh_plan_account(&backend, "volcengine", blank);
-            assert!(!cache.plan_account.saved);
-            assert_eq!(cache.plan_account.masked_hint, None);
-            assert_eq!(cache.plan_ak_hint, None);
-        }
-        cache.refresh_plan_account(&backend, "volcengine", Some("default_volcengine"));
-        assert!(cache.plan_account.saved && cache.plan_ak_hint.is_some());
-
-        let dbg = format!("{cache:?}");
-        for raw in [ak, sk, met, hk_plan, hk_man, mimo_mon] {
-            assert!(!dbg.contains(raw), "raw secret leaked in cache Debug");
-        }
-
-        // Custom origin isolation: b.example must read unsaved.
-        cache.refresh_hookup_manual(&backend, "custom", Some("https://a.example:443/other"));
-        assert!(cache.hookup_key.saved);
-        assert!(!format!("{cache:?}").contains(hk_man));
-        cache.refresh_hookup_manual(&backend, "custom", Some("https://b.example"));
-        assert!(!cache.hookup_key.saved);
-        cache.refresh_hookup_manual(&backend, "custom", Some(""));
-        assert!(!cache.hookup_key.saved);
-
-        // MiMo D-HM-3: monitoring slot does NOT mark hookup inference slot saved,
-        // and plan_ak_hint never exposes internal `"token_plan"` marker.
-        cache.refresh_plan_account(&backend, "xiaomi_mimo", Some("default_xiaomi_mimo"));
-        assert!(cache.plan_account.saved);
-        assert_eq!(cache.plan_ak_hint, None);
-        cache.refresh_hookup_plan(
-            &backend,
-            "xiaomi_mimo",
-            Some("default_xiaomi_mimo"),
-            "token_plan",
-            "token_plan",
-        );
-        assert!(!cache.hookup_key.saved);
-        Ok(())
-    }
-
-    #[test]
-    fn two_step_clear_state_machine_and_anti_resurrection() -> CoreResult<()> {
-        let backend = MockBackend::default();
-        let cv = CredentialVault::new(&backend);
-        cv.save_plan_credentials(
-            "volcengine",
-            &Credentials::new("ak-del", "sk-del")?,
-            Some("default_volcengine"),
-        )?;
-        cv.save_metered_secret("m1", "api_key", "sk-met-del", Some("deepseek"))?;
-        cv.save_inference_key_scoped("bailian", "sk-sp-del", None, "coding_plan")?;
-        backend.set_password("bailian_inference_api_key", "sk-sp-legacy-del")?;
-        cv.save_manual_hookup_key("custom", Some("https://x.example"), "sk-man-del")?;
-
-        let mut cache = SecretPresenceCache::default();
-        cache.refresh_plan_account(&backend, "volcengine", Some("default_volcengine"));
-        cache.refresh_metered_account(&backend, Some("m1"));
-        cache.refresh_hookup_plan(&backend, "bailian", None, "coding_plan", "coding_plan");
-
-        // Disarmed confirm is a no-op.
-        assert!(!cache.confirm_clear(&backend)?);
-        assert!(cache.plan_account.saved);
-
-        // Cancel leaves slot intact.
-        let plan_target = ClearSecretTarget::PlanAccount {
-            provider: "volcengine".into(),
-            account_id: "default_volcengine".into(),
-        };
-        cache.arm_clear(plan_target.clone());
-        assert!(cache.is_clear_armed_for(&plan_target));
-        cache.cancel_clear();
-        assert!(!cache.is_clear_armed_for(&plan_target));
-        assert!(!cache.confirm_clear(&backend)?);
-        assert!(cv
-            .load_plan_credentials("volcengine", Some("default_volcengine"))?
-            .is_some());
-
-        // L-2: padded account_id still clears legacy slots for default_volcengine.
-        let padded_plan_target = ClearSecretTarget::PlanAccount {
-            provider: "volcengine".into(),
-            account_id: " default_volcengine ".into(),
-        };
-        cache.arm_clear(padded_plan_target);
-        assert!(cache.confirm_clear(&backend)?);
-        assert!(!cache.plan_account.saved);
-        assert!(cv
-            .load_plan_credentials("volcengine", Some("default_volcengine"))?
-            .is_none());
-        assert!(backend.get_password("volcengine_access_key_id")?.is_none());
-        assert!(backend
-            .get_password("volcengine_secret_access_key")?
-            .is_none());
-
-        cache.arm_clear(ClearSecretTarget::MeteredAccount {
-            account_id: "m1".into(),
-        });
-        assert!(cache.confirm_clear(&backend)?);
-        assert!(!cache.metered_account.saved);
-        assert!(cv.load_metered_secret("m1", "api_key")?.is_none());
-
-        cache.arm_clear(ClearSecretTarget::HookupPlanInference {
-            provider: "bailian".into(),
-            account_id: None,
-            scope_slug: "coding_plan".into(),
-            account_plan_scope: "coding_plan".into(),
-        });
-        assert!(cache.confirm_clear(&backend)?);
-        assert!(!cache.hookup_key.saved);
-        assert!(backend.get_password("bailian_inference_api_key")?.is_none());
-
-        cache.refresh_hookup_manual(&backend, "custom", Some("https://x.example"));
-        assert!(cache.hookup_key.saved);
-        cache.arm_clear(ClearSecretTarget::HookupManual {
-            provider: "custom".into(),
-            custom_url: Some("https://x.example".into()),
-        });
-        assert!(cache.confirm_clear(&backend)?);
-        assert!(!cache.hookup_key.saved);
-        assert!(cv
-            .load_manual_hookup_key("custom", Some("https://x.example"))?
-            .is_none());
-        Ok(())
+/// Canonical 5-scope Vault slot slug distinguishing Personal vs Team (`D-51` / `H-2`).
+pub(crate) fn vault_scope_slug(scope: tpm_core::hookup::matrix::PlanScopeKind) -> &'static str {
+    use tpm_core::hookup::matrix::PlanScopeKind;
+    match scope {
+        PlanScopeKind::VolcCodingPersonal => "coding_plan",
+        PlanScopeKind::VolcCodingTeam => "coding_plan_team",
+        PlanScopeKind::VolcAgentPersonal => "agent_plan",
+        PlanScopeKind::VolcAgentTeam => "agent_plan_team",
+        PlanScopeKind::BailianCoding => "coding_plan",
+        PlanScopeKind::BailianToken | PlanScopeKind::MimoToken => "token_plan",
     }
 }
+
+pub(crate) fn current_hookup_clear_target(st: &SettingsState) -> Option<ClearSecretTarget> {
+    match st.hookup_source_kind.as_str() {
+        "plan" => {
+            let scope = resolve_plan_scope_kind(st)?;
+            let acct_plan_scope = st
+                .hookup_plan_account_id
+                .as_deref()
+                .and_then(|id| st.plan_accounts.iter().find(|a| a.account_id == id))
+                .map(|a| a.plan_scope.clone())
+                .unwrap_or_else(|| "all".to_string());
+            Some(ClearSecretTarget::HookupPlanInference {
+                provider: st.hookup_provider.clone(),
+                account_id: st.hookup_plan_account_id.clone(),
+                scope_slug: vault_scope_slug(scope).to_string(),
+                account_plan_scope: acct_plan_scope,
+            })
+        }
+        "manual" => {
+            let custom_url = (st.hookup_provider == "custom")
+                .then(|| st.hookup_base_url.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if st.hookup_provider == "custom" && custom_url.is_none() {
+                return None;
+            }
+            Some(ClearSecretTarget::HookupManual {
+                provider: st.hookup_provider.clone(),
+                custom_url,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Build `D-51` Vault metadata + extra row height for `page_metered_crud.rs` (`<= +12 LOC`).
+pub(crate) fn metered_vault_meta(
+    st: &SettingsState,
+) -> (
+    f32,
+    crate::main_window::settings::components::VaultEditMeta<'_>,
+) {
+    let saved = st.vault_status.metered_account.saved
+        && st.selected_metered_idx < st.metered_accounts.len();
+    let clear_armed = matches!(
+        st.vault_status.pending_clear_slot,
+        Some(ClearSecretTarget::MeteredAccount { .. })
+    );
+    let extra_h = crate::main_window::settings::components::vault_edit_extra_h(
+        saved && st.met_edit_key.is_empty(),
+        clear_armed,
+    );
+    let meta = crate::main_window::settings::components::VaultEditMeta {
+        saved,
+        masked_hint: st.vault_status.metered_account.masked_hint.as_deref(),
+        clear_slot_kind: saved.then_some(1),
+        clear_armed,
+    };
+    (extra_h, meta)
+}
+
+impl SettingsState {
+    pub fn refresh_plan_vault_status_with(&mut self, vault: &dyn SecretBackend) {
+        if let Some(acc) = self
+            .plan_accounts
+            .get(self.selected_plan_idx)
+            .filter(|a| a.provider == self.acc_provider)
+        {
+            let prov = acc.provider.clone();
+            let id = acc.account_id.clone();
+            self.vault_status
+                .refresh_plan_account(vault, &prov, Some(&id));
+        } else {
+            self.vault_status.plan_account = SlotPresence::default();
+            self.vault_status.plan_ak_hint = None;
+        }
+    }
+
+    pub fn refresh_metered_vault_status_with(&mut self, vault: &dyn SecretBackend) {
+        let id = self
+            .metered_accounts
+            .get(self.selected_metered_idx)
+            .map(|a| a.account_id.clone());
+        self.vault_status
+            .refresh_metered_account(vault, id.as_deref());
+    }
+
+    pub fn refresh_hookup_vault_status_with(&mut self, vault: &dyn SecretBackend) {
+        match current_hookup_clear_target(self) {
+            Some(ClearSecretTarget::HookupPlanInference {
+                provider,
+                account_id,
+                scope_slug,
+                account_plan_scope,
+            }) => self.vault_status.refresh_hookup_plan(
+                vault,
+                &provider,
+                account_id.as_deref(),
+                &scope_slug,
+                &account_plan_scope,
+            ),
+            Some(ClearSecretTarget::HookupManual {
+                provider,
+                custom_url,
+            }) => self
+                .vault_status
+                .refresh_hookup_manual(vault, &provider, custom_url.as_deref()),
+            _ => self.vault_status.clear_hookup_presence(),
+        }
+    }
+
+    pub fn refresh_all_vault_status_with(&mut self, vault: &dyn SecretBackend) {
+        self.refresh_plan_vault_status_with(vault);
+        self.refresh_metered_vault_status_with(vault);
+        self.refresh_hookup_vault_status_with(vault);
+    }
+
+    pub fn refresh_plan_vault_status_prod(&mut self) {
+        if can_touch_real_vault() {
+            let kr = WinVaultKeyring::production();
+            self.refresh_plan_vault_status_with(&kr);
+        }
+    }
+
+    pub fn refresh_metered_vault_status_prod(&mut self) {
+        if can_touch_real_vault() {
+            let kr = WinVaultKeyring::production();
+            self.refresh_metered_vault_status_with(&kr);
+        }
+    }
+
+    pub fn refresh_hookup_vault_status_prod(&mut self) {
+        if can_touch_real_vault() {
+            let kr = WinVaultKeyring::production();
+            self.refresh_hookup_vault_status_with(&kr);
+        }
+    }
+
+    pub fn refresh_all_vault_status_prod(&mut self) {
+        if can_touch_real_vault() {
+            let kr = WinVaultKeyring::production();
+            self.refresh_all_vault_status_with(&kr);
+        }
+    }
+
+    pub fn confirm_clear_secret_with(&mut self, vault: &dyn SecretBackend) -> CoreResult<bool> {
+        let is_hookup = matches!(
+            self.vault_status.pending_clear_slot,
+            Some(
+                ClearSecretTarget::HookupPlanInference { .. }
+                    | ClearSecretTarget::HookupManual { .. }
+            )
+        );
+        let cleared = self.vault_status.confirm_clear(vault)?;
+        if cleared {
+            self.revealed_fields.clear();
+            let msg = "已清除凭据库中保存的密钥（账号与配置已保留）".to_string();
+            if is_hookup {
+                self.hookup_feedback = Some((msg, false));
+            } else {
+                self.status_feedback = Some((msg, false));
+            }
+        }
+        Ok(cleared)
+    }
+
+    pub fn confirm_clear_secret_prod(&mut self) -> bool {
+        if !can_touch_real_vault() {
+            self.vault_status.cancel_clear();
+            return false;
+        }
+        let kr = WinVaultKeyring::production();
+        match self.confirm_clear_secret_with(&kr) {
+            Ok(cleared) => cleared,
+            Err(e) => {
+                let msg = format!("清除密钥失败：{}", e.to_user_zh());
+                self.status_feedback = Some((msg.clone(), true));
+                self.hookup_feedback = Some((msg, true));
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "vault_status_tests.rs"]
+mod tests;

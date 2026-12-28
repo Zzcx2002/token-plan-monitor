@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::{CoreError, CoreResult};
-use crate::hookup::batch::{MultiCliTargetInput, BATCH_CLI_ORDER_9};
+use crate::hookup::batch::{MultiCliTargetInput, BATCH_CLI_ORDER};
 use crate::hookup::matrix::PlanScopeKind;
 use crate::hookup::openclaw_cli::{resolve_openclaw_paths, OpenClawPaths};
 use crate::providers::signing::sha256_hex;
@@ -389,7 +389,7 @@ pub(crate) fn select_subset(idx: usize, subset: &str, cred: &str) -> Vec<&'stati
     let pool: &[&str] = if cred == "EnvKeyRef" {
         ENV_KEY_CLIS
     } else {
-        BATCH_CLI_ORDER_9
+        BATCH_CLI_ORDER
     };
     match subset {
         "ZeroSelected" => Vec::new(),

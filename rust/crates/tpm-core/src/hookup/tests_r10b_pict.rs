@@ -11,7 +11,6 @@ use crate::error::{CoreError, CoreResult};
 use crate::hookup::batch::{
     execute_multi_cli_apply_with_zcode_probe, plan_multi_cli_apply_with_zcode_probe,
     rollback_batch_journal, MultiCliApplyRequest, MultiCliTargetInput, BATCH_CLI_ORDER,
-    BATCH_CLI_ORDER_9,
 };
 use crate::hookup::diff_preview::inspect_existing_cli_state;
 use crate::hookup::matrix::{
@@ -132,8 +131,8 @@ fn build_nine(root: &Path) -> CoreResult<(MultiCliApplyRequest, Vec<(&'static st
 
 #[test]
 fn nine_cli_batch_apply_undo_and_9th_failure_rollback() -> CoreResult<()> {
-    assert_eq!((BATCH_CLI_ORDER.len(), BATCH_CLI_ORDER_9.len()), (5, 9));
-    assert!(BATCH_CLI_ORDER_9.starts_with(BATCH_CLI_ORDER));
+    assert_eq!(BATCH_CLI_ORDER.len(), 9);
+    assert!(BATCH_CLI_ORDER.starts_with(&["claude", "codex", "hermes", "openclaw", "opencode"]));
     let tmp = TempGuard::new("tpm-r10b-b9")?;
     let (data, home) = (tmp.path().join("data"), tmp.path().join("home"));
     let (req, paths) = build_nine(&home)?;
@@ -142,10 +141,10 @@ fn nine_cli_batch_apply_undo_and_9th_failure_rollback() -> CoreResult<()> {
     let plan = plan_multi_cli_apply_with_zcode_probe(&req, idle)?;
     assert!(!format!("{plan:?}").contains(S));
     let got: Vec<&str> = plan.preview.entries.iter().map(|e| e.cli_target).collect();
-    assert_eq!(got, BATCH_CLI_ORDER_9);
+    assert_eq!(got, BATCH_CLI_ORDER);
 
     let rep = execute_multi_cli_apply_with_zcode_probe(&data, &plan, 1000.0, idle);
-    assert!(rep.succeeded && rep.applied_clis == BATCH_CLI_ORDER_9);
+    assert!(rep.succeeded && rep.applied_clis == BATCH_CLI_ORDER);
     assert!(!format!("{rep:?}").contains(S));
     let j = rep
         .journal
@@ -164,7 +163,7 @@ fn nine_cli_batch_apply_undo_and_9th_failure_rollback() -> CoreResult<()> {
     let fail = execute_multi_cli_apply_with_zcode_probe(&data, &plan2, 2000.0, idle);
     assert!(!fail.succeeded && fail.rolled_back);
     assert_eq!(fail.failed_cli.as_deref(), Some("qwen_code"));
-    assert_eq!(fail.applied_clis, &BATCH_CLI_ORDER_9[..8]);
+    assert_eq!(fail.applied_clis, &BATCH_CLI_ORDER[..8]);
     assert_eq!(fs::read(&paths[0].1)?, orig_c);
     assert_eq!(fs::read_to_string(&paths[8].1)?, ext);
     for (id, p) in &paths[1..8] {

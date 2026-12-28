@@ -121,12 +121,44 @@ fn sanitize_slug_tokens(text: &str) -> String {
         let is_flag = start >= 2 && &bytes[start - 2..start] == b"--";
         let seg_start = text[..start]
             .rmatch_indices(|c: char| {
-                c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';')
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '(' | ')'
+                            | '（'
+                            | '）'
+                            | '，'
+                            | '。'
+                            | '：'
+                            | '；'
+                            | '、'
+                            | '"'
+                            | '\''
+                            | ','
+                            | ';'
+                    )
             })
             .next()
             .map_or(0, |(p, m)| p + m.len());
         let seg_end = text[i..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | ';'))
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '(' | ')'
+                            | '（'
+                            | '）'
+                            | '，'
+                            | '。'
+                            | '：'
+                            | '；'
+                            | '、'
+                            | '"'
+                            | '\''
+                            | ','
+                            | ';'
+                    )
+            })
             .map_or(text.len(), |p| i + p);
         let seg = &text[seg_start..seg_end];
         if is_flag
@@ -329,6 +361,15 @@ mod tests {
         let kept =
             CoreError::Validation("请检查 HTTPS_PROXY 与 auth_profiles.json".into()).to_user_zh();
         assert!(kept.contains("HTTPS_PROXY") && kept.contains("auth_profiles.json"));
+        let zcode_msg = crate::hookup::zcode_probe::ZCODE_RUNNING_BLOCK_MSG;
+        assert_eq!(
+            CoreError::Validation(zcode_msg.into()).to_user_zh(),
+            zcode_msg
+        );
+        assert_eq!(
+            CoreError::Validation("检测到 bad_slug）请检查".into()).to_user_zh(),
+            "检测到 bad-slug）请检查"
+        );
         let path_zh =
             CoreError::Validation("无法读取 C:\\Users\\张\u{3000}三\\my_dir\\settings.json".into())
                 .to_user_zh();

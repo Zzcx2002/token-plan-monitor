@@ -45,6 +45,7 @@ pub(crate) fn is_wheel_barrier(ev: &WindowEvent) -> bool {
             | WindowEvent::TrayCallback { .. }
             | WindowEvent::CaptureChanged
             | WindowEvent::EditChanged { .. }
+            | WindowEvent::EditBlur { .. }
     )
 }
 

@@ -360,7 +360,11 @@ pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
         | A::SettingsSelectHookupOpenclawAgent(s)
         | A::SettingsSelectHookupPlanScope(s)
         | A::SettingsToggleBatchCli(s)
-        | A::SettingsToggleBatchUninstalledExpand(s) => s.hash(&mut h),
+        | A::SettingsToggleBatchUninstalledExpand(s)
+        | A::SettingsToggleTargetDrawer(s)
+        | A::SettingsToggleCliModelOverride(s)
+        | A::SettingsClearCliOverride(s) => s.hash(&mut h),
+        A::SettingsArmClearSecret(k) => k.hash(&mut h),
         A::SelectTokenModel(o) | A::SelectHistoryAccount(o) => o.hash(&mut h),
         A::SelectTokenRange(r) => (*r as u8).hash(&mut h),
         A::SelectTokenSort(st) => (*st as u8).hash(&mut h),
@@ -441,7 +445,6 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsSelectHookupProvider(_)
             | HitAction::SettingsSelectHookupSource(_)
             | HitAction::SettingsFetchHookupModels
-            | HitAction::SettingsApplyHookup
             | HitAction::SettingsRestoreHookup
             | HitAction::SettingsSelectHookupApiMode(_)
             | HitAction::SettingsSelectHookupAuthStyle(_)
@@ -464,6 +467,18 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsPreviewBatchHookup
             | HitAction::SettingsUndoBatchHookup
             | HitAction::SettingsDismissBatchBanner
+            | HitAction::SettingsBatchSelectInstalled
+            | HitAction::SettingsBatchSelectAll
+            | HitAction::SettingsBatchClearAll
+            | HitAction::SettingsToggleTargetDrawer(_)
+            | HitAction::SettingsToggleCliModelOverride(_)
+            | HitAction::SettingsClearCliOverride(_)
+            | HitAction::SettingsReprobeZcode
+            | HitAction::SettingsToggleHookupKeyRow
+            | HitAction::SettingsToggleHookupAccountDropdown
+            | HitAction::SettingsArmClearSecret(_)
+            | HitAction::SettingsCancelClearSecret
+            | HitAction::SettingsConfirmClearSecret
     )
 }
 

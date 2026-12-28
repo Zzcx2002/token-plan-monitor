@@ -291,33 +291,34 @@ fn l1_l3_l4_l5_alignment_placeholder_badge_and_key_guard() -> Result<(), String>
         .unwrap_or("");
     assert_eq!(key_ph, "手动填写写入 CLI 的 tp-... 密钥");
 
-    // L-5: manual mode must never invoke Vault load_inf_key.
+    // D-51 / H-3: proxy mode must never invoke Vault load_inf_key, and manual mode
+    // must never read plan_inference slots when isolated behind execute_hookup_confirm_with_vault.
     let data = TempGuard::new("l5d")?;
     let home = TempGuard::new("l5h")?;
-    let mut manual = SettingsState {
+    let mut proxy = SettingsState {
         hookup_cli: "claude".to_string(),
         hookup_provider: "volcengine".to_string(),
-        hookup_source_kind: "manual".to_string(),
-        hookup_base_url: "https://ark.cn-beijing.volces.com/api/coding".to_string(),
+        hookup_source_kind: "proxy".to_string(),
+        hookup_base_url: "http://127.0.0.1:8787/p/volcengine/anthropic".to_string(),
         hookup_model: "ark-code-latest".to_string(),
         hookup_auth_style: "api_key".to_string(),
         hookup_api_key: String::new(),
         ..SettingsState::default()
     };
     let Some(mut confirm) =
-        prepare_hookup_apply_confirm_with(&mut manual, Some(home.path()), |_, _| Ok(None))
+        prepare_hookup_apply_confirm_with(&mut proxy, Some(home.path()), |_, _| Ok(None))
     else {
-        return Err("expected manual confirm".to_string());
+        return Err("expected proxy confirm".to_string());
     };
     if let HookupConfirmState::Apply(ref mut c) = confirm {
         c.hard_blocked_reason = None;
         c.interactive_checked = true;
         c.unofficial_domain_checked = true;
     }
-    manual.hookup_confirm = Some(confirm);
+    proxy.hookup_confirm = Some(confirm);
     let mut called = false;
     let _ = execute_hookup_confirm_with(
-        &mut manual,
+        &mut proxy,
         data.path(),
         Some(home.path()),
         |_, _| {
@@ -326,7 +327,7 @@ fn l1_l3_l4_l5_alignment_placeholder_badge_and_key_guard() -> Result<(), String>
         },
         |_, _, _| Ok(()),
     );
-    assert!(!called, "manual mode must not call load_inf_key");
+    assert!(!called, "proxy mode must not call load_inf_key");
     Ok(())
 }
 
@@ -390,6 +391,8 @@ fn h_arch_1_l_arch_2_l_arch_3_and_f2_ui_regressions() -> Result<(), String> {
 
     // Corrupt .claude.json must not fail Claude apply or overwrite .claude.json.
     std::fs::write(&claude_json, "{broken").map_err(|e| e.to_string())?;
+    // D-51 clears hookup_api_key after apply success; re-supply key or saved Vault slot for 2nd apply.
+    st.hookup_api_key = "ark-demo-key-1234".to_string();
     let Some(confirm2) =
         prepare_hookup_apply_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None))
     else {

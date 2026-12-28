@@ -326,6 +326,8 @@ fn m2_claude_baseline_preserved_across_second_apply_and_failed_toctou() -> Resul
     assert_eq!(st.hookup_claude_baseline, orig_baseline);
 
     // 2nd apply succeeds; baseline still stays original (NOT overwritten with 1st apply).
+    // D-51 clears hookup_api_key after apply success; re-supply key for 2nd apply.
+    st.hookup_api_key = "sk-claude-test-1234".to_string();
     st.hookup_confirm =
         prepare_hookup_apply_confirm_with(&mut st, Some(home.path()), |_, _| Ok(None));
     approve_apply(&mut st);

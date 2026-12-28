@@ -11,12 +11,17 @@ use tpm_core::hookup::diff_preview::{
     mask_secret_for_display, ExistingCliSnapshot, PreviewEntryInput, BACKUP_POLICY_LABEL,
 };
 use tpm_core::hookup::hermes_cli::normalize_hermes_base_url;
+use tpm_core::hookup::kimi_cli::normalize_kimi_base_url;
 use tpm_core::hookup::matrix::{
     canonicalize_plan_base_url, evaluate_quota_guard, lookup_plan_cli_route, QuotaGuardInput,
     QuotaGuardVerdict,
 };
+use tpm_core::hookup::minimax_cli::normalize_minimax_base_url;
 use tpm_core::hookup::openclaw_cli::normalize_openclaw_base_url;
 use tpm_core::hookup::opencode_cli::normalize_opencode_base_url;
+use tpm_core::hookup::qwen_cli::normalize_qwen_base_url;
+use tpm_core::hookup::zcode_cli::normalize_zcode_base_url;
+use tpm_core::hookup::zcode_probe::{probe_zcode_running, ZCODE_RUNNING_BLOCK_MSG};
 
 use crate::main_window::settings::apply_hookup::{
     resolve_effective_hookup_url, resolve_openclaw_agent_id, resolve_target_path, target_cli_strict,
@@ -42,6 +47,10 @@ fn normalize_url_for_cli(
         "hermes" => normalize_hermes_base_url(raw, provider, api_mode).map(|(u, _)| u),
         "openclaw" => normalize_openclaw_base_url(raw, provider, api_mode).map(|(u, _)| u),
         "opencode" => normalize_opencode_base_url(raw, provider).map(|(u, _)| u),
+        "kimi_code" => normalize_kimi_base_url(raw, provider, api_mode).map(|(u, _)| u),
+        "zcode" => normalize_zcode_base_url(raw, provider, api_mode).map(|(u, _)| u),
+        "minimax_code" => normalize_minimax_base_url(raw, provider, api_mode).map(|(u, _)| u),
+        "qwen_code" => normalize_qwen_base_url(raw, provider, api_mode).map(|(u, _)| u),
         other => return Err(format!("未知的接入目标：{other}")),
     }
     .map_err(|e| e.to_user_zh())
@@ -62,7 +71,7 @@ fn inspect_openclaw_sidecars(
 }
 
 fn protocol_label(cli: &str, api_mode: &str) -> &'static str {
-    if cli == "claude" {
+    if cli == "claude" || api_mode.contains("anthropic") {
         "Anthropic"
     } else if api_mode.contains("responses") {
         "OpenAI Responses"
@@ -110,8 +119,11 @@ fn prepare_hookup_apply_confirm_dyn(
             return None;
         }
     };
-    let eff_url = resolve_effective_hookup_url(st);
     let mut hard_blocked_reason: Option<String> = None;
+    if cli == "zcode" && zcode_blocked_for_ui(st, &resolved_path) {
+        hard_blocked_reason = Some(ZCODE_RUNNING_BLOCK_MSG.to_string());
+    }
+    let eff_url = resolve_effective_hookup_url(st);
 
     let snap = match inspect_existing_cli_state(cli, &resolved_path) {
         Ok(s) => s,
@@ -139,16 +151,51 @@ fn prepare_hookup_apply_confirm_dyn(
         (None, None)
     };
 
-    // Ephemerally check Vault inference key for Bailian/Volcengine Plan mode (NEVER back-fill EDIT_HOOK_KEY).
+    // Project active drawer overrides (`M-4`) without mutating global `st.hookup_*`.
+    let ovr = st.hookup_batch.cli_overrides.get(cli);
+    let eff_model = ovr
+        .and_then(|o| o.model_override.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&st.hookup_model);
+    let eff_api_mode = ovr
+        .and_then(|o| o.api_mode.as_deref())
+        .unwrap_or(&st.hookup_api_mode);
+    let eff_auth_style = ovr
+        .and_then(|o| o.auth_style.as_deref())
+        .unwrap_or(&st.hookup_auth_style);
+    let eff_env_key = ovr
+        .and_then(|o| o.env_key.as_deref())
+        .unwrap_or(&st.hookup_env_key);
+    let eff_reasoning = ovr
+        .and_then(|o| o.reasoning_effort.as_deref())
+        .unwrap_or(&st.hookup_reasoning_effort);
+    let eff_subagent = ovr
+        .and_then(|o| o.subagent_model.as_deref())
+        .unwrap_or(&st.hookup_subagent_model);
+    let eff_auto_mode = ovr
+        .and_then(|o| o.auto_mode_model.as_deref())
+        .unwrap_or(&st.hookup_auto_mode_model);
+    let eff_oc_agent = ovr
+        .and_then(|o| o.openclaw_agent_id.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| resolve_openclaw_agent_id(st))
+        .to_string();
+
+    // Ephemerally check Vault key for Plan (all 3 official providers) or Manual mode (NEVER proxy or EDIT_HOOK_KEY).
     let manual_key = st.hookup_api_key.trim();
-    let (ephemeral_key, key_source_note) = if st.hookup_auth_style == "env_key" {
+    let can_load_vault = (st.hookup_source_kind == "plan"
+        && matches!(
+            st.hookup_provider.as_str(),
+            "volcengine" | "bailian" | "xiaomi_mimo"
+        )
+        && !is_non_official_https(&eff_url))
+        || st.hookup_source_kind == "manual";
+    let (ephemeral_key, key_source_note) = if eff_auth_style == "env_key" {
         (String::new(), "环境变量引用")
     } else if !manual_key.is_empty() {
         (manual_key.to_string(), "当前输入密钥")
-    } else if st.hookup_source_kind == "plan"
-        && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian")
-        && !is_non_official_https(&eff_url)
-    {
+    } else if can_load_vault {
         match load_inf_key(&st.hookup_provider, st.hookup_plan_account_id.as_deref()) {
             Ok(Some(k)) if !k.trim().is_empty() => (k, "已存推理密钥（瞬时读取）"),
             _ => (String::new(), "未填写密钥"),
@@ -171,7 +218,7 @@ fn prepare_hookup_apply_confirm_dyn(
             }
         }
     } else {
-        match normalize_url_for_cli(cli, &eff_url, &st.hookup_provider, &st.hookup_api_mode) {
+        match normalize_url_for_cli(cli, &eff_url, &st.hookup_provider, eff_api_mode) {
             Ok(u) => u,
             Err(e) => {
                 if hard_blocked_reason.is_none() {
@@ -183,12 +230,7 @@ fn prepare_hookup_apply_confirm_dyn(
     };
     let normalized_url =
         if hard_blocked_reason.is_none() && !(plan_scope_opt.is_some() && cli == "claude") {
-            match normalize_url_for_cli(
-                cli,
-                &canonical_url,
-                &st.hookup_provider,
-                &st.hookup_api_mode,
-            ) {
+            match normalize_url_for_cli(cli, &canonical_url, &st.hookup_provider, eff_api_mode) {
                 Ok(u) => u,
                 Err(e) => {
                     hard_blocked_reason = Some(e);
@@ -207,16 +249,29 @@ fn prepare_hookup_apply_confirm_dyn(
         .collect();
     let allowlist_opt = (!known_ids.is_empty()).then_some(known_ids.as_slice());
 
+    let apply_eff = |c: &mut HookupApplyConfirmState| {
+        c.eff_api_mode = eff_api_mode.to_string();
+        c.eff_auth_style = eff_auth_style.to_string();
+        c.eff_env_key = eff_env_key.to_string();
+        c.eff_reasoning_effort = eff_reasoning.to_string();
+        c.eff_subagent_model = eff_subagent.to_string();
+        c.eff_auto_mode_model = eff_auto_mode.to_string();
+        c.eff_openclaw_agent_id = eff_oc_agent.clone();
+        c.new_model = eff_model.to_string();
+        c.protocol_label = protocol_label(cli, eff_api_mode);
+        c.save_inference_key = st.hookup_save_inference_key && st.hookup_source_kind != "proxy";
+    };
+
     if let Some(scope) = plan_scope_opt {
         let verdict = evaluate_quota_guard(&QuotaGuardInput {
             plan_scope: scope,
             cli_target: cli,
             base_url: &normalized_url,
-            api_mode: &st.hookup_api_mode,
-            auth_style: &st.hookup_auth_style,
+            api_mode: eff_api_mode,
+            auth_style: eff_auth_style,
             api_key: &ephemeral_key,
-            env_key: &st.hookup_env_key,
-            model: &st.hookup_model,
+            env_key: eff_env_key,
+            model: eff_model,
             known_allowlist: allowlist_opt,
             custom_headers: &[],
             plan_agreement_required: st.hookup_plan_agreement_required,
@@ -234,8 +289,8 @@ fn prepare_hookup_apply_confirm_dyn(
                     resolved_path: &resolved_path,
                     snapshot: &snap,
                     normalized_base_url: &normalized_url,
-                    api_mode: &st.hookup_api_mode,
-                    new_model: &st.hookup_model,
+                    api_mode: eff_api_mode,
+                    new_model: eff_model,
                     api_key: &ephemeral_key,
                     verdict: &verdict,
                 }],
@@ -243,7 +298,7 @@ fn prepare_hookup_apply_confirm_dyn(
                 if let Some(entry) = preview.entries.first() {
                     let is_personal =
                         lookup_plan_cli_route(scope, cli).is_some_and(|s| s.is_personal_data_auth);
-                    return Some(HookupConfirmState::Apply(Box::new(from_preview_entry(
+                    let mut c = from_preview_entry(
                         entry,
                         caps.display_name,
                         snap.digest,
@@ -253,29 +308,31 @@ fn prepare_hookup_apply_confirm_dyn(
                         is_personal,
                         !non_official,
                         st,
-                        resolve_openclaw_agent_id(st).to_string(),
-                    ))));
+                        eff_oc_agent.clone(),
+                    );
+                    apply_eff(&mut c);
+                    return Some(HookupConfirmState::Apply(Box::new(c)));
                 }
             }
         }
-        return Some(HookupConfirmState::Apply(Box::new(
-            blocked_or_fallback_state(
-                cli,
-                caps.display_name,
-                resolved_path,
-                snap,
-                exp_auth_digest,
-                exp_models_digest,
-                normalized_url,
-                "已硬阻断",
-                &ephemeral_key,
-                key_source_note,
-                !scope.is_team(),
-                !non_official,
-                hard_blocked_reason,
-                st,
-            ),
-        )));
+        let mut c = blocked_or_fallback_state(
+            cli,
+            caps.display_name,
+            resolved_path,
+            snap,
+            exp_auth_digest,
+            exp_models_digest,
+            normalized_url,
+            "已硬阻断",
+            &ephemeral_key,
+            key_source_note,
+            !scope.is_team(),
+            !non_official,
+            hard_blocked_reason,
+            st,
+        );
+        apply_eff(&mut c);
+        return Some(HookupConfirmState::Apply(Box::new(c)));
     }
 
     let billing = if st.hookup_source_kind == "proxy" {
@@ -284,29 +341,29 @@ fn prepare_hookup_apply_confirm_dyn(
         "自定义直连"
     };
     if hard_blocked_reason.is_none()
-        && st.hookup_auth_style != "env_key"
+        && eff_auth_style != "env_key"
         && ephemeral_key.trim().is_empty()
     {
         hard_blocked_reason = Some("请先填写推理 API Key。".to_string());
     }
-    Some(HookupConfirmState::Apply(Box::new(
-        blocked_or_fallback_state(
-            cli,
-            caps.display_name,
-            resolved_path,
-            snap,
-            exp_auth_digest,
-            exp_models_digest,
-            normalized_url,
-            billing,
-            &ephemeral_key,
-            key_source_note,
-            true,
-            !non_official,
-            hard_blocked_reason,
-            st,
-        ),
-    )))
+    let mut c = blocked_or_fallback_state(
+        cli,
+        caps.display_name,
+        resolved_path,
+        snap,
+        exp_auth_digest,
+        exp_models_digest,
+        normalized_url,
+        billing,
+        &ephemeral_key,
+        key_source_note,
+        true,
+        !non_official,
+        hard_blocked_reason,
+        st,
+    );
+    apply_eff(&mut c);
+    Some(HookupConfirmState::Apply(Box::new(c)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,7 +416,7 @@ fn blocked_or_fallback_state(
         eff_subagent_model: st.hookup_subagent_model.clone(),
         eff_auto_mode_model: st.hookup_auto_mode_model.clone(),
         eff_openclaw_agent_id: resolve_openclaw_agent_id(st).to_string(),
-        save_inference_key: false,
+        save_inference_key: st.hookup_save_inference_key && st.hookup_source_kind != "proxy",
     }
 }
 
@@ -418,11 +475,18 @@ pub fn prepare_hookup_restore_confirm(
         "hermes" => "仅移除 TPM 托管提供方，保留其他设置与环境变量文件",
         "openclaw" => "仅移除 TPM 托管配置，保留其他用户设置与 OAuth 凭据",
         "opencode" => "仅移除 TPM 托管提供方与受管模型，保留其他设置与 OAuth 凭据",
+        "kimi_code" => "仅移除 TPM 托管模型与提供方，保留其余 config.toml 配置",
+        "zcode" => "仅移除 TPM 托管条目，保留其他个人与内置服务商配置",
+        "minimax_code" => "仅移除 custom_provider 中的 TPM 项，保留其余 config.yaml 设置",
+        "qwen_code" => "仅移除 TPM 托管模型与隔离环境变量，保留其他 settings.json 配置",
         other => {
             st.hookup_feedback = Some((format!("未知的接入目标：{other}"), true));
             return None;
         }
     };
+    if cli == "zcode" && err.is_none() && zcode_blocked_for_ui(st, &resolved_path) {
+        err = Some(ZCODE_RUNNING_BLOCK_MSG.to_string());
+    }
     Some(HookupConfirmState::Restore(Box::new(
         HookupRestoreConfirmState {
             cli_target: cli,
@@ -438,4 +502,17 @@ pub fn prepare_hookup_restore_confirm(
             in_progress: false,
         },
     )))
+}
+
+fn zcode_blocked_for_ui(st: &SettingsState, path: &Path) -> bool {
+    if st.hookup_batch.zcode_running {
+        return true;
+    }
+    if cfg!(test)
+        || cfg!(feature = "ui-snapshot")
+        || crate::win32_sys::window::no_activate_test_mode()
+    {
+        return false;
+    }
+    probe_zcode_running(Some(path)).map_or(true, |r| r.running || r.lock_dir_present)
 }

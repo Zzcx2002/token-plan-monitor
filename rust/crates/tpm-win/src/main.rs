@@ -61,6 +61,10 @@ mod gate_r10_extra_tests;
 #[cfg(all(test, windows))]
 mod gate_r10_tests;
 #[cfg(all(test, windows))]
+mod gate_r10b_extra_tests;
+#[cfg(all(test, windows))]
+mod gate_r10b_tests;
+#[cfg(all(test, windows))]
 mod gate_r6_hierarchy_tests;
 #[cfg(all(test, windows))]
 mod gate_r7_island_tests;
@@ -106,6 +110,8 @@ mod ui_snapshot_scenes;
 mod ui_snapshot_scenes_extra;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_r10b;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r8_2;
 #[cfg(all(test, windows))]

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Unified 5-CLI environment-override path resolver with strict test isolation.
+//! Unified 9-CLI environment-override path resolver with strict test isolation.
 //! When `home_override.is_some()`, `HookupEnv::for_home` returns `HookupEnv::empty()`
 //! so tests can never escape temp directories onto host user CLI configs.
 
@@ -9,8 +9,12 @@ use std::path::{Path, PathBuf};
 use tpm_core::hookup::claude_code::resolve_settings_path;
 use tpm_core::hookup::codex_cli::resolve_codex_config_path;
 use tpm_core::hookup::hermes_cli::resolve_hermes_config_path;
+use tpm_core::hookup::kimi_cli::resolve_kimi_config_path;
+use tpm_core::hookup::minimax_cli::resolve_minimax_config_path;
 use tpm_core::hookup::openclaw_cli::{resolve_openclaw_paths, OpenClawPaths};
 use tpm_core::hookup::opencode_cli::resolve_opencode_config_path;
+use tpm_core::hookup::qwen_cli::resolve_qwen_config_path;
+use tpm_core::hookup::zcode_cli::resolve_zcode_config_path;
 
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name)
@@ -43,6 +47,14 @@ pub struct HookupEnv {
     pub xdg_config_home: Option<String>,
     pub xdg_data_home: Option<String>,
     pub opencode_data_dir: Option<String>,
+    pub kimi_code_home: Option<String>,
+    pub zcode_personal_provider_config_file: Option<String>,
+    pub zcode_data_base_dir: Option<String>,
+    pub home_env: Option<String>,
+    pub minimax_data_dir: Option<String>,
+    pub mavis_data_dir: Option<String>,
+    pub minimax_profile: Option<String>,
+    pub qwen_home: Option<String>,
 }
 
 impl HookupEnv {
@@ -63,6 +75,16 @@ impl HookupEnv {
             xdg_config_home: non_empty_env("XDG_CONFIG_HOME"),
             xdg_data_home: non_empty_env("XDG_DATA_HOME"),
             opencode_data_dir: non_empty_env("OPENCODE_DATA_DIR"),
+            kimi_code_home: non_empty_env("KIMI_CODE_HOME"),
+            zcode_personal_provider_config_file: non_empty_env(
+                "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
+            ),
+            zcode_data_base_dir: non_empty_env("ZCODE_DATA_BASE_DIR"),
+            home_env: non_empty_env("HOME"),
+            minimax_data_dir: non_empty_env("MINIMAX_DATA_DIR"),
+            mavis_data_dir: non_empty_env("MAVIS_DATA_DIR"),
+            minimax_profile: non_empty_env("MINIMAX_PROFILE"),
+            qwen_home: non_empty_env("QWEN_HOME"),
         }
     }
 
@@ -123,7 +145,33 @@ impl HookupEnv {
         xdg.join("opencode").join("opencode.db")
     }
 
-    /// Strict 5-CLI target resolver (fails closed on unknown target).
+    pub fn kimi_config_path(&self, home: &Path) -> PathBuf {
+        resolve_kimi_config_path(self.kimi_code_home.as_deref(), home)
+    }
+
+    pub fn zcode_config_path(&self, home: &Path) -> PathBuf {
+        resolve_zcode_config_path(
+            self.zcode_personal_provider_config_file.as_deref(),
+            self.zcode_data_base_dir.as_deref(),
+            self.home_env.as_deref(),
+            home,
+        )
+    }
+
+    pub fn minimax_config_path(&self, home: &Path) -> PathBuf {
+        resolve_minimax_config_path(
+            self.minimax_data_dir.as_deref(),
+            self.mavis_data_dir.as_deref(),
+            self.minimax_profile.as_deref(),
+            home,
+        )
+    }
+
+    pub fn qwen_config_path(&self, home: &Path) -> PathBuf {
+        resolve_qwen_config_path(self.qwen_home.as_deref(), home)
+    }
+
+    /// Strict 9-CLI target resolver (fails closed on unknown target).
     pub fn resolve_target_path(
         &self,
         cli: &str,
@@ -139,11 +187,15 @@ impl HookupEnv {
                 Ok((paths.config_path.clone(), Some(paths)))
             }
             "opencode" => Ok((self.opencode_config_path(home), None)),
+            "kimi_code" => Ok((self.kimi_config_path(home), None)),
+            "zcode" => Ok((self.zcode_config_path(home), None)),
+            "minimax_code" => Ok((self.minimax_config_path(home), None)),
+            "qwen_code" => Ok((self.qwen_config_path(home), None)),
             other => Err(format!("未知的接入目标：{other}")),
         }
     }
 
-    /// Primary config file path for display/probing across all 5 CLIs.
+    /// Primary config file path for display/probing across all 9 CLIs.
     pub fn cli_primary_path(&self, cli: &str, home: &Path) -> PathBuf {
         match cli {
             "claude" => self.claude_settings_path(home),
@@ -154,6 +206,10 @@ impl HookupEnv {
                 .map(|p| p.config_path)
                 .unwrap_or_else(|_| home.join(".openclaw").join("openclaw.json")),
             "opencode" => self.opencode_config_path(home),
+            "kimi_code" => self.kimi_config_path(home),
+            "zcode" => self.zcode_config_path(home),
+            "minimax_code" => self.minimax_config_path(home),
+            "qwen_code" => self.qwen_config_path(home),
             _ => PathBuf::new(),
         }
     }
@@ -168,6 +224,10 @@ impl HookupEnv {
             "hermes" => cfg_hit || home.join(".hermes").exists(),
             "openclaw" => cfg_hit || home.join(".openclaw").exists(),
             "opencode" => cfg_hit || self.opencode_db_path(home).exists(),
+            "kimi_code" => cfg_hit || home.join(".kimi-code").exists(),
+            "zcode" => cfg_hit || home.join(".zcode").exists(),
+            "minimax_code" => cfg_hit || home.join(".minimax").exists(),
+            "qwen_code" => cfg_hit || home.join(".qwen").exists(),
             _ => false,
         }
     }

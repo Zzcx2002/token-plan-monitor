@@ -219,6 +219,15 @@ pub(crate) fn handle_key_down(mw: &mut MainWindowSurface, vk: u16) -> bool {
         return handle_tab_key(mw, is_shift_down());
     }
 
+    if vk == VK_RETURN
+        && mw.edit_host.focused_field_id() == Some(crate::main_window::settings::EDIT_HOOK_BASE_URL)
+    {
+        let _ = mw
+            .settings
+            .on_edit_blur(crate::main_window::settings::EDIT_HOOK_BASE_URL);
+        return true;
+    }
+
     if mw.edit_host.focused_field_id().is_none() {
         let count = sidebar_slot_count(mw.sidebar.effective_collapsed());
         let last_slot = count.saturating_sub(1);

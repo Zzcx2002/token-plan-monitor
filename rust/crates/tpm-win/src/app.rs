@@ -357,6 +357,11 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                     WindowEvent::EditChanged { id } if hwnd_key == main_win.hwnd_key() => {
                         main_win.on_edit_changed(id);
                     }
+                    WindowEvent::EditBlur { id } if hwnd_key == main_win.hwnd_key() => {
+                        if main_win.settings.on_edit_blur(id) {
+                            let _ = main_win.render(&state, &renderer);
+                        }
+                    }
                     WindowEvent::KeyDown { vk } if hwnd_key == menu.hwnd_key() => {
                         if let Some(action) = menu.on_key(vk, &state, &renderer) {
                             if !dispatch_menu_action(

@@ -23,7 +23,7 @@ use tpm_core::hookup::openclaw_cli::{openclaw_provider_id, OpenClawApplyRequest,
 use tpm_core::hookup::openclaw_io::{apply_openclaw_config_checked, OpenClawExpectedVersions};
 #[cfg(test)]
 use tpm_core::vault::slots::{guard_mimo_metered_key, guard_mimo_plan_key};
-use tpm_core::vault::{CredentialVault, WinVaultKeyring};
+use tpm_core::vault::WinVaultKeyring;
 
 use crate::main_window::settings::apply_hookup_batch::execute_hookup_batch_confirm_dyn;
 #[cfg(test)]
@@ -31,7 +31,13 @@ pub use crate::main_window::settings::apply_hookup_batch::execute_hookup_batch_u
 pub use crate::main_window::settings::apply_hookup_batch::{
     execute_hookup_batch_undo_action, prepare_hookup_batch_confirm_with,
 };
+#[cfg(test)]
+pub use crate::main_window::settings::apply_hookup_batch_undo::execute_hookup_batch_undo_with_zcode_probe;
 use crate::main_window::settings::apply_hookup_batch_undo::{run_cli_restore, run_opencode_apply};
+use crate::main_window::settings::apply_hookup_ext::account_plan_scope_for;
+pub(crate) use crate::main_window::settings::apply_hookup_ext::{
+    hookup_vault_snapshot, load_hookup_key_from_vault, save_hookup_key_to_vault,
+};
 use crate::main_window::settings::apply_hookup_preview::is_claude_doc_tpm_managed;
 pub use crate::main_window::settings::apply_hookup_preview::{
     prepare_hookup_apply_confirm_with, prepare_hookup_restore_confirm,
@@ -227,14 +233,9 @@ pub(crate) fn mimo_reuse_disclosure(
 }
 
 pub(crate) fn target_cli_strict(cli: &str) -> Result<&'static str, String> {
-    match cli {
-        "claude" => Ok("claude"),
-        "codex" => Ok("codex"),
-        "hermes" => Ok("hermes"),
-        "openclaw" => Ok("openclaw"),
-        "opencode" => Ok("opencode"),
-        other => Err(format!("未知的接入目标：{other}")),
-    }
+    tpm_core::hookup::targets::CliTarget::from_id(cli)
+        .map(tpm_core::hookup::targets::CliTarget::as_str)
+        .ok_or_else(|| format!("未知的接入目标：{cli}"))
 }
 
 pub(crate) fn resolve_target_path(
@@ -244,33 +245,6 @@ pub(crate) fn resolve_target_path(
     env: &HookupEnv,
 ) -> Result<(PathBuf, Option<OpenClawPaths>), String> {
     env.resolve_target_path(cli, home, resolve_openclaw_agent_id(st))
-}
-
-fn load_vault_inference_key(
-    provider: &str,
-    account_id: Option<&str>,
-) -> Result<Option<String>, String> {
-    if !matches!(provider, "volcengine" | "bailian") {
-        return Ok(None);
-    }
-    let vault = CredentialVault::new(WinVaultKeyring::production());
-    vault
-        .load_inference_key(provider, account_id)
-        .map_err(|e| e.to_user_zh())
-}
-
-fn save_vault_inference_key(
-    provider: &str,
-    account_id: Option<&str>,
-    key: &str,
-) -> Result<(), String> {
-    if !matches!(provider, "volcengine" | "bailian") || key.trim().is_empty() {
-        return Ok(());
-    }
-    let vault = CredentialVault::new(WinVaultKeyring::production());
-    vault
-        .save_inference_key(provider, key.trim(), account_id)
-        .map_err(|e| e.to_user_zh())
 }
 
 pub fn execute_hookup_confirm_with<FL, FS>(
@@ -433,6 +407,15 @@ fn run_cli_apply(
             .map_err(|e| e.to_user_zh())
         }
         "opencode" => run_opencode_apply(data_dir, ts, c, effective_key),
+        "kimi_code" | "zcode" | "minimax_code" | "qwen_code" => {
+            crate::main_window::settings::apply_hookup_ext::run_ext_cli_apply(
+                data_dir,
+                ts,
+                c,
+                effective_key,
+                st.hookup_batch.zcode_running,
+            )
+        }
         other => Err(format!("未知的接入目标：{other}")),
     }
 }
@@ -458,14 +441,18 @@ fn execute_hookup_confirm_dyn(
                 st.hookup_feedback = Some(("请先完成合规风险勾选后再确认写入。".to_string(), true));
                 return false;
             }
+            let can_load_vault = (st.hookup_source_kind == "plan"
+                && matches!(
+                    c.eff_provider.as_str(),
+                    "volcengine" | "bailian" | "xiaomi_mimo"
+                )
+                && c.base_url_verified)
+                || st.hookup_source_kind == "manual";
             let effective_key = if c.eff_auth_style == "env_key" {
                 String::new()
             } else if !st.hookup_api_key.trim().is_empty() {
                 st.hookup_api_key.trim().to_string()
-            } else if st.hookup_source_kind == "plan"
-                && matches!(c.eff_provider.as_str(), "volcengine" | "bailian")
-                && c.base_url_verified
-            {
+            } else if can_load_vault {
                 load_inf_key(&c.eff_provider, st.hookup_plan_account_id.as_deref())
                     .ok()
                     .flatten()
@@ -476,9 +463,9 @@ fn execute_hookup_confirm_dyn(
             match run_cli_apply(st, data_dir, &home, &env, ts, &c, &effective_key) {
                 Ok(()) => {
                     if c.save_inference_key
-                        && c.base_url_verified
-                        && matches!(c.eff_provider.as_str(), "volcengine" | "bailian")
                         && !effective_key.trim().is_empty()
+                        && (c.base_url_verified
+                            || (st.hookup_source_kind == "manual" && c.unofficial_domain_checked))
                     {
                         let _ = save_inf_key(
                             &c.eff_provider,
@@ -487,6 +474,9 @@ fn execute_hookup_confirm_dyn(
                         );
                     }
                     let _ = persist_hookup_prefs(st, data_dir);
+                    st.hookup_api_key.clear();
+                    st.revealed_fields.clear();
+                    st.vault_status.cancel_clear();
                     st.hookup_batch.clear_journal_and_banner();
                     st.hookup_confirm = None;
                     st.refresh_batch_cli_probes(home_override);
@@ -540,12 +530,32 @@ fn execute_hookup_confirm_dyn(
     }
 }
 
-pub fn execute_hookup_confirm_action(st: &mut SettingsState, data_dir: &Path) -> bool {
-    execute_hookup_confirm_with(
+pub fn execute_hookup_confirm_with_vault(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    home_override: Option<&Path>,
+    vault: &dyn tpm_core::vault::SecretBackend,
+) -> bool {
+    let snap = hookup_vault_snapshot(st);
+    let _ = account_plan_scope_for(&snap);
+    let ok = execute_hookup_confirm_dyn(
         st,
         data_dir,
-        None,
-        load_vault_inference_key,
-        save_vault_inference_key,
-    )
+        home_override,
+        &mut |p, a| load_hookup_key_from_vault(&snap, vault, p, a),
+        &mut |p, a, k| save_hookup_key_to_vault(&snap, vault, p, a, k),
+    );
+    if ok {
+        st.refresh_hookup_vault_status_with(vault);
+    }
+    ok
+}
+
+pub fn execute_hookup_confirm_action(st: &mut SettingsState, data_dir: &Path) -> bool {
+    if crate::main_window::settings::vault_status::can_touch_real_vault() {
+        let kr = WinVaultKeyring::production();
+        execute_hookup_confirm_with_vault(st, data_dir, None, &kr)
+    } else {
+        execute_hookup_confirm_with(st, data_dir, None, |_, _| Ok(None), |_, _, _| Ok(()))
+    }
 }

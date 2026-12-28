@@ -63,7 +63,7 @@ fn save_plan_account_dyn(
     data_dir: &Path,
     save_cred: SaveCredFn<'_>,
 ) -> bool {
-    if !st.validate_account() {
+    if !st.validate_account_for_save() {
         return false;
     }
     let mut cfg = read_json_value(&data_dir.join("config.json"))
@@ -191,7 +191,10 @@ fn save_plan_account_dyn(
     st.plan_accounts = cfg.settings.accounts;
     st.acc_key.clear();
     st.acc_sk.clear();
+    st.revealed_fields.clear();
+    st.vault_status.cancel_clear();
     st.invalidate_connectivity_test(false);
+    st.refresh_plan_vault_status_prod();
     st.status_feedback = Some(("账号配置与凭据已安全保存。".to_string(), false));
     true
 }
@@ -212,13 +215,46 @@ pub fn delete_plan_account_action(st: &mut SettingsState, data_dir: &Path, owner
         st.status_feedback = Some(("已取消删除".to_string(), false));
         return false;
     }
-    delete_plan_account_with(st, data_dir, |prov, id| {
+    let ok = delete_plan_account_with(st, data_dir, |prov, id| {
+        if !crate::main_window::settings::vault_status::can_touch_real_vault() {
+            return Ok(());
+        }
         let vault = CredentialVault::new(WinVaultKeyring::production());
         let include_legacy = id == crate::render::layout_kit::concat2("default_", prov);
         vault
             .delete_plan_credentials(prov, id, include_legacy)
+            .map_err(|e| e.to_string())?;
+        vault
+            .delete_plan_inference_keys(prov, id)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+    st.revealed_fields.clear();
+    st.vault_status.cancel_clear();
+    st.refresh_plan_vault_status_prod();
+    st.refresh_hookup_vault_status_prod();
+    ok
+}
+
+#[cfg(test)]
+pub fn delete_plan_account_with_vault(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    vault: &dyn tpm_core::vault::SecretBackend,
+) -> bool {
+    let ok = delete_plan_account_with(st, data_dir, |prov, id| {
+        let cv = CredentialVault::new(vault);
+        let include_legacy = id == crate::render::layout_kit::concat2("default_", prov);
+        cv.delete_plan_credentials(prov, id, include_legacy)
+            .map_err(|e| e.to_string())?;
+        cv.delete_plan_inference_keys(prov, id)
             .map_err(|e| e.to_string())
-    })
+    });
+    st.revealed_fields.clear();
+    st.vault_status.cancel_clear();
+    st.refresh_plan_vault_status_with(vault);
+    st.refresh_hookup_vault_status_with(vault);
+    ok
 }
 
 pub fn delete_plan_account_with<F>(st: &mut SettingsState, data_dir: &Path, delete_cred: F) -> bool
@@ -326,7 +362,15 @@ pub fn save_metered_action(st: &mut SettingsState, data_dir: &Path) -> bool {
                 .insert(key.to_string(), serde_json::Value::String(val.to_string()));
         }
     }
-    crate::main_window::settings::page_metered_crud::commit_metered_prefs(st, &mut prefs, data_dir)
+    let ok = crate::main_window::settings::page_metered_crud::commit_metered_prefs(
+        st, &mut prefs, data_dir,
+    );
+    if ok {
+        st.revealed_fields.clear();
+        st.vault_status.cancel_clear();
+        st.refresh_metered_vault_status_prod();
+    }
+    ok
 }
 
 /// Atomically update `widget.json` `visible` flag while preserving all unknown keys (`P1-11`).

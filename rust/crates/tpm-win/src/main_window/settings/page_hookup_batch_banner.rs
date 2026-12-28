@@ -13,8 +13,8 @@ use crate::main_window::controls::{
 };
 use crate::main_window::settings::components::{draw_badge_pill, BadgeTone};
 use crate::main_window::settings::hookup_batch_state::{BatchBannerKind, BatchRowOutcomeKind};
-use crate::main_window::settings::page_hookup_batch::brand_key_for_cli;
 use crate::main_window::settings::page_hookup_confirm_draw::wrap_zh_lines_dp;
+use crate::main_window::settings::page_hookup_targets::brand_key_for_cli;
 use crate::main_window::settings::surface_chrome::draw_inset_hairline;
 use crate::main_window::settings::SettingsState;
 use crate::render::brand_icons::BrandIconPool;

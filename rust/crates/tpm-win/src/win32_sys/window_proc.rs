@@ -279,9 +279,13 @@ pub(crate) unsafe extern "system" fn wnd_proc(
         }
         WM_COMMAND => {
             let code = ((wparam >> 16) & 0xFFFF) as u16;
+            let id = (wparam & 0xFFFF) as u16;
             if code == EN_CHANGE {
-                let id = (wparam & 0xFFFF) as u16;
                 push_window_event(hwnd as usize, WindowEvent::EditChanged { id });
+                return 0;
+            } else if code == 0x0200 {
+                // EN_KILLFOCUS: discrete blur event for custom-URL Vault presence refresh.
+                push_window_event(hwnd as usize, WindowEvent::EditBlur { id });
                 return 0;
             }
         }

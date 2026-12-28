@@ -285,6 +285,8 @@ mod tests {
         assert_eq!(wid["widget"]["visible"], false);
 
         st.acc_provider = "volcengine".to_string();
+        st.acc_key = "AKDEMO".to_string();
+        st.acc_sk = "SKDEMO".to_string();
         save_plan_account_with(&mut st, &dir, |_p, _a, _s, _i| Ok(()));
         assert_eq!(st.plan_accounts.len(), 1);
         let mut deleted_id = String::new();
