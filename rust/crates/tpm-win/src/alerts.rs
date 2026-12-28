@@ -111,9 +111,15 @@ impl AlertEvaluator {
         let cooldown = Duration::seconds(policy.agent_cooldown_secs.clamp(5, 600) as i64);
 
         for acc in &state.accounts {
+            if acc.is_stale {
+                continue;
+            }
             let acc_quota_enabled =
                 policy.quota_enabled && !disabled_quota_accounts.contains(&acc.id);
             for w in &acc.windows {
+                if w.risk == crate::collector_plan_view::RESET_PENDING_LABEL {
+                    continue;
+                }
                 let key = key2(&acc.id, &w.label);
                 let remaining = (100.0 - w.used_percent).clamp(0.0, 100.0);
                 let armed = armed_entry(&mut self.quota_armed, &key);

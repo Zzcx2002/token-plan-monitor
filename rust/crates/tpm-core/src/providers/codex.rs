@@ -478,6 +478,15 @@ impl<R: CodexRpcSource> CodexClient<R> {
         }
     }
 
+    pub fn with_last_live_queried_at(mut self, ts: Option<DateTime<Utc>>) -> Self {
+        self.last_live_queried_at = ts;
+        self
+    }
+
+    pub fn last_live_queried_at(&self) -> Option<DateTime<Utc>> {
+        self.last_live_queried_at
+    }
+
     pub fn query(&mut self, now: DateTime<Utc>) -> ProviderResult<UsageSnapshot> {
         let tier1_err = match self.rpc_source.read_rate_limits() {
             Ok(raw) => match classify_codex_rpc_error(&raw)

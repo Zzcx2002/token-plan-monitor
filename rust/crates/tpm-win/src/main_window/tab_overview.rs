@@ -8,6 +8,8 @@
 
 use std::collections::BTreeSet;
 
+#[path = "overview_offline.rs"]
+pub(super) mod overview_offline;
 #[path = "overview_rings.rs"]
 pub(super) mod overview_rings;
 
@@ -16,7 +18,7 @@ use tpm_core::presentation::{headroom_level, SemanticPalette};
 
 use crate::main_window::controls::{
     draw_action_button, draw_fluent_select, draw_inset_group_card, draw_seam, draw_segmented_bar,
-    estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::overview_agents::render_agent_panel;
 use crate::main_window::overview_metered::render_metered_overview_card;
@@ -299,9 +301,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                 hookup_anchor_y = Some(y + 34.0);
             }
             let banner_msg = acc.last_error.clone().or_else(|| {
-                if acc.is_stale {
-                    Some("数据可能已过期（缓存回退）".to_string())
-                } else if acc.tone == "warning" {
+                if !acc.is_stale && acc.tone == "warning" {
                     Some("配额剩余低于告警阈值".to_string())
                 } else {
                     None
@@ -340,11 +340,22 @@ pub(crate) fn render_overview_tab_with_pulse(
             );
             let show_hookup =
                 !crate::main_window::settings::page_account::is_keyless_provider(&acc.brand_id);
-            let title_budget = if show_hookup {
+            let meta_right = if show_hookup {
+                origin_x + content_w - 108.0
+            } else {
+                origin_x + content_w - 14.0
+            };
+            let max_meta_w = (meta_right - (origin_x + 34.0 + 76.0)).max(0.0);
+            let meta_w = overview_offline::draw_overview_stale_header_meta(
+                pm, texts, hits, acc, meta_right, y, max_meta_w, scale, is_dark, palette,
+            );
+            let base_budget = if show_hookup {
                 content_w - 150.0
             } else {
                 content_w - 48.0
             };
+            let title_budget =
+                (base_budget - if meta_w > 0.0 { meta_w + 8.0 } else { 0.0 }).max(48.0);
             push_text(
                 texts,
                 fit_dp(&acc.name, title_budget, 14.0),
@@ -424,24 +435,16 @@ pub(crate) fn render_overview_tab_with_pulse(
                                 12.0,
                                 palette.text_secondary,
                             );
-                            let clean_r =
-                                crate::surfaces::card_chrome::normalize_reset_label(&w.reset_label);
-                            let meta = if clean_r.is_empty() {
-                                format!("剩余 {:.0}%", rem)
-                            } else {
-                                format!("剩余 {:.0}% · {clean_r} 后重置", rem)
-                            };
-                            let mw = estimate_text_width_dp(&meta, 11.0);
-                            push_text(
+                            overview_offline::draw_overview_window_meta(
+                                pm,
                                 texts,
-                                meta,
-                                origin_x + content_w - 14.0 - mw,
+                                w,
+                                rem,
+                                origin_x + content_w - 14.0,
                                 wy,
-                                mw + 8.0,
-                                16.0,
-                                TextRole::Numeric,
-                                11.0,
-                                palette.muted,
+                                scale,
+                                is_dark,
+                                palette,
                             );
                             draw_progress_bar(
                                 pm,

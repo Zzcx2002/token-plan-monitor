@@ -173,6 +173,8 @@ pub(crate) fn load_live_view_state_with_agents(
                 windows: Vec::new(),
                 last_error: None,
                 is_stale: false,
+                stale_hint: None,
+                updated_hint: None,
             }
         })
         .collect();
@@ -376,6 +378,8 @@ mod tests {
             windows: Vec::new(),
             last_error: None,
             is_stale: false,
+            stale_hint: None,
+            updated_hint: None,
         };
         let mut cur = (*crate::state::fixture_view_state(false, false)).clone();
         cur.accounts = vec![acc("a1"), acc("a2")];

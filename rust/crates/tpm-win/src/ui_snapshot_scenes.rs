@@ -78,8 +78,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                     reset_label: "3d06h".to_string(),
                 },
             ],
-            last_error: None,
-            is_stale: false,
+            ..Default::default()
         },
         PlanAccountView {
             id: "demo-bailian".to_string(),
@@ -94,8 +93,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                 threshold_percent: 10.0,
                 reset_label: "12d".to_string(),
             }],
-            last_error: None,
-            is_stale: false,
+            ..Default::default()
         },
         PlanAccountView {
             id: "demo-mimo".to_string(),
@@ -110,8 +108,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
                 threshold_percent: 10.0,
                 reset_label: "28m".to_string(),
             }],
-            last_error: None,
-            is_stale: false,
+            ..Default::default()
         },
     ];
 

@@ -5,10 +5,10 @@
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::{headroom_level, SemanticPalette};
 
+use crate::collector_plan_view::format_reset_after;
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, push_text, TextBufItem};
 use crate::render::canvas::hex_color;
 use crate::state::WindowQuotaView;
-use crate::surfaces::card_chrome::normalize_reset_label;
 use crate::win32_sys::dwrite::TextRole;
 
 #[allow(clippy::too_many_arguments)]
@@ -195,11 +195,11 @@ pub(crate) fn render_ring_grid(
             pct_font,
             palette.text,
         );
-        let clean_r = normalize_reset_label(&w.reset_label);
+        let clean_r = format_reset_after(&w.reset_label);
         let raw_lbl = if clean_r.is_empty() {
             w.label.clone()
         } else {
-            crate::render::layout_kit::concat3(&w.label, " · ", clean_r)
+            crate::render::layout_kit::concat3(&w.label, " · ", &clean_r)
         };
         let lbl = fit_dp(&raw_lbl, (m.col_w - 8.0).max(24.0), 11.0);
         let lw = estimate_text_width_dp(&lbl, 11.0).min((m.col_w - 8.0).max(24.0));

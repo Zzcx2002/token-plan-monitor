@@ -23,6 +23,8 @@ fn quota_low_edge_trigger_rearms_and_detects_reset() {
         }],
         last_error: None,
         is_stale: false,
+        stale_hint: None,
+        updated_hint: None,
     }];
     let first = ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), now);
     assert_eq!(first.len(), 1);
@@ -61,6 +63,8 @@ fn alert_policy_suppresses_disabled_categories() {
         }],
         last_error: None,
         is_stale: false,
+        stale_hint: None,
+        updated_hint: None,
     }];
     s.agents = vec![AgentRowView {
         title: "Claude Code".to_string(),

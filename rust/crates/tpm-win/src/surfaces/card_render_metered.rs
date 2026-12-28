@@ -207,8 +207,6 @@ pub(super) fn draw_stacked_plans_body(
         );
         let sc = hex_rgb(if acc.last_error.is_some() {
             cx.pal.error
-        } else if acc.is_stale {
-            cx.pal.warning
         } else {
             cx.pal.text_secondary
         });

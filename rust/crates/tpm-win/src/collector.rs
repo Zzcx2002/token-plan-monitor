@@ -168,6 +168,12 @@ pub(crate) struct CycleState {
     pub(crate) last_good_spi_rows: Vec<tpm_core::sys_win::process_spi::SpiProcessRow>,
     pub(crate) selected_history_account: Option<String>,
     pub(crate) cached_account_hashes: std::collections::HashMap<String, String>,
+    pub(crate) local_provider_caches: std::collections::HashMap<
+        String,
+        crate::collector_local_providers::LocalProviderAccountCache,
+    >,
+    pub(crate) prev_agy_alive: bool,
+    pub(crate) last_agy_early_refresh_at: Option<Instant>,
 }
 
 impl CycleState {
@@ -189,8 +195,28 @@ impl CycleState {
             last_good_spi_rows: Vec::new(),
             selected_history_account: None,
             cached_account_hashes: std::collections::HashMap::new(),
+            local_provider_caches: std::collections::HashMap::new(),
+            prev_agy_alive: false,
+            last_agy_early_refresh_at: None,
         }
     }
+}
+
+pub(crate) const AGY_EARLY_REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// Pure gate for Antigravity `0 -> >0` launch early refresh (`FR-R10C-05`).
+pub(crate) fn should_trigger_agy_early_refresh(
+    has_stale_agy: bool,
+    prev_alive: bool,
+    cur_alive: bool,
+    now: Instant,
+    last_trigger: Option<Instant>,
+) -> bool {
+    has_stale_agy
+        && !prev_alive
+        && cur_alive
+        && last_trigger
+            .is_none_or(|t| now.saturating_duration_since(t) >= AGY_EARLY_REFRESH_COOLDOWN)
 }
 
 pub(crate) fn should_poll_plans(

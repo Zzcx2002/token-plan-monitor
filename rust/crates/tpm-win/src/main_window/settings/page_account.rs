@@ -9,7 +9,8 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
-    draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, draw_card_well, draw_segmented_bar, estimate_text_width_dp, fit_dp,
+    push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_edit_field, draw_vault_edit_field, vault_edit_extra_h,
@@ -30,6 +31,61 @@ pub const PLAN_PROVIDERS: [(&str, &str); 5] = [
 
 pub fn is_keyless_provider(provider: &str) -> bool {
     matches!(provider, "antigravity" | "codex")
+}
+
+fn keyless_info_copy(provider: &str) -> (&'static str, &'static str) {
+    if provider == "codex" {
+        (
+            "免填密钥 · 自动监控 Codex 配额",
+            "按刷新周期自动调用本地 codex app-server 获取实时配额（无弹窗、不读取登录凭证文件）；缺失或超时时自动回退本地及 Orca 会话日志。",
+        )
+    } else {
+        (
+            "免填密钥 · 自动监控 Antigravity 配额",
+            "客户端运行时优先直连本地服务；未运行时自动调用官方 agy 无头命令查询最新 5h 与周配额（零 Token 消耗、不拉起界面）；均不可用时展示离线缓存并继续走表。",
+        )
+    }
+}
+
+fn wrap_keyless_body(text: &str, max_w_dp: f32, font_dp: f32) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            let mut word = String::from(ch);
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '-')
+            {
+                if let Some(nc) = chars.next() {
+                    word.push(nc);
+                }
+            }
+            tokens.push(word);
+        } else {
+            tokens.push(String::from(ch));
+        }
+    }
+    let is_kinsoku_start = |tok: &str| matches!(tok, "；" | "）" | "。" | "，" | "、" | "：");
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for tok in tokens {
+        let mut next = cur.clone();
+        next.push_str(&tok);
+        if !cur.is_empty()
+            && !is_kinsoku_start(&tok)
+            && estimate_text_width_dp(&next, font_dp) > max_w_dp
+        {
+            lines.push(cur.trim_end().to_string());
+            cur = if tok == " " { String::new() } else { tok };
+        } else {
+            cur = next;
+        }
+    }
+    if !cur.trim().is_empty() {
+        lines.push(cur.trim_end().to_string());
+    }
+    lines
 }
 
 pub fn region_options_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
@@ -210,8 +266,19 @@ pub fn render_account_page(
         !needs_ak_sk && plan_clear_armed,
     );
     let sk_extra = vault_edit_extra_h(plan_saved_empty && st.acc_sk.is_empty(), plan_clear_armed);
+    let inner_w = content_w - 28.0;
+    let (keyless_title, keyless_lines) = if is_local_rpc {
+        let (t, body) = keyless_info_copy(&st.acc_provider);
+        (
+            t,
+            wrap_keyless_body(body, (inner_w - 24.0).max(120.0), 11.0),
+        )
+    } else {
+        ("", Vec::new())
+    };
+    let keyless_well_h = 12.0 + 18.0 + 4.0 + keyless_lines.len().max(1) as f32 * 16.0 + 12.0;
     let rows_h = if is_local_rpc {
-        53.0 + 28.0
+        53.0 + keyless_well_h + 10.0
     } else if needs_ak_sk {
         53.0 * 3.0 + ak_extra + sk_extra
     } else {
@@ -222,7 +289,6 @@ pub fn render_account_page(
         pm, origin_x, card_y, content_w, fields_h, false, scale, is_dark, palette,
     );
     let inner_x = origin_x + 14.0;
-    let inner_w = content_w - 28.0;
     let mut fy = card_y + 12.0;
 
     let prov_items: Vec<(&str, HitAction)> = PLAN_PROVIDERS
@@ -320,18 +386,32 @@ pub fn render_account_page(
 
     let is_local_rpc_check = is_local_rpc;
     if is_local_rpc_check {
+        draw_card_well(pm, inner_x, fy, inner_w, keyless_well_h, scale, palette);
         push_text(
             texts,
-            "本地 RPC 自动发现（无需填写 API Key / 密码）",
-            inner_x,
-            fy + 4.0,
-            inner_w,
+            keyless_title,
+            inner_x + 12.0,
+            fy + 12.0,
+            (inner_w - 24.0).max(80.0),
             18.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
+            TextRole::BodyBold,
+            12.0,
+            palette.text,
         );
-        fy += 28.0;
+        for (li, line) in keyless_lines.iter().enumerate() {
+            push_text(
+                texts,
+                line,
+                inner_x + 12.0,
+                fy + 34.0 + li as f32 * 16.0,
+                (inner_w - 24.0).max(80.0),
+                16.0,
+                TextRole::Body,
+                11.0,
+                palette.text_secondary,
+            );
+        }
+        fy += keyless_well_h + 10.0;
     } else {
         let key_label = if needs_ak_sk {
             "Access Key ID（仅存 Windows 凭据库）"

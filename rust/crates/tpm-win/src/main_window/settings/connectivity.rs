@@ -9,24 +9,26 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
 use tpm_core::http::HttpTransport;
-use tpm_core::providers::antigravity::AntigravityClient;
 use tpm_core::providers::bailian_client::BailianClient;
-use tpm_core::providers::codex::{CodexClient, CodexRpcSource};
+use tpm_core::providers::codex::CodexRpcSource;
 use tpm_core::providers::mimo::XiaomiMiMoClient;
-use tpm_core::providers::models::{Credentials, ProviderErrorDetail, ProviderResult};
+use tpm_core::providers::models::{Credentials, ErrorCategory, ProviderResult, UsageSnapshot};
 use tpm_core::providers::volcengine::VolcengineClient;
 use tpm_core::sys_win::process_spi::SpiProcessSampler;
 use tpm_core::sys_win::winhttp::WinHttpTransport;
 use tpm_core::vault::slots::guard_mimo_plan_key;
 use tpm_core::vault::{CredentialVault, WinVaultKeyring};
 
-use crate::collector_live::{SliceAntigravityDiscovery, ANTIGRAVITY_EXES};
+use crate::collector_live::{
+    query_antigravity_with_cli, query_codex_with_rpc, sanitized_codex_error, ANTIGRAVITY_EXES,
+};
+use crate::collector_local_providers::{codex_session_roots, AgyCliQuotaSource, CodexAppServerRpc};
 use crate::main_window::settings::security::{normalize_plan_scope, validate_plan_base_url};
 use crate::main_window::settings::SettingsState;
 use crate::win32_sys::tray_sys::post_wake_key;
@@ -132,14 +134,37 @@ fn redact_prefixed_tokens(input: &str, prefix: &str) -> String {
     out
 }
 
-struct CodexSessionOnlyRpc;
+pub(crate) fn probe_antigravity_with<T: HttpTransport>(
+    transport: T,
+    rows: &[tpm_core::sys_win::process_spi::SpiProcessRow],
+    now: DateTime<Utc>,
+    cli_query: impl FnOnce(DateTime<Utc>) -> ProviderResult<UsageSnapshot>,
+) -> Result<String, String> {
+    let stop = AtomicBool::new(false);
+    let tier1_live = crate::collector_live::has_live_antigravity_process(rows);
+    match query_antigravity_with_cli(transport, rows, "all", None, &stop, now, cli_query) {
+        Ok(_) if tier1_live => Ok("连通性正常：Antigravity 本地服务或无头命令行可用".to_string()),
+        Ok(_) => Ok("连通性正常：Antigravity 官方无头命令行查询成功".to_string()),
+        Err(err) => {
+            let msg = match err.category {
+                ErrorCategory::Authentication => "Antigravity 未登录或会话已过期",
+                ErrorCategory::Configuration => "未找到本机 agy 命令行工具",
+                ErrorCategory::Parse => "Antigravity 响应格式异常",
+                _ => "未检测到运行中的本地服务，且官方命令行查询失败",
+            };
+            Err(format!("连通性测试失败：{msg}"))
+        }
+    }
+}
 
-impl CodexRpcSource for CodexSessionOnlyRpc {
-    fn read_rate_limits(&self) -> ProviderResult<Value> {
-        Err(ProviderErrorDetail::transient(
-            "codex app-server rpc disabled in connectivity probe",
-            None,
-        ))
+pub(crate) fn probe_codex_with<R: CodexRpcSource>(
+    rpc: R,
+    roots: Vec<PathBuf>,
+    now: DateTime<Utc>,
+) -> Result<String, String> {
+    match query_codex_with_rpc(rpc, roots, "all", None, now) {
+        Ok(_) => Ok("连通性正常：Codex 配额查询成功".to_string()),
+        Err(err) => Err(format!("连通性测试失败：{}", sanitized_codex_error(&err))),
     }
 }
 
@@ -252,23 +277,11 @@ fn probe_plan_connectivity_dyn(
             let rows = spi
                 .poll(&targets, Some(std::process::id()))
                 .unwrap_or_default();
-            AntigravityClient::new(transport, SliceAntigravityDiscovery(&rows))
-                .query(now)
-                .map(|_| "连通性正常：Antigravity 本地服务在线".to_string())
-                .map_err(|_| "连通性测试失败：未检测到运行中的 Antigravity 本地服务".to_string())
+            probe_antigravity_with(transport, &rows, now, |ts| {
+                AgyCliQuotaSource::default().query(ts)
+            })
         }
-        "codex" => {
-            let sessions_root = std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".codex"))
-                })
-                .map(|base| base.join("sessions"));
-            CodexClient::new(CodexSessionOnlyRpc, sessions_root)
-                .query(now)
-                .map(|_| "连通性正常：Codex 本地会话用量可读".to_string())
-                .map_err(|_| "连通性测试失败：未检测到 Codex 本地会话用量日志".to_string())
-        }
+        "codex" => probe_codex_with(CodexAppServerRpc::default(), codex_session_roots(), now),
         "volcengine" => {
             let creds = resolve_creds_for_probe(req, load_vault)?;
             loaded_ak = creds.access_key_id.clone();

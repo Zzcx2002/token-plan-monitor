@@ -3,7 +3,9 @@
 //! Pure-Chinese plan view formatting, strict RFC3339 per-window expiry evaluation,
 //! and sanitized offline cache metadata helpers (Wave R10C).
 
-use chrono::{DateTime, FixedOffset, Local, Utc};
+#[cfg(test)]
+use chrono::FixedOffset;
+use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 use tpm_core::presentation::labels::sanitize_display_label;
 use tpm_core::providers::models::{ErrorCategory, ProviderErrorDetail, UsageSnapshot};
@@ -160,10 +162,13 @@ pub(crate) fn snapshot_to_plan_view(
         windows,
         last_error: None,
         is_stale: false,
+        stale_hint: None,
+        updated_hint: None,
     }
 }
 
 /// Format `"上次更新 MM-DD HH:MM"` with an explicit offset.
+#[cfg(test)]
 pub(crate) fn format_updated_hint_with_offset(
     queried_at: DateTime<Utc>,
     offset: FixedOffset,
@@ -182,6 +187,7 @@ pub(crate) fn format_updated_hint(queried_at: DateTime<Utc>) -> String {
 }
 
 /// Format `"缓存 · HH:MM"` with an explicit offset.
+#[cfg(test)]
 pub(crate) fn format_compact_updated_hint_with_offset(
     queried_at: DateTime<Utc>,
     offset: FixedOffset,
@@ -303,6 +309,9 @@ pub(crate) fn cached_json_to_plan_view(
             }
         })
         .collect();
+    let updated_hint = queried_at.map(format_updated_hint);
+    let compact_updated_hint = queried_at.map(format_compact_updated_hint);
+    let stale_hint = format_stale_hint(provider, err);
     let view = PlanAccountView {
         id: account_id.into(),
         name: name.into(),
@@ -311,14 +320,43 @@ pub(crate) fn cached_json_to_plan_view(
         windows,
         last_error: None,
         is_stale: true,
+        stale_hint: Some(stale_hint.clone()),
+        updated_hint: updated_hint.clone(),
     };
     Some(CachedPlanViewMeta {
         view,
         queried_at,
-        updated_hint: queried_at.map(format_updated_hint),
-        compact_updated_hint: queried_at.map(format_compact_updated_hint),
-        stale_hint: format_stale_hint(provider, err),
+        updated_hint,
+        compact_updated_hint,
+        stale_hint,
     })
+}
+
+/// Derive a compact `"缓存 · HH:MM"` label for desktop cards from a stale `PlanAccountView`.
+pub(crate) fn compact_updated_hint_from_plan(acc: &PlanAccountView) -> Option<String> {
+    if !acc.is_stale {
+        return None;
+    }
+    let Some(raw) = acc.updated_hint.as_deref() else {
+        return Some("缓存".to_string());
+    };
+    let trimmed = raw.trim();
+    if trimmed.starts_with("缓存 ·") {
+        return Some(trimmed.to_string());
+    }
+    if let Some(tok) = trimmed.split_whitespace().last() {
+        let b = tok.as_bytes();
+        if b.len() == 5
+            && b[2] == b':'
+            && b[0].is_ascii_digit()
+            && b[1].is_ascii_digit()
+            && b[3].is_ascii_digit()
+            && b[4].is_ascii_digit()
+        {
+            return Some(format!("缓存 · {tok}"));
+        }
+    }
+    Some("缓存".to_string())
 }
 
 #[cfg(test)]

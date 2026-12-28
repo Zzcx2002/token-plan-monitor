@@ -25,11 +25,17 @@ use crate::collector::collector_perf::{
     ANTIGRAVITY_EXES,
 };
 use crate::collector::{
-    plan_poll_interval, should_poll_plans, AlertMailbox, CycleState, PlanPollSig,
+    plan_poll_interval, should_poll_plans, should_trigger_agy_early_refresh, AlertMailbox,
+    CycleState, PlanPollSig,
 };
 use crate::collector_agents::{build_candidate_exes, sync_and_collect_agents};
-use crate::collector_live::{load_plan_history_for_account, poll_plan_account_with_spi_rows};
+use crate::collector_history_io::{persist_snapshot_and_history, quota_account_hash};
+use crate::collector_live::{
+    has_live_antigravity_process, load_cached_snapshot_at, load_plan_history_for_account,
+    poll_plan_account_full, query_antigravity_tier1_only, resolve_account_display,
+};
 use crate::collector_metered::{fetch_metered_balances, load_metered_aggregates_cached};
+use crate::collector_plan_view::snapshot_to_plan_view;
 use crate::collector_proxy::{reconcile_lazy_proxy, LazyProxyHandle};
 use crate::state::SharedStateHandle;
 use crate::state_load::{
@@ -207,12 +213,23 @@ pub(crate) fn run_one_cycle(
             &cycle_state.cached_plan_sig,
             &enabled_sig,
         );
-    let need_agy_spi = do_plan_poll
-        && cfg
-            .settings
-            .accounts
-            .iter()
-            .any(|a| a.enabled && a.provider == "antigravity");
+    let agy_ids: HashSet<&str> = cfg
+        .settings
+        .accounts
+        .iter()
+        .filter(|a| a.enabled && a.provider == "antigravity")
+        .map(|a| a.account_id.as_str())
+        .collect();
+    let has_stale_agy = allow_live_credentials
+        && !agy_ids.is_empty()
+        && cycle_state
+            .cached_plan_accounts
+            .as_ref()
+            .is_some_and(|accs| {
+                accs.iter()
+                    .any(|a| a.is_stale && agy_ids.contains(a.id.as_str()))
+            });
+    let need_agy_spi = (do_plan_poll && !agy_ids.is_empty()) || has_stale_agy;
     let mut combined_targets: HashSet<String> = if agents_file.agents.enabled {
         build_candidate_exes(&agents_file.agents)
     } else {
@@ -242,6 +259,7 @@ pub(crate) fn run_one_cycle(
             }
         }
     };
+    let cur_agy_alive = need_agy_spi && has_live_antigravity_process(&spi_rows);
 
     if is_cancelled(stop_flag) {
         return;
@@ -271,30 +289,142 @@ pub(crate) fn run_one_cycle(
                     return;
                 }
                 let transport = WinHttpTransport::new();
-                polled_accounts.push(poll_plan_account_with_spi_rows(
+                let local_cache = cycle_state
+                    .local_provider_caches
+                    .entry(acc.account_id.clone())
+                    .or_default();
+                polled_accounts.push(poll_plan_account_full(
                     data_dir,
                     acc,
                     threshold,
                     transport,
                     &load_cred,
                     Some(&spi_rows),
+                    Some(local_cache),
+                    stop_flag,
                     now,
                 ));
             }
-            let updated_label = now.format("%H:%M").to_string();
+            let any_fresh_success = polled_accounts
+                .iter()
+                .any(|a| !a.is_stale && a.last_error.is_none() && !a.windows.is_empty());
             cycle_state.cached_plan_accounts = Some(polled_accounts.clone());
-            cycle_state.cached_plan_updated_label = Some(updated_label.clone());
+            if any_fresh_success {
+                let updated_label = now
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string();
+                cycle_state.cached_plan_updated_label = Some(updated_label.clone());
+                base.updated_label = updated_label;
+            } else if let Some(ref lbl) = cycle_state.cached_plan_updated_label {
+                base.updated_label = lbl.clone();
+            }
             cycle_state.cached_plan_sig = enabled_sig;
             cycle_state.next_plan_poll_at =
                 Some(now_inst + plan_poll_interval(cfg.settings.refresh_minutes));
             base.accounts = polled_accounts;
-            base.updated_label = updated_label;
-        } else if let Some(cached) = cycle_state.cached_plan_accounts.as_ref() {
+        } else if let Some(cached) = cycle_state.cached_plan_accounts.as_mut() {
+            if allow_live_credentials
+                && !is_cancelled(stop_flag)
+                && should_trigger_agy_early_refresh(
+                    has_stale_agy,
+                    cycle_state.prev_agy_alive,
+                    cur_agy_alive,
+                    now_inst,
+                    cycle_state.last_agy_early_refresh_at,
+                )
+            {
+                let prev_next = cycle_state.next_plan_poll_at;
+                cycle_state.last_agy_early_refresh_at = Some(now_inst);
+                cycle_state.next_plan_poll_at = Some(now_inst);
+                let mut any_fresh = false;
+                for acc in cfg
+                    .settings
+                    .accounts
+                    .iter()
+                    .filter(|a| a.enabled && a.provider == "antigravity")
+                {
+                    if is_cancelled(stop_flag) {
+                        return;
+                    }
+                    let cache = cycle_state
+                        .local_provider_caches
+                        .entry(acc.account_id.clone())
+                        .or_default();
+                    let scope = if acc.plan_scope.trim().is_empty() {
+                        "all"
+                    } else {
+                        acc.plan_scope.trim()
+                    };
+                    if let Ok(snap) = query_antigravity_tier1_only(
+                        WinHttpTransport::new(),
+                        &spi_rows,
+                        scope,
+                        Some(cache),
+                        now,
+                    ) {
+                        let hash = quota_account_hash(&acc.provider, None);
+                        persist_snapshot_and_history(data_dir, acc, hash.as_deref(), &snap);
+                        let (name, brand_id) = resolve_account_display(acc);
+                        let view = snapshot_to_plan_view(
+                            &acc.account_id,
+                            &name,
+                            &brand_id,
+                            &snap,
+                            threshold,
+                            now,
+                        );
+                        if let Some(slot) = cached.iter_mut().find(|x| x.id == acc.account_id) {
+                            *slot = view;
+                        } else {
+                            cached.push(view);
+                        }
+                        any_fresh = true;
+                    }
+                }
+                if any_fresh {
+                    let lbl = now
+                        .with_timezone(&chrono::Local)
+                        .format("%H:%M")
+                        .to_string();
+                    cycle_state.cached_plan_updated_label = Some(lbl);
+                }
+                cycle_state.next_plan_poll_at = Some(prev_next.unwrap_or_else(|| {
+                    now_inst + plan_poll_interval(cfg.settings.refresh_minutes)
+                }));
+            }
+            for slot in cached.iter_mut().filter(|a| a.is_stale) {
+                if let Some(acc) = cfg
+                    .settings
+                    .accounts
+                    .iter()
+                    .find(|a| a.enabled && a.account_id == slot.id)
+                {
+                    let fallback_hash = quota_account_hash(&acc.provider, None);
+                    let hash_ref = cycle_state
+                        .cached_account_hashes
+                        .get(&acc.account_id)
+                        .map(String::as_str)
+                        .or(fallback_hash.as_deref());
+                    let (name, brand_id) = resolve_account_display(acc);
+                    if let Some(mut refreshed) = load_cached_snapshot_at(
+                        data_dir, acc, hash_ref, &name, &brand_id, threshold, now, None,
+                    ) {
+                        if slot.stale_hint.is_some() {
+                            refreshed.stale_hint = slot.stale_hint.clone();
+                        }
+                        *slot = refreshed;
+                    }
+                }
+            }
             base.accounts = cached.clone();
             if let Some(ref lbl) = cycle_state.cached_plan_updated_label {
                 base.updated_label = lbl.clone();
             }
         }
+    }
+    if need_agy_spi {
+        cycle_state.prev_agy_alive = cur_agy_alive;
     }
 
     if is_cancelled(stop_flag) {

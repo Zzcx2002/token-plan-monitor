@@ -225,6 +225,8 @@ pub(crate) fn push_r5_scenes(
                 ],
                 last_error: None,
                 is_stale: false,
+                stale_hint: None,
+                updated_hint: None,
             }];
             let ov = OverviewTabState::default();
             let tk = TokensTabState::default();
