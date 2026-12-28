@@ -14,6 +14,7 @@ use tiny_skia::{Color as C, PixmapMut};
 
 const CS: [(u8, u8, u8); 3] = [(0x82, 0xC4, 0xFF), (0xFF, 0xCA, 0x6E), (0x68, 0xE3, 0x9A)];
 const LB: [&str; 3] = ["输入", "输出", "缓存读"];
+pub(super) const ISLAND_BOT_BADGE_W_DP: f32 = 34.0;
 
 pub(in crate::surfaces) fn token_strip_height_dp(st: &ViewState, r2: bool) -> f64 {
     let (a, b, c) = fold_three_dims(st.metered.today_dims);
@@ -170,7 +171,7 @@ pub(in crate::surfaces) fn draw_island_inline_badges(
         rx -= 4.0;
     }
     if row.is_bot && row.phase != crate::state::AgentPhase::Idle {
-        let bw = 30.0_f32;
+        let bw = ISLAND_BOT_BADGE_W_DP;
         rx -= bw;
         let bg = rgb_color(ISLAND_BOT_CYAN_BG, 255);
         let fg = rgb_color(ISLAND_BOT_CYAN_FG, 255);
@@ -183,12 +184,12 @@ pub(in crate::surfaces) fn draw_island_inline_badges(
             8.0 * s,
             bg,
         );
-        draw_bot_glyph(view, pad_f + (rx + 6.5) * s, pad_f + r_mid * s, 9.0 * s, fg);
+        draw_bot_glyph(view, pad_f + (rx + 7.5) * s, pad_f + r_mid * s, 9.0 * s, fg);
         non_centered.push((
             "Bot".into(),
-            rx + 12.5,
+            rx + 14.0,
             r_mid - 6.5,
-            bw - 13.0,
+            bw - 16.0,
             R::BodyBold,
             10.0,
             rgb_tuple(ISLAND_BOT_CYAN_FG),
@@ -196,4 +197,112 @@ pub(in crate::surfaces) fn draw_island_inline_badges(
         rx -= 4.0;
     }
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::main_window::controls::fit_dp;
+    use crate::render::agent_row_grid::IslandRowCols;
+    use crate::render::brand_icons::BrandIconPool;
+    use crate::state::{AgentPhase, AgentRowView};
+    use crate::win32_sys::dwrite::DWriteEngine;
+
+    fn mk_agent(phase: AgentPhase, is_bot: bool, is_orca: bool) -> AgentRowView {
+        AgentRowView {
+            title: "Orca Bot · 值班巡检".into(),
+            brand_id: "codex".into(),
+            phase,
+            status_text: "执行中".into(),
+            is_subagent: false,
+            is_last_child: false,
+            elapsed_label: "01:32".into(),
+            subagent_count: 0,
+            subagent_kind: String::new(),
+            elapsed_base_secs: Some(92),
+            is_orca,
+            is_bot,
+            source: "orca_session".into(),
+        }
+    }
+
+    #[test]
+    fn bot_badge_widened_to_34dp_with_symmetric_text_box() -> Result<(), String> {
+        assert!((ISLAND_BOT_BADGE_W_DP - 34.0).abs() < f32::EPSILON);
+        let cols = IslandRowCols::compute(392.0, 12.0, false);
+        let icons = BrandIconPool::global();
+        let mut pm = tiny_skia::Pixmap::new(416, 64).ok_or("pixmap")?;
+        let mut texts = Vec::new();
+        let active = mk_agent(AgentPhase::Running, true, true);
+        let rx_after = draw_island_inline_badges(
+            &mut pm.as_mut(),
+            &mut texts,
+            icons,
+            &active,
+            cols.col3_x,
+            cols.col3_right_x,
+            20.0,
+            12.0,
+            12.0,
+            1.0,
+        );
+        let expected_bot_x = cols.col3_right_x - 36.0 - 4.0 - 34.0;
+        assert!((rx_after - (expected_bot_x - 4.0)).abs() < 1e-4);
+        assert!(expected_bot_x + 34.0 <= cols.status_x);
+        assert!(rx_after - cols.col3_x >= 86.0);
+        let bot_row = texts
+            .iter()
+            .find(|r| r.0 == "Bot")
+            .ok_or("missing Bot text row")?;
+        assert!((bot_row.1 - (expected_bot_x + 14.0)).abs() < 1e-4);
+        assert!((bot_row.3 - 18.0).abs() < 1e-4);
+
+        texts.clear();
+        let idle = mk_agent(AgentPhase::Idle, true, false);
+        let rx_idle = draw_island_inline_badges(
+            &mut pm.as_mut(),
+            &mut texts,
+            icons,
+            &idle,
+            cols.col3_x,
+            cols.col3_right_x,
+            20.0,
+            12.0,
+            12.0,
+            1.0,
+        );
+        assert!((rx_idle - cols.col3_right_x).abs() < 1e-4);
+        assert!(!texts.iter().any(|r| r.0 == "Bot"));
+        Ok(())
+    }
+
+    #[test]
+    fn dwrite_title_fit_avoids_premature_truncation_and_overflow() -> Result<(), String> {
+        let dw = DWriteEngine::try_new()?;
+        let cases = [
+            (
+                "Claude · #2 · 执行 cargo test",
+                152.0_f32,
+                R::Body,
+                11.0_f32,
+            ),
+            ("Codex · Track1Worker", 112.0_f32, R::Body, 11.0_f32),
+            ("Orca Bot · 值班巡检", 103.4_f32, R::BodyBold, 12.0_f32),
+        ];
+        for (raw, max_w, role, sz) in cases {
+            let dwrite_fit = super::super::fit_island_title(Some(&dw), raw, max_w, role, sz, 1.0);
+            let coarse = fit_dp(raw, max_w, sz);
+            assert!(
+                dwrite_fit.chars().count() > coarse.chars().count(),
+                "expected DWrite fit to beat coarse fit_dp for {raw}: got {dwrite_fit:?} vs {coarse:?}"
+            );
+            let mw = dw
+                .measure_text_width_dp(&dwrite_fit, role, sz, 400.0, 18.0, 1.0)
+                .ok_or("measure failed")?;
+            assert!(mw <= max_w, "title overflow for {raw}: {mw} > {max_w}");
+            let fallback = super::super::fit_island_title(None, raw, max_w, role, sz, 1.0);
+            assert!(!fallback.is_empty());
+        }
+        Ok(())
+    }
 }

@@ -415,17 +415,20 @@ pub(super) fn render_parent_row(
         palette.text,
     );
     if parent_wrap {
-        push_text(
-            texts,
-            fit_dp(&status_txt, (content_w - 134.0).max(40.0), 11.0),
-            cols.title_x,
-            ay + 27.0,
-            (content_w - 134.0).max(40.0),
-            16.0,
-            TextRole::Body,
-            11.0,
-            pv.text_hex,
-        );
+        if let Some(trimmed) = non_duplicate_status_text(&status_txt, eff_phase) {
+            let lw = (content_w - 134.0).max(40.0);
+            push_text(
+                texts,
+                fit_dp(trimmed, lw, 11.0),
+                cols.title_x,
+                ay + 27.0,
+                lw,
+                16.0,
+                TextRole::Body,
+                11.0,
+                pv.text_hex,
+            );
+        }
     } else {
         push_wide_inline_status(
             texts,
@@ -441,6 +444,15 @@ pub(super) fn render_parent_row(
     }
 }
 
+pub(super) fn non_duplicate_status_text(raw_status: &str, eff_phase: AgentPhase) -> Option<&str> {
+    let trimmed = raw_status.trim();
+    if trimmed.is_empty() || trimmed == phase_short_pill_label(eff_phase) {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_wide_inline_status(
     texts: &mut Vec<TextBufItem>,
@@ -453,10 +465,9 @@ pub(super) fn push_wide_inline_status(
     font_dp: f32,
     palette: &SemanticPalette,
 ) {
-    let trimmed = raw_status.trim();
-    if trimmed.is_empty() || trimmed == phase_short_pill_label(eff_phase) {
+    let Some(trimmed) = non_duplicate_status_text(raw_status, eff_phase) else {
         return;
-    }
+    };
     let sx = title_x + fitted_title_w + 8.0;
     let rem = rx - sx;
     if rem >= 48.0 {
