@@ -313,7 +313,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                 CardStyle::Ring => {
                     overview_rings::compute_ring_grid(content_w, win_count, banner_h).card_h
                 }
-                CardStyle::Bar => 54.0 + banner_h + win_count as f32 * 36.0,
+                CardStyle::Bar => 54.0 + banner_h + overview_offline::bar_rows_height(&acc.windows),
             };
             if y + 36.0 > viewport_bottom || y + card_h < start_y - 1.0 {
                 y += card_h + 10.0;
@@ -416,7 +416,8 @@ pub(crate) fn render_overview_tab_with_pulse(
                 CardStyle::Bar => {
                     let mut wy = y + 46.0 + banner_h;
                     for w in &acc.windows {
-                        if wy + 26.0 <= viewport_bottom {
+                        let row_extra = overview_offline::window_row_extra_h(w);
+                        if wy + 26.0 + row_extra <= viewport_bottom {
                             let rem = (100.0 - w.used_percent).clamp(0.0, 100.0);
                             let lvl = headroom_level(
                                 w.used_percent,
@@ -449,7 +450,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                             draw_progress_bar(
                                 pm,
                                 (origin_x + 14.0) * scale,
-                                (wy + 19.0) * scale,
+                                (wy + 19.0 + row_extra) * scale,
                                 (content_w - 28.0) * scale,
                                 7.0 * scale,
                                 rem,
@@ -458,7 +459,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                                 palette,
                             );
                         }
-                        wy += 36.0;
+                        wy += 36.0 + row_extra;
                     }
                 }
                 CardStyle::Ring => {

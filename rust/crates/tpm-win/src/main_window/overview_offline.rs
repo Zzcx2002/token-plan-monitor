@@ -23,6 +23,26 @@ pub(crate) fn is_window_reset_pending(w: &WindowQuotaView) -> bool {
         || w.reset_label.trim() == crate::collector_plan_view::RESET_PENDING_LONG
 }
 
+fn tight_numeric_w_dp(text: &str, font_dp: f32) -> f32 {
+    estimate_text_width_dp(text, font_dp) * 0.86
+}
+
+pub(crate) fn window_row_extra_h(w: &WindowQuotaView) -> f32 {
+    if is_window_reset_pending(w) {
+        4.0
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn bar_rows_height(windows: &[WindowQuotaView]) -> f32 {
+    if windows.is_empty() {
+        36.0
+    } else {
+        windows.iter().map(|w| 36.0 + window_row_extra_h(w)).sum()
+    }
+}
+
 pub(crate) fn amber_pill_colors(is_dark: bool) -> (tiny_skia::Color, &'static str) {
     if is_dark {
         (rgba_color(AMBER_PILL_BG_DARK), AMBER_PILL_FG_DARK)
@@ -59,7 +79,7 @@ pub(crate) fn draw_overview_stale_header_meta(
     let upd_w = if upd_text.is_empty() {
         0.0
     } else {
-        estimate_text_width_dp(upd_text, 11.0) + 2.0
+        tight_numeric_w_dp(upd_text, 11.0)
     };
     let show_upd = !upd_text.is_empty() && pill_w + 6.0 + upd_w <= max_w;
     let total_w = if show_upd {
@@ -95,7 +115,7 @@ pub(crate) fn draw_overview_stale_header_meta(
             upd_text,
             start_x + pill_w + 6.0,
             card_y + 12.0,
-            upd_w + 4.0,
+            upd_w + 16.0,
             16.0,
             TextRole::Numeric,
             11.0,
@@ -128,7 +148,7 @@ pub(crate) fn draw_reset_pending_pill(
     let pill_w = (estimate_text_width_dp(RESET_PENDING_LABEL, 11.0) + 16.0).max(72.0);
     let pill_h = 22.0;
     let x = right_edge_x - pill_w;
-    let y = row_y - 5.0;
+    let y = row_y - 3.0;
     let (bg, fg) = amber_pill_colors(is_dark);
     fill_rounded_rect(
         pm,
@@ -143,7 +163,7 @@ pub(crate) fn draw_reset_pending_pill(
         texts,
         RESET_PENDING_LABEL,
         x,
-        y + 3.0,
+        y + 4.0,
         pill_w,
         16.0,
         TextRole::BodyBold,
@@ -169,13 +189,13 @@ pub(crate) fn draw_overview_window_meta(
     if is_window_reset_pending(w) {
         let pw = draw_reset_pending_pill(pm, texts, right_edge_x, wy, scale, is_dark);
         let meta = format!("剩余 {:.0}%", rem);
-        let mw = estimate_text_width_dp(&meta, 11.0);
+        let mw = tight_numeric_w_dp(&meta, 11.0);
         push_text(
             texts,
             meta,
             right_edge_x - pw - 6.0 - mw,
             wy,
-            mw + 4.0,
+            mw + 16.0,
             16.0,
             TextRole::Numeric,
             11.0,
@@ -188,13 +208,13 @@ pub(crate) fn draw_overview_window_meta(
         } else {
             format!("剩余 {:.0}% · {r_after}", rem)
         };
-        let mw = estimate_text_width_dp(&meta, 11.0);
+        let mw = tight_numeric_w_dp(&meta, 11.0);
         push_text(
             texts,
             meta,
             right_edge_x - mw,
             wy,
-            mw + 8.0,
+            mw + 16.0,
             16.0,
             TextRole::Numeric,
             11.0,
