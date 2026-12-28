@@ -4,19 +4,16 @@
 //! and OpenClaw with bounded per-file read limits, oversized line skipping,
 //! bad-line tolerance, and `metered/log_cursors.json` compatible cursor state.
 
+#[path = "jsonl_reader_cancel.rs"]
+mod jsonl_reader_cancel;
+
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeZone, Utc};
 
-use crate::atomic_io::is_unsafe_path;
 use crate::metered::pricing::PriceRule;
-use crate::metered::readers::jsonl_parsers::{
-    parse_antigravity_line, parse_claude_line, parse_codex_line_with_state, parse_openclaw_line,
-};
-use crate::metered::readers::{file_mtime_ns_and_size, OrcaHintIndex};
+use crate::metered::readers::OrcaHintIndex;
 use crate::schema::metered::JsonlCursorEntry;
 use crate::schema::metered_ledger::MeteredLedgerEvent;
 
@@ -127,47 +124,8 @@ impl JsonlLogReader {
         orca_index: Option<&OrcaHintIndex>,
         root_is_orca: bool,
     ) -> (Vec<MeteredLedgerEvent>, bool) {
-        if is_unsafe_path(root) || !root.is_dir() {
-            return (Vec::new(), false);
-        }
-        let mut candidates = match kind {
-            JsonlLogKind::Antigravity => collect_antigravity_transcripts(root),
-            JsonlLogKind::OpenClaw => collect_jsonl_recursive(root)
-                .into_iter()
-                .filter(|(p, _, _)| {
-                    let parent_ok = p
-                        .parent()
-                        .and_then(Path::file_name)
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.eq_ignore_ascii_case("sessions"));
-                    let not_traj = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| !n.to_ascii_lowercase().ends_with(".trajectory.jsonl"));
-                    parent_ok && not_traj
-                })
-                .collect(),
-            JsonlLogKind::Claude | JsonlLogKind::Codex => collect_jsonl_recursive(root),
-        };
-        crate::small_sort::sort_by_key(&mut candidates, |a| std::cmp::Reverse(a.1));
-        candidates.truncate(MAX_FILES_PER_ROOT);
-
-        let mut events = Vec::new();
-        let mut dirty = false;
-        for (path, mtime_ns, size) in candidates {
-            let (file_evs, file_dirty) = self.poll_file(
-                &path,
-                mtime_ns,
-                size,
-                kind,
-                overrides,
-                orca_index,
-                root_is_orca,
-            );
-            events.extend(file_evs);
-            dirty = dirty || file_dirty;
-        }
-        (events, dirty)
+        self.scan_root_with_cancel(root, kind, overrides, orca_index, root_is_orca, &|| false)
+            .unwrap_or_default()
     }
 
     /// Incrementally read newly appended complete lines from one JSONL file.
@@ -182,165 +140,17 @@ impl JsonlLogReader {
         orca_index: Option<&OrcaHintIndex>,
         root_is_orca: bool,
     ) -> (Vec<MeteredLedgerEvent>, bool) {
-        if is_unsafe_path(path) {
-            return (Vec::new(), false);
-        }
-        let prev = self.cursors.get(path).cloned();
-        let Ok(mut handle) = File::open(path) else {
-            return (Vec::new(), false);
-        };
-        #[cfg(windows)]
-        let (cur_inode, legacy_inode) =
-            crate::sys_win::file_inodes_from_file(&handle).unwrap_or((0, 0));
-        #[cfg(not(windows))]
-        let (cur_inode, legacy_inode) = (0u64, 0u64);
-        if let Some(ref cur) = prev {
-            let (inode_same, needs_adopt) =
-                cursor_inode_matches(cur.inode, cur_inode, legacy_inode);
-            if cur.mtime_ns == mtime_ns && cur.offset == file_size && inode_same {
-                if needs_adopt {
-                    let mut adopted = cur.clone();
-                    adopted.inode = cur_inode;
-                    self.set_cursor(path.to_path_buf(), adopted);
-                    return (Vec::new(), true);
-                }
-                return (Vec::new(), false);
-            }
-        }
-        let (mut start_offset, mut last_model, mut last_total, prev_inode) = match prev {
-            Some(ref cur)
-                if cur.offset <= file_size
-                    && cursor_inode_matches(cur.inode, cur_inode, legacy_inode).0 =>
-            {
-                (
-                    cur.offset,
-                    cur.last_model.clone(),
-                    cur.last_total_tokens,
-                    if cur_inode != 0 { cur_inode } else { cur.inode },
-                )
-            }
-            _ => (0, String::new(), -1, cur_inode),
-        };
-        if handle.seek(SeekFrom::Start(start_offset)).is_err() {
-            return (Vec::new(), false);
-        }
-
-        let mut chunk = vec![0u8; MAX_READ_BYTES_PER_FILE];
-        let Ok(n_read) = read_up_to(&mut handle, &mut chunk) else {
-            return (Vec::new(), false);
-        };
-        chunk.truncate(n_read);
-        let new_offset = start_offset.saturating_add(n_read as u64);
-
-        let Some(last_nl) = chunk.iter().rposition(|&b| b == b'\n') else {
-            if chunk.is_empty() && start_offset == file_size {
-                self.set_cursor(
-                    path.to_path_buf(),
-                    JsonlFileCursor {
-                        mtime_ns,
-                        offset: start_offset,
-                        last_model,
-                        last_total_tokens: last_total,
-                        inode: prev_inode,
-                    },
-                );
-                return (Vec::new(), true);
-            }
-            if chunk.len() < MAX_READ_BYTES_PER_FILE {
-                return (Vec::new(), false);
-            }
-            // Skip oversized line (> MAX_READ_BYTES_PER_FILE bytes without '\n').
-            let mut skipped_to = start_offset.saturating_add(chunk.len() as u64);
-            let mut buf = vec![0u8; MAX_READ_BYTES_PER_FILE];
-            while let Ok(m) = read_up_to(&mut handle, &mut buf) {
-                if m == 0 {
-                    break;
-                }
-                if let Some(nl_idx) = buf[..m].iter().position(|&b| b == b'\n') {
-                    skipped_to = skipped_to.saturating_add((nl_idx + 1) as u64);
-                    break;
-                }
-                skipped_to = skipped_to.saturating_add(m as u64);
-            }
-            self.set_cursor(
-                path.to_path_buf(),
-                JsonlFileCursor {
-                    mtime_ns,
-                    offset: skipped_to,
-                    last_model,
-                    last_total_tokens: last_total,
-                    inode: prev_inode,
-                },
-            );
-            return (Vec::new(), true);
-        };
-
-        let complete = &chunk[..=last_nl];
-        let consumed_offset = start_offset.saturating_add(complete.len() as u64);
-        let fallback_ts = mtime_ns_to_utc(mtime_ns);
-        let file_host = resolve_file_host(path, kind, orca_index, root_is_orca);
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        let path_display = path.to_string_lossy();
-        let conv_id = antigravity_conv_id(path);
-
-        let mut events = Vec::new();
-        let body_without_last_nl = &complete[..last_nl];
-        for raw_bytes in body_without_last_nl.split(|&b| b == b'\n') {
-            let decoded = String::from_utf8_lossy(raw_bytes);
-            let raw_line = decoded.trim_end_matches('\r');
-            if raw_line.trim().is_empty() {
-                continue;
-            }
-            let ev = match kind {
-                JsonlLogKind::Claude => {
-                    parse_claude_line(raw_line, file_name, overrides, fallback_ts, file_host)
-                }
-                JsonlLogKind::Antigravity => parse_antigravity_line(
-                    raw_line,
-                    &path_display,
-                    &conv_id,
-                    overrides,
-                    fallback_ts,
-                    file_host,
-                ),
-                JsonlLogKind::OpenClaw => {
-                    parse_openclaw_line(raw_line, file_name, overrides, fallback_ts, file_host)
-                }
-                JsonlLogKind::Codex => {
-                    let (ev, next_model, next_total) = parse_codex_line_with_state(
-                        raw_line,
-                        file_name,
-                        overrides,
-                        &last_model,
-                        last_total,
-                        fallback_ts,
-                        file_host,
-                    );
-                    last_model = next_model;
-                    last_total = next_total;
-                    ev
-                }
-            };
-            if let Some(e) = ev {
-                events.push(e);
-            }
-        }
-
-        start_offset = consumed_offset.min(new_offset);
-        self.set_cursor(
-            path.to_path_buf(),
-            JsonlFileCursor {
-                mtime_ns,
-                offset: start_offset,
-                last_model,
-                last_total_tokens: last_total,
-                inode: prev_inode,
-            },
-        );
-        (events, true)
+        self.poll_file_with_cancel(
+            path,
+            mtime_ns,
+            file_size,
+            kind,
+            overrides,
+            orca_index,
+            root_is_orca,
+            &|| false,
+        )
+        .unwrap_or_default()
     }
 }
 
@@ -354,19 +164,6 @@ fn cursor_inode_matches(saved: u64, cur_raw: u64, cur_legacy_xor: u64) -> (bool,
         return (true, true);
     }
     (false, false)
-}
-
-fn read_up_to(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
-    let mut total = 0;
-    while total < buf.len() {
-        match file.read(&mut buf[total..]) {
-            Ok(0) => break,
-            Ok(n) => total += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(total)
 }
 
 fn mtime_ns_to_utc(mtime_ns: i64) -> DateTime<Utc> {
@@ -451,67 +248,11 @@ fn resolve_file_host(
     None
 }
 
-fn collect_antigravity_transcripts(root: &Path) -> Vec<(PathBuf, i64, u64)> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(root) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let entry_path = entry.path();
-        if is_unsafe_path(&entry_path) || !entry_path.is_dir() {
-            continue;
-        }
-        let sys_gen = entry_path.join(".system_generated");
-        let logs_dir = sys_gen.join("logs");
-        let transcript = logs_dir.join("transcript.jsonl");
-        if is_unsafe_path(&sys_gen) || is_unsafe_path(&logs_dir) {
-            continue;
-        }
-        if let Some((mtime_ns, size)) = file_mtime_ns_and_size(&transcript) {
-            out.push((transcript, mtime_ns, size));
-        }
-    }
-    out
-}
-
-fn collect_jsonl_recursive(root: &Path) -> Vec<(PathBuf, i64, u64)> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if is_unsafe_path(&dir) {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if is_unsafe_path(&path) {
-                continue;
-            }
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push(path);
-            } else if meta.is_file()
-                && path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
-            {
-                if let Some((mtime_ns, size)) = file_mtime_ns_and_size(&path) {
-                    out.push((path, mtime_ns, size));
-                }
-            }
-        }
-    }
-    out
-}
-
 #[cfg(all(test, windows))]
 mod inode_tests {
     use super::*;
+    use crate::metered::readers::file_mtime_ns_and_size;
+    use std::fs::{self, File};
 
     fn sample_line(uuid: &str) -> String {
         format!(

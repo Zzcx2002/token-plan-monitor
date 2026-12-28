@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -37,6 +38,11 @@ use crate::state_load::{
 use crate::state_m3::M3ViewData;
 use crate::win32_sys::tray_sys::post_wake_key;
 
+#[inline]
+fn is_cancelled(stop_flag: &AtomicBool) -> bool {
+    stop_flag.load(Ordering::Acquire)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_one_cycle(
     data_dir: &Path,
@@ -52,7 +58,11 @@ pub(crate) fn run_one_cycle(
     system_is_dark: bool,
     allow_live_credentials: bool,
     force_plan_poll: bool,
+    stop_flag: &AtomicBool,
 ) {
+    if is_cancelled(stop_flag) {
+        return;
+    }
     let now = Utc::now();
     let cfg = read_json_value(&data_dir.join("config.json"))
         .ok()
@@ -88,8 +98,14 @@ pub(crate) fn run_one_cycle(
     let force_scan = force_plan_poll || dir_dirty;
     cycle_state.poll_interval = resolve_local_poll_interval(&cfg);
 
+    if is_cancelled(stop_flag) {
+        return;
+    }
     reconcile_lazy_proxy(data_dir, &metered_prefs, proxy_handle, last_proxy_error);
 
+    if is_cancelled(stop_flag) {
+        return;
+    }
     let mut invalidate_ledger = false;
     if let Some(ledger) = cycle_state.rw_ledger.ensure_open(data_dir) {
         let mut writes = 0u64;
@@ -101,11 +117,13 @@ pub(crate) fn run_one_cycle(
             if unchanged {
                 cycle_state.last_jsonl_fp = cur_fp;
             } else {
-                match ledger.migrate_jsonl_dir(&events_dir) {
-                    Ok(rep) => {
+                match ledger.migrate_jsonl_dir_with_cancel(&events_dir, &|| is_cancelled(stop_flag))
+                {
+                    Ok(Some(rep)) => {
                         cycle_state.last_jsonl_fp = cur_fp;
                         writes = writes.saturating_add(rep.lines_read as u64);
                     }
+                    Ok(None) => return,
                     Err(err) => {
                         log_err_display("collector", "migrate_jsonl_dir failed", &err);
                         cycle_state.last_jsonl_fp = None;
@@ -114,21 +132,30 @@ pub(crate) fn run_one_cycle(
                 }
             }
         }
+        if is_cancelled(stop_flag) {
+            return;
+        }
         if allow_live_credentials && !invalidate_ledger {
             let proxy_ports: Vec<u16> = proxy_handle
                 .as_ref()
                 .map(|h| vec![h.port])
                 .unwrap_or_default();
-            let out = cycle_state.reader_state.poll_and_persist_cached(
-                data_dir,
-                &metered_prefs.log_reader,
-                ledger,
-                &proxy_ports,
-                now,
-                &mut cycle_state.orca_cache,
-                force_scan,
-                now_inst,
-            );
+            let out = cycle_state
+                .reader_state
+                .poll_and_persist_cached_with_cancel(
+                    data_dir,
+                    &metered_prefs.log_reader,
+                    ledger,
+                    &proxy_ports,
+                    now,
+                    &mut cycle_state.orca_cache,
+                    force_scan,
+                    now_inst,
+                    stop_flag,
+                );
+            if out.cancelled || is_cancelled(stop_flag) {
+                return;
+            }
             writes = writes.saturating_add(out.events_written as u64);
             if out.ledger_error {
                 invalidate_ledger = true;
@@ -143,6 +170,10 @@ pub(crate) fn run_one_cycle(
             cycle_state.rw_ledger.record_writes(writes);
             cycle_state.rw_ledger.maybe_checkpoint_passive(now_inst);
         }
+    }
+
+    if is_cancelled(stop_flag) {
+        return;
     }
 
     let enabled_sig: Vec<PlanPollSig> = cfg
@@ -212,6 +243,9 @@ pub(crate) fn run_one_cycle(
         }
     };
 
+    if is_cancelled(stop_flag) {
+        return;
+    }
     let mut base =
         (*load_live_view_state_with_agents(data_dir, system_is_dark, &agents_file)).clone();
     let threshold = f64::from(cfg.settings.alert.threshold_percent);
@@ -233,6 +267,9 @@ pub(crate) fn run_one_cycle(
             };
             let mut polled_accounts = Vec::new();
             for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+                if is_cancelled(stop_flag) {
+                    return;
+                }
                 let transport = WinHttpTransport::new();
                 polled_accounts.push(poll_plan_account_with_spi_rows(
                     data_dir,
@@ -260,6 +297,9 @@ pub(crate) fn run_one_cycle(
         }
     }
 
+    if is_cancelled(stop_flag) {
+        return;
+    }
     let agent_bundle = sync_and_collect_agents(
         data_dir,
         &agents_file.agents,
@@ -270,6 +310,9 @@ pub(crate) fn run_one_cycle(
         now,
     );
 
+    if is_cancelled(stop_flag) {
+        return;
+    }
     let retention_days = crate::collector_retention::load_retention_days(data_dir);
     let _ = crate::collector_retention::prune_history_by_retention(data_dir, retention_days, now);
     let mut account_hashes = cycle_state.cached_account_hashes.clone();
@@ -277,6 +320,9 @@ pub(crate) fn run_one_cycle(
         account_hashes.clear();
         let vault = CredentialVault::new(WinVaultKeyring::production());
         for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
+            if is_cancelled(stop_flag) {
+                return;
+            }
             let creds = vault
                 .load_plan_credentials(&acc.provider, Some(&acc.account_id))
                 .ok()
@@ -318,6 +364,9 @@ pub(crate) fn run_one_cycle(
         ),
         ..M3ViewData::default()
     };
+    if is_cancelled(stop_flag) {
+        return;
+    }
     let mut metered_alerts = Vec::new();
     let metered_balances = if !metered_prefs.accounts.is_empty() {
         if allow_live_credentials {
@@ -332,6 +381,9 @@ pub(crate) fn run_one_cycle(
         cycle_state.cached_metered_balances.clear();
         std::collections::HashMap::new()
     };
+    if is_cancelled(stop_flag) {
+        return;
+    }
     if let Some(agg) = load_metered_aggregates_cached(
         data_dir,
         &metered_prefs,
@@ -356,6 +408,9 @@ pub(crate) fn run_one_cycle(
     }
     base.m3 = Some(Arc::new(m3));
 
+    if is_cancelled(stop_flag) {
+        return;
+    }
     let policy = AlertPolicy {
         quota_enabled: cfg.settings.alert.enabled,
         notify_on_reset: cfg.settings.alert.notify_on_reset,

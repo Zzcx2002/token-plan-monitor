@@ -174,16 +174,39 @@ impl MeteredLedger {
     /// `db_totals == expected_totals` before writing `imported_jsonl_watermark`. Never modifies
     /// or deletes any source `.jsonl` file.
     pub fn migrate_jsonl_dir(&mut self, events_dir: &Path) -> CoreResult<MigrationReport> {
+        self.migrate_jsonl_dir_with_cancel(events_dir, &|| false)?
+            .ok_or_else(|| {
+                CoreError::LedgerVerification("migration unexpectedly cancelled".to_string())
+            })
+    }
+
+    /// Cooperative-cancel variant of [`Self::migrate_jsonl_dir`].
+    /// Rolls back the uncommitted SQLite transaction and returns `Ok(None)` on cancel
+    /// without advancing `imported_jsonl_fingerprint` or `imported_jsonl_watermark`.
+    pub fn migrate_jsonl_dir_with_cancel(
+        &mut self,
+        events_dir: &Path,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<MigrationReport>> {
+        if is_cancelled() {
+            return Ok(None);
+        }
         let started = Instant::now();
         let fingerprint = compute_events_dir_fingerprint(events_dir)?;
         let mut files: Vec<PathBuf> = Vec::new();
         if events_dir.is_dir() {
             for entry in fs::read_dir(events_dir)? {
+                if is_cancelled() {
+                    return Ok(None);
+                }
                 let path = entry?.path();
                 if path.extension().and_then(|e| e.to_str()) == Some("jsonl") && path.is_file() {
                     files.push(path);
                 }
             }
+        }
+        if is_cancelled() {
+            return Ok(None);
         }
         crate::small_sort::sort_by(&mut files, |a, b| a.cmp(b));
 
@@ -195,18 +218,27 @@ impl MeteredLedger {
         let mut lines_read = 0usize;
         let mut lines_skipped = 0usize;
         let mut total_bytes = 0u64;
+        let mut cancelled = false;
 
         {
             let mut stmt = tx.prepare_cached(UPSERT_EVENT_SQL)?;
             let mut line_buf = String::with_capacity(512);
 
-            for path in &files {
+            'files: for path in &files {
+                if is_cancelled() {
+                    cancelled = true;
+                    break 'files;
+                }
                 let meta = fs::metadata(path)?;
                 total_bytes = total_bytes.saturating_add(meta.len());
                 let file = File::open(path)?;
                 let mut reader = BufReader::with_capacity(64 * 1024, file);
 
                 loop {
+                    if (lines_read & 0xFF) == 0 && is_cancelled() {
+                        cancelled = true;
+                        break 'files;
+                    }
                     line_buf.clear();
                     let n = reader.read_line(&mut line_buf)?;
                     if n == 0 {
@@ -290,6 +322,11 @@ impl MeteredLedger {
             }
         }
 
+        if cancelled || is_cancelled() {
+            tx.rollback()?;
+            return Ok(None);
+        }
+
         let expected_totals = summarize_expected(&expected_by_id);
         let db_totals = compute_totals_on_conn(&tx)?;
 
@@ -297,6 +334,11 @@ impl MeteredLedger {
             return Err(CoreError::LedgerVerification(format!(
                 "expected {expected_totals:?}, got {db_totals:?}"
             )));
+        }
+
+        if is_cancelled() {
+            tx.rollback()?;
+            return Ok(None);
         }
 
         let now = Utc::now().to_rfc3339();
@@ -323,7 +365,7 @@ impl MeteredLedger {
         tx.commit()?;
 
         let dual_write = self.jsonl_dual_write_compat()?;
-        Ok(MigrationReport {
+        Ok(Some(MigrationReport {
             files_scanned: files.len(),
             lines_read,
             lines_skipped,
@@ -331,7 +373,7 @@ impl MeteredLedger {
             totals: db_totals,
             verified: true,
             jsonl_dual_write_compat: dual_write,
-        })
+        }))
     }
 }
 
@@ -427,170 +469,5 @@ fn compute_totals_on_conn(conn: &Connection) -> CoreResult<LedgerTotals> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn migration_dedup_rank_exact_decimal_and_idempotent() -> CoreResult<()> {
-        let tmp =
-            std::env::temp_dir().join(format!("tpm-ledger-test-{}", uuid::Uuid::new_v4().simple()));
-        let events_dir = tmp.join("events");
-        fs::create_dir_all(&events_dir)?;
-
-        let jsonl = events_dir.join("local_claude_log.2026-12.jsonl");
-        {
-            let mut f = File::create(&jsonl)?;
-            writeln!(
-                f,
-                r#"{{"v":1,"id":"ev-1","t":"2026-12-01T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":50,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"requests":1}},"estimated_cost":"0.000100","cache_saved_cost":null,"currency":"CNY","source":"local_log"}}"#
-            )?;
-            writeln!(
-                f,
-                r#"{{"v":1,"id":"ev-1","t":"2026-12-01T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":60,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"requests":1}},"estimated_cost":"0.000125","cache_saved_cost":"0.000010","currency":"CNY","source":"local_proxy"}}"#
-            )?;
-            writeln!(
-                f,
-                r#"{{"v":1,"id":"ev-2","t":"2026-12-01T00:00:02Z","account_id":"oa_1","provider":"openai_compatible","model":"o3","usage":{{"input_tokens":200,"output_tokens":40,"cache_read_tokens":10,"cache_write_tokens":0,"reasoning_tokens":30,"requests":1,"reasoning_included_in_output":false}},"estimated_cost":"0.003333","cache_saved_cost":null,"currency":"USD","source":"local_log"}}"#
-            )?;
-        }
-
-        let db_path = tmp.join("ledger.sqlite3");
-        let mut ledger = MeteredLedger::open(&db_path)?;
-        let r1 = ledger.migrate_jsonl_dir(&events_dir)?;
-        assert!(r1.verified);
-        assert!(r1.jsonl_dual_write_compat);
-        assert_eq!(r1.totals.distinct_count, 2);
-        assert_eq!(r1.totals.sum_total_tokens, 440);
-        assert_eq!(
-            r1.totals
-                .per_currency_cost_decimal
-                .get("CNY")
-                .map(String::as_str),
-            Some("0.000125")
-        );
-        assert_eq!(
-            r1.totals
-                .per_currency_cost_decimal
-                .get("USD")
-                .map(String::as_str),
-            Some("0.003333")
-        );
-        assert!(ledger.get_meta("imported_jsonl_watermark")?.is_some());
-        assert!(jsonl.is_file());
-
-        let r2 = ledger.migrate_jsonl_dir(&events_dir)?;
-        assert_eq!(r2.totals, r1.totals);
-
-        drop(ledger);
-        let _ = fs::remove_dir_all(&tmp);
-        Ok(())
-    }
-
-    #[test]
-    fn migration_handles_unicode_ws_ascii_ws_and_escaped_timestamps() -> CoreResult<()> {
-        let tmp =
-            std::env::temp_dir().join(format!("tpm-ledger-ts-{}", uuid::Uuid::new_v4().simple()));
-        let events_dir = tmp.join("events");
-        fs::create_dir_all(&events_dir)?;
-
-        let jsonl = events_dir.join("local_claude_log.2026-12.jsonl");
-        {
-            let mut f = File::create(&jsonl)?;
-            // Leading full-width Unicode whitespace U+3000 (3 bytes each in UTF-8).
-            writeln!(
-                f,
-                "{{\"v\":1,\"id\":\"ev-u3000\",\"t\":\"\u{3000}\u{3000}\u{3000}2026-12-01T00:00:01Z\",\"account_id\":\"ds_1\",\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":5,\"requests\":1}},\"estimated_cost\":\"0.01\",\"currency\":\"CNY\",\"source\":\"local_log\"}}"
-            )?;
-            // Leading ASCII whitespace.
-            writeln!(
-                f,
-                r#"{{"v":1,"id":"ev-ascii-ws","t":"  2026-12-02T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":20,"output_tokens":5,"requests":1}},"estimated_cost":"0.02","currency":"CNY","source":"local_log"}}"#
-            )?;
-            // Valid JSON-escaped timestamp (`\u005a` == 'Z').
-            writeln!(
-                f,
-                r#"{{"v":1,"id":"ev-escaped","t":"2026-12-03T00:00:01\u005a","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":30,"output_tokens":5,"requests":1}},"estimated_cost":"0.03","currency":"CNY","source":"local_log"}}"#
-            )?;
-        }
-
-        let db_path = tmp.join("ledger.sqlite3");
-        let mut ledger = MeteredLedger::open(&db_path)?;
-        let report = ledger.migrate_jsonl_dir(&events_dir)?;
-        assert_eq!(
-            (
-                report.lines_skipped,
-                report.totals.distinct_count,
-                report.totals.sum_total_tokens
-            ),
-            (0, 3, 75)
-        );
-        let months: Vec<String> = ledger
-            .conn
-            .prepare("SELECT utc_month FROM events ORDER BY event_id")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(months, vec!["2026-12", "2026-12", "2026-12"]);
-        drop(ledger);
-        let _ = fs::remove_dir_all(&tmp);
-        Ok(())
-    }
-
-    #[test]
-    fn migration_preserves_higher_rank_and_catches_tampered_db_with_extra_rows() -> CoreResult<()> {
-        let tmp = std::env::temp_dir().join(format!(
-            "tpm-ledger-high1-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let events_dir = tmp.join("events");
-        fs::create_dir_all(&events_dir)?;
-        let db_path = tmp.join("ledger.sqlite3");
-        let jsonl = events_dir.join("local_claude_log.2026-12.jsonl");
-        writeln!(
-            File::create(&jsonl)?,
-            r#"{{"v":1,"id":"ev-1","t":"2026-12-01T00:00:01Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":50,"requests":1}},"estimated_cost":"0.1","currency":"CNY","source":"local_log"}}"#
-        )?;
-        let mut ledger = MeteredLedger::open(&db_path)?;
-        ledger.conn.execute(
-            "INSERT INTO events (event_id, ts_utc, ts_epoch_ms, utc_month, account_id, provider, model, input_tokens, output_tokens, requests, estimated_cost_dec, currency, source)
-             VALUES ('ev-1', '2026-12-01T00:00:01Z', 1796083201000, '2026-12', 'ds_1', 'deepseek', 'deepseek-chat', 100, 60, 1, '0.125', 'CNY', 'local_proxy')",
-            [],
-        )?;
-        let r1 = ledger.migrate_jsonl_dir(&events_dir)?;
-        assert!(r1.verified && r1.totals.sum_total_tokens == 160);
-        assert_eq!(
-            r1.totals
-                .per_currency_cost_decimal
-                .get("CNY")
-                .map(String::as_str),
-            Some("0.125")
-        );
-
-        // Case 2: Insert an extra DB-only row + tamper an equal-rank row's cost -> MUST fail & rollback.
-        {
-            let mut f = File::create(&jsonl)?;
-            writeln!(
-                f,
-                r#"{{"v":1,"id":"ev-jsonl","t":"2026-12-01T00:00:02Z","account_id":"ds_1","provider":"deepseek","model":"deepseek-chat","usage":{{"input_tokens":100,"output_tokens":50,"requests":1}},"estimated_cost":"0.1","currency":"CNY","source":"local_log"}}"#
-            )?;
-        }
-        let r2 = ledger.migrate_jsonl_dir(&events_dir)?;
-        assert!(r2.verified);
-        ledger.conn.execute(
-            "INSERT INTO events (event_id, ts_utc, ts_epoch_ms, utc_month, account_id, provider, model, input_tokens, output_tokens, requests, estimated_cost_dec, currency, source)
-             VALUES ('ev-extra', '2026-12-01T00:00:03Z', 1796083203000, '2026-12', 'ds_1', 'deepseek', 'deepseek-chat', 10, 5, 1, '0.5', 'CNY', 'local_proxy')",
-            [],
-        )?;
-        ledger.conn.execute(
-            "UPDATE events SET estimated_cost_dec = '999.99' WHERE event_id = 'ev-jsonl'",
-            [],
-        )?;
-
-        let err = ledger.migrate_jsonl_dir(&events_dir);
-        assert!(matches!(err, Err(CoreError::LedgerVerification(_))));
-
-        drop(ledger);
-        let _ = fs::remove_dir_all(&tmp);
-        Ok(())
-    }
-}
+#[path = "ledger_tests.rs"]
+mod tests;

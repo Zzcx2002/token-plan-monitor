@@ -321,21 +321,48 @@ pub fn upsert_events_dual_write(
     events_dir: &Path,
     events: &[MeteredLedgerEvent],
 ) -> CoreResult<usize> {
-    if events.is_empty() {
-        return Ok(0);
+    upsert_events_dual_write_with_cancel(ledger, events_dir, events, &|| false)?
+        .ok_or_else(|| CoreError::LedgerVerification("dual-write unexpectedly cancelled".into()))
+}
+
+/// Cooperative-cancel variant of [`upsert_events_dual_write`].
+/// Rolls back the uncommitted SQLite transaction and skips JSONL append and
+/// fingerprint update on cancel, returning `Ok(None)`.
+pub fn upsert_events_dual_write_with_cancel(
+    ledger: &mut MeteredLedger,
+    events_dir: &Path,
+    events: &[MeteredLedgerEvent],
+    is_cancelled: &dyn Fn() -> bool,
+) -> CoreResult<Option<usize>> {
+    if is_cancelled() {
+        return Ok(None);
     }
-    let normalized: Vec<NormalizedLedgerRow> = events
-        .iter()
-        .map(normalize_event_for_ledger)
-        .collect::<CoreResult<Vec<_>>>()?;
+    if events.is_empty() {
+        return Ok(Some(0));
+    }
+    let mut normalized: Vec<NormalizedLedgerRow> = Vec::with_capacity(events.len());
+    for (idx, ev) in events.iter().enumerate() {
+        if (idx & 0xFF) == 0 && is_cancelled() {
+            return Ok(None);
+        }
+        normalized.push(normalize_event_for_ledger(ev)?);
+    }
+    if is_cancelled() {
+        return Ok(None);
+    }
 
     let mut changed_indices = Vec::new();
+    let mut cancelled = false;
     let tx = ledger
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
     {
         let mut stmt = tx.prepare_cached(UPSERT_EVENT_SQL)?;
         for (idx, row) in normalized.iter().enumerate() {
+            if (idx & 0xFF) == 0 && is_cancelled() {
+                cancelled = true;
+                break;
+            }
             let ev = &row.event;
             let changed = stmt.execute(params![
                 ev.id,
@@ -367,6 +394,10 @@ pub fn upsert_events_dual_write(
             }
         }
     }
+    if cancelled || is_cancelled() {
+        tx.rollback()?;
+        return Ok(None);
+    }
     if !changed_indices.is_empty() {
         let now = Utc::now().to_rfc3339();
         bump_mutation_seq_tx(&tx, &now)?;
@@ -380,7 +411,7 @@ pub fn upsert_events_dual_write(
         let fp = compute_events_dir_fingerprint(events_dir)?;
         ledger.set_imported_jsonl_fingerprint(&fp)?;
     }
-    Ok(changed_indices.len())
+    Ok(Some(changed_indices.len()))
 }
 
 #[cfg(test)]

@@ -61,6 +61,8 @@ mod gate_r10_extra_tests;
 #[cfg(all(test, windows))]
 mod gate_r10_tests;
 #[cfg(all(test, windows))]
+mod gate_r10b3_tests;
+#[cfg(all(test, windows))]
 mod gate_r10b_extra_tests;
 #[cfg(all(test, windows))]
 mod gate_r10b_tests;
@@ -98,7 +100,7 @@ mod static_hygiene_tests;
 mod surfaces;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod telemetry;
-#[cfg(all(windows, feature = "bench-harness"))]
+#[cfg(all(windows, any(test, feature = "bench-harness")))]
 mod telemetry_m3;
 #[cfg(windows)]
 mod tray_ctrl;

@@ -11,30 +11,33 @@
 //! `upsert_events_dual_write` succeeds, and rolls back in-memory cursors on
 //! persist failure. Missing or locked directories/SQLite files never panic.
 
+#[path = "collector_readers_persist.rs"]
+mod collector_readers_persist;
 #[path = "collector_roots.rs"]
 mod collector_roots;
 #[path = "collector_watchers.rs"]
 pub(crate) mod collector_watchers;
 
-use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
-use tpm_core::atomic_io::{atomic_write_bytes, is_unsafe_path};
-use tpm_core::ledger::dual_write::upsert_events_dual_write;
+use tpm_core::ledger::dual_write::upsert_events_dual_write_with_cancel;
 use tpm_core::ledger::{compute_events_dir_fingerprint, MeteredLedger};
 use tpm_core::metered::pricing::PriceRule;
 use tpm_core::metered::readers::hermes_reader::HermesSqliteTokenReader;
-use tpm_core::metered::readers::jsonl_reader::{JsonlLogKind, JsonlLogReader, MAX_TRACKED_CURSORS};
+use tpm_core::metered::readers::jsonl_reader::{JsonlLogKind, JsonlLogReader};
 use tpm_core::metered::readers::sqlite_reader::{SqliteAgentKind, SqliteSessionTokenReader};
 use tpm_core::metered::readers::{file_mtime_ns_and_size, norm_path_key, OrcaHintIndex};
-use tpm_core::schema::metered::{JsonlCursorEntry, MeteredLogReaderConfig};
+use tpm_core::schema::metered::MeteredLogReaderConfig;
 use tpm_core::schema::metered_ledger::MeteredLedgerEvent;
 
-use self::collector_roots::discover_default_roots_cached;
+use self::collector_readers_persist::{
+    dedup_events_by_rank_with_cancel, load_cursors_from_disk, save_cursors_merged,
+};
+use self::collector_roots::discover_default_roots_cached_with_cancel;
 use self::collector_watchers::RootWatcherSet;
 use crate::collector::collector_perf::{
     log_err_display, root_activity_sig, OrcaSqliteCache, RootScanTierState,
@@ -61,6 +64,7 @@ pub struct ReaderPollOutcome {
     pub cursors_saved: bool,
     pub new_events_fingerprint: Option<String>,
     pub ledger_error: bool,
+    pub cancelled: bool,
 }
 
 /// Persistent incremental state across background collector cycles.
@@ -109,51 +113,13 @@ impl LocalLogReaderState {
         if self.loaded {
             return;
         }
-        if is_unsafe_path(&self.cursor_path) {
-            self.loaded = true;
-            return;
-        }
-        let bytes = match fs::read(&self.cursor_path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.loaded = true;
-                return;
-            }
-            Err(_) => {
-                // Transient IO/lock error: keep `loaded = false` so next cycle retries.
-                return;
-            }
-        };
-        self.loaded = true;
-        let Ok(raw_val) = serde_json::from_slice::<Value>(&bytes) else {
-            return;
-        };
-        let Some(obj) = raw_val.as_object() else {
-            return;
-        };
-        if let Some(entries_val) = obj.get("cursors").and_then(Value::as_object) {
-            let mut parsed: BTreeMap<String, JsonlCursorEntry> = BTreeMap::new();
-            for (k, v) in entries_val {
-                if let Ok(e) = serde_json::from_value::<JsonlCursorEntry>(v.clone()) {
-                    parsed.insert(k.clone(), e);
-                }
-            }
-            self.jsonl.load_cursors(&parsed);
-        }
-        if let Some(sq) = obj.get("sqlite_cursors") {
-            self.sqlite.load_cursors(sq);
-        }
-        if let Some(hm) = obj.get("hermes_cursors") {
-            self.hermes.load_cursors(hm);
-        }
-        for (k, v) in obj {
-            if !matches!(
-                k.as_str(),
-                "v" | "cursors" | "sqlite_cursors" | "hermes_cursors"
-            ) {
-                self.extra_top.insert(k.clone(), v.clone());
-            }
-        }
+        self.loaded = load_cursors_from_disk(
+            &self.cursor_path,
+            &mut self.jsonl,
+            &mut self.sqlite,
+            &mut self.hermes,
+            &mut self.extra_top,
+        );
     }
 
     fn refresh_pricing_overrides(&mut self) {
@@ -195,7 +161,7 @@ impl LocalLogReaderState {
     }
 
     /// Cached, hot/cold-tiered poll sharing `OrcaSqliteCache` with `collector_agents`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn poll_and_persist_cached(
         &mut self,
         data_dir: &Path,
@@ -207,11 +173,56 @@ impl LocalLogReaderState {
         force_scan: bool,
         now_inst: Instant,
     ) -> ReaderPollOutcome {
+        let never = AtomicBool::new(false);
+        self.poll_and_persist_cached_with_cancel(
+            data_dir,
+            cfg,
+            ledger,
+            local_proxy_ports,
+            now,
+            orca_cache,
+            force_scan,
+            now_inst,
+            &never,
+        )
+    }
+
+    /// Cached, hot/cold-tiered poll with cooperative shutdown cancellation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn poll_and_persist_cached_with_cancel(
+        &mut self,
+        data_dir: &Path,
+        cfg: &MeteredLogReaderConfig,
+        ledger: &mut MeteredLedger,
+        local_proxy_ports: &[u16],
+        now: DateTime<Utc>,
+        orca_cache: &mut OrcaSqliteCache,
+        force_scan: bool,
+        now_inst: Instant,
+        stop_flag: &AtomicBool,
+    ) -> ReaderPollOutcome {
+        if stop_flag.load(Ordering::Acquire) {
+            return ReaderPollOutcome {
+                cancelled: true,
+                ..ReaderPollOutcome::default()
+            };
+        }
         if !cfg.enabled {
             return ReaderPollOutcome::default();
         }
-        let roots = discover_default_roots_cached(data_dir, cfg.orca_enabled, orca_cache, now);
-        self.poll_with_roots_tiered(
+        let Some(roots) = discover_default_roots_cached_with_cancel(
+            data_dir,
+            cfg.orca_enabled,
+            orca_cache,
+            now,
+            stop_flag,
+        ) else {
+            return ReaderPollOutcome {
+                cancelled: true,
+                ..ReaderPollOutcome::default()
+            };
+        };
+        self.poll_with_roots_tiered_with_cancel(
             data_dir,
             cfg,
             &roots,
@@ -220,6 +231,7 @@ impl LocalLogReaderState {
             now,
             force_scan,
             now_inst,
+            stop_flag,
         )
     }
 
@@ -234,7 +246,8 @@ impl LocalLogReaderState {
         local_proxy_ports: &[u16],
         now: DateTime<Utc>,
     ) -> ReaderPollOutcome {
-        self.poll_with_roots_tiered(
+        let never = AtomicBool::new(false);
+        self.poll_with_roots_tiered_with_cancel(
             data_dir,
             cfg,
             roots,
@@ -243,11 +256,38 @@ impl LocalLogReaderState {
             now,
             true,
             Instant::now(),
+            &never,
+        )
+    }
+
+    /// Poll explicit roots with cooperative cancel (used by isolated cancel unit tests).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll_with_roots_with_cancel(
+        &mut self,
+        data_dir: &Path,
+        cfg: &MeteredLogReaderConfig,
+        roots: &LocalLogRoots,
+        ledger: &mut MeteredLedger,
+        local_proxy_ports: &[u16],
+        now: DateTime<Utc>,
+        stop_flag: &AtomicBool,
+    ) -> ReaderPollOutcome {
+        self.poll_with_roots_tiered_with_cancel(
+            data_dir,
+            cfg,
+            roots,
+            ledger,
+            local_proxy_ports,
+            now,
+            true,
+            Instant::now(),
+            stop_flag,
         )
     }
 
     /// Poll explicit roots with hot/cold tiering (cold unchanged roots skipped until 5m/mtime/force).
-    #[inline(never)]
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn poll_with_roots_tiered(
         &mut self,
@@ -260,15 +300,67 @@ impl LocalLogReaderState {
         force_scan: bool,
         now_inst: Instant,
     ) -> ReaderPollOutcome {
+        let never = AtomicBool::new(false);
+        self.poll_with_roots_tiered_with_cancel(
+            data_dir,
+            cfg,
+            roots,
+            ledger,
+            local_proxy_ports,
+            now,
+            force_scan,
+            now_inst,
+            &never,
+        )
+    }
+
+    /// Poll explicit roots with hot/cold tiering and cooperative shutdown cancellation.
+    /// On cancel, restores in-memory cursors, skips `log_cursors.json` write, and skips tier updates.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn poll_with_roots_tiered_with_cancel(
+        &mut self,
+        data_dir: &Path,
+        cfg: &MeteredLogReaderConfig,
+        roots: &LocalLogRoots,
+        ledger: &mut MeteredLedger,
+        local_proxy_ports: &[u16],
+        now: DateTime<Utc>,
+        force_scan: bool,
+        now_inst: Instant,
+        stop_flag: &AtomicBool,
+    ) -> ReaderPollOutcome {
+        let is_cancelled = || stop_flag.load(Ordering::Acquire);
+        if is_cancelled() {
+            return ReaderPollOutcome {
+                cancelled: true,
+                ..ReaderPollOutcome::default()
+            };
+        }
         if !cfg.enabled {
             return ReaderPollOutcome::default();
         }
         self.ensure_loaded();
         self.refresh_pricing_overrides();
+        if is_cancelled() {
+            return ReaderPollOutcome {
+                cancelled: true,
+                ..ReaderPollOutcome::default()
+            };
+        }
 
         let snap_jsonl = self.jsonl.clone();
         let snap_sqlite = self.sqlite.clone();
         let snap_hermes = self.hermes.clone();
+        let rollback = |this: &mut Self| {
+            this.jsonl = snap_jsonl;
+            this.sqlite = snap_sqlite;
+            this.hermes = snap_hermes;
+            ReaderPollOutcome {
+                cancelled: true,
+                ..ReaderPollOutcome::default()
+            }
+        };
         let overrides = &self.pricing_overrides;
         let orca_idx = roots.orca_index.as_ref();
 
@@ -300,6 +392,9 @@ impl LocalLogReaderState {
                 continue;
             }
             for (root, is_orca) in items {
+                if is_cancelled() {
+                    return rollback(self);
+                }
                 let key = norm_path_key(root);
                 let sig = root_activity_sig(root, false);
                 let watcher_dirty = self.root_watchers.is_dirty(&key);
@@ -310,9 +405,16 @@ impl LocalLogReaderState {
                     continue;
                 }
                 _scanned_count += 1;
-                let (evs, d) = self
-                    .jsonl
-                    .scan_root(root, kind, overrides, orca_idx, *is_orca);
+                let Some((evs, d)) = self.jsonl.scan_root_with_cancel(
+                    root,
+                    kind,
+                    overrides,
+                    orca_idx,
+                    *is_orca,
+                    &is_cancelled,
+                ) else {
+                    return rollback(self);
+                };
                 pending_tiers.push((key, sig, !evs.is_empty() || d));
                 events.extend(evs);
                 dirty |= d;
@@ -334,13 +436,25 @@ impl LocalLogReaderState {
                 continue;
             }
             for (db, is_orca) in items {
+                if is_cancelled() {
+                    return rollback(self);
+                }
                 let key = norm_path_key(db);
                 let sig = root_activity_sig(db, true);
                 if !self.tier_state.should_scan(&key, sig, force_scan, now_inst) {
                     continue;
                 }
                 _scanned_count += 1;
-                let (evs, d) = self.sqlite.poll_db(db, kind, overrides, orca_idx, *is_orca);
+                let Some((evs, d)) = self.sqlite.poll_db_with_cancel(
+                    db,
+                    kind,
+                    overrides,
+                    orca_idx,
+                    *is_orca,
+                    &is_cancelled,
+                ) else {
+                    return rollback(self);
+                };
                 pending_tiers.push((key, sig, !evs.is_empty() || d));
                 events.extend(evs);
                 dirty |= d;
@@ -348,15 +462,26 @@ impl LocalLogReaderState {
         }
         if cfg.hermes_enabled {
             for (db, is_orca) in &roots.hermes_dbs {
+                if is_cancelled() {
+                    return rollback(self);
+                }
                 let key = norm_path_key(db);
                 let sig = root_activity_sig(db, true);
                 if !self.tier_state.should_scan(&key, sig, force_scan, now_inst) {
                     continue;
                 }
                 _scanned_count += 1;
-                let (evs, d) =
-                    self.hermes
-                        .poll_db(db, overrides, orca_idx, *is_orca, local_proxy_ports, now);
+                let Some((evs, d)) = self.hermes.poll_db_with_cancel(
+                    db,
+                    overrides,
+                    orca_idx,
+                    *is_orca,
+                    local_proxy_ports,
+                    now,
+                    &is_cancelled,
+                ) else {
+                    return rollback(self);
+                };
                 pending_tiers.push((key, sig, !evs.is_empty() || d));
                 events.extend(evs);
                 dirty |= d;
@@ -367,14 +492,20 @@ impl LocalLogReaderState {
             self.last_roots_scanned = _scanned_count;
         }
 
-        let deduped = dedup_events_by_rank(events);
+        let Some(deduped) = dedup_events_by_rank_with_cancel(events, &is_cancelled) else {
+            return rollback(self);
+        };
+        if is_cancelled() {
+            return rollback(self);
+        }
         let events_dir = data_dir.join("metered").join("events");
         let mut events_written = 0usize;
         let mut new_events_fingerprint = None;
 
         if !deduped.is_empty() {
-            match upsert_events_dual_write(ledger, &events_dir, &deduped) {
-                Ok(n) => {
+            match upsert_events_dual_write_with_cancel(ledger, &events_dir, &deduped, &is_cancelled)
+            {
+                Ok(Some(n)) => {
                     events_written = n;
                     if let Ok(fp) = ledger.imported_jsonl_fingerprint() {
                         new_events_fingerprint = fp;
@@ -383,11 +514,10 @@ impl LocalLogReaderState {
                         new_events_fingerprint = compute_events_dir_fingerprint(&events_dir).ok();
                     }
                 }
+                Ok(None) => return rollback(self),
                 Err(err) => {
                     log_err_display("collector_readers", "upsert_events_dual_write failed", &err);
-                    self.jsonl = snap_jsonl;
-                    self.sqlite = snap_sqlite;
-                    self.hermes = snap_hermes;
+                    let _ = rollback(self);
                     return ReaderPollOutcome {
                         ledger_error: true,
                         ..ReaderPollOutcome::default()
@@ -396,12 +526,13 @@ impl LocalLogReaderState {
             }
         }
 
+        if is_cancelled() {
+            return rollback(self);
+        }
         let _saved = if dirty {
             let ok = self.save_cursors_merged();
             if !ok {
-                self.jsonl = snap_jsonl;
-                self.sqlite = snap_sqlite;
-                self.hermes = snap_hermes;
+                let _ = rollback(self);
                 return ReaderPollOutcome::default();
             }
             ok
@@ -419,133 +550,20 @@ impl LocalLogReaderState {
             cursors_saved: _saved,
             new_events_fingerprint,
             ledger_error: false,
+            cancelled: false,
         }
     }
 
     #[inline(never)]
     fn save_cursors_merged(&self) -> bool {
-        if is_unsafe_path(&self.cursor_path) {
-            return false;
-        }
-        let disk_val = fs::read(&self.cursor_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        let disk_obj = disk_val.as_ref().and_then(Value::as_object);
-
-        let mut merged_jsonl: BTreeMap<String, JsonlCursorEntry> = self.jsonl.dump_cursors();
-        if let Some(disk_cursors) = disk_obj
-            .and_then(|o| o.get("cursors"))
-            .and_then(Value::as_object)
-        {
-            for (k, v) in disk_cursors {
-                if !merged_jsonl.contains_key(k) {
-                    if let Ok(entry) = serde_json::from_value::<JsonlCursorEntry>(v.clone()) {
-                        merged_jsonl.insert(k.clone(), entry);
-                    }
-                }
-            }
-        }
-        let mut ranked: Vec<(String, JsonlCursorEntry)> = merged_jsonl.into_iter().collect();
-        tpm_core::small_sort::sort_by(&mut ranked, |a, b| {
-            b.1.mtime_ns.cmp(&a.1.mtime_ns).then_with(|| a.0.cmp(&b.0))
-        });
-        ranked.truncate(MAX_TRACKED_CURSORS);
-        let mut cursors_obj = Map::new();
-        for (k, e) in ranked {
-            if let Ok(v) = serde_json::to_value(&e) {
-                cursors_obj.insert(k, v);
-            }
-        }
-        let mut root = self.extra_top.clone();
-        root.insert("v".to_string(), Value::from(1u32));
-        root.insert("cursors".to_string(), Value::Object(cursors_obj));
-        if let Some(m) = merge_cursor_maps(
-            self.sqlite.dump_cursors(),
-            disk_obj.and_then(|o| o.get("sqlite_cursors")),
-        ) {
-            root.insert("sqlite_cursors".to_string(), Value::Object(m));
-        }
-        if let Some(m) = merge_cursor_maps(
-            self.hermes.dump_cursors(),
-            disk_obj.and_then(|o| o.get("hermes_cursors")),
-        ) {
-            root.insert("hermes_cursors".to_string(), Value::Object(m));
-        }
-        let bytes = match serde_json::to_vec(&Value::Object(root)) {
-            Ok(b) => b,
-            Err(err) => {
-                log_err_display("collector_readers", "cursor serialize failed", &err);
-                return false;
-            }
-        };
-        if let Some(parent) = self.cursor_path.parent() {
-            if let Err(err) = fs::create_dir_all(parent) {
-                log_err_display("collector_readers", "cursor mkdir failed", &err);
-                return false;
-            }
-        }
-        match atomic_write_bytes(&self.cursor_path, &bytes, false) {
-            Ok(()) => true,
-            Err(err) => {
-                log_err_display("collector_readers", "cursor write failed", &err);
-                false
-            }
-        }
+        save_cursors_merged(
+            &self.cursor_path,
+            &self.extra_top,
+            &self.jsonl,
+            &self.sqlite,
+            &self.hermes,
+        )
     }
 }
 
 type PendingTierUpdate = (String, Option<(i64, u64, i64, u64)>, bool);
-
-fn merge_cursor_maps(
-    current: BTreeMap<String, Value>,
-    disk: Option<&Value>,
-) -> Option<Map<String, Value>> {
-    let mut merged = Map::new();
-    if let Some(obj) = disk.and_then(Value::as_object) {
-        for (k, v) in obj {
-            if v.is_object() {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    for (k, v) in current {
-        if v.is_object() {
-            merged.insert(k, v);
-        }
-    }
-    (!merged.is_empty()).then_some(merged)
-}
-
-#[inline(never)]
-fn dedup_events_by_rank(events: Vec<MeteredLedgerEvent>) -> Vec<MeteredLedgerEvent> {
-    let mut out: Vec<MeteredLedgerEvent> = Vec::with_capacity(events.len());
-    for ev in events {
-        if let Some(pos) = out.iter().position(|p| p.id == ev.id) {
-            if event_dedup_rank(&ev) > event_dedup_rank(&out[pos]) {
-                out[pos] = ev;
-            }
-        } else {
-            out.push(ev);
-        }
-    }
-    out
-}
-
-fn event_dedup_rank(ev: &MeteredLedgerEvent) -> (i64, i64, i64) {
-    let source_rank = if ev.source == "local_proxy" { 1 } else { 0 };
-    let u = &ev.usage;
-    let reas_extra = match u.reasoning_included_in_output {
-        Some(true) => (u.reasoning_tokens - u.output_tokens).max(0),
-        Some(false) => u.reasoning_tokens,
-        None => {
-            if u.reasoning_tokens > u.output_tokens {
-                u.reasoning_tokens
-            } else {
-                0
-            }
-        }
-    };
-    let total =
-        u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens + reas_extra;
-    (source_rank, u.output_tokens, total)
-}

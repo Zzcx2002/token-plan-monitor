@@ -286,20 +286,43 @@ impl SqliteSessionTokenReader {
         orca_index: Option<&OrcaHintIndex>,
         root_is_orca: bool,
     ) -> (Vec<MeteredLedgerEvent>, bool) {
+        self.poll_db_with_cancel(db_path, kind, overrides, orca_index, root_is_orca, &|| {
+            false
+        })
+        .unwrap_or_default()
+    }
+
+    /// Poll one `mimocode.db` or `opencode.db` SQLite database with cooperative cancellation.
+    /// Returns `None` without mutating any cursor if `is_cancelled()` fires.
+    pub fn poll_db_with_cancel(
+        &mut self,
+        db_path: &Path,
+        kind: SqliteAgentKind,
+        overrides: &[PriceRule],
+        orca_index: Option<&OrcaHintIndex>,
+        root_is_orca: bool,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Option<(Vec<MeteredLedgerEvent>, bool)> {
+        if is_cancelled() {
+            return None;
+        }
         if is_unsafe_path(db_path) {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         }
         let sig = sqlite_mtime_signature(db_path);
         if sig.0 == 0 && sig.1 == 0 {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         }
         if let Some(cur) = self.cursors.get(db_path) {
             if cur.signature() == sig {
-                return (Vec::new(), false);
+                return Some((Vec::new(), false));
             }
         }
+        if is_cancelled() {
+            return None;
+        }
         let Some(conn) = open_sqlite_readonly(db_path, 250) else {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         };
 
         let cur = self.cursors.get(db_path);
@@ -324,6 +347,9 @@ impl SqliteSessionTokenReader {
 
         let mut pending_rows = Vec::new();
         if !prev_pending.is_empty() {
+            if is_cancelled() {
+                return None;
+            }
             let ph = vec!["?"; prev_pending.len()].join(",");
             let pending_sql =
                 format!("{base_select}WHERE m.id IN ({ph}) ORDER BY m.time_updated ASC, m.id ASC");
@@ -332,20 +358,23 @@ impl SqliteSessionTokenReader {
                 .map(|s| SqlValue::Text(s.clone()))
                 .collect();
             let Ok(mut stmt) = conn.prepare(&pending_sql) else {
-                return (Vec::new(), false);
+                return Some((Vec::new(), false));
             };
             let Ok(iter) = stmt.query_map(rusqlite::params_from_iter(params), map_message_row)
             else {
-                return (Vec::new(), false);
+                return Some((Vec::new(), false));
             };
             for r in iter {
                 let Ok(row) = r else {
-                    return (Vec::new(), false);
+                    return Some((Vec::new(), false));
                 };
                 pending_rows.push(row);
             }
         }
 
+        if is_cancelled() {
+            return None;
+        }
         let mut rows = Vec::new();
         let main_res: rusqlite::Result<()> = (|| {
             if !prev_last_id.is_empty() {
@@ -379,7 +408,7 @@ impl SqliteSessionTokenReader {
         })();
         drop(conn);
         if main_res.is_err() {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         }
 
         let hit_limit = rows.len() >= MAX_ROWS_PER_POLL;
@@ -521,11 +550,20 @@ impl SqliteSessionTokenReader {
             ));
         };
 
-        for p_row in &pending_rows {
+        for (idx, p_row) in pending_rows.iter().enumerate() {
+            if (idx & 0x3F) == 0 && is_cancelled() {
+                return None;
+            }
             process_row(p_row, false);
         }
-        for m_row in &rows {
+        for (idx, m_row) in rows.iter().enumerate() {
+            if (idx & 0x3F) == 0 && is_cancelled() {
+                return None;
+            }
             process_row(m_row, true);
+        }
+        if is_cancelled() {
+            return None;
         }
 
         let stored_sig = if hit_limit { (0, 0, 0, 0) } else { sig };
@@ -553,6 +591,6 @@ impl SqliteSessionTokenReader {
                 pending_ids: bounded_pending,
             },
         );
-        (events, true)
+        Some((events, true))
     }
 }

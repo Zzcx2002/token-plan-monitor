@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 use tpm_core::atomic_io::is_unsafe_path;
@@ -41,17 +42,21 @@ fn dedup_tagged_paths(items: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, bool)> {
     out
 }
 
-/// Discover default passive local agent roots sharing `OrcaSqliteCache`.
+/// Discover default passive local agent roots sharing `OrcaSqliteCache` with cooperative cancel.
 #[inline(never)]
-pub(crate) fn discover_default_roots_cached(
+pub(crate) fn discover_default_roots_cached_with_cancel(
     data_dir: &Path,
     orca_enabled: bool,
     orca_cache: &mut OrcaSqliteCache,
     now: DateTime<Utc>,
-) -> LocalLogRoots {
+    stop_flag: &AtomicBool,
+) -> Option<LocalLogRoots> {
+    if stop_flag.load(Ordering::Acquire) {
+        return None;
+    }
     let mut roots = LocalLogRoots::default();
     let Some(home) = home_dir() else {
-        return roots;
+        return Some(roots);
     };
     let claude_base = env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
     roots
@@ -87,9 +92,14 @@ pub(crate) fn discover_default_roots_cached(
     roots
         .hermes_dbs
         .push((home.join(".hermes").join("state.db"), false));
+    if stop_flag.load(Ordering::Acquire) {
+        return None;
+    }
     if orca_enabled {
         if let Some(orca_dir) = resolve_orca_db_dir(data_dir) {
-            append_orca_roots_cached(&orca_dir, &mut roots, orca_cache, now);
+            if !append_orca_roots_cached(&orca_dir, &mut roots, orca_cache, now, stop_flag) {
+                return None;
+            }
         }
     }
     roots.claude_roots = dedup_tagged_paths(roots.claude_roots);
@@ -99,7 +109,7 @@ pub(crate) fn discover_default_roots_cached(
     roots.mimocode_dbs = dedup_tagged_paths(roots.mimocode_dbs);
     roots.opencode_dbs = dedup_tagged_paths(roots.opencode_dbs);
     roots.hermes_dbs = dedup_tagged_paths(roots.hermes_dbs);
-    roots
+    Some(roots)
 }
 
 #[inline(never)]
@@ -108,14 +118,21 @@ fn append_orca_roots_cached(
     roots: &mut LocalLogRoots,
     orca_cache: &mut OrcaSqliteCache,
     now: DateTime<Utc>,
-) {
+    stop_flag: &AtomicBool,
+) -> bool {
+    if stop_flag.load(Ordering::Acquire) {
+        return false;
+    }
     if is_unsafe_path(orca_dir) || !orca_dir.is_dir() {
-        return;
+        return true;
     }
     let agy_sessions = orca_dir.join("agy-sessions");
     if !is_unsafe_path(&agy_sessions) && agy_sessions.is_dir() {
         if let Ok(entries) = fs::read_dir(&agy_sessions) {
             for entry in entries.flatten() {
+                if stop_flag.load(Ordering::Acquire) {
+                    return false;
+                }
                 let p = entry.path();
                 if is_unsafe_path(&p) || !p.is_dir() {
                     continue;
@@ -131,6 +148,10 @@ fn append_orca_roots_cached(
     if !is_unsafe_path(&codex_rt) && codex_rt.is_dir() {
         roots.codex_roots.push((codex_rt, true));
     }
+    if stop_flag.load(Ordering::Acquire) {
+        return false;
+    }
     orca_cache.refresh_domain(orca_dir, now);
     roots.orca_index = orca_cache.hint_index().cloned();
+    true
 }
