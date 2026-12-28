@@ -1,11 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! Wave R9 L1 primitive design tokens (pure `const`, zero heap allocations).
+//! Wave R9/R10 L1 primitive design tokens (pure `const`, zero heap allocations).
 //! Single cross-crate source for opaque sidebar colors, brand/surface primitives,
 //! spacing/radius/integer typography scales, motion durations, and sidebar geometry.
 //!
-//! `SemanticPalette` in `palette.rs` remains unchanged to preserve exact pixel parity
-//! on all non-main-window surfaces.
+//! Synchronized with R10A softened `SemanticPalette` tokens in `palette.rs`.
 
 /// Dark sidebar opaque surface background (Gate #7; sRGB delta <= 6 vs `#1C1C1E`).
 pub const SIDEBAR_DARK_BG: &str = "#18191D";
@@ -32,8 +31,8 @@ pub const SIDEBAR_LIGHT_BG: &str = "#ECEEF2";
 pub const SIDEBAR_LIGHT_HOVER: &str = "#E3E7EE";
 /// Light sidebar lifted active navigation card background.
 pub const SIDEBAR_LIGHT_ACTIVE_BG: &str = "#FFFFFF";
-/// Light sidebar lifted active card `1px` border color.
-pub const SIDEBAR_LIGHT_ACTIVE_BORDER: &str = "#D2D8E2";
+/// Light sidebar lifted active card `1px` border color (`rgba(15, 23, 42, 0.08)`).
+pub const SIDEBAR_LIGHT_ACTIVE_BORDER: &str = "rgba(15, 23, 42, 0.08)";
 /// Light sidebar active item text color.
 pub const SIDEBAR_LIGHT_ACTIVE_TEXT: &str = "#11141B";
 /// Light sidebar active item icon color.
@@ -135,17 +134,17 @@ pub const L0_CANVAS_BOTTOM_LIGHT_RGBA: [u8; 4] = [0xEC, 0xEE, 0xF2, 255];
 pub const BOT_BADGE_DARK_BG: &str = "#153438";
 /// Dark `D-35` cyan Bot badge foreground color.
 pub const BOT_BADGE_DARK_FG: &str = "#67E8F9";
-/// Dark `D-35` cyan Bot badge border RGBA bytes (`rgba(45, 212, 191, 140)`).
-pub const BOT_BADGE_DARK_BORDER_RGBA: [u8; 4] = [45, 212, 191, 140];
+/// Dark `D-35` cyan Bot badge borderless tonal sentinel.
+pub const BOT_BADGE_DARK_BORDER_RGBA: [u8; 4] = [0, 0, 0, 0];
 
 /// Light `D-35` cyan Bot badge background color.
 pub const BOT_BADGE_LIGHT_BG: &str = "#E0F2F1";
 /// Light `D-35` cyan Bot badge foreground color.
 pub const BOT_BADGE_LIGHT_FG: &str = "#0D5C56";
-/// Light `D-35` cyan Bot badge border color.
-pub const BOT_BADGE_LIGHT_BORDER: &str = "#0F766E";
-/// Light `D-35` cyan Bot badge border RGBA bytes.
-pub const BOT_BADGE_LIGHT_BORDER_RGBA: [u8; 4] = [0x0F, 0x76, 0x6E, 255];
+/// Light `D-35` cyan Bot badge borderless tonal sentinel.
+pub const BOT_BADGE_LIGHT_BORDER: &str = "none";
+/// Light `D-35` cyan Bot badge borderless tonal RGBA sentinel.
+pub const BOT_BADGE_LIGHT_BORDER_RGBA: [u8; 4] = [0, 0, 0, 0];
 
 // Spacing scale (dp)
 pub const SPACE_XXS_DP: u16 = 4;
@@ -368,7 +367,7 @@ mod tests {
     fn light_sidebar_wcag_contrast_floors_and_non_text_accent() {
         let light = resolve_sidebar_tokens(false);
         assert_eq!(light, &LIGHT_SIDEBAR_TOKENS);
-        assert_eq!(light.active_border, Some("#D2D8E2"));
+        assert_eq!(light.active_border, Some("rgba(15, 23, 42, 0.08)"));
         assert!(max_channel_delta(light.bg, LIGHT_PALETTE.surface) <= 6);
 
         // Hard rule: Light #007AFF is strictly non-text.
@@ -398,9 +397,9 @@ mod tests {
         let (lr, lg, lb) = hex_rgb(L0_CANVAS_BOTTOM_LIGHT);
         assert_eq!(L0_CANVAS_BOTTOM_LIGHT_RGBA, [lr, lg, lb, 255]);
 
-        let (br, bg, bb) = hex_rgb(BOT_BADGE_LIGHT_BORDER);
-        assert_eq!(BOT_BADGE_LIGHT_BORDER_RGBA, [br, bg, bb, 255]);
-        assert_eq!(BOT_BADGE_DARK_BORDER_RGBA, [45, 212, 191, 140]);
+        assert_eq!(BOT_BADGE_LIGHT_BORDER, "none");
+        assert_eq!(BOT_BADGE_LIGHT_BORDER_RGBA, [0, 0, 0, 0]);
+        assert_eq!(BOT_BADGE_DARK_BORDER_RGBA, [0, 0, 0, 0]);
         assert_eq!(OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, [255, 255, 255, 51]);
         assert_eq!(OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA, [255, 255, 255, 8]);
 

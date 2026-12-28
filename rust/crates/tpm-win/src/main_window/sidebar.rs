@@ -411,7 +411,7 @@ pub(crate) fn draw_sidebar(
     );
     let ar = (SIDE_NAV_SPEC.item_r * scale - a_in).max(3.0);
     fill_rounded_rect(pm, ax, ay, aw, ah, ar, rgba_color(tok.active_bg));
-    if let Some(bd) = soft.sidebar_active_border {
+    if let Some(bd) = tok.active_border {
         stroke_rounded_rect(pm, ax, ay, aw, ah, ar, 1.0, rgba_color(bd));
     }
     let ind_y = ay + (ah - SIDE_NAV_SPEC.indicator_h * scale) * 0.5;

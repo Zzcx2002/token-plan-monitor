@@ -1,8 +1,8 @@
 {
   "meta": {
     "name": "Token Plan Monitor Design Tokens",
-    "version": "1.0.0",
-    "wave": "R9",
+    "version": "1.1.0",
+    "wave": "R10A",
     "sourceOfTruth": "rust/crates/tpm-core/src/presentation/tokens.rs",
     "notes": "Three-layer design token mirror (primitive, semantic, component). Zero runtime or compile-time dependency."
   },
@@ -14,6 +14,7 @@
           "hover": "#2F3036",
           "activeBg": "#243247",
           "activeBorder": null,
+          "dividerRgba": [255, 255, 255, 15],
           "activeText": "#F8FAFC",
           "activeIcon": "#85C2FF",
           "activeBar": "#409CFF",
@@ -25,7 +26,9 @@
           "bg": "#ECEEF2",
           "hover": "#E3E7EE",
           "activeBg": "#FFFFFF",
-          "activeBorder": "#D2D8E2",
+          "activeBorder": "rgba(15, 23, 42, 0.08)",
+          "activeBorderRgba": [15, 23, 42, 20],
+          "dividerRgba": [15, 23, 42, 15],
           "activeText": "#11141B",
           "activeIcon": "#0058B8",
           "activeBar": "#007AFF",
@@ -59,8 +62,8 @@
         "light": { "hex": "#ECEEF2", "rgba": [236, 238, 242, 255] }
       },
       "botBadge": {
-        "dark": { "bg": "#153438", "fg": "#67E8F9", "borderRgba": [45, 212, 191, 140] },
-        "light": { "bg": "#E0F2F1", "fg": "#0D5C56", "border": "#0F766E", "borderRgba": [15, 118, 110, 255] }
+        "dark": { "bg": "#153438", "fg": "#67E8F9", "border": null, "borderRgba": null },
+        "light": { "bg": "#E0F2F1", "fg": "#0D5C56", "border": null, "borderRgba": null }
       }
     },
     "spacingDp": {
@@ -157,61 +160,88 @@
       "dark": {
         "fillTop": "#2A2B30",
         "fillBottom": "#24252A",
-        "borderTopRgba": [255, 255, 255, 28],
-        "borderBottomRgba": [255, 255, 255, 10],
-        "topRimRgba": [255, 255, 255, 24],
+        "borderTopRgba": [255, 255, 255, 18],
+        "borderBottomRgba": [255, 255, 255, 8],
+        "topRimRgba": [255, 255, 255, 15],
         "shadow": "none"
       },
       "light": {
         "fillTop": "#FFFFFF",
         "fillBottom": "#F9FAFB",
-        "borderTopRgba": [15, 23, 42, 16],
-        "borderBottomRgba": [15, 23, 42, 33],
-        "topRimRgba": [255, 255, 255, 190],
+        "borderTopRgba": [15, 23, 42, 10],
+        "borderBottomRgba": [15, 23, 42, 18],
+        "topRimRgba": [255, 255, 255, 191],
         "shadow": "rgba(20, 23, 31, 0.043) 0 1px 0"
       }
     },
     "segTrack": {
       "dark": {
-        "fillRgba": [0, 0, 0, 72],
-        "borderRgba": [255, 255, 255, 16]
+        "fillRgba": [0, 0, 0, 71],
+        "borderRgba": null
       },
       "light": {
-        "fillRgba": [15, 23, 42, 14],
-        "borderRgba": [15, 23, 42, 20]
+        "fillRgba": [15, 23, 42, 15],
+        "borderRgba": null
       }
     },
     "segThumb": {
       "dark": {
-        "top": "#2C303A",
-        "bottomMixTargetRgb": [0, 0, 0],
-        "bottomMixAmount": 0.08,
-        "borderTopRgba": [255, 255, 255, 32],
-        "borderBottomRgba": [255, 255, 255, 12],
-        "topRimRgba": [255, 255, 255, 28]
+        "bg": "#353842",
+        "borderRgba": [255, 255, 255, 18],
+        "shadowRgba": [0, 0, 0, 0]
       },
       "light": {
-        "top": "#FFFFFF",
-        "bottomMixTargetRgb": [15, 23, 42],
-        "bottomMixAmount": 0.03,
-        "borderTop": "#CFD6E3",
-        "borderBottomRgba": [15, 23, 42, 34],
-        "topRimRgba": [255, 255, 255, 210]
+        "bg": "#FFFFFF",
+        "borderRgba": [15, 23, 42, 13],
+        "shadowRgba": [20, 23, 31, 15]
       }
     },
     "botBadge": {
       "dark": {
         "bg": "#153438",
         "fg": "#67E8F9",
-        "borderRgba": [45, 212, 191, 140],
+        "border": null,
+        "borderRgba": null,
         "contrastRatio": 9.17
       },
       "light": {
         "bg": "#E0F2F1",
         "fg": "#0D5C56",
-        "border": "#0F766E",
-        "borderRgba": [15, 118, 110, 255],
+        "border": null,
+        "borderRgba": null,
         "contrastRatio": 6.76
+      }
+    },
+    "r10Soft": {
+      "dark": {
+        "fieldOutline": "#6F7788",
+        "cardElevated": "#2C2E36",
+        "borderRgba": [255, 255, 255, 23],
+        "secBtnBorderRgba": [255, 255, 255, 23],
+        "hairlineSectionRgba": [255, 255, 255, 15],
+        "hairlineCardRgba": [255, 255, 255, 13],
+        "cardWellBg": "#1F2229",
+        "selectedAccBg": "#1E2C3F",
+        "selectedAccBorderRgba": [64, 156, 255, 115],
+        "toggleOffTrack": "#393B44",
+        "headroomTickRgba": [255, 255, 255, 26],
+        "warningBorderRgba": [255, 159, 10, 61],
+        "errorBorderRgba": [255, 69, 58, 61]
+      },
+      "light": {
+        "fieldOutline": "#757D8F",
+        "cardElevated": "#FFFFFF",
+        "borderRgba": [15, 23, 42, 20],
+        "secBtnBorderRgba": [15, 23, 42, 20],
+        "hairlineSectionRgba": [15, 23, 42, 15],
+        "hairlineCardRgba": [15, 23, 42, 13],
+        "cardWellBg": "#EAECEF",
+        "selectedAccBg": "#EFF5FF",
+        "selectedAccBorderRgba": [0, 122, 255, 115],
+        "toggleOffTrack": "#D8DCE5",
+        "headroomTickRgba": [15, 23, 42, 31],
+        "warningBorderRgba": [217, 119, 6, 56],
+        "errorBorderRgba": [220, 38, 38, 56]
       }
     },
     "obsidianBevel": {
@@ -264,6 +294,7 @@
           "hover": "#2F3036",
           "activeBg": "#243247",
           "activeBorder": null,
+          "dividerRgba": [255, 255, 255, 15],
           "activeText": "#F8FAFC",
           "activeIcon": "#85C2FF",
           "activeBar": "#409CFF",
@@ -275,7 +306,9 @@
           "bg": "#ECEEF2",
           "hover": "#E3E7EE",
           "activeBg": "#FFFFFF",
-          "activeBorder": "#D2D8E2",
+          "activeBorder": "rgba(15, 23, 42, 0.08)",
+          "activeBorderRgba": [15, 23, 42, 20],
+          "dividerRgba": [15, 23, 42, 15],
           "activeText": "#11141B",
           "activeIcon": "#0058B8",
           "activeBar": "#007AFF",

@@ -8,9 +8,9 @@ mod backing;
 pub mod card;
 pub(crate) mod card_chips;
 pub(crate) mod card_chrome;
-mod card_render;
+pub(crate) mod card_render;
 pub mod hover_preview;
-mod hover_render;
+pub(crate) mod hover_render;
 mod hover_sections;
 pub mod island;
 pub mod island_geom;
@@ -22,7 +22,7 @@ pub mod layered_shadow;
 pub mod menu;
 mod menu_input;
 mod menu_render;
-mod menu_summary;
+pub(crate) mod menu_summary;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
 mod surface_chrome;
@@ -40,7 +40,7 @@ use crate::render::brand_icons::BrandIconPool;
 use crate::win32_sys::dib::DibSurface;
 use crate::win32_sys::dwrite::{text_box_max_h_dp, DWriteEngine, TextDrawItem, TextRole};
 
-pub(super) type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
+pub(crate) type TextRow = (String, f32, f32, f32, TextRole, f32, (u8, u8, u8));
 
 /// Shared rendering resources reused across every micro-surface to keep `Private WS <= 12 MB`.
 pub struct SharedRenderer {

@@ -1,11 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! L2 semantic surface tokens for Wave R9 (`render/surface_tokens.rs`).
+//! L2 semantic surface tokens (`render/surface_tokens.rs`).
 //!
-//! Values mirror the frozen R9-0A / UI-contract §4 / Seam-Audit §3.1 definitions
-//! locally so `R9-0B` compiles cleanly in parallel with `R9-0A`; `R9-1a` can
-//! re-alias to `tpm_core::presentation::tokens` without changing callers.
-//! Zero `SemanticPalette` mutations keep all 49 non-main surfaces pixel-identical.
+//! Unified R10A Apple HIG softened surface, sidebar, badge, and control tokens
+//! synchronized with `tpm_core::presentation` (`palette.rs` & `tokens.rs`).
 
 use tiny_skia::Color;
 
@@ -60,10 +58,9 @@ pub struct SidebarSurfaceTokens {
     pub muted_hex: &'static str,
     pub focus: [u8; 4],
     pub divider: [u8; 4],
-    pub obsidian_outline: [u8; 4],
 }
 
-/// Frozen Dark sidebar palette (`#18191D`, `#243247` active pill).
+/// Frozen Dark sidebar palette (`#18191D`, `#243247` active pill, soft `0.06` divider).
 #[allow(dead_code)] // Wired in R9-1a
 pub const SIDEBAR_DARK: SidebarSurfaceTokens = SidebarSurfaceTokens {
     bg: [0x18, 0x19, 0x1D, 255],
@@ -79,17 +76,16 @@ pub const SIDEBAR_DARK: SidebarSurfaceTokens = SidebarSurfaceTokens {
     muted: [0xB4, 0xBA, 0xC6, 255],
     muted_hex: "#B4BAC6",
     focus: [0x70, 0xBE, 0xFF, 255],
-    divider: [0x2D, 0x31, 0x3B, 255],
-    obsidian_outline: [0x7E, 0x87, 0x99, 255],
+    divider: [255, 255, 255, 15],
 };
 
-/// Frozen Light sidebar palette (`#ECEEF2`, lifted `#FFFFFF` + `#D2D8E2` active card).
+/// Frozen Light sidebar palette (`#ECEEF2`, lifted `#FFFFFF` + soft `0.08` active card border).
 #[allow(dead_code)] // Wired in R9-1a
 pub const SIDEBAR_LIGHT: SidebarSurfaceTokens = SidebarSurfaceTokens {
     bg: [0xEC, 0xEE, 0xF2, 255],
     hover_bg: [0xE3, 0xE7, 0xEE, 255],
     active_bg: [0xFF, 0xFF, 0xFF, 255],
-    active_border: Some([0xD2, 0xD8, 0xE2, 255]),
+    active_border: Some([15, 23, 42, 20]),
     active_fg: [0x11, 0x14, 0x1B, 255],
     active_fg_hex: "#11141B",
     active_icon: [0x00, 0x58, 0xB8, 255],
@@ -99,8 +95,7 @@ pub const SIDEBAR_LIGHT: SidebarSurfaceTokens = SidebarSurfaceTokens {
     muted: [0x47, 0x4D, 0x59, 255],
     muted_hex: "#474D59",
     focus: [0x00, 0x7A, 0xFF, 255],
-    divider: [0xD2, 0xD8, 0xE2, 255],
-    obsidian_outline: [0x7E, 0x87, 0x99, 255],
+    divider: [15, 23, 42, 15],
 };
 
 impl SidebarSurfaceTokens {
@@ -115,72 +110,27 @@ impl SidebarSurfaceTokens {
     }
 }
 
-/// Unified Inset Grouped card border & specular rim tokens.
-#[allow(dead_code)] // Wired in R9-1a
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InsetCardTokens {
-    pub border_top: [u8; 4],
-    pub border_bottom: [u8; 4],
-    pub top_rim: [u8; 4],
-    pub focus_border_alpha_bottom: u8,
-}
-
-#[allow(dead_code)] // Wired in R9-1a
-pub const INSET_CARD_DARK: InsetCardTokens = InsetCardTokens {
-    border_top: [255, 255, 255, 28],
-    border_bottom: [255, 255, 255, 10],
-    top_rim: [255, 255, 255, 24],
-    focus_border_alpha_bottom: 210,
-};
-
-#[allow(dead_code)] // Wired in R9-1a
-pub const INSET_CARD_LIGHT: InsetCardTokens = InsetCardTokens {
-    border_top: [15, 23, 42, 16],
-    border_bottom: [15, 23, 42, 33],
-    top_rim: [255, 255, 255, 190],
-    focus_border_alpha_bottom: 210,
-};
-
-impl InsetCardTokens {
-    #[allow(dead_code)] // Wired in R9-1a
-    #[inline]
-    pub const fn resolve(is_dark: bool) -> &'static Self {
-        if is_dark {
-            &INSET_CARD_DARK
-        } else {
-            &INSET_CARD_LIGHT
-        }
-    }
-}
-
-/// Unified high-contrast cyan `"Bot"` badge tokens (`D-35`).
-#[allow(dead_code)] // Wired in R9-1a
+/// Unified borderless tonal high-contrast cyan `"Bot"` badge tokens (`D-35`, UI §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BotBadgeTokens {
     pub bg: [u8; 4],
     pub fg: [u8; 4],
     pub fg_hex: &'static str,
-    pub border: [u8; 4],
 }
 
-#[allow(dead_code)] // Wired in R9-1a
 pub const BOT_BADGE_DARK: BotBadgeTokens = BotBadgeTokens {
     bg: [0x15, 0x34, 0x38, 255],
     fg: [0x67, 0xE8, 0xF9, 255],
     fg_hex: "#67E8F9",
-    border: [45, 212, 191, 140],
 };
 
-#[allow(dead_code)] // Wired in R9-1a
 pub const BOT_BADGE_LIGHT: BotBadgeTokens = BotBadgeTokens {
     bg: [0xE0, 0xF2, 0xF1, 255],
     fg: [0x0D, 0x5C, 0x56, 255],
     fg_hex: "#0D5C56",
-    border: [0x0F, 0x76, 0x6E, 255],
 };
 
 impl BotBadgeTokens {
-    #[allow(dead_code)] // Wired in R9-1a
     #[inline]
     pub const fn resolve(is_dark: bool) -> &'static Self {
         if is_dark {
@@ -191,81 +141,7 @@ impl BotBadgeTokens {
     }
 }
 
-/// Segmented control recessed track fill & border tokens.
-#[allow(dead_code)] // Wired in R9-1a
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SegTrackTokens {
-    pub bg: [u8; 4],
-    pub border: [u8; 4],
-}
-
-#[allow(dead_code)] // Wired in R9-1a
-pub const SEG_TRACK_DARK: SegTrackTokens = SegTrackTokens {
-    bg: [0, 0, 0, 72],
-    border: [255, 255, 255, 16],
-};
-
-#[allow(dead_code)] // Wired in R9-1a
-pub const SEG_TRACK_LIGHT: SegTrackTokens = SegTrackTokens {
-    bg: [15, 23, 42, 14],
-    border: [15, 23, 42, 20],
-};
-
-impl SegTrackTokens {
-    #[allow(dead_code)] // Wired in R9-1a
-    #[inline]
-    pub const fn resolve(is_dark: bool) -> &'static Self {
-        if is_dark {
-            &SEG_TRACK_DARK
-        } else {
-            &SEG_TRACK_LIGHT
-        }
-    }
-}
-
-/// Segmented control lifted thumb gradient, border & specular rim tokens.
-#[allow(dead_code)] // Wired in R9-1a
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SegThumbTokens {
-    pub mix_target: [u8; 3],
-    pub mix_ratio: f32,
-    pub border_top: [u8; 4],
-    pub border_bottom: [u8; 4],
-    pub top_rim: [u8; 4],
-}
-
-#[allow(dead_code)] // Wired in R9-1a
-pub const SEG_THUMB_DARK: SegThumbTokens = SegThumbTokens {
-    mix_target: [0, 0, 0],
-    mix_ratio: 0.08,
-    border_top: [255, 255, 255, 32],
-    border_bottom: [255, 255, 255, 12],
-    top_rim: [255, 255, 255, 28],
-};
-
-#[allow(dead_code)] // Wired in R9-1a
-pub const SEG_THUMB_LIGHT: SegThumbTokens = SegThumbTokens {
-    mix_target: [15, 23, 42],
-    mix_ratio: 0.03,
-    border_top: [0xCF, 0xD6, 0xE3, 255],
-    border_bottom: [15, 23, 42, 34],
-    top_rim: [255, 255, 255, 210],
-};
-
-impl SegThumbTokens {
-    #[allow(dead_code)] // Wired in R9-1a
-    #[inline]
-    pub const fn resolve(is_dark: bool) -> &'static Self {
-        if is_dark {
-            &SEG_THUMB_DARK
-        } else {
-            &SEG_THUMB_LIGHT
-        }
-    }
-}
-
 /// Wave R10A softened MainWindow surface & control tokens (UI v1.4-frozen §2.1).
-/// Coexists with legacy R9 constants until R10A-3 parity sync retires them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoftMainTokens {
     pub field_outline: [u8; 4],
@@ -280,7 +156,6 @@ pub struct SoftMainTokens {
     pub selected_acc_border: [u8; 4],
     pub toggle_off_track: [u8; 4],
     pub headroom_tick: [u8; 4],
-    pub sidebar_active_border: Option<[u8; 4]>,
     pub focus_ring: [u8; 4],
     pub seg_track_bg: [u8; 4],
     pub seg_thumb_bg: [u8; 4],
@@ -304,7 +179,6 @@ pub const SOFT_MAIN_DARK: SoftMainTokens = SoftMainTokens {
     selected_acc_border: [64, 156, 255, 115],
     toggle_off_track: [0x39, 0x3B, 0x44, 255],
     headroom_tick: [255, 255, 255, 26],
-    sidebar_active_border: None,
     focus_ring: [0x70, 0xBE, 0xFF, 255],
     seg_track_bg: [0, 0, 0, 71],
     seg_thumb_bg: [0x35, 0x38, 0x42, 255],
@@ -328,7 +202,6 @@ pub const SOFT_MAIN_LIGHT: SoftMainTokens = SoftMainTokens {
     selected_acc_border: [0, 122, 255, 115],
     toggle_off_track: [0xD8, 0xDC, 0xE5, 255],
     headroom_tick: [15, 23, 42, 31],
-    sidebar_active_border: Some([15, 23, 42, 20]),
     focus_ring: [0x00, 0x7A, 0xFF, 255],
     seg_track_bg: [15, 23, 42, 15],
     seg_thumb_bg: [0xFF, 0xFF, 0xFF, 255],
@@ -396,14 +269,10 @@ mod tests {
                 ("text", tok.text),
                 ("muted", tok.muted),
                 ("focus", tok.focus),
-                ("divider", tok.divider),
-                ("obsidian_outline", tok.obsidian_outline),
             ] {
                 assert_eq!(val[3], 255, "{name}.{field} must be opaque");
             }
-            if let Some(bd) = tok.active_border {
-                assert_eq!(bd[3], 255, "{name}.active_border must be opaque");
-            }
+            assert_eq!(tok.divider[3], 15, "{name}.divider must be soft 0.06 alpha");
             assert_eq!(
                 parse_hex_rgb(tok.active_fg_hex).ok_or("bad active_fg_hex")?,
                 rgb_tuple(tok.active_fg)
@@ -449,7 +318,6 @@ mod tests {
         assert!(contrast_ratio(rgb_tuple(d.muted), rgb_tuple(d.bg)) >= 9.0);
         assert!(contrast_ratio(rgb_tuple(d.focus), rgb_tuple(d.bg)) >= 8.7);
         assert!(contrast_ratio(rgb_tuple(d.focus), rgb_tuple(d.active_bg)) >= 6.4);
-        assert!(contrast_ratio(rgb_tuple(d.obsidian_outline), rgb_tuple(d.bg)) >= 4.8);
 
         let l = &SIDEBAR_LIGHT;
         assert!(contrast_ratio(rgb_tuple(l.text), rgb_tuple(l.bg)) >= 11.3);
@@ -459,7 +327,6 @@ mod tests {
         assert!(contrast_ratio(rgb_tuple(l.indicator), rgb_tuple(l.active_bg)) >= 4.0);
         assert!(contrast_ratio(rgb_tuple(l.muted), rgb_tuple(l.bg)) >= 7.3);
         assert!(contrast_ratio(rgb_tuple(l.focus), rgb_tuple(l.bg)) >= 3.4);
-        assert!(contrast_ratio(rgb_tuple(l.obsidian_outline), rgb_tuple(l.bg)) >= 3.1);
 
         assert!(contrast_ratio(rgb_tuple(BOT_BADGE_DARK.fg), rgb_tuple(BOT_BADGE_DARK.bg)) >= 4.5);
         assert!(
@@ -471,14 +338,12 @@ mod tests {
     fn resolve_and_color_helpers_match_theme() {
         assert_eq!(SidebarSurfaceTokens::resolve(true), &SIDEBAR_DARK);
         assert_eq!(SidebarSurfaceTokens::resolve(false), &SIDEBAR_LIGHT);
-        assert_eq!(InsetCardTokens::resolve(true), &INSET_CARD_DARK);
-        assert_eq!(InsetCardTokens::resolve(false), &INSET_CARD_LIGHT);
+        assert_eq!(SIDEBAR_DARK.active_border, None);
+        assert_eq!(SIDEBAR_LIGHT.active_border, Some([15, 23, 42, 20]));
         assert_eq!(BotBadgeTokens::resolve(true), &BOT_BADGE_DARK);
         assert_eq!(BotBadgeTokens::resolve(false), &BOT_BADGE_LIGHT);
-        assert_eq!(SegTrackTokens::resolve(true), &SEG_TRACK_DARK);
-        assert_eq!(SegTrackTokens::resolve(false), &SEG_TRACK_LIGHT);
-        assert_eq!(SegThumbTokens::resolve(true), &SEG_THUMB_DARK);
-        assert_eq!(SegThumbTokens::resolve(false), &SEG_THUMB_LIGHT);
+        assert_eq!(SoftMainTokens::resolve(true), &SOFT_MAIN_DARK);
+        assert_eq!(SoftMainTokens::resolve(false), &SOFT_MAIN_LIGHT);
         assert_eq!(l0_bottom(true), L0_BOTTOM_DARK);
         assert_eq!(l0_bottom(false), L0_BOTTOM_LIGHT);
     }

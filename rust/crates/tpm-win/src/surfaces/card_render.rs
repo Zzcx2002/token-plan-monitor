@@ -3,7 +3,7 @@
 //! Body rendering helpers for `DesktopCardSurface` (split to keep `card.rs <= 600 LOC`).
 
 #[path = "card_render_metered.rs"]
-mod card_render_metered;
+pub(crate) mod card_render_metered;
 pub(super) use card_render_metered::compute_resize_step;
 
 use std::borrow::Cow;
@@ -316,7 +316,7 @@ pub(crate) fn format_plan_summary(acc: &PlanAccountView, with_labels: bool) -> S
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(feature = "ui-snapshot"), allow(dead_code))]
-pub(super) fn draw_card_body_centered(
+pub(crate) fn draw_card_body_centered(
     v: &mut PixmapMut<'_>,
     items: &mut Vec<TextRow>,
     mask: &mut u64,

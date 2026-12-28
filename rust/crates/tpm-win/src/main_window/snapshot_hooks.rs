@@ -41,12 +41,13 @@ pub(crate) struct MainSnapshotParams<'a> {
     pub settings: &'a SettingsState,
 }
 
-/// Optional settled Wave R9 sidebar state overrides for snapshot scenes (`#82..#91`).
-#[derive(Clone, Copy, Debug, Default)]
+/// Optional settled Wave R9/R10 sidebar & overlay state overrides for snapshot scenes.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SidebarSnapshotOpts {
     pub user_collapsed: bool,
     pub rail_tooltip_item: Option<u8>,
     pub focus_slot: Option<u8>,
+    pub hover_tooltip: Option<(Vec<String>, f32, f32)>,
 }
 
 /// Render a Main Window tab offscreen with real production renderers + dashed `EDIT` placeholders.
@@ -195,8 +196,11 @@ pub(crate) fn render_main_window_snapshot_with_opts(
         (h, og.take_queue())
     };
     overlay_queue.rail_tooltip = crate::main_window::overlay::layout_rail_tooltip(&shell, &sb);
-    let overlay_layout =
+    let mut overlay_layout =
         crate::main_window::overlay::layout_overlays(&overlay_queue, &shell, scale, 0.0);
+    if let Some((ref lines, hx, hy)) = opts.hover_tooltip {
+        let _ = overlay_layout.push_hover_tooltip(lines, hx, hy, w_dp, h_dp, scale);
+    }
     let is_settings = params.tab == MainTab::Settings;
     let is_edit_tab = matches!(params.tab, MainTab::Settings | MainTab::Hookup);
     if is_edit_tab && !overlay_layout.overlay_rects_px.is_empty() {

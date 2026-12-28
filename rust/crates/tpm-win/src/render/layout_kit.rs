@@ -119,7 +119,7 @@ pub fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 #[cfg(test)]
 use super::canvas::hex_color as hex_rgba;
 
-/// Shared non-generic toggle switch pill renderer used by Settings and Fluent Menu.
+/// Shared non-generic borderless toggle switch pill renderer used by Settings and Fluent Menu.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_switch_pill(
@@ -132,13 +132,8 @@ pub fn draw_switch_pill(
     on: bool,
     track: Color,
     knob: Color,
-    outline: Option<Color>,
 ) {
     super::canvas::fill_rounded_rect(pm, x, y, w, h, h * 0.5, track);
-    if let Some(oc) = outline {
-        let (sx, sy, sw, sh) = (x.round(), y.round(), w.round(), h.round());
-        super::canvas::stroke_rounded_rect(pm, sx, sy, sw, sh, sh * 0.5, 1.0, oc);
-    }
     let kd = (h - knob_inset * 2.0).max(2.0);
     let kx = if on {
         x + w - knob_inset - kd
@@ -147,15 +142,11 @@ pub fn draw_switch_pill(
     };
     let ky = y + knob_inset;
     super::canvas::fill_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, knob);
-    if let Some(oc) = outline {
-        super::canvas::stroke_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, 1.0, oc);
-    }
 }
 
-/// Smoothly interpolated toggle switch pill (`t` in `0.0..=1.0`, `mix_rgb` track lerp).
-/// Wired in R9-1a; keeps [`draw_switch_pill`] pixel-identical for `surfaces/menu_render.rs`.
+/// Smoothly interpolated borderless toggle switch pill (`t` in `0.0..=1.0`, `mix_rgb` track lerp).
 #[inline(never)]
-#[allow(dead_code, clippy::too_many_arguments)] // Wired in R9-1a
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn draw_switch_pill_t(
     pm: &mut PixmapMut<'_>,
     x: f32,
@@ -167,7 +158,6 @@ pub fn draw_switch_pill_t(
     track_off: Color,
     track_on: Color,
     knob: Color,
-    outline: Option<Color>,
 ) {
     let k = t.clamp(0.0, 1.0);
     let to_rgb = |c: Color| {
@@ -183,10 +173,6 @@ pub fn draw_switch_pill_t(
         .clamp(0.0, 255.0) as u8;
     let track = Color::from_rgba8(r, g, b, a);
     super::canvas::fill_rounded_rect(pm, x, y, w, h, h * 0.5, track);
-    if let Some(oc) = outline {
-        let (sx, sy, sw, sh) = (x.round(), y.round(), w.round(), h.round());
-        super::canvas::stroke_rounded_rect(pm, sx, sy, sw, sh, sh * 0.5, 1.0, oc);
-    }
     let kd = (h - knob_inset * 2.0).max(2.0);
     let kx_off = x + knob_inset;
     let kx_on = x + w - knob_inset - kd;
@@ -199,9 +185,6 @@ pub fn draw_switch_pill_t(
     };
     let ky = y + knob_inset;
     super::canvas::fill_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, knob);
-    if let Some(oc) = outline {
-        super::canvas::stroke_rounded_rect(pm, kx, ky, kd, kd, kd * 0.5, 1.0, oc);
-    }
 }
 
 /// Concatenate two string slices without pulling in `core::fmt`.

@@ -478,6 +478,32 @@ impl HoverPreviewSurface {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_render_bgra(
+        &mut self,
+        state: &ViewState,
+        scale: f64,
+        renderer: &SharedRenderer,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        self.scale = scale.max(0.5);
+        self.pos = (-20_000, -20_000);
+        self.visible = true;
+        let res = self.render(state, renderer);
+        self.visible = false;
+        res?;
+        let dib = self.backing.active_dib().ok_or("hover dib missing")?;
+        let (w, h) = (
+            self.backing.active_w.min(dib.width()),
+            self.backing.active_h.min(dib.height()),
+        );
+        let (stride, row_b, src) = (dib.stride_bytes(), w as usize * 4, dib.pixels());
+        let mut out = Vec::with_capacity(row_b * h as usize);
+        for r in 0..h as usize {
+            out.extend_from_slice(&src[r * stride..r * stride + row_b]);
+        }
+        Ok((w, h, out))
+    }
+
     #[cfg(feature = "ui-snapshot")]
     pub(super) fn snapshot_render_hover(
         &mut self,

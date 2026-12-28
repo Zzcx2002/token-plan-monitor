@@ -24,7 +24,7 @@ use crate::win32_sys::window::Win32Window;
 use crate::win32_sys::window_proc_nc::{set_layered_hit_pad, LayeredHitPad};
 
 /// Compute exact content height (DP) with symmetric `12dp` top and bottom padding.
-pub(super) fn hover_content_height_dp(state: &ViewState, w_dp: f64) -> f64 {
+pub(crate) fn hover_content_height_dp(state: &ViewState, w_dp: f64) -> f64 {
     let mut cy = 34.0_f64;
     if state.accounts.is_empty() {
         cy += 30.0;

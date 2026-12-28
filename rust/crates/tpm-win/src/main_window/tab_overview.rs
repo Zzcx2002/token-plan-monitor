@@ -376,7 +376,7 @@ pub(crate) fn render_overview_tab_with_pulse(
                     (origin_x + content_w - 22.0) * scale,
                     (y + 20.0) * scale,
                     8.0 * scale,
-                    false,
+                    ov.hookup_menu_for == Some(idx),
                     hex_color(palette.text_secondary, 255),
                 );
             }

@@ -305,7 +305,6 @@ pub fn draw_toggle_switch(
         rgba_color(soft.toggle_off_track),
         hex_color(palette.button_top, 255),
         hex_color(palette.button_text, 255),
-        None,
     );
     hits.push(HitRegion {
         x,

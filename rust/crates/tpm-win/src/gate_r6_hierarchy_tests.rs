@@ -355,7 +355,12 @@ fn gate_r6_3_all_91_scenes_alpha_and_obsidian_island() -> Result<(), String> {
         .unwrap_or_else(|e| e.into_inner());
     let renderer = SharedRenderer::new();
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 91, "expected 91 scenes, got {}", scenes.len());
+    assert_eq!(
+        scenes.len(),
+        104,
+        "expected 104 scenes, got {}",
+        scenes.len()
+    );
 
     let mut light_islands = 0usize;
     for scene in scenes {
@@ -466,13 +471,8 @@ fn gate_r6_4_side_nav_spec_wcag_and_light_accent_non_text() {
             ("text", tok.text),
             ("muted", tok.muted),
             ("focus", tok.focus),
-            ("divider", tok.divider),
-            ("obsidian_outline", tok.obsidian_outline),
         ] {
             assert_eq!(c[3], 255, "{name}.{field} must be opaque");
-        }
-        if let Some(bd) = tok.active_border {
-            assert_eq!(bd[3], 255, "{name}.active_border must be opaque");
         }
         assert!(
             max_delta(rgb_tuple(tok.bg), hex(surf_hex)) <= 6,
@@ -480,8 +480,10 @@ fn gate_r6_4_side_nav_spec_wcag_and_light_accent_non_text() {
         );
     }
     assert!(SIDEBAR_DARK.active_border.is_none());
+    assert_eq!(SIDEBAR_DARK.divider, [255, 255, 255, 15]);
     assert_eq!(SIDEBAR_LIGHT.active_bg, [0xFF, 0xFF, 0xFF, 255]);
-    assert_eq!(SIDEBAR_LIGHT.active_border, Some([0xD2, 0xD8, 0xE2, 255]));
+    assert_eq!(SIDEBAR_LIGHT.active_border, Some([15, 23, 42, 20]));
+    assert_eq!(SIDEBAR_LIGHT.divider, [15, 23, 42, 15]);
 
     let d = &SIDEBAR_DARK;
     assert!(contrast_ratio(rgb_tuple(d.text), rgb_tuple(d.bg)) >= 12.40);
@@ -492,7 +494,6 @@ fn gate_r6_4_side_nav_spec_wcag_and_light_accent_non_text() {
     assert!(contrast_ratio(rgb_tuple(d.muted), rgb_tuple(d.bg)) >= 9.00);
     assert!(contrast_ratio(rgb_tuple(d.focus), rgb_tuple(d.bg)) >= 8.75);
     assert!(contrast_ratio(rgb_tuple(d.focus), rgb_tuple(d.active_bg)) >= 6.45);
-    assert!(contrast_ratio(rgb_tuple(d.obsidian_outline), rgb_tuple(d.bg)) >= 4.85);
 
     let l = &SIDEBAR_LIGHT;
     assert!(contrast_ratio(rgb_tuple(l.text), rgb_tuple(l.bg)) >= 11.30);
@@ -502,7 +503,6 @@ fn gate_r6_4_side_nav_spec_wcag_and_light_accent_non_text() {
     assert!(contrast_ratio(rgb_tuple(l.indicator), rgb_tuple(l.active_bg)) >= 4.00);
     assert!(contrast_ratio(rgb_tuple(l.muted), rgb_tuple(l.bg)) >= 7.30);
     assert!(contrast_ratio(rgb_tuple(l.focus), rgb_tuple(l.bg)) >= 3.45);
-    assert!(contrast_ratio(rgb_tuple(l.obsidian_outline), rgb_tuple(l.bg)) >= 3.10);
 
     // Light #007AFF non-text rule: fails AA normal-text (4.5:1) on #ECEEF2, allowed only for indicator/focus/icon.
     let blue = [0x00u8, 0x7A, 0xFF, 255];

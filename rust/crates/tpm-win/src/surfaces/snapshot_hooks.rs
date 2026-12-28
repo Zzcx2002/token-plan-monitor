@@ -246,3 +246,56 @@ pub(crate) fn render_hover_snapshot(
     let frame = hover.snapshot_render_hover(state, scale, renderer)?;
     Ok((w_dp, h_dp, frame))
 }
+
+/// Render `IslandMenuSurface` offscreen via the real backing renderer (zero HWND).
+pub(crate) fn render_island_menu_snapshot(
+    state: &ViewState,
+    renderer: &SharedRenderer,
+    pinned: bool,
+    expanded: bool,
+    hover_idx: Option<usize>,
+    dpi_pct: u32,
+) -> Result<(f64, f64, RawSurfaceFrame), String> {
+    use super::island_menu::{
+        render_island_menu_backing, IslandMenuAction, MENU_W_DP, PAD_DP, ROW_H_DP,
+    };
+    let scale = (f64::from(dpi_pct) / 100.0).max(0.5);
+    let items = vec![
+        (
+            IslandMenuAction::TogglePin,
+            if pinned {
+                "取消固定"
+            } else {
+                "固定展开"
+            }
+            .to_string(),
+            pinned,
+        ),
+        (
+            IslandMenuAction::ToggleExpand,
+            if expanded {
+                "收起灵动岛"
+            } else {
+                "展开灵动岛"
+            }
+            .to_string(),
+            false,
+        ),
+        (
+            IslandMenuAction::DockTopCenter,
+            "吸附到顶部中央".to_string(),
+            false,
+        ),
+        (
+            IslandMenuAction::ToggleShowIdle,
+            "空闲时常显".to_string(),
+            state.agent_island_show_idle,
+        ),
+        (IslandMenuAction::Hide, "隐藏灵动岛".to_string(), false),
+    ];
+    let h_dp = PAD_DP * 2.0 + items.len() as f64 * ROW_H_DP;
+    let mut backing = SurfaceBacking::new();
+    let _ = render_island_menu_backing(&mut backing, &items, hover_idx, scale, state, renderer)?;
+    let frame = extract_frame(&backing, false)?;
+    Ok((MENU_W_DP, h_dp, frame))
+}

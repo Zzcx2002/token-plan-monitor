@@ -31,11 +31,11 @@ impl Drop for ViewportClipGuard {
     }
 }
 
-pub(super) fn set_body_clip_bottom(viewport_bottom_dp: f32) {
+pub(crate) fn set_body_clip_bottom(viewport_bottom_dp: f32) {
     LAST_VIEWPORT_BOTTOM_DP.with(|c| c.set(viewport_bottom_dp));
 }
 
-pub(super) fn draw_main_texts(
+pub(crate) fn draw_main_texts(
     dib: &mut crate::win32_sys::dib::DibSurface,
     texts: &[TextBufItem],
     dwrite: Option<&crate::win32_sys::dwrite::DWriteEngine>,
@@ -361,7 +361,7 @@ pub(crate) fn paint_export_toast(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_overlay_edit_occlusion(
+pub(crate) fn apply_overlay_edit_occlusion(
     texts: &mut Vec<TextBufItem>,
     edits: &mut [crate::win32_sys::edit_host::EditFieldSpec],
     rects: &[[i32; 4]],

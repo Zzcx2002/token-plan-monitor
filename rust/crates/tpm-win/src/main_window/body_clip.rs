@@ -332,7 +332,7 @@ pub(crate) const SETTINGS_SUBTAB_BAR_H_DP: f32 = 46.0;
 
 /// Clip body pixels/text/hits and, on Settings, draw sticky subtabs above the clip.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn finalize_body_clip(
+pub(crate) fn finalize_body_clip(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
