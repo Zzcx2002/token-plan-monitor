@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use tpm_core::presentation::{resolve_palette, tokens as ct};
+use tpm_core::presentation::{resolve_palette, tokens as ct, DARK_PALETTE, LIGHT_PALETTE};
 
 use crate::app_drag::sync_main_sidebar_to_persistence;
 use crate::main_window::{
@@ -350,7 +350,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
             "segTrack": {"dark": {"fillRgba": smd.seg_track_bg, "borderRgba": null}, "light": {"fillRgba": sml.seg_track_bg, "borderRgba": null}},
             "segThumb": {"dark": {"bg": rhex(smd.seg_thumb_bg), "borderRgba": smd.seg_thumb_border, "shadowRgba": smd.seg_thumb_shadow}, "light": {"bg": rhex(sml.seg_thumb_bg), "borderRgba": sml.seg_thumb_border, "shadowRgba": sml.seg_thumb_shadow}},
             "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "border": null, "borderRgba": null}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": null, "borderRgba": null}},
-            "r10Soft": {"dark": {"fieldOutline": rhex(smd.field_outline), "cardElevated": "#2C2E36", "warningBorderRgba": smd.warning_border, "headroomTickRgba": smd.headroom_tick}, "light": {"fieldOutline": rhex(sml.field_outline), "cardElevated": "#FFFFFF", "warningBorderRgba": sml.warning_border, "headroomTickRgba": sml.headroom_tick}},
+            "r10Soft": {"dark": {"fieldOutline": rhex(smd.field_outline), "cardElevated": DARK_PALETTE.card_elevated, "warningBorderRgba": smd.warning_border, "headroomTickRgba": smd.headroom_tick}, "light": {"fieldOutline": rhex(sml.field_outline), "cardElevated": LIGHT_PALETTE.card_elevated, "warningBorderRgba": sml.warning_border, "headroomTickRgba": sml.headroom_tick}},
             "obsidianBevel": {"topRgba": c::OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, "bottomRgba": c::OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA},
             "contrastRules": {"lightAccentHexBannedAsText": "#007AFF"},
         },

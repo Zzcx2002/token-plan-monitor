@@ -1,11 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! Wave R9 L1 primitive design tokens (pure `const`, zero heap allocations).
+//! Wave R9/R10 L1 primitive design tokens (pure `const`, zero heap allocations).
 //! Single cross-crate source for opaque sidebar colors, brand/surface primitives,
 //! spacing/radius/integer typography scales, motion durations, and sidebar geometry.
 //!
-//! `SemanticPalette` in `palette.rs` remains unchanged to preserve exact pixel parity
-//! on all non-main-window surfaces.
+//! Synchronized with R10A softened `SemanticPalette` tokens in `palette.rs`.
 
 /// Dark sidebar opaque surface background (Gate #7; sRGB delta <= 6 vs `#1C1C1E`).
 pub const SIDEBAR_DARK_BG: &str = "#18191D";

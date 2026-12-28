@@ -334,7 +334,7 @@ pub(crate) fn push_r10_scenes(
             hover_tooltip: Some((
                 vec![
                     "火山方舟 · 示例".to_string(),
-                    "5h 窗口剩余 82% · 告警线 10%".to_string(),
+                    "5h 窗口剩余 36% · 告警线 15%".to_string(),
                 ],
                 290.0,
                 150.0,

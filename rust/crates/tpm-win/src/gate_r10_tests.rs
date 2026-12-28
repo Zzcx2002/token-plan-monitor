@@ -9,7 +9,7 @@ use tiny_skia::{Color, Pixmap};
 use tpm_core::presentation::{parse_hex_rgb, resolve_palette, DARK_PALETTE, LIGHT_PALETTE};
 
 use crate::main_window::body_clip;
-use crate::main_window::chrome;
+use crate::main_window::chrome::{self, ExportToastSpec};
 use crate::main_window::controls::{push_text, HitAction, HitRegion};
 use crate::main_window::overlay::{
     layout_overlays, render_overlays_pass2, OverlayQueue, SelectPopupSpec,
@@ -79,12 +79,75 @@ fn collect_rs_non_test(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String>
     Ok(())
 }
 
+fn skip_raw_str(b: &[u8], i: usize) -> Option<usize> {
+    let start = if b[i] == b'r' {
+        i + 1
+    } else if b[i] == b'b' && b.get(i + 1) == Some(&b'r') {
+        i + 2
+    } else {
+        return None;
+    };
+    if i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_') {
+        return None;
+    }
+    let mut j = start;
+    while b.get(j) == Some(&b'#') {
+        j += 1;
+    }
+    if b.get(j) != Some(&b'"') {
+        return None;
+    }
+    let hashes = j - start;
+    j += 1;
+    while j < b.len() {
+        if b[j] == b'"'
+            && b[j + 1..].len() >= hashes
+            && b[j + 1..j + 1 + hashes].iter().all(|&x| x == b'#')
+        {
+            return Some(j + 1 + hashes);
+        }
+        j += 1;
+    }
+    Some(b.len())
+}
+
 fn strip_comments_and_tests(src: &str) -> String {
     let b = src.as_bytes();
     let (mut i, mut bd, mut out) = (0usize, 0usize, String::with_capacity(src.len()));
     let (mut pend, mut td): (bool, Option<usize>) = (false, None);
     while i < b.len() {
         let pair = (b[i], b.get(i + 1).copied());
+        if let Some(end) = skip_raw_str(b, i) {
+            i = end;
+            continue;
+        }
+        if b[i] == b'"' || pair == (b'b', Some(b'"')) {
+            i += usize::from(b[i] == b'b') + 1;
+            while i < b.len() {
+                if b[i] == b'\\' {
+                    i = (i + 2).min(b.len());
+                } else if b[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b[i] == b'\'' {
+            if b.get(i + 1) == Some(&b'\\') {
+                if let Some(rel) = b[i + 2..].iter().take(10).position(|&c| c == b'\'') {
+                    i += 2 + rel + 1;
+                    continue;
+                }
+            } else if let Some(c) = src[i + 1..].chars().next() {
+                if b.get(i + 1 + c.len_utf8()) == Some(&b'\'') {
+                    i += 1 + c.len_utf8() + 1;
+                    continue;
+                }
+            }
+        }
         if pair == (b'/', Some(b'/')) {
             while i < b.len() && b[i] != b'\n' {
                 i += 1;
@@ -222,7 +285,7 @@ fn gate_r10_1_drop_zero_bleed_and_occlusion() -> Result<(), String> {
 
     for is_dark in [false, true] {
         let pal = resolve_palette(is_dark);
-        for kind in 0..3u8 {
+        for kind in 0..4u8 {
             let mut q = OverlayQueue {
                 vp_top: 32.0,
                 vp_bot: h as f32 - 8.0,
@@ -248,17 +311,25 @@ fn gate_r10_1_drop_zero_bleed_and_occlusion() -> Result<(), String> {
                         label: "用量历史",
                     })
                 }
+                3 => {
+                    q.export_toast = Some(ExportToastSpec {
+                        rect: [40.0, 120.0, 220.0, 28.0],
+                        msg: "已导出 CSV · 共 128 条".into(),
+                        is_err: false,
+                    })
+                }
                 _ => {}
             }
             let mut lay = layout_overlays(&q, &shell, scale, 0.0);
             let rect = match kind {
                 0 => lay.select_popups[0].rect,
                 1 => lay.rail_tooltip.as_ref().map_or([0.0; 4], |r| r.rect),
-                _ => {
+                2 => {
                     let lines = ["火山方舟".into(), "剩余 82%".into()];
                     lay.push_hover_tooltip(&lines, 50.0, 48.0, w as f32, h as f32, scale);
                     lay.hover_tooltip.as_ref().map_or([0.0; 4], |r| r.rect)
                 }
+                _ => lay.export_toast.as_ref().map_or([0.0; 4], |r| r.rect),
             };
             let mut dib_a = render_base_dib(w, h, false, dwrite.as_ref())?;
             let mut dib_b = render_base_dib(w, h, true, dwrite.as_ref())?;
@@ -491,6 +562,12 @@ fn gate_r10_2_soft_tokens_and_wcag() -> Result<(), String> {
     ));
     assert!(!find_double_inset_stroke(
         "// stroke_rounded_rect(pm, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 4.0, 1.0, c);"
+    ));
+    assert!(find_double_inset_stroke(
+        "let u = \"https://a.test/{\"; stroke_rounded_rect(pm, x+0.5, y+0.5, w-1.0, h-1.0, r, 1.0, c);"
+    ));
+    assert!(!find_double_inset_stroke(
+        "let s = \"stroke_rounded_rect(pm, x+0.5, y+0.5, w-1.0, h-1.0, r, 1.0, c)\";"
     ));
     let mut files = Vec::new();
     collect_rs_non_test(
