@@ -25,6 +25,7 @@ mod menu_render;
 mod menu_summary;
 #[cfg(feature = "ui-snapshot")]
 pub(crate) mod snapshot_hooks;
+mod surface_chrome;
 pub mod tray;
 
 pub(crate) use backing::dib_pixmap_mut;

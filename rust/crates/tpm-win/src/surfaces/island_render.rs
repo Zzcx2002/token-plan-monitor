@@ -11,7 +11,7 @@ use super::island::draw_expanded_header;
 use super::island_geom::{
     delta_badge_width_dp, draw_island_brand_icon, idle_compact_label, idle_compact_layout_for_w_dp,
     is_idle_compact, island_clean_title, island_corner_radius_dp, rgb_color, rgb_tuple, rgba_color,
-    status_pill_label, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_BORDER, ISLAND_BOT_CYAN_FG, ISLAND_DARK,
+    status_pill_label, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG, ISLAND_DARK, ISLAND_SOFT,
 };
 use super::island_render_expanded::render_island_expanded;
 use super::layered_shadow::{
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
 use crate::render::app_icon::{draw_app_icon, AppIconStatus};
-use crate::render::gradients::stroke_top_rim;
+use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::icons::{
     draw_bot_glyph, draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars,
 };
@@ -260,26 +260,24 @@ pub(super) fn render_island_frame_morphed(
                 },
             );
             let sa = snap_alpha.clamp(0.0, 1.0);
-            let border_rgb = mix_rgb(rgb_tuple(ISLAND_DARK.border), hex_rgb(pal.accent), sa);
-            let bg_col = rgb_color(ISLAND_DARK.shell, 255);
-            draw_bordered_rounded_rect(
-                &mut view,
-                pad_f,
-                pad_f,
-                cw as f32,
-                ch as f32,
-                radius,
-                1.0,
-                bg_col,
-                Color::from_rgba8(border_rgb.0, border_rgb.1, border_rgb.2, 255),
+            let bg_col = rgb_color(ISLAND_SOFT.shell, 255);
+            let border_col = if sa <= 0.01 {
+                rgba_color(ISLAND_SOFT.outer_border)
+            } else {
+                let b_rgb = mix_rgb((255, 255, 255), hex_rgb(pal.accent), sa);
+                let ba = (f32::from(ISLAND_SOFT.outer_border[3]) + 200.0 * sa)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                Color::from_rgba8(b_rgb.0, b_rgb.1, b_rgb.2, ba)
+            };
+            fill_rounded_rect(
+                &mut view, pad_f, pad_f, cw as f32, ch as f32, radius, bg_col,
             );
-            stroke_top_rim(
-                &mut view,
-                pad_f,
-                pad_f + 0.5,
-                cw as f32,
-                radius,
-                Color::from_rgba8(255, 255, 255, 26),
+            stroke_rounded_rect(
+                &mut view, pad_f, pad_f, cw as f32, ch as f32, radius, 1.0, border_col,
+            );
+            super::surface_chrome::stroke_smooth_top_rim(
+                &mut view, pad_f, pad_f, cw as f32, radius, 16,
             );
             if sa > 0.01 {
                 draw_snap_indicator(
@@ -407,16 +405,14 @@ pub(super) fn render_island_frame_morphed(
                     }
                     if lead.is_some_and(|a| a.is_bot && a.phase != AgentPhase::Idle) {
                         rx -= 14.0;
-                        draw_bordered_rounded_rect(
+                        fill_rounded_rect(
                             &mut view,
                             pad_f + rx * s,
                             pad_f + (mid_y - 7.0) * s,
                             14.0 * s,
                             14.0 * s,
                             4.0 * s,
-                            1.0,
                             rgb_color(ISLAND_BOT_CYAN_BG, 255),
-                            rgba_color(ISLAND_BOT_CYAN_BORDER),
                         );
                         draw_bot_glyph(
                             &mut view,
@@ -448,17 +444,29 @@ pub(super) fn render_island_frame_morphed(
                                 TextRole::Body,
                             )
                         };
-                        draw_bordered_rounded_rect(
-                            &mut view,
-                            pad_f + px * s,
-                            pad_f + py * s,
-                            pw * s,
-                            ph * s,
-                            (ph * 0.5) * s,
-                            1.0,
-                            pill_bg,
-                            pill_border_color(a.phase, pal, is_approval),
-                        );
+                        if is_approval {
+                            draw_bordered_rounded_rect(
+                                &mut view,
+                                pad_f + px * s,
+                                pad_f + py * s,
+                                pw * s,
+                                ph * s,
+                                (ph * 0.5) * s,
+                                1.0,
+                                pill_bg,
+                                pill_border_color(a.phase, pal, true),
+                            );
+                        } else {
+                            fill_rounded_rect(
+                                &mut view,
+                                pad_f + px * s,
+                                pad_f + py * s,
+                                pw * s,
+                                ph * s,
+                                (ph * 0.5) * s,
+                                pill_bg,
+                            );
+                        }
                         push_centered_text(
                             &mut text_items,
                             &mut centered_mask,

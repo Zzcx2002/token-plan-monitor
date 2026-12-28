@@ -18,7 +18,7 @@ use super::{
     TextRow,
 };
 use crate::render::canvas::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
-use crate::render::gradients::{fill_v_grad_rrect, stroke_top_rim};
+use crate::render::gradients::fill_v_grad_rrect;
 use crate::render::icons::draw_theme_icon;
 use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
 use crate::render::menu_icons::draw_menu_icon;
@@ -26,19 +26,39 @@ use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::Win32Window;
 
-/// Estimate menu width clamped to `252..=296dp` from entries and summary.
+/// Estimate menu width content-fitted and clamped to `200..=280dp`.
 pub(super) fn compute_menu_width_dp(items: &[MenuEntry], state: &ViewState) -> f64 {
-    let mut max_chars = 16usize;
+    use crate::main_window::controls::estimate_text_width_dp;
+    let mut max_w = 200.0_f32;
     for e in items {
-        if let MenuEntry::Item { label, .. } = e {
-            max_chars = max_chars.max(label.chars().count());
+        if let MenuEntry::Item {
+            label, indicator, ..
+        } = e
+        {
+            let tail = match indicator {
+                MenuIndicator::Toggle(_) => 42.0,
+                MenuIndicator::Radio(_) => 28.0,
+                MenuIndicator::None => 14.0,
+            };
+            max_w = max_w
+                .max(MENU_PAD_DP as f32 * 2.0 + 32.0 + estimate_text_width_dp(label, 11.5) + tail);
         }
     }
     if let Some(acc) = state.active_plan() {
-        max_chars = max_chars.max(acc.name.chars().count() + 8);
+        let tone = state.worst_quota_tone();
+        let is_global_diff = acc.tone != tone && (tone == "error" || tone == "warning");
+        let pill_w = if is_global_diff { 60.0 } else { 44.0 };
+        max_w = max_w.max(
+            MENU_PAD_DP as f32 * 2.0
+                + 28.0
+                + estimate_text_width_dp(&acc.name, 11.5)
+                + 16.0
+                + pill_w,
+        );
     }
-    let est = 92.0 + max_chars as f64 * 9.5;
-    est.clamp(252.0, 296.0)
+    let sub = super::menu_summary::menu_summary_subtitle(state);
+    max_w = max_w.max(MENU_PAD_DP as f32 * 2.0 + 20.0 + estimate_text_width_dp(&sub, 10.0));
+    f64::from(max_w).ceil().clamp(200.0, 280.0)
 }
 
 #[inline(never)]
@@ -49,13 +69,19 @@ fn draw_toggle_switch(
     s: f32,
     on: bool,
     pal: &SemanticPalette,
+    is_dark: bool,
 ) {
     let tw = 26.0 * s;
     let th = 14.0 * s;
     let x = rx - tw;
     let y = cy - th * 0.5;
-    let track = hex_rgba(if on { pal.accent } else { pal.seg_track }, 255);
-    let outline = (!on).then(|| hex_rgba(pal.field_outline, 255));
+    let track = if on {
+        hex_rgba(pal.accent, 255)
+    } else if is_dark {
+        Color::from_rgba8(0x39, 0x3B, 0x44, 255)
+    } else {
+        Color::from_rgba8(0xD8, 0xDC, 0xE5, 255)
+    };
     crate::render::layout_kit::draw_switch_pill(
         view,
         x,
@@ -66,7 +92,7 @@ fn draw_toggle_switch(
         on,
         track,
         Color::from_rgba8(255, 255, 255, 255),
-        outline,
+        None,
     );
 }
 
@@ -167,21 +193,13 @@ pub(super) fn render_menu_frame_opacity(
             );
             stroke_rounded_rect(
                 &mut view,
-                pf + 0.5,
-                pf + 0.5,
-                cw as f32 - 1.0,
-                ch as f32 - 1.0,
-                (radius - 0.5).max(0.0),
-                1.0,
-                hex_rgba(pal.border, 255),
-            );
-            stroke_top_rim(
-                &mut view,
                 pf,
-                pf + 0.5,
+                pf,
                 cw as f32,
+                ch as f32,
                 radius,
-                Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
+                1.0,
+                super::surface_chrome::soft_surface_border(is_dark),
             );
 
             let mpad = (MENU_PAD_DP as f32) * s;
@@ -191,17 +209,18 @@ pub(super) fn render_menu_frame_opacity(
             let hover_bg = hex_rgba(pal.hover, 255);
             let danger_bg = hex_rgba(pal.danger_bg, 255);
             let danger_fg = hex_rgba(pal.danger_text, 255);
-            let seam_col = hex_rgba(pal.seam, 255);
             let accent_col = hex_rgba(pal.accent, 255);
             let radio_ring_col = hex_rgba(pal.field_outline, 255);
 
             let mut text_items: Vec<TextRow> = Vec::new();
+            let mut centered_mask: u64 = 0;
             let card_w = cw as f32 - mpad * 2.0;
             let pad = pf + mpad;
             let content_right = pf + cw as f32;
             cy += super::menu_summary::draw_menu_summary_card(
                 &mut view,
                 &mut text_items,
+                &mut centered_mask,
                 state,
                 renderer,
                 pal,
@@ -225,14 +244,13 @@ pub(super) fn render_menu_frame_opacity(
                 match entry {
                     MenuEntry::Separator => {
                         let sh = (SEP_H_DP as f32) * s;
-                        fill_rounded_rect(
+                        super::surface_chrome::draw_inset_hairline_px(
                             &mut view,
                             pad + 6.0 * s,
                             cy + sh * 0.5,
                             cw as f32 - (mpad + 6.0 * s) * 2.0,
-                            1.0,
-                            0.0,
-                            seam_col,
+                            is_dark,
+                            true,
                         );
                         cy += sh;
                     }
@@ -296,6 +314,7 @@ pub(super) fn render_menu_frame_opacity(
                                     s,
                                     *on,
                                     pal,
+                                    is_dark,
                                 );
                             }
                             MenuIndicator::Radio(sel) => {
@@ -317,11 +336,17 @@ pub(super) fn render_menu_frame_opacity(
                         } else {
                             hex_rgb(pal.text)
                         };
+                        let text_mw = match indicator {
+                            MenuIndicator::Toggle(_) => card_w - 72.0 * s,
+                            MenuIndicator::Radio(_) => card_w - 58.0 * s,
+                            MenuIndicator::None => card_w - 42.0 * s,
+                        }
+                        .max(40.0 * s);
                         push_text(
                             label.clone(),
                             pad + 32.0 * s,
                             cy + 7.0 * s,
-                            card_w - 64.0 * s,
+                            text_mw,
                             text_rgb,
                             false,
                         );
@@ -330,10 +355,17 @@ pub(super) fn render_menu_frame_opacity(
                 }
             }
 
-            text_items
+            (text_items, centered_mask)
         },
-        |dib, text_items| {
-            flush_text_rows_alpha(dib, renderer.dwrite.as_ref(), &text_items, 22.0, 0, s);
+        |dib, (text_items, centered_mask)| {
+            flush_text_rows_alpha(
+                dib,
+                renderer.dwrite.as_ref(),
+                &text_items,
+                22.0,
+                centered_mask,
+                s,
+            );
         },
     )?;
     backing.present_layered(win, window_pos_from_content(pos, pf as i32), opacity)
@@ -429,30 +461,50 @@ mod tests {
     use tpm_core::presentation::DARK_PALETTE;
 
     #[test]
-    fn dark_off_toggle_switch_paints_field_outline() {
-        let outline_rgb = hex_rgb(DARK_PALETTE.field_outline);
-        let has_outline_px = |pm: &Pixmap| {
+    fn dark_off_toggle_switch_is_borderless_solid() {
+        let off_rgb = (0x39, 0x3B, 0x44);
+        let has_rgb = |pm: &Pixmap, target: (u8, u8, u8)| {
             pm.pixels()
                 .iter()
-                .any(|p| p.alpha() == 255 && (p.red(), p.green(), p.blue()) == outline_rgb)
+                .any(|p| p.alpha() == 255 && (p.red(), p.green(), p.blue()) == target)
         };
+        let outline_rgb = hex_rgb(DARK_PALETTE.field_outline);
         let Some(mut pm_off) = Pixmap::new(40, 24) else {
             panic!("Pixmap::new failed");
         };
-        // `cy = 12.5` aligns the 1px track stroke center onto pixel center `y = 6.5`.
-        draw_toggle_switch(&mut pm_off.as_mut(), 34.0, 12.5, 1.0, false, &DARK_PALETTE);
+        draw_toggle_switch(
+            &mut pm_off.as_mut(),
+            34.0,
+            12.5,
+            1.0,
+            false,
+            &DARK_PALETTE,
+            true,
+        );
         assert!(
-            has_outline_px(&pm_off),
-            "dark OFF switch must paint field_outline"
+            has_rgb(&pm_off, off_rgb),
+            "dark OFF switch must paint solid #393B44 track"
+        );
+        assert!(
+            !has_rgb(&pm_off, outline_rgb),
+            "dark OFF switch must be borderless (no field_outline)"
         );
 
         let Some(mut pm_on) = Pixmap::new(40, 24) else {
             panic!("Pixmap::new failed");
         };
-        draw_toggle_switch(&mut pm_on.as_mut(), 34.0, 12.5, 1.0, true, &DARK_PALETTE);
+        draw_toggle_switch(
+            &mut pm_on.as_mut(),
+            34.0,
+            12.5,
+            1.0,
+            true,
+            &DARK_PALETTE,
+            true,
+        );
         assert!(
-            !has_outline_px(&pm_on),
-            "dark ON switch must not paint field_outline"
+            !has_rgb(&pm_on, off_rgb),
+            "dark ON switch must not paint OFF track color"
         );
     }
 }

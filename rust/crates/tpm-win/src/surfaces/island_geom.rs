@@ -22,7 +22,7 @@ use crate::win32_sys::window_proc_nc::LayeredHitPad;
 
 pub const ISLAND_COLLAPSED_H_V2_DP: f64 = 34.0;
 pub const ISLAND_COLLAPSED_MIN_W_V2_DP: f64 = 176.0;
-pub const ISLAND_IDLE_COMPACT_W_DP: f64 = 132.0;
+pub const ISLAND_IDLE_COMPACT_W_DP: f64 = 96.0;
 pub const ISLAND_IDLE_COMPACT_H_DP: f64 = 28.0;
 pub const ISLAND_EXPANDED_W_V2_DP: f64 = 392.0;
 pub const ISLAND_EXPANDED_RADIUS_DP: f64 = 20.0;
@@ -40,6 +40,7 @@ pub const ISLAND_MODELS_H_DP: f64 = 24.0;
 pub const ISLAND_FOOTER_H_DP: f64 = 20.0;
 pub(super) const ISLAND_BOT_CYAN_FG: [u8; 3] = [0x7C, 0xF0, 0xFF];
 pub(super) const ISLAND_BOT_CYAN_BG: [u8; 3] = [0x13, 0x35, 0x3B];
+#[allow(dead_code)]
 pub(super) const ISLAND_BOT_CYAN_BORDER: [u8; 4] = [45, 212, 191, 140];
 
 pub(super) const fn island_row_gap_dp(is_subagent: bool) -> f64 {
@@ -73,14 +74,14 @@ pub(super) fn idle_compact_label(today_tokens: u64) -> String {
     out
 }
 
-/// Target width for idle compact capsule (`132dp` zero tokens, `~176dp` with today tokens).
+/// Target width for idle compact capsule (`96dp` zero tokens, trimmed slack with today tokens).
 pub(super) fn idle_compact_width_dp(today_tokens: u64) -> f64 {
     if today_tokens == 0 {
         return ISLAND_IDLE_COMPACT_W_DP;
     }
     let label = idle_compact_label(today_tokens);
     let text_w = estimate_text_width_dp(&label, 11.0) as f64;
-    (14.0 + 6.0 + text_w + 30.0).clamp(176.0, 224.0)
+    (14.0 + 6.0 + text_w + 26.0).clamp(136.0, 212.0)
 }
 
 /// Center `[14dp icon + 6dp gap + text_w_dp]` horizontally inside a pill of width `pill_w_dp`.
@@ -554,6 +555,33 @@ pub(crate) const ISLAND_DARK: IslandTheme = IslandTheme {
     overflow_link: [0x6B, 0xB6, 0xFF],
     openclaw_backing_alpha: 90,
     openclaw_border_alpha: 72,
+};
+
+/// Wave R10A softened rendering tokens for Dynamic Island (`D-31` fixed dark `#14161B`).
+/// Kept alongside `ISLAND_DARK` so `gate_r6_hierarchy_tests` stays intact (`0 diff`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IslandSoftTokens {
+    pub shell: [u8; 3],
+    pub outer_border: [u8; 4],
+    pub parent_row: [u8; 3],
+    pub child_row: [u8; 3],
+    pub token_well: [u8; 3],
+    pub token_well_border: [u8; 4],
+    pub approval_bar: [u8; 3],
+    pub approval_wash_left: [u8; 4],
+    pub approval_wash_right: [u8; 4],
+}
+
+pub(crate) const ISLAND_SOFT: IslandSoftTokens = IslandSoftTokens {
+    shell: [0x14, 0x16, 0x1B],
+    outer_border: [255, 255, 255, 20],
+    parent_row: [0x1D, 0x20, 0x28],
+    child_row: [0x1A, 0x1D, 0x24],
+    token_well: [0x18, 0x1B, 0x22],
+    token_well_border: [255, 255, 255, 13],
+    approval_bar: [0xFF, 0x9F, 0x0A],
+    approval_wash_left: [0xFF, 0x9F, 0x0A, 34],
+    approval_wash_right: [0xFF, 0x9F, 0x0A, 6],
 };
 
 #[cfg(test)]

@@ -28,20 +28,21 @@ pub enum CardHitAction {
     AgentFooter,
 }
 use super::card_chips::{
-    card_has_agents, draw_agent_chips_footer, draw_bordered_box, draw_l0_canvas_gradient,
-    draw_l1_active_slot, draw_l1_interactive, put_c, CardCx,
+    card_has_agents, draw_agent_chips_footer, draw_l0_canvas_gradient, draw_l1_active_slot,
+    draw_l1_interactive, put_c, CardCx,
 };
 use super::card_chrome::{
     card_chrome_layout, draw_card_header_chrome_animated, draw_ring_card_body,
 };
+use super::surface_chrome::draw_card_progress_bar;
 use super::{dp_to_px, fill_top_band, hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
+use crate::render::canvas::fill_rounded_rect;
 use crate::render::layout_kit::{
     draw_resolved_icon_dp, format_pct_rounded, format_plus_count, push_u64_dec, IconRef, TypeTier,
 };
 use crate::state::{CardPlanMode, CardStyle, CardTabMode, PlanAccountView, ViewState};
 use crate::win32_sys::dwrite::TextRole;
-use card_render_metered::draw_card_progress_bar;
 
 const HERO_BAR_KPI_H_DP: f32 = 20.0;
 
@@ -86,8 +87,15 @@ pub(super) fn draw_card_account_subheader(
         let ptxt = format_plus_count(extra_win, " 窗口");
         let pw = (estimate_text_width_dp(&ptxt, meta_dp) + 12.0).clamp(40.0, 56.0);
         let px = w_dp as f32 - pad_dp - pw;
-        let (bg, bd) = (hex_rgba(cx.pal.well_inset, 255), hex_rgba(cx.pal.seam, 255));
-        draw_bordered_box(v, [px, hdr_y + 1.5, pw, 15.0], 7.5, bg, bd, cx.s);
+        fill_rounded_rect(
+            v,
+            px * cx.s,
+            (hdr_y + 1.5) * cx.s,
+            pw * cx.s,
+            15.0 * cx.s,
+            7.5 * cx.s,
+            hex_rgba(cx.pal.well_inset, 255),
+        );
         let sc = hex_rgb(cx.pal.text_secondary);
         put_c(
             items,
@@ -241,18 +249,18 @@ pub(crate) fn bar_slot_vertical_geom(slot_top: f32, slot_h: f32) -> (f32, f32, f
     let pct_y = if tall {
         slot_top + 28.0
     } else {
-        slot_top + 19.0
+        slot_top + 22.0
     };
     let bar_y = if tall {
         slot_top + slot_h - 18.0
     } else {
-        slot_top + slot_h - 14.0
+        slot_top + slot_h - 12.0
     };
     (
         label_y,
         pct_y,
         bar_y,
-        bar_y - (pct_y + HERO_BAR_KPI_H_DP) >= 15.0,
+        bar_y - (pct_y + HERO_BAR_KPI_H_DP) >= 14.0,
     )
 }
 
@@ -363,7 +371,7 @@ pub(super) fn draw_card_body_animated(
     let ([w_px, h_px], [w_dp, h_dp]) = (px, dp);
     draw_l0_canvas_gradient(v, w_px, h_px, cx);
     let ag = card_has_agents(st);
-    let (ft, top, pad) = (if ag { 30.0_f32 } else { 8.0_f32 }, 34.0_f32, 12.0_f32);
+    let (ft, top, pad) = (if ag { 34.0_f32 } else { 8.0_f32 }, 34.0_f32, 12.0_f32);
     let bh = (h_dp as f32 - top - ft).max(40.0);
 
     match st.card_tab_mode {
@@ -557,7 +565,7 @@ fn draw_bar_card_body(
             txt_c,
         );
         let br = [(sx + 10.0) * s, by * s, iw * s, CARD_BAR_HEIGHT as f32 * s];
-        draw_card_progress_bar(v, br, rem, wq.threshold_percent, lvl, cx);
+        draw_card_progress_bar(v, br, rem, wq.threshold_percent, lvl, cx.pal, cx.is_dark);
         let rmeta = format_reset_after(&wq.reset_label);
         if !rmeta.is_empty() {
             if sw < 156.0 {

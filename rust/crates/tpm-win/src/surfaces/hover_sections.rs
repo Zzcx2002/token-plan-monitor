@@ -9,9 +9,7 @@ use super::{hex_rgb, hex_rgba, SharedRenderer, TextRow};
 use crate::main_window::controls::format_tokens_compact;
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::icons::{draw_bot_glyph, draw_phase_icon};
-use crate::render::layout_kit::{
-    draw_bordered_rounded_rect, draw_resolved_icon_dp, phase_visual, IconRef,
-};
+use crate::render::layout_kit::{draw_resolved_icon_dp, phase_visual, IconRef};
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -45,14 +43,14 @@ pub(super) fn draw_hover_agent_row(
         pf + pad_dp * s,
         pf + cy_dp * s,
         (w_dp - pad_dp * 2.0) * s,
-        20.0 * s,
+        24.0 * s,
         8.0 * s,
         hex_rgba(pal.hud_slot, 255),
     );
     draw_phase_icon(
         view,
         pf + (pad_dp + 9.0) * s,
-        pf + (cy_dp + 10.0) * s,
+        pf + (cy_dp + 12.0) * s,
         9.0 * s,
         kind,
         col,
@@ -64,7 +62,7 @@ pub(super) fn draw_hover_agent_row(
         renderer.icons,
         IconRef::resolve(&a.brand_id),
         pdp + pad_dp + 17.0,
-        pdp + cy_dp + 4.0,
+        pdp + cy_dp + 6.0,
         12.0,
         s,
         is_dark,
@@ -77,7 +75,7 @@ pub(super) fn draw_hover_agent_row(
             renderer.icons,
             IconRef::Brand("orca"),
             pdp + right_x,
-            pdp + cy_dp + 5.0,
+            pdp + cy_dp + 7.0,
             10.0,
             s,
             is_dark,
@@ -89,41 +87,37 @@ pub(super) fn draw_hover_agent_row(
             (10.0 + 3.0 + crate::main_window::controls::estimate_text_width_dp("Bot", 10.0) + 9.0)
                 .max(36.0);
         right_x -= bw;
-        let (fg_rgb, bg_col, br_col) = if is_dark {
+        let (fg_rgb, bg_col) = if is_dark {
             (
                 (0x67, 0xE8, 0xF9),
                 tiny_skia::Color::from_rgba8(0x15, 0x34, 0x38, 255),
-                tiny_skia::Color::from_rgba8(45, 212, 191, 140),
             )
         } else {
             (
                 (0x0D, 0x5C, 0x56),
                 tiny_skia::Color::from_rgba8(0xE0, 0xF2, 0xF1, 255),
-                tiny_skia::Color::from_rgba8(0x0F, 0x76, 0x6E, 255),
             )
         };
-        draw_bordered_rounded_rect(
+        fill_rounded_rect(
             view,
             pf + right_x * s,
-            pf + (cy_dp + 2.0) * s,
+            pf + (cy_dp + 4.0) * s,
             bw * s,
             16.0 * s,
             8.0 * s,
-            1.0,
             bg_col,
-            br_col,
         );
         draw_bot_glyph(
             view,
             pf + (right_x + 9.0) * s,
-            pf + (cy_dp + 10.0) * s,
+            pf + (cy_dp + 12.0) * s,
             10.0 * s,
             tiny_skia::Color::from_rgba8(fg_rgb.0, fg_rgb.1, fg_rgb.2, 255),
         );
         text_items.push((
             "Bot".to_string(),
             right_x + 17.0,
-            cy_dp + 3.0,
+            cy_dp + 5.0,
             bw - 20.0,
             TextRole::BodyBold,
             10.0,
@@ -144,7 +138,7 @@ pub(super) fn draw_hover_agent_row(
             10.0,
         ),
         tx,
-        cy_dp + 3.0,
+        cy_dp + 5.0,
         tw,
         TextRole::Body,
         10.0,

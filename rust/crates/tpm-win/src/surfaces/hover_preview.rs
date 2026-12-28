@@ -402,20 +402,7 @@ impl HoverPreviewSurface {
     }
 
     fn height_dp(&self, state: &ViewState) -> f64 {
-        let acc_rows = state.accounts.len().clamp(1, 4);
-        let row_h = if HOVER_WIDTH_DP < 290.0 { 44.0 } else { 34.0 };
-        let overflow_h = if state.accounts.len() > 4 { 18.0 } else { 0.0 };
-        let metered_h = if state.metered.enabled {
-            24.0 + state.metered.accounts.len().min(3) as f64 * 18.0
-        } else {
-            0.0
-        };
-        let agent_h = if state.agent_enabled && !state.agents.is_empty() {
-            26.0
-        } else {
-            0.0
-        };
-        36.0 + acc_rows as f64 * row_h + overflow_h + metered_h + agent_h + 14.0
+        super::hover_render::hover_content_height_dp(state, HOVER_WIDTH_DP)
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {

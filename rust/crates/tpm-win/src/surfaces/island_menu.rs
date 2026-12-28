@@ -6,7 +6,6 @@
 
 use std::time::Instant;
 
-use tiny_skia::Color;
 use tpm_core::presentation::{resolve_palette, EaseKind, Tween1D};
 
 use super::island::IslandSurface;
@@ -19,7 +18,7 @@ use super::{
     hex_rgb, hex_rgba, SharedRenderer, SurfaceBacking, TextRow,
 };
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
-use crate::render::gradients::{fill_v_grad_rrect, stroke_top_rim};
+use crate::render::gradients::fill_v_grad_rrect;
 use crate::render::icons::draw_checkmark;
 use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
@@ -498,21 +497,13 @@ impl IslandMenuSurface {
                 );
                 stroke_rounded_rect(
                     &mut view,
-                    pf + 0.5,
-                    pf + 0.5,
-                    cw as f32 - 1.0,
-                    ch as f32 - 1.0,
-                    (radius - 0.5).max(0.0),
-                    1.0,
-                    hex_rgba(pal.border, 255),
-                );
-                stroke_top_rim(
-                    &mut view,
                     pf,
-                    pf + 0.5,
+                    pf,
                     cw as f32,
+                    ch as f32,
                     radius,
-                    Color::from_rgba8(255, 255, 255, if is_dark { 26 } else { 220 }),
+                    1.0,
+                    super::surface_chrome::soft_surface_border(is_dark),
                 );
                 let mut text_items: Vec<TextRow> = Vec::with_capacity(self.items.len());
                 for (i, (_, label, checked)) in self.items.iter().enumerate() {

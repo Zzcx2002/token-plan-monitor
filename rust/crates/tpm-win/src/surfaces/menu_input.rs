@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(menu.outer_ring_max_alpha(), Some(0));
         assert!(menu.shadow_pad_px() >= 10);
         assert!(menu.content_size_px().0 > 200);
-        assert!((252.0..=296.0).contains(&menu.width_dp()));
+        assert!((200.0..=280.0).contains(&menu.width_dp()));
         assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
         menu.on_key(VK_END, &state, &renderer);
         assert_eq!(menu.selected_action(), Some(MenuAction::Exit));

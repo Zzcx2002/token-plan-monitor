@@ -84,10 +84,11 @@ pub(super) fn tone_colors(tone: &str, pal: &SemanticPalette) -> (&'static str, &
 }
 
 pub(super) fn pill_border_color(phase: AgentPhase, pal: &SemanticPalette, approval: bool) -> Color {
-    hex_rgba(
-        phase_visual(phase, pal).color_hex,
-        if approval { 115 } else { 77 },
-    )
+    if approval {
+        Color::from_rgba8(0xFF, 0x9F, 0x0A, 52)
+    } else {
+        hex_rgba(phase_visual(phase, pal).color_hex, 52)
+    }
 }
 
 pub(super) fn has_models_row(state: &ViewState, delta_tokens: u64) -> bool {
