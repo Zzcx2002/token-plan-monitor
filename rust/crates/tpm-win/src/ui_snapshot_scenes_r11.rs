@@ -33,7 +33,7 @@ pub(crate) fn heatmap_hover_tooltip(shown: usize, idx: usize) -> (f32, Vec<Strin
     let date_lbl = format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day());
     let lines = vec![
         date_lbl,
-        format!("Token {} · 花费 {:.2}", format_tokens_compact(total), cost),
+        format!("Token {} · 花费 ¥{:.2}", format_tokens_compact(total), cost),
     ];
     let scroll_y = 90.0 + 27.0 * shown as f32;
     let header_bottom = 662.0 + 27.0 * shown as f32 - scroll_y;
@@ -302,19 +302,55 @@ fn pref_settings(subtab: usize) -> SettingsState {
     }
 }
 
-pub(crate) fn crossfilter_tooltip_spec() -> (Vec<String>, f32, f32) {
-    let plot_x = 72.0 + 14.0;
-    let plot_w: f32 = ((832.0_f32 - 12.0) * 0.62 - 28.0).max(40.0);
+pub(crate) fn crossfilter_tab_state(hx: f32) -> TokensTabState {
+    TokensTabState {
+        model_filter: Some(CROSSFILTER_MODEL_KEY.to_string()),
+        hover_x_dp: Some(hx),
+        ..TokensTabState::default()
+    }
+}
+
+pub(crate) fn crossfilter_tooltip_spec(
+    base: &crate::state::ViewState,
+    is_dark: bool,
+) -> (Vec<String>, f32, f32) {
+    use crate::main_window::bento_tokens_trend::{
+        build_trend_buckets, trend_hover_bucket_index, trend_plot_geom,
+    };
+    let st = r11_rich_state(base, is_dark, PaletteId::Blue, DashboardDensity::Bento);
+    let (lw, _) = crate::main_window::bento_tokens::split_62_38(832.0);
+    let origin_x = 72.0_f32;
+    let (plot_x, plot_w) = trend_plot_geom(origin_x, lw);
     let hx = plot_x + plot_w * 0.45;
-    (
-        vec![
-            "14:00 用量明细".to_string(),
-            "Token 合计 186.4K".to_string(),
-            "输入 42.1K · 输出 18.6K · 缓存读 125.7K".to_string(),
-        ],
-        hx,
-        468.0,
-    )
+    let ts = crossfilter_tab_state(hx);
+    let default_dash = DashboardViewData::default();
+    let dash = st
+        .m3
+        .as_ref()
+        .map(|m| &m.dashboard)
+        .unwrap_or(&default_dash);
+    let default_stats = crate::state_m3::TokenStatsViewData::default();
+    let stats = st
+        .m3
+        .as_ref()
+        .map(|m| &m.token_stats)
+        .unwrap_or(&default_stats);
+    let buckets = build_trend_buckets(dash, &ts, stats);
+    let lines =
+        match trend_hover_bucket_index(hx, plot_x, plot_w, buckets.len()).map(|bi| &buckets[bi]) {
+            Some(b) => vec![
+                format!("{} 用量明细", b.label),
+                format!("Token 合计 {}", format_tokens_compact(b.total())),
+                format!(
+                    "输入 {} · 输出 {} · 缓存读 {}",
+                    format_tokens_compact(b.input),
+                    format_tokens_compact(b.output),
+                    format_tokens_compact(b.cache_read)
+                ),
+            ],
+            None => vec!["用量明细".to_string(), "Token 合计 —".to_string()],
+        };
+    (lines, hx, 468.0)
 }
 
 pub(crate) fn push_r11_scenes(
@@ -402,12 +438,8 @@ pub(crate) fn push_r11_scenes(
                 w.active_models_delta_pct = None;
             }
         }
-        let (tip_lines, hx, hy) = crossfilter_tooltip_spec();
-        let ts = TokensTabState {
-            model_filter: Some(CROSSFILTER_MODEL_KEY.to_string()),
-            hover_x_dp: Some(hx),
-            ..TokensTabState::default()
-        };
+        let (tip_lines, hx, hy) = crossfilter_tooltip_spec(&base, is_dark);
+        let ts = crossfilter_tab_state(hx);
         push_r11_main(
             out,
             "tokens_r11_bento_crossfilter",

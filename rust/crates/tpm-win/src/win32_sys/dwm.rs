@@ -194,15 +194,23 @@ pub fn update_border_color(hwnd: Hwnd, border_rgb: (u8, u8, u8)) {
     }
 }
 
+#[cfg(feature = "bench-harness")]
+fn parse_sim_dpi(raw: Option<&str>) -> Option<u32> {
+    raw.and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|dpi| (48..=768).contains(dpi))
+}
+
+#[cfg(feature = "bench-harness")]
+fn sim_dpi_override() -> Option<u32> {
+    static SIM_DPI: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *SIM_DPI.get_or_init(|| parse_sim_dpi(std::env::var("TPM_SIM_DPI").ok().as_deref()))
+}
+
 /// Query effective DPI for `hwnd` (`96` fallback).
 pub fn dpi_for_window(hwnd: Hwnd) -> u32 {
     #[cfg(feature = "bench-harness")]
-    if let Ok(raw) = std::env::var("TPM_SIM_DPI_PCT") {
-        if let Ok(dpi) = raw.parse::<u32>() {
-            if (48..=768).contains(&dpi) {
-                return dpi;
-            }
-        }
+    if let Some(dpi) = sim_dpi_override() {
+        return dpi;
     }
     if let Some(u) = user32() {
         if let Some(get_dpi) = u.get_dpi_for_window {
@@ -268,4 +276,21 @@ pub fn monitor_dpi_for_point(x: i32, y: i32) -> u32 {
         }
     }
     96
+}
+
+#[cfg(all(test, feature = "bench-harness"))]
+mod sim_dpi_tests {
+    #[test]
+    fn tpm_sim_dpi_parses_valid_range_only() {
+        assert_eq!(super::parse_sim_dpi(Some("96")), Some(96));
+        assert_eq!(super::parse_sim_dpi(Some("192")), Some(192));
+        assert_eq!(super::parse_sim_dpi(Some(" 144 ")), Some(144));
+        assert_eq!(super::parse_sim_dpi(Some("48")), Some(48));
+        assert_eq!(super::parse_sim_dpi(Some("768")), Some(768));
+        assert_eq!(super::parse_sim_dpi(Some("47")), None);
+        assert_eq!(super::parse_sim_dpi(Some("769")), None);
+        assert_eq!(super::parse_sim_dpi(Some("abc")), None);
+        assert_eq!(super::parse_sim_dpi(Some("")), None);
+        assert_eq!(super::parse_sim_dpi(None), None);
+    }
 }

@@ -154,7 +154,8 @@ pub(crate) fn render_overview_tab_with_pulse(
         );
     }
     let gap_w = rbx - (origin_x + mode_w);
-    if gap_w >= crate::main_window::bento_overview::DENSITY_SWITCH_W_DP + 16.0 {
+    if content_w >= 700.0 && gap_w >= crate::main_window::bento_overview::DENSITY_SWITCH_W_DP + 16.0
+    {
         let dx = origin_x
             + mode_w
             + (gap_w - crate::main_window::bento_overview::DENSITY_SWITCH_W_DP) * 0.5;

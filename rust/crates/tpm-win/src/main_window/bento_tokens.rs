@@ -318,6 +318,7 @@ pub(crate) fn render_bento_tokens(
             pid,
             palette,
             ts.hover_x_dp,
+            ts.range,
         );
         render_bento_share_card(
             pm,
@@ -349,6 +350,7 @@ pub(crate) fn render_bento_tokens(
             pid,
             palette,
             ts.hover_x_dp,
+            ts.range,
         ) + 10.0;
         y = render_bento_share_card(
             pm, texts, hits, state, dash, ts, origin_x, y, rw, scale, is_dark, pid, palette,
@@ -389,7 +391,7 @@ pub(crate) fn render_bento_tokens(
             26.0,
             scale,
             "清除筛选",
-            true,
+            false,
             HitAction::ClearTokenModelFilter,
             palette,
         );

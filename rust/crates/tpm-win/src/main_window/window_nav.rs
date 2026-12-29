@@ -127,7 +127,9 @@ impl MainWindowSurface {
         self.sidebar
             .sync_window_width(self.width_dp as f32, false, self.should_snap_instant());
         self.win.resize(width_px as i32, height_px as i32);
+        let tp0 = Instant::now();
         self.render(state, renderer)?;
+        self.last_resize_paint_ms = tp0.elapsed().as_secs_f64() * 1000.0;
         Ok(t0.elapsed().as_secs_f64() * 1000.0)
     }
 

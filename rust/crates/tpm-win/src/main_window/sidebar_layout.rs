@@ -81,6 +81,7 @@ pub struct ShellLayout {
 }
 
 impl ShellLayout {
+    #[cfg(any(test, feature = "ui-snapshot"))]
     pub fn compute(
         win_w: f32,
         win_h: f32,

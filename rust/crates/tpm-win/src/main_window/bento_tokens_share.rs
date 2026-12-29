@@ -72,39 +72,32 @@ pub(crate) fn display_label_for_key(
 
 pub(crate) fn top_model_shares(
     state: &ViewState,
-    dash: &DashboardViewData,
+    _dash: &DashboardViewData,
     ts: &TokensTabState,
     limit: usize,
 ) -> Vec<ModelShareEntry> {
-    let cross = dash.cross_filter(ts.range, &ts.source_id, None);
-    let mut out: Vec<ModelShareEntry> = Vec::new();
-    if !cross.by_model.is_empty() && ts.range != TokenRange::Session {
-        let mut rows = cross.by_model;
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        for (idx, tok, _) in rows.into_iter().take(limit) {
-            let Some(dict) = dash.model_dict.get(usize::from(idx)) else {
-                continue;
-            };
-            let label = display_label_for_key(state, dash, &dict.model_key);
-            out.push(ModelShareEntry {
-                model_key: dict.model_key.clone(),
-                label,
-                tokens: tok,
-            });
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
     let mut agg: BTreeMap<String, (String, u64)> = BTreeMap::new();
     if let Some(m3) = state.m3.as_ref() {
-        for r in &m3.token_stats.models {
+        let stats = &m3.token_stats;
+        let slice = if stats.has_windowed_models {
+            match ts.range {
+                TokenRange::Today => &stats.models_by_range[0],
+                TokenRange::Days7 => &stats.models_by_range[1],
+                TokenRange::Days30 => &stats.models_by_range[2],
+                TokenRange::Days90 => &stats.models_by_range[3],
+                TokenRange::Session => &stats.models,
+            }
+        } else {
+            &stats.models
+        };
+        for r in slice {
             if !ts.source_id.is_empty() && ts.source_id != "all" && r.source_id != ts.source_id {
                 continue;
             }
+            let dims = crate::main_window::bento_tokens::row_dims(r.dims, ts, &r.model_key);
             let label = clean_model_label(state, &r.display_name);
             let e = agg.entry(r.model_key.clone()).or_insert((label, 0));
-            e.1 = e.1.saturating_add(r.dims.total());
+            e.1 = e.1.saturating_add(dims.total());
         }
     }
     let mut list: Vec<ModelShareEntry> = agg

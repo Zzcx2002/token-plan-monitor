@@ -189,7 +189,11 @@ pub(crate) fn render_bento_heatmap(
     );
     push_text(
         texts,
-        "颜色越深表示当日 Token 用量越高",
+        if is_dark {
+            "颜色越亮表示当日 Token 用量越高"
+        } else {
+            "颜色越深表示当日 Token 用量越高"
+        },
         rx,
         header_bottom + 62.0,
         rw,
@@ -246,7 +250,7 @@ fn draw_heatmap_cell(
         vec![
             date_lbl,
             format!(
-                "Token {} · 花费 {:.2}",
+                "Token {} · 花费 ¥{:.2}",
                 format_tokens_compact(cell.total_tokens),
                 cost_v
             ),

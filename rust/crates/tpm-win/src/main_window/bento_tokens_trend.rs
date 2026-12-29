@@ -8,7 +8,8 @@ use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::bento_overview::draw_bento_card;
 use crate::main_window::controls::{
-    draw_dashed_line, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
+    draw_dashed_line, estimate_text_width_dp, format_tokens_compact, push_text, HitAction,
+    HitRegion, TextBufItem,
 };
 use crate::main_window::tab_tokens::chart_axis::{format_axis_label, XTick};
 use crate::main_window::tab_tokens::TokensTabState;
@@ -101,6 +102,21 @@ pub(crate) fn build_trend_buckets(
                     let (di, do_, dc) = fold_three_dims(p.dims);
                     TrendBucket {
                         label: format!("{:02}:00", h),
+                        input: di,
+                        output: do_,
+                        cache_read: dc,
+                    }
+                })
+                .collect();
+        }
+        if sum == 0 && !has_filter && !stats.buckets.is_empty() {
+            let n = stats.buckets.len().min(24);
+            return (0..n)
+                .map(|i| {
+                    let b = &stats.buckets[i * stats.buckets.len() / n];
+                    let (di, do_, dc) = fold_three_dims(b.dims);
+                    TrendBucket {
+                        label: clean_bucket_label(&b.label, i),
                         input: di,
                         output: do_,
                         cache_read: dc,
@@ -261,6 +277,25 @@ pub(crate) fn select_wide_ticks(labels: &[String], plot_x: f32, plot_w: f32) -> 
     ]
 }
 
+#[inline]
+pub(crate) fn trend_plot_geom(origin_x: f32, w: f32) -> (f32, f32) {
+    (origin_x + 14.0, (w - 28.0).max(40.0))
+}
+
+#[inline]
+pub(crate) fn trend_hover_bucket_index(
+    hx: f32,
+    plot_x: f32,
+    plot_w: f32,
+    n: usize,
+) -> Option<usize> {
+    if n == 0 || !hx.is_finite() || hx < plot_x || hx > plot_x + plot_w {
+        return None;
+    }
+    let slot = plot_w / n as f32;
+    Some((((hx - plot_x) / slot).floor() as isize).clamp(0, n as isize - 1) as usize)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_bento_trend(
     pm: &mut PixmapMut<'_>,
@@ -275,6 +310,7 @@ pub(crate) fn render_bento_trend(
     pid: PaletteId,
     palette: &SemanticPalette,
     hover_x_dp: Option<f32>,
+    range: TokenRange,
 ) -> f32 {
     draw_bento_card(
         pm,
@@ -325,9 +361,8 @@ pub(crate) fn render_bento_trend(
         lx += 58.0;
     }
 
-    let plot_x = origin_x + 14.0;
+    let (plot_x, plot_w) = trend_plot_geom(origin_x, w);
     let plot_y = y + 36.0;
-    let plot_w = (w - 28.0).max(40.0);
     let plot_h = 134.0;
     let plot_bottom = plot_y + plot_h;
     fill_rounded_rect(
@@ -349,10 +384,14 @@ pub(crate) fn render_bento_trend(
         0.0
     };
 
-    if n == 0 {
+    if n == 0 || max_total == 0 {
         push_text(
             texts,
-            "会话范围无分时趋势，累计用量见下方明细",
+            if range == TokenRange::Session {
+                "会话范围无分时趋势，累计用量见下方明细"
+            } else {
+                "当前范围暂无 Token 用量趋势数据"
+            },
             plot_x,
             plot_y + 54.0,
             plot_w,
@@ -420,14 +459,30 @@ pub(crate) fn render_bento_trend(
             [RULE_DASH_DP[0] * scale, RULE_DASH_DP[1] * scale],
             hex_color(palette.accent, 235),
         );
+        let mean_lbl = format!("均值 {}", format_tokens_compact(mean.round() as u64));
+        let pill_w = (estimate_text_width_dp(&mean_lbl, 10.0) + 10.0).clamp(58.0, 140.0);
+        let ly = if my - 19.0 >= plot_y + 2.0 {
+            my - 19.0
+        } else {
+            (my + 4.0).min(plot_bottom - 16.0)
+        };
+        fill_rounded_rect(
+            pm,
+            (plot_x + 4.0) * scale,
+            ly * scale,
+            pill_w * scale,
+            14.0 * scale,
+            3.0 * scale,
+            hex_color(palette.card, 255),
+        );
         push_text(
             texts,
-            format!("均值 {}", format_tokens_compact(mean.round() as u64)),
-            plot_x,
-            (my - 15.0).max(plot_y - 2.0),
-            96.0,
-            14.0,
-            TextRole::Body,
+            mean_lbl,
+            plot_x + 9.0,
+            ly,
+            (pill_w - 8.0).max(20.0),
+            13.0,
+            TextRole::Numeric,
             10.0,
             palette.accent,
         );
@@ -448,10 +503,9 @@ pub(crate) fn render_bento_trend(
         );
     }
 
-    if let Some(hx) =
-        hover_x_dp.filter(|hx| hx.is_finite() && *hx >= plot_x && *hx <= plot_x + plot_w)
+    if let Some((hx, bi)) =
+        hover_x_dp.and_then(|hx| trend_hover_bucket_index(hx, plot_x, plot_w, n).map(|bi| (hx, bi)))
     {
-        let bi = (((hx - plot_x) / slot).floor() as isize).clamp(0, n as isize - 1) as usize;
         let b_total = buckets[bi].total() as f64 / denom * plot_h as f64;
         let cy = (plot_bottom - b_total as f32).clamp(plot_y, plot_bottom);
         stroke_line(
@@ -479,25 +533,6 @@ pub(crate) fn render_bento_trend(
             cy * scale,
             3.0 * scale,
             hex_color(c[0], 255),
-        );
-        push_text(
-            texts,
-            fit_dp(
-                &format!(
-                    "{} · 合计 {}",
-                    buckets[bi].label,
-                    format_tokens_compact(buckets[bi].total())
-                ),
-                plot_w,
-                10.0,
-            ),
-            plot_x,
-            plot_bottom - 14.0,
-            plot_w,
-            14.0,
-            TextRole::BodyBold,
-            10.0,
-            palette.text_secondary,
         );
     }
 

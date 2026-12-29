@@ -220,11 +220,16 @@ pub const SOFT_MAIN_LIGHT: SoftMainTokens = SoftMainTokens {
 
 impl SoftMainTokens {
     #[inline]
-    pub const fn resolve(is_dark: bool) -> &'static Self {
-        if is_dark {
-            &SOFT_MAIN_DARK
+    pub fn resolve(is_dark: bool) -> &'static Self {
+        let pid = crate::render::palette_presets::active_frame_palette();
+        if pid == crate::state_dashboard::PaletteId::Blue {
+            if is_dark {
+                &SOFT_MAIN_DARK
+            } else {
+                &SOFT_MAIN_LIGHT
+            }
         } else {
-            &SOFT_MAIN_LIGHT
+            crate::render::palette_presets::resolve_soft_main_tokens(is_dark, pid)
         }
     }
 }

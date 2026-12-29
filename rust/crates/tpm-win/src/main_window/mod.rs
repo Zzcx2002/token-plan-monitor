@@ -36,6 +36,10 @@ pub(crate) mod overview_quota_anim;
 mod r11_bento_render_tests;
 #[cfg(test)]
 mod r11_bento_tests;
+#[cfg(test)]
+mod r11_commit5_tests;
+#[cfg(test)]
+mod r11_commit5_ui_tests;
 #[cfg(all(test, feature = "ui-snapshot"))]
 mod r11_snapshot_tests;
 pub(crate) mod render_sync;
@@ -134,6 +138,8 @@ pub struct MainWindowSurface {
     pub(super) agent_clock_armed: bool,
     pub(super) agent_phase_armed: bool,
     pub(super) is_resizing: bool,
+    #[cfg(feature = "bench-harness")]
+    pub(crate) last_resize_paint_ms: f64,
     pub(super) slow_anim_frames: u8,
     pub(super) anim_backed_off: bool,
     pub(super) last_overlay_rects_px: [[i32; 4]; 8],
@@ -234,6 +240,8 @@ impl MainWindowSurface {
             agent_clock_armed: false,
             agent_phase_armed: false,
             is_resizing: false,
+            #[cfg(feature = "bench-harness")]
+            last_resize_paint_ms: 0.0,
             slow_anim_frames: 0,
             anim_backed_off: false,
             last_overlay_rects_px: [[0; 4]; 8],

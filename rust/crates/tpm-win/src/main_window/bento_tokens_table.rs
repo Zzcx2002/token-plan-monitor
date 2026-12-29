@@ -9,7 +9,7 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::bento_overview::draw_bento_card;
 use crate::main_window::bento_tokens::row_dims;
 use crate::main_window::controls::{
-    draw_action_button, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
+    fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::main_window::tokens_legends::fold_three_dims;
@@ -51,39 +51,11 @@ pub(crate) fn render_attribution_card(
         "模型归因明细",
         origin_x + 14.0,
         y + 11.0,
-        (content_w - 190.0).max(60.0),
+        (content_w - 28.0).max(60.0),
         18.0,
         TextRole::BodyBold,
         12.0,
         palette.text,
-    );
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        origin_x + content_w - 166.0,
-        y + 8.0,
-        74.0,
-        24.0,
-        scale,
-        "复制摘要",
-        false,
-        HitAction::CopyTokenSummary,
-        palette,
-    );
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        origin_x + content_w - 84.0,
-        y + 8.0,
-        72.0,
-        24.0,
-        scale,
-        "导出 CSV",
-        false,
-        HitAction::ExportTokenCsv,
-        palette,
     );
 
     let cols_x = [

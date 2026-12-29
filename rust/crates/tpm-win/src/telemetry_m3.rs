@@ -217,6 +217,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
         let _ = main_win.resize_px(480, 420, &state, &renderer)?;
     }
     let mut resize_ms = Vec::with_capacity(60);
+    let mut resize_paint_ms = Vec::with_capacity(60);
     for i in 0..60usize {
         let half = 30usize;
         let t = if i < half {
@@ -227,6 +228,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
         let w = (420.0 + (780.0 - 420.0) * t).round() as u32;
         let h = (340.0 + (640.0 - 340.0) * t).round() as u32;
         resize_ms.push(main_win.resize_px(w, h, &state, &renderer)?);
+        resize_paint_ms.push(main_win.last_resize_paint_ms);
     }
     let _ = main_win.resize_px(600, 500, &state, &renderer)?;
     pump_messages();
@@ -244,6 +246,7 @@ pub fn run_m3_telemetry() -> Result<(), String> {
     card.hide();
 
     let (resize_avg_ms, resize_p95_ms) = avg_and_p95(&mut resize_ms);
+    let (resize_paint_avg_ms, resize_paint_p95_ms) = avg_and_p95(&mut resize_paint_ms);
     let pass_cold = cold_first_frame_ms < 150.0;
     let pass_resize = resize_p95_ms < 5.0;
     let ws_eval = evaluate_m3_ws_triple_gate(
@@ -304,6 +307,8 @@ pub fn run_m3_telemetry() -> Result<(), String> {
             "gpu_dlls": gpu_dlls,
             "resize_avg_ms": round3(resize_avg_ms),
             "resize_p95_ms": round3(resize_p95_ms),
+            "resize_paint_avg_ms": round3(resize_paint_avg_ms),
+            "resize_paint_p95_ms": round3(resize_paint_p95_ms),
             "assertions": {
                 "cold_first_frame_lt_150ms": pass_cold,
                 "resize_p95_lt_5ms": pass_resize,

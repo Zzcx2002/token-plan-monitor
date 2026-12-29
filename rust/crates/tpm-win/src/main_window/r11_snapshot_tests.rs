@@ -241,7 +241,9 @@ fn pass2_crossfilter_and_heatmap_tooltips_opaque_255() -> Result<(), String> {
                 .ok_or_else(|| "heatmap tooltip layout none".to_string())?;
             assert_tooltip_opaque_bg(&f, spec.rect, (44, 46, 54));
         } else {
-            let (lines, hx, hy) = crossfilter_tooltip_spec();
+            let cf_dark = theme == "dark";
+            let cf_base = crate::state_fixtures::fixture_view_state(cf_dark, false);
+            let (lines, hx, hy) = crossfilter_tooltip_spec(&cf_base, cf_dark);
             let spec = layout_hover_tooltip(&lines, hx, hy, 920.0, 640.0)
                 .ok_or_else(|| "crossfilter tooltip layout none".to_string())?;
             let rgb = if theme == "dark" {
@@ -252,5 +254,78 @@ fn pass2_crossfilter_and_heatmap_tooltips_opaque_255() -> Result<(), String> {
             assert_tooltip_opaque_bg(&f, spec.rect, rgb);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn crossfilter_tooltip_spec_matches_hovered_bucket_and_print_rects() -> Result<(), String> {
+    use crate::main_window::bento_tokens::split_62_38;
+    use crate::main_window::bento_tokens_trend::{
+        build_trend_buckets, trend_hover_bucket_index, trend_plot_geom,
+    };
+    use crate::main_window::controls::format_tokens_compact;
+    use crate::state_dashboard::{DashboardDensity, DashboardViewData};
+    use crate::state_m3::TokenStatsViewData;
+    use crate::ui_snapshot_scenes_r11::{crossfilter_tab_state, r11_rich_state};
+
+    for is_dark in [false, true] {
+        let base = crate::state_fixtures::fixture_view_state(is_dark, false);
+        let (lines, hx, hy) = crossfilter_tooltip_spec(&base, is_dark);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].ends_with(" 用量明细"));
+        assert!(!lines[1].contains("NaN"));
+        assert_eq!(hy, 468.0);
+        let st = r11_rich_state(&base, is_dark, PaletteId::Blue, DashboardDensity::Bento);
+        let (lw, _) = split_62_38(832.0);
+        let (plot_x, plot_w) = trend_plot_geom(72.0, lw);
+        assert!((hx - (plot_x + plot_w * 0.45)).abs() < 0.01);
+        let default_dash = DashboardViewData::default();
+        let dash = st
+            .m3
+            .as_ref()
+            .map(|m| &m.dashboard)
+            .unwrap_or(&default_dash);
+        let default_stats = TokenStatsViewData::default();
+        let stats = st
+            .m3
+            .as_ref()
+            .map(|m| &m.token_stats)
+            .unwrap_or(&default_stats);
+        let ts = crossfilter_tab_state(hx);
+        assert_eq!(ts.range, crate::state_m3::TokenRange::Today);
+        let buckets = build_trend_buckets(dash, &ts, stats);
+        let bi = trend_hover_bucket_index(hx, plot_x, plot_w, buckets.len())
+            .ok_or_else(|| "hover bucket index none".to_string())?;
+        let b = &buckets[bi];
+        assert!(b.total() > 0, "hovered bucket must be non-empty");
+        assert_eq!(lines[0], format!("{} 用量明细", b.label));
+        assert_eq!(
+            lines[1],
+            format!("Token 合计 {}", format_tokens_compact(b.total()))
+        );
+        assert_eq!(
+            lines[2],
+            format!(
+                "输入 {} · 输出 {} · 缓存读 {}",
+                format_tokens_compact(b.input),
+                format_tokens_compact(b.output),
+                format_tokens_compact(b.cache_read)
+            )
+        );
+        assert!(!lines[1].contains("186.4K") || format_tokens_compact(b.total()) == "186.4K");
+    }
+
+    let base_d = crate::state_fixtures::fixture_view_state(true, false);
+    let (lines, hx, hy) = crossfilter_tooltip_spec(&base_d, true);
+    let spec_cf = layout_hover_tooltip(&lines, hx, hy, 920.0, 640.0)
+        .ok_or_else(|| "cf spec none".to_string())?;
+    let (_, hm_lines, hmx, hmy) = heatmap_hover_tooltip(0, 73);
+    let spec_hm = layout_hover_tooltip(&hm_lines, hmx, hmy, 920.0, 760.0)
+        .ok_or_else(|| "hm spec none".to_string())?;
+    println!(
+        "R11_C5_TOOLTIP_RECTS_JSON={{\"crossfilter\":[{}, {}, {}, {}],\"heatmap\":[{}, {}, {}, {}]}}",
+        spec_cf.rect[0], spec_cf.rect[1], spec_cf.rect[2], spec_cf.rect[3],
+        spec_hm.rect[0], spec_hm.rect[1], spec_hm.rect[2], spec_hm.rect[3]
+    );
     Ok(())
 }

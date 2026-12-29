@@ -273,12 +273,10 @@ pub(crate) fn render_hookup_targets_and_cta(
                     Some(rgba_color(soft.warning_border)),
                 )
             } else if checked {
-                let (bg, bd) = if is_dark {
-                    ("#1E2C3F", [64, 156, 255, 115])
-                } else {
-                    ("#EFF5FF", [0, 122, 255, 115])
-                };
-                (hex_color(bg, 255), Some(rgba_color(bd)))
+                (
+                    rgba_color(soft.selected_acc_bg),
+                    Some(rgba_color(soft.selected_acc_border)),
+                )
             } else {
                 (rgba_color(soft.card_well_bg), None)
             };

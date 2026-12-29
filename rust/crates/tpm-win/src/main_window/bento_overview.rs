@@ -282,12 +282,14 @@ fn render_bento_plan_card(
         );
         if overview_offline::is_window_reset_pending(win) {
             let pw = draw_reset_pill_18(pm, texts, right_edge, wy, scale, is_dark);
+            let meta = format!("剩余 {:.0}%", rem);
+            let mw = estimate_text_width_dp(&meta, 10.0) * 0.86;
             push_text(
                 texts,
-                format!("剩余 {:.0}%", rem),
-                (right_edge - pw - 56.0).max(x + 70.0),
+                meta,
+                (right_edge - pw - 6.0 - mw).max(x + 72.0),
                 wy + 1.0,
-                50.0,
+                mw + 16.0,
                 15.0,
                 TextRole::Numeric,
                 10.0,
@@ -297,18 +299,15 @@ fn render_bento_plan_card(
             let meta = if win.reset_label.trim().is_empty() || win.reset_label.trim() == "—" {
                 format!("剩余 {:.0}%", rem)
             } else {
-                fit_dp(
-                    &format!("剩余 {:.0}% · {}", rem, win.reset_label.trim()),
-                    w - 86.0,
-                    10.0,
-                )
+                format!("剩余 {:.0}% · {}", rem, win.reset_label.trim())
             };
+            let mw = estimate_text_width_dp(&meta, 10.0) * 0.86;
             push_text(
                 texts,
-                meta,
-                x + 72.0,
+                fit_dp(&meta, (right_edge - x - 72.0).max(40.0), 10.0),
+                (right_edge - mw).max(x + 72.0),
                 wy + 1.0,
-                (right_edge - (x + 72.0)).max(30.0),
+                mw + 16.0,
                 15.0,
                 TextRole::Numeric,
                 10.0,
@@ -437,16 +436,15 @@ pub(crate) fn render_bento_overview(
         for (ci, &idx) in chunk.iter().enumerate() {
             let acc = &state.accounts[idx];
             let cx = origin_x + ci as f32 * (col_w + BENTO_GAP_DP);
-            let ch = card_h_of(idx);
             if ov.hookup_menu_for == Some(idx) {
                 hookup_anchor_y = Some(y + 34.0);
             }
-            if y + ch < start_y - 1.0 || y + 36.0 > viewport_bottom {
+            if y + row_h < start_y - 1.0 || y + 36.0 > viewport_bottom {
                 continue;
             }
             render_bento_plan_card(
-                pm, texts, hits, state, ov, icons, acc, idx, is_dark, pid, cx, y, col_w, ch, scale,
-                palette,
+                pm, texts, hits, state, ov, icons, acc, idx, is_dark, pid, cx, y, col_w, row_h,
+                scale, palette,
             );
         }
         y += row_h + BENTO_GAP_DP;

@@ -42,6 +42,21 @@ pub(crate) fn compute_tokens_toolbar_geometry(origin_x: f32, content_w: f32) -> 
     }
 }
 
+pub(crate) fn token_range_bar_labels(range_w: f32) -> Vec<(&'static str, HitAction)> {
+    let short_session = range_w / 5.0 < 56.0;
+    TokenRange::ALL
+        .iter()
+        .map(|r| {
+            let lbl = if *r == TokenRange::Session && short_session {
+                "本次"
+            } else {
+                r.label()
+            };
+            (lbl, HitAction::SelectTokenRange(*r))
+        })
+        .collect()
+}
+
 pub(crate) struct TokensToolbarLayout {
     pub y_after: f32,
     pub tb_h: f32,
@@ -75,13 +90,11 @@ pub(crate) fn render_tokens_toolbar(
         - 204.0
         - 8.0
         - crate::main_window::bento_overview::DENSITY_SWITCH_W_DP;
-    if content_w >= 568.0 {
+    let show_density = content_w >= 780.0;
+    if show_density {
         range_w = range_w.min((dens_x - 8.0 - origin_x).max(140.0));
     }
-    let range_items: Vec<(&str, HitAction)> = TokenRange::ALL
-        .iter()
-        .map(|r| (r.label(), HitAction::SelectTokenRange(*r)))
-        .collect();
+    let range_items = token_range_bar_labels(range_w);
     let range_idx = TokenRange::ALL
         .iter()
         .position(|r| *r == ts.range)
@@ -162,7 +175,7 @@ pub(crate) fn render_tokens_toolbar(
         HitAction::ToggleTokenCurrency,
         palette,
     );
-    if content_w >= 568.0 {
+    if show_density {
         crate::main_window::bento_overview::draw_density_switcher(
             pm,
             texts,

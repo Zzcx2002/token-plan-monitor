@@ -84,12 +84,13 @@ impl MainWindowSurface {
         if self.anim.nav_thumb_pos(nav_idx).is_nan() {
             self.anim.set_nav_target(nav_idx, true);
         }
-        let shell = sidebar::ShellLayout::compute(
+        let shell = sidebar::ShellLayout::compute_with_resize(
             w_dp,
             h_dp,
             self.sidebar.width_dp(),
             self.sidebar.target_width_dp(),
             self.active_tab,
+            self.is_resizing,
         );
         let (body_y, vp_top, vp_bot) = (shell.body_y, shell.clip_top, shell.viewport_bottom);
         let slide_y = body_y + self.sidebar.tab_enter_offset_dp();
