@@ -272,7 +272,7 @@ The direct Rust crates statically incorporated into `TokenPlanMonitor.exe`
 
 - `tiny-skia` `0.11.4` (`BSD-3-Clause`) — 2D software vector renderer.
 - `rusqlite` `0.32.1` (`MIT`) with bundled SQLite via `libsqlite3-sys` `0.30.1`
-  (`MIT`; SQLite `3.45.3`, Public Domain).
+  (`MIT`; SQLite `3.46.0`, Public Domain).
 - `tokio` `1.55.0` (`MIT`) — async runtime.
 - `hyper` `1.13.1` (`MIT`), `hyper-util` `0.1.22` (`MIT`), `http` `1.6.0`
   (`MIT OR Apache-2.0`), `http-body-util` `0.1.5` (`MIT`), and `bytes` `1.12.2`
@@ -287,7 +287,7 @@ The direct Rust crates statically incorporated into `TokenPlanMonitor.exe`
 - `uuid` `1.29.3` (`Apache-2.0 OR MIT`).
 - `native-tls` `0.2.18` (`MIT OR Apache-2.0`, backed by Windows SChannel via
   `schannel` `0.1.31`, `MIT`) and `tokio-native-tls` `0.3.1` (`MIT`).
-- `windows-sys` `0.59.0` and `0.61.2` (`MIT OR Apache-2.0`).
+- `windows-sys` `0.59.0` (direct) and `0.61.2` (transitive) (`MIT OR Apache-2.0`).
 - `rust_decimal` `1.43.0` (`MIT`).
 
 Protocol references and embedded brand artwork are covered in this file under

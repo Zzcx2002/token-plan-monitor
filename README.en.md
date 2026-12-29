@@ -40,7 +40,7 @@ Three cloud plan providers today — **Volcengine Ark (火山方舟)** (Agent Pl
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0 (published); native Rust v0.4.0 on `main` | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64-bit |
 
-> **Native Rust Windows `v0.4.0` (`b3206df` verified baseline) footprint**: single-file **`4.777 MiB`** (exact `5,008,896 B` · `FileVersion 0.4.0.0`), `PrivWS 13.12–17.09 MiB`, `GDI 16 / USER 14`, `0 GPU / VCRUNTIME140 / winmm DLL`, `123` ClearType scenes, `184/184` Golden Oracle `0 diff`. During Pre-Phase the download link above still points to the published `v0.3.0` portable ZIP until the `v0.4.0` Windows ZIP is uploaded to Releases.
+> **Native Rust Windows `v0.4.0` (`b3206df` verified baseline) footprint**: single-file **`4.777 MiB`** (exact `5,008,896 B` · `FileVersion 0.4.0.0`), `PrivWS 13.12–17.09 MiB`, `GDI 16 / USER 14`, `0 GPU / VCRUNTIME140 / winmm DLL`, `123` ClearType scenes, `184/184` Golden Oracle `0 diff`. Currently the download link above still points to the published `v0.3.0` portable ZIP until the `v0.4.0` Windows ZIP is uploaded to Releases.
 
 Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch guidance are under [Install](#install); the [product site download section](https://zzcx2002.github.io/token-plan-monitor/en/#download) links to the same files. Windows can also [run from source](#run-from-source).
 
@@ -206,7 +206,7 @@ Click 保存设置 (Save settings). The program only contacts fixed official HTT
 | Action | Result |
 | --- | --- |
 | Left click the icon | opens the usage details window |
-| Right click / Control-click | menu: remaining and used percentages for active plans/windows, metered summary, last successful update time, then 打开用量详情 (Open usage details) / 用量历史 (Usage history) / 立即刷新 (Refresh now) / 按量监控 (Metered monitor) / Token 统计 (Token statistics) / 按量设置… (Metered settings…) / 桌面卡片 (Desktop card) / Agent 悬浮胶囊 (Agent Island) / 显示模式 (Display mode) / 卡片置顶 (Keep on top) / 设置… (Settings…) / 退出 (Quit) (also `⌘T` in the View menu for Token 统计) |
+| Right click / Control-click | menu: remaining and used percentages for active plans/windows, metered summary, last successful update time, then 打开用量详情 (Open usage details) / 用量历史 (Usage history) / 立即刷新 (Refresh now) / 按量监控 (Metered monitor) / Token 统计 (Token statistics) / 按量设置… (Metered settings…) / 桌面卡片 (Desktop card) / Agent 灵动岛 (Dynamic Island) / 显示模式 (Display mode) / 卡片置顶 (Keep on top) / 设置… (Settings…) / 退出 (Quit) (also `⌘T` in the View menu for Token 统计) |
 | Hover | tooltip summary, listing only the 5-hour and weekly windows |
 
 The round badge on the icon changes color and mark with the status: OK, warning (stale or low quota), error, or not configured. Closing a window only hides it — the process keeps running; use 退出 (Quit, ⌘Q) in the menu to end it.
@@ -238,7 +238,7 @@ Below each reset time there is a trend caption: consumption rate (about x%/hour,
 
 Native Rust Windows uses a unified main window with a **5-L1 full-height left sidebar**: **概览 (Overview)**, **Token 统计 (Token statistics)**, **用量历史 (Usage history)**, **Agent 接入 (Agent hookup)**, and **设置 (Settings)** — with collapsible rail (`184dp <-> 56dp`, `<800dp / >=840dp` hysteresis) and **4 sticky Settings subtabs** (**套餐 / 按量 / 偏好 / Agent 监控**). Single-click the tray icon to open the main window (hover for a summary, right-click for window details, Token 统计, and actions). The desktop card omits **min / max / close buttons**, keeping drag, refresh dot/spinner, 8-direction resize, theme toggle, and **4 layouts** (`bar`, `ring`, `stacked_plans`, `stacked_metered`). A **single click opens the main window** (a drag never misfires); it starts top-most and can be un-pinned or restored from the tray menu 桌面卡片.
 
-<img src="docs/images/island-expanded.png" width="460" alt="Native Windows Dynamic Island expanded state (dark 125% DPI): aligned session tree, borderless Bot pill, approval highlight, and 3-category token trough (offline preview, sample data)">
+<img src="docs/images/island-expanded.png" width="460" alt="Native Windows Dynamic Island expanded state (dark 125% DPI): Orca badge, 2-subagent aligned session tree, awaiting approval card, and Top-3 model summary (offline preview, sample data)">
 
 ### Multi-plan, metered multi-balance, Token Stats & Wave R10A–R10E highlights
 

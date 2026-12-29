@@ -38,7 +38,7 @@
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0（公开包）；main 已合入原生 Rust v0.4.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64 位 |
 
-> **Windows 原生 Rust `v0.4.0`（`b3206df` 实测签收）指标**：单文件 **`4.777 MiB`**（精确 `5,008,896 B` · `FileVersion 0.4.0.0`），`PrivWS 13.12–17.09 MiB`、`GDI 16 / USER 14`、`0 GPU / VCRUNTIME140 / winmm DLL`、`123` 个 ClearType 离线快照、`184/184` Golden Oracle `0 diff`。上方下载链接在 Pre-Phase 仍指向已发布的 `v0.3.0` 便携包，待 `v0.4.0` Windows ZIP 公开挂载后切换。
+> **Windows 原生 Rust `v0.4.0`（`b3206df` 实测签收）指标**：单文件 **`4.777 MiB`**（精确 `5,008,896 B` · `FileVersion 0.4.0.0`），`PrivWS 13.12–17.09 MiB`、`GDI 16 / USER 14`、`0 GPU / VCRUNTIME140 / winmm DLL`、`123` 个 ClearType 离线快照、`184/184` Golden Oracle `0 diff`。上方下载链接目前仍指向已发布的 `v0.3.0` 便携包，待 `v0.4.0` Windows ZIP 公开挂载后切换。
 
 完整安装步骤、SHA-256 校验与 Gatekeeper / SmartScreen 首次打开说明见下方[安装](#安装)；同样的下载入口也在[产品官网下载区](https://zzcx2002.github.io/token-plan-monitor/#download)。Windows 还可以[从源码运行](#从源码运行)。
 
@@ -203,7 +203,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 | 操作 | 结果 |
 | --- | --- |
 | 左键单击图标 | 打开用量详情窗口 |
-| 右键 / Control-单击 | 菜单：各套餐/窗口的剩余与已用百分比、按量汇总、最近成功更新时间，以及打开用量详情 / 用量历史 / 立即刷新 / 按量监控 / Token 统计 / 按量设置… / 桌面卡片 / Agent 悬浮胶囊 / 显示模式 / 卡片置顶 / 设置… / 退出（应用顶部「视图」菜单亦提供 `⌘T` 直达 Token 统计） |
+| 右键 / Control-单击 | 菜单：各套餐/窗口的剩余与已用百分比、按量汇总、最近成功更新时间，以及打开用量详情 / 用量历史 / 立即刷新 / 按量监控 / Token 统计 / 按量设置… / 桌面卡片 / Agent 灵动岛 / 显示模式 / 卡片置顶 / 设置… / 退出（应用顶部「视图」菜单亦提供 `⌘T` 直达 Token 统计） |
 | 悬停 | 摘要提示，只列 5 小时和每周 |
 
 图标右下角的圆形徽标会随状态改变颜色和标记：正常、警告（过期或额度偏低）、错误、未配置。关闭窗口只是隐藏，进程还在；要结束程序请用菜单里的「退出」（⌘Q）。
@@ -235,7 +235,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 
 Windows 原生 Rust 版采用统一主窗口与 **5-L1 全高左侧导航**（**概览** / **Token 统计** / **用量历史** / **Agent 接入** / **设置**），支持 `184dp <-> 56dp` 折叠窄轨与 `<800dp / >=840dp` 迟滞切换；「设置」收敛为 **4 个粘性子页签**（**套餐** / **按量** / **偏好** / **Agent 监控**）。单击托盘图标打开主窗口（悬停看摘要，右键看各窗口详情、Token 统计与快捷操作）。桌面卡片采用无控制键设计（**无最小化 / 最大化 / 关闭按钮**），保留拖动、刷新状态指示、八方向缩放及主题切换；支持 **4 种布局**（条形 `bar`、环形 `ring`、堆叠套餐 `stacked_plans`、堆叠按量 `stacked_metered`）。**单击打开主窗口**（拖动不会误触），默认置顶，可取消置顶或隐藏并通过托盘菜单「桌面卡片」恢复。
 
-<img src="docs/images/island-expanded.png" width="460" alt="Windows 原生灵动岛展开态（深色 125% DPI）：对齐会话树、无描边 Bot 徽章、待审批提醒与 3 分类 Token 凹槽（离线预览、示例数据）">
+<img src="docs/images/island-expanded.png" width="460" alt="Windows 原生灵动岛展开态（深色 125% DPI）：Orca 徽章、2 子对齐会话树、待审批提醒与 Top-3 模型摘要（离线预览、示例数据）">
 
 ### 多套餐、按量多余额、Token 统计与 Wave R10A–R10E 亮点
 
