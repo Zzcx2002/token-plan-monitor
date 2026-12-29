@@ -87,6 +87,11 @@ pub(crate) fn render_overview_tab_with_pulse(
 ) -> f32 {
     let mut y = start_y - scroll_y;
     let is_dark = state.effective_is_dark();
+    let density = state
+        .m3
+        .as_ref()
+        .map(|m| m.dashboard.ui_prefs.density)
+        .unwrap_or_default();
 
     // 0. Top action bar: overview_mode + sort + Copy Diagnostics (sidebar hosts persistent Refresh).
     let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
@@ -148,6 +153,23 @@ pub(crate) fn render_overview_tab_with_pulse(
             palette,
         );
     }
+    let gap_w = rbx - (origin_x + mode_w);
+    if gap_w >= crate::main_window::bento_overview::DENSITY_SWITCH_W_DP + 16.0 {
+        let dx = origin_x
+            + mode_w
+            + (gap_w - crate::main_window::bento_overview::DENSITY_SWITCH_W_DP) * 0.5;
+        crate::main_window::bento_overview::draw_density_switcher(
+            pm,
+            texts,
+            hits,
+            density,
+            dx,
+            y + (tb_h - 24.0).max(0.0) * 0.5,
+            24.0,
+            scale,
+            palette,
+        );
+    }
     y += tb_h + 6.0;
     if let Some((ref msg, until)) = ov.feedback {
         if std::time::Instant::now() < until {
@@ -165,6 +187,17 @@ pub(crate) fn render_overview_tab_with_pulse(
             y += 18.0;
         }
     }
+
+    let use_bento = density.effective_bento(content_w);
+    let (origin_x, content_w) = if use_bento {
+        crate::main_window::sidebar_layout::responsive_column(
+            origin_x,
+            content_w,
+            crate::main_window::sidebar_layout::DASHBOARD_MAX_W_DP,
+        )
+    } else {
+        (origin_x, content_w)
+    };
 
     let show_plans = ov.overview_mode != 2;
     let show_metered = ov.overview_mode != 1;
@@ -259,9 +292,28 @@ pub(crate) fn render_overview_tab_with_pulse(
         }
     }
 
-    // 2. Quota window cards.
+    // 2. Quota window cards (Bento vs Classic single column).
     let pulse_start = texts.len();
-    let (next_y, hookup_anchor_y) =
+    let (next_y, hookup_anchor_y) = if use_bento {
+        crate::main_window::bento_overview::render_bento_overview(
+            pm,
+            texts,
+            hits,
+            state,
+            ov,
+            icons,
+            is_dark,
+            show_plans,
+            eff_selected,
+            origin_x,
+            y,
+            content_w,
+            start_y,
+            viewport_bottom,
+            scale,
+            palette,
+        )
+    } else {
         crate::main_window::overview_plans_classic::render_classic_plan_cards(
             pm,
             texts,
@@ -279,7 +331,8 @@ pub(crate) fn render_overview_tab_with_pulse(
             viewport_bottom,
             scale,
             palette,
-        );
+        )
+    };
     y = next_y;
 
     if show_metered {

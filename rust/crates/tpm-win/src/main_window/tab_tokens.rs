@@ -33,6 +33,7 @@ pub struct TokensTabState {
     pub currency_usd: bool,
     pub copied_until: Option<Instant>,
     pub hover_x_dp: Option<f32>,
+    pub heatmap_expanded: bool,
     pub session_baseline: std::collections::BTreeMap<String, TokenDims>,
 }
 
@@ -49,6 +50,7 @@ impl Default for TokensTabState {
             currency_usd: false,
             copied_until: None,
             hover_x_dp: None,
+            heatmap_expanded: false,
             session_baseline: std::collections::BTreeMap::new(),
         }
     }
@@ -232,6 +234,92 @@ pub(crate) fn render_tokens_tab_with_pulse(
         .as_ref()
         .map(|m| m.token_stats.models.as_slice())
         .unwrap_or(empty_models);
+
+    let density = state
+        .m3
+        .as_ref()
+        .map(|m| m.dashboard.ui_prefs.density)
+        .unwrap_or_default();
+    let toolbar = crate::main_window::tokens_toolbar::render_tokens_toolbar(
+        pm, texts, hits, ts, all_models, icons, is_dark, origin_x, y, content_w, scale, palette,
+        now, density,
+    );
+    y = toolbar.y_after;
+
+    let use_bento = density.effective_bento(content_w);
+    let (origin_x, content_w) = if use_bento {
+        crate::main_window::sidebar_layout::responsive_column(
+            origin_x,
+            content_w,
+            crate::main_window::sidebar_layout::DASHBOARD_MAX_W_DP,
+        )
+    } else {
+        (origin_x, content_w)
+    };
+
+    let next_y = if use_bento {
+        crate::main_window::bento_tokens::render_bento_tokens(
+            pm,
+            texts,
+            hits,
+            state,
+            ts,
+            icons,
+            is_dark,
+            origin_x,
+            y,
+            content_w,
+            start_y,
+            viewport_bottom,
+            scale,
+            palette,
+        )
+    } else {
+        render_tokens_classic_body(
+            pm,
+            texts,
+            hits,
+            state,
+            ts,
+            icons,
+            is_dark,
+            origin_x,
+            y,
+            content_w,
+            start_y,
+            viewport_bottom,
+            scale,
+            palette,
+            refresh_pulse_t,
+        )
+    };
+
+    crate::main_window::tokens_toolbar::enqueue_tokens_dropdown_popup(
+        pm, texts, hits, ts, all_models, icons, is_dark, origin_x, content_w, &toolbar, scale,
+        palette,
+    );
+
+    (next_y + scroll_y) - start_y
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tokens_classic_body(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    state: &ViewState,
+    ts: &TokensTabState,
+    icons: &BrandIconPool,
+    is_dark: bool,
+    origin_x: f32,
+    mut y: f32,
+    content_w: f32,
+    start_y: f32,
+    viewport_bottom: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+    refresh_pulse_t: f32,
+) -> f32 {
     let filtered = state
         .m3
         .as_ref()
@@ -239,12 +327,6 @@ pub(crate) fn render_tokens_tab_with_pulse(
         .unwrap_or_default();
     let sum = subtract_baseline(&filtered, ts);
     let dim_cols = dim_palette(palette);
-
-    let toolbar = crate::main_window::tokens_toolbar::render_tokens_toolbar(
-        pm, texts, hits, ts, all_models, icons, is_dark, origin_x, y, content_w, scale, palette,
-        now,
-    );
-    y = toolbar.y_after;
 
     let delta = state
         .m3
@@ -339,12 +421,5 @@ pub(crate) fn render_tokens_tab_with_pulse(
             content_w, scale, &dim_cols, palette,
         );
     }
-    y = card_flow.y;
-
-    crate::main_window::tokens_toolbar::enqueue_tokens_dropdown_popup(
-        pm, texts, hits, ts, all_models, icons, is_dark, origin_x, content_w, &toolbar, scale,
-        palette,
-    );
-
-    (y + scroll_y) - start_y
+    card_flow.y
 }

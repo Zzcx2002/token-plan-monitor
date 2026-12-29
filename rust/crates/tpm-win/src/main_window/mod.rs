@@ -6,6 +6,14 @@ pub mod action_types;
 pub mod actions;
 pub mod anim;
 pub(crate) mod anim_keys;
+pub(crate) mod bento_heatmap;
+pub(crate) mod bento_overview;
+pub(crate) mod bento_overview_hero;
+pub(crate) mod bento_tokens;
+pub(crate) mod bento_tokens_kpi;
+pub(crate) mod bento_tokens_share;
+pub(crate) mod bento_tokens_table;
+pub(crate) mod bento_tokens_trend;
 pub(crate) mod body_clip;
 pub(crate) mod chrome;
 pub mod controls;
@@ -24,6 +32,12 @@ mod overview_metered;
 mod overview_phase_timer;
 pub(crate) mod overview_plans_classic;
 pub(crate) mod overview_quota_anim;
+#[cfg(test)]
+mod r11_bento_render_tests;
+#[cfg(test)]
+mod r11_bento_tests;
+#[cfg(all(test, feature = "ui-snapshot"))]
+mod r11_snapshot_tests;
 pub(crate) mod render_sync;
 pub(crate) mod scroll_anim;
 pub mod settings;

@@ -19,7 +19,6 @@ pub use self::tokens::{
     resolve_card_outer_border_rgb, resolve_l0_bottom, resolve_sidebar_tokens,
     resolve_soft_main_tokens,
 };
-#[allow(unused_imports)] // Wired in Wave R11 Stage 2
 pub use self::tokens::{resolve_chart_colors, resolve_heatmap_colors, resolve_soft_tint};
 
 thread_local! {

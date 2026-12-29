@@ -157,6 +157,10 @@ pub enum HitAction {
     SettingsArmClearSecret(u8),
     SettingsCancelClearSecret,
     SettingsConfirmClearSecret,
+    SelectDashboardDensity(crate::state_dashboard::DashboardDensity),
+    SelectColorPalette(crate::state_dashboard::PaletteId),
+    ToggleHeatmapExpanded,
+    ToggleTokenCrossFilter(Option<String>),
     // Scrollbar thumb
     ScrollbarTrack,
 }

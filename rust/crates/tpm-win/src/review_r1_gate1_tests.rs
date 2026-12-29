@@ -93,6 +93,8 @@ fn classify_main_window_action(act: &MainWindowAction) -> &'static str {
         MainWindowAction::FetchModelsAsync { .. } => "fetch_models",
         MainWindowAction::ProbeAgentsAsync { .. } => "probe_agents",
         MainWindowAction::ExportReady { .. } => "export_ready",
+        MainWindowAction::SetDashboardDensity(_) => "set_density",
+        MainWindowAction::SetColorPalette(_) => "set_palette",
     }
 }
 
@@ -240,6 +242,10 @@ fn classify_hit_action(act: &HitAction) -> &'static str {
         HitAction::ToggleGroupCollapse(_) => "grp_col",
         HitAction::OpenAgentsSettings => "open_ag_cfg",
         HitAction::ScrollbarTrack => "scroll",
+        HitAction::SelectDashboardDensity(_) => "sel_density",
+        HitAction::SelectColorPalette(_) => "sel_palette",
+        HitAction::ToggleHeatmapExpanded => "tog_heatmap",
+        HitAction::ToggleTokenCrossFilter(_) => "tog_xfilter",
     }
 }
 

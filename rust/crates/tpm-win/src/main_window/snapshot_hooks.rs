@@ -6,8 +6,6 @@
 
 use std::time::Instant;
 
-use tpm_core::presentation::resolve_palette;
-
 use crate::main_window::body_clip;
 use crate::main_window::chrome;
 use crate::main_window::controls::{
@@ -66,7 +64,9 @@ pub(crate) fn render_main_window_snapshot_with_opts(
 ) -> Result<RawSurfaceFrame, String> {
     let scale = (f64::from(params.dpi_pct) / 100.0).max(0.5) as f32;
     let is_dark = params.state.effective_is_dark();
-    let palette = resolve_palette(is_dark);
+    let palette_id = crate::render::palette_presets::palette_id_for_state(params.state);
+    let palette = crate::render::palette_presets::resolve_palette_preset(is_dark, palette_id);
+    let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(palette_id);
     let w_dp = params.w_dp.max(240.0) as f32;
     let h_dp = params.h_dp.max(200.0) as f32;
     let w_px = (w_dp * scale).round().max(1.0) as u32;

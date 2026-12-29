@@ -15,7 +15,7 @@ use super::window_class::ensure_class_registered;
 use super::window_proc_paint::PaintBacking;
 use super::{rgb_to_colorref, to_wide_nul};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "bench-harness"))]
 pub use super::window_class::pump_messages;
 pub use super::window_class::{post_quit_message, pump_messages_with_modal_resize};
 pub const WM_APP_WAKE: u32 = 0x8000 + 0x41;

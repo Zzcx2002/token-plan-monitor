@@ -196,6 +196,14 @@ pub fn update_border_color(hwnd: Hwnd, border_rgb: (u8, u8, u8)) {
 
 /// Query effective DPI for `hwnd` (`96` fallback).
 pub fn dpi_for_window(hwnd: Hwnd) -> u32 {
+    #[cfg(feature = "bench-harness")]
+    if let Ok(raw) = std::env::var("TPM_SIM_DPI_PCT") {
+        if let Ok(dpi) = raw.parse::<u32>() {
+            if (48..=768).contains(&dpi) {
+                return dpi;
+            }
+        }
+    }
     if let Some(u) = user32() {
         if let Some(get_dpi) = u.get_dpi_for_window {
             // SAFETY: Valid `hwnd` passed to Win32 `GetDpiForWindow`.

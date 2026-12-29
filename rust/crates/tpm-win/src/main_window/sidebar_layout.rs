@@ -48,7 +48,6 @@ pub const SIDE_NAV_SPEC: SideNavSpec = SideNavSpec {
 
 pub const APP_VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const DASHBOARD_MAX_W_DP: f32 = 1440.0;
 pub(crate) const SETTINGS_MAX_W_DP: f32 = 880.0;
 pub(crate) const HOOKUP_MAX_W_DP: f32 = 1040.0;

@@ -352,6 +352,8 @@ pub(crate) fn push_r10_scenes(
     crate::ui_snapshot_scenes_r10b::push_r10b_scenes(out, dark_base.clone(), light_base.clone());
     push_r10c_scenes(out, dark_base.clone(), light_base.clone());
     crate::ui_snapshot_scenes_r10d::push_r10d_scenes(out, dark_base.clone(), light_base.clone());
+    crate::ui_snapshot_scenes_r11::push_r11_scenes(out, dark_base.clone(), light_base.clone());
+    crate::ui_snapshot_scenes_r11_hresize::push_hresize(out, dark_base.clone(), light_base.clone());
     crate::ui_snapshot_scenes_r10e::push_r10e_scenes(out, dark_base, light_base);
 }
 

@@ -64,12 +64,20 @@ pub(crate) fn render_tokens_toolbar(
     scale: f32,
     palette: &SemanticPalette,
     now: Instant,
+    density: crate::state_dashboard::DashboardDensity,
 ) -> TokensToolbarLayout {
     // Compact <= 2-row toolbar:
     // Row 1: Range SegmentedBar + currency / copy / export actions.
     let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
     let geom = compute_tokens_toolbar_geometry(origin_x, content_w);
-    let range_w = geom.range_w;
+    let mut range_w = geom.range_w;
+    let dens_x = origin_x + content_w
+        - 204.0
+        - 8.0
+        - crate::main_window::bento_overview::DENSITY_SWITCH_W_DP;
+    if content_w >= 568.0 {
+        range_w = range_w.min((dens_x - 8.0 - origin_x).max(140.0));
+    }
     let range_items: Vec<(&str, HitAction)> = TokenRange::ALL
         .iter()
         .map(|r| (r.label(), HitAction::SelectTokenRange(*r)))
@@ -154,6 +162,19 @@ pub(crate) fn render_tokens_toolbar(
         HitAction::ToggleTokenCurrency,
         palette,
     );
+    if content_w >= 568.0 {
+        crate::main_window::bento_overview::draw_density_switcher(
+            pm,
+            texts,
+            hits,
+            density,
+            dens_x,
+            y + (tb_h - 24.0).max(0.0) * 0.5,
+            24.0,
+            scale,
+            palette,
+        );
+    }
     y += tb_h + 6.0;
 
     // Row 2: Source select (14dp icon) + Model select (14dp icon) + Sort SegmentedBar (+ optional reset).

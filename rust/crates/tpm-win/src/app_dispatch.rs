@@ -446,6 +446,50 @@ pub(crate) fn handle_main_window_action(
             let _ = main_win.render(state, renderer);
             false
         }
+        MainWindowAction::SetDashboardDensity(d) => {
+            apply_dashboard_pref_extra(
+                &mut persistence.appearance.extra,
+                crate::state_dashboard::PREF_KEY_DASHBOARD_DENSITY,
+                d.slug(),
+            );
+            persistence.mark_dirty(now);
+            *state = with_dashboard_ui_prefs(state, |p| p.density = d);
+            if main_win.is_visible() {
+                let _ = main_win.render(state, renderer);
+            }
+            true
+        }
+        MainWindowAction::SetColorPalette(p) => {
+            apply_dashboard_pref_extra(
+                &mut persistence.appearance.extra,
+                crate::state_dashboard::PREF_KEY_COLOR_PALETTE,
+                p.slug(),
+            );
+            persistence.mark_dirty(now);
+            *state = with_dashboard_ui_prefs(state, |ui| ui.palette = p);
+            rerender_visible_surfaces(state, card, island, hover, None, main_win, renderer);
+            true
+        }
         MainWindowAction::None => false,
     }
+}
+
+pub(crate) fn apply_dashboard_pref_extra(
+    extra: &mut std::collections::BTreeMap<String, serde_json::Value>,
+    key: &str,
+    slug: &str,
+) {
+    extra.insert(key.to_string(), serde_json::Value::String(slug.to_string()));
+}
+
+pub(crate) fn with_dashboard_ui_prefs(
+    state: &Arc<ViewState>,
+    update: impl FnOnce(&mut crate::state_dashboard::DashboardUiPrefs),
+) -> Arc<ViewState> {
+    let mut next = (**state).clone();
+    let m3 = next
+        .m3
+        .get_or_insert_with(|| Arc::new(crate::state_m3::M3ViewData::default()));
+    update(&mut Arc::make_mut(m3).dashboard.ui_prefs);
+    Arc::new(next)
 }

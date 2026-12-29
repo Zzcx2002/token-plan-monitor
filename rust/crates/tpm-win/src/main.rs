@@ -141,6 +141,10 @@ mod ui_snapshot_scenes_r10d;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10e;
 #[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_r11;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_r11_hresize;
+#[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r8_2;
 #[cfg(all(test, windows))]
 mod wave_r3b_tests;
