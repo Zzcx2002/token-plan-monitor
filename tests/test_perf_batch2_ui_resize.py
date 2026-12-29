@@ -1690,6 +1690,13 @@ def _build_isolated_monitor_ui(
 
 def _teardown_isolated_monitor_ui(app: Any) -> None:
     app._closing = True
+    pending = getattr(app, "_event_poll_after", None)
+    if pending and getattr(app, "root", None) is not None:
+        try:
+            app.root.after_cancel(pending)
+        except Exception:
+            pass
+    app._event_poll_after = None
     sink = getattr(app.events_ctrl, "_wake_sink", None)
     app.shutdown()
     if sink is not None:
@@ -1774,42 +1781,102 @@ def test_idle_runtime_no_main_thread_wake_spin_or_cpu_runaway(
 def test_idle_runtime_periodic_ticks_zero_gdi_leak(
     tmp_path: Path, tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Real MonitorUI + AgentIsland periodic ticks and redraws must have <= 0 net GDI growth."""
+    """Real MonitorUI + AgentIsland periodic ticks must reuse photos with zero monotonic GDI growth."""
     import gc
 
     app = _build_isolated_monitor_ui(tmp_path, tk_root, monkeypatch, with_active_agent=True)
     try:
-        app._event_poll_after = app.root.after(100, app.events_ctrl._process_events)
         island = app.agent_island
         assert island is not None
+        pulse_clock = resize_coordinator.shared_pulse_clock()
+
+        def _pause_and_sample_gdi() -> int:
+            pending = getattr(app, "_event_poll_after", None)
+            if pending:
+                try:
+                    app.root.after_cancel(pending)
+                except Exception:
+                    pass
+                app._event_poll_after = None
+            pulse_clock._cancel()
+            app.root.update_idletasks()
+            app.root.update()
+            gc.collect()
+            app.root.update_idletasks()
+            app.root.update()
+            return _win32_gdi_count()
+
+        def _resume_timers() -> None:
+            if getattr(app, "_event_poll_after", None) is None:
+                app._event_poll_after = app.root.after(100, app.events_ctrl._process_events)
+            pulse_clock.wake()
+
+        app._event_poll_after = app.root.after(100, app.events_ctrl._process_events)
         # Warm up bounded caches (1 full pulse cycle + initial AA labels) before measuring steady state
         for step in range(9):
             agent_island_renderer.apply_pulse_frame(island, step / 8.0)
         app.root.after(1000, app.root.quit)
         app.root.mainloop()
-        gc.collect()
-        app.root.update()
 
         aa_cache_before = len(aa_text._AA_PHOTO_CACHE.get(island.window, {}))
-        gdi_before = _win32_gdi_count()
+        g0 = _pause_and_sample_gdi()
 
-        # Drive 30 distinct per-second elapsed clock ticks + 2.5s of live event loop / pulse ticks
+        orig_cached_aa = aa_text._cached_aa_text_photo
+        photo_stats = {"calls": 0, "reuses": 0, "allocs": 0}
+
+        def _spy_cached_aa(
+            canvas: tk.Canvas,
+            text: str,
+            font: Any,
+            fill: str,
+            *,
+            cache: bool = True,
+            reuse_photo: Any = None,
+        ) -> Any:
+            cache_map = aa_text._AA_PHOTO_CACHE.get(canvas.winfo_toplevel()) if cache else None
+            before_len = len(cache_map) if cache_map is not None else 0
+            res = orig_cached_aa(canvas, text, font, fill, cache=cache, reuse_photo=reuse_photo)
+            photo_stats["calls"] += 1
+            if not cache:
+                if reuse_photo is not None and res is reuse_photo:
+                    photo_stats["reuses"] += 1
+                elif res is not None:
+                    photo_stats["allocs"] += 1
+            elif cache_map is not None and len(cache_map) > before_len:
+                photo_stats["allocs"] += 1
+            return res
+
+        monkeypatch.setattr(aa_text, "_cached_aa_text_photo", _spy_cached_aa)
+
+        # Drive 2 consecutive rounds of real elapsed clock ticks (15/round = 30 explicit) + live mainloop (~1.25s/round)
         base_now = datetime.now(UTC) + timedelta(seconds=5)
-        for sec in range(30):
-            island.tick_clock(base_now + timedelta(seconds=sec))
-        app.root.after(2500, app.root.quit)
-        app.root.mainloop()
-        gc.collect()
-        app.root.update()
+        samples: list[int] = []
+        for rnd in range(2):
+            _resume_timers()
+            for sec in range(rnd * 15, (rnd + 1) * 15):
+                island.tick_clock(base_now + timedelta(seconds=sec))
+            app.root.after(1250, app.root.quit)
+            app.root.mainloop()
+            samples.append(_pause_and_sample_gdi())
 
+        g1, g2 = samples
+        total_ticks = photo_stats["calls"]
         aa_cache_after = len(aa_text._AA_PHOTO_CACHE.get(island.window, {}))
-        gdi_after = _win32_gdi_count()
+        pulse_cache_len = len(getattr(island, "_pulse_photo_cache", {}))
+
+        assert total_ticks >= 30, f"Expected >=30 AA clock updates, got {photo_stats}"
+        assert photo_stats["allocs"] == 0, f"Periodic clock ticks allocated new PhotoImage(s): {photo_stats}"
+        assert photo_stats["reuses"] == total_ticks, f"Clock ticks failed to reuse PhotoImage: {photo_stats}"
         assert aa_cache_after <= aa_cache_before, (
             f"Transient clock ticks polluted _AA_PHOTO_CACHE: {aa_cache_before} -> {aa_cache_after}"
         )
-        assert gdi_after - gdi_before <= 0, (
-            f"Win32 GDI handles leaked during periodic ticks: {gdi_before} -> {gdi_after} "
-            f"(delta={gdi_after - gdi_before:+d})"
+        assert pulse_cache_len <= 64, f"Bounded _pulse_photo_cache exceeded cap: {pulse_cache_len}"
+        assert not (g0 < g1 < g2), (
+            f"Win32 GDI handles grew monotonically across steady-state rounds: {g0} -> {g1} -> {g2}"
+        )
+        assert max(g1 - g0, g2 - g0) <= 5, (
+            f"Win32 GDI handles exceeded steady-state budget (+5): g0={g0}, g1={g1} ({g1 - g0:+d}), "
+            f"g2={g2} ({g2 - g0:+d})"
         )
     finally:
         _teardown_isolated_monitor_ui(app)

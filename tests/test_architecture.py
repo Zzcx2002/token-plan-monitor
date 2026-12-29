@@ -1016,3 +1016,59 @@ def test_rust_release_win_panic_abort_guardrails() -> None:
             for lineno, snippet in _find_rust_prod_catch_unwind(text):
                 hits.append(f"{rs_path.relative_to(repo_root)}:{lineno}: {snippet}")
     assert hits == [], f"tpm-win/tpm-core production code must not call catch_unwind: {hits}"
+
+
+def _extract_non_ascii_strftime_literals(node: ast.AST | None) -> list[str]:
+    if node is None:
+        return []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [] if node.value.isascii() else [node.value]
+    if isinstance(node, ast.IfExp):
+        return _extract_non_ascii_strftime_literals(node.body) + _extract_non_ascii_strftime_literals(node.orelse)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _extract_non_ascii_strftime_literals(node.left) + _extract_non_ascii_strftime_literals(node.right)
+    if isinstance(node, ast.JoinedStr):
+        return [
+            part.value
+            for part in node.values
+            if isinstance(part, ast.Constant) and isinstance(part.value, str) and not part.value.isascii()
+        ]
+    return []
+
+
+def _find_non_ascii_strftime_calls(source: str, relpath: str) -> list[str]:
+    tree = ast.parse(source, filename=relpath)
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "strftime"):
+            continue
+        fmt_arg: ast.AST | None = node.args[0] if node.args else None
+        if fmt_arg is None:
+            for kw in node.keywords:
+                if kw.arg == "format":
+                    fmt_arg = kw.value
+                    break
+        for bad in _extract_non_ascii_strftime_literals(fmt_arg):
+            hits.append(f"{relpath}:{node.lineno}: {bad!r}")
+    return hits
+
+
+def test_src_strftime_formats_are_ascii_only() -> None:
+    """CPython 3.11 on Windows CP1252 raises UnicodeEncodeError on non-ASCII strftime format strings."""
+    sample = (
+        'd.strftime("%Y-%m-%d")\n'
+        'd.strftime("更新于 %H:%M")\n'
+        'd.strftime("%H:%M" if flag else "更新于 %m-%d")\n'
+        'd.strftime("更新于 " + "%H:%M")\n'
+        'd.strftime(f"更新于 {sep}%H:%M")\n'
+        'd.strftime(format="上次 %H:%M")\n'
+    )
+    sample_hits = _find_non_ascii_strftime_calls(sample, "<self-test>")
+    assert len(sample_hits) == 5, f"Unexpected self-test hits: {sample_hits}"
+
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    violations: list[str] = []
+    for path in _all_source_files():
+        relpath = path.relative_to(repo_root).as_posix()
+        violations.extend(_find_non_ascii_strftime_calls(path.read_text(encoding="utf-8"), relpath))
+    assert violations == [], f"Non-ASCII strftime format strings break CPython 3.11 Windows locale: {violations}"

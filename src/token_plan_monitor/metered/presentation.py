@@ -400,7 +400,7 @@ def metered_card_view_model(state: MeteredViewState) -> MeteredCardViewModel:
         badge, b_tone = "按量正常", "ok"
 
     rate_pill = f"{format_tokens(state.live_tokens_per_min)} tok/m" if state.live_tokens_per_min > 0 else ""
-    updated = state.updated_at.astimezone().strftime("更新于 %H:%M") if state.updated_at else ""
+    updated = f"更新于 {state.updated_at.astimezone().strftime('%H:%M')}" if state.updated_at else ""
     account_rows = metered_card_account_rows(enabled_accounts)
     today_extra = f" +{' +'.join(extra_today)}" if extra_today else ""
     month_extra = f" +{' +'.join(extra_month)}" if extra_month else ""

@@ -309,7 +309,7 @@ class DetailsWindowController(UiController):
                 self._ui.header_status_pill.set_status("按量正常", "ok")
             else:
                 self._ui.header_status_pill.set_status("未配置", "muted")
-            updated_txt = m_state.updated_at.astimezone().strftime("更新于 %m-%d %H:%M") if m_state.updated_at else "等待首次同步"
+            updated_txt = f"更新于 {m_state.updated_at.astimezone().strftime('%m-%d %H:%M')}" if m_state.updated_at else "等待首次同步"
             self._ui.header_updated.setStringValue_(updated_txt)
             self._ui.header_updated.setToolTip_(None)
             self._ui.header_reason.setStringValue_(m_state.proxy_error or "")
