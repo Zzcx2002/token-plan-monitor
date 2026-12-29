@@ -3,71 +3,48 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
 const iconPath = new URL('../src/assets/brand/app.png', import.meta.url);
+const masterSvgPath = new URL('../../assets/brand/app_icon_master.svg', import.meta.url);
 const publicDir = new URL('../public/', import.meta.url);
 const ogDir = new URL('../public/og/', import.meta.url);
 await mkdir(ogDir, { recursive: true });
 
-// 1. Crisp 32x32 shadow-free Obsidian Gauge favicon (preserves favicon-32.png filename)
-const faviconSvg = `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="64" x2="0" y2="960" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2E313A"/>
-      <stop offset="100%" stop-color="#181A20"/>
-    </linearGradient>
-    <linearGradient id="arc" x1="330" y1="694" x2="758" y2="446" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#007AFF"/>
-      <stop offset="100%" stop-color="#6BB6FF"/>
-    </linearGradient>
-    <linearGradient id="dot" x1="0" y1="716" x2="0" y2="808" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#30D158"/>
-      <stop offset="100%" stop-color="#24B44B"/>
-    </linearGradient>
-  </defs>
-  <path d="M 312 64 L 712 64 C 876 64 960 148 960 312 L 960 712 C 960 876 876 960 712 960 L 312 960 C 148 960 64 876 64 712 L 64 312 C 64 148 148 64 312 64 Z" fill="url(#bg)"/>
-  <path d="M 318 82 L 706 82 C 860 82 942 164 942 318 L 942 706 C 942 860 860 942 706 942 L 318 942 C 164 942 82 860 82 706 L 82 318 C 82 164 164 82 318 82 Z" fill="none" stroke="#7E8799" stroke-width="26"/>
-  <path d="M 326 698 A 262 262 0 1 1 698 698" fill="none" stroke="#353945" stroke-width="88" stroke-linecap="round"/>
-  <path d="M 326 698 A 262 262 0 1 1 764 446" fill="none" stroke="url(#arc)" stroke-width="88" stroke-linecap="round"/>
-  <rect x="378" y="380" width="268" height="82" rx="41" fill="#F8FAFC"/>
-  <rect x="471" y="420" width="82" height="238" rx="41" fill="#F8FAFC"/>
-  <circle cx="512" cy="762" r="46" fill="url(#dot)"/>
-</svg>`;
-
-await sharp(Buffer.from(faviconSvg))
+// 1. Crisp 32x32 favicon derived directly from canonical D-46 app_icon_master.svg (zero hard steel rim)
+const masterSvg = await readFile(masterSvgPath);
+await sharp(masterSvg)
   .resize(32, 32)
   .png({ compressionLevel: 9 })
   .toFile(fileURLToPath(new URL('favicon-32.png', publicDir)));
 
-// 2. Full-bleed opaque 180x180 apple-touch-icon.png (all 4 corners alpha == 255, zero iOS black corners)
+// 2. Full-bleed opaque 180x180 apple-touch-icon.png (D-46 palette stops, all 4 corners alpha == 255)
 const appleTouchSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="180" height="180">
   <defs>
     <linearGradient id="fullBg" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2E313A"/>
-      <stop offset="100%" stop-color="#181A20"/>
+      <stop offset="0%" stop-color="#343A46"/>
+      <stop offset="100%" stop-color="#1E222B"/>
     </linearGradient>
-    <linearGradient id="arcGrad" x1="345" y1="679" x2="740" y2="451" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#007AFF"/>
-      <stop offset="100%" stop-color="#6BB6FF"/>
+    <linearGradient id="arcGrad" x1="322.5" y1="701.5" x2="770.9" y2="442.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D7CF2"/>
+      <stop offset="100%" stop-color="#63B3FF"/>
     </linearGradient>
-    <linearGradient id="dotGrad" x1="0" y1="710" x2="0" y2="786" gradientUnits="userSpaceOnUse">
+    <linearGradient id="dotGrad" x1="0" y1="712" x2="0" y2="796" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#30D158"/>
       <stop offset="100%" stop-color="#24B44B"/>
     </linearGradient>
   </defs>
   <rect x="0" y="0" width="1024" height="1024" fill="url(#fullBg)"/>
-  <g transform="translate(512 512) scale(1.06) translate(-512 -512)">
-    <path d="M 345.1 678.9 A 236 236 0 1 1 678.9 678.9" fill="none" stroke="#353945" stroke-width="76" stroke-linecap="round"/>
-    <path d="M 345.1 678.9 A 236 236 0 1 1 740.0 450.9" fill="none" stroke="url(#arcGrad)" stroke-width="76" stroke-linecap="round"/>
-    <rect x="398" y="396" width="228" height="68" rx="34" fill="#F8FAFC"/>
-    <rect x="478" y="430" width="68" height="214" rx="34" fill="#F8FAFC"/>
-    <circle cx="512" cy="748" r="38" fill="url(#dotGrad)"/>
+  <g transform="translate(512 512) scale(0.96) translate(-512 -512)">
+    <path d="M 322.5 701.5 A 268 268 0 1 1 701.5 701.5" fill="none" stroke="#424A5C" stroke-width="82" stroke-linecap="round"/>
+    <path d="M 322.5 701.5 A 268 268 0 1 1 770.9 442.6" fill="none" stroke="url(#arcGrad)" stroke-width="82" stroke-linecap="round"/>
+    <rect x="386" y="380" width="252" height="74" rx="37" fill="#F8FAFC"/>
+    <rect x="475" y="414" width="74" height="234" rx="37" fill="#F8FAFC"/>
+    <circle cx="512" cy="754" r="42" fill="url(#dotGrad)"/>
   </g>
 </svg>`;
 
 const appleBuf = await sharp(Buffer.from(appleTouchSvg))
   .resize(180, 180)
-  .flatten({ background: { r: 24, g: 26, b: 32 } })
+  .flatten({ background: { r: 30, g: 34, b: 43 } })
   .ensureAlpha(1)
   .png({ compressionLevel: 9 })
   .toFile(fileURLToPath(new URL('apple-touch-icon.png', publicDir)));
@@ -82,7 +59,7 @@ for (const [cx, cy] of [[0, 0], [aw - 1, 0], [0, ah - 1], [aw - 1, ah - 1]]) {
   if (a !== 255) throw new Error(`apple-touch-icon corner (${cx},${cy}) alpha=${a} !== 255`);
 }
 
-// 3. Localized 1200x630 Sequoia OG images (with Obsidian Gauge + #14161B Dynamic Island preview)
+// 3. Localized 1200x630 Sequoia OG images (D-46 Obsidian Gauge + #14161B Dynamic Island preview)
 const icon = await readFile(iconPath);
 const resizedIcon = await sharp(icon).resize(88, 88).png().toBuffer();
 
@@ -91,9 +68,10 @@ const pages = [
     locale: 'zh',
     eyebrow: '开源 · 本地优先 · 零遥测',
     title: ['套餐余量，', '一眼看清。'],
-    subtitle: '5 大套餐/配额 · 5 类按量 API · 3 分类 Token · 灵动岛与悬浮胶囊',
+    subtitle: '5 大套餐/配额 · 5 类按量 API · 9-CLI 一键接入 · 灵动岛',
     font: 'Microsoft YaHei, PingFang SC, Hiragino Sans GB, sans-serif',
     titleSize: 64,
+    islandHeader: '灵动岛',
     islandTitle: 'Orca · 巡检协调',
     islandSub: '子代理 ×2 · 运行中',
     islandApproval: 'Codex CLI · 待审批',
@@ -105,9 +83,10 @@ const pages = [
     locale: 'en',
     eyebrow: 'Open source · Local first · Zero telemetry',
     title: ['Know what’s left,', 'at a glance.'],
-    subtitle: '5 plan/quota sources · 5 metered APIs · 3-way tokens · Island &amp; Capsule',
+    subtitle: '5 plan/quota sources · 5 metered APIs · 9-CLI setup · Dynamic Island',
     font: 'Segoe UI, -apple-system, Helvetica Neue, Arial, sans-serif',
     titleSize: 64,
+    islandHeader: 'Dynamic Island',
     islandTitle: 'Orca · Watchdog',
     islandSub: 'Subagent ×2 · Running',
     islandApproval: 'Codex CLI · Awaiting',
@@ -126,8 +105,8 @@ for (const page of pages) {
           <stop offset="100%" stop-color="#ECEEF2"/>
         </linearGradient>
         <linearGradient id="accentBar" x1="0" y1="0" x2="54" y2="0" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#007AFF"/>
-          <stop offset="100%" stop-color="#6BB6FF"/>
+          <stop offset="0%" stop-color="#1D7CF2"/>
+          <stop offset="100%" stop-color="#63B3FF"/>
         </linearGradient>
         <linearGradient id="approvalWash" x1="0" y1="0" x2="340" y2="0" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.18"/>
@@ -149,7 +128,7 @@ for (const page of pages) {
       <rect x="72" y="212" width="52" height="5" rx="2.5" fill="url(#accentBar)"/>
       <text x="72" y="298" fill="#11141B" font-family="${page.font}" font-size="${page.titleSize}" font-weight="700" letter-spacing="-1.5">${page.title[0]}</text>
       <text x="72" y="384" fill="#11141B" font-family="${page.font}" font-size="${page.titleSize}" font-weight="700" letter-spacing="-1.5">${page.title[1]}</text>
-      <text x="72" y="470" fill="#2C303A" font-family="${page.font}" font-size="21" font-weight="500">${page.subtitle}</text>
+      <text x="72" y="470" fill="#2C303A" font-family="${page.font}" font-size="20" font-weight="500">${page.subtitle}</text>
       <text x="72" y="544" fill="#0058B8" font-family="Segoe UI, -apple-system, Arial, sans-serif" font-size="16" font-weight="600">macOS 14+ · Windows 10/11 · MIT</text>
 
       <!-- Right all-weather #14161B Dynamic Island showcase card -->
@@ -157,24 +136,28 @@ for (const page of pages) {
         <rect x="0" y="0" width="380" height="316" rx="22" fill="#14161B" stroke="#2B303C" stroke-width="1.5"/>
         <line x1="22" y1="1.5" x2="358" y2="1.5" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
 
-        <!-- Top pill header -->
-        <circle cx="28" cy="34" r="5" fill="#30D158"/>
-        <text x="44" y="40" fill="#F8FAFC" font-family="Segoe UI, -apple-system, Arial, sans-serif" font-size="15" font-weight="650">Dynamic Island</text>
-        <rect x="278" y="22" width="78" height="24" rx="12" fill="#13353B" stroke="#7CF0FF" stroke-opacity="0.34"/>
-        <text x="317" y="38" text-anchor="middle" fill="#7CF0FF" font-family="Segoe UI, -apple-system, Arial, sans-serif" font-size="12" font-weight="700">Bot</text>
+        <!-- Top pill header with localized title and borderless D-35 tonal Bot pill -->
+        <circle cx="28" cy="34" r="4.5" fill="#30D158"/>
+        <text x="42" y="40" fill="#F8FAFC" font-family="${page.font}" font-size="15" font-weight="650">${page.islandHeader}</text>
+        <rect x="306" y="22" width="54" height="24" rx="12" fill="#153438"/>
+        <text x="333" y="38" text-anchor="middle" fill="#67E8F9" font-family="Segoe UI, -apple-system, Arial, sans-serif" font-size="12" font-weight="700">Bot</text>
 
-        <!-- Active Bot session row -->
+        <!-- Active Bot session row with R-A open-arc spinner silhouette and aligned elapsed -->
         <rect x="20" y="66" width="340" height="62" rx="12" fill="#21252F" stroke="#343A48"/>
-        <circle cx="42" cy="97" r="6" fill="#409CFF"/>
+        <circle cx="41" cy="97" r="7" fill="none" stroke="#1E3A5F" stroke-width="2.2"/>
+        <path d="M 41 90 A 7 7 0 0 1 48 97" fill="none" stroke="#60A5FA" stroke-width="2.2" stroke-linecap="round"/>
         <text x="60" y="92" fill="#F8FAFC" font-family="${page.font}" font-size="15" font-weight="650">${page.islandTitle}</text>
         <text x="60" y="114" fill="#B4BAC6" font-family="${page.font}" font-size="13">${page.islandSub}</text>
         <text x="342" y="102" text-anchor="end" fill="#85C2FF" font-family="ui-monospace, Consolas, monospace" font-size="13">01:42</text>
 
-        <!-- Pending approval row -->
+        <!-- Pending approval row with W-C/W-A sonar ring silhouette and aligned elapsed -->
         <rect x="20" y="140" width="340" height="48" rx="10" fill="#2A2015"/>
         <rect x="20" y="140" width="340" height="48" rx="10" fill="url(#approvalWash)"/>
         <rect x="20" y="146" width="3.5" height="36" rx="1.75" fill="#F59E0B"/>
-        <text x="38" y="169" fill="#FFC878" font-family="${page.font}" font-size="14" font-weight="600">${page.islandApproval}</text>
+        <circle cx="41" cy="164" r="7" fill="none" stroke="#FBBF24" stroke-opacity="0.45" stroke-width="1.6"/>
+        <circle cx="41" cy="164" r="3" fill="#FBBF24"/>
+        <text x="60" y="169" fill="#FFC878" font-family="${page.font}" font-size="14" font-weight="600">${page.islandApproval}</text>
+        <text x="342" y="169" text-anchor="end" fill="#FFCA6E" font-family="ui-monospace, Consolas, monospace" font-size="13">00:18</text>
 
         <!-- L2 #0E1015 3-category Token trough -->
         <rect x="20" y="206" width="340" height="88" rx="12" fill="#0E1015" stroke="#FFFFFF" stroke-opacity="0.08"/>

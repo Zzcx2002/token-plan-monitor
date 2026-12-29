@@ -5,13 +5,13 @@ export const zh = {
   meta: {
     title: 'Token Plan 用量监控 — 套餐余量，一眼看清',
     description:
-      'macOS 灵动岛与 Windows 悬浮胶囊用量工具，集中查看火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0 与 Codex 多套餐余量、按量 API 多余额双轨监控、3 分类分模型 Token 统计与 14 个本机 Agent 活动。零遥测，不上传用量。',
+      'macOS 与 Windows 双端灵动岛及配额监控工具，集中查看火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0 与 Codex 多套餐余量、按量 API 多余额双轨监控、3 分类分模型 Token 统计与 14 个本机 Agent 活动。零遥测，不上传用量。',
     ogAlt: 'Token Plan 用量监控：套餐余量，一眼看清。',
     featureList: [
       '火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0 与 Codex 五大套餐/配额来源集中监控',
-      '五类按量 API 双轨计量与无控制键桌面悬浮卡（4 种布局：条形 / 环形 / 堆叠套餐 / 堆叠按量，支持八方向缩放）',
-      '3 分类分模型 Token 统计（输入 / 输出 / 缓存读，含推理附注）与 macOS 灵动岛 / Windows 悬浮胶囊实时联动',
-      '4-CLI 一键接入（Claude Code、Codex CLI、Hermes、OpenClaw），逐项确认、时间戳备份与原子回滚',
+      '五类按量 API 双轨计量与无控制键桌面卡片（4 种布局：条形 / 环形 / 堆叠套餐 / 堆叠按量，支持八方向缩放）',
+      '3 分类分模型 Token 统计（输入 / 输出 / 缓存读，含推理附注）与双端灵动岛实时联动',
+      '9-CLI 一键接入（Claude Code、Codex CLI、Hermes、OpenClaw、OpenCode、Kimi Code、ZCode、MiniMax Code、Qwen Code），统一计划预览、时间戳备份与逆序回滚',
     ],
   },
   brandName: 'Token Plan',
@@ -41,11 +41,11 @@ export const zh = {
     eyebrow: '开源 · 本地优先 · 零遥测',
     titleLines: ['套餐余量，', '一眼看清。'],
     description:
-      '在 macOS 灵动岛与 Windows 悬浮胶囊随时查看火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0 与 Codex 配额，并集成按量多余额卡片、3 分类 Token 统计与本机 Agent 实时状态。',
+      '在 macOS 与 Windows 灵动岛随时查看火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0 与 Codex 配额，并集成按量多余额卡片、3 分类 Token 统计与本机 Agent 实时状态。',
     primaryCta: '立即下载',
     secondaryCta: '查看 GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64 位) {winVersion}',
-    uiNote: '应用界面目前为中文；Windows 原生 Rust 单文件版 v0.4.0（5.84 MiB / 6,125,568 B）已在 main 合入实测，待下次 Release 打包发布，当前公开 Release 仍为 v0.3.0。',
+    uiNote: '应用界面目前为中文；Windows 原生 Rust 单文件版 v0.4.0（4.777 MiB / 5,008,896 B，FileVersion 0.4.0.0）已在本机打包验收待公开挂载，当前线上公开 Release 仍为 v0.3.0。',
     previewCaption: '产品界面预览 · 示例数据（切换标签探索四类视图，灵动岛支持待机与展开切换）',
     previewAria: '产品桌面与灵动岛交互预览',
   },
@@ -89,7 +89,7 @@ export const zh = {
       idleLabel: '待机微胶囊',
       idleCapsuleText: '等待中 · 今日 2.16M',
       idleHint: '点击切换为展开态，查看 Orca Bot、待审批提醒与 3 分类 Token 凹槽。',
-      expandedHeader: 'macOS 灵动岛 · Windows 悬浮胶囊',
+      expandedHeader: 'macOS 与 Windows 灵动岛',
       pillHeadline: 'Orca Bot · 子代理运行中',
       pillMeta: 'Codex 待审批 · 今日 2.16M',
       troughTotal: '今日 2.16M',
@@ -147,7 +147,7 @@ export const zh = {
         mark: '火',
         name: '火山方舟',
         plans: 'Agent Plan · Coding Plan',
-        detail: '查看 5 小时、每周与每月窗口；接口提供时同时显示 AFP 或额度，并支持 Claude Code、Codex CLI、Hermes 与 OpenClaw 4-CLI 接入。',
+        detail: '查看 5 小时、每周与每月窗口；接口提供时同时显示 AFP 或额度，并支持 9-CLI 统一接入。',
         tiers: [
           {
             plan: 'Agent Plan 个人版',
@@ -173,7 +173,7 @@ export const zh = {
         mark: '百',
         name: '阿里云百炼',
         plans: 'Token Plan 个人版 · Coding Plan',
-        detail: '按接口能力展示剩余比例与重置时间，不虚构绝对数字；地域限定北京集群（cn-beijing），兼容 4-CLI 接入。',
+        detail: '按接口能力展示剩余比例与重置时间，不虚构绝对数字；地域限定北京集群（cn-beijing），兼容 9-CLI 接入。',
         tiers: [
           {
             plan: 'Token Plan 个人版',
@@ -216,7 +216,7 @@ export const zh = {
         brand: 'antigravity',
         mark: 'AG',
         name: 'Antigravity 2.0',
-        plans: '本地配额 · 灵动岛与悬浮胶囊',
+        plans: '本地配额 · 灵动岛实时状态',
         detail: '仅通过本机 127.0.0.1 回环端口与只读日志追踪模型配额与 Agent / 子代理活动，不读取 Google OAuth 凭据。',
         columns: { tier: '方式', price: '通道', quota: '能力' },
         tiers: [
@@ -291,7 +291,7 @@ export const zh = {
     orcaHighlight: {
       title: 'Orca 宿主与 Bot 联动',
       badge: 'Bot',
-      description: '自动识别活跃 Orca Bot 协调会话并标注青色高对比 Bot 徽章，休眠 Bot 自动静默隐藏；深色模式下为 OpenClaw 等暗色图标叠加 35% 亮底托保证清晰辨识。',
+      description: '自动识别活跃 Orca Bot 协调会话并标注青色高对比无描边 Bot 徽章，休眠 Bot 自动静默隐藏；桌面端内置 16 对透明深色自适应图标，网页矢量预览在深色模式下为 OpenClaw 保留高对比亮底托。',
     },
     footnote: '以上 7 项 Token 统计与 14 项活动识别均为本机只读，绝不读取对话正文、系统提示词或任何凭证文件。',
     items: [
@@ -313,44 +313,44 @@ export const zh = {
   },
   features: {
     title: '少一点打扰，多一点确定。',
-    description: 'Windows 原生 Rust 单文件 v0.4.0 已在 main 合入实测（待下次 Release 打包发布）：5.84 MiB（精确 5.8418 MiB / 6,125,568 B · PrivWS ~10–14 MiB · GDI 20 / USER 14 · 0 GPU / VCRUNTIME140 DLL · 67 ClearType 场景 · 184/184 Oracle 0 diff）。',
+    description: 'Windows 原生 Rust 单文件 v0.4.0 已在 b3206df 实测签收：4.777 MiB（5,008,896 B · FileVersion 0.4.0.0 · PrivWS 13.12–17.09 MiB · GDI 16 / USER 14 · 0 GPU / VCRUNTIME140 / winmm DLL · 123 个 ClearType 场景 · 184/184 Oracle 0 diff）。',
     items: [
       {
         icon: 'gauge',
-        title: '无控制键悬浮卡（4 布局）与 5 页签设置',
+        title: '5-L1 全高侧栏与 4 子页签设置',
         description:
-          '桌面悬浮卡省去最小化/最大化/关闭按钮防误触，保留拖动、刷新、八方向缩放与主题切换，支持条形、环形、堆叠套餐与堆叠按量 4 种布局；设置中心统一为 5 页签（套餐 / 按量 / 偏好 / Agent 监控 / Agent 接入）。',
+          'Windows 桌面端采用 5 项全高侧栏（概览 / Token 统计 / 用量历史 / Agent 接入 / 设置），支持折叠窄轨与不透明 L3 浮层；设置中心收敛为 4 子页签（套餐 / 按量 / 偏好 / Agent 监控），桌面卡片支持 4 种布局与八方向缩放。',
       },
       {
         icon: 'chart',
-        title: '3 分类分模型 Token 统计',
+        title: '3 分类 Token 统计与诚实离线缓存',
         description:
-          '聚合 7 类本机只读日志（含 Hermes state.db 与 OpenClaw sessions/*.jsonl）与本地代理计数，按模型清晰展示输入 / 输出 / 缓存读 3 类构成（推理 Token 作为输出行内附注，底层账本无损留存原始字段）。',
+          '聚合 7 类本机只读日志与本地代理计数，按模型展示输入 / 输出 / 缓存读 3 类构成（推理 Token 作为输出行内附注，底层账本无损留存）；断网或未确认重置时显示“缓存”与“重置待确认”徽章，不虚构实时值。',
       },
       {
         icon: 'bell',
-        title: '双端灵动载体与耗尽预警',
+        title: '双端灵动岛、对齐会话树与相位动效',
         description:
-          'macOS 灵动岛（原生 AppKit / PyObjC）与 Windows 悬浮胶囊（全天候曜石黑 #14161B）常驻跟踪 14 个内置 Agent、子代理与待审批提醒，低于阈值即发送系统通知。',
+          'macOS（原生 AppKit / PyObjC）与 Windows（全天候曜石黑 #14161B）灵动岛均实时跟踪 14 个内置 Agent、对齐子代理树与无描边 Bot 徽章，配备单调相位状态图标与减弱动效瞬间切换，低额度及时发送系统通知。',
       },
       {
         icon: 'code',
-        title: '4-CLI 一键接入与安全合并',
+        title: '9-CLI 计划优先接入与运行锁保护',
         description:
-          '在「Agent 接入」页签选择服务商、模型与档位，逐项确认并保留时间戳备份后，安全合并写入 Claude Code、Codex CLI、Hermes 或 OpenClaw 本地配置，支持权限收紧与回滚。',
+          '在「Agent 接入」集中管理 Claude Code、Codex CLI、Hermes、OpenClaw、OpenCode、Kimi Code、ZCode（含运行中写入保护）、MiniMax Code 与 Qwen Code，统一预览、凭据掩码清除、时间戳备份与逆序回滚；闭源 IDE 仅提供只读复制指引。',
       },
     ],
   },
   history: {
     title: '原生分组桌面主窗，双主题一目了然。',
-    description: '右侧为 main（6c2e6c5）实拍的 Windows 桌面主窗概览界面（浅/深双主题同尺寸 760×620），采用全新曜石仪表盘标题栏图标、Inset Grouped 分组卡片与青色 Bot 徽章；切换到「用量历史」页签还可查看 24 小时至 90 天趋势与重置断点。',
+    description: '右侧为 b3206df 实拍的 Windows 桌面主窗概览界面（浅/深双主题同尺寸 920×640），展示 5-L1 全高侧栏、柔和微棱曜石仪表盘标题栏图标与 Inset Grouped 分组卡片；切换到「用量历史」还可查看 24 小时至 90 天趋势与重置断点。',
     points: [
-      '概览页直显活跃会话、子代理树与待审批提醒，支持 Orca Bot 高对比徽章',
-      '全新曜石仪表盘图标随主窗标题栏、系统托盘与官网资产全线统一',
-      '「用量历史」页签支持 24 小时、7 天、30 天、90 天视图，重置处断开不连线',
+      '左侧 5 项全高侧栏将「Agent 接入」独立成页，支持折叠窄轨与高对比焦点环',
+      '柔和微棱曜石仪表盘图标随主窗标题栏、系统托盘与官网资产全线统一',
+      '「用量历史」支持 24 小时、7 天、30 天、90 天视图，重置处断开不连线',
     ],
-    imageAlt: 'Windows 桌面主窗概览实拍图（760×620），展示曜石仪表盘标题栏图标、Inset Grouped Agent 会话分组卡、Orca 青色 Bot 徽章与待审批状态',
-    caption: 'main（6c2e6c5）离线实拍预览（示例数据，760×620）；随系统或页面主题自动切换浅色与深色截图。',
+    imageAlt: 'Windows 桌面主窗概览实拍图（920×640），展示 5-L1 全高侧栏、柔和微棱曜石仪表盘标题栏图标、套餐余量卡与 Inset Grouped 会话区域',
+    caption: 'b3206df 离线实拍预览（示例数据，920×640）；随系统或页面主题自动切换浅色与深色截图。',
   },
   privacy: {
     title: '只显示真实数据，也只留在本机。',
@@ -376,7 +376,7 @@ export const zh = {
     ],
     honesty: '历史仅保存在本机，默认保留 90 天；所有趋势与耗尽时刻都是基于本地记录的估算。',
     caveat:
-      '例外说明：界面监控与日志扫描均为只读；仅在您主动启用「Agent 接入」或 Agent Hook 时，才会在逐项确认并带时间戳备份后合并写入 ~/.claude/settings.json 与 ~/.claude.json、~/.codex/config.toml（默认直写令牌，可选环境变量引用模式不写明文；绝不触碰 auth.json）、~/.hermes/config.yaml（写入具名 providers.tpm-* 与 model.{provider,default}，主动剥离旧 model 连接键，绝不读写 .env）、~/.openclaw/ 下 openclaw.json / auth-profiles.json / 按需 models.json（绝不修改 OAuth 配置或无关服务商，多文件逆序原子回滚），或 ~/.gemini/config/hooks.json。',
+      '例外说明：界面监控与日志扫描均为只读；仅在您主动启用 9-CLI「Agent 接入」或 Agent Hook 时，才会在统一计划确认并带时间戳备份后按需合并写入 ~/.claude/settings.json 与 ~/.claude.json、~/.codex/config.toml（可选环境变量引用，绝不触碰 auth.json）、~/.hermes/config.yaml（写入具名 providers.tpm-* 与 model.{provider,default}，剥离旧 model 连接键，绝不读写 .env）、~/.openclaw/ 下 openclaw.json / auth-profiles.json / models.json（绝不修改 OAuth 配置）、~/.config/opencode/opencode.json、~/.kimi-code/config.toml、~/.zcode/v2/ 下的供应商配置文件（运行中禁止写入）、~/.minimax/config.yaml、~/.qwen/settings.json 或 ~/.gemini/config/hooks.json，失败时按逆序原子回滚。',
     caveatLink: '查看完整安全说明',
   },
   download: {
@@ -384,7 +384,7 @@ export const zh = {
     description: '免费、MIT 开源，不需要注册。macOS 与 Windows 均提供公开发行包。',
     comingSoonBadge: '即将发布',
     verified: '发布信息核对日期：{date}',
-    versionLag: '注：当前公开 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；Windows 原生 Rust 单文件 v0.4.0（5.84 MiB / 6,125,568 B）已在 main 合入实测，待下次 Release 打包发布。',
+    versionLag: '注：当前线上公开 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；原生 Rust 单文件 v0.4.0（4.777 MiB / 5,008,896 B，FileVersion 0.4.0.0）已从 b3206df 完成本地打包验收，待确认后挂载至 Release。',
     mac: {
       badge: '可下载',
       title: 'macOS',
@@ -393,18 +393,18 @@ export const zh = {
       cta: '下载 DMG',
       checksum: 'SHA-256 校验文件',
       detailsSummary: '首次打开与 Gatekeeper',
-      details: '当前安装包为 ad-hoc 签名，未经过 Apple 公证。确认来源与校验值后，可在“系统设置 → 隐私与安全性”选择“仍要打开”。无需也不应关闭系统安全保护。',
+      details: '当前安装包为 ad-hoc 签名，未经过 Apple 公证。确认来源与校验值后，可在“系统设置 > 隐私与安全性”选择“仍要打开”。无需也不应关闭系统安全保护。',
     },
     windows: {
       badge: '可下载',
       title: 'Windows',
       requirements: 'Windows 10 / 11 · 64 位 · {version}',
-      description: '当前公开包为便携 ZIP（解压后运行 TokenPlanMonitor.exe，免装 Python）；main 已合入原生 Rust 单文件 v0.4.0（5.84 MiB，0 GPU / VCRUNTIME140 DLL），待下个 Release 发布。',
+      description: '当前公开包为 v0.3.0 便携 ZIP（pystray 托盘提示点击受限仅限于 v0.3.0 / Python 旧版）；原生 Rust 单文件 v0.4.0（4.777 MiB，0 GPU / VCRUNTIME140 / winmm DLL）已从 b3206df 验收完毕，待公开挂载。',
       cta: '下载便携 ZIP',
       checksum: 'SHA-256 校验文件',
       source: '也可以从源码运行',
       detailsSummary: '首次运行与 SmartScreen',
-      details: '当前可执行文件未购买商业代码签名证书，首次运行可能出现 SmartScreen。确认下载来自本仓库 Release 且 SHA-256 校验通过后，再选择“更多信息 → 仍要运行”。',
+      details: '当前可执行文件未购买商业代码签名证书，首次运行可能出现 SmartScreen。确认下载来自本仓库 Release 且 SHA-256 校验通过后，再选择“更多信息 > 仍要运行”。',
     },
     uiNote: '应用界面目前为中文。英文网站与英文 README 不影响应用内语言。',
   },
@@ -422,7 +422,7 @@ export const zh = {
       },
       {
         question: 'macOS 与 Windows 分别采用什么技术实现？Windows Rust v0.4.0 何时可下载？',
-        answer: 'macOS 版目前为原生 AppKit / PyObjC 菜单栏与刘海灵动岛应用，公开 Release 为 v0.4.0 DMG。Windows 公开 Release 目前为 v0.3.0 便携 ZIP；而原生 Rust 单文件 v0.4.0（5.84 MiB / 6,125,568 B、PrivWS ~10–14 MiB、GDI 20 / USER 14、67 ClearType 场景、184/184 Oracle 0 diff）已在 main 合入实测，待下次正式打 tag 发布。',
+        answer: 'macOS 版目前为原生 AppKit / PyObjC 菜单栏与刘海灵动岛应用，公开 Release 为 v0.4.0 DMG。Windows 线上公开 Release 目前仍为 v0.3.0 便携 ZIP（pystray 气泡点击限制仅适用 v0.3.0 / Python 旧版）；原生 Rust 单文件 v0.4.0（4.777 MiB / 5,008,896 B，FileVersion 0.4.0.0，PrivWS 13.12–17.09 MiB，GDI 16 / USER 14，123 个 ClearType 场景，184/184 Oracle 0 diff）已从 b3206df 完成本地打包验收，待确认后挂载至 v0.4.0 Release。',
       },
       {
         question: 'Token 统计为什么只分“输入 / 输出 / 缓存读”3 类？',
@@ -430,7 +430,7 @@ export const zh = {
       },
       {
         question: '一键“Agent 接入”会覆盖我原有的 Hermes 或 CLI 配置吗？如何回滚？',
-        answer: '不会盲目覆盖。所有写入均需您逐项确认并自动生成带时间戳备份：Hermes 采用具名 providers.tpm-* 与 model.{provider,default} 合并写入并主动剥离旧 model 连接键（绝不读写 .env）；Claude Code、Codex CLI 与 OpenClaw 均按最小范围安全合并，支持多文件逆序原子回滚，且不会触碰 OAuth 配置或 auth.json。',
+        answer: '不会盲目覆盖。9-CLI 统一计划预览会在写入前逐项列出变更并自动生成带时间戳备份：Hermes 采用具名 providers.tpm-* 与 model.{provider,default} 合并写入并主动剥离旧 model 连接键（绝不读写 .env）；ZCode 运行中自动阻止写入避免损坏；全部 9 个 CLI 目标均支持最小范围合并与逆序原子回滚，绝不触碰 OAuth 配置或 auth.json。',
       },
       {
         question: '应用有英文界面吗？开源协议是什么？',

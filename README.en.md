@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>3</strong> cloud plans · <strong>2</strong> local quota probes · <strong>5</strong> metered APIs · <strong>14</strong> built-in agents · <strong>7</strong> read-only log sources · <strong>4</strong>-CLI hookup · <strong>0</strong> telemetry or usage uploads
+  <strong>3</strong> cloud plans · <strong>2</strong> local quota probes · <strong>5</strong> metered APIs · <strong>14</strong> built-in agents · <strong>7</strong> read-only log sources · <strong>9</strong>-CLI hookup · <strong>0</strong> telemetry or usage uploads
 </p>
 
 | Desktop card · light | Desktop card · dark |
@@ -40,7 +40,7 @@ Three cloud plan providers today — **Volcengine Ark (火山方舟)** (Agent Pl
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0 (published); native Rust v0.4.0 on `main` | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64-bit |
 
-> **Native Rust Windows `v0.4.0` (`main`) measured footprint**: single-file **`5.74 MiB`** (exact `5.7422 MiB` / `6,021,120 B`), `PrivWS 6.83–8.40 MiB`, `GDI 7 / USER 10`, `idle CPU 0.00–0.60%`, `agent-hook 8.13–8.92 ms` (warm `7.41 ms`), `0 GPU / VCRUNTIME140 DLL`. The download link above still points to the published `v0.3.0` portable ZIP pending the R3 release tag.
+> **Native Rust Windows `v0.4.0` (`b3206df` verified baseline) footprint**: single-file **`4.777 MiB`** (exact `5,008,896 B` · `FileVersion 0.4.0.0`), `PrivWS 13.12–17.09 MiB`, `GDI 16 / USER 14`, `0 GPU / VCRUNTIME140 / winmm DLL`, `123` ClearType scenes, `184/184` Golden Oracle `0 diff`. During Pre-Phase the download link above still points to the published `v0.3.0` portable ZIP until the `v0.4.0` Windows ZIP is uploaded to Releases.
 
 Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch guidance are under [Install](#install); the [product site download section](https://zzcx2002.github.io/token-plan-monitor/en/#download) links to the same files. Windows can also [run from source](#run-from-source).
 
@@ -67,27 +67,27 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 **Does**:
 
 - **Multi-plan capacity & metered multi-balance dual-track**: queries official APIs or keyless local quota probes on a schedule (every 15 minutes by default, configurable 5–1440 minutes); supports multiple Volcengine Ark / Model Studio / Xiaomi MiMo Token Plan accounts plus local Antigravity 2.0 and Codex CLI quota probes, and metered API tracking across Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints via local proxy metering and log/billing reconciliation. Hover for a summary and click for remaining percentages, progress bars, and reset times; keeps a draggable, resizable card on your desktop (with adaptive HUD rings, Bento grids, and stacked multi-account metered balance cards on macOS).
-- **Per-model Token Stats & Agent Island linkage**: dedicated Token 统计 (Token Statistics) view aggregates 7 read-only local log sources (Claude Code, Codex, Antigravity, MiMo Code, OpenCode, Hermes `state.db`, OpenClaw `sessions/*.jsonl`) plus local proxy metering, breaking down input, cache read/write, output, and reasoning tokens per model with cache-hit rings and multi-day trends; Agent Island detects 14 built-in AI Agents (Claude Code, Codex, Antigravity, MiMo Code, Hermes, Trae, Qoder, OpenClaw, Cursor, OpenCode, Gemini CLI, Windsurf, Kiro, Qwen Code), custom process keywords, and subagent activity in real time with live `+Δ` pulse linkage.
-- **Local history and early alerts**: every successful query is appended to local history, which powers consumption-rate and exhaustion-time estimates; one system notification (macOS Notification Center / Windows tray toast) is sent when any window's remaining drops below a configurable threshold (default 10%), re-arming after a reset or recovery. A failed query keeps the last successful result and labels it as stale. Every trend and exhaustion time is explicitly an estimate based on local records.
-- **Optional 4-CLI hookup (Claude Code, Codex CLI, Hermes, OpenClaw)**: from the **Agent 接入** tab, pick a provider and model, review an itemized change list, then merge into local config with timestamped backups and rollback safety. Claude Code / Codex direct writes may leave a plaintext inference key in `~/.claude/settings.json` or `~/.codex/config.toml` (`~/.codex/auth.json` is never touched); Hermes merges only `model.{base_url,api_key/key_env,api_mode}` in `~/.hermes/config.yaml` and never touches `.env`; OpenClaw merges only `openclaw.json`, `auth-profiles.json`, and conditional `models.json` with reverse-order atomic rollback without modifying OAuth profiles or unrelated providers. See [Claude Code & Codex CLI hookup](#claude-code-hookup).
+- **Per-model Token Stats & Dynamic Island linkage**: dedicated Token 统计 (Token Statistics) view aggregates 7 read-only local log sources (Claude Code, Codex, Antigravity, MiMo Code, OpenCode, Hermes `state.db`, OpenClaw `sessions/*.jsonl`) plus local proxy metering into strictly 3 UI segments — **Input / Output (inline reasoning note) / Cache read** (raw ledger fields remain lossless) — with cache-hit rings and multi-day trends; Dynamic Island detects 14 built-in AI Agents, custom process keywords, and subagent activity in real time with monotonic phase icons and live `+Δ` pulse linkage.
+- **Local history and early alerts**: every successful query is appended to local history, which powers consumption-rate and exhaustion-time estimates; one system notification (macOS Notification Center / Windows tray toast) is sent when any window's remaining drops below a configurable threshold (default 10%), re-arming after a reset or recovery. When offline or past an unconfirmed reset, the last successful result is preserved with explicit `缓存` (Cached) and `重置待确认` (Reset pending) pills. Every trend and exhaustion time is explicitly an estimate based on local records.
+- **Optional 9-CLI hookup (Claude Code, Codex CLI, Hermes, OpenClaw, OpenCode, Kimi Code, ZCode, MiniMax Code, Qwen Code)**: from the top-level L1 **Agent 接入** sidebar tab, use Plan-First batch preview with fixed lock-order writes, timestamped backups, and reverse-order atomic rollback (ZCode enforces a running-process lock guard; closed-source IDEs show read-only copy guidance). Claude Code / Codex direct writes may leave a plaintext inference key in `~/.claude/settings.json` or `~/.codex/config.toml` (`~/.codex/auth.json` is never touched); Hermes merges named `providers.tpm-*` and `model.{provider,default}` in `~/.hermes/config.yaml` while stripping legacy connection keys and never touching `.env`; OpenClaw merges only `openclaw.json`, `auth-profiles.json`, and conditional `models.json` without modifying OAuth profiles or unrelated providers. See [9-CLI hookup & security boundaries](#claude-code-hookup).
 
 **Does not**:
 
 - It never converts AFP or quota units into tokens, and never infers capacity from request logs. If the API only returns a percentage, you only get a percentage — no invented absolute numbers.
 - It does not read or modify the configuration or databases of CC Switch or the Model Studio CLI (the protocol implementations were studied from both, but nothing depends on them).
 - It uploads no usage data anywhere; there is no telemetry. The program only contacts official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and user-configured OpenAI / Anthropic-compatible HTTPS URLs) and local `127.0.0.1` (Antigravity and the metered local proxy), and accepts no custom scripts or arbitrary unconfigured URLs.
-- It does not register itself to launch at login.
+- Launch at login is OFF by default (opt-in only in Settings; extracting the portable ZIP never registers auto-start).
 
 ## Support matrix
 
 | | macOS | Windows |
 | --- | --- | --- |
-| Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (`v0.3.0`); native Rust single-file `v0.4.0` on `main` (`5.74 MiB` / `6,021,120 B`) |
-| Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (native exe, `0 GPU / VCRUNTIME140 DLL`); Python 3.11+ for legacy source runs |
+| Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (`v0.3.0`); native Rust single-file `v0.4.0` verified at `b3206df` (`4.777 MiB` / `5,008,896 B`) |
+| Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (native exe, `0 GPU / VCRUNTIME140 / winmm DLL`); Python 3.11+ for legacy source runs |
 | Providers | Volcengine Ark + Model Studio + Xiaomi MiMo Token Plan + local Antigravity / Codex probes + Metered APIs (multi-plan & multi-account) | same |
-| Desktop card | three columns, Bento rings, or stacked metered multi-balance card; floating card or desktop component | D-22 floating card: no min/max/close buttons; keeps drag, refresh, edge resize, theme toggle, and 4 layouts (`bar`, `ring`, `stacked_plans`, `stacked_metered`) |
-| 4-CLI hookup | Claude Code, Codex CLI, Hermes, OpenClaw (Settings → Agent 接入 tab) | same (5-tab progressive-disclosure Settings Center) |
-| Token stats | yes (dedicated Token 统计 window from menu bar, details footer, or `⌘T`) | yes (top Token 统计 tab in unified window & tray menu) |
+| Desktop card | three columns, Bento rings, or stacked metered multi-balance card; floating card or desktop component | minimal floating card: no min/max/close buttons; keeps drag, refresh, 8-direction resize, theme toggle, and 4 layouts (`bar`, `ring`, `stacked_plans`, `stacked_metered`) |
+| 9-CLI hookup | Claude Code, Codex CLI, Hermes, OpenClaw (macOS AppKit keeps Settings > Agent 接入 5-tab baseline) | Full 9-CLI Plan-First hookup (top-level L1 Agent 接入 sidebar tab + 4-subtab Settings Center) |
+| Token stats | yes (dedicated Token 统计 window from menu bar, details footer, or `⌘T`) | yes (L1 sidebar Token 统计 tab & tray menu) |
 | Low-quota alerts | Notification Center, configurable threshold, click opens details | tray balloon toast, configurable threshold; toast clicks are limited (see Alerts) |
 | Usage history & trends | yes (trend line in the details window + usage-history window) | yes (trend line in the details window + usage-history window) |
 | Appearance | light / dark / system, switchable in-app | light / dark / system, switchable in-app |
@@ -135,7 +135,7 @@ To confirm the download is intact, put the DMG and the [SHA-256 checksum file](h
 shasum -a 256 -c TokenPlanMonitor-0.4.0-arm64.dmg.sha256
 ```
 
-The bundle is only ad-hoc signed locally: no Developer ID signature, no Apple notarization. A copy downloaded from the network may be blocked by Gatekeeper on first launch. Once you are satisfied with the source, use **Open Anyway** under System Settings → Privacy & Security, then confirm **Open**. Do **not** turn off your system security protections or strip the app's quarantine attribute.
+The bundle is only ad-hoc signed locally: no Developer ID signature, no Apple notarization. A copy downloaded from the network may be blocked by Gatekeeper on first launch. Once you are satisfied with the source, use **Open Anyway** under System Settings > Privacy & Security, then confirm **Open**. Do **not** turn off your system security protections or strip the app's quarantine attribute.
 
 > `v0.4.0` ships the macOS Apple Silicon DMG first; the Windows portable zip stays at `v0.3.0`. Windows users wanting `v0.4.0` features can [run from source](#run-from-source).
 
@@ -155,7 +155,7 @@ With Git Bash or coreutils you can instead run `sha256sum -c TokenPlanMonitor-0.
 
 Once verified, extract the zip into a folder **your user can write to** (e.g. under `%LOCALAPPDATA%\Programs` or Documents; do not use protected locations such as `C:\Program Files`) and double-click `TokenPlanMonitor.exe`. The app is portable: config, history and logs are written to the `data\` and `logs\` folders next to the exe. Moving the whole folder migrates everything; deleting it uninstalls the app (the Credential Manager entries must be removed separately, see below). No administrator rights needed, no login item.
 
-The exe has no paid code-signing certificate, so SmartScreen may show "Windows protected your PC" on first launch. After confirming the download comes from this repository's Release and the sha256 check matches, choose **More info → Run anyway**.
+The exe has no paid code-signing certificate, so SmartScreen may show "Windows protected your PC" on first launch. After confirming the download comes from this repository's Release and the sha256 check matches, choose **More info > Run anyway**.
 
 A Windows named mutex prevents duplicate launches, so double-clicking twice will not create a second tray instance.
 
@@ -236,25 +236,28 @@ Below each reset time there is a trend caption: consumption rate (about x%/hour,
 
 ### Windows
 
-Windows uses a unified main window with four top navigation tabs: **概览 (Overview)**, **Token 统计 (Token statistics)**, **用量历史 (Usage history)**, and **设置 (Settings)**. Single-click the tray icon to open the main window (hover for a summary, right-click for window details, Token 统计, and actions). The desktop floating card uses the D-22 frameless design (**no min / max / close buttons**), keeping drag, refresh dot/spinner, edge and corner resize, theme toggle, and **4 layouts** (`bar`, `ring`, `stacked_plans`, `stacked_metered`). A **single click opens the main window** (a drag never misfires); it starts top-most and can be un-pinned or restored from the tray menu 桌面卡片.
+Native Rust Windows uses a unified main window with a **5-L1 full-height left sidebar**: **概览 (Overview)**, **Token 统计 (Token statistics)**, **用量历史 (Usage history)**, **Agent 接入 (Agent hookup)**, and **设置 (Settings)** — with collapsible rail (`184dp <-> 56dp`, `<800dp / >=840dp` hysteresis) and **4 sticky Settings subtabs** (**套餐 / 按量 / 偏好 / Agent 监控**). Single-click the tray icon to open the main window (hover for a summary, right-click for window details, Token 统计, and actions). The desktop card omits **min / max / close buttons**, keeping drag, refresh dot/spinner, 8-direction resize, theme toggle, and **4 layouts** (`bar`, `ring`, `stacked_plans`, `stacked_metered`). A **single click opens the main window** (a drag never misfires); it starts top-most and can be un-pinned or restored from the tray menu 桌面卡片.
 
-### Multi-plan, metered multi-balance, Token Stats & Agent Island
+<img src="docs/images/island-expanded.png" width="460" alt="Native Windows Dynamic Island expanded state (dark 125% DPI): aligned session tree, borderless Bot pill, approval highlight, and 3-category token trough (offline preview, sample data)">
 
-- **5-tab progressive-disclosure Settings Center**: macOS Settings is organized into 5 tabs — **套餐 (Plans)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent**, and **Agent 接入 (Agent hookup)**; the Windows unified window's **设置 (Settings)** tab is organized into **账号 (Accounts)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent 监控 (Agent Monitoring)**, and **Agent 接入 (Agent hookup)** — using collapsible sections for cloud and local quota sources, 5 metered API providers & local proxy, appearance/refresh/alerts, 14 built-in local Agents + custom keywords & hooks, and **4-CLI hookup** (Claude Code, Codex CLI, Hermes, OpenClaw).
-- **Token Stats & Agent Island linkage**: the dedicated **Token 统计 (Token statistics)** view (menu bar / details footer / `⌘T` on macOS, top tab on Windows) breaks down input, cache read/write, output, and reasoning tokens per model with cache-hit rings and multi-day trends, linked live via `+Δ` pulses to Agent Island, which monitors 14 built-in local Agents (Claude Code, Codex, Antigravity, MiMo Code, Hermes, Trae, Qoder, OpenClaw, Cursor, OpenCode, Gemini CLI, Windsurf, Kiro, Qwen Code — including Hook tracking and 5 subagent trackers) plus custom process keywords in real time.
+### Multi-plan, metered multi-balance, Token Stats & Wave R10A–R10E highlights
+
+- **Navigation & Settings Center**: macOS keeps its native AppKit / PyObjC 5-tab Settings baseline (**套餐 / 按量 / 偏好 / Agent / Agent 接入**); Windows promotes **Agent 接入** to the top-level L1 sidebar and keeps **4** sticky Settings subtabs (**套餐 / 按量 / 偏好 / Agent 监控**) with collapsible sections for cloud/local quota sources, 5 metered API providers & local proxy, appearance/refresh/alerts, and 14 built-in local Agents + custom keywords.
+- **Token Stats & Dynamic Island linkage**: the dedicated **Token 统计** view breaks down strictly 3 UI segments — **Input / Output (inline reasoning note) / Cache read** (raw ledger lossless) — with cache-hit rings and multi-day trends, linked live via `+Δ` pulses to the Dynamic Island (14 built-in Agents, Hook tracking, 5 subagent trackers).
+- **Wave R10A–R10E highlights (`b3206df`)**: Soft-Bevel Obsidian Gauge icon & dual-theme icon pool (42 PNGs / 16 dark pairs incl. `zcode`); Pass-2 opaque L3 dropdowns & hover tooltips; offline `缓存` (Cached) and `重置待确认` (Reset pending) amber pills; aligned Agent tree & borderless cyan `Bot` pill; monotonic phase icons (`R-A` / `W-A` / `W-C` / error cross) with instant reduced-motion snapping.
 
 ### Usage history and low-quota alerts
 
 - **History**: every successful query appends one row to `history/<provider>.<region>.jsonl` (see the data directory below), containing only the percentages/amounts the API reported plus a one-way fingerprint of the AccessKey ID — never credentials. Unchanged values are recorded at most once per 15 minutes; any change is recorded immediately. Retention is 90 days and 10,000 rows per file with automatic rotation. Switching provider or account does **not** clear history (trends only use the current account and window cycle); delete the file to remove it. On macOS, the history window can assign the current account’s legacy rows to a region once. The original file is retained.
 - **History window**: the menu's 用量历史 (Usage history) opens a standalone window (or switches to the 用量历史 tab in the Windows unified window) with one remaining-% line/area chart per quota window present in the current snapshot (fixed 0–100 axis). A single range selector at the top (24小时 / 7天 / 30天 / 90天 — 24 hours / 7 / 30 / 90 days, default 24 hours; 90 days is the retention cap) rescopes every chart at once. Each window cycle is its own line segment — **the line breaks at resets, never connects across them** — with a hairline and a 重置 (Reset) caption at the cut (captions drop out automatically when cycles are too dense); the alert threshold is a dashed reference line at the remaining-% threshold. Hovering shows a crosshair and a value-first tooltip (remaining %, time, and absolutes only when the API reported them); each chart has a 数据列表 (Data list) disclosure table so every bucketed sample is readable without hovering. Only the **current account**'s history is shown; percent-only plans never display fabricated absolutes; thin evidence says so in words. History is seeded from disk at launch and retained across failed refreshes. Both platforms draw from the same layout data: macOS renders natively, while native Rust Windows `v0.4.0` renders via DirectWrite / tiny-skia (the published `v0.3.0` ZIP still uses Tk Canvas); data, reset breaks, threshold lines and interactions match.
 - **Alerts**: the Settings "低额度告警" group toggles system notifications, sets the threshold (1–99%) and optionally reminds on window resets. A window notifies once per downward crossing; recovery above the threshold or a window reset re-arms it, so there is no repeat spam. Restarting the app while still low reminds once more.
-- **Channels**: macOS uses Notification Center (authorization is requested once; if denied it falls back to the legacy notification API, and if that is unavailable the Settings window says so honestly); clicking a notification opens the details window. Low-quota notifications are **time-sensitive**, so they can break through Focus/Do Not Disturb (requires the system "Allow Time-Sensitive Notifications" toggle, on by default). After an ad-hoc-signed rebuild macOS may ask for authorization again. Windows uses a tray balloon toast. Because pystray 0.19.5 exposes no notification-click callback on Windows, **clicking the toast does not open the app**; single-click or right-click the tray icon to open the main window and menu instead. Source runs and `--preview` never send system notifications; the Settings window explains why.
+- **Channels**: macOS uses Notification Center (authorization is requested once; if denied it falls back to the legacy notification API, and if that is unavailable the Settings window says so honestly); clicking a notification opens the details window. Low-quota notifications are **time-sensitive**, so they can break through Focus/Do Not Disturb (requires the system "Allow Time-Sensitive Notifications" toggle, on by default). After an ad-hoc-signed rebuild macOS may ask for authorization again. Native Rust Windows `v0.4.0` uses Win32 `Shell_NotifyIconW`; the `pystray 0.19.5` limitation (**clicking the toast does not open the app**) applies only to the published `v0.3.0` ZIP and legacy Python source runs. Single-click or right-click the tray icon to open the main window and menu instead. Source runs and `--preview` never send system notifications; the Settings window explains why.
 
 <img src="docs/images/history-ark.png" width="560" alt="Native Windows Usage History tab (dark ClearType): cycle lines with reset breaks and dashed alert threshold (offline preview render, fake data)">
 
 ## Appearance
 
-- **macOS**: supports a three-way **light / dark / system** appearance switch (in the usage details window and under Settings → 偏好 (Preferences), with live preview and rollback on cancel or Esc). Colors are all system dynamic colors or appearance-paired custom colors, so open windows redraw immediately when you change the system or in-app appearance. Accent color, button highlights and focus rings follow the system **Accent color**; card corners, shadows and materials are native and respect System Settings → Accessibility → Display → **Reduce transparency**.
+- **macOS**: supports a three-way **light / dark / system** appearance switch (in the usage details window and under Settings > 偏好 (Preferences), with live preview and rollback on cancel or Esc). Colors are all system dynamic colors or appearance-paired custom colors, so open windows redraw immediately when you change the system or in-app appearance. Accent color, button highlights and focus rings follow the system **Accent color**; card corners, shadows and materials are native and respect System Settings > Accessibility > Display > **Reduce transparency**.
 - **Windows**: follows the app theme by default, re-checked every 2 seconds; the ◐ menu in the main window corner and the three-way selector in Settings apply light / dark / system immediately, with live preview and rollback on cancel or Esc. When the system turns off **Transparency effects**, solid theme backgrounds are used instead.
 
 The Settings body scrolls; Tab, Enter to save, Esc to cancel, and native text-editing shortcuts such as ⌘C / ⌘V all work. Validation keeps what you typed and focuses the offending field; authentication or configuration errors lead with 检查凭据 (Check credentials), network errors lead with 重试 (Retry). Offline, the last successful data is retained and marked stale; after a wake, an overdue deadline triggers at most one coalesced refresh.
@@ -263,9 +266,23 @@ The Settings body scrolls; Tab, Enter to save, Esc to cancel, and native text-ed
 
 <a id="claude-code-hookup"></a>
 
-After picking a provider you can also pick a model and write the connection details into **Claude Code** or **Codex CLI** local config in one click — no hand-copying Base URLs, pasting keys or editing model names. The entry point is the **Agent 接入** tab in Settings; the desktop card has none. The settings, write rules and confirmation flow are identical on macOS and Windows.
+After picking a provider you can also pick a model and write connection details into **9 supported CLI tools** (via the top-level L1 **Agent 接入** sidebar tab in Windows Rust `v0.4.0`, with Plan-First batch preview, saved-key masking/clear, and fixed lock-order writes; closed-source IDEs show read-only copy guidance). macOS keeps its Settings > Agent 接入 baseline.
 
-<img src="docs/images/settings-claude-code.png" width="560" alt="Native Windows Settings Center Agent 接入 tab (light ClearType)">
+<img src="docs/images/hookup-9cli.png" width="560" alt="Native Windows L1 Agent Hookup tab (dark ClearType, 9-CLI grid with ZCode running-lock guard, zero wireframe boxes)">
+
+### 9-CLI Hookup Matrix
+
+| Target CLI | Default config path | Env override | Key safety boundary |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/settings.json` (plus `~/.claude.json`) | `CLAUDE_CONFIG_DIR` | Removes shadowing `ANTHROPIC_API_KEY`; skips unparseable `.claude.json` |
+| Codex CLI | `~/.codex/config.toml` | `CODEX_HOME` | Preserves comments & unrelated sections; supports `env_key`; never touches `auth.json` |
+| Hermes | `~/.hermes/config.yaml` | `HERMES_HOME` | Merges named `providers.tpm-*` + `model.{provider,default}`, strips legacy keys; never touches `.env` |
+| OpenClaw | `~/.openclaw/` `openclaw.json` / `auth-profiles.json` / conditional `models.json` | `OPENCLAW_CONFIG_PATH` | Never modifies OAuth profiles or unrelated providers; reverse-order rollback |
+| OpenCode | `~/.config/opencode/opencode.json` (or `.jsonc`) | `OPENCODE_CONFIG` | Supports `api_key` or `{env:VAR}` |
+| Kimi Code | `~/.kimi-code/config.toml` | `KIMI_CODE_HOME` | Supports `api_key` or `api_key_env` |
+| ZCode | `~/.zcode/v2/provider_config.json` | `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | **Blocked while ZCode is running** to avoid state overwrite |
+| MiniMax Code | `~/.minimax/config.yaml` | `MINIMAX_DATA_DIR` | Patches top-level `custom_provider:` only, never `provider.minimax` |
+| Qwen Code | `~/.qwen/settings.json` | `QWEN_HOME` | Supports `api_key` or `envKey` |
 
 **Where it writes**:
 
@@ -279,7 +296,7 @@ After picking a provider you can also pick a model and write the connection deta
 | --- | --- |
 | `env.ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` | always written |
 | `env.ANTHROPIC_API_KEY` | deleted if present (it shadows `ANTHROPIC_AUTH_TOKEN`) |
-| the tier the top-level `model` alias points at (`opus` → `ANTHROPIC_DEFAULT_OPUS_MODEL`, same for sonnet/haiku) | set to the chosen model |
+| the tier the top-level `model` alias points at (`opus` -> `ANTHROPIC_DEFAULT_OPUS_MODEL`, same for sonnet/haiku) | set to the chosen model |
 | other tiers | filled only when empty; existing values untouched |
 | `env.CLAUDE_CODE_SUBAGENT_MODEL` (optional) | unselected: filled only when empty, existing values untouched; selected: set to the chosen model |
 | `env.CLAUDE_CODE_AUTO_MODE_MODEL` (optional) | written only when you pick a model; otherwise untouched (never written, backfilled or removed) |
@@ -301,7 +318,7 @@ Why touch a tier: in Claude Code `model: "opus"` is only an alias — what actua
 
 **Subagent model (optional)**: `CLAUDE_CODE_SUBAGENT_MODEL` decides which model subagents default to. The setting defaults to "默认" (default), which keeps the existing rule: a value already in the file is preserved as is, and an empty one is backfilled with the chosen main model. Picking a model (or typing a custom ID) writes it into that key on switch/apply, overriding any existing value; the confirmation list itemizes it on its own line. Leave it at "default" to keep following the main model.
 
-Switching back and forth between providers remembers each one's model and Base URL; the inference key is kept only as an in-memory draft for this run and is never echoed back, though the field label notes "已保存，留空保持不变" (saved — leave empty to keep). Precedence is: what you typed this session → the real on-disk config → that provider's saved preferences → provider defaults. Ranking the on-disk config above saved preferences is deliberate: an endpoint you edited by hand must never be silently reverted by the next write.
+Switching back and forth between providers remembers each one's model and Base URL; the inference key is kept only as an in-memory draft for this run and is never echoed back, though the field label notes "已保存，留空保持不变" (saved — leave empty to keep). Precedence is: what you typed this session > the real on-disk config > that provider's saved preferences > provider defaults. Ranking the on-disk config above saved preferences is deliberate: an endpoint you edited by hand must never be silently reverted by the next write.
 
 ## Codex CLI hookup
 
@@ -389,7 +406,7 @@ AK/SK and API keys go only into Windows Credential Manager under service `TokenP
 | Metered API & local proxy token | `metered:<account_id>:api_key`, `metered:<account_id>:access_key_id`, `metered:<account_id>:secret_access_key`, `metered:__proxy__:token` |
 | Inference key for Agent hookup | `volcengine_inference_api_key` / `bailian_inference_api_key` / `xiaomi_mimo_inference_api_key` |
 
-Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. The program never deletes them on its own; to get rid of them, delete the `TokenPlanMonitor` entries above under Credential Manager → Windows Credentials, clean up `%USERPROFILE%\.claude\settings.json` (and `settings.json.bak.*`), the sections this tool wrote into `%USERPROFILE%\.codex\config.toml` and `config.toml.bak.*` backups if you used the Codex CLI hookup (no `auth.json` action needed), plus `%USERPROFILE%\.gemini\config\hooks.json` if you enabled hooks, then delete the portable folder (or the project directory). Corrupt config or cache files fall back to safe defaults or an empty state rather than crashing at startup.
+Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. The program never deletes them on its own; to get rid of them, delete the `TokenPlanMonitor` entries above under Credential Manager > Windows Credentials, clean up any files written by the 9-CLI hookups (and their `.bak.*` backups; `auth.json` and `.env` need no action), plus `%USERPROFILE%\.gemini\config\hooks.json` if you enabled hooks, then delete the portable folder (or the project directory). Corrupt config or cache files fall back to safe defaults or an empty state rather than crashing at startup.
 
 ## Privacy and security boundaries
 
@@ -397,12 +414,13 @@ Switching providers never reads or overwrites the other provider's credentials, 
 - **Local Antigravity monitoring**: queries only the local `127.0.0.1` loopback port of the running Antigravity Language Server or incrementally reads `PLANNER_RESPONSE` token counts from `~/.gemini/antigravity/brain`; it **never** reads Google OAuth credentials, **never** contacts `cloudcode-pa.googleapis.com`, and never reads or stores prompts or code.
 - **Local Codex monitoring**: first queries subscription percentages through the local `codex app-server` JSON-RPC interface, and when it is unavailable or times out, only read-only scans the rate-limit records under `~/.codex/sessions/`; it **never** reads or modifies the ChatGPT OAuth login state in `~/.codex/auth.json` and contacts no non-public cloud endpoints.
 - **Local metered proxy**: the optional metered forwarding proxy binds only to `127.0.0.1` loopback, recording only request and token-count metadata without storing prompts or code.
-- Control-plane secrets go only into the OS credential store, never into config files, caches or logs. Exceptions are limited to plaintext 4-CLI hookup writes you explicitly confirm item by item: `~/.claude/settings.json` (Claude Code), `config.toml` in Codex direct-token mode, `config.yaml` in Hermes `api_key` mode, and `auth-profiles.json` in OpenClaw `api_key` mode (all backed up with timestamps; Codex, Hermes, and OpenClaw also support `env_key` mode without writing plaintext keys — see boundaries above and below). The Model Studio console access token is memory-only.
+- Control-plane secrets go only into the OS credential store, never into config files, caches or logs. Exceptions are limited to plaintext 9-CLI hookup writes confirmed via Plan-First review (all backed up with timestamps; Codex, Hermes, OpenClaw, OpenCode, Kimi Code, and Qwen Code also support `env_key` mode without writing plaintext keys). The Model Studio console access token is memory-only.
 - Usage data is displayed and cached locally only; nothing is uploaded to any third party. History files contain only the percentages/amounts the API reported and a one-way fingerprint of the AccessKey ID (first 12 hex chars of sha256) — no Secret, no inference key, nothing credential-recoverable.
-- Reading usage requires no write access to external tools; external writes only happen on explicit user action: clicking "Write Claude config" (merges `~/.claude/settings.json` and `~/.claude.json`), "Write Codex config" (merges `$CODEX_HOME/config.toml`) or "Configure Antigravity Hook / Claude Code Hook" (merges `~/.gemini/config/hooks.json` or `~/.claude/settings.json`), all with backups and itemized confirmation.
+- Reading usage requires no write access to external tools; external writes only happen on explicit user confirmation and respect env overrides (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HERMES_HOME`, `OPENCLAW_CONFIG_PATH`, `OPENCODE_CONFIG`, `KIMI_CODE_HOME`, `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`, `MINIMAX_DATA_DIR`, `QWEN_HOME`) or `~/.gemini/config/hooks.json`, with timestamped backups and reverse-order atomic rollback.
 - Clicking 写入 Codex 配置 (Write Codex config) merges into `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`): an itemized change list is shown first, and after confirmation the file is backed up with a timestamp, atomically rewritten with mode `0600` and re-parsed for verification. Comments and unrelated sections such as `notify` and `[mcp_servers.*]` are preserved, and `~/.codex/auth.json` is **never** touched.
-- **Hermes hookup boundary**: merges only `model.{base_url,api_key/key_env,api_mode}` in `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`), creates a timestamped `.bak.*` backup before writing, re-parses to verify, and **never reads or writes `.env`**.
+- **Hermes hookup boundary**: merges named `providers.tpm-*` and `model.{provider,default}` in `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`) while stripping legacy `model` connection keys, creates a timestamped `.bak.*` backup before writing, re-parses to verify, and **never reads or writes `.env`**.
 - **OpenClaw hookup boundary**: merges only `openclaw.json`, `auth-profiles.json`, and conditional `models.json` with timestamped backups and **reverse-order atomic rollback** on partial failure; **never modifies OAuth profiles or unrelated providers**.
+- **Extended 5-CLI boundaries**: OpenCode (`opencode.json`/`.jsonc`), Kimi Code (`~/.kimi-code/config.toml`), ZCode (`~/.zcode/v2/provider_config.json`, **blocked while ZCode is running**), MiniMax Code (`~/.minimax/config.yaml` top-level `custom_provider:`), and Qwen Code (`~/.qwen/settings.json`) all apply minimal scoped merges with backups and restore-default support.
 
 ## FAQ
 
@@ -457,9 +475,16 @@ Switching providers never reads or overwrites the other provider's credentials, 
 | Codex CLI 接入 / 写入 Codex 配置 | Codex CLI hookup / Write Codex config |
 | 概览 / Token 统计 | Overview / Token statistics |
 | 小米 MiMo / 按量监控 / 按量设置… | Xiaomi MiMo / Metered monitor / Metered settings… |
-| Agent 悬浮胶囊 / Agent 监控 | Agent Island / Agent Monitoring |
-| 套餐 / 按量 / 偏好 / Agent / Agent 接入 | Plans / Metered / Preferences / Agent / Agent hookup |
-| 输入 / 缓存读 / 缓存写 / 输出 / 思考 / 命中率 | Input / Cache read / Cache write / Output / Reasoning / Hit rate |
+| 灵动岛 / Agent 监控 | Dynamic Island / Agent Monitoring |
+| 套餐 / 按量 / 偏好 / Agent 监控（Windows 4 子页签） | Plans / Metered / Preferences / Agent Monitoring (4 Settings subtabs on Windows) |
+| 输入 / 输出 / 缓存读 / 命中率 | Input / Output / Cache read / Hit rate |
+| 缓存 | Cached (offline snapshot retained) |
+| 重置待确认 | Reset pending (unconfirmed window rollover) |
+| 已保存 | Saved |
+| 清除密钥 | Clear key |
+| 重新检测 | Re-check |
+| 异常 | Error |
+| 待审批 | Awaiting approval |
 
 ## License and acknowledgements
 

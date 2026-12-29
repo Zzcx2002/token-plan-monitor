@@ -5,13 +5,13 @@ export const en = {
   meta: {
     title: 'Token Plan Quota Monitor — Know what’s left, at a glance',
     description:
-      'macOS Dynamic Island and Windows Floating Capsule utility for Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas, metered API multi-balance dual-track monitoring, 3-category per-model token stats, and 14 built-in local Agents. Zero telemetry.',
+      'macOS and Windows Dynamic Island quota utility for Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas, metered API multi-balance dual-track monitoring, 3-category per-model token stats, and 14 built-in local Agents. Zero telemetry.',
     ogAlt: 'Token Plan Quota Monitor: Know what’s left, at a glance.',
     featureList: [
       'Five plan and local quota sources: Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex',
-      'Five metered APIs with dual-track metering and minimal desktop floating card (4 layouts: bar / ring / stacked plans / stacked metered, 8-direction resize)',
-      '3-category per-model Token Usage Statistics (Input / Output / Cache read, reasoning inline note) with macOS Dynamic Island & Windows Floating Capsule',
-      '4-CLI one-click setup (Claude Code, Codex CLI, Hermes, OpenClaw) with itemized review, timestamped backups, and atomic rollback',
+      'Five metered APIs with dual-track metering and minimal desktop card (4 layouts: bar / ring / stacked plans / stacked metered, 8-direction resize)',
+      '3-category per-model Token Usage Statistics (Input / Output / Cache read, reasoning inline note) with dual-platform Dynamic Island',
+      '9-CLI one-click setup (Claude Code, Codex CLI, Hermes, OpenClaw, OpenCode, Kimi Code, ZCode, MiniMax Code, Qwen Code) with Plan-First preview, timestamped backups, and reverse-order rollback',
     ],
   },
   brandName: 'Token Plan',
@@ -41,11 +41,11 @@ export const en = {
     eyebrow: 'Open source · Local first · Zero telemetry',
     titleLines: ['Know what’s left,', 'at a glance.'],
     description:
-      'Monitor Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas alongside stacked metered balances, 3-category token stats, and live Agent activity from your macOS Dynamic Island or Windows Floating Capsule.',
+      'Monitor Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas alongside stacked metered balances, 3-category token stats, and live Agent activity from the macOS or Windows Dynamic Island.',
     primaryCta: 'Download',
     secondaryCta: 'View on GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64-bit) {winVersion}',
-    uiNote: 'The app interface is currently Chinese-only. Native Rust Windows single-file v0.4.0 (5.84 MiB / 6,125,568 B) is merged and verified on main awaiting the next Release; the published Release ZIP is still v0.3.0.',
+    uiNote: 'The app interface is currently Chinese-only. Native Rust Windows single-file v0.4.0 (4.777 MiB / 5,008,896 B, FileVersion 0.4.0.0) is packaged and verified locally pending public upload; the published Release ZIP is still v0.3.0.',
     previewCaption: 'Product UI preview · Sample data (switch tabs to explore views; toggle Dynamic Island idle/expanded)',
     previewAria: 'Interactive desktop and Dynamic Island preview',
   },
@@ -89,7 +89,7 @@ export const en = {
       idleLabel: 'Idle pill',
       idleCapsuleText: 'Idle · Today 2.16M',
       idleHint: 'Click to expand and inspect Orca Bot, pending approval highlight, and the 3-category token trough.',
-      expandedHeader: 'macOS Dynamic Island · Windows Floating Capsule',
+      expandedHeader: 'macOS & Windows Dynamic Island',
       pillHeadline: 'Orca Bot · Subagents active',
       pillMeta: 'Codex awaiting · Today 2.16M',
       troughTotal: 'Today 2.16M',
@@ -147,7 +147,7 @@ export const en = {
         mark: 'Ark',
         name: 'Volcengine Ark',
         plans: 'Agent Plan · Coding Plan',
-        detail: 'See 5-hour, weekly, and monthly windows, plus AFP or quota units when reported; supports 4-CLI setup for Claude Code, Codex CLI, Hermes, and OpenClaw.',
+        detail: 'See 5-hour, weekly, and monthly windows, plus AFP or quota units when reported; supports unified 9-CLI setup.',
         tiers: [
           {
             plan: 'Agent Plan (Individual)',
@@ -173,7 +173,7 @@ export const en = {
         mark: 'MS',
         name: 'Alibaba Cloud Model Studio',
         plans: 'Token Plan (Individual) · Coding Plan',
-        detail: 'Shows remaining ratio and reset time without inventing absolute amounts; Region is locked to cn-beijing, with 4-CLI setup.',
+        detail: 'Shows remaining ratio and reset time without inventing absolute amounts; Region is locked to cn-beijing, with 9-CLI setup.',
         tiers: [
           {
             plan: 'Token Plan (Individual)',
@@ -216,7 +216,7 @@ export const en = {
         brand: 'antigravity',
         mark: 'AG',
         name: 'Antigravity 2.0',
-        plans: 'Local Quotas · Dynamic Island & Capsule',
+        plans: 'Local Quotas · Dynamic Island',
         detail: 'Tracks model quotas and AI Agent / subagent activity via local 127.0.0.1 loopback and read-only logs, without touching Google OAuth credentials.',
         columns: { tier: 'Channel', price: 'Mode', quota: 'Capability' },
         tiers: [
@@ -291,7 +291,7 @@ export const en = {
     orcaHighlight: {
       title: 'Orca Host & Bot Linkage',
       badge: 'Bot',
-      description: 'Automatically surfaces active Orca Bot coordinators with a high-contrast cyan Bot badge while hiding idle bots silently; dark themes apply a 35% light backing behind dark glyphs such as OpenClaw for reliable legibility.',
+      description: 'Automatically surfaces active Orca Bot coordinators with a borderless high-contrast cyan Bot badge while hiding idle bots silently; desktop builds bundle 16 transparent dark-adapted icon pairs, while the website SVG preview retains a high-contrast backing for dark marks such as OpenClaw.',
     },
     footnote: 'All 7 token log sources and 14 live trackers are strictly read-only and never inspect prompts, message bodies, or credentials.',
     items: [
@@ -313,44 +313,44 @@ export const en = {
   },
   features: {
     title: 'Less interruption. More certainty.',
-    description: 'Native Rust Windows single-file v0.4.0 is merged and verified on main (awaiting next Release packaging): 5.84 MiB (exact 5.8418 MiB / 6,125,568 B · PrivWS ~10–14 MiB · GDI 20 / USER 14 · 0 GPU / VCRUNTIME140 DLL · 67 ClearType scenes · 184/184 Oracle 0 diff).',
+    description: 'Native Rust Windows single-file v0.4.0 is verified at b3206df: 4.777 MiB (5,008,896 B · FileVersion 0.4.0.0 · PrivWS 13.12–17.09 MiB · GDI 16 / USER 14 · 0 GPU / VCRUNTIME140 / winmm DLL · 123 ClearType scenes · 184/184 Oracle 0 diff).',
     items: [
       {
         icon: 'gauge',
-        title: 'Minimal floating card (4 layouts) & 5-tab Settings',
+        title: '5-L1 full-height sidebar & 4-subtab Settings',
         description:
-          'Floating desktop card omits min/max/close buttons while keeping drag, refresh, 8-direction resize, theme toggle, and 4 layouts (bar, ring, stacked plans, stacked metered), paired with 5 unified Settings tabs (Plans / Metered / Preferences / Agent Monitoring / Agent Hookup).',
+          'Windows uses a 5-item full-height sidebar (Overview / Token Stats / History / Agent Hookup / Settings) with collapsible rail and opaque L3 overlays, paired with 4 sticky Settings subtabs (Plans / Metered / Preferences / Agent Monitoring) and a 4-layout 8-direction-resizable desktop card.',
       },
       {
         icon: 'chart',
-        title: '3-category per-model token stats',
+        title: '3-category token stats & honest offline cache',
         description:
-          'Aggregates 7 read-only local log sources (including Hermes state.db and OpenClaw sessions/*.jsonl) plus local proxy metering into Input / Output / Cache read segments (reasoning tokens appear as an inline note under Output; raw ledger fields remain lossless).',
+          'Aggregates 7 read-only local log sources plus local proxy metering into Input / Output / Cache read segments (reasoning shown inline under Output; raw ledger lossless). When offline or past an unconfirmed reset, explicit cached and reset-pending pills replace guesswork.',
       },
       {
         icon: 'bell',
-        title: 'Dual-platform pills & early alerts',
+        title: 'Dual-platform Dynamic Island, aligned tree & phase motion',
         description:
-          'macOS Dynamic Island (native AppKit / PyObjC) and Windows Floating Capsule (always-dark obsidian #14161B) track 14 built-in Agents, subagent trees, and approval prompts in real time with early depletion alerts.',
+          'macOS (native AppKit / PyObjC) and Windows (always-dark obsidian #14161B) Dynamic Islands track 14 built-in Agents, aligned subagent trees, and borderless Bot badges with monotonic phase icons, instant reduced-motion snapping, and early depletion alerts.',
       },
       {
         icon: 'code',
-        title: '4-CLI one-click setup & safe merges',
+        title: '9-CLI Plan-First setup & running-lock guard',
         description:
-          'Configure Claude Code, Codex CLI, Hermes, and OpenClaw from the Agent Hookup tab after itemized review and timestamped backups, preserving OAuth auth files and supporting rollback.',
+          'Manage Claude Code, Codex CLI, Hermes, OpenClaw, OpenCode, Kimi Code, ZCode (with running-process lock guard), MiniMax Code, and Qwen Code with Plan-First previews, saved-key masking/clear, timestamped backups, reverse-order rollback, and read-only IDE copy guidance.',
       },
     ],
   },
   history: {
     title: 'Inset Grouped desktop window, clear in both themes.',
-    description: 'Captured directly from main (6c2e6c5), the Windows Main Window Overview (matched 760×620 light & dark shots) showcases the Obsidian Gauge titlebar icon, Inset Grouped Agent Sessions card, and cyan Bot badge; switch to the History tab in-app for 24h–90d trends and reset breaks.',
+    description: 'Captured directly from b3206df, the Windows Main Window Overview (matched 920×640 light & dark shots) showcases the 5-L1 full-height sidebar, Soft-Bevel Obsidian Gauge titlebar icon, and Inset Grouped layout; switch to the History tab in-app for 24h–90d trends and reset breaks.',
     points: [
-      'Overview highlights active sessions, subagent trees, approval states, and the Orca Bot badge',
-      'Shared Obsidian Gauge asset unifies titlebar, system tray, and website brand marks',
+      '5-item full-height sidebar promotes Agent Hookup to top level with collapsible rail and crisp focus ring',
+      'Shared Soft-Bevel Obsidian Gauge unifies titlebar, system tray, and website brand marks',
       'In-app History tab tracks 24h, 7d, 30d, and 90d curves with clean breaks at quota resets',
     ],
-    imageAlt: 'Windows Main Window Overview capture (760×620) showing Obsidian Gauge titlebar icon, Inset Grouped Agent Sessions card, cyan Orca Bot badge, and approval states',
-    caption: 'Offline capture from main (6c2e6c5, sample data, 760×620); adapts automatically to light and dark appearance. App UI is Chinese-only.',
+    imageAlt: 'Windows Main Window Overview capture (920×640) showing 5-L1 full-height sidebar, Soft-Bevel Obsidian Gauge titlebar icon, quota cards, and Inset Grouped sections',
+    caption: 'Offline capture from b3206df (sample data, 920×640); adapts automatically to light and dark appearance. App UI is Chinese-only.',
   },
   privacy: {
     title: 'Real data. Kept on your machine.',
@@ -376,7 +376,7 @@ export const en = {
     ],
     honesty: 'History stays on your machine for up to 90 days by default. Every trend and exhaustion time is explicitly an estimate based on local records.',
     caveat:
-      'One exception: monitoring and log scanning are read-only; external writes happen only when you explicitly enable Agent Hookup or Hooks, merging with timestamped backups into ~/.claude/settings.json and ~/.claude.json, ~/.codex/config.toml (default direct-token mode writes plaintext; optional environment-variable mode omits the token; auth.json is never touched), ~/.hermes/config.yaml (patches named providers.tpm-* and model.{provider,default}, strips legacy model connection keys, never reads or writes .env), ~/.openclaw/ openclaw.json / auth-profiles.json / conditional models.json (never modifies OAuth profiles or unrelated providers; reverse-order atomic rollback), or ~/.gemini/config/hooks.json.',
+      'One exception: monitoring and log scanning are read-only; external writes happen only when you explicitly enable 9-CLI Agent Hookup or Hooks, merging after Plan-First review and timestamped backups into ~/.claude/settings.json and ~/.claude.json, ~/.codex/config.toml (optional env-var mode omits the token; auth.json is never touched), ~/.hermes/config.yaml (named providers.tpm-* and model.{provider,default}, strips legacy model connection keys, never reads or writes .env), ~/.openclaw/ openclaw.json / auth-profiles.json / models.json (never modifies OAuth profiles), ~/.config/opencode/opencode.json, ~/.kimi-code/config.toml, provider config under ~/.zcode/v2/ (blocked while ZCode is running), ~/.minimax/config.yaml, ~/.qwen/settings.json, or ~/.gemini/config/hooks.json, with reverse-order atomic rollback on failure.',
     caveatLink: 'Read the full security notes',
   },
   download: {
@@ -384,7 +384,7 @@ export const en = {
     description: 'Free, MIT licensed, and no registration. Public downloads are available for both macOS and Windows.',
     comingSoonBadge: 'Coming soon',
     verified: 'Release information checked {date}',
-    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust Windows single-file v0.4.0 (5.84 MiB / 6,125,568 B) is merged and verified on main awaiting the next Release.',
+    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust single-file v0.4.0 (4.777 MiB / 5,008,896 B, FileVersion 0.4.0.0) is packaged and verified locally from b3206df pending Release upload.',
     mac: {
       badge: 'Available',
       title: 'macOS',
@@ -393,18 +393,18 @@ export const en = {
       cta: 'Download DMG',
       checksum: 'SHA-256 checksum',
       detailsSummary: 'First launch and Gatekeeper',
-      details: 'This build has an ad-hoc signature and is not notarized by Apple. After verifying its source and checksum, choose Open Anyway under System Settings → Privacy & Security. Do not disable system security protections.',
+      details: 'This build has an ad-hoc signature and is not notarized by Apple. After verifying its source and checksum, choose Open Anyway under System Settings > Privacy & Security. Do not disable system security protections.',
     },
     windows: {
       badge: 'Available',
       title: 'Windows',
       requirements: 'Windows 10 / 11 · 64-bit · {version}',
-      description: 'Published package is the portable ZIP (extract and run TokenPlanMonitor.exe, no Python needed). Native Rust single-file v0.4.0 (5.84 MiB, 0 GPU / VCRUNTIME140 DLL) is verified on main awaiting release tagging.',
+      description: 'Published package is the v0.3.0 portable ZIP (pystray bubble-click limitation applies only to v0.3.0 / legacy Python). Native Rust single-file v0.4.0 (4.777 MiB, 0 GPU / VCRUNTIME140 / winmm DLL) is verified locally from b3206df pending public upload.',
       cta: 'Download portable ZIP',
       checksum: 'SHA-256 checksum',
       source: 'Or run from source',
       detailsSummary: 'First launch and SmartScreen',
-      details: 'The executable is not commercially code-signed, so SmartScreen may appear. After confirming the release source and SHA-256 checksum, choose More info → Run anyway.',
+      details: 'The executable is not commercially code-signed, so SmartScreen may appear. After confirming the release source and SHA-256 checksum, choose More info > Run anyway.',
     },
     uiNote: 'The app interface is currently Chinese-only. The English website and README do not change the in-app language.',
   },
@@ -422,7 +422,7 @@ export const en = {
       },
       {
         question: 'What stack powers each platform, and when will Windows Rust v0.4.0 ship?',
-        answer: 'macOS is currently a native AppKit / PyObjC menu bar and notch Dynamic Island app, published as v0.4.0 DMG. The published Windows release is still the v0.3.0 portable ZIP, while native Rust single-file v0.4.0 (5.84 MiB / 6,125,568 B, PrivWS ~10–14 MiB, GDI 20 / USER 14, 67 ClearType scenes, 184/184 Oracle 0 diff) is merged and verified on main awaiting the next release tag.',
+        answer: 'macOS is currently a native AppKit / PyObjC menu bar and notch Dynamic Island app, published as v0.4.0 DMG. The published Windows release is still the v0.3.0 portable ZIP (pystray bubble-click limit applies only to v0.3.0 / legacy Python), while native Rust single-file v0.4.0 (4.777 MiB / 5,008,896 B, FileVersion 0.4.0.0, PrivWS 13.12–17.09 MiB, GDI 16 / USER 14, 123 ClearType scenes, 184/184 Oracle 0 diff) is packaged and verified locally from b3206df pending upload to the v0.4.0 Release.',
       },
       {
         question: 'Why are Token Stats grouped into 3 categories (Input / Output / Cache read)?',
@@ -430,7 +430,7 @@ export const en = {
       },
       {
         question: 'Will one-click Agent Hookup overwrite my Hermes or CLI configs? Can I roll back?',
-        answer: 'No blind overwrites. Every write requires itemized confirmation and creates a timestamped backup: Hermes merges named providers.tpm-* entries and model.{provider,default} while stripping legacy model connection keys (never reads or writes .env). Claude Code, Codex CLI, and OpenClaw apply minimal scoped merges with reverse-order atomic rollback without touching OAuth profiles or auth.json.',
+        answer: 'No blind overwrites. 9-CLI Plan-First preview itemizes every change and creates timestamped backups before writing: Hermes merges named providers.tpm-* entries and model.{provider,default} while stripping legacy model connection keys (never reads or writes .env); ZCode blocks writes while running to prevent corruption. All 9 CLI targets apply minimal scoped merges with reverse-order atomic rollback without touching OAuth profiles or auth.json.',
       },
       {
         question: 'Is there an English in-app UI, and what license does it use?',

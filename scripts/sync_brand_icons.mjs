@@ -58,6 +58,24 @@ const SITE_OS_SPECS = [
   { name: 'github', svg: 'github.svg' },
 ];
 
+/** Custom local silhouettes appended to site/src/data/brandIcons.ts (24 LobeHub + 2 custom = 26 base icons). */
+const CUSTOM_BRAND_ICONS = [
+  {
+    id: 'orca',
+    comment: '// Added for P2 Site-R7 Orca Bot badge (derived from assets/brand_icons/orca.png silhouette)',
+    viewBox: '0 0 24 24',
+    inner: '<path d="M16.2 3.2c-1.5 1.1-3.3 2.5-5 4.3C7.9 10.9 5.5 13.9 3.6 16.5h4.9c1.2-1.8 2.8-3.8 4.4-5.4-.4 1.8-.3 3.6.3 5.4h6.8c-1.5-2.3-2.2-5.1-2-8.2.1-1.9-.1-3.7-1.8-5.1z"/><rect x="3" y="18.2" width="18" height="2.4" rx="1.2"/>',
+    monochrome: true,
+  },
+  {
+    id: 'zcode',
+    comment: '// Added for P2 Site-R9 ZCode 9-CLI hookup icon (derived from assets/brand_icons/zcode_dark.png silhouette)',
+    viewBox: '0 0 24 24',
+    inner: '<path d="M3.5 4.5h9.2l-1.9 3H3.5zM14.3 4.5h6.2l-9.9 15H4.4zM13.2 16.5h7.3v3h-9.2z"/>',
+    monochrome: true,
+  },
+];
+
 function parseTar(tarBuffer) {
   const entries = new Map();
   let offset = 0;
@@ -232,6 +250,7 @@ async function main() {
     '',
     'export type BrandIconName =',
     ...BRAND_SPECS.map((s) => `  | '${s.id}'`),
+    ...CUSTOM_BRAND_ICONS.map((c) => `  | '${c.id}'`),
     ';',
     '',
     'export interface BrandIconEntry {',
@@ -246,6 +265,12 @@ async function main() {
     const val = siteRecord[spec.id];
     tsLines.push(
       `  ${spec.id}: { viewBox: ${JSON.stringify(val.viewBox)}, inner: ${JSON.stringify(val.inner)}, monochrome: ${val.monochrome} },`,
+    );
+  }
+  for (const custom of CUSTOM_BRAND_ICONS) {
+    tsLines.push(
+      `  ${custom.comment}`,
+      `  ${custom.id}: { viewBox: ${JSON.stringify(custom.viewBox)}, inner: ${JSON.stringify(custom.inner)}, monochrome: ${custom.monochrome} },`,
     );
   }
   tsLines.push('};', '');

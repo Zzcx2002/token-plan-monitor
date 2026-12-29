@@ -59,7 +59,7 @@ html[lang="zh-CN"] .hero-description { max-width: 490px; line-height: 1.82; }
 }
 .hero-ui-note svg { flex: 0 0 auto; margin-top: 3px; color: var(--faint); }
 
-/* Stage Container (no hero-reveal mount animation) */
+/* Stage Container (no mount reveal animation) */
 .preview-wrap { min-width: 0; }
 .product-stage {
   position: relative;
@@ -416,7 +416,7 @@ html[lang="zh-CN"] .hero-description { max-width: 490px; line-height: 1.82; }
   padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--island-bot-bg);
-  border: 1px solid var(--island-bot-border);
+  border: none;
   color: var(--island-bot-fg);
   font-size: 11px;
   font-weight: 700;

@@ -25,7 +25,7 @@ const viewports = [
 ] as const;
 
 const BANNED_DOM_RE =
-  /缓存写|缓存读\/写|cache_write|cache write|5\.74|6,021,120|GDI 7|D-22|PLANNER_RESPONSE|api_key\/key_env|Agent 浮岛|四边缩放|\bOC\b|SwiftUI/i;
+  /缓存写|缓存读\/写|cache_write|cache write|4-CLI|5\.84|5\.74|6,125,568|6,021,120|6c2e6c5|67 ClearType|67 场景|GDI 7|D-\d+|PLANNER_RESPONSE|api_key\/key_env|Agent 浮岛|四边缩放|\bOC\b|SwiftUI|\bAqua\b|R3-B|Wave R11|6 配色|6 套配色|6 optional palette|Bento Dashboard|\u2192/i;
 
 function parseRgba(input: string): [number, number, number, number] {
   const m = input.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);

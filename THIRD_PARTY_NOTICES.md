@@ -255,10 +255,53 @@ directory, which is shipped inside the signed application under
 
 ## Standalone Windows runtime
 
-The zipped Windows application (`TokenPlanMonitor-<version>-win64.zip`)
-redistributes the following runtime components. Their copyright and license
-texts are included unmodified in the `licenses/` directory, which ships at the
-top level of the unzipped application folder next to `TokenPlanMonitor.exe`.
+### Native Rust runtime (Windows v0.4.0+)
+
+Starting with `v0.4.0`, the zipped Windows application
+(`TokenPlanMonitor-0.4.0-win64.zip`) ships strictly three files at the top
+level of the unzipped folder: `TokenPlanMonitor.exe`, `LICENSE`, and this
+`THIRD_PARTY_NOTICES.md`. The executable is built for
+`x86_64-pc-windows-msvc` with static CRT linking (`+crt-static`) and links
+only standard Windows OS DLLs. It does **not** bundle Python, Tcl/Tk, `pystray`
+(LGPL), PyInstaller, OpenSSL, `zlib`, `libffi`, `VCRUNTIME140.dll`, or the
+legacy Python `licenses/` directory.
+
+The direct Rust crates statically incorporated into `TokenPlanMonitor.exe`
+(versions and SPDX licenses verified against `rust/Cargo.toml`,
+`rust/Cargo.lock`, and crate manifests) are:
+
+- `tiny-skia` `0.11.4` (`BSD-3-Clause`) — 2D software vector renderer.
+- `rusqlite` `0.32.1` (`MIT`) with bundled SQLite via `libsqlite3-sys` `0.30.1`
+  (`MIT`; SQLite `3.45.3`, Public Domain).
+- `tokio` `1.55.0` (`MIT`) — async runtime.
+- `hyper` `1.13.1` (`MIT`), `hyper-util` `0.1.22` (`MIT`), `http` `1.6.0`
+  (`MIT OR Apache-2.0`), `http-body-util` `0.1.5` (`MIT`), and `bytes` `1.12.2`
+  (`MIT`).
+- `serde` `1.0.230` (`MIT OR Apache-2.0`) and `serde_json` `1.0.157`
+  (`MIT OR Apache-2.0`).
+- `chrono` `0.4.46` (`MIT OR Apache-2.0`).
+- `png` `0.17.16` (`MIT OR Apache-2.0`).
+- `sha2` `0.10.9` (`MIT OR Apache-2.0`).
+- `thiserror` `2.0.21` (`MIT OR Apache-2.0`).
+- `toml` `0.8.23` (`MIT OR Apache-2.0`).
+- `uuid` `1.29.3` (`Apache-2.0 OR MIT`).
+- `native-tls` `0.2.18` (`MIT OR Apache-2.0`, backed by Windows SChannel via
+  `schannel` `0.1.31`, `MIT`) and `tokio-native-tls` `0.3.1` (`MIT`).
+- `windows-sys` `0.59.0` and `0.61.2` (`MIT OR Apache-2.0`).
+- `rust_decimal` `1.43.0` (`MIT`).
+
+Protocol references and embedded brand artwork are covered in this file under
+`CC Switch` (`MIT`, protocol reference only), `Alibaba Cloud Bailian CLI`
+(`Apache-2.0`, protocol reference only), and `LobeHub Icons` (`MIT`, embedded
+brand icons).
+
+### Legacy Python runtime (Windows v0.3.0 and earlier / Python source builds; see also macOS above)
+
+Historical Windows Python/PyInstaller builds (`TokenPlanMonitor-0.3.0-win64.zip`
+and earlier, plus Python source installs) redistribute the runtime components
+below; those builds include unmodified license texts in a `licenses/` folder
+next to `TokenPlanMonitor.exe`. The native Rust `v0.4.0` Windows ZIP does
+**not** contain any of these components or the `licenses/` folder.
 
 - Python 3.13.13 (`Python-3.13.13.txt`, PSF License), including the standard
   library and the Tcl/Tk-backed `tkinter` extension.
@@ -295,10 +338,10 @@ top level of the unzipped application folder next to `TokenPlanMonitor.exe`.
   runtime. OS Universal C Runtime binaries (`ucrtbase.dll`, `api-ms-win-*.dll`)
   are intentionally excluded from the bundle.
 
-Only runtime components present in the application are listed here; build-
-and test-only tools (PyInstaller's analysis dependencies such as altgraph and
-pefile, and the pytest toolchain) are not included in the zip and are not
-listed merely because they appear in the build environment.
+Only runtime components present in the legacy Python application are listed
+above; build- and test-only tools (PyInstaller's analysis dependencies such as
+altgraph and pefile, and the pytest toolchain) are not included in the zip and
+are not listed merely because they appear in the build environment.
 
 ## LobeHub Icons
 

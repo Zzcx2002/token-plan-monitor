@@ -27,6 +27,7 @@ export type BrandIconName =
   | 'windsurf'
   | 'kiro'
   | 'orca'
+  | 'zcode'
 ;
 
 export interface BrandIconEntry {
@@ -62,4 +63,6 @@ export const BRAND_ICONS: Record<BrandIconName, BrandIconEntry> = {
   kiro: { viewBox: "0 0 24 24", inner: "<path d=\"M18.8 0H5.2A5.2 5.2 0 000 5.2v13.6A5.2 5.2 0 005.2 24h13.6a5.2 5.2 0 005.2-5.2V5.2A5.2 5.2 0 0018.8 0z\" fill=\"#9046FF\"></path><path d=\"M7.97 16.376c-1.644 3.642 1.86 4.556 4.443 2.424.76 2.39 3.608.607 4.631-1.247 2.251-4.084 1.342-8.249 1.108-9.108-1.6-5.859-9.6-5.869-10.976.03-.323 1.033-.328 2.206-.507 3.423-.09.617-.16 1.009-.393 1.655-.139.373-.323.7-.62 1.257-.458.865-.264 2.53 2.101 1.665l.224-.1h-.01l-.001.001z\" fill=\"#fff\"></path><path d=\"M12.722 10.985c-.656 0-.755-.785-.755-1.252 0-.423.074-.756.218-.97a.61.61 0 01.537-.283c.229 0 .428.095.567.289.159.218.243.55.243.964 0 .785-.303 1.252-.805 1.252h-.005zm2.703 0c-.656 0-.755-.785-.755-1.252 0-.423.074-.756.219-.97a.61.61 0 01.536-.283c.229 0 .428.095.567.289.159.218.243.55.243.964 0 .785-.303 1.252-.805 1.252h-.005z\" fill=\"#000\"></path>", monochrome: false },
   // Added for P2 Site-R7 Orca Bot badge (derived from assets/brand_icons/orca.png silhouette)
   orca: { viewBox: "0 0 24 24", inner: "<path d=\"M16.2 3.2c-1.5 1.1-3.3 2.5-5 4.3C7.9 10.9 5.5 13.9 3.6 16.5h4.9c1.2-1.8 2.8-3.8 4.4-5.4-.4 1.8-.3 3.6.3 5.4h6.8c-1.5-2.3-2.2-5.1-2-8.2.1-1.9-.1-3.7-1.8-5.1z\"/><rect x=\"3\" y=\"18.2\" width=\"18\" height=\"2.4\" rx=\"1.2\"/>", monochrome: true },
+  // Added for P2 Site-R9 ZCode 9-CLI hookup icon (derived from assets/brand_icons/zcode_dark.png silhouette)
+  zcode: { viewBox: "0 0 24 24", inner: "<path d=\"M3.5 4.5h9.2l-1.9 3H3.5zM14.3 4.5h6.2l-9.9 15H4.4zM13.2 16.5h7.3v3h-9.2z\"/>", monochrome: true },
 };

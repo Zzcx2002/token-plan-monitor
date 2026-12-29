@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>3</strong> 家云端套餐 · <strong>2</strong> 项本机配额探测 · <strong>5</strong> 类按量 API · <strong>14</strong> 个内置 Agent · <strong>7</strong> 项只读日志 · <strong>4</strong>-CLI 接入 · <strong>0</strong> 遥测与用量上传
+  <strong>3</strong> 家云端套餐 · <strong>2</strong> 项本机配额探测 · <strong>5</strong> 类按量 API · <strong>14</strong> 个内置 Agent · <strong>7</strong> 项只读日志 · <strong>9</strong>-CLI 接入 · <strong>0</strong> 遥测与用量上传
 </p>
 
 | 桌面卡片 · 浅色 | 桌面卡片 · 深色 |
@@ -38,7 +38,7 @@
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0（公开包）；main 已合入原生 Rust v0.4.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64 位 |
 
-> **Windows 原生 Rust `v0.4.0`（`main`）实测指标**：单文件 **`5.74 MiB`**（精确 `5.7422 MiB` / `6,021,120 B`），`PrivWS 6.83–8.40 MiB`、`GDI 7 / USER 10`、`idle CPU 0.00–0.60%`、`agent-hook 8.13–8.92 ms`（热态 `7.41 ms`）、`0 GPU / VCRUNTIME140 DLL`。上方下载链接仍指向已发布的 `v0.3.0` 便携包，待 R3 正式打 tag 后替换。
+> **Windows 原生 Rust `v0.4.0`（`b3206df` 实测签收）指标**：单文件 **`4.777 MiB`**（精确 `5,008,896 B` · `FileVersion 0.4.0.0`），`PrivWS 13.12–17.09 MiB`、`GDI 16 / USER 14`、`0 GPU / VCRUNTIME140 / winmm DLL`、`123` 个 ClearType 离线快照、`184/184` Golden Oracle `0 diff`。上方下载链接在 Pre-Phase 仍指向已发布的 `v0.3.0` 便携包，待 `v0.4.0` Windows ZIP 公开挂载后切换。
 
 完整安装步骤、SHA-256 校验与 Gatekeeper / SmartScreen 首次打开说明见下方[安装](#安装)；同样的下载入口也在[产品官网下载区](https://zzcx2002.github.io/token-plan-monitor/#download)。Windows 还可以[从源码运行](#从源码运行)。
 
@@ -64,27 +64,27 @@
 **做**：
 
 - **多套餐余量与按量多余额双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口或本机无密钥配额；支持火山方舟、阿里云百炼、小米 MiMo Token Plan 多套餐与 Antigravity 2.0、Codex CLI 本机配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格，按量模式支持堆叠多账户余额卡片）。
-- **分模型 Token 统计与 Agent Island 联动**：独立「Token 统计」视图聚合 7 类本机只读日志（Claude Code、Codex、Antigravity、MiMo Code、OpenCode、Hermes `state.db`、OpenClaw `sessions/*.jsonl`）与本地代理计数，按模型拆分输入、缓存读/写、输出与思考 Token，展示缓存命中率与趋势；Agent Island 实时探测本机运行的 14 个内置 AI Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code）、自定义进程关键词与子代理（subagent）会话状态，并在悬浮浮岛中展示实时 `+Δ` 脉冲联动。
-- **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败时保留上次成功数据并明确标记过期。所有趋势与耗尽时刻都是基于本地记录的估算。
-- **可选 4-CLI 接入（Claude Code、Codex CLI、Hermes、OpenClaw）**：在「Agent 接入」页签选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份与回滚边界。Claude Code / Codex 写入可能在 `~/.claude/settings.json` 或 `~/.codex/config.toml` 中留下明文推理 Key（绝不触碰 `~/.codex/auth.json`）；Hermes 仅合并 `~/.hermes/config.yaml` 中 `model.{base_url,api_key/key_env,api_mode}` 且绝不读写 `.env`；OpenClaw 仅合并 `openclaw.json` / `auth-profiles.json` / 按需 `models.json`，绝不修改 OAuth profile 或无关服务商并支持逆序原子回滚。详见[接入 Claude Code 与 Codex CLI](#接入-claude-code)。
+- **分模型 Token 统计与灵动岛联动**：独立「Token 统计」视图聚合 7 类本机只读日志（Claude Code、Codex、Antigravity、MiMo Code、OpenCode、Hermes `state.db`、OpenClaw `sessions/*.jsonl`）与本地代理计数，按模型统一展示 **输入 / 输出（含推理内联附注）/ 缓存读** 3 类核心分段条（底层账本无损留存原始字段），展示缓存命中率与趋势；灵动岛实时探测本机运行的 14 个内置 AI Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code）、自定义进程关键词与子代理（subagent）会话状态，配备单调相位状态图标与 `+Δ` 脉冲联动。
+- **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败或未确认重置时保留上次成功数据，明确显示「缓存」与「重置待确认」徽章。所有趋势与耗尽时刻都是基于本地记录的估算。
+- **可选 9-CLI 接入（Claude Code、Codex CLI、Hermes、OpenClaw、OpenCode、Kimi Code、ZCode、MiniMax Code、Qwen Code）**：在独立 L1「Agent 接入」页签采用计划优先（Plan-First）批量预览与固定锁序写入，逐项确认后合并本地配置，并保留时间戳备份与逆序原子回滚（ZCode 含运行中进程锁定保护；闭源 IDE 仅提供只读复制指引）。Claude Code / Codex 写入可能在 `~/.claude/settings.json` 或 `~/.codex/config.toml` 中留下明文推理 Key（绝不触碰 `~/.codex/auth.json`）；Hermes 仅合并 `~/.hermes/config.yaml` 中具名 `providers.tpm-*` 与 `model.{provider,default}` 并主动剥离旧 `model` 连接键（绝不读写 `.env`）；OpenClaw 仅合并 `openclaw.json` / `auth-profiles.json` / 按需 `models.json`，绝不修改 OAuth profile 或无关服务商。详见下方[9-CLI 接入与安全边界](#接入-claude-code)。
 
 **不做**：
 
 - 不把 AFP 或额度换算成 token，也不根据请求日志猜测容量。接口只返回百分比时，就只显示百分比，不虚构绝对数字。
 - 不读取、不修改 CC Switch 或百炼 CLI 的配置和数据库（协议实现参考二者，但不依赖它们）。
 - 不上传任何用量数据到第三方，无遥测。程序只访问官方 HTTPS（火山方舟、百炼、DeepSeek、Xiaomi MiMo 及用户配置的 OpenAI / Anthropic 兼容端点）与本机 127.0.0.1（Antigravity 与按量本地代理），不允许自定义脚本或任意非配置地址。
-- 不设置开机自启。
+- 默认不开启开机自启（仅在用户于设置中主动开启时生效；便携解压本身绝不自动写入自启项）。
 
 ## 支持范围
 
 | | macOS | Windows |
 | --- | --- | --- |
-| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0）；`main` 已合入原生 Rust 单文件 v0.4.0（5.74 MiB / 6,021,120 B） |
-| 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（原生 exe 零外部运行库：`0 GPU / VCRUNTIME140 DLL`）；旧版源码运行需 Python 3.11+ |
+| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（当前公开 v0.3.0）；原生 Rust 单文件 v0.4.0 已在 `b3206df` 验收（`4.777 MiB` / `5,008,896 B`） |
+| 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（原生 exe 零外部运行库：`0 GPU / VCRUNTIME140 / winmm DLL`）；旧版源码运行需 Python 3.11+ |
 | 服务商 | 火山方舟 + 阿里云百炼 + 小米 MiMo Token Plan + Antigravity / Codex 本机探测 + 按量计费 API，支持多套餐与多账号 | 相同 |
-| 桌面卡片 | 三列（5 小时 / 每周 / 每月）或 Bento 环形 / 按量多余额堆叠卡片，可切换悬浮卡片或桌面组件 | D-22 悬浮卡：无最小化/最大化/关闭按钮，保留拖动、刷新、四边缩放、主题切换与 4 种布局（条形 / 环形 / 堆叠套餐 / 堆叠按量），支持置顶或隐藏 |
-| 4-CLI 接入 | Claude Code / Codex CLI / Hermes / OpenClaw（「设置 → Agent 接入」页签） | 相同（渐进披露 5 页签设置中心） |
-| Token 统计 | 有（独立「Token 统计」窗口，菜单与详情底部直达，`⌘T`） | 有（主窗口顶部「Token 统计」页签与托盘菜单直达） |
+| 桌面卡片 | 三列（5 小时 / 每周 / 每月）或 Bento 环形 / 按量多余额堆叠卡片，可切换悬浮卡片或桌面组件 | 无最小化/最大化/关闭按钮，保留拖动、刷新、八方向缩放、主题切换与 4 种布局（条形 / 环形 / 堆叠套餐 / 堆叠按量），支持置顶或隐藏 |
+| 9-CLI 接入 | Claude Code / Codex CLI / Hermes / OpenClaw（macOS AppKit 维持「设置 > Agent 接入」5 页签基线） | 完整 9-CLI 计划优先接入（独立 L1「Agent 接入」侧栏页 + 4 子页签设置中心） |
+| Token 统计 | 有（独立「Token 统计」窗口，菜单与详情底部直达，`⌘T`） | 有（L1 侧栏「Token 统计」页签与托盘菜单直达） |
 | 低额度告警 | 系统通知中心，阈值可配置，点击通知打开详情 | 托盘气泡提示，阈值可配置；气泡点击受限（见告警一节） |
 | 用量历史与趋势 | 有（详情窗趋势行 + 用量历史窗口） | 有（详情窗趋势行 + 用量历史窗口） |
 | 外观 | 浅色 / 深色 / 跟随系统，应用内可切换 | 浅色 / 深色 / 跟随系统，应用内可切换 |
@@ -152,7 +152,7 @@ if ($expected -eq $actual) { "OK" } else { "MISMATCH" }
 
 校验通过后把 zip 解压到**当前用户有权限的目录**（如 `%LOCALAPPDATA%\Programs` 或文档目录；不要放进 `C:\Program Files` 这类受保护位置），双击其中的 `TokenPlanMonitor.exe` 启动。应用是便携的：配置、历史和日志都写在 exe 旁边的 `data\` 与 `logs\` 目录，整个文件夹搬走即完成迁移，删掉文件夹即卸载（凭据管理器里的条目需另行手动删除，见下文）。不需要管理员权限，也不会设置开机自启。
 
-exe 没有购买代码签名证书，首次运行可能弹出 SmartScreen「Windows 已保护你的电脑」。确认下载自本仓库 Release 且 sha256 校验通过后，点「更多信息 → 仍要运行」。
+exe 没有购买代码签名证书，首次运行可能弹出 SmartScreen「Windows 已保护你的电脑」。确认下载自本仓库 Release 且 sha256 校验通过后，点「更多信息 > 仍要运行」。
 
 程序用 Windows 命名互斥锁防止重复启动，重复双击不会开出第二个托盘实例。
 
@@ -233,25 +233,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 
 ### Windows
 
-Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计**」「**用量历史**」「**设置**」四栏导航。单击托盘图标打开主窗口（悬停看摘要，右键看各窗口详情、Token 统计与快捷操作）。桌面悬浮卡采用 D-22 无标题栏设计（**无最小化 / 最大化 / 关闭按钮**），保留拖动、刷新状态点/旋转指示、四边与四角缩放及主题切换；支持 **4 种布局**（条形 `bar`、环形 `ring`、堆叠套餐 `stacked_plans`、堆叠按量 `stacked_metered`）。**单击打开主窗口**（拖动不会误触），默认置顶，可取消置顶或隐藏并通过托盘菜单「桌面卡片」恢复。
+Windows 原生 Rust 版采用统一主窗口与 **5-L1 全高左侧导航**（**概览** / **Token 统计** / **用量历史** / **Agent 接入** / **设置**），支持 `184dp <-> 56dp` 折叠窄轨与 `<800dp / >=840dp` 迟滞切换；「设置」收敛为 **4 个粘性子页签**（**套餐** / **按量** / **偏好** / **Agent 监控**）。单击托盘图标打开主窗口（悬停看摘要，右键看各窗口详情、Token 统计与快捷操作）。桌面卡片采用无控制键设计（**无最小化 / 最大化 / 关闭按钮**），保留拖动、刷新状态指示、八方向缩放及主题切换；支持 **4 种布局**（条形 `bar`、环形 `ring`、堆叠套餐 `stacked_plans`、堆叠按量 `stacked_metered`）。**单击打开主窗口**（拖动不会误触），默认置顶，可取消置顶或隐藏并通过托盘菜单「桌面卡片」恢复。
 
-### 多套餐、按量多余额、Token 统计与 Agent Island
+<img src="docs/images/island-expanded.png" width="460" alt="Windows 原生灵动岛展开态（深色 125% DPI）：对齐会话树、无描边 Bot 徽章、待审批提醒与 3 分类 Token 凹槽（离线预览、示例数据）">
 
-- **5 页签渐进披露设置中心**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent 接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent 接入」5 个页签，采用渐进披露折叠区块管理多套云端与本机配额（火山方舟 / 百炼 / 小米 MiMo / Antigravity / Codex）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（14 个内置 + 自定义进程关键词）与 Hook 接入，以及 **4-CLI 一键接入**（Claude Code、Codex CLI、Hermes、OpenClaw）。
-- **Token 统计与 Agent Island 联动**：独立「Token 统计」视图（macOS 菜单栏/详情按钮/`⌘T` 打开，Windows 顶部「Token 统计」标签）按模型展示输入、缓存读/写、输出与思考 Token、缓存命中率圆环及多日趋势，并与 Agent Island 实时状态和 `+Δ` 脉冲联动；Agent Island 实时监测本机 14 个内置 Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code，含 Hook 精确追踪与 5 项子代理状态）及自定义进程关键词的活跃会话，支持任务完成与等待审批提醒。
+### 多套餐、按量多余额、Token 统计与 Wave R10A–R10E 亮点
+
+- **导航与设置中心**：macOS 维持原生 AppKit / PyObjC 5 页签设置基线（「套餐」「按量」「偏好」「Agent」「Agent 接入」）；Windows 将「Agent 接入」提升至 L1 全高侧栏，「设置」内收敛为 4 个子页签（「套餐」「按量」「偏好」「Agent 监控」），采用渐进披露折叠区块管理多套云端与本机配额、5 类按量计费账号与本地代理、外观/刷新/告警及本机 Agent（14 个内置 + 自定义进程关键词）监控。
+- **Token 统计与灵动岛联动**：独立「Token 统计」视图按模型展示 **输入 / 输出（含推理内联附注）/ 缓存读** 3 类核心分段条、缓存命中率圆环及多日趋势（底层账本无损保留原始字段）；灵动岛实时监测本机 14 个内置 Agent（含 Hook 精确追踪与 5 项子代理状态）及自定义进程关键词，支持任务完成与等待审批提醒。
+- **Wave R10A–R10E 关键改进（`b3206df`）**：柔和微棱曜石仪表盘图标与双主题自适应图标池（42 枚 PNG / 16 对深色变体，含 `zcode`）；Pass-2 不透明 L3 下拉与悬停提示浮层；离线断网「缓存」与「重置待确认」琥珀色徽章；对齐 Agent 会话树与无描边青色 `Bot` 徽章；单调相位状态图标（`R-A` / `W-A` / `W-C` / 异常叉号）与减弱动效瞬间切换。
 
 ### 用量历史与低额度告警
 
 - **历史**：每次成功查询追加一行到 `history/<服务商>.<地域>.jsonl`（见下文数据目录），只含接口已报告的百分比/额度数字和 AccessKey ID 的单向指纹，不含任何凭据。数值没变化时 15 分钟内只记一条，有变化立即记录；保留 90 天、单文件上限 1 万行，超出自动轮转。切换服务商或账号**不清历史**（趋势只按当前账号和当前窗口周期计算），想删除直接删文件。 macOS 历史窗口可为当前账号的旧版记录一次性指定地域。原始文件保留。
 - **历史窗口**：托盘/菜单栏菜单「用量历史」打开独立窗口（Windows 在统一窗口切到「用量历史」标签），按当前快照里实际存在的窗口各画一张剩余%折线/面积图（固定 0–100 轴）。顶部一行时间范围选择器（24小时 / 7天 / 30天 / 90天，默认 24小时，90 天即保留上限）同步作用于全部图表。每个窗口周期一条独立线段，**重置处断开不连线**，重置位置有细线与「重置」标注（周期过密时自动省略标注）；告警阈值画成虚线参考线（剩余低于阈值即告警的位置）。悬停显示十字线与提示（数值领先：剩余%、时间，绝对值仅在接口报告过时显示）；每张图下有「数据列表」披露表格，不悬停也能读到每个采样桶的数值。只展示**当前账号**的历史；只报比例的套餐绝不显示编造的绝对额度；记录不足时如实说明。启动时从磁盘播种历史，刷新失败保留上次数据。两端图表由同一套布局数据驱动：macOS 用原生绘图，Windows 原生 Rust `v0.4.0` 使用 DirectWrite / tiny-skia 渲染（公开 `v0.3.0` 包仍为 Tk Canvas），数据、断点、阈值线与交互行为一致。
 - **告警**：设置窗「低额度告警」组可开关系统通知、设阈值（1–99%）、可选「窗口重置时提醒」。任一窗口剩余下穿阈值时通知一次；剩余回到阈值以上或窗口重置后自动重新启用，不会重复轰炸。重启应用后若仍低于阈值会再提醒一次。
-- **通知渠道**：macOS 走通知中心（首次会请求授权；被拒绝时降级为旧版通知 API，再不可用则在设置窗如实说明），点击通知打开用量详情；低额度通知为**时效性通知**，专注/勿扰模式下也可突破（需系统「允许时效性通知」开启，默认开）。ad-hoc 签名重新构建后系统可能要求重新授权。Windows 走托盘气泡提示；受 pystray 0.19.5 的能力限制，**点击气泡不会打开应用**（该库的 Windows 通知没有点击回调），请单击或右键托盘图标打开主窗口与菜单。源码运行 / `--preview` 模式不发系统通知，设置窗会说明原因。
+- **通知渠道**：macOS 走通知中心（首次会请求授权；被拒绝时降级为旧版通知 API，再不可用则在设置窗如实说明），点击通知打开用量详情；低额度通知为**时效性通知**，专注/勿扰模式下也可突破（需系统「允许时效性通知」开启，默认开）。ad-hoc 签名重新构建后系统可能要求重新授权。Windows 原生 Rust `v0.4.0` 使用原生 Win32 `Shell_NotifyIconW` 托盘通知；受 `pystray 0.19.5` 能力限制而**无法点击气泡打开应用**的限制仅适用于已发布的 `v0.3.0` ZIP 及旧版 Python 源码运行，请单击或右键托盘图标打开主窗口与菜单。源码运行 / `--preview` 模式不发系统通知，设置窗会说明原因。
 
 <img src="docs/images/history-ark.png" width="560" alt="Windows 原生用量历史页（深色 ClearType）：周期折线、重置断点与告警虚线（离线预览渲染、假数据）">
 
 ## 外观
 
-- **macOS**：支持**浅色 / 深色 / 跟随系统**三段式外观切换（可在用量详情窗口或「设置 → 偏好」实时预览并切换，取消或按 Esc 回滚）。颜色全部使用系统动态色或按外观配对的自定色，切换系统外观或应用内主题时已打开的窗口立即重绘。强调色、按钮高亮和焦点环跟随系统「强调色」；卡片圆角、阴影和背景材质是原生的，并遵循系统「辅助功能 → 显示 → 降低透明度」。
+- **macOS**：支持**浅色 / 深色 / 跟随系统**三段式外观切换（可在用量详情窗口或「设置 > 偏好」实时预览并切换，取消或按 Esc 回滚）。颜色全部使用系统动态色或按外观配对的自定色，切换系统外观或应用内主题时已打开的窗口立即重绘。强调色、按钮高亮和焦点环跟随系统「强调色」；卡片圆角、阴影和背景材质是原生的，并遵循系统「辅助功能 > 显示 > 降低透明度」。
 - **Windows**：默认跟随系统应用主题，每 2 秒检查一次；主窗口右上角 ◐ 菜单和设置里的三段选择器可立即选浅色 / 深色 / 跟随系统，选择实时预览，取消或按 Esc 会回滚。系统关闭「透明效果」时自动改用实心背景。
 
 设置正文可滚动，Tab / 回车保存 / Esc 取消，以及 ⌘C、⌘V 等原生文本编辑快捷键都可用。校验失败时保留你输入的内容并聚焦到出错的字段；鉴权或配置错误优先提示「检查凭据」，网络错误优先提示「重试」。断网时保留上次成功数据并标记过期；从睡眠唤醒后如果已到期，只会合并刷新一次。
@@ -260,9 +263,23 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 
 <a id="接入-claude-code"></a>
 
-选好服务商后可以顺带选模型，一键把接入信息写进 **Claude Code** 或 **Codex CLI** 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Agent 接入」页签，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
+选好服务商后可以顺带选模型，一键把接入信息写进 **9 个受支持的 CLI 工具**（Windows 原生 Rust `v0.4.0` 独立 L1「Agent 接入」页签，采用 Plan-First 批量预览、凭据掩码清除与固定锁序写入；闭源 IDE 仅提供只读复制指引）。macOS 维持「设置 > Agent 接入」基线。
 
-<img src="docs/images/settings-claude-code.png" width="560" alt="Windows 原生设置中心「Agent 接入」页签（浅色 ClearType）">
+<img src="docs/images/hookup-9cli.png" width="560" alt="Windows 原生 L1「Agent 接入」页签（深色 ClearType，9-CLI 网格与 ZCode 运行锁提示，零虚线调试框）">
+
+### 9-CLI 接入总览
+
+| 目标 CLI | 默认配置文件 | 环境变量覆写 | 关键安全边界 |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/settings.json`（及 `~/.claude.json`） | `CLAUDE_CONFIG_DIR` | 删除遮蔽键 `ANTHROPIC_API_KEY`；不解析失败不重建 `.claude.json` |
+| Codex CLI | `~/.codex/config.toml` | `CODEX_HOME` | 保留注释与无关小节；支持 `env_key`；绝不触碰 `auth.json` |
+| Hermes | `~/.hermes/config.yaml` | `HERMES_HOME` | 写入具名 `providers.tpm-*` 与 `model.{provider,default}`，剥离旧连接键；绝不读写 `.env` |
+| OpenClaw | `~/.openclaw/` 下 `openclaw.json` / `auth-profiles.json` / 按需 `models.json` | `OPENCLAW_CONFIG_PATH` | 不修改 OAuth profile 或无关服务商；多文件逆序原子回滚 |
+| OpenCode | `~/.config/opencode/opencode.json`（或 `.jsonc`） | `OPENCODE_CONFIG` | 支持 `api_key` 或 `{env:VAR}` |
+| Kimi Code | `~/.kimi-code/config.toml` | `KIMI_CODE_HOME` | 支持 `api_key` 或 `api_key_env` |
+| ZCode | `~/.zcode/v2/provider_config.json` | `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | **运行中自动锁定禁止写入**，防止覆盖内存态 |
+| MiniMax Code | `~/.minimax/config.yaml` | `MINIMAX_DATA_DIR` | 仅合并顶层 `custom_provider:`，绝不改 `provider.minimax` |
+| Qwen Code | `~/.qwen/settings.json` | `QWEN_HOME` | 支持 `api_key` 或 `envKey` |
 
 **写到哪里**：
 
@@ -276,7 +293,7 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 | --- | --- |
 | `env.ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` | 总写 |
 | `env.ANTHROPIC_API_KEY` | 存在则删除（它会遮蔽 `ANTHROPIC_AUTH_TOKEN`） |
-| 顶层 `model` 指向的别名那一档（`opus` → `ANTHROPIC_DEFAULT_OPUS_MODEL`，sonnet/haiku 同理） | 改为所选模型 |
+| 顶层 `model` 指向的别名那一档（`opus` -> `ANTHROPIC_DEFAULT_OPUS_MODEL`，sonnet/haiku 同理） | 改为所选模型 |
 | 其他档位 | 原本为空才填；已有值不动 |
 | `env.CLAUDE_CODE_SUBAGENT_MODEL`（可选） | 不选：原本为空才填、已有值不动；选择后：写入所选模型 |
 | `env.CLAUDE_CODE_AUTO_MODE_MODEL`（可选） | 选择了才写；不选则完全不碰（不写、不填、不删） |
@@ -298,11 +315,11 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 
 **Subagent 模型（可选）**：`CLAUDE_CODE_SUBAGENT_MODEL` 决定子代理（subagent）默认用哪个模型。设置里默认是「默认」，沿用既有规则：文件里已有值原样保留、原本为空则回填所选主模型。显式选择某个模型（或填自定义 ID）后，切换/写入时会把它写进该键、覆盖已有值；确认清单会单独列出一行。想让它跟随主模型就保持「默认」。
 
-在支持接入的服务商之间来回切换时，各自填的模型与 Base URL 会被记住；推理 Key 只在本次运行的内存里留草稿、不回显，但字段标题会提示「已保存，留空保持不变」。取值优先级是：本次填写 → 磁盘上的真实配置 → 该服务商上次保存的偏好 → 服务商默认。把磁盘配置排在已存偏好之前，是为了你手工改过的接入地址不会被下一次写入悄悄还原成旧值。
+在支持接入的服务商之间来回切换时，各自填的模型与 Base URL 会被记住；推理 Key 只在本次运行的内存里留草稿、不回显，但字段标题会提示「已保存，留空保持不变」。取值优先级是：本次填写 > 磁盘上的真实配置 > 该服务商上次保存的偏好 > 服务商默认。把磁盘配置排在已存偏好之前，是为了你手工改过的接入地址不会被下一次写入悄悄还原成旧值。
 
 ## 接入 Codex CLI
 
-「设置 → Agent 接入」页签里还有一个 Codex CLI 接入区，支持把火山方舟、阿里云百炼、小米 MiMo 三家兼容 Codex 的服务商一键写入本机 Codex CLI 配置，免掉手抄 Base URL、模型名与鉴权方式。
+「Agent 接入」页签里还有一个 Codex CLI 接入区，支持把火山方舟、阿里云百炼、小米 MiMo 三家兼容 Codex 的服务商一键写入本机 Codex CLI 配置，免掉手抄 Base URL、模型名与鉴权方式。
 
 **写到哪里**：`$CODEX_HOME/config.toml`；未设置 `CODEX_HOME` 时是 `~/.codex/config.toml`（Windows 上为 `%USERPROFILE%\.codex\config.toml`）。确认弹窗会显示解析后的绝对路径。
 
@@ -386,7 +403,7 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 | 按量计费 API 与代理令牌 | `metered:<account_id>:api_key`、`metered:<account_id>:access_key_id`、`metered:<account_id>:secret_access_key`、`metered:__proxy__:token` |
 | 接入 Agent 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` / `xiaomi_mimo_inference_api_key` |
 
-切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 → Windows 凭据」手动删除 service 为 `TokenPlanMonitor` 的上述条目，清理 `%USERPROFILE%\.claude\settings.json`（及 `settings.json.bak.*`）、`%USERPROFILE%\.codex\config.toml` 中本工具写入的配置段及 `config.toml.bak.*` 备份（如曾接入 Codex CLI；`auth.json` 无需处理）和 `%USERPROFILE%\.gemini\config\hooks.json` 中的对应写入（如曾接入），再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
+切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 > Windows 凭据」手动删除 service 为 `TokenPlanMonitor` 的上述条目，清理上述 9-CLI 写入的配置文件及 `.bak.*` 备份（如曾接入；`auth.json` 与 `.env` 无需处理）和 `%USERPROFILE%\.gemini\config\hooks.json` 中的对应写入（如曾接入），再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
 
 ## 隐私与安全边界
 
@@ -394,12 +411,13 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 - **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
 - **Codex 本机监测**：优先经本机 `codex app-server` 的 JSON-RPC 接口查询订阅剩余百分比，未安装或超时时只读扫描 `~/.codex/sessions/` 的限流记录；**绝不**读取或修改 `~/.codex/auth.json` 中的 ChatGPT OAuth 登录态，也不访问非公开云端接口。
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
-- 控制面 Secret 只进系统凭据库，不进配置文件、缓存或日志；例外仅限你主动在 4-CLI「Agent 接入」中逐项确认的明文模式写入——Claude Code 的 `~/.claude/settings.json`、Codex 直写 Token 模式的 `config.toml`、Hermes `api_key` 模式的 `config.yaml` 以及 OpenClaw `api_key` 模式的 `auth-profiles.json`（均带时间戳备份，Codex/Hermes/OpenClaw 可改用 `env_key` 模式不写明文 Key；详见上文与下方边界说明）。百炼的控制台访问令牌只在内存中持有。
+- 控制面 Secret 只进系统凭据库，不进配置文件、缓存或日志；例外仅限你主动在 9-CLI「Agent 接入」中经 Plan-First 确认的明文模式写入（含时间戳备份；Codex、Hermes、OpenClaw、OpenCode、Kimi Code 与 Qwen Code 均可选 `env_key` 模式不写明文 Key）。百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
-- 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动点击「写入 Claude 配置」「写入 Codex 配置」或「配置 Antigravity Hook / Claude Code Hook」时，才会分别合并写入 `~/.claude/settings.json`（及 `~/.claude.json`）、`$CODEX_HOME/config.toml` 或 `~/.gemini/config/hooks.json`（均带备份与逐条确认）。
+- 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动确认写入或配置 Hook 时，才会按环境变量覆写（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`HERMES_HOME`、`OPENCLAW_CONFIG_PATH`、`OPENCODE_CONFIG`、`KIMI_CODE_HOME`、`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`、`MINIMAX_DATA_DIR`、`QWEN_HOME`）合并写入对应目标配置或 `~/.gemini/config/hooks.json`，全部保留备份并在失败时逆序原子回滚。
 - 点击「写入 Codex 配置」时才合并写入 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）：先显示逐条变更清单，确认后带时间戳备份、`0600` 原子写并重新解析校验；保留注释与 `notify`、`[mcp_servers.*]` 等无关小节，**绝不触碰 `~/.codex/auth.json`**。
-- **Hermes 接入边界**：仅合并 `$HERMES_HOME/config.yaml`（默认 `~/.hermes/config.yaml`）中的 `model.{base_url,api_key/key_env,api_mode}` 字段，写前保留带时间戳 `.bak.*` 备份并回读校验，**绝不读取或写入 `.env`**。
+- **Hermes 接入边界**：仅合并 `$HERMES_HOME/config.yaml`（默认 `~/.hermes/config.yaml`）中的具名 `providers.tpm-*` 与 `model.{provider,default}` 字段并主动剥离旧 `model` 连接键，写前保留带时间戳 `.bak.*` 备份并回读校验，**绝不读取或写入 `.env`**。
 - **OpenClaw 接入边界**：仅按三文件模型合并 `openclaw.json`、`auth-profiles.json` 与按需同步的 `models.json`，写前保留带时间戳备份并在任一写入失败时执行**逆序原子回滚**；**绝不修改 OAuth profile 或无关服务商**。
+- **扩展 5-CLI 边界**：OpenCode（`opencode.json`/`.jsonc`）、Kimi Code（`~/.kimi-code/config.toml`）、ZCode（`~/.zcode/v2/provider_config.json`，**运行中拒绝写入**）、MiniMax Code（`~/.minimax/config.yaml` 顶层 `custom_provider:`）与 Qwen Code（`~/.qwen/settings.json`）均仅做最小范围合并、带备份并支持恢复默认。
 
 ## 常见问题
 

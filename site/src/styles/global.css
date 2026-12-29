@@ -436,7 +436,7 @@ html[lang="zh-CN"] .section-heading h2, html[lang="zh-CN"] .history-copy h2 {
   place-items: center;
   border-radius: var(--radius-slot);
   background: var(--bot-bg);
-  border: 1px solid var(--bot-border);
+  border: none;
   color: var(--bot-fg);
 }
 .orca-highlight-copy { min-width: 0; }
@@ -450,7 +450,7 @@ html[lang="zh-CN"] .section-heading h2, html[lang="zh-CN"] .history-copy h2 {
   padding: 2px 8px;
   border-radius: var(--radius-pill);
   background: var(--bot-bg);
-  border: 1px solid var(--bot-border);
+  border: none;
   color: var(--bot-fg);
   font-size: 12px;
   font-weight: 700;
