@@ -316,6 +316,7 @@ pub(crate) fn layout_select_popup(
     vp_bot: f32,
     win_w: f32,
     scroll_y: f32,
+    sidebar_w: f32,
 ) -> ([f32; 4], usize, usize, f32, f32) {
     let count = item_count.max(1);
     let (pad, rh) = (SELECT_POPUP_PAD_DP, SELECT_POPUP_ROW_H_DP);
@@ -323,8 +324,10 @@ pub(crate) fn layout_select_popup(
     let h = (count as f32 * rh + pad * 2.0)
         .min(SELECT_POPUP_MAX_H_DP)
         .min(avail);
-    let eff_w = w.min((win_w - 16.0).max(80.0));
-    let eff_x = x.clamp(8.0, (win_w - eff_w - 8.0).max(8.0));
+    let min_x = sidebar_w + 4.0;
+    let eff_w = w.min((win_w - min_x - 8.0).max(80.0));
+    let max_x = (win_w - eff_w - 8.0).max(min_x);
+    let eff_x = x.clamp(min_x, max_x);
     let (below, above) = (
         (vp_bot - 4.0) - anchor_bottom,
         (anchor_top - 2.0) - (vp_top + 4.0),
@@ -348,4 +351,33 @@ pub(crate) fn layout_select_popup(
         max_s,
         sc,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::layout_select_popup;
+
+    #[test]
+    fn select_popup_narrow_window_never_panics_and_clears_sidebar() {
+        for (win_w, sb_w, req_x, req_w) in [
+            (420.0_f32, 56.0_f32, 10.0_f32, 220.0_f32),
+            (540.0, 56.0, 480.0, 220.0),
+            (100.0, 56.0, 0.0, 180.0),
+        ] {
+            let (rect, _, _, _, _) =
+                layout_select_popup(req_x, 80.0, 108.0, req_w, 6, 32.0, 400.0, win_w, 0.0, sb_w);
+            assert!(
+                rect[0] >= sb_w + 4.0,
+                "win_w={win_w}: eff_x={} < sidebar+4",
+                rect[0]
+            );
+            if win_w >= sb_w + 92.0 {
+                assert!(
+                    rect[0] + rect[2] <= win_w - 8.0 + 0.01,
+                    "win_w={win_w}: right={} > win_w-8",
+                    rect[0] + rect[2]
+                );
+            }
+        }
+    }
 }

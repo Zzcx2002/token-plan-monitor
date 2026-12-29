@@ -74,6 +74,23 @@ pub enum WindowEvent {
     KillFocus,
     CaptureChanged,
     Close,
+    Destroy,
+}
+
+/// Synchronous Win32 modal resize loop notification emitted while `SC_SIZE` / `SC_MOVE` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalResizeEvent {
+    EnterSizeMove {
+        hwnd_key: usize,
+    },
+    Size {
+        hwnd_key: usize,
+        width: i32,
+        height: i32,
+    },
+    ExitSizeMove {
+        hwnd_key: usize,
+    },
 }
 
 pub const MAX_EVENT_QUEUE: usize = 256;

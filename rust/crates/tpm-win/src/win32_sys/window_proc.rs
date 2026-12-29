@@ -1,10 +1,11 @@
 //! `wnd_proc` dispatch for `Win32Window` (paint & non-client logic live in sibling modules).
 
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use super::dynload::{user32, Hwnd, Lparam, Lresult, Wparam};
 use super::edit_host::{EN_CHANGE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC};
-use super::events::{push_window_event, WindowEvent};
+use super::events::{push_window_event, ModalResizeEvent, WindowEvent};
 use super::tray_sys::{register_taskbar_created_msg, WM_APP_TRAY};
 use super::window::{WindowState, GWLP_USERDATA, WM_APP_WAKE};
 use super::window_proc_nc::{
@@ -45,6 +46,119 @@ pub const WTS_SESSION_UNLOCK: usize = 0x8;
 
 const WM_MOUSEACTIVATE: u32 = 0x0021;
 const MA_NOACTIVATE: Lresult = 3;
+const SIZE_MINIMIZED: usize = 1;
+
+type ModalResizeHookPtr = *mut (dyn FnMut(ModalResizeEvent) + 'static);
+
+#[derive(Default)]
+struct ModalResizeTls {
+    hook: Option<ModalResizeHookPtr>,
+    in_size_move_hwnd: Option<usize>,
+    in_callback: bool,
+}
+
+thread_local! {
+    static MODAL_RESIZE_TLS: RefCell<ModalResizeTls> = const {
+        RefCell::new(ModalResizeTls {
+            hook: None,
+            in_size_move_hwnd: None,
+            in_callback: false,
+        })
+    };
+}
+
+/// RAII guard restoring the previous TLS modal resize hook even across panic unwinding.
+pub(super) struct ModalResizeHookGuard {
+    prev: Option<ModalResizeHookPtr>,
+}
+
+impl Drop for ModalResizeHookGuard {
+    fn drop(&mut self) {
+        let _ = MODAL_RESIZE_TLS.try_with(|tls| {
+            if let Ok(mut st) = tls.try_borrow_mut() {
+                st.hook = self.prev;
+                st.in_callback = false;
+            }
+        });
+    }
+}
+
+struct CallbackActiveGuard;
+
+impl Drop for CallbackActiveGuard {
+    fn drop(&mut self) {
+        let _ = MODAL_RESIZE_TLS.try_with(|tls| {
+            if let Ok(mut st) = tls.try_borrow_mut() {
+                st.in_callback = false;
+            }
+        });
+    }
+}
+
+/// Install a scoped thread-local modal resize hook for the lifetime of the returned guard.
+///
+/// # Safety
+/// The caller must guarantee that `ptr` remains valid for mutable access on the current UI
+/// thread until the returned `ModalResizeHookGuard` is dropped.
+pub(super) unsafe fn install_modal_resize_hook(ptr: ModalResizeHookPtr) -> ModalResizeHookGuard {
+    let prev = MODAL_RESIZE_TLS.with(|tls| {
+        if let Ok(mut st) = tls.try_borrow_mut() {
+            let old = st.hook.replace(ptr);
+            st.in_callback = false;
+            old
+        } else {
+            None
+        }
+    });
+    ModalResizeHookGuard { prev }
+}
+
+fn dispatch_modal_resize(ev: ModalResizeEvent) -> bool {
+    let hook_ptr = MODAL_RESIZE_TLS.with(|tls| {
+        let Ok(mut st) = tls.try_borrow_mut() else {
+            return None;
+        };
+        if st.in_callback {
+            return None;
+        }
+        match ev {
+            ModalResizeEvent::EnterSizeMove { hwnd_key } => {
+                st.in_size_move_hwnd = Some(hwnd_key);
+                let ptr = st.hook?;
+                st.in_callback = true;
+                Some(ptr)
+            }
+            ModalResizeEvent::Size {
+                hwnd_key,
+                width,
+                height,
+            } => {
+                if st.in_size_move_hwnd != Some(hwnd_key) || width <= 0 || height <= 0 {
+                    return None;
+                }
+                let ptr = st.hook?;
+                st.in_callback = true;
+                Some(ptr)
+            }
+            ModalResizeEvent::ExitSizeMove { hwnd_key } => {
+                if st.in_size_move_hwnd == Some(hwnd_key) {
+                    st.in_size_move_hwnd = None;
+                }
+                None
+            }
+        }
+    });
+    let Some(ptr) = hook_ptr else {
+        return false;
+    };
+    let _active = CallbackActiveGuard;
+    // SAFETY: `install_modal_resize_hook` keeps `ptr` live on this thread until guard drop, and
+    // `in_callback` prevents re-entrant aliasing into the same `FnMut` closure.
+    unsafe {
+        (*ptr)(ev);
+    }
+    true
+}
 
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 
@@ -161,21 +275,33 @@ pub(crate) unsafe extern "system" fn wnd_proc(
             return 0;
         }
         WM_ENTERSIZEMOVE => {
-            push_window_event(hwnd as usize, WindowEvent::EnterSizeMove);
+            if !dispatch_modal_resize(ModalResizeEvent::EnterSizeMove {
+                hwnd_key: hwnd as usize,
+            }) {
+                push_window_event(hwnd as usize, WindowEvent::EnterSizeMove);
+            }
             return 0;
         }
         WM_EXITSIZEMOVE => {
+            let _ = dispatch_modal_resize(ModalResizeEvent::ExitSizeMove {
+                hwnd_key: hwnd as usize,
+            });
             push_window_event(hwnd as usize, WindowEvent::ExitSizeMove);
             return 0;
         }
         WM_SIZE => {
-            push_window_event(
-                hwnd as usize,
-                WindowEvent::Size {
-                    width: (lparam & 0xFFFF) as i16 as i32,
-                    height: ((lparam >> 16) & 0xFFFF) as i16 as i32,
-                },
-            );
+            if wparam == SIZE_MINIMIZED {
+                return 0;
+            }
+            let width = (lparam & 0xFFFF) as i16 as i32;
+            let height = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if !dispatch_modal_resize(ModalResizeEvent::Size {
+                hwnd_key: hwnd as usize,
+                width,
+                height,
+            }) {
+                push_window_event(hwnd as usize, WindowEvent::Size { width, height });
+            }
             return 0;
         }
         WM_MOUSEMOVE => {
@@ -310,7 +436,15 @@ pub(crate) unsafe extern "system" fn wnd_proc(
             return 0;
         }
         WM_NCDESTROY => {
+            let _ = MODAL_RESIZE_TLS.try_with(|tls| {
+                if let Ok(mut st) = tls.try_borrow_mut() {
+                    if st.in_size_move_hwnd == Some(hwnd as usize) {
+                        st.in_size_move_hwnd = None;
+                    }
+                }
+            });
             super::window_proc_nc::set_layered_hit_pad(hwnd as usize, None);
+            push_window_event(hwnd as usize, WindowEvent::Destroy);
         }
         _ => {}
     }

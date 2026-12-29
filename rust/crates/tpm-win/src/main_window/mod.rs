@@ -325,12 +325,13 @@ impl MainWindowSurface {
     }
 
     pub(crate) fn shell_layout(&self) -> sidebar::ShellLayout {
-        sidebar::ShellLayout::compute(
+        sidebar::ShellLayout::compute_with_resize(
             self.width_dp as f32,
             self.height_dp as f32,
             self.sidebar.width_dp(),
             self.sidebar.target_width_dp(),
             self.active_tab,
+            self.is_resizing,
         )
     }
 

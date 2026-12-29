@@ -74,6 +74,9 @@ pub(crate) fn validate_layered_frame(
     Ok(())
 }
 
+/// High-watermark threshold above which post-resize backing shrink reclaims excess DIB memory.
+pub(crate) const HIGH_WATERMARK_SHRINK_BYTES: u64 = 8 * 1024 * 1024;
+
 type LayeredFrameKey = ((i32, i32), u32, u32, u8);
 
 /// Optional single-buffer `DibSurface` released cleanly whenever a surface hides.
@@ -229,6 +232,37 @@ impl SurfaceBacking {
     /// Ensure the single-buffer backing DIB fits `(width, height)` (`+192/128px` grow, no shrink).
     pub fn ensure_dib(&mut self, width: u32, height: u32) -> Result<&mut DibSurface, String> {
         self.prepare_dib(width, height, false)
+    }
+
+    /// Reclaim oversized backing DIB after `WM_EXITSIZEMOVE` when capacity area is at least `2x`
+    /// the needed area and backing size exceeds `8 MiB` (`+0 GDI` via `SelectObject` swap).
+    pub fn maybe_shrink_after_resize(
+        &mut self,
+        needed_w: u32,
+        needed_h: u32,
+    ) -> Result<bool, String> {
+        let w = needed_w.max(1);
+        let h = needed_h.max(1);
+        let Some((cap_w, cap_h)) = self.dib.as_ref().map(DibSurface::capacity) else {
+            return Ok(false);
+        };
+        let backing_area = u64::from(cap_w).saturating_mul(u64::from(cap_h));
+        let needed_area = u64::from(w).saturating_mul(u64::from(h));
+        let backing_bytes = backing_area.saturating_mul(4);
+        if backing_area < needed_area.saturating_mul(2)
+            || backing_bytes <= HIGH_WATERMARK_SHRINK_BYTES
+        {
+            return Ok(false);
+        }
+        self.shrink_hits = 0;
+        self.last_layered_frame.set(None);
+        self.clear_paint_slot();
+        if let Some(dib) = self.dib.as_mut() {
+            dib.shrink_to(w, h)?;
+        }
+        self.active_w = w;
+        self.active_h = h;
+        Ok(true)
     }
 
     /// Render RGBA vector passes directly into the owned `DibSurface`, then finish on `&mut DibSurface`.
@@ -418,5 +452,45 @@ mod tests {
         let one_px = [0u8, 0, 0, 255];
         assert!(validate_layered_frame(255, &one_px, 4, 1, 1).is_ok());
         assert!(validate_layered_frame(255, &[0u8; 4], 4, 1, 1).is_err());
+    }
+
+    #[test]
+    fn high_watermark_dib_shrink_preserves_gdi_count_and_no_drag_shrink() -> Result<(), String> {
+        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut backing = SurfaceBacking::new();
+        {
+            let dib = backing.ensure_dib(1600, 1400)?;
+            let (cw, ch) = dib.capacity();
+            assert!((cw as u64) * (ch as u64) * 4 > HIGH_WATERMARK_SHRINK_BYTES);
+        }
+        let gdi_before = crate::win32_sys::metrics::gui_object_counts().0;
+        let big_cap = backing
+            .active_dib()
+            .ok_or_else(|| "missing backing DIB".to_string())?
+            .capacity();
+
+        // During drag, `ensure_dib` uses `shrinkable = false` and never shrinks.
+        let _ = backing.ensure_dib(800, 600)?;
+        let drag_cap = backing
+            .active_dib()
+            .ok_or_else(|| "missing backing DIB after drag".to_string())?
+            .capacity();
+        assert_eq!(drag_cap, big_cap);
+
+        // Post-exit shrink swaps out old bitmap via SelectObject and deletes it (+0 GDI).
+        assert!(backing.maybe_shrink_after_resize(800, 600)?);
+        let shrunk_cap = backing
+            .active_dib()
+            .ok_or_else(|| "missing backing DIB after shrink".to_string())?
+            .capacity();
+        assert_eq!(shrunk_cap, (832, 640));
+        let gdi_after = crate::win32_sys::metrics::gui_object_counts().0;
+        assert!(
+            gdi_after <= gdi_before,
+            "GDI leak on DIB shrink: before={gdi_before} after={gdi_after}"
+        );
+        Ok(())
     }
 }

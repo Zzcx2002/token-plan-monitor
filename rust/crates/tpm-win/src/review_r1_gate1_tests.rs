@@ -38,6 +38,7 @@ fn classify_window_event(ev: &WindowEvent) -> &'static str {
         WindowEvent::KillFocus => "kill_focus",
         WindowEvent::CaptureChanged => "capture",
         WindowEvent::Close => "close",
+        WindowEvent::Destroy => "destroy",
     }
 }
 

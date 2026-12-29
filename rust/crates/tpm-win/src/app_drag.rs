@@ -368,6 +368,7 @@ pub(crate) fn handle_card_exit_size_move(
         card.clamp_to_work_area(work);
     }
     let (w_dp, h_dp) = card.sync_size_from_window();
+    card.maybe_shrink_backing_after_resize();
     let _ = card.render(state, renderer);
     let (l, t, _, _) = card.rect();
     let max_w_dp = (work_w as f64 / card.window().dpi_scale().max(0.5))

@@ -286,8 +286,11 @@ impl MainWindowSurface {
 
     pub fn on_enter_size_move(&mut self) {
         self.is_resizing = true;
+        self.hover_pos = None;
         self.scroll_anim.snap(self.scroll_y);
         self.kill_agent_phase_timer();
+        self.overlay_anim.clear_select_cache();
+        self.close_any_dropdown();
     }
 
     #[cfg(test)]

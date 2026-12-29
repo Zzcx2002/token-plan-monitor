@@ -12,7 +12,8 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
+    draw_collapsible_guide, draw_collapsible_header, draw_edit_field_with_label_w,
+    draw_toggle_switch,
 };
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::{
@@ -227,7 +228,8 @@ pub fn render_prefs_page(
             crate::main_window::tokens_share::SectionEditDeferGuard::enter("prefs:advanced");
         let guide_top = y;
         let gx = origin_x + 22.0;
-        y += draw_edit_field(
+        let label_w = (content_w - 26.0).max(120.0);
+        y += draw_edit_field_with_label_w(
             pm,
             texts,
             hits,
@@ -239,6 +241,7 @@ pub fn render_prefs_page(
             gx,
             y,
             120.0,
+            label_w,
             false,
             false,
             st.field_error(EDIT_PREFS_REFRESH_MINUTES),
@@ -248,7 +251,7 @@ pub fn render_prefs_page(
             scale,
             palette,
         );
-        y += draw_edit_field(
+        y += draw_edit_field_with_label_w(
             pm,
             texts,
             hits,
@@ -260,6 +263,7 @@ pub fn render_prefs_page(
             gx,
             y,
             120.0,
+            label_w,
             false,
             false,
             st.field_error(EDIT_PREFS_RETENTION),

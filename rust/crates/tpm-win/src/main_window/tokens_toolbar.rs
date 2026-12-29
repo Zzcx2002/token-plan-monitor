@@ -16,6 +16,32 @@ use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::hex_color;
 use crate::state_m3::{TokenModelRow, TokenRange, TokenSort, TOKEN_SOURCES};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TokensToolbarGeom {
+    pub range_w: f32,
+    pub sel_w: f32,
+    pub sort_x: f32,
+    pub sort_w: f32,
+}
+
+/// Compute non-overlapping Tokens Row 1 (`range_w <= 380dp`) and Row 2 (`sort_w <= 280dp`,
+/// `sel_w` in `96..=220dp`) toolbar geometry.
+pub(crate) fn compute_tokens_toolbar_geometry(origin_x: f32, content_w: f32) -> TokensToolbarGeom {
+    let avail_r = (content_w - 212.0 - 8.0).max(80.0);
+    let range_w = avail_r.clamp(160.0_f32.min(avail_r), 380.0).min(content_w);
+    let max_sort = (content_w - 2.0 * 96.0 - 16.0).clamp(120.0, 280.0);
+    let sort_w = (content_w * 0.40).clamp(140.0_f32.min(max_sort), max_sort);
+    let avail_sel = ((content_w - sort_w - 16.0) * 0.5).max(80.0);
+    let sel_w = avail_sel.clamp(96.0_f32.min(avail_sel), 220.0);
+    let sort_x = origin_x + content_w - sort_w;
+    TokensToolbarGeom {
+        range_w,
+        sel_w,
+        sort_x,
+        sort_w,
+    }
+}
+
 pub(crate) struct TokensToolbarLayout {
     pub y_after: f32,
     pub tb_h: f32,
@@ -42,8 +68,8 @@ pub(crate) fn render_tokens_toolbar(
     // Compact <= 2-row toolbar:
     // Row 1: Range SegmentedBar + currency / copy / export actions.
     let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
-    let actions_w = 212.0_f32;
-    let range_w = (content_w - actions_w - 8.0).max(240.0).min(content_w);
+    let geom = compute_tokens_toolbar_geometry(origin_x, content_w);
+    let range_w = geom.range_w;
     let range_items: Vec<(&str, HitAction)> = TokenRange::ALL
         .iter()
         .map(|r| (r.label(), HitAction::SelectTokenRange(*r)))
@@ -131,7 +157,7 @@ pub(crate) fn render_tokens_toolbar(
     y += tb_h + 6.0;
 
     // Row 2: Source select (14dp icon) + Model select (14dp icon) + Sort SegmentedBar (+ optional reset).
-    let sel_w = ((content_w - 248.0) * 0.5).clamp(96.0, 146.0);
+    let sel_w = geom.sel_w;
     let src_label = TOKEN_SOURCES
         .iter()
         .find(|(id, _)| *id == ts.source_id)
@@ -190,8 +216,8 @@ pub(crate) fn render_tokens_toolbar(
         HitAction::ToggleTokenModelDropdown,
         palette,
     );
-    let sort_x = origin_x + sel_w * 2.0 + 16.0;
-    let sort_w = (origin_x + content_w - sort_x).max(120.0);
+    let sort_x = geom.sort_x;
+    let sort_w = geom.sort_w;
     let sort_items: Vec<(&str, HitAction)> = TokenSort::ALL
         .iter()
         .map(|s| (s.label(), HitAction::SelectTokenSort(*s)))
@@ -286,4 +312,33 @@ pub(crate) fn enqueue_tokens_dropdown_popup(
         Some((icons, is_dark, &pop_icons)),
         palette,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_tokens_toolbar_geometry;
+
+    #[test]
+    fn tokens_toolbar_sweep_540_to_1920_has_zero_overlap() {
+        for win_w in (540..=1920).step_by(20) {
+            let sb_w = if win_w < 800 { 56.0_f32 } else { 184.0_f32 };
+            let cw = win_w as f32 - sb_w - 32.0;
+            let ox = sb_w + 16.0;
+            let g = compute_tokens_toolbar_geometry(ox, cw);
+            assert!(g.range_w <= 380.0);
+            assert!(
+                g.range_w + 8.0 + 204.0 <= cw + 0.01,
+                "win_w={win_w} cw={cw}"
+            );
+            assert!(g.sort_w <= 280.0);
+            assert!((96.0..=220.0).contains(&g.sel_w));
+            assert!(
+                2.0 * g.sel_w + g.sort_w + 16.0 <= cw + 0.01,
+                "win_w={win_w} sel={} sort={} cw={cw}",
+                g.sel_w,
+                g.sort_w
+            );
+            assert!(ox + 2.0 * g.sel_w + 16.0 <= g.sort_x + 0.01);
+        }
+    }
 }

@@ -30,7 +30,7 @@ use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
     read_system_apps_use_light_theme, wait_for_messages_or_events, WaitEventsOutcome,
 };
-use crate::win32_sys::window::{post_quit_message, pump_messages, Win32Window};
+use crate::win32_sys::window::{post_quit_message, Win32Window};
 
 const TRAY_CLICK_TIMER_ID: usize = 0x603;
 const TRAY_CLICK_DELAY_MS: u32 = 280;
@@ -124,7 +124,15 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
             WaitEventsOutcome::MessagesReady | WaitEventsOutcome::Timeout => {}
             WaitEventsOutcome::Failed => break,
         }
-        if pump_messages() {
+        if crate::app_live_resize::pump_messages_with_live_resize(
+            &state,
+            &mut main_win,
+            &mut card,
+            &mut island,
+            &mut hover,
+            &mut hover_anchor,
+            &renderer,
+        ) {
             break;
         }
         events.clear();

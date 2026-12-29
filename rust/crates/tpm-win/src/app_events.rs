@@ -36,6 +36,7 @@ pub(crate) fn is_wheel_barrier(ev: &WindowEvent) -> bool {
             | WindowEvent::ContextMenu { .. }
             | WindowEvent::KeyDown { .. }
             | WindowEvent::Close
+            | WindowEvent::Destroy
             | WindowEvent::Size { .. }
             | WindowEvent::EnterSizeMove
             | WindowEvent::ExitSizeMove
@@ -90,9 +91,22 @@ pub(crate) fn dispatch_with_wheel_barriers<I>(
     flush_wheel(card_hwnd, &mut pending_card, &mut on_event);
 }
 
-/// Coalesce bursty events inside one drain batch while preserving click/key barriers:
+/// Return `true` for events that act as barriers across which `WindowEvent::Size` must never collapse.
+pub(crate) fn is_size_coalesce_barrier(ev: &WindowEvent) -> bool {
+    matches!(
+        ev,
+        WindowEvent::EnterSizeMove
+            | WindowEvent::ExitSizeMove
+            | WindowEvent::DpiChanged { .. }
+            | WindowEvent::Close
+            | WindowEvent::Destroy
+    )
+}
+
+/// Coalesce bursty events inside one drain batch while preserving click/key/size barriers:
 /// - consecutive same-HWND `MouseWheel` deltas are summed;
 /// - consecutive same-HWND `MouseMove` events keep only the latest coordinates;
+/// - consecutive same-HWND `Size` events within the same barrier segment keep only the latest size;
 /// - duplicate `Wake` events collapse to a single wakeup.
 pub(crate) fn coalesce_events(events: &mut Vec<(usize, WindowEvent)>) {
     if events.len() <= 1 {
@@ -100,6 +114,7 @@ pub(crate) fn coalesce_events(events: &mut Vec<(usize, WindowEvent)>) {
     }
     let mut out: Vec<(usize, WindowEvent)> = Vec::with_capacity(events.len());
     let mut saw_wake = false;
+    let mut seg_start = 0usize;
     for (hwnd_key, ev) in events.drain(..) {
         match ev {
             WindowEvent::Wake => {
@@ -129,8 +144,31 @@ pub(crate) fn coalesce_events(events: &mut Vec<(usize, WindowEvent)>) {
                 }
                 out.push((hwnd_key, WindowEvent::MouseMove { x, y }));
             }
+            WindowEvent::Size { width, height } => {
+                if out.len() > seg_start {
+                    if let Some((
+                        prev_hwnd,
+                        WindowEvent::Size {
+                            width: pw,
+                            height: ph,
+                        },
+                    )) = out.last_mut()
+                    {
+                        if *prev_hwnd == hwnd_key {
+                            *pw = width;
+                            *ph = height;
+                            continue;
+                        }
+                    }
+                }
+                out.push((hwnd_key, WindowEvent::Size { width, height }));
+            }
             other => {
+                let is_barrier = is_size_coalesce_barrier(&other);
                 out.push((hwnd_key, other));
+                if is_barrier {
+                    seg_start = out.len();
+                }
             }
         }
     }
@@ -430,70 +468,5 @@ pub(crate) fn open_card_context_menu(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::coalesce_events;
-    use crate::win32_sys::events::WindowEvent;
-
-    #[test]
-    fn coalesce_merges_wheel_burst_moves_and_duplicate_wake_with_barriers() {
-        let mut evs: Vec<(usize, WindowEvent)> = Vec::new();
-        for _ in 0..20 {
-            evs.push((10, WindowEvent::MouseWheel { delta: -120 }));
-        }
-        evs.push((10, WindowEvent::Wake));
-        evs.push((10, WindowEvent::Wake));
-        evs.push((20, WindowEvent::MouseMove { x: 1, y: 2 }));
-        evs.push((20, WindowEvent::MouseMove { x: 5, y: 6 }));
-        evs.push((20, WindowEvent::LButtonDown { x: 5, y: 6 }));
-        evs.push((20, WindowEvent::MouseMove { x: 9, y: 10 }));
-        evs.push((20, WindowEvent::MouseMove { x: 12, y: 15 }));
-        evs.push((20, WindowEvent::KeyDown { vk: 0x0D }));
-        evs.push((10, WindowEvent::MouseWheel { delta: 120 }));
-
-        coalesce_events(&mut evs);
-        assert_eq!(evs.len(), 7);
-        assert!(matches!(
-            evs[0],
-            (10, WindowEvent::MouseWheel { delta: -2400 })
-        ));
-        assert!(matches!(evs[1], (10, WindowEvent::Wake)));
-        assert!(matches!(
-            evs[2],
-            (20, WindowEvent::MouseMove { x: 5, y: 6 })
-        ));
-        assert!(matches!(
-            evs[3],
-            (20, WindowEvent::LButtonDown { x: 5, y: 6 })
-        ));
-        assert!(matches!(
-            evs[4],
-            (20, WindowEvent::MouseMove { x: 12, y: 15 })
-        ));
-        assert!(matches!(evs[5], (20, WindowEvent::KeyDown { vk: 0x0D })));
-        assert!(matches!(
-            evs[6],
-            (10, WindowEvent::MouseWheel { delta: 120 })
-        ));
-    }
-
-    #[test]
-    fn wheel_flushes_before_click_and_key_barriers_without_cancellation() {
-        let mut trace: Vec<String> = Vec::new();
-        let events = vec![
-            (10, WindowEvent::MouseWheel { delta: -120 }),
-            (10, WindowEvent::LButtonDown { x: 40, y: 80 }),
-            (10, WindowEvent::MouseWheel { delta: 120 }),
-        ];
-        super::dispatch_with_wheel_barriers(events, 10, 20, |hwnd, ev| {
-            trace.push(format!("{hwnd}:{ev:?}"));
-        });
-        assert_eq!(
-            trace,
-            vec![
-                "10:MouseWheel { delta: -120 }",
-                "10:LButtonDown { x: 40, y: 80 }",
-                "10:MouseWheel { delta: 120 }",
-            ]
-        );
-    }
-}
+#[path = "app_events_tests.rs"]
+mod tests;

@@ -376,7 +376,7 @@ fn g_r10e_4_5_6_mutex_buckets_card_atomic_and_size_of_invariants() -> Result<(),
     assert!(mw.last_overlay_rects_slice().is_empty());
     mw.on_enter_size_move();
     assert!(!mw.agent_phase_armed());
-    mw.on_user_resize_exit(&st_run);
+    mw.on_user_resize_exit(&st_run, &ren);
     assert!(mw.agent_phase_armed());
     // Pass-2 overlay records 8dp-padded rects and skips covered dirty-rect slots.
     if !st_run.accounts.is_empty() {

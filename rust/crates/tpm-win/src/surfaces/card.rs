@@ -304,7 +304,7 @@ impl DesktopCardSurface {
         let (w_dp, ch_dp) = (self.width_dp.max(min_w_dp), self.cur_height_dp());
         let ([tw, th], rz) =
             compute_resize_step(min_px, work, [cw0, ch0], ch_dp, dh, w_dp, self.scale, fl);
-        if let Some([cw, nh]) = rz {
+        if let Some([cw, nh]) = rz.filter(|_| !self.anim.is_resizing()) {
             self.win.resize(cw, nh);
             self.clamp_to_work_area(work);
         }

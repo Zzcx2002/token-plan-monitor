@@ -42,6 +42,13 @@ impl DesktopCardSurface {
         }
     }
 
+    pub fn maybe_shrink_backing_after_resize(&mut self) {
+        let (cw, ch) = self.win.get_client_size();
+        if cw > 0 && ch > 0 {
+            let _ = self.backing.maybe_shrink_after_resize(cw as u32, ch as u32);
+        }
+    }
+
     /// `P2-4`: never allocate backing buffers while hidden on DPI change.
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
         if dpi >= 48 {

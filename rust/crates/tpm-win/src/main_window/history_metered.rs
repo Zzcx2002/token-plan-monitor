@@ -17,6 +17,11 @@ use crate::render::icons::stroke_line;
 use crate::state_m3::{HistoryViewData, MeteredHistoryPoint, MeteredMetric};
 use crate::win32_sys::dwrite::TextRole;
 
+/// Compute responsive Metered History bar width clamped to `[3.0, 52.0]` dp.
+pub(crate) fn metered_history_bar_w(plot_w: f32, n: usize) -> f32 {
+    (plot_w / n.max(1) as f32 * 0.66).clamp(3.0, 52.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn render_metered_chart(
@@ -41,7 +46,7 @@ pub(super) fn render_metered_chart(
     let plot_h = PLOT_HEIGHT_DP;
     let n = pts.len().max(1);
     let step = plot_w / n as f32;
-    let bar_w = (step * 0.66).clamp(3.0, 28.0);
+    let bar_w = metered_history_bar_w(plot_w, n);
     let (fx_one, sym, fx_approx) =
         crate::main_window::tab_tokens::chart_axis::convert_display_amount_with_rate(
             rust_decimal::Decimal::ONE,

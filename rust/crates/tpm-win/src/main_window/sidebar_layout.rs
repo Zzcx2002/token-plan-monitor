@@ -48,6 +48,19 @@ pub const SIDE_NAV_SPEC: SideNavSpec = SideNavSpec {
 
 pub const APP_VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const DASHBOARD_MAX_W_DP: f32 = 1440.0;
+pub(crate) const SETTINGS_MAX_W_DP: f32 = 880.0;
+pub(crate) const HOOKUP_MAX_W_DP: f32 = 1040.0;
+pub(crate) const HOOKUP_3COL_MIN_W_DP: f32 = 900.0;
+
+#[inline]
+pub(crate) fn responsive_column(origin_x: f32, content_w: f32, max_w: f32) -> (f32, f32) {
+    let col_w = content_w.min(max_w);
+    let col_x = origin_x + ((content_w - col_w) * 0.5).max(0.0);
+    (col_x, col_w)
+}
+
 /// Single source of truth for main-window sidebar, right caption, drag zones, and body clip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShellLayout {
@@ -76,11 +89,26 @@ impl ShellLayout {
         target_sidebar_w: f32,
         tab: MainTab,
     ) -> Self {
+        Self::compute_with_resize(win_w, win_h, sidebar_w, target_sidebar_w, tab, false)
+    }
+
+    pub fn compute_with_resize(
+        win_w: f32,
+        win_h: f32,
+        sidebar_w: f32,
+        target_sidebar_w: f32,
+        tab: MainTab,
+        is_resizing: bool,
+    ) -> Self {
         let cm = chrome_button_size(f64::from(win_w));
         let caption_h = cm.height_dp as f32;
         let caption_btn_w = cm.width_dp as f32;
-        let sb_w = sidebar_w.clamp(SIDE_NAV_SPEC.rail_w, SIDE_NAV_SPEC.expanded_w);
         let tgt_w = target_sidebar_w.clamp(SIDE_NAV_SPEC.rail_w, SIDE_NAV_SPEC.expanded_w);
+        let sb_w = if is_resizing {
+            tgt_w
+        } else {
+            sidebar_w.clamp(SIDE_NAV_SPEC.rail_w, SIDE_NAV_SPEC.expanded_w)
+        };
         let pad = Space::CONTENT_PAD_X_DP;
         let body_y = caption_h;
         let clip_top = if tab == MainTab::Settings {
@@ -463,103 +491,5 @@ pub(crate) fn draw_focused_edit_outline(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_layout_and_hit_zones_match_frozen_spec() {
-        assert_eq!(SIDE_NAV_SPEC.expanded_w, 184.0);
-        assert_eq!(SIDE_NAV_SPEC.rail_w, 56.0);
-        assert_eq!(SIDE_NAV_SPEC.auto_collapse_w, 800.0);
-        assert_eq!(SIDE_NAV_SPEC.auto_restore_w, 840.0);
-        let exp = ShellLayout::compute(920.0, 640.0, 184.0, 184.0, MainTab::Overview);
-        assert_eq!(
-            (exp.content_x, exp.content_w, exp.body_y, exp.clip_top),
-            (200.0, 704.0, 32.0, 32.0)
-        );
-        let cb = exp.collapse_btn.unwrap_or([0.0; 4]);
-        assert!(!exp.is_caption_dblclk_zone(cb[0] + 4.0, cb[1] + 4.0));
-        assert!(!exp.is_caption_drag_zone(cb[0] + 4.0, cb[1] + 4.0, false));
-        assert!(exp.is_caption_drag_zone(exp.pane_x + 40.0, 16.0, false));
-        assert!(!exp.is_caption_drag_zone(exp.pane_x + 40.0, 16.0, true));
-        assert!(!exp.is_caption_dblclk_zone(exp.caption_buttons_left() + 4.0, 16.0));
-        assert_eq!(
-            exp.hit_chrome_button(920.0 - 10.0, 16.0, 1.0),
-            Some(HitAction::ChromeClose)
-        );
-        assert_eq!(
-            exp.hit_chrome_button(920.0 - 60.0, 16.0, 1.0),
-            Some(HitAction::ChromeMaximize)
-        );
-        assert_eq!(
-            exp.hit_chrome_button(920.0 - 110.0, 16.0, 1.0),
-            Some(HitAction::ChromeMinimize)
-        );
-        assert_eq!(exp.hit_chrome_button(920.0 - 160.0, 16.0, 1.0), None);
-
-        let hk = ShellLayout::compute(640.0, 340.0, 56.0, 56.0, MainTab::Hookup);
-        let st = ShellLayout::compute(640.0, 340.0, 56.0, 56.0, MainTab::Settings);
-        assert_eq!(
-            (hk.clip_top, st.clip_top, hk.content_w),
-            (32.0, 78.0, 552.0)
-        );
-        assert!(nav_item_y(4, false) + SIDE_NAV_SPEC.item_h < footer_divider_y(340.0, false));
-        assert!(nav_item_y(4, true) + SIDE_NAV_SPEC.item_h < footer_divider_y(340.0, true));
-        for slot in 0..8u8 {
-            if let Some(r) = focus_slot_rect(&hk, slot) {
-                assert!(r[0] >= 8.0, "rail slot {slot} left edge {} < 8dp", r[0]);
-            }
-        }
-        assert!(focus_slot_rect(&hk, 8).is_none());
-        let narrow = ShellLayout::compute(420.0, 340.0, 56.0, 56.0, MainTab::Overview);
-        assert!(narrow.caption_buttons_left() >= narrow.sidebar_w);
-    }
-
-    #[test]
-    fn rail_tooltip_width_has_bold_cjk_headroom() -> Result<(), &'static str> {
-        use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
-        use crate::main_window::sidebar_anim::SidebarState;
-        use tpm_core::presentation::LIGHT_PALETTE;
-
-        assert!(RAIL_LABELS.contains(&"Agent 接入"));
-        assert!(RAIL_LABELS.contains(&"Token Plan Monitor"));
-        for label in RAIL_LABELS {
-            let est = estimate_text_width_dp(label, 11.0);
-            let tw = rail_tooltip_width_dp(label, 348.0);
-            let text_w = (tw - 14.0).max(20.0);
-            assert!(
-                (44.0..=348.0).contains(&tw),
-                "{label}: tw={tw} out of bounds"
-            );
-            assert!(
-                text_w >= est * 1.15 + 6.0,
-                "{label}: text_w={text_w} < est*1.15+6 ({})",
-                est * 1.15 + 6.0
-            );
-            assert_eq!(fit_dp(label, text_w, 11.0), label);
-        }
-
-        let mut pm = tiny_skia::Pixmap::new(760, 620).ok_or("Pixmap::new failed")?;
-        let layout = ShellLayout::compute(760.0, 620.0, 56.0, 56.0, MainTab::Tokens);
-        for idx in [3u8, 5u8] {
-            let label = RAIL_LABELS[idx as usize];
-            let est = estimate_text_width_dp(label, 11.0);
-            let mut sb = SidebarState::new(true, 760.0);
-            sb.on_rail_hover_enter(idx, false, true);
-            let mut texts = Vec::new();
-            let rt = crate::main_window::overlay::layout_rail_tooltip(&layout, &sb)
-                .ok_or("missing rail tooltip layout")?;
-            draw_rail_tooltip(&mut pm.as_mut(), &mut texts, &rt, 1.0, &LIGHT_PALETTE);
-            let item = texts.first().ok_or("missing tooltip text item")?;
-            assert_eq!(item.text, label);
-            assert!(item.centered);
-            assert!(
-                item.max_w >= est * 1.15 + 6.0,
-                "{label}: max_w={} < {}",
-                item.max_w,
-                est * 1.15 + 6.0
-            );
-        }
-        Ok(())
-    }
-}
+#[path = "sidebar_layout_tests.rs"]
+mod tests;

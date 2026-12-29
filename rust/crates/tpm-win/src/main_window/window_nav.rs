@@ -65,13 +65,35 @@ impl MainWindowSurface {
         Ok(())
     }
 
-    pub fn on_user_resize_exit(&mut self, state: &ViewState) {
+    pub fn on_user_resize_exit(&mut self, state: &ViewState, renderer: &SharedRenderer) {
         self.is_resizing = false;
-        let (l, t, r, b) = self.win.get_rect();
-        let scale = self.win.dpi_scale().max(0.5);
-        self.width_dp = ((r - l).max(1) as f64) / scale;
-        self.height_dp = ((b - t).max(1) as f64) / scale;
-        self.user_locked_width_dp = Some(self.width_dp);
+        let (cw, ch) = self.win.get_client_size();
+        if cw > 0 && ch > 0 {
+            let scale = self.win.dpi_scale().max(0.5);
+            self.width_dp = (cw as f64 / scale).max(240.0);
+            self.height_dp = (ch as f64 / scale).max(200.0);
+            self.user_locked_width_dp = Some(self.width_dp);
+            let edit_focus = self.edit_host.focused_field_id().is_some();
+            let instant = self.should_snap_instant();
+            if self
+                .sidebar
+                .sync_window_width(self.width_dp as f32, edit_focus, instant)
+            {
+                if self.sidebar.effective_collapsed() && self.sidebar.focus_slot >= 8 {
+                    self.sidebar.focus_slot = 7;
+                }
+                if self.sidebar.edits_deferred()
+                    && matches!(self.active_tab, MainTab::Settings | MainTab::Hookup)
+                {
+                    self.sidebar.defer_edits(self.edit_host.focused_field_id());
+                    self.edit_host.hide_all();
+                }
+            }
+            let _ = self.backing.maybe_shrink_after_resize(cw as u32, ch as u32);
+        }
+        if self.visible {
+            let _ = self.render(state, renderer);
+        }
         self.sync_agent_phase_timer(state);
     }
 

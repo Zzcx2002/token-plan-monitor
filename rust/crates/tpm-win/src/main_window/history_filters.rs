@@ -9,8 +9,8 @@ use crate::main_window::history_table::HistoryTabState;
 use crate::state_m3::{HistoryCycle, HistoryMode, HistoryViewData};
 
 pub(super) use crate::main_window::history_toolbar::{
-    active_account_filter, draw_history_account_popup_for_layout, draw_history_mode_and_range_bars,
-    history_account_options, sanitize_history_account_filters,
+    active_account_filter, draw_history_account_popup_for_layout, history_account_options,
+    sanitize_history_account_filters,
 };
 
 /// Compute a lightweight fingerprint over slice lengths plus boundary timestamps/values

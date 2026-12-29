@@ -503,6 +503,7 @@ fn overview_hookup_menu_renders_batch_entry_and_all_nine_targets() {
         640.0,
         920.0,
         0.0,
+        56.0,
     );
     assert_eq!(
         rect[3],
