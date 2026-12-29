@@ -376,9 +376,13 @@ class MtimeDirCache:
                         if is_unsafe_path(ep):
                             continue
                         st = entry.stat(follow_symlinks=False)
+                        if _is_unsafe_stat(st):
+                            continue
+                        if sys.platform == "win32" and stat.S_ISDIR(st.st_mode):
+                            st = ep.stat(follow_symlinks=False)
+                            if _is_unsafe_stat(st) or not stat.S_ISDIR(st.st_mode):
+                                continue
                     except OSError:
-                        continue
-                    if _is_unsafe_stat(st):
                         continue
                     if stat.S_ISDIR(st.st_mode):
                         new_subdirs.append((entry.name, ep, st.st_mtime_ns, now))
