@@ -198,19 +198,17 @@ def test_metered_settings_query_error_alerts_and_in_place_price_count(fake_cocoa
     from token_plan_monitor.metered.models import MeteredAccountConfig, MeteredPreferences
 
     ui = _make_ui(tmp_path)
-    alerts = []
-    monkeypatch.setitem(ui.metered_delete_account_action.__globals__, "alert", lambda msg, title="": alerts.append((msg, title)))
-    monkeypatch.setitem(ui.metered_add_price_action.__globals__, "alert", lambda msg, title="": alerts.append((msg, title)))
+    messages: list[tuple[str, str]] = []
+    monkeypatch.setattr(ui.settings_ctrl, "show_form_message", lambda msg, tone="neutral": messages.append((msg, tone)))
 
     # 1. metered_delete_account_action catches QueryError
     ui.settings_messages = {}
     ui.settings_page = "metered"
     ui._metered_selected_id = "ds"
     ui._confirm_delete_metered_account = lambda sid: True
-    ui.settings_ctrl.show_form_message = lambda msg, tone="neutral": None
     monkeypatch.setattr(ui.storage, "load_metered_preferences", lambda: (_ for _ in ()).throw(QueryError("disk locked")))
     ui.metered_delete_account_action()
-    assert alerts and "disk locked" in alerts[-1][0]
+    assert messages and "disk locked" in messages[-1][0] and messages[-1][1] == "error"
 
     # 2. metered_add_price_action catches QueryError and updates count label in place on success
     ui.fields = {}
@@ -221,12 +219,11 @@ def test_metered_settings_query_error_alerts_and_in_place_price_count(fake_cocoa
     ui.fields["m_currency"] = fake_cocoa.A.NSTextField.labelWithString_("CNY")
     ui._metered_form_provider = "deepseek"
     ui.metered_price_count_label = fake_cocoa.A.NSTextField.labelWithString_("已保存自定义单价：0 条")
-    ui.show_form_message = lambda msg, tone="neutral": None
     ui.metered_monitor = SimpleNamespace(update_preferences=lambda prefs, pricing_overrides=None: None)
 
     monkeypatch.setitem(ui.metered_add_price_action.__globals__, "save_custom_price_rule", lambda s, r: (_ for _ in ()).throw(QueryError("write failed")))
     ui.metered_add_price_action()
-    assert alerts and "write failed" in alerts[-1][0]
+    assert messages and "write failed" in messages[-1][0] and messages[-1][1] == "error"
 
     rebuilt = []
     monkeypatch.setattr(ui.metered_settings_ctrl, "_build_metered_page", lambda **kw: rebuilt.append(kw))
@@ -241,8 +238,10 @@ def test_metered_settings_query_error_alerts_and_in_place_price_count(fake_cocoa
     prefs = MeteredPreferences(accounts=(acct,))
     ui.storage.save_metered_preferences(prefs)
     body = fake_cocoa.A.NSView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 560, 600))
+    from token_plan_monitor.macos.metered_settings_cards import build_metered_pipeline_card
     from token_plan_monitor.metered.providers import get_metered_provider
-    ui._build_metered_account_card(body, 560, 520, prefs, list(prefs.accounts), acct, "deepseek", get_metered_provider("deepseek"), [])
+    y, _ = ui._build_metered_account_card(body, 560, 520, prefs, list(prefs.accounts), acct, "deepseek", get_metered_provider("deepseek"), [])
+    build_metered_pipeline_card(ui, body, 560, 520, y, prefs, [])
     assert ui.metered_copy_proxy_btn._copy_text.endswith("/p/ds/v1")
 
 

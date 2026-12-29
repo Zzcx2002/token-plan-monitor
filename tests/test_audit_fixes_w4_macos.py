@@ -5,8 +5,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import AppKit as A
-import Foundation as F
+import pytest
 
 from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentPreferences, AgentSession
 from token_plan_monitor.core.models import (
@@ -23,6 +22,9 @@ from token_plan_monitor.metered.models import (
 )
 from token_plan_monitor.metered.state_builder import MeteredViewState
 
+A = pytest.importorskip("AppKit")
+F = pytest.importorskip("Foundation")
+
 
 def _memory_storage(tmp_path):
     from tests.macos_preview.fixtures import MemoryKeyring
@@ -32,6 +34,7 @@ def _memory_storage(tmp_path):
 
 def _make_real_ui(tmp_path):
     from tests.macos_preview.fixtures import FakeAgentMonitor, FakeMonitor, states
+
     from token_plan_monitor.macos.ui import MonitorUI
 
     storage = _memory_storage(tmp_path)
@@ -532,11 +535,13 @@ def test_p2_11_to_p2_18_polish_and_safety_fixes(tmp_path, monkeypatch):
 
 def test_macos_catalog_parity_env_key_demotion_proxy_protection_and_draft_cleanup(tmp_path, monkeypatch):
     from tests.macos_preview.fixtures import FakeAgentMonitor, FakeMonitor, states
+
     from token_plan_monitor.core.models import Settings
     from token_plan_monitor.macos.ui import MonitorUI
     from token_plan_monitor.runtime import AppRuntime
 
-    custom_fetcher = lambda _url, _key: ("fetched-x",)
+    def custom_fetcher(_url, _key):
+        return ("fetched-x",)
     storage = _memory_storage(tmp_path)
     storage.save_credentials(Credentials("ak", "sk"))
     storage.save_settings(Settings(provider="volcengine", region="cn-beijing"))

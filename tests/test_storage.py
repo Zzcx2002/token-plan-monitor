@@ -753,6 +753,7 @@ def test_atomic_replace_retries_windows_permission_error(tmp_path, monkeypatch):
 
 def test_save_plan_snapshots_merge_and_delete_credentials_logging(tmp_path, caplog, monkeypatch):
     import sys
+
     import keyring.errors
 
     ring = FakeKeyring()

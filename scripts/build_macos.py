@@ -407,6 +407,7 @@ def main():
     icon = ROOT / "build/assets/app.icns"
     icon.parent.mkdir(parents=True, exist_ok=True)
     from PIL import Image
+
     from token_plan_monitor import __version__
     master_png = ROOT / "assets/brand/app_icon_1024.png"
     if not master_png.is_file():

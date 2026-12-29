@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,8 +14,42 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      rust: ${{ steps.filter.outputs.rust }}
+      site: ${{ steps.filter.outputs.site }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            python:
+              - 'src/**'
+              - 'tests/**'
+              - 'scripts/**'
+              - 'pyproject.toml'
+              - 'setup_macos.py'
+              - '.github/workflows/ci.yml'
+            rust:
+              - 'rust/**'
+              - 'assets/**'
+              - 'scripts/generate_app_icon.py'
+              - '.github/workflows/ci.yml'
+            site:
+              - 'site/**'
+              - 'src/token_plan_monitor/__init__.py'
+              - '.github/workflows/ci.yml'
+
   lint-and-architecture:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,14 +65,17 @@ jobs:
       # ui_tk/macos are not yet covered by the config; add them in a
       # follow-up instead of reverting this gate.
       - name: Mypy type check
-        run: mypy
+        run: mypy --follow-imports=silent --platform win32
       - name: Bytecode compile check
         run: python -m compileall -q src tests scripts
       - name: Architecture guard tests
         run: pytest -q tests/test_architecture.py
 
   test-windows:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true'
     runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
@@ -49,7 +87,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install dev dependencies
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]" tzdata
       - name: Run Windows test suite
         shell: bash
         run: pytest -q --tb=short --basetemp="$RUNNER_TEMP/pytest-${GITHUB_RUN_ID}-win"
@@ -61,7 +99,10 @@ jobs:
         run: python tests/manual_gui/gui_chrome_smoke.py && python tests/manual_gui/gui_history_smoke.py && python tests/manual_gui/gui_claude_smoke.py
 
   test-macos:
-    runs-on: macos-14
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
@@ -80,25 +121,88 @@ jobs:
         timeout-minutes: 5
         run: python -m tests.macos_preview --smoke-test
 
-  site-changes:
-    runs-on: ubuntu-latest
-    outputs:
-      changed: ${{ steps.filter.outputs.site }}
+  rust-windows:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      TPM_TEST_NO_ACTIVATE: "1"
+      TPM_NO_TRAY: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          filters: |
-            site:
-              - 'site/**'
-              - 'src/token_plan_monitor/__init__.py'
-              - '.github/workflows/ci.yml'
+          toolchain: "1.100.1"
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+      - name: Run Rust workspace tests
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run Rust clippy
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build release-win binary
+        shell: pwsh
+        run: |
+          cargo build --profile release-win -p tpm-win --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify CRT-static, binary size, and VersionInfo
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoConfig = '.cargo/config.toml'
+          if (-not (Test-Path -LiteralPath $cargoConfig)) {
+            Write-Host "::error::Missing $cargoConfig"
+            exit 1
+          }
+          $configText = Get-Content -LiteralPath $cargoConfig -Raw -Encoding utf8
+          if ($configText -notmatch '\+crt-static') {
+            Write-Host "::error::$cargoConfig does not configure +crt-static"
+            exit 1
+          }
+          Write-Host "CRT config check passed: +crt-static present in $cargoConfig"
+
+          $exe = 'target/release-win/tpm-win.exe'
+          if (-not (Test-Path -LiteralPath $exe)) {
+            Write-Host "::error::Missing built executable: $exe"
+            exit 1
+          }
+          $item = Get-Item -LiteralPath $exe
+          $size = $item.Length
+          $maxBytes = 6134169
+          Write-Host ("Built binary size: {0} bytes ({1:N3} MiB; limit {2} bytes)" -f $size, ($size / 1MB), $maxBytes)
+          if ($size -gt $maxBytes) {
+            Write-Host "::error::Binary size $size exceeds soft ceiling $maxBytes bytes (5.85 MiB)"
+            exit 1
+          }
+
+          $vi = $item.VersionInfo
+          Write-Host "VersionInfo.OriginalFilename=$($vi.OriginalFilename)"
+          Write-Host "VersionInfo.FileVersion=$($vi.FileVersion)"
+          if ($vi.OriginalFilename -ne 'TokenPlanMonitor.exe') {
+            Write-Host "::error::Expected VersionInfo.OriginalFilename 'TokenPlanMonitor.exe', got '$($vi.OriginalFilename)'"
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($vi.FileVersion)) {
+            Write-Host "::error::VersionInfo.FileVersion is missing or empty"
+            exit 1
+          }
 
   site:
-    needs: site-changes
-    if: needs.site-changes.outputs.changed == 'true'
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       ASTRO_TELEMETRY_DISABLED: 1
     steps:

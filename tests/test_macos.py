@@ -731,6 +731,7 @@ def fake_cocoa(monkeypatch):
         def setLineCap_(self, c): self._lc = c
         def setLineJoin_(self, j): self._lj = j
         def setHidden_(self, h): self._hidden = bool(h)
+        def isHidden(self): return getattr(self, "_hidden", False)
         def setOpacity_(self, o): self._opacity = float(o)
         def opacity(self): return getattr(self, "_opacity", 1.0)
         def setTransform_(self, t): self._transform = t
@@ -844,10 +845,12 @@ def fake_cocoa(monkeypatch):
         def setFrame_(self, f): self._frame = f
         def setFrameSize_(self, s):
             cur = self.frame()
-            self._frame = _Rect(cur.origin.x, cur.origin.y, s.width, s.height)
+            w, h = s if isinstance(s, tuple) else (s.width, s.height)
+            self._frame = _Rect(cur.origin.x, cur.origin.y, w, h)
         def setFrameOrigin_(self, p):
             cur = self.frame()
-            self._frame = _Rect(p.x, p.y, cur.size.width, cur.size.height)
+            x, y = p if isinstance(p, tuple) else (p.x, p.y)
+            self._frame = _Rect(x, y, cur.size.width, cur.size.height)
         def bounds(self):
             f = self.frame()
             return _Rect(0, 0, f.size.width, f.size.height)
@@ -872,6 +875,8 @@ def fake_cocoa(monkeypatch):
         def identifier(self): return getattr(self, "_identifier", "")
         def setToolTip_(self, t): self._tooltip = t
         def toolTip(self): return getattr(self, "_tooltip", None)
+        def setAccessibilityTitle_(self, t): self._a11y_title = t
+        def accessibilityTitle(self): return getattr(self, "_a11y_title", "")
         def removeAllToolTips(self): pass
         def addToolTipRect_owner_userData_(self, r, o, u): pass
         def setTarget_(self, t): self._target = t
@@ -1108,7 +1113,9 @@ def fake_cocoa(monkeypatch):
         def hasShadow(self): return getattr(self, "_has_shadow", False)
         def setCollectionBehavior_(self, b): self._collection_behavior = b
         def collectionBehavior(self): return getattr(self, "_collection_behavior", 0)
-        def setFrameSize_(self, s): self._frame = _Rect(self._frame.origin.x, self._frame.origin.y, s.width, s.height)
+        def setFrameSize_(self, s):
+            w, h = s if isinstance(s, tuple) else (s.width, s.height)
+            self._frame = _Rect(self._frame.origin.x, self._frame.origin.y, w, h)
         def frame(self): return self._frame
         def contentView(self): return self._content
         def setContentView_(self, v): self._content = v
@@ -1380,13 +1387,26 @@ def fake_cocoa(monkeypatch):
     monkeypatch.setitem(sys.modules, "Quartz", fake_q)
     monkeypatch.setitem(sys.modules, "objc", fake_objc)
 
+    root_pkg = sys.modules.get("token_plan_monitor")
+    if root_pkg is not None and "token_plan_monitor.macos" not in sys.modules and hasattr(root_pkg, "macos"):
+        delattr(root_pkg, "macos")
+
     before = set(sys.modules)
     try:
         yield types.SimpleNamespace(A=fake_a, F=fake_f, Q=fake_q, Rect=_Rect, Pt=_Pt, Sz=_Sz)
     finally:
+        macos_pkg = sys.modules.get("token_plan_monitor.macos")
         for mod_name in list(sys.modules):
             if mod_name not in before and mod_name.startswith("token_plan_monitor.macos."):
                 sys.modules.pop(mod_name, None)
+                if macos_pkg is not None:
+                    sub = mod_name.removeprefix("token_plan_monitor.macos.")
+                    if "." not in sub and hasattr(macos_pkg, sub):
+                        delattr(macos_pkg, sub)
+        if "token_plan_monitor.macos" not in before and "token_plan_monitor.macos" in sys.modules:
+            sys.modules.pop("token_plan_monitor.macos", None)
+            if root_pkg is not None and hasattr(root_pkg, "macos"):
+                delattr(root_pkg, "macos")
         importlib.invalidate_caches()
 
 

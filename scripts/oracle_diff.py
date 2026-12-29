@@ -816,7 +816,7 @@ def _py_suite2(fixture: dict[str, Any]) -> dict[str, Any]:
         parse_openclaw_line,
     )
     from token_plan_monitor.metered.log_reader import MeteredLogReader
-    from token_plan_monitor.metered.models import MeteredAccountConfig, MeteredLogReaderConfig
+    from token_plan_monitor.metered.models import MeteredAccountConfig
     from token_plan_monitor.metered.sqlite_log_reader import SqliteSessionTokenReader
 
     op = fixture["op"]
@@ -1533,10 +1533,10 @@ def _py_suite6(fixture: dict[str, Any]) -> dict[str, Any]:
     from token_plan_monitor.metered.providers import resolve_account_upstream_url
     from token_plan_monitor.metered.proxy import (
         ProxyAccountRoute,
-        _SSEUsageAccumulator,
         _extract_bearer_token,
         _is_allowed_loopback_host,
         _maybe_inject_stream_usage,
+        _SSEUsageAccumulator,
         extract_usage_from_payload,
         parse_proxy_route_path,
         resolve_target_url,

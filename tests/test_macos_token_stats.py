@@ -240,8 +240,10 @@ def test_token_stats_window_controller_lifecycle_and_focus(fake_cocoa, monkeypat
         runModal=lambda: getattr(fake_cocoa.A, "NSModalResponseOK", 1),
         URL=lambda: SimpleNamespace(path=lambda: str(out_csv)),
     )
-    monkeypatch.setattr("token_plan_monitor.macos.token_stats_window.A.NSSavePanel", SimpleNamespace(savePanel=lambda: fake_panel))
-    monkeypatch.setattr("token_plan_monitor.macos.token_stats_window.alert", lambda *a, **kw: None)
+    from token_plan_monitor.macos import token_stats_window as _tsw
+
+    monkeypatch.setattr(_tsw.A, "NSSavePanel", SimpleNamespace(savePanel=lambda: fake_panel))
+    monkeypatch.setattr(_tsw, "alert", lambda *a, **kw: None)
     ctrl.export_token_stats_csv()
     raw = out_csv.read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf")
@@ -277,7 +279,7 @@ def test_menu_commands_and_first_run_excludes_local_logs(fake_cocoa, monkeypatch
     # Onboarding must still trigger when only local log accounts exist and all plans are unconfigured
     ui2 = _make_ui(tmp_path / "u2")
     opened = []
-    ui2.open_settings = lambda *a, **kw: opened.append(True)
+    ui2.settings_ctrl.open_settings = lambda *a, **kw: opened.append(True)
     ui2.multi_state = MultiPlanViewState(items=(MonitorViewState(status="unconfigured"),))
     ui2.metered_state = MeteredViewState(
         accounts=(
@@ -294,7 +296,7 @@ def test_menu_commands_and_first_run_excludes_local_logs(fake_cocoa, monkeypatch
 
 def test_agent_island_token_linkage_and_pipeline_subtitle(fake_cocoa, monkeypatch, tmp_path):  # noqa: F811
     from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
-    from token_plan_monitor.macos.agent_island_tokens import layout_token_section, token_signature
+    from token_plan_monitor.macos.agent_island_tokens import token_signature
 
     A = fake_cocoa.A
     F = fake_cocoa.F
@@ -365,19 +367,18 @@ def test_agent_island_token_linkage_and_pipeline_subtitle(fake_cocoa, monkeypatc
     # 1s clock decay on island clears active dot / +delta when events age out
     ui.render_agent_island(animate=False)
     assert ui._island_token_live is True
-    assert "●" in ui.island_token_row_btns[0].title()
+    assert "●" in ui.island_token_row_btns[0].accessibilityTitle()
+    assert ui.island_token_row_slots[0][1].fill == "ok-dot"
     future_now = now + timedelta(seconds=60)
-    monkeypatch.setattr(
-        "token_plan_monitor.macos.agent_island.datetime",
-        SimpleNamespace(now=lambda _tz=None: future_now),
-    )
-    monkeypatch.setattr(
-        "token_plan_monitor.macos.agent_island_tokens.datetime",
-        SimpleNamespace(now=lambda _tz=None: future_now),
-    )
+    from token_plan_monitor.macos import agent_island as _ai
+    from token_plan_monitor.macos import agent_island_tokens as _ait
+
+    monkeypatch.setattr(_ai, "datetime", SimpleNamespace(now=lambda _tz=None: future_now))
+    monkeypatch.setattr(_ait, "datetime", SimpleNamespace(now=lambda _tz=None: future_now))
     ui.refresh_agent_island_clock()
     assert ui._island_token_live is False
-    assert "●" not in ui.island_token_row_btns[0].title()
+    assert "●" not in ui.island_token_row_btns[0].accessibilityTitle()
+    assert ui.island_token_row_slots[0][1].fill == "seam"
 
     # Pipeline subtitle check
     src = (

@@ -217,8 +217,8 @@ def test_site_meta_order_codex_caveat_and_tabpanel_a11y() -> None:
     en_ts = (ROOT / "site" / "src" / "content" / "en.ts").read_text(encoding="utf-8")
     assert "panelLabel" not in zh_ts
     assert "panelLabel" not in en_ts
-    assert "标准套餐及按量配置" in zh_ts and "env_key" in zh_ts
-    assert "standard plans as well as metered proxy setup" in en_ts and "env_key" in en_ts
+    assert "~/.codex/config.toml（可选环境变量引用，绝不触碰 auth.json）" in zh_ts
+    assert "~/.codex/config.toml (optional env-var mode omits the token; auth.json is never touched)" in en_ts
 
     pkg = json.loads((ROOT / "site" / "package.json").read_text(encoding="utf-8"))
     assert pkg["scripts"]["test:install"] == "playwright install chromium"
