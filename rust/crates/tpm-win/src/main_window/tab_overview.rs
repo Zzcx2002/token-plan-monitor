@@ -10,6 +10,8 @@ use std::collections::BTreeSet;
 
 #[path = "overview_offline.rs"]
 pub(super) mod overview_offline;
+#[path = "overview_overlays.rs"]
+mod overview_overlays;
 #[path = "overview_rings.rs"]
 pub(super) mod overview_rings;
 
@@ -517,68 +519,23 @@ pub(crate) fn render_overview_tab_with_pulse(
         palette,
     );
 
-    if ov.plan_dropdown_open && use_plan_select {
-        let opts: Vec<(String, bool, HitAction)> = state
-            .accounts
-            .iter()
-            .enumerate()
-            .map(|(i, acc)| {
-                (
-                    acc.name.clone(),
-                    eff_selected == Some(i),
-                    HitAction::SelectPlan(Some(i)),
-                )
-            })
-            .collect();
-        let brand_ids: Vec<&str> = state.accounts.iter().map(|a| a.brand_id.as_str()).collect();
-        crate::main_window::overlay::enqueue_or_draw_select_popup(
-            pm,
-            texts,
-            hits,
-            origin_x + 82.0,
-            plan_dd_y - 30.0,
-            plan_dd_y,
-            (content_w - 82.0).max(160.0),
-            scale,
-            &opts,
-            Some((icons, is_dark, &brand_ids)),
-            palette,
-        );
-    }
-
-    if let Some(acc_idx) = ov.hookup_menu_for.filter(|&i| {
-        state.accounts.get(i).is_some_and(|a| {
-            !crate::main_window::settings::page_account::is_keyless_provider(&a.brand_id)
-        })
-    }) {
-        let mut opts: Vec<(String, bool, HitAction)> = Vec::with_capacity(10);
-        opts.push((
-            "批量接入多个 Agent…".to_string(),
-            false,
-            HitAction::HookupMenuTarget(acc_idx, "batch".to_string()),
-        ));
-        for spec in tpm_core::hookup::targets::HOOKUP_TARGETS {
-            opts.push((
-                spec.display_name.to_string(),
-                false,
-                HitAction::HookupMenuTarget(acc_idx, spec.id.to_string()),
-            ));
-        }
-        let anchor_y = hookup_anchor_y.unwrap_or(start_y + 32.0);
-        crate::main_window::overlay::enqueue_or_draw_select_popup(
-            pm,
-            texts,
-            hits,
-            (origin_x + content_w - 178.0).max(origin_x),
-            anchor_y - 26.0,
-            anchor_y,
-            176.0,
-            scale,
-            &opts,
-            None,
-            palette,
-        );
-    }
-
+    overview_overlays::enqueue_overview_popups(
+        pm,
+        texts,
+        hits,
+        state,
+        ov,
+        icons,
+        is_dark,
+        use_plan_select,
+        eff_selected,
+        origin_x,
+        start_y,
+        plan_dd_y,
+        hookup_anchor_y,
+        content_w,
+        scale,
+        palette,
+    );
     (y + scroll_y) - start_y
 }

@@ -15,6 +15,7 @@ mod hover_sections;
 pub mod island;
 pub mod island_geom;
 pub mod island_menu;
+pub(crate) mod island_pulse_dirty;
 mod island_render;
 mod island_render_expanded;
 mod island_snap;
@@ -52,6 +53,9 @@ pub struct SharedRenderer {
     #[cfg(feature = "bench-harness")]
     pub engine_name: &'static str,
     pub icons: &'static BrandIconPool,
+    /// Single shared `48×48×4 = 9,216 B` micro-buffer for `R10E` dirty-rect phase icon ticks.
+    pub phase_micro_buf:
+        std::cell::RefCell<Box<[u8; crate::render::agent_phase_anim::MICRO_BUF_BYTES]>>,
 }
 
 impl SharedRenderer {
@@ -65,6 +69,9 @@ impl SharedRenderer {
             #[cfg(feature = "bench-harness")]
             engine_name: _engine_name,
             icons: BrandIconPool::global(),
+            phase_micro_buf: std::cell::RefCell::new(Box::new(
+                [0u8; crate::render::agent_phase_anim::MICRO_BUF_BYTES],
+            )),
         }
     }
 }

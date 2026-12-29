@@ -468,6 +468,7 @@ fn m4_expanded_14_row_orca_bot_token_delta_preserves_all_centered_bits() {
     let mut row_hits = Vec::new();
     let mut pin_hit = (0.0, 0.0, 0.0, 0.0);
     let mut footer_hit = None;
+    let surf_px = [view.width(), view.height()];
     render_island_expanded(
         &mut view,
         &mut text_items,
@@ -490,6 +491,10 @@ fn m4_expanded_14_row_orca_bot_token_delta_preserves_all_centered_bits() {
         1400.0,
         0,
         &BTreeSet::new(),
+        true,
+        true,
+        None,
+        surf_px,
     );
     assert!(
         text_items.len() >= 64,

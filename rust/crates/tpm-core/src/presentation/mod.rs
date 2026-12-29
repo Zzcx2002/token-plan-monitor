@@ -309,9 +309,14 @@ mod tests {
         assert_eq!(clock.next_tick_ms(100), None);
         clock.subscribe();
         assert!(clock.is_running());
-        assert_eq!(clock.next_tick_ms(100), Some(125));
-        assert!(clock.advance_to(225).is_some());
-        assert_eq!(clock.advance_to(250), None);
+        assert_eq!(clock.next_tick_ms(100), Some(30));
+        assert!(clock.advance_to(130).is_some());
+        assert_eq!(clock.advance_to(140), None);
+        let p1 = clock.phase();
+        assert!(clock.advance_to(430).is_some());
+        assert!(clock.phase() > p1 && clock.phase() < 1.0);
+        assert!(clock.advance_to(1200).is_some());
+        assert_eq!(clock.phase(), 0.0);
 
         // Hide, resize, and reduce_motion must stop the 8 Hz clock.
         clock.set_window_visible(false);

@@ -3,13 +3,13 @@
 //! Zero-heap `Copy` animation state and pose for `DesktopCardSurface` (`0x512`).
 
 use tpm_core::presentation::display_remaining;
-use tpm_core::presentation::motion::{ease_enter, ease_exit, SpringPreset, SpringTrack};
+use tpm_core::presentation::motion::{SpringPreset, SpringTrack};
 
 use crate::state::{CardPlanMode, CardTabMode, ViewState};
 
 /// Single demand-driven card animation timer (absorbs legacy `0x511` spinner).
 pub const CARD_ANIM_TIMER_ID: usize = 0x512;
-pub const CARD_ANIM_TICK_MS: u32 = 16;
+pub const CARD_ANIM_TICK_MS: u32 = 15;
 
 /// Critically damped segmented-thumb & height spring (`k=510, ζ=1.0`, zero bounce).
 pub const PRESET_CARD_THUMB_HEIGHT: SpringPreset = SpringPreset {
@@ -39,228 +39,15 @@ const FLAG_SEEDED: u8 = 1 << 0;
 const FLAG_RESIZING: u8 = 1 << 1;
 const FLAG_REFRESHING: u8 = 1 << 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum CardControlId {
-    None = 0,
-    Refresh,
-    ThemeToggle,
-    ModePlans,
-    ModeMetered,
-    ToggleStyle,
-    PrevPlan,
-    NextPlan,
-    AgentFooter,
-    PlanRow0,
-    PlanRow1,
-    PlanRow2,
-    PlanRow3,
-    PlanOverflow,
-    MeteredSummary,
-    MeteredRow0,
-    MeteredRow1,
-    MeteredRow2,
-    MeteredRow3,
-    MeteredOverflow,
-}
-
-impl CardControlId {
-    pub(crate) const fn plan_row(i: usize) -> Self {
-        match i {
-            0 => Self::PlanRow0,
-            1 => Self::PlanRow1,
-            2 => Self::PlanRow2,
-            _ => Self::PlanRow3,
-        }
-    }
-
-    pub(crate) const fn metered_row(i: usize) -> Self {
-        match i {
-            0 => Self::MeteredRow0,
-            1 => Self::MeteredRow1,
-            2 => Self::MeteredRow2,
-            _ => Self::MeteredRow3,
-        }
-    }
-}
-
-/// 2-slot interruptible hover tracker (55ms fast-in / 120ms soft-out).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct HoverTracker {
-    active_t: f32,
-    prev_t: f32,
-    active: CardControlId,
-    prev: CardControlId,
-}
-
-impl HoverTracker {
-    pub(crate) const fn new() -> Self {
-        Self {
-            active_t: 0.0,
-            prev_t: 0.0,
-            active: CardControlId::None,
-            prev: CardControlId::None,
-        }
-    }
-
-    pub(crate) fn set_target(&mut self, id: CardControlId, instant: bool) -> bool {
-        if id == self.active {
-            if instant && id != CardControlId::None && self.active_t < 1.0 {
-                self.active_t = 1.0;
-                self.prev = CardControlId::None;
-                self.prev_t = 0.0;
-                return true;
-            }
-            return false;
-        }
-        if instant {
-            self.prev = CardControlId::None;
-            self.prev_t = 0.0;
-            self.active = id;
-            self.active_t = if id == CardControlId::None { 0.0 } else { 1.0 };
-            return true;
-        }
-        if id == self.prev && id != CardControlId::None {
-            std::mem::swap(&mut self.active, &mut self.prev);
-            std::mem::swap(&mut self.active_t, &mut self.prev_t);
-            return true;
-        }
-        if self.active != CardControlId::None && self.active_t > 0.0 {
-            self.prev = self.active;
-            self.prev_t = self.active_t;
-        }
-        self.active = id;
-        self.active_t = 0.0;
-        true
-    }
-
-    pub(crate) fn clear(&mut self, instant: bool) -> bool {
-        self.set_target(CardControlId::None, instant)
-    }
-
-    pub(crate) fn snap_clear(&mut self) {
-        *self = Self::new();
-    }
-
-    pub(crate) fn step(&mut self, dt_s: f32) -> bool {
-        let dt = dt_s.clamp(0.0, MAX_DT_S);
-        let mut moving = false;
-        if self.active != CardControlId::None && self.active_t < 1.0 {
-            self.active_t = (self.active_t + dt / HOVER_IN_S).min(1.0);
-            moving |= self.active_t < 1.0;
-        }
-        if self.prev != CardControlId::None && self.prev_t > 0.0 {
-            self.prev_t = (self.prev_t - dt / HOVER_OUT_S).max(0.0);
-            if self.prev_t <= 0.0 {
-                self.prev = CardControlId::None;
-            } else {
-                moving = true;
-            }
-        }
-        moving
-    }
-
-    pub(crate) fn level(&self, id: CardControlId) -> f32 {
-        if id == CardControlId::None {
-            0.0
-        } else if id == self.active {
-            ease_enter(f64::from(self.active_t.clamp(0.0, 1.0))) as f32
-        } else if id == self.prev {
-            ease_exit(f64::from(self.prev_t.clamp(0.0, 1.0))) as f32
-        } else {
-            0.0
-        }
-    }
-
-    pub(crate) const fn is_active(&self) -> bool {
-        (!matches!(self.active, CardControlId::None) && self.active_t < 1.0)
-            || (!matches!(self.prev, CardControlId::None) && self.prev_t > 0.0)
-    }
-}
-
-/// 1-slot press tracker (`0ms` instant down, `125ms` rebound, integer micro-inset).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PressTracker {
-    t: f32,
-    id: CardControlId,
-    held: bool,
-}
-
-impl PressTracker {
-    pub(crate) const fn new() -> Self {
-        Self {
-            t: 0.0,
-            id: CardControlId::None,
-            held: false,
-        }
-    }
-
-    pub(crate) fn press_down(&mut self, id: CardControlId) -> bool {
-        if id == CardControlId::None {
-            return self.cancel();
-        }
-        let changed = self.id != id || !self.held || self.t < 1.0;
-        self.id = id;
-        self.t = 1.0;
-        self.held = true;
-        changed
-    }
-
-    pub(crate) fn press_up(&mut self, instant: bool) -> bool {
-        if !self.held {
-            return instant && self.cancel();
-        }
-        self.held = false;
-        if instant {
-            self.t = 0.0;
-            self.id = CardControlId::None;
-        }
-        true
-    }
-
-    pub(crate) fn cancel(&mut self) -> bool {
-        let changed = self.held || self.t > 0.0 || self.id != CardControlId::None;
-        *self = Self::new();
-        changed
-    }
-
-    pub(crate) fn step(&mut self, dt_s: f32) -> bool {
-        if self.held || self.t <= 0.0 {
-            return false;
-        }
-        self.t = (self.t - dt_s.clamp(0.0, MAX_DT_S) / PRESS_OUT_S).max(0.0);
-        if self.t <= 0.0 {
-            self.id = CardControlId::None;
-            false
-        } else {
-            true
-        }
-    }
-
-    pub(crate) fn level(&self, id: CardControlId) -> f32 {
-        if id == CardControlId::None || id != self.id || self.t <= 0.0 {
-            0.0
-        } else if self.held {
-            1.0
-        } else {
-            ease_exit(f64::from(self.t.clamp(0.0, 1.0))) as f32
-        }
-    }
-
-    pub(crate) fn inset_px(&self, id: CardControlId, scale: f32) -> f32 {
-        (self.level(id) * scale).round()
-    }
-
-    pub(crate) const fn is_active(&self) -> bool {
-        !self.held && self.t > 0.0
-    }
-}
+#[path = "card_anim_trackers.rs"]
+mod trackers;
+pub(crate) use self::trackers::{CardControlId, HoverTracker, PressTracker};
 
 /// Complete zero-heap animation state stored directly in `DesktopCardSurface` (`<= 120 B`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CardAnimState {
     thumb: SpringTrack,
-    height_dp: SpringTrack,
+    height_dp: f32,
     quota_val: [f32; 4],
     quota_vel: [f32; 4],
     quota_tgt: [f32; 4],
@@ -305,7 +92,7 @@ impl CardAnimState {
     pub(crate) const fn new(initial_height_dp: f32) -> Self {
         Self {
             thumb: SpringTrack::new(0.0),
-            height_dp: SpringTrack::new(initial_height_dp),
+            height_dp: initial_height_dp,
             quota_val: [0.0; 4],
             quota_vel: [0.0; 4],
             quota_tgt: [0.0; 4],
@@ -320,7 +107,7 @@ impl CardAnimState {
 
     pub(crate) fn snap_from_state(&mut self, state: &ViewState, height_dp: f32) {
         self.thumb.snap(state_thumb_target(state));
-        self.height_dp.snap(height_dp);
+        self.height_dp = height_dp;
         let q = state_quota_targets(state);
         self.quota_val = q;
         self.quota_tgt = q;
@@ -340,7 +127,6 @@ impl CardAnimState {
 
     pub(crate) fn snap_all(&mut self) {
         self.thumb.snap(self.thumb.target());
-        self.height_dp.snap(self.height_dp.target());
         self.quota_val = self.quota_tgt;
         self.quota_vel = [0.0; 4];
         self.quota_active_mask = 0;
@@ -352,7 +138,7 @@ impl CardAnimState {
     }
 
     pub(crate) fn snap_height(&mut self, h_dp: f32) {
-        self.height_dp.snap(h_dp);
+        self.height_dp = h_dp;
     }
 
     pub(crate) const fn is_resizing(&self) -> bool {
@@ -369,7 +155,7 @@ impl CardAnimState {
         } else {
             self.flags & !FLAG_RESIZING
         };
-        self.height_dp.snap(cur_h_dp);
+        self.height_dp = cur_h_dp;
     }
 
     pub(crate) fn set_refreshing(&mut self, active: bool, instant: bool) -> bool {
@@ -391,15 +177,15 @@ impl CardAnimState {
     }
 
     pub(crate) const fn current_height_dp(&self) -> f32 {
-        self.height_dp.value()
+        self.height_dp
     }
 
     pub(crate) const fn target_height_dp(&self) -> f32 {
-        self.height_dp.target()
+        self.height_dp
     }
 
     pub(crate) const fn height_active(&self) -> bool {
-        self.height_dp.is_active()
+        false
     }
 
     #[cfg(test)]
@@ -418,11 +204,8 @@ impl CardAnimState {
             return false;
         }
         let mut active = self.thumb.set_target(state_thumb_target(state), instant);
-        if instant || self.is_resizing() {
-            self.height_dp.snap(target_h_dp);
-        } else if (self.height_dp.target() - target_h_dp).abs() > 0.75 {
-            active |= self.height_dp.set_target(target_h_dp, false);
-        }
+        // R10E-1 (A2/C-02): DesktopCard outer-frame height spring retired; atomic SetWindowPos.
+        self.height_dp = target_h_dp;
         if state.card_tab_mode != CardTabMode::Plans {
             self.quota_val = self.quota_tgt;
             self.quota_vel = [0.0; 4];
@@ -461,9 +244,6 @@ impl CardAnimState {
         }
         let dt = dt_s.min(MAX_DT_S);
         let mut moving = self.thumb.is_active() && self.thumb.step(dt, PRESET_CARD_THUMB_HEIGHT);
-        if self.height_dp.is_active() && !self.is_resizing() {
-            moving |= self.height_dp.step(dt, PRESET_CARD_THUMB_HEIGHT);
-        }
         for i in 0..4 {
             let bit = 1u8 << i;
             if (self.quota_active_mask & bit) == 0 {
@@ -504,7 +284,6 @@ impl CardAnimState {
 
     pub(crate) const fn needs_tick(&self) -> bool {
         self.thumb.is_active()
-            || (self.height_dp.is_active() && !self.is_resizing())
             || self.quota_active_mask != 0
             || self.hover.is_active()
             || self.press.is_active()

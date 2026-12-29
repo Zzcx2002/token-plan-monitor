@@ -45,7 +45,7 @@ impl Win32Window {
         if let Some(u) = user32_ui() {
             // SAFETY: Installs a WM_TIMER tied to `self.hwnd`.
             unsafe {
-                let _ = (u.set_timer)(self.hwnd, id, interval_ms.max(16), None);
+                let _ = (u.set_timer)(self.hwnd, id, interval_ms.max(10), None);
             }
         }
     }

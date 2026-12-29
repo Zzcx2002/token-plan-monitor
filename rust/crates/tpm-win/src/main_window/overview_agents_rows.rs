@@ -17,7 +17,7 @@ use crate::main_window::controls::{
 use crate::render::agent_row_grid::{OverviewRowCols, ELAPSED_COL_W_DP, OVERVIEW_STATUS_W_DP};
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::{fill_rounded_rect, hex_color};
-use crate::render::icons::{draw_chevron, draw_phase_icon};
+use crate::render::icons::draw_chevron;
 use crate::render::layout_kit::{
     calibrated_numeric_width_dp, draw_resolved_icon_dp, phase_short_pill_label, phase_visual,
     resolve_row_elapsed, IconRef, ELAPSED_PLACEHOLDER,
@@ -25,48 +25,6 @@ use crate::render::layout_kit::{
 use crate::state::{AgentPhase, AgentRowView};
 use crate::state_m3::AgentGroupView;
 use crate::win32_sys::dwrite::TextRole;
-
-impl crate::main_window::MainWindowSurface {
-    pub fn mark_snapshot_received(&mut self) {
-        self.snapshot_received_at = std::time::Instant::now();
-    }
-    #[cfg(test)]
-    pub const fn agent_clock_armed(&self) -> bool {
-        self.agent_clock_armed
-    }
-    pub(crate) fn kill_agent_clock_timer(&mut self) {
-        if self.agent_clock_armed {
-            self.win
-                .kill_timer(crate::main_window::MAIN_AGENT_CLOCK_TIMER_ID);
-            self.agent_clock_armed = false;
-        }
-    }
-    pub(crate) fn sync_agent_clock_timer(&mut self, state: &crate::state::ViewState) {
-        let need = self.visible
-            && self.active_tab == crate::state_m3::MainTab::Overview
-            && crate::state_m3::has_active_overview_agent(state);
-        if need && !self.agent_clock_armed {
-            self.win
-                .set_timer(crate::main_window::MAIN_AGENT_CLOCK_TIMER_ID, 1000);
-            self.agent_clock_armed = true;
-        } else if !need {
-            self.kill_agent_clock_timer();
-        }
-    }
-    pub fn on_agent_clock_timer(
-        &mut self,
-        state: &crate::state::ViewState,
-        renderer: &crate::surfaces::SharedRenderer,
-    ) {
-        self.sync_agent_clock_timer(state);
-        if self.agent_clock_armed
-            && self.visible
-            && self.active_tab == crate::state_m3::MainTab::Overview
-        {
-            let _ = self.render(state, renderer);
-        }
-    }
-}
 
 const PARENT_TITLE_OFFSET_DP: f32 = 60.0;
 const PARENT_BADGE_W_DP: f32 = 24.0;
@@ -274,14 +232,18 @@ pub(super) fn render_parent_row(
             tooltip: None,
         });
     }
-    draw_phase_icon(
+    crate::main_window::overview_phase_timer::draw_and_record_overview_phase(
         pm,
+        eff_phase,
         cols.phase_cx * scale,
         (ay + 16.0) * scale,
-        10.0 * scale,
-        pv.icon,
-        hex_color(pv.color_hex, 255),
-        hex_color(palette.card, 255),
+        10.0,
+        scale,
+        false,
+        (origin_x * scale).ceil() as i32,
+        ((origin_x + 41.0) * scale).floor() as i32,
+        is_dark,
+        palette,
     );
     draw_resolved_icon_dp(
         pm,

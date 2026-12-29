@@ -19,8 +19,7 @@ use super::island_geom::{
     ISLAND_FOOTER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP, ISLAND_SOFT,
 };
 use super::island_render::{
-    draw_delta_badge, draw_phase_indicator, format_elapsed, push_centered_text,
-    visible_rows_with_groups_keyed,
+    draw_delta_badge, format_elapsed, push_centered_text, visible_rows_with_groups_keyed,
 };
 use super::island_snap::{format_cache_hit_label as fmt_cache_hit, has_models_row};
 use super::{hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
@@ -79,13 +78,21 @@ pub(in crate::surfaces) fn render_island_expanded(
     pad_f: f32,
     s: f32,
     pinned: bool,
-    pulse_phase: f32,
-    pulse_running: bool,
+    _pulse_phase: f32,
+    _pulse_running: bool,
     delta_tokens: u64,
     delta_alpha: f32,
     work_h_dp: f64,
     tick_delta_secs: u64,
     collapsed: &BTreeSet<String>,
+    reduce_motion: bool,
+    snapshot_mode: bool,
+    mut phase_slots_out: Option<
+        &mut crate::render::agent_phase_anim::PhaseSlotList<
+            { crate::render::agent_phase_anim::MAX_ISLAND_PHASE_SLOTS },
+        >,
+    >,
+    surf_px: [u32; 2],
 ) {
     let pal = &DARK_PALETTE;
     let (text_rgb, muted_rgb) = (hex_rgb(pal.text), hex_rgb(pal.muted));
@@ -123,11 +130,12 @@ pub(in crate::surfaces) fn render_island_expanded(
         let row_h_dp = expanded_row_height_dp(is_nested_sub) as f32;
         let cols = IslandRowCols::compute(wf, outer_pad, is_nested_sub);
         let is_approval = row.phase == AgentPhase::WaitingApproval;
-        let row_bg = if is_nested_sub {
-            rgb_color(ISLAND_SOFT.child_row, 255)
+        let row_rgb = if is_nested_sub {
+            ISLAND_SOFT.child_row
         } else {
-            rgb_color(ISLAND_SOFT.parent_row, 255)
+            ISLAND_SOFT.parent_row
         };
+        let row_bg = rgb_color(row_rgb, 255);
         if !row.is_subagent && row.subagent_count > 0 {
             row_hits.push((
                 cy_dp as f64,
@@ -162,19 +170,26 @@ pub(in crate::surfaces) fn render_island_expanded(
             );
         }
         let r_mid = cy_dp + row_h_dp * 0.5;
-        // Col 1: Phase glyph (protects 3dp amber bar, right clearance >= 4.22dp).
-        draw_phase_indicator(
+        super::island_pulse_dirty::draw_expanded_phase_and_record(
             view,
             row.phase,
-            pulse_running,
-            pulse_phase,
             cols.phase_cx,
             r_mid,
-            8.5,
             pad_f,
+            pad_dp,
             s,
-            row_bg,
+            row_rgb,
+            rx0,
+            ry0,
+            rw,
+            rh,
+            cols.brand_x,
+            is_approval,
             pal,
+            reduce_motion,
+            snapshot_mode,
+            phase_slots_out.as_deref_mut(),
+            surf_px,
         );
         // Col 2: Fixed 16x16dp brand icon aligned vertically across ALL rows.
         draw_island_brand_icon(

@@ -2,7 +2,7 @@
 
 //! Orphan and nested subagent row renderers extracted from `overview_agents_rows.rs` (`<= 220 LOC`).
 
-use tiny_skia::PixmapMut;
+use tiny_skia::{Color, LineCap, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::SemanticPalette;
 
 use super::{
@@ -15,12 +15,51 @@ use crate::main_window::controls::{
 use crate::render::agent_row_grid::{OverviewRowCols, OVERVIEW_RAIL_END_OFF_DP};
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::hex_color;
-use crate::render::icons::{draw_branch_rail, draw_phase_icon};
 use crate::render::layout_kit::{
     display_role_badge_zh, draw_resolved_icon_dp, phase_visual, role_badge_width_dp, IconRef,
 };
 use crate::state::{AgentPhase, AgentRowView};
 use crate::win32_sys::dwrite::TextRole;
+
+fn draw_overview_branch_rail(
+    pixmap: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    row_h: f32,
+    scale: f32,
+    is_last: bool,
+    color: Color,
+) {
+    let rail_x = x + 8.0 * scale;
+    let mid_y = y + row_h * 0.5;
+    let end_x = x + 15.5 * scale;
+    let r = (4.0 * scale)
+        .min((row_h * 0.5).max(0.5))
+        .min((end_x - rail_x).max(0.5));
+    let sw = 1.5 * scale;
+    let mut pb = PathBuilder::new();
+    pb.move_to(rail_x, y);
+    pb.line_to(rail_x, (mid_y - r).max(y));
+    pb.quad_to(rail_x, mid_y, rail_x + r, mid_y);
+    pb.line_to(end_x, mid_y);
+    if !is_last {
+        pb.move_to(rail_x, (mid_y - r).max(y));
+        pb.line_to(rail_x, y + row_h);
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint {
+            anti_alias: true,
+            ..tiny_skia::Paint::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: sw,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn draw_sub_trailing_badges(
@@ -75,14 +114,18 @@ pub(in crate::main_window) fn render_orphan_row(
 ) {
     let spv = phase_visual(sub.phase, palette);
     let cols = OverviewRowCols::compute(origin_x, content_w, false);
-    draw_phase_icon(
+    crate::main_window::overview_phase_timer::draw_and_record_overview_phase(
         pm,
+        sub.phase,
         cols.phase_cx * scale,
         (ay + 15.0) * scale,
-        10.0 * scale,
-        spv.icon,
-        hex_color(spv.color_hex, 255),
-        hex_color(palette.card, 255),
+        10.0,
+        scale,
+        false,
+        (origin_x * scale).ceil() as i32,
+        ((origin_x + 41.0) * scale).floor() as i32,
+        is_dark,
+        palette,
     );
     draw_resolved_icon_dp(
         pm,
@@ -207,7 +250,7 @@ pub(in crate::main_window) fn render_child_row(
     palette: &SemanticPalette,
 ) {
     let rail_col = hex_color(palette.subagent_rail, 255);
-    draw_branch_rail(
+    draw_overview_branch_rail(
         pm,
         (origin_x + 34.0) * scale,
         ay * scale,
@@ -232,14 +275,19 @@ pub(in crate::main_window) fn render_child_row(
     let phase_cx_px = (cols.phase_cx * scale)
         .max(rail_end_px + half)
         .min(cols.brand_x * scale - half - 1.0);
-    draw_phase_icon(
+    // MainWindow Overview sub-row WaitingApproval strictly uses `W-C` (never `W-A`).
+    crate::main_window::overview_phase_timer::draw_and_record_overview_phase(
         pm,
+        sub.phase,
         phase_cx_px,
         (ay + 13.0) * scale,
-        8.5 * scale,
-        spv.icon,
-        hex_color(spv.color_hex, 255),
-        hex_color(palette.card, 255),
+        8.5,
+        scale,
+        true,
+        rail_end_px as i32,
+        (cols.brand_x * scale).floor() as i32,
+        is_dark,
+        palette,
     );
     draw_resolved_icon_dp(
         pm,

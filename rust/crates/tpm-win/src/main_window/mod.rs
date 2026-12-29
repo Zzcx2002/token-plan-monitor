@@ -17,6 +17,7 @@ pub(crate) mod overlay;
 mod overview_agents;
 mod overview_agents_rows;
 mod overview_metered;
+mod overview_phase_timer;
 pub(crate) mod render_sync;
 pub mod settings;
 pub(crate) mod sidebar;
@@ -32,14 +33,14 @@ pub(crate) mod tokens_kpi;
 pub(crate) mod tokens_legends;
 mod tokens_share;
 pub mod widgets;
+mod window_nav;
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use tpm_core::presentation::resolve_palette;
 
-use crate::main_window::actions::apply_hit_action;
-use crate::main_window::controls::{HitAction, HitRegion, TextBufItem};
+use crate::main_window::controls::{HitRegion, TextBufItem};
 use crate::main_window::settings::SettingsState;
 use crate::main_window::tab_history::HistoryTabState;
 use crate::main_window::tab_overview::OverviewTabState;
@@ -58,6 +59,7 @@ pub const MAIN_TOAST_TIMER_ID: usize = 0x3043;
 /// Unified `60Hz` / `30Hz` (`scale >= 1.75`) animation timer absorbing `0x3042`.
 pub const MAIN_ANIM_TIMER_ID: usize = 0x3044;
 pub const MAIN_AGENT_CLOCK_TIMER_ID: usize = 0x3045;
+pub const MAIN_AGENT_PHASE_TIMER_ID: usize = 0x3046;
 
 pub struct MainWindowSurface {
     win: Win32Window,
@@ -103,6 +105,15 @@ pub struct MainWindowSurface {
     last_overlay_popup_max_scroll: f32,
     pub(super) snapshot_received_at: Instant,
     pub(super) agent_clock_armed: bool,
+    pub(super) agent_phase_armed: bool,
+    pub(super) is_resizing: bool,
+    pub(super) slow_anim_frames: u8,
+    pub(super) anim_backed_off: bool,
+    pub(super) last_overlay_rects_px: [[i32; 4]; 8],
+    pub(super) last_overlay_rects_len: u8,
+    pub(super) phase_slots: crate::render::agent_phase_anim::PhaseSlotList<
+        { crate::render::agent_phase_anim::MAX_MAIN_PHASE_SLOTS },
+    >,
 }
 
 impl MainWindowSurface {
@@ -189,6 +200,13 @@ impl MainWindowSurface {
             last_overlay_popup_max_scroll: 0.0,
             snapshot_received_at: Instant::now(),
             agent_clock_armed: false,
+            agent_phase_armed: false,
+            is_resizing: false,
+            slow_anim_frames: 0,
+            anim_backed_off: false,
+            last_overlay_rects_px: [[0; 4]; 8],
+            last_overlay_rects_len: 0,
+            phase_slots: crate::render::agent_phase_anim::PhaseSlotList::new(),
         })
     }
 
@@ -217,55 +235,6 @@ impl MainWindowSurface {
 
     pub const fn size_dp(&self) -> (f64, f64) {
         (self.width_dp, self.height_dp)
-    }
-
-    pub fn open_tab(
-        &mut self,
-        tab: MainTab,
-        model_filter: Option<String>,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> Result<(), String> {
-        if crate::main_window::settings::connectivity::global_connectivity_mailbox().has_pending() {
-            let _ = crate::main_window::settings::connectivity::drain_connectivity_results(
-                &mut self.settings,
-            );
-        }
-        if tab == MainTab::Tokens {
-            if let Some(f) = model_filter {
-                self.tokens.model_filter = Some(f);
-            }
-        }
-        self.switch_tab(tab, state, renderer)?;
-        if self.visible {
-            if self.win.is_minimized() {
-                self.win.restore();
-            }
-        } else {
-            self.visible = true;
-            self.snapshot_received_at = Instant::now();
-            self.win.show_activate();
-        }
-        self.win.focus();
-        self.render(state, renderer)?;
-        Ok(())
-    }
-
-    #[cfg(any(test, feature = "bench-harness"))]
-    pub fn open_tab_no_activate(
-        &mut self,
-        tab: MainTab,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> Result<(), String> {
-        self.switch_tab(tab, state, renderer)?;
-        if !self.visible {
-            self.visible = true;
-            self.snapshot_received_at = Instant::now();
-            self.win.show_no_activate();
-        }
-        self.render(state, renderer)?;
-        Ok(())
     }
 
     pub fn rect(&self) -> (i32, i32, i32, i32) {
@@ -339,6 +308,8 @@ impl MainWindowSurface {
         }
         if tab != MainTab::Overview {
             self.kill_agent_clock_timer();
+            self.kill_agent_phase_timer();
+            self.phase_slots.clear();
         }
         self.active_tab = tab;
         self.sidebar.focus_slot = nav_idx as u8;
@@ -400,136 +371,6 @@ impl MainWindowSurface {
 
     pub(super) fn should_snap_instant(&self) -> bool {
         anim::should_snap_instant(self.anim.reduce_motion())
-    }
-
-    pub fn on_user_resize_exit(&mut self) {
-        let (l, t, r, b) = self.win.get_rect();
-        let scale = self.win.dpi_scale().max(0.5);
-        self.width_dp = ((r - l).max(1) as f64) / scale;
-        self.height_dp = ((b - t).max(1) as f64) / scale;
-        self.user_locked_width_dp = Some(self.width_dp);
-    }
-
-    pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
-        let scale = crate::surfaces::dpi_scale_from(dpi);
-        let (min_w, min_h) = self.active_tab.min_size_dp();
-        self.win.set_min_track_size(
-            (min_w * scale).round() as i32,
-            (min_h * scale).round() as i32,
-        );
-        if self.visible {
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    /// Honest resize including `SetWindowPos`, returning total elapsed frame ms.
-    #[cfg(feature = "bench-harness")]
-    pub fn resize_px(
-        &mut self,
-        width_px: u32,
-        height_px: u32,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> Result<f64, String> {
-        let t0 = Instant::now();
-        let scale = self.win.dpi_scale().max(0.5);
-        self.width_dp = width_px.max(1) as f64 / scale;
-        self.height_dp = height_px.max(1) as f64 / scale;
-        self.sidebar
-            .sync_window_width(self.width_dp as f32, false, self.should_snap_instant());
-        self.win.resize(width_px as i32, height_px as i32);
-        self.render(state, renderer)?;
-        Ok(t0.elapsed().as_secs_f64() * 1000.0)
-    }
-
-    pub fn on_mouse_wheel(&mut self, delta: i16, state: &ViewState, renderer: &SharedRenderer) {
-        let max_scroll = (self.content_h - self.viewport_h()).max(0.0);
-        let in_overlay_popup = self
-            .last_overlay_popup_rect
-            .zip(self.hover_pos)
-            .is_some_and(|([px, py, pw, ph], (hx, hy))| {
-                self.last_overlay_popup_max_scroll > 0.5
-                    && hx >= px
-                    && hx <= px + pw
-                    && hy >= py
-                    && hy <= py + ph
-            });
-        let handled = if in_overlay_popup {
-            let step = (delta as f32 / 120.0) * 28.0;
-            self.overlay_popup_scroll =
-                (self.overlay_popup_scroll - step).clamp(0.0, self.last_overlay_popup_max_scroll);
-            true
-        } else if self.active_tab == MainTab::Hookup
-            && self
-                .settings
-                .try_scroll_hookup_dropdown(delta, self.hover_pos)
-        {
-            true
-        } else if self.active_tab == MainTab::History && self.history.table_open {
-            body_clip::try_scroll_history_table(self, delta, max_scroll, state)
-        } else {
-            let (hk_ok, pos) = (self.active_tab == MainTab::Hookup, self.hover_pos);
-            hk_ok
-                && self
-                    .settings
-                    .try_scroll_batch_confirm(delta, pos, max_scroll)
-        };
-        if !handled {
-            self.scroll_y = (self.scroll_y - (delta as f32 / 120.0) * 44.0).clamp(0.0, max_scroll);
-        }
-        if self.visible {
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    pub fn on_mouse_move(
-        &mut self,
-        x_px: i32,
-        y_px: i32,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) {
-        body_clip::handle_mouse_move(self, x_px, y_px, state, renderer);
-    }
-
-    pub fn on_mouse_leave(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        body_clip::handle_mouse_leave(self, state, renderer);
-    }
-
-    pub fn on_click(
-        &mut self,
-        x_px: i32,
-        y_px: i32,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> MainWindowAction {
-        let instant = self.should_snap_instant();
-        self.anim.on_release(instant);
-        self.focus_zone = input::FocusZone::None;
-        if self.scroll_dragging {
-            self.scroll_dragging = false;
-            crate::win32_sys::tray_sys::release_mouse_capture();
-            if self.visible {
-                let _ = self.render(state, renderer);
-            }
-            return MainWindowAction::None;
-        }
-        let scale = self.win.dpi_scale().max(0.5) as f32;
-        let x = x_px as f32 / scale;
-        let y = y_px as f32 / scale;
-        let hit = self
-            .hits
-            .iter()
-            .rev()
-            .find(|r| r.contains(x, y))
-            .map(|r| r.action.clone())
-            .unwrap_or(HitAction::None);
-        body_clip::dismiss_outside_dropdowns(self, &hit);
-        let action = apply_hit_action(self, hit, y, state, renderer);
-        if self.visible && !matches!(action, MainWindowAction::Hide) {
-            let _ = self.render(state, renderer);
-        }
-        action
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {

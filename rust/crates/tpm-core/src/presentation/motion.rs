@@ -14,10 +14,10 @@ pub const DUR_PRESS: u64 = 140;
 pub const DUR_STANDARD: u64 = 180;
 pub const DUR_MOVE: u64 = 220;
 pub const DUR_DATA: u64 = 260;
-pub const DUR_PULSE: u64 = 1100;
+pub const DUR_PULSE: u64 = 1200;
 
-/// Production cadence for Rust native runtime (`125 ms` = `8 Hz`).
-pub const PULSE_INTERVAL_MS: u64 = 125;
+/// Production cadence for Rust native runtime (`30 ms` requested -> `31.25 ms / 32.0 Hz`).
+pub const PULSE_INTERVAL_MS: u64 = 30;
 
 /// Evaluate a unit cubic-bezier easing curve at normalized `t` in `[0.0, 1.0]`.
 pub fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
@@ -203,12 +203,9 @@ impl SharedPulseClock {
             }
         }
         self.last_tick_ms = Some(now_ms);
-        let cycle = (now_ms % self.period_ms.max(1)) as f64 / self.period_ms.max(1) as f64;
-        self.phase = ease_in_out(if cycle <= 0.5 {
-            cycle * 2.0
-        } else {
-            (1.0 - cycle) * 2.0
-        }) as f32;
+        let p = self.period_ms.max(1);
+        let u = (now_ms % p) as f64 / p as f64;
+        self.phase = u as f32;
         Some(self.phase)
     }
 }
@@ -255,16 +252,16 @@ pub struct TweenPreset {
 }
 
 pub const PRESET_ISLAND_OPEN: SpringPreset = SpringPreset {
-    stiffness: 380.0,
-    damping: 28.0,
-    eps_pos: 0.25,
-    eps_vel: 0.5,
+    stiffness: 340.0,
+    damping: 29.0,
+    eps_pos: 0.002,
+    eps_vel: 0.01,
 };
 pub const PRESET_ISLAND_CLOSE: SpringPreset = SpringPreset {
-    stiffness: 580.0,
-    damping: 48.0,
-    eps_pos: 0.25,
-    eps_vel: 0.5,
+    stiffness: 560.0,
+    damping: 47.3,
+    eps_pos: 0.002,
+    eps_vel: 0.01,
 };
 pub const PRESET_THUMB_HEIGHT: SpringPreset = SpringPreset {
     stiffness: 520.0,
@@ -484,33 +481,36 @@ mod tests {
     #[test]
     fn spring_presets_settle_and_respect_overshoot_bounds() {
         let cases = [
-            ("open", PRESET_ISLAND_OPEN, true),
-            ("close", PRESET_ISLAND_CLOSE, false),
-            ("thumb", PRESET_THUMB_HEIGHT, false),
-            ("quota", PRESET_QUOTA_COUNTER, false),
+            ("open", PRESET_ISLAND_OPEN, 1.0_f32, true),
+            ("close", PRESET_ISLAND_CLOSE, 1.0_f32, false),
+            ("thumb", PRESET_THUMB_HEIGHT, 1.0_f32, false),
+            ("quota", PRESET_QUOTA_COUNTER, 100.0_f32, false),
         ];
-        for (name, preset, expect_overshoot) in cases {
+        for (name, preset, target, expect_overshoot) in cases {
             let mut s = SpringTrack::new(0.0);
-            assert!(s.set_target(100.0, false));
+            assert!(s.set_target(target, false));
             let mut max_v = 0.0_f32;
             let mut steps = 0usize;
-            while s.step(0.016, preset) && steps < 200 {
+            while s.step(0.015, preset) && steps < 200 {
                 max_v = max_v.max(s.value());
                 steps += 1;
             }
             assert!(!s.is_active(), "{name} failed to settle in {steps} steps");
             assert!(
-                (s.value() - 100.0).abs() < 1e-4,
+                (s.value() - target).abs() < 1e-4,
                 "{name} value={}",
                 s.value()
             );
             if expect_overshoot {
                 assert!(
-                    max_v > 100.0 && max_v < 108.0,
+                    max_v > target && max_v < target * 1.06,
                     "{name} overshoot out of bounds: {max_v}"
                 );
             } else {
-                assert!(max_v <= 100.5, "{name} unexpected overshoot: {max_v}");
+                assert!(
+                    max_v <= target * 1.005,
+                    "{name} unexpected overshoot: {max_v}"
+                );
             }
         }
     }
@@ -518,25 +518,25 @@ mod tests {
     #[test]
     fn spring_retarget_clamps_dt_and_respects_reduce_motion() {
         let mut s = SpringTrack::new(0.0);
-        s.set_target(100.0, false);
-        s.step(0.032, PRESET_ISLAND_OPEN);
+        s.set_target(1.0, false);
+        s.step(0.030, PRESET_ISLAND_OPEN);
         let v_before = s.velocity();
         let pos_before = s.value();
         assert!(v_before > 0.0);
-        s.set_target(40.0, false);
+        s.set_target(0.4, false);
         assert_eq!(s.velocity(), v_before);
         assert_eq!(s.value(), pos_before);
 
         // Large dt is clamped to <= 0.05s and never produces NaN/divergence.
         let mut big = SpringTrack::new(0.0);
-        big.set_target(100.0, false);
+        big.set_target(1.0, false);
         big.step(10.0, PRESET_THUMB_HEIGHT);
-        assert!(big.value().is_finite() && big.value() > 0.0 && big.value() < 105.0);
+        assert!(big.value().is_finite() && big.value() > 0.0 && big.value() < 1.05);
 
         // Reduce motion snaps immediately.
-        assert!(s.set_target(12.0, true));
+        assert!(s.set_target(0.12, true));
         assert!(!s.is_active());
-        assert_eq!(s.value(), 12.0);
+        assert_eq!(s.value(), 0.12);
         assert_eq!(s.velocity(), 0.0);
     }
 

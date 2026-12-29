@@ -9,7 +9,7 @@ pub const ISLAND_STATUS_W_DP: f32 = 52.0;
 pub const OVERVIEW_STATUS_W_DP: f32 = 56.0;
 pub const ISLAND_ACTION_MIN_W_DP: f32 = 96.0;
 pub const OVERVIEW_SUB_PHASE_CX_OFF_DP: f32 = 57.5;
-pub const OVERVIEW_RAIL_END_OFF_DP: f32 = 52.75;
+pub const OVERVIEW_RAIL_END_OFF_DP: f32 = 50.25;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IslandRowCols {

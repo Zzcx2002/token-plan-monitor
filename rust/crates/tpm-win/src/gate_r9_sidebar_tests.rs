@@ -429,7 +429,7 @@ fn gate_r9_4_sizes_light_accent_rule_version_and_timer_ids() -> Result<(), Strin
         let mut r = prod.as_str();
         while let Some(pos) = r.find("0x304") {
             let dig = r.as_bytes().get(pos + 5).copied().unwrap_or(0);
-            assert!(matches!(dig, b'1'..=b'5'), "{name}");
+            assert!(matches!(dig, b'1'..=b'6'), "{name}");
             r = &r[pos + 6..];
         }
         if prod.contains("const MAIN_") && prod.contains("TIMER_ID") {

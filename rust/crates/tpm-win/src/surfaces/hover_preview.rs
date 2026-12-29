@@ -26,7 +26,7 @@ pub const HOVER_POLL_TIMER_ID: usize = 0x602;
 pub const HOVER_ANIM_TIMER_ID: usize = 0x605;
 pub const HOVER_SHOW_DELAY_MS: u32 = 350;
 pub const HOVER_POLL_INTERVAL_MS: u32 = 150;
-const HOVER_ANIM_TICK_MS: u32 = 16;
+const HOVER_ANIM_TICK_MS: u32 = 15;
 const HOVER_FADE_IN_S: f32 = 0.135;
 #[allow(dead_code)]
 const HOVER_FADE_OUT_S: f32 = 0.100;

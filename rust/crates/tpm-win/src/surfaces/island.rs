@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Agent Dynamic Island (`WS_EX_LAYERED` + `UpdateLayeredWindow(ULW_ALPHA)`).
-//! `SharedPulseClock` locked to `125 ms (8 Hz)` auto-stops (`KillTimer`) whenever
+//! `SharedPulseClock` locked to `30 ms (32 Hz)` auto-stops (`KillTimer`) whenever
 //! hidden, idle, waiting-only, resizing, or reduced motion.
 //! Unified `0x506` motion controller handles two-stage open/close morph, snap slide,
 //! and snap indicator fade atomically in one `UpdateLayeredWindow` frame.
@@ -18,11 +18,13 @@ mod island_clock;
 mod island_morph;
 #[cfg(not(test))]
 use self::island_morph::IslandMorphTracker;
+#[cfg(test)]
+pub(crate) use self::island_morph::IslandMorphTracker;
+#[cfg(test)]
+pub(super) use self::island_morph::ISLAND_MORPH_FADE_IN_START;
 #[allow(unused_imports)]
 pub use self::island_morph::ISLAND_MOTION_TIMER_ID;
 pub(super) use self::island_morph::{draw_expanded_header, MorphStage};
-#[cfg(test)]
-pub(super) use self::island_morph::{IslandMorphTracker, ISLAND_MORPH_REVEAL_T};
 #[cfg(test)]
 pub use super::island_geom::ISLAND_OUTER_RADIUS_DP;
 use super::island_geom::{island_hit_pad, ISLAND_COLLAPSED_H_V2_DP};
@@ -98,6 +100,13 @@ pub struct IslandSurface {
     pub(super) pin_hit: (f64, f64, f64, f64),
     pub(super) footer_hit: Option<(f64, f64)>,
     pub(super) snapshot_received_at: Instant,
+    pub(super) phase_slots: crate::render::agent_phase_anim::PhaseSlotList<
+        { crate::render::agent_phase_anim::MAX_ISLAND_PHASE_SLOTS },
+    >,
+    pub(super) is_dragging: bool,
+    pub(super) last_rendered_bucket: Option<u64>,
+    #[cfg(test)]
+    pub(super) last_tick_path: crate::surfaces::island_pulse_dirty::IslandTickPath,
 }
 
 impl IslandSurface {
@@ -178,6 +187,11 @@ impl IslandSurface {
             pin_hit: (0.0, 0.0, 0.0, 0.0),
             footer_hit: None,
             snapshot_received_at: Instant::now(),
+            phase_slots: crate::render::agent_phase_anim::PhaseSlotList::new(),
+            is_dragging: false,
+            last_rendered_bucket: None,
+            #[cfg(test)]
+            last_tick_path: crate::surfaces::island_pulse_dirty::IslandTickPath::None,
         })
     }
 
@@ -389,11 +403,21 @@ impl IslandSurface {
     }
 
     pub fn on_drag_start(&mut self) {
+        self.is_dragging = true;
         self.cancel_morph_timers();
         self.cancel_snap_anim();
         self.morph.cancel_morph_to(self.expanded);
         self.morph_anchor_cx = None;
         self.sync_motion_timer();
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn is_dragging(&self) -> bool {
+        self.is_dragging
+    }
+
+    pub fn on_drag_cancel(&mut self) {
+        self.is_dragging = false;
     }
 
     pub fn set_expanded(
@@ -475,6 +499,9 @@ impl IslandSurface {
 
     /// Hide Dynamic Island, kill all timers immediately, and free backing buffers.
     pub fn hide(&mut self) {
+        self.is_dragging = false;
+        self.phase_slots.clear();
+        self.last_rendered_bucket = None;
         self.cancel_morph_timers();
         self.cancel_snap_anim();
         self.morph_anchor_cx = None;

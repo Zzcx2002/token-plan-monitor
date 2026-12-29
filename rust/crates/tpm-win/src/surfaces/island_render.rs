@@ -23,11 +23,13 @@ use super::{
     SurfaceBacking, TextRow,
 };
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
+use crate::render::agent_phase_anim::{
+    build_phase_slot, draw_agent_phase_icon, phase_anim_kind_for, PhaseSlotList, SlotBgSpec,
+    MAX_ISLAND_PHASE_SLOTS,
+};
 use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
-use crate::render::icons::{
-    draw_bot_glyph, draw_phase_icon, draw_ring_halo, draw_snap_indicator, draw_wave_bars,
-};
+use crate::render::icons::{draw_bot_glyph, draw_snap_indicator};
 use crate::render::layout_kit::{
     draw_bordered_rounded_rect, draw_resolved_icon_dp, phase_visual, IconRef,
 };
@@ -101,8 +103,8 @@ pub(super) fn draw_delta_badge(
 pub(super) fn draw_phase_indicator(
     view: &mut PixmapMut<'_>,
     phase: AgentPhase,
-    pulse_running: bool,
-    pulse_phase: f32,
+    _pulse_running: bool,
+    _pulse_phase: f32,
     cx_dp: f32,
     cy_dp: f32,
     icon_sz_dp: f32,
@@ -110,47 +112,22 @@ pub(super) fn draw_phase_indicator(
     s: f32,
     bg_col: Color,
     pal: &SemanticPalette,
+    reduced: bool,
+    snapshot: bool,
 ) {
-    let pv = phase_visual(phase, pal);
-    let col = hex_rgba(pv.color_hex, 255);
-    if phase == AgentPhase::Running && pulse_running {
-        let wave_h = if icon_sz_dp >= 10.0 { 4.0 } else { 3.0 };
-        let bars = [
-            (wave_h + wave_h * (pulse_phase * std::f32::consts::TAU).sin().abs()) * s,
-            (wave_h
-                + 1.0
-                + (wave_h + 1.0) * ((pulse_phase + 0.33) * std::f32::consts::TAU).sin().abs())
-                * s,
-            (wave_h + wave_h * ((pulse_phase + 0.66) * std::f32::consts::TAU).sin().abs()) * s,
-        ];
-        draw_wave_bars(
-            view,
-            pad_f + (cx_dp - 4.5) * s,
-            pad_f + cy_dp * s,
-            &bars,
-            col,
-        );
-    } else {
-        if phase.is_pulsing() && pulse_running {
-            draw_ring_halo(
-                view,
-                pad_f + cx_dp * s,
-                pad_f + cy_dp * s,
-                (icon_sz_dp * 0.58) * s,
-                pulse_phase,
-                col,
-            );
-        }
-        draw_phase_icon(
-            view,
-            pad_f + cx_dp * s,
-            pad_f + cy_dp * s,
-            icon_sz_dp * s,
-            pv.icon,
-            col,
-            bg_col,
-        );
-    }
+    draw_agent_phase_icon(
+        view,
+        phase,
+        pad_f + cx_dp * s,
+        pad_f + cy_dp * s,
+        icon_sz_dp,
+        s,
+        false,
+        reduced,
+        snapshot,
+        bg_col,
+        pal,
+    );
 }
 
 #[allow(clippy::too_many_arguments, dead_code)]
@@ -199,6 +176,9 @@ pub(super) fn render_island_frame(
         h_dp,
         None,
         super::island::MorphStage::Settled,
+        false,
+        cfg!(feature = "ui-snapshot"),
+        None,
         state,
         renderer,
     )
@@ -227,6 +207,9 @@ pub(super) fn render_island_frame_morphed(
     h_dp: f64,
     radius_override_dp: Option<f32>,
     morph_stage: super::island::MorphStage,
+    reduce_motion: bool,
+    snapshot_mode: bool,
+    mut phase_slots_out: Option<&mut PhaseSlotList<MAX_ISLAND_PHASE_SLOTS>>,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
@@ -300,8 +283,14 @@ pub(super) fn render_island_frame_morphed(
             row_hits.clear();
             *footer_hit = None;
 
-            let shell_only = matches!(morph_stage, super::island::MorphStage::ShellOnly);
-            if shell_only {
+            let fade_alpha = match morph_stage {
+                super::island::MorphStage::Settled => 1.0,
+                super::island::MorphStage::Crossfade(a) => a.clamp(0.0, 1.0),
+            };
+            let show_expanded = expanded
+                || matches!(morph_stage, super::island::MorphStage::Crossfade(a) if a > 0.005);
+            let mut crossfade_body_y_px: Option<u32> = None;
+            if fade_alpha <= 0.005 {
                 if expanded && wf >= 120.0 && hf >= 40.0 {
                     let _ = draw_expanded_header(
                         &mut view,
@@ -318,7 +307,7 @@ pub(super) fn render_island_frame_morphed(
                         false,
                     );
                 }
-            } else if !expanded {
+            } else if !show_expanded {
                 if is_idle_compact(state, delta_tokens) {
                     let label = idle_compact_label(state.metered.today_tokens);
                     let tw = renderer
@@ -348,7 +337,7 @@ pub(super) fn render_island_frame_morphed(
                 } else {
                     let lead = state.agents.first();
                     let phase = lead.map_or(AgentPhase::Idle, |a| a.phase);
-                    // Left slot: arc-safe padding >= 17dp before icons.
+                    // Left slot: arc-safe padding >= 17dp before icons; right-clamp <= pad + 30dp.
                     draw_phase_indicator(
                         &mut view,
                         phase,
@@ -361,7 +350,35 @@ pub(super) fn render_island_frame_morphed(
                         s,
                         bg_col,
                         pal,
+                        reduce_motion,
+                        snapshot_mode,
                     );
+                    if let (Some(slots), Some(k)) = (
+                        phase_slots_out.as_deref_mut(),
+                        phase_anim_kind_for(phase, false),
+                    ) {
+                        if phase.is_pulsing() {
+                            let clamp = [
+                                (pad_f + 1.0).ceil() as i32,
+                                (pad_f + 1.0).ceil() as i32,
+                                ((pad_dp + 30.0) * s).floor() as i32,
+                                (pad_f + ch as f32 - 1.0).floor() as i32,
+                            ];
+                            slots.push_slot(build_phase_slot(
+                                k,
+                                pad_f + 20.0 * s,
+                                pad_f + mid_y * s,
+                                10.0,
+                                s,
+                                true,
+                                SlotBgSpec::Solid {
+                                    rgb: ISLAND_SOFT.shell,
+                                },
+                                clamp,
+                                [w, h],
+                            ));
+                        }
+                    }
                     if let Some(a) = lead {
                         draw_island_brand_icon(
                             &mut view,
@@ -499,6 +516,10 @@ pub(super) fn render_island_frame_morphed(
                     ));
                 }
             } else {
+                if fade_alpha < 0.995 {
+                    let y_dp = if expanded { 38.0 } else { 2.0 };
+                    crossfade_body_y_px = Some((pad_f + y_dp * s).round().max(0.0) as u32);
+                }
                 render_island_expanded(
                     &mut view,
                     &mut text_items,
@@ -521,6 +542,10 @@ pub(super) fn render_island_frame_morphed(
                     work_h_dp,
                     tick_delta_secs,
                     collapsed,
+                    reduce_motion,
+                    snapshot_mode,
+                    phase_slots_out,
+                    [w, h],
                 );
             }
 
@@ -528,9 +553,15 @@ pub(super) fn render_island_frame_morphed(
                 item.1 += pad_dp;
                 item.2 += pad_dp;
             }
-            (text_items, centered_mask)
+            (
+                text_items,
+                centered_mask,
+                crossfade_body_y_px,
+                fade_alpha,
+                radius,
+            )
         },
-        |dib, (text_items, centered_mask)| {
+        |dib, (text_items, centered_mask, crossfade_body_y_px, fade_alpha, radius)| {
             flush_text_rows_alpha(
                 dib,
                 renderer.dwrite.as_ref(),
@@ -539,6 +570,19 @@ pub(super) fn render_island_frame_morphed(
                 centered_mask,
                 s,
             );
+            if let Some(y_start) = crossfade_body_y_px {
+                super::island_pulse_dirty::blend_interior_to_shell(
+                    dib,
+                    ISLAND_SOFT.shell,
+                    pad as u32,
+                    cw,
+                    ch,
+                    y_start,
+                    radius,
+                    s,
+                    fade_alpha,
+                );
+            }
         },
     )?;
     backing.present_layered(win, window_pos_from_content(pos, pad), 255)

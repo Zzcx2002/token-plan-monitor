@@ -98,6 +98,7 @@ pub enum AgentPhase {
     WaitingApproval,
     Waiting,
     Completed,
+    Error,
     Idle,
 }
 
@@ -113,6 +114,7 @@ impl AgentPhase {
             Self::WaitingApproval => "等待审批",
             Self::Waiting => "等待中",
             Self::Completed => "已完成",
+            Self::Error => "异常",
             Self::Idle => "等待中",
         }
     }

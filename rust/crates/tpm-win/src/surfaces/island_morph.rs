@@ -7,61 +7,47 @@
 
 use std::time::Instant;
 
-use tiny_skia::PixmapMut;
 use tpm_core::presentation::{
-    clamp_island_position, EaseKind, SemanticPalette, SpringPreset, SpringTrack, Tween1D, DUR_FAST,
+    clamp_island_position, EaseKind, SpringTrack, Tween1D, DUR_FAST, PRESET_ISLAND_CLOSE,
+    PRESET_ISLAND_OPEN,
 };
 
 use super::super::island_geom::{
-    island_corner_radius_dp, island_hit_pad, island_summary_pill, rgb_color, rgb_tuple,
-    ISLAND_DARK, ISLAND_EXPANDED_RADIUS_DP, ISLAND_HEADER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP,
+    island_corner_radius_dp, island_hit_pad, ISLAND_EXPANDED_RADIUS_DP,
 };
-use super::super::island_render::{push_centered_text, render_island_frame_morphed};
-use super::super::island_snap::{anchored_toggle_pos, tone_colors};
-use super::super::{dp_to_px, hex_rgb, hex_rgba, SharedRenderer, TextRow};
+use super::super::island_render::render_island_frame_morphed;
+use super::super::island_snap::anchored_toggle_pos;
+use super::super::{dp_to_px, SharedRenderer};
 use super::{clamp_island_frame_pos, IslandSurface};
-use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
-use crate::render::app_icon::{draw_app_icon, AppIconStatus};
-use crate::render::canvas::fill_rounded_rect;
-use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
 use crate::state::ViewState;
-use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::tray_sys::monitor_work_area_for_window;
 use crate::win32_sys::window_proc_nc::set_layered_hit_pad;
 
 pub const ISLAND_MOTION_TIMER_ID: usize = 0x506;
-pub(super) const ISLAND_MOTION_TICK_MS: u32 = 16;
-pub(in crate::surfaces) const ISLAND_MORPH_REVEAL_T: f32 = 0.85;
+pub(super) const ISLAND_MOTION_TICK_MS: u32 = 15;
+pub(in crate::surfaces) const ISLAND_MORPH_FADE_IN_START: f32 = 0.45;
+pub(in crate::surfaces) const ISLAND_MORPH_FADE_IN_END: f32 = 0.85;
+pub(in crate::surfaces) const ISLAND_MORPH_FADE_OUT_END: f32 = 0.65;
 
 const SLIDE_DUR_S: f32 = 0.160;
 const FADE_DUR_S: f32 = DUR_FAST as f32 / 1000.0;
-const DEFAULT_DT_S: f32 = 0.016;
+const DEFAULT_DT_S: f32 = 0.015;
 
-/// Normalized `[0.0, 1.0]` open spring (`k=340, c=29.0`, soft underdamped overshoot `< 6%`).
-pub(super) const ISLAND_MORPH_OPEN_PRESET: SpringPreset = SpringPreset {
-    stiffness: 340.0,
-    damping: 29.0,
-    eps_pos: 0.002,
-    eps_vel: 0.01,
-};
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
-/// Normalized `[0.0, 1.0]` close spring (`k=560, c=47.3`, critically damped zero overshoot).
-pub(super) const ISLAND_MORPH_CLOSE_PRESET: SpringPreset = SpringPreset {
-    stiffness: 560.0,
-    damping: 47.3,
-    eps_pos: 0.002,
-    eps_vel: 0.01,
-};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::surfaces) enum MorphStage {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum MorphStage {
     Settled,
-    ShellOnly,
+    Crossfade(f32),
 }
 
 /// Zero-allocation unified motion tracker for island morph, snap slide, and snap bar fade.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::surfaces) struct IslandMorphTracker {
+pub(crate) struct IslandMorphTracker {
     morph: SpringTrack,
     collapsed_w_dp: f32,
     collapsed_h_dp: f32,
@@ -131,12 +117,27 @@ impl IslandMorphTracker {
         self.snap_alpha.value()
     }
 
+    pub fn content_alpha(&self) -> f32 {
+        if !self.morph.is_active() {
+            return 1.0;
+        }
+        let v = self.morph.value();
+        if self.opening {
+            smoothstep(ISLAND_MORPH_FADE_IN_START, ISLAND_MORPH_FADE_IN_END, v)
+        } else {
+            smoothstep(ISLAND_MORPH_FADE_OUT_END, 1.0, v)
+        }
+    }
+
     pub fn morph_stage(&self) -> MorphStage {
-        if !self.morph.is_active() || (self.opening && self.morph.value() >= ISLAND_MORPH_REVEAL_T)
-        {
+        if !self.morph.is_active() {
+            return MorphStage::Settled;
+        }
+        let a = self.content_alpha();
+        if self.opening && a >= 0.999 {
             MorphStage::Settled
         } else {
-            MorphStage::ShellOnly
+            MorphStage::Crossfade(a)
         }
     }
 
@@ -222,9 +223,9 @@ impl IslandMorphTracker {
     pub fn step(&mut self, dt_s: f32) -> (Option<(i32, i32)>, bool) {
         if self.morph.is_active() {
             let preset = if self.opening {
-                ISLAND_MORPH_OPEN_PRESET
+                PRESET_ISLAND_OPEN
             } else {
-                ISLAND_MORPH_CLOSE_PRESET
+                PRESET_ISLAND_CLOSE
             };
             self.morph.step(dt_s, preset);
         }
@@ -251,7 +252,13 @@ impl IslandMorphTracker {
     }
 
     pub fn interpolated_size_dp(&self) -> (f64, f64, f32) {
-        let t = self.morph.value();
+        let raw_t = self.morph.value();
+        let t = if self.opening {
+            raw_t
+        } else {
+            // Hold expanded shell while content fades out over `[1.0, 0.65]`, then shrink `[0.65, 0.0]`.
+            (raw_t / ISLAND_MORPH_FADE_OUT_END).clamp(0.0, 1.0)
+        };
         let w = (self.collapsed_w_dp + (self.expanded_w_dp - self.collapsed_w_dp) * t).max(24.0);
         let h = (self.collapsed_h_dp + (self.expanded_h_dp - self.collapsed_h_dp) * t).max(24.0);
         let r0 = island_corner_radius_dp(false, self.collapsed_h_dp);
@@ -442,8 +449,15 @@ impl IslandSurface {
             Some(island_hit_pad(self.expanded, h_dp, self.scale)),
         );
         let tick_delta_secs = self.snapshot_received_at.elapsed().as_secs();
+        self.last_rendered_bucket =
+            crate::surfaces::island_pulse_dirty::island_elapsed_bucket(state, tick_delta_secs);
         let delta_alpha = if self.delta_pulse_until_ms.is_some() {
-            0.35 + 0.65 * (self.pulse.phase() * std::f32::consts::TAU).sin().abs()
+            let u = crate::render::agent_phase_anim::monotonic_phase(
+                crate::render::agent_phase_anim::now_phase_ms(),
+                crate::render::agent_phase_anim::PERIOD_RA_MS,
+            );
+            let s = (std::f32::consts::PI * u).sin();
+            0.55 + 0.45 * s * s
         } else {
             1.0
         };
@@ -452,6 +466,8 @@ impl IslandSurface {
         } else {
             self.morph.snap_alpha()
         };
+        self.phase_slots.clear();
+        let capture_slots = !self.reduce_motion && !self.morph.is_morphing();
         render_island_frame_morphed(
             &self.win,
             &mut self.backing,
@@ -474,112 +490,15 @@ impl IslandSurface {
             h_dp,
             r_override,
             morph_stage,
+            self.reduce_motion,
+            false,
+            capture_slots.then_some(&mut self.phase_slots),
             state,
             renderer,
         )
     }
 }
 
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(in crate::surfaces) fn draw_expanded_header(
-    view: &mut PixmapMut<'_>,
-    text_items: &mut Vec<TextRow>,
-    centered_mask: &mut u64,
-    pin_hit: &mut (f64, f64, f64, f64),
-    state: &ViewState,
-    pal: &SemanticPalette,
-    wf: f32,
-    pad_f: f32,
-    _pad_dp: f32,
-    s: f32,
-    pinned: bool,
-    draw_divider: bool,
-) -> f32 {
-    let outer_pad = ISLAND_PAD_DP as f32;
-    let cy_dp = outer_pad;
-    let pin_x = wf - outer_pad - 20.0;
-    *pin_hit = (
-        pin_x as f64,
-        cy_dp as f64,
-        (wf - outer_pad) as f64,
-        (cy_dp + ISLAND_HEADER_H_DP as f32) as f64,
-    );
-    if pinned {
-        fill_rounded_rect(
-            view,
-            pad_f + pin_x * s,
-            pad_f + (cy_dp + 1.0) * s,
-            20.0 * s,
-            20.0 * s,
-            6.0 * s,
-            hex_rgba(pal.accent, 52),
-        );
-    }
-    let pin_col = hex_rgba(if pinned { pal.accent } else { pal.muted }, 255);
-    draw_menu_icon(
-        view,
-        pad_f + (pin_x + 10.0) * s,
-        pad_f + (cy_dp + 11.0) * s,
-        12.0 * s,
-        MenuIconKind::Pin,
-        pin_col,
-    );
-    let (pill_txt, pill_tone) = island_summary_pill(&state.agents);
-    let (pt_bg, pt_fg) = if pill_tone == "warning" {
-        (
-            rgb_color(ISLAND_DARK.approval_pill, 255),
-            rgb_tuple(ISLAND_DARK.approval_pill_text),
-        )
-    } else {
-        let (bg, fg) = tone_colors(pill_tone, pal);
-        (hex_rgba(bg, 255), hex_rgb(fg))
-    };
-    let pill_role = if pill_tone == "warning" {
-        TextRole::BodyBold
-    } else {
-        TextRole::Body
-    };
-    draw_app_icon(
-        view,
-        pad_f + outer_pad * s,
-        pad_f + (cy_dp + 4.0) * s,
-        14.0 * s,
-        AppIconStatus::Ok,
-    );
-    let pill_x = outer_pad + 20.0;
-    let sp_w = (estimate_text_width_dp(&pill_txt, 10.0) + 16.0).min((wf - 84.0).max(24.0));
-    fill_rounded_rect(
-        view,
-        pad_f + pill_x * s,
-        pad_f + (cy_dp + 1.0) * s,
-        sp_w * s,
-        20.0 * s,
-        10.0 * s,
-        pt_bg,
-    );
-    push_centered_text(
-        text_items,
-        centered_mask,
-        (
-            fit_dp(&pill_txt, (sp_w - 12.0).max(12.0), 10.0),
-            pill_x,
-            cy_dp + 3.5,
-            sp_w,
-            pill_role,
-            10.0,
-            pt_fg,
-        ),
-    );
-    if draw_divider {
-        super::super::surface_chrome::draw_inset_hairline_px(
-            view,
-            pad_f + outer_pad * s,
-            pad_f + (cy_dp + ISLAND_HEADER_H_DP as f32 + 3.0) * s,
-            (wf - outer_pad * 2.0) * s,
-            true,
-            true,
-        );
-    }
-    cy_dp + ISLAND_HEADER_H_DP as f32 + ISLAND_ROW_GAP_DP as f32
-}
+#[path = "island_header.rs"]
+mod island_header;
+pub(in crate::surfaces) use self::island_header::draw_expanded_header;

@@ -21,7 +21,7 @@ use crate::win32_sys::tray_sys::monitor_work_area_for_point;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const MENU_ANIM_TIMER_ID: usize = 0x606;
-const MENU_ANIM_TICK_MS: u32 = 16;
+const MENU_ANIM_TICK_MS: u32 = 15;
 const MENU_FADE_IN_S: f32 = 0.110;
 pub(super) const MENU_SHIFT_DP: f32 = 4.0;
 

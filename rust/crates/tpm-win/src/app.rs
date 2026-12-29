@@ -257,6 +257,9 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                         );
                         tray.sync_or_retry(&tray_owner, &state, false);
                     }
+                    WindowEvent::EnterSizeMove if hwnd_key == main_win.hwnd_key() => {
+                        main_win.on_enter_size_move();
+                    }
                     WindowEvent::EnterSizeMove if hwnd_key == card.hwnd_key() => {
                         card.on_enter_size_move();
                         hover.hide_and_restore_island(&island);
@@ -264,7 +267,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                         island.set_resizing(true, &state);
                     }
                     WindowEvent::ExitSizeMove if hwnd_key == main_win.hwnd_key() => {
-                        main_win.on_user_resize_exit();
+                        main_win.on_user_resize_exit(&state);
                         let (mw, mh) = main_win.size_dp();
                         persistence.geometry.insert("main".to_string(), [mw, mh]);
                         persistence.mark_dirty(now);
@@ -517,6 +520,9 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                     WindowEvent::CaptureChanged => {
                         if drag.as_ref().is_some_and(|d| d.hwnd_key == hwnd_key) {
                             drag = None;
+                        }
+                        if hwnd_key == island.hwnd_key() {
+                            island.on_drag_cancel();
                         }
                         if hwnd_key == card.hwnd_key() && card.cancel_press() {
                             let _ = card.render(&state, &renderer);

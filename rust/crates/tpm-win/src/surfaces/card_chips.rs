@@ -9,12 +9,13 @@ use tpm_core::presentation::{HeadroomLevel, SemanticPalette};
 use super::card::card_anim::{CardAnimPose, CardControlId, HoverTracker, PressTracker};
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
+use crate::render::agent_phase_anim::{
+    build_phase_slot, draw_agent_phase_icon, phase_anim_kind_for, SlotBgSpec,
+};
 use crate::render::canvas::{fill_rounded_rect, rgb_color};
 use crate::render::gradients::{draw_soft_card, fill_diag_grad_rrect, fill_v_grad_rrect};
-use crate::render::icons::{draw_bot_glyph, draw_phase_icon};
-use crate::render::layout_kit::{
-    draw_resolved_icon_dp, format_plus_count, phase_visual, IconRef, TypeTier,
-};
+use crate::render::icons::draw_bot_glyph;
+use crate::render::layout_kit::{draw_resolved_icon_dp, format_plus_count, IconRef, TypeTier};
 #[cfg(test)]
 use crate::state::{AgentPhase, AgentRowView};
 use crate::state::{
@@ -33,132 +34,16 @@ pub(super) struct CardCx<'a> {
 
 /// Inner module radius strictly `<= 8dp` Win11 outer frame (`D-31` / `D-37`).
 pub(super) const CARD_INNER_RADIUS_DP: f32 = 6.0;
-const L0_BOT_DARK: (u8, u8, u8) = (0x16, 0x16, 0x18);
-const L0_BOT_LIGHT: (u8, u8, u8) = (0xEC, 0xEE, 0xF2);
 
-#[inline]
-pub(super) fn clamped_radius_dp(r_dp: f32, w_dp: f32, h_dp: f32) -> f32 {
-    r_dp.min(w_dp * 0.5).min(h_dp * 0.5).max(0.0)
-}
-
-#[inline]
-pub(super) fn ink_a(is_dark: bool, alpha: u8) -> Color {
-    if is_dark {
-        Color::from_rgba8(255, 255, 255, alpha)
-    } else {
-        Color::from_rgba8(15, 23, 42, alpha)
-    }
-}
-
-#[inline]
-pub(super) fn blend_color(a: Color, b: Color, t: f32) -> Color {
-    let k = t.clamp(0.0, 1.0);
-    let ch = |ca: f32, cb: f32| ((ca + (cb - ca) * k) * 255.0).round().clamp(0.0, 255.0) as u8;
-    Color::from_rgba8(
-        ch(a.red(), b.red()),
-        ch(a.green(), b.green()),
-        ch(a.blue(), b.blue()),
-        ch(a.alpha(), b.alpha()),
-    )
-}
-
-pub(super) fn tint_for(base: Color, ht: f32, pt: f32, is_dark: bool) -> Color {
-    let (hc, ha, pc, pa) = if is_dark {
-        (
-            Color::from_rgba8(255, 255, 255, 255),
-            0.06,
-            Color::from_rgba8(0, 0, 0, 255),
-            0.14,
-        )
-    } else {
-        let ink = Color::from_rgba8(15, 23, 42, 255);
-        (ink, 0.025, ink, 0.065)
-    };
-    blend_color(blend_color(base, hc, ht * ha), pc, pt * pa)
-}
-
-#[inline]
-pub(super) fn inset_rect_px(r: [f32; 4], inset: f32, s: f32) -> [f32; 4] {
-    let ci = inset
-        .min((r[2] * s - 4.0).max(0.0) * 0.5)
-        .min((r[3] * s - 4.0).max(0.0) * 0.5);
-    [
-        r[0] * s + ci,
-        r[1] * s + ci,
-        r[2] * s - ci * 2.0,
-        r[3] * s - ci * 2.0,
-    ]
-}
-
-/// L0 vertical 2-stop gradient strictly across `y >= 32dp` (`y < 32dp` locked to `pal.surface`).
-#[inline(never)]
-pub(super) fn draw_l0_canvas_gradient(v: &mut PixmapMut<'_>, w_px: u32, h_px: u32, cx: CardCx<'_>) {
-    let lock_y = (32.0 * cx.s).round().clamp(1.0, h_px as f32);
-    let rem_h = h_px as f32 - lock_y;
-    if rem_h > 0.0 && w_px > 0 {
-        let bot = if cx.is_dark {
-            L0_BOT_DARK
-        } else {
-            L0_BOT_LIGHT
-        };
-        crate::surfaces::fill_v_grad_rows(
-            v,
-            w_px,
-            lock_y as u32,
-            h_px,
-            hex_rgb(cx.pal.surface),
-            bot,
-        );
-    }
-}
-
-/// Mirrored double 2-stop horizontal fading line (`0 -> peak -> 0`).
-#[inline(never)]
-#[allow(dead_code)]
-pub(super) fn draw_h_fading_line(
-    v: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    rgb: (u8, u8, u8),
-    peak: u8,
-) {
-    crate::surfaces::blend_h_fading_line(v, x, y, w, rgb, peak);
-}
-
-#[inline(never)]
-pub(super) fn stroke_top_specular_rim(
-    v: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    r: f32,
-    is_dark: bool,
-) {
-    super::surface_chrome::stroke_smooth_top_rim(v, x, y, w, r, if is_dark { 15 } else { 191 });
-}
-
-#[inline]
-pub(super) fn push_centered(items: &mut Vec<TextRow>, mask: &mut u64, row: TextRow) {
-    let idx = items.len();
-    if idx < 64 {
-        *mask |= 1u64 << idx;
-    }
-    items.push(row);
-}
-
-#[inline]
-pub(super) fn put_c(
-    items: &mut Vec<TextRow>,
-    mask: &mut u64,
-    txt: String,
-    xyw: [f32; 3],
-    role: TextRole,
-    dp: f32,
-    rgb: (u8, u8, u8),
-) {
-    push_centered(items, mask, (txt, xyw[0], xyw[1], xyw[2], role, dp, rgb));
-}
+#[path = "card_chips_helpers.rs"]
+mod helpers;
+#[allow(unused_imports)]
+pub(in crate::surfaces) use self::helpers::{blend_color, draw_h_fading_line};
+pub(in crate::surfaces) use self::helpers::{
+    card_frame_reduce_motion, card_frame_snapshot_mode, clamped_radius_dp, draw_l0_canvas_gradient,
+    ink_a, inset_rect_px, put_c, record_card_phase_slot, stroke_top_specular_rim, tint_for,
+    CardPhaseFrameGuard,
+};
 
 /// Strict real quota risk check (`QA-R7-1`: only `warning`/`error` tone or `warn`/`crit` risk).
 #[inline]
@@ -456,19 +341,49 @@ pub(super) fn draw_agent_chips_footer(
         hex_rgb(cx.pal.muted),
         crate::render::brand_icons::BrandIconPool::global(),
     );
+    let (reduced, snap) = (card_frame_reduce_motion(), card_frame_snapshot_mode());
+    let surf_px = [v.width(), v.height()];
+    let c_to_rgb = |c: Color| {
+        [
+            (c.red() * 255.0).round() as u8,
+            (c.green() * 255.0).round() as u8,
+            (c.blue() * 255.0).round() as u8,
+        ]
+    };
     for (i, ag) in visible.iter().take(chip_count).enumerate() {
         let cx_dp = pad_dp + i as f32 * (chip_w + gap);
         draw_chip(v, cx_dp, chip_w);
-        let pv = phase_visual(ag.phase, cx.pal);
-        draw_phase_icon(
-            v,
-            (cx_dp + 9.0) * cx.s,
-            (fy + chip_h * 0.5) * cx.s,
-            6.0 * cx.s,
-            pv.icon,
-            hex_rgba(pv.color_hex, 255),
-            top_fill,
+        let [px_x, px_y, px_w, px_h] = inset_rect_px([cx_dp, fy, chip_w, chip_h], inset, cx.s);
+        let icon_cx = (cx_dp + 9.0) * cx.s;
+        let icon_cy = (fy + chip_h * 0.5) * cx.s;
+        // DesktopCard compact chip upgraded 6.0dp -> 8.0dp using `R-A` / `W-C` / `ErrorCross`.
+        draw_agent_phase_icon(
+            v, ag.phase, icon_cx, icon_cy, 8.0, cx.s, true, reduced, snap, top_fill, cx.pal,
         );
+        if !reduced && !snap && ag.phase.is_pulsing() {
+            if let Some(k) = phase_anim_kind_for(ag.phase, true) {
+                let bg = SlotBgSpec::VerticalGrad {
+                    top_rgb: c_to_rgb(top_fill),
+                    bot_rgb: c_to_rgb(bot_fill),
+                    y0_px: px_y.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+                    y1_px: (px_y + px_h)
+                        .round()
+                        .clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+                    clip_x0: px_x.round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                    clip_w: px_w.round().clamp(1.0, f32::from(u16::MAX)) as u16,
+                    clip_rad_q4: (px_h * 0.5 * 16.0).round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                };
+                let clamp = [
+                    px_x.ceil() as i32,
+                    px_y.ceil() as i32,
+                    ((cx_dp + 16.5) * cx.s).floor() as i32,
+                    (px_y + px_h).floor() as i32,
+                ];
+                record_card_phase_slot(build_phase_slot(
+                    k, icon_cx, icon_cy, 8.0, cx.s, cx.is_dark, bg, clamp, surf_px,
+                ));
+            }
+        }
         draw_resolved_icon_dp(
             v,
             icons,
@@ -544,43 +459,5 @@ pub(super) fn draw_agent_chips_footer(
             meta_dp,
             hex_rgb(cx.pal.accent_link),
         );
-    }
-}
-
-/// 2-slot FIFO distinguishing programmatic spring `WM_SIZE` echoes from external resizes.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ProgSizeEcho {
-    slots: [(i32, i32); 2],
-    len: u8,
-}
-
-impl ProgSizeEcho {
-    pub(crate) const fn new() -> Self {
-        Self {
-            slots: [(0, 0); 2],
-            len: 0,
-        }
-    }
-    pub(crate) fn clear(&mut self) {
-        self.len = 0;
-    }
-    pub(crate) fn push(&mut self, w_px: i32, h_px: i32) {
-        if self.len < 2 {
-            self.slots[self.len as usize] = (w_px, h_px);
-            self.len += 1;
-        } else {
-            self.slots = [self.slots[1], (w_px, h_px)];
-        }
-    }
-    pub(crate) fn take(&mut self, w_px: i32, h_px: i32) -> bool {
-        let n = self.len as usize;
-        if let Some(i) = (0..n).find(|&k| self.slots[k] == (w_px, h_px)) {
-            if i == 0 && n == 2 {
-                self.slots[0] = self.slots[1];
-            }
-            self.len -= 1;
-            return true;
-        }
-        false
     }
 }

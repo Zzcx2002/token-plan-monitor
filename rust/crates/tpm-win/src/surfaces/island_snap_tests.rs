@@ -199,38 +199,52 @@ fn dynamic_width_growth_reclamps_right_edge_at_200pct_dpi() {
 
 #[test]
 fn morph_tracker_is_copy_compact_and_handles_two_stage_and_reversal() {
-    use crate::surfaces::island::{IslandMorphTracker, MorphStage, ISLAND_MORPH_REVEAL_T};
+    use crate::surfaces::island::{IslandMorphTracker, MorphStage, ISLAND_MORPH_FADE_IN_START};
     assert!(std::mem::size_of::<IslandMorphTracker>() <= 120);
     let mut tr = IslandMorphTracker::new();
     tr.start_morph((132.0, 28.0), (392.0, 180.0), true, false);
     assert!(tr.is_morphing());
-    assert_eq!(tr.morph_stage(), MorphStage::ShellOnly);
-    let (mut max_v, mut saw_reveal) = (0.0_f32, false);
+    assert_eq!(tr.morph_stage(), MorphStage::Crossfade(0.0));
+    let (mut max_v, mut saw_mid, mut saw_full) = (0.0_f32, false, false);
     for _ in 0..120 {
-        let (_, active) = tr.step(0.016);
+        let (_, active) = tr.step(0.015);
         max_v = max_v.max(tr.morph_value());
-        if active && tr.morph_value() >= ISLAND_MORPH_REVEAL_T {
+        let a = tr.content_alpha();
+        if active && tr.morph_value() > ISLAND_MORPH_FADE_IN_START && a > 0.01 && a < 0.99 {
+            saw_mid = true;
+        }
+        if active && tr.morph_value() >= 0.85 {
             assert_eq!(tr.morph_stage(), MorphStage::Settled);
-            saw_reveal = true;
+            saw_full = true;
         }
         if !active {
             break;
         }
     }
-    assert!(saw_reveal && !tr.is_morphing() && max_v > 1.0 && max_v < 1.06);
+    assert!(saw_mid && saw_full && !tr.is_morphing() && max_v > 1.0 && max_v < 1.06);
     tr.start_morph((392.0, 180.0), (132.0, 28.0), false, false);
-    assert_eq!(tr.morph_stage(), MorphStage::ShellOnly);
+    assert!(matches!(tr.morph_stage(), MorphStage::Crossfade(a) if a >= 0.99));
     let mut min_v = 1.0_f32;
+    let mut held_while_fading = false;
     for _ in 0..120 {
-        let (_, active) = tr.step(0.016);
-        min_v = min_v.min(tr.morph_value());
+        let (_, active) = tr.step(0.015);
+        let v = tr.morph_value();
+        let (w, _, _) = tr.interpolated_size_dp();
+        if v >= 0.65 && tr.content_alpha() < 0.99 {
+            assert!(
+                (w - 392.0).abs() < 0.5,
+                "shell must hold while fading out: w={w}, v={v}"
+            );
+            held_while_fading = true;
+        }
+        min_v = min_v.min(v);
         if !active {
             break;
         }
     }
-    assert!(!tr.is_morphing() && min_v >= -0.005);
+    assert!(held_while_fading && !tr.is_morphing() && min_v >= -0.005);
     tr.start_morph((132.0, 28.0), (392.0, 180.0), true, false);
-    tr.step(0.032);
+    tr.step(0.030);
     let v_before = tr.morph_velocity();
     tr.start_morph((392.0, 180.0), (132.0, 28.0), false, false);
     assert_eq!(tr.morph_velocity(), v_before);

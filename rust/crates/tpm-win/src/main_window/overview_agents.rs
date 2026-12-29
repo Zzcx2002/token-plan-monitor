@@ -83,6 +83,21 @@ pub(super) fn render_agent_panel(
         return panel_h + 12.0;
     }
     draw_inset_group_card(pm, origin_x, y, content_w, panel_h, scale, palette);
+    crate::render::agent_phase_anim::set_main_panel_grad(
+        crate::render::agent_phase_anim::MainPanelGrad {
+            top_rgb: crate::surfaces::hex_rgb(palette.card_top).into(),
+            bot_rgb: crate::surfaces::hex_rgb(palette.card_bottom).into(),
+            y0_px: (y * scale + 0.5)
+                .round()
+                .clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+            y1_px: ((y + panel_h) * scale - 0.5)
+                .round()
+                .clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+            vp_top_px: (body_y * scale).ceil().max(0.0) as i32,
+            vp_bot_px: (viewport_bottom * scale).floor().max(0.0) as i32,
+            surf_px: [pm.width(), pm.height()],
+        },
+    );
 
     let mut header_title = String::from("Agent 会话 (");
     crate::render::layout_kit::push_u64_dec(&mut header_title, total_groups as u64);
@@ -367,7 +382,7 @@ fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
                 AgentPhase::Running => r_m += 1,
                 AgentPhase::Completed => c_m += 1,
                 AgentPhase::Waiting => standby += 1,
-                AgentPhase::Idle => {}
+                AgentPhase::Error | AgentPhase::Idle => {}
             }
         }
         for s in &g.subagents {
@@ -376,7 +391,7 @@ fn resolve_summary_pill(m3: &M3ViewData) -> (String, String) {
                 AgentPhase::Running => r_s += 1,
                 AgentPhase::Completed => c_s += 1,
                 AgentPhase::Waiting => standby += 1,
-                AgentPhase::Idle => {}
+                AgentPhase::Error | AgentPhase::Idle => {}
             }
         }
     }
@@ -494,94 +509,5 @@ pub(super) fn draw_bot_pill(
 }
 
 #[cfg(test)]
-mod badge_col_tests {
-    use super::*;
-    use crate::main_window::overview_agents_rows::parent_badge_metrics;
-    use crate::state::AgentRowView;
-    use crate::state_m3::AgentGroupView;
-
-    fn mk_row(title: &str, is_orca: bool, source: &str) -> AgentRowView {
-        AgentRowView {
-            title: title.into(),
-            brand_id: "claude_code".into(),
-            phase: AgentPhase::Running,
-            status_text: "执行中".into(),
-            is_subagent: false,
-            is_last_child: false,
-            elapsed_label: "1m".into(),
-            subagent_count: 0,
-            subagent_kind: String::new(),
-            elapsed_base_secs: None,
-            is_orca,
-            is_bot: false,
-            source: source.into(),
-        }
-    }
-
-    fn mk_group(title: &str, is_orca: bool, source: &str, subs: usize) -> AgentGroupView {
-        AgentGroupView {
-            id: title.into(),
-            parent: mk_row(title, is_orca, source),
-            subagents: vec![mk_row("sub", is_orca, source); subs],
-            collapsed_phase: AgentPhase::Running,
-            raw_status: String::new(),
-            waiting_for_subagents: false,
-            is_orphan: false,
-        }
-    }
-
-    #[test]
-    fn parent_badge_col_x_shared_and_clamped_across_widths() {
-        let groups = vec![
-            mk_group("Claude Code · elkhorn", true, "orca_session", 2),
-            mk_group("OpenCode", false, "local", 0),
-            mk_group("Gemini CLI", false, "local", 0),
-        ];
-        let bx_wide = compute_parent_badge_col_x(&groups, 16.0, 560.0, false);
-        let right_edge = 16.0 + 560.0 - 152.0;
-        let max_res = groups
-            .iter()
-            .map(|g| parent_badge_metrics(g, false, g.subagents.len()).reserve_w)
-            .fold(0.0_f32, f32::max);
-        assert!(bx_wide >= 16.0 + 60.0 + 58.0);
-        assert!(bx_wide + max_res <= right_edge + 0.01);
-
-        let long_groups = vec![
-            mk_group(
-                "Claude Code · very-long-workspace-session-name-exceeding-budget",
-                true,
-                "orca_session",
-                3,
-            ),
-            mk_group("OpenCode", false, "local", 0),
-        ];
-        let bx_long = compute_parent_badge_col_x(&long_groups, 16.0, 480.0, false);
-        let long_res = parent_badge_metrics(&long_groups[0], false, 3).reserve_w;
-        assert!(bx_long + long_res <= 16.0 + 480.0 - 152.0 + 0.01);
-        let bx_wrap = compute_parent_badge_col_x(&groups, 16.0, 380.0, true);
-        let wrap_res = parent_badge_metrics(&groups[0], true, 2).reserve_w;
-        // AR-R6-3: Narrow parent_wrap keeps 42dp reserved on line 1 for `elapsed_txt`.
-        assert!(bx_wrap + wrap_res <= 16.0 + 380.0 - 14.0 - 42.0 + 0.01);
-
-        // D-35: Active Orca Bot row reserves `Bot` badge width so sibling `"主"` columns stay aligned.
-        let mut bot_row = mk_row("Orca Bot", true, "orca_session");
-        bot_row.is_bot = true;
-        let bot_group = AgentGroupView {
-            id: "bot".into(),
-            parent: bot_row,
-            subagents: Vec::new(),
-            collapsed_phase: AgentPhase::Running,
-            raw_status: String::new(),
-            waiting_for_subagents: false,
-            is_orphan: false,
-        };
-        let plain_res = parent_badge_metrics(&groups[1], false, 0).reserve_w;
-        let bot_bm = parent_badge_metrics(&bot_group, false, 0);
-        let (bot_w, bot_res) = (bot_bm.bot_w, bot_bm.reserve_w);
-        assert!(bot_w > 0.0);
-        assert!(bot_res > plain_res);
-        let mixed = vec![bot_group, mk_group("OpenCode", false, "local", 0)];
-        let bx_mixed = compute_parent_badge_col_x(&mixed, 16.0, 560.0, false);
-        assert!(bx_mixed + bot_res <= 16.0 + 560.0 - 152.0 + 0.01);
-    }
-}
+#[path = "overview_agents_tests.rs"]
+mod badge_col_tests;
