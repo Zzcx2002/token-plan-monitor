@@ -1,0 +1,7 @@
+module CTpmFfi {
+    header "shim.h"
+    link "tpm_ffi"
+    link framework "Security"
+    link framework "CoreFoundation"
+    export *
+}

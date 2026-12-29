@@ -325,3 +325,72 @@ mod inode_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(all(test, unix))]
+mod unix_inode_tests {
+    use super::*;
+    use crate::metered::readers::file_mtime_ns_and_size;
+    use std::fs::{self, File};
+    use std::os::unix::fs::MetadataExt;
+
+    fn sample_line() -> String {
+        r#"{"type":"assistant","uuid":"unix-u1","timestamp":"2026-12-20T01:00:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5}}}"#
+            .to_string()
+            + "\n"
+    }
+
+    #[test]
+    fn adopts_unix_inode_from_dev_and_ino_without_reread() {
+        let base =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join(format!(
+            "tpm-jsonl-unix-inode-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("sess.jsonl");
+        let _ = fs::write(&path, sample_line().as_bytes());
+        let (mtime, size) = file_mtime_ns_and_size(&path).unwrap_or((0, 0));
+        let raw = File::open(&path)
+            .ok()
+            .and_then(|f| f.metadata().ok())
+            .map(|md| if md.ino() != 0 { md.ino() } else { md.dev() })
+            .unwrap_or(0);
+        assert_ne!(raw, 0);
+
+        let cursor = |offset, inode| JsonlFileCursor {
+            mtime_ns: mtime,
+            offset,
+            last_model: String::new(),
+            last_total_tokens: -1,
+            inode,
+        };
+        let mut reader = JsonlLogReader::new();
+
+        // Legacy zero inode migrates to the live st_ino without re-reading.
+        reader.set_cursor(path.clone(), cursor(size, 0));
+        let (events, dirty) =
+            reader.poll_file(&path, mtime, size, JsonlLogKind::Claude, &[], None, false);
+        assert!(events.is_empty() && dirty);
+        assert_eq!(
+            reader.get_cursor(&path).map(|c| (c.inode, c.offset)),
+            Some((raw, size))
+        );
+
+        // Matching inode with unchanged size skips the file entirely.
+        reader.set_cursor(path.clone(), cursor(size, raw));
+        let (events, dirty) =
+            reader.poll_file(&path, mtime, size, JsonlLogKind::Claude, &[], None, false);
+        assert!(events.is_empty() && !dirty);
+
+        // Replacement inode resets the cursor and re-reads the file.
+        reader.set_cursor(path.clone(), cursor(size, raw ^ 0xDEAD_BEEF));
+        let (events, dirty) =
+            reader.poll_file(&path, mtime, size, JsonlLogKind::Claude, &[], None, false);
+        assert_eq!(events.len(), 1);
+        assert!(dirty);
+        assert_eq!(reader.get_cursor(&path).map(|c| c.inode), Some(raw));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

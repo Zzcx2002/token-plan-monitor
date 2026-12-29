@@ -1,0 +1,65 @@
+{
+  "plan_name": "Agent Plan",
+  "provider": "volcengine",
+  "offline": true,
+  "updated_at": "2026-12-30 09:30",
+  "quota_used": 3.42,
+  "quota_total": 5.0,
+  "tokens": {
+    "input": 182400,
+    "output": 64200,
+    "cache_read": 918500
+  },
+  "history": [
+    { "label": "12-24", "input": 12400, "output": 4200, "cache_read": 56000 },
+    { "label": "12-25", "input": 18600, "output": 5100, "cache_read": 71000 },
+    { "label": "12-26", "input": 15200, "output": 4800, "cache_read": 64000 },
+    { "label": "12-27", "input": 22400, "output": 7200, "cache_read": 96500 },
+    { "label": "12-28", "input": 19800, "output": 6100, "cache_read": 84000 },
+    { "label": "12-29", "input": 26500, "output": 8300, "cache_read": 118000 },
+    { "label": "12-30", "input": 18200, "output": 5900, "cache_read": 79000 }
+  ],
+  "agents": [
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "role": "主代理",
+      "status": "running",
+      "elapsed": "03:42",
+      "tokens": { "input": 48200, "output": 12600, "cache_read": 215000 },
+      "is_bot": true
+    },
+    {
+      "id": "openclaw",
+      "name": "OpenClaw",
+      "role": "子代理",
+      "status": "waiting",
+      "elapsed": "",
+      "tokens": { "input": 22100, "output": 5400, "cache_read": 148000 },
+      "is_bot": false
+    },
+    {
+      "id": "claude_code",
+      "name": "Claude Code",
+      "role": "子代理",
+      "status": "running",
+      "elapsed": "00:58",
+      "tokens": { "input": 31600, "output": 8900, "cache_read": 192000 },
+      "is_bot": false
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "role": "子代理",
+      "status": "idle",
+      "elapsed": "",
+      "tokens": { "input": 15400, "output": 4100, "cache_read": 88000 },
+      "is_bot": false
+    }
+  ],
+  "models": [
+    { "name": "doubao-seed-1.6", "share": 0.46, "tokens": 498000 },
+    { "name": "deepseek-v3.2", "share": 0.31, "tokens": 336000 },
+    { "name": "glm-4.7", "share": 0.23, "tokens": 249000 }
+  ]
+}

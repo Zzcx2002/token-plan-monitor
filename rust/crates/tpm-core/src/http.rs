@@ -493,6 +493,12 @@ pub fn default_transport() -> crate::sys_win::winhttp::WinHttpTransport {
     crate::sys_win::winhttp::WinHttpTransport::new()
 }
 
+/// Return the default OS-native [`HttpTransport`] (hyper + Security.framework on macOS).
+#[cfg(target_os = "macos")]
+pub fn default_transport() -> crate::sys_mac::http_mac::HttpMacTransport {
+    crate::sys_mac::http_mac::HttpMacTransport::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

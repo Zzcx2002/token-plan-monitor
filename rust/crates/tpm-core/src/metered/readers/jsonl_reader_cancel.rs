@@ -163,7 +163,20 @@ impl JsonlLogReader {
         #[cfg(windows)]
         let (cur_inode, legacy_inode) =
             crate::sys_win::file_inodes_from_file(&handle).unwrap_or((0, 0));
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        let (cur_inode, legacy_inode) = {
+            use std::os::unix::fs::MetadataExt;
+            match handle.metadata() {
+                Ok(md) => {
+                    let dev = md.dev();
+                    let ino = md.ino();
+                    let raw = if ino != 0 { ino } else { dev };
+                    (raw, 0u64)
+                }
+                Err(_) => (0u64, 0u64),
+            }
+        };
+        #[cfg(not(any(windows, unix)))]
         let (cur_inode, legacy_inode) = (0u64, 0u64);
         if let Some(ref cur) = prev {
             let (inode_same, needs_adopt) =
