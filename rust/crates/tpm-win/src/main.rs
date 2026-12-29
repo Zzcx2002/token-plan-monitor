@@ -16,6 +16,8 @@ mod app_drag;
 #[cfg(windows)]
 mod app_events;
 #[cfg(windows)]
+mod app_live_resize;
+#[cfg(windows)]
 mod app_runtime_ops;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod bench;
