@@ -17,6 +17,8 @@ pub mod connectivity;
 pub mod dispatch;
 mod dispatch_hookup;
 mod hookup_anim;
+#[cfg(test)]
+pub(crate) use self::hookup_anim::{HookupAnim, PRESET_HOOKUP_DROPDOWN};
 pub mod hookup_batch_state;
 pub mod hookup_drafts;
 pub mod hookup_paths;
@@ -74,7 +76,19 @@ use tpm_core::vault::slots::guard_mimo_plan_key;
 pub use crate::main_window::settings::page_hookup::render_hookup_page;
 
 pub const SETTINGS_SUBTABS: [&str; 4] = ["套餐", "按量", "偏好", "Agent 监控"];
-pub const SHAKE_DURATION_MS: u64 = 220;
+pub const SHAKE_DURATION_MS: u64 = 260;
+
+/// Damped sine validation shake (`5.0 * e^(-9.5t) * sin(2π * 5.5t)`, strictly `0.0` under `reduced_motion`).
+pub fn validation_shake_offset_dp(elapsed_s: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion
+        || !elapsed_s.is_finite()
+        || elapsed_s < 0.0
+        || elapsed_s >= SHAKE_DURATION_MS as f32 / 1000.0
+    {
+        return 0.0;
+    }
+    5.0 * (-9.5 * elapsed_s).exp() * (std::f32::consts::TAU * 5.5 * elapsed_s).sin()
+}
 
 // Native Win32 EDIT control IDs.
 pub const EDIT_ACC_REMARK: u16 = 1001;
@@ -222,7 +236,7 @@ pub struct SettingsState {
     pub hookup_dd_scroll_gen: std::cell::Cell<u64>,
     pub hookup_dd_well_rect_dp: std::cell::Cell<Option<[f32; 4]>>,
     pub hookup_dd_max_scroll: std::cell::Cell<f32>,
-    pub hookup_dropdown_anim: Option<(Instant, bool, f32)>,
+    pub hookup_dropdown_anim: Option<hookup_anim::HookupAnim>,
     pub hookup_success_pulse_at: Option<Instant>,
     pub hookup_confirm: Option<page_hookup_confirm::HookupConfirmState>,
     pub hookup_batch: hookup_batch_state::HookupBatchUiState,
@@ -391,28 +405,18 @@ impl SettingsState {
             .map(|e| e.message.as_str())
     }
 
-    /// 220ms horizontal shake `[±4, ±2, 0]` (strictly 0 when `prefers_reduced_motion` is true).
+    /// `260ms` damped-sine horizontal shake (`5.0 * e^(-9.5t) * sin(2π * 5.5t)`, `0.0` if reduced motion).
     pub fn shake_for(&self, field_id: u16) -> f32 {
-        if self.prefers_reduced_motion {
-            return 0.0;
-        }
         let Some(err) = self.validation_error.as_ref() else {
             return 0.0;
         };
         if err.field_id != field_id {
             return 0.0;
         }
-        let ms = err.started_at.elapsed().as_millis() as u64;
-        if ms >= SHAKE_DURATION_MS {
-            return 0.0;
-        }
-        match ms / 44 {
-            0 => 4.0,
-            1 => -4.0,
-            2 => 2.0,
-            3 => -2.0,
-            _ => 0.0,
-        }
+        validation_shake_offset_dp(
+            err.started_at.elapsed().as_secs_f32(),
+            self.prefers_reduced_motion,
+        )
     }
 
     pub fn is_shake_active(&self) -> bool {

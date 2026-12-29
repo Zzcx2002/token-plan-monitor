@@ -74,11 +74,14 @@ pub(crate) fn validate_layered_frame(
     Ok(())
 }
 
+type LayeredFrameKey = ((i32, i32), u32, u32, u8);
+
 /// Optional single-buffer `DibSurface` released cleanly whenever a surface hides.
 pub struct SurfaceBacking {
     dib: Option<DibSurface>,
     shrink_hits: u8,
     paint_slot: Option<Weak<Cell<PaintBacking>>>,
+    last_layered_frame: Cell<Option<LayeredFrameKey>>,
     pub active_w: u32,
     pub active_h: u32,
 }
@@ -101,6 +104,7 @@ impl SurfaceBacking {
             dib: None,
             shrink_hits: 0,
             paint_slot: None,
+            last_layered_frame: Cell::new(None),
             active_w: 0,
             active_h: 0,
         }
@@ -138,6 +142,7 @@ impl SurfaceBacking {
         self.clear_paint_slot();
         self.dib = None;
         self.shrink_hits = 0;
+        self.last_layered_frame.set(None);
         self.active_w = 0;
         self.active_h = 0;
     }
@@ -164,11 +169,13 @@ impl SurfaceBacking {
         match self.dib.as_ref().map(DibSurface::capacity) {
             None => {
                 self.shrink_hits = 0;
+                self.last_layered_frame.set(None);
                 self.dib = Some(DibSurface::new(w, h)?);
             }
             Some((cur_w, cur_h)) => {
                 if w > cur_w || h > cur_h {
                     self.shrink_hits = 0;
+                    self.last_layered_frame.set(None);
                     self.clear_paint_slot();
                     let (gw, gh) = if shrinkable {
                         (
@@ -198,6 +205,7 @@ impl SurfaceBacking {
                     self.shrink_hits = self.shrink_hits.saturating_add(1);
                     if self.shrink_hits >= 16 {
                         self.shrink_hits = 0;
+                        self.last_layered_frame.set(None);
                         self.clear_paint_slot();
                         self.dib = Some(DibSurface::new(w, h)?);
                     }
@@ -329,7 +337,60 @@ impl SurfaceBacking {
             self.active_w,
             self.active_h,
         )?;
-        dib.update_layered(win.hwnd(), pos, opacity)
+        if let Err(err) = dib.update_layered(win.hwnd(), pos, opacity) {
+            self.last_layered_frame.set(None);
+            return Err(err);
+        }
+        self.last_layered_frame
+            .set(Some((pos, self.active_w, self.active_h, opacity)));
+        Ok(())
+    }
+
+    /// Present a dirty sub-rect using `UpdateLayeredWindowIndirect` when `(pos, w, h, opacity)`
+    /// matches the previous full frame; seamlessly falls back to full `update_layered` otherwise.
+    pub fn present_layered_dirty(
+        &self,
+        win: &Win32Window,
+        pos: (i32, i32),
+        opacity: u8,
+        dirty_rect: [i32; 4],
+    ) -> Result<bool, String> {
+        if opacity == 0 {
+            return Err("present_layered_dirty rejected opacity == 0".to_string());
+        }
+        let Some(dib) = self.active_dib() else {
+            return Err("present_layered_dirty called without active DIB".to_string());
+        };
+        validate_layered_frame(
+            opacity,
+            dib.pixels(),
+            dib.stride_bytes(),
+            self.active_w,
+            self.active_h,
+        )?;
+        let matches =
+            self.last_layered_frame.get() == Some((pos, self.active_w, self.active_h, opacity));
+        let used_indirect =
+            match dib.update_layered_dirty(win.hwnd(), pos, opacity, dirty_rect, matches) {
+                Ok(used) => used,
+                Err(err) => {
+                    self.last_layered_frame.set(None);
+                    return Err(err);
+                }
+            };
+        self.last_layered_frame
+            .set(Some((pos, self.active_w, self.active_h, opacity)));
+        Ok(used_indirect)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cached_layered_frame(&self) -> bool {
+        self.last_layered_frame.get().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shrink_probe_for_test(&mut self, w: u32, h: u32) -> Result<(), String> {
+        self.prepare_dib(w, h, true).map(|_| ())
     }
 }
 

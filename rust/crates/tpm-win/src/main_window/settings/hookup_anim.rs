@@ -6,8 +6,56 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use tpm_core::presentation::motion::{EaseKind, SpringPreset, SpringTrack};
+
 use crate::main_window::settings::hookup_drafts::reload_cached_or_static_models;
 use crate::main_window::settings::SettingsState;
+
+/// Interruptible velocity-carrying Hookup dropdown spring (`k=420.0, c=41.0, ζ≈1.0`).
+pub const PRESET_HOOKUP_DROPDOWN: SpringPreset = SpringPreset {
+    stiffness: 420.0,
+    damping: 41.0,
+    eps_pos: 0.002,
+    eps_vel: 0.01,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HookupAnim {
+    spring: SpringTrack,
+    target_open: bool,
+}
+
+impl HookupAnim {
+    pub const fn new(initial: f32, target_open: bool) -> Self {
+        Self {
+            spring: SpringTrack::new(initial),
+            target_open,
+        }
+    }
+
+    pub const fn value(&self) -> f32 {
+        self.spring.value()
+    }
+
+    #[cfg(test)]
+    pub const fn velocity(&self) -> f32 {
+        self.spring.velocity()
+    }
+
+    pub const fn is_active(&self) -> bool {
+        self.spring.is_active()
+    }
+
+    pub fn retarget(&mut self, open: bool, instant: bool) -> bool {
+        self.target_open = open;
+        self.spring
+            .set_target(if open { 1.0 } else { 0.0 }, instant)
+    }
+
+    pub fn step(&mut self, dt_s: f32) -> bool {
+        self.spring.step(dt_s, PRESET_HOOKUP_DROPDOWN)
+    }
+}
 
 impl SettingsState {
     pub fn with_reduced_motion(reduce: bool) -> Self {
@@ -27,16 +75,20 @@ impl SettingsState {
         if self.hookup_model_dropdown_open == open {
             return;
         }
-        let start = self.dropdown_progress();
+        let was_open = self.hookup_model_dropdown_open;
         self.hookup_model_dropdown_open = open;
-        self.hookup_dropdown_anim = if self.instant_hookup_motion() {
-            None
-        } else {
-            Some((Instant::now(), open, start))
-        };
+        if self.instant_hookup_motion() {
+            self.hookup_dropdown_anim = None;
+            return;
+        }
+        let mut anim = self
+            .hookup_dropdown_anim
+            .unwrap_or_else(|| HookupAnim::new(if was_open { 1.0 } else { 0.0 }, was_open));
+        anim.retarget(open, false);
+        self.hookup_dropdown_anim = if anim.is_active() { Some(anim) } else { None };
     }
 
-    /// 160ms expand / 120ms collapse progress (reuses main window `0x3044` timer).
+    /// Velocity-carrying spring progress for Hookup dropdown (reuses `0x3044` timer).
     pub fn dropdown_progress(&self) -> f32 {
         let target = if self.hookup_model_dropdown_open {
             1.0
@@ -46,17 +98,23 @@ impl SettingsState {
         if self.instant_hookup_motion() {
             return target;
         }
-        let Some((started, opening, from)) = self.hookup_dropdown_anim else {
-            return target;
-        };
-        let dur_ms = if opening { 160.0 } else { 120.0 };
-        let t = (started.elapsed().as_secs_f32() * 1000.0 / dur_ms).clamp(0.0, 1.0);
-        let eased = if opening {
-            tpm_core::presentation::motion::EaseKind::Enter.sample(t)
-        } else {
-            tpm_core::presentation::motion::EaseKind::Exit.sample(t)
-        };
-        from + (target - from) * eased
+        self.hookup_dropdown_anim
+            .map_or(target, |a| a.value().clamp(0.0, 1.0))
+    }
+
+    pub fn step_hookup_anim(&mut self, dt_s: f32) -> bool {
+        if self.instant_hookup_motion() {
+            self.hookup_dropdown_anim = None;
+            return false;
+        }
+        if let Some(mut anim) = self.hookup_dropdown_anim {
+            if !anim.step(dt_s) {
+                self.hookup_dropdown_anim = None;
+            } else {
+                self.hookup_dropdown_anim = Some(anim);
+            }
+        }
+        self.has_active_hookup_anim()
     }
 
     pub fn trigger_hookup_success_pulse(&mut self) {
@@ -67,7 +125,7 @@ impl SettingsState {
         };
     }
 
-    /// 220ms emerald border pulse (flat stroke lerp, no radial glow).
+    /// `220ms` emerald border pulse with `EaseKind::Exit` decay (flat stroke lerp, no radial glow).
     pub fn success_pulse_t(&self) -> f32 {
         if self.instant_hookup_motion() {
             return 0.0;
@@ -79,7 +137,7 @@ impl SettingsState {
         if ms >= 220.0 {
             0.0
         } else {
-            (1.0 - ms / 220.0).clamp(0.0, 1.0)
+            (1.0 - EaseKind::Exit.sample((ms / 220.0).clamp(0.0, 1.0))).clamp(0.0, 1.0)
         }
     }
 
@@ -87,12 +145,7 @@ impl SettingsState {
         if self.instant_hookup_motion() {
             return false;
         }
-        let dd_active = self
-            .hookup_dropdown_anim
-            .is_some_and(|(started, opening, _)| {
-                let dur = if opening { 160 } else { 120 };
-                started.elapsed() < Duration::from_millis(dur)
-            });
+        let dd_active = self.hookup_dropdown_anim.is_some_and(|a| a.is_active());
         let pulse_active = self
             .hookup_success_pulse_at
             .is_some_and(|s| s.elapsed() < Duration::from_millis(220));

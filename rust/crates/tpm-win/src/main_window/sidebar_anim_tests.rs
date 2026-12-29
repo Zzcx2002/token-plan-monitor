@@ -46,7 +46,7 @@ fn retarget_tab_spin_pulse_theme_and_section() {
     let mid = s.width_dp();
     assert!(mid < 184.0 && mid > 56.0 && s.sync_window_width(900.0, false, false));
     assert!((s.width_dp() - mid).abs() <= 0.25);
-    steps(&mut s, 4);
+    steps(&mut s, 12);
     assert!(!s.is_width_animating() && !s.edits_deferred() && s.width_dp() == 184.0);
     assert!(s.sync_window_width(760.0, true, false) && !s.is_width_animating());
     assert!(!s.edits_deferred() && s.width_dp() == 56.0);
@@ -64,8 +64,10 @@ fn retarget_tab_spin_pulse_theme_and_section() {
     steps(&mut s, 20);
     assert!(s.spinner_deg < 360.0 && s.sync_refreshing(false, false, false));
     assert_eq!(s.refresh_pulse_t, 1.0);
+    assert!(s.show_spinner() && s.spin_tail_t() == 1.0);
     steps(&mut s, 5);
     assert_eq!(s.refresh_pulse_t, 0.0);
+    assert!(!s.show_spinner() && s.spinner_deg == 0.0);
     s.sync_refreshing(true, false, false);
     assert!(!s.sync_refreshing(false, true, false) && s.refresh_pulse_t == 0.0);
     s.trigger_theme_icon_pop(false);
@@ -166,7 +168,7 @@ fn mid_flight_snap_and_partial_settle_edits_deferred() {
             x.sync_window_width(900.0, true, false);
         }
         assert!(x.edits_deferred() && x.is_width_animating() == v);
-        steps(&mut x, 4);
+        steps(&mut x, 12);
         assert!(!x.edits_deferred() && idle(&x) && x.take_pre_transition_focus() == Some(88));
     }
 }

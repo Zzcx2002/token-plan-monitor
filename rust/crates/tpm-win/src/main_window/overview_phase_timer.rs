@@ -143,6 +143,9 @@ impl MainWindowSurface {
             crate::main_window::anim::anim_timer_period_ms(scale) as u16
         };
         let other_active = self.anim.is_active()
+            || self.scroll_anim.is_active()
+            || self.quota_anim.is_active()
+            || self.overlay_anim.is_active()
             || self.settings.is_shake_active()
             || self.settings.has_active_hookup_anim();
         let period = if other_active {
@@ -187,8 +190,21 @@ impl MainWindowSurface {
         self.last_anim_tick = Some(now);
         let a_active = self.anim.step(dt_s);
         let sb_active = self.sidebar.step(dt_s, raw_dt_ms);
+        let max_scroll = (self.content_h - self.viewport_h()).max(0.0);
+        let allow_rb = !matches!(self.active_tab, MainTab::Settings | MainTab::Hookup);
+        let sc_active = self.scroll_anim.step(dt_s, max_scroll, allow_rb);
+        if (sc_active || self.scroll_y != self.scroll_anim.value()) && !self.scroll_dragging {
+            self.scroll_y = self.scroll_anim.value();
+        }
+        let q_active = self.quota_anim.step(dt_s);
+        let ov_active = self.overlay_anim.step(dt_s);
+        let hk_active = self.settings.step_hookup_anim(dt_s);
         if !a_active
             && !sb_active
+            && !sc_active
+            && !q_active
+            && !ov_active
+            && !hk_active
             && !self.settings.is_shake_active()
             && !self.settings.has_active_hookup_anim()
         {
@@ -211,6 +227,13 @@ impl MainWindowSurface {
         self.settings.prefers_reduced_motion = reduce;
         if reduce {
             self.sidebar.snap_all();
+            self.scroll_anim.snap(
+                self.scroll_y
+                    .clamp(0.0, (self.content_h - self.viewport_h()).max(0.0)),
+            );
+            self.scroll_y = self.scroll_anim.value();
+            self.quota_anim.snap_all();
+            self.overlay_anim.snap_all();
             self.settings.hookup_dropdown_anim = None;
             self.settings.hookup_success_pulse_at = None;
             self.kill_agent_clock_timer();
@@ -263,6 +286,7 @@ impl MainWindowSurface {
 
     pub fn on_enter_size_move(&mut self) {
         self.is_resizing = true;
+        self.scroll_anim.snap(self.scroll_y);
         self.kill_agent_phase_timer();
     }
 

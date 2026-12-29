@@ -8,6 +8,7 @@ mod backing;
 pub mod card;
 pub(crate) mod card_chips;
 pub(crate) mod card_chrome;
+pub(crate) mod card_chrome_rings;
 pub(crate) mod card_render;
 pub mod hover_preview;
 pub(crate) mod hover_render;
@@ -17,6 +18,7 @@ pub mod island_geom;
 pub mod island_menu;
 pub(crate) mod island_pulse_dirty;
 mod island_render;
+mod island_render_collapsed;
 mod island_render_expanded;
 mod island_snap;
 pub mod layered_shadow;
@@ -29,6 +31,8 @@ pub(crate) mod snapshot_hooks;
 mod surface_chrome;
 pub mod tray;
 
+#[cfg(test)]
+pub(crate) use self::backing::validate_layered_frame;
 #[cfg(test)]
 pub(crate) use self::island_geom::island_summary_pill;
 #[cfg(test)]

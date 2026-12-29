@@ -7,16 +7,20 @@ use std::cell::Cell;
 
 use tpm_core::presentation::motion::{EaseKind, SpringPreset, SpringTrack, PRESET_THUMB_HEIGHT};
 
+#[path = "anim_slots.rs"]
+mod slots;
+use self::slots::SlotQuad;
+
 pub(crate) use crate::main_window::controls::hit_action_key;
 use crate::main_window::controls::HitAction;
 pub(crate) use crate::main_window::tokens_share::supports_hover_press;
 pub(crate) use crate::main_window::{seg_group_of, track_sub_transition};
 
-pub const HOVER_IN_S: f32 = 0.055;
-pub const HOVER_OUT_S: f32 = 0.115;
+pub const HOVER_IN_S: f32 = 0.090;
+pub const HOVER_OUT_S: f32 = 0.140;
 pub const PRESS_REBOUND: SpringPreset = SpringPreset {
-    stiffness: 2000.0,
-    damping: 89.44,
+    stiffness: 900.0,
+    damping: 60.0,
     eps_pos: 0.025,
     eps_vel: 1.0,
 };
@@ -35,7 +39,7 @@ pub(crate) fn anim_timer_period_ms(_scale: f32) -> u32 {
 }
 
 pub(crate) fn press_inset_px(press_t: f32, scale: f32) -> f32 {
-    (press_t.clamp(0.0, 1.0) * scale.max(0.5)).round()
+    ((press_t.clamp(0.0, 1.0) * scale.max(0.5)) * 2.0).round() * 0.5
 }
 
 pub(crate) fn should_snap_instant(reduce_motion: bool) -> bool {
@@ -45,176 +49,6 @@ pub(crate) fn should_snap_instant(reduce_motion: bool) -> bool {
 }
 
 /// Unified animation constants and `Copy` trackers (keys live in `controls.rs`).
-
-#[derive(Debug, Clone, Copy, Default)]
-struct TrackSlot {
-    key: u32,
-    progress: f32,
-    forward: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct SlotPair([TrackSlot; 2]);
-
-impl SlotPair {
-    const fn empty() -> Self {
-        Self(
-            [TrackSlot {
-                key: 0,
-                progress: 0.0,
-                forward: false,
-            }; 2],
-        )
-    }
-
-    fn is_active(&self) -> bool {
-        self.0.iter().any(|s| {
-            s.key != 0 && ((s.forward && s.progress < 1.0) || (!s.forward && s.progress > 0.0))
-        })
-    }
-
-    fn step(&mut self, dt_s: f32, in_s: f32, out_s: f32, clear_on_one: bool) {
-        let dt = dt_s.clamp(0.0, 0.05);
-        for s in &mut self.0 {
-            if s.key == 0 {
-                continue;
-            }
-            if s.forward {
-                s.progress = (s.progress + dt / in_s).min(1.0);
-                if clear_on_one && s.progress >= 1.0 {
-                    *s = TrackSlot::default();
-                }
-            } else {
-                s.progress = (s.progress - dt / out_s).max(0.0);
-                if s.progress <= 0.0 {
-                    *s = TrackSlot::default();
-                }
-            }
-        }
-    }
-
-    fn snap_all(&mut self, clear_reversed: bool) {
-        for s in &mut self.0 {
-            if s.key != 0 && (s.forward || !clear_reversed) {
-                s.progress = if s.forward { 1.0 } else { 0.0 };
-            } else {
-                *s = TrackSlot::default();
-            }
-        }
-    }
-
-    fn hover_set(&mut self, key: u32, instant: bool) -> bool {
-        if key == 0 {
-            return self.hover_clear(instant);
-        }
-        let (mut dirty, mut found) = (false, false);
-        for s in &mut self.0 {
-            if s.key == key {
-                found = true;
-                if !s.forward || (instant && s.progress < 1.0) {
-                    s.forward = true;
-                    if instant {
-                        s.progress = 1.0;
-                    }
-                    dirty = true;
-                }
-            } else if s.key != 0 && (s.forward || instant) {
-                if instant {
-                    *s = TrackSlot::default();
-                } else {
-                    s.forward = false;
-                }
-                dirty = true;
-            }
-        }
-        if !found {
-            let pick = usize::from(
-                self.0[0].key != 0
-                    && (self.0[1].key == 0 || self.0[1].progress < self.0[0].progress),
-            );
-            self.0[pick] = TrackSlot {
-                key,
-                progress: if instant { 1.0 } else { 0.0 },
-                forward: true,
-            };
-            dirty = true;
-        }
-        dirty
-    }
-
-    fn hover_clear(&mut self, instant: bool) -> bool {
-        let mut dirty = false;
-        for s in &mut self.0 {
-            if s.key != 0 && (instant || s.forward) {
-                if instant {
-                    *s = TrackSlot::default();
-                } else {
-                    s.forward = false;
-                }
-                dirty = true;
-            }
-        }
-        dirty
-    }
-
-    fn hover_val(&self, key: u32) -> f32 {
-        self.0
-            .iter()
-            .find(|s| key != 0 && s.key == key)
-            .map_or(0.0, |s| {
-                let p = s.progress.clamp(0.0, 1.0);
-                if s.forward {
-                    EaseKind::Enter.sample(p)
-                } else {
-                    1.0 - EaseKind::Exit.sample(1.0 - p)
-                }
-            })
-    }
-
-    fn toggle_set(&mut self, key: u32, checked: bool, instant: bool) -> bool {
-        if key == 0 {
-            return false;
-        }
-        let target = if checked { 1.0 } else { 0.0 };
-        if let Some(s) = self.0.iter_mut().find(|s| s.key == key) {
-            let changed = s.forward != checked || (s.progress - target).abs() > 1e-4;
-            if instant {
-                *s = TrackSlot::default();
-            } else {
-                s.forward = checked;
-            }
-            return changed;
-        }
-        if instant {
-            return true;
-        }
-        let rem = |s: TrackSlot| {
-            if s.key == 0 {
-                -1.0
-            } else if s.forward {
-                1.0 - s.progress
-            } else {
-                s.progress
-            }
-        };
-        let pick = usize::from(rem(self.0[1]) < rem(self.0[0]));
-        self.0[pick] = TrackSlot {
-            key,
-            progress: 1.0 - target,
-            forward: checked,
-        };
-        true
-    }
-
-    fn toggle_val(&self, key: u32, fallback_checked: bool) -> f32 {
-        self.0
-            .iter()
-            .find(|s| key != 0 && s.key == key && s.forward == fallback_checked)
-            .map_or(if fallback_checked { 1.0 } else { 0.0 }, |s| {
-                EaseKind::Move.sample(s.progress.clamp(0.0, 1.0))
-            })
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 struct PressSlot {
@@ -246,9 +80,9 @@ impl PressSlot {
 /// Complete zero-heap animation state embedded in `MainWindowSurface` (`116 B <= 120 B`).
 #[derive(Debug, Clone, Copy)]
 pub struct MainAnimState {
-    hover: SlotPair,
+    hover: SlotQuad,
     press: PressSlot,
-    toggles: SlotPair,
+    toggles: SlotQuad,
     nav_thumb: SpringTrack,
     sub_thumb: SpringTrack,
     sub_group_key: u32,
@@ -257,12 +91,14 @@ pub struct MainAnimState {
     flags: u8,
 }
 
+const _: () = assert!(std::mem::size_of::<MainAnimState>() == 116);
+
 impl MainAnimState {
     pub const fn new(reduce_motion: bool) -> Self {
         Self {
-            hover: SlotPair::empty(),
+            hover: SlotQuad::empty(),
             press: PressSlot::empty(),
-            toggles: SlotPair::empty(),
+            toggles: SlotQuad::empty(),
             nav_thumb: SpringTrack::new(0.0),
             sub_thumb: SpringTrack::new(0.0),
             sub_group_key: 0,
@@ -436,7 +272,7 @@ impl MainAnimState {
         self.press.held = false;
         self.press.key = 0;
         self.press.spring.snap(0.0);
-        self.toggles = SlotPair::empty();
+        self.toggles = SlotQuad::empty();
         self.nav_thumb.snap(self.nav_thumb.target());
         self.sub_thumb.snap(self.sub_thumb.target());
         self.sub_group_key = 0;
@@ -505,6 +341,19 @@ pub(crate) fn frame_hover_press(action: &HitAction) -> (f32, f32) {
     FRAME_ANIM.with(|c| {
         c.get()
             .map_or((0.0, 0.0), |st| (st.hover.hover_val(k), st.press.value(k)))
+    })
+}
+
+pub(crate) fn frame_hover_press_or(action: &HitAction, fallback_hov: bool) -> (f32, f32) {
+    let k = hit_action_key(action);
+    if k == 0 {
+        return (if fallback_hov { 1.0 } else { 0.0 }, 0.0);
+    }
+    FRAME_ANIM.with(|c| {
+        c.get()
+            .map_or((if fallback_hov { 1.0 } else { 0.0 }, 0.0), |st| {
+                (st.hover.hover_val(k), st.press.value(k))
+            })
     })
 }
 

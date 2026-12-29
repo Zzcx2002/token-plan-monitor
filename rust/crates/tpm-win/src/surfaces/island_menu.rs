@@ -10,21 +10,19 @@ use tpm_core::presentation::{resolve_palette, EaseKind, Tween1D};
 
 use super::island::IslandSurface;
 use super::layered_shadow::{
-    content_hit_pt, inside_content_rrect, pad_px as shadow_pad_px, window_pos_from_content,
-    POPUP_SHADOW_PAD_DP,
+    pad_px as shadow_pad_px, window_pos_from_content, POPUP_SHADOW_PAD_DP,
 };
 use super::{
     clamp_to_work_area, dp_to_px, dpi_scale_from, hex_rgb, SharedRenderer, SurfaceBacking,
 };
 use crate::state::ViewState;
-use crate::win32_sys::tray_sys::{
-    monitor_dpi_for_point, monitor_work_area_for_point, track_mouse_leave,
-};
+use crate::win32_sys::tray_sys::{monitor_dpi_for_point, monitor_work_area_for_point};
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
 pub const ISLAND_MENU_ANIM_TIMER_ID: usize = 0x606;
 const MENU_ANIM_TICK_MS: u32 = 15;
 const MENU_FADE_IN_S: f32 = 0.110;
+const MENU_FADE_OUT_S: f32 = 0.085;
 const MENU_SHIFT_DP: f32 = 4.0;
 
 pub(super) const MENU_W_DP: f64 = 168.0;
@@ -47,6 +45,7 @@ pub(super) fn row_top_dp(i: usize) -> f64 {
 struct IslandMenuFade {
     alpha: Tween1D,
     shift_dir_y: i8,
+    fading_out: bool,
 }
 
 impl IslandMenuFade {
@@ -54,6 +53,7 @@ impl IslandMenuFade {
         Self {
             alpha: Tween1D::new(0.0),
             shift_dir_y: -1,
+            fading_out: false,
         }
     }
 }
@@ -76,10 +76,13 @@ pub struct IslandMenuSurface {
     last_cursor: (i32, i32),
     scale: f64,
     hover_idx: Option<usize>,
+    pressed_idx: Option<usize>,
     fade: IslandMenuFade,
     anim_timer_armed: bool,
     last_anim_tick: Option<Instant>,
     reduce_motion: bool,
+    #[cfg(test)]
+    allow_motion_in_test: bool,
     items: Vec<(IslandMenuAction, String, bool)>,
 }
 
@@ -99,10 +102,13 @@ impl IslandMenuSurface {
             last_cursor: (0, 0),
             scale: 1.0,
             hover_idx: None,
+            pressed_idx: None,
             fade: IslandMenuFade::new(),
             anim_timer_armed: false,
             last_anim_tick: None,
             reduce_motion: false,
+            #[cfg(test)]
+            allow_motion_in_test: false,
             items: Vec::new(),
         }
     }
@@ -115,7 +121,21 @@ impl IslandMenuSurface {
         self.visible
     }
 
+    #[cfg(test)]
+    pub(crate) const fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shadow_pad_px(&self) -> i32 {
+        shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale)
+    }
+
     fn motion_bypass(&self) -> bool {
+        #[cfg(test)]
+        if self.allow_motion_in_test && !self.reduce_motion {
+            return false;
+        }
         self.reduce_motion
             || cfg!(feature = "ui-snapshot")
             || crate::win32_sys::window::no_activate_test_mode()
@@ -151,9 +171,13 @@ impl IslandMenuSurface {
     }
 
     fn present_fade_frame(&self) {
+        let raw = (self.fade.alpha.value() * 255.0).round();
+        if raw < 1.0 {
+            return;
+        }
         let Some(ref win) = self.win else { return };
         let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let alpha = (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8;
+        let alpha = raw.clamp(1.0, 255.0) as u8;
         if let Err(err) = self.backing.present_layered(
             win,
             window_pos_from_content(self.current_shift_pos(), pad),
@@ -168,6 +192,28 @@ impl IslandMenuSurface {
         }
     }
 
+    pub fn begin_fade_out(&mut self) {
+        if !self.visible || self.motion_bypass() {
+            self.hide();
+            return;
+        }
+        if self.fade.fading_out {
+            return;
+        }
+        self.fade.fading_out = true;
+        self.pressed_idx = None;
+        self.fade
+            .alpha
+            .animate_to(0.0, MENU_FADE_OUT_S, EaseKind::Exit, false);
+        if !self.anim_timer_armed {
+            if let Some(ref w) = self.win {
+                w.set_timer(ISLAND_MENU_ANIM_TIMER_ID, MENU_ANIM_TICK_MS);
+                self.anim_timer_armed = true;
+                self.last_anim_tick = Some(Instant::now());
+            }
+        }
+    }
+
     pub fn on_anim_timer(&mut self) {
         if !self.visible {
             self.kill_anim_timer();
@@ -179,10 +225,21 @@ impl IslandMenuSurface {
             .map_or(0.016, |p| now.saturating_duration_since(p).as_secs_f32());
         self.last_anim_tick = Some(now);
         let active = self.fade.alpha.step(dt_s.clamp(0.001, 0.05));
+        let raw = (self.fade.alpha.value() * 255.0).round();
+        if self.fade.fading_out && (!active || raw < 1.0) {
+            self.hide();
+            return;
+        }
         self.present_fade_frame();
         if !active {
             self.kill_anim_timer();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_anim_for_test(&mut self, ms: u64) {
+        self.last_anim_tick = Some(Instant::now() - std::time::Duration::from_millis(ms));
+        self.on_anim_timer();
     }
 
     pub fn show_at(
@@ -192,9 +249,14 @@ impl IslandMenuSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Result<(), String> {
-        if self.visible || self.win.is_some() {
+        let instant = self.motion_bypass();
+        let reuse_fade = self.visible && self.fade.fading_out && !instant && self.win.is_some();
+        if !reuse_fade && (self.visible || self.win.is_some()) {
             self.hide();
         }
+        let live_alpha = self.fade.alpha.value().clamp(0.06, 1.0);
+        self.fade.fading_out = false;
+        self.pressed_idx = None;
         island.set_menu_open(false);
         let is_dark = state.effective_is_dark();
         let pal = resolve_palette(is_dark);
@@ -232,21 +294,6 @@ impl IslandMenuSurface {
         ];
         self.hover_idx = None;
         let h_dp = menu_height_dp(self.items.len());
-        let w = Win32Window::create(&WindowSpec {
-            title: "TPM Island Menu",
-            x: cursor.0,
-            y: cursor.1,
-            width: MENU_W_DP.round() as i32,
-            height: h_dp.round() as i32,
-            layered: true,
-            tool_window: true,
-            resizable: false,
-            is_dark,
-            surface_rgb: hex_rgb(pal.card),
-            border_rgb: hex_rgb(pal.border),
-            small_round: false,
-        })?;
-        w.set_topmost(true);
         self.scale = dpi_scale_from(monitor_dpi_for_point(cursor.0, cursor.1));
         let wp = dp_to_px(MENU_W_DP, self.scale);
         let hp = dp_to_px(h_dp, self.scale);
@@ -255,12 +302,36 @@ impl IslandMenuSurface {
         self.pos = clamp_to_work_area(cursor.0, cursor.1, wp, hp, work, 0);
         self.fade.shift_dir_y = if self.pos.1 >= cursor.1 { -1 } else { 1 };
         let (wx, wy) = window_pos_from_content(self.current_shift_pos(), pad);
-        w.set_position(wx, wy, wp + pad * 2, hp + pad * 2);
-        self.win = Some(w);
-        let instant = self.motion_bypass();
+        if let Some(w) = self.win.as_ref().filter(|_| reuse_fade) {
+            w.set_position(wx, wy, wp + pad * 2, hp + pad * 2);
+        } else {
+            let w = Win32Window::create(&WindowSpec {
+                title: "TPM Island Menu",
+                x: cursor.0,
+                y: cursor.1,
+                width: MENU_W_DP.round() as i32,
+                height: h_dp.round() as i32,
+                layered: true,
+                tool_window: true,
+                resizable: false,
+                is_dark,
+                surface_rgb: hex_rgb(pal.card),
+                border_rgb: hex_rgb(pal.border),
+                small_round: false,
+            })?;
+            w.set_topmost(true);
+            w.set_position(wx, wy, wp + pad * 2, hp + pad * 2);
+            self.win = Some(w);
+        }
         let init_alpha = if instant {
             self.fade.alpha.snap(1.0);
             255u8
+        } else if reuse_fade {
+            self.fade.alpha.snap(live_alpha);
+            self.fade
+                .alpha
+                .animate_to(1.0, MENU_FADE_IN_S, EaseKind::Enter, false);
+            (live_alpha * 255.0).round().clamp(1.0, 255.0) as u8
         } else {
             self.fade.alpha.snap(0.06);
             self.fade
@@ -291,6 +362,8 @@ impl IslandMenuSurface {
     pub fn hide(&mut self) {
         self.kill_anim_timer();
         self.fade.alpha.snap(0.0);
+        self.fade.fading_out = false;
+        self.pressed_idx = None;
         if let Some(w) = self.win.take() {
             self.backing.hide_surface(&w, &mut self.visible);
             drop(w);
@@ -303,9 +376,11 @@ impl IslandMenuSurface {
 
     #[allow(dead_code)]
     pub fn on_kill_focus(&mut self, island: &IslandSurface) {
-        self.hide();
-        island.set_menu_open(false);
-        island.ensure_topmost_if_visible();
+        self.begin_fade_out();
+        if !self.visible {
+            island.set_menu_open(false);
+            island.ensure_topmost_if_visible();
+        }
     }
 
     pub fn on_dpi_changed(&mut self, dpi: u32, state: &ViewState, renderer: &SharedRenderer) {
@@ -334,124 +409,6 @@ impl IslandMenuSurface {
         }
     }
 
-    pub fn on_mouse_move(
-        &mut self,
-        x_px: i32,
-        y_px: i32,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) {
-        if let Some(ref w) = self.win {
-            track_mouse_leave(w.hwnd());
-        }
-        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let (cx, cy) = content_hit_pt((x_px, y_px), pad);
-        let cw = dp_to_px(MENU_W_DP, self.scale);
-        let next = if cx >= 0 && cx < cw {
-            self.hit_index(cy + pad)
-        } else {
-            None
-        };
-        if next != self.hover_idx {
-            self.hover_idx = next;
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    pub fn on_mouse_leave(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        if self.visible && self.hover_idx.take().is_some() {
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    pub fn on_click(&mut self, x_px: i32, y_px: i32) -> Option<IslandMenuAction> {
-        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let h_dp = menu_height_dp(self.items.len());
-        let cw = dp_to_px(MENU_W_DP, self.scale);
-        let ch = dp_to_px(h_dp, self.scale);
-        if !inside_content_rrect(
-            x_px,
-            y_px,
-            cw,
-            ch,
-            pad,
-            RADIUS_DP as f32 * self.scale as f32,
-        ) {
-            self.hide();
-            return None;
-        }
-        let idx = self.hit_index(y_px)?;
-        let act = self.items.get(idx).map(|(a, _, _)| *a);
-        self.hide();
-        act
-    }
-
-    pub fn on_key(&mut self, vk: u16) -> Option<IslandMenuAction> {
-        let len = self.items.len();
-        match vk {
-            0x1B => {
-                self.hide();
-                None
-            }
-            0x26 if len > 0 => {
-                self.hover_idx = Some(match self.hover_idx {
-                    Some(i) => (i + len - 1) % len,
-                    None => len - 1,
-                });
-                None
-            }
-            0x28 if len > 0 => {
-                self.hover_idx = Some(match self.hover_idx {
-                    Some(i) => (i + 1) % len,
-                    None => 0,
-                });
-                None
-            }
-            0x24 if len > 0 => {
-                self.hover_idx = Some(0);
-                None
-            }
-            0x23 if len > 0 => {
-                self.hover_idx = Some(len - 1);
-                None
-            }
-            0x0D | 0x20 => {
-                let idx = self.hover_idx?;
-                let act = self.items.get(idx).map(|(a, _, _)| *a);
-                self.hide();
-                act
-            }
-            _ => None,
-        }
-    }
-
-    pub fn on_key_redraw(
-        &mut self,
-        vk: u16,
-        state: &ViewState,
-        renderer: &SharedRenderer,
-    ) -> Option<IslandMenuAction> {
-        let prev = self.hover_idx;
-        let act = self.on_key(vk);
-        if self.visible && self.hover_idx != prev {
-            let _ = self.render(state, renderer);
-        }
-        act
-    }
-
-    fn hit_index(&self, y_px: i32) -> Option<usize> {
-        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let (_, cy_px) = content_hit_pt((0, y_px), pad);
-        let y_dp = cy_px as f64 / self.scale.max(0.5);
-        if y_dp < PAD_DP {
-            return None;
-        }
-        (0..self.items.len()).find(|&i| {
-            let t = row_top_dp(i);
-            y_dp >= t && y_dp < t + ROW_H_DP
-        })
-    }
-
     fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
         let opacity = if self.fade.alpha.is_active() {
             (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8
@@ -474,6 +431,7 @@ impl IslandMenuSurface {
             &mut self.backing,
             &self.items,
             self.hover_idx,
+            self.pressed_idx,
             self.scale,
             state,
             renderer,
@@ -486,12 +444,10 @@ impl IslandMenuSurface {
         self.backing
             .present_layered(win, window_pos_from_content(present_pos, pad), opacity)
     }
-
-    #[cfg(test)]
-    pub(super) fn hover_idx(&self) -> Option<usize> {
-        self.hover_idx
-    }
 }
+
+#[path = "island_menu_input.rs"]
+mod input;
 
 #[allow(unused_imports)]
 #[cfg(test)]

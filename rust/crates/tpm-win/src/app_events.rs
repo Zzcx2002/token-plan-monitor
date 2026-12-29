@@ -143,13 +143,16 @@ pub(crate) fn handle_lbutton_down(
     x: i32,
     y: i32,
     drag: &mut Option<WindowDrag>,
+    menu: &mut FluentMenuSurface,
     main_win: &mut MainWindowSurface,
     card: &mut DesktopCardSurface,
     island: &mut IslandSurface,
     state: &ViewState,
     renderer: &SharedRenderer,
 ) {
-    if hwnd_key == card.hwnd_key() {
+    if hwnd_key == menu.hwnd_key() {
+        menu.on_mouse_down(x, y, state, renderer);
+    } else if hwnd_key == card.hwnd_key() {
         if card.on_mouse_down(x, y) {
             let _ = card.render(state, renderer);
         }
@@ -158,6 +161,7 @@ pub(crate) fn handle_lbutton_down(
             *drag = Some(begin_drag(DragTarget::Card, card.window().hwnd(), (l, t)));
         }
     } else if hwnd_key == island.hwnd_key() {
+        island.on_mouse_down(state, renderer);
         island.on_drag_start();
         *drag = Some(begin_drag(
             DragTarget::Island,
@@ -243,6 +247,9 @@ pub(crate) fn handle_lbutton_up(
     } else {
         false
     };
+    if hwnd_key == island.hwnd_key() {
+        island.clear_press(state, renderer);
+    }
     if let Some(d) = drag.take() {
         let (consumed, _) = finish_drag(
             d,

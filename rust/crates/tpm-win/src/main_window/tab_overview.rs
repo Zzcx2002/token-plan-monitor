@@ -418,10 +418,17 @@ pub(crate) fn render_overview_tab_with_pulse(
             match state.card_style {
                 CardStyle::Bar => {
                     let mut wy = y + 46.0 + banner_h;
-                    for w in &acc.windows {
+                    for (wi, w) in acc.windows.iter().enumerate() {
                         let row_extra = overview_offline::window_row_extra_h(w);
                         if wy + 26.0 + row_extra <= viewport_bottom {
                             let rem = (100.0 - w.used_percent).clamp(0.0, 100.0);
+                            let rem = crate::main_window::overview_quota_anim::frame_rem_for(
+                                idx,
+                                wi,
+                                &acc.brand_id,
+                                &w.label,
+                                rem,
+                            );
                             let lvl = headroom_level(
                                 w.used_percent,
                                 &w.tone,
@@ -466,17 +473,41 @@ pub(crate) fn render_overview_tab_with_pulse(
                     }
                 }
                 CardStyle::Ring => {
-                    overview_rings::render_ring_grid(
-                        pm,
-                        texts,
-                        &acc.windows,
-                        origin_x,
-                        y,
-                        banner_h,
-                        content_w,
-                        scale,
-                        palette,
-                    );
+                    if crate::main_window::overview_quota_anim::frame_account_animating(idx, acc) {
+                        let anim_wins: Vec<crate::state::WindowQuotaView> = acc
+                            .windows
+                            .iter()
+                            .enumerate()
+                            .map(|(wi, w)| {
+                                let mut cw = w.clone();
+                                let fb = (100.0 - w.used_percent).clamp(0.0, 100.0);
+                                let arem = crate::main_window::overview_quota_anim::frame_rem_for(
+                                    idx,
+                                    wi,
+                                    &acc.brand_id,
+                                    &w.label,
+                                    fb,
+                                );
+                                cw.used_percent = (100.0 - arem).clamp(0.0, 100.0);
+                                cw
+                            })
+                            .collect();
+                        overview_rings::render_ring_grid(
+                            pm, texts, &anim_wins, origin_x, y, banner_h, content_w, scale, palette,
+                        );
+                    } else {
+                        overview_rings::render_ring_grid(
+                            pm,
+                            texts,
+                            &acc.windows,
+                            origin_x,
+                            y,
+                            banner_h,
+                            content_w,
+                            scale,
+                            palette,
+                        );
+                    }
                 }
             }
             y += card_h + 10.0;

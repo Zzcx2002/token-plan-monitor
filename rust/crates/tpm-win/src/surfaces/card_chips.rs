@@ -170,6 +170,8 @@ pub(super) fn draw_l1_module(v: &mut PixmapMut<'_>, r_dp: [f32; 4], cx: CardCx<'
         hover: HoverTracker::new(),
         press: PressTracker::new(),
         spinner_deg: 0.0,
+        spin_tail_t: 0.0,
+        plan_fade_t: 1.0,
         confirm_t: 0.0,
     };
     let zcx = CardCx { pose: &zero, ..cx };

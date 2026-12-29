@@ -141,6 +141,8 @@ pub(super) fn render_menu_frame(
         dpi_h,
         items,
         selected_idx,
+        None,
+        false,
         255,
         state,
         renderer,
@@ -157,6 +159,8 @@ pub(super) fn render_menu_frame_opacity(
     dpi_h: i32,
     items: &[MenuEntry],
     selected_idx: Option<usize>,
+    pressed_idx: Option<usize>,
+    pressed_summary: bool,
     opacity: u8,
     state: &ViewState,
     renderer: &SharedRenderer,
@@ -211,11 +215,23 @@ pub(super) fn render_menu_frame_opacity(
             let accent_col = hex_rgba(pal.accent, 255);
             let radio_ring_col = hex_rgba(pal.field_outline, 255);
 
+            let active_bg = hex_rgba(pal.pressed, 255);
             let mut text_items: Vec<TextRow> = Vec::new();
             let mut centered_mask: u64 = 0;
             let card_w = cw as f32 - mpad * 2.0;
             let pad = pf + mpad;
             let content_right = pf + cw as f32;
+            if pressed_summary {
+                fill_rounded_rect(
+                    &mut view,
+                    pad + 0.5,
+                    cy + 0.5,
+                    card_w - 1.0,
+                    (SUMMARY_H_DP as f32) * s - 1.0,
+                    (HOVER_RADIUS_DP as f32) * s,
+                    active_bg,
+                );
+            }
             cy += super::menu_summary::draw_menu_summary_card(
                 &mut view,
                 &mut text_items,
@@ -264,16 +280,24 @@ pub(super) fn render_menu_frame_opacity(
                         ..
                     } => {
                         let rh = (ROW_H_DP as f32) * s;
+                        let is_pressed = pressed_idx == Some(i) && *enabled;
                         let hovered = selected_idx == Some(i) && *enabled;
-                        if hovered {
+                        if is_pressed || hovered {
+                            let ins = if is_pressed { 0.5 } else { 0.0 };
                             fill_rounded_rect(
                                 &mut view,
-                                pad,
-                                cy,
-                                card_w,
-                                rh,
+                                pad + ins,
+                                cy + ins,
+                                card_w - ins * 2.0,
+                                rh - ins * 2.0,
                                 (HOVER_RADIUS_DP as f32) * s,
-                                if *danger { danger_bg } else { hover_bg },
+                                if *danger {
+                                    danger_bg
+                                } else if is_pressed {
+                                    active_bg
+                                } else {
+                                    hover_bg
+                                },
                             );
                         }
                         let ix = pad + 16.0 * s;

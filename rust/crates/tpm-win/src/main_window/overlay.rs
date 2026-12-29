@@ -5,8 +5,6 @@
 use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::SemanticPalette;
 
-#[cfg(test)]
-pub(crate) use crate::main_window::body_clip::SELECT_POPUP_MAX_H_DP;
 pub(crate) use crate::main_window::body_clip::{
     layout_select_popup, try_queue_select_popup, OverlayFrameGuard, SELECT_POPUP_PAD_DP,
     SELECT_POPUP_ROW_H_DP,
@@ -18,6 +16,8 @@ use crate::main_window::chrome::{paint_export_toast, paint_hover_tooltip};
 use crate::main_window::controls::{
     fit_dp, push_text, push_text_centered, HitAction, HitRegion, TextBufItem,
 };
+#[cfg(test)]
+pub(crate) use crate::main_window::overlay_anim::SELECT_POPUP_MAX_H_DP;
 use crate::main_window::sidebar_layout::ShellLayout;
 pub(crate) use crate::main_window::widgets::{layout_rail_tooltip, RailTooltipSpec};
 #[cfg(test)]
@@ -64,6 +64,8 @@ pub(crate) struct LaidOutSelectPopup {
     pub max_scroll: f32,
     pub scroll_y: f32,
     pub spec: SelectPopupSpec,
+    pub reveal_rect: Option<[f32; 4]>,
+    pub interactive: bool,
 }
 
 #[derive(Debug, Default)]
@@ -85,14 +87,24 @@ impl OverlayLayout {
     }
 
     pub(crate) fn hit_contains_popup(&self, x: f32, y: f32) -> bool {
-        self.select_popups.iter().any(|p| {
-            let [rx, ry, rw, rh] = p.rect;
-            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
-        })
+        self.select_popups
+            .iter()
+            .filter(|p| p.interactive)
+            .any(|p| {
+                let [rx, ry, rw, rh] = p.rect;
+                x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+            })
     }
 
     pub(crate) fn primary_select_scroll_info(&self) -> Option<([f32; 4], f32)> {
-        self.select_popups.first().map(|p| (p.rect, p.max_scroll))
+        self.select_popups
+            .iter()
+            .find(|p| p.interactive)
+            .map(|p| (p.rect, p.max_scroll))
+    }
+
+    pub(crate) fn record_external_rect(&mut self, r: [f32; 4], s: f32) -> [i32; 4] {
+        self.record_rect(r, s)
     }
 
     fn record_rect(&mut self, r: [f32; 4], s: f32) -> [i32; 4] {
@@ -110,6 +122,7 @@ impl OverlayLayout {
         px
     }
 
+    #[cfg(any(test, feature = "ui-snapshot"))]
     pub(crate) fn push_hover_tooltip(
         &mut self,
         lines: &[String],
@@ -119,7 +132,24 @@ impl OverlayLayout {
         win_h: f32,
         scale: f32,
     ) -> Option<[i32; 4]> {
-        let spec = layout_hover_tooltip(lines, hx, hy, win_w, win_h)?;
+        self.push_hover_tooltip_offset(lines, hx, hy, win_w, win_h, scale, 0.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_hover_tooltip_offset(
+        &mut self,
+        lines: &[String],
+        hx: f32,
+        hy: f32,
+        win_w: f32,
+        win_h: f32,
+        scale: f32,
+        dy_dp: f32,
+    ) -> Option<[i32; 4]> {
+        let mut spec = layout_hover_tooltip(lines, hx, hy, win_w, win_h)?;
+        if dy_dp > 0.01 {
+            spec.rect[1] = (spec.rect[1] + dy_dp).min((win_h - spec.rect[3] - 8.0).max(8.0));
+        }
         let px = self.record_rect(spec.rect, scale);
         self.hover_tooltip = Some(spec);
         Some(px)
@@ -227,6 +257,8 @@ pub(crate) fn layout_overlays(
             max_scroll,
             scroll_y,
             spec: spec.clone(),
+            reveal_rect: None,
+            interactive: true,
         });
     }
     if let Some(rt) = &queue.rail_tooltip {
@@ -251,20 +283,33 @@ fn paint_select_popup(
     scale: f32,
     palette: &SemanticPalette,
 ) {
-    let [x, y, w, h] = p.rect;
+    let [x, y, w, h] = p.reveal_rect.unwrap_or(p.rect);
     let is_dark = palette.name == "dark";
     let (pad, rh) = (SELECT_POPUP_PAD_DP, SELECT_POPUP_ROW_H_DP);
-    draw_l3_panel(pm, p.rect, SELECT_POPUP_RADIUS_DP, None, scale, is_dark);
-    hits.push(HitRegion {
-        x,
-        y,
-        w,
-        h,
-        action: HitAction::None,
-        tooltip: None,
-    });
+    draw_l3_panel(
+        pm,
+        [x, y, w, h],
+        SELECT_POPUP_RADIUS_DP,
+        None,
+        scale,
+        is_dark,
+    );
+    if p.interactive {
+        hits.push(HitRegion {
+            x,
+            y,
+            w,
+            h,
+            action: HitAction::None,
+            tooltip: None,
+        });
+    }
     let has_icons = icons.is_some() && p.spec.brand_ids.iter().any(|s| !s.is_empty());
-    let gutter = if p.max_scroll > 0.5 { 6.0 } else { 0.0 };
+    let gutter = if p.max_scroll > 0.5 && p.reveal_rect.is_none() {
+        6.0
+    } else {
+        0.0
+    };
     let (rx, rw) = (x + pad, (w - pad * 2.0 - gutter).max(20.0));
     let tx = if has_icons { x + 32.0 } else { x + 12.0 };
     let tw = (w - (tx - x) - 24.0 - gutter).max(20.0);
@@ -272,11 +317,6 @@ fn paint_select_popup(
         rgb_color((64, 156, 255), 41)
     } else {
         rgb_color((0, 122, 255), 26)
-    };
-    let hov_fill = if is_dark {
-        rgb_color((255, 255, 255), 18)
-    } else {
-        rgb_color((15, 23, 42), 13)
     };
     let sel_hex = if is_dark { "#70BEFF" } else { "#0055C4" };
     let iter = p
@@ -287,11 +327,28 @@ fn paint_select_popup(
         .skip(p.first_row)
         .take(p.visible_rows);
     for (vi, (idx, (lbl, sel, act))) in iter.enumerate() {
-        let ry = y + pad + vi as f32 * rh;
-        let hov = hover_pos
-            .is_some_and(|(hx, hy)| hx >= rx && hx <= rx + rw && hy >= ry && hy <= ry + rh);
+        let ry = p.rect[1] + pad + vi as f32 * rh;
+        if p.reveal_rect.is_some() && (ry < y + pad - 0.5 || ry + rh > y + h - pad + 0.5) {
+            continue;
+        }
+        let hov = p.interactive
+            && hover_pos
+                .is_some_and(|(hx, hy)| hx >= rx && hx <= rx + rw && hy >= ry && hy <= ry + rh);
+        let (ht, pt) = if p.interactive {
+            crate::main_window::anim::frame_hover_press_or(act, hov)
+        } else {
+            (0.0, 0.0)
+        };
+        let eff_h = if hov { ht.max(0.25) } else { ht };
+        let ins = crate::main_window::anim::press_inset_px(pt, scale) / scale.max(0.5);
         if *sel {
-            fill_rr(pm, [rx, ry, rw, rh], 6.0, scale, sel_fill);
+            fill_rr(
+                pm,
+                [rx + ins, ry + ins, rw - ins * 2.0, rh - ins * 2.0],
+                6.0,
+                scale,
+                sel_fill,
+            );
             let cx = (x + w - 16.0 - gutter) * scale;
             draw_checkmark(
                 pm,
@@ -300,8 +357,21 @@ fn paint_select_popup(
                 10.0 * scale,
                 hex_color(sel_hex, 255),
             );
-        } else if hov {
-            fill_rr(pm, [rx, ry, rw, rh], 6.0, scale, hov_fill);
+        } else if eff_h > 0.01 || pt > 0.01 {
+            let base_a = if is_dark { 18.0 } else { 13.0 };
+            let ha = (base_a * eff_h + 14.0 * pt).round().clamp(1.0, 48.0) as u8;
+            let hov_fill = if is_dark {
+                rgb_color((255, 255, 255), ha)
+            } else {
+                rgb_color((15, 23, 42), ha)
+            };
+            fill_rr(
+                pm,
+                [rx + ins, ry + ins, rw - ins * 2.0, rh - ins * 2.0],
+                6.0,
+                scale,
+                hov_fill,
+            );
         }
         if let Some((pool, bid)) = icons
             .zip(p.spec.brand_ids.get(idx))
@@ -335,16 +405,18 @@ fn paint_select_popup(
             12.0,
             fg,
         );
-        hits.push(HitRegion {
-            x: rx,
-            y: ry,
-            w: rw,
-            h: rh,
-            action: act.clone(),
-            tooltip: None,
-        });
+        if p.interactive {
+            hits.push(HitRegion {
+                x: rx,
+                y: ry,
+                w: rw,
+                h: rh,
+                action: act.clone(),
+                tooltip: None,
+            });
+        }
     }
-    if p.max_scroll > 0.5 {
+    if p.max_scroll > 0.5 && p.reveal_rect.is_none() {
         let trk = (h - 12.0).max(16.0);
         let th = (trk * (trk / (p.spec.items.len() as f32 * rh).max(1.0))).clamp(16.0, trk);
         let ty = y + 6.0 + (trk - th) * (p.scroll_y / p.max_scroll).clamp(0.0, 1.0);
@@ -468,6 +540,8 @@ pub(crate) fn enqueue_or_draw_select_popup(
         max_scroll,
         scroll_y,
         spec,
+        reveal_rect: None,
+        interactive: true,
     };
     paint_select_popup(
         pm,

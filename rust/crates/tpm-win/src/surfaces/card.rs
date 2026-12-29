@@ -8,7 +8,7 @@ pub(crate) mod card_anim;
 use std::cell::Cell;
 use std::time::Instant;
 use tpm_core::presentation::layout::{card_min_size_dp, CardLayoutMode, CardLayoutSpec};
-use tpm_core::presentation::{resolve_palette, CARD_MIN_HEIGHT, CARD_MIN_WIDTH};
+use tpm_core::presentation::{resolve_palette, EaseKind, CARD_MIN_HEIGHT, CARD_MIN_WIDTH};
 
 pub const CARD_ANIM_TIMER_ID: usize = card_anim::CARD_ANIM_TIMER_ID;
 #[allow(dead_code)]
@@ -394,6 +394,11 @@ impl DesktopCardSurface {
     }
 
     /// `R7-2` hook: pause `0x512` during manual resize drag (`0ms`).
+    pub fn on_plan_switched(&mut self) {
+        self.anim.trigger_plan_crossfade(self.snap());
+        self.sync_anim_timer();
+    }
+
     #[allow(dead_code)]
     pub fn on_enter_size_move(&mut self) {
         self.anim.set_resizing(true, self.height_dp as f32);
@@ -517,6 +522,18 @@ impl DesktopCardSurface {
             |dib, (items, mask, footer)| {
                 dib.swizzle_rgba_to_bgra_in_place();
                 flush_text_rows(dib, ren.dwrite.as_ref(), &items, mask, cx.s);
+                if pose.plan_fade_t < 0.999 {
+                    let y0 = (34.0 * cx.s).round().max(0.0) as u32;
+                    let ft_dp = if footer {
+                        super::card_chrome::card_chrome_layout(dp[0], dp[1], f64::from(cx.s))
+                            .footer_top
+                    } else {
+                        dp[1]
+                    };
+                    let y1 = (ft_dp as f32 * cx.s).round().max(y0 as f32) as u32;
+                    let a = EaseKind::Enter.sample(pose.plan_fade_t).clamp(0.0, 1.0);
+                    blend_card_body_rgb(dib, hex_rgb(pal.surface), y0, y1, a);
+                }
                 footer
             },
         )?;
@@ -526,6 +543,36 @@ impl DesktopCardSurface {
         } else {
             self.backing.sync_paint_backing(&self.win);
             Ok(())
+        }
+    }
+}
+
+fn blend_card_body_rgb(
+    dib: &mut crate::win32_sys::dib::DibSurface,
+    bg: (u8, u8, u8),
+    y0: u32,
+    y1: u32,
+    alpha: f32,
+) {
+    let w = dib.width() as usize;
+    let hi = y1.min(dib.height()) as usize;
+    let lo = y0.min(dib.height()) as usize;
+    let stride = dib.stride_bytes();
+    let px = dib.pixels_mut();
+    let (br, bgc, bb) = (f32::from(bg.0), f32::from(bg.1), f32::from(bg.2));
+    for y in lo..hi {
+        let row = y * stride;
+        for x in 0..w {
+            let off = row + x * 4;
+            px[off] = (bb + (f32::from(px[off]) - bb) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[off + 1] = (bgc + (f32::from(px[off + 1]) - bgc) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[off + 2] = (br + (f32::from(px[off + 2]) - br) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8;
         }
     }
 }

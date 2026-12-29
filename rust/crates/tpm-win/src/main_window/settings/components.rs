@@ -170,15 +170,20 @@ pub fn draw_collapsible_header(
     draw_seam(pm, x, y, w, scale, palette);
     let hy = y + 2.0;
     let hh = 34.0;
+    let sec_act = HitAction::SettingsToggleSection(section_key.to_string());
+    let (ht, pt) = crate::main_window::anim::frame_hover_press(&sec_act);
+    let ins = crate::main_window::anim::press_inset_px(pt, scale) / scale.max(0.5);
     let open_t = crate::main_window::tokens_share::frame_section_open_t(section_key, expanded);
-    if open_t > 0.01 {
-        let a = (110.0 * open_t).round().clamp(0.0, 255.0) as u8;
+    if open_t > 0.01 || ht > 0.01 || pt > 0.01 {
+        let a = (110.0 * open_t + 55.0 * ht + 40.0 * pt)
+            .round()
+            .clamp(0.0, 255.0) as u8;
         fill_rounded_rect(
             pm,
-            x * scale,
-            hy * scale,
-            w * scale,
-            hh * scale,
+            (x + ins) * scale,
+            (hy + ins) * scale,
+            (w - ins * 2.0) * scale,
+            (hh - ins * 2.0) * scale,
             8.0 * scale,
             hex_color(palette.well_inset, a),
         );
@@ -230,7 +235,7 @@ pub fn draw_collapsible_header(
         y: hy,
         w,
         h: hh,
-        action: HitAction::SettingsToggleSection(section_key.to_string()),
+        action: sec_act,
         tooltip: None,
     });
     hy + hh + 6.0
@@ -274,6 +279,20 @@ pub fn draw_toggle_switch(
     palette: &SemanticPalette,
 ) -> f32 {
     let h = 28.0;
+    let (ht, pt) = crate::main_window::anim::frame_hover_press(&action);
+    if ht > 0.01 || pt > 0.01 {
+        let a = (48.0 * ht + 36.0 * pt).round().clamp(1.0, 120.0) as u8;
+        fill_rounded_rect(
+            pm,
+            (x - 4.0) * scale,
+            y * scale,
+            (w + 8.0) * scale,
+            h * scale,
+            6.0 * scale,
+            hex_color(palette.well_inset, a),
+        );
+    }
+    let ins = crate::main_window::anim::press_inset_px(pt, scale) / scale.max(0.5);
     push_text(
         texts,
         fit_dp(label, w - 50.0, 12.0),
@@ -287,8 +306,8 @@ pub fn draw_toggle_switch(
     );
     let sw = 38.0;
     let sh = 20.0;
-    let sx = x + w - sw;
-    let sy = y + 4.0;
+    let sx = x + w - sw + ins;
+    let sy = y + 4.0 + ins;
     let t = crate::main_window::anim::frame_toggle_t(
         crate::main_window::anim::hit_action_key(&action),
         checked,
@@ -298,8 +317,8 @@ pub fn draw_toggle_switch(
         pm,
         sx * scale,
         sy * scale,
-        sw * scale,
-        sh * scale,
+        (sw - ins * 2.0) * scale,
+        (sh - ins * 2.0) * scale,
         3.0 * scale,
         t,
         rgba_color(soft.toggle_off_track),
@@ -333,9 +352,23 @@ pub fn draw_checkbox(
     palette: &SemanticPalette,
 ) -> f32 {
     let h = 24.0;
-    let bx = x;
-    let by = y + 4.0;
-    let bs = 16.0;
+    let (ht, pt) = crate::main_window::anim::frame_hover_press(&action);
+    let ins = crate::main_window::anim::press_inset_px(pt, scale) / scale.max(0.5);
+    if ht > 0.01 || pt > 0.01 {
+        let a = (44.0 * ht + 32.0 * pt).round().clamp(1.0, 110.0) as u8;
+        fill_rounded_rect(
+            pm,
+            (x - 4.0) * scale,
+            y * scale,
+            (w + 8.0) * scale,
+            h * scale,
+            6.0 * scale,
+            hex_color(palette.well_inset, a),
+        );
+    }
+    let bx = x + ins;
+    let by = y + 4.0 + ins;
+    let bs = (16.0 - ins * 2.0).max(10.0);
     let fill = if checked {
         palette.button_top
     } else {

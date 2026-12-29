@@ -3,7 +3,7 @@
 //! Zero-heap `Copy` animation state and pose for `DesktopCardSurface` (`0x512`).
 
 use tpm_core::presentation::display_remaining;
-use tpm_core::presentation::motion::{SpringPreset, SpringTrack};
+use tpm_core::presentation::motion::{EaseKind, SpringPreset, SpringTrack};
 
 use crate::state::{CardPlanMode, CardTabMode, ViewState};
 
@@ -11,7 +11,7 @@ use crate::state::{CardPlanMode, CardTabMode, ViewState};
 pub const CARD_ANIM_TIMER_ID: usize = 0x512;
 pub const CARD_ANIM_TICK_MS: u32 = 15;
 
-/// Critically damped segmented-thumb & height spring (`k=510, ζ=1.0`, zero bounce).
+/// Critically damped segmented-thumb spring (`k=510, ζ=1.0`; outer-frame height spring retired in R10E-1).
 pub const PRESET_CARD_THUMB_HEIGHT: SpringPreset = SpringPreset {
     stiffness: 510.0,
     damping: 45.17,
@@ -31,6 +31,8 @@ pub const HOVER_IN_S: f32 = 0.055;
 pub const HOVER_OUT_S: f32 = 0.120;
 pub const PRESS_OUT_S: f32 = 0.125;
 pub const SPINNER_DEG_PER_S: f32 = 420.0;
+pub const CARD_SPINNER_TAIL_S: f32 = 0.120;
+pub const CARD_PLAN_FADE_S: f32 = 0.140;
 pub const CONFIRM_PULSE_S: f32 = 0.220;
 const MAX_DT_S: f32 = 0.05;
 const SUBSTEP_S: f32 = 0.008;
@@ -54,6 +56,8 @@ pub(crate) struct CardAnimState {
     pub(crate) hover: HoverTracker,
     pub(crate) press: PressTracker,
     spinner_deg: f32,
+    spin_tail_t: f32,
+    plan_fade_t: f32,
     confirm_t: f32,
     quota_active_mask: u8,
     flags: u8,
@@ -99,6 +103,8 @@ impl CardAnimState {
             hover: HoverTracker::new(),
             press: PressTracker::new(),
             spinner_deg: 0.0,
+            spin_tail_t: 0.0,
+            plan_fade_t: 1.0,
             confirm_t: 0.0,
             quota_active_mask: 0,
             flags: 0,
@@ -116,6 +122,8 @@ impl CardAnimState {
         self.hover.snap_clear();
         self.press.cancel();
         self.spinner_deg = 0.0;
+        self.spin_tail_t = 0.0;
+        self.plan_fade_t = 1.0;
         self.confirm_t = 0.0;
         self.flags = FLAG_SEEDED
             | if state.is_refreshing {
@@ -135,6 +143,8 @@ impl CardAnimState {
         self.confirm_t = 0.0;
         self.flags &= !FLAG_REFRESHING;
         self.spinner_deg = 0.0;
+        self.spin_tail_t = 0.0;
+        self.plan_fade_t = 1.0;
     }
 
     pub(crate) fn snap_height(&mut self, h_dp: f32) {
@@ -158,18 +168,25 @@ impl CardAnimState {
         self.height_dp = cur_h_dp;
     }
 
+    pub(crate) fn trigger_plan_crossfade(&mut self, instant: bool) {
+        self.plan_fade_t = if instant { 1.0 } else { 0.0 };
+    }
+
     pub(crate) fn set_refreshing(&mut self, active: bool, instant: bool) -> bool {
         let was = self.is_refreshing();
         if active {
             self.flags |= FLAG_REFRESHING;
+            self.spin_tail_t = 0.0;
         } else {
             self.flags &= !FLAG_REFRESHING;
-            self.spinner_deg = 0.0;
             if was && !instant {
+                self.spin_tail_t = 1.0;
                 self.confirm_t = 1.0;
                 return true;
             }
             if instant {
+                self.spinner_deg = 0.0;
+                self.spin_tail_t = 0.0;
                 self.confirm_t = 0.0;
             }
         }
@@ -274,6 +291,19 @@ impl CardAnimState {
         if self.is_refreshing() {
             self.spinner_deg = (self.spinner_deg + SPINNER_DEG_PER_S * dt) % 360.0;
             moving = true;
+        } else if self.spin_tail_t > 0.0 {
+            let decay = 1.0 - EaseKind::Exit.sample(1.0 - self.spin_tail_t);
+            self.spinner_deg = (self.spinner_deg + SPINNER_DEG_PER_S * decay * dt) % 360.0;
+            self.spin_tail_t = (self.spin_tail_t - dt / CARD_SPINNER_TAIL_S).max(0.0);
+            if self.spin_tail_t == 0.0 {
+                self.spinner_deg = 0.0;
+            } else {
+                moving = true;
+            }
+        }
+        if self.plan_fade_t < 1.0 {
+            self.plan_fade_t = (self.plan_fade_t + dt / CARD_PLAN_FADE_S).min(1.0);
+            moving |= self.plan_fade_t < 1.0;
         }
         if self.confirm_t > 0.0 {
             self.confirm_t = (self.confirm_t - dt / CONFIRM_PULSE_S).max(0.0);
@@ -288,17 +318,26 @@ impl CardAnimState {
             || self.hover.is_active()
             || self.press.is_active()
             || self.is_refreshing()
+            || self.spin_tail_t > 0.0
+            || self.plan_fade_t < 1.0
             || self.confirm_t > 0.0
     }
 
     pub(crate) fn pose(&self, _state: &ViewState) -> CardAnimPose {
+        let confirm_eased = if self.confirm_t > 0.0 {
+            1.0 - EaseKind::Exit.sample(1.0 - self.confirm_t)
+        } else {
+            0.0
+        };
         CardAnimPose {
             thumb_frac: self.thumb.value().clamp(0.0, 1.0),
             quota_pcts: self.quota_val,
             hover: self.hover,
             press: self.press,
             spinner_deg: self.spinner_deg,
-            confirm_t: self.confirm_t,
+            spin_tail_t: self.spin_tail_t,
+            plan_fade_t: self.plan_fade_t,
+            confirm_t: confirm_eased,
         }
     }
 }
@@ -311,6 +350,8 @@ pub(crate) struct CardAnimPose {
     pub(crate) hover: HoverTracker,
     pub(crate) press: PressTracker,
     pub(crate) spinner_deg: f32,
+    pub(crate) spin_tail_t: f32,
+    pub(crate) plan_fade_t: f32,
     pub(crate) confirm_t: f32,
 }
 
@@ -323,6 +364,8 @@ impl CardAnimPose {
             hover: HoverTracker::new(),
             press: PressTracker::new(),
             spinner_deg: 0.0,
+            spin_tail_t: 0.0,
+            plan_fade_t: 1.0,
             confirm_t: 0.0,
         }
     }

@@ -215,6 +215,20 @@ pub(super) fn render_parent_row(
     let pv = phase_visual(eff_phase, palette);
     let cols = OverviewRowCols::compute(origin_x, content_w, false);
     if sub_total > 0 {
+        let grp_act = HitAction::ToggleGroupCollapse(grp.id.clone());
+        let (ht, pt) = crate::main_window::anim::frame_hover_press(&grp_act);
+        if ht > 0.01 || pt > 0.01 {
+            let a = (56.0 * ht + 40.0 * pt).round().clamp(1.0, 128.0) as u8;
+            fill_rounded_rect(
+                pm,
+                (origin_x + 10.0) * scale,
+                (ay + 6.0) * scale,
+                18.0 * scale,
+                20.0 * scale,
+                5.0 * scale,
+                hex_color(palette.well_inset, a),
+            );
+        }
         draw_chevron(
             pm,
             (origin_x + 17.0) * scale,
@@ -228,7 +242,7 @@ pub(super) fn render_parent_row(
             y: ay + 4.0,
             w: 18.0,
             h: 24.0,
-            action: HitAction::ToggleGroupCollapse(grp.id.clone()),
+            action: grp_act,
             tooltip: None,
         });
     }

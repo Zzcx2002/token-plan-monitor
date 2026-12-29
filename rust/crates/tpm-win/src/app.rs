@@ -394,6 +394,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             x,
                             y,
                             &mut drag,
+                            &mut menu,
                             &mut main_win,
                             &mut card,
                             &mut island,
@@ -457,6 +458,9 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                     }
                     WindowEvent::MouseLeave if hwnd_key == island.hwnd_key() => {
                         island.on_hover_leave();
+                        if !island.is_dragging() {
+                            island.clear_press(&state, &renderer);
+                        }
                     }
                     WindowEvent::MouseLeave if hwnd_key == menu.hwnd_key() => {
                         menu.on_mouse_leave(&state, &renderer);
@@ -521,8 +525,8 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                         if drag.as_ref().is_some_and(|d| d.hwnd_key == hwnd_key) {
                             drag = None;
                         }
-                        if hwnd_key == island.hwnd_key() {
-                            island.on_drag_cancel();
+                        if hwnd_key == island.hwnd_key() && island.on_drag_cancel() {
+                            let _ = island.render(&state, &renderer);
                         }
                         if hwnd_key == card.hwnd_key() && card.cancel_press() {
                             let _ = card.render(&state, &renderer);

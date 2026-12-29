@@ -93,6 +93,26 @@ pub struct BlendFunction {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UpdateLayeredWindowInfo {
+    pub cb_size: u32,
+    pub hdc_dst: Hdc,
+    pub ppt_dst: *const Point,
+    pub psize: *const Size,
+    pub hdc_src: Hdc,
+    pub ppt_src: *const Point,
+    pub cr_key: u32,
+    pub pblend: *const BlendFunction,
+    pub dw_flags: u32,
+    pub prc_dirty: *const Rect,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<UpdateLayeredWindowInfo>() == 80);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(std::mem::size_of::<UpdateLayeredWindowInfo>() == 40);
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct BitmapInfoHeader {
     pub bi_size: u32,
@@ -342,6 +362,8 @@ pub struct User32 {
         *const BlendFunction,
         u32,
     ) -> Bool,
+    pub update_layered_window_indirect:
+        Option<unsafe extern "system" fn(Hwnd, *const UpdateLayeredWindowInfo) -> Bool>,
     pub def_window_proc_w: unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult,
     pub fill_rect: unsafe extern "system" fn(Hdc, *const Rect, Hbrush) -> i32,
     pub peek_message_w: unsafe extern "system" fn(*mut Msg, Hwnd, u32, u32, u32) -> Bool,
@@ -375,6 +397,7 @@ pub fn user32() -> Option<&'static User32> {
                     begin_paint: load_sym(m, b"BeginPaint\0")?,
                     end_paint: load_sym(m, b"EndPaint\0")?,
                     update_layered_window: load_sym(m, b"UpdateLayeredWindow\0")?,
+                    update_layered_window_indirect: load_sym(m, b"UpdateLayeredWindowIndirect\0"),
                     def_window_proc_w: load_sym(m, b"DefWindowProcW\0")?,
                     fill_rect: load_sym(m, b"FillRect\0")?,
                     peek_message_w: load_sym(m, b"PeekMessageW\0")?,
