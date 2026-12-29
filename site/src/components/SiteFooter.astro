@@ -17,15 +17,21 @@ const privacyLink = content.locale === 'zh-CN' ? links.privacyZh : links.privacy
     </div>
     <div class="footer-column">
       <h3>{copy.product}</h3>
-      <a href="#providers">{content.nav.providers}</a>
-      <a href="#agents">{content.nav.agents}</a>
       <a href="#features">{content.nav.features}</a>
-      <a href="#history">{content.nav.history}</a>
+      <a href="#providers">{content.nav.providers}</a>
+      <a href="#privacy">{content.nav.privacy}</a>
       <a href="#download">{content.nav.download}</a>
       <a href="#faq">{content.nav.faq}</a>
     </div>
-    <div class="footer-column"><h3>{copy.resources}</h3><a href={links.repository} target="_blank" rel="noreferrer">{copy.source}</a><a href={links.releases} target="_blank" rel="noreferrer">{copy.releases}</a><a href={links.issues} target="_blank" rel="noreferrer">{copy.issues}</a></div>
-    <div class="footer-column"><h3>{copy.legal}</h3><a href={privacyLink} target="_blank" rel="noreferrer">{copy.privacy}</a><a href={links.license} target="_blank" rel="noreferrer">{copy.license}</a></div>
+    <div class="footer-column">
+      <h3>{copy.resources}</h3>
+      <a href={links.userGuide} target="_blank" rel="noreferrer">{copy.userGuide}</a>
+      <a href={links.glossary} target="_blank" rel="noreferrer">{copy.glossary}</a>
+      <a href={links.releases} target="_blank" rel="noreferrer">{copy.releases}</a>
+      <a href={links.repository} target="_blank" rel="noreferrer">{copy.source}</a>
+      <a href={privacyLink} target="_blank" rel="noreferrer">{copy.privacy}</a>
+      <a href={links.license} target="_blank" rel="noreferrer">{copy.license}</a>
+    </div>
   </div>
   <div class="container footer-bottom"><span>{copy.copyright}</span><span>{copy.affiliation}</span></div>
 </footer>

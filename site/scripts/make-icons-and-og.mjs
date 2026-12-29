@@ -8,14 +8,14 @@ const publicDir = new URL('../public/', import.meta.url);
 const ogDir = new URL('../public/og/', import.meta.url);
 await mkdir(ogDir, { recursive: true });
 
-// 1. Crisp 32x32 favicon derived directly from canonical D-46 app_icon_master.svg (zero hard steel rim)
+// 1. 32x32 favicon rendered from canonical app_icon_master.svg
 const masterSvg = await readFile(masterSvgPath);
 await sharp(masterSvg)
   .resize(32, 32)
   .png({ compressionLevel: 9 })
   .toFile(fileURLToPath(new URL('favicon-32.png', publicDir)));
 
-// 2. Full-bleed opaque 180x180 apple-touch-icon.png (D-46 palette stops, all 4 corners alpha == 255)
+// 2. Full-bleed opaque 180x180 apple-touch-icon.png (all 4 corners alpha == 255)
 const appleTouchSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="180" height="180">
   <defs>
@@ -59,7 +59,7 @@ for (const [cx, cy] of [[0, 0], [aw - 1, 0], [0, ah - 1], [aw - 1, ah - 1]]) {
   if (a !== 255) throw new Error(`apple-touch-icon corner (${cx},${cy}) alpha=${a} !== 255`);
 }
 
-// 3. Localized 1200x630 Sequoia OG images (D-46 Obsidian Gauge + #14161B Dynamic Island preview)
+// 3. Localized 1200x630 social preview cards (light canvas + #14161B floating capsule preview)
 const icon = await readFile(iconPath);
 const resizedIcon = await sharp(icon).resize(88, 88).png().toBuffer();
 
@@ -68,31 +68,37 @@ const pages = [
     locale: 'zh',
     eyebrow: '开源 · 本地优先 · 零遥测',
     title: ['套餐余量，', '一眼看清。'],
-    subtitle: '5 大套餐/配额 · 5 类按量 API · 9-CLI 一键接入 · 灵动岛',
+    subtitle: '多套餐余量 · 按量成本 · 3 分类 Token · 本地 Agent 监控',
+    bottomBar: 'macOS 灵动岛 · Windows 悬浮胶囊 · 开源免费',
     font: 'Microsoft YaHei, PingFang SC, Hiragino Sans GB, sans-serif',
     titleSize: 64,
-    islandHeader: '灵动岛',
+    subtitleSize: 18,
+    bottomSize: 18,
+    islandHeader: '灵动岛 / 悬浮胶囊',
     islandTitle: 'Orca · 巡检协调',
     islandSub: '子代理 ×2 · 运行中',
     islandApproval: 'Codex CLI · 待审批',
     islandTotal: '今日 2.16M',
     islandHit: '命中 77.2%',
-    islandLegend: '输入 21%  ·  输出 26%  ·  缓存读 53%',
+    islandLegend: '输入 21% · 输出 26% · 缓存读 53%',
   },
   {
     locale: 'en',
     eyebrow: 'Open source · Local first · Zero telemetry',
     title: ['Know what’s left,', 'at a glance.'],
-    subtitle: '5 plan/quota sources · 5 metered APIs · 9-CLI setup · Dynamic Island',
+    subtitle: 'Plan quotas · Metered spend · 3-way tokens · Local agents',
+    bottomBar: 'macOS Dynamic Island · Windows Floating Pill · Open source',
     font: 'Segoe UI, -apple-system, Helvetica Neue, Arial, sans-serif',
     titleSize: 64,
-    islandHeader: 'Dynamic Island',
+    subtitleSize: 18,
+    bottomSize: 16,
+    islandHeader: 'Dynamic Island / Pill',
     islandTitle: 'Orca · Watchdog',
     islandSub: 'Subagent ×2 · Running',
     islandApproval: 'Codex CLI · Awaiting',
     islandTotal: 'Today 2.16M',
     islandHit: '77.2% hit',
-    islandLegend: 'Input 21%  ·  Output 26%  ·  Cache read 53%',
+    islandLegend: 'Input 21% · Output 26% · Cache read 53%',
   },
 ];
 
@@ -128,21 +134,21 @@ for (const page of pages) {
       <rect x="72" y="212" width="52" height="5" rx="2.5" fill="url(#accentBar)"/>
       <text x="72" y="298" fill="#11141B" font-family="${page.font}" font-size="${page.titleSize}" font-weight="700" letter-spacing="-1.5">${page.title[0]}</text>
       <text x="72" y="384" fill="#11141B" font-family="${page.font}" font-size="${page.titleSize}" font-weight="700" letter-spacing="-1.5">${page.title[1]}</text>
-      <text x="72" y="470" fill="#2C303A" font-family="${page.font}" font-size="20" font-weight="500">${page.subtitle}</text>
-      <text x="72" y="544" fill="#0058B8" font-family="Segoe UI, -apple-system, Arial, sans-serif" font-size="16" font-weight="600">macOS 14+ · Windows 10/11 · MIT</text>
+      <text x="72" y="470" fill="#2C303A" font-family="${page.font}" font-size="${page.subtitleSize}" font-weight="500">${page.subtitle}</text>
+      <text x="72" y="544" fill="#0058B8" font-family="${page.font}" font-size="${page.bottomSize}" font-weight="600">${page.bottomBar}</text>
 
-      <!-- Right all-weather #14161B Dynamic Island showcase card -->
+      <!-- Right all-weather #14161B floating capsule showcase card -->
       <g transform="translate(760 156)">
         <rect x="0" y="0" width="380" height="316" rx="22" fill="#14161B" stroke="#2B303C" stroke-width="1.5"/>
         <line x1="22" y1="1.5" x2="358" y2="1.5" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
 
-        <!-- Top pill header with localized title and borderless D-35 tonal Bot pill -->
+        <!-- Top pill header with localized title and borderless tonal Bot pill -->
         <circle cx="28" cy="34" r="4.5" fill="#30D158"/>
         <text x="42" y="40" fill="#F8FAFC" font-family="${page.font}" font-size="15" font-weight="650">${page.islandHeader}</text>
         <rect x="306" y="22" width="54" height="24" rx="12" fill="#153438"/>
         <text x="333" y="38" text-anchor="middle" fill="#67E8F9" font-family="Segoe UI, -apple-system, Arial, sans-serif" font-size="12" font-weight="700">Bot</text>
 
-        <!-- Active Bot session row with R-A open-arc spinner silhouette and aligned elapsed -->
+        <!-- Active Bot session row with open-arc spinner silhouette and right-aligned elapsed time -->
         <rect x="20" y="66" width="340" height="62" rx="12" fill="#21252F" stroke="#343A48"/>
         <circle cx="41" cy="97" r="7" fill="none" stroke="#1E3A5F" stroke-width="2.2"/>
         <path d="M 41 90 A 7 7 0 0 1 48 97" fill="none" stroke="#60A5FA" stroke-width="2.2" stroke-linecap="round"/>
@@ -150,7 +156,7 @@ for (const page of pages) {
         <text x="60" y="114" fill="#B4BAC6" font-family="${page.font}" font-size="13">${page.islandSub}</text>
         <text x="342" y="102" text-anchor="end" fill="#85C2FF" font-family="ui-monospace, Consolas, monospace" font-size="13">01:42</text>
 
-        <!-- Pending approval row with W-C/W-A sonar ring silhouette and aligned elapsed -->
+        <!-- Pending approval row with ring silhouette and right-aligned elapsed time -->
         <rect x="20" y="140" width="340" height="48" rx="10" fill="#2A2015"/>
         <rect x="20" y="140" width="340" height="48" rx="10" fill="url(#approvalWash)"/>
         <rect x="20" y="146" width="3.5" height="36" rx="1.75" fill="#F59E0B"/>
@@ -159,7 +165,7 @@ for (const page of pages) {
         <text x="60" y="169" fill="#FFC878" font-family="${page.font}" font-size="14" font-weight="600">${page.islandApproval}</text>
         <text x="342" y="169" text-anchor="end" fill="#FFCA6E" font-family="ui-monospace, Consolas, monospace" font-size="13">00:18</text>
 
-        <!-- L2 #0E1015 3-category Token trough -->
+        <!-- #0E1015 well with 3-category token breakdown -->
         <rect x="20" y="206" width="340" height="88" rx="12" fill="#0E1015" stroke="#FFFFFF" stroke-opacity="0.08"/>
         <text x="38" y="234" fill="#F8FAFC" font-family="${page.font}" font-size="16" font-weight="700">${page.islandTotal}</text>
         <text x="342" y="234" text-anchor="end" fill="#68E39A" font-family="${page.font}" font-size="13" font-weight="650">${page.islandHit}</text>

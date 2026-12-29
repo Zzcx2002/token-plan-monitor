@@ -8,6 +8,7 @@
 - [macOS：离线界面验证](#macos离线界面验证)
 - [macOS：通知链路交互验证](#macos通知链路交互验证)
 - [README 截图的再生成](#readme-截图的再生成)
+- [Windows：从源码运行与快捷方式](#windows从源码运行与快捷方式)
 - [Windows：依赖与测试](#windows依赖与测试)
 - [Windows：离线界面预览与交互检查](#windows离线界面预览与交互检查)
 - [Windows：打包便携版](#windows打包便携版)
@@ -26,8 +27,8 @@
 - `src/token_plan_monitor/metered/`：按量 API 监控、本地代理、对账与分模型 Token 统计（`types.py`、`models.py`、`providers.py`、`pricing.py`、`alerts.py`、`chart.py`、`presentation.py`、`card_presentation.py`、`token_sources.py`、`token_stats.py`、`token_presentation.py`、`polling.py`、`log_sources.py`、`log_scan_state.py`、`sqlite_log_reader.py`、`hermes_sqlite_reader.py`、`reconcile_cache.py`、`reconciler.py`、`storage.py`、`log_reader.py`、`log_line_parsers.py`、`proxy_parser.py`、`proxy_handler.py`、`proxy_transport.py`、`proxy.py`、`state_builder.py`、`monitor.py`、`monitor_log_poll.py`、`settings_rules.py` 及 `metered/clients/`：`__init__.py`（`create_metered_client`）、`base.py`、`volcengine_metered.py`、`bailian_metered.py`、`deepseek.py`、`mimo.py`、`generic_openai.py`）。
 - `src/token_plan_monitor/ui_tk/`：Windows Tk 壳（`ui.py` 与组合控制器 `ui_theme.py` / `ui_popup.py` / `ui_claude.py` / `ui_codex.py` / `ui_tray.py` / `ui_events.py` / `ui_lifecycle.py`，以及 `desktop_widget.py`、`desktop_widget_input.py`、`quota_card*.py`、`agent_island*.py`、`token_stats_*.py`、`history_*.py`、`settings_*.py`、`claude_panel.py`、`codex_panel.py`、`metered_*.py`、`popup_*.py`、`win32_display.py`、`win32_effects.py`、`tk_*.py`）。
 - `src/token_plan_monitor/macos/`：macOS AppKit 壳（`ui.py`、`ui_lifecycle.py`、`actions.py`、`controller_base.py`、`controls.py`、`motion.py`、`theme.py`、`widgets.py`、`window_views.py` 与组合控制器 `card_window.py` / `card_layout.py` / `card_plans.py` / `card_metered.py` / `card_hover.py`、`details_window.py` / `details_plans.py` / `details_metered.py` / `details_quota.py`、`history_window.py` / `history_metered.py` / `history_signature.py` / `history_table.py`、`token_stats_window.py` / `token_stats_views.py` / `token_stats_card.py`、`settings_window.py` / `settings_account_page.py` / `settings_prefs_page.py` / `settings_cache.py` / `metered_settings*.py` / `agent_settings.py` / `claude_settings.py` / `claude_catalog.py` / `codex_settings.py`、`agent_island*.py` / `agent_details.py` / `agent_widgets.py`、`notify_probe.py` 等）。离线预览套件位于 `tests/macos_preview/`。
-- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts setup_macos.py`、`mypy`（阻断门禁）、`compileall`、`tests/test_architecture.py`、Windows/macOS 全量 `pytest`（Python 3.11 / 3.12 / 3.13）以及路径过滤的 `site` 构建与 Playwright 测试（`ruff` 与 `mypy` 配置见 `pyproject.toml`）。`[tool.mypy].files` 覆盖 `core/`、`providers/`、`agent/`、`metered/`、`runtime.py` 与 `__main__.py`，`ui_tk/`、`macos/` 两个 UI 包尚未纳入。
-- 数据目录：macOS 用 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`；Windows 源码运行用项目内 `data/` 和 `logs/`，PyInstaller 便携版改用 **exe 旁边的 `data/` 和 `logs/`**（`core/paths.py` 的 `is_frozen()` 分支，两者都在 `.gitignore` 里）。
+- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts setup_macos.py`、`mypy`（阻断门禁）、`compileall`、`tests/test_architecture.py`、Windows/macOS 全量 `pytest`（Python 3.11 / 3.12 / 3.13）以及路径过滤的 `site` 构建与 Playwright 测试（`ruff` 与 `mypy` 配置见 `pyproject.toml`）。`[tool.mypy].files` 覆盖 `core/`、`providers/`、`agent/`、`metered/`、`runtime.py` 与 `__main__.py`，并逐项纳入了 `ui_tk/` 与 `macos/` 下的纯逻辑和展示辅助模块（完整清单见 `pyproject.toml`）。
+- 数据目录：macOS 用 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`；Windows Python 源码运行默认用项目内 `data/` 和 `logs/`（`core/paths.py`），PyInstaller 冻结版改用 exe 旁边的 `data/` 和 `logs/`（均在 `.gitignore` 里，可用 `TOKEN_PLAN_MONITOR_DATA_DIR` 覆盖数据目录）；Windows 发布版原生 Rust 主程序（`rust/crates/tpm-win`）在 exe 旁目录可写时同样使用 `<exe>\data` 与 `<exe>\logs`，不可写时回退 `%LOCALAPPDATA%\TokenPlanMonitor` 与 `%LOCALAPPDATA%\TokenPlanMonitor\logs`（日志目录不跟随 `TOKEN_PLAN_MONITOR_DATA_DIR`，规则详见 [数据位置与卸载](data-and-uninstall.md)）。
 - `artifacts/`、`build/`、`dist/` 同样被忽略，都是可随时重生的输出目录。
 
 ## macOS：源码运行
@@ -93,27 +94,63 @@ open dist/TokenPlanMonitor.app
 
 ## README 截图的再生成
 
-`docs/images/` 里的五张图来自离线预览，数值是假数据。重新生成后按下面的对应关系复制：
+`docs/images/` 里共有六张 PNG，全部是离线预览/快照渲染，数值是示例数据，文件名与路径被 README、`docs/user-guide.md` 或官网引用，重截时必须保持不变：
 
-| `docs/images/` | 来源 |
+| `docs/images/` | 真实来源与平台归属 |
 | --- | --- |
-| `card-ark.png` | `artifacts/macos-light/card-agent.png` |
-| `card-ark-dark.png` | `artifacts/macos-dark/card-agent.png` |
-| `details-ark.png` | `artifacts/macos-light/details-agent.png` |
-| `history-ark.png` | `artifacts/macos-light/history-agent.png` |
-| `settings-claude-code.png` | `artifacts/macos-light/settings-claude.png` |
+| `card-ark.png` | `artifacts/macos-light/card-agent.png`（macOS 离线预览套件产出的桌面卡片渲染） |
+| `card-ark-dark.png` | `artifacts/macos-dark/card-agent.png`（macOS 离线预览套件产出的桌面卡片深色渲染） |
+| `details-ark.png` | Windows 原生 Rust 版主窗口概览深色预览截图（与 `site/src/assets/screenshots/history-dark.png` 字节相同） |
+| `history-ark.png` | Windows 原生 Rust 版用量历史离线预览截图 |
+| `hookup-9cli.png` | Windows 原生 Rust 版主窗口 Agent 接入页离线预览截图 |
+| `island-expanded.png` | Windows 悬浮胶囊展开态预览截图 |
+
+前两张卡片图用 macOS 离线预览套件重新生成并复制（只复制这两行）：
 
 ```sh
 .venv/bin/python -m tests.macos_preview --smoke-test --appearance light --artifacts artifacts/macos-light
 .venv/bin/python -m tests.macos_preview --smoke-test --appearance dark --artifacts artifacts/macos-dark
 cp artifacts/macos-light/card-agent.png       docs/images/card-ark.png
 cp artifacts/macos-dark/card-agent.png        docs/images/card-ark-dark.png
-cp artifacts/macos-light/details-agent.png    docs/images/details-ark.png
-cp artifacts/macos-light/history-agent.png    docs/images/history-ark.png
-cp artifacts/macos-light/settings-claude.png  docs/images/settings-claude-code.png
 ```
 
-改界面文案或状态配色后记得同步更新，README 里的图注承诺了「离线预览渲染、假数据」。
+后四张图来自 Windows 原生 Rust 主程序的离线快照/预览渲染流程（临时数据目录 + 示例数据，不读取真实凭据），**不能**从 `artifacts/macos-*` 复制覆盖。改界面文案或状态配色后记得同步更新对应平台的截图，并在 README 与文档图注里如实写明所属平台与「示例数据」。
+
+## Windows：从源码运行与快捷方式
+
+本节说明 **Python 源码壳**（`src/token_plan_monitor/`，Tk 界面）在 Windows 上的直接运行方式，与公开发布的 Windows `v0.4.0` 原生 Rust 便携 ZIP（`rust/crates/tpm-win`）是两套产物。需要 Windows 10/11 64 位与 Python 3.13（兼容 3.11+），把仓库克隆或解压到喜欢的目录（下文用 `<项目目录>` 指代）：
+
+```bat
+cd /d <项目目录>
+py -3.13 -m venv .venv
+.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.venv\Scripts\pythonw.exe -m token_plan_monitor
+```
+
+装好依赖后执行一次快捷方式脚本，桌面和当前用户开始菜单（`%APPDATA%\Microsoft\Windows\Start Menu\Programs`，即 `[Environment]::GetFolderPath("Programs")`）会各出现一个 `Token Plan Monitor.lnk`。脚本默认指向 `<项目目录>\.venv\Scripts\pythonw.exe`（参数 `-m token_plan_monitor`，工作目录为项目根目录，图标取 `assets\app.ico`），因此双击启动不会闪控制台窗口。移动项目目录、重建 `.venv` 或重新生成图标后都要重新执行：
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.ps1
+```
+
+可选参数：`-VenvPath <虚拟环境目录>` 指定非默认 `.venv`；`-TargetExe <exe 路径>` 改为给已打包的 exe（如便携版 `TokenPlanMonitor.exe`）创建快捷方式，此时图标直接用该 exe 内嵌图标（`$TargetExe,0`），不附带 `-m token_plan_monitor` 参数。
+
+源码运行的数据与日志默认写在 `<项目目录>\data\` 与 `<项目目录>\logs\`（可用环境变量 `TOKEN_PLAN_MONITOR_DATA_DIR` 指定其他数据目录；凭据仍存入 Windows 凭据管理器，槽位规则见 [数据位置与卸载](data-and-uninstall.md)）。卸载源码运行版时：先在托盘菜单退出程序并关闭开机自启，删除桌面与开始菜单里的两个 `Token Plan Monitor.lnk`，再删除整个项目目录（其中含 `.venv`、`data\`、`logs\`）；外部 CLI 配置若曾通过「Agent 接入」修改过，按 [CLI 接入指南](cli-hookup.md) 用 `.bak.*` 备份恢复或还原。
+
+For English-speaking developers running the Python shell from source on Windows: run the four `.bat` lines above inside `<repo>` (`py -3.13 -m venv .venv`, editable install with `.[dev]`, then `.venv\Scripts\pythonw.exe -m token_plan_monitor`), and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.ps1` once to create `Token Plan Monitor` shortcuts on the Desktop and in the current user's Start Menu Programs folder (they launch `pythonw.exe -m token_plan_monitor` with `assets\app.ico`, without a console flash; re-run after moving the repo or rebuilding `.venv`). Runtime data and logs default to `<repo>\data\` and `<repo>\logs\`, and credentials go to Windows Credential Manager. To remove a source install, quit the app, delete both `.lnk` files, and delete the repo folder (restore any edited CLI configs from their `.bak.*` backups first). Note that the published Windows `v0.4.0` portable ZIP is the native Rust app and does not need Python or this script.
+
+如需构建、运行或调试 **Windows 原生 Rust 版**（与 `v0.4.0` 便携 ZIP 同源的 `tpm-win`），在 `rust/` 目录下执行：
+
+```powershell
+cd rust
+cargo build --profile release-win -p tpm-win
+# 产物：rust/target/release-win/tpm-win.exe；直接运行：
+.\target\release-win\tpm-win.exe
+# 或执行带静态导入审计、--self-check 与 agent-hook 探针的发布暂存脚本：
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1
+```
+
+`build_release.ps1` 默认把 `tpm-win.exe` 暂存为 `rust/target/staged/TokenPlanMonitor.exe` 并生成 `release_manifest.json`（`-OutDir` 可改输出目录）。Rust 工作区测试在 `rust/` 下运行 `cargo test --workspace`。
 
 ## Windows：依赖与测试
 
@@ -159,7 +196,12 @@ GUI smoke 依赖 Tk 事件循环，曾观察到偶发的 Tk GIL 致命错误（�
 
 ## Windows：打包便携版
 
-构建依赖固定在 `requirements-windows-build.txt`（等价于可选依赖组 `.[windows-build]` 加上版本钉死），在 Windows 10/11 + Python 3.13 的 venv 里执行：
+先分清两条打包链路：
+
+- **Python PyInstaller onedir 链路**（本节命令与 `.github/workflows/release.yml` 当前调用的 `scripts/build_windows.py`）：产出带 `_internal\` 目录的文件夹再压缩成 zip，需要 Python 运行时。
+- **原生 Rust 链路**（公开发布的 Windows `v0.4.0` `TokenPlanMonitor-0.4.0-win64.zip` 所用）：`tpm-win` 编译出单个原生 `TokenPlanMonitor.exe`（压缩包内另有 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`），不内嵌 Python，也不需要 `_internal\`。用上一节的 `cargo build --profile release-win -p tpm-win` 与 `rust/scripts/build_release.ps1` 产出并校验 `TokenPlanMonitor.exe` 后，将 `TokenPlanMonitor.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 三件套压缩为 `TokenPlanMonitor-<版本>-win64.zip` 并生成 LF 行尾的 `.sha256`。
+
+下面是 Python PyInstaller 链路的说明。构建依赖固定在 `requirements-windows-build.txt`（等价于可选依赖组 `.[windows-build]` 加上版本钉死），在 Windows 10/11 + Python 3.13 的 venv 里执行：
 
 ```bat
 .venv\Scripts\python.exe -m pip install -r requirements-windows-build.txt
@@ -185,7 +227,7 @@ certutil -hashfile TokenPlanMonitor-<版本>-win64.zip SHA256
 sha256sum -c TokenPlanMonitor-<版本>-win64.zip.sha256
 ```
 
-exe 未购买代码签名证书，首次运行的 SmartScreen 拦截是预期行为；面向使用者的安装与校验说明在 README 的 Windows 安装节。
+exe 未购买代码签名证书，首次运行的 SmartScreen 拦截是预期行为；面向使用者的安装与校验说明见 README 的「快速下载」一节（[README.md](../README.md#快速下载) / [README.en.md](../README.en.md#quick-download)）。
 
 ## CI 发布（打 tag 触发）
 

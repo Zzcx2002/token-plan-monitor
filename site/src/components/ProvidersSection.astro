@@ -1,12 +1,13 @@
 ---
 import type { LandingContent } from '../content/types';
+import { links } from '../data/site';
 import Icon from './Icon.astro';
 import BrandIcon from './BrandIcon.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
 ---
-<section class="providers-section" id="providers" aria-labelledby="providers-title">
+<div class="providers-section" id="providers">
   <div class="container">
     <div class="section-heading providers-heading">
       <h2 id="providers-title">{content.providers.title}</h2>
@@ -37,39 +38,19 @@ const { content } = Astro.props;
             </div>
           </div>
           <p class="provider-detail">{provider.detail}</p>
-          <table class="provider-tiers">
-            <caption class="visually-hidden">{provider.name} {content.providers.tierTable.caption}</caption>
-            <thead>
-              <tr>
-                <th scope="col">{provider.columns?.tier ?? content.providers.tierTable.tier}</th>
-                <th scope="col">{provider.columns?.price ?? content.providers.tierTable.price}</th>
-                <th scope="col">{provider.columns?.quota ?? content.providers.tierTable.quota}</th>
-              </tr>
-            </thead>
-            {provider.tiers.map((group) => (
-              <tbody>
-                <tr class="tier-plan"><th colspan="3" scope="rowgroup">{group.plan}</th></tr>
-                {group.entries.map((tier) => (
-                  <tr>
-                    <th scope="row">{tier.name}</th>
-                    <td class="tier-price">{tier.price}</td>
-                    <td>
-                      {tier.quota}
-                      {tier.href && (
-                        <a class="tier-inline-link" href={tier.href}>{tier.linkLabel ?? tier.href}<Icon name="arrow" size={12} /></a>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            ))}
-          </table>
+          <p class="provider-scope">{provider.scope}</p>
+          <a class="text-link provider-pricing-link" href={links.providersPricing} target="_blank" rel="noreferrer">
+            {content.providers.pricingLinkLabel}<Icon name="arrow" size={13} />
+          </a>
         </article>
       ))}
     </div>
     <p class="pricing-note">{content.providers.pricingNote}</p>
+    <div class="providers-subnav">
+      <a class="text-link" href="#agents">{content.providers.agentsJumpLabel}<Icon name="arrow" size={13} /></a>
+    </div>
   </div>
-</section>
+</div>
 <script>
   const filterGroup = document.querySelector('[data-provider-filter]');
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-provider-card]'));

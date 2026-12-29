@@ -9,10 +9,8 @@ interface Props { content: LandingContent }
 const { content } = Astro.props;
 const languageHref = content.locale === 'zh-CN' ? withBase('en/') : withBase();
 const navItems = [
-  { href: '#providers', label: content.nav.providers },
-  { href: '#agents', label: content.nav.agents },
   { href: '#features', label: content.nav.features },
-  { href: '#history', label: content.nav.history },
+  { href: '#providers', label: content.nav.providers },
   { href: '#privacy', label: content.nav.privacy },
   { href: '#download', label: content.nav.download },
   { href: '#faq', label: content.nav.faq },

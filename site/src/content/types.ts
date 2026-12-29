@@ -105,16 +105,14 @@ export interface LandingContent {
     title: string;
     description: string;
     ogAlt: string;
-    featureList: string[];
+    jsonLdFeatureList: string[];
   };
   brandName: string;
   skipLink: string;
   nav: {
     ariaLabel: string;
     providers: string;
-    agents: string;
     features: string;
-    history: string;
     privacy: string;
     download: string;
     faq: string;
@@ -142,7 +140,6 @@ export interface LandingContent {
     previewAria: string;
   };
   heroShowcase: HeroShowcase;
-  facts: Array<{ value: string; label: string }>;
   providers: {
     title: string;
     description: string;
@@ -155,14 +152,11 @@ export interface LandingContent {
       name: string;
       plans: string;
       detail: string;
-      columns?: { tier: string; price: string; quota: string };
-      tiers: Array<{
-        plan: string;
-        entries: Array<{ name: string; price: string; quota: string; href?: string; linkLabel?: string }>;
-      }>;
+      scope: string;
     }>;
-    tierTable: { caption: string; tier: string; price: string; quota: string };
     pricingNote: string;
+    pricingLinkLabel: string;
+    agentsJumpLabel: string;
   };
   agentsWall: {
     title: string;
@@ -170,11 +164,6 @@ export interface LandingContent {
     tokenStatsLabel: string;
     subagentsLabel: string;
     footnote: string;
-    orcaHighlight: {
-      title: string;
-      badge: string;
-      description: string;
-    };
     items: AgentsWallItem[];
   };
   features: {
@@ -182,7 +171,7 @@ export interface LandingContent {
     description: string;
     items: FeatureItem[];
   };
-  history: {
+  interface: {
     title: string;
     description: string;
     points: string[];
@@ -202,7 +191,10 @@ export interface LandingContent {
     description: string;
     comingSoonBadge: string;
     verified: string;
-    versionLag: string;
+    diffBanner: {
+      title: string;
+      body: string;
+    };
     mac: {
       badge: string;
       title: string;
@@ -241,9 +233,9 @@ export interface LandingContent {
     tagline: string;
     product: string;
     resources: string;
-    legal: string;
+    userGuide: string;
+    glossary: string;
     releases: string;
-    issues: string;
     source: string;
     privacy: string;
     license: string;

@@ -1,5 +1,16 @@
 # Third-party notices
 
+## Upstream Reference Index
+
+Both upstream projects below are **protocol and behavior references only**: their source code is not linked, vendored, or executed at runtime, and this application never reads or modifies CC Switch or Bailian CLI configuration files or databases.
+
+| Upstream project | Repository | Pinned revision | Upstream source paths referenced | License |
+| --- | --- | --- | --- | --- |
+| CC Switch | https://github.com/farion1231/cc-switch | `ef7b77dee255e2c3b9a594de454eae21476ca687` | `src-tauri/src/services/coding_plan.rs` (Volcengine signing rules, quota response parsing, test fixtures) | MIT (Copyright (c) 2025 Jason Young) |
+| Alibaba Cloud Model Studio CLI (Bailian CLI) | https://github.com/modelstudioai/cli | `fa8330c27862635f7d769c5488c33a06a47063d5` | `packages/core/src/client/acs.ts`, `packages/core/src/console/gateway.ts`, `packages/core/src/console/models.ts`, `packages/commands/src/commands/usage/`, `packages/commands/src/commands/config/agent/writers/` | Apache License 2.0 |
+
+Full license texts and attribution details are reproduced in the two sections below.
+
 ## CC Switch
 
 The Volcengine signing rules, response parsing behavior, and test fixtures in this

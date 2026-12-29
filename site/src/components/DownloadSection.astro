@@ -17,47 +17,62 @@ const formatRequirements = (template: string, platform: typeof mac | typeof wind
 const macRequirements = formatRequirements(copy.mac.requirements, mac);
 const windowsRequirements = formatRequirements(copy.windows.requirements, windows);
 const verified = copy.verified.replace('{date}', release.verifiedAt);
-const hasVersionLag = mac.status === 'available' && windows.status === 'available' && windows.tag !== mac.tag;
-const versionLagNote = hasVersionLag
-  ? copy.versionLag.replace('{windowsVersion}', windows.tag).replace('{macVersion}', mac.tag)
-  : '';
 ---
-<section class="section download-section" id="download" aria-labelledby="download-title">
+<div class="download-section" id="download">
   <div class="container">
     <div class="section-heading centered-heading">
       <h2 id="download-title">{copy.title}</h2>
       <p>{copy.description}</p>
     </div>
     <div class="download-grid">
-      <article class:list={['card-sequoia', 'platform-card', { available: mac.status === 'available' }]}>
+      <div class="download-diff-banner" data-download-diff-banner>
+        <strong>{copy.diffBanner.title}</strong>
+        <p>{copy.diffBanner.body}</p>
+        <a class="diff-banner-link" href={links.providersPricing} target="_blank" rel="noreferrer">{content.providers.pricingLinkLabel}<Icon name="arrow" size={13} /></a>
+      </div>
+      <article class:list={['card-sequoia', 'platform-card', 'download-card', { available: mac.status === 'available' }]}>
         <div class="platform-topline"><span class="platform-icon"><Icon name="apple" size={25} /></span><span class:list={['availability-badge', { 'muted-badge': mac.status !== 'available' }]}>{mac.status === 'available' ? copy.mac.badge : copy.comingSoonBadge}</span></div>
         <h3>{copy.mac.title}</h3>
         <p class="platform-requirements">{macRequirements}</p>
-        <p>{copy.mac.description}</p>
-        {mac.status === 'available' && <>
-          <a class="button button-primary platform-button" href={mac.download} data-download="macos"><Icon name="download" size={18} />{copy.mac.cta}</a>
-          <a class="checksum-link" href={mac.checksum} target="_blank" rel="noreferrer">{copy.mac.checksum}<Icon name="arrow" size={14} /></a>
-          <details class="launch-details">
-            <summary>{copy.mac.detailsSummary}</summary>
-            <p>{copy.mac.details}</p>
-          </details>
-        </>}
+        <div class="platform-middle">
+          <p>{copy.mac.description}</p>
+        </div>
+        {mac.status === 'available' && (
+          <div class="platform-actions">
+            <a class="button button-primary platform-button" href={mac.download} data-download="macos"><Icon name="download" size={18} />{copy.mac.cta}</a>
+            <a class="checksum-link" href={mac.checksum} target="_blank" rel="noreferrer">{copy.mac.checksum}<Icon name="arrow" size={14} /></a>
+            <details class="launch-details">
+              <summary>{copy.mac.detailsSummary}</summary>
+              <p>{copy.mac.details}</p>
+            </details>
+          </div>
+        )}
       </article>
-      <article class:list={['card-sequoia', 'platform-card', { available: windows.status === 'available' }]}>
+      <article class:list={['card-sequoia', 'platform-card', 'download-card', { available: windows.status === 'available' }]}>
         <div class="platform-topline"><span class="platform-icon"><Icon name="windows" size={23} /></span><span class:list={['availability-badge', { 'muted-badge': windows.status !== 'available' }]}>{windows.status === 'available' ? copy.windows.badge : copy.comingSoonBadge}</span></div>
         <h3>{copy.windows.title}</h3>
         <p class="platform-requirements">{windowsRequirements}</p>
-        <p>{copy.windows.description}</p>
-        {windows.status === 'available' ? <>
-          <a class="button button-primary platform-button" href={windows.download} data-download="windows"><Icon name="download" size={18} />{copy.windows.cta}</a>
-          <a class="checksum-link" href={windows.checksum} target="_blank" rel="noreferrer">{copy.windows.checksum}<Icon name="arrow" size={14} /></a>
-          <details class="launch-details"><summary>{copy.windows.detailsSummary}</summary><p>{copy.windows.details}</p></details>
+        <div class="platform-middle">
+          <p>{copy.windows.description}</p>
           <a class="source-link" href={windowsSource} target="_blank" rel="noreferrer">{copy.windows.source}<Icon name="arrow" size={13} /></a>
-        </> : <a class="button button-secondary platform-button" href={windowsSource} target="_blank" rel="noreferrer"><Icon name="code" size={18} />{copy.windows.source}<Icon name="arrow" size={15} /></a>}
+        </div>
+        {windows.status === 'available' ? (
+          <div class="platform-actions">
+            <a class="button button-primary platform-button" href={windows.download} data-download="windows"><Icon name="download" size={18} />{copy.windows.cta}</a>
+            <a class="checksum-link" href={windows.checksum} target="_blank" rel="noreferrer">{copy.windows.checksum}<Icon name="arrow" size={14} /></a>
+            <details class="launch-details">
+              <summary>{copy.windows.detailsSummary}</summary>
+              <p>{copy.windows.details}</p>
+            </details>
+          </div>
+        ) : (
+          <div class="platform-actions">
+            <a class="button button-secondary platform-button" href={windowsSource} target="_blank" rel="noreferrer"><Icon name="code" size={18} />{copy.windows.source}</a>
+          </div>
+        )}
       </article>
     </div>
     <p class="download-verified">{verified}</p>
-    {versionLagNote && <p class="download-ui-note"><Icon name="info" size={15} />{versionLagNote}</p>}
     <p class="download-ui-note"><Icon name="info" size={15} />{copy.uiNote}</p>
   </div>
-</section>
+</div>

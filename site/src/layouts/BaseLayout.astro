@@ -36,7 +36,7 @@ const schema = {
   softwareVersion,
   dateModified: release.verifiedAt,
   screenshot: screenshotUrl,
-  featureList: content.meta.featureList,
+  featureList: content.meta.jsonLdFeatureList,
   isAccessibleForFree: true,
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   license: links.license,

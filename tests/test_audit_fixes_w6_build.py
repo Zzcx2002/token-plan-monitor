@@ -264,6 +264,109 @@ def test_gitignore_architecture_and_docs_fixes() -> None:
     readme_en = (ROOT / "README.en.md").read_text(encoding="utf-8")
     assert "snapshot.json" not in readme_zh
     assert "snapshot.json" not in readme_en
-    assert "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\New-AppShortcuts.ps1" in readme_zh
-    assert "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\New-AppShortcuts.ps1" in readme_en
-    assert "packages/commands/src/commands/usage/" in readme_zh
+    assert "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\New-AppShortcuts.ps1" in dev_doc
+    assert "](docs/development.md" in readme_zh
+    assert "](docs/development.md" in readme_en
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "packages/commands/src/commands/usage/" in notices
+    assert "](THIRD_PARTY_NOTICES.md" in readme_zh
+    assert "](THIRD_PARTY_NOTICES.md" in readme_en
+
+
+def test_site_r10_readme_offload_honesty_and_notices() -> None:
+    import re
+
+    readme_zh_bytes = (ROOT / "README.md").read_bytes()
+    readme_en_bytes = (ROOT / "README.en.md").read_bytes()
+    readme_zh = readme_zh_bytes.decode("utf-8")
+    readme_en = readme_en_bytes.decode("utf-8")
+
+    assert len(readme_zh_bytes.decode("utf-8").splitlines()) <= 190
+    assert len(readme_zh_bytes) <= 16384
+    assert len(readme_en_bytes.decode("utf-8").splitlines()) <= 195
+    assert len(readme_en_bytes) <= 16384
+
+    zh_h2 = [line for line in readme_zh.splitlines() if line.startswith("## ")]
+    en_h2 = [line for line in readme_en.splitlines() if line.startswith("## ")]
+    assert len(zh_h2) == 9
+    assert len(en_h2) == 9
+    assert zh_h2[6] == "## 隐私与安全边界"
+    assert en_h2[6] == "## Privacy and Security Boundaries"
+    assert "docs/glossary-zh-en.md" in readme_en
+
+    offloaded = (
+        "user-guide.md",
+        "cli-hookup.md",
+        "data-and-uninstall.md",
+        "providers-and-pricing.md",
+        "glossary-zh-en.md",
+    )
+    for name in offloaded:
+        text = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert len(text.strip()) > 500, name
+        assert f"](docs/{name}" in readme_zh
+        assert f"](docs/{name}" in readme_en
+
+    cli_doc = (ROOT / "docs" / "cli-hookup.md").read_text(encoding="utf-8")
+    assert "~/.codex/config.toml" in cli_doc
+    assert "auth.json" in cli_doc
+    assert "%LOCALAPPDATA%\\hermes\\config.yaml" in cli_doc
+    assert "~/.hermes/config.yaml" in cli_doc
+    assert "](docs/cli-hookup.md" in readme_zh and "](docs/cli-hookup.md" in readme_en
+
+    uninstall_doc = (ROOT / "docs" / "data-and-uninstall.md").read_text(encoding="utf-8")
+    for slot in (
+        "plan:{safe_id}:credentials",
+        "plan_inference:{safe_id}:{scope_slug}",
+        "hookup_manual:{provider}",
+        "hookup_manual:custom:{origin_sha256_16}",
+    ):
+        assert slot in uninstall_doc
+        assert slot in readme_zh
+        assert slot in readme_en
+
+    dev_doc = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
+    for section in (
+        "## Windows：从源码运行与快捷方式",
+        "## Windows：打包便携版",
+        "## README 截图的再生成",
+        "## CI 发布（打 tag 触发）",
+    ):
+        assert section in dev_doc
+    assert "settings-claude-code" not in dev_doc
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "ef7b77dee255e2c3b9a594de454eae21476ca687" in notices
+    assert "fa8330c27862635f7d769c5488c33a06a47063d5" in notices
+    assert "src-tauri/src/services/coding_plan.rs" in notices
+
+    zh_ts = (ROOT / "site" / "src" / "content" / "zh.ts").read_text(encoding="utf-8")
+    en_ts = (ROOT / "site" / "src" / "content" / "en.ts").read_text(encoding="utf-8")
+    og_script = (ROOT / "site" / "scripts" / "make-icons-and-og.mjs").read_text(encoding="utf-8")
+    for banned in (
+        "b3206df",
+        "f4568bc",
+        "PrivWS",
+        "GDI 16",
+        "Golden Oracle",
+        "5-L1",
+        "pystray",
+        "PLANNER_RESPONSE",
+        "Windows 灵动岛",
+        "双端灵动岛",
+        "cache_write",
+        "缓存写",
+        "\u2192",
+        "#7E8799",
+    ):
+        for label, text in (
+            ("README.md", readme_zh),
+            ("README.en.md", readme_en),
+            ("zh.ts", zh_ts),
+            ("en.ts", en_ts),
+            ("make-icons-and-og.mjs", og_script),
+        ):
+            assert banned not in text, f"{banned} found in {label}"
+            assert not re.search(r"\bOC\b", text), f"OC found in {label}"
+            assert not re.search(r"不是[^。\n]{1,40}，而是", text), f"AI contrast found in {label}"
+            assert not re.search(r"无[^。\n、]{1,20}、无[^。\n、]{1,20}、无", text), f"AI triple found in {label}"

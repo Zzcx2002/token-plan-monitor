@@ -1,13 +1,12 @@
 ---
 import type { LandingContent } from '../content/types';
 import BrandIcon from './BrandIcon.astro';
-import Icon from './Icon.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
 const wall = content.agentsWall;
 ---
-<section class="section agents-wall-section" id="agents" aria-labelledby="agents-title">
+<div class="agents-wall-block" id="agents">
   <div class="container">
     <div class="section-heading agents-wall-heading">
       <h2 id="agents-title">{wall.title}</h2>
@@ -34,21 +33,6 @@ const wall = content.agentsWall;
         </article>
       ))}
     </div>
-    <div class="card-sequoia orca-highlight">
-      <span class="orca-highlight-icon" aria-hidden="true">
-        <BrandIcon name="orca" size={20} />
-      </span>
-      <div class="orca-highlight-copy">
-        <div class="orca-highlight-title">
-          <h3>{wall.orcaHighlight.title}</h3>
-          <span class="bot-badge">
-            <Icon name="bot" size={12} />
-            <span>{wall.orcaHighlight.badge}</span>
-          </span>
-        </div>
-        <p>{wall.orcaHighlight.description}</p>
-      </div>
-    </div>
     <p class="pricing-note">{wall.footnote}</p>
   </div>
-</section>
+</div>

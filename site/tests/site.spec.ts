@@ -25,7 +25,7 @@ const viewports = [
 ] as const;
 
 const BANNED_DOM_RE =
-  /缓存写|缓存读\/写|cache_write|cache write|4-CLI|5\.84|5\.74|6,125,568|6,021,120|6c2e6c5|67 ClearType|67 场景|GDI 7|D-\d+|PLANNER_RESPONSE|api_key\/key_env|Agent 浮岛|四边缩放|\bOC\b|SwiftUI|\bAqua\b|R3-B|Wave R11|6 配色|6 套配色|6 optional palette|Bento Dashboard|\u2192/i;
+  /缓存写|缓存读\/写|cache_write|cache write|4-CLI|5\.84|5\.74|6,125,568|6,021,120|6c2e6c5|67 ClearType|67 场景|GDI 7|GDI 16|D-\d+|PLANNER_RESPONSE|api_key\/key_env|Agent 浮岛|四边缩放|\bOC\b|SwiftUI|\bAqua\b|R3-B|Wave R11|6 配色|6 套配色|6 optional palette|Bento Dashboard|b3206df|f4568bc|PrivWS|Golden Oracle|5-L1|Windows\s*灵动岛|双端灵动岛|\u2192/i;
 
 function parseRgba(input: string): [number, number, number, number] {
   const m = input.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
@@ -495,4 +495,263 @@ test('page is complete and readable with JavaScript disabled', async ({ browser 
   await faq.locator('summary').click();
   await expect(faq).toHaveAttribute('open', '');
   await context.close();
+});
+
+const fiveNavHrefs = ['#features', '#providers', '#privacy', '#download', '#faq'];
+
+for (const item of pages) {
+  test(`${item.name}: 6-screen main, 5-item nav, #interface slot, unique IDs, and DOM hygiene`, async ({ page }) => {
+    const blocked = trackExternalRequests(page);
+    await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+    await page.goto(item.path);
+
+    const mainTags = await page.locator('main#main').evaluate((main) =>
+      Array.from(main.children).map((el) => el.tagName),
+    );
+    expect(mainTags).toEqual(['SECTION', 'SECTION', 'SECTION', 'SECTION', 'SECTION', 'SECTION']);
+    await expect(page.locator('main#main > section')).toHaveCount(6);
+
+    const navHrefs = await page.locator('.nav-links a').evaluateAll((els) =>
+      els.map((el) => el.getAttribute('href')),
+    );
+    expect(navHrefs).toEqual(fiveNavHrefs);
+    const mobileHrefs = await page.locator('.mobile-nav-menu a').evaluateAll((els) =>
+      els.map((el) => el.getAttribute('href')),
+    );
+    expect(mobileHrefs).toEqual(fiveNavHrefs);
+
+    await expect(page.locator('.footer-grid > *')).toHaveCount(3);
+    const footerProductHrefs = await page.locator('.footer-grid .footer-column').first().locator('a').evaluateAll((els) =>
+      els.map((el) => el.getAttribute('href')),
+    );
+    expect(footerProductHrefs).toEqual(fiveNavHrefs);
+    await expect(page.locator('.footer-grid .footer-column').nth(1).locator('a')).toHaveCount(6);
+
+    await expect(page.locator('#interface')).toHaveCount(1);
+    await expect(page.locator('#history')).toHaveCount(0);
+    await expect(page.locator('#agents')).toHaveCount(1);
+    await expect(page.locator('#providers')).toHaveCount(1);
+    await expect(page.locator('#privacy')).toHaveCount(1);
+    await expect(page.locator('#download')).toHaveCount(1);
+    await expect(page.locator('#faq')).toHaveCount(1);
+    await expect(page.locator('#interface-title')).toHaveText(item.name === 'zh' ? '真实桌面界面' : 'Real Desktop Interface');
+    await expect(page.locator('#interface figcaption')).toContainText(
+      item.name === 'zh'
+        ? 'Windows 主窗概览预览（示例数据）'
+        : 'Windows Main Window Overview preview (sample data)',
+    );
+
+    const uniqueIds = await page.evaluate(() => {
+      const ids = Array.from(document.querySelectorAll('[id]')).map((el) => el.id);
+      return new Set(ids).size === ids.length;
+    });
+    expect(uniqueIds).toBe(true);
+
+    const bodyText = await page.evaluate(() => document.body.innerText);
+    expect(bodyText).not.toContain('_');
+    expect(bodyText).not.toContain('\u2192');
+    expect(bodyText).not.toMatch(BANNED_DOM_RE);
+    if (item.name === 'zh') {
+      expect(bodyText).toContain('macOS 灵动岛');
+      expect(bodyText).toContain('Windows 悬浮胶囊');
+    } else {
+      expect(bodyText).toContain('macOS Dynamic Island');
+      expect(bodyText).toContain('Windows Floating Pill');
+    }
+    expect(blocked).toEqual([]);
+  });
+
+  test(`${item.name}: 3 user-outcome cards, removed blocks absent, 4 filter pills, and 5 closed FAQs`, async ({ page }) => {
+    trackExternalRequests(page);
+    await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(item.path);
+
+    await expect(page.locator('.feature-item')).toHaveCount(3);
+    const rowBoxes = await page.locator('.feature-item').evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, width: r.width };
+      }),
+    );
+    expect(Math.abs(rowBoxes[0].top - rowBoxes[1].top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rowBoxes[1].top - rowBoxes[2].top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rowBoxes[0].width - rowBoxes[1].width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rowBoxes[1].width - rowBoxes[2].width)).toBeLessThanOrEqual(1);
+
+    await page.setViewportSize({ width: 800, height: 1000 });
+    const stackedTops = await page.locator('.feature-item').evaluateAll((els) =>
+      els.map((el) => el.getBoundingClientRect().top),
+    );
+    expect(stackedTops[1]).toBeGreaterThan(stackedTops[0]);
+    expect(stackedTops[2]).toBeGreaterThan(stackedTops[1]);
+
+    await expect(page.locator('.facts-strip, .facts-section, .provider-tiers, .tier-table, .orca-highlight, [data-orca-highlight], .version-lag')).toHaveCount(0);
+    await expect(page.locator('[data-provider-card]')).toHaveCount(6);
+    await expect(page.locator('[data-filter-value]')).toHaveCount(4);
+
+    const faqs = page.locator('details.faq-item');
+    await expect(faqs).toHaveCount(5);
+    for (let i = 0; i < 5; i += 1) {
+      await expect(faqs.nth(i)).not.toHaveAttribute('open', '');
+    }
+  });
+
+  test(`${item.name}: download cards equal height, 0px CTA top offset, and unconditional v0.4.0 diff banner`, async ({ page }) => {
+    trackExternalRequests(page);
+    const downloadViewports = [
+      { width: 768, height: 1024 },
+      { width: 1280, height: 800 },
+      { width: 1440, height: 900 },
+      { width: 1920, height: 1080 },
+    ] as const;
+
+    for (const vp of downloadViewports) {
+      await page.setViewportSize(vp);
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+        await page.goto(item.path);
+        await page.evaluate(() => {
+          document.querySelectorAll('details.launch-details').forEach((d) => d.removeAttribute('open'));
+        });
+
+        const metrics = await page.evaluate(() => {
+          const grid = document.querySelector('.download-grid') as HTMLElement;
+          const banner = document.querySelector('.download-diff-banner') as HTMLElement;
+          const cards = Array.from(document.querySelectorAll('.platform-card')) as HTMLElement[];
+          const buttons = Array.from(document.querySelectorAll('.platform-actions a[data-download]')) as HTMLElement[];
+          const actions = Array.from(document.querySelectorAll('.platform-actions')) as HTMLElement[];
+          const bannerStyle = getComputedStyle(banner);
+          return {
+            alignItems: getComputedStyle(grid).alignItems,
+            bannerCount: document.querySelectorAll('.download-diff-banner').length,
+            bannerBg: bannerStyle.backgroundColor,
+            bannerShadow: bannerStyle.boxShadow,
+            bannerBorder: bannerStyle.borderTopWidth,
+            bannerText: banner.innerText,
+            bannerRect: banner.getBoundingClientRect().toJSON(),
+            cardHeights: cards.map((c) => c.offsetHeight),
+            cardShadows: cards.map((c) => getComputedStyle(c).boxShadow),
+            cardRects: cards.map((c) => c.getBoundingClientRect().toJSON()),
+            buttonTops: buttons.map((b) => b.getBoundingClientRect().top),
+            actionsBottomGaps: cards.map((c, i) => c.getBoundingClientRect().bottom - actions[i].getBoundingClientRect().bottom),
+          };
+        });
+
+        expect(metrics.alignItems).toBe('stretch');
+        expect(metrics.bannerCount).toBe(1);
+        expect(metrics.cardHeights).toHaveLength(2);
+        expect(metrics.cardHeights[0]).toBe(metrics.cardHeights[1]);
+        expect(metrics.buttonTops).toHaveLength(2);
+        expect(Math.abs(metrics.buttonTops[0] - metrics.buttonTops[1])).toBeLessThan(0.01);
+        if (scheme === 'dark') {
+          expect(metrics.cardShadows).toEqual(['none', 'none']);
+        }
+        expect(metrics.actionsBottomGaps[0]).toBeCloseTo(metrics.actionsBottomGaps[1], 2);
+
+        const expectedRgba = scheme === 'light' ? [0, 88, 184, 0.08] : [112, 190, 255, 0.12];
+        const actualRgba = parseRgba(metrics.bannerBg);
+        for (let i = 0; i < 4; i += 1) {
+          expect(actualRgba[i]).toBeCloseTo(expectedRgba[i], 4);
+        }
+        expect(metrics.bannerShadow).toBe('none');
+        expect(metrics.bannerBorder).toBe('0px');
+        expect(metrics.bannerText).toContain('v0.4.0');
+        expect(metrics.bannerText).not.toMatch(BANNED_DOM_RE);
+        expect(metrics.bannerRect.left).toBeLessThanOrEqual(metrics.cardRects[0].left + 1);
+        expect(metrics.bannerRect.right).toBeGreaterThanOrEqual(metrics.cardRects[1].right - 1);
+        expect(metrics.bannerRect.bottom).toBeLessThanOrEqual(metrics.cardRects[0].top + 1);
+      }
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+    await page.goto(item.path);
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    const forcedDarkBg = await page.locator('.download-diff-banner').evaluate((el) => getComputedStyle(el).backgroundColor);
+    const forcedCardShadows = await page.locator('.platform-card').evaluateAll((els) =>
+      els.map((el) => getComputedStyle(el).boxShadow),
+    );
+    expect(forcedCardShadows).toEqual(['none', 'none']);
+    const forcedDarkRgba = parseRgba(forcedDarkBg);
+    for (const [i, v] of [112, 190, 255, 0.12].entries()) {
+      expect(forcedDarkRgba[i]).toBeCloseTo(v, 4);
+    }
+  });
+}
+
+test('dist size, gzip budgets, WebFont zero, SVG hygiene, and CSS red-lines', async () => {
+  const { readFileSync, readdirSync, statSync } = await import('node:fs');
+  const { gzipSync } = await import('node:zlib');
+  const { fileURLToPath } = await import('node:url');
+  const { join } = await import('node:path');
+
+  const distDir = fileURLToPath(new URL('../dist/', import.meta.url));
+  const allFiles: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) walk(full);
+      else allFiles.push(full);
+    }
+  };
+  walk(distDir);
+
+  const totalBytes = allFiles.reduce((sum, f) => sum + statSync(f).size, 0);
+  expect(totalBytes).toBeLessThanOrEqual(1_572_864);
+
+  const jsFiles = allFiles.filter((f) => f.endsWith('.js'));
+  const cssFiles = allFiles.filter((f) => f.endsWith('.css'));
+  const jsGz = jsFiles.reduce((sum, f) => sum + gzipSync(readFileSync(f)).length, 0);
+  const cssGz = cssFiles.reduce((sum, f) => sum + gzipSync(readFileSync(f)).length, 0);
+  expect(jsGz).toBeLessThanOrEqual(3_072);
+  expect(cssGz).toBeLessThanOrEqual(12_288);
+
+  const zhHtmlGz = gzipSync(readFileSync(join(distDir, 'index.html'))).length;
+  const enHtmlGz = gzipSync(readFileSync(join(distDir, 'en', 'index.html'))).length;
+  expect(zhHtmlGz).toBeLessThanOrEqual(20_480);
+  expect(enHtmlGz).toBeLessThanOrEqual(20_480);
+
+  const webFonts = allFiles.filter((f) => /\.(woff2?|ttf|otf|eot)$/i.test(f));
+  expect(webFonts).toEqual([]);
+  for (const f of cssFiles) {
+    const css = readFileSync(f, 'utf8');
+    expect(css).not.toContain('@font-face');
+    expect(css).not.toMatch(/transition\s*:\s*all\b/i);
+    expect(css).not.toContain('light-dark(');
+    expect(css).not.toContain('@supports');
+    expect(css).not.toContain('hero-reveal');
+  }
+
+  const checkSvgDefs = (svgText: string, label: string) => {
+    expect(svgText, `${label} NaN`).not.toContain('NaN');
+    expect(svgText, `${label} Infinity`).not.toContain('Infinity');
+    let defsDepth = 0;
+    const tagRe = /<\s*(\/?)\s*(defs|svg|symbol)\b[^>]*?(\/?)>/g;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(svgText)) !== null) {
+      if (m[2] === 'defs') {
+        if (m[1] === '/') defsDepth = Math.max(0, defsDepth - 1);
+        else if (m[3] !== '/') {
+          defsDepth += 1;
+          expect(defsDepth, `${label} nested <defs>`).toBe(1);
+        }
+      }
+    }
+  };
+
+  for (const f of allFiles.filter((f) => f.endsWith('.svg'))) {
+    checkSvgDefs(readFileSync(f, 'utf8'), f);
+  }
+  for (const htmlPath of [join(distDir, 'index.html'), join(distDir, 'en', 'index.html')]) {
+    checkSvgDefs(readFileSync(htmlPath, 'utf8'), htmlPath);
+  }
+
+  for (const name of ['global.css', 'tokens.css', 'showcase.css']) {
+    const src = readFileSync(new URL(`../src/styles/${name}`, import.meta.url), 'utf8');
+    expect(src, `${name} transition: all`).not.toMatch(/transition\s*:\s*all\b/i);
+    expect(src, `${name} light-dark()`).not.toContain('light-dark(');
+    expect(src, `${name} @supports`).not.toContain('@supports');
+    expect(src, `${name} hero-reveal`).not.toContain('hero-reveal');
+  }
 });

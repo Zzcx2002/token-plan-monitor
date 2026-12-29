@@ -723,101 +723,167 @@ brand_positioning:
   zh:
     eyebrow: "开源 · 本地优先 · 零遥测"
     title_lines: ["套餐余量，", "一眼看清。"]
-    subtitle: "在 macOS 灵动岛与 Windows 悬浮胶囊随时查看火山方舟、阿里云百炼、小米 MiMo、Antigravity 2.0 与 Codex 配额，并集成按量多余额卡片、3 分类 Token 统计与本机 Agent 实时状态。"
-    disclaimer: "非火山引擎、阿里云、小米 MiMo、DeepSeek、OpenAI、Anthropic 或 Antigravity 官方产品。"
+    subtitle: "本地优先查看火山方舟、百炼等套餐余量与重置倒计时，并在 macOS 灵动岛（菜单内「Agent 悬浮胶囊」浮窗）或 Windows 悬浮胶囊掌握本机 Agent 动态。"
+    ui_note: "应用界面目前为中文（页脚提供中英术语对照）；两端均已发布 v0.4.0，功能范围差异见下载区说明。"
+    preview_caption: "界面预览 · 示例数据（展示 Windows v0.4.0 视图形态；可切换四类标签，胶囊支持待机与展开切换）"
+    disclaimer: "独立开源项目，非火山引擎、阿里云、小米、DeepSeek、OpenAI、Anthropic 或 Google 官方产品。"
   en:
     eyebrow: "Open source · Local first · Zero telemetry"
     title_lines: ["Know what’s left,", "at a glance."]
-    subtitle: "Monitor Volcengine Ark, Alibaba Cloud Model Studio, Xiaomi MiMo, Antigravity 2.0, and Codex quotas alongside stacked metered balances, 3-category token stats, and live Agent activity from your macOS Dynamic Island or Windows Floating Pill."
-    disclaimer: "Not affiliated with Volcengine, Alibaba Cloud, Xiaomi MiMo, DeepSeek, OpenAI, Anthropic, or Antigravity."
+    subtitle: "Local-first tracking for Ark, Model Studio, and more plan quotas and reset timers, with live agent status in the macOS Dynamic Island (the menu’s floating capsule panel) and the Windows Floating Pill."
+    ui_note: "The app UI is currently Chinese-only (see the glossary in the footer). Both platforms ship v0.4.0 with different feature scopes."
+    preview_caption: "UI preview · Sample data (shows Windows v0.4.0 views; switch tabs or toggle capsule states)"
+    disclaimer: "Independent open-source project. Not affiliated with Volcengine, Alibaba Cloud, Xiaomi, DeepSeek, OpenAI, Anthropic, or Google."
   tone_rules:
-    style: "克制、事实导向、本地优先、主动披露限制（价格核实日、外部写配置例外、未签名/未公证说明）"
+    style: "克制、事实导向、本地优先、按平台如实区分支持范围、主动披露限制（价格核实日、外部写配置例外、未签名/未公证说明、macOS 14+ 实机未重测）"
+    canonical_terms:
+      zh: { macos_island: "macOS 灵动岛", windows_pill: "Windows 悬浮胶囊" }
+      en: { macos_island: "macOS Dynamic Island", windows_pill: "Windows Floating Pill" }
     forbidden_claims:
-      - "绝不使用“实时精准云端同步”、“自动换算 Token 总量”、“全平台免授权”、“一键托管全部 AI 工具”等夸大措辞"
+      - "绝不使用「实时精准云端同步」、「自动换算 Token 总量」、「全平台免授权」、「一键托管全部 AI 工具」等夸大措辞"
       - "绝不使用两字母缩写指代 OpenClaw，统一使用 Hermes 与 OpenClaw"
+      - "严禁将 Windows 称为灵动岛或使用「Windows 灵动岛」「双端灵动岛」；Windows 一律称「Windows 悬浮胶囊」（EN: Windows Floating Pill）"
+      - "严禁笼统宣称 macOS v0.4.0 与 Windows v0.4.0 功能对齐（macOS v0.4.0 仅 2 云端单账号、6 Agent/3 子代理、2 计量日志源且无独立 Token 统计窗口、仅 Claude Code 1-CLI、菜单内浮窗胶囊非硬件刘海、单账号 3 列按量卡）"
+      - "公开 README、官网可见文案与 OG 图中严禁出现提交号/完整或短 SHA 摘要/二进制字节数或 MiB/PrivWS/GDI 句柄数/内存/CPU 基准/Golden Oracle/快照场景数/5-L1/内部代号与 Wave R11 未发布能力宣称"
+      - "严禁出现 U+2192 箭头、代码外裸下划线、「不是 X，而是 Y」或「无 X、无 Y、无 Z」三段式 AI 腔口号，以及 JSON-LD 键名误写到页面可见文本"
 ```
 
-### 9.2 `authoritative_metrics`（权威统计数字双列口径）
+### 9.2 `authoritative_metrics`（权威统计数字双端分平台口径）
 
-> 核实日期：`2026-12-29` · **代码/生产基线 `main @ 48bea8b`**（`48bea8bbd921c5b2ba02082e70c4aab41dbbf87d`；Windows 生产运行时与公开 `v0.4.0` ZIP 内置 `TokenPlanMonitor.exe` 保持已签收 `b3206df` / `PID 133584`，`release-win` `5,008,896 B` / **`4.777 MiB`**，`FileVersion 0.4.0.0`，**`123`** 场景，**`9`** 开放配置 Hookup CLI，**`42`** 品牌 PNG，`D-46..D-54` 全量上线，`rust/**` / `assets/design-tokens.json` / `.github/workflows/**` 相对 `b3206df` `0 diff`；Python Golden Oracle 冻结于 `00af3ac`）；**官网现网部署锚点升级至 `main @ 48bea8b`**（GitHub Pages `pages.yml` Run **`52451308733`** `completed / success`，QA Stage 2 **`P2_DEPLOY_ACCEPTED`**）；**Windows 公开 `v0.4.0` Release 已正式上线核验（SHIPPED & VERIFIED）**：`TokenPlanMonitor-0.4.0-win64.zip`（**`2,641,877 B`**，SHA-256 `856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0`，严格 3 文件：`TokenPlanMonitor.exe` `5,008,896 B` / `4.777 MiB` SHA-256 `341c1676f73523565f7793030891a1fc62b281e8405618b535f62816aaf55ffa` 与 `PID 133584` 逐字节一致、`LICENSE` `1,086 B`、`THIRD_PARTY_NOTICES.md` `21,106 B`）+ `.zip.sha256`（`99 B` 纯 ASCII LF），增量挂载于既有 `v0.4.0` Release（保留 macOS DMG `f4568bc`、tag 零移动、`release.yml` `0` 触发、在线 `verify:manifest` & `verify:release` `exit 0`）。**现网部署核验证据**：`pages.yml` Run **`52451308733`**（`build 1m11s` / `deploy 11s`）、**8/8 渲染 HTTP 200（`0` 控制台/页面/外域请求错）**（`/` `86,959 B`、`/en/` `87,133 B`）、**5/5 品牌/Sprite 资产 HTTP 200**（`/brand-sprite.svg` `34,029 B`、`/favicon-32.png` `1,327 B`、`/apple-touch-icon.png` `5,288 B`、`/og/og-zh.png` `172,734 B` 已汉化「灵动岛」、`/og/og-en.png` `174,919 B`）、`dist 714,223 B` / JS `2,189 B gz` / CSS `8,220 B gz` / `index.html 19,654 B gz` / `en/index.html 18,278 B gz` / WebFont `0 B` / SVG nested `<defs> 0`、`18/18` Playwright+Axe `SITE_FG_STEALS=0`、`6/6` 高分目视 PASS（接受 4 项可选 cosmetic LOW 观察项 `L-01..L-04`）。**诚实披露（Gate 0）**：① **`M1`、`M2`、`M4`、`N1–N8`、`S1` = CLEARED（`Implemented (main @ 48bea8b)`）**；② **`docs/development.md:23-29`（`M3`）= P2 未改动，待独立文档同步 / `P4` 维护**；③ **`Wave R11`（`v1.1-frozen · D-55a/b + D-57`）仍为 `Contract Frozen`，严禁在官网或 `README*.md` 提前宣称**；④ PRD 内部 **`N9`** 已于 `v1.11` 消化。
+> **核实日期：`2026-12-30`**。本节严格区分「现网已上线状态」与「分支目标态」，禁止把未合入分支写成已上线：
+> - **现网 `main` 已上线状态（本分支未改变）**：仓库 `main` 基线为 **`a53b2786d4602a04839fda0d51b6f03f416ced86`**；`48bea8b..a53b2786` 对 `site/**`、`README.md`、`README.en.md`、`.github/workflows/pages.yml` 均为 **`0 diff`**，因此线上 GitHub Pages 仍为 `Site-R9` 部署（`pages.yml` Run **`52451308733`**，`main @ 48bea8b`，10 屏 / 7 项顶栏 / 旧 6 FAQ，线上 `og-zh.png` `172,734 B`、`og-en.png` `174,919 B`）。Windows 公开 `v0.4.0` Release `TokenPlanMonitor-0.4.0-win64.zip`（`2,641,877 B`，SHA-256 `856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0`，内含 `TokenPlanMonitor.exe` `5,008,896 B` 与现网 `PID 133584` 逐字节一致）与 macOS `v0.4.0` DMG（`25,281,479 B`）均保持 `0` 变动；`v0.4.0` tag 未移动，`release.yml` 未触发。
+> - **分支 `docs/readme-site-user-reorg` 目标状态（本地已实现并验证，尚未合入/未上线）**：基于 `a53b2786` 的独立分支已落地 9 节精简双语 README、5 份外移用户文档、`development.md` 与 `THIRD_PARTY_NOTICES.md` 承接、官网 **6 屏 / 5 项顶栏**重构、`G0-01..G0-12` **12/12** 清零与重绘 OG 图，并通过本地确定性门禁（见 §9.9）。**本分支尚未合入 `main`、未推送 `origin/main`、未触发 `pages.yml`、未更新公网**。上线门禁顺序固定为：**UI Designer Diff-Only 快速视觉初筛 → QA Stage 1 独立签收（`APPROVE_FOR_MERGE`）→ 主人一句话二次确认 → `--ff-only` 合入 `main` 并 `git push origin main`（零 tag）触发 `pages.yml` → QA Stage 2 公网只读冒烟**。
+> - **`M24` / `Phase M0` 闭环规则**：`Site-R10` 完整吸收并闭环 `Phase M0` 的 **`M24`**；签收合入后，`Phase M0` 必须对 `site/**`、`README*.md` 与全部 `docs/*.md` 保持严格 **`0 diff`**，下一次更新官网与 README 的 macOS 能力仅在 macOS 原生 Swift+Rust 正式打包发版（`Phase M2` / 独立发版波次）时触发。`docs/development.md`（原 `M3` 项）已在本分支同步更新 Windows 源码运行与快捷方式、截图再生成表与打包口径。
+> - **`[待确认]` 实机边界**：`macOS v0.4.0` 范围依据发布 tag `v0.4.0`（`f4568bc`）源码核对，**macOS 14+ 实机运行表现未重测**（README 与文档已如实标注）。
 
-| 指标键 | 指标名称 | 现网 `main @ 48bea8b` 值 | 官网 `site/` 当前口径（`48bea8b` 已上线） | 代码依据 |
-| :--- | :--- | :-: | :-: | :--- |
-| `quota_sources` | 套餐 / 配额来源总数（云端 + 本机无密钥） | **5**（3 云端 + 2 本机） | **5**（3 云端 + 2 本机） | `providers/registry.py` |
-| `metered_providers` | 按量计费 API 服务商类目 | **5** | **5** | `metered/providers.py` |
-| `builtin_agents` | 内置本机监控 Agent 数 | **14**（+ 2×7 发现点与微标 + 自定义关键字） | **14**（`AgentsWallSection.astro`） | `core/agent_prefs.py` |
-| `subagent_tracked_agents` | 支持子代理追踪的 Agent 数 | **5**（Claude/Codex/Antigravity/Hermes/Trae） | **5** | `agent/*watchers.py` |
-| `local_token_log_sources` | 免代理本机只读 Token 日志源数 | **7**（+ Orca 宿主归属，静默 Bot 隐藏） | **7**（+ Orca） | `metered/log_sources.py` |
-| `token_stats_source_filters` | Token 统计来源筛选选项数 | **11**（UI 3 类构成：`输入`/`输出`/`缓存读`） | **11**（`D-28` 3 类口径：`输入`/`输出`/`缓存读`，推理内联附注） | `metered/token_sources.py` |
-| `cli_hookup_targets` | 支持一键切源的目标 CLI 数 | **9**（Claude Code / Codex / Hermes / OpenClaw / OpenCode / Kimi Code / ZCode / MiniMax Code / Qwen Code；Plan-First 多选 + `ZCode` 硬拦截 + 凭据库遮罩持久化） | **9**（**CLEARED @ `48bea8b`**） | `hookup/targets.rs` |
-| `builtin_price_rules` | 内置模型参考单价条目 | **68**（+ 自定义覆盖） | **68**（+ 自定义覆盖） | `metered/pricing_catalog.rs` |
-| `windows_release_binary` | Windows Rust Release 单文件体积 | **`4.777 MiB`**（`5,008,896 B` `release-win` · `FileVersion 0.4.0.0` · `Priv 13.12–17.09 MiB` · `GDI 16 / USER 14` · `0.347%` 全核 CPU） | **`4.777 MiB`**（`5,008,896 B` · `FileVersion 0.4.0.0` · `Priv 13.12–17.09 MiB` · `GDI 16 / USER 14` · `123` 场景 · `184/184` Oracle `0 diff`；**CLEARED @ `48bea8b`**） | `verify_release_gates.ps1` |
-| `ui_snapshot_scenes` | 离线 ClearType 快照场景数 | **`123`**（`12` 个场景文件，`30` 分层 + `93` 不透明，R9 `91` → R10A–E `123`） | **`123`**（**CLEARED @ `48bea8b`**） | `ui_snapshot_scenes*.rs` |
-| `brand_icon_pngs` | 桌面端嵌入品牌 PNG 与设计真源资产 | **`42`**（含 7 枚暗色变体 + `zcode`/`zcode_dark`；另含 `D-46` 柔棱曜石 `app.ico` `27,755 B` / `app.png` `22,798 B` / `app_icon_1024.png` `49,230 B`、`docs/brand-guidelines.md` **`134` 行 / `14,936 B` LF**、`assets/design-tokens.json` `349` 行 / `10,305 B` LF） | **`26`** 枚基础 SVG（含 **`zcode`**；`D-46` 图标 `favicon-32.png` `1,327 B` / `apple-touch-icon.png` `5,288 B` / `og-zh.png` `172,734 B` 已汉化「灵动岛」/ `og-en.png` `174,919 B` / `/brand-sprite.svg` `34,029 B`；**CLEARED @ `48bea8b`**） | `assets/brand_icons/*.png` |
-| `telemetry_uploads` | 遥测与第三方用量上传 | **0** | **0** | 隐私架构红线 |
+| 指标键 | 指标名称 | Windows `v0.4.0` 真值 | macOS `v0.4.0` DMG 真值（`f4568bc`） | 分支 README / 官网目标口径 | 代码依据 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `quota_sources` | 套餐 / 配额来源 | **5**（火山方舟、百炼、小米 MiMo 3 云端 + Antigravity、Codex 2 本机免密钥探测），支持多账号 | **2** 云端（火山方舟、百炼），**各单账号**切换；无小米 MiMo、Antigravity、Codex 配额卡 | 全部按平台分列，禁用单一「5 个来源」笼统覆盖双端 | `providers/registry.py`；`f4568bc:providers.py` / `models.py` |
+| `metered_providers` | 按量计费 API 监控 | **5** 类（火山方舟、百炼、DeepSeek、小米 MiMo、自定义 OpenAI/Anthropic 兼容端点）与 4 种卡片布局 | **2** 类（火山方舟、百炼按量），**单账号 3 列按量卡**（非多余额堆叠卡） | 卡片与差异条明示 `5 类` vs `2 类单账号 3 列卡` | `metered/providers.py`；`f4568bc:macos/card_window.py` |
+| `builtin_agents` | 内置监控 Agent | **14** 个内置 Agent + 自定义关键字 | **6** 个（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI） | 14-Agent 图标墙保留 `#agents` 子锚点，副标题与脚注明示标签为 Windows 范围并列出 macOS 6 项名单 | `core/agent_prefs.py`；`f4568bc:agent_activity.py` |
+| `subagent_tracked_agents` | 子代理/活动追踪器 | **5**（Claude、Codex、Antigravity、Hermes、Trae） | **3**（`claude`、`codex`、`antigravity`） | 下载差异条与 `#agents` 副标题明示 `5` vs `3` | `agent/*watchers.py`；`f4568bc:agent_log_parsers.py` |
+| `local_token_log_sources` | 免代理只读 Token 计量日志源 | **7** 项（+ 本地代理计数与 Orca 归属） | **2** 项（Claude Code + Codex），**无独立 `Token 统计` 窗口或 `⌘T`** | 平台表、特性卡与 JSON-LD 均写明「独立 Token 统计窗口与 3 分类为 Windows `v0.4.0` 能力」 | `metered/log_sources.py`；`f4568bc:metered_log_reader.py` |
+| `token_stats_source_filters` | Token 构成 UI 口径 | **3 类**分段（`输入`/`输出`/`缓存读`，推理内联于输出附注；来源筛选 **11** 项） | `按量监控`内嵌 **4 层**构成（输入、缓存读、输出、推理），非 3 分类独立页 | 3 分类仅描述 Windows 与已标明的 Windows 视图演示；不为 macOS 宣称 3 分类窗口 | `metered/token_sources.py`；`f4568bc:macos/metered_views.py` |
+| `cli_hookup_targets` | 一键切源目标 CLI | **9** 款（Claude Code、Codex、Hermes、OpenClaw、OpenCode、Kimi Code、ZCode、MiniMax Code、Qwen Code） | **1** 款（仅 Claude Code；第 5 设置页签为 `Claude Code` 而非 `Agent 接入`；`Agent` 页仅只读复制部分 IDE 片段） | 全站统一「Windows 9 款 / macOS 仅 Claude Code」 | `hookup/targets.rs`；`f4568bc:macos/settings_window.py` |
+| `agent_capsule_surface` | 灵动岛 / 悬浮胶囊载体 | `Windows 悬浮胶囊`：桌面置顶浮窗胶囊（全天候 `#14161B`），非硬件刘海 | `macOS 灵动岛`：菜单项「Agent 悬浮胶囊」开关的置顶 `NSPanel` 浮窗胶囊（按 `visibleFrame()` 定位，**非硬件刘海形态**，且**不含** `#0E1015` 3 分类 Token 凹槽与青色 `Bot` 徽标） | 统一术语 `macOS 灵动岛` / `Windows 悬浮胶囊`（EN `macOS Dynamic Island` / `Windows Floating Pill`）；Hero 4 页签演示图注标明展示 Windows `v0.4.0` 视图形态 | `rust/` island；`f4568bc:macos/agent_island.py` / `ui.py` |
+| `builtin_price_rules` | 内置模型参考单价条目 | **68**（+ 自定义覆盖；内部真源，官网不在首页铺大表） | 同基线内置目录（官网不单独宣称 macOS 单价表） | 厂商档位刊例价外移至 `docs/providers-and-pricing.md`，官网仅保留链接 | `metered/pricing_catalog.rs` |
+| `windows_release_binary` | Windows 包体与运行指标 | 内部实测：`5,008,896 B` / `4.777 MiB`，`FileVersion 0.4.0.0` | 不适用（macOS 为 DMG `25,281,479 B`） | **公开 README/官网/OG 一律不展示**字节数、MiB、`PrivWS`/`GDI`/`FileVersion`/CPU/内存指标，仅保留版本号、系统要求与 `.sha256` 校验下载链接 | `release.json`（`0 diff`） |
+| `ui_snapshot_scenes` | 离线 ClearType 快照场景数 | 内部 `123` 场景、Oracle `184/184` 比对 | 不适用 | **公开 README/官网/OG 不展示**场景数或 Oracle 指标；`docs/development.md` 仅如实列出仓库现存预览图再生成方式 | `ui_snapshot_scenes*.rs` |
+| `brand_icon_pngs` | 品牌图标与社交图资产 | 桌面端 `42` 枚品牌 PNG 不变 | 同左（`0 diff`） | 官网 `brandIcons.ts` **`26`** 枚基础 SVG `0 diff`；`app.png` `22,798 B`、`favicon-32.png` `1,327 B`、`apple-touch-icon.png` `5,288 B` SHA-256 全不变；`og-zh.png` **`177,418 B`** / `og-en.png` **`176,454 B`** 重绘 | `site/src/data/brandIcons.ts`、`site/public/` |
+| `telemetry_uploads` | 遥测与第三方用量上传 | **0** | **0** | 双端一致标注零遥测、密钥仅存系统保险库 | 隐私架构红线 |
 
-### 9.3 `capability_matrix`（官网消费版全量能力矩阵与图标资产）
+### 9.3 `capability_matrix`（能力矩阵、文档外移清单与官网 6 屏结构）
 
-- **5 个套餐/配额来源**：`volcengine`（云端）、`bailian`（云端）、`xiaomi_mimo`（云端）、`antigravity`（本机回环）、`codex`（本机 RPC/日志）。
-- **5 类按量 API**：`volcengine_metered`、`bailian_metered`、`deepseek`、`xiaomi_mimo`、`openai_compatible`。
-- **14 个内置 Agent 官网生态墙数据表**：
+- **5 个套餐/配额来源（平台范围拆清）**：`volcengine`（云端，双端，Windows 多账号 / macOS 单账号）、`bailian`（云端，双端，Windows 多账号 / macOS 单账号；配额监控限北京地域）、`xiaomi_mimo`（云端 `tp-…`/`ttp-…` Key，**仅 Windows `v0.4.0`**）、`antigravity`（本机 `127.0.0.1` 回环免密钥探测，**仅 Windows `v0.4.0`**）、`codex`（本机 `codex app-server` 优先 + 只读会话日志回退免密钥探测，**仅 Windows `v0.4.0`**）。
+- **按量计费 API**：Windows `v0.4.0` 覆盖 **5 类**（`volcengine_metered`、`bailian_metered`、`deepseek`、`xiaomi_mimo`、`openai_compatible`）与 4 种卡片布局；macOS `v0.4.0` 仅覆盖火山方舟与百炼按量的**单账号 3 列卡**。
+- **CLI 切源平台范围**：Windows `v0.4.0` 为 **9-CLI**（下表 6 个可切源项 + 额外 3 个仅 Hookup 目标 `Kimi Code`、`ZCode`（含运行态硬拦截）、`MiniMax Code`）；macOS `v0.4.0` DMG **仅 Claude Code**（写 `~/.claude/settings.json` 与 `~/.claude.json`），无 Codex/Hermes/OpenClaw/OpenCode/Antigravity Hook 等写入器。
+- **本机 Agent 平台范围**：下表 `Windows v0.4.0` 列对应 14 内置 Agent / 5 子代理 / 7 计量日志源 / 9-CLI 切源；`macOS v0.4.0` 列严格对应 `f4568bc` 真值（6 识别 Agent、3 子代理/活动追踪、2 计量日志源、1 CLI 写入）。
 
-| # | 显示名 | `brandIcons.ts` Key | `monochrome` | 来源微标 | Token 统计 | 子代理 | 一键切源 |
-| :-: | :--- | :--- | :-: | :--- | :--- | :-: | :--- |
-| 1 | Claude Code | `claude_code` | `false` | `Hook` | `Implemented (main @ b3206df)` | ✅ | `Implemented (main @ b3206df)` |
-| 2 | Codex | `codex` | `false` | `JSONL` | `Implemented (main @ b3206df)` | ✅ | `Implemented (main @ b3206df)` |
-| 3 | Antigravity | `antigravity` | `false` | `Hook` | `Implemented (main @ b3206df)` | ✅ | ❌ |
-| 4 | MiMo Code | `xiaomi_mimo` | `true` | `SQLite` | `Implemented (main @ b3206df)` | ❌ | ❌ |
-| 5 | OpenCode | `opencode` | `true` | `SQLite` | `Implemented (main @ b3206df)` | ❌ | `Implemented (main @ b3206df)` |
-| 6 | Hermes | `hermes` | `true` | `SQLite` | `Implemented (main @ b3206df)` | ✅ | `Implemented (main @ b3206df)` |
-| 7 | OpenClaw | `openclaw` | `false`（暗底需护底托） | `JSONL` | `Implemented (main @ b3206df)` | ❌ | `Implemented (main @ b3206df)` |
-| 8 | Trae | `trae` | `false` | `SQLite` | 经代理 | ✅ | ❌ |
-| 9 | Qoder | `qoder` | `true` | `JSONL` | 经代理 | ❌ | ❌ |
-| 10 | Cursor | `cursor` | `true` | `进程` | 经代理 | ❌ | ❌ |
-| 11 | Gemini CLI | `gemini_cli` | `false` | `进程` | 经代理 | ❌ | ❌ |
-| 12 | Windsurf | `windsurf` | `true` | `进程` | 经代理 | ❌ | ❌ |
-| 13 | Kiro | `kiro` | `false` | `进程` | 经代理 | ❌ | ❌ |
-| 14 | Qwen Code | `qwen` | `false` | `进程` | 经代理 | ❌ | `Implemented (main @ b3206df)` |
+| # | 显示名 | `brandIcons.ts` Key | `monochrome` | Windows 来源微标 | Windows Token 统计 | Windows 子代理 | Windows 一键切源 | macOS `v0.4.0` 范围（识别 / 子代理 / 计量日志 / 切源） |
+| :-: | :--- | :--- | :-: | :--- | :--- | :-: | :--- | :--- |
+| 1 | Claude Code | `claude_code` | `false` | `Hook` | ✅ | ✅ | ✅ | 识别 ✅ · 子代理 ✅ · 计量日志 ✅ · 切源 ✅ |
+| 2 | Codex | `codex` | `false` | `JSONL` | ✅ | ✅ | ✅ | 识别 ✅ · 子代理 ✅ · 计量日志 ✅ · 切源 ❌ |
+| 3 | Antigravity | `antigravity` | `false` | `Hook` | ✅ | ✅ | ❌ | 识别 ✅ · 子代理/活动追踪 ✅ · 计量日志 ❌ · 切源 ❌ |
+| 4 | MiMo Code | `xiaomi_mimo` | `true` | `SQLite` | ✅ | ❌ | ❌ | ❌ |
+| 5 | OpenCode | `opencode` | `true` | `SQLite` | ✅ | ❌ | ✅ | 仅识别 ✅（其余 ❌） |
+| 6 | Hermes | `hermes` | `true` | `SQLite` | ✅ | ✅ | ✅ | ❌ |
+| 7 | OpenClaw | `openclaw` | `false`（暗底需护底托） | `JSONL` | ✅ | ❌ | ✅ | ❌ |
+| 8 | Trae | `trae` | `false` | `SQLite` | 经代理 | ✅ | ❌ | ❌ |
+| 9 | Qoder | `qoder` | `true` | `JSONL` | 经代理 | ❌ | ❌ | ❌ |
+| 10 | Cursor | `cursor` | `true` | `进程` | 经代理 | ❌ | ❌ | 仅识别 ✅（其余 ❌） |
+| 11 | Gemini CLI | `gemini_cli` | `false` | `进程` | 经代理 | ❌ | ❌ | 仅识别 ✅（其余 ❌） |
+| 12 | Windsurf | `windsurf` | `true` | `进程` | 经代理 | ❌ | ❌ | ❌ |
+| 13 | Kiro | `kiro` | `false` | `进程` | 经代理 | ❌ | ❌ | ❌ |
+| 14 | Qwen Code | `qwen` | `false` | `进程` | 经代理 | ❌ | ✅ | ❌ |
 
-> **额外 3 个仅 Hookup 开放配置 CLI 目标（`Wave R10B` `3242ae8` · `D-48`/`D-49`）**：`Kimi Code`、`ZCode`（`v4.0.0 provider_config.json`，含运行态硬拦截）、`MiniMax Code`，与上表 6 项合计 **`9` 个开放配置 Hookup CLI**（不新增配额监控 Provider 或内置监控 Agent 目录项）。
+- **`site/src/data/brandIcons.ts` 资产盘点**（共 **26 枚**基础 SVG，本分支 **`0 diff`**）：
+  - 官网渲染沿用 `BrandIconSprite.astro` 内联 `<defs>` 与 `/brand-sprite.svg`；深色与浅色模式下 OpenClaw 圆形护底托均保留 `--openclaw-backing: rgba(255,255,255,0.35)`（`border-radius: 50%`），对比度 `>= 3.0:1` 门禁实测通过；灵动岛与官网 `Bot` 徽标保持无边框 tonal 样式（`--bot-border: none`）。
+  - 其余模型品牌图标 `openai`、`gemini`、`doubao`、`kimi`、`glm`、`minimax`、`zcode` 等保持 `0 diff`；**已删除 `orcaHighlight` 自指网页 CSS/SVG 实现文案**。
 
-- **`site/src/data/brandIcons.ts` 资产盘点**（共 **26 枚**基础 SVG，已于 `48bea8b` 补齐 **`zcode`**，与桌面端 26 枚基础图标对齐）：
-  - **现网已渲染（`/brand-sprite.svg` `34,029 B` + `BrandIconSprite.astro` 内联 `<defs>`）**：基础 8 枚（`volcengine`、`bailian`、`antigravity`、`xiaomi_mimo`、`codex`、`deepseek`、`claude_code`、`claude`）+ 生态墙与灵动岛图标（含 `orca`、`cursor`、`opencode`、`gemini_cli`、`qwen`、`hermes`、`trae`、`qoder`、`openclaw`、`windsurf`、`kiro`；深色模式下为 `openclaw` 叠加 35% 亮底托保障 `>=3.0:1` 对比度）。
-  - **其余模型品牌图标**：`openai`、`gemini`、`doubao`、`kimi`、`glm`、`minimax`、`zcode` 等。
+**README 9 节 1:1 结构与瘦身红线（`D-59a`）**：
+
+| 序号 | `README.md` H2（锚点） | `README.en.md` H2（锚点） | 内容要点与锚点兼容性 |
+| :-: | :--- | :--- | :--- |
+| 1 | `快速下载`（`#快速下载`） | `Quick Download`（`#quick-download`） | 双端包形态、SHA-256 校验链接与一句平台范围提醒；不内嵌 SHA 十六进制或字节数 |
+| 2 | `界面预览`（`#界面预览`） | `Visual Preview`（`#visual-preview`） | 沿用既有 `docs/images/card-ark*.png`（字节 `0 diff`）并图注明示为 macOS 离线预览示例数据，链接官网 `#interface` |
+| 3 | `核心能力与非目标`（`#核心能力与非目标`） | `Key Capabilities and Non-Goals`（`#key-capabilities-and-non-goals`） | 用户收益要点 + 3 条诚实非目标（不托管 Key 上云、不换算 AFP/Credits 为 Token、不宣称双端同范围） |
+| 4 | `平台与支持范围`（`#平台与支持范围`） | `Platform and Support Scope`（`#platform-and-support-scope`） | 双端 `v0.4.0` 逐项对照表（`G0-01..G0-06` 全对齐）+ 百炼地域拆清链接 |
+| 5 | `首次配置`（`#首次配置`） | `First Setup`（`#first-setup`） | 套餐/按量 Key 录入、首次接入预览确认与源码运行指引（链至 `docs/development.md#windows从源码运行与快捷方式`） |
+| 6 | `数据位置与卸载`（`#数据位置与卸载`） | `Data Locations and Uninstall`（`#data-locations-and-uninstall`） | 目录优先级摘要、**完整 4 类新增凭据槽位 + 既有槽位**、快速卸载命令并链接 `docs/data-and-uninstall.md` |
+| 7 | `隐私与安全边界`（`#隐私与安全边界`） | `Privacy and Security Boundaries`（`#privacy-and-security-boundaries`） | **固定第 7 个 H2 标题不变**，`site/src/data/site.ts` 的 `privacyZh` / `privacyEn` 书签锚点 100% 兼容；含 Codex 不碰 `auth.json` 完整承诺 |
+| 8 | `常见问题`（`#常见问题`） | `FAQ`（`#faq`） | 精选安装提示、双端差异、界面中文/术语表与卸载问答 |
+| 9 | `文档、开发与许可`（`#文档、开发与许可`） | `Docs, Development and License`（`#docs-development-and-license`） | 5 份外移文档 + `docs/development.md` + `THIRD_PARTY_NOTICES.md` 与 `LICENSE` 链接汇总 |
+
+- **实测体量与禁词红线**：`README.md` **`135` 行 / `14,649 B` LF（CRLF 折算 `14,784 B`）**（上限 `<= 190` 行 / `<= 16,384 B`）；`README.en.md` **`137` 行 / `15,340 B` LF（CRLF 折算 `15,477 B`）**（上限 `<= 195` 行 / `<= 16,384 B`）。`README.en.md` 顶部提供 `docs/glossary-zh-en.md` 中英界面术语表链接。两份 README 与 `zh.ts`、`en.ts`、`make-icons-and-og.mjs` 对提交号、`PrivWS`、`GDI 16`、`Golden Oracle`、`5-L1`、`pystray`、`PLANNER_RESPONSE`、`Windows 灵动岛`、`双端灵动岛`、`\bOC\b`、`cache_write`、`缓存写`、`U+2192`、`D-`/`G0-`/`M24` 内部代号及 AI 腔口号 **0 命中**。
+
+**外移与承接文档清单（零用户信息丢失）**：
+
+| 文件 | 状态与体量（LF） | 承接内容与关键锚点 |
+| :--- | :--- | :--- |
+| `docs/user-guide.md` | 新增，`132` 行 / `16,359 B` | 首次启动、macOS 菜单栏/桌面卡/灵动岛浮窗（`NSPanel` 非硬件刘海）、Windows 主窗/托盘/桌面卡、用量与 3 分类 Token 口径、14 vs 6 Agent、历史曲线、告警通知与外观细节 |
+| `docs/cli-hookup.md` | 新增，`124` 行 / `18,616 B` | 逐项预览/`.bak.*` 备份/逆序回滚/权限保护总则；9 CLI 逐工具路径与合并键（Codex `~/.codex/config.toml` 绝不碰 `auth.json`；Hermes Windows `%LOCALAPPDATA%\hermes\config.yaml` / macOS·Linux `~/.hermes/config.yaml` 不改 `.env`）；Antigravity Hook、Base URL 与端点白名单（含 `coding-intl.dashscope.aliyuncs.com`）、订阅合规提醒 |
+| `docs/data-and-uninstall.md` | 新增，`146` 行 / `15,604 B` | 数据/日志目录与优先级（`TOKEN_PLAN_MONITOR_DATA_DIR` 等）、Windows 凭据管理器全槽位表（锚点 `#21-windows-凭据管理器槽位明细`）、macOS 钥匙串、外部工具写入文件清单、Windows/macOS 逐步彻底卸载命令 |
+| `docs/providers-and-pricing.md` | 新增，`93` 行 / `11,525 B` | 平台支持总览、百炼北京配额监控 vs Coding Plan CLI 国际站接入拆清、火山方舟/百炼/小米 MiMo 档位刊例价（核对日 `2026-11-19` 与优惠/停售说明）、本机配额探测、按量计费与免责说明 |
+| `docs/glossary-zh-en.md` | 新增，`88` 行 / `5,757 B` | 屏上中文标签与英文对照（通用标签、分平台入口如「Agent 悬浮胶囊」/「Claude Code」页签、常见菜单短语），供英文用户对照仅中文的 App UI |
+| `docs/development.md` | 更新（既有文件复用，`268` 行 / `30,121 B`） | 新增 `## Windows：从源码运行与快捷方式`（锚点 `#windows从源码运行与快捷方式`：Python 源码运行 bat、原生 `cargo build --profile release-win` 与 `build_release.ps1` 暂存产物、`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.ps1` 及 `-VenvPath`/`-TargetExe` 说明）；保留全部 **5 处** pytest 锚点与 `## CI 发布（打 tag 触发）`；修正 `README 截图的再生成` 为现存 6 张 PNG 的真实来源表（清除仓库本不存在的 `settings-claude-code.png`）；区分 Python PyInstaller 便携目录与公开 Rust 3 文件 ZIP |
+| `THIRD_PARTY_NOTICES.md` | 更新（`386` 行 / `22,224 B`） | 顶部新增 `## Upstream Reference Index`：CC Switch 固定提交 `ef7b77dee255e2c3b9a594de454eae21476ca687`（`src-tauri/src/services/coding_plan.rs`）与阿里云百炼 CLI 固定提交 `fa8330c27862635f7d769c5488c33a06a47063d5`（含 `packages/core/src/client/acs.ts`、`packages/core/src/console/gateway.ts`、`packages/core/src/console/models.ts`、`packages/commands/src/commands/usage/`、`packages/commands/src/commands/config/agent/writers/`），注明仅作接口格式参考、非运行时依赖且不读取/修改其配置与数据库 |
+
+**官网 6 屏与导航 / 页脚 / 交互裁定（`D-59c`）**：
+
+- **`<main id="main">` 严格 6 个直属 `<section>`（`SiteHeader` + `<main>` 6 屏 + `SiteFooter`）**：
+  1. **Band 1 — Hero（`.hero` 直属 `<section>`，页面锚点 `#top` 位于 `<body>`）**：眉标、H1、§9.1 一句话价值主张、下载/GitHub 双 CTA、无字节/DLL 细节的精简系统要求行、交互式 `HeroQuotaCard`（4 页签 `bento` / `metered` / `island` / `tokens` 全保留，键盘 `Arrow`/`Home`/`End` 循环，`[data-token-segment] === 3`，胶囊恒暗 `#14161B`，无边框 `Bot` 徽标，`.island-mode-btn >= 44px`，`.island-idle-capsule` 含 `2.16M`，图注标明示例数据与 Windows `v0.4.0` 视图形态）。
+  2. **Band 2 — 3 核心用户收益（`#features`）**：3 张等宽结果卡（余量与重置一眼看清 / 按量花费与 Token 构成分开算 / 改动先预览密钥留在系统库；`>=900px` `repeat(3, minmax(0, 1fr))`，`<900px` 单列，圆角 `16px`，内边距 `22px`，正文 `<= 72ch`，无装饰编号）；**删除 `facts` 数字条与旧 4 工程卡**；JSON-LD `featureList` 解耦为 `meta.jsonLdFeatureList`（保留 **4** 条平台范围准确的能力项，`types.ts` + `BaseLayout.astro` 同步，`site.spec.ts` 的 `schema.featureList.length >= 4` 断言不降阈值）。
+  3. **Band 3 — 支持生态（`#providers` + 内嵌 `#agents` 子锚点）**：`ProvidersSection` 保留 **6 张能力卡**与 **4 枚筛选胶囊**（`all / cloud / local / metered`），卡内仅图标、名称、套餐名、指标口径、双端范围与外链 `docs/providers-and-pricing.md`（**首页厂商价目表全删**），并提供 `#agents` 跳转链接；`AgentsWallSection` 保留 **14 枚**紧凑 Agent 卡并保留 `id="agents"` 子锚点、OpenClaw 圆形底托与数据钩子，删除 `orcaHighlight` 字段与 DOM 引用。
+  4. **Band 4 — 真实桌面界面与本地隐私（`#interface` + `#privacy`）**：原 `id="history"` 分区正式更名为 **`id="interface"`**（H2 `真实桌面界面` / `Real Desktop Interface`），DOM 中不再有 `id="history"`；图注明确 `Windows 主窗概览预览（示例数据）` / `Windows Main Window Overview preview (sample data)`，图片沿用字节 `0 diff` 的 `history.png` / `history-dark.png` 并保留 `<source id="history-dark-source">` 与 `.history-figure` 原 DOM 钩子（`theme.ts` 与 `site.spec.ts` 选择器因此保持 `0 diff`）；同屏带下方 `#privacy` 保留 3 张隐私卡 + 外写披露（Codex 不碰 `auth.json` 原文保留）并链接 `links.cliHookup` 与 `README` 隐私锚点。
+  5. **Band 5 — 双平台下载与 5 条问答（`#download` + `#faq`）**：见下方等高与差异条规则；`#faq` 收束为 **5 条** `<details class="faq-item">`（保持 `.faq-answer` 展开与键盘原生行为）。
+  6. **Band 6 — 底部收口 CTA（`.closing-band`）**：单条直给下载行动横幅（清除 AI 腔口号）+ GitHub 源码次链接。
+- **5 项顶栏与 3 列页脚**：桌面 `.nav-links` 与移动 `.mobile-nav-menu` 均为 `特性 #features`、`支持范围 #providers`、`隐私 #privacy`、`下载 #download`、`常见问题 #faq`（EN：`Features` / `Providers` / `Privacy` / `Download` / `FAQ`）5 项 + 主题切换 + 语言切换 + GitHub；移动端保留 `375×812` 菜单下沿不遮挡 `h1` 中心、`Escape` 焦点回落 `<summary>`、外点关闭、点 `#faq` 链接收起。页脚 `.footer-grid` 为 3 个子块（品牌简介 + 与 5 项顶栏一致的产品锚点列 + 6 项资源链接列：用户指南、中英术语对照、版本发布、源代码、隐私说明、MIT 许可证）及版权/非官方从属声明。
+- **下载等高双卡与固定 `v0.4.0` 差异条（闭环 `G0-10` 与旧版视觉打磨项）**：
+  - **移除 `versionLag` / `windows.tag !== mac.tag` 分支**；在双卡上方 `.download-grid` 内通栏（`grid-column: 1 / -1`）**无条件固定渲染** `.download-diff-banner[data-download-diff-banner]`（圆角 `12px`、内边距 `12px 16px`、`border: 0`、`box-shadow: none`，Light `rgba(0, 88, 184, 0.08)` 配 `#1D2433`/`#424B5C`/`#0050A8`，Dark 同时支持系统深色 `:root:not([data-theme="light"])` 与强制深色 `:root[data-theme="dark"]` 的 `rgba(112, 190, 255, 0.12)` 配 `#EEF2F7`/`#B8C2D1`/`#7CC4FF`），文案客观说明双端范围与发布时间差并链接 `docs/providers-and-pricing.md`，零提交号/字节数。
+  - `>= 768px` 双列 `.download-grid` 设 `align-items: stretch`，`.platform-card` 为 `display: flex; flex-direction: column`，`.platform-middle` 为 `flex: 1 1 auto`，底部 `.platform-actions`（CTA 按钮 + 44px SHA-256 链接 + 关闭态 44px 单行 `<details class="launch-details">`）设 `margin-top: auto` 与相同 `padding-top: 20px`；两张卡子项结构序列一致，保证 `768 / 1280 / 1440 / 1920` 双卡主按钮顶边偏差 **`0px`**（375px 单列自然堆叠，不要求同排按钮同顶边）。
 
 ### 9.4 `hero_showcase_scripts`（Hero 4-Tab 脱敏演示脚本）
 
-> 所有演示数值均为离线脱敏示例数据，须标注「示例数据 / Sample data」。
+> 所有演示数值均为离线脱敏示例数据，须标注「示例数据 / Sample data」。`HeroQuotaCard.astro` 保留全部 4 个页签（`bento` / `metered` / `island` / `tokens`）与全部键盘、3 段 Token、恒暗 `#14161B` 与无障碍契约（本波次 `HeroQuotaCard.astro` **`0 diff`**）；**4 个页签的演示图注统一标明展示的是 Windows `v0.4.0` 视图形态**，不得被读作 macOS `v0.4.0` DMG 实机界面（macOS `v0.4.0` 无独立 Token 统计窗口，浮窗胶囊也不含 3 分类 Token 凹槽或 `Bot` 徽标）。以下文案与 `site/src/content/{zh,en}.ts` 对齐：
 
 ```yaml
 hero_showcase_scripts:
-  bento: # 多套餐环形（6 项）
+  scope_note:
+    zh: "界面预览 · 示例数据（展示 Windows v0.4.0 视图形态；可切换四类标签，胶囊支持待机与展开切换）"
+    en: "UI preview · Sample data (shows Windows v0.4.0 views; switch tabs or toggle capsule states)"
+  bento: # 页签 tab_label: zh "多套餐环形" / en "Plan Rings"
+    title: { zh: "多套餐环形概览", en: "Multi-Plan Ring Overview" }
     status: { zh: "数据正常", en: "Data OK" }
     items:
-      - { brand: "volcengine", window: "5h", remaining: 72, detail: "36,000 / 50,000 AFP", tone: "success" }
-      - { brand: "volcengine", window: "monthly", remaining: 14, detail: "最低窗口", tone: "danger", lowest: true }
-      - { brand: "bailian", window: "plan", remaining: 42, detail: "重置于 04:00", tone: "warning" }
-      - { brand: "xiaomi_mimo", window: "credits", remaining: 68, detail: "cn · tp-…", tone: "accent" }
-      - { brand: "codex", window: "5h", remaining: 91, detail: "周剩 74%", tone: "success" }
-      - { brand: "antigravity", window: "local", remaining: 84, detail: "127.0.0.1", tone: "accent" }
-  metered: # 按量多余额（4 账户）
+      - { brand: "volcengine", window: "5 小时", remaining: 72, detail: "36K/50K AFP", tone: "success" }
+      - { brand: "volcengine", window: "每月", remaining: 14, detail: "最低窗口", tone: "danger", lowest: true }
+      - { brand: "bailian", window: "订阅", remaining: 42, detail: "04:00 重置", tone: "warning" }
+      - { brand: "xiaomi_mimo", window: "额度", remaining: 68, detail: "cn · tp-…", tone: "accent" }
+      - { brand: "codex", window: "5 小时", remaining: 91, detail: "周剩 74%", tone: "success" }
+      - { brand: "antigravity", window: "本地配额", remaining: 84, detail: "127.0.0.1", tone: "accent" }
+  metered: # 页签 tab_label: zh "按量多余额" / en "Metered Card"
+    title: { zh: "按量多余额桌面卡片", en: "Metered Multi-Balance Card" }
     summary: { zh: "今日合计 ¥18.64 · 代理 127.0.0.1", en: "Today ¥18.64 · Proxy 127.0.0.1" }
     accounts:
       - { brand: "deepseek", balance: "¥142.80", today: "¥6.40", tone: "success" }
       - { brand: "xiaomi_mimo", balance: "¥64.20", today: "¥4.15", tone: "accent" }
       - { brand: "volcengine", balance: "¥318.00", today: "¥5.82", tone: "accent" }
       - { brand: "claude", balance: "$11.40", today: "$0.32", tone: "warning" }
-  island: # macOS 灵动岛 / Windows 悬浮胶囊（全天候 #14161B，支持展开活跃态与待机微胶囊切换）
+  island: # 页签 tab_label: zh "悬浮胶囊" / en "Floating Pill"；Windows 悬浮胶囊演示（全天候 #14161B，支持展开与待机切换）
+    tab_label: { zh: "悬浮胶囊", en: "Floating Pill" }
+    title: { zh: "曜石黑悬浮胶囊（全天候深底）", en: "Obsidian Floating Pill (Always Dark)" }
+    expanded_header: { zh: "Windows 悬浮胶囊预览", en: "Windows Floating Pill preview" }
     updated: "Hook · SQLite · JSONL · 进程"
+    idle_capsule_text: { zh: "等待中 · 今日 2.16M" }
     sessions:
-      - { brand: "orca", state: "running", subagents: "子代理 ×2", is_bot: true, bot_label: "Bot", tone: "accent" }
-      - { brand: "codex", state: "waiting_approval", tone: "warning" }
-      - { brand: "openclaw", state: "completed", tone: "success" }
-      - { brand: "hermes", state: "running", subagents: "子代理 ×1", tone: "accent" }
-  tokens: # 分模型 Token 统计（严格对齐 D-28 三类构成：输入 / 输出 / 缓存读，推理内联于输出 sub-note）
+      - { brand: "orca", state: "running", subagents: "子代理 ×2", elapsed: "01:42", is_bot: true, bot_label: "Bot", tone: "accent" }
+      - { brand: "codex", state: "waiting_approval", elapsed: "00:18", tone: "warning" }
+      - { brand: "openclaw", state: "completed", elapsed: "00:04", tone: "success" }
+      - { brand: "hermes", state: "running", subagents: "子代理 ×1", elapsed: "00:54", tone: "accent" }
+  tokens: # 页签 tab_label: zh "Token 统计" / en "Token Stats"；严格 3 类构成：输入 / 输出 / 缓存读
     total: "2.16M"
     cache_hit_rate: 77.2
-    dimensions: { cache_read: 53, input: 21, output: 26 } # 输出含推理 8%（内联 sub-note，零第四维）
+    dimensions: { input: 21, output: 26, cache_read: 53 } # 输出含推理 8%（内联 sub-note，零第四维、零 cache_write 文案）
     models:
       - { brand: "claude", name: "claude-sonnet-4", tokens: "980K", cache: "81.6%" }
       - { brand: "xiaomi_mimo", name: "mimo-v2.6-pro", tokens: "640K", cache: "74.8%" }
@@ -827,56 +893,70 @@ hero_showcase_scripts:
 ### 9.5 `privacy_and_write_boundaries`（隐私、只读扫描与主动写入白名单）
 
 - **只读扫描路径（绝不写原库/原日志、绝不读对话正文）**：
-  - `Implemented (main @ b3206df)`：`~/.claude/projects/**/*.jsonl`、`~/.codex/sessions/**/*.jsonl`、`~/.gemini/antigravity/brain`（仅 `PLANNER_RESPONSE` 计数）、`mimocode.db`（只读 SQLite）、`opencode.db`（只读 SQLite）、`~/.trae*/cli/state_5.sqlite`（只读 SQLite）、`~/.qoder*/logs/sessions/`（活动监控）、`~/.hermes/state.db`（活动监控 + 只读计量 `session_model_usage` / `sessions`，禁读 `messages` 表）、`~/.openclaw/agents/*/sessions/*.jsonl`（活动监控 + 只读计量，硬滤 `*.trajectory.jsonl`）。
-- **凭据存储**：仅 macOS 登录钥匙串 / Windows 凭据管理器（service `TokenPlanMonitor`），拒绝时绝不降级明文。
-- **主动写入外部配置白名单（全部需逐项确认 + 时间戳 `.bak.*` 备份 + `0600` 权限收紧）**：
-  - `Implemented (main @ b3206df)`：`~/.claude/settings.json`（含明文推理 Key 或 Hook，支持 `claude_restore.rs` 3-way 还原）、`~/.claude.json`（`hasCompletedOnboarding`）、`$CODEX_HOME/config.toml`（bearer 模式含明文 token，`env_key` 模式不写 token；**绝不触碰 `auth.json`**）、`~/.gemini/config/hooks.json`（Antigravity Hook）、Hermes 配置文件（Windows `%LOCALAPPDATA%\hermes\config.yaml`，仅具名 `providers.tpm-*` + `model`，**绝不碰 `.env`**）、OpenClaw `openclaw.json`（保持 `models.mode="merge"`）+ `agents/<agent_id>/agent/auth-profiles.json`（**绝不碰 OAuth profile**）+ 既有 `models.json`（仅含托管 `<pid>` 时）、OpenCode `opencode.json` / `opencode.jsonc`（`OPENCODE_CONFIG > XDG_CONFIG_HOME > %USERPROFILE%\.config\opencode`，JSONC 非破坏性合并、仅清理 `tpm-*` 托管项、**绝不碰 `auth.json` / `opencode.db`**）、Kimi Code `%USERPROFILE%\.kimi-code\config.toml`（`KIMI_CODE_HOME`）、ZCode `%USERPROFILE%\.zcode\v2\provider_config.json`（严格 JSON `schemaVersion 1` + **`D-49` 运行态硬拦截**）、MiniMax Code `%USERPROFILE%\.minimax\config.yaml`、Qwen Code `%USERPROFILE%\.qwen\settings.json`（`QWEN_HOME`）；以上全部受 **9-CLI** 固定锁序批量同步、`BatchRollbackJournal` 全量逆序回滚与撤销、`expected_version` CAS、`.bak.<ts>` 回滚、`D-51` 分域/域名哈希凭据持久化与 `metered/proxy/router.rs` Plan 域名黑名单保护。
-- **代理去重与数据留存**：可选本地代理仅绑 `127.0.0.1`、零正文日志，自动按 `request_id` / `responseId` / 本机代理端口去重；套餐历史与按量事件均默认本地留存 **90 天**。
+  - Windows `v0.4.0`：`~/.claude/projects/**/*.jsonl`、`~/.codex/sessions/**/*.jsonl`（绝不读 `auth.json`）、Antigravity 本机回环与日志目录（只读本地规划响应 Token 计数；公开文案统一写「本地规划响应 Token 计数」，内部字段名 `PLANNER_RESPONSE` 仅允许保留在本 PRD 工程附录式说明中、不进 README/官网/OG）、`mimocode.db`（只读 SQLite）、`opencode.db`（只读 SQLite）、`~/.trae*/cli/state_5.sqlite`（只读 SQLite）、`~/.qoder*/logs/sessions/`（活动监控）、`~/.hermes/state.db`（活动监控 + 只读计量 `session_model_usage` / `sessions`，禁读 `messages` 表）、`~/.openclaw/agents/*/sessions/*.jsonl`（活动监控 + 只读计量，硬滤 `*.trajectory.jsonl`）。
+  - macOS `v0.4.0` DMG：免代理计量日志仅 **2 个来源**（Claude Code 与 Codex）+ `按量监控` 4 层构成；不扫描 Windows 专属的其余日志源。
+  - 网络边界：只访问用户配置的官方 HTTPS 端点（火山方舟、阿里云百炼、DeepSeek、小米 MiMo 与自定义 OpenAI/Anthropic 兼容 HTTPS 端点）及本机 `127.0.0.1` / `codex app-server` / CLI 通道；不请求 `cloudcode-pa.googleapis.com`，不读取 Google OAuth 或 `~/.codex/auth.json`，零遥测上传。
+- **凭据存储与槽位**：仅 macOS 登录钥匙串 / Windows 凭据管理器（拒绝时绝不降级明文）。Windows `WinVaultKeyring` 条目 `UserName` 为槽位名，`TargetName` 为 `TokenPlanMonitor` 或 `<槽位名>@TokenPlanMonitor`；卸载手册与 README 必须完整列出套餐凭据 **`plan:{safe_id}:credentials`**（及 `plan:{safe_id}:ak` / `sk`）、推理凭据 **`plan_inference:{safe_id}:{scope_slug}`**、小米套餐 Key `xiaomi_mimo_token_plan_api_key`、按量 `metered:` 前缀 Key、接入手动凭据 **`hookup_manual:{provider}`** 与 **`hookup_manual:custom:{origin_sha256_16}`**。
+- **主动写入外部配置白名单（全部需逐项预览确认 + 时间戳 `.bak.*` 备份 + POSIX `0600` / Windows NTFS 权限保护 + 失败逆序回滚）**：
+  - **macOS `v0.4.0` DMG（仅 1-CLI）**：只写 `~/.claude/settings.json` 与 `~/.claude.json`（Claude Code 接入）；Antigravity Hook（`~/.gemini/config/hooks.json`）、Codex、Hermes、OpenClaw、OpenCode 等写入器均不在 macOS `v0.4.0` DMG 中。
+  - **Windows `v0.4.0`（9-CLI）**：`~/.claude/settings.json`（含 `claude_restore.rs` 3-way 还原）与 `~/.claude.json`、`$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`，可选环境变量引用模式；**绝不触碰 `~/.codex/auth.json`**）、`~/.gemini/config/hooks.json`（Antigravity Hook）、**Hermes**（未设 `HERMES_HOME` 时 Windows 默认 **`%LOCALAPPDATA%\hermes\config.yaml`**、macOS/Linux 为 `~/.hermes/config.yaml`；设 `HERMES_HOME` 时写 `<HERMES_HOME>/config.yaml`；仅具名合并 `providers.tpm-*` 与 `model` 字段，**绝不碰 `.env`**）、OpenClaw 三文件合并（保持 `models.mode="merge"`、不碰 OAuth profile）、OpenCode `opencode.json` / `opencode.jsonc`（路径优先级 `OPENCODE_CONFIG` > `XDG_CONFIG_HOME/opencode/` > `~/.config/opencode/`，非破坏性合并，只清理 `tpm-*` 托管项，不碰 `auth.json` / `opencode.db`）、Kimi Code `config.toml`（`KIMI_CODE_HOME`）、ZCode `provider_config.json`（严格 JSON 校验 + **运行态进程硬拦截**）、MiniMax Code `config.yaml`、Qwen Code `settings.json`（`QWEN_HOME`）；全部受 9-CLI 固定锁序批量同步、逆序回滚、`expected_version` CAS 与 Plan 域名黑名单保护。
+  - **第三方工具边界与百炼地域拆清**：从不读取或修改 CC Switch、百炼 CLI 的配置文件与数据库（上游源码仅作协议参考，固定提交见 `THIRD_PARTY_NOTICES.md`）。**百炼配额监控限定北京地域（`cn-beijing`）**；**百炼 Coding Plan 的 CLI 接入另支持国际站端点 `coding-intl.dashscope.aliyuncs.com`**——两者在 README、`zh.ts`/`en.ts`、`docs/providers-and-pricing.md` 与 `docs/cli-hookup.md` 中分开表述，不再混为一谈（闭环 `G0-12`）。
+- **代理去重与数据留存**：可选本地代理仅绑 `127.0.0.1`、零正文日志，自动按 `request_id` / `responseId` / 本机代理端口去重；套餐历史与按量事件均默认本地留存 **90 天**，趋势与耗尽预测标注为本地估算。
 
 ### 9.6 `release_and_install_meta`（发布元数据与安装指引）
 
-> **机器真源**：具体下载地址、版本号与 SHA-256 摘要以 `site/src/data/release.json` 为唯一机器真源（构建期经 `npm run verify:manifest` 强校验）。
+> **机器真源**：具体下载地址、版本号与 SHA-256 摘要以 `site/src/data/release.json` 为唯一机器真源（本波次 **`0 diff`**；构建期经 `npm run verify:manifest` 强校验）。公开页面与 README 不内嵌十六进制摘要文本或包体字节数，只提供指向 `.sha256` / `.zip.sha256` 文件的校验链接与下载按钮；PRD 下表保留内部核验哈希供发布审计对照。
 
-| 平台 | 当前公开包（`release.json`） | 系统要求 | 安装方式 | 首次打开诚实说明 |
+| 平台 | 当前公开包（`release.json`，本波次 `0 diff`） | 系统要求（页面 requirements 行） | 安装方式 | 首次打开诚实说明（`<details>` 默认收起） |
 | :--- | :--- | :--- | :--- | :--- |
-| **macOS** | **`v0.4.0`**（`2026-12-02`，`TokenPlanMonitor-0.4.0-arm64.dmg` `25,281,479 B`，SHA-256 `b836b48d34e6f58506db0922d565fe9b624772018f13f47dde532d0d03c5278c` + `.dmg.sha256` `99 B`；原样保留 `0 diff`，tag `v0.4.0^{}` 维持 `f4568bc`） | macOS 14+ · Apple Silicon (`arm64`) | 拖入 Applications，内置 Python 运行时 | 本地 ad-hoc 签名、未公证；核对 SHA-256 后于「隐私与安全性 → 仍要打开」放行，**不要**关闭系统保护或清除 quarantine |
-| **Windows** | **`v0.4.0` · SHIPPED & VERIFIED**（`2026-12-29`，`TokenPlanMonitor-0.4.0-win64.zip` **`2,641,877 B`**，SHA-256 `856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0` + `.zip.sha256` `99 B` 纯 ASCII LF；严格 3 文件：`TokenPlanMonitor.exe` `5,008,896 B` / `4.777 MiB` 源自 `b3206df` 与现网 `PID 133584` 逐字节一致、`LICENSE` `1,086 B`、`THIRD_PARTY_NOTICES.md` `21,106 B`；增量挂载于既有 `v0.4.0` Release，`release.yml` `0` 触发，在线 `verify:release` `exit 0`） | Windows 10 / 11 · 64 位 | 校验 SHA-256 后解压至当前用户可写私有目录，运行 `TokenPlanMonitor.exe` | 无商业代码签名；核对 SHA-256 后于 SmartScreen 点「更多信息 → 仍要运行」；勿放多人可写共享目录 |
+| **macOS** | **`v0.4.0`**（`2026-12-02`，`TokenPlanMonitor-0.4.0-arm64.dmg` `25,281,479 B`，SHA-256 `b836b48d34e6f58506db0922d565fe9b624772018f13f47dde532d0d03c5278c` + `.dmg.sha256` `99 B`；tag `v0.4.0^{}` 维持 `f4568bc`） | `macOS 14+ · Apple Silicon · v0.4.0` | 拖入「应用程序」（DMG 内置运行时），菜单栏工具 + 桌面卡片 + 菜单内「Agent 悬浮胶囊」浮窗 | `ad-hoc` 签名、未经 Apple 公证；核对 SHA-256 后在「系统设置 > 隐私与安全性」点「仍要打开」（Open Anyway），不关闭系统安全保护 |
+| **Windows** | **`v0.4.0` · SHIPPED & VERIFIED**（`2026-12-29`，`TokenPlanMonitor-0.4.0-win64.zip` **`2,641,877 B`**，SHA-256 `856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0` + `.zip.sha256` `99 B`；严格 3 文件含 `TokenPlanMonitor.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md`；`release.yml` `0` 新触发） | `Windows 10/11 · 64 位 · v0.4.0` | 原生 Rust 单文件便携 ZIP，解压到当前用户可写私有目录后运行 `TokenPlanMonitor.exe`（无需 Python）；提供「从源码运行与快捷方式」链接至 `docs/development.md#windows从源码运行与快捷方式` | 未购买商业代码签名；确认来自本仓库 Release 且 SHA-256 一致后点「更多信息 > 仍要运行」（More info > Run anyway），不关闭系统安全保护 |
 
 ### 9.7 `faq_and_honesty_disclosures`（常见问题与诚实披露标准文案）
 
-> 以下 6 问已于 `48bea8b` 双语上线官网 `#faq`：
+> 分支目标态 `#faq` 收束为 **以下 5 问**（与 `site/src/content/zh.ts` / `en.ts` 的 `faq.items` 一一对应，默认全部收起 `<details class="faq-item">`）：
 
-1. **为什么首次打开 macOS 或 Windows 安装包会有安全提示？**：MIT 开源个人维护工具，暂未购买商业代码签名或 Apple 公证（macOS DMG 为 ad-hoc 签名 / Windows 可执行文件未签名）；请从本仓库 GitHub Releases 下载并核对同页 `.sha256` 校验文件后按系统引导放行，不要关闭系统安全保护。
-2. **应用会上传我的对话内容、密钥或用量记录吗？**：不会。应用零遥测、无云端账号，仅访问用户主动配置的官方 HTTPS 接口与本机 `127.0.0.1` / CLI 通道；密钥仅存 macOS 钥匙串或 Windows 凭据管理器；本机日志严格只读计数字段，绝不读取对话正文、系统提示词、Google OAuth 或 `~/.codex/auth.json`。
-3. **macOS 与 Windows 分别采用什么技术实现？**：macOS 版为原生 AppKit / PyObjC 菜单栏与刘海灵动岛应用（`v0.4.0` DMG）；Windows 版已正式发布原生 Rust 单文件 **`v0.4.0` 便携 ZIP**（`2,641,877 B`，内含 `TokenPlanMonitor.exe` **`4.777 MiB` / `5,008,896 B`**、`FileVersion 0.4.0.0`、`PrivWS 13.12–17.09 MiB`、`GDI 16 / USER 14`、`123` 个 ClearType 场景、5-L1 侧栏 + **`9` CLI**、`184/184` Oracle `0 diff`；旧版 `pystray` 气泡点击限制仅适用 Python 遗留旧版）。
-4. **Token 统计为什么只分「输入 / 输出 / 缓存读」3 类？**：`D-28` 收敛为 3 类核心分段条避免跨服务商口径混乱与界面噪声，推理 Token 作为「输出」行的内联附注展示且总量/百分比严格守恒；底层 SQLite 账本无损保留原始字段，且绝不会把 AFP 或 Credits 虚构换算为 Token。
-5. **一键「Agent 接入」会覆盖我原有的 Hermes 或 CLI 配置吗？如何回滚？**：不会盲目覆盖。所有写入均需逐项确认并自动生成带时间戳备份；Hermes 采用具名 `providers.tpm-*` + `model.{provider,default}` 合并写入并剥离旧连接键（绝不读写 `.env`）；Claude Code、Codex CLI、OpenClaw、OpenCode、Kimi Code、ZCode（检测运行中自动硬拦截写入 `provider_config.json`）、MiniMax Code 与 Qwen Code 均按最小范围安全合并、支持多文件逆序原子回滚与凭据库零回填遮罩（`D-51`），绝不触碰 OAuth 配置或 `auth.json`。
-6. **应用有英文界面吗？开源协议是什么？**：应用内界面目前仅提供中文，英文官网与英文 README 仅用于介绍项目能力，不会切换应用语言；全部源码以 MIT 许可证开源，免费使用、无需注册账号。
+1. **为什么首次打开 macOS 或 Windows 安装包会有安全提示？**（EN: `Why do macOS or Windows show a security prompt on first launch?`）：未购买商业代码签名证书（macOS DMG 为本地 ad-hoc 签名、Windows 可执行文件未签名）；只从本仓库 GitHub Releases 下载并核对同页 SHA-256 校验文件，再选「仍要打开」或「更多信息 > 仍要运行」，不要关闭系统安全保护。
+2. **应用会上传我的对话内容、密钥或用量记录吗？**（EN: `Does the app upload prompts, API keys, or usage history?`）：不会。零遥测、不建云端账号，只访问配置的官方 HTTPS 接口和本机 `127.0.0.1` 回环；密钥存系统钥匙串或凭据管理器；日志扫描严格只读计数，不读对话正文、Google OAuth 或 `auth.json`。
+3. **Windows 与 macOS 都叫 v0.4.0，为什么功能范围不一样？**（EN: `Both platforms say v0.4.0 — why do their features differ?`）：发布日期与代码基线不同。Windows `v0.4.0`（`2026-12-29`）为原生 Rust 版（多类套餐与本机配额、5 类按量、14 Agent、独立 Token 统计与 9 款 CLI 接入）；macOS `v0.4.0` DMG（`2026-12-02`）为较早基线（火山方舟与百炼各 1 账号、6 内置 Agent、Claude Code 单 CLI、无独立 Token 统计窗口，菜单内「Agent 悬浮胶囊」浮窗为 `macOS 灵动岛` 入口而非硬件刘海界面）。**公开答案中零提交号、字节数或内部工程指标**。
+4. **CLI 接入会覆盖我原有的 Hermes 或 Codex 配置吗？**（EN: `Will CLI hookup overwrite my Hermes or Codex config? Can I roll back?`）：所有写入先逐项预览确认，先生成时间戳 `.bak.*` 备份（POSIX `0600` 或 Windows ACL 保护），失败逆序回滚；Hermes 按具名 `providers` 合并且不改 `.env`（Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`）；Codex 仅写 `~/.codex/config.toml` 且不碰 `auth.json`；ZCode 运行中拒绝写入。
+5. **应用有英文界面吗？开源协议是什么？**（EN: `Is there an English in-app UI, and what license does it use?`）：应用界面目前仅中文；英文官网与英文 README 提供说明，页脚链接 `docs/glossary-zh-en.md` 中英界面术语对照表；全部源码 MIT 开源，免费使用且无需注册。
 
-> **可选下轮增补主题（非阻塞 PM `M1`）**：① 同时开启本地代理与本机日志的去重机制与官方日账单校准（`request_id` / `responseId` / 本机代理端口）；② 为何不为 Hermes / OpenClaw 提供云端套餐配额卡（以及无绝对上限不虚构、重置处断线、样本不足明示「记录不足」等诚实口径）。
+> **下轮可选增补主题（非阻塞）**：① 同时开启本地代理与本机日志的去重机制与官方日账单校准；② 为何不为 Hermes / OpenClaw 提供云端套餐配额卡（无绝对上限不虚构、重置处断线、样本不足明示「记录不足」）。
 
 ### 9.8 `visual_and_screenshot_slots`（视觉资产与截图槽位清单）
 
+> 本轮 `Site-R10`（分支 `docs/readme-site-user-reorg`）所有非 OG PNG 严格 `0 diff`；下表仅更新槽位语义归属与说明，不改任何截图字节，也不新增 App Icon 重绘范围。
+
 | 槽位 ID | 现有文件 | 主题要求 | 现状与生成方式 |
 | :--- | :--- | :--- | :--- |
-| `card_light` / `card_dark` | `docs/images/card-ark.png`（`33,229 B`）、`card-ark-dark.png`（`32,140 B`） | 浅 / 深 | **`Synced (48bea8b)`**：洁净无调试框实拍图（已刷新） |
-| `details_light` | `docs/images/details-ark.png`（`134,441 B`） | 浅 | **`Synced (48bea8b)`**：洁净实拍图（已刷新） |
-| `history_light` / `history_dark` | `site/src/assets/screenshots/history.png`（`135,583 B`）、`history-dark.png`（`134,441 B`）（另 `docs/images/history-ark.png` `108,714 B`） | 浅 / 深（`<picture>`） | **`Synced (48bea8b)`**：已替换为 Wave R9–R10E 5-L1 全高侧栏双主题洁净 `920×640` 实拍图（零蓝色虚线 `EDIT` 框） |
-| `settings_hookup` | `docs/images/hookup-9cli.png`（`148,427 B`，替代已删除的旧 `settings-claude-code.png`） | 浅 / 深 | **`Synced (48bea8b)`**：Plan-First 9-CLI 洁净无虚线框实拍图 |
-| `app_icon_assets` | `assets/app.ico`（`27,755 B`，`9/9` RGBA32 `ct=6`）、`assets/app.png`（`22,798 B`，`512×512`）、`assets/brand/app_icon_1024.png`（`49,230 B`，`1024×1024`）、`assets/brand/app_icon_{master,optical_16}.svg` | Obsidian Gauge（`D-46` 柔棱曜石） | `Implemented (main @ 48bea8b)`（`scripts/generate_app_icon.py` 生成，`scripts/build_macos.py` 读取 `app_icon_1024.png`；`Site-R9` 严格排除未发布 `Wave R11`） |
-| `island_preview` | `docs/images/island-expanded.png`（`81,128 B`，新增）+ 官网 Hero 灵动岛交互演示模块 | 黑曜石墨色 `#14161B`（`L2` `#0E1015`） | **`Synced (48bea8b)`**：已上线展开活跃态 / 待机微胶囊切换（含无描边 `D-35` `"Bot"` 徽标、`R-A`/`W-C` 图形与 3 类 Token 凹槽） |
-| `token_stats_preview` | 官网 Hero Token 统计演示标签 | 浅 / 深 | **`Synced (48bea8b)`**：严格 3 类构成（`输入 / 输出 / 缓存读` + 推理内联附注）交互视图 |
-| `metered_stacked_preview` | 官网 Hero 按量多余额演示标签 | 浅 / 深 | **`Synced (48bea8b)`**：按量多余额交互视图 |
-| `agents_settings_preview` | `site/src/assets/screenshots/history{,-dark}.png` + Hero/Agents 区块 | 浅 / 深 | **`Synced (48bea8b)`**：由 `920×640` 双主题主窗概览截图与 14 Agent 生态墙承接（可选视觉打磨见 `L-01..L-04`） |
-| `site_brand_icons` | `site/src/assets/brand/app.png`（`22,798 B`）、`site/public/favicon-32.png`（`1,327 B`）、`site/public/apple-touch-icon.png`（`5,288 B`） | Obsidian Gauge（`D-46` 柔棱曜石） | **`Synced (48bea8b)`**：`app.png` 与 `assets/app.png` SHA-256 字节一致，`apple-touch-icon.png` 为 `180×180` 4 角 `alpha==255` |
-| `site_og_images` | `site/public/og/og-zh.png`（`172,734 B`）、`site/public/og/og-en.png`（`174,919 B`） | Sequoia + `D-46` 柔棱曜石 | **`Synced (48bea8b)`**：双语社交分享图已上线（`og-zh.png` 已汉化 `"灵动岛"`，零 `#7E8799` 硬钢框） |
+| `card_light` / `card_dark` | `docs/images/card-ark.png`（`33,229 B`）、`card-ark-dark.png`（`32,140 B`） | 浅 / 深 | **`0 diff`**：macOS 离线预览套件示例图，在 README 中明确标注为 macOS 示例预览 |
+| `details_light` | `docs/images/details-ark.png`（`134,441 B`） | 深色内容 | **`0 diff`**：与 `history-dark.png` 同字节，实为 **Windows Rust 主窗概览深色预览**（示例数据），文档按真实归属标注 |
+| `history_light` / `history_dark`（官网 `#interface` 槽位） | `site/src/assets/screenshots/history.png`（`135,583 B`）、`history-dark.png`（`134,441 B`）（另 `docs/images/history-ark.png` `108,714 B`） | 浅 / 深（`<picture>`，保留 `#history-dark-source`） | **`0 diff`**：用于官网 `#interface`（`真实桌面界面` / `Real Desktop Interface`）区块，图注明确写明 Windows 主窗概览预览（示例数据）；旧 `id="history"` 槽位锚点已移除，`theme.ts` 与 `.history-figure` 样式钩子 `0 diff` |
+| `settings_hookup` | `docs/images/hookup-9cli.png`（`148,427 B`） | 浅 / 深 | **`0 diff`**：Windows 9-CLI 切源界面截图；仓库本无 `settings-claude-code.png`，已从 `docs/development.md` 清除失效引用 |
+| `app_icon_assets` | `assets/app.ico`（`27,755 B`）、`assets/app.png`（`22,798 B`）、`assets/brand/app_icon_1024.png`（`49,230 B`）、`assets/brand/app_icon_{master,optical_16}.svg` | Obsidian Gauge（`D-46` 柔棱曜石） | **`0 diff`**：App Icon 重塑不在本波次范围，留下一波次单独评审 |
+| `island_preview` | `docs/images/island-expanded.png`（`81,128 B`）+ 官网 Hero 第 3 页签胶囊交互演示 | `#14161B` 黑曜石墨色 | `island-expanded.png` **`0 diff`**；Hero 演示组件 `HeroQuotaCard.astro` **`0 diff`**，文案标明 Windows 悬浮胶囊 `#14161B` 预览（macOS 灵动岛为 `NSPanel` 浮窗、非硬件刘海、无 3 分类凹槽与 `Bot` 徽标） |
+| `token_stats_preview` | 官网 Hero Token 统计演示页签 | 浅 / 深 | 保留 3 段 Token（输入 / 输出 / 缓存读）与键盘导航；文案区分 Windows 独立 Token 统计窗与 macOS 按量内 4 层展开（无独立 Token 统计窗） |
+| `metered_stacked_preview` | 官网 Hero 按量余额演示页签 | 浅 / 深 | 保留按量演示；文案说明 macOS 按量为单账号 3 列卡片，Windows 为多账号按量视图 |
+| `agents_settings_preview` | `site/src/assets/screenshots/history{,-dark}.png` + `#agents` / `#providers` 区块 | 浅 / 深 | 截图 `0 diff`；`#agents` 子锚点保留在 Band 3 提供方区块，6 张提供方卡与 4 个筛选（`all` / `cloud` / `local` / `metered`）保留 |
+| `site_brand_icons` | `site/src/assets/brand/app.png`（`22,798 B`）、`site/public/favicon-32.png`（`1,327 B`）、`site/public/apple-touch-icon.png`（`5,288 B`）、`site/src/data/brandIcons.ts`（26 枚图标） | Obsidian Gauge（`D-46` 柔棱曜石） | **全部 `0 diff`**：`favicon-32.png` SHA-256 `e54f9ce2...5463b`、`apple-touch-icon.png` SHA-256 `249cbc68...9adf`、`app.png` SHA-256 `10874ea1...7bc8e` 重绘前后逐字节一致；OpenClaw 深色圆底托 `--openclaw-backing: rgba(255,255,255,0.35)` 与无边框 `Bot` 徽标保留 |
+| `site_og_images` | `site/public/og/og-zh.png`（`177,418 B`）、`site/public/og/og-en.png`（`176,454 B`） | Sequoia + `D-46` 柔棱曜石 | **本分支重绘（未上线）**：由 `site/scripts/make-icons-and-og.mjs` 生成，`1200×630` RGBA 且 `min_alpha == 255`，复用未改动的 `site/src/assets/brand/app.png`（`88×88` @(72,72)）；副标、底栏、胶囊标题与 3 类图例严格采用冻结单 §2.3 双语诚实文案（区分 macOS 灵动岛与 Windows 悬浮胶囊），零 `#7E8799`、零 `U+2192`、零 commit SHA、零字节数、零未发布版本宣称；PIL 尺寸/alpha 与文字墨迹边界机检全部通过 |
 
 ### 9.9 官网三大自动化发布门禁
 
-每次修改 `site/` 均须全部通过以下三项自动化门禁：
-1. `npm run verify:manifest`：校验 `site/src/data/release.json` 格式、版本、资产名与 SHA-256 完整自洽（`npm run build` 自动前置调用）。
-2. `npm run check`（`astro check`）：全量 Astro 组件与 TypeScript 严格类型校验 0 errors。
-3. `npm test`（Playwright + `@axe-core/playwright`）：双语（`/`、`/en/`）元数据/JSON-LD、Hero 4-Tab 键盘循环、Provider 筛选、三态主题持久化、浅色 / 系统深色 / 强制深色重载 **WCAG 2.0 / 2.1 A/AA 零违例**（`moderate`/`serious`/`critical` 均为 0）、`320 / 390 / 768 / 1024px` 零水平溢出与锚点有效、OG/Favicon 200 及禁用 JS 完整可读；`48bea8b` 已验证 **`18/18` 通过（`SITE_FG_STEALS=0`、7/7 性能预算 PASS、`dist 714,223 B`、在线 `verify:release` `exit 0`、零外部网络请求、`/brand-sprite.svg` `34,029 B` HTTP 200）**，经 `pages.yml` Run **`52451308733`** 部署上线，并通过 QA Stage 2 **`P2_DEPLOY_ACCEPTED`**（`8/8` 渲染 HTTP 200、`6/6` 高分目视 PASS、`0B/0H/0M/4L/5I`，可选打磨 `L-01..L-04`）。
+每次修改 `site/` 均须全部通过以下三项自动化门禁（本分支 `docs/readme-site-user-reorg` 已在 D-33 前台焦点与托盘零打扰监控下实测通过）：
+
+1. **`npm run verify:manifest`**（`node scripts/verify-manifest.mjs`）：校验 `site/src/data/release.json` 格式、版本、资产名与 SHA-256 完整自洽（`npm run build` 自动前置调用）。本轮实测 **exit `0`**（`Release manifest OK: macos v0.4.0, windows v0.4.0.`），`release.json` / `release.ts` / `verify-manifest.mjs` / `verify-release.mjs` 全部 `0 diff`。
+2. **`npm run check`（`astro check`）与 `npm run build`**：全量 Astro 组件与 TypeScript 严格类型校验。本轮实测 `npm run check` 为 **`28` 文件 `0 errors, 0 warnings, 0 hints`**（exit `0`），`npm run build` **exit `0`**（`ASTRO_TELEMETRY_DISABLED=1`）。
+3. **`npm test`（Playwright + `@axe-core/playwright`，严格 headless）**：扩展 `BANNED_DOM_RE`（在原词基础上追加 `GDI 16`、两个内部提交短哈希、`PrivWS`、`Golden Oracle`、`5-L1` 及 Windows 端旧灵动岛误称与双端混称正则）并新增 7 项结构、预算与下载布局测试后，本轮实测 **`25/25` 通过（exit `0`，无 `skip` / `fixme` / `only`）**，原有断言强度零削弱：
+   - **元数据与结构化数据**：双语（`/`、`/en/`）`<title>` / description / OG / canonical / hreflang 完整，JSON-LD `featureList.length >= 4`（由 `meta.jsonLdFeatureList` 独立供给，与首页 3 张结果卡解耦）。
+   - **无障碍与键盘交互**：浅色、系统深色、强制深色重载下 **Axe WCAG 2.0 / 2.1 A/AA 零违例**（`moderate` / `serious` / `critical` 均为 `0`）；Hero `HeroQuotaCard.astro` 保留 `bento` / `metered` / `island` / `tokens` 4 页签、方向键与 Home/End 键盘循环、`#14161B` 胶囊、3 段 Token 与 `2.16M` 待机胶囊文案。
+   - **响应式与锚点**：**5 视口（`375×812`、`768×1024`、`1280×800`、`1440×900`、`1920×1080`）× Light/Dark** 零水平溢出、零文本截断；6 屏 5 导航（`#features`、`#providers`、`#privacy`、`#download`、`#faq`）、`#interface`、`#agents`、页脚链接与文档外链全部可解析且页面内 ID 唯一。
+   - **主题、降级与诚实 DOM**：三态主题持久化与 `#theme-color-light` / `#theme-color-dark` meta 同步顺序不变；禁用 JS（No-JS）完整可读；`prefers-reduced-motion` 下仅保留 `80ms` 颜色反馈；英文页除 `.language-link` 外零 CJK 泄漏；DOM 零 `_` 路径噪声、零 `U+2192` 箭头字符、零内部工程术语；OpenClaw 深色圆底托（`>= 3.0` 对比度）与深色表面卡 `box-shadow: none` 保持；零外部网络请求。
+   - **6 屏与下载专项（新增）**：`main#main` 的直属子元素恰为 6 个 `<section>`（Hero `.hero`、`#features`、生态带 `.ecosystem-band`（内嵌 `div#providers` 与 `div#agents`）、`section#interface`（内嵌 `div#privacy`）、下载问答带 `.download-faq-band`（内嵌 `div#download` 与 `section#faq`）、收口横幅 `.closing-band`）且页面无重复 ID，顶栏导航恰为上述 5 项锚点；3 张结果卡等宽，`facts` 条、首页厂商价目表、`orcaHighlight`、`versionLag` 残留均为 `0`；`#providers` 6 卡 4 筛选正常联动；`#faq` 恰为 5 条闭合 `<details class="faq-item">`；下载双卡在 `768` / `1280` / `1440` / `1920` 视口浅深主题下 `align-items: stretch` 等高且 CTA 按钮顶部偏移差为 `0px`，固定中性蓝 `v0.4.0` 差异条在 `windows.tag === mac.tag` 时仍显示且背景色精确为 `rgba(0, 88, 184, 0.08)`（Light）与 `rgba(112, 190, 255, 0.12)`（Dark）。
+   - **体积与代码红线（Node 实测 `dist/`）**：总产物 **`710,971 B`**（上限 `1,572,864 B`），JS 合计 **`1,667 B` gz**（上限 `3,072 B`），CSS 合计 **`8,181 B` gz**（上限 `12,288 B`），ZH `index.html` **`18,297 B` gz**、EN `en/index.html` **`16,757 B` gz**（上限各 `20,480 B`），WebFont **`0 B`**（共 21 个产物文件）；SVG 无嵌套 `<defs>` 与 `NaN` / `Infinity`，CSS 无 `transition: all`、`light-dark(`、`@supports`、`hero-reveal`。
+4. **关联 Python 与文档静态门禁（本轮同步实测）**：`pytest -q tests/test_architecture.py tests/test_audit_fixes_w6_build.py` 全量通过且 `0 skipped`（保护行 `L208-209`、`L211-224`、`L257-261`、`L265-266` 逐字未动，仅改 `L267-269` 指向并新增 1 个纯增量测试函数）；README 行数与 UTF-8 字节数分别为 ZH `135` 行 / `14,649 B`（LF）、EN `137` 行 / `15,340 B`（LF）；跨 README、`docs/*.md` 与 `site.ts` 文档 URL 的相对链接与 GitHub 标题 slug 锚点检查 `broken_links == 0`、`broken_anchors == 0`；禁词负向扫描 `0` 命中。D-33 监控确认全部浏览器与构建子进程 `self_fg_steals == 0`、`NotifyIconSettings delta == 0`、前台窗口切换 `0` 次，生产进程 `PID 133584` 全程存活。
+5. **UI Diff-Only 预览证据与发布流程硬锁**：本分支已用 headless Playwright 对 `site/dist/` 导出 24 张 PNG（`zh` / `en` 在 `1440×900` 与 `375×812` 的 Light/Dark 全页图各 4 张、`#download` 区块与下载网格特写各 8 张）及 `preview-geometry-receipt.json`，存放于 `C:\Users\zcx1219\AppData\Roaming\orca\agy-sessions\3785c1b5ec8add65e13aa3e4306f2c99\brain\186d1344-bcba-4583-9274-8344f18687c1\scratch\site_r10_preview\`。当前公网 `main` 仍为 `a53b2786`（对应已上线 Site-R9 `48bea8b`、Pages Run `52451308733`），**本波次未触发 `pages.yml`、未改动 tag / Release、未上线**；后续须依次完成 UI Designer Diff-Only 初筛（审两张新 OG 与预览截图）、QA Stage 1 独立签收、主人二次确认后，方可 `--ff-only` 合入 `main` 并推送触发部署。
 
 ---
 
@@ -943,6 +1023,9 @@ hero_showcase_scripts:
 | **D-55** | `2026-12-29` | **概览/Token 双页 Apple HIG Bento 仪表盘与 6 套双主题配色（`D-55a/b`，`Contract Frozen (v1.1-frozen · Queued after P2.5; extended by D-57)`）**：`D-55a` 不新增第 6 项一级导航，`概览`（Hero 双卡 + 2 列套餐 + Agent 树）与 `Token 统计`（4 格微折线 KPI + `62/38` 趋势占比交叉筛选 + 默认折叠 12 周热力矩阵）双页齐步支持「Bento 看板 / 经典单列」切换（`appearance.extra["dashboard_density"]`，`<700dp` 自动单栏降级）；`D-55b` 上线 6 套双主题配色（`appearance.extra["color_palette"]`：`blue`/`graphite`/`indigo`/`teal`/`warm`/`hc`，锁定 3 项实算 WCAG/AAA 色值：`teal` Light `btn_fill` `#0B6E65`、`hc` Light `#083EA0`/`#353840`、`hc` Dark `#78C8FF`+`#000000`，告警语义恒定、灵动岛恒暗 `#14161B`），并已完成 `R11-0` `CONDITIONAL_GO`（`ddl.rs` 仅追加 `idx_events_model_ts`）。 | 提升宽屏态势总览密度与 AI Tokenomics 分析效率，提供护眼与 AAA 高对比可选配色且零改动 `config.rs`/`Oracle`/`tpm-ffi`。 | Owner Item 214（`e2535` / `e2547`）& `wave-r11` `v1.1-frozen` |
 | **D-56** | `2026-12-29` | **P2 Windows Rust `v0.4.0` 增量挂载与 `Site-R9` 两阶段无竞态发版（`D-56a/b/c`，`Implemented (main @ 48bea8b)`）**：`D-56a` 将纯净 3 文件 `TokenPlanMonitor-0.4.0-win64.zip`（`2,641,877 B`，SHA-256 `856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0`）+ `.zip.sha256`（`99 B`）增量挂载至既有 `v0.4.0` Release，严禁移动 `v0.4.0` tag（保留 `f4568bc` macOS DMG）且零触发旧 Python `release.yml`；`D-56b` 零 Rust 改动复用现网已签收 `b3206df` 二进制（`5,008,896 B` / `4.777 MiB`，`rust/**` / `assets/design-tokens.json` / `.github/workflows/**` `0 diff`），旧 Python CI 与 `rust-windows` CI 延至 `P2.5 CI Hygiene`；`D-56c` 执行 Pre-Phase 独立分支零公网写入 → Stage 1 三方盲审签收硬停待主人二次放行 → Phase 1 Release 挂载 → Phase 2 回填 `release.json` / `README*.md` + 在线 `verify:release` + `pages.yml` Run `52451308733` + Stage 2 `P2_DEPLOY_ACCEPTED`。 | 规避旧 `release.yml` 标签触发误跑 PyInstaller 陷阱与 `pages.yml` 竞态死链，在零重编译、零干扰现网前提下安全完成双端 `v0.4.0` 与官网 SSOT 同步。 | Owner Item 230（`e2813` / `e2859`）& `p2-release-site-r9-spec-v1-frozen` |
 | **D-57** | `2026-12-29` | **Wave R11 横向实时拖拽、Apple HIG 居中舒适列、WCAG/AAA 锁点与 P0–P2 研测新流程（`Contract Frozen (v1.1-frozen · Queued after P2.5)`）**：① 将 Win32 模态 `SC_SIZE` 实时重绘（RAII 摘钩 + `RefCell::try_borrow_mut` 防重入 + `DesktopCard` 防自递归）、屏障保序 `coalesce_events`、`on_user_resize_exit` 读 `get_client_size()`、共享 `responsive_column` 宽屏居中舒适列（`Settings 880dp` / `Hookup 1040dp + 3×3` / `Dashboard 1440dp`、`920×640` 默认 `0 px diff`）、`History`/`Tokens` 工具栏限宽收口、侧栏拖拽 snap 与 `overlay_anim` 防 panic、3 项实算 WCAG/AAA 色板锁（`teal` Light `#0B6E65`、`hc` Light `#083EA0`/`#353840`、`hc` Dark `#78C8FF`+`#000000`）及 `R11-0` `CONDITIONAL_GO`（`idx_events_model_ts`）合入 `Wave R11 v1.1-frozen` 统一交付（`AC-R11-01..12` / 18 行真值表）；② 自 `P2.5` / `Wave R11` 起正式执行 **P0–P2 研测新流程**：PM 整轮需求收口、调研与契约类 Item 冻结即结单 `Done`、单波次共享验收单（含 OpenSpec 风格 Delta 与冻结前机检硬指标）、隔离分支 UI 快速复核 + QA 门禁签收后再合入 `main`。 | 统一根治横向拖拽卡顿/宽屏失衡与色板对比度边界，同时通过精简流程与共享验收单降低多角色往返并把好合入质量关。 | Owner Item 235（`e2855`）& `wave-r11 v1.1-frozen` 规格/架构契约 |
+| **D-59a** | `2026-12-30` | **README 用户向 9 节 1:1 瘦身与 5 份文档外移承接（`D-59a`，分支 `docs/readme-site-user-reorg` 已实现并本地验证，待 UI/QA 签收与主人确认后合入）**：`README.md` 实测 `135` 行 / `14,649 B`（LF，上限 `<=190` 行且 `<=16,384 B`），`README.en.md` 实测 `137` 行 / `15,340 B`（LF，上限 `<=195` 行且 `<=16,384 B`），双语严格 9 个 H2 一一对应且第 7 节保留 `## 隐私与安全边界` / `## Privacy and Security Boundaries`（`site.ts` 书签锚点兼容），`README.en.md` 顶部链接 `docs/glossary-zh-en.md`；新增 `docs/user-guide.md`、`docs/cli-hookup.md`、`docs/data-and-uninstall.md`、`docs/providers-and-pricing.md`、`docs/glossary-zh-en.md` 完整承接用户指南、CLI 接入、数据与卸载路径、厂商价目与术语表，零用户信息丢失；`docs/development.md` 承接源码运行与 `New-AppShortcuts.ps1` 并保留全部 5 处 pytest 标题锚点，`THIRD_PARTY_NOTICES.md` 承接 CC Switch（`ef7b77dee255e2c3b9a594de454eae21476ca687`）与百炼 CLI（`fa8330c27862635f7d769c5488c33a06a47063d5`）固定提交及上游源码路径（含 `packages/commands/src/commands/usage/`）；`site/src/data/site.ts` 以常量集中管理全部新文档 URL，README、`site.ts` 与开发文档链接锚点机检零失效。 | 消除 README 信息过载与内部工程细节外露，在保留全部用户信息与书签锚点兼容的前提下实现双语文档单一信息源分层。 | Owner Item 265（`e3218`）& `Site-R10` `v1.0-frozen` 共享验收单 |
+| **D-59b** | `2026-12-30` | **`M24` 与 Gate 0 十二项偏差（`G0-01..G0-12`）全部清零（`D-59b`，同分支实现并验证，未上线）**：全站、双 README 与新文档统一按平台拆分 `v0.4.0` 真实范围——macOS 为 2 个云端套餐（单账号）、6 个 Agent（其中 3 个支持子代理）、2 个本地计量日志源（在按量页内展开 4 层视图，无独立 Token 统计窗）、仅 Claude Code 1-CLI 切源、`NSPanel` 悬浮窗（非硬件刘海、无 3 分类凹槽与 `Bot` 徽标）、单账号 3 列按量卡；术语统一为 `macOS 灵动岛` / `Windows 悬浮胶囊`（EN：`macOS Dynamic Island` / `Windows Floating Pill`）；Windows Hermes 默认路径更正为 `%LOCALAPPDATA%\hermes\config.yaml`（macOS/Linux 为 `~/.hermes/config.yaml`）；Windows 凭据管理器卸载表补齐 `plan:{safe_id}:credentials`、`plan_inference:{safe_id}:{scope_slug}`、`hookup_manual:{provider}`、`hookup_manual:custom:{origin_sha256_16}` 共 4 个槽位；百炼配额监控（北京地域）与 Coding Plan CLI 接入（支持国际站端点 `coding-intl.dashscope.aliyuncs.com`）明确拆开；清除 `PLANNER_RESPONSE`、commit 短哈希与内部工程指标；官网 `#history` 槽位更名 `#interface`（`真实桌面界面` / `Real Desktop Interface`，图注标明 Windows 主窗概览预览示例数据），`history{,-dark}.png` 保持字节 `0 diff`；`Site-R10` 合入后 `Phase M0` 对 `site/**`、`README*.md`、`docs/*.md` 严格 `0 diff`。 | 关闭只读审计发现的 12 项 Gate 0 诚实性偏差，使对外表述与双端已发布二进制真实能力一致，并避免后续 `Phase M0` 文档二次返工。 | Owner Item 265（`e3218`）& `Site-R10` `v1.0-frozen` 共享验收单 |
+| **D-59c** | `2026-12-30` | **官网 6 屏重组、下载等高与固定差异条、OG 双语重绘及三段发布硬锁（`D-59c`，同分支实现并验证，未上线）**：`<main id="main">` 收敛为严格 6 个直属 `<section>`（Band 1 Hero `.hero`；Band 2 `#features` 3 张等宽结果卡；Band 3 `.ecosystem-band` 内嵌 `div#providers` 6 卡 4 筛选 `all`/`cloud`/`local`/`metered` 与子锚点 `div#agents`；Band 4 `section#interface` 内嵌 `div#privacy`；Band 5 `.download-faq-band` 内嵌 `div#download` 与 `section#faq`；Band 6 `.closing-band` 收口 CTA），顶栏 5 项 `#features`/`#providers`/`#privacy`/`#download`/`#faq`，页脚 3 列；移除 `facts` 指标条、首页厂商价目表、`orcaHighlight` 自指 CSS/SVG 文案（保留 OpenClaw 深色圆底托 `--openclaw-backing: rgba(255,255,255,0.35)` 与无边框 `Bot` 徽标）、`versionLag` 分支与 AI 腔口号；`#features` 改为 3 张等宽用户收益卡并以 `meta.jsonLdFeatureList`（`>=4` 项）与 JSON-LD `featureList` 解耦；`HeroQuotaCard.astro` 保持 `0 diff`（4 页签、`#14161B`、3 段 Token、键盘无障碍契约不变）；下载区 `>=768px` 双卡 `align-items: stretch` 等高、`margin-top: auto` 对齐 CTA 且按钮顶差 `0px`，固定中性蓝 `v0.4.0` 差异条（`rgba(0,88,184,0.08)` / `rgba(112,190,255,0.12)`）在 `windows.tag === mac.tag` 时照常显示，`#faq` 为 5 条 `<details class="faq-item">`；OG 双语图按冻结文案重绘（`1200×630`、`min_alpha == 255`）且全部非 OG PNG 严格 `0 diff`；发布流程硬锁为 UI Designer Diff-Only 初筛、QA Stage 1 独立签收、主人二次确认后才 `--ff-only` 合入 `main` 并推送触发 `pages.yml`（零 tag 变更）。 | 以真实用户任务流替代工程汇报式首页，消除同 tag 双端能力错位下的下载误导，并用三段签收门禁保障公网发布质量。 | Owner Item 265（`e3218`）& `Site-R10` `v1.0-frozen` 共享验收单 |
 
 ### 10.2 待确认假设清单（Open Assumptions）
 
