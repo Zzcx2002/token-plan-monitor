@@ -460,6 +460,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
     from token_plan_monitor.macos.agent_settings import AgentSettingsController
     from token_plan_monitor.macos.claude_settings import ClaudeSettingsController
     from token_plan_monitor.macos.codex_settings import CodexSettingsController
+    from token_plan_monitor.macos.controls import FlippedView
     from token_plan_monitor.macos.details_metered import render_metered_details_document
     from token_plan_monitor.macos.details_window import DetailsWindowController
     from token_plan_monitor.macos.settings_account_page import build_account_page
@@ -519,6 +520,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
     ag_ui = SimpleNamespace(
         confirm_claude_write=lambda lines, title="写入 Claude Code 配置？": (titles_seen.append(title), False)[1],
     )
+    ag_ui.claude_ctrl = ag_ui
     AgentSettingsController(ag_ui).install_antigravity_hook_action()
     assert titles_seen == ["写入 Antigravity Hook 配置？"]
     # ClaudeSettingsController.confirm_claude_write accepts title=
@@ -639,7 +641,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         codex_provider="volcengine",
         _codex_options=(),
         codex_inference_key=None,
-        runtime=SimpleNamespace(codex_state=SimpleNamespace(catalog_status={})),
+        runtime=None,
         codex_regions={},
         codex_model_status_label=None,
         state=MonitorViewState(),
@@ -660,7 +662,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
     codex_ui.settings_ctrl = codex_ui
     init_settings_cred_cache(codex_ui)
     c_ctrl = CodexSettingsController(codex_ui)
-    codex_body = A.NSView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 440, 400))
+    codex_body = FlippedView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 440, 400))
     c_ctrl._build_codex_page("volcengine", Settings(provider="volcengine"), codex_body, 440.0, 408.0, 48.0)
     c_ctrl._build_codex_page("volcengine", Settings(provider="volcengine"), codex_body, 440.0, 408.0, 48.0)
     assert codex_load_calls == ["volcengine"]
@@ -724,6 +726,8 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         layout_token_stats=lambda **kw: resize_calls.append(kw),
         save_window_geometry=lambda _w: None,
     )
+    act_owner.token_stats_ctrl = act_owner
+    act_owner.details_ctrl = act_owner
     act = Actions.alloc().init()
     act.owner = act_owner
     notif = SimpleNamespace(object=lambda: "ts_win")
@@ -744,7 +748,8 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         metered_delete_price_action=lambda *a: None,
         storage=SimpleNamespace(load_pricing_overrides=lambda: (rule,)),
     )
-    p_body = A.NSView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 440, 400))
+    p_card_ui.settings_ctrl = p_card_ui
+    p_body = FlippedView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 440, 400))
     p_prefs = MeteredPreferences(
         accounts=(MeteredAccountConfig(account_id="a1", provider="deepseek", label="DS"),),
         alert_enabled=False,
