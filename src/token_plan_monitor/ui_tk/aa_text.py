@@ -359,6 +359,26 @@ def _render_aa_text_runs(
     return img
 
 
+def _pad_aa_image(img: Image.Image, target_w: int, target_h: int, anchor: str) -> Image.Image:
+    if img.size == (target_w, target_h):
+        return img
+    if "e" in anchor:
+        dx = target_w - img.width
+    elif "w" in anchor:
+        dx = 0
+    else:
+        dx = (target_w - img.width) // 2
+    if "n" in anchor:
+        dy = 0
+    elif "s" in anchor:
+        dy = target_h - img.height
+    else:
+        dy = (target_h - img.height) // 2
+    canvas_img = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+    canvas_img.paste(img, (dx, dy))
+    return canvas_img
+
+
 def _cached_aa_text_photo(
     canvas: tk.Canvas,
     text: str,
@@ -367,6 +387,8 @@ def _cached_aa_text_photo(
     *,
     cache: bool = True,
     reuse_photo: ImageTk.PhotoImage | None = None,
+    reuse_anchor: str = "w",
+    min_size: tuple[int, int] | None = None,
 ) -> ImageTk.PhotoImage | None:
     if sys.platform != "win32" or "\n" in text or "\r" in text:
         return None
@@ -399,11 +421,16 @@ def _cached_aa_text_photo(
         return None
     if not cache and reuse_photo is not None:
         try:
-            if (reuse_photo.width(), reuse_photo.height()) == img.size:
-                reuse_photo.paste(img)
+            rw, rh = reuse_photo.width(), reuse_photo.height()
+            if rw >= img.width and rh >= img.height:
+                reuse_photo.paste(_pad_aa_image(img, rw, rh, reuse_anchor))
                 return reuse_photo
         except (tk.TclError, AttributeError, RuntimeError):
             pass
+    if not cache and min_size is not None:
+        tw = max(img.width, min_size[0])
+        th = max(img.height, min_size[1])
+        img = _pad_aa_image(img, tw, th, reuse_anchor)
     try:
         photo = ImageTk.PhotoImage(img, master=canvas)
     except (tk.TclError, AttributeError, RuntimeError):
@@ -546,11 +573,17 @@ def draw_canvas_text(
     anchor: str = "w",
     tags: tuple[str, ...] | list[str] = (),
     cache: bool = True,
+    min_width: int = 0,
 ) -> int:
     """Draw FreeType 2D AA text on Windows Canvas, falling back to ``create_text``."""
     tags_tuple = tuple(tags) if isinstance(tags, (tuple, list)) else ((str(tags),) if tags else ())
     if sys.platform == "win32" and isinstance(canvas, tk.Canvas):
-        photo = _cached_aa_text_photo(canvas, text, font, fill, cache=cache)
+        if not cache and min_width > 0:
+            photo = _cached_aa_text_photo(
+                canvas, text, font, fill, cache=False, reuse_anchor=anchor, min_size=(min_width, 0),
+            )
+        else:
+            photo = _cached_aa_text_photo(canvas, text, font, fill, cache=cache)
         if photo is not None:
             final_tags = tags_tuple if "aa_text" in tags_tuple else (*tags_tuple, "aa_text")
             item_id = canvas.create_image(x, y, image=photo, anchor=anchor, tags=final_tags)
@@ -598,7 +631,13 @@ def update_canvas_text(
             text_changed = new_text != old_text
             existing = photos.get(item_id) if (text_changed and item_id in private_items) else None
             photo = _cached_aa_text_photo(
-                canvas, new_text, font, new_fill, cache=(not text_changed), reuse_photo=existing,
+                canvas,
+                new_text,
+                font,
+                new_fill,
+                cache=(not text_changed),
+                reuse_photo=existing,
+                reuse_anchor=anchor,
             )
             if photo is not None:
                 if photo is not existing:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Mapping
 from datetime import datetime
-from math import pi, sin
+from math import ceil, pi, sin
 from typing import Any
 
 from PIL import Image, ImageTk
@@ -148,8 +148,27 @@ def _subagent_badge_colors(win: Any) -> tuple[str, str | None]:
 
 def _add_elapsed_text(win: Any, x: float, y: float, text: str, started_at: datetime | None, fill: str) -> None:
     num_font = getattr(win, "_num_font", win._meta_font)
+    if text:
+        tmpl4 = "".join("4" if ch.isdigit() else ch for ch in text)
+        tmpl8 = "".join("8" if ch.isdigit() else ch for ch in text)
+        slot_w = ceil(max(
+            measure_canvas_text(win.canvas, text, num_font),
+            measure_canvas_text(win.canvas, tmpl4, num_font),
+            measure_canvas_text(win.canvas, tmpl8, num_font),
+        ))
+    else:
+        slot_w = 0
     item_id = draw_canvas_text(
-        win.canvas, win._pill_images, x, y, text=text, font=num_font, fill=fill, anchor="e", cache=False,
+        win.canvas,
+        win._pill_images,
+        x,
+        y,
+        text=text,
+        font=num_font,
+        fill=fill,
+        anchor="e",
+        cache=False,
+        min_width=slot_w,
     )
     if started_at is not None:
         win._elapsed_items.append((item_id, started_at, text))

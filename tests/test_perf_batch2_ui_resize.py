@@ -1829,13 +1829,14 @@ def test_idle_runtime_periodic_ticks_zero_gdi_leak(
             text: str,
             font: Any,
             fill: str,
-            *,
-            cache: bool = True,
-            reuse_photo: Any = None,
+            *args: Any,
+            **kwargs: Any,
         ) -> Any:
+            cache = args[0] if len(args) >= 1 else kwargs.get("cache", True)
+            reuse_photo = args[1] if len(args) >= 2 else kwargs.get("reuse_photo", None)
             cache_map = aa_text._AA_PHOTO_CACHE.get(canvas.winfo_toplevel()) if cache else None
             before_len = len(cache_map) if cache_map is not None else 0
-            res = orig_cached_aa(canvas, text, font, fill, cache=cache, reuse_photo=reuse_photo)
+            res = orig_cached_aa(canvas, text, font, fill, *args, **kwargs)
             photo_stats["calls"] += 1
             if not cache:
                 if reuse_photo is not None and res is reuse_photo:
@@ -1880,3 +1881,102 @@ def test_idle_runtime_periodic_ticks_zero_gdi_leak(
         )
     finally:
         _teardown_isolated_monitor_ui(app)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows FreeType Layout.BASIC regression")
+def test_aa_text_layout_basic_px12_elapsed_clock_zero_allocs_and_clean_shrink(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Pillow Layout.BASIC at px=12, trailing '4' overhang must cause 0 allocs and clean shrink."""
+    from PIL import Image, ImageFont, ImageTk
+
+    from token_plan_monitor.ui_tk.agent_island_rows import _add_elapsed_text
+
+    orig_truetype = aa_text.ImageFont.truetype
+
+    def _basic_truetype(*args: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("layout_engine", ImageFont.Layout.BASIC)
+        return orig_truetype(*args, **kwargs)
+
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    canvas = tk.Canvas(host, width=200, height=40, bg="#FFFFFF", highlightthickness=0)
+    try:
+        aa_text.ImageFont.truetype = _basic_truetype
+        aa_text._load_freetype_font.cache_clear()
+        aa_text._measure_freetype_width.cache_clear()
+
+        font = ("Segoe UI", -12, "normal")
+        started_at = datetime(2026, 12, 29, 12, 0, 0, tzinfo=UTC)
+        fake_win = SimpleNamespace(
+            canvas=canvas,
+            _num_font=font,
+            _meta_font=font,
+            _pill_images=[],
+            _elapsed_items=[],
+            _redraw=lambda: None,
+        )
+        _add_elapsed_text(fake_win, 180, 20, "02:01", started_at, "#5E6675")
+        assert len(fake_win._elapsed_items) == 1
+
+        orig_cached_aa = aa_text._cached_aa_text_photo
+        stats = {"calls": 0, "reuses": 0, "allocs": 0}
+
+        def _spy(
+            c: tk.Canvas,
+            text: str,
+            fnt: Any,
+            fill: str,
+            *args: Any,
+            **kwargs: Any,
+        ) -> Any:
+            cache = args[0] if len(args) >= 1 else kwargs.get("cache", True)
+            reuse_photo = args[1] if len(args) >= 2 else kwargs.get("reuse_photo", None)
+            res = orig_cached_aa(c, text, fnt, fill, *args, **kwargs)
+            stats["calls"] += 1
+            if not cache and reuse_photo is not None and res is reuse_photo:
+                stats["reuses"] += 1
+            elif res is not None:
+                stats["allocs"] += 1
+            return res
+
+        monkeypatch.setattr(aa_text, "_cached_aa_text_photo", _spy)
+        for sec in range(6, 36):
+            agent_island_renderer.tick_elapsed_items(fake_win, now=started_at + timedelta(minutes=2, seconds=sec))
+
+        assert stats["calls"] == 30, f"Expected 30 BASIC elapsed ticks, got {stats}"
+        assert stats["allocs"] == 0, f"Layout.BASIC px=12 elapsed ticks allocated new PhotoImage: {stats}"
+        assert stats["reuses"] == 30, f"Layout.BASIC px=12 elapsed ticks failed to reuse PhotoImage: {stats}"
+
+        monkeypatch.setattr(aa_text, "_cached_aa_text_photo", orig_cached_aa)
+
+        for anchor, margin_x in (("e", 0), ("w", 27)):
+            opaque_small = Image.new("RGBA", (27, 17), (255, 0, 0, 255))
+            padded = aa_text._pad_aa_image(opaque_small, 28, 17, anchor)
+            assert padded.size == (28, 17)
+            for y in range(17):
+                assert padded.getpixel((margin_x, y))[3] == 0
+
+            reuse_photo = ImageTk.PhotoImage(Image.new("RGBA", (28, 17), (255, 0, 0, 255)), master=canvas)
+            assert not tk_root.tk.getboolean(tk_root.tk.call(str(reuse_photo), "transparency", "get", margin_x, 0))
+
+            res = aa_text._cached_aa_text_photo(
+                canvas,
+                "02:15",
+                font,
+                "#F5F7FA",
+                cache=False,
+                reuse_photo=reuse_photo,
+                reuse_anchor=anchor,
+            )
+            assert res is reuse_photo
+            assert (res.width(), res.height()) == (28, 17)
+            for y in range(17):
+                assert tk_root.tk.getboolean(
+                    tk_root.tk.call(str(reuse_photo), "transparency", "get", margin_x, y)
+                ) is True
+    finally:
+        aa_text.ImageFont.truetype = orig_truetype
+        aa_text._load_freetype_font.cache_clear()
+        aa_text._measure_freetype_width.cache_clear()
+        host.destroy()

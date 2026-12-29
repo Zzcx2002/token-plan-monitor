@@ -104,10 +104,11 @@ jobs:
   test-macos:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
