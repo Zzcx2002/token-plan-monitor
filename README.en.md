@@ -38,9 +38,9 @@ Three cloud plan providers today — **Volcengine Ark (火山方舟)** (Agent Pl
 | Platform | Version | Download | Requirements |
 | --- | --- | --- | --- |
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
-| Windows | v0.3.0 (published); native Rust v0.4.0 on `main` | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64-bit |
+| Windows | v0.4.0 (native Rust portable build) | [TokenPlanMonitor-0.4.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip) | Windows 10 / 11 · 64-bit |
 
-> **Native Rust Windows `v0.4.0` (`b3206df` verified baseline) footprint**: single-file **`4.777 MiB`** (exact `5,008,896 B` · `FileVersion 0.4.0.0`), `PrivWS 13.12–17.09 MiB`, `GDI 16 / USER 14`, `0 GPU / VCRUNTIME140 / winmm DLL`, `123` ClearType scenes, `184/184` Golden Oracle `0 diff`. Currently the download link above still points to the published `v0.3.0` portable ZIP until the `v0.4.0` Windows ZIP is uploaded to Releases.
+> **Native Rust Windows `v0.4.0` (`b3206df` verified baseline) footprint**: single-file **`4.777 MiB`** (exact `5,008,896 B` · `FileVersion 0.4.0.0`), `PrivWS 13.12–17.09 MiB`, `GDI 16 / USER 14`, `0 GPU / VCRUNTIME140 / winmm DLL`, `123` ClearType scenes, `184/184` Golden Oracle `0 diff`. The download link above provides the `v0.4.0` native Rust portable ZIP (`2,641,877 B`, SHA-256: `856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0`).
 
 Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch guidance are under [Install](#install); the [product site download section](https://zzcx2002.github.io/token-plan-monitor/en/#download) links to the same files. Windows can also [run from source](#run-from-source).
 
@@ -82,13 +82,13 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 | | macOS | Windows |
 | --- | --- | --- |
-| Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (`v0.3.0`); native Rust single-file `v0.4.0` verified at `b3206df` (`4.777 MiB` / `5,008,896 B`) |
+| Distribution | DMG on GitHub Releases (v0.4.0) | native Rust single-file portable zip on GitHub Releases (`v0.4.0`, `4.777 MiB` / `5,008,896 B`) |
 | Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (native exe, `0 GPU / VCRUNTIME140 / winmm DLL`); Python 3.11+ for legacy source runs |
 | Providers | Volcengine Ark + Model Studio + Xiaomi MiMo Token Plan + local Antigravity / Codex probes + Metered APIs (multi-plan & multi-account) | same |
 | Desktop card | three columns, Bento rings, or stacked metered multi-balance card; floating card or desktop component | minimal floating card: no min/max/close buttons; keeps drag, refresh, 8-direction resize, theme toggle, and 4 layouts (`bar`, `ring`, `stacked_plans`, `stacked_metered`) |
 | 9-CLI hookup | Claude Code, Codex CLI, Hermes, OpenClaw (macOS AppKit keeps Settings > Agent 接入 5-tab baseline) | Full 9-CLI Plan-First hookup (top-level L1 Agent 接入 sidebar tab + 4-subtab Settings Center) |
 | Token stats | yes (dedicated Token 统计 window from menu bar, details footer, or `⌘T`) | yes (L1 sidebar Token 统计 tab & tray menu) |
-| Low-quota alerts | Notification Center, configurable threshold, click opens details | tray balloon toast, configurable threshold; toast clicks are limited (see Alerts) |
+| Low-quota alerts | Notification Center, configurable threshold, click opens details | native Win32 tray notification, configurable threshold; toast click limit applies only to `v0.3.0` / Python (see Alerts) |
 | Usage history & trends | yes (trend line in the details window + usage-history window) | yes (trend line in the details window + usage-history window) |
 | Appearance | light / dark / system, switchable in-app | light / dark / system, switchable in-app |
 | Credential storage | macOS login keychain | Windows Credential Manager |
@@ -137,21 +137,21 @@ shasum -a 256 -c TokenPlanMonitor-0.4.0-arm64.dmg.sha256
 
 The bundle is only ad-hoc signed locally: no Developer ID signature, no Apple notarization. A copy downloaded from the network may be blocked by Gatekeeper on first launch. Once you are satisfied with the source, use **Open Anyway** under System Settings > Privacy & Security, then confirm **Open**. Do **not** turn off your system security protections or strip the app's quarantine attribute.
 
-> `v0.4.0` ships the macOS Apple Silicon DMG first; the Windows portable zip stays at `v0.3.0`. Windows users wanting `v0.4.0` features can [run from source](#run-from-source).
+> `v0.4.0` ships both the macOS Apple Silicon DMG (`f4568bc`) and the Windows native Rust portable ZIP (`b3206df`).
 
 ### Windows
 
 #### Portable build (recommended)
 
-Download [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) and its matching [.sha256 checksum file](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip.sha256) from the [GitHub Release v0.3.0](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.3.0) page into the same folder. Verify the archive first, in PowerShell:
+Download [TokenPlanMonitor-0.4.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip) and its matching [.sha256 checksum file](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip.sha256) from the [GitHub Release v0.4.0](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.4.0) page into the same folder. Verify the archive first, in PowerShell:
 
 ```powershell
-$expected = (Get-Content .\TokenPlanMonitor-0.3.0-win64.zip.sha256 -TotalCount 1).Split(" ")[0].ToLower()
-$actual = (Get-FileHash .\TokenPlanMonitor-0.3.0-win64.zip -Algorithm SHA256).Hash.ToLower()
+$expected = (Get-Content .\TokenPlanMonitor-0.4.0-win64.zip.sha256 -TotalCount 1).Split(" ")[0].ToLower()
+$actual = (Get-FileHash .\TokenPlanMonitor-0.4.0-win64.zip -Algorithm SHA256).Hash.ToLower()
 if ($expected -eq $actual) { "OK" } else { "MISMATCH" }
 ```
 
-With Git Bash or coreutils you can instead run `sha256sum -c TokenPlanMonitor-0.3.0-win64.zip.sha256` — it must print `OK`.
+With Git Bash or coreutils you can instead run `sha256sum -c TokenPlanMonitor-0.4.0-win64.zip.sha256` — it must print `OK`.
 
 Once verified, extract the zip into a folder **your user can write to** (e.g. under `%LOCALAPPDATA%\Programs` or Documents; do not use protected locations such as `C:\Program Files`) and double-click `TokenPlanMonitor.exe`. The app is portable: config, history and logs are written to the `data\` and `logs\` folders next to the exe. Moving the whole folder migrates everything; deleting it uninstalls the app (the Credential Manager entries must be removed separately, see below). No administrator rights needed, no login item.
 
@@ -191,7 +191,7 @@ The Settings window opens automatically on first launch. **Volcengine Ark and Mo
 
 Common traps:
 
-- `sk-...` keys (Model Studio also issues `sk-sp-...` plan keys) are **inference API keys**. They cannot be used as Ark/Model Studio AK/SK, nor in place of Xiaomi MiMo's `tp-…`/`ttp-…` Token Plan keys. You only need an inference key in addition if you use the Claude Code / Codex CLI hookup under the **Agent 接入** tab (Xiaomi MiMo lets you reuse its plan key).
+- `sk-...` keys (Model Studio also issues `sk-sp-...` plan keys) are **inference API keys**. They cannot be used as Ark/Model Studio AK/SK, nor in place of Xiaomi MiMo's `tp-…`/`ttp-…` Token Plan keys. You only need an inference key in addition if you use the 9-CLI hookup under the **Agent 接入** tab (Xiaomi MiMo lets you reuse its plan key).
 - Region: Volcengine Ark defaults to `cn-beijing`. Model Studio accepts only `cn-beijing` (overseas regions such as `ap-southeast-1` are disabled). Xiaomi MiMo accepts `cn` (China), `sgp` (Singapore), or `ams` (Europe) matching your subscription cluster. Antigravity and Codex use `local`.
 - Your system clock must be accurate — request signing depends on it.
 - Leaving the Secret field empty keeps the stored secret; the UI never echoes the original secret back.
@@ -240,11 +240,11 @@ Native Rust Windows uses a unified main window with a **5-L1 full-height left si
 
 <img src="docs/images/island-expanded.png" width="460" alt="Native Windows Dynamic Island expanded state (dark 125% DPI): Orca badge, 2-subagent aligned session tree, awaiting approval card, and Top-3 model summary (offline preview, sample data)">
 
-### Multi-plan, metered multi-balance, Token Stats & Wave R10A–R10E highlights
+### Multi-plan, metered multi-balance, Token Stats & v0.4.0 desktop highlights
 
 - **Navigation & Settings Center**: macOS keeps its native AppKit / PyObjC 5-tab Settings baseline (**套餐 / 按量 / 偏好 / Agent / Agent 接入**); Windows promotes **Agent 接入** to the top-level L1 sidebar and keeps **4** sticky Settings subtabs (**套餐 / 按量 / 偏好 / Agent 监控**) with collapsible sections for cloud/local quota sources, 5 metered API providers & local proxy, appearance/refresh/alerts, and 14 built-in local Agents + custom keywords.
 - **Token Stats & Dynamic Island linkage**: the dedicated **Token 统计** view breaks down strictly 3 UI segments — **Input / Output (inline reasoning note) / Cache read** (raw ledger lossless) — with cache-hit rings and multi-day trends, linked live via `+Δ` pulses to the Dynamic Island (14 built-in Agents, Hook tracking, 5 subagent trackers).
-- **Wave R10A–R10E highlights (`b3206df`)**: Soft-Bevel Obsidian Gauge icon & dual-theme icon pool (42 PNGs / 16 dark pairs incl. `zcode`); Pass-2 opaque L3 dropdowns & hover tooltips; offline `缓存` (Cached) and `重置待确认` (Reset pending) amber pills; aligned Agent tree & borderless cyan `Bot` pill; monotonic phase icons (`R-A` / `W-A` / `W-C` / error cross) with instant reduced-motion snapping.
+- **Desktop visual & interaction highlights (`b3206df`)**: Soft-Bevel Obsidian Gauge icon & dual-theme icon pool (42 PNGs / 16 dark pairs incl. `zcode`); opaque L3 dropdowns & hover tooltips; offline `缓存` (Cached) and `重置待确认` (Reset pending) amber pills; aligned Agent tree & borderless cyan `Bot` pill; monotonic phase icons (`R-A` / `W-A` / `W-C` / error cross) with instant reduced-motion snapping.
 
 ### Usage history and low-quota alerts
 
@@ -470,7 +470,7 @@ Switching providers never reads or overwrites the other provider's credentials, 
 | 刷新间隔（分钟，5–1440） | Refresh interval (minutes, 5–1440) |
 | 凭据说明 | Credential help |
 | 检查凭据 / 重试 / 连接账号 | Check credentials / Retry / Connect account |
-| Agent 接入 | Agent hookup (settings tab containing the Claude Code / Codex CLI sections) |
+| Agent 接入 | Agent hookup (top-level L1 9-CLI sidebar tab on Windows; Settings tab on macOS) |
 | Claude Code 接入 / 写入 Claude 配置 / 确认写入 | Claude Code hookup / Write Claude config / Confirm write |
 | Codex CLI 接入 / 写入 Codex 配置 | Codex CLI hookup / Write Codex config |
 | 概览 / Token 统计 | Overview / Token statistics |

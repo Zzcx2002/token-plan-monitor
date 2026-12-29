@@ -45,7 +45,7 @@ export const zh = {
     primaryCta: '立即下载',
     secondaryCta: '查看 GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64 位) {winVersion}',
-    uiNote: '应用界面目前为中文；Windows 原生 Rust 单文件版 v0.4.0（4.777 MiB / 5,008,896 B，FileVersion 0.4.0.0）已在本机打包验收待公开挂载，当前线上公开 Release 仍为 v0.3.0。',
+    uiNote: '应用界面目前为中文；macOS 与 Windows 原生 Rust 单文件版（4.777 MiB / 5,008,896 B）均已发布 v0.4.0。',
     previewCaption: '产品界面预览 · 示例数据（切换标签探索四类视图，灵动岛支持待机与展开切换）',
     previewAria: '产品桌面与灵动岛交互预览',
   },
@@ -384,7 +384,7 @@ export const zh = {
     description: '免费、MIT 开源，不需要注册。macOS 与 Windows 均提供公开发行包。',
     comingSoonBadge: '即将发布',
     verified: '发布信息核对日期：{date}',
-    versionLag: '注：当前线上公开 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；原生 Rust 单文件 v0.4.0（4.777 MiB / 5,008,896 B，FileVersion 0.4.0.0）已从 b3206df 完成本地打包验收，待确认后挂载至 Release。',
+    versionLag: '注：当前公开 Windows 发行包（{windowsVersion}）与 macOS（{macVersion}）存在版本差，请以 Releases 页面最新资产为准。',
     mac: {
       badge: '可下载',
       title: 'macOS',
@@ -399,7 +399,7 @@ export const zh = {
       badge: '可下载',
       title: 'Windows',
       requirements: 'Windows 10 / 11 · 64 位 · {version}',
-      description: '当前公开包为 v0.3.0 便携 ZIP（pystray 托盘提示点击受限仅限于 v0.3.0 / Python 旧版）；原生 Rust 单文件 v0.4.0（4.777 MiB，0 GPU / VCRUNTIME140 / winmm DLL）已从 b3206df 验收完毕，待公开挂载。',
+      description: '原生 Rust 单文件便携 ZIP（解压即运行 TokenPlanMonitor.exe，单文件 4.777 MiB，0 GPU / VCRUNTIME140 / winmm DLL，免装 Python；旧版 pystray 托盘提示点击限制仅限于 v0.3.0 / Python）。',
       cta: '下载便携 ZIP',
       checksum: 'SHA-256 校验文件',
       source: '也可以从源码运行',
@@ -421,8 +421,8 @@ export const zh = {
         answer: '不会。应用零遥测、无云端账号，仅访问您主动配置的官方 HTTPS 配额/账单接口与本机 127.0.0.1 / CLI 通道。API 密钥存储在 macOS 钥匙串或 Windows 凭据管理器中；本地日志扫描严格只读且仅统计计数字段，绝不读取对话正文、系统提示词、Google OAuth 或 ~/.codex/auth.json。',
       },
       {
-        question: 'macOS 与 Windows 分别采用什么技术实现？Windows Rust v0.4.0 何时可下载？',
-        answer: 'macOS 版目前为原生 AppKit / PyObjC 菜单栏与刘海灵动岛应用，公开 Release 为 v0.4.0 DMG。Windows 线上公开 Release 目前仍为 v0.3.0 便携 ZIP（pystray 气泡点击限制仅适用 v0.3.0 / Python 旧版）；原生 Rust 单文件 v0.4.0（4.777 MiB / 5,008,896 B，FileVersion 0.4.0.0，PrivWS 13.12–17.09 MiB，GDI 16 / USER 14，123 个 ClearType 场景，184/184 Oracle 0 diff）已从 b3206df 完成本地打包验收，待确认后挂载至 v0.4.0 Release。',
+        question: 'macOS 与 Windows 分别采用什么技术实现？',
+        answer: 'macOS 版为原生 AppKit / PyObjC 菜单栏与刘海灵动岛应用（v0.4.0 DMG）。Windows 版已发布原生 Rust 单文件 v0.4.0 便携 ZIP（4.777 MiB / 5,008,896 B，FileVersion 0.4.0.0，PrivWS 13.12–17.09 MiB，GDI 16 / USER 14，123 个 ClearType 场景，184/184 Oracle 0 diff；pystray 气泡点击限制仅适用 v0.3.0 / Python 旧版）。',
       },
       {
         question: 'Token 统计为什么只分“输入 / 输出 / 缓存读”3 类？',

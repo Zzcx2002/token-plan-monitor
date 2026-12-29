@@ -45,7 +45,7 @@ export const en = {
     primaryCta: 'Download',
     secondaryCta: 'View on GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64-bit) {winVersion}',
-    uiNote: 'The app interface is currently Chinese-only. Native Rust Windows single-file v0.4.0 (4.777 MiB / 5,008,896 B, FileVersion 0.4.0.0) is packaged and verified locally pending public upload; the published Release ZIP is still v0.3.0.',
+    uiNote: 'The app interface is currently Chinese-only. Both macOS and native Rust single-file Windows (4.777 MiB / 5,008,896 B) ship as v0.4.0.',
     previewCaption: 'Product UI preview · Sample data (switch tabs to explore views; toggle Dynamic Island idle/expanded)',
     previewAria: 'Interactive desktop and Dynamic Island preview',
   },
@@ -384,7 +384,7 @@ export const en = {
     description: 'Free, MIT licensed, and no registration. Public downloads are available for both macOS and Windows.',
     comingSoonBadge: 'Coming soon',
     verified: 'Release information checked {date}',
-    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) currently trails macOS ({macVersion}); native Rust single-file v0.4.0 (4.777 MiB / 5,008,896 B, FileVersion 0.4.0.0) is packaged and verified locally from b3206df pending Release upload.',
+    versionLag: 'Note: The published Windows release ZIP ({windowsVersion}) differs from macOS ({macVersion}); check the Releases page for the latest builds.',
     mac: {
       badge: 'Available',
       title: 'macOS',
@@ -399,7 +399,7 @@ export const en = {
       badge: 'Available',
       title: 'Windows',
       requirements: 'Windows 10 / 11 · 64-bit · {version}',
-      description: 'Published package is the v0.3.0 portable ZIP (pystray bubble-click limitation applies only to v0.3.0 / legacy Python). Native Rust single-file v0.4.0 (4.777 MiB, 0 GPU / VCRUNTIME140 / winmm DLL) is verified locally from b3206df pending public upload.',
+      description: 'Native Rust single-file portable ZIP (extract and run TokenPlanMonitor.exe — 4.777 MiB, 0 GPU / VCRUNTIME140 / winmm DLL, no Python needed; legacy pystray bubble-click limit applies only to v0.3.0 / Python).',
       cta: 'Download portable ZIP',
       checksum: 'SHA-256 checksum',
       source: 'Or run from source',
@@ -421,8 +421,8 @@ export const en = {
         answer: 'No. Zero telemetry, no cloud account. It only contacts official HTTPS endpoints you configure and local 127.0.0.1 / CLI channels. Credentials stay in macOS Keychain or Windows Credential Manager; local log scanners are strictly read-only and never read prompts, system instructions, Google OAuth tokens, or ~/.codex/auth.json.',
       },
       {
-        question: 'What stack powers each platform, and when will Windows Rust v0.4.0 ship?',
-        answer: 'macOS is currently a native AppKit / PyObjC menu bar and notch Dynamic Island app, published as v0.4.0 DMG. The published Windows release is still the v0.3.0 portable ZIP (pystray bubble-click limit applies only to v0.3.0 / legacy Python), while native Rust single-file v0.4.0 (4.777 MiB / 5,008,896 B, FileVersion 0.4.0.0, PrivWS 13.12–17.09 MiB, GDI 16 / USER 14, 123 ClearType scenes, 184/184 Oracle 0 diff) is packaged and verified locally from b3206df pending upload to the v0.4.0 Release.',
+        question: 'What stack powers macOS and Windows?',
+        answer: 'macOS ships as a native AppKit / PyObjC menu bar and notch Dynamic Island app (v0.4.0 DMG). Windows ships as a native Rust single-file v0.4.0 portable ZIP (4.777 MiB / 5,008,896 B, FileVersion 0.4.0.0, PrivWS 13.12–17.09 MiB, GDI 16 / USER 14, 123 ClearType scenes, 184/184 Oracle 0 diff; legacy pystray bubble-click limit applies only to v0.3.0 / Python).',
       },
       {
         question: 'Why are Token Stats grouped into 3 categories (Input / Output / Cache read)?',

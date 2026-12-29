@@ -1,6 +1,6 @@
 {
   "latestTag": "v0.4.0",
-  "verifiedAt": "2026-12-02",
+  "verifiedAt": "2026-12-29",
   "platforms": {
     "macos": {
       "status": "available",
@@ -15,14 +15,14 @@
     },
     "windows": {
       "status": "available",
-      "tag": "v0.3.0",
-      "version": "0.3.0",
-      "publishedAt": "2026-11-17",
-      "releasePage": "https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.3.0",
-      "assetName": "TokenPlanMonitor-0.3.0-win64.zip",
-      "download": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip",
-      "checksum": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip.sha256",
-      "sha256": "5dd320c15f9c96c6d3504d6bbb79c01004a19d65292e408d10c2142f2dfe43d4"
+      "tag": "v0.4.0",
+      "version": "0.4.0",
+      "publishedAt": "2026-12-29",
+      "releasePage": "https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.4.0",
+      "assetName": "TokenPlanMonitor-0.4.0-win64.zip",
+      "download": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip",
+      "checksum": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip.sha256",
+      "sha256": "856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0"
     }
   }
 }

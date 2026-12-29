@@ -36,9 +36,9 @@
 | 平台 | 版本 | 下载 | 系统要求 |
 | --- | --- | --- | --- |
 | macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
-| Windows | v0.3.0（公开包）；main 已合入原生 Rust v0.4.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64 位 |
+| Windows | v0.4.0（原生 Rust 单文件便携包） | [TokenPlanMonitor-0.4.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip) | Windows 10 / 11 · 64 位 |
 
-> **Windows 原生 Rust `v0.4.0`（`b3206df` 实测签收）指标**：单文件 **`4.777 MiB`**（精确 `5,008,896 B` · `FileVersion 0.4.0.0`），`PrivWS 13.12–17.09 MiB`、`GDI 16 / USER 14`、`0 GPU / VCRUNTIME140 / winmm DLL`、`123` 个 ClearType 离线快照、`184/184` Golden Oracle `0 diff`。上方下载链接目前仍指向已发布的 `v0.3.0` 便携包，待 `v0.4.0` Windows ZIP 公开挂载后切换。
+> **Windows 原生 Rust `v0.4.0`（`b3206df` 实测签收）指标**：单文件 **`4.777 MiB`**（精确 `5,008,896 B` · `FileVersion 0.4.0.0`），`PrivWS 13.12–17.09 MiB`、`GDI 16 / USER 14`、`0 GPU / VCRUNTIME140 / winmm DLL`、`123` 个 ClearType 离线快照、`184/184` Golden Oracle `0 diff`。上方下载链接直接提供 `v0.4.0` 原生 Rust 便携 ZIP（`2,641,877 B`，SHA-256：`856fec8b522073d89d3a56aa446f4d877d1478013399786b4c74fe3ff224e1e0`）。
 
 完整安装步骤、SHA-256 校验与 Gatekeeper / SmartScreen 首次打开说明见下方[安装](#安装)；同样的下载入口也在[产品官网下载区](https://zzcx2002.github.io/token-plan-monitor/#download)。Windows 还可以[从源码运行](#从源码运行)。
 
@@ -79,13 +79,13 @@
 
 | | macOS | Windows |
 | --- | --- | --- |
-| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（当前公开 v0.3.0）；原生 Rust 单文件 v0.4.0 已在 `b3206df` 验收（`4.777 MiB` / `5,008,896 B`） |
+| 获取方式 | GitHub Release 的 DMG（v0.4.0） | GitHub Release 的原生 Rust 单文件便携 zip（v0.4.0，单文件 `4.777 MiB` / `5,008,896 B`） |
 | 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（原生 exe 零外部运行库：`0 GPU / VCRUNTIME140 / winmm DLL`）；旧版源码运行需 Python 3.11+ |
 | 服务商 | 火山方舟 + 阿里云百炼 + 小米 MiMo Token Plan + Antigravity / Codex 本机探测 + 按量计费 API，支持多套餐与多账号 | 相同 |
 | 桌面卡片 | 三列（5 小时 / 每周 / 每月）或 Bento 环形 / 按量多余额堆叠卡片，可切换悬浮卡片或桌面组件 | 无最小化/最大化/关闭按钮，保留拖动、刷新、八方向缩放、主题切换与 4 种布局（条形 / 环形 / 堆叠套餐 / 堆叠按量），支持置顶或隐藏 |
 | 9-CLI 接入 | Claude Code / Codex CLI / Hermes / OpenClaw（macOS AppKit 维持「设置 > Agent 接入」5 页签基线） | 完整 9-CLI 计划优先接入（独立 L1「Agent 接入」侧栏页 + 4 子页签设置中心） |
 | Token 统计 | 有（独立「Token 统计」窗口，菜单与详情底部直达，`⌘T`） | 有（L1 侧栏「Token 统计」页签与托盘菜单直达） |
-| 低额度告警 | 系统通知中心，阈值可配置，点击通知打开详情 | 托盘气泡提示，阈值可配置；气泡点击受限（见告警一节） |
+| 低额度告警 | 系统通知中心，阈值可配置，点击通知打开详情 | 原生 Win32 托盘通知，阈值可配置；气泡点击受限仅限于 `v0.3.0` / Python 旧版（见告警一节） |
 | 用量历史与趋势 | 有（详情窗趋势行 + 用量历史窗口） | 有（详情窗趋势行 + 用量历史窗口） |
 | 外观 | 浅色 / 深色 / 跟随系统，应用内可切换 | 浅色 / 深色 / 跟随系统，应用内可切换 |
 | 凭据存放 | macOS 登录钥匙串 | Windows 凭据管理器 |
@@ -134,21 +134,21 @@ shasum -a 256 -c TokenPlanMonitor-0.4.0-arm64.dmg.sha256
 
 本地仅作 ad-hoc 签名，没有 Developer ID 签名，也没有 Apple 公证。从网络下载的副本首次打开可能被 Gatekeeper 阻止；确认来源后，在系统设置「隐私与安全性」里点「仍要打开」，再确认「打开」。**不要**关闭系统安全保护，也不要删除应用的 quarantine 属性。
 
-> `v0.4.0` 当前先发布 macOS Apple Silicon DMG；Windows 便携 zip 仍保持 `v0.3.0`，如需在 Windows 上使用 `v0.4.0` 新功能，可直接[从源码运行](#从源码运行)。
+> `v0.4.0` Release 同时提供 macOS Apple Silicon DMG（`f4568bc`）与 Windows 原生 Rust 便携 ZIP（`b3206df`）。
 
 ### Windows
 
 #### 便携版（推荐）
 
-从 [GitHub Release v0.3.0](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.3.0) 下载 [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) 和同名 [.sha256 校验文件](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip.sha256)，放到同一目录。先校验完整性，PowerShell 里执行：
+从 [GitHub Release v0.4.0](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.4.0) 下载 [TokenPlanMonitor-0.4.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip) 和同名 [.sha256 校验文件](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-win64.zip.sha256)，放到同一目录。先校验完整性，PowerShell 里执行：
 
 ```powershell
-$expected = (Get-Content .\TokenPlanMonitor-0.3.0-win64.zip.sha256 -TotalCount 1).Split(" ")[0].ToLower()
-$actual = (Get-FileHash .\TokenPlanMonitor-0.3.0-win64.zip -Algorithm SHA256).Hash.ToLower()
+$expected = (Get-Content .\TokenPlanMonitor-0.4.0-win64.zip.sha256 -TotalCount 1).Split(" ")[0].ToLower()
+$actual = (Get-FileHash .\TokenPlanMonitor-0.4.0-win64.zip -Algorithm SHA256).Hash.ToLower()
 if ($expected -eq $actual) { "OK" } else { "MISMATCH" }
 ```
 
-装了 Git Bash 或 coreutils 时也可以 `sha256sum -c TokenPlanMonitor-0.3.0-win64.zip.sha256`，输出 `OK` 才算通过。
+装了 Git Bash 或 coreutils 时也可以 `sha256sum -c TokenPlanMonitor-0.4.0-win64.zip.sha256`，输出 `OK` 才算通过。
 
 校验通过后把 zip 解压到**当前用户有权限的目录**（如 `%LOCALAPPDATA%\Programs` 或文档目录；不要放进 `C:\Program Files` 这类受保护位置），双击其中的 `TokenPlanMonitor.exe` 启动。应用是便携的：配置、历史和日志都写在 exe 旁边的 `data\` 与 `logs\` 目录，整个文件夹搬走即完成迁移，删掉文件夹即卸载（凭据管理器里的条目需另行手动删除，见下文）。不需要管理员权限，也不会设置开机自启。
 
@@ -188,7 +188,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.p
 
 容易踩的坑：
 
-- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当火山/百炼 AK/SK 用，也不能替代小米 MiMo 的 `tp-…`/`ttp-…` Token Plan Key。只有要用「Agent 接入」页签的 Claude Code / Codex CLI 接入时才需要额外填推理 Key（小米 MiMo 可按提示复用同款套餐 Key）。
+- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当火山/百炼 AK/SK 用，也不能替代小米 MiMo 的 `tp-…`/`ttp-…` Token Plan Key。只有要用「Agent 接入」页签接入 9-CLI 工具时才需要额外填推理 Key（小米 MiMo 可按提示复用同款套餐 Key）。
 - Region：火山方舟默认 `cn-beijing`；阿里云百炼目前仅支持 `cn-beijing`（已移除海外地域支持）；小米 MiMo 支持 `cn`（中国）、`sgp`（新加坡）与 `ams`（欧洲），需与套餐购买集群一致；Antigravity 与 Codex 固定 `local`。
 - 本机系统时间要准确，签名依赖它。
 - Secret 输入框留空表示保留已保存的值，界面上不会回显原 Secret。
@@ -237,11 +237,11 @@ Windows 原生 Rust 版采用统一主窗口与 **5-L1 全高左侧导航**（**
 
 <img src="docs/images/island-expanded.png" width="460" alt="Windows 原生灵动岛展开态（深色 125% DPI）：Orca 徽章、2 子对齐会话树、待审批提醒与 Top-3 模型摘要（离线预览、示例数据）">
 
-### 多套餐、按量多余额、Token 统计与 Wave R10A–R10E 亮点
+### 多套餐、按量多余额、Token 统计与 v0.4.0 桌面亮点
 
 - **导航与设置中心**：macOS 维持原生 AppKit / PyObjC 5 页签设置基线（「套餐」「按量」「偏好」「Agent」「Agent 接入」）；Windows 将「Agent 接入」提升至 L1 全高侧栏，「设置」内收敛为 4 个子页签（「套餐」「按量」「偏好」「Agent 监控」），采用渐进披露折叠区块管理多套云端与本机配额、5 类按量计费账号与本地代理、外观/刷新/告警及本机 Agent（14 个内置 + 自定义进程关键词）监控。
 - **Token 统计与灵动岛联动**：独立「Token 统计」视图按模型展示 **输入 / 输出（含推理内联附注）/ 缓存读** 3 类核心分段条、缓存命中率圆环及多日趋势（底层账本无损保留原始字段）；灵动岛实时监测本机 14 个内置 Agent（含 Hook 精确追踪与 5 项子代理状态）及自定义进程关键词，支持任务完成与等待审批提醒。
-- **Wave R10A–R10E 关键改进（`b3206df`）**：柔和微棱曜石仪表盘图标与双主题自适应图标池（42 枚 PNG / 16 对深色变体，含 `zcode`）；Pass-2 不透明 L3 下拉与悬停提示浮层；离线断网「缓存」与「重置待确认」琥珀色徽章；对齐 Agent 会话树与无描边青色 `Bot` 徽章；单调相位状态图标（`R-A` / `W-A` / `W-C` / 异常叉号）与减弱动效瞬间切换。
+- **桌面视觉与交互亮点（`b3206df`）**：柔和微棱曜石仪表盘图标与双主题自适应图标池（42 枚 PNG / 16 对深色变体，含 `zcode`）；不透明 L3 下拉与悬停提示浮层；离线断网「缓存」与「重置待确认」琥珀色徽章；对齐 Agent 会话树与无描边青色 `Bot` 徽章；单调相位状态图标（`R-A` / `W-A` / `W-C` / 异常叉号）与减弱动效瞬间切换。
 
 ### 用量历史与低额度告警
 
