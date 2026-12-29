@@ -16,6 +16,7 @@ from token_plan_monitor.core.appearance import (
     RING_CARD_MARGIN,
     RING_CARD_MIN_HEIGHT,
     RING_DETAIL_MAX_HEIGHT,
+    dynamic_ring_detail_max_height,
 )
 from token_plan_monitor.core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, CacheError
 from token_plan_monitor.core.presentation import (
@@ -312,7 +313,10 @@ def check_quota_rings(ui, storage, artifacts):
         assert not restored.card_rings["weekly"].isHidden()
         restored.show_details()
         height = restored.details.contentView().bounds().size.height
-        assert 360 <= height <= RING_DETAIL_MAX_HEIGHT
+        screen = restored.details.screen() or A.NSScreen.mainScreen()
+        work_h = float(screen.visibleFrame().size.height) if screen is not None else 900.0
+        expected_cap = max(RING_DETAIL_MAX_HEIGHT, dynamic_ring_detail_max_height(work_h))
+        assert 360 <= height <= expected_cap
         capture(restored.details, artifacts / "details-quota-rings-compact.png")
         restored.details.setContentSize_(F.NSMakeSize(520, 500))
         restored.details.orderOut_(None)

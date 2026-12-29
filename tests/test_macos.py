@@ -2695,4 +2695,154 @@ def test_macos_agent_details_signature_uses_valid_session_fields_and_enabled():
     assert AgentDetailsController._agent_details_signature(None, set()) is None
 
 
+_ESC_PROBE_CACHE: dict[type, type] = {}
+
+
+def test_details_window_escape_handling(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    if sys.platform == "darwin":
+        import AppKit as A
+
+        A.NSApplication.sharedApplication()
+        rect = A.NSMakeRect(0, 0, 200, 200)
+    else:
+        cocoa = request.getfixturevalue("fake_cocoa")
+        A = cocoa.A
+        rect = cocoa.Rect(0, 0, 200, 200)
+
+    from token_plan_monitor.macos import window_views
+
+    DetailsWindow = window_views.DetailsWindow
+    probe_cls = _ESC_PROBE_CACHE.get(DetailsWindow)
+    if probe_cls is None:
+        class _EscProbeDetailsWindow(DetailsWindow):
+            def firstResponder(self):
+                return getattr(self, "_test_fr", None)
+
+            def cancelOperation_(self, sender):
+                self._test_cancels.append(sender)
+
+        probe_cls = _EscProbeDetailsWindow
+        _ESC_PROBE_CACHE[DetailsWindow] = probe_cls
+
+    win = probe_cls.alloc().initWithContentRect_styleMask_backing_defer_(
+        rect,
+        A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable,
+        A.NSBackingStoreBuffered,
+        False,
+    )
+    win._test_fr = None
+    win._test_cancels = []
+
+    super_state = {"pke_return": False, "pke_calls": 0, "kd_calls": 0}
+
+    class _SuperProxy:
+        def performKeyEquivalent_(self, _ev):
+            super_state["pke_calls"] += 1
+            return super_state["pke_return"]
+
+        def keyDown_(self, _ev):
+            super_state["kd_calls"] += 1
+
+    real_super = window_views.objc.super
+
+    def _fake_super(cls, inst=None):
+        if cls is DetailsWindow and inst is win:
+            return _SuperProxy()
+        return real_super(cls, inst) if inst is not None else real_super(cls)
+
+    monkeypatch.setattr(window_views.objc, "super", _fake_super)
+
+    def _ev(*, flags: int = 0, key_code: int = 53, chars_ign: str = "\x1b", chars: str = "\x1b"):
+        return SimpleNamespace(
+            modifierFlags=lambda: flags,
+            keyCode=lambda: key_code,
+            charactersIgnoringModifiers=lambda: chars_ign,
+            characters=lambda: chars,
+        )
+
+    def _reset() -> None:
+        win._test_cancels.clear()
+        super_state["pke_calls"] = 0
+        super_state["kd_calls"] = 0
+        super_state["pke_return"] = False
+
+    try:
+        # (a) Unmodified Esc (including CapsLock 1 << 16) closes via performKeyEquivalent_ and keyDown_
+        for esc_ev in (
+            _ev(flags=0, key_code=53, chars_ign="\x1b", chars="\x1b"),
+            _ev(flags=1 << 16, key_code=53, chars_ign="\x1b", chars="\x1b"),
+            _ev(flags=0, key_code=53, chars_ign="", chars=""),
+            _ev(flags=0, key_code=0, chars_ign="\x1b", chars=""),
+            _ev(flags=0, key_code=0, chars_ign="", chars="\x1b"),
+        ):
+            _reset()
+            assert bool(win.performKeyEquivalent_(esc_ev)) is True
+            assert super_state["pke_calls"] == 1
+            assert win._test_cancels == [None]
+
+            _reset()
+            win.keyDown_(esc_ev)
+            assert win._test_cancels == [None]
+            assert super_state["kd_calls"] == 0
+
+        # (b) Modified Esc (Shift/Control/Option/Command) and non-Esc pass through to super
+        for passthrough_ev in (
+            _ev(flags=1 << 17),
+            _ev(flags=1 << 18),
+            _ev(flags=1 << 19),
+            _ev(flags=1 << 20),
+            _ev(flags=0, key_code=0, chars_ign="a", chars="a"),
+        ):
+            _reset()
+            assert bool(win.performKeyEquivalent_(passthrough_ev)) is False
+            assert super_state["pke_calls"] == 1
+            assert win._test_cancels == []
+
+            _reset()
+            win.keyDown_(passthrough_ev)
+            assert win._test_cancels == []
+            assert super_state["kd_calls"] == 1
+
+        # (c) Editable or IME-composing responder blocks Esc; read-only responder allows Esc
+        for blocked_fr in (
+            SimpleNamespace(hasMarkedText=lambda: False, isEditable=lambda: True),
+            SimpleNamespace(hasMarkedText=lambda: True, isEditable=lambda: False),
+        ):
+            win._test_fr = blocked_fr
+            _reset()
+            assert bool(win.performKeyEquivalent_(_ev())) is False
+            assert win._test_cancels == []
+            assert super_state["pke_calls"] == 1
+
+            _reset()
+            win.keyDown_(_ev())
+            assert win._test_cancels == []
+            assert super_state["kd_calls"] == 1
+
+        win._test_fr = SimpleNamespace(hasMarkedText=lambda: False, isEditable=lambda: False)
+        _reset()
+        assert bool(win.performKeyEquivalent_(_ev())) is True
+        assert win._test_cancels == [None]
+        _reset()
+        win.keyDown_(_ev())
+        assert win._test_cancels == [None]
+        assert super_state["kd_calls"] == 0
+
+        # (d) super().performKeyEquivalent_() returning True short-circuits without cancelOperation_
+        win._test_fr = None
+        _reset()
+        super_state["pke_return"] = True
+        assert bool(win.performKeyEquivalent_(_ev())) is True
+        assert super_state["pke_calls"] == 1
+        assert win._test_cancels == []
+    finally:
+        if sys.platform == "darwin":
+            win.orderOut_(None)
+
+
 

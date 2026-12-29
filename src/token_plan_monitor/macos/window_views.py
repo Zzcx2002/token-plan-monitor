@@ -8,6 +8,7 @@ from pathlib import Path
 
 import AppKit as A
 import Foundation as F
+import objc
 from objc import super
 
 from ..core.export import build_redacted_diagnostics
@@ -49,6 +50,32 @@ class DetailsWindow(A.NSWindow):
     def cancelOperation_(self, sender):
         self.performClose_(sender)
 
+    @objc.python_method
+    def _should_cancel_on_escape(self, event) -> bool:
+        def _flag(name: str, default: int) -> int:
+            val = getattr(A, name, default)
+            return val if isinstance(val, int) and not isinstance(val, bool) else default
+
+        mask = (
+            _flag("NSEventModifierFlagShift", 1 << 17)
+            | _flag("NSEventModifierFlagControl", 1 << 18)
+            | _flag("NSEventModifierFlagOption", 1 << 19)
+            | _flag("NSEventModifierFlagCommand", 1 << 20)
+        )
+        if int(event.modifierFlags()) & mask:
+            return False
+        key_code = getattr(event, "keyCode", lambda: None)()
+        chars_ign = getattr(event, "charactersIgnoringModifiers", lambda: None)()
+        chars = getattr(event, "characters", lambda: None)()
+        if key_code != 53 and chars_ign != "\x1b" and chars != "\x1b":
+            return False
+        fr = self.firstResponder()
+        if callable(getattr(fr, "hasMarkedText", None)) and bool(fr.hasMarkedText()):
+            return False
+        if callable(getattr(fr, "isEditable", None)) and bool(fr.isEditable()):
+            return False
+        return True
+
     def performKeyEquivalent_(self, event):
         flags = event.modifierFlags() & A.NSDeviceIndependentModifierFlagsMask
         if flags == A.NSEventModifierFlagCommand:
@@ -64,7 +91,18 @@ class DetailsWindow(A.NSWindow):
                 cmd = "metered-refresh" if getattr(owner, "view_mode", "plan") == "metered" else "refresh"
                 owner.command(cmd)
                 return True
-        return super().performKeyEquivalent_(event)
+        if objc.super(DetailsWindow, self).performKeyEquivalent_(event):
+            return True
+        if self._should_cancel_on_escape(event):
+            self.cancelOperation_(None)
+            return True
+        return False
+
+    def keyDown_(self, event):
+        if self._should_cancel_on_escape(event):
+            self.cancelOperation_(None)
+            return
+        objc.super(DetailsWindow, self).keyDown_(event)
 
 
 def load_persisted_window_size(
