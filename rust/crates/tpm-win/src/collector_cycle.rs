@@ -482,6 +482,11 @@ pub(crate) fn run_one_cycle(
             cycle_state.selected_history_account = None;
         }
     }
+    let preserved_ui_prefs = base
+        .m3
+        .as_ref()
+        .map(|m| m.dashboard.ui_prefs)
+        .unwrap_or_default();
     let mut m3 = M3ViewData {
         agent_groups: agent_bundle.overview_groups,
         island_group_keys: agent_bundle.island_group_keys,
@@ -529,11 +534,15 @@ pub(crate) fn run_one_cycle(
         m3.history.metered_points_by_account = agg.metered_points_by_account;
         m3.history.metered_account_options = agg.metered_account_options;
         m3.history.currency_symbol = base.metered.currency_symbol.clone();
+        m3.dashboard = agg.dashboard;
         if metered_prefs.alert_enabled {
             metered_alerts = evaluator.evaluate_metered(&agg.budget_inputs, now);
         }
     }
 
+    m3.dashboard.ui_prefs = preserved_ui_prefs;
+    m3.dashboard
+        .populate_hero_runtime(&base.accounts, &m3.agent_groups, &base.agents);
     if let Some(ref err) = last_proxy_error {
         m3.proxy_error = Some(err.clone());
     }

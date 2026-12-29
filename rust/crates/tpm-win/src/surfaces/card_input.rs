@@ -2,7 +2,7 @@
 
 //! Theme, DPI, work-area clamp, hit-test, hover, and press handlers extracted from `card.rs`.
 
-use tpm_core::presentation::{resolve_palette, CARD_MIN_HEIGHT, CARD_MIN_WIDTH};
+use tpm_core::presentation::{CARD_MIN_HEIGHT, CARD_MIN_WIDTH};
 
 use super::card_anim::{should_snap_instant, CardControlId};
 use super::{
@@ -17,17 +17,18 @@ impl DesktopCardSurface {
         self.win.set_topmost(topmost);
     }
 
-    pub fn sync_theme(&mut self, is_dark: bool) {
-        if self.is_dark == is_dark {
+    pub fn sync_theme(&mut self, is_dark: bool, palette_id: crate::state_dashboard::PaletteId) {
+        let key = (is_dark, palette_id);
+        if self.theme_key == key {
             return;
         }
-        self.is_dark = is_dark;
+        self.theme_key = key;
         self.reset_motion();
-        let pal = resolve_palette(is_dark);
+        let pal = crate::render::palette_presets::resolve_palette_preset(is_dark, palette_id);
         self.win.set_surface_rgb(hex_rgb(pal.surface));
         self.win.update_chrome(
             is_dark,
-            crate::surfaces::surface_chrome::card_outer_border_rgb(is_dark),
+            crate::render::palette_presets::resolve_card_outer_border_rgb(is_dark, palette_id),
             false,
         );
     }

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
 use rust_decimal::Decimal;
 use tpm_core::metered::reconciler_dedup::{billing_tz_offset_for_provider, fixed_offset_from_sec};
 use tpm_core::presentation::brand::metered_account_brand_icon;
@@ -40,11 +40,13 @@ pub(crate) fn parse_extra_decimal(
     }
 }
 
+type TzDayCache = (chrono::FixedOffset, DayKey, Option<DayKey>, (i32, u32));
+
 pub(crate) struct TzContext {
     now: DateTime<Utc>,
     local_tz_offset_sec: i32,
     by_acc: HashMap<String, i32>,
-    by_off: HashMap<i32, (chrono::FixedOffset, DayKey, (i32, u32))>,
+    by_off: HashMap<i32, TzDayCache>,
 }
 
 impl TzContext {
@@ -71,24 +73,28 @@ impl TzContext {
         }
     }
 
-    pub(crate) fn classify(
+    pub(crate) fn classify_with_hour(
         &mut self,
         account_id: &str,
         provider: &str,
         ts_epoch_ms: i64,
-    ) -> (DayKey, DayKey, (i32, u32)) {
+    ) -> (DayKey, u8, DayKey, Option<DayKey>, (i32, u32)) {
         let off = self
             .by_acc
             .get(account_id)
             .copied()
             .or_else(|| billing_tz_offset_for_provider(provider))
             .unwrap_or(self.local_tz_offset_sec);
-        let (fo, today_ymd, now_ym) = *self.by_off.entry(off).or_insert_with(|| {
+        let (fo, today_ymd, yest_ymd, now_ym) = *self.by_off.entry(off).or_insert_with(|| {
             let fo = fixed_offset_from_sec(off);
             let nl = self.now.with_timezone(&fo);
+            let yest = NaiveDate::from_ymd_opt(nl.year(), nl.month(), nl.day())
+                .and_then(|d| d.pred_opt())
+                .map(|d| (d.year(), d.month(), d.day()));
             (
                 fo,
                 (nl.year(), nl.month(), nl.day()),
+                yest,
                 (nl.year(), nl.month()),
             )
         });
@@ -96,10 +102,24 @@ impl TzContext {
             .unwrap_or(self.now)
             .with_timezone(&fo);
         let ev_day = (ev_dt.year(), ev_dt.month(), ev_dt.day());
+        let ev_hour = ev_dt.hour().min(23) as u8;
+        (ev_day, ev_hour, today_ymd, yest_ymd, now_ym)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn classify(
+        &mut self,
+        account_id: &str,
+        provider: &str,
+        ts_epoch_ms: i64,
+    ) -> (DayKey, DayKey, (i32, u32)) {
+        let (ev_day, _, today_ymd, _, now_ym) =
+            self.classify_with_hour(account_id, provider, ts_epoch_ms);
         (ev_day, today_ymd, now_ym)
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ingest_into_rollup(
     rollup: &mut CompactRollup,
@@ -116,10 +136,52 @@ pub(crate) fn ingest_into_rollup(
     today_ymd: DayKey,
     now_ym: (i32, u32),
 ) {
+    let yest_ymd = NaiveDate::from_ymd_opt(today_ymd.0, today_ymd.1, today_ymd.2)
+        .and_then(|dt| dt.pred_opt())
+        .map(|dt| (dt.year(), dt.month(), dt.day()));
+    ingest_into_rollup_ext(
+        rollup,
+        model,
+        account_id,
+        provider,
+        source,
+        d,
+        requests,
+        ts_epoch_ms,
+        estimated_cost,
+        Decimal::ZERO,
+        currency,
+        ev_day,
+        0,
+        today_ymd,
+        yest_ymd,
+        now_ym,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ingest_into_rollup_ext(
+    rollup: &mut CompactRollup,
+    model: String,
+    account_id: String,
+    provider: String,
+    source: String,
+    d: TokenDims,
+    requests: u64,
+    ts_epoch_ms: i64,
+    estimated_cost: Decimal,
+    cache_saved_cost: Decimal,
+    currency: &str,
+    ev_day: DayKey,
+    ev_hour: u8,
+    today_ymd: DayKey,
+    yesterday_ymd: Option<DayKey>,
+    now_ym: (i32, u32),
+) {
     let dt_tok = d.total();
     rollup.total_tokens = rollup.total_tokens.saturating_add(dt_tok);
 
-    let key = (model.clone(), account_id.clone(), source);
+    let key = (model.clone(), account_id.clone(), source.clone());
     let grp = rollup.by_group.entry(key.clone()).or_default();
     if grp.provider.is_empty() {
         grp.provider = provider.clone();
@@ -128,6 +190,7 @@ pub(crate) fn ingest_into_rollup(
     grp.requests = grp.requests.saturating_add(requests);
     grp.max_ep_ms = grp.max_ep_ms.max(ts_epoch_ms);
     add_currency_amount(&mut grp.cost, currency, estimated_cost);
+    add_currency_amount(&mut grp.cache_saved, currency, cache_saved_cost);
     let gday = rollup.by_group_day.entry((ev_day, key)).or_default();
     if gday.provider.is_empty() {
         gday.provider = provider;
@@ -135,20 +198,58 @@ pub(crate) fn ingest_into_rollup(
     crate::collector_metered_balance::add_token_dims(&mut gday.dims, d);
     gday.requests = gday.requests.saturating_add(requests);
     gday.max_ep_ms = gday.max_ep_ms.max(ts_epoch_ms);
+    add_currency_amount(&mut gday.cost, currency, estimated_cost);
+    add_currency_amount(&mut gday.cache_saved, currency, cache_saved_cost);
     *rollup
         .by_day_model
         .entry(ev_day)
         .or_default()
-        .entry(model)
+        .entry(model.clone())
         .or_insert(0) += dt_tok;
+    add_currency_amount(
+        rollup.by_day_cache_saved.entry(ev_day).or_default(),
+        currency,
+        cache_saved_cost,
+    );
+    *rollup.by_day_requests.entry(ev_day).or_insert(0) = rollup
+        .by_day_requests
+        .get(&ev_day)
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(requests);
 
     let aw = rollup.by_acc.entry(account_id.clone()).or_default();
+    let h_idx = usize::from(ev_hour.min(23));
     if ev_day == today_ymd {
         add_currency_amount(&mut aw.daily_spend, currency, estimated_cost);
         aw.today_tokens = aw.today_tokens.saturating_add(dt_tok);
         add_currency_amount(&mut rollup.total_today_cost, currency, estimated_cost);
+        add_currency_amount(
+            &mut rollup.total_today_cache_saved,
+            currency,
+            cache_saved_cost,
+        );
         rollup.total_today_tokens = rollup.total_today_tokens.saturating_add(dt_tok);
         crate::collector_metered_balance::add_token_dims(&mut rollup.total_today_dims, d);
+        let hb = &mut rollup.today_hours[h_idx];
+        crate::collector_metered_balance::add_token_dims(&mut hb.dims, d);
+        add_currency_amount(&mut hb.cost, currency, estimated_cost);
+        add_currency_amount(&mut hb.cache_saved, currency, cache_saved_cost);
+        hb.requests = hb.requests.saturating_add(requests);
+        let hg = rollup
+            .by_hour_group
+            .entry((ev_hour.min(23), model, source))
+            .or_default();
+        crate::collector_metered_balance::add_token_dims(&mut hg.dims, d);
+        add_currency_amount(&mut hg.cost, currency, estimated_cost);
+        add_currency_amount(&mut hg.cache_saved, currency, cache_saved_cost);
+        hg.requests = hg.requests.saturating_add(requests);
+    } else if Some(ev_day) == yesterday_ymd {
+        let hb = &mut rollup.yesterday_hours[h_idx];
+        crate::collector_metered_balance::add_token_dims(&mut hb.dims, d);
+        add_currency_amount(&mut hb.cost, currency, estimated_cost);
+        add_currency_amount(&mut hb.cache_saved, currency, cache_saved_cost);
+        hb.requests = hb.requests.saturating_add(requests);
     }
     if (ev_day.0, ev_day.1) == now_ym {
         add_currency_amount(&mut aw.monthly_spend, currency, estimated_cost);
@@ -334,5 +435,11 @@ pub(crate) fn materialize_agg(
         metered_points_by_account,
         metered_account_options,
         budget_inputs,
+        dashboard: crate::collector_metered_dashboard::build_dashboard_projection(
+            rollup,
+            prefs,
+            now,
+            local_tz_offset_sec,
+        ),
     }
 }

@@ -8,7 +8,7 @@ pub(crate) mod card_anim;
 use std::cell::Cell;
 use std::time::Instant;
 use tpm_core::presentation::layout::{card_min_size_dp, CardLayoutMode, CardLayoutSpec};
-use tpm_core::presentation::{resolve_palette, EaseKind, CARD_MIN_HEIGHT, CARD_MIN_WIDTH};
+use tpm_core::presentation::{EaseKind, CARD_MIN_HEIGHT, CARD_MIN_WIDTH};
 
 pub const CARD_ANIM_TIMER_ID: usize = card_anim::CARD_ANIM_TIMER_ID;
 #[allow(dead_code)]
@@ -42,7 +42,7 @@ pub struct DesktopCardSurface {
     width_dp: f64,
     height_dp: f64,
     scale: f64,
-    is_dark: bool,
+    theme_key: (bool, crate::state_dashboard::PaletteId),
     topmost: bool,
     anim: CardAnimState,
     #[cfg(test)]
@@ -85,7 +85,7 @@ impl DesktopCardSurface {
             width_dp: w,
             height_dp: h,
             scale,
-            is_dark,
+            theme_key: (is_dark, crate::state_dashboard::PaletteId::Blue),
             topmost,
             anim: CardAnimState::new(h as f32),
             #[cfg(test)]
@@ -214,7 +214,10 @@ impl DesktopCardSurface {
     pub fn show(&mut self, st: &ViewState, ren: &SharedRenderer) -> Result<(), String> {
         self.visible = true;
         self.invalidate_min_track_cache();
-        self.sync_theme(st.effective_is_dark());
+        self.sync_theme(
+            st.effective_is_dark(),
+            crate::render::palette_presets::palette_id_for_state(st),
+        );
         let (mode, spec, mw, mh, work) = self.sync_min_track_for_state(st);
         self.prev_single_mode = is_single_card_mode(mode);
         let dh = self.height_dp.max(spec.min_h_dp);
@@ -460,7 +463,10 @@ impl DesktopCardSurface {
             let _ = self.sync_min_track_for_state(st);
             return Ok(());
         }
-        self.sync_theme(st.effective_is_dark());
+        self.sync_theme(
+            st.effective_is_dark(),
+            crate::render::palette_presets::palette_id_for_state(st),
+        );
         self.scale = self.win.dpi_scale().max(0.5);
         let mode = card_layout_mode_for(st);
         let spec = card_min_size_dp(mode, card_has_agents(st));
@@ -504,7 +510,12 @@ impl DesktopCardSurface {
         pres: bool,
     ) -> Result<(), String> {
         let (is_dark, s) = (st.effective_is_dark(), self.scale as f32);
-        let (pal, pose) = (resolve_palette(is_dark), self.anim.pose(st));
+        let palette_id = crate::render::palette_presets::palette_id_for_state(st);
+        let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(palette_id);
+        let (pal, pose) = (
+            crate::render::palette_presets::resolve_palette_preset(is_dark, palette_id),
+            self.anim.pose(st),
+        );
         let dp = [w as f64 / self.scale, h as f64 / self.scale];
         self.sync_header_flags(st);
         let cx = CardCx {

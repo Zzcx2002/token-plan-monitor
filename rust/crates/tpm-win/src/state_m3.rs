@@ -366,6 +366,7 @@ pub struct M3ViewData {
     pub token_stats: TokenStatsViewData,
     pub history: HistoryViewData,
     pub proxy_error: Option<String>,
+    pub dashboard: crate::state_dashboard::DashboardViewData,
 }
 
 pub(crate) fn has_active_overview_agent(state: &crate::state::ViewState) -> bool {

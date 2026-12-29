@@ -6,8 +6,6 @@
 
 use std::time::Instant;
 
-use tpm_core::presentation::resolve_palette;
-
 use crate::main_window::body_clip;
 use crate::main_window::chrome;
 use crate::main_window::controls::draw_fluent_scrollbar;
@@ -45,7 +43,9 @@ impl MainWindowSurface {
     ) -> Result<(), String> {
         let scale = self.win.dpi_scale().max(0.5) as f32;
         let is_dark = state.effective_is_dark();
-        let palette = resolve_palette(is_dark);
+        let palette_id = crate::render::palette_presets::palette_id_for_state(state);
+        let palette = crate::render::palette_presets::resolve_palette_preset(is_dark, palette_id);
+        let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(palette_id);
         let (cw, ch) = self.win.get_client_size();
         let (w_px, h_px, w_dp, h_dp) = if cw > 0 && ch > 0 {
             (cw as u32, ch as u32, cw as f32 / scale, ch as f32 / scale)
@@ -60,7 +60,8 @@ impl MainWindowSurface {
             )
         };
         let instant = self.should_snap_instant();
-        let theme_switched = self.last_chrome_dark != Some(is_dark);
+        let theme_key = (is_dark, palette_id);
+        let theme_switched = self.last_chrome_theme != Some(theme_key);
         if theme_switched {
             self.anim.snap_all();
             self.kill_anim_timer();
@@ -70,7 +71,7 @@ impl MainWindowSurface {
                 .set_edit_colors(hex_rgb(palette.field), hex_rgb(palette.text));
             self.win
                 .update_chrome(is_dark, hex_rgb(palette.border), false);
-            self.last_chrome_dark = Some(is_dark);
+            self.last_chrome_theme = Some(theme_key);
         }
         let has_err = state.m3.as_ref().is_some_and(|m| m.proxy_error.is_some())
             || state.accounts.iter().any(|a| a.last_error.is_some());

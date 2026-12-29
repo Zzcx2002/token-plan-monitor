@@ -235,6 +235,7 @@ pub(crate) struct GroupAgg {
     pub(crate) requests: u64,
     pub(crate) max_ep_ms: i64,
     pub(crate) cost: BTreeMap<String, Decimal>,
+    pub(crate) cache_saved: BTreeMap<String, Decimal>,
 }
 
 impl Default for GroupAgg {
@@ -245,6 +246,7 @@ impl Default for GroupAgg {
             requests: 0,
             max_ep_ms: i64::MIN,
             cost: BTreeMap::new(),
+            cache_saved: BTreeMap::new(),
         }
     }
 }
@@ -255,6 +257,8 @@ pub(crate) struct GroupDayAgg {
     pub(crate) dims: crate::state_m3::TokenDims,
     pub(crate) requests: u64,
     pub(crate) max_ep_ms: i64,
+    pub(crate) cost: BTreeMap<String, Decimal>,
+    pub(crate) cache_saved: BTreeMap<String, Decimal>,
 }
 
 impl Default for GroupDayAgg {
@@ -264,6 +268,8 @@ impl Default for GroupDayAgg {
             dims: crate::state_m3::TokenDims::default(),
             requests: 0,
             max_ep_ms: i64::MIN,
+            cost: BTreeMap::new(),
+            cache_saved: BTreeMap::new(),
         }
     }
 }

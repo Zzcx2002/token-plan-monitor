@@ -325,5 +325,6 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             unit_label: "次".to_string(),
         },
         proxy_error: None,
+        dashboard: crate::state_dashboard::DashboardViewData::default(),
     })
 }

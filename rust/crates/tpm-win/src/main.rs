@@ -47,6 +47,8 @@ mod collector_metered_agg;
 #[cfg(windows)]
 mod collector_metered_balance;
 #[cfg(windows)]
+mod collector_metered_dashboard;
+#[cfg(windows)]
 mod collector_orca_agents;
 #[cfg(windows)]
 mod collector_plan_view;
@@ -104,6 +106,8 @@ mod review_r1_gate1_tests;
 mod review_r1_gates_tests;
 #[cfg(windows)]
 mod state;
+#[cfg(windows)]
+mod state_dashboard;
 #[cfg(all(windows, any(test, feature = "bench-harness")))]
 mod state_fixtures;
 #[cfg(windows)]

@@ -210,3 +210,60 @@ fn migrate_jsonl_dir_with_cancel_rolls_back_uncommitted_rows_and_resumes_cleanly
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }
+
+#[test]
+fn idx_events_model_ts_uses_search_in_explain_query_plan() -> CoreResult<()> {
+    let tmp = std::env::temp_dir().join(format!(
+        "tpm-ledger-idx-plan-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&tmp)?;
+    let db_path = tmp.join("ledger.sqlite3");
+    let ledger = MeteredLedger::open(&db_path)?;
+    for (id, model, ts) in [
+        ("e1", "claude-opus-4-6", 1_796_083_201_000_i64),
+        ("e2", "claude-opus-4-6", 1_796_086_801_000_i64),
+        ("e3", "deepseek-chat", 1_796_090_401_000_i64),
+    ] {
+        ledger.conn.execute(
+            "INSERT INTO events (event_id, ts_utc, ts_epoch_ms, utc_month, account_id, provider, model, input_tokens, output_tokens, requests, estimated_cost_dec, cache_saved_cost_dec, currency, source)
+             VALUES (?1, '2026-12-01T00:00:01Z', ?2, '2026-12', 'a1', 'deepseek', ?3, 100, 50, 1, '0.10', '0.02', 'CNY', 'local_log')",
+            params![id, ts, model],
+        )?;
+    }
+    drop(ledger);
+    // Re-open to verify CREATE INDEX IF NOT EXISTS idempotency.
+    let ledger = MeteredLedger::open(&db_path)?;
+
+    for sql in [
+        "EXPLAIN QUERY PLAN SELECT SUM(total_tokens) FROM events WHERE model = ?1 AND ts_epoch_ms >= ?2 AND ts_epoch_ms <= ?3",
+        "EXPLAIN QUERY PLAN SELECT ts_epoch_ms, total_tokens FROM events WHERE model = ?1 AND ts_epoch_ms >= ?2 ORDER BY ts_epoch_ms",
+    ] {
+        let mut stmt = ledger.conn.prepare(sql)?;
+        let rows = if sql.contains("?3") {
+            stmt.query_map(
+                params!["claude-opus-4-6", 1_796_080_000_000_i64, 1_796_090_000_000_i64],
+                |r| r.get::<_, String>(3),
+            )?
+            .collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map(
+                params!["claude-opus-4-6", 1_796_080_000_000_i64],
+                |r| r.get::<_, String>(3),
+            )?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        assert!(!rows.is_empty(), "empty query plan for: {sql}");
+        let joined = rows.join(" | ");
+        assert!(joined.contains("SEARCH"), "expected SEARCH in plan: {joined}");
+        assert!(
+            joined.contains("idx_events_model_ts"),
+            "expected idx_events_model_ts in plan: {joined}"
+        );
+        assert!(!joined.contains("SCAN"), "unexpected SCAN in plan: {joined}");
+    }
+
+    drop(ledger);
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}

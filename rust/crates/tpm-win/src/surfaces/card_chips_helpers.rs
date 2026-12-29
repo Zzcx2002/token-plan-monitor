@@ -67,10 +67,6 @@ pub(in crate::surfaces) fn card_frame_reduce_motion() -> bool {
     CARD_REDUCE_MOTION.with(Cell::get)
 }
 
-const L0_BOT_DARK: (u8, u8, u8) = (0x16, 0x16, 0x18);
-const L0_BOT_LIGHT: (u8, u8, u8) = (0xEC, 0xEE, 0xF2);
-
-#[inline]
 pub(in crate::surfaces) fn clamped_radius_dp(r_dp: f32, w_dp: f32, h_dp: f32) -> f32 {
     r_dp.min(w_dp * 0.5).min(h_dp * 0.5).max(0.0)
 }
@@ -135,11 +131,12 @@ pub(in crate::surfaces) fn draw_l0_canvas_gradient(
     let lock_y = (32.0 * cx.s).round().clamp(1.0, h_px as f32);
     let rem_h = h_px as f32 - lock_y;
     if rem_h > 0.0 && w_px > 0 {
-        let bot = if cx.is_dark {
-            L0_BOT_DARK
-        } else {
-            L0_BOT_LIGHT
-        };
+        let bot = crate::render::surface_tokens::rgb_tuple(
+            crate::render::palette_presets::resolve_l0_bottom(
+                cx.is_dark,
+                crate::render::palette_presets::active_frame_palette(),
+            ),
+        );
         crate::surfaces::fill_v_grad_rows(
             v,
             w_px,

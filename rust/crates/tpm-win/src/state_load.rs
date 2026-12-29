@@ -107,6 +107,12 @@ pub fn merge_wake_view_state(
         next.card_metered_mode = current.card_metered_mode;
         next.card_tab_mode = current.card_tab_mode;
         next.top_most = current.top_most;
+        if let Some(cur_prefs) = current.m3.as_ref().map(|m| m.dashboard.ui_prefs) {
+            let next_m3 = next
+                .m3
+                .get_or_insert_with(|| Arc::new(crate::state_m3::M3ViewData::default()));
+            Arc::make_mut(next_m3).dashboard.ui_prefs = cur_prefs;
+        }
     }
     next
 }
@@ -250,6 +256,7 @@ pub(crate) fn load_live_view_state_with_agents(
     .to_string();
     let currency_symbol = if currency_code == "USD" { "$" } else { "¥" }.to_string();
 
+    let dashboard = crate::state_dashboard::DashboardViewData::from_appearance(&appearance);
     let (agent_enabled, agent_show_island, agent_show_on_card, agent_island_show_idle) = (
         agents_file.agents.enabled,
         agents_file.agents.show_floating_island,
@@ -290,7 +297,10 @@ pub(crate) fn load_live_view_state_with_agents(
         agent_show_island,
         agent_show_on_card,
         agent_island_show_idle,
-        m3: None,
+        m3: Some(Arc::new(crate::state_m3::M3ViewData {
+            dashboard,
+            ..crate::state_m3::M3ViewData::default()
+        })),
     })
 }
 
@@ -408,5 +418,57 @@ mod tests {
         assert_eq!(clean.theme_pref, "light");
         assert_eq!(clean.card_style, CardStyle::Bar);
         assert!(clean.top_most);
+    }
+
+    #[test]
+    fn r11_cold_start_initializes_dashboard_prefs_and_debounce_guards_wake_race(
+    ) -> Result<(), &'static str> {
+        use crate::state_dashboard::{DashboardDensity, PaletteId};
+
+        let dir =
+            std::env::temp_dir().join(format!("tpm-r11-prefs-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        let appearance_json = serde_json::json!({
+            "theme": "dark",
+            "dashboard_density": "classic",
+            "color_palette": "teal"
+        });
+        let _ = std::fs::write(dir.join("appearance.json"), appearance_json.to_string());
+        let st = load_live_view_state(&dir, false);
+        let prefs = st.m3.as_ref().ok_or("m3 initialized")?.dashboard.ui_prefs;
+        assert_eq!(prefs.density, DashboardDensity::Classic);
+        assert_eq!(prefs.palette, PaletteId::Teal);
+
+        let bad_json = serde_json::json!({
+            "dashboard_density": "invalid_density",
+            "color_palette": "invalid_palette"
+        });
+        let _ = std::fs::write(dir.join("appearance.json"), bad_json.to_string());
+        let fb = load_live_view_state(&dir, false);
+        let fb_prefs = fb.m3.as_ref().ok_or("m3 initialized")?.dashboard.ui_prefs;
+        assert_eq!(fb_prefs.density, DashboardDensity::Bento);
+        assert_eq!(fb_prefs.palette, PaletteId::Blue);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Simulate 250ms debounce wake race: dirty prefs win, clean wake updates.
+        let mut cur = (*st).clone();
+        let mut next = (*fb).clone();
+        let m3_cur = Arc::make_mut(cur.m3.as_mut().ok_or("cur m3")?);
+        m3_cur.dashboard.ui_prefs.palette = PaletteId::Hc;
+        m3_cur.dashboard.ui_prefs.density = DashboardDensity::Classic;
+        let m3_next = Arc::make_mut(next.m3.as_mut().ok_or("next m3")?);
+        m3_next.dashboard.ui_prefs.palette = PaletteId::Warm;
+        m3_next.dashboard.ui_prefs.density = DashboardDensity::Bento;
+
+        let dirty = merge_wake_view_state(&cur, next.clone(), false, true);
+        let dirty_prefs = dirty.m3.as_ref().ok_or("dirty m3")?.dashboard.ui_prefs;
+        assert_eq!(dirty_prefs.palette, PaletteId::Hc);
+        assert_eq!(dirty_prefs.density, DashboardDensity::Classic);
+
+        let clean = merge_wake_view_state(&cur, next, false, false);
+        let clean_prefs = clean.m3.as_ref().ok_or("clean m3")?.dashboard.ui_prefs;
+        assert_eq!(clean_prefs.palette, PaletteId::Warm);
+        assert_eq!(clean_prefs.density, DashboardDensity::Bento);
+        Ok(())
     }
 }

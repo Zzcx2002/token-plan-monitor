@@ -223,7 +223,16 @@ fn card_p1_14_p2_2_p2_4_bindings_and_hidden_dpi_guard() -> Result<(), String> {
     assert!(card.cancel_press());
     assert!(card.on_mouse_down(px(g.theme_left + 4.0), px(14.0)));
     assert!(card.on_mouse_up());
-    card.sync_theme(false);
+    card.sync_theme(false, crate::state_dashboard::PaletteId::Blue);
+    assert_eq!(
+        card.theme_key,
+        (false, crate::state_dashboard::PaletteId::Blue)
+    );
+    card.sync_theme(false, crate::state_dashboard::PaletteId::Warm);
+    assert_eq!(
+        card.theme_key,
+        (false, crate::state_dashboard::PaletteId::Warm)
+    );
     assert!(!card.anim_timer_armed);
     card.hide();
     Ok(())
