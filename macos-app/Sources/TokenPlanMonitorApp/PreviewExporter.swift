@@ -11,7 +11,6 @@ enum TokenGridPreviewMetrics {
     static let headerHeight: CGFloat = 42
     static let rowStride: CGFloat = 84
     static let rowTop: CGFloat = 50
-    static let rowLabels = ["PAGE", "CARD", "WELL"]
 }
 
 struct TokenGridPreview: View {
@@ -82,32 +81,45 @@ struct BrandAssetGridPreview: View {
             }
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(names, id: \.self) { name in
+                    let isDarkAsset = name.hasSuffix("_dark.png")
+                    let tileBackground = isDarkAsset ? RGBA(hex: "#25262B") : RGBA(hex: "#FFFFFF")
+                    let tileBorder = isDarkAsset
+                        ? RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.12)
+                        : RGBA(r255: 15, g255: 23, b255: 42, alpha: 0.12)
+                    let labelColor = isDarkAsset ? RGBA(hex: "#9BA3B4") : RGBA(hex: "#5A6272")
                     VStack(spacing: 4) {
-                        if let image = BrandAssetRegistry.image(named: name) {
-                            Image(nsImage: image)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 28, height: 28)
-                        } else {
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(theme.tokens.rtFill.color)
-                                .frame(width: 28, height: 28)
+                        ZStack {
+                            if isDarkAsset && name == "openclaw_dark.png" {
+                                Circle()
+                                    .fill(SemanticTokens.openclawDarkBacking.color)
+                                    .frame(width: 38, height: 38)
+                            }
+                            if let image = BrandAssetRegistry.image(named: name) {
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 28, height: 28)
+                            } else {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(tileBackground.color)
+                                    .frame(width: 28, height: 28)
+                            }
                         }
                         Text(name.replacingOccurrences(of: ".png", with: ""))
                             .font(.system(size: 8, weight: .medium))
-                            .foregroundStyle(theme.tokens.sub.color)
+                            .foregroundStyle(labelColor.color)
                             .lineLimit(1)
                             .minimumScaleFactor(0.65)
                     }
                     .frame(width: 108, height: 56)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(theme.tokens.card.color)
+                            .fill(tileBackground.color)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                            .strokeBorder(tileBorder.color, lineWidth: 1)
                     )
                 }
             }

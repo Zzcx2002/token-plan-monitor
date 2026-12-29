@@ -37,7 +37,7 @@ fi
 # 2) Build SwiftPM release binary for macOS 14.0.
 (cd "$MACOS_APP_DIR" && MACOSX_DEPLOYMENT_TARGET=14.0 swift build -c release)
 BIN_DIR="$(cd "$MACOS_APP_DIR" && swift build -c release --show-bin-path)"
-BIN_PATH="$BIN_DIR/TokenPlanMonitorApp"
+BIN_PATH="$BIN_DIR/TokenPlanMonitor"
 if [ ! -x "$BIN_PATH" ]; then
   echo "Missing SwiftPM binary $BIN_PATH" >&2
   exit 1

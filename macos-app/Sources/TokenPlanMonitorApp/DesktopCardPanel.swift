@@ -43,6 +43,7 @@ struct DesktopCardView: View {
                 }
             }
             .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: DesktopCardMetrics.innerCornerRadius, style: .continuous)
                     .fill(theme.tokens.card.color)
@@ -70,7 +71,7 @@ struct DesktopCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(theme.tokens.well.color)
+                .fill(theme.tokens.hudSlot.color)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -81,7 +82,7 @@ struct DesktopCardView: View {
 
 @MainActor
 final class DesktopCardController: NSWindowController {
-    init(snapshot: MockSnapshot, reduceTransparency: Bool = false) {
+    init(snapshot: MockSnapshot) {
         let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
         let frame = CGRect(origin: CGPoint(x: 120, y: 120), size: size)
         let panel = DesktopCardPanel(
@@ -98,9 +99,18 @@ final class DesktopCardController: NSWindowController {
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.collectionBehavior = [.stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let appearance = NSApp.effectiveAppearance
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let resolved = ResolvedTheme.resolve(
+            colorScheme: isDark ? .dark : .light,
+            increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        )
         let overrides = TPMEnvironmentOverrides(
-            mode: .standardLight,
-            reduceTransparency: reduceTransparency
+            mode: resolved.mode,
+            reduceTransparency: resolved.reduceTransparency,
+            reduceMotion: resolved.reduceMotion
         )
         let host = NSHostingView(
             rootView: DesktopCardView(snapshot: snapshot)

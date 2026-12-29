@@ -65,7 +65,7 @@ let package = Package(
     name: "TokenPlanMonitor",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "TokenPlanMonitorApp", targets: ["TokenPlanMonitorApp"])
+        .executable(name: "TokenPlanMonitor", targets: ["TokenPlanMonitorApp"])
     ],
     targets: [
         .target(

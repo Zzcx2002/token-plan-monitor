@@ -100,6 +100,7 @@ struct DesignTokens: Equatable {
     let cardBorder: RGBA
     let well: RGBA
     let wellBorder: RGBA
+    let hudSlot: RGBA
     let rtFill: RGBA
     let text: RGBA
     let sub: RGBA
@@ -120,6 +121,8 @@ struct DesignTokens: Equatable {
                 cardBorder: RGBA(r255: 15, g255: 23, b255: 42, alpha: 0.08),
                 well: RGBA(hex: "#F5F6F9"),
                 wellBorder: RGBA(hex: "#757D8F"),
+                hudSlot: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.75)
+                    .composited(over: RGBA(hex: "#ECEEF2")),
                 rtFill: RGBA(hex: "#ECEEF2"),
                 text: RGBA(hex: "#171A21"),
                 sub: RGBA(hex: "#5A6272"),
@@ -136,6 +139,8 @@ struct DesignTokens: Equatable {
                 cardBorder: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.09),
                 well: RGBA(hex: "#181A20"),
                 wellBorder: RGBA(hex: "#6F7788"),
+                hudSlot: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.08)
+                    .composited(over: RGBA(hex: "#18191D")),
                 rtFill: RGBA(hex: "#18191D"),
                 text: RGBA(hex: "#F2F4F8"),
                 sub: RGBA(hex: "#9BA3B4"),
@@ -152,6 +157,7 @@ struct DesignTokens: Equatable {
                 cardBorder: RGBA(r255: 0, g255: 0, b255: 0, alpha: 0.45),
                 well: RGBA(hex: "#F0F1F5"),
                 wellBorder: RGBA(hex: "#353840"),
+                hudSlot: RGBA(hex: "#FFFFFF"),
                 rtFill: RGBA(hex: "#E0E0E6"),
                 text: RGBA(hex: "#000000"),
                 sub: RGBA(hex: "#353840"),
@@ -168,6 +174,7 @@ struct DesignTokens: Equatable {
                 cardBorder: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.42),
                 well: RGBA(hex: "#121317"),
                 wellBorder: RGBA(hex: "#9BA3B4"),
+                hudSlot: RGBA(hex: "#1E1F24"),
                 rtFill: RGBA(hex: "#0E0E10"),
                 text: RGBA(hex: "#FFFFFF"),
                 sub: RGBA(hex: "#CBD2DF"),
@@ -198,8 +205,8 @@ struct PillTokens: Equatable {
 /// Constant semantic tokens that do not vary beyond the documented Light/Dark/Island rules.
 enum SemanticTokens {
     static let islandShell = RGBA(hex: "#14161B")
-    static let islandText = RGBA(hex: "#F2F4F8")
-    static let islandSub = RGBA(hex: "#9BA3B4")
+    static let islandText = RGBA(hex: "#F8FAFC")
+    static let islandSub = RGBA(hex: "#B4BAC6")
     static let islandLink = RGBA(hex: "#70BEFF")
     static let islandAccent = RGBA(hex: "#60A5FA")
     static let islandBotForeground = RGBA(hex: "#67E8F9")
@@ -295,6 +302,27 @@ struct ResolvedTheme: Equatable {
 
     var botBadge: PillTokens { isDark ? SemanticTokens.botBadgeDark : SemanticTokens.botBadgeLight }
     var offlinePill: PillTokens { isDark ? SemanticTokens.offlinePillDark : SemanticTokens.offlinePillLight }
+
+    static func resolve(
+        colorScheme: ColorScheme,
+        increaseContrast: Bool,
+        reduceTransparency: Bool,
+        reduceMotion: Bool
+    ) -> ResolvedTheme {
+        let mode: TPMThemeMode
+        switch (colorScheme, increaseContrast) {
+        case (.dark, true): mode = .hcDark
+        case (.dark, false): mode = .standardDark
+        case (_, true): mode = .hcLight
+        default: mode = .standardLight
+        }
+        return ResolvedTheme(
+            mode: mode,
+            tokens: DesignTokens.tokens(for: mode),
+            reduceTransparency: reduceTransparency,
+            reduceMotion: reduceMotion
+        )
+    }
 
     /// Resolve runtime accessibility environment into concrete 4-mode tokens.
     @MainActor

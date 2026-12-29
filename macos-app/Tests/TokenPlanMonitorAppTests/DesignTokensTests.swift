@@ -69,10 +69,20 @@ import Testing
     }
 
     @Test func textContrastMeetsAAInAllFourModes() {
+        let light = DesignTokens.tokens(for: .standardLight)
+        let dark = DesignTokens.tokens(for: .standardDark)
+        let hcLight = DesignTokens.tokens(for: .hcLight)
+        let hcDark = DesignTokens.tokens(for: .hcDark)
+        #expect(abs(light.hudSlot.contrastRatio(against: light.rtFill) - 1.12) < 0.005)
+        #expect(abs(dark.hudSlot.contrastRatio(against: dark.rtFill) - 1.25) < 0.005)
+        #expect(hcLight.hudSlot.alpha == 1.0)
+        #expect(hcDark.hudSlot.alpha == 1.0)
         for mode in TPMThemeMode.allCases {
             let tokens = DesignTokens.tokens(for: mode)
             #expect(tokens.text.contrastRatio(against: tokens.card) >= 4.5, "\(mode) text/card")
             #expect(tokens.text.contrastRatio(against: tokens.well) >= 4.5, "\(mode) text/well")
+            #expect(tokens.hudSlot.alpha == 1.0, "\(mode) hudSlot opaque")
+            #expect(tokens.text.contrastRatio(against: tokens.hudSlot) >= 4.5, "\(mode) hud text")
             #expect(tokens.link.contrastRatio(against: tokens.card) >= 4.5, "\(mode) link/card")
             #expect(tokens.buttonText.contrastRatio(against: tokens.buttonFill) >= 4.5, "\(mode) button")
         }
@@ -81,6 +91,8 @@ import Testing
     @Test func constantSemanticTokens() {
         #expect(SemanticTokens.islandShell == RGBA(hex: "#14161B"))
         #expect(SemanticTokens.islandShell.alpha == 1.0)
+        #expect(SemanticTokens.islandText == RGBA(hex: "#F8FAFC"))
+        #expect(SemanticTokens.islandSub == RGBA(hex: "#B4BAC6"))
         #expect(SemanticTokens.botBadgeLight.foreground == RGBA(hex: "#0D5C56"))
         #expect(SemanticTokens.botBadgeLight.effectiveBackground == RGBA(hex: "#E0F2F1"))
         #expect(!SemanticTokens.botBadgeLight.hasBorder)
