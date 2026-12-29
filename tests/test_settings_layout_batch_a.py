@@ -631,3 +631,55 @@ def test_collapsed_save_preserves_all_hidden_l2_fields_macos_and_win(fake_cocoa,
             assert mon_w.pref_updates[-1].alert == AlertSettings(enabled=True, threshold_percent=23, notify_on_reset=True)
         finally:
             app_w.shutdown()
+
+
+def test_macos_collapsible_set_expanded_calls_on_toggle_before_key_order(
+    request: pytest.FixtureRequest,
+) -> None:
+    if sys.platform == "darwin":
+        import AppKit as A
+
+        A.NSApplication.sharedApplication()
+        from token_plan_monitor.macos.controls import FlippedView
+
+        host = FlippedView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 500, 120))
+    else:
+        cocoa = request.getfixturevalue("fake_cocoa")
+        host = cocoa.A.NSView.alloc().initWithFrame_(cocoa.Rect(0, 0, 500, 120))
+
+    from token_plan_monitor.macos.collapsible import CollapsibleSection, register_section
+
+    events: list[tuple[str, bool | None]] = []
+    ctrl = SimpleNamespace(
+        clear_field_errors=lambda **_kw: None,
+        update_settings_key_order=lambda: events.append(("key_order", None)),
+    )
+    sec = CollapsibleSection(
+        host,
+        0,
+        500,
+        "高级选项",
+        ctrl=ctrl,
+        on_toggle=lambda expanded: events.append(("on_toggle", expanded)),
+    )
+    sec.finish_body(40.0)
+    register_section(host, sec)
+
+    sec.set_expanded(True, animate=False)
+    assert events == [("on_toggle", True), ("key_order", None)]
+
+    events.clear()
+    sec.set_expanded(False, animate=False)
+    assert events == [("on_toggle", False), ("key_order", None)]
+
+    none_events: list[str] = []
+    ctrl_none = SimpleNamespace(
+        clear_field_errors=lambda **_kw: None,
+        update_settings_key_order=lambda: none_events.append("key_order"),
+    )
+    sec_none = CollapsibleSection(host, 0, 500, "默认区", ctrl=ctrl_none, on_toggle=None)
+    sec_none.finish_body(40.0)
+    register_section(host, sec_none)
+    sec_none.set_expanded(True, animate=False)
+    sec_none.set_expanded(False, animate=False)
+    assert none_events == ["key_order", "key_order"]

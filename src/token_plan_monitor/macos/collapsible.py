@@ -129,8 +129,8 @@ class CollapsibleSection:
         if target and animate and hasattr(self.body_view, "window") and self.body_view.window() is not None:
             from . import motion as M
             M.animate_disclosure_reveal(M.ensure_layer(self.body_view), opening=True)
-        if self._ctrl is not None and hasattr(self._ctrl, "update_settings_key_order"): self._ctrl.update_settings_key_order()  # noqa: E701
         if self._on_toggle is not None: self._on_toggle(target)  # noqa: E701
+        if self._ctrl is not None and hasattr(self._ctrl, "update_settings_key_order"): self._ctrl.update_settings_key_order()  # noqa: E701
 
 
 def register_section(body, section: CollapsibleSection, *, ui=None, fields=()) -> CollapsibleSection:
