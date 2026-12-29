@@ -250,6 +250,48 @@ impl MainWindowSurface {
         (self.width_dp, self.height_dp)
     }
 
+    #[cfg(test)]
+    pub(crate) fn apply_hit_for_test(
+        &mut self,
+        hit: controls::HitAction,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> MainWindowAction {
+        actions::apply_hit_action(self, hit, 0.0, state, renderer)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn scroll_pair_for_test(&self) -> (f32, f32) {
+        (self.scroll_y, self.scroll_anim.value())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_scroll_pair_for_test(&mut self, y: f32, anim: f32) {
+        self.scroll_y = y;
+        self.scroll_anim.snap(anim);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_select_cache_for_test(&mut self, p: overlay::LaidOutSelectPopup) {
+        self.overlay_anim.seed_select_cache_for_test(p);
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn has_select_cache_for_test(&self) -> bool {
+        self.overlay_anim.has_select_cache()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_size_for_test(
+        &mut self,
+        w_px: i32,
+        h_px: i32,
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) {
+        body_clip::handle_on_size(self, w_px, h_px, state, renderer);
+    }
+
     pub fn rect(&self) -> (i32, i32, i32, i32) {
         self.win.get_rect()
     }
@@ -351,6 +393,7 @@ impl MainWindowSurface {
         }
         self.scroll_y = 0.0;
         self.scroll_anim.snap(0.0);
+        self.overlay_anim.clear_select_cache();
         if self.scroll_dragging {
             self.scroll_dragging = false;
             crate::win32_sys::tray_sys::release_mouse_capture();

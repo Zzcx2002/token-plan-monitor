@@ -95,6 +95,27 @@ impl OverlayAnimState {
         self.select_t.is_active() || self.hover_tip_t.is_active() || self.toast_t.is_active()
     }
 
+    pub(crate) fn clear_select_cache(&mut self) {
+        self.select_key = 0;
+        self.select_closing = false;
+        self.select_t.snap(0.0);
+        self.last_popup = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn has_select_cache(&self) -> bool {
+        self.last_popup.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_select_cache_for_test(
+        &mut self,
+        p: crate::main_window::overlay::LaidOutSelectPopup,
+    ) {
+        self.last_popup = Some(p);
+        self.select_key = 1;
+    }
+
     pub(crate) fn snap_all(&mut self) {
         self.select_t.snap(self.select_t.target());
         if self.select_closing {

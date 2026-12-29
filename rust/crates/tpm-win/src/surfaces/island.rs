@@ -326,7 +326,6 @@ impl IslandSurface {
         self.sync_motion_timer();
     }
 
-    #[cfg(test)]
     pub(crate) const fn is_dragging(&self) -> bool {
         self.is_dragging
     }
@@ -349,18 +348,14 @@ impl IslandSurface {
         }
     }
 
-    pub(crate) fn clear_press_flag(&mut self) {
-        self.pressed = false;
-    }
-
     #[cfg(test)]
     pub(crate) const fn is_pressed(&self) -> bool {
         self.pressed
     }
 
-    pub fn on_drag_cancel(&mut self) {
+    pub fn on_drag_cancel(&mut self) -> bool {
         self.is_dragging = false;
-        self.pressed = false;
+        std::mem::replace(&mut self.pressed, false)
     }
 
     pub fn set_expanded(

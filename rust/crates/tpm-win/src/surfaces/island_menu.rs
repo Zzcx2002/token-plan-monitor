@@ -121,6 +121,16 @@ impl IslandMenuSurface {
         self.visible
     }
 
+    #[cfg(test)]
+    pub(crate) const fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shadow_pad_px(&self) -> i32 {
+        shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale)
+    }
+
     fn motion_bypass(&self) -> bool {
         #[cfg(test)]
         if self.allow_motion_in_test && !self.reduce_motion {
@@ -224,6 +234,12 @@ impl IslandMenuSurface {
         if !active {
             self.kill_anim_timer();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_anim_for_test(&mut self, ms: u64) {
+        self.last_anim_tick = Some(Instant::now() - std::time::Duration::from_millis(ms));
+        self.on_anim_timer();
     }
 
     pub fn show_at(

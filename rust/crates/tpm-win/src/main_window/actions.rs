@@ -41,6 +41,7 @@ impl MainWindowSurface {
         self.edit_host.hide_all();
         self.scroll_y = 0.0;
         self.scroll_anim.snap(0.0);
+        self.overlay_anim.clear_select_cache();
         if self.visible {
             self.render(state, renderer)?;
         }
@@ -228,6 +229,7 @@ pub(super) fn apply_hit_action(
                 }
             }
             mw.scroll_y = 0.0;
+            mw.scroll_anim.snap(0.0);
             MainWindowAction::HookupMenu
         }
         HitAction::ToggleMeteredBreakdown => {
@@ -463,6 +465,7 @@ pub(super) fn apply_hit_action(
                 match eff {
                     SettingsEffect::ResetScroll => {
                         mw.scroll_y = 0.0;
+                        mw.scroll_anim.snap(0.0);
                         MainWindowAction::None
                     }
                     SettingsEffect::OpenHookup => {

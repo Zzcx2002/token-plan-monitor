@@ -205,6 +205,7 @@ impl SurfaceBacking {
                     self.shrink_hits = self.shrink_hits.saturating_add(1);
                     if self.shrink_hits >= 16 {
                         self.shrink_hits = 0;
+                        self.last_layered_frame.set(None);
                         self.clear_paint_slot();
                         self.dib = Some(DibSurface::new(w, h)?);
                     }
@@ -336,7 +337,10 @@ impl SurfaceBacking {
             self.active_w,
             self.active_h,
         )?;
-        dib.update_layered(win.hwnd(), pos, opacity)?;
+        if let Err(err) = dib.update_layered(win.hwnd(), pos, opacity) {
+            self.last_layered_frame.set(None);
+            return Err(err);
+        }
         self.last_layered_frame
             .set(Some((pos, self.active_w, self.active_h, opacity)));
         Ok(())
@@ -367,10 +371,26 @@ impl SurfaceBacking {
         let matches =
             self.last_layered_frame.get() == Some((pos, self.active_w, self.active_h, opacity));
         let used_indirect =
-            dib.update_layered_dirty(win.hwnd(), pos, opacity, dirty_rect, matches)?;
+            match dib.update_layered_dirty(win.hwnd(), pos, opacity, dirty_rect, matches) {
+                Ok(used) => used,
+                Err(err) => {
+                    self.last_layered_frame.set(None);
+                    return Err(err);
+                }
+            };
         self.last_layered_frame
             .set(Some((pos, self.active_w, self.active_h, opacity)));
         Ok(used_indirect)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cached_layered_frame(&self) -> bool {
+        self.last_layered_frame.get().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shrink_probe_for_test(&mut self, w: u32, h: u32) -> Result<(), String> {
+        self.prepare_dib(w, h, true).map(|_| ())
     }
 }
 

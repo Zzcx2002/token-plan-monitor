@@ -87,14 +87,20 @@ impl OverlayLayout {
     }
 
     pub(crate) fn hit_contains_popup(&self, x: f32, y: f32) -> bool {
-        self.select_popups.iter().any(|p| {
-            let [rx, ry, rw, rh] = p.rect;
-            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
-        })
+        self.select_popups
+            .iter()
+            .filter(|p| p.interactive)
+            .any(|p| {
+                let [rx, ry, rw, rh] = p.rect;
+                x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+            })
     }
 
     pub(crate) fn primary_select_scroll_info(&self) -> Option<([f32; 4], f32)> {
-        self.select_popups.first().map(|p| (p.rect, p.max_scroll))
+        self.select_popups
+            .iter()
+            .find(|p| p.interactive)
+            .map(|p| (p.rect, p.max_scroll))
     }
 
     pub(crate) fn record_external_rect(&mut self, r: [f32; 4], s: f32) -> [i32; 4] {
@@ -116,6 +122,7 @@ impl OverlayLayout {
         px
     }
 
+    #[cfg(any(test, feature = "ui-snapshot"))]
     pub(crate) fn push_hover_tooltip(
         &mut self,
         lines: &[String],
@@ -125,7 +132,24 @@ impl OverlayLayout {
         win_h: f32,
         scale: f32,
     ) -> Option<[i32; 4]> {
-        let spec = layout_hover_tooltip(lines, hx, hy, win_w, win_h)?;
+        self.push_hover_tooltip_offset(lines, hx, hy, win_w, win_h, scale, 0.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_hover_tooltip_offset(
+        &mut self,
+        lines: &[String],
+        hx: f32,
+        hy: f32,
+        win_w: f32,
+        win_h: f32,
+        scale: f32,
+        dy_dp: f32,
+    ) -> Option<[i32; 4]> {
+        let mut spec = layout_hover_tooltip(lines, hx, hy, win_w, win_h)?;
+        if dy_dp > 0.01 {
+            spec.rect[1] = (spec.rect[1] + dy_dp).min((win_h - spec.rect[3] - 8.0).max(8.0));
+        }
         let px = self.record_rect(spec.rect, scale);
         self.hover_tooltip = Some(spec);
         Some(px)

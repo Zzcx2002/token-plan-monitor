@@ -118,12 +118,23 @@ fn r10e2_m06_hover_press_whitelist_and_immediate_press() -> Result<(), String> {
         "gpt-5".to_string()
     )));
     assert!(supports_hover_press(&HitAction::SortHistoryTable(1)));
+    // F-08: unconsumed entries removed so they do not arm a dead 64Hz timer.
+    assert!(!supports_hover_press(&HitAction::ToggleSubagentExpand(
+        "g1".to_string()
+    )));
+    assert!(!supports_hover_press(&HitAction::SettingsToggleReveal(1)));
+    assert!(!supports_hover_press(
+        &HitAction::SettingsSelectPlanAccount(0)
+    ));
+    assert!(!supports_hover_press(
+        &HitAction::SettingsSelectMeteredAccount(0)
+    ));
     assert!((HOVER_IN_S - 0.090).abs() < 1e-5);
 
     let ren = SharedRenderer::new();
     let state = (*fixture_view_state(true, false)).clone();
 
-    // FluentMenu immediate press state on WM_LBUTTONDOWN.
+    // FluentMenu immediate press state on an actual item row (below summary card).
     let mut menu = FluentMenuSurface::new(true)?;
     menu.show_at(
         (400, 600),
@@ -135,27 +146,44 @@ fn r10e2_m06_hover_press_whitelist_and_immediate_press() -> Result<(), String> {
         false,
         MenuAlign::RightAbove,
     )?;
-    menu.on_mouse_down(80, 32, &state, &ren);
-    let _ = menu.pressed_idx(); // exercised via real render path
+    let m_pad = menu.shadow_pad_px();
+    let m_scale = menu.scale();
+    let m_row_x = m_pad + (40.0 * m_scale).round() as i32;
+    let m_row_y = m_pad + ((6.0 + 64.0 + 8.0 + 14.5) * m_scale).round() as i32;
+    menu.on_mouse_down(m_row_x, m_row_y, &state, &ren);
+    assert!(menu.pressed_idx().is_some());
     menu.on_mouse_leave(&state, &ren);
+    assert_eq!(menu.pressed_idx(), None);
+    menu.on_mouse_down(m_row_x, m_row_y, &state, &ren);
+    assert!(menu.pressed_idx().is_some());
+    let _ = menu.on_click(m_row_x, m_row_y);
     assert_eq!(menu.pressed_idx(), None);
     menu.hide();
 
-    // Island & IslandMenu immediate press state.
+    // Island & IslandMenu immediate press state on an actual menu item row.
     let mut island = IslandSurface::new(200, 20, true, false)?;
     island.on_mouse_down(&state, &ren);
     assert!(island.is_pressed());
     island.clear_press(&state, &ren);
     assert!(!island.is_pressed());
     island.on_mouse_down(&state, &ren);
-    island.on_drag_cancel();
+    assert!(island.on_drag_cancel());
     assert!(!island.is_pressed());
+    assert!(!island.on_drag_cancel());
 
     let mut imenu = IslandMenuSurface::new();
     imenu.show_at((260, 40), &island, &state, &ren)?;
-    imenu.on_mouse_down(60, 30, &state, &ren);
-    let _ = imenu.pressed_idx();
+    let im_pad = imenu.shadow_pad_px();
+    let im_scale = imenu.scale();
+    let im_row_x = im_pad + (40.0 * im_scale).round() as i32;
+    let im_row_y = im_pad + ((6.0 + 14.0) * im_scale).round() as i32;
+    imenu.on_mouse_down(im_row_x, im_row_y, &state, &ren);
+    assert_eq!(imenu.pressed_idx(), Some(0));
     imenu.on_mouse_leave(&state, &ren);
+    assert_eq!(imenu.pressed_idx(), None);
+    imenu.on_mouse_down(im_row_x, im_row_y, &state, &ren);
+    assert_eq!(imenu.pressed_idx(), Some(0));
+    let _ = imenu.on_click(im_row_x, im_row_y);
     assert_eq!(imenu.pressed_idx(), None);
     imenu.hide();
     Ok(())
@@ -173,7 +201,7 @@ fn r10e2_m07_symmetric_menu_fade_and_pass2_opaque_transitions() -> Result<(), St
     let buf = vec![255u8; 8 * 8 * 4];
     assert!(validate_layered_frame(0, &buf, 32, 8, 8).is_err());
 
-    // FluentMenu interruptible 85ms fade-out.
+    // FluentMenu interruptible 85ms fade-out: full open -> mid fade -> interrupt reopen -> settle.
     let mut menu = FluentMenuSurface::new(true)?;
     menu.set_test_allow_motion(true);
     menu.show_at(
@@ -186,10 +214,17 @@ fn r10e2_m07_symmetric_menu_fade_and_pass2_opaque_transitions() -> Result<(), St
         false,
         MenuAlign::RightAbove,
     )?;
+    for _ in 0..4 {
+        menu.advance_anim_for_test(40);
+    }
+    assert!((menu.fade_alpha() - 1.0).abs() < 1e-3);
     menu.begin_fade_out();
     assert!(menu.is_fading_out());
     assert!(menu.is_visible());
-    // Interruptible re-open cancels fade-out without destroying visible window.
+    menu.advance_anim_for_test(30);
+    let mid_alpha = menu.fade_alpha();
+    assert!(menu.is_visible() && menu.is_fading_out() && mid_alpha > 0.0 && mid_alpha < 1.0);
+    // Interruptible re-open reverses fade-out from live alpha without hiding.
     menu.show_at(
         (400, 600),
         (0, 0, 1920, 1040),
@@ -202,21 +237,41 @@ fn r10e2_m07_symmetric_menu_fade_and_pass2_opaque_transitions() -> Result<(), St
     )?;
     assert!(!menu.is_fading_out());
     assert!(menu.is_visible());
-    assert!(menu.fade_alpha() >= 0.0);
-    menu.hide();
+    assert!(menu.fade_alpha() > 0.05 && menu.fade_alpha() < 1.0);
+    for _ in 0..4 {
+        menu.advance_anim_for_test(40);
+    }
+    menu.begin_fade_out();
+    for _ in 0..4 {
+        menu.advance_anim_for_test(35);
+    }
+    assert!(!menu.is_visible() && !menu.anim_timer_armed());
 
-    // IslandMenu interruptible 85ms fade-out.
+    // IslandMenu interruptible 85ms fade-out: full open -> mid fade -> interrupt reopen -> settle.
     let island = IslandSurface::new(200, 20, true, false)?;
     let mut imenu = IslandMenuSurface::new();
     imenu.set_test_allow_motion(true);
     imenu.show_at((260, 40), &island, &state, &ren)?;
+    for _ in 0..4 {
+        imenu.advance_anim_for_test(40);
+    }
+    assert!((imenu.fade_alpha() - 1.0).abs() < 1e-3);
     imenu.begin_fade_out();
-    assert!(imenu.is_fading_out());
-    assert!(imenu.anim_timer_armed());
+    assert!(imenu.is_fading_out() && imenu.anim_timer_armed());
+    imenu.advance_anim_for_test(30);
+    let im_mid = imenu.fade_alpha();
+    assert!(imenu.is_visible() && imenu.is_fading_out() && im_mid > 0.0 && im_mid < 1.0);
     imenu.show_at((260, 40), &island, &state, &ren)?;
-    assert!(!imenu.is_fading_out());
-    assert!(imenu.fade_alpha() >= 0.0);
-    imenu.hide();
+    assert!(!imenu.is_fading_out() && imenu.is_visible());
+    assert!(imenu.fade_alpha() > 0.05 && imenu.fade_alpha() < 1.0);
+    for _ in 0..4 {
+        imenu.advance_anim_for_test(40);
+    }
+    imenu.begin_fade_out();
+    for _ in 0..4 {
+        imenu.advance_anim_for_test(35);
+    }
+    assert!(!imenu.is_visible() && !imenu.anim_timer_armed());
 
     // Truth Table row 10–11: MainWindow Pass-2 opaque clip-reveal & Y micro-slides.
     assert!((SELECT_OPEN_S - 0.130).abs() < 1e-5);
@@ -446,5 +501,18 @@ fn r10e2_m11_ulw_indirect_clamp_fallback_and_dib_null_guard() -> Result<(), Stri
     let used_empty =
         dib.update_layered_dirty(win.hwnd(), (-2000, -2000), 255, [8, 8, 8, 8], true)?;
     assert!(!used_empty);
+
+    // Full present_layered -> matching present_layered_dirty exercises UpdateLayeredWindowIndirect.
+    let mut backing = crate::surfaces::SurfaceBacking::new();
+    let bdib = backing.ensure_dib(16, 16)?;
+    for px in bdib.pixels_mut().as_chunks_mut::<4>().0 {
+        *px = [180, 180, 180, 255];
+    }
+    backing.present_layered(&win, (-2000, -2000), 255)?;
+    assert!(backing.has_cached_layered_frame());
+    let used_indirect = backing.present_layered_dirty(&win, (-2000, -2000), 255, [2, 2, 10, 10])?;
+    let sym_available = crate::win32_sys::dynload::user32()
+        .is_some_and(|u| u.update_layered_window_indirect.is_some());
+    assert_eq!(used_indirect, sym_available);
     Ok(())
 }

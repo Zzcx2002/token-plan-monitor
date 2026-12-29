@@ -156,7 +156,7 @@ pub(crate) fn handle_drag_move(
                     let _ = card.render(state, renderer);
                 }
             }
-            DragTarget::Island => island.clear_press_flag(),
+            DragTarget::Island => island.clear_press(state, renderer),
             DragTarget::Main => {}
         }
     }
@@ -188,7 +188,7 @@ pub(crate) fn finish_drag(
     release_mouse_capture();
     if !drag.dragging {
         if drag.target == DragTarget::Island {
-            island.on_drag_cancel();
+            let _ = island.on_drag_cancel();
         }
         return (false, false);
     }

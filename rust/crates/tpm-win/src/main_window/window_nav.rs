@@ -101,6 +101,7 @@ impl MainWindowSurface {
         self.width_dp = width_px.max(1) as f64 / scale;
         self.height_dp = height_px.max(1) as f64 / scale;
         self.scroll_anim.snap(self.scroll_y);
+        self.overlay_anim.clear_select_cache();
         self.sidebar
             .sync_window_width(self.width_dp as f32, false, self.should_snap_instant());
         self.win.resize(width_px as i32, height_px as i32);

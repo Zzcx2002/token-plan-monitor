@@ -250,6 +250,7 @@ pub(super) fn handle_on_size(
     let edit_focus = mw.edit_host.focused_field_id().is_some();
     let instant = mw.should_snap_instant();
     mw.scroll_anim.snap(mw.scroll_y);
+    mw.overlay_anim.clear_select_cache();
     if mw
         .sidebar
         .sync_window_width(mw.width_dp as f32, edit_focus, instant)

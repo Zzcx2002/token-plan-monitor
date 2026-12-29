@@ -125,6 +125,13 @@ impl FluentMenuSurface {
             self.kill_anim_timer();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn advance_anim_for_test(&mut self, ms: u64) {
+        self.last_anim_tick = Some(Instant::now() - std::time::Duration::from_millis(ms));
+        self.on_anim_timer();
+    }
+
     pub fn on_key(
         &mut self,
         vk: u16,
@@ -474,7 +481,11 @@ pub(crate) fn handle_island_menu_event(
             menu.on_kill_focus(island);
             true
         }
-        WindowEvent::Activate { active: false } | WindowEvent::Close => {
+        WindowEvent::Activate { active: false } => {
+            menu.begin_fade_out();
+            true
+        }
+        WindowEvent::Close => {
             menu.hide();
             true
         }

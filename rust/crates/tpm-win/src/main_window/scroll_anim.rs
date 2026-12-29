@@ -93,23 +93,25 @@ impl ScrollAnimState {
             self.track.snap(next);
             return next;
         }
+        let cur_val = self.track.value();
         let raw = self.track.target() + step_dp;
         if raw < 0.0 {
-            if allow_rubberband {
-                let pull = rubberband_offset(-self.track.value() - step_dp, RUBBERBAND_MAX_DP);
+            if allow_rubberband && cur_val <= 0.5 {
+                let pull = rubberband_offset(-cur_val - step_dp, RUBBERBAND_MAX_DP);
                 self.track.snap(-pull.max(0.0));
                 self.track.set_target(0.0, false);
             } else {
-                self.track.snap(0.0);
+                self.track.set_target(0.0, false);
+                self.track.step(INIT_FRAME_DT_S, PRESET_SCROLL);
             }
         } else if raw > max_s {
-            if allow_rubberband {
-                let pull =
-                    rubberband_offset(self.track.value() + step_dp - max_s, RUBBERBAND_MAX_DP);
+            if allow_rubberband && cur_val >= max_s - 0.5 {
+                let pull = rubberband_offset(cur_val + step_dp - max_s, RUBBERBAND_MAX_DP);
                 self.track.snap(max_s + pull.max(0.0));
                 self.track.set_target(max_s, false);
             } else {
-                self.track.snap(max_s);
+                self.track.set_target(max_s, false);
+                self.track.step(INIT_FRAME_DT_S, PRESET_SCROLL);
             }
         } else {
             self.track.set_target(raw, false);

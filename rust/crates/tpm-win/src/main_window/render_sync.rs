@@ -250,6 +250,7 @@ impl MainWindowSurface {
                     }
                     if (next_scroll - self.scroll_y).abs() > 0.5 {
                         self.scroll_y = next_scroll;
+                        self.scroll_anim.snap(next_scroll);
                         needs_refocus = true;
                         focus_after_refocus = self.settings.pending_focus_field.take();
                     }
@@ -421,15 +422,9 @@ impl MainWindowSurface {
                 {
                     hover_tip_lines = Some(lines);
                     let dy = self.overlay_anim.sync_hover_tip(Some(lines), instant);
-                    if let Some(tip_px) =
-                        overlay_layout.push_hover_tooltip(lines, hx, hy, w_dp, h_dp, scale)
+                    if let Some(tip_px) = overlay_layout
+                        .push_hover_tooltip_offset(lines, hx, hy, w_dp, h_dp, scale, dy)
                     {
-                        if dy > 0.01 {
-                            if let Some(ht) = overlay_layout.hover_tooltip.as_mut() {
-                                ht.rect[1] =
-                                    (ht.rect[1] + dy).min((h_dp - ht.rect[3] - 8.0).max(8.0));
-                            }
-                        }
                         if is_edit_tab && !self.sidebar.edits_deferred() {
                             if let Some(fid) = chrome::apply_overlay_edit_occlusion(
                                 &mut self.texts,

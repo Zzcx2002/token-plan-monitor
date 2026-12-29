@@ -399,7 +399,6 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::ToggleMeteredBreakdown
             | HitAction::JumpModelTokens(_)
             | HitAction::ToggleAgentExpandAll
-            | HitAction::ToggleSubagentExpand(_)
             | HitAction::ToggleGroupCollapse(_)
             | HitAction::OpenAgentsSettings
             | HitAction::SelectTokenRange(_)
@@ -430,9 +429,7 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::ToggleCardStyle
             | HitAction::ToggleTopmost
             | HitAction::SettingsToggleSection(_)
-            | HitAction::SettingsToggleReveal(_)
             | HitAction::SettingsAddPlanAccount
-            | HitAction::SettingsSelectPlanAccount(_)
             | HitAction::SettingsSelectAccountProvider(_)
             | HitAction::SettingsSelectAccountRegion(_)
             | HitAction::SettingsSelectAccountScope(_)
@@ -443,7 +440,6 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsPushPlanToHookup(_)
             | HitAction::SettingsRefreshBalances
             | HitAction::SettingsAddMeteredAccount
-            | HitAction::SettingsSelectMeteredAccount(_)
             | HitAction::SettingsDeleteMeteredAccount
             | HitAction::SettingsToggleMeteredCurrency
             | HitAction::SettingsToggleMeteredAccount(_)

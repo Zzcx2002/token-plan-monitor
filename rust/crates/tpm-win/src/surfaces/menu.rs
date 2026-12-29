@@ -230,6 +230,11 @@ impl FluentMenuSurface {
         (self.dpi_w, self.dpi_h)
     }
 
+    #[cfg(test)]
+    pub(crate) const fn scale(&self) -> f64 {
+        self.scale
+    }
+
     fn rebuild_entries(&mut self, state: &ViewState, card_visible: bool, island_visible: bool) {
         let mut entries = vec![MenuEntry::Item {
             action: MenuAction::Refresh,
@@ -546,7 +551,7 @@ impl FluentMenuSurface {
     }
 
     #[cfg(test)]
-    pub(super) fn anim_timer_armed(&self) -> bool {
+    pub(crate) fn anim_timer_armed(&self) -> bool {
         self.anim_timer_armed
     }
 

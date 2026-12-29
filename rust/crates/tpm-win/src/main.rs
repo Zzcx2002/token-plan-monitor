@@ -75,6 +75,8 @@ mod gate_r10c_tests;
 #[cfg(all(test, windows))]
 mod gate_r10d_tests;
 #[cfg(all(test, windows))]
+mod gate_r10e_2_r2_tests;
+#[cfg(all(test, windows))]
 mod gate_r10e_2_tests;
 #[cfg(all(test, windows))]
 mod gate_r10e_tests;
