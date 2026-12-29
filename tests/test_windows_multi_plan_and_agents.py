@@ -178,7 +178,12 @@ def _collect_widget_types(widget: tk.Misc) -> list[type]:
     return found
 
 
-def test_popup_agents_subagent_parity_header_collapse_cap_and_orphan(tk_root: tk.Tk) -> None:
+def test_popup_agents_subagent_parity_header_collapse_cap_and_orphan(
+    tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from token_plan_monitor.ui_tk import motion_core
+
+    monkeypatch.setattr(motion_core, "_REDUCED_MOTION_OVERRIDE", False)
     now = datetime.now(UTC)
     started = now - timedelta(seconds=35)
     opened_pages: list[str] = []

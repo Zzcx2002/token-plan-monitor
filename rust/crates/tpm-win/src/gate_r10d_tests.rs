@@ -463,6 +463,7 @@ fn truth_table_01_05_timers_0x3045_0x501_and_snapshot_received_at_reset() -> Res
 
     // MainWindow `0x3045`: armed only when visible && Overview && has_active_overview_agent.
     let mut mw = crate::main_window::MainWindowSurface::new(40, 40, None, true)?;
+    mw.set_reduce_motion(false);
     assert!(!mw.agent_clock_armed());
     mw.sync_agent_clock_timer(&st);
     assert!(

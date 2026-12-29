@@ -439,7 +439,11 @@ def test_p2_11_to_p2_18_polish_and_safety_fixes(tmp_path, monkeypatch):
         F.NSMakeRect(0, 0, 260, 140), A.NSWindowStyleMaskBorderless, A.NSBackingStoreBuffered, False,
     )
     win.setContentView_(cv)
-    cv.owner = SimpleNamespace(card_min_height=96, _card_show_agents=True)
+    cv.owner = SimpleNamespace(
+        card_min_height=96,
+        card_ctrl=SimpleNamespace(card_min_height=96),
+        _card_show_agents=True,
+    )
     cv.context_click = False
     cv.press = F.NSMakePoint(0, 0)
     cv.initial_frame = (0, 0, 260, 140)
@@ -515,7 +519,7 @@ def test_p2_11_to_p2_18_polish_and_safety_fixes(tmp_path, monkeypatch):
     ui.metered_expanded_accounts.add("m1")
     ui.show_details()
     ui.set_view_mode("metered", animate=False)
-    ui.render_details_document = lambda *a, **kw: None  # simulate skipped rebuild
+    ui.details_ctrl.render_details_document = lambda *a, **kw: None  # simulate skipped rebuild
     ui.open_metered_details("m1")
     assert ui._just_expanded_metered_account is None
     assert ui._focus_metered_account_id is None

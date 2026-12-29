@@ -635,11 +635,14 @@ def test_head_cache_invalidation_unresolved_growth_and_disabled_poll_clears_cach
 
     # 2. Unresolved file growing between 4KB and 8KB must refresh head metadata.
     grow_file = tmp_path / "codex" / "2026" / "rollout-grow.jsonl"
+    prev_dir_st = grow_file.parent.stat()
     _write_jsonl(
         grow_file,
         [{"type": "event_msg", "payload": {"type": "task_started", "pad": "y" * 4500}}],
         mtime=t_ow,
     )
+    if grow_file.parent.stat().st_mtime_ns == prev_dir_st.st_mtime_ns:
+        os.utime(grow_file.parent, ns=(prev_dir_st.st_atime_ns, prev_dir_st.st_mtime_ns + 1_000_000))
     assert 4096 <= grow_file.stat().st_size < 8192
     s3 = watcher.poll(prefs, t_ow)
     assert any(s.session_key == "log:codex:rollout-grow" for s in s3)

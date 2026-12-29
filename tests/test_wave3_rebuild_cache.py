@@ -14,7 +14,7 @@ from token_plan_monitor.metered.models import (
     TokenUsageBreakdown,
 )
 from token_plan_monitor.metered.reconcile_cache import ReconcileCache, reconcile_now_bucket
-from token_plan_monitor.metered.reconciler import reconcile_account
+from token_plan_monitor.metered.reconciler import billing_tz_for_provider, reconcile_account
 from token_plan_monitor.metered.state_builder import compute_rebuilt_state
 
 
@@ -408,24 +408,61 @@ def test_minute_bucket_is_output_invariant_across_day_and_minute_boundaries() ->
             label="Boundary",
             currency="CNY",
         )
-        before = datetime(2026, 12, 10, 23, 59, 30, tzinfo=UTC)
-        after = datetime(2026, 12, 11, 0, 0, 10, tzinfo=UTC)
-        assert reconcile_now_bucket(before, provider) == reconcile_now_bucket(
-            before + timedelta(seconds=20), provider
+        tz = (
+            billing_tz_for_provider(provider)
+            or datetime(2026, 12, 11, 12, 0, tzinfo=UTC).astimezone().tzinfo
         )
-        assert reconcile_now_bucket(after, provider) != reconcile_now_bucket(before, provider)
-        event = _event(
-            "boundary-ev",
-            timestamp=before,
+        # 1. Intra-day minute boundary (same billing day in provider billing timezone)
+        intra_before = datetime(2026, 12, 11, 12, 59, 30, tzinfo=tz).astimezone(UTC)
+        intra_same_min = intra_before + timedelta(seconds=20)
+        intra_next_min = intra_before + timedelta(seconds=40)
+        assert reconcile_now_bucket(intra_before, provider) == reconcile_now_bucket(intra_same_min, provider)
+        assert reconcile_now_bucket(intra_next_min, provider) != reconcile_now_bucket(intra_before, provider)
+        intra_event = _event(
+            "intra-boundary-ev",
+            timestamp=intra_before,
             account_id=cfg.account_id,
             provider=provider,
             model="m",
             currency="CNY",
             estimated_cost="0.01",
         )
-        for now in (before, before + timedelta(seconds=20), after):
-            state = reconcile_account(cfg, balance=None, bills=(), events=[event], now=now)
+        for now in (intra_before, intra_same_min, intra_next_min):
+            state = reconcile_account(cfg, balance=None, bills=(), events=[intra_event], now=now)
+            bucket_state = reconcile_account(
+                cfg, balance=None, bills=(), events=[intra_event], now=reconcile_now_bucket(now, provider)
+            )
+            assert state == bucket_state
             assert state.today_cost == Decimal("0.01")
+            assert state.month_cost == Decimal("0.01")
+
+        # 2. Explicit billing-timezone midnight boundary (23:59:30 -> 00:00:10 in billing tz)
+        mid_before = datetime(2026, 12, 10, 23, 59, 30, tzinfo=tz).astimezone(UTC)
+        mid_same_min = mid_before + timedelta(seconds=20)
+        mid_after = datetime(2026, 12, 11, 0, 0, 10, tzinfo=tz).astimezone(UTC)
+        assert reconcile_now_bucket(mid_before, provider) == reconcile_now_bucket(mid_same_min, provider)
+        assert reconcile_now_bucket(mid_after, provider) != reconcile_now_bucket(mid_before, provider)
+        mid_event = _event(
+            "midnight-boundary-ev",
+            timestamp=mid_before,
+            account_id=cfg.account_id,
+            provider=provider,
+            model="m",
+            currency="CNY",
+            estimated_cost="0.01",
+        )
+        for now in (mid_before, mid_same_min, mid_after):
+            state = reconcile_account(cfg, balance=None, bills=(), events=[mid_event], now=now)
+            bucket_state = reconcile_account(
+                cfg, balance=None, bills=(), events=[mid_event], now=reconcile_now_bucket(now, provider)
+            )
+            assert state == bucket_state
+            expected_today = (
+                Decimal("0.01")
+                if mid_before.astimezone(tz).date() == now.astimezone(tz).date()
+                else Decimal("0")
+            )
+            assert state.today_cost == expected_today
             assert state.month_cost == Decimal("0.01")
 
 

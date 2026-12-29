@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import plistlib
 import sys
 import types
@@ -61,12 +62,15 @@ def test_default_hook_argv_macos_reads_info_plist_and_fallbacks(tmp_path, monkey
 def test_default_hook_command_windows_quotes_path_without_spaces(monkeypatch):
     import token_plan_monitor.agent.hook_cli as hook_cli_mod
 
+    raw_exe = r"C:\TpmNoSpaceTools\TokenPlanMonitor\TokenPlanMonitor.exe"
+    expected_exe = str(Path(raw_exe).resolve()) if os.name == "nt" else raw_exe
+    assert " " not in expected_exe
     monkeypatch.setattr(hook_cli_mod, "is_frozen", lambda: True)
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(sys, "executable", r"C:\Tools\TokenPlanMonitor\TokenPlanMonitor.exe")
+    monkeypatch.setattr(sys, "executable", raw_exe)
 
     cmd = hook_cli_mod.default_hook_command("claude_code")
-    assert cmd.startswith(r'"C:\Tools\TokenPlanMonitor\TokenPlanMonitor.exe" ')
+    assert cmd.startswith(f'"{expected_exe}" ')
     assert "'" not in cmd
     assert "agent-hook --agent claude_code" in cmd
 

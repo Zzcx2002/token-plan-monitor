@@ -593,6 +593,9 @@ def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_change
     ui._claude_controller = None
     ui._applying_claude = False
     ui._confirm_override = None
+    ui._active_hookup_account_id = None
+    ui._settings_current = None
+    ui.hookup_target = "claude"
     ui._pending_claude_writes, ui._claude_key_drafts, ui._claude_drafts = {}, {}, {}
     ui.storage.load_inference_key.return_value = None
     ctrl = ClaudeSettingsController(ui)
@@ -1390,6 +1393,11 @@ def fake_cocoa(monkeypatch):
     root_pkg = sys.modules.get("token_plan_monitor")
     if root_pkg is not None and "token_plan_monitor.macos" not in sys.modules and hasattr(root_pkg, "macos"):
         delattr(root_pkg, "macos")
+    macos_pkg = sys.modules.get("token_plan_monitor.macos")
+    if macos_pkg is not None:
+        for sub, val in list(vars(macos_pkg).items()):
+            if isinstance(val, types.ModuleType) and f"token_plan_monitor.macos.{sub}" not in sys.modules:
+                delattr(macos_pkg, sub)
 
     before = set(sys.modules)
     try:

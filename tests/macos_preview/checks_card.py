@@ -84,7 +84,8 @@ def check_states_and_details(ui, artifacts):
             ui.settings.orderOut_(None)
         if name == "error":
             assert ui.primary_button.title() == "检查凭据"
-        ui.details.setContentSize_(F.NSMakeSize(480, 338))
+        small_h = 338 + (28 if getattr(ui, "details_hookup_button", None) is not None else 0)
+        ui.details.setContentSize_(F.NSMakeSize(480, small_h))
         ui.layout_details()
         ui.render_details_document()
         assert_details_width(ui)

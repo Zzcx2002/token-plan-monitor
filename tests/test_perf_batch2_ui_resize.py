@@ -41,6 +41,7 @@ from token_plan_monitor.ui_tk import (
     desktop_widget,
     desktop_widget_input,
     motion,
+    motion_core,
     popup_agents,
     quota_card,
     resize_coordinator,
@@ -65,6 +66,8 @@ def theme_colors(_mode: str = "light") -> dict[str, str]:
 
 @pytest.fixture(scope="module")
 def tk_root():
+    if sys.platform != "win32":
+        pytest.skip("Windows Tk GUI")
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -453,6 +456,7 @@ def test_shared_pulse_clock_auto_stops_on_idle_hidden_and_resize(
 ) -> None:
     clock = resize_coordinator.shared_pulse_clock()
     clock.stop()
+    monkeypatch.setattr(motion_core, "_REDUCED_MOTION_OVERRIDE", False)
     monkeypatch.setattr(resize_coordinator, "prefers_reduced_motion", lambda: False)
     monkeypatch.setattr(resize_coordinator, "is_transitions_suppressed", lambda: False)
 

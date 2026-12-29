@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
@@ -189,6 +190,8 @@ def test_windows_tk_hookup_ui_capabilities_proxy_confirmation_and_regression(tmp
     from token_plan_monitor.ui_tk.ui_codex import CodexUiController
     from token_plan_monitor.ui_tk.ui_hookup import GenericHookupUiController
 
+    if sys.platform != "win32":
+        pytest.skip("Windows Tk GUI")
     try:
         root = tk.Tk()
     except tk.TclError:
@@ -615,3 +618,12 @@ def test_macos_hookup_stubs_form_row_proxy_pill_modal_and_delete_alert(
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = prev
+        root_pkg = sys.modules.get("token_plan_monitor")
+        if root_pkg is not None:
+            prev_macos = saved_mods["token_plan_monitor.macos"]
+            if prev_macos is None:
+                if hasattr(root_pkg, "macos"):
+                    delattr(root_pkg, "macos")
+            else:
+                root_pkg.macos = prev_macos
+        importlib.invalidate_caches()

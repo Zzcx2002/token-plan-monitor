@@ -22,6 +22,7 @@ from token_plan_monitor.core.models import (
 )
 from token_plan_monitor.core.presentation import quota_display
 from token_plan_monitor.ui_tk import (
+    motion_core,
     tk_containers,
     tk_surfaces,
     tk_widgets,
@@ -324,6 +325,7 @@ def _new_widget_stub(*, visible: bool) -> dw_mod.DesktopWidget:
 
 
 def test_desktop_widget_skips_hidden_render_and_flushes_on_show(monkeypatch):
+    monkeypatch.setattr(motion_core, "_REDUCED_MOTION_OVERRIDE", False)
     monkeypatch.setattr(dw_mod, "apply_window_effects", lambda *args, **kwargs: None)
     monkeypatch.setattr(dw_mod, "set_rounded_region", lambda *args, **kwargs: None)
     monkeypatch.setattr(dw_mod, "dpi_scale", lambda _: 1.0)
@@ -357,7 +359,8 @@ def test_desktop_widget_skips_hidden_render_and_flushes_on_show(monkeypatch):
     assert widget.window._state["withdrawn"] is True
 
 
-def test_desktop_widget_spin_recovers_from_draw_exception_and_skips_unviewable(caplog):
+def test_desktop_widget_spin_recovers_from_draw_exception_and_skips_unviewable(caplog, monkeypatch):
+    monkeypatch.setattr(motion_core, "_REDUCED_MOTION_OVERRIDE", False)
     widget = _new_widget_stub(visible=True)
     widget._state = MonitorViewState(status="ok", is_refreshing=True)
 

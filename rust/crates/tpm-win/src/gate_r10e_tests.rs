@@ -369,6 +369,7 @@ fn g_r10e_4_5_6_mutex_buckets_card_atomic_and_size_of_invariants() -> Result<(),
         .unwrap_or_else(|e| e.into_inner());
     let ren = SharedRenderer::new();
     let mut mw = MainWindowSurface::new(40, 40, None, true)?;
+    mw.set_reduce_motion(false);
     mw.open_tab_no_activate(MainTab::Overview, &st_run, &ren)?;
     assert!(mw.agent_clock_armed() && mw.agent_phase_armed());
     assert!(mw.phase_slots_len() >= 1);

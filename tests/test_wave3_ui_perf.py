@@ -1,6 +1,7 @@
 """Targeted performance & caching regression tests for Wave 3C (Windows & macOS UI)."""
 from __future__ import annotations
 
+import importlib
 import sys
 import tkinter as tk
 from datetime import UTC, datetime
@@ -95,9 +96,20 @@ def macos_stubs(monkeypatch):
     try:
         yield
     finally:
+        macos_pkg = sys.modules.get("token_plan_monitor.macos")
         for mod_name in list(sys.modules):
-            if mod_name not in before_mods and mod_name.startswith("token_plan_monitor.macos"):
+            if mod_name not in before_mods and mod_name.startswith("token_plan_monitor.macos."):
                 sys.modules.pop(mod_name, None)
+                if macos_pkg is not None:
+                    sub = mod_name.removeprefix("token_plan_monitor.macos.")
+                    if "." not in sub and hasattr(macos_pkg, sub):
+                        delattr(macos_pkg, sub)
+        if "token_plan_monitor.macos" not in before_mods and "token_plan_monitor.macos" in sys.modules:
+            sys.modules.pop("token_plan_monitor.macos", None)
+            root_pkg = sys.modules.get("token_plan_monitor")
+            if root_pkg is not None and hasattr(root_pkg, "macos"):
+                delattr(root_pkg, "macos")
+        importlib.invalidate_caches()
 
 
 def test_quota_card_photo_cache_reuse_and_lru_eviction(tk_root, monkeypatch):

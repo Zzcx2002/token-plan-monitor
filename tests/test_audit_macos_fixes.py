@@ -316,6 +316,8 @@ def test_metered_status_menu_and_card_pills(tmp_path):
     ui.metered_state = m_state
     ui.storage = SimpleNamespace(load_appearance=lambda: AppearancePreferences(), save_window_size=lambda *a: None, load_window_size=lambda *a: None)
     card_ctrl = CardWindowController(ui)
+    ui.card_ctrl = card_ctrl
+    ui.details_ctrl = SimpleNamespace(show_details=ui.show_details)
     for attr in ("card_min_height", "position_card", "layout_card", "_layout_card_header", "_render_metered_card", "update_refresh_visibility", "apply_materials", "sync_card_visibility", "save_preferences"):
         setattr(ui, attr, getattr(card_ctrl, attr))
     card_ctrl.create_card()
@@ -493,7 +495,9 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         details=None,
         _update_status_item=lambda: None,
         render_card=lambda: render_card_calls.append(1),
+        card_ctrl=SimpleNamespace(render_card=lambda: render_card_calls.append(1)),
         render_agent_island=lambda animate=True: None,
+        island_ctrl=SimpleNamespace(render_agent_island=lambda animate=True: None),
     )
     MonitorUI.render_agents(agent_ui, AgentActivitySnapshot())
     assert render_card_calls == []
@@ -536,7 +540,9 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         settings_provider="codex",
         settings_document=lambda _name: (A.NSView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 440, 400)), 440.0, 408.0),
         settings_provider_popup=lambda body, fw, prov, t, cmd, y, inline=True: (y + 32, A.NSPopUpButton.alloc().initWithFrame_pullsDown_(A.NSMakeRect(0, y, 160, 26), False)),
+        _layout_credential_help=lambda: None,
     )
+    acct_shell.settings_ctrl = acct_shell
     init_settings_cred_cache(acct_shell)
     monkeypatch.setattr("token_plan_monitor.macos.settings_account_page.provider_plan_scopes", lambda _p: ("all",))
     build_account_page(acct_shell, "codex", Settings(provider="codex", region="local"))
@@ -651,6 +657,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
             load_model_catalog=lambda _p, **_kw: (),
         ),
     )
+    codex_ui.settings_ctrl = codex_ui
     init_settings_cred_cache(codex_ui)
     c_ctrl = CodexSettingsController(codex_ui)
     codex_body = A.NSView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 440, 400))
@@ -699,6 +706,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         stop_details_agent_animations=Mock(),
         actions=SimpleNamespace(),
     )
+    det_doc_ui.agent_details_ctrl = det_doc_ui
     det_ctrl = DetailsWindowController(det_doc_ui)
     det_ctrl.render_details_document(animate_rings=True, visible=True)
     first_doc = scroll.documentView()
@@ -762,6 +770,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         show_settings_page=lambda _p: None,
         show_form_message=lambda *a: None,
     )
+    del_ui.settings_ctrl = del_ui
     del_ctrl = MeteredSettingsController(del_ui)
     del_ctrl.invalidate_metered_test = lambda: None
     del_ctrl._build_metered_page = lambda: None
@@ -877,8 +886,11 @@ def test_r2_macos_audit_regressions(monkeypatch):
         actions=SimpleNamespace(),
         account_popup=None,
         set_account_editable=lambda _e: None,
+        _build_account_page=lambda *a, **kw: None,
+        show_settings_page=lambda *a, **kw: None,
         show_form_message=lambda *_a: None,
     )
+    shell.settings_ctrl = shell
     old_creds = Credentials(access_key_id="old-ak", secret_access_key="old-sk")
     cached_cred_set(shell, ("plan_creds", "volcengine", old_id), old_creds)
     cached_cred_set(shell, ("plan_creds", "volcengine", None), old_creds)

@@ -1,6 +1,7 @@
 """Unit tests for Batch A settings layout: unified collapsible primitive, 5-tab layering, validation, and cross-view jump."""
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from decimal import Decimal
 from pathlib import Path
@@ -71,6 +72,8 @@ class _FakeMonitor:
 
 @pytest.fixture(scope="module")
 def tk_root():
+    if sys.platform != "win32":
+        pytest.skip("Windows Tk GUI")
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -217,6 +220,7 @@ def test_win_validation_error_auto_expands_section(tk_root: tk.Tk) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk UI tests")
 def test_win_settings_5_tabs_and_metered_layering_and_save_transaction(tmp_path: Path) -> None:
     from token_plan_monitor.ui_tk.ui import MonitorUI
 
