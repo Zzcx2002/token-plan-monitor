@@ -280,7 +280,7 @@ export const en = {
     verified: 'Release information checked {date}',
     diffBanner: {
       title: 'Same v0.4.0 tag, different platform scope',
-      body: 'Windows v0.4.0 (2026-12-29) is the full native Rust release: multi-account Ark, Model Studio, and MiMo plus Antigravity and Codex local probes, 5 metered API types, 14 agents (5 subagent trackers), 3-way token stats from 7 log sources, 9-CLI hookup, and the Windows Floating Pill. macOS v0.4.0 DMG (2026-12-02) is an earlier baseline: one account each for Ark and Model Studio, a single-account metered 3-column card, 6 built-in agents (3 trackers), Claude Code hookup only, and no standalone Token Stats window. Its macOS Dynamic Island toggle (labeled floating capsule in Chinese UI) opens a floating panel rather than a notch surface.',
+      body: 'Windows v0.4.0 (2026-12-29) is the full native Rust release: multi-account Ark, Model Studio, and MiMo plus Antigravity and Codex local probes, 5 metered API types, 14 agents (5 subagent trackers), 3-way token stats from 7 log sources, 9-CLI hookup, and the Windows Floating Pill. macOS v0.4.0 DMG (2026\u201112\u201102) is an earlier baseline: one account each for Ark and Model Studio, a single-account metered 3-column card, 6 built-in agents (3 trackers), Claude Code hookup only, and no standalone Token Stats window. Its macOS Dynamic Island toggle (labeled floating capsule in Chinese UI) opens a floating panel rather than a notch surface.',
     },
     mac: {
       badge: 'Available',

@@ -138,7 +138,7 @@ for (const page of pages) {
       <text x="72" y="544" fill="#0058B8" font-family="${page.font}" font-size="${page.bottomSize}" font-weight="600">${page.bottomBar}</text>
 
       <!-- Right all-weather #14161B floating capsule showcase card -->
-      <g transform="translate(760 156)">
+      <g transform="translate(748 156)">
         <rect x="0" y="0" width="380" height="316" rx="22" fill="#14161B" stroke="#2B303C" stroke-width="1.5"/>
         <line x1="22" y1="1.5" x2="358" y2="1.5" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
 

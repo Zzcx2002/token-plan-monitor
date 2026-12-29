@@ -42,7 +42,7 @@ const verified = copy.verified.replace('{date}', release.verifiedAt);
             <a class="button button-primary platform-button" href={mac.download} data-download="macos"><Icon name="download" size={18} />{copy.mac.cta}</a>
             <a class="checksum-link" href={mac.checksum} target="_blank" rel="noreferrer">{copy.mac.checksum}<Icon name="arrow" size={14} /></a>
             <details class="launch-details">
-              <summary>{copy.mac.detailsSummary}</summary>
+              <summary><span>{copy.mac.detailsSummary}</span><Icon name="chevron" size={15} class="launch-chevron" /></summary>
               <p>{copy.mac.details}</p>
             </details>
           </div>
@@ -61,7 +61,7 @@ const verified = copy.verified.replace('{date}', release.verifiedAt);
             <a class="button button-primary platform-button" href={windows.download} data-download="windows"><Icon name="download" size={18} />{copy.windows.cta}</a>
             <a class="checksum-link" href={windows.checksum} target="_blank" rel="noreferrer">{copy.windows.checksum}<Icon name="arrow" size={14} /></a>
             <details class="launch-details">
-              <summary>{copy.windows.detailsSummary}</summary>
+              <summary><span>{copy.windows.detailsSummary}</span><Icon name="chevron" size={15} class="launch-chevron" /></summary>
               <p>{copy.windows.details}</p>
             </details>
           </div>

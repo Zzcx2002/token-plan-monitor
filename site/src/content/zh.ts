@@ -275,12 +275,12 @@ export const zh = {
   },
   download: {
     title: '下载适合你的桌面版本',
-    description: '免费、MIT 开源、无需注册。下载后请先核对所属平台的功能范围。',
+    description: '免费、MIT 开源、无需注册。下载前请先核对所属平台的功能范围。',
     comingSoonBadge: '即将发布',
     verified: '发布信息核对日期：{date}',
     diffBanner: {
       title: '同为 v0.4.0，双端功能范围不同',
-      body: 'Windows v0.4.0（2026-12-29）为原生 Rust 全量版：火山方舟、百炼、小米 MiMo 多账号与 Antigravity、Codex 本机配额、5 类按量 API、14 个 Agent（5 项子代理）、7 项日志的 3 分类 Token 统计、9 款 CLI 接入与 Windows 悬浮胶囊。macOS v0.4.0 DMG（2026-12-02）为较早基线：火山方舟与百炼各 1 个账号、按量单账号 3 列卡、6 个内置 Agent（3 项子代理）、Claude Code 单 CLI 接入，且无独立 Token 统计窗口；macOS 灵动岛在菜单中名为「Agent 悬浮胶囊」，是置顶浮窗胶囊而非硬件刘海界面。',
+      body: 'Windows v0.4.0（2026-12-29）为原生 Rust 全量版：火山方舟、百炼、小米 MiMo 多账号与 Antigravity、Codex 本机配额、5 类按量 API、14 个 Agent（5 项子代理）、7 项日志的 3 分类 Token 统计、9 款 CLI 接入与 Windows 悬浮胶囊。macOS v0.4.0 DMG（2026\u201112\u201102）为较早基线：火山方舟与百炼各 1 个账号、按量单账号 3 列卡、6 个内置 Agent（3 项子代理）、Claude Code 单 CLI 接入，且无独立 Token 统计窗口；macOS 灵动岛在菜单中名为「Agent 悬浮胶囊」，是置顶浮窗胶囊而非硬件刘海界面。',
     },
     mac: {
       badge: '可下载',

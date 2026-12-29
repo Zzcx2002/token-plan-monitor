@@ -96,6 +96,7 @@ html[lang="zh-CN"] .section-heading h2, html[lang="zh-CN"] .history-copy h2 {
   line-height: 1.72;
 }
 .centered-heading { margin-inline: auto; text-align: center; }
+.centered-heading > p { text-wrap: balance; }
 .centered-heading > p:last-child { margin-inline: auto; }
 
 .button {
@@ -546,13 +547,19 @@ html[lang="zh-CN"] .section-heading h2, html[lang="zh-CN"] .history-copy h2 {
   min-height: 44px;
   color: var(--muted);
   font-size: 12.5px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
 }
 .launch-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--seam); }
 .launch-details summary {
+  list-style: none;
   height: 44px;
   min-height: 44px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   color: var(--ink);
   font-size: 13px;
   font-weight: 600;
@@ -560,6 +567,9 @@ html[lang="zh-CN"] .section-heading h2, html[lang="zh-CN"] .history-copy h2 {
   cursor: pointer;
   white-space: nowrap;
 }
+.launch-details summary::-webkit-details-marker { display: none; }
+.launch-chevron { flex: 0 0 auto; color: var(--faint); transition: transform 150ms var(--ease-snappy); }
+.launch-details[open] .launch-chevron { transform: rotate(180deg); }
 .launch-details p { margin-top: 6px; font-size: 13px; line-height: 1.7; }
 .download-verified {
   margin-top: 22px;
@@ -570,16 +580,18 @@ html[lang="zh-CN"] .section-heading h2, html[lang="zh-CN"] .history-copy h2 {
 }
 .download-ui-note {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   gap: 7px;
+  width: fit-content;
+  max-width: 100%;
   margin-top: 10px;
+  margin-inline: auto;
   color: var(--muted);
   font-size: 12.5px;
-  text-align: center;
+  text-align: left;
 }
-.download-ui-note svg { flex: 0 0 auto; }
+.download-ui-note svg { flex: 0 0 auto; margin-top: 3px; }
 
 .download-faq-band .faq-section { border-top: 0; padding: 56px 0 0; }
 .faq-group { max-width: 820px; margin: 0 auto; overflow: hidden; }
@@ -678,12 +690,18 @@ html[lang="zh-CN"] .closing h2 { letter-spacing: -.015em; line-height: 1.38; }
   .filter-pill:hover { border-color: var(--border-strong); color: var(--ink); }
   .filter-pill[aria-pressed="true"]:hover { border-color: var(--accent-link); color: var(--accent-link); }
   .provider-card:hover { border-color: var(--border-strong); }
-  .source-link:hover { color: var(--accent-link); text-decoration: underline; text-underline-offset: 4px; }
+  .source-link:hover { color: var(--accent-link); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: currentColor; }
   .launch-details summary:hover, .faq-summary:hover { color: var(--accent-link); }
   .closing-primary:hover { background: #FFFFFF; }
   .closing-secondary:hover { color: #FFFFFF; }
   .footer-column a:hover { color: var(--accent-link); }
   .diff-banner-link:hover { color: #003E80; }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .diff-banner-link:hover { color: #A8D8FF; }
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-theme="dark"] .diff-banner-link:hover { color: #A8D8FF; }
 }
 
 @media (max-width: 1080px) {
