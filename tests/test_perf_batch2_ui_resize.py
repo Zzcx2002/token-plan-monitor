@@ -1975,6 +1975,35 @@ def test_aa_text_layout_basic_px12_elapsed_clock_zero_allocs_and_clean_shrink(
                 assert tk_root.tk.getboolean(
                     tk_root.tk.call(str(reuse_photo), "transparency", "get", margin_x, y)
                 ) is True
+
+        sample_img = Image.new("RGBA", (10, 6), (255, 0, 0, 255))
+        expected_bboxes = {
+            "nw": (0, 0, 10, 6),
+            "n": (10, 0, 20, 6),
+            "ne": (20, 0, 30, 6),
+            "w": (0, 7, 10, 13),
+            "center": (10, 7, 20, 13),
+            "e": (20, 7, 30, 13),
+            "sw": (0, 14, 10, 20),
+            "s": (10, 14, 20, 20),
+            "se": (20, 14, 30, 20),
+        }
+        for anc, exp_bbox in expected_bboxes.items():
+            padded_anc = aa_text._pad_aa_image(sample_img, 30, 20, anc)
+            assert padded_anc.size == (30, 20)
+            assert padded_anc.getbbox() == exp_bbox, f"anchor={anc!r}: {padded_anc.getbbox()} != {exp_bbox}"
+
+        center_padded = aa_text._pad_aa_image(sample_img, 30, 20, "center")
+        for y in range(20):
+            for x in range(10):
+                assert center_padded.getpixel((x, y))[3] == 0
+            for x in range(20, 30):
+                assert center_padded.getpixel((x, y))[3] == 0
+        for x in range(30):
+            for y in range(7):
+                assert center_padded.getpixel((x, y))[3] == 0
+            for y in range(13, 20):
+                assert center_padded.getpixel((x, y))[3] == 0
     finally:
         aa_text.ImageFont.truetype = orig_truetype
         aa_text._load_freetype_font.cache_clear()

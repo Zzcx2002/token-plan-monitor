@@ -362,16 +362,17 @@ def _render_aa_text_runs(
 def _pad_aa_image(img: Image.Image, target_w: int, target_h: int, anchor: str) -> Image.Image:
     if img.size == (target_w, target_h):
         return img
-    if "e" in anchor:
+    anc = (anchor or "nw").strip().casefold()
+    if anc in ("e", "ne", "se"):
         dx = target_w - img.width
-    elif "w" in anchor:
+    elif anc in ("w", "nw", "sw"):
         dx = 0
     else:
         dx = (target_w - img.width) // 2
-    if "n" in anchor:
-        dy = 0
-    elif "s" in anchor:
+    if anc in ("s", "se", "sw"):
         dy = target_h - img.height
+    elif anc in ("n", "ne", "nw"):
+        dy = 0
     else:
         dy = (target_h - img.height) // 2
     canvas_img = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
