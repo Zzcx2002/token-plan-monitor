@@ -12,11 +12,13 @@ use super::layered_shadow::{
     POPUP_SHADOW_PAD_DP,
 };
 use super::menu::{
-    FluentMenuSurface, MenuAction, MenuEntry, MENU_ANIM_TIMER_ID, MENU_PAD_DP, MENU_SHIFT_DP,
-    OUTER_RADIUS_DP, SUMMARY_H_DP, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_RETURN, VK_SPACE, VK_UP,
+    FluentMenuSurface, MenuAction, MenuEntry, MENU_ANIM_TIMER_ID, MENU_FADE_OUT_S, MENU_PAD_DP,
+    MENU_SHIFT_DP, OUTER_RADIUS_DP, SUMMARY_H_DP, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_RETURN,
+    VK_SPACE, VK_UP,
 };
 use super::SharedRenderer;
 use crate::state::ViewState;
+use tpm_core::presentation::motion::EaseKind;
 
 impl FluentMenuSurface {
     pub(super) fn motion_bypass(&self) -> bool {
@@ -58,8 +60,12 @@ impl FluentMenuSurface {
 
     #[allow(dead_code)]
     pub(super) fn present_fade_frame(&self) {
+        let raw = (self.fade.alpha.value() * 255.0).round();
+        if raw < 1.0 {
+            return;
+        }
         let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let alpha = (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8;
+        let alpha = raw.clamp(1.0, 255.0) as u8;
         if let Err(err) = self.backing.present_layered(
             &self.win,
             window_pos_from_content(self.current_shift_pos(), pad),
@@ -74,7 +80,29 @@ impl FluentMenuSurface {
         }
     }
 
-    /// Zero-redraw `ULW` open fade step (`110ms`, `4dp` shift, `< 0.5ms/frame`).
+    /// Start symmetric `85ms` `EaseKind::Exit` interruptible fade-out (guards `opacity == 0`).
+    pub fn begin_fade_out(&mut self) {
+        if !self.visible || self.motion_bypass() {
+            self.hide();
+            return;
+        }
+        if self.fade.fading_out {
+            return;
+        }
+        self.fade.fading_out = true;
+        self.pressed_idx = None;
+        self.pressed_summary = false;
+        self.fade
+            .alpha
+            .animate_to(0.0, MENU_FADE_OUT_S, EaseKind::Exit, false);
+        if !self.anim_timer_armed {
+            self.win.set_timer(MENU_ANIM_TIMER_ID, 15);
+            self.anim_timer_armed = true;
+            self.last_anim_tick = Some(Instant::now());
+        }
+    }
+
+    /// Zero-redraw `ULW` fade step (`110ms` open / `85ms` close, guards `opacity == 0`).
     #[allow(dead_code)]
     pub fn on_anim_timer(&mut self) {
         if !self.visible {
@@ -87,6 +115,11 @@ impl FluentMenuSurface {
             .map_or(0.016, |p| now.saturating_duration_since(p).as_secs_f32());
         self.last_anim_tick = Some(now);
         let active = self.fade.alpha.step(dt_s.clamp(0.001, 0.05));
+        let raw = (self.fade.alpha.value() * 255.0).round();
+        if self.fade.fading_out && (!active || raw < 1.0) {
+            self.hide();
+            return;
+        }
         self.present_fade_frame();
         if !active {
             self.kill_anim_timer();
@@ -98,12 +131,12 @@ impl FluentMenuSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> Option<MenuAction> {
-        if !self.visible {
+        if !self.visible || self.fade.fading_out {
             return None;
         }
         match vk {
             VK_ESCAPE => {
-                self.hide();
+                self.begin_fade_out();
                 None
             }
             VK_DOWN => {
@@ -128,15 +161,41 @@ impl FluentMenuSurface {
             }
             VK_RETURN | VK_SPACE => {
                 let action = self.selected_action()?;
-                self.hide();
+                self.begin_fade_out();
                 Some(action)
             }
             _ => None,
         }
     }
 
+    pub fn on_mouse_down(&mut self, x: i32, y: i32, state: &ViewState, renderer: &SharedRenderer) {
+        if !self.visible || self.fade.fading_out {
+            return;
+        }
+        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
+        let (cx, cy) = content_hit_pt((x, y), pad);
+        let sum_bottom = (MENU_PAD_DP + SUMMARY_H_DP) * self.scale;
+        let next_sum = cx >= 0
+            && cx < self.dpi_w
+            && (cy as f64) >= MENU_PAD_DP * self.scale
+            && (cy as f64) <= sum_bottom;
+        let next_idx = if !next_sum && cx >= 0 && cx < self.dpi_w {
+            self.hit_test_row(cy)
+        } else {
+            None
+        };
+        if next_sum != self.pressed_summary || next_idx != self.pressed_idx {
+            self.pressed_summary = next_sum;
+            self.pressed_idx = next_idx;
+            if let Some(i) = next_idx {
+                self.selected_idx = Some(i);
+            }
+            let _ = self.render(state, renderer);
+        }
+    }
+
     pub fn on_mouse_move(&mut self, x: i32, y: i32, state: &ViewState, renderer: &SharedRenderer) {
-        if !self.visible {
+        if !self.visible || self.fade.fading_out {
             return;
         }
         crate::win32_sys::tray_sys::track_mouse_leave(self.win.hwnd());
@@ -155,18 +214,23 @@ impl FluentMenuSurface {
 
     #[allow(dead_code)]
     pub fn on_mouse_leave(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        if self.visible && self.selected_idx.take().is_some() {
+        let cleared = self.pressed_idx.take().is_some()
+            | std::mem::replace(&mut self.pressed_summary, false)
+            | self.selected_idx.take().is_some();
+        if self.visible && !self.fade.fading_out && cleared {
             let _ = self.render(state, renderer);
         }
     }
 
     #[allow(dead_code)]
     pub fn on_kill_focus(&mut self) {
-        self.hide();
+        self.begin_fade_out();
     }
 
     pub fn on_click(&mut self, x: i32, y: i32) -> Option<MenuAction> {
-        if !self.visible {
+        self.pressed_idx = None;
+        self.pressed_summary = false;
+        if !self.visible || self.fade.fading_out {
             return None;
         }
         let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
@@ -178,13 +242,13 @@ impl FluentMenuSurface {
             pad,
             OUTER_RADIUS_DP as f32 * self.scale as f32,
         ) {
-            self.hide();
+            self.begin_fade_out();
             return None;
         }
         let (_, cy) = content_hit_pt((x, y), pad);
         let sum_bottom = (MENU_PAD_DP + SUMMARY_H_DP) * self.scale;
         if (cy as f64) >= MENU_PAD_DP * self.scale && (cy as f64) <= sum_bottom {
-            self.hide();
+            self.begin_fade_out();
             return Some(MenuAction::OpenDetails);
         }
         let idx = self.hit_test_row(cy)?;
@@ -196,12 +260,12 @@ impl FluentMenuSurface {
             } => *action,
             _ => return None,
         };
-        self.hide();
+        self.begin_fade_out();
         Some(action)
     }
 
     pub fn on_deactivate(&mut self) {
-        self.hide();
+        self.begin_fade_out();
     }
 
     pub fn selected_action(&self) -> Option<MenuAction> {
@@ -398,6 +462,10 @@ pub(crate) fn handle_island_menu_event(
             menu.on_mouse_leave(state, renderer);
             true
         }
+        WindowEvent::LButtonDown { x, y } => {
+            menu.on_mouse_down(*x, *y, state, renderer);
+            true
+        }
         WindowEvent::LButtonUp { x, y } => {
             pending_act = menu.on_click(*x, *y);
             true
@@ -446,120 +514,5 @@ pub(crate) fn handle_island_menu_event(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::surfaces::menu::MenuAlign;
-    use crate::surfaces::menu_render::compute_menu_pos;
-
-    #[test]
-    fn mixed_dpi_menu_geometry_reclamps_within_work_area() {
-        let work = (1920, 0, 3840, 1080);
-        let anchor = (3830, 1060);
-        let p1 = compute_menu_pos(anchor, (260, 380), work, MenuAlign::RightAbove);
-        let p2 = compute_menu_pos(anchor, (520, 760), work, MenuAlign::RightAbove);
-        assert_eq!(p1, (3570, 674));
-        assert!(p2.0 + 520 <= work.2 - 6 && p2.1 + 760 <= work.3 - 6 && p2.1 >= work.1 + 6);
-    }
-
-    #[test]
-    fn menu_keyboard_nav_and_outer_ring_close() -> Result<(), String> {
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let renderer = SharedRenderer::new();
-        let mut state = (*crate::state::fixture_view_state(true, false)).clone();
-        state.is_refreshing = true;
-        let mut menu = FluentMenuSurface::new(true)?;
-        assert!(!menu.backing_allocated());
-        menu.show_at(
-            (400, 600),
-            (0, 0, 1920, 1040),
-            &state,
-            true,
-            true,
-            &renderer,
-            false,
-            MenuAlign::RightAbove,
-        )?;
-        assert!(menu.is_visible());
-        assert!(menu.backing_allocated());
-        assert_eq!(menu.outer_ring_max_alpha(), Some(0));
-        assert!(menu.shadow_pad_px() >= 10);
-        assert!(menu.content_size_px().0 > 200);
-        assert!((200.0..=280.0).contains(&menu.width_dp()));
-        assert_eq!(menu.selected_action(), Some(MenuAction::SelectPlan(0)));
-        menu.on_key(VK_END, &state, &renderer);
-        assert_eq!(menu.selected_action(), Some(MenuAction::Exit));
-        menu.on_key(VK_HOME, &state, &renderer);
-        let act = menu.on_key(VK_SPACE, &state, &renderer);
-        assert_eq!(act, Some(MenuAction::SelectPlan(0)));
-        assert!(!menu.is_visible());
-        assert!(!menu.backing_allocated());
-        // G5: clicking outer shadow ring closes FluentMenu.
-        menu.show_at(
-            (400, 600),
-            (0, 0, 1920, 1040),
-            &state,
-            true,
-            true,
-            &renderer,
-            false,
-            MenuAlign::RightAbove,
-        )?;
-        let _ = menu.on_click(1, 1);
-        assert!(!menu.is_visible());
-        Ok(())
-    }
-
-    #[test]
-    fn menu_fade_dpi_reanchor_mouse_leave_and_system_fallback() -> Result<(), String> {
-        let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let renderer = SharedRenderer::new();
-        let mut state = (*crate::state::fixture_view_state(false, false)).clone();
-        state.theme_pref = "auto".to_string();
-        let extra = state.accounts[0].clone();
-        while state.accounts.len() < 5 {
-            state.accounts.push(extra.clone());
-        }
-        let mut menu = FluentMenuSurface::new(false)?;
-        menu.set_test_allow_motion(true);
-        let rect = (400, 600, 420, 620);
-        menu.show_at_rect(
-            rect,
-            (0, 0, 1920, 1040),
-            &state,
-            true,
-            true,
-            &renderer,
-            false,
-            MenuAlign::RightAbove,
-        )?;
-        assert_eq!(menu.last_anchor_rect(), rect);
-        assert!(menu.anim_timer_armed());
-        assert!(menu.items.iter().any(|e| matches!(
-            e,
-            MenuEntry::Item {
-                action: MenuAction::SelectPlan(4),
-                ..
-            }
-        )));
-        assert!(menu.items.iter().any(|e| matches!(
-            e,
-            MenuEntry::Item {
-                action: MenuAction::SetThemeSystem,
-                indicator: crate::surfaces::menu::MenuIndicator::Radio(true),
-                ..
-            }
-        )));
-        menu.on_anim_timer();
-        assert!(menu.fade_alpha() > 0.06);
-        menu.on_dpi_changed(144, &state, &renderer);
-        menu.on_mouse_leave(&state, &renderer);
-        assert!(menu.selected_idx.is_none());
-        menu.on_kill_focus();
-        assert!(!menu.is_visible() && !menu.anim_timer_armed());
-        Ok(())
-    }
-}
+#[path = "menu_tests.rs"]
+mod tests;

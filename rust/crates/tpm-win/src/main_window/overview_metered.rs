@@ -231,6 +231,20 @@ pub(super) fn render_metered_overview_card(
         let mut ry = bar_y + 16.0;
         for m in m3_models.iter() {
             if ry + 24.0 <= viewport_bottom {
+                let row_act = HitAction::JumpModelTokens(m.model_key.clone());
+                let (ht, pt) = crate::main_window::anim::frame_hover_press(&row_act);
+                if ht > 0.01 || pt > 0.01 {
+                    let a = (52.0 * ht + 38.0 * pt).round().clamp(1.0, 120.0) as u8;
+                    fill_rounded_rect(
+                        pm,
+                        (origin_x + 10.0) * scale,
+                        ry * scale,
+                        (content_w - 20.0) * scale,
+                        24.0 * scale,
+                        6.0 * scale,
+                        hex_color(palette.well_inset, a),
+                    );
+                }
                 crate::render::layout_kit::draw_resolved_icon_dp(
                     pm,
                     icons,
@@ -271,7 +285,7 @@ pub(super) fn render_metered_overview_card(
                     y: ry,
                     w: content_w - 20.0,
                     h: 24.0,
-                    action: HitAction::JumpModelTokens(m.model_key.clone()),
+                    action: row_act,
                     tooltip: Some(vec![
                         m.display_name.clone(),
                         "点击跳转 Token 统计并筛选此模型".to_string(),

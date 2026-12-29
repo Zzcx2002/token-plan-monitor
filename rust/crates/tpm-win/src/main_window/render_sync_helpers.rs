@@ -9,9 +9,12 @@ use crate::render::surface_tokens::{l0_bottom, rgb_tuple, rgba_color, SoftMainTo
 use crate::surfaces::hex_rgb;
 
 impl MainWindowSurface {
-    /// Hide Main Window, stop all timers (`0x3041..0x3045`), and release backing buffers.
+    /// Hide Main Window, stop all timers (`0x3041..0x3046`), and release backing buffers.
     pub fn hide(&mut self) {
         self.visible = false;
+        self.scroll_anim.snap(self.scroll_y);
+        self.quota_anim.snap_all();
+        self.overlay_anim.snap_all();
         if self.scroll_dragging {
             self.scroll_dragging = false;
             crate::win32_sys::tray_sys::release_mouse_capture();

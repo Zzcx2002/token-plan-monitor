@@ -23,6 +23,9 @@ pub(crate) struct WindowDrag {
     pub(crate) hwnd_key: usize,
     pub(crate) start_cursor: (i32, i32),
     pub(crate) start_pos: (i32, i32),
+    pub(crate) prev_cursor: (i32, i32),
+    pub(crate) prev_time: std::time::Instant,
+    pub(crate) vel_px_s: (f32, f32),
     pub(crate) dragging: bool,
 }
 
@@ -105,11 +108,15 @@ pub(crate) fn begin_drag(
     start_pos: (i32, i32),
 ) -> WindowDrag {
     capture_mouse(hwnd);
+    let cur = cursor_pos();
     WindowDrag {
         target,
         hwnd_key: hwnd as usize,
-        start_cursor: cursor_pos(),
+        start_cursor: cur,
         start_pos,
+        prev_cursor: cur,
+        prev_time: std::time::Instant::now(),
+        vel_px_s: (0.0, 0.0),
         dragging: false,
     }
 }
@@ -128,8 +135,30 @@ pub(crate) fn handle_drag_move(
     if !drag.dragging && dx.abs() < DRAG_THRESHOLD_PX && dy.abs() < DRAG_THRESHOLD_PX {
         return false;
     }
-    if !drag.dragging && drag.target == DragTarget::Card && card.cancel_press() {
-        let _ = card.render(state, renderer);
+    let now = std::time::Instant::now();
+    let dt_s = now.saturating_duration_since(drag.prev_time).as_secs_f32();
+    if dt_s > 0.080 {
+        drag.vel_px_s = (0.0, 0.0);
+    } else if dt_s >= 0.002 {
+        let vx = (cur.0 - drag.prev_cursor.0) as f32 / dt_s;
+        let vy = (cur.1 - drag.prev_cursor.1) as f32 / dt_s;
+        drag.vel_px_s = (
+            (drag.vel_px_s.0 * 0.45 + vx * 0.55).clamp(-3200.0, 3200.0),
+            (drag.vel_px_s.1 * 0.45 + vy * 0.55).clamp(-3200.0, 3200.0),
+        );
+    }
+    drag.prev_cursor = cur;
+    drag.prev_time = now;
+    if !drag.dragging {
+        match drag.target {
+            DragTarget::Card => {
+                if card.cancel_press() {
+                    let _ = card.render(state, renderer);
+                }
+            }
+            DragTarget::Island => island.clear_press_flag(),
+            DragTarget::Main => {}
+        }
     }
     drag.dragging = true;
     let nx = drag.start_pos.0 + dx;
@@ -176,7 +205,12 @@ pub(crate) fn finish_drag(
             dirty = true;
         }
         DragTarget::Island => {
-            let (px, py) = island.finish_drag_snap(state, renderer);
+            let vel = if drag.prev_time.elapsed() > std::time::Duration::from_millis(80) {
+                (0.0, 0.0)
+            } else {
+                drag.vel_px_s
+            };
+            let (px, py) = island.finish_drag_snap_with_vel(vel, state, renderer);
             persist_island_pos_opt(data_dir, px, py);
         }
         DragTarget::Main => {}

@@ -114,6 +114,12 @@ impl MainWindowSurface {
         let ox = shell.content_x;
         let cw_dp = shell.content_w;
         self.overview.tick_delta_secs = self.snapshot_received_at.elapsed().as_secs();
+        if self.active_tab == MainTab::Overview {
+            let _ = self.quota_anim.sync_from_state(state, instant);
+        }
+        let _quota_guard = crate::main_window::overview_quota_anim::OverviewQuotaFrameGuard::enter(
+            self.quota_anim,
+        );
         let phase_slot_guard = crate::render::agent_phase_anim::PhaseSlotFrameGuard::enter(
             false,
             self.anim.reduce_motion(),
@@ -223,6 +229,7 @@ impl MainWindowSurface {
             self.pending_scroll_to_bottom = false;
             if (max_scroll - self.scroll_y).abs() > 0.5 {
                 self.scroll_y = max_scroll;
+                self.scroll_anim.snap(max_scroll);
                 let _ = (pmut,);
                 return self.render_inner(state, renderer, false);
             }
@@ -266,9 +273,30 @@ impl MainWindowSurface {
             shell.pane_x,
             w_dp,
             h_dp,
-        );
+        )
+        .or_else(|| {
+            self.overlay_anim.toast_closing().map(|(msg, is_err)| {
+                let pane_w = (w_dp - shell.pane_x).max(160.0);
+                let tw = (pane_w - 48.0).clamp(160.0, 460.0);
+                chrome::ExportToastSpec {
+                    rect: [
+                        shell.pane_x + (pane_w - tw) * 0.5,
+                        (h_dp - 42.0).max(60.0),
+                        tw,
+                        28.0,
+                    ],
+                    msg: msg.clone(),
+                    is_err: *is_err,
+                }
+            })
+        });
+        if let Some(et) = overlay_queue.export_toast.as_mut() {
+            et.rect[1] += self.overlay_anim.toast_slide_y_dp();
+        }
         let mut overlay_layout =
             overlay::layout_overlays(&overlay_queue, &shell, scale, self.overlay_popup_scroll);
+        self.overlay_anim
+            .apply_select_transition(&mut overlay_layout, scale, instant);
         if let Some((rect, max_s)) = overlay_layout.primary_select_scroll_info() {
             self.last_overlay_popup_rect = Some(rect);
             self.last_overlay_popup_max_scroll = max_s;
@@ -381,6 +409,7 @@ impl MainWindowSurface {
             self.scroll_dragging,
             palette,
         );
+        let mut hover_tip_lines: Option<&[String]> = None;
         if let Some((hx, hy)) = self.hover_pos {
             if !overlay_layout.hit_contains_popup(hx, hy) {
                 if let Some(lines) = self
@@ -390,9 +419,17 @@ impl MainWindowSurface {
                     .find(|r| r.contains(hx, hy))
                     .and_then(|r| r.tooltip.as_deref())
                 {
+                    hover_tip_lines = Some(lines);
+                    let dy = self.overlay_anim.sync_hover_tip(Some(lines), instant);
                     if let Some(tip_px) =
                         overlay_layout.push_hover_tooltip(lines, hx, hy, w_dp, h_dp, scale)
                     {
+                        if dy > 0.01 {
+                            if let Some(ht) = overlay_layout.hover_tooltip.as_mut() {
+                                ht.rect[1] =
+                                    (ht.rect[1] + dy).min((h_dp - ht.rect[3] - 8.0).max(8.0));
+                            }
+                        }
                         if is_edit_tab && !self.sidebar.edits_deferred() {
                             if let Some(fid) = chrome::apply_overlay_edit_occlusion(
                                 &mut self.texts,
@@ -412,6 +449,9 @@ impl MainWindowSurface {
                     }
                 }
             }
+        }
+        if hover_tip_lines.is_none() {
+            let _ = self.overlay_anim.sync_hover_tip(None, instant);
         }
         let _ = (pmut,);
         dib.swizzle_rgba_to_bgra_in_place();

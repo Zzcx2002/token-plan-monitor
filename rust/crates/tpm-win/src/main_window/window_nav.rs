@@ -3,7 +3,7 @@
 //! Window navigation, tab switching, DPI, resize, wheel, and click handlers for `MainWindowSurface`
 //! (extracted from `main_window/mod.rs` for `<= 600 LOC` headroom).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::main_window::actions::apply_hit_action;
 use crate::main_window::body_clip;
@@ -100,6 +100,7 @@ impl MainWindowSurface {
         let scale = self.win.dpi_scale().max(0.5);
         self.width_dp = width_px.max(1) as f64 / scale;
         self.height_dp = height_px.max(1) as f64 / scale;
+        self.scroll_anim.snap(self.scroll_y);
         self.sidebar
             .sync_window_width(self.width_dp as f32, false, self.should_snap_instant());
         self.win.resize(width_px as i32, height_px as i32);
@@ -140,7 +141,10 @@ impl MainWindowSurface {
                     .try_scroll_batch_confirm(delta, pos, max_scroll)
         };
         if !handled {
-            self.scroll_y = (self.scroll_y - (delta as f32 / 120.0) * 44.0).clamp(0.0, max_scroll);
+            let allow_rb = !matches!(self.active_tab, MainTab::Settings | MainTab::Hookup);
+            self.scroll_y =
+                self.scroll_anim
+                    .on_wheel(delta, max_scroll, allow_rb, self.should_snap_instant());
         }
         if self.visible {
             let _ = self.render(state, renderer);
@@ -195,5 +199,98 @@ impl MainWindowSurface {
             let _ = self.render(state, renderer);
         }
         action
+    }
+
+    pub(crate) fn toggle_sidebar_user(&mut self) {
+        let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
+        let scale = self.win.dpi_scale().max(0.5);
+        let max_w_dp = ((work.2 - work.0).max(1) as f64 / scale) as f32;
+        let edit_focus = self.edit_host.focused_field_id().is_some();
+        let instant = self.should_snap_instant();
+        let out =
+            self.sidebar
+                .toggle_user_collapsed(self.width_dp as f32, max_w_dp, edit_focus, instant);
+        self.sidebar_collapsed_dirty = Some(out.user_collapsed);
+        if self.sidebar.effective_collapsed() && self.sidebar.focus_slot >= 8 {
+            self.sidebar.focus_slot = 7;
+        }
+        if let Some(target_w) = out.widen_window_to_dp {
+            self.width_dp = f64::from(target_w);
+            if let Some(locked) = &mut self.user_locked_width_dp {
+                *locked = locked.max(f64::from(target_w));
+            }
+            self.win.resize(
+                (self.width_dp * scale).round() as i32,
+                (self.height_dp * scale).round() as i32,
+            );
+            self.clamp_to_work_area(work);
+        }
+        if self.sidebar.edits_deferred()
+            && matches!(self.active_tab, MainTab::Settings | MainTab::Hookup)
+        {
+            self.sidebar.defer_edits(self.edit_host.focused_field_id());
+            self.edit_host.hide_all();
+        }
+    }
+
+    pub fn set_export_feedback(&mut self, msg: String, is_err: bool) {
+        self.export_feedback = Some((msg, is_err, Instant::now() + Duration::from_millis(4000)));
+        self.overlay_anim
+            .sync_toast_show(self.should_snap_instant());
+        self.win
+            .set_timer(crate::main_window::MAIN_TOAST_TIMER_ID, 4050);
+    }
+
+    pub fn on_toast_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        self.win.kill_timer(crate::main_window::MAIN_TOAST_TIMER_ID);
+        if let Some((msg, is_err, _)) = self.export_feedback.take() {
+            self.overlay_anim
+                .begin_toast_close(msg, is_err, self.should_snap_instant());
+        }
+        if self.visible {
+            let _ = self.render(state, renderer);
+        }
+    }
+
+    pub fn on_copy_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        let now = Instant::now();
+        let mut redraw = false;
+        if self.tokens.copied_until.is_some_and(|t| now >= t) {
+            self.tokens.copied_until = None;
+            redraw |= self.active_tab == MainTab::Tokens;
+        }
+        if self
+            .overview
+            .feedback
+            .as_ref()
+            .is_some_and(|(_, t)| now >= *t)
+        {
+            self.overview.feedback = None;
+            redraw |= self.active_tab == MainTab::Overview;
+        }
+        let next_rem = [
+            self.tokens.copied_until,
+            self.overview.feedback.as_ref().map(|(_, t)| *t),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|t| t.saturating_duration_since(now).as_millis() as u32)
+        .min();
+        if let Some(ms) = next_rem {
+            self.win.set_timer(
+                crate::main_window::MAIN_COPY_TIMER_ID,
+                ms.saturating_add(50),
+            );
+        } else {
+            self.win.kill_timer(crate::main_window::MAIN_COPY_TIMER_ID);
+        }
+        if self.visible && redraw {
+            let _ = self.render(state, renderer);
+        }
+    }
+
+    pub fn on_shake_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
+        self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
+        self.on_anim_timer(state, renderer);
     }
 }

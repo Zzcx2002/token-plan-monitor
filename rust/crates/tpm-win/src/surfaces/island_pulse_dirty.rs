@@ -212,18 +212,30 @@ pub(super) fn update_island_dirty_slots(
     };
     dib.gdi_flush();
     let mut updated = 0usize;
+    let mut union: Option<[i32; 4]> = None;
     for slot in island.phase_slots.iter() {
         if render_slot_into_dib(dib, &mut micro, slot, now_ms, false) {
+            let b = slot.bounds_i32();
+            union = Some(match union {
+                None => b,
+                Some(u) => [
+                    u[0].min(b[0]),
+                    u[1].min(b[1]),
+                    u[2].max(b[2]),
+                    u[3].max(b[3]),
+                ],
+            });
             updated += 1;
         }
     }
     drop(micro);
-    if updated > 0 {
+    if let Some(dirty) = union {
         let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, island.scale);
-        island.backing.present_layered(
+        let _ = island.backing.present_layered_dirty(
             &island.win,
             window_pos_from_content(island.pos, pad),
             255,
+            dirty,
         )?;
     }
     Ok(updated)
@@ -350,6 +362,7 @@ mod tests {
                     false,
                     true,
                     None,
+                    false,
                     &st,
                     &ren,
                 )?;

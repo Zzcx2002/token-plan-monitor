@@ -407,12 +407,26 @@ pub(super) fn render_history_table(
             11.0,
             palette.text_secondary,
         );
+        let row_act = HitAction::SortHistoryTable(ci);
+        let (ht_hov, pt_prs) = crate::main_window::anim::frame_hover_press(&row_act);
+        if ht_hov > 0.01 || pt_prs > 0.01 {
+            let a = (52.0 * ht_hov + 38.0 * pt_prs).round().clamp(1.0, 120.0) as u8;
+            fill_rounded_rect(
+                pm,
+                (cx + 2.0) * scale,
+                (y + 3.0) * scale,
+                (cw - 4.0) * scale,
+                (TABLE_ROW_HEIGHT_DP - 6.0) * scale,
+                6.0 * scale,
+                hex_color(palette.well_inset, a),
+            );
+        }
         hits.push(HitRegion {
             x: cx,
             y,
             w: cw,
             h: TABLE_ROW_HEIGHT_DP,
-            action: HitAction::SortHistoryTable(ci),
+            action: row_act,
             tooltip: None,
         });
         cx += cw;

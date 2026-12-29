@@ -135,6 +135,7 @@ pub(crate) fn handle_card_click(
                 next.active_plan_index =
                     (next.active_plan_index as isize + step).rem_euclid(len) as usize;
                 *state = Arc::new(next);
+                card.on_plan_switched();
                 let _ = card.render(state, renderer);
             }
             false
@@ -236,6 +237,7 @@ pub(crate) fn cycle_card_plan(
         let step = if delta < 0 { 1 } else { -1 };
         next.active_plan_index = (next.active_plan_index as isize + step).rem_euclid(len) as usize;
         *state = Arc::new(next);
+        card.on_plan_switched();
         let _ = card.render(state, renderer);
     }
 }
@@ -335,7 +337,13 @@ pub(crate) fn handle_timer_event(
                 island.ensure_topmost_if_visible();
             }
         }
-        MENU_ANIM_TIMER_ID if hwnd_key == menu.hwnd_key() => menu.on_anim_timer(),
+        MENU_ANIM_TIMER_ID if hwnd_key == menu.hwnd_key() => {
+            let was_vis = menu.is_visible();
+            menu.on_anim_timer();
+            if was_vis && !menu.is_visible() {
+                island.ensure_topmost_if_visible();
+            }
+        }
         HOVER_SHOW_TIMER_ID => {
             handle_hover_show_timer(hover, hover_anchor, menu.is_visible(), state, renderer);
         }

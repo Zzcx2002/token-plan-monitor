@@ -344,6 +344,20 @@ pub(super) fn render_agent_panel(
             s.push(')');
             s
         };
+        let (ht, pt) =
+            crate::main_window::anim::frame_hover_press(&HitAction::ToggleAgentExpandAll);
+        if ht > 0.01 || pt > 0.01 {
+            let a = (52.0 * ht + 38.0 * pt).round().clamp(1.0, 120.0) as u8;
+            crate::render::canvas::fill_rounded_rect(
+                pm,
+                (origin_x + 12.0) * scale,
+                ay * scale,
+                (content_w - 24.0) * scale,
+                24.0 * scale,
+                6.0 * scale,
+                hex_color(palette.well_inset, a),
+            );
+        }
         let tw = estimate_text_width_dp(&lbl, 12.0);
         push_text(
             texts,

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Pure timing, cubic-bezier easing, and `SharedPulseClock` (125 ms / 8 Hz) state machine.
+//! Pure timing, cubic-bezier easing, and `SharedPulseClock` (30 ms / 32 Hz monotonic phase) state machine.
 //! Mirrors `src/token_plan_monitor/ui_tk/motion_core.py` with Track 2 light-weight cadence.
 
 use std::f64::consts::PI;
@@ -93,7 +93,7 @@ pub fn ease_in_out(t: f64) -> f64 {
     0.5 * (1.0 - (PI * clamped).cos())
 }
 
-/// Pure, timer-free `SharedPulseClock` state machine (`125 ms / 8 Hz`).
+/// Pure, timer-free `SharedPulseClock` state machine (`30 ms / 32 Hz monotonic phase`).
 ///
 /// Stops automatically when:
 /// - there are zero active subscribers,

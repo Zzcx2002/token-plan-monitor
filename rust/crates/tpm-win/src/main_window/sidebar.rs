@@ -162,7 +162,7 @@ fn draw_footer_controls(
         dr * scale,
         hex_color(dot_hex, 255),
     );
-    if sidebar.is_spinning() {
+    if sidebar.show_spinner() {
         if let Some(p) = arc_path(
             rcx * scale,
             rcy * scale,

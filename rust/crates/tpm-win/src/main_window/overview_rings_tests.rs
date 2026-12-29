@@ -289,13 +289,6 @@ fn non_animated_hits_and_absent_scrollbar_do_not_arm_anim_timer() -> Result<(), 
         HitAction::TogglePlanDropdown,
         HitAction::SelectTokenRange(TokenRange::Today),
         HitAction::SettingsSavePrefs,
-    ] {
-        assert!(supports_hover_press(&act), "expected animated: {act:?}");
-    }
-    for act in [
-        HitAction::None,
-        HitAction::ChromeClose,
-        HitAction::ScrollbarTrack,
         HitAction::SelectTokenModel(None),
         HitAction::SortHistoryTable(0),
         HitAction::JumpModelTokens("m1".to_string()),
@@ -303,6 +296,14 @@ fn non_animated_hits_and_absent_scrollbar_do_not_arm_anim_timer() -> Result<(), 
         HitAction::ToggleGroupCollapse("g1".to_string()),
         HitAction::ToggleTopmost,
         HitAction::SettingsToggleSection("sec".to_string()),
+    ] {
+        assert!(supports_hover_press(&act), "expected animated: {act:?}");
+    }
+    for act in [
+        HitAction::None,
+        HitAction::ChromeClose,
+        HitAction::ScrollbarTrack,
+        HitAction::SettingsBatchConfirmScrollWell,
     ] {
         assert!(!supports_hover_press(&act), "expected static: {act:?}");
     }
@@ -326,7 +327,7 @@ fn non_animated_hits_and_absent_scrollbar_do_not_arm_anim_timer() -> Result<(), 
     crate::main_window::body_clip::handle_mouse_move(&mut mw, edge_x, edge_y, &vs, &r);
     assert_eq!(mw.anim.scrollbar_hover_t(), 1.0);
 
-    let non_anim = HitAction::SelectTokenModel(None);
+    let non_anim = HitAction::SettingsBatchConfirmScrollWell;
     let anim_act = HitAction::OpenAgentsSettings;
     let (k_non, k_anim) = (hit_action_key(&non_anim), hit_action_key(&anim_act));
     mw.hits = vec![

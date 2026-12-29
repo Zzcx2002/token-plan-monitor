@@ -14,11 +14,14 @@ mod history_plan;
 mod history_table;
 pub(crate) mod input;
 pub(crate) mod overlay;
+pub(crate) mod overlay_anim;
 mod overview_agents;
 mod overview_agents_rows;
 mod overview_metered;
 mod overview_phase_timer;
+pub(crate) mod overview_quota_anim;
 pub(crate) mod render_sync;
+pub(crate) mod scroll_anim;
 pub mod settings;
 pub(crate) mod sidebar;
 pub(crate) mod sidebar_anim;
@@ -56,7 +59,7 @@ pub use crate::main_window::actions::MainWindowAction;
 pub const MAIN_COPY_TIMER_ID: usize = 0x3041;
 pub const MAIN_SHAKE_TIMER_ID: usize = 0x3042;
 pub const MAIN_TOAST_TIMER_ID: usize = 0x3043;
-/// Unified `60Hz` / `30Hz` (`scale >= 1.75`) animation timer absorbing `0x3042`.
+/// Unified `15ms` (`64Hz`) animation timer across DPIs with adaptive `30ms` backoff.
 pub const MAIN_ANIM_TIMER_ID: usize = 0x3044;
 pub const MAIN_AGENT_CLOCK_TIMER_ID: usize = 0x3045;
 pub const MAIN_AGENT_PHASE_TIMER_ID: usize = 0x3046;
@@ -70,6 +73,11 @@ pub struct MainWindowSurface {
     width_dp: f64,
     height_dp: f64,
     scroll_y: f32,
+    scroll_anim: scroll_anim::ScrollAnimState,
+    quota_anim: overview_quota_anim::OverviewQuotaAnimState,
+    overlay_anim: overlay_anim::OverlayAnimState,
+    #[cfg(test)]
+    pub(crate) allow_motion_in_test: bool,
     content_h: f32,
     hover_pos: Option<(f32, f32)>,
     scroll_dragging: bool,
@@ -165,6 +173,11 @@ impl MainWindowSurface {
             width_dp: init_w,
             height_dp: init_h,
             scroll_y: 0.0,
+            scroll_anim: scroll_anim::ScrollAnimState::new(),
+            quota_anim: overview_quota_anim::OverviewQuotaAnimState::new(),
+            overlay_anim: overlay_anim::OverlayAnimState::new(),
+            #[cfg(test)]
+            allow_motion_in_test: false,
             content_h: 0.0,
             hover_pos: None,
             scroll_dragging: false,
@@ -310,6 +323,7 @@ impl MainWindowSurface {
             self.kill_agent_clock_timer();
             self.kill_agent_phase_timer();
             self.phase_slots.clear();
+            self.quota_anim.snap_all();
         }
         self.active_tab = tab;
         self.sidebar.focus_slot = nav_idx as u8;
@@ -336,6 +350,7 @@ impl MainWindowSurface {
             }
         }
         self.scroll_y = 0.0;
+        self.scroll_anim.snap(0.0);
         if self.scroll_dragging {
             self.scroll_dragging = false;
             crate::win32_sys::tray_sys::release_mouse_capture();
@@ -370,6 +385,10 @@ impl MainWindowSurface {
     // `hide()` lives in `render_sync.rs`, agent clock helpers in `overview_agents.rs`.
 
     pub(super) fn should_snap_instant(&self) -> bool {
+        #[cfg(test)]
+        if self.allow_motion_in_test && !self.anim.reduce_motion() {
+            return false;
+        }
         anim::should_snap_instant(self.anim.reduce_motion())
     }
 

@@ -2,7 +2,7 @@
 
 //! Unified Dynamic Island `0x506` motion controller & atomic frame renderer:
 //! - Single timer absorbs legacy `0x504` (snap slide) and `0x505` (indicator fade).
-//! - Asymmetric open/close two-stage morph (`ShellOnly` hides expanded rows until open `t >= 0.85`).
+//! - Asymmetric open/close two-stage morph (`Crossfade(alpha)` blends expanded rows across morph thresholds).
 //! - Zero heap allocation (`Copy`, `<= 120 B`).
 
 use std::time::Instant;
@@ -32,6 +32,35 @@ pub(in crate::surfaces) const ISLAND_MORPH_FADE_OUT_END: f32 = 0.65;
 const SLIDE_DUR_S: f32 = 0.160;
 const FADE_DUR_S: f32 = DUR_FAST as f32 / 1000.0;
 const DEFAULT_DT_S: f32 = 0.015;
+pub(crate) const FLICK_DECEL_PER_MS: f32 = 0.99;
+pub(crate) const FLICK_MAX_DIST_PX: f32 = 280.0;
+
+#[inline]
+pub(crate) fn flick_decay_factor(dt_s: f32) -> f32 {
+    if !dt_s.is_finite() || dt_s <= 0.0 {
+        return 1.0;
+    }
+    FLICK_DECEL_PER_MS.powf((dt_s * 1000.0).min(1000.0))
+}
+
+#[inline]
+pub(crate) fn project_flick_delta_px(vel_px_s: (f32, f32)) -> (f32, f32) {
+    let k = 1.0 / (1000.0 * (1.0 - FLICK_DECEL_PER_MS));
+    let vx = if vel_px_s.0.is_finite() {
+        vel_px_s.0
+    } else {
+        0.0
+    };
+    let vy = if vel_px_s.1.is_finite() {
+        vel_px_s.1
+    } else {
+        0.0
+    };
+    (
+        (vx * k).clamp(-FLICK_MAX_DIST_PX, FLICK_MAX_DIST_PX),
+        (vy * k).clamp(-FLICK_MAX_DIST_PX, FLICK_MAX_DIST_PX),
+    )
+}
 
 #[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -58,8 +87,12 @@ pub(crate) struct IslandMorphTracker {
     slide_t: Tween1D,
     slide_from: (i32, i32),
     slide_to: (i32, i32),
+    flick_vel: (f32, f32),
+    slide_elapsed_s: f32,
     snap_alpha: Tween1D,
 }
+
+const _: () = assert!(std::mem::size_of::<IslandMorphTracker>() <= 120);
 
 impl Default for IslandMorphTracker {
     fn default() -> Self {
@@ -80,6 +113,8 @@ impl IslandMorphTracker {
             slide_t: Tween1D::new(1.0),
             slide_from: (0, 0),
             slide_to: (0, 0),
+            flick_vel: (0.0, 0.0),
+            slide_elapsed_s: 0.0,
             snap_alpha: Tween1D::new(0.0),
         }
     }
@@ -171,10 +206,34 @@ impl IslandMorphTracker {
             .set_target(if opening { 1.0 } else { 0.0 }, instant);
     }
 
+    #[allow(dead_code)]
     pub fn start_slide(&mut self, from: (i32, i32), to: (i32, i32), instant: bool) {
+        self.start_slide_with_vel(from, to, (0.0, 0.0), instant);
+    }
+
+    pub fn start_slide_with_vel(
+        &mut self,
+        from: (i32, i32),
+        to: (i32, i32),
+        vel_px_s: (f32, f32),
+        instant: bool,
+    ) {
         self.slide_from = from;
         self.slide_to = to;
+        let vx = if vel_px_s.0.is_finite() {
+            vel_px_s.0
+        } else {
+            0.0
+        };
+        let vy = if vel_px_s.1.is_finite() {
+            vel_px_s.1
+        } else {
+            0.0
+        };
+        self.flick_vel = (vx.clamp(-3200.0, 3200.0), vy.clamp(-3200.0, 3200.0));
+        self.slide_elapsed_s = 0.0;
         if instant || from == to {
+            self.flick_vel = (0.0, 0.0);
             self.slide_t.snap(1.0);
             self.slide_active = false;
             return;
@@ -201,6 +260,8 @@ impl IslandMorphTracker {
 
     pub fn cancel_snap(&mut self) {
         self.slide_active = false;
+        self.flick_vel = (0.0, 0.0);
+        self.slide_elapsed_s = 0.0;
         self.slide_t.snap(1.0);
         self.snap_alpha.snap(0.0);
     }
@@ -217,6 +278,8 @@ impl IslandMorphTracker {
             self.morph.snap(0.0);
         }
         self.slide_active = false;
+        self.flick_vel = (0.0, 0.0);
+        self.slide_elapsed_s = 0.0;
         self.slide_t.snap(1.0);
     }
 
@@ -232,12 +295,20 @@ impl IslandMorphTracker {
         let next_pos = if self.slide_active {
             let running = self.slide_t.step(dt_s);
             let e = self.slide_t.value();
-            let x = (self.slide_from.0 as f32 + (self.slide_to.0 - self.slide_from.0) as f32 * e)
-                .round() as i32;
-            let y = (self.slide_from.1 as f32 + (self.slide_to.1 - self.slide_from.1) as f32 * e)
-                .round() as i32;
+            self.slide_elapsed_s = (self.slide_elapsed_s + dt_s.max(0.0)).min(SLIDE_DUR_S);
+            let carry = self.slide_elapsed_s * flick_decay_factor(self.slide_elapsed_s) * (1.0 - e);
+            let fx = (self.flick_vel.0 * carry).clamp(-FLICK_MAX_DIST_PX, FLICK_MAX_DIST_PX);
+            let fy = (self.flick_vel.1 * carry).clamp(-FLICK_MAX_DIST_PX, FLICK_MAX_DIST_PX);
+            let x =
+                (self.slide_from.0 as f32 + (self.slide_to.0 - self.slide_from.0) as f32 * e + fx)
+                    .round() as i32;
+            let y =
+                (self.slide_from.1 as f32 + (self.slide_to.1 - self.slide_from.1) as f32 * e + fy)
+                    .round() as i32;
             if !running {
                 self.slide_active = false;
+                self.flick_vel = (0.0, 0.0);
+                self.slide_elapsed_s = 0.0;
                 Some(self.slide_to)
             } else {
                 Some((x, y))
@@ -493,6 +564,7 @@ impl IslandSurface {
             self.reduce_motion,
             false,
             capture_slots.then_some(&mut self.phase_slots),
+            self.pressed,
             state,
             renderer,
         )

@@ -295,7 +295,15 @@ pub(crate) fn render_island_menu_snapshot(
     ];
     let h_dp = menu_height_dp(items.len());
     let mut backing = SurfaceBacking::new();
-    let _ = render_island_menu_backing(&mut backing, &items, hover_idx, scale, state, renderer)?;
+    let _ = render_island_menu_backing(
+        &mut backing,
+        &items,
+        hover_idx,
+        None,
+        scale,
+        state,
+        renderer,
+    )?;
     let frame = extract_frame(&backing, false)?;
     Ok((MENU_W_DP, h_dp, frame))
 }

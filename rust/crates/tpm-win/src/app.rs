@@ -394,6 +394,7 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             x,
                             y,
                             &mut drag,
+                            &mut menu,
                             &mut main_win,
                             &mut card,
                             &mut island,

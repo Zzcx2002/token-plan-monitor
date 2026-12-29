@@ -378,8 +378,9 @@ pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
     (h.finish() as u32).max(1)
 }
 
-/// Returns `true` only for `HitAction` variants rendered by widgets that consume
-/// `anim::frame_hover_press` (`draw_segmented_bar`, `draw_fluent_select`, `draw_action_button`).
+/// Returns `true` for `HitAction` variants rendered by interactive widgets consuming
+/// `anim::frame_hover_press` (buttons, segments, selects, options, switches, checkboxes,
+/// collapsible headers, and interactive list rows).
 pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
     matches!(
         action,
@@ -394,12 +395,19 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::RefreshNow
             | HitAction::TogglePlanDropdown
             | HitAction::HookupMenu(_)
+            | HitAction::HookupMenuTarget(_, _)
             | HitAction::ToggleMeteredBreakdown
+            | HitAction::JumpModelTokens(_)
+            | HitAction::ToggleAgentExpandAll
+            | HitAction::ToggleSubagentExpand(_)
+            | HitAction::ToggleGroupCollapse(_)
             | HitAction::OpenAgentsSettings
             | HitAction::SelectTokenRange(_)
             | HitAction::ToggleTokenCurrency
             | HitAction::ToggleTokenSourceDropdown
+            | HitAction::SelectTokenSource(_)
             | HitAction::ToggleTokenModelDropdown
+            | HitAction::SelectTokenModel(_)
             | HitAction::SelectTokenSort(_)
             | HitAction::ResetTokenSession
             | HitAction::ClearTokenModelFilter
@@ -411,30 +419,58 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SelectHistoryWindowKind(_)
             | HitAction::ToggleHistoryCurrency
             | HitAction::ToggleHistoryMetricDropdown
+            | HitAction::SelectHistoryMetric(_)
             | HitAction::ToggleHistoryAccountDropdown
+            | HitAction::SelectHistoryAccount(_)
             | HitAction::ToggleHistoryTable
+            | HitAction::SortHistoryTable(_)
             | HitAction::ExportHistoryCsv
             | HitAction::ExportHistoryJson
             | HitAction::SelectSettingsSubtab(_)
             | HitAction::ToggleCardStyle
+            | HitAction::ToggleTopmost
+            | HitAction::SettingsToggleSection(_)
+            | HitAction::SettingsToggleReveal(_)
             | HitAction::SettingsAddPlanAccount
+            | HitAction::SettingsSelectPlanAccount(_)
             | HitAction::SettingsSelectAccountProvider(_)
             | HitAction::SettingsSelectAccountRegion(_)
             | HitAction::SettingsSelectAccountScope(_)
             | HitAction::SettingsTestAccountConnectivity
             | HitAction::SettingsSaveAccount
             | HitAction::SettingsDeletePlanAccount
+            | HitAction::SettingsToggleAccountNotify
             | HitAction::SettingsPushPlanToHookup(_)
             | HitAction::SettingsRefreshBalances
             | HitAction::SettingsAddMeteredAccount
+            | HitAction::SettingsSelectMeteredAccount(_)
             | HitAction::SettingsDeleteMeteredAccount
             | HitAction::SettingsToggleMeteredCurrency
             | HitAction::SettingsToggleMeteredAccount(_)
+            | HitAction::SettingsToggleProxy
             | HitAction::SettingsCopyProxyToken
+            | HitAction::SettingsToggleLogSource(_)
+            | HitAction::SettingsToggleMeteredOrca
+            | HitAction::SettingsToggleMeteredFxEnabled
+            | HitAction::SettingsToggleMeteredIncludeUsage
+            | HitAction::SettingsToggleMeteredRespectEnvProxy
+            | HitAction::SettingsToggleMeteredUnauthPassthrough
+            | HitAction::SettingsToggleMeteredAlert
             | HitAction::SettingsSaveMetered
             | HitAction::SettingsSetTheme(_)
+            | HitAction::SettingsToggleStartup
+            | HitAction::SettingsToggleDefaultCard
             | HitAction::SettingsSavePrefs
             | HitAction::SettingsExportConfig
+            | HitAction::SettingsToggleAgentMaster
+            | HitAction::SettingsToggleAgentIsland
+            | HitAction::SettingsToggleAgentOnCard
+            | HitAction::SettingsToggleAgentItem(_)
+            | HitAction::SettingsToggleAgentNotifyComplete
+            | HitAction::SettingsToggleAgentNotifySubagent
+            | HitAction::SettingsToggleAgentNotifyApproval
+            | HitAction::SettingsToggleAgentIdleIsland
+            | HitAction::SettingsToggleAgentOrca
             | HitAction::SettingsInstallClaudeHook
             | HitAction::SettingsRemoveClaudeHook
             | HitAction::SettingsCopyAntigravityHook
@@ -444,6 +480,7 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsSelectHookupCli(_)
             | HitAction::SettingsSelectHookupProvider(_)
             | HitAction::SettingsSelectHookupSource(_)
+            | HitAction::SettingsToggleMimoReuse
             | HitAction::SettingsFetchHookupModels
             | HitAction::SettingsRestoreHookup
             | HitAction::SettingsSelectHookupApiMode(_)
@@ -458,6 +495,10 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsToggleHookupMixedModels
             | HitAction::SettingsSelectHookupPlanScope(_)
             | HitAction::SettingsToggleHookupTeamPlan
+            | HitAction::SettingsToggleHookupSaveInferenceKey
+            | HitAction::SettingsToggleConfirmInteractive
+            | HitAction::SettingsToggleConfirmOutOfAllowlist
+            | HitAction::SettingsToggleConfirmUnofficialDomain
             | HitAction::SettingsConfirmHookup
             | HitAction::SettingsCancelHookupConfirm
             | HitAction::SettingsCopyIdeBaseUrl
@@ -515,9 +556,10 @@ mod tests {
             (
                 st.press_val(k_a),
                 press_inset_px(1.0, 1.0),
-                press_inset_px(1.0, 1.5)
+                press_inset_px(1.0, 1.5),
+                press_inset_px(0.5, 1.0)
             ),
-            (1.0, 1.0, 2.0)
+            (1.0, 1.0, 1.5, 0.5)
         );
         assert!(st.press_held() && !st.is_active());
         assert!(st.on_release(false));

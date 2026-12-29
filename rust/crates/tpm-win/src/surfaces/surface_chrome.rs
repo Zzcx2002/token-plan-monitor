@@ -306,6 +306,7 @@ pub(super) fn render_island_menu_backing(
     backing: &mut SurfaceBacking,
     items: &[(IslandMenuAction, String, bool)],
     hover_idx: Option<usize>,
+    pressed_idx: Option<usize>,
     scale: f64,
     state: &ViewState,
     renderer: &SharedRenderer,
@@ -366,18 +367,26 @@ pub(super) fn render_island_menu_backing(
             let mut text_items: Vec<TextRow> = Vec::with_capacity(items.len());
             for (i, (_, label, checked)) in items.iter().enumerate() {
                 let ry = row_top_dp(i) as f32;
-                if hover_idx == Some(i) {
-                    let hc = if is_dark {
+                if pressed_idx == Some(i) || hover_idx == Some(i) {
+                    let is_press = pressed_idx == Some(i);
+                    let hc = if is_press {
+                        if is_dark {
+                            Color::from_rgba8(0x42, 0x46, 0x54, 255)
+                        } else {
+                            hex_rgba(pal.pressed, 255)
+                        }
+                    } else if is_dark {
                         Color::from_rgba8(0x34, 0x37, 0x42, 255)
                     } else {
                         hex_rgba(pal.hover, 255)
                     };
+                    let ins = if is_press { 0.5 } else { 0.0 };
                     fill_rounded_rect(
                         &mut view,
-                        pf + PAD_DP as f32 * s,
-                        pf + ry * s,
-                        (MENU_W_DP - PAD_DP * 2.0) as f32 * s,
-                        ROW_H_DP as f32 * s,
+                        pf + PAD_DP as f32 * s + ins,
+                        pf + ry * s + ins,
+                        (MENU_W_DP - PAD_DP * 2.0) as f32 * s - ins * 2.0,
+                        ROW_H_DP as f32 * s - ins * 2.0,
                         ROW_RADIUS_DP * s,
                         hc,
                     );

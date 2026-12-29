@@ -272,9 +272,20 @@ impl IslandSurface {
         state: &ViewState,
         renderer: &SharedRenderer,
     ) {
+        self.start_dock_slide_with_vel(to, (0.0, 0.0), state, renderer);
+    }
+
+    pub(super) fn start_dock_slide_with_vel(
+        &mut self,
+        to: (i32, i32),
+        vel_px_s: (f32, f32),
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) {
         self.snapped = false;
         let instant = self.motion_bypass() || !self.visible || self.pos == to;
-        self.morph.start_slide(self.pos, to, instant);
+        self.morph
+            .start_slide_with_vel(self.pos, to, vel_px_s, instant);
         if instant {
             self.pos = to;
             if self.visible {
@@ -292,25 +303,68 @@ impl IslandSurface {
         self.on_motion_timer(state, renderer);
     }
 
+    #[allow(dead_code)]
     pub fn finish_drag_snap(
         &mut self,
         state: &ViewState,
         renderer: &SharedRenderer,
     ) -> (Option<i32>, Option<i32>) {
+        self.finish_drag_snap_with_vel((0.0, 0.0), state, renderer)
+    }
+
+    pub fn finish_drag_snap_with_vel(
+        &mut self,
+        vel_px_s: (f32, f32),
+        state: &ViewState,
+        renderer: &SharedRenderer,
+    ) -> (Option<i32>, Option<i32>) {
         self.is_dragging = false;
+        self.pressed = false;
+        let work = monitor_work_area_for_window(self.win.hwnd());
+        let (w, h) = (self.last_content_px.0.max(1), self.last_content_px.1.max(1));
         if self.snapped {
             let (dx, dy, cdx, is_primary) = self.snap.last_dock.unwrap_or_else(|| {
-                let work = monitor_work_area_for_window(self.win.hwnd());
-                let (w, h) = self.last_content_px;
                 let (dx, dy, cdx) =
                     top_center_dock(w, h, dp_to_px(248.0, self.scale), work, self.scale);
                 (dx, dy, cdx, is_primary_work_area(work))
             });
-            self.start_dock_slide((dx, dy), state, renderer);
+            self.start_dock_slide_with_vel((dx, dy), vel_px_s, state, renderer);
             dock_persist_coords(is_primary, cdx, dy)
         } else {
-            let work = monitor_work_area_for_window(self.win.hwnd());
-            let (w, h) = (self.last_content_px.0.max(1), self.last_content_px.1.max(1));
+            let vel_mag = (vel_px_s.0 * vel_px_s.0 + vel_px_s.1 * vel_px_s.1).sqrt();
+            if !self.motion_bypass() && vel_mag.is_finite() && vel_mag > 60.0 {
+                let (fx, fy) = super::island::project_flick_delta_px(vel_px_s);
+                let proj_x = self.pos.0 + fx.round() as i32;
+                let proj_y = self.pos.1 + fy.round() as i32;
+                let is_primary = is_primary_work_area(work);
+                let eval = evaluate_top_center_snap(
+                    proj_x,
+                    proj_y,
+                    w,
+                    h,
+                    dp_to_px(248.0, self.scale),
+                    work,
+                    self.scale,
+                    false,
+                    is_primary,
+                );
+                if eval.engaged {
+                    self.snap.last_dock =
+                        Some((eval.dock_x, eval.dock_y, eval.compact_dock_x, is_primary));
+                    self.start_dock_slide_with_vel(
+                        (eval.dock_x, eval.dock_y),
+                        vel_px_s,
+                        state,
+                        renderer,
+                    );
+                    return dock_persist_coords(is_primary, eval.compact_dock_x, eval.dock_y);
+                }
+                let (cx, cy, _, _, _) = tpm_core::presentation::resolve_dropped_position(
+                    proj_x, proj_y, w, h, w, h, work, false,
+                );
+                self.start_dock_slide_with_vel((cx, cy), vel_px_s, state, renderer);
+                return (Some(cx), Some(cy));
+            }
             let (cx, cy, _, _, _) = tpm_core::presentation::resolve_dropped_position(
                 self.pos.0, self.pos.1, w, h, w, h, work, false,
             );

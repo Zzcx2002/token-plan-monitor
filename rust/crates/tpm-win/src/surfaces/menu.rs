@@ -23,12 +23,14 @@ use crate::win32_sys::window::{Win32Window, WindowSpec};
 pub const MENU_ANIM_TIMER_ID: usize = 0x606;
 const MENU_ANIM_TICK_MS: u32 = 15;
 const MENU_FADE_IN_S: f32 = 0.110;
+pub(super) const MENU_FADE_OUT_S: f32 = 0.085;
 pub(super) const MENU_SHIFT_DP: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MenuFadeAnim {
     pub(super) alpha: Tween1D,
     pub(super) shift_dir_y: i8,
+    pub(super) fading_out: bool,
 }
 
 impl MenuFadeAnim {
@@ -36,6 +38,7 @@ impl MenuFadeAnim {
         Self {
             alpha: Tween1D::new(0.0),
             shift_dir_y: 1,
+            fading_out: false,
         }
     }
 }
@@ -134,6 +137,8 @@ pub struct FluentMenuSurface {
     pub(super) allow_motion_in_test: bool,
     pub(super) items: Vec<MenuEntry>,
     pub(super) selected_idx: Option<usize>,
+    pub(super) pressed_idx: Option<usize>,
+    pub(super) pressed_summary: bool,
     pub(super) dpi_w: i32,
     pub(super) dpi_h: i32,
     width_dp: f64,
@@ -176,6 +181,8 @@ impl FluentMenuSurface {
             allow_motion_in_test: false,
             items: Vec::new(),
             selected_idx: None,
+            pressed_idx: None,
+            pressed_summary: false,
             dpi_w: dp_to_px(240.0, scale),
             dpi_h: 280,
             width_dp: 240.0,
@@ -388,9 +395,20 @@ impl FluentMenuSurface {
         self.pos = compute_menu_pos_rect(rect, (self.dpi_w, self.dpi_h), work_area, align);
         self.fade.shift_dir_y = if self.pos.1 >= rect.3 { -1 } else { 1 };
         let instant = self.motion_bypass();
+        let interrupting = self.visible && self.fade.fading_out && !instant;
+        self.fade.fading_out = false;
+        self.pressed_idx = None;
+        self.pressed_summary = false;
         let init_alpha = if instant {
             self.fade.alpha.snap(1.0);
             255u8
+        } else if interrupting {
+            let live = self.fade.alpha.value().clamp(0.06, 1.0);
+            self.fade.alpha.snap(live);
+            self.fade
+                .alpha
+                .animate_to(1.0, MENU_FADE_IN_S, EaseKind::Enter, false);
+            (live * 255.0).round().clamp(1.0, 255.0) as u8
         } else {
             self.fade.alpha.snap(0.06);
             self.fade
@@ -472,7 +490,10 @@ impl FluentMenuSurface {
     pub fn hide(&mut self) {
         self.kill_anim_timer();
         self.fade.alpha.snap(0.0);
+        self.fade.fading_out = false;
         self.selected_idx = None;
+        self.pressed_idx = None;
+        self.pressed_summary = false;
         self.backing.hide_surface(&self.win, &mut self.visible);
     }
 
@@ -516,6 +537,8 @@ impl FluentMenuSurface {
             self.dpi_h,
             &self.items,
             self.selected_idx,
+            self.pressed_idx,
+            self.pressed_summary,
             opacity,
             state,
             renderer,
@@ -528,7 +551,7 @@ impl FluentMenuSurface {
     }
 
     #[cfg(test)]
-    pub(super) fn set_test_allow_motion(&mut self, allow: bool) {
+    pub(crate) fn set_test_allow_motion(&mut self, allow: bool) {
         self.allow_motion_in_test = allow;
     }
 
@@ -538,8 +561,18 @@ impl FluentMenuSurface {
     }
 
     #[cfg(test)]
-    pub(super) fn fade_alpha(&self) -> f32 {
+    pub(crate) fn fade_alpha(&self) -> f32 {
         self.fade.alpha.value()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn is_fading_out(&self) -> bool {
+        self.fade.fading_out
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn pressed_idx(&self) -> Option<usize> {
+        self.pressed_idx
     }
 
     #[cfg(feature = "ui-snapshot")]

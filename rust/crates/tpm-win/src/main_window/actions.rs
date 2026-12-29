@@ -25,38 +25,6 @@ impl MainWindowSurface {
             crate::main_window::sidebar_anim::SidebarState::new(collapsed, self.width_dp as f32);
     }
 
-    pub(crate) fn toggle_sidebar_user(&mut self) {
-        let work = crate::win32_sys::tray_sys::monitor_work_area_for_window(self.win.hwnd());
-        let scale = self.win.dpi_scale().max(0.5);
-        let max_w_dp = ((work.2 - work.0).max(1) as f64 / scale) as f32;
-        let edit_focus = self.edit_host.focused_field_id().is_some();
-        let instant = self.should_snap_instant();
-        let out =
-            self.sidebar
-                .toggle_user_collapsed(self.width_dp as f32, max_w_dp, edit_focus, instant);
-        self.sidebar_collapsed_dirty = Some(out.user_collapsed);
-        if self.sidebar.effective_collapsed() && self.sidebar.focus_slot >= 8 {
-            self.sidebar.focus_slot = 7;
-        }
-        if let Some(target_w) = out.widen_window_to_dp {
-            self.width_dp = f64::from(target_w);
-            if let Some(locked) = &mut self.user_locked_width_dp {
-                *locked = locked.max(f64::from(target_w));
-            }
-            self.win.resize(
-                (self.width_dp * scale).round() as i32,
-                (self.height_dp * scale).round() as i32,
-            );
-            self.clamp_to_work_area(work);
-        }
-        if self.sidebar.edits_deferred()
-            && matches!(self.active_tab, MainTab::Settings | MainTab::Hookup)
-        {
-            self.sidebar.defer_edits(self.edit_host.focused_field_id());
-            self.edit_host.hide_all();
-        }
-    }
-
     #[cfg(feature = "bench-harness")]
     pub fn edit_host_stats(&self) -> EditHostStats {
         self.edit_host.stats()
@@ -72,6 +40,7 @@ impl MainWindowSurface {
         self.settings.active_subtab = idx.min(3);
         self.edit_host.hide_all();
         self.scroll_y = 0.0;
+        self.scroll_anim.snap(0.0);
         if self.visible {
             self.render(state, renderer)?;
         }
@@ -82,62 +51,6 @@ impl MainWindowSurface {
         if let Some(val) = self.edit_host.read_text(id) {
             self.settings.update_edit_value(id, val);
         }
-    }
-
-    pub fn set_export_feedback(&mut self, msg: String, is_err: bool) {
-        self.export_feedback = Some((msg, is_err, Instant::now() + Duration::from_millis(4000)));
-        self.win
-            .set_timer(crate::main_window::MAIN_TOAST_TIMER_ID, 4050);
-    }
-
-    pub fn on_toast_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        self.win.kill_timer(crate::main_window::MAIN_TOAST_TIMER_ID);
-        self.export_feedback = None;
-        if self.visible {
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    pub fn on_copy_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        let now = Instant::now();
-        let mut redraw = false;
-        if self.tokens.copied_until.is_some_and(|t| now >= t) {
-            self.tokens.copied_until = None;
-            redraw |= self.active_tab == MainTab::Tokens;
-        }
-        if self
-            .overview
-            .feedback
-            .as_ref()
-            .is_some_and(|(_, t)| now >= *t)
-        {
-            self.overview.feedback = None;
-            redraw |= self.active_tab == MainTab::Overview;
-        }
-        let next_rem = [
-            self.tokens.copied_until,
-            self.overview.feedback.as_ref().map(|(_, t)| *t),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|t| t.saturating_duration_since(now).as_millis() as u32)
-        .min();
-        if let Some(ms) = next_rem {
-            self.win.set_timer(
-                crate::main_window::MAIN_COPY_TIMER_ID,
-                ms.saturating_add(50),
-            );
-        } else {
-            self.win.kill_timer(crate::main_window::MAIN_COPY_TIMER_ID);
-        }
-        if self.visible && redraw {
-            let _ = self.render(state, renderer);
-        }
-    }
-
-    pub fn on_shake_timer(&mut self, state: &ViewState, renderer: &SharedRenderer) {
-        self.win.kill_timer(crate::main_window::MAIN_SHAKE_TIMER_ID);
-        self.on_anim_timer(state, renderer);
     }
 
     pub fn scroll_edit_into_view(
@@ -159,7 +72,12 @@ impl MainWindowSurface {
         } else if fy_dp + 44.0 > vp_bot {
             self.scroll_y = (self.scroll_y + (fy_dp + 44.0 - vp_bot)).clamp(0.0, max_scroll);
         }
-        (self.scroll_y - prev).abs() > 0.5
+        if (self.scroll_y - prev).abs() > 0.5 {
+            self.scroll_anim.snap(self.scroll_y);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn sync_settings_edits_and_shake(&mut self, vp_top: f32, scale: f32) -> Option<u16> {
