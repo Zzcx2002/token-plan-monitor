@@ -4,6 +4,12 @@ import Testing
 @testable import TokenPlanMonitorApp
 
 @Suite struct BrandAssetTests {
+    private var fixtureURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/mock_snapshot.json")
+    }
+
     @Test func all42BrandPNGsAreRegisteredAndLoadable() throws {
         #expect(BrandAssetRegistry.baseIDs.count == 26)
         #expect(BrandAssetRegistry.darkPairIDs.count == 16)
@@ -58,15 +64,16 @@ import Testing
         #expect(MenuBarStatusMetrics.iconPixelSize == 36)
     }
 
-    @Test func mockJSONLoadsWithThreeWayTokenFields() throws {
-        let snapshot = try MockDataStore.load()
+    @Test func testFixtureJSONLoadsFromTestsDirectoryWithThreeWayTokenFields() throws {
+        let data = try Data(contentsOf: fixtureURL)
+        let snapshot = try JSONDecoder().decode(DashboardSnapshot.self, from: data)
         #expect(snapshot.planName == "Agent Plan")
         #expect(snapshot.offline)
         #expect(snapshot.tokens.input > 0)
         #expect(snapshot.tokens.output > 0)
         #expect(snapshot.tokens.cacheRead > 0)
         #expect(TokenCategory.allCases.map(\.title) == ["输入", "输出", "缓存读"])
-        #expect(snapshot.agents.first?.name == "Hermes")
+        #expect(snapshot.agents.first?.title == "Hermes")
         #expect(snapshot.agents.contains(where: { $0.id == "openclaw" }))
         #expect(snapshot.agents.contains(where: { $0.isBot }))
         #expect(snapshot.history.count == 7)

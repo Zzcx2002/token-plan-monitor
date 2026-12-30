@@ -4,6 +4,7 @@ enum MenuBarStatusMetrics {
     static let iconPointSize: CGFloat = 18
     static let iconPixelSize: Int = 36
     static let dotPointSize: CGFloat = 4
+    static let animationFPS: Int = 0
 }
 
 enum MenuBarStatusColor {
@@ -16,9 +17,10 @@ enum MenuBarStatusColor {
 
 @MainActor
 final class MenuBarStatusItemController {
+    static let animationFPS: Int = 0
     private var statusItem: NSStatusItem?
 
-    init(snapshot: MockSnapshot, noTray: Bool) {
+    init(snapshot: DashboardSnapshot, noTray: Bool) {
         guard !noTray else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {

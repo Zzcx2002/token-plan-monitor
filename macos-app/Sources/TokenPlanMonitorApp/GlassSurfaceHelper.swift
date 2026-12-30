@@ -66,11 +66,30 @@ private struct LiquidGlassEffectModifier: ViewModifier {
 }
 
 @available(macOS 26.0, *)
+private struct LiquidGlassScrollEdgeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content.scrollEdgeEffectStyle(.soft, for: .all)
+    }
+}
+
+@available(macOS 26.0, *)
 extension View {
     /// SwiftUI `.glassEffect` entry point for floating chrome only.
     @ViewBuilder
     func tpmGlassEffect(cornerRadius: CGFloat) -> some View {
         modifier(LiquidGlassEffectModifier(cornerRadius: cornerRadius))
+    }
+}
+
+extension View {
+    /// Guarded `.scrollEdgeEffectStyle(.soft, for: .all)` for macOS 26+ SDKs only.
+    @ViewBuilder
+    func tpmScrollEdgeSoft() -> some View {
+        if #available(macOS 26.0, *) {
+            modifier(LiquidGlassScrollEdgeModifier())
+        } else {
+            self
+        }
     }
 }
 #endif

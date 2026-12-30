@@ -4,12 +4,18 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 
-APP_OUT="${1:-/tmp/tpm_m0_preview/TokenPlanMonitor.app}"
+APP_OUT="${1:-/tmp/tpm_m1_preview/TokenPlanMonitor.app}"
 
 # Never touch the installed application or install location.
 case "$APP_OUT" in
   /Applications|/Applications/*)
     echo "Refusing to write to /Applications: $APP_OUT" >&2
+    exit 1
+    ;;
+esac
+case "$APP_OUT" in
+  "$HOME"/Applications/*|"$HOME"/Applications)
+    echo "Refusing to write to user Applications: $APP_OUT" >&2
     exit 1
     ;;
 esac
@@ -35,8 +41,13 @@ if [ ! -f "$LIB_FFI" ]; then
 fi
 
 # 2) Build SwiftPM release binary for macOS 14.0.
-(cd "$MACOS_APP_DIR" && MACOSX_DEPLOYMENT_TARGET=14.0 swift build -c release)
-BIN_DIR="$(cd "$MACOS_APP_DIR" && swift build -c release --show-bin-path)"
+if [ -n "${SWIFT_SCRATCH_PATH:-}" ]; then
+  (cd "$MACOS_APP_DIR" && MACOSX_DEPLOYMENT_TARGET=14.0 swift build -c release --scratch-path "$SWIFT_SCRATCH_PATH")
+  BIN_DIR="$(cd "$MACOS_APP_DIR" && swift build -c release --scratch-path "$SWIFT_SCRATCH_PATH" --show-bin-path)"
+else
+  (cd "$MACOS_APP_DIR" && MACOSX_DEPLOYMENT_TARGET=14.0 swift build -c release)
+  BIN_DIR="$(cd "$MACOS_APP_DIR" && swift build -c release --show-bin-path)"
+fi
 BIN_PATH="$BIN_DIR/TokenPlanMonitor"
 if [ ! -x "$BIN_PATH" ]; then
   echo "Missing SwiftPM binary $BIN_PATH" >&2
@@ -116,8 +127,6 @@ if [ "$BRAND_COUNT" -ne 42 ]; then
   echo "Expected 42 brand PNGs, bundled $BRAND_COUNT" >&2
   exit 1
 fi
-cp "$MACOS_APP_DIR/Sources/TokenPlanMonitorApp/Resources/mock_snapshot.json" \
-  "$APP_OUT/Contents/Resources/mock_snapshot.json"
 cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$APP_OUT/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
 # 6) Ad-hoc sign and strictly verify.

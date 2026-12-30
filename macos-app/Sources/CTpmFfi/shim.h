@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <dlfcn.h>
 
-/* Single source of truth: the frozen FFI v1 contract header (0 diff). */
+/* Single source of truth: the frozen FFI v2 contract header (0 diff). */
 #include "../../../rust/crates/tpm-ffi/include/tpm_ffi.h"
 
 /*

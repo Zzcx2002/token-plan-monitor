@@ -7,6 +7,7 @@ enum FFIBridgeError: Error, CustomStringConvertible {
     case unexpectedABIVersion(UInt32)
     case invalidOwnedString
     case nonZeroOutstandingAllocations(Int64)
+    case invalidJSONPayload
 
     var description: String {
         switch self {
@@ -15,8 +16,37 @@ enum FFIBridgeError: Error, CustomStringConvertible {
         case .unexpectedABIVersion(let v): return "unexpected FFI ABI version \(v)"
         case .invalidOwnedString: return "invalid TpmOwnedStr buffer"
         case .nonZeroOutstandingAllocations(let n): return "non-zero FFI allocations: \(n)"
+        case .invalidJSONPayload: return "invalid JSON payload"
         }
     }
+}
+
+/// Exact `TpmEventKind` values `1..5` from `include/tpm_ffi.h`.
+enum TpmEventKind: UInt32, CaseIterable {
+    case snapshotUpdated = 1
+    case refreshFailed = 2
+    case configChanged = 3
+    case alertTriggered = 4
+    case proxyStatusChanged = 5
+
+    var description: String {
+        switch self {
+        case .snapshotUpdated: return "snapshot_updated"
+        case .refreshFailed: return "refresh_failed"
+        case .configChanged: return "config_changed"
+        case .alertTriggered: return "alert_triggered"
+        case .proxyStatusChanged: return "proxy_status_changed"
+        }
+    }
+}
+
+/// Write-only credential vault response. It only carries a redacted masked suffix.
+struct VaultWriteResponse: Equatable {
+    let ok: Bool
+    let saved: Bool
+    let maskedSuffix: String?
+    let akMaskedSuffix: String?
+    let errorZh: String?
 }
 
 struct FFISnapshot: Equatable {
@@ -25,14 +55,40 @@ struct FFISnapshot: Equatable {
     let snapshotJSON: String
     let refreshCount: Int
     let callbackHits: Int
+    let callbackKinds: [UInt32]
     let ownedStringsOutstanding: Int
     let activeAllocations: Int64
+    let activeAllocationsProbeAvailable: Bool
+    let selfCheckJSON: String
+    let vaultWrite: VaultWriteResponse
+    let dispatchJSON: String
+    let cliHookExitCode: Int32
+    let runtimeFreed: Bool
 }
 
-/// Safe Swift bridge to the frozen `libtpm_ffi.a` v1 C ABI.
-/// Every `TpmOwnedStr` is released with `defer { tpm_str_free(...) }`.
+/// Safe Swift bridge to the frozen `libtpm_ffi.a` v2 C ABI (`TPM_FFI_ABI_VERSION == 2`).
+/// All 14 production symbols are wired here; every `TpmOwnedStr` is freed via
+/// `defer { tpm_str_free(...) }`, and `tpm_runtime_vault_write_json` is the sole
+/// write-only credential entrypoint (plaintext never crosses back out of FFI).
 enum FFIBridge {
-    static let expectedABIVersion: UInt32 = 1
+    static let expectedABIVersion: UInt32 = 2
+
+    static let productionSymbols: [String] = [
+        "tpm_ffi_abi_version",
+        "tpm_runtime_new",
+        "tpm_runtime_free",
+        "tpm_runtime_scope_hash",
+        "tpm_runtime_snapshot_json",
+        "tpm_runtime_register_callback",
+        "tpm_runtime_refresh",
+        "tpm_str_free",
+        "tpm_runtime_start",
+        "tpm_runtime_stop",
+        "tpm_runtime_dispatch_json",
+        "tpm_runtime_vault_write_json",
+        "tpm_runtime_cli_agent_hook",
+        "tpm_runtime_self_check_json"
+    ]
 
     static func defaultDataDirectory() -> String {
         if let env = ProcessInfo.processInfo.environment["TOKEN_PLAN_MONITOR_DATA_DIR"],
@@ -43,12 +99,272 @@ enum FFIBridge {
         return NSHomeDirectory() + "/Library/Application Support/TokenPlanMonitor"
     }
 
-    private final class CallbackBox {
-        var hits = 0
+    static var isMockVaultEnvironment: Bool {
+        let env = ProcessInfo.processInfo.environment
+        let flag = { (key: String) in
+            let value = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value == "1" || value.lowercased() == "true"
+        }
+        return flag("TPM_TEST_NO_ACTIVATE") || flag("TPM_MOCK_VAULT")
     }
 
-    /// Exercise the v1 bridge end to end: ABI version, runtime allocation, scope hash,
-    /// JSON snapshot, callback registration/refresh, and leak-free string release.
+    final class CallbackBox {
+        private(set) var kinds: [UInt32] = []
+        private(set) var revisions: [UInt64] = []
+
+        func record(kind: UInt32, revision: UInt64) {
+            kinds.append(kind)
+            revisions.append(revision)
+        }
+
+        var hits: Int {
+            kinds.filter { $0 == TpmEventKind.snapshotUpdated.rawValue }.count
+        }
+    }
+
+    /// Owned `TpmRuntime` handle wrapper with deterministic release.
+    final class Runtime {
+        private static let allocationLock = NSRecursiveLock()
+        private var raw: OpaquePointer?
+        private var retainedCallbackBox: CallbackBox?
+        private var holdsAllocationLock = false
+
+        init?(dataDir: String) {
+            let trimmed = dataDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            Self.allocationLock.lock()
+            holdsAllocationLock = true
+            try? FileManager.default.createDirectory(
+                atPath: trimmed,
+                withIntermediateDirectories: true
+            )
+            let handle = trimmed.withCString { tpm_runtime_new($0) }
+            guard let handle = handle else {
+                Self.allocationLock.unlock()
+                holdsAllocationLock = false
+                return nil
+            }
+            raw = handle
+        }
+
+        deinit {
+            if let handle = raw {
+                raw = nil
+                tpm_runtime_free(handle)
+            }
+            if holdsAllocationLock {
+                holdsAllocationLock = false
+                Self.allocationLock.unlock()
+            }
+        }
+
+        var isAlive: Bool { raw != nil }
+
+        @discardableResult
+        func freeHandle() -> Bool {
+            guard let handle = raw else { return false }
+            raw = nil
+            retainedCallbackBox = nil
+            tpm_runtime_free(handle)
+            if holdsAllocationLock {
+                holdsAllocationLock = false
+                Self.allocationLock.unlock()
+            }
+            return true
+        }
+
+        /// Free the runtime handle while keeping the allocation lock held to sample the
+        /// global probe deterministically even when test suites run in parallel.
+        func withReleasedRuntime<T>(_ body: () -> T) -> T {
+            if let handle = raw {
+                raw = nil
+                retainedCallbackBox = nil
+                tpm_runtime_free(handle)
+            }
+            let result = body()
+            if holdsAllocationLock {
+                holdsAllocationLock = false
+                Self.allocationLock.unlock()
+            }
+            return result
+        }
+
+        func scopeHash() throws -> String {
+            guard let handle = raw else { throw FFIBridgeError.runtimeAllocationFailed }
+            var outstanding = 0
+            var owned = tpm_runtime_scope_hash(handle)
+            let value = FFIBridge.consumeOwnedStringInPlace(
+                &owned,
+                outstanding: &outstanding
+            )
+            guard outstanding == 0 else {
+                throw FFIBridgeError.nonZeroOutstandingAllocations(Int64(outstanding))
+            }
+            return value
+        }
+
+        func snapshotJSON() throws -> String {
+            guard let handle = raw else { throw FFIBridgeError.runtimeAllocationFailed }
+            var outstanding = 0
+            var owned = tpm_runtime_snapshot_json(handle)
+            let value = FFIBridge.consumeOwnedStringInPlace(
+                &owned,
+                outstanding: &outstanding
+            )
+            guard outstanding == 0 else {
+                throw FFIBridgeError.nonZeroOutstandingAllocations(Int64(outstanding))
+            }
+            return value
+        }
+
+        @discardableResult
+        func registerCallback(box: CallbackBox) -> Int32 {
+            guard let handle = raw else { return -1 }
+            retainedCallbackBox = box
+            let context = Unmanaged.passUnretained(box).toOpaque()
+            let callback: TpmEventCallback = { ctx, kind, revision in
+                guard let ctx = ctx else { return }
+                let target = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+                target.record(kind: kind, revision: revision)
+            }
+            let status = tpm_runtime_register_callback(handle, callback, context)
+            if status != 0 {
+                retainedCallbackBox = nil
+            }
+            return status
+        }
+
+        @discardableResult
+        func clearCallback() -> Int32 {
+            guard let handle = raw else { return -1 }
+            retainedCallbackBox = nil
+            return tpm_runtime_register_callback(handle, nil, nil)
+        }
+
+        @discardableResult
+        func refresh() -> Int32 {
+            guard let handle = raw else { return -1 }
+            return tpm_runtime_refresh(handle)
+        }
+
+        @discardableResult
+        func start() -> Int32 {
+            guard let handle = raw else { return -1 }
+            return tpm_runtime_start(handle)
+        }
+
+        @discardableResult
+        func stop() -> Int32 {
+            guard let handle = raw else { return -1 }
+            return tpm_runtime_stop(handle)
+        }
+
+        func dispatchJSON(_ command: [String: Any]) -> [String: Any] {
+            guard let handle = raw else {
+                return ["ok": false, "error_zh": "运行时不可用"]
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: command),
+                  let json = String(data: data, encoding: .utf8)
+            else {
+                return ["ok": false, "error_zh": "命令 JSON 编码失败"]
+            }
+            var outstanding = 0
+            var owned = json.withCString { tpm_runtime_dispatch_json(handle, $0) }
+            let rawResponse = FFIBridge.consumeOwnedStringInPlace(
+                &owned,
+                outstanding: &outstanding
+            )
+            guard outstanding == 0,
+                  let responseData = rawResponse.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: responseData),
+                  let dict = obj as? [String: Any]
+            else {
+                return ["ok": false, "error_zh": "命令响应解析失败"]
+            }
+            return dict
+        }
+
+        func dispatchJSONString(_ command: [String: Any]) -> String {
+            let dict = dispatchJSON(command)
+            guard let data = try? JSONSerialization.data(withJSONObject: dict),
+                  let text = String(data: data, encoding: .utf8)
+            else { return "{}" }
+            return text
+        }
+
+        /// Sole write-only credential vault entrypoint. Never returns or logs plaintext.
+        func vaultWriteJSON(_ payload: [String: Any]) -> VaultWriteResponse {
+            guard let handle = raw else {
+                return VaultWriteResponse(
+                    ok: false, saved: false, maskedSuffix: nil,
+                    akMaskedSuffix: nil, errorZh: "运行时不可用"
+                )
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8)
+            else {
+                return VaultWriteResponse(
+                    ok: false, saved: false, maskedSuffix: nil,
+                    akMaskedSuffix: nil, errorZh: "凭据请求编码失败"
+                )
+            }
+            var outstanding = 0
+            var owned = json.withCString { tpm_runtime_vault_write_json(handle, $0) }
+            let responseText = FFIBridge.consumeOwnedStringInPlace(
+                &owned,
+                outstanding: &outstanding
+            )
+            guard outstanding == 0,
+                  let responseData = responseText.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: responseData),
+                  let dict = obj as? [String: Any]
+            else {
+                return VaultWriteResponse(
+                    ok: false, saved: false, maskedSuffix: nil,
+                    akMaskedSuffix: nil, errorZh: "凭据响应解析失败"
+                )
+            }
+            return VaultWriteResponse(
+                ok: (dict["ok"] as? Bool) ?? false,
+                saved: (dict["saved"] as? Bool) ?? false,
+                maskedSuffix: dict["masked_suffix"] as? String,
+                akMaskedSuffix: dict["ak_masked_suffix"] as? String,
+                errorZh: dict["error_zh"] as? String
+            )
+        }
+
+        func selfCheckJSON(skipVault: Bool) -> String {
+            guard let handle = raw else {
+                return "{\"ok\":false,\"error\":\"runtime is null\"}"
+            }
+            var outstanding = 0
+            var owned = tpm_runtime_self_check_json(handle, skipVault)
+            return FFIBridge.consumeOwnedStringInPlace(&owned, outstanding: &outstanding)
+        }
+    }
+
+    static func cliAgentHook(args: [String], stdin: String? = nil) -> Int32 {
+        guard let data = try? JSONSerialization.data(withJSONObject: args),
+              let argsJSON = String(data: data, encoding: .utf8)
+        else { return -1 }
+        if let stdin = stdin {
+            return argsJSON.withCString { argsPtr in
+                stdin.withCString { stdinPtr in
+                    tpm_runtime_cli_agent_hook(argsPtr, stdinPtr)
+                }
+            }
+        }
+        return argsJSON.withCString { argsPtr in
+            tpm_runtime_cli_agent_hook(argsPtr, nil)
+        }
+    }
+
+    /// Diagnostic probe present only when the static library was built with `ffi-test-probes`.
+    static func activeAllocationsProbe() -> Int64 {
+        tpm_active_allocations_optional()
+    }
+
+    /// Exercise the v2 bridge end to end and verify leak-free deterministic release.
     static func exercise(dataDir: String? = nil) throws -> FFISnapshot {
         let resolvedDir = dataDir ?? defaultDataDirectory()
         guard !resolvedDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -62,78 +378,113 @@ enum FFIBridge {
             atPath: resolvedDir,
             withIntermediateDirectories: true
         )
-
-        let runtime = resolvedDir.withCString { tpm_runtime_new($0) }
-        guard let runtime = runtime else {
+        guard let runtime = Runtime(dataDir: resolvedDir) else {
             throw FFIBridgeError.runtimeAllocationFailed
         }
-        defer { tpm_runtime_free(runtime) }
 
-        var outstanding = 0
+        let outstanding = 0
+        let box = CallbackBox()
+        var refreshCount = 0
         var scopeHash = ""
         var snapshotJSON = ""
-        var callbackHits = 0
-        var registerStatus: Int32 = -1
-        var refreshCount = 0
+        var selfCheckJSON = ""
+        var dispatchResponse = ""
+        var vaultResponse = VaultWriteResponse(
+            ok: false, saved: false, maskedSuffix: nil, akMaskedSuffix: nil,
+            errorZh: "未执行"
+        )
+        var cliHookRC: Int32 = -1
 
-        let box = CallbackBox()
-        let context = Unmanaged.passUnretained(box).toOpaque()
-        let callback: TpmEventCallback = { ctx, kind, revision in
-            guard let ctx = ctx else { return }
-            let target = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
-            // TPM_EVENT_SNAPSHOT_UPDATED == 1 from include/tpm_ffi.h.
-            if kind == 1 && revision >= 2 {
-                target.hits += 1
-            }
-        }
-        registerStatus = tpm_runtime_register_callback(runtime, callback, context)
+        let registerStatus = runtime.registerCallback(box: box)
         if registerStatus == 0 {
-            if tpm_runtime_refresh(runtime) == 0 {
+            if runtime.refresh() == 0 {
                 refreshCount += 1
             }
-            callbackHits = box.hits
-            _ = tpm_runtime_register_callback(runtime, nil, nil)
         }
 
-        var scopeOwned = tpm_runtime_scope_hash(runtime)
-        scopeHash = consumeOwnedStringInPlace(
-            &scopeOwned,
-            outstanding: &outstanding
-        )
-        var snapshotOwned = tpm_runtime_snapshot_json(runtime)
-        snapshotJSON = consumeOwnedStringInPlace(
-            &snapshotOwned,
-            outstanding: &outstanding
-        )
+        // Read-only dispatch round trip.
+        let historyResponse = runtime.dispatchJSON(["cmd": "query_history"])
+        dispatchResponse = Self.encodeJSONObject(historyResponse)
+        _ = runtime.dispatchJSON(["cmd": "hookup_probe_targets"])
 
-        let probe = tpm_active_allocations_optional()
-        if probe >= 0 && probe != 0 {
-            throw FFIBridgeError.nonZeroOutstandingAllocations(probe)
+        // Start / stop lifecycle must drain well under 5s.
+        if runtime.start() == 0 {
+            _ = runtime.stop()
         }
-        guard outstanding == 0 else {
-            throw FFIBridgeError.nonZeroOutstandingAllocations(Int64(outstanding))
+
+        // Write-only vault: mock backend only under test env; never touches real Keychain.
+        let mockVault = isMockVaultEnvironment
+        if mockVault {
+            vaultResponse = runtime.vaultWriteJSON([
+                "op": "save_manual_hookup_key",
+                "provider": "volcengine",
+                "api_key": "sk-test-write-only-canary-0000"
+            ])
+        } else {
+            vaultResponse = VaultWriteResponse(
+                ok: true, saved: false, maskedSuffix: nil,
+                akMaskedSuffix: nil, errorZh: "skipped_non_mock_environment"
+            )
         }
+
+        scopeHash = try runtime.scopeHash()
+        snapshotJSON = try runtime.snapshotJSON()
+        let selfCheck = runtime.selfCheckJSON(skipVault: !mockVault)
+        selfCheckJSON = selfCheck
+        cliHookRC = cliAgentHook(
+            args: ["--agent", "claude_code"],
+            stdin: "{\"session_id\":\"s1\",\"hook_event_name\":\"Stop\"}"
+        )
+        _ = runtime.clearCallback()
+
         guard !scopeHash.isEmpty, !snapshotJSON.isEmpty else {
             throw FFIBridgeError.invalidOwnedString
         }
+        var probeRaw: Int64 = 0
+        let freed = runtime.withReleasedRuntime { () -> Bool in
+            probeRaw = activeAllocationsProbe()
+            return true
+        }
+        let probeAvailable = probeRaw >= 0
+        let active = probeAvailable ? probeRaw : 0
+        guard active == 0 else {
+            throw FFIBridgeError.nonZeroOutstandingAllocations(active)
+        }
+
         return FFISnapshot(
             abiVersion: abi,
             scopeHash: scopeHash,
             snapshotJSON: snapshotJSON,
             refreshCount: refreshCount,
-            callbackHits: callbackHits,
+            callbackHits: box.hits,
+            callbackKinds: box.kinds,
             ownedStringsOutstanding: outstanding,
-            activeAllocations: probe
+            activeAllocations: active,
+            activeAllocationsProbeAvailable: probeAvailable,
+            selfCheckJSON: selfCheckJSON,
+            vaultWrite: vaultResponse,
+            dispatchJSON: dispatchResponse,
+            cliHookExitCode: cliHookRC,
+            runtimeFreed: freed
         )
     }
 
-    private static func consumeOwnedStringInPlace(
+    private static func encodeJSONObject(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return text
+    }
+
+    /// Consume a `TpmOwnedStr` and deterministically free it.
+    static func consumeOwnedStringInPlace(
         _ owned: inout TpmOwnedStr,
         outstanding: inout Int
     ) -> String {
         let hasAllocation = owned.ptr != nil
         if hasAllocation { outstanding += 1 }
-        defer { tpm_str_free(owned); if hasAllocation { outstanding -= 1 } }
+        defer { tpm_str_free(owned) }
+        defer { if hasAllocation { outstanding -= 1 } }
         guard let ptr = owned.ptr, owned.len > 0 else {
             return ""
         }

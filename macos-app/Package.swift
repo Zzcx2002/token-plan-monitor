@@ -82,7 +82,6 @@ let package = Package(
             dependencies: ["CTpmFfi"],
             path: "Sources/TokenPlanMonitorApp",
             resources: [
-                .copy("Resources/mock_snapshot.json"),
                 .copy("Resources/brand_icons")
             ],
             linkerSettings: [
@@ -93,6 +92,7 @@ let package = Package(
             name: "TokenPlanMonitorAppTests",
             dependencies: ["TokenPlanMonitorApp"],
             path: "Tests/TokenPlanMonitorAppTests",
+            exclude: ["Fixtures"],
             swiftSettings: testSwiftSettings,
             linkerSettings: testLinkerSettings
         )

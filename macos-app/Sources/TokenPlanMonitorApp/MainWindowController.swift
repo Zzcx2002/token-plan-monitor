@@ -4,8 +4,9 @@ import SwiftUI
 @MainActor
 final class MainWindowController: NSWindowController {
     init(
-        snapshot: MockSnapshot,
+        snapshot: DashboardSnapshot,
         abiVersion: UInt32,
+        runtime: FFIBridge.Runtime? = nil,
         onOpenSettings: @escaping () -> Void
     ) {
         let contentRect = NSRect(
@@ -33,6 +34,7 @@ final class MainWindowController: NSWindowController {
                 snapshot: snapshot,
                 abiVersion: abiVersion,
                 previewMode: false,
+                runtime: runtime,
                 onOpenSettings: onOpenSettings
             )
         )
@@ -45,6 +47,7 @@ final class MainWindowController: NSWindowController {
         fatalError("init(coder:) is not supported")
     }
 
+    /// Non-activating show: `orderFront(nil)` only.
     func showNonActivating() {
         guard let window = window else { return }
         if !window.isVisible {
