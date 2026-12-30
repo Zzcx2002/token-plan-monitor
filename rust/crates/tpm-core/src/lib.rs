@@ -20,6 +20,7 @@ pub mod metered;
 pub mod paths;
 pub mod presentation;
 pub mod providers;
+pub mod runtime;
 pub mod schema;
 pub mod small_sort;
 #[cfg(target_os = "macos")]

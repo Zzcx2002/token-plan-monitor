@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use crate::error::CoreError;
 use crate::error::CoreResult;
 use crate::paths::scope_hash;
@@ -39,11 +39,16 @@ impl InstanceNames {
     }
 }
 
-/// Cross-process single-instance guard backed by Win32 Mutex + auto-reset Raise Event.
+/// Cross-process single-instance guard backed by Win32 Mutex + auto-reset Raise Event
+/// on Windows, or POSIX `flock(LOCK_EX | LOCK_NB)` on macOS.
 pub struct SingleInstance {
     names: InstanceNames,
     #[cfg(windows)]
     inner: Option<crate::sys_win::instance::WinSingleInstance>,
+    #[cfg(target_os = "macos")]
+    data_dir: std::path::PathBuf,
+    #[cfg(target_os = "macos")]
+    inner: Option<crate::sys_mac::instance_posix::PosixInstanceLock>,
 }
 
 impl SingleInstance {
@@ -54,6 +59,10 @@ impl SingleInstance {
             names,
             #[cfg(windows)]
             inner: None,
+            #[cfg(target_os = "macos")]
+            data_dir: data_dir.to_path_buf(),
+            #[cfg(target_os = "macos")]
+            inner: None,
         })
     }
 
@@ -62,7 +71,7 @@ impl SingleInstance {
     }
 
     /// Acquire the primary instance lock. Returns `Ok(true)` if acquired, `Ok(false)` if
-    /// another instance already owns the Mutex.
+    /// another instance already owns the lock.
     pub fn acquire(&mut self) -> CoreResult<bool> {
         #[cfg(windows)]
         {
@@ -81,10 +90,23 @@ impl SingleInstance {
                 None => Ok(false),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            if self.inner.is_some() {
+                return Ok(true);
+            }
+            match crate::sys_mac::instance_posix::PosixInstanceLock::try_acquire(&self.data_dir)? {
+                Some(lock) => {
+                    self.inner = Some(lock);
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Err(CoreError::Instance(
-                "Win32 single-instance mutex is only available on Windows".to_string(),
+                "single-instance lock is only available on Windows and macOS".to_string(),
             ))
         }
     }
@@ -95,7 +117,11 @@ impl SingleInstance {
         {
             crate::sys_win::instance::signal_raise_event(&self.names.raise_event_name)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(false)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Err(CoreError::Instance(
                 "Win32 raise event is only available on Windows".to_string(),
@@ -110,7 +136,11 @@ impl SingleInstance {
         {
             crate::sys_win::instance::signal_quit_event(&self.names.quit_event_name)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(false)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Err(CoreError::Instance(
                 "Win32 quit event is only available on Windows".to_string(),
@@ -223,10 +253,34 @@ impl SingleInstance {
 
     /// Release the held handles immediately.
     pub fn release(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.inner = None;
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_posix_flock_roundtrip() -> CoreResult<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-instance-mac-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let mut primary = SingleInstance::for_data_dir(&dir)?;
+        let mut secondary = SingleInstance::for_data_dir(&dir)?;
+        assert!(primary.acquire()?);
+        assert!(primary.acquire()?);
+        assert!(!secondary.acquire()?);
+        primary.release();
+        assert!(secondary.acquire()?);
+        secondary.release();
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
 

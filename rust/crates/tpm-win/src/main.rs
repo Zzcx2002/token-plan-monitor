@@ -5,8 +5,15 @@
 //! Line 1 of `main()` intercepts `agent-hook` and `--self-check` with zero
 //! DirectWrite / GDI / icon initialization.
 
+#[cfg(all(test, windows))]
+pub(crate) use tpm_core::runtime::{
+    alerts, collector_agent_signals, collector_metered, collector_orca_agents, collector_readers,
+    collector_retention,
+};
 #[cfg(windows)]
-mod alerts;
+pub(crate) use tpm_core::runtime::{
+    collector_local_providers, collector_plan_view, state_dashboard, state_load, state_m3,
+};
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
@@ -27,41 +34,9 @@ mod cli_ops;
 #[cfg(windows)]
 mod collector;
 #[cfg(windows)]
-mod collector_agent_signals;
-#[cfg(windows)]
-mod collector_agents;
-#[cfg(windows)]
-mod collector_cycle;
-#[cfg(windows)]
-mod collector_history_io;
-#[cfg(windows)]
 mod collector_live;
 #[cfg(all(test, windows))]
-mod collector_live_tests;
-#[cfg(windows)]
-mod collector_local_providers;
-#[cfg(windows)]
-mod collector_metered;
-#[cfg(windows)]
-mod collector_metered_agg;
-#[cfg(windows)]
-mod collector_metered_balance;
-#[cfg(windows)]
-mod collector_metered_dashboard;
-#[cfg(windows)]
-mod collector_orca_agents;
-#[cfg(windows)]
-mod collector_plan_view;
-#[cfg(windows)]
-mod collector_proxy;
-#[cfg(windows)]
-mod collector_readers;
-#[cfg(windows)]
-mod collector_retention;
-#[cfg(all(test, windows))]
 mod collector_streaming_tests;
-#[cfg(all(test, windows))]
-mod collector_tests;
 #[cfg(all(test, windows))]
 mod gate9_display_text_tests;
 #[cfg(all(test, windows))]
@@ -106,14 +81,8 @@ mod review_r1_gate1_tests;
 mod review_r1_gates_tests;
 #[cfg(windows)]
 mod state;
-#[cfg(windows)]
-mod state_dashboard;
 #[cfg(all(windows, any(test, feature = "bench-harness")))]
 mod state_fixtures;
-#[cfg(windows)]
-mod state_load;
-#[cfg(windows)]
-mod state_m3;
 #[cfg(all(windows, any(test, feature = "bench-harness", feature = "ui-snapshot")))]
 mod state_m3_fixture;
 #[cfg(all(test, windows))]
@@ -272,6 +241,7 @@ fn main() -> ExitCode {
         let data_dir = data_directory();
         let no_tray = args.iter().skip(1).any(|a| a == "--no-tray");
         logging::install_panic_hook(&data_dir);
+        collector::install_win_log_sink();
         match app::run_resident_app(&data_dir, no_tray) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

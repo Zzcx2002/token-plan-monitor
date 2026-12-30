@@ -1,13 +1,16 @@
-//! 10,000-call cross-boundary C ABI stress & panic-injection gate for `tpm-ffi`.
+//! 10,000-call cross-boundary C ABI v2 stress, write-only Vault, & panic-injection gate.
 
 use std::ffi::{c_void, CStr, CString};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use tpm_ffi::{
-    tpm_ffi_abi_version, tpm_ffi_active_allocations, tpm_ffi_catch_unwind_probe, tpm_runtime_free,
+    tpm_ffi_abi_version, tpm_ffi_active_allocations, tpm_ffi_catch_unwind_probe,
+    tpm_runtime_cli_agent_hook, tpm_runtime_dispatch_json, tpm_runtime_free,
     tpm_runtime_inject_panic, tpm_runtime_new, tpm_runtime_refresh, tpm_runtime_register_callback,
-    tpm_runtime_scope_hash, tpm_runtime_snapshot_json, tpm_str_free, TpmOwnedStr,
+    tpm_runtime_scope_hash, tpm_runtime_self_check_json, tpm_runtime_snapshot_json,
+    tpm_runtime_start, tpm_runtime_stop, tpm_runtime_vault_write_json, tpm_str_free, TpmOwnedStr,
     TPM_EVENT_SNAPSHOT_UPDATED,
 };
 
@@ -22,10 +25,17 @@ unsafe extern "C" fn stress_callback(ctx: *mut c_void, kind: u32, _revision: u64
 #[test]
 fn stress_10k_cross_boundary_calls_with_panic_injection() -> Result<(), Box<dyn std::error::Error>>
 {
+    std::env::set_var("TPM_MOCK_VAULT", "1");
     let base_allocs = tpm_ffi_active_allocations();
     let dir = std::env::temp_dir().join(format!("tpm-ffi-stress-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let c_dir = CString::new(dir.to_string_lossy().as_ref())?;
+    let c_probe = CString::new(r#"{"cmd":"query_history"}"#)?;
+    let c_vault = CString::new(
+        r#"{"op":"save_metered_secret","account_id":"s1","kind":"api_key","secret":"sk-stress-canary-987654"}"#,
+    )?;
+    let c_hook_args = CString::new(r#"["--agent","claude_code"]"#)?;
+    let c_hook_stdin = CString::new(r#"{"session_id":"stress","hook_event_name":"Stop"}"#)?;
     let event_count = AtomicU64::new(0);
 
     // SAFETY: `c_dir` is a valid NUL-terminated UTF-8 string.
@@ -44,15 +54,27 @@ fn stress_10k_cross_boundary_calls_with_panic_injection() -> Result<(), Box<dyn 
             ),
             0
         );
+        // Verify idempotent background start/stop drain (< 5s) before tight loop.
+        assert_eq!(tpm_runtime_start(rt), 0);
+        assert_eq!(tpm_runtime_start(rt), 0);
+        let t_stop = Instant::now();
+        assert_eq!(tpm_runtime_stop(rt), 0);
+        assert_eq!(tpm_runtime_stop(rt), 0);
+        assert!(t_stop.elapsed() < Duration::from_secs(5));
+        let self_chk = tpm_runtime_self_check_json(rt, false);
+        assert!(!self_chk.ptr.is_null());
+        tpm_str_free(self_chk);
+        assert!(tpm_runtime_cli_agent_hook(c_hook_args.as_ptr(), c_hook_stdin.as_ptr()) >= 0);
     }
 
+    let prev_events = event_count.load(Ordering::Relaxed);
     let mut panics_caught = 0u64;
     let mut refreshes = 0u64;
     let total_calls = 10_000usize;
     for i in 0..total_calls {
-        match i % 5 {
+        match i % 7 {
             0 => {
-                assert_eq!(tpm_ffi_abi_version(), 1);
+                assert_eq!(tpm_ffi_abi_version(), 2);
             }
             1 => {
                 // SAFETY: `rt` is valid and returned string is freed immediately.
@@ -67,6 +89,7 @@ fn stress_10k_cross_boundary_calls_with_panic_injection() -> Result<(), Box<dyn 
                 // SAFETY: `snap.ptr` is valid UTF-8 CString.
                 let s = unsafe { CStr::from_ptr(snap.ptr) }.to_str()?;
                 assert!(s.starts_with('{') && s.ends_with('}'));
+                assert!(!s.contains("sk-stress-canary-987654"));
                 unsafe { tpm_str_free(snap) };
             }
             3 => {
@@ -76,8 +99,23 @@ fn stress_10k_cross_boundary_calls_with_panic_injection() -> Result<(), Box<dyn 
                 }
                 refreshes += 1;
             }
+            4 => {
+                // SAFETY: `rt` is valid; dispatch result is freed immediately.
+                let resp = unsafe { tpm_runtime_dispatch_json(rt, c_probe.as_ptr()) };
+                assert!(!resp.ptr.is_null());
+                unsafe { tpm_str_free(resp) };
+            }
+            5 => {
+                // SAFETY: `rt` is valid; vault write-only response never contains canary.
+                let resp = unsafe { tpm_runtime_vault_write_json(rt, c_vault.as_ptr()) };
+                assert!(!resp.ptr.is_null());
+                // SAFETY: `resp.ptr` is valid UTF-8 CString.
+                let s = unsafe { CStr::from_ptr(resp.ptr) }.to_str()?;
+                assert!(!s.contains("sk-stress-canary-987654"));
+                unsafe { tpm_str_free(resp) };
+            }
             _ => {
-                let inject = i % 10 == 4;
+                let inject = i % 14 == 6;
                 if inject {
                     assert_eq!(tpm_ffi_catch_unwind_probe(true), -1);
                     // SAFETY: `rt` is valid; deliberate panic must not cross ABI or corrupt state.
@@ -90,7 +128,6 @@ fn stress_10k_cross_boundary_calls_with_panic_injection() -> Result<(), Box<dyn 
                 }
             }
         }
-        // Assert bounded live allocation count on every iteration (only `rt` itself is live).
         assert_eq!(
             tpm_ffi_active_allocations(),
             base_allocs + 1,
@@ -98,8 +135,8 @@ fn stress_10k_cross_boundary_calls_with_panic_injection() -> Result<(), Box<dyn 
         );
     }
 
-    assert_eq!(event_count.load(Ordering::Relaxed), refreshes);
-    assert!(panics_caught >= 1_000);
+    assert_eq!(event_count.load(Ordering::Relaxed) - prev_events, refreshes);
+    assert!(panics_caught >= 700);
 
     // SAFETY: Clear callback, free runtime once, verify null free safety.
     unsafe {

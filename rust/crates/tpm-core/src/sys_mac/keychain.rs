@@ -268,9 +268,21 @@ fn update_password(service_cf: &CfOwned, account_cf: &CfOwned, data_cf: &CfOwned
     let Ok(query) = create_query(service_cf, account_cf) else {
         return -1;
     };
-    // SAFETY: static immutable Security.framework CFStringRef constant.
-    let value_data_k = unsafe { kSecValueData };
-    let Ok(attrs) = make_dictionary(&[value_data_k], &[data_cf.as_ref()]) else {
+    // SAFETY: static immutable Security.framework / CoreFoundation constants.
+    let (value_data_k, accessible_k, accessible_v, sync_k, bool_false) = unsafe {
+        (
+            kSecValueData,
+            kSecAttrAccessible,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrSynchronizable,
+            kCFBooleanFalse,
+        )
+    };
+    // Reassert ThisDeviceOnly + non-synchronizable on every update (no iCloud Keychain sync).
+    let Ok(attrs) = make_dictionary(
+        &[value_data_k, accessible_k, sync_k],
+        &[data_cf.as_ref(), accessible_v, bool_false],
+    ) else {
         return -1;
     };
     // SAFETY: Both arguments are live CFDictionaryRef values for the call duration.
@@ -451,7 +463,12 @@ mod tests {
         let backend = MacKeychainBackend::new();
         assert_eq!(backend.service(), "TokenPlanMonitor");
         assert_eq!(MacKeychainBackend::SERVICE, KEYRING_SERVICE);
-        assert!(KEYCHAIN_ACCESSIBILITY.contains("AfterFirstUnlockThisDeviceOnly"));
+        assert_eq!(
+            KEYCHAIN_ACCESSIBILITY,
+            "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"
+        );
+        let default_backend = crate::vault::default_secret_backend();
+        assert_eq!(default_backend.service(), KEYRING_SERVICE);
     }
 
     #[test]

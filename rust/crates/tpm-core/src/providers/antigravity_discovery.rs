@@ -20,6 +20,9 @@ pub const ANTIGRAVITY_EXES: &[&str] = &[
     "language_server",
     "language_server_windows_x64",
     "language_server_windows_arm64",
+    "language_server_macos_arm",
+    "language_server_macos_arm64",
+    "language_server_macos_x64",
     "agy",
     "antigravity",
 ];
@@ -209,10 +212,20 @@ mod tests {
                 "language_server",
                 "language_server_windows_x64",
                 "language_server_windows_arm64",
+                "language_server_macos_arm",
+                "language_server_macos_arm64",
+                "language_server_macos_x64",
                 "agy",
                 "antigravity",
             ]
         );
+        for mac_stem in [
+            "language_server_macos_arm",
+            "language_server_macos_arm64",
+            "language_server_macos_x64",
+        ] {
+            assert!(is_antigravity_process(mac_stem, "--csrf_token abc"));
+        }
         assert!(is_antigravity_process(
             "language_server_windows_arm64",
             "--csrf_token abc"

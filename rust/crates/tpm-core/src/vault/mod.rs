@@ -211,6 +211,42 @@ impl<B: SecretBackend + ?Sized> SecretBackend for &B {
     }
 }
 
+impl<B: SecretBackend + ?Sized> SecretBackend for std::sync::Arc<B> {
+    fn get_password(&self, username: &str) -> CoreResult<Option<String>> {
+        (**self).get_password(username)
+    }
+
+    fn set_password(&self, username: &str, secret: &str) -> CoreResult<()> {
+        (**self).set_password(username, secret)
+    }
+
+    fn delete_password(&self, username: &str) -> CoreResult<bool> {
+        (**self).delete_password(username)
+    }
+}
+
+/// Platform default production secret backend type alias.
+#[cfg(windows)]
+pub type DefaultSecretBackend = WinVaultKeyring<Win32RawStore>;
+
+/// Platform default production secret backend type alias.
+#[cfg(target_os = "macos")]
+pub type DefaultSecretBackend = crate::sys_mac::keychain::MacKeychainBackend;
+
+/// Return the platform default production [`SecretBackend`] (`WinVaultKeyring` on Windows,
+/// `MacKeychainBackend` on macOS).
+#[cfg(windows)]
+pub fn default_secret_backend() -> DefaultSecretBackend {
+    WinVaultKeyring::production()
+}
+
+/// Return the platform default production [`SecretBackend`] (`WinVaultKeyring` on Windows,
+/// `MacKeychainBackend` on macOS).
+#[cfg(target_os = "macos")]
+pub fn default_secret_backend() -> DefaultSecretBackend {
+    crate::sys_mac::keychain::MacKeychainBackend::new()
+}
+
 /// Execute the `--self-check` probe write/read/delete cycle on `TokenPlanMonitor.SelfCheck / probe`.
 #[cfg(windows)]
 pub fn run_self_check_probe() -> CoreResult<()> {
