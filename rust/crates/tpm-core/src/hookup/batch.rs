@@ -129,6 +129,17 @@ pub struct MultiCliApplyPlan {
     pub(crate) targets: Vec<PlannedTargetWrite>,
 }
 
+impl MultiCliApplyPlan {
+    /// Non-empty API keys carried by the planned targets for error redaction.
+    pub fn target_api_keys(&self) -> Vec<&str> {
+        self.targets
+            .iter()
+            .map(|target| target.api_key.as_str())
+            .filter(|key| !key.is_empty())
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MultiCliApplyReport {
     pub succeeded: bool,

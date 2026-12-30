@@ -124,8 +124,9 @@ pub unsafe extern "C" fn tpm_runtime_new(data_dir_utf8: *const c_char) -> *mut T
                 _ => return ptr::null_mut(),
             }
         };
+        let runtime = Box::into_raw(Box::new(TpmRuntime::new(data_dir)));
         track_alloc_inc();
-        Box::into_raw(Box::new(TpmRuntime::new(data_dir)))
+        runtime
     })
 }
 

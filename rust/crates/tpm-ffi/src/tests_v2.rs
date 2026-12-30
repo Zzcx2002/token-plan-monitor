@@ -377,27 +377,87 @@ fn lifecycle_d39_guard_and_cli_hook_fast_path() -> Result<(), Box<dyn std::error
     }
     assert!(hits.load(Ordering::Relaxed) >= 1);
 
-    // D-39: reject `/api/v3` on metered account.
-    let bad_metered = json!({
+    // D-39: metered accounts accept official Volcengine PAYG `/api/v3` endpoint.
+    let good_metered = json!({
         "cmd": "set_metered_account",
         "payload": {
             "account": {
-                "account_id": "bad1",
+                "account_id": "payg1",
                 "provider": "openai_compatible",
-                "label": "Bad",
+                "label": "Volc PAYG",
                 "base_url": "https://ark.cn-beijing.volces.com/api/v3",
                 "enabled": true
             }
         }
     });
-    let c_bad = CString::new(bad_metered.to_string())?;
-    // SAFETY: valid live pointers.
-    let bad_resp = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_bad.as_ptr()) })?;
-    let bad_val: Value = serde_json::from_str(&bad_resp)?;
-    assert_eq!(bad_val["ok"], false);
-    assert!(bad_val["error_zh"]
+    let c_good = CString::new(good_metered.to_string())?;
+    // SAFETY: valid live pointer.
+    let good_resp = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_good.as_ptr()) })?;
+    let good_val: Value = serde_json::from_str(&good_resp)?;
+    assert_eq!(
+        good_val["ok"], true,
+        "official PAYG /api/v3 must be accepted"
+    );
+
+    // D-39: reject Plan endpoints on metered accounts.
+    for (idx, plan_url) in [
+        "https://ark.cn-beijing.volces.com/api/coding",
+        "https://ark.cn-beijing.volces.com/api/plan",
+        "https://coding.dashscope.aliyuncs.com/v1",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let bad_metered = json!({
+            "cmd": "set_metered_account",
+            "payload": {
+                "account": {
+                    "account_id": format!("bad{idx}"),
+                    "provider": "openai_compatible",
+                    "label": "Bad Plan",
+                    "base_url": plan_url,
+                    "enabled": true
+                }
+            }
+        });
+        let c_bad = CString::new(bad_metered.to_string())?;
+        // SAFETY: valid live pointer.
+        let bad_resp = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_bad.as_ptr()) })?;
+        let bad_val: Value = serde_json::from_str(&bad_resp)?;
+        assert_eq!(
+            bad_val["ok"], false,
+            "Plan endpoint must be blocked: {plan_url}"
+        );
+        assert!(bad_val["error_zh"]
+            .as_str()
+            .is_some_and(|s| s.contains("Plan") || s.contains("套餐")));
+    }
+
+    // D-39: hookup_preview_batch still blocks `/api/v3` PAYG route.
+    let hookup_cfg = dir.0.join(".claude").join("settings.json");
+    let block_hookup = json!({
+        "cmd": "hookup_preview_batch",
+        "payload": {
+            "provider": "volcengine",
+            "plan_scope": "coding_plan",
+            "region": "cn-beijing",
+            "targets": [{
+                "cli_target": "claude",
+                "config_path": hookup_cfg.to_string_lossy(),
+                "model": "ark-code-latest",
+                "api_key": "sk-test-hookup-d39",
+                "base_url": "https://ark.cn-beijing.volces.com/api/v3"
+            }]
+        }
+    });
+    let c_block = CString::new(block_hookup.to_string())?;
+    // SAFETY: valid live pointer.
+    let block_resp = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_block.as_ptr()) })?;
+    let block_val: Value = serde_json::from_str(&block_resp)?;
+    assert_eq!(block_val["ok"], false);
+    assert!(block_val["error_zh"]
         .as_str()
-        .is_some_and(|s| s.contains("/api/v3")));
+        .is_some_and(|s| s.contains("/api/v3") || s.contains("按量计费端点")));
 
     // Zero-GUI agent hook fast path (< 15ms).
     let c_args = CString::new(r#"["--agent","claude_code"]"#)?;

@@ -4,7 +4,7 @@ import SwiftUI
 
 enum DesktopCardMetrics {
     static let width: CGFloat = 384
-    static let height: CGFloat = 168
+    static let height: CGFloat = 108
     static let outerCornerRadius: CGFloat = 14
     static let innerCornerRadius: CGFloat = 10
     static let outerInset: CGFloat = 4

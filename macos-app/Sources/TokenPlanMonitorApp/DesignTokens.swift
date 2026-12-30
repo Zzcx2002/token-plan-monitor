@@ -691,3 +691,16 @@ enum OpenClawBackingTokens {
         backingColor.contrastRatio(against: surface)
     }
 }
+
+
+extension DesignTokens {
+    /// Visible unfilled progress-bar track distinct from well/card surfaces in all 4 modes.
+    var progressTrack: RGBA {
+        switch mode {
+        case .standardLight: return RGBA(hex: "#DCE1E9")
+        case .standardDark: return RGBA(hex: "#363943")
+        case .hcLight: return RGBA(hex: "#C9D0DA")
+        case .hcDark: return RGBA(hex: "#343842")
+        }
+    }
+}

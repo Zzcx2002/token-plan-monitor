@@ -69,11 +69,11 @@ struct HookupPage: View {
             Text("Agent 接入")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(theme.tokens.text.color)
-            Text("9-CLI Plan-First 批量接入")
+            Text("一键接入本地命令行工具")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(theme.tokens.sub.color)
             Spacer(minLength: 4)
-            Text("已选 \(store.selectedCount) / \(store.targets.count)")
+            Text("可写入 \(store.writableSelectedCount) / \(store.targets.count)")
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
                 .foregroundStyle(theme.tokens.sub.color)
         }
@@ -156,11 +156,15 @@ struct HookupPage: View {
             .font(.system(size: 11, weight: .semibold))
             .buttonStyle(.plain)
             .foregroundStyle(amber.foreground.color)
-            .padding(.horizontal, 8)
-            .frame(height: 24)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(amber.effectiveBackground.color)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(amber.foreground.color.opacity(0.8), lineWidth: 1)
             )
         }
         .padding(.horizontal, 10)
@@ -198,11 +202,11 @@ struct HookupPage: View {
         CardContainer(theme: theme, padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("目标 CLI（9 个开放配置目标）")
+                    Text("目标工具（9 个可配置项）")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(theme.tokens.text.color)
                     Spacer()
-                    Text("闭源 IDE 仅只读复制指引")
+                    Text("闭源编辑器仅提供只读复制指引")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(theme.tokens.sub.color)
                 }
@@ -237,22 +241,24 @@ struct HookupPage: View {
 
     private var actionBar: some View {
         HStack(spacing: 8) {
-            Button("预览并一键接入 (\(store.selectedCount))") {
+            Button("预览配置变更 (\(store.writableSelectedCount))") {
                 store.previewBatch()
             }
-            .buttonStyle(PrimaryButtonStyle(theme: theme))
+            .buttonStyle(SecondaryButtonStyle(theme: theme))
+            .disabled(store.writableSelectedCount == 0)
             Button("确认写入") {
                 store.applyBatch()
             }
             .buttonStyle(PrimaryButtonStyle(theme: theme))
+            .disabled(store.writableSelectedCount == 0)
             Button("回滚上次写入") {
                 store.rollbackBatch()
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SecondaryButtonStyle(theme: theme))
             Button("恢复 Claude 默认") {
                 store.restoreClaude()
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SecondaryButtonStyle(theme: theme))
             Spacer(minLength: 0)
             if !store.previewDisclosures.isEmpty {
                 Text("合规披露 \(store.previewDisclosures.count) 项")

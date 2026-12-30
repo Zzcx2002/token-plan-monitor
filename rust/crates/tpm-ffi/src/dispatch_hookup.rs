@@ -419,6 +419,11 @@ pub(crate) fn handle_hookup_cmd(
                     }
                 }
             };
+            for key in plan.target_api_keys() {
+                if !secrets.iter().any(|s| s == key) {
+                    secrets.push(key.to_string());
+                }
+            }
             let report = execute_multi_cli_apply(&rt.data_dir, &plan, now_epoch_secs());
             let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
             let journal_id = report.journal.as_ref().and_then(|j| {

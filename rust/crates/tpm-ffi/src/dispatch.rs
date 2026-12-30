@@ -70,8 +70,8 @@ fn validate_metered_base_url(raw: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Ok(());
     }
-    if trimmed.contains("/api/v3") {
-        return Err("D-39：禁止在按量接口中使用 /api/v3 Plan 路径".to_string());
+    if tpm_core::hookup::matrix::is_plan_endpoint_for_proxy_blacklist(trimmed) {
+        return Err("按量接口地址禁止使用套餐专属 Plan 端点，请填写按量计费官方地址".to_string());
     }
     let parsed = tpm_core::http::parse_and_validate_http_url(trimmed, false)
         .map_err(|_| "按量接口地址格式无效".to_string())?;

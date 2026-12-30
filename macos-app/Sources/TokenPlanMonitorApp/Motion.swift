@@ -146,6 +146,20 @@ enum PhaseIconSpec {
     static let waDark = RGBA(hex: "#FBBF24")
     static let errorLight = RGBA(hex: "#DC2626")
     static let errorDark = RGBA(hex: "#FF6961")
+    static let errorLightAA = RGBA(hex: "#B91C1C")
+    static let errorHCLight = RGBA(hex: "#991B1B")
+    static let errorHCDark = RGBA(hex: "#FF8A80")
+    static let wcLight = RGBA(hex: "#C2600A")
+
+    /// Theme-adapted non-island error status/icon color (`UI-E1`).
+    static func errorColor(for mode: TPMThemeMode) -> RGBA {
+        switch mode {
+        case .standardLight: return errorLightAA
+        case .standardDark: return errorDark
+        case .hcLight: return errorHCLight
+        case .hcDark: return errorHCDark
+        }
+    }
 
     static func wcBracketLineWidth(iconSize: CGFloat) -> CGFloat {
         max(1.0, iconSize * 0.10)

@@ -9,13 +9,20 @@ enum PhaseIconKind: String, CaseIterable {
 }
 
 enum PhaseIconPalette {
-    static func color(for kind: PhaseIconKind, isDark: Bool) -> RGBA {
+    static func color(
+        for kind: PhaseIconKind,
+        isDark: Bool,
+        errorOverride: RGBA? = nil
+    ) -> RGBA {
         switch kind {
         case .runningArc:
             return isDark ? PhaseIconSpec.raDark : PhaseIconSpec.raLight
-        case .waitingApprovalSonar, .waitingCompact:
+        case .waitingApprovalSonar:
             return isDark ? PhaseIconSpec.waDark : PhaseIconSpec.waLight
+        case .waitingCompact:
+            return isDark ? PhaseIconSpec.waDark : PhaseIconSpec.wcLight
         case .errorCross:
+            if let errorOverride = errorOverride { return errorOverride }
             return isDark ? PhaseIconSpec.errorDark : PhaseIconSpec.errorLight
         case .idleStatic:
             return isDark ? RGBA(hex: "#8891A4") : RGBA(hex: "#5A6272")
@@ -30,9 +37,14 @@ struct PhaseIndicatorView: View {
     let u: CGFloat
     let isDark: Bool
     var staticOnly: Bool = false
+    var errorColorOverride: RGBA? = nil
 
     private var color: RGBA {
-        PhaseIconPalette.color(for: kind, isDark: isDark)
+        PhaseIconPalette.color(
+            for: kind,
+            isDark: isDark,
+            errorOverride: errorColorOverride
+        )
     }
 
     var body: some View {

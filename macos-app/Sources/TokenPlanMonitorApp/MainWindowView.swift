@@ -345,7 +345,7 @@ struct ToolbarStripView: View {
                 .foregroundStyle(theme.tokens.sub.color)
                 .lineLimit(1)
                 .help(snapshot.isStale ? snapshot.staleDetail : "")
-            Text("ABI v\(abiVersion)")
+            Text("版本 0.4.0")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(theme.tokens.sub.color)
         }

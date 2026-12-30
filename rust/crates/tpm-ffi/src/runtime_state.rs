@@ -30,7 +30,9 @@ fn redact_log_text(raw: &str) -> String {
         .chars()
         .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
         .collect();
-    for prefix in ["sk-", "ttp-", "tp-", "ak-", "Bearer ", "bearer "] {
+    for prefix in [
+        "Bearer ", "bearer ", "AKLT", "AKTP", "LTAI", "sk-", "ttp-", "tp-", "ak-",
+    ] {
         let mut out = String::with_capacity(s.len());
         let mut rest = s.as_str();
         while let Some(idx) = rest.find(prefix) {
@@ -256,5 +258,26 @@ impl TpmRuntime {
         if let Some(mut c) = taken {
             c.stop_and_join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_log_text;
+
+    #[test]
+    fn redacts_extended_credential_prefixes_and_limits_length() {
+        let raw = "AKLT-demo-secret AKTP-demo-secret LTAI5tDemoSecret sk-test tp-test";
+        let redacted = redact_log_text(raw);
+        assert!(!redacted.contains("AKLT-demo-secret"));
+        assert!(!redacted.contains("AKTP-demo-secret"));
+        assert!(!redacted.contains("LTAI5tDemoSecret"));
+        assert!(!redacted.contains("sk-test"));
+        assert!(!redacted.contains("tp-test"));
+        assert!(redacted.contains("AKLT<redacted>"));
+        assert!(redacted.contains("AKTP<redacted>"));
+        assert!(redacted.contains("LTAI<redacted>"));
+        let long = redact_log_text(&"a".repeat(900));
+        assert_eq!(long.len(), 512);
     }
 }

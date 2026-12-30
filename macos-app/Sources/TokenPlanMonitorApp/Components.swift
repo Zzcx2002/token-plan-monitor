@@ -150,7 +150,7 @@ struct TokenBar: View {
     var island: Bool = false
 
     var body: some View {
-        let track = island ? SemanticTokens.islandWell : theme.tokens.well
+        let track = island ? SemanticTokens.islandWell : theme.tokens.progressTrack
         let label = island ? SemanticTokens.islandSub : theme.tokens.sub
         let valueColor = island ? SemanticTokens.islandText : theme.tokens.text
         VStack(alignment: .leading, spacing: 5) {
@@ -442,5 +442,27 @@ struct TPMPreviewSafeToggle: View {
             .toggleStyle(.switch)
             .controlSize(.small)
         }
+    }
+}
+
+
+/// Secondary outlined action button (used beside the single primary CTA).
+struct SecondaryButtonStyle: ButtonStyle {
+    let theme: ResolvedTheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(theme.tokens.text.color)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(theme.tokens.card.color.opacity(configuration.isPressed ? 0.75 : 1.0))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.tokens.wellBorder.color.opacity(0.8), lineWidth: 1)
+            )
     }
 }

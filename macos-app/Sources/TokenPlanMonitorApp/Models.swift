@@ -709,3 +709,24 @@ enum DateLabelFormat {
         return formatter.string(from: date)
     }
 }
+
+
+/// User-facing Chinese provider labels (never expose raw lowercase provider IDs).
+enum ProviderDisplay {
+    static func localizedName(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "volcengine": return "火山方舟"
+        case "bailian": return "阿里云百炼"
+        case "xiaomi_mimo": return "小米 MiMo"
+        case "antigravity": return "Antigravity"
+        case "codex": return "Codex"
+        case "openai": return "OpenAI"
+        case "anthropic": return "Anthropic"
+        case "deepseek": return "DeepSeek"
+        case "zhipu": return "智谱 GLM"
+        case "minimax": return "MiniMax"
+        case "": return "未配置"
+        default: return "自定义服务商"
+        }
+    }
+}

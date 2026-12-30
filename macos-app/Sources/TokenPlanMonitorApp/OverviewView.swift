@@ -81,7 +81,7 @@ struct OverviewPage: View {
                             )
                         }
                     }
-                    Text("服务商 \(snapshot.provider)")
+                    Text("服务商 \(ProviderDisplay.localizedName(snapshot.provider))")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(theme.tokens.sub.color)
                     Text(snapshot.updatedLineLabel)
@@ -192,7 +192,7 @@ struct OverviewPage: View {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 RoundedRectangle(cornerRadius: 3)
-                                    .fill(theme.tokens.well.color)
+                                    .fill(theme.tokens.progressTrack.color)
                                 RoundedRectangle(cornerRadius: 3)
                                     .fill(theme.tokens.accentNonText.color)
                                     .frame(width: max(2, geo.size.width * CGFloat(model.share)))

@@ -214,6 +214,8 @@ import Testing
         #expect(hookup.contains("hookup_apply_batch"))
         #expect(hookup.contains("hookup_rollback"))
         #expect(hookup.contains("hookup_claude_restore"))
-        #expect(hookup.contains("saveInferenceKey: Bool = true"))
+        let hookupStore = try sourceText("Sources/TokenPlanMonitorApp/HookupStore.swift")
+        #expect(hookupStore.contains("saveInferenceKey: Bool = true"))
+        #expect(hookupStore.contains("writableSelectedIds"))
     }
 }

@@ -380,7 +380,7 @@ struct SettingsSummaryPage: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(theme.tokens.text.color)
                     WellContainer(theme: theme) {
-                        Text("libtpm_ffi.a ABI v\(abiVersion)")
+                        Text("本地核心组件版本 v0.4.0")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(theme.tokens.text.color)
                     }

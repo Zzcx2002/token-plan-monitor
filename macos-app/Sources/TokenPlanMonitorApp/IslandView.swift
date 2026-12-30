@@ -88,7 +88,7 @@ struct IslandView: View {
             if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
             }
-            Text("ABI v2")
+            Text("版本 0.4.0")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(SemanticTokens.islandSub.color)
         }
