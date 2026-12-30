@@ -168,11 +168,10 @@ fn has_gh_copilot_extension(ctx: &ScanContext<'_>) -> bool {
 }
 
 fn pe_cli_version(ctx: &ScanContext<'_>, bin: &Path) -> Option<(String, String)> {
-    let is_exe = bin
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-    if !is_exe {
+    let ext = bin.extension().and_then(|e| e.to_str());
+    let is_exe = ext.is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    let allow_injected = ctx.pe_reader.is_some() && ext.is_none();
+    if !is_exe && !allow_injected {
         return None;
     }
     let meta = ctx.read_pe(bin)?;
@@ -236,12 +235,18 @@ pub(crate) fn detect_static_cli_info(
             (bin, ver)
         }
         "antigravity" => {
-            let agy_dirs: Vec<PathBuf> = ctx
+            let mut agy_dirs: Vec<PathBuf> = ctx
                 .local_appdata
                 .iter()
                 .map(|la| la.join("agy").join("bin"))
                 .chain(ctx.path_dirs.iter().cloned())
                 .collect();
+            agy_dirs.push(ctx.home.join(".local").join("bin"));
+            #[cfg(target_os = "macos")]
+            if !ctx.is_isolated {
+                agy_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+                agy_dirs.push(PathBuf::from("/usr/local/bin"));
+            }
             let bin = find_binary_in_dirs(&agy_dirs, &["agy"]);
             // Trap #1 / #4: agy PE version is often empty; keep separate from Desktop track.
             let ver = bin.as_deref().and_then(|p| pe_cli_version(ctx, p));
@@ -452,23 +457,22 @@ pub(crate) fn detect_desktop_info(
             }
         }
     }
-    if bin_path.is_none() && !ctx.is_isolated {
-        #[cfg(target_os = "macos")]
-        {
-            for bundle in spec.mac_bundles {
-                for base in [
-                    PathBuf::from("/Applications"),
-                    ctx.home.join("Applications"),
-                ] {
-                    let app = base.join(bundle);
-                    if app.is_dir() && !is_unsafe_path(&app) {
-                        bin_path = Some(app);
-                        break;
-                    }
-                }
-                if bin_path.is_some() {
+    #[cfg(target_os = "macos")]
+    if bin_path.is_none() {
+        let mut bases = vec![ctx.home.join("Applications")];
+        if !ctx.is_isolated {
+            bases.insert(0, PathBuf::from("/Applications"));
+        }
+        for bundle in spec.mac_bundles {
+            for base in &bases {
+                let app = base.join(bundle);
+                if app.is_dir() && !is_unsafe_path(&app) {
+                    bin_path = Some(app);
                     break;
                 }
+            }
+            if bin_path.is_some() {
+                break;
             }
         }
     }

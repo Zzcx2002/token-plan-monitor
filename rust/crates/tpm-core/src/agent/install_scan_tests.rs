@@ -37,6 +37,14 @@ fn find_agent<'a>(
     snap.agents.iter().find(|a| a.agent_id == id)
 }
 
+fn os_cli_bin_name(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
 #[test]
 fn routine_scan_covers_21_agents_with_zero_spawns() -> TestResult {
     let dir = TmpDir::new("zero-spawn")?;
@@ -67,30 +75,37 @@ fn trap1_mimo_bun_pe_rejected_and_uses_cached_cli_fallback() -> TestResult {
     let dir = TmpDir::new("trap1")?;
     let mimo_dir = dir.0.join(".mimocode").join("bin");
     fs::create_dir_all(&mimo_dir)?;
-    let mimo_exe = mimo_dir.join("mimo.exe");
+    let mimo_name = os_cli_bin_name("mimo");
+    let mimo_exe = mimo_dir.join(&mimo_name);
     fs::write(&mimo_exe, b"MZ-dummy")?;
 
+    let pe_reads = AtomicUsize::new(0);
     let pe_reader = |p: &std::path::Path| {
         p.file_name()
             .and_then(|n| n.to_str())
-            .filter(|n| n.eq_ignore_ascii_case("mimo.exe"))
-            .map(|_| PeVersionMeta {
-                file_version: Some("1.3.14".to_string()),
-                product_version: Some("1.3.14".to_string()),
-                file_description: Some("Bun".to_string()),
-                product_name: Some("Bun".to_string()),
+            .filter(|n| n.eq_ignore_ascii_case(&mimo_name))
+            .map(|_| {
+                pe_reads.fetch_add(1, Ordering::Relaxed);
+                PeVersionMeta {
+                    file_version: Some("1.3.14".to_string()),
+                    product_version: Some("1.3.14".to_string()),
+                    file_description: Some("Bun".to_string()),
+                    product_name: Some("Bun".to_string()),
+                }
             })
     };
     let mut ctx = ScanContext::empty(dir.0.clone());
     ctx.pe_reader = Some(&pe_reader);
     ctx.running_processes = vec![ScanProcessInfo {
         pid: 42,
-        image_name: "mimo.exe".to_string(),
-        args: "mimo.exe".to_string(),
+        image_name: mimo_name.clone(),
+        args: mimo_name.clone(),
     }];
     let snap = scan_installed_agents_with_ctx(&ctx);
     let mimo = find_agent(&snap, "mimo_code").ok_or("missing mimo_code")?;
     assert!(mimo.installed && mimo.running);
+    assert_eq!(mimo.binary_path.as_deref(), Some(mimo_exe.as_path()));
+    assert_eq!(pe_reads.load(Ordering::Relaxed), 1);
     assert_eq!(mimo.version, None, "must not report Bun 1.3.14");
     assert_eq!(snap.spawn_count, 0);
 
@@ -218,45 +233,19 @@ fn trap3_trae_cn_prefers_display_package_product_over_file_version() -> TestResu
 #[test]
 fn trap4_cli_and_desktop_tracks_strictly_isolated() -> TestResult {
     let dir = TmpDir::new("trap4")?;
-    let la = dir.0.join("local");
     let ad = dir.0.join("appdata");
-    let pdata = dir.0.join("pdata");
-    let pf = dir.0.join("pf");
-    fs::create_dir_all(la.join("Programs").join("antigravity"))?;
-    fs::create_dir_all(la.join("agy").join("bin"))?;
-    fs::create_dir_all(pdata.join("Trae CN"))?;
-    fs::create_dir_all(la.join("Programs").join("TraeCLI").join("bin"))?;
-    fs::create_dir_all(pf.join("MiniMax Code"))?;
     fs::create_dir_all(
         ad.join("npm")
             .join("node_modules")
             .join("@minimax-ai")
             .join("code"),
     )?;
-    fs::create_dir_all(pf.join("deepseekHarness"))?;
     fs::create_dir_all(
         ad.join("npm")
             .join("node_modules")
             .join("@deepseek-ai")
             .join("dsh"),
     )?;
-
-    fs::write(
-        la.join("Programs")
-            .join("antigravity")
-            .join("Antigravity.exe"),
-        b"MZ",
-    )?;
-    fs::write(la.join("agy").join("bin").join("agy.exe"), b"MZ")?;
-    fs::write(pdata.join("Trae CN").join("Trae CN.exe"), b"MZ")?;
-    fs::write(
-        la.join("Programs")
-            .join("TraeCLI")
-            .join("bin")
-            .join("traex.exe"),
-        b"MZ",
-    )?;
-    fs::write(pf.join("MiniMax Code").join("MiniMax Code.exe"), b"MZ")?;
     fs::write(
         ad.join("npm")
             .join("node_modules")
@@ -264,10 +253,6 @@ fn trap4_cli_and_desktop_tracks_strictly_isolated() -> TestResult {
             .join("code")
             .join("package.json"),
         r#"{"version":"0.2.0"}"#,
-    )?;
-    fs::write(
-        pf.join("deepseekHarness").join("DeepSeek Harness.exe"),
-        b"MZ",
     )?;
     fs::write(
         ad.join("npm")
@@ -278,45 +263,120 @@ fn trap4_cli_and_desktop_tracks_strictly_isolated() -> TestResult {
         r#"{"version":"0.4.0"}"#,
     )?;
 
+    let agy_name = os_cli_bin_name("agy");
+    let traex_name = os_cli_bin_name("traex");
     let pe_reader = |p: &std::path::Path| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        match name {
-            "Antigravity.exe" => Some(PeVersionMeta {
-                product_version: Some("2.43.1".to_string()),
-                file_version: Some("2.43.1".to_string()),
-                ..Default::default()
-            }),
-            "agy.exe" => Some(PeVersionMeta {
+        if name == agy_name {
+            Some(PeVersionMeta {
                 file_version: Some("1.6.6".to_string()),
                 ..Default::default()
-            }),
-            "Trae CN.exe" => Some(PeVersionMeta {
-                product_version: Some("3.3.58".to_string()),
-                file_version: Some("2.3.27641".to_string()),
-                ..Default::default()
-            }),
-            "traex.exe" => Some(PeVersionMeta {
+            })
+        } else if name == traex_name {
+            Some(PeVersionMeta {
                 file_version: Some("0.223.0".to_string()),
                 ..Default::default()
-            }),
-            "MiniMax Code.exe" => Some(PeVersionMeta {
-                product_version: Some("3.1.29".to_string()),
-                ..Default::default()
-            }),
-            "DeepSeek Harness.exe" => Some(PeVersionMeta {
-                product_version: Some("0.3.0-rc.1".to_string()),
-                ..Default::default()
-            }),
-            _ => None,
+            })
+        } else {
+            match name {
+                "Antigravity.exe" => Some(PeVersionMeta {
+                    product_version: Some("2.43.1".to_string()),
+                    file_version: Some("2.43.1".to_string()),
+                    ..Default::default()
+                }),
+                "Trae CN.exe" => Some(PeVersionMeta {
+                    product_version: Some("3.3.58".to_string()),
+                    file_version: Some("2.3.27641".to_string()),
+                    ..Default::default()
+                }),
+                "MiniMax Code.exe" => Some(PeVersionMeta {
+                    product_version: Some("3.1.29".to_string()),
+                    ..Default::default()
+                }),
+                "DeepSeek Harness.exe" => Some(PeVersionMeta {
+                    product_version: Some("0.3.0-rc.1".to_string()),
+                    ..Default::default()
+                }),
+                _ => None,
+            }
         }
     };
 
+    #[cfg(target_os = "macos")]
+    let plist_reader = |p: &std::path::Path| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let short = match name {
+            "Antigravity.app" => "2.43.1",
+            "Trae CN.app" => "3.3.58",
+            "MiniMax Code.app" => "3.1.29",
+            "DeepSeek Harness.app" => "0.3.0-rc.1",
+            _ => return None,
+        };
+        Some(crate::agent::version_cmp::BundlePlistVersion {
+            short_version: Some(short.to_string()),
+            ..Default::default()
+        })
+    };
+
     let mut ctx = ScanContext::empty(dir.0.clone());
-    ctx.local_appdata = Some(la);
     ctx.appdata = Some(ad);
-    ctx.program_data = Some(pdata);
-    ctx.program_files = Some(pf);
     ctx.pe_reader = Some(&pe_reader);
+
+    #[cfg(target_os = "macos")]
+    {
+        let apps = dir.0.join("Applications");
+        for bundle in [
+            "Antigravity.app",
+            "Trae CN.app",
+            "MiniMax Code.app",
+            "DeepSeek Harness.app",
+        ] {
+            fs::create_dir_all(apps.join(bundle))?;
+        }
+        let local_bin = dir.0.join(".local").join("bin");
+        fs::create_dir_all(&local_bin)?;
+        fs::write(local_bin.join(&agy_name), b"macho")?;
+        fs::write(local_bin.join(&traex_name), b"macho")?;
+        ctx.plist_reader = Some(&plist_reader);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let la = dir.0.join("local");
+        let pdata = dir.0.join("pdata");
+        let pf = dir.0.join("pf");
+        fs::create_dir_all(la.join("Programs").join("antigravity"))?;
+        fs::create_dir_all(la.join("agy").join("bin"))?;
+        fs::create_dir_all(pdata.join("Trae CN"))?;
+        fs::create_dir_all(la.join("Programs").join("TraeCLI").join("bin"))?;
+        fs::create_dir_all(pf.join("MiniMax Code"))?;
+        fs::create_dir_all(pf.join("deepseekHarness"))?;
+
+        fs::write(
+            la.join("Programs")
+                .join("antigravity")
+                .join("Antigravity.exe"),
+            b"MZ",
+        )?;
+        fs::write(la.join("agy").join("bin").join(&agy_name), b"MZ")?;
+        fs::write(pdata.join("Trae CN").join("Trae CN.exe"), b"MZ")?;
+        fs::write(
+            la.join("Programs")
+                .join("TraeCLI")
+                .join("bin")
+                .join(&traex_name),
+            b"MZ",
+        )?;
+        fs::write(pf.join("MiniMax Code").join("MiniMax Code.exe"), b"MZ")?;
+        fs::write(
+            pf.join("deepseekHarness").join("DeepSeek Harness.exe"),
+            b"MZ",
+        )?;
+
+        ctx.local_appdata = Some(la);
+        ctx.program_data = Some(pdata);
+        ctx.program_files = Some(pf);
+    }
 
     let snap = scan_installed_agents_with_ctx(&ctx);
     let ag = find_agent(&snap, "antigravity").ok_or("missing antigravity")?;
@@ -354,7 +414,7 @@ fn trap5_excludes_ms_windows_copilot_and_bare_gh() -> TestResult {
     let dir = TmpDir::new("trap5")?;
     let gh_dir = dir.0.join("ghbin");
     fs::create_dir_all(&gh_dir)?;
-    fs::write(gh_dir.join("gh.exe"), b"MZ")?;
+    fs::write(gh_dir.join(os_cli_bin_name("gh")), b"MZ")?;
 
     let mut ctx = ScanContext::empty(dir.0.clone());
     ctx.path_dirs = vec![gh_dir];
@@ -453,26 +513,30 @@ fn antigravity_detected_never_marks_hook_supported_while_preserving_readonly_hoo
 fn vscode_extension_detects_os_global_storage_fallback() -> TestResult {
     let dir = TmpDir::new("vscode-gs")?;
     let home = dir.0.join("home");
-    let mut ctx = ScanContext::empty(home.clone());
     #[cfg(windows)]
-    let gs_root = {
+    let (ctx, gs_root) = {
+        let mut ctx = ScanContext::empty(home);
         let appdata = dir.0.join("appdata");
         ctx.appdata = Some(appdata.clone());
-        appdata.join("Code").join("User").join("globalStorage")
+        (ctx, appdata.join("Code").join("User").join("globalStorage"))
     };
     #[cfg(target_os = "macos")]
-    let gs_root = home
-        .join("Library")
-        .join("Application Support")
-        .join("Code")
-        .join("User")
-        .join("globalStorage");
+    let (ctx, gs_root) = (
+        ScanContext::empty(home.clone()),
+        home.join("Library")
+            .join("Application Support")
+            .join("Code")
+            .join("User")
+            .join("globalStorage"),
+    );
     #[cfg(not(any(windows, target_os = "macos")))]
-    let gs_root = home
-        .join(".config")
-        .join("Code")
-        .join("User")
-        .join("globalStorage");
+    let (ctx, gs_root) = (
+        ScanContext::empty(home.clone()),
+        home.join(".config")
+            .join("Code")
+            .join("User")
+            .join("globalStorage"),
+    );
     fs::create_dir_all(gs_root.join("saoudrizwan.claude-dev"))?;
 
     let snap = scan_installed_agents_with_ctx(&ctx);
