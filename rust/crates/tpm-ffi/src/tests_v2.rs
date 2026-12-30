@@ -15,9 +15,11 @@ use serde_json::{json, Value};
 
 use crate::*;
 
-struct TempDir(PathBuf);
+pub(crate) static FFI_ALLOC_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) struct TempDir(pub(crate) PathBuf);
 impl TempDir {
-    fn new(tag: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn new(tag: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let p = std::env::temp_dir().join(format!(
             "tpm-ffi-v2-{tag}-{}",
             std::time::SystemTime::now()
@@ -34,7 +36,7 @@ impl Drop for TempDir {
     }
 }
 
-fn read_and_free(owned: TpmOwnedStr) -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) fn read_and_free(owned: TpmOwnedStr) -> Result<String, Box<dyn std::error::Error>> {
     assert!(!owned.ptr.is_null());
     // SAFETY: `owned.ptr` is a valid NUL-terminated UTF-8 string created by `tpm-ffi`.
     let text = unsafe { CStr::from_ptr(owned.ptr) }.to_str()?.to_string();
@@ -117,7 +119,10 @@ fn header_symbol_and_abi_version_parity() -> Result<(), Box<dyn std::error::Erro
     for entry in fs::read_dir(&src_dir)? {
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) != Some("rs")
-            || path.file_name().and_then(|n| n.to_str()) == Some("tests_v2.rs")
+            || matches!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some("tests_v2.rs" | "tests_v2_dto.rs")
+            )
         {
             continue;
         }
@@ -168,6 +173,9 @@ fn header_symbol_and_abi_version_parity() -> Result<(), Box<dyn std::error::Erro
 
 #[test]
 fn canary_vault_write_only_never_leaks_plaintext() -> Result<(), Box<dyn std::error::Error>> {
+    let _guard = FFI_ALLOC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("canary")?;
     let c_dir = CString::new(dir.0.to_string_lossy().as_ref())?;
     // SAFETY: valid C string.
@@ -292,6 +300,9 @@ fn canary_vault_write_only_never_leaks_plaintext() -> Result<(), Box<dyn std::er
 
 #[test]
 fn appearance_extra_roundtrips_losslessly() -> Result<(), Box<dyn std::error::Error>> {
+    let _guard = FFI_ALLOC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("appearance")?;
     let c_dir = CString::new(dir.0.to_string_lossy().as_ref())?;
     // SAFETY: valid C string.
@@ -344,6 +355,9 @@ fn appearance_extra_roundtrips_losslessly() -> Result<(), Box<dyn std::error::Er
 
 #[test]
 fn lifecycle_d39_guard_and_cli_hook_fast_path() -> Result<(), Box<dyn std::error::Error>> {
+    let _guard = FFI_ALLOC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("lifecycle")?;
     let c_dir = CString::new(dir.0.to_string_lossy().as_ref())?;
     let hits = AtomicUsize::new(0);

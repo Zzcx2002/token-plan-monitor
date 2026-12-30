@@ -35,6 +35,7 @@ pub(super) fn win_view(label: &str, used: f64, reset: &str) -> WindowQuotaView {
         risk: String::new(),
         threshold_percent: 20.0,
         reset_label: reset.to_string(),
+        ..Default::default()
     }
 }
 
@@ -49,6 +50,7 @@ pub(super) fn acc_view(name: &str, windows: Vec<WindowQuotaView>) -> PlanAccount
         is_stale: false,
         stale_hint: None,
         updated_hint: Some("上次更新 12-30 14:30".to_string()),
+        ..Default::default()
     }
 }
 

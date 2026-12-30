@@ -294,3 +294,139 @@ fn antigravity_daemon_discovery_matches_live_pid_and_handles_http_only() {
     ));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn extract_plan_tier_covers_five_providers_and_negative_guards() {
+    use crate::providers::agy_cli::parse_agy_usage_json;
+    use crate::providers::models::{
+        classify_plan_tier_bucket, extract_plan_tier, sanitize_plan_tier_override, PlanTierBucket,
+    };
+    use crate::providers::volcengine::parse_coding_snapshot;
+    use serde_json::json;
+
+    // Auto-parsed tiers across 5 providers.
+    for (name, ptype, expected) in [
+        (Some("Agent Plan Pro"), "agent_plan", Some("Pro")),
+        (Some("Agent Plan Lite"), "agent_plan", Some("Lite")),
+        (Some("Agent Plan Max"), "agent_plan", Some("Max")),
+        (
+            Some("Token Plan \u{4e2a}\u{4eba}\u{7248} Standard"),
+            "token_plan",
+            Some("Standard"),
+        ),
+        (Some("Coding Plan Pro"), "coding_plan", Some("Pro")),
+        (Some("Coding Plan Lite"), "coding_plan", Some("Lite")),
+        (Some("Google AI Ultra"), "antigravity_plan", Some("Ultra")),
+        (Some("Google One AI Pro"), "antigravity_plan", Some("Pro")),
+        (Some("g1-pro-tier"), "antigravity_plan", Some("Pro")),
+        (Some("g1-ultra-tier"), "antigravity_plan", Some("Ultra")),
+        (Some("Token Plan Lite"), "token_plan", Some("Lite")),
+        (Some("Token Plan Max"), "token_plan", Some("Max")),
+        (Some("Codex Plus"), "codex_plan", Some("Plus")),
+        (Some("Codex Free"), "codex_plan", Some("Free")),
+        (Some("Codex Enterprise"), "codex_plan", Some("Enterprise")),
+        (Some("Codex Go"), "codex_plan", Some("Go")),
+        (Some("Codex Edu"), "codex_plan", Some("Edu")),
+        (Some("Codex Teams"), "codex_plan", Some("Team")),
+        (Some("Codex Custom"), "codex_plan", Some("Custom")),
+    ] {
+        assert_eq!(
+            extract_plan_tier(name, ptype).as_deref(),
+            expected,
+            "name={name:?} ptype={ptype}"
+        );
+    }
+
+    // Source-absent / bare generic labels return None.
+    for (name, ptype) in [
+        (None, "coding_plan"),
+        (Some(""), "coding_plan"),
+        (Some("   "), "agent_plan"),
+        (Some("Coding Plan"), "coding_plan"),
+        (Some("Agent Plan"), "agent_plan"),
+        (Some("Token Plan"), "token_plan"),
+        (Some("Token Plan \u{4e2a}\u{4eba}\u{7248}"), "token_plan"),
+        (Some("Antigravity"), "antigravity_plan"),
+        (Some("Codex"), "codex_plan"),
+        (Some("coding_plan"), "coding_plan"),
+        (Some("Unknown"), "agent_plan"),
+        // Negative guards for stale/cache strings.
+        (Some("cached:Google AI Ultra"), "antigravity_plan"),
+        (Some("stale Pro"), "agent_plan"),
+        (Some("\u{7f13}\u{5b58} \u{00b7} Ultra"), "antigravity_plan"),
+    ] {
+        assert_eq!(extract_plan_tier(name, ptype), None, "name={name:?}");
+    }
+
+    // Real parser outputs for Volcengine Coding Plan and headless agy CLI.
+    let volc_body = json!({
+        "Result": {
+            "QuotaUsage": [
+                {
+                    "Level": "five_hour",
+                    "Percent": 20.0,
+                    "ResetTimestamp": 1_800_000_000
+                }
+            ]
+        }
+    });
+    let volc_snap = parse_coding_snapshot(&volc_body, fixed_now());
+    assert!(matches!(volc_snap, Ok(Some(_))));
+    if let Ok(Some(snap)) = volc_snap {
+        assert_eq!(
+            extract_plan_tier(snap.plan_name.as_deref(), &snap.plan_type),
+            None
+        );
+        let j = snap.to_json_value();
+        assert_eq!(j["plan_name"], "Coding Plan");
+        assert_eq!(j["plan_type"], "coding_plan");
+        assert!(j.get("plan_tier").is_none());
+    }
+
+    let agy_raw = r#"{
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-12-30T12:00:00Z" }
+                        ]
+                    }
+                ]
+            }
+        }
+    }"#;
+    let agy_snap = parse_agy_usage_json(agy_raw, fixed_now());
+    assert!(agy_snap.is_ok());
+    if let Ok(snap) = agy_snap {
+        assert_eq!(
+            extract_plan_tier(snap.plan_name.as_deref(), &snap.plan_type),
+            None
+        );
+        let j = snap.to_json_value();
+        assert_eq!(j["plan_name"], "Antigravity");
+        assert!(j.get("plan_tier").is_none());
+    }
+
+    // Tier buckets & user override sanitization.
+    for t in ["Free", "Lite", "Small", "Go", "Basic"] {
+        assert_eq!(classify_plan_tier_bucket(t), PlanTierBucket::Entry);
+    }
+    for t in ["Plus", "Essential", "Standard", "Medium", "Pro", "Edu"] {
+        assert_eq!(classify_plan_tier_bucket(t), PlanTierBucket::Standard);
+    }
+    for t in ["Ultra", "Max", "Large", "Team", "Business", "Enterprise"] {
+        assert_eq!(classify_plan_tier_bucket(t), PlanTierBucket::Top);
+    }
+    assert_eq!(sanitize_plan_tier_override("  pro "), Some("Pro".into()));
+    assert_eq!(sanitize_plan_tier_override("   "), None);
+    assert_eq!(sanitize_plan_tier_override("_"), None);
+    assert_eq!(sanitize_plan_tier_override("A\u{2192}B"), None);
+    assert_eq!(
+        sanitize_plan_tier_override("CustomX"),
+        Some("CustomX".into())
+    );
+}

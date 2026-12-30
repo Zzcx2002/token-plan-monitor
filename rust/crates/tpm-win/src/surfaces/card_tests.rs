@@ -275,6 +275,7 @@ fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Resu
         risk: risk.to_string(),
         threshold_percent: 10.0,
         reset_label: String::new(),
+        ..Default::default()
     };
     assert!(!window_has_real_risk(&mk("ok", "")));
     assert!(!window_has_real_risk(&mk("ok", "ok")));
@@ -299,6 +300,7 @@ fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Resu
         is_orca: true,
         is_bot: true,
         source: "orca_session".to_string(),
+        workspace: None,
     }];
     assert!(!is_visible_card_agent(&state.agents[0]) && !card_has_agents(&state));
 

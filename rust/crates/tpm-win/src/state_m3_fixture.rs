@@ -64,6 +64,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                         "session_log"
                     }
                     .to_string(),
+                    workspace: None,
                 });
             }
         }
@@ -88,6 +89,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     "session_log"
                 }
                 .to_string(),
+                workspace: None,
             },
             collapsed_phase: phase,
             raw_status: raw_status.to_string(),

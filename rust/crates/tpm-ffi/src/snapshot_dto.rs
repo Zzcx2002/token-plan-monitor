@@ -7,6 +7,7 @@
 use std::sync::atomic::Ordering;
 
 use serde_json::{json, Value};
+use tpm_core::__serde::Serialize;
 use tpm_core::hookup::diff_preview::mask_secret_for_display;
 use tpm_core::runtime::state::{
     AgentPhase, AgentRowView, CardMeteredMode, CardPlanMode, CardStyle, CardTabMode,
@@ -61,36 +62,136 @@ fn card_tab_mode_slug(m: CardTabMode) -> &'static str {
     }
 }
 
-fn window_json(w: &WindowQuotaView) -> Value {
-    json!({
-        "label": w.label,
-        "used_percent": w.used_percent,
-        "tone": w.tone,
-        "risk": w.risk,
-        "threshold_percent": w.threshold_percent,
-        "reset_label": w.reset_label,
-    })
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct WindowQuotaDto<'a> {
+    label: &'a str,
+    used_percent: f64,
+    tone: &'a str,
+    risk: &'a str,
+    threshold_percent: f64,
+    reset_label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    burn_rate_pct_per_hour: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eta_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_progress: Option<f64>,
 }
 
-fn plan_account_json(
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct PlanAccountDto<'a> {
+    id: &'a str,
+    name: &'a str,
+    brand_id: &'a str,
+    tone: &'a str,
+    windows: Vec<Value>,
+    last_error: Option<&'a str>,
+    is_stale: bool,
+    stale_hint: Option<&'a str>,
+    updated_hint: Option<&'a str>,
+    vault_saved: bool,
+    vault_masked_suffix: Option<&'a str>,
+    vault_ak_masked_suffix: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_tier: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_tier_source: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct AgentRowDto<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<&'a str>,
+    brand_id: &'a str,
+    phase: &'static str,
+    status_text: &'a str,
+    is_subagent: bool,
+    is_last_child: bool,
+    elapsed_label: &'a str,
+    subagent_count: usize,
+    subagent_kind: &'a str,
+    elapsed_base_secs: Option<u64>,
+    is_orca: bool,
+    is_bot: bool,
+    source: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct AgentGroupDto<'a> {
+    id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<&'a str>,
+    parent: Value,
+    collapsed_phase: &'static str,
+    raw_status: &'a str,
+    display_status: String,
+    waiting_for_subagents: bool,
+    subagents: Vec<Value>,
+    is_orphan: bool,
+}
+
+fn finite_opt(v: Option<f64>) -> Option<f64> {
+    v.filter(|x| x.is_finite())
+}
+
+fn non_empty_opt(s: Option<&str>) -> Option<&str> {
+    s.filter(|x| !x.is_empty())
+}
+
+pub(crate) fn window_json(w: &WindowQuotaView) -> Value {
+    let dto = WindowQuotaDto {
+        label: &w.label,
+        used_percent: w.used_percent,
+        tone: &w.tone,
+        risk: &w.risk,
+        threshold_percent: w.threshold_percent,
+        reset_label: &w.reset_label,
+        quota: finite_opt(w.quota),
+        used: finite_opt(w.used),
+        burn_rate_pct_per_hour: finite_opt(w.burn_rate_pct_per_hour),
+        eta_seconds: w.eta_seconds,
+        time_progress: finite_opt(w.time_progress),
+    };
+    serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
+}
+
+pub(crate) fn plan_account_json(
     a: &PlanAccountView,
     vault_status: Option<(bool, Option<String>, Option<String>)>,
 ) -> Value {
     let (saved, masked_suffix, ak_masked_suffix) = vault_status.unwrap_or((false, None, None));
-    json!({
-        "id": a.id,
-        "name": a.name,
-        "brand_id": a.brand_id,
-        "tone": a.tone,
-        "windows": a.windows.iter().map(window_json).collect::<Vec<_>>(),
-        "last_error": a.last_error,
-        "is_stale": a.is_stale,
-        "stale_hint": a.stale_hint,
-        "updated_hint": a.updated_hint,
-        "vault_saved": saved,
-        "vault_masked_suffix": masked_suffix,
-        "vault_ak_masked_suffix": ak_masked_suffix,
-    })
+    let dto = PlanAccountDto {
+        id: &a.id,
+        name: &a.name,
+        brand_id: &a.brand_id,
+        tone: &a.tone,
+        windows: a.windows.iter().map(window_json).collect(),
+        last_error: a.last_error.as_deref(),
+        is_stale: a.is_stale,
+        stale_hint: a.stale_hint.as_deref(),
+        updated_hint: a.updated_hint.as_deref(),
+        vault_saved: saved,
+        vault_masked_suffix: masked_suffix.as_deref(),
+        vault_ak_masked_suffix: ak_masked_suffix.as_deref(),
+        plan_name: non_empty_opt(a.plan_name.as_deref()),
+        plan_tier: non_empty_opt(a.plan_tier.as_deref()),
+        plan_tier_source: non_empty_opt(a.plan_tier_source.as_deref()),
+    };
+    serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
 }
 
 fn metered_account_json(a: &MeteredAccountView) -> Value {
@@ -107,35 +208,40 @@ fn metered_account_json(a: &MeteredAccountView) -> Value {
     })
 }
 
-fn agent_row_json(r: &AgentRowView) -> Value {
-    json!({
-        "title": r.title,
-        "brand_id": r.brand_id,
-        "phase": phase_slug(r.phase),
-        "status_text": r.status_text,
-        "is_subagent": r.is_subagent,
-        "is_last_child": r.is_last_child,
-        "elapsed_label": r.elapsed_label,
-        "subagent_count": r.subagent_count,
-        "subagent_kind": r.subagent_kind,
-        "elapsed_base_secs": r.elapsed_base_secs,
-        "is_orca": r.is_orca,
-        "is_bot": r.is_bot,
-        "source": r.source,
-    })
+pub(crate) fn agent_row_json(r: &AgentRowView) -> Value {
+    let dto = AgentRowDto {
+        title: non_empty_opt(Some(r.title.as_str())),
+        workspace: non_empty_opt(r.workspace.as_deref()),
+        brand_id: &r.brand_id,
+        phase: phase_slug(r.phase),
+        status_text: &r.status_text,
+        is_subagent: r.is_subagent,
+        is_last_child: r.is_last_child,
+        elapsed_label: &r.elapsed_label,
+        subagent_count: r.subagent_count,
+        subagent_kind: &r.subagent_kind,
+        elapsed_base_secs: r.elapsed_base_secs,
+        is_orca: r.is_orca,
+        is_bot: r.is_bot,
+        source: &r.source,
+    };
+    serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
 }
 
-fn agent_group_json(g: &AgentGroupView) -> Value {
-    json!({
-        "id": g.id,
-        "parent": agent_row_json(&g.parent),
-        "collapsed_phase": phase_slug(g.collapsed_phase),
-        "raw_status": g.raw_status,
-        "display_status": g.display_status(),
-        "waiting_for_subagents": g.waiting_for_subagents,
-        "subagents": g.subagents.iter().map(agent_row_json).collect::<Vec<_>>(),
-        "is_orphan": g.is_orphan,
-    })
+pub(crate) fn agent_group_json(g: &AgentGroupView) -> Value {
+    let dto = AgentGroupDto {
+        id: &g.id,
+        title: non_empty_opt(Some(g.parent.title.as_str())),
+        workspace: non_empty_opt(g.parent.workspace.as_deref()),
+        parent: agent_row_json(&g.parent),
+        collapsed_phase: phase_slug(g.collapsed_phase),
+        raw_status: &g.raw_status,
+        display_status: g.display_status(),
+        waiting_for_subagents: g.waiting_for_subagents,
+        subagents: g.subagents.iter().map(agent_row_json).collect(),
+        is_orphan: g.is_orphan,
+    };
+    serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
 }
 
 fn m3_json(m3: &M3ViewData) -> Value {

@@ -479,6 +479,7 @@ fn build_agent_views_keyed(
                     is_orca: child_orca,
                     is_bot: s.is_bot,
                     source: s.source,
+                    workspace: (!s.workspace_label.is_empty()).then_some(s.workspace_label),
                 }
             })
             .collect();
@@ -500,6 +501,7 @@ fn build_agent_views_keyed(
                     is_orca: is_orca_session(p) || g.host_app.eq_ignore_ascii_case("orca"),
                     is_bot: p.is_bot,
                     source: p.source.clone(),
+                    workspace: (!p.workspace_label.is_empty()).then(|| p.workspace_label.clone()),
                 };
                 flat.push(pr.clone());
                 flat_keys.push(group_id.clone());
@@ -528,6 +530,7 @@ fn build_agent_views_keyed(
                     is_orca: g.host_app.eq_ignore_ascii_case("orca"),
                     is_bot: false,
                     source: String::new(),
+                    workspace: (!g.workspace_label.is_empty()).then(|| g.workspace_label.clone()),
                 });
                 let st = lead.status_text.clone();
                 (lead, st)

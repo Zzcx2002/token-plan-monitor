@@ -18,6 +18,7 @@ fn mk_row(title: &str, is_orca: bool, source: &str) -> AgentRowView {
         is_orca,
         is_bot: false,
         source: source.into(),
+        workspace: None,
     }
 }
 

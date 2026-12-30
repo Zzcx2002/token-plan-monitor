@@ -413,6 +413,7 @@ mod tests {
             is_orca: false,
             is_bot: false,
             source: "hook".into(),
+            workspace: None,
         }
     }
 

@@ -51,6 +51,7 @@ fn mk_agent(phase: AgentPhase, is_sub: bool, base: Option<u64>, title: &str) -> 
         is_orca: false,
         is_bot: false,
         source: "hook".to_string(),
+        workspace: None,
     }
 }
 

@@ -198,19 +198,17 @@ pub fn load_live_view_state_with_agents(
                     a.provider.clone()
                 }
             };
-            PlanAccountView {
+            let mut view = PlanAccountView {
                 id: a.account_id.clone(),
                 name,
                 brand_id: canonical_brand_icon_id(&a.provider)
                     .unwrap_or("")
                     .to_string(),
                 tone: "unconfigured".to_string(),
-                windows: Vec::new(),
-                last_error: None,
-                is_stale: false,
-                stale_hint: None,
-                updated_hint: None,
-            }
+                ..Default::default()
+            };
+            crate::runtime::plan_projection::apply_plan_tier_override(&mut view, a);
+            view
         })
         .collect();
 
@@ -417,11 +415,7 @@ mod tests {
             name: id.to_string(),
             brand_id: String::new(),
             tone: "ok".to_string(),
-            windows: Vec::new(),
-            last_error: None,
-            is_stale: false,
-            stale_hint: None,
-            updated_hint: None,
+            ..Default::default()
         };
         let mut cur = (*load_live_view_state(Path::new("nonexistent-tpm-test"), false)).clone();
         cur.accounts = vec![acc("a1"), acc("a2")];

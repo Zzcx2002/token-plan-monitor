@@ -29,6 +29,7 @@ fn synthetic_five_accounts(base: &ViewState) -> Vec<PlanAccountView> {
             tone: "ok".to_string(),
             risk: String::new(),
             threshold_percent: 10.0,
+            ..Default::default()
         });
     for (id, name, brand, used) in [
         ("demo-extra-1", "通义千问 · 示例", "qwen", 34.0),
@@ -48,10 +49,7 @@ fn synthetic_five_accounts(base: &ViewState) -> Vec<PlanAccountView> {
             brand_id: brand.to_string(),
             tone: "ok".to_string(),
             windows: vec![w],
-            is_stale: false,
-            last_error: None,
-            stale_hint: None,
-            updated_hint: None,
+            ..Default::default()
         });
     }
     accs
@@ -372,6 +370,7 @@ fn synthetic_r10c_offline_accounts() -> Vec<PlanAccountView> {
                     risk: "重置待确认".to_string(),
                     threshold_percent: 10.0,
                     reset_label: "重置待确认".to_string(),
+                    ..Default::default()
                 },
                 WindowQuotaView {
                     label: "本周窗口".to_string(),
@@ -380,12 +379,14 @@ fn synthetic_r10c_offline_accounts() -> Vec<PlanAccountView> {
                     risk: String::new(),
                     threshold_percent: 10.0,
                     reset_label: "3d06h".to_string(),
+                    ..Default::default()
                 },
             ],
             last_error: None,
             is_stale: true,
             stale_hint: Some("客户端未运行或刷新超时，展示最近缓存".to_string()),
             updated_hint: Some("上次更新 12-28 14:30".to_string()),
+            ..Default::default()
         },
         PlanAccountView {
             id: "demo-r10c-codex".to_string(),
@@ -400,6 +401,7 @@ fn synthetic_r10c_offline_accounts() -> Vec<PlanAccountView> {
                     risk: "重置待确认".to_string(),
                     threshold_percent: 10.0,
                     reset_label: "重置待确认".to_string(),
+                    ..Default::default()
                 },
                 WindowQuotaView {
                     label: "本周窗口".to_string(),
@@ -408,12 +410,14 @@ fn synthetic_r10c_offline_accounts() -> Vec<PlanAccountView> {
                     risk: String::new(),
                     threshold_percent: 10.0,
                     reset_label: "2d18h".to_string(),
+                    ..Default::default()
                 },
             ],
             last_error: None,
             is_stale: true,
             stale_hint: Some("未安装命令行工具，展示最近缓存".to_string()),
             updated_hint: Some("上次更新 12-28 14:30".to_string()),
+            ..Default::default()
         },
     ]
 }

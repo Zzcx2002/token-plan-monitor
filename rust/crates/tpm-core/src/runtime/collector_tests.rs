@@ -249,11 +249,9 @@ fn l1_p0_3_history_filter_preserves_cached_plan_and_metered_balances() {
             tone: "ok".to_string(),
             risk: "ok".to_string(),
             threshold_percent: 10.0,
+            ..Default::default()
         }],
-        last_error: None,
-        is_stale: false,
-        stale_hint: None,
-        updated_hint: None,
+        ..Default::default()
     }]);
     cs.cached_plan_updated_label = Some("12:34".to_string());
     cs.cached_metered_balances

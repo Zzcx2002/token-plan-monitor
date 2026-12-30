@@ -13,6 +13,7 @@ pub mod codex;
 pub mod common;
 pub mod mimo;
 pub mod models;
+pub mod plan_tier;
 pub mod registry;
 pub mod signing;
 pub mod volcengine;
@@ -26,10 +27,12 @@ pub use common::{
     is_permission_denied_auth_error, optional_number, query_two_plans, require_number, safe_error,
 };
 pub use models::{
-    api_key_credentials, datetime_to_iso, default_region_for, parse_reset_time, provider_label,
-    validate_region, Credentials, ErrorCategory, PlanIdentity, ProviderErrorDetail, ProviderResult,
-    ProviderStatus, QuotaWindow, UsageSnapshot, DEFAULT_ABSENT_PLAN_TTL_SECS, PROVIDER_ANTIGRAVITY,
-    PROVIDER_BAILIAN, PROVIDER_CODEX, PROVIDER_DEFAULT_REGIONS, PROVIDER_IDS, PROVIDER_VOLCENGINE,
+    api_key_credentials, canonical_plan_tier_token, classify_plan_tier_bucket, datetime_to_iso,
+    default_region_for, extract_plan_tier, parse_reset_time, provider_label,
+    sanitize_plan_tier_override, validate_region, Credentials, ErrorCategory, PlanIdentity,
+    PlanTierBucket, ProviderErrorDetail, ProviderResult, ProviderStatus, QuotaWindow,
+    UsageSnapshot, DEFAULT_ABSENT_PLAN_TTL_SECS, PROVIDER_ANTIGRAVITY, PROVIDER_BAILIAN,
+    PROVIDER_CODEX, PROVIDER_DEFAULT_REGIONS, PROVIDER_IDS, PROVIDER_VOLCENGINE,
     PROVIDER_XIAOMI_MIMO,
 };
 pub use registry::{get_provider, ClaudeModelOption, ProviderSpec, PROVIDERS};

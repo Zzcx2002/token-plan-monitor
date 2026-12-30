@@ -54,6 +54,20 @@ fn dec(val: i64, scale: u32) -> Decimal {
 }
 
 fn synthetic_state(is_dark: bool) -> ViewState {
+    let mk_win = |label: &str,
+                  used_percent: f64,
+                  tone: &str,
+                  risk: &str,
+                  threshold_percent: f64,
+                  reset_label: &str| WindowQuotaView {
+        label: label.to_string(),
+        used_percent,
+        tone: tone.to_string(),
+        risk: risk.to_string(),
+        threshold_percent,
+        reset_label: reset_label.to_string(),
+        ..Default::default()
+    };
     let accounts = vec![
         PlanAccountView {
             id: "demo-volc".to_string(),
@@ -61,22 +75,8 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             brand_id: "volcengine".to_string(),
             tone: "warning".to_string(),
             windows: vec![
-                WindowQuotaView {
-                    label: "5h 窗口".to_string(),
-                    used_percent: 64.5,
-                    tone: "normal".to_string(),
-                    risk: "ok".to_string(),
-                    threshold_percent: 15.0,
-                    reset_label: "2h14m".to_string(),
-                },
-                WindowQuotaView {
-                    label: "本周窗口".to_string(),
-                    used_percent: 82.0,
-                    tone: "warning".to_string(),
-                    risk: "warn".to_string(),
-                    threshold_percent: 10.0,
-                    reset_label: "3d06h".to_string(),
-                },
+                mk_win("5h 窗口", 64.5, "normal", "ok", 15.0, "2h14m"),
+                mk_win("本周窗口", 82.0, "warning", "warn", 10.0, "3d06h"),
             ],
             ..Default::default()
         },
@@ -85,14 +85,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             name: "阿里云百炼 · 示例".to_string(),
             brand_id: "bailian".to_string(),
             tone: "normal".to_string(),
-            windows: vec![WindowQuotaView {
-                label: "月度窗口".to_string(),
-                used_percent: 31.2,
-                tone: "normal".to_string(),
-                risk: "ok".to_string(),
-                threshold_percent: 10.0,
-                reset_label: "12d".to_string(),
-            }],
+            windows: vec![mk_win("月度窗口", 31.2, "normal", "ok", 10.0, "12d")],
             ..Default::default()
         },
         PlanAccountView {
@@ -100,14 +93,7 @@ fn synthetic_state(is_dark: bool) -> ViewState {
             name: "小米 MiMo · 示例".to_string(),
             brand_id: "xiaomi_mimo".to_string(),
             tone: "error".to_string(),
-            windows: vec![WindowQuotaView {
-                label: "5h 窗口".to_string(),
-                used_percent: 93.4,
-                tone: "error".to_string(),
-                risk: "crit".to_string(),
-                threshold_percent: 10.0,
-                reset_label: "28m".to_string(),
-            }],
+            windows: vec![mk_win("5h 窗口", 93.4, "error", "crit", 10.0, "28m")],
             ..Default::default()
         },
     ];

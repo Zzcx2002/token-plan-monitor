@@ -86,8 +86,8 @@ fn mk_row(phase: AgentPhase, is_sub: bool, base: Option<u64>, label: &str) -> Ag
         subagent_kind: "执行".to_string(),
         elapsed_base_secs: base,
         is_orca: true,
-        is_bot: false,
         source: "orca_session".to_string(),
+        ..Default::default()
     }
 }
 

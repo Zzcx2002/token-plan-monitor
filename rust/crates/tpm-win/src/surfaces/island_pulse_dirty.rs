@@ -313,6 +313,7 @@ mod tests {
             is_orca: false,
             is_bot: false,
             source: "hook".to_string(),
+            workspace: None,
         }];
         let win = Win32Window::create(&WindowSpec {
             title: "Crossfade Test",

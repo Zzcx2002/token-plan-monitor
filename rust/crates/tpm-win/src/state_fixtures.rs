@@ -29,6 +29,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             is_orca: false,
             is_bot: false,
             source: "session_log".to_string(),
+            workspace: None,
         }]
     } else {
         vec![
@@ -46,6 +47,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_orca: false,
                 is_bot: false,
                 source: "hook".to_string(),
+                workspace: None,
             },
             AgentRowView {
                 title: "Codex Reviewer".to_string(),
@@ -61,6 +63,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_orca: false,
                 is_bot: false,
                 source: "orca_session".to_string(),
+                workspace: None,
             },
             AgentRowView {
                 title: "OpenClaw".to_string(),
@@ -76,6 +79,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_orca: false,
                 is_bot: false,
                 source: "hook".to_string(),
+                workspace: None,
             },
             AgentRowView {
                 title: "Antigravity".to_string(),
@@ -91,6 +95,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_orca: false,
                 is_bot: false,
                 source: "session_log".to_string(),
+                workspace: None,
             },
         ]
     };
@@ -110,6 +115,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                         risk: String::new(),
                         threshold_percent: 10.0,
                         reset_label: "2h14m".to_string(),
+                        ..Default::default()
                     },
                     WindowQuotaView {
                         label: "7d".to_string(),
@@ -118,6 +124,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                         risk: String::new(),
                         threshold_percent: 10.0,
                         reset_label: "3d05h".to_string(),
+                        ..Default::default()
                     },
                 ],
                 ..Default::default()
@@ -134,6 +141,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                     risk: String::new(),
                     threshold_percent: 10.0,
                     reset_label: "48m".to_string(),
+                    ..Default::default()
                 }],
                 ..Default::default()
             },

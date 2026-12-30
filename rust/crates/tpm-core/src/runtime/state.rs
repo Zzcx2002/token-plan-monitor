@@ -39,7 +39,7 @@ pub enum CardTabMode {
     Metered,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowQuotaView {
     pub label: String,
     pub used_percent: f64,
@@ -47,6 +47,11 @@ pub struct WindowQuotaView {
     pub risk: String,
     pub threshold_percent: f64,
     pub reset_label: String,
+    pub quota: Option<f64>,
+    pub used: Option<f64>,
+    pub burn_rate_pct_per_hour: Option<f64>,
+    pub eta_seconds: Option<u64>,
+    pub time_progress: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -60,6 +65,9 @@ pub struct PlanAccountView {
     pub is_stale: bool,
     pub stale_hint: Option<String>,
     pub updated_hint: Option<String>,
+    pub plan_name: Option<String>,
+    pub plan_tier: Option<String>,
+    pub plan_tier_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,13 +100,14 @@ pub struct MeteredSummaryView {
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AgentPhase {
     Running,
     WaitingApproval,
     Waiting,
     Completed,
     Error,
+    #[default]
     Idle,
 }
 
@@ -120,7 +129,7 @@ impl AgentPhase {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentRowView {
     pub title: String,
     pub brand_id: String,
@@ -136,6 +145,7 @@ pub struct AgentRowView {
     #[allow(dead_code)]
     pub is_bot: bool,
     pub source: String,
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

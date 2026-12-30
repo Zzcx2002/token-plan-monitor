@@ -69,11 +69,9 @@ fn extra_plan(id: &str, name: &str, brand_id: &str, used: f64, tone: &str) -> Pl
             .to_string(),
             threshold_percent: 10.0,
             reset_label: "1h40m".to_string(),
+            ..Default::default()
         }],
-        last_error: None,
-        is_stale: false,
-        stale_hint: None,
-        updated_hint: None,
+        ..Default::default()
     }
 }
 
@@ -189,6 +187,7 @@ pub(crate) fn push_r6_scenes(
                         risk: "ok".to_string(),
                         threshold_percent: 10.0,
                         reset_label: "2h10m".to_string(),
+                        ..Default::default()
                     },
                     WindowQuotaView {
                         label: "本周窗口".to_string(),
@@ -197,6 +196,7 @@ pub(crate) fn push_r6_scenes(
                         risk: "ok".to_string(),
                         threshold_percent: 10.0,
                         reset_label: "3d04h".to_string(),
+                        ..Default::default()
                     },
                     WindowQuotaView {
                         label: "月度窗口".to_string(),
@@ -205,12 +205,10 @@ pub(crate) fn push_r6_scenes(
                         risk: "ok".to_string(),
                         threshold_percent: 10.0,
                         reset_label: "14d".to_string(),
+                        ..Default::default()
                     },
                 ],
-                last_error: None,
-                is_stale: false,
-                stale_hint: None,
-                updated_hint: None,
+                ..Default::default()
             }];
         },
     );
@@ -298,9 +296,7 @@ pub(crate) fn push_r6_scenes(
                 tone: "error".to_string(),
                 windows: Vec::new(),
                 last_error: Some("请求超时 · 504 网关无响应".to_string()),
-                is_stale: false,
-                stale_hint: None,
-                updated_hint: None,
+                ..Default::default()
             }];
         },
     );

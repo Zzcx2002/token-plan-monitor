@@ -415,6 +415,7 @@ mod r9_1b2_tests {
                 is_orca: false,
                 is_bot: false,
                 source: source.into(),
+                workspace: None,
             },
             subagents: Vec::new(),
             collapsed_phase: AgentPhase::Running,
@@ -460,6 +461,7 @@ mod r9_1b2_tests {
                 tone: "ok".into(),
                 risk: "low".into(),
                 threshold_percent: 20.0,
+                ..Default::default()
             })
             .collect();
         for cw in [392.0_f32, 704.0] {
