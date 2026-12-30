@@ -7,8 +7,8 @@
 <h1 align="center">Token Plan Quota Monitor</h1>
 
 <p align="center">
-  <strong>Know what’s left, at a glance.</strong><br>
-  Local-first, zero-telemetry menu bar and desktop monitor for plan quotas, reset timers, and metered spend.
+  <strong>Live agent monitoring, 1-click plan hookup.</strong><br>
+  Local-first, zero-telemetry tool for agent status, approval alerts, and subagent trees in the macOS Dynamic Island or Windows Floating Pill, plus Plan-first CLI writes that skip manual JSON/TOML edits and repeated setup. Windows v0.4.0 covers 14 agents (5 subagent trackers) and 9-CLI hookup with rollback; macOS v0.4.0 covers 6 agents (3 trackers) and Claude Code.
 </p>
 
 <p align="center">
@@ -44,14 +44,14 @@
 | --- | --- |
 | <img src="docs/images/card-ark.png" width="380" alt="Light desktop card preview (sample data)"> | <img src="docs/images/card-ark-dark.png" width="380" alt="Dark desktop card preview (sample data)"> |
 
-> Offline renders from the macOS preview harness with sample data (no desktop shadow or background blur). They show neither the full macOS `v0.4.0` DMG windows nor the Windows `v0.4.0` main window; see the [user guide](docs/user-guide.md) and [site interface section](https://zzcx2002.github.io/token-plan-monitor/#interface) for labeled platform previews.
+> Offline renders from the macOS preview harness with sample data (no desktop shadow or background blur). They show neither the full macOS `v0.4.0` DMG windows nor the Windows `v0.4.0` main window; see the [user guide](docs/user-guide.md) and [site interface section](https://zzcx2002.github.io/token-plan-monitor/en/#interface) for labeled platform previews.
 
 ## Key Capabilities and Non-Goals
 
-- **Quotas and reset timers**: Track 5-hour, weekly, and monthly windows with percentages and reset countdowns. Windows supports multiple accounts per provider side by side; macOS `v0.4.0` tracks one account per provider. Offline failures keep the last good snapshot marked as cached and never invent numbers.
-- **Metered spend and token stats**: Monitor metered API balances and usage. Windows `v0.4.0` covers 5 metered provider types, 4 card layouts, and 3-way token breakdowns from 7 read-only log sources. The macOS `v0.4.0` DMG offers a single-account 3-column card for Volcengine and Bailian metered accounts.
-- **Local agent status and floating surfaces**: Surface running, awaiting-approval, and subagent states for local AI coding tools via `macOS Dynamic Island` or the `Windows Floating Pill`.
-- **Opt-in CLI hookup**: Write plan endpoints and models into local CLI configs only after an itemized preview, with timestamped backups and rollback (Windows `v0.4.0` supports 9 CLIs; the macOS `v0.4.0` DMG supports Claude Code only).
+- **Live agent monitoring**: Track running, idle, and approval-waiting states, expand subagent trees by parent session, and stay alerted in macOS Dynamic Island (menu panel) or the Windows Floating Pill. Windows `v0.4.0` covers 14 agents (5 trackers); macOS `v0.4.0` covers 6 agents (3 trackers).
+- **Plan-first CLI hookup and rollback**: Pull plan endpoints and models from your plan and block metered `/api/v3` URLs on plan routes, skipping manual JSON/TOML edits and repeated setup. Itemized preview, timestamped backups, and reverse-order rollback on failure apply to each write. Windows `v0.4.0` writes 9 CLIs (Hermes and OpenClaw included); macOS `v0.4.0` DMG writes Claude Code only.
+- **Quotas and reset timers**: Track 5-hour, weekly, and monthly remaining ratios and reset countdowns. Windows shows multiple accounts per provider; macOS `v0.4.0` tracks one each. Offline snapshots stay marked as cached without invented values.
+- **Metered spend and 3-category token stats**: Track metered balances and count input, output, and cache read tokens (reasoning noted under output). Windows `v0.4.0` has 5 metered types and a standalone Token Stats window; macOS `v0.4.0` DMG has a single-account 3-column metered card for Ark and Bailian.
 
 Non-goals:
 
@@ -68,7 +68,7 @@ Non-goals:
 | Metered APIs and card | 5 sources (Volcengine, Bailian, DeepSeek, Xiaomi MiMo, custom OpenAI/Anthropic-compatible endpoints), 4 layouts | Single-account 3-column card for Volcengine and Bailian metered |
 | Built-in agents and subagents | 14 built-in agents + custom keyword matching, 5 subagent trackers | 6 built-in agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI), 3 subagent trackers |
 | Read-only token logs and stats | 7 log sources, separate Token Stats window with 3 categories | 2 log sources, no standalone Token Stats window |
-| Floating capsule | `Windows Floating Pill`: desktop always-on-top pill, not tied to a hardware notch | `macOS Dynamic Island`: floating panel toggled by the "Agent 悬浮胶囊" menu item (shown in Chinese UI), not a hardware notch surface |
+| Floating capsule | `Windows Floating Pill`: desktop always-on-top pill (floating window, separate from the hardware notch) | `macOS Dynamic Island`: floating panel toggled by the "Agent 悬浮胶囊" menu item in the Chinese UI (desktop panel, separate from the hardware notch) |
 | CLI hookup writes | 9 CLIs: Claude Code, Codex, Hermes, OpenClaw, OpenCode, Kimi, ZCode, MiniMax, Qwen | Claude Code only (`Claude Code` settings tab); the `Agent` settings tab offers read-only copy snippets for some closed-source IDEs |
 | Credential storage | Windows Credential Manager | macOS Keychain |
 | Launch at login | Off by default, opt-in | Off by default, opt-in |
@@ -120,7 +120,7 @@ Full file trees, every slot, and cleanup commands: [data and uninstall reference
 
 - **Auth failed or plan not found?** Check the credential type first: Ark and Bailian need control-plane AK/SK (Bailian also needs the RAM read policies), while Xiaomi MiMo needs a `tp-…`/`ttp-…` plan key and the matching cluster. Inference `sk-…` keys cannot query plan quotas. Also verify system clock accuracy and proxy rules for official hosts.
 - **Blocked by Gatekeeper or SmartScreen on first launch?** Release binaries are not commercially code-signed (macOS uses ad-hoc signing). Verify SHA-256 as shown in Quick Download first, then use Open Anyway or More info > Run anyway.
-- **Stale numbers offline, or percentages only?** Offline refreshes keep the last good snapshot labeled as cached. When an API returns percentages without token totals, showing percentages only is intentional honesty.
+- **Stale numbers offline, or percentages only?** Offline refreshes keep the last good snapshot labeled as cached. When an API reports only quota ratios, the app shows the reported percentage and leaves token totals unestimated.
 - **UI is Chinese-only — where do I look up labels?** Use the [Chinese–English glossary](docs/glossary-zh-en.md) for exact menu, tab, and settings labels.
 - **How do I uninstall cleanly?** Follow [Data Locations and Uninstall](#data-locations-and-uninstall) above or the step-by-step commands in the [uninstall reference](docs/data-and-uninstall.md).
 

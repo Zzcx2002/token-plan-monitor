@@ -3,15 +3,15 @@ import type { LandingContent } from './types';
 export const zh = {
   locale: 'zh-CN',
   meta: {
-    title: 'Token Plan 用量监控 — 套餐余量，一眼看清',
+    title: 'Agent 实时监控与 9-CLI 一键接入 · Token Plan 用量监控',
     description:
-      '本地优先、零遥测的套餐用量工具：在 macOS 灵动岛或 Windows 悬浮胶囊旁查看套餐余量、重置倒计时与本机 Agent 状态。Windows v0.4.0 支持多账号、5 类按量与 9 款 CLI 接入；macOS v0.4.0 提供 2 家云端套餐与 Claude Code 接入。',
-    ogAlt: 'Token Plan 用量监控：套餐余量，一眼看清。',
+      '本机 Agent 实时监控与 Plan 套餐接入工具：在 macOS 灵动岛或 Windows 悬浮胶囊查看运行状态、待审批提醒与子代理树。Windows v0.4.0 支持 14 个 Agent（5 项子代理）与 9 款 CLI Plan-first 一键接入及安全回滚；macOS v0.4.0 支持 6 个 Agent（3 项子代理）与 Claude Code 接入。',
+    ogAlt: 'Token Plan 用量监控：Agent 实时监控与套餐一键接入。',
     jsonLdFeatureList: [
-      '套餐余量与重置倒计时：Windows v0.4.0 覆盖火山方舟、百炼、小米 MiMo 及 Antigravity、Codex 本机探测；macOS v0.4.0 覆盖火山方舟与百炼（各单账号）',
-      '按量 API 余额与成本监控：Windows v0.4.0 支持 5 类来源与 4 种卡片布局；macOS v0.4.0 提供火山方舟与百炼单账号 3 列卡',
-      '本机 Agent 状态与悬浮入口：macOS 灵动岛（菜单内悬浮胶囊）与 Windows 悬浮胶囊；3 分类 Token 统计与独立 Token 统计窗口为 Windows v0.4.0 能力',
-      '可选 CLI 接入：Windows v0.4.0 支持 9 款 CLI，macOS v0.4.0 支持 Claude Code；逐项预览确认、时间戳备份与失败逆序回滚',
+      '多 Agent 实时监控：Windows v0.4.0 覆盖 14 个内置 Agent 与 5 项子代理跟踪，macOS v0.4.0 覆盖 6 个内置 Agent 与 3 项子代理跟踪，在 macOS 灵动岛与 Windows 悬浮胶囊展示状态、待审批与子代理动态',
+      'Plan-first CLI 接入与安全回滚：Windows v0.4.0 支持 9 款 CLI 一键批量接入，macOS v0.4.0 支持 Claude Code 接入；按套餐带出端点与模型，逐项预览确认、时间戳备份、失败逆序回滚',
+      '多套餐额度与重置倒计时：Windows v0.4.0 覆盖火山方舟、百炼、小米 MiMo 及 Antigravity、Codex 本机配额探测；macOS v0.4.0 覆盖火山方舟与百炼（各单账号）',
+      '本地按量成本与 3 分类 Token 统计：Token 仅统计输入、输出、缓存读；Windows v0.4.0 支持 5 类按量来源与独立 Token 统计窗口，macOS v0.4.0 提供火山方舟与百炼单账号 3 列按量卡',
     ],
   },
   brandName: 'Token Plan',
@@ -36,10 +36,10 @@ export const zh = {
     },
   },
   hero: {
-    eyebrow: '开源 · 本地优先 · 零遥测',
-    titleLines: ['套餐余量，', '一眼看清。'],
+    eyebrow: '本机 Agent 监控与 Plan 套餐接入',
+    titleLines: ['Agent 实时监控', '一键接入 9 款 CLI'],
     description:
-      '本地优先查看火山方舟、百炼等套餐余量与重置倒计时，并在 macOS 灵动岛（菜单内「Agent 悬浮胶囊」浮窗）或 Windows 悬浮胶囊掌握本机 Agent 动态。',
+      '在 macOS 灵动岛或 Windows 悬浮胶囊实时查看 Agent 状态、待审批提醒与子代理树。Plan-first 接入按套餐带出官方端点与模型，省去手改 JSON/TOML 与逐款 CLI 重复配置。Windows v0.4.0 一键接入 9 款 CLI，macOS v0.4.0 接入 Claude Code；写入均先预览备份，失败可逆序回滚。',
     primaryCta: '立即下载',
     secondaryCta: '查看 GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64 位) {winVersion}',
@@ -216,23 +216,23 @@ export const zh = {
     ],
   },
   features: {
-    title: '日常最关心的三个问题',
-    description: '还剩多少额度、按量要花多少钱、配置改动安不安全，分别对应下面三项能力。',
+    title: 'Agent 动态、一键接入与套餐余量',
+    description: '先看本机哪款 Agent 在跑、哪款在等审批，再把套餐接进常用 CLI，余量与按量花费同屏核对。',
     items: [
       {
+        icon: 'bell',
+        title: '多 Agent 实时监控',
+        description: '在 macOS 灵动岛（菜单内浮窗）或 Windows 悬浮胶囊查看运行状态、待审批提醒与子代理树。Windows v0.4.0 跟踪 14 个内置 Agent（5 项子代理），macOS v0.4.0 跟踪 6 个内置 Agent（3 项子代理）。',
+      },
+      {
+        icon: 'code',
+        title: '一键 9-CLI 接入与安全回滚',
+        description: 'Plan-first 按套餐带出官方端点与模型并拦截按量端点，省去手改 JSON/TOML 与逐款 CLI 重复配置。Windows v0.4.0 写入 9 款 CLI（含 Hermes、OpenClaw），macOS v0.4.0 写入 Claude Code。所有写入先逐项预览并生成时间戳备份，失败按逆序回滚。',
+      },
+      {
         icon: 'gauge',
-        title: '余量与重置时间一眼看清',
-        description: '把套餐的 5 小时、每周与每月窗口放在同一视图里对比，并突出显示最紧张的窗口。断网或接口异常时保留上次结果并标明「缓存」，比例不明时不编造数值。',
-      },
-      {
-        icon: 'chart',
-        title: '按量花费与 Token 构成分开算',
-        description: '官方余额与本地代理计量互相核对，按模型拆分输入、输出与缓存读占比（推理计入输出附注）。Windows v0.4.0 另提供独立 Token 统计窗口，方便回看哪些模型消耗最多。',
-      },
-      {
-        icon: 'shield',
-        title: '改动先预览，密钥留在系统库',
-        description: 'API 密钥只存系统钥匙串或凭据管理器，本机日志只读计数、不采集对话正文。CLI 接入必须先逐项确认预览，写入前自动备份，失败可按逆序回滚。',
+        title: '多套餐额度与本地按量成本',
+        description: '同屏对比套餐 5 小时、每周与每月余量、重置倒计时和按量余额。Token 按输入、输出、缓存读 3 类统计（推理计入输出附注）。Windows v0.4.0 覆盖 5 类按量与独立统计窗口，macOS v0.4.0 提供单账号套餐余量与 3 列按量卡。',
       },
     ],
   },
@@ -338,7 +338,7 @@ export const zh = {
     secondary: '在 GitHub 查看源码',
   },
   footer: {
-    tagline: '本地优先、零遥测的套餐余量与按量成本小工具。',
+    tagline: '本机 Agent 实时监控与套餐接入工具，本地优先、零遥测。',
     product: '产品',
     resources: '资源',
     userGuide: '用户指南',
