@@ -353,7 +353,7 @@ pub(super) fn draw_agent_chips_footer(
             (c.blue() * 255.0).round() as u8,
         ]
     };
-    for (i, ag) in visible.iter().take(chip_count).enumerate() {
+    for (i, &(ag, eff_phase)) in visible.iter().take(chip_count).enumerate() {
         let cx_dp = pad_dp + i as f32 * (chip_w + gap);
         draw_chip(v, cx_dp, chip_w);
         let [px_x, px_y, px_w, px_h] = inset_rect_px([cx_dp, fy, chip_w, chip_h], inset, cx.s);
@@ -361,10 +361,10 @@ pub(super) fn draw_agent_chips_footer(
         let icon_cy = (fy + chip_h * 0.5) * cx.s;
         // DesktopCard compact chip upgraded 6.0dp -> 8.0dp using `R-A` / `W-C` / `ErrorCross`.
         draw_agent_phase_icon(
-            v, ag.phase, icon_cx, icon_cy, 8.0, cx.s, true, reduced, snap, top_fill, cx.pal,
+            v, eff_phase, icon_cx, icon_cy, 8.0, cx.s, true, reduced, snap, top_fill, cx.pal,
         );
-        if !reduced && !snap && ag.phase.is_pulsing() {
-            if let Some(k) = phase_anim_kind_for(ag.phase, true) {
+        if !reduced && !snap && eff_phase.is_pulsing() {
+            if let Some(k) = phase_anim_kind_for(eff_phase, true) {
                 let bg = SlotBgSpec::VerticalGrad {
                     top_rgb: c_to_rgb(top_fill),
                     bot_rgb: c_to_rgb(bot_fill),
@@ -413,8 +413,14 @@ pub(super) fn draw_agent_chips_footer(
             0.0
         };
         let inner_w = (chip_w - 36.5 - tail).max(12.0);
+        let has_png = crate::surfaces::island_title::island_has_brand_png(&ag.brand_id, icons);
+        let chip_title = crate::surfaces::island_title::island_display_title(
+            ag,
+            crate::surfaces::island_title::IslandTitleSurface::Expanded,
+            has_png,
+        );
         items.push((
-            fit_dp(&ag.title, inner_w, meta_dp),
+            fit_dp(&chip_title, inner_w, meta_dp),
             cx_dp + 32.5,
             fy + 3.0,
             inner_w,

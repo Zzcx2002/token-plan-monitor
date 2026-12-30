@@ -424,8 +424,23 @@ impl MainWindowSurface {
                 {
                     hover_tip_lines = Some(lines);
                     let dy = self.overlay_anim.sync_hover_tip(Some(lines), instant);
+                    let (ax, ay) = if self.active_tab == MainTab::Tokens
+                        && self.tokens.hover_heatmap_idx.is_some()
+                    {
+                        self.tokens
+                            .heatmap_grid_origin
+                            .get()
+                            .map_or((hx, hy), |(gx, gy)| {
+                                crate::main_window::bento_heatmap::heatmap_tooltip_anchor_above(
+                                    gx,
+                                    gy - 14.0,
+                                )
+                            })
+                    } else {
+                        (hx, hy)
+                    };
                     if let Some(tip_px) = overlay_layout
-                        .push_hover_tooltip_offset(lines, hx, hy, w_dp, h_dp, scale, dy)
+                        .push_hover_tooltip_offset(lines, ax, ay, w_dp, h_dp, scale, dy)
                     {
                         if is_edit_tab && !self.sidebar.edits_deferred() {
                             if let Some(fid) = chrome::apply_overlay_edit_occlusion(

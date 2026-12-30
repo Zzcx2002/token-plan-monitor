@@ -16,7 +16,7 @@ use crate::main_window::bento_tokens_trend::{
     build_trend_buckets, render_bento_trend, TrendBucket, TREND_CARD_H_DP,
 };
 use crate::main_window::controls::{
-    draw_action_button, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
+    fit_dp, format_tokens_compact, push_text, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::render::brand_icons::BrandIconPool;
@@ -172,8 +172,10 @@ pub(crate) fn build_kpi_tiles(
         } else {
             sum_req
         }
+    } else if sum_req > 0 {
+        sum_req
     } else {
-        cross.requests.max(sum_req)
+        cross.requests
     };
 
     let (active_models, active_sources) =
@@ -190,7 +192,7 @@ pub(crate) fn build_kpi_tiles(
         };
 
     let delta_of = |d: Option<f32>| {
-        if ts.range == TokenRange::Session {
+        if filtered_active || ts.range == TokenRange::Session {
             None
         } else {
             d.filter(|v| v.is_finite())
@@ -203,7 +205,11 @@ pub(crate) fn build_kpi_tiles(
 
     let trend_totals: Vec<f64> = trend.iter().map(|b| b.total() as f64).collect();
     let spark_of = |primary: Option<MiniSparkline>, fallback: &MiniSparkline| {
-        primary.filter(|s| s.len >= 2).unwrap_or(*fallback)
+        if filtered_active {
+            *fallback
+        } else {
+            primary.filter(|s| s.len >= 2).unwrap_or(*fallback)
+        }
     };
     let trend_spark = MiniSparkline::from_raw(&trend_totals);
     let cost_spark_fallback = if cross.series_len >= 2 {
@@ -211,10 +217,29 @@ pub(crate) fn build_kpi_tiles(
     } else {
         trend_spark
     };
-    let cache_spark_fallback = win.map(|w| w.spark_activity).unwrap_or_default();
+    let cache_spark_fallback = if filtered_active {
+        trend_spark
+    } else {
+        win.map(|w| w.spark_activity).unwrap_or_default()
+    };
 
     let sym = state.metered.currency_symbol.as_str();
-    let cost_sub = if let Some(p) = dash.hero.daily_budget_pct.filter(|p| p.is_finite()) {
+    let cost_sub = if filtered_active {
+        if let Some(b) = dash
+            .hero
+            .effective_daily_budget
+            .filter(|b| *b > Decimal::ZERO)
+        {
+            use rust_decimal::prelude::ToPrimitive;
+            let p = ((cost / b) * Decimal::from(100))
+                .to_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 999.9);
+            format!("占日预算 {p:.1}%")
+        } else {
+            "当前筛选估算".to_string()
+        }
+    } else if let Some(p) = dash.hero.daily_budget_pct.filter(|p| p.is_finite()) {
         format!("日预算已用 {p:.1}%")
     } else if win.is_some_and(|w| w.daily_avg_cost > Decimal::ZERO) {
         let avg = win.map(|w| w.daily_avg_cost).unwrap_or_default();
@@ -222,23 +247,24 @@ pub(crate) fn build_kpi_tiles(
     } else {
         "日预算未设置".to_string()
     };
-    let saved_cost = win
-        .map(|w| w.cache_saved_cost)
-        .filter(|c| *c > Decimal::ZERO)
-        .unwrap_or_else(|| decimal_from_f64(cross.cache_saved_f64));
+    let saved_cost = if filtered_active {
+        decimal_from_f64(cross.cache_saved_f64)
+    } else {
+        win.map(|w| w.cache_saved_cost)
+            .filter(|c| *c > Decimal::ZERO)
+            .unwrap_or_else(|| decimal_from_f64(cross.cache_saved_f64))
+    };
     let avg_tok_sub = match total_tokens.checked_div(requests) {
         Some(avg) => format!("均值 {} / 请求 · {requests} 次", format_tokens_compact(avg)),
         None => "0 次请求".to_string(),
     };
-    let peak_hour = dash
-        .today_hourly
+    let peak_label = trend
         .iter()
-        .enumerate()
-        .max_by_key(|(_, p)| p.dims.total())
-        .filter(|(_, p)| p.dims.total() > 0)
-        .map(|(h, _)| h);
-    let active_sub = match peak_hour {
-        Some(h) => format!("峰值 {h:02}:00 · 去重统计"),
+        .max_by_key(|b| b.total())
+        .filter(|b| b.total() > 0)
+        .map(|b| b.label.as_str());
+    let active_sub = match peak_label {
+        Some(lbl) => format!("峰值 {lbl} · 去重统计"),
         None => "当前范围去重统计".to_string(),
     };
 
@@ -315,8 +341,14 @@ pub(crate) fn render_bento_tokens(
 
     let trend = build_trend_buckets(dash, ts, stats);
     let tiles = build_kpi_tiles(state, ts, dash, &trend);
+    let kpi_start = texts.len();
     y = render_kpi_grid(
         pm, texts, hits, ts, &tiles, origin_x, y, content_w, scale, is_dark, pid, palette,
+    );
+    crate::main_window::tab_tokens::apply_numeric_pulse(
+        &mut texts[kpi_start..],
+        palette.accent,
+        crate::main_window::anim_keys::frame_refresh_pulse(),
     );
 
     let (lw, rw) = split_62_38(content_w);
@@ -388,28 +420,18 @@ pub(crate) fn render_bento_tokens(
         );
         push_text(
             texts,
-            fit_dp(&label, (content_w - 168.0).max(40.0), 11.0),
+            fit_dp(
+                &format!("{label} · 再次点击对应项或顶部“返回全部”取消"),
+                (content_w - 76.0).max(40.0),
+                11.0,
+            ),
             origin_x + 68.0,
             y + 5.0,
-            (content_w - 168.0).max(40.0),
+            (content_w - 76.0).max(40.0),
             17.0,
             TextRole::Body,
             11.0,
             palette.text,
-        );
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            origin_x + content_w - 78.0,
-            y,
-            78.0,
-            26.0,
-            scale,
-            "清除筛选",
-            false,
-            HitAction::ClearTokenModelFilter,
-            palette,
         );
     } else {
         push_text(

@@ -120,11 +120,7 @@ pub(super) fn render_agent_panel(
     let (pill_bg, pill_fg) = tone_pill_colors(palette, &pill_tone);
     let is_hc = crate::render::palette_presets::active_frame_palette()
         == crate::state_dashboard::PaletteId::Hc;
-    let pill_border = if is_hc && pill_tone == "waiting" {
-        Some(palette.border)
-    } else {
-        None
-    };
+    let pill_border = is_hc.then_some(palette.border);
     let pill_w = (estimate_text_width_dp(&pill_txt, 11.0) + 16.0).clamp(44.0, 168.0);
     let pill_x = origin_x + 14.0 + header_tw + 8.0;
     if pill_x + pill_w < origin_x + content_w - 68.0 {

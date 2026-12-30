@@ -281,6 +281,7 @@ pub(crate) fn render_tokens_tab_with_pulse(
     };
 
     let next_y = if use_bento {
+        let _rp = crate::main_window::anim_keys::FrameRefreshPulseGuard::enter(refresh_pulse_t);
         crate::main_window::bento_tokens::render_bento_tokens(
             pm,
             texts,

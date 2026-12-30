@@ -187,7 +187,11 @@ pub fn draw_ra_mode(
         let angle = (f32::from(k) * 60.0 - 90.0).to_radians();
         let (sin_a, cos_a) = angle.sin_cos();
         let t = (f32::from(k) / 6.0 - use_u).rem_euclid(1.0);
-        let alpha = 0.22 + 0.78 * t * t;
+        let alpha_floor = match mode {
+            PhaseColorMode::HcLight | PhaseColorMode::HcDark => 0.78,
+            PhaseColorMode::StdLight | PhaseColorMode::StdDark => 0.30,
+        };
+        let alpha = alpha_floor + (1.0 - alpha_floor) * t * t;
         stroke_line(
             pm,
             &[
@@ -333,22 +337,36 @@ pub fn draw_wc_mode(
     reduced: bool,
 ) {
     let s = size_dp * scale;
-    let cy_opt = cy + 0.04 * s;
-    let k = (0.36 / 0.44) * s;
     let color = phase_icon_rgb(AgentPhase::WaitingApproval, mode);
     let fg = rgb(phase_cutout_rgb(mode));
+    if s <= 10.5 {
+        let cy_opt = cy + 0.05 * s;
+        let k = 0.96 * s;
+        if let Some(tri) = rounded_triangle_path(cx, cy_opt, k, 0.11 * k) {
+            let mut paint = Paint {
+                anti_alias: true,
+                ..Paint::default()
+            };
+            paint.set_color(rgb(color));
+            pm.fill_path(&tri, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        draw_triangle_exclamation(pm, cx, cy_opt, k, fg);
+        return;
+    }
+    let cy_opt = cy + 0.08 * s;
+    let k = 0.80 * s;
     let use_u = if reduced {
         SNAP_U_WC
     } else {
         u.rem_euclid(1.0)
     };
     let b = (PI * use_u).sin().powi(2);
-    let alpha = if reduced { 0.68 } else { 0.28 + 0.72 * b };
-    let lw = (1.10 * scale).max(0.11 * s);
-    let r_arc = 0.44 * s;
+    let alpha = if reduced { 0.50 } else { 0.25 + 0.62 * b };
+    let lw = (0.95 * scale).max(0.095 * s);
+    let r_arc = 0.47 * s;
     let arc_col = with_alpha(color, alpha);
-    stroke_arc_round(pm, cx, cy, r_arc, -148.0, 38.0, lw, arc_col);
-    stroke_arc_round(pm, cx, cy, r_arc, -70.0, 38.0, lw, arc_col);
+    stroke_arc_round(pm, cx, cy, r_arc, -146.0, 32.0, lw, arc_col);
+    stroke_arc_round(pm, cx, cy, r_arc, -66.0, 32.0, lw, arc_col);
     if let Some(tri) = rounded_triangle_path(cx, cy_opt, k, 0.11 * k) {
         let mut paint = Paint {
             anti_alias: true,

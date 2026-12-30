@@ -194,7 +194,13 @@ pub(super) fn render_sparkline_card(
     if let Some(m3) = state.m3.as_ref() {
         let all_buckets = m3.token_stats.buckets.as_slice();
         let keep_n = match ts.range {
-            crate::state_m3::TokenRange::Today => 1,
+            crate::state_m3::TokenRange::Today => {
+                if all_buckets.iter().any(|b| b.label.contains(':')) {
+                    all_buckets.len().min(24)
+                } else {
+                    1
+                }
+            }
             crate::state_m3::TokenRange::Days7 => 7,
             crate::state_m3::TokenRange::Days30 => 30,
             crate::state_m3::TokenRange::Days90 => 90,

@@ -160,11 +160,7 @@ pub(super) fn draw_overview_right_cols(
     };
     let is_hc = crate::render::palette_presets::active_frame_palette()
         == crate::state_dashboard::PaletteId::Hc;
-    let st_border = if is_hc && matches!(eff_phase, AgentPhase::Waiting | AgentPhase::Idle) {
-        Some(palette.border)
-    } else {
-        None
-    };
+    let st_border = is_hc.then_some(palette.border);
     draw_pill(
         pm,
         cols.status_x,
@@ -302,6 +298,9 @@ pub(super) fn render_parent_row(
         scale,
         is_dark,
     );
+    let hc_bdr = (crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc)
+        .then_some(palette.border);
     draw_pill(
         pm,
         cols.role_x,
@@ -310,7 +309,7 @@ pub(super) fn render_parent_row(
         20.0,
         10.0,
         palette.well_inset,
-        None,
+        hc_bdr,
         scale,
     );
     crate::main_window::controls::push_text_centered(
@@ -371,7 +370,7 @@ pub(super) fn render_parent_row(
         } else {
             (palette.subagent_surface, palette.subagent)
         };
-        draw_pill(pm, rx, ay + 8.0, bm.branch_w, 16.0, 8.0, bbg, None, scale);
+        draw_pill(pm, rx, ay + 8.0, bm.branch_w, 16.0, 8.0, bbg, hc_bdr, scale);
         crate::main_window::controls::push_text_centered(
             texts,
             bm.branch_txt,
@@ -395,7 +394,7 @@ pub(super) fn render_parent_row(
             16.0,
             8.0,
             palette.well_inset,
-            None,
+            hc_bdr,
             scale,
         );
         crate::main_window::controls::push_text_centered(
@@ -439,6 +438,9 @@ pub(super) fn draw_orca_pill(
     is_dark: bool,
     palette: &SemanticPalette,
 ) {
+    let hc_bdr = (crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc)
+        .then_some(palette.border);
     draw_pill(
         pm,
         x,
@@ -447,7 +449,7 @@ pub(super) fn draw_orca_pill(
         16.0,
         8.0,
         palette.subagent_surface,
-        None,
+        hc_bdr,
         scale,
     );
     draw_resolved_icon_dp(

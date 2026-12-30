@@ -388,7 +388,13 @@ mod r9_1b2_tests {
                 (&a.text, a.x, a.y, a.max_w, a.max_h, a.role, a.font_dp, a.centered),
                 (&b.text, b.x, b.y, b.max_w, b.max_h, b.role, b.font_dp, b.centered)
             );
-            if matches!(a.role, TextRole::Numeric | TextRole::NumericBold) {
+            if matches!(
+                a.role,
+                TextRole::Numeric
+                    | TextRole::NumericBold
+                    | TextRole::MetricHero
+                    | TextRole::MetricKpi
+            ) {
                 tinted += usize::from(a.rgb != b.rgb);
             } else {
                 assert_eq!(a.rgb, b.rgb);
@@ -543,7 +549,13 @@ mod r9_1b2_tests {
                     (a.role, a.font_dp, a.centered),
                     (b.role, b.font_dp, b.centered)
                 );
-                if matches!(a.role, TextRole::Numeric | TextRole::NumericBold) {
+                if matches!(
+                    a.role,
+                    TextRole::Numeric
+                        | TextRole::NumericBold
+                        | TextRole::MetricHero
+                        | TextRole::MetricKpi
+                ) {
                     if a.rgb != b.rgb {
                         tinted += 1;
                     }

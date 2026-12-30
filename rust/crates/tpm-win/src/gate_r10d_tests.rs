@@ -541,7 +541,7 @@ fn wide_overview_emits_non_generic_status_text_keeping_grid_invariant() -> Resul
         ..M3ViewData::default()
     };
     st.m3 = Some(Arc::new(m3));
-    let mut pm = tiny_skia::Pixmap::new(700, 400).ok_or("pixmap")?;
+    let mut pm = tiny_skia::Pixmap::new(700, 900).ok_or("pixmap")?;
     let (mut texts, mut hits, icons) = (Vec::new(), Vec::new(), BrandIconPool::global());
     let (ox, cw, ov) = (16.0_f32, 640.0_f32, OverviewTabState::default());
     let pal = tpm_core::presentation::palette::DARK_PALETTE;
@@ -555,7 +555,7 @@ fn wide_overview_emits_non_generic_status_text_keeping_grid_invariant() -> Resul
         ox,
         0.0,
         cw,
-        400.0,
+        900.0,
         0.0,
         1.0,
         &pal,

@@ -138,7 +138,7 @@ fn prefs_debounce_250ms_persist_and_unknown_fallback() -> Result<(), String> {
             u.density = DashboardDensity::Bento;
             u.palette = PaletteId::Teal;
         });
-        assert!(!DashboardDensity::Bento.effective_bento(640.0));
+        assert!(!DashboardDensity::Bento.effective_bento(552.0));
         assert_eq!(
             narrowed.m3.as_ref().map(|m| m.dashboard.ui_prefs.density),
             Some(DashboardDensity::Bento)
@@ -160,8 +160,8 @@ fn responsive_column_and_breakpoint_thresholds() {
         (72.0, 832.0)
     );
 
-    assert!(DashboardDensity::Bento.effective_bento(700.0));
-    assert!(!DashboardDensity::Bento.effective_bento(699.9));
+    assert!(DashboardDensity::Bento.effective_bento(580.0));
+    assert!(!DashboardDensity::Bento.effective_bento(579.9));
     assert!(!DashboardDensity::Classic.effective_bento(900.0));
     assert_eq!(bento_grid_cols(699.9), 1);
     assert_eq!(bento_grid_cols(700.0), 2);

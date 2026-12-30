@@ -397,7 +397,9 @@ fn flat_lead_rows(agents: &[AgentRowView], skip_idle: bool) -> Vec<&AgentRowView
     out
 }
 
-pub fn visible_card_agent_rows(state: &crate::runtime::state::ViewState) -> Vec<&AgentRowView> {
+pub fn visible_card_agent_rows(
+    state: &crate::runtime::state::ViewState,
+) -> Vec<(&AgentRowView, AgentPhase)> {
     if !state.agent_enabled || !state.agent_show_on_card || state.agents.is_empty() {
         return Vec::new();
     }
@@ -407,15 +409,23 @@ pub fn visible_card_agent_rows(state: &crate::runtime::state::ViewState) -> Vec<
             .iter()
             .filter_map(|g| {
                 let r = g.lead_row()?;
+                let eff_phase = if g.is_orphan {
+                    r.phase
+                } else {
+                    g.collapsed_phase
+                };
                 let visible = !(r.is_bot && r.phase == AgentPhase::Idle)
                     && (state.agent_island_show_idle
                         || r.phase != AgentPhase::Idle
                         || (!g.is_orphan && g.collapsed_phase != AgentPhase::Idle));
-                visible.then_some(r)
+                visible.then_some((r, eff_phase))
             })
             .collect();
     }
     flat_lead_rows(&state.agents, false)
+        .into_iter()
+        .map(|r| (r, r.phase))
+        .collect()
 }
 
 pub fn visible_hover_agent_rows(state: &crate::runtime::state::ViewState) -> Vec<&AgentRowView> {

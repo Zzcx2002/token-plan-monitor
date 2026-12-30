@@ -27,7 +27,8 @@ mod card_render_geom;
 #[cfg(test)]
 pub(crate) use card_render_geom::stacked_plan_row_geom;
 pub(crate) use card_render_geom::{
-    compute_resize_step, metered_summary_subtext, stacked_plan_row_geom_adaptive,
+    compute_resize_step, metered_summary_subtext, stacked_plan_name_budget,
+    stacked_plan_row_geom_adaptive,
 };
 
 fn draw_row_hl(v: &mut PixmapMut<'_>, r_dp: [f32; 4], id: CardControlId, cx: CardCx<'_>) {
@@ -102,7 +103,7 @@ pub(super) fn draw_stacked_plans_body(
             .unwrap_or_else(|| estimate_text_width_dp(t, title_dp))
     };
     let max_compact_sum_w = (card_w - 28.0 - 8.0 - 48.0).clamp(44.0, 180.0);
-    let pre: Vec<(String, f32, f32)> = if two_line {
+    let pre: Vec<(String, f32, f32, f32)> = if two_line {
         Vec::new()
     } else {
         state
@@ -112,8 +113,18 @@ pub(super) fn draw_stacked_plans_body(
             .map(|acc| {
                 let summary = format_plan_summary(acc, true);
                 let rw = (meas_num(&summary) + 4.0).clamp(44.0, max_compact_sum_w);
-                let nw = meas_name(&acc.name) + 4.0;
-                (summary, rw, nw)
+                let bpw = crate::render::tier_badge::visible_plan_tier(acc.plan_tier.as_deref())
+                    .map_or(0.0, |t| {
+                        crate::render::tier_badge::tier_badge_width_dp(t, 10.0)
+                    });
+                let avail_b = stacked_plan_name_budget(card_w, pad_dp, rw);
+                let reserve = if bpw > 0.0 && avail_b >= 96.0 {
+                    bpw + 6.0
+                } else {
+                    0.0
+                };
+                let nw = meas_name(&acc.name) + 4.0 + reserve;
+                (summary, rw, nw, bpw)
             })
             .collect()
     };
@@ -200,19 +211,29 @@ pub(super) fn draw_stacked_plans_body(
                 cx.pal,
                 cx.is_dark,
             );
-            let fitted = fit_dp(&acc.name, nw, title_dp);
-            let est_nw = estimate_text_width_dp(&fitted, title_dp).min(nw);
+            let bpw = crate::render::tier_badge::visible_plan_tier(acc.plan_tier.as_deref())
+                .map_or(0.0, |t| {
+                    crate::render::tier_badge::tier_badge_width_dp(t, 10.0)
+                });
+            let can_badge = bpw > 0.0 && nw >= 96.0;
+            let text_w = if can_badge {
+                (nw - bpw - 6.0).max(40.0)
+            } else {
+                nw
+            };
+            let fitted = fit_dp(&acc.name, text_w, title_dp);
+            let est_nw = meas_name(&fitted).min(text_w);
             items.push((
                 fitted,
                 nx,
                 ry + 8.0,
-                nw,
+                text_w,
                 TextRole::BodyBold,
                 title_dp,
                 text_rgb,
             ));
-            if nw >= 120.0 {
-                let bx = nx + est_nw + 6.0;
+            if can_badge {
+                let bx = nx + est_nw + 5.0;
                 crate::render::tier_badge::draw_tier_badge_card(
                     v,
                     items,
@@ -229,7 +250,7 @@ pub(super) fn draw_stacked_plans_body(
             }
             items.push((sum_fit, sx, ry + 9.0, sw, TextRole::Numeric, body_dp, sc));
         } else {
-            let (ref summary, row_sum_w, row_name_w) = pre[i];
+            let (ref summary, row_sum_w, row_name_w, bpw) = pre[i];
             let sum_fit = fit_label_text(summary, row_sum_w, &meas_num);
             let (sx, sw) = trailing_text_x(
                 renderer.dwrite.as_ref(),
@@ -243,10 +264,13 @@ pub(super) fn draw_stacked_plans_body(
             );
             let aligned =
                 stacked_plan_row_geom_adaptive(card_w, pad_dp, col_sum_w, Some(col_name_w));
-            let (nx, nw, bar_opt, _) = if aligned.2.is_some() {
-                aligned
+            let (use_sum_w, (nx, nw, bar_opt, _)) = if aligned.2.is_some() {
+                (col_sum_w, aligned)
             } else {
-                stacked_plan_row_geom_adaptive(card_w, pad_dp, row_sum_w, Some(row_name_w))
+                (
+                    row_sum_w,
+                    stacked_plan_row_geom_adaptive(card_w, pad_dp, row_sum_w, Some(row_name_w)),
+                )
             };
             if let Some((bx, bw)) = bar_opt {
                 draw_card_progress_bar(
@@ -264,19 +288,26 @@ pub(super) fn draw_stacked_plans_body(
                     cx.is_dark,
                 );
             }
-            let fitted = fit_label_text(&acc.name, nw, &meas_name);
-            let est_nw = meas_name(&fitted).min(nw);
+            let avail_b = stacked_plan_name_budget(card_w, pad_dp, use_sum_w);
+            let can_badge = bpw > 0.0 && avail_b >= 96.0 && nw >= bpw + 46.0;
+            let text_w = if can_badge {
+                (nw - bpw - 5.0).max(40.0)
+            } else {
+                nw
+            };
+            let fitted = fit_label_text(&acc.name, text_w, &meas_name);
+            let est_nw = meas_name(&fitted).min(text_w);
             items.push((
                 fitted,
                 nx,
                 ry + (row_h - 17.0) * 0.5,
-                nw,
+                text_w,
                 TextRole::BodyBold,
                 title_dp,
                 text_rgb,
             ));
-            if nw >= 120.0 {
-                let bx = nx + est_nw + 6.0;
+            if can_badge {
+                let bx = nx + est_nw + 5.0;
                 crate::render::tier_badge::draw_tier_badge_card(
                     v,
                     items,
@@ -284,7 +315,7 @@ pub(super) fn draw_stacked_plans_body(
                     acc.plan_tier.as_deref(),
                     bx,
                     ry + (row_h - 15.0) * 0.5,
-                    (sx - 6.0 - bx).max(0.0),
+                    (nx + nw - bx).max(0.0),
                     s,
                     cx.is_dark,
                     crate::render::palette_presets::active_frame_palette(),

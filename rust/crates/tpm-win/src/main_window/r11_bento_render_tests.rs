@@ -387,7 +387,7 @@ fn bento_overview_composition_and_narrow_fallback() -> Result<(), String> {
         .iter()
         .any(|h| h.action == HitAction::SelectDashboardDensity(DashboardDensity::Classic)));
 
-    // Narrow `cw = 640 < 700` falls back to Classic without mutating persisted Bento.
+    // Narrow `cw = 552 < 580` falls back to Classic without mutating persisted Bento.
     let mut texts_n = Vec::new();
     let mut hits_n = Vec::new();
     render_overview_tab_with_pulse(
@@ -399,7 +399,7 @@ fn bento_overview_composition_and_narrow_fallback() -> Result<(), String> {
         icons,
         72.0,
         40.0,
-        640.0,
+        552.0,
         1120.0,
         0.0,
         1.0,

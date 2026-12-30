@@ -274,7 +274,7 @@ fn crossfilter_tooltip_spec_matches_hovered_bucket_and_print_rects() -> Result<(
         assert_eq!(lines.len(), 3);
         assert!(lines[0].ends_with(" 用量明细"));
         assert!(!lines[1].contains("NaN"));
-        assert_eq!(hy, 468.0);
+        assert_eq!(hy, 416.0);
         let st = r11_rich_state(&base, is_dark, PaletteId::Blue, DashboardDensity::Bento);
         let (lw, _) = split_62_38(832.0);
         let (plot_x, plot_w) = trend_plot_geom(72.0, lw);
@@ -319,6 +319,11 @@ fn crossfilter_tooltip_spec_matches_hovered_bucket_and_print_rects() -> Result<(
     let (lines, hx, hy) = crossfilter_tooltip_spec(&base_d, true);
     let spec_cf = layout_hover_tooltip(&lines, hx, hy, 920.0, 640.0)
         .ok_or_else(|| "cf spec none".to_string())?;
+    assert!(
+        spec_cf.rect[1] + spec_cf.rect[3] <= 430.0,
+        "crossfilter tooltip must stay clear of X-axis ticks: {:?}",
+        spec_cf.rect
+    );
     let (_, hm_lines, hmx, hmy) = heatmap_hover_tooltip(0, 73);
     let spec_hm = layout_hover_tooltip(&hm_lines, hmx, hmy, 920.0, 760.0)
         .ok_or_else(|| "hm spec none".to_string())?;

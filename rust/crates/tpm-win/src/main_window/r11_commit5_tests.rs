@@ -125,7 +125,7 @@ fn p1_3_density_switcher_breakpoints_and_short_session_label() -> Result<(), Str
 
     let pal = resolve_palette_preset(true, PaletteId::Blue);
     let icons = BrandIconPool::global();
-    for (cw, expect_ov) in [(640.0_f32, 0_usize), (699.0, 0), (700.0, 2), (832.0, 2)] {
+    for (cw, expect_ov) in [(552.0_f32, 0_usize), (579.0, 0), (580.0, 2), (832.0, 2)] {
         let st = state_with_density(DashboardDensity::Bento);
         let mut pm = Pixmap::new(1000, 1800).ok_or("expected Some")?;
         let (mut texts, mut hits) = (Vec::new(), Vec::new());
@@ -159,8 +159,9 @@ fn p1_3_density_switcher_breakpoints_and_short_session_label() -> Result<(), Str
 
     for (cw, expect_tk) in [
         (452.0_f32, 0_usize),
-        (699.0, 0),
-        (779.0, 0),
+        (579.0, 0),
+        (580.0, 2),
+        (612.0, 2),
         (780.0, 2),
         (832.0, 2),
     ] {
@@ -185,7 +186,9 @@ fn p1_3_density_switcher_breakpoints_and_short_session_label() -> Result<(), Str
             0.0,
         );
         assert_eq!(count_density_hits(&hits), expect_tk, "tokens cw={cw}");
-        assert!(!texts.iter().any(|t| t.text.contains("本...")));
+        assert!(!texts
+            .iter()
+            .any(|t| t.text.contains("本...") || (t.text.contains('本') && t.text.contains('…'))));
         assert!(texts.iter().any(|t| t.text == "本次会话") || cw == 452.0);
         if cw == 452.0 {
             assert!(texts.iter().any(|t| t.text == "本次"));

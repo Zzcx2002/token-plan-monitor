@@ -344,11 +344,11 @@ fn p2_2_p2_6_heatmap_copy_yen_buttons_and_share_consistency() -> Result<(), Stri
         "no duplicate copy summary button inside bento body"
     );
     let sec_rgb = parse_hex_rgb(pal_d.text_secondary).ok_or("expected Some")?;
-    let clear_t = texts
-        .iter()
-        .find(|t| t.text == "清除筛选")
-        .ok_or("clear filter button")?;
-    assert_eq!(clear_t.rgb, sec_rgb, "清除筛选 demoted to secondary");
+    assert_eq!(
+        texts.iter().filter(|t| t.text == "清除筛选").count(),
+        0,
+        "deduplicated: no redundant 清除筛选 button inside bento body"
+    );
 
     let mut pm2 = Pixmap::new(1200, 1400).ok_or("expected Some")?;
     let (mut t2, mut h2) = (Vec::new(), Vec::new());

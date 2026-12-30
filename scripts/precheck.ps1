@@ -440,29 +440,62 @@ $Gates['banned_terms'] = [ordered]@{
     detail = if ($bannedPassed) { '0 banned-term hits' } else { "Found $($BannedHits.Count) banned-term hit(s)" }
 }
 
-# Gate 5: tpm-oracle suite (184/184 0 diff)
+# Gate 5: tpm-oracle unit tests + full-mode oracle_diff.py --all (184/184 0 diff)
 $oraclePassed = $false
 $oracleCount = 0
+$oracleFixtures = 0
+$oracleDiffs = 0
 $oracleDetail = ''
 if (Test-Path -LiteralPath (Join-Path $RustDir 'crates\tpm-oracle\Cargo.toml') -PathType Leaf) {
     $orRes = Invoke-Native -FilePath 'cargo' -Arguments @('test', '-p', 'tpm-oracle', '--locked') -WorkingDir $RustDir
-    $oraclePassed = ($orRes.ExitCode -eq 0)
+    $oracleUnitOk = ($orRes.ExitCode -eq 0)
     foreach ($ln in $orRes.Lines) {
         if ($ln -match 'test result: ok\.\s+(\d+)\s+passed') {
             $oracleCount += [int]$Matches[1]
         }
     }
-    if ($oraclePassed) {
-        $oracleDetail = "$oracleCount passed"
-    } else {
+    if (-not $oracleUnitOk) {
         $oracleDetail = ($orRes.Lines | Select-Object -Last 20) -join '; '
+    } elseif ($Mode -eq 'full') {
+        $obRes = Invoke-Native -FilePath 'cargo' -Arguments @('build', '--release', '-p', 'tpm-oracle', '--locked') -WorkingDir $RustDir
+        if ($obRes.ExitCode -ne 0) {
+            $oracleDetail = 'oracle release build failed: ' + (($obRes.Lines | Select-Object -Last 15) -join '; ')
+        } else {
+            $targetBase = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { Join-Path $RustDir 'target' }
+            $oracleBin = Join-Path $targetBase 'release\tpm-oracle.exe'
+            $pyExe = Join-Path $RepoRoot '.venv\Scripts\python.exe'
+            if (-not (Test-Path -LiteralPath $pyExe -PathType Leaf)) {
+                $altPy = 'E:\token-plan-monitor\.venv\Scripts\python.exe'
+                $pyExe = if (Test-Path -LiteralPath $altPy -PathType Leaf) { $altPy } else { 'python' }
+            }
+            $odScript = Join-Path $RepoRoot 'scripts\oracle_diff.py'
+            $odRes = Invoke-Native -FilePath $pyExe -Arguments @($odScript, '--all', '--oracle-bin', $oracleBin) -WorkingDir $RepoRoot
+            foreach ($ln in $odRes.Lines) {
+                if ($ln -match 'TOTAL:\s+(\d+)\s+fixtures,\s+(\d+)\s+diff') {
+                    $oracleFixtures = [int]$Matches[1]
+                    $oracleDiffs = [int]$Matches[2]
+                }
+            }
+            $oraclePassed = ($odRes.ExitCode -eq 0) -and ($oracleFixtures -ge 184) -and ($oracleDiffs -eq 0)
+            if ($oraclePassed) {
+                $oracleDetail = "unit=$oracleCount passed; oracle_diff=$oracleFixtures/$oracleFixtures $oracleDiffs diff"
+            } else {
+                $oracleDetail = "oracle_diff failed (exit=$($odRes.ExitCode), fixtures=$oracleFixtures, diff=$oracleDiffs): " + (($odRes.Lines | Select-Object -Last 10) -join '; ')
+            }
+        }
+    } else {
+        $oraclePassed = $true
+        $oracleDetail = "unit=$oracleCount passed (oracle_diff runs in full mode)"
     }
 } else {
     $oracleDetail = 'Missing rust/crates/tpm-oracle/Cargo.toml'
 }
 $Gates['oracle'] = [ordered]@{
     passed = $oraclePassed
-    passed_count = $oracleCount
+    passed_count = if ($Mode -eq 'full') { $oracleFixtures } else { $oracleCount }
+    unit_tests_passed = $oracleCount
+    oracle_fixtures = $oracleFixtures
+    oracle_diffs = $oracleDiffs
     detail = $oracleDetail
 }
 

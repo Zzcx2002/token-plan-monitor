@@ -247,23 +247,23 @@ fn draw_radial_gauge(
             let srgb = tpm_core::presentation::mix_rgb(rgb, (0, 0, 0), 0.12);
             draw_chord_ring_grad(pm, [cx, cy, r, -90.0, pct * 3.6, sw], [srgb, rgb]);
         }
-    }
-    let (sy, sx) = ((-90.0 + 30.0 * 3.6_f32) * std::f32::consts::PI / 180.0).sin_cos();
-    let mut pb = PathBuilder::new();
-    pb.move_to(cx + (r - sw * 0.55) * sx, cy + (r - sw * 0.55) * sy);
-    pb.line_to(cx + (r + sw * 0.55) * sx, cy + (r + sw * 0.55) * sy);
-    if let Some(tick) = pb.finish() {
-        let mut p = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
-        p.set_color(hex_color(palette.headroom_threshold, 255));
-        let st = Stroke {
-            width: 1.5,
-            line_cap: LineCap::Round,
-            ..Stroke::default()
-        };
-        pm.stroke_path(&tick, &p, &st, Transform::identity(), None);
+        let (sy, sx) = ((-90.0 + 30.0 * 3.6_f32) * std::f32::consts::PI / 180.0).sin_cos();
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx + (r - sw * 0.55) * sx, cy + (r - sw * 0.55) * sy);
+        pb.line_to(cx + (r + sw * 0.55) * sx, cy + (r + sw * 0.55) * sy);
+        if let Some(tick) = pb.finish() {
+            let mut p = Paint {
+                anti_alias: true,
+                ..Paint::default()
+            };
+            p.set_color(hex_color(palette.headroom_threshold, 255));
+            let st = Stroke {
+                width: 1.5,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            pm.stroke_path(&tick, &p, &st, Transform::identity(), None);
+        }
     }
 }
 
@@ -340,7 +340,7 @@ pub(crate) fn render_bento_hero(
         texts,
         &rem_str,
         lx + 14.0,
-        gcy - 15.0,
+        gcy - 17.0,
         diam,
         24.0,
         TextRole::MetricKpi,
@@ -351,11 +351,11 @@ pub(crate) fn render_bento_hero(
         texts,
         "最低余量",
         lx + 14.0,
-        gcy + 9.0,
+        gcy + 10.0,
         diam,
         14.0,
         TextRole::BodyMedium,
-        11.0,
+        10.0,
         palette.muted,
     );
 
@@ -448,7 +448,7 @@ pub(crate) fn render_bento_hero(
     );
 
     // 3-node nearest-reset countdown timeline (replaces duplicate mini bars).
-    let (tl_y, tl_x0, tl_w) = (ly + 126.0, lx + 26.0, (col_w - 52.0).max(60.0));
+    let (tl_y, tl_x0, tl_w) = (ly + 126.0, lx + 12.0, (col_w - 24.0).max(60.0));
     fill_rounded_rect(
         pm,
         tl_x0 * scale,
@@ -496,27 +496,32 @@ pub(crate) fn render_bento_hero(
             hex_color(tone_hex, 255),
         );
         let lbl_w = slot_w.max(54.0);
-        let (lx_n, mw) = (nx - lbl_w * 0.5, lbl_w - 4.0);
+        let lbl_dp = if nodes.len() >= 3 && slot_w < 140.0 {
+            10.0
+        } else {
+            11.0
+        };
+        let (lx_n, mw) = (nx - lbl_w * 0.5, lbl_w - 2.0);
         push_text_centered(
             texts,
-            fit_dp(&acc.name, mw, 11.0),
+            fit_dp(&acc.name, mw, lbl_dp),
             lx_n,
             tl_y + 9.0,
             lbl_w,
             15.0,
             TextRole::BodyMedium,
-            11.0,
+            lbl_dp,
             palette.text_secondary,
         );
         push_text_centered(
             texts,
-            fit_dp(&format!("{rst} · {rem:.0}%"), mw, 11.0),
+            fit_dp(&format!("{rst} · {rem:.0}%"), mw, lbl_dp),
             lx_n,
             tl_y + 24.0,
             lbl_w,
             15.0,
             TextRole::BodyMedium,
-            11.0,
+            lbl_dp,
             palette.muted,
         );
         hits.push(HitRegion {

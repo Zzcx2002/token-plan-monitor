@@ -166,10 +166,12 @@ pub fn estimate_text_width_dp(text: &str, font_dp: f32) -> f32 {
             0.30
         } else if matches!(ch, 'i' | 'l' | 'I' | '.' | ',' | ':' | ';' | '!' | '|') {
             0.32
+        } else if matches!(ch, 't' | 'f' | 'r' | 'j') {
+            0.38
         } else if ch == '…' {
             0.90
         } else {
-            0.58
+            0.54
         };
         w += adv * font_dp;
     }

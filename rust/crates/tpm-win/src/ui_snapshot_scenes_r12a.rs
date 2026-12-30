@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::main_window::controls::HitAction;
 use crate::main_window::settings::SettingsState;
 use crate::main_window::snapshot_hooks::SidebarSnapshotOpts;
 use crate::main_window::tab_history::HistoryTabState;
@@ -20,7 +21,115 @@ use crate::ui_snapshot_scenes::SnapshotScene;
 use crate::ui_snapshot_scenes_r11::{push_r11_main, r11_rich_state};
 
 pub(crate) const R12A_TOOLTIP_LINES: &[&str] = &["等待审批 · Bash"];
-pub(crate) const R12A_TOOLTIP_ANCHOR: (f32, f32) = (772.0, 290.0);
+pub(crate) const R12A_HOVER_SCROLL_Y: f32 = 304.0;
+pub(crate) const R12A_HOVER_CARD_ID: &str = "r12a-volc-coding";
+
+pub(crate) fn r12a_hover_tooltip_opts() -> SidebarSnapshotOpts {
+    SidebarSnapshotOpts {
+        user_collapsed: true,
+        hover_action: Some(HitAction::DrillDownPlanHistory(
+            R12A_HOVER_CARD_ID.to_string(),
+        )),
+        hover_tooltip_match: Some(R12A_TOOLTIP_LINES[0].to_string()),
+        ..SidebarSnapshotOpts::default()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn r12a_overview_state_for_test(is_dark: bool) -> ViewState {
+    let base = crate::state_fixtures::fixture_view_state(is_dark, false);
+    r12a_state(&base, is_dark, PaletteId::Blue)
+}
+
+/// Distribute `m3_models` evenly across 24 hourly buckets so Today KPIs equal table totals exactly.
+pub(crate) fn populate_reconciled_today_hourly(
+    dash: &mut crate::state_dashboard::DashboardViewData,
+    m3_models: &[crate::state_m3::TokenModelRow],
+    n_models: usize,
+) {
+    use crate::state_dashboard::{HourlyModelSourceCell, HourlyPointView};
+    use crate::state_m3::TokenDims;
+    use rust_decimal::Decimal;
+    let src_idx_of = |src: &str| -> u8 {
+        dash.source_dict
+            .iter()
+            .position(|s| s.source_id == src)
+            .unwrap_or(0) as u8
+    };
+    let costs_c: [i128; 4] = [842, 491, 337, 194];
+    let (mut t_dims, mut t_req, mut t_cost_c, mut t_sav_f) =
+        (TokenDims::default(), 0u64, 0i128, 0.0_f64);
+    for slot in &mut dash.today_hourly {
+        *slot = HourlyPointView::default();
+    }
+    for (mi, m) in m3_models.iter().take(n_models).enumerate() {
+        let mc = costs_c.get(mi).copied().unwrap_or(100) as f64 / 100.0;
+        let ms = mc * 0.24;
+        let ws: [f64; 24] = std::array::from_fn(|h| 0.55 + ((h * 7 + mi * 3) % 9) as f64 * 0.14);
+        let wsum: f64 = ws.iter().sum();
+        let (mut ai, mut acr, mut ao, mut ar, mut arq, mut ac, mut asv) =
+            (0u64, 0u64, 0u64, 0u64, 0u64, 0.0, 0.0);
+        for h in 0..24usize {
+            let last = h == 23;
+            let frac = ws[h] / wsum;
+            let part = |tot: u64, acc: &mut u64| {
+                let v = if last {
+                    tot.saturating_sub(*acc)
+                } else {
+                    (tot as f64 * frac) as u64
+                };
+                *acc = acc.saturating_add(v);
+                v
+            };
+            let dims = TokenDims {
+                input: part(m.dims.input, &mut ai),
+                cache_read: part(m.dims.cache_read, &mut acr),
+                cache_write: 0,
+                pure_output: part(m.dims.pure_output, &mut ao),
+                reasoning: part(m.dims.reasoning, &mut ar),
+            };
+            let req = part(m.requests, &mut arq);
+            let ch = if last { (mc - ac).max(0.0) } else { mc * frac };
+            let sh = if last { (ms - asv).max(0.0) } else { ms * frac };
+            ac += ch;
+            asv += sh;
+            let th = &mut dash.today_hourly[h];
+            th.dims.input += dims.input;
+            th.dims.cache_read += dims.cache_read;
+            th.dims.pure_output += dims.pure_output;
+            th.dims.reasoning += dims.reasoning;
+            th.requests += req;
+            th.cost += format!("{ch:.4}").parse::<Decimal>().unwrap_or_default();
+            th.cache_saved += format!("{sh:.4}").parse::<Decimal>().unwrap_or_default();
+            dash.hourly_cells.push(HourlyModelSourceCell {
+                hour: h as u8,
+                source_idx: src_idx_of(&m.source_id),
+                model_idx: mi as u16,
+                requests: req as u32,
+                dims,
+                cost_f64: ch,
+                cache_saved_f64: sh,
+            });
+        }
+        t_dims.input += m.dims.input;
+        t_dims.cache_read += m.dims.cache_read;
+        t_dims.pure_output += m.dims.pure_output;
+        t_dims.reasoning += m.dims.reasoning;
+        t_req += m.requests;
+        t_cost_c += costs_c.get(mi).copied().unwrap_or(100);
+        t_sav_f += ms;
+    }
+    dash.windows[0].dims = t_dims;
+    dash.windows[0].total_tokens = t_dims.total();
+    dash.windows[0].requests = t_req;
+    dash.windows[0].cost = Decimal::from_i128_with_scale(t_cost_c, 2);
+    dash.windows[0].cache_saved_cost = format!("{t_sav_f:.2}")
+        .parse::<Decimal>()
+        .unwrap_or_default();
+    dash.windows[0].cache_hit_rate_pct = t_dims.cache_hit_rate() as f32;
+    dash.windows[0].active_models = n_models as u16;
+    dash.windows[0].active_sources = dash.source_dict.len().clamp(1, 16) as u16;
+}
 
 fn r12a_win(
     label: &str,
@@ -111,6 +220,7 @@ fn r12a_accounts() -> Vec<PlanAccountView> {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ag_row(
     brand_id: &str,
     title: &str,
@@ -344,7 +454,7 @@ pub(crate) fn push_r12a_scenes(
         r12a_state(&dark_base, true, PaletteId::Blue),
         MainTab::Tokens,
         700.0,
-        800.0,
+        1140.0,
         0.0,
         r12a_rail(),
         OverviewTabState::default(),
@@ -443,8 +553,8 @@ pub(crate) fn push_r12a_scenes(
             let mut st = r12a_state(&card_base, true, PaletteId::Blue);
             st.card_style = CardStyle::Bar;
             st.card_plan_mode = CardPlanMode::Stacked;
-            let frame = render_card_snapshot(&st, renderer, 384.0, 210.0, 100)?;
-            Ok((384.0, 210.0, frame))
+            let frame = render_card_snapshot(&st, renderer, 384.0, 228.0, 100)?;
+            Ok((384.0, 228.0, frame))
         }),
     });
     push_r11_main(
@@ -455,19 +565,8 @@ pub(crate) fn push_r12a_scenes(
         MainTab::Overview,
         920.0,
         640.0,
-        290.0,
-        SidebarSnapshotOpts {
-            user_collapsed: true,
-            hover_tooltip: Some((
-                R12A_TOOLTIP_LINES
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect(),
-                R12A_TOOLTIP_ANCHOR.0,
-                R12A_TOOLTIP_ANCHOR.1,
-            )),
-            ..SidebarSnapshotOpts::default()
-        },
+        R12A_HOVER_SCROLL_Y,
+        r12a_hover_tooltip_opts(),
         r12a_ov(),
         TokensTabState::default(),
         HistoryTabState::default(),

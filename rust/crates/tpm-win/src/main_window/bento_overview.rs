@@ -157,6 +157,48 @@ pub(crate) fn draw_bento_card_interactive(
 }
 
 pub(crate) const DENSITY_SWITCH_W_DP: f32 = 184.0;
+pub(crate) const DENSITY_SWITCH_COMPACT_W_DP: f32 = 96.0;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_density_switcher_compact(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    density: DashboardDensity,
+    x: f32,
+    y: f32,
+    h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let items = [
+        (
+            "Bento",
+            HitAction::SelectDashboardDensity(DashboardDensity::Bento),
+        ),
+        (
+            "经典",
+            HitAction::SelectDashboardDensity(DashboardDensity::Classic),
+        ),
+    ];
+    let active = usize::from(density == DashboardDensity::Classic);
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        x,
+        y,
+        DENSITY_SWITCH_COMPACT_W_DP,
+        h,
+        8.0,
+        scale,
+        &items,
+        active,
+        None,
+        None,
+        palette,
+    );
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_density_switcher(

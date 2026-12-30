@@ -313,6 +313,7 @@ pub(crate) fn push_r10_scenes(
                 rail_tooltip_item: Some(2),
                 focus_slot: None,
                 hover_tooltip: None,
+                ..SidebarSnapshotOpts::default()
             },
             |_, _, _, _| {},
         );
@@ -339,6 +340,7 @@ pub(crate) fn push_r10_scenes(
                 290.0,
                 150.0,
             )),
+            ..SidebarSnapshotOpts::default()
         },
         |_, _, _, _| {},
     );

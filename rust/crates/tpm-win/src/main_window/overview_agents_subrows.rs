@@ -133,6 +133,9 @@ pub(in crate::main_window) fn render_orphan_row(
     );
     let role_txt = display_role_badge_zh(&sub.subagent_kind, sub.is_orca);
     let rw = role_badge_width_dp(&role_txt);
+    let hc_bdr = (crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc)
+        .then_some(palette.border);
     draw_pill(
         pm,
         cols.role_x,
@@ -141,7 +144,7 @@ pub(in crate::main_window) fn render_orphan_row(
         20.0,
         10.0,
         palette.subagent_surface,
-        None,
+        hc_bdr,
         scale,
     );
     push_text_centered(
@@ -257,6 +260,9 @@ pub(in crate::main_window) fn render_child_row(
     );
     let role_txt = display_role_badge_zh(&sub.subagent_kind, sub.is_orca);
     let role_w = role_badge_width_dp(&role_txt);
+    let hc_bdr = (crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc)
+        .then_some(palette.border);
     draw_pill(
         pm,
         cols.role_x,
@@ -265,7 +271,7 @@ pub(in crate::main_window) fn render_child_row(
         20.0,
         10.0,
         palette.subagent_surface,
-        None,
+        hc_bdr,
         scale,
     );
     push_text_centered(

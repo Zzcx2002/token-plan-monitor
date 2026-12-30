@@ -20,8 +20,7 @@ use crate::main_window::tab_tokens::TokensTabState;
 use crate::state::{PlanAccountView, ViewState};
 use crate::state_dashboard::{
     DailyModelSourceCell, DashboardDensity, DashboardUiPrefs, DashboardViewData, HeatmapDayCell,
-    HourlyModelSourceCell, HourlyPointView, MiniSparkline, ModelDictEntry, PaletteId,
-    SourceDictEntry,
+    MiniSparkline, ModelDictEntry, PaletteId, SourceDictEntry,
 };
 use crate::state_m3::{MainTab, TokenDims};
 use crate::surfaces::snapshot_hooks::render_island_snapshot;
@@ -37,7 +36,9 @@ pub(crate) fn heatmap_hover_tooltip(shown: usize, idx: usize) -> (f32, Vec<Strin
     ];
     let scroll_y = 90.0 + 27.0 * shown as f32;
     let header_bottom = 662.0 + 27.0 * shown as f32 - scroll_y;
-    (scroll_y, lines, 93.0, header_bottom + 158.0)
+    let (ax, ay) =
+        crate::main_window::bento_heatmap::heatmap_tooltip_anchor_above(88.0, header_bottom);
+    (scroll_y, lines, ax, ay)
 }
 
 fn dims_of(input: u64, cache_read: u64, out_part: u64) -> TokenDims {
@@ -79,12 +80,6 @@ fn build_r11_dashboard(
             });
         }
     }
-    let src_idx_of = |src: &str| -> u8 {
-        dash.source_dict
-            .iter()
-            .position(|s| s.source_id == src)
-            .unwrap_or(0) as u8
-    };
     let n_models = dash.model_dict.len().clamp(1, 4);
 
     let tok_totals = [4_820_000u64, 31_500_000, 128_400_000, 342_900_000];
@@ -125,38 +120,15 @@ fn build_r11_dashboard(
         w.spark_activity = MiniSparkline::from_raw(&series);
     }
 
-    for h in 0..24usize {
-        let s = 0.35 + ((h * 5) % 11) as f64 * 0.11 + (h as f64 / 30.0);
-        let base_in = (18_000.0 * s) as u64;
-        let base_cr = (62_000.0 * s) as u64;
-        let base_out = (9_000.0 * s) as u64;
-        let dims = dims_of(base_in, base_cr, base_out);
-        dash.today_hourly[h] = HourlyPointView {
-            dims,
-            cost: Decimal::from_i128_with_scale((45 + h as i128 * 6) * 10, 3),
-            cache_saved: Decimal::from_i128_with_scale((12 + h as i128 * 2) * 10, 3),
-            requests: 3 + (h % 5) as u64,
-        };
-    }
-
-    for h in 0..24usize {
-        for mi in 0..n_models {
-            let m = &m3_models[mi];
-            let w = 0.55 + ((h * 7 + mi * 3) % 9) as f64 * 0.14;
-            let f = |v: u64| (v as f64 / 22.0 * w) as u64;
-            let dims = dims_of(f(m.dims.input), f(m.dims.cache_read), f(m.dims.pure_output));
-            let cost = m.dims.total() as f64 * 3.4e-6 * w;
-            dash.hourly_cells.push(HourlyModelSourceCell {
-                hour: h as u8,
-                source_idx: src_idx_of(&m.source_id),
-                model_idx: mi as u16,
-                requests: 2 + ((h + mi) % 4) as u32,
-                dims,
-                cost_f64: cost,
-                cache_saved_f64: cost * 0.24,
-            });
-        }
-    }
+    crate::ui_snapshot_scenes_r12a::populate_reconciled_today_hourly(
+        &mut dash, m3_models, n_models,
+    );
+    let src_idx_of = |src: &str| -> u8 {
+        dash.source_dict
+            .iter()
+            .position(|s| s.source_id == src)
+            .unwrap_or(0) as u8
+    };
     for off in 0..30usize {
         for mi in 0..n_models {
             let m = &m3_models[mi];
@@ -177,8 +149,8 @@ fn build_r11_dashboard(
     }
 
     dash.hero.effective_daily_budget = Some(Decimal::from_i128_with_scale(50, 0));
-    dash.hero.today_cost = Decimal::from_i128_with_scale(1864, 2);
-    dash.hero.today_cache_saved = Decimal::from_i128_with_scale(420, 2);
+    dash.hero.today_cost = dash.windows[0].cost;
+    dash.hero.today_cache_saved = dash.windows[0].cache_saved_cost;
     dash.populate_hero_runtime(accounts, agent_groups, agents);
 
     for idx in 0..84usize {
@@ -219,6 +191,12 @@ pub(crate) fn r11_rich_state(
         density,
         palette,
     );
+    let costs_c: [i128; 4] = [842, 491, 337, 194];
+    for (i, mm) in m3.metered_models.iter_mut().enumerate() {
+        if let Some(&c) = costs_c.get(i) {
+            mm.cost = Decimal::from_i128_with_scale(c, 2);
+        }
+    }
     m3.dashboard = dash;
     st.m3 = Some(Arc::new(m3));
     st
@@ -350,7 +328,7 @@ pub(crate) fn crossfilter_tooltip_spec(
             ],
             None => vec!["用量明细".to_string(), "Token 合计 —".to_string()],
         };
-    (lines, hx, 468.0)
+    (lines, hx, 416.0)
 }
 
 pub(crate) fn push_r11_scenes(

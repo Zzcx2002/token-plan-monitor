@@ -502,37 +502,43 @@ pub(crate) fn render_bento_trend(
         );
         let mean_lbl = format!("均值 {}", format_tokens_compact(mean.round() as u64));
         let pill_w = (estimate_text_width_dp(&mean_lbl, 10.0) + 10.0).clamp(58.0, 140.0);
-        let ly = if my - 19.0 >= plot_y + 2.0 {
-            my - 19.0
+        let hdr_x = origin_x + w - legend_w - 12.0 - pill_w - 10.0;
+        let (px, ly) = if hdr_x >= origin_x + 118.0 {
+            (hdr_x, y + 11.0)
         } else {
-            (my + 4.0).min(plot_bottom - 16.0)
+            let py = if my - 19.0 >= plot_y + 2.0 {
+                my - 19.0
+            } else {
+                (my + 4.0).min(plot_bottom - 16.0)
+            };
+            (plot_x + plot_w - pill_w - 4.0, py)
         };
+        let sb = crate::render::surface_tokens::rgba_color(
+            crate::render::surface_tokens::SoftMainTokens::resolve(is_dark).border,
+        );
         fill_rounded_rect(
             pm,
-            (plot_x + 4.0) * scale,
+            px * scale,
             ly * scale,
             pill_w * scale,
             14.0 * scale,
             3.0 * scale,
             hex_color(palette.card, 255),
         );
-        let soft_border = crate::render::surface_tokens::rgba_color(
-            crate::render::surface_tokens::SoftMainTokens::resolve(is_dark).border,
-        );
         stroke_rounded_rect(
             pm,
-            (plot_x + 4.0) * scale,
+            px * scale,
             ly * scale,
             pill_w * scale,
             14.0 * scale,
             3.0 * scale,
             1.0,
-            soft_border,
+            sb,
         );
         push_text(
             texts,
             mean_lbl,
-            plot_x + 9.0,
+            px + 5.0,
             ly,
             (pill_w - 8.0).max(20.0),
             13.0,

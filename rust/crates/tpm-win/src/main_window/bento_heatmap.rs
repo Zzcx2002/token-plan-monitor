@@ -27,6 +27,12 @@ pub(crate) const HEATMAP_GAP_DP: f32 = 3.0;
 pub(crate) const HEATMAP_RADIUS_DP: f32 = 2.5;
 pub(crate) const HEATMAP_BEFORE_NOTE: &str = "早于数据起始日的格子留空显示";
 
+/// Place heatmap hover tooltip cleanly above the card header, aligned left of right-side legend/summary.
+#[inline]
+pub(crate) fn heatmap_tooltip_anchor_above(gx: f32, header_bottom: f32) -> (f32, f32) {
+    ((gx - 12.0).max(8.0), header_bottom + 8.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeatmapStats {
     pub active_days: usize,
@@ -243,7 +249,7 @@ pub(crate) fn render_bento_heatmap(
         ("单日峰值", format_tokens_compact(stats.peak_tokens)),
         ("日均 Token", format_tokens_compact(stats.avg_daily_tokens)),
     ];
-    let mw = (rw / 2.0).max(58.0);
+    let mw = (rw / 2.0).clamp(58.0, 148.0);
     for (mi, (lbl, val)) in m_items.iter().enumerate() {
         let mx = rx + (mi % 2) as f32 * mw;
         let my = header_bottom + 36.0 + (mi / 2) as f32 * 30.0;
@@ -399,7 +405,7 @@ fn draw_heatmap_cell(
             pm,
             rect,
             scale,
-            hex_color(palette.border_subtle, if is_hovered { 255 } else { 150 }),
+            hex_color(palette.muted, if is_hovered { 255 } else { 140 }),
         );
         vec![date_lbl, "采集开始前暂无记录".to_string()]
     };

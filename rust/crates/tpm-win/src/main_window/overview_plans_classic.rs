@@ -12,7 +12,7 @@ use crate::main_window::controls::{
 };
 use crate::main_window::tab_overview::{overview_offline, overview_rings, OverviewTabState};
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{draw_progress_bar, hex_color};
+use crate::render::canvas::{draw_progress_bar_toned, hex_color};
 use crate::state::{CardStyle, ViewState};
 use crate::win32_sys::dwrite::TextRole;
 
@@ -247,7 +247,13 @@ pub(crate) fn render_classic_plan_cards(
                                 is_dark,
                                 palette,
                             );
-                            draw_progress_bar(
+                            let pid = crate::render::palette_presets::active_frame_palette();
+                            let bar_hex =
+                                crate::render::palette_presets::resolve_quota_window_color(
+                                    is_dark, pid, &w.label, wi, rem, &w.tone, &w.risk, palette,
+                                );
+                            let _ = lvl;
+                            draw_progress_bar_toned(
                                 pm,
                                 (origin_x + 14.0) * scale,
                                 (wy + 19.0 + row_extra) * scale,
@@ -255,7 +261,8 @@ pub(crate) fn render_classic_plan_cards(
                                 7.0 * scale,
                                 rem,
                                 w.threshold_percent,
-                                lvl,
+                                bar_hex,
+                                None,
                                 palette,
                             );
                         }

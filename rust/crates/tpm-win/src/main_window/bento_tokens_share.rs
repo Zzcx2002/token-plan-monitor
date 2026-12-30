@@ -336,17 +336,16 @@ pub(crate) fn render_bento_share_card(
             3.5 * scale,
             hex_color(c[i % c.len()], if is_focused { 255 } else { 148 }),
         );
-        let val_str = if sum_all > 0 {
-            format!(
-                "{} {:.1}%",
-                format_tokens_compact(e.tokens),
-                e.tokens as f64 / sum_all as f64 * 100.0
-            )
+        let tok_str = format_tokens_compact(e.tokens);
+        let pct_str = if sum_all > 0 {
+            format!("{:.1}%", e.tokens as f64 / sum_all as f64 * 100.0)
         } else {
-            format_tokens_compact(e.tokens)
+            String::new()
         };
-        let vw = estimate_text_width_dp(&val_str, 11.0).min(w * 0.45);
-        let label_max_w = ((w - 48.0) - vw - 14.0).max(36.0);
+        let (tok_w, pct_w) = (48.0_f32, if pct_str.is_empty() { 0.0 } else { 40.0 });
+        let right_gap = if pct_w > 0.0 { 6.0 } else { 0.0 };
+        let val_block = tok_w + right_gap + pct_w;
+        let label_max_w = ((w - 46.0) - val_block - 8.0).max(36.0);
         push_text(
             texts,
             fit_dp(&e.label, label_max_w, 12.0),
@@ -368,21 +367,44 @@ pub(crate) fn render_bento_share_card(
                 palette.muted
             },
         );
+        let pct_x = origin_x + w - 14.0 - pct_w;
+        let tok_x = pct_x - right_gap - tok_w;
+        let tok_tw = estimate_text_width_dp(&tok_str, 12.0).min(tok_w);
         push_text(
             texts,
-            val_str,
-            (origin_x + w - 16.0 - vw).max(origin_x + 32.0 + label_max_w),
+            tok_str,
+            tok_x + (tok_w - tok_tw).max(0.0),
             ry + 7.0,
-            vw + 4.0,
+            tok_w,
             16.0,
-            TextRole::Numeric,
-            11.0,
+            TextRole::BodyMedium,
+            12.0,
             if selected {
                 palette.accent_link
+            } else if is_focused {
+                palette.text
             } else {
                 palette.muted
             },
         );
+        if !pct_str.is_empty() {
+            let pct_tw = estimate_text_width_dp(&pct_str, 10.0).min(pct_w);
+            push_text(
+                texts,
+                pct_str,
+                pct_x + (pct_w - pct_tw).max(0.0),
+                ry + 8.0,
+                pct_w,
+                16.0,
+                TextRole::Numeric,
+                10.0,
+                if selected {
+                    palette.accent_link
+                } else {
+                    palette.muted
+                },
+            );
+        }
         let action = if ts.share_by_source {
             let next = if ts.source_id == e.model_key {
                 "all".to_string()

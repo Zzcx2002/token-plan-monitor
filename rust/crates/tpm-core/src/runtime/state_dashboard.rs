@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 use crate::runtime::state::{AgentRowView, PlanAccountView};
 use crate::runtime::state_m3::{AgentGroupView, TokenDims, TokenRange};
 
-pub const BENTO_MIN_CONTENT_W_DP: f32 = 700.0;
+pub const BENTO_MIN_CONTENT_W_DP: f32 = 580.0;
 pub const MAX_SPARKLINE_POINTS: usize = 24;
 pub const HEATMAP_DAYS: usize = 84;
 pub const MAX_DASHBOARD_MODELS: usize = 32;

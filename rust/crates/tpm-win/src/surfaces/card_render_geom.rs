@@ -28,6 +28,20 @@ pub(crate) fn stacked_plan_row_geom(
     stacked_plan_row_geom_adaptive(card_w, pad_dp, sum_w, None)
 }
 
+/// Available name-column width budget before clamping to `desired_name_w`.
+pub(crate) fn stacked_plan_name_budget(card_w: f32, pad_dp: f32, sum_w: f32) -> f32 {
+    let name_x = pad_dp + 28.0;
+    let right_edge = pad_dp + card_w - 8.0;
+    let sum_x = (right_edge - sum_w).max(name_x + 44.0);
+    let avail_left = (sum_x - name_x).max(40.0);
+    let max_name_with_bar = avail_left - (36.0 + 6.0 + 8.0);
+    if max_name_with_bar >= 48.0 {
+        max_name_with_bar.min((card_w * 0.42).max(96.0)).max(48.0)
+    } else {
+        (sum_x - 6.0 - name_x).max(40.0)
+    }
+}
+
 pub(crate) fn stacked_plan_row_geom_adaptive(
     card_w: f32,
     pad_dp: f32,

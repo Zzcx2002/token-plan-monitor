@@ -178,15 +178,41 @@ RULES_JOINED="$(printf '%s\n' "${BLACKLIST_RULES[@]}")"
   git -C "$REPO_ROOT" diff --cached -U0
 } > "$DIFF_FILE"
 
-# Gate 5: Oracle tests
+# Gate 5: Oracle unit tests + full-mode oracle_diff.py --all (184/184 0 diff)
 ORACLE_PASSED=false
 ORACLE_COUNT=0
+ORACLE_FIXTURES=0
+ORACLE_DIFFS=0
 ORACLE_DETAIL=""
 if [ -f "$RUST_DIR/crates/tpm-oracle/Cargo.toml" ]; then
   if ORACLE_OUT="$(cd "$RUST_DIR" && cargo test -p tpm-oracle --locked 2>&1)"; then
-    ORACLE_PASSED=true
     ORACLE_COUNT="$(printf '%s\n' "$ORACLE_OUT" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')"
-    ORACLE_DETAIL="${ORACLE_COUNT} passed"
+    if [ "$MODE" = "full" ]; then
+      if OB_OUT="$(cd "$RUST_DIR" && cargo build --release -p tpm-oracle --locked 2>&1)"; then
+        TARGET_BASE="${CARGO_TARGET_DIR:-$RUST_DIR/target}"
+        ORACLE_BIN="$TARGET_BASE/release/tpm-oracle"
+        if [ ! -f "$ORACLE_BIN" ] && [ -f "$TARGET_BASE/release/tpm-oracle.exe" ]; then
+          ORACLE_BIN="$TARGET_BASE/release/tpm-oracle.exe"
+        fi
+        if OD_OUT="$(python3 "$REPO_ROOT/scripts/oracle_diff.py" --all --oracle-bin "$ORACLE_BIN" 2>&1)"; then
+          ORACLE_FIXTURES="$(printf '%s\n' "$OD_OUT" | awk '/TOTAL:/ { print $2 + 0 }' | tail -n 1)"
+          ORACLE_DIFFS="$(printf '%s\n' "$OD_OUT" | awk '/TOTAL:/ { print $4 + 0 }' | tail -n 1)"
+          if [ "${ORACLE_FIXTURES:-0}" -ge 184 ] && [ "${ORACLE_DIFFS:-1}" -eq 0 ]; then
+            ORACLE_PASSED=true
+            ORACLE_DETAIL="unit=${ORACLE_COUNT} passed; oracle_diff=${ORACLE_FIXTURES}/${ORACLE_FIXTURES} ${ORACLE_DIFFS} diff"
+          else
+            ORACLE_DETAIL="oracle_diff mismatch: fixtures=${ORACLE_FIXTURES:-0}, diff=${ORACLE_DIFFS:-1}"
+          fi
+        else
+          ORACLE_DETAIL="$(printf '%s\n' "$OD_OUT" | tail -n 10 | tr '\n' ' ')"
+        fi
+      else
+        ORACLE_DETAIL="$(printf '%s\n' "$OB_OUT" | tail -n 15 | tr '\n' ' ')"
+      fi
+    else
+      ORACLE_PASSED=true
+      ORACLE_DETAIL="unit=${ORACLE_COUNT} passed (oracle_diff runs in full mode)"
+    fi
   else
     ORACLE_DETAIL="$(printf '%s\n' "$ORACLE_OUT" | tail -n 15 | tr '\n' ' ')"
   fi
@@ -194,23 +220,21 @@ else
   ORACLE_DETAIL="Missing rust/crates/tpm-oracle/Cargo.toml"
 fi
 
-# Gate 6: release-win check (skipped in fast mode or non-Windows shells)
+# Gate 6: release-win check (skipped in fast mode or non-PowerShell shells)
 REL_PASSED=true
 REL_STATUS="skipped"
 REL_BYTES=0
 BINARY_SHA=""
 REL_DETAIL="skipped in fast mode"
 if [ "$MODE" = "full" ]; then
-  if [ "$OS_NAME" = "Darwin" ] || [ "$OS_NAME" = "Linux" ]; then
-    REL_DETAIL="release-win check requires Windows host (run scripts/precheck.ps1 --mode full)"
-  fi
+  REL_DETAIL="release-win check requires Windows PowerShell host (run scripts/precheck.ps1 --mode full)"
 fi
 
 # Finalize Gates 2/3/4, canonical receipt, and receipt_sha256 using python3.
 python3 - "$REPO_ROOT" "$BASE_REF" "$BASE_SHA" "$HEAD_SHA" "$MODE" "$RECEIPT_PATH" \
   "$CHANGED_TMP" "$UNTRACKED_TMP" "$DIFF_FILE" "$RULES_JOINED" \
   "$G1_PASSED" "$FMT_PASSED" "$CLIPPY_PASSED" "$FMT_DETAIL" \
-  "$ORACLE_PASSED" "$ORACLE_COUNT" "$ORACLE_DETAIL" \
+  "$ORACLE_PASSED" "$ORACLE_COUNT" "$ORACLE_FIXTURES" "$ORACLE_DIFFS" "$ORACLE_DETAIL" \
   "$REL_PASSED" "$REL_STATUS" "$REL_BYTES" "$REL_DETAIL" "$BINARY_SHA" <<'PYEOF'
 import fnmatch
 import hashlib
@@ -224,7 +248,7 @@ from pathlib import Path
     repo_root_s, base_ref, base_sha, head_sha, mode, receipt_path_s,
     changed_file, untracked_file, diff_file, rules_raw,
     g1_ok, fmt_ok, clippy_ok, fmt_detail,
-    oracle_ok, oracle_count, oracle_detail,
+    oracle_ok, oracle_count, oracle_fixtures, oracle_diffs, oracle_detail,
     rel_ok, rel_status, rel_bytes, rel_detail, binary_sha,
 ) = sys.argv[1:]
 
@@ -269,10 +293,15 @@ total_over_600 = rust_over_600 + swift_over_600
 loc_ok = (total_over_600 <= 3) and (len(over_2000) == 0)
 
 # Gate 3: Blacklist 0 diff
+def strip_dot_slash(s: str) -> str:
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
 def matches_blacklist(rel: str) -> bool:
-    norm = rel.lstrip("./").replace("\\", "/")
+    norm = strip_dot_slash(rel.replace("\\", "/"))
     for r in rules:
-        rr = r.lstrip("./")
+        rr = strip_dot_slash(r)
         if rr.endswith("/**"):
             if norm.lower().startswith(rr[:-2].lower()):
                 return True
@@ -293,7 +322,7 @@ bl_ok = len(blacklist_hits) == 0
 
 # Gate 4: Banned-term scan (dynamic codepoints; zero banned literals in script)
 def is_scan_target(rel: str) -> bool:
-    norm = rel.lstrip("./").replace("\\", "/")
+    norm = strip_dot_slash(rel.replace("\\", "/"))
     if norm.startswith("scripts/precheck.") or norm.startswith("tests/") or "/tests/" in norm:
         return False
     if norm.startswith("rust/crates/tpm-win/src/") and norm.endswith(".rs"):
@@ -363,7 +392,10 @@ gates = {
     },
     "oracle": {
         "passed": oracle_ok == "true",
-        "passed_count": int(oracle_count),
+        "passed_count": int(oracle_fixtures) if mode == "full" else int(oracle_count),
+        "unit_tests_passed": int(oracle_count),
+        "oracle_fixtures": int(oracle_fixtures),
+        "oracle_diffs": int(oracle_diffs),
         "detail": oracle_detail,
     },
     "release_win": {
