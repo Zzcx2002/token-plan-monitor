@@ -21,6 +21,7 @@ mod island_render;
 mod island_render_collapsed;
 mod island_render_expanded;
 mod island_snap;
+pub(crate) mod island_title;
 pub mod layered_shadow;
 pub mod menu;
 mod menu_input;

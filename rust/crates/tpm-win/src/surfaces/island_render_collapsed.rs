@@ -7,16 +7,17 @@ use tpm_core::presentation::SemanticPalette;
 
 use super::island_geom::{
     delta_badge_width_dp, draw_island_brand_icon, idle_compact_label, idle_compact_layout_for_w_dp,
-    is_idle_compact, island_clean_title, rgb_color, rgb_tuple, status_pill_label,
-    ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG, ISLAND_DARK, ISLAND_SOFT,
+    is_idle_compact, rgb_color, rgb_tuple, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG, ISLAND_DARK,
+    ISLAND_SOFT,
 };
 use super::island_render::push_centered_text;
 use super::island_snap::pill_border_color;
+use super::island_title::{compute_collapsed_layout, ISLAND_WAITING_FG, ISLAND_WAITING_SHELL_BG};
 use super::{hex_rgb, hex_rgba, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp, format_tokens_compact};
 use crate::render::agent_phase_anim::{
-    build_phase_slot, draw_agent_phase_icon, phase_anim_kind_for, PhaseSlotList, SlotBgSpec,
-    MAX_ISLAND_PHASE_SLOTS,
+    build_phase_slot_mode, draw_agent_phase_icon_mode, phase_anim_kind_for, PhaseColorMode,
+    PhaseSlotList, SlotBgSpec, MAX_ISLAND_PHASE_SLOTS,
 };
 use crate::render::app_icon::{draw_app_icon, AppIconStatus};
 use crate::render::canvas::fill_rounded_rect;
@@ -88,12 +89,12 @@ pub(super) fn draw_phase_indicator(
     icon_sz_dp: f32,
     pad_f: f32,
     s: f32,
-    bg_col: Color,
-    pal: &SemanticPalette,
+    _bg_col: Color,
+    _pal: &SemanticPalette,
     reduced: bool,
     snapshot: bool,
 ) {
-    draw_agent_phase_icon(
+    draw_agent_phase_icon_mode(
         view,
         phase,
         pad_f + cx_dp * s,
@@ -103,8 +104,7 @@ pub(super) fn draw_phase_indicator(
         false,
         reduced,
         snapshot,
-        bg_col,
-        pal,
+        PhaseColorMode::StdDark,
     );
 }
 
@@ -185,13 +185,13 @@ pub(super) fn draw_collapsed_island_body(
                 ((pad_dp + 30.0) * s).floor() as i32,
                 (pad_f + ch as f32 - 1.0).floor() as i32,
             ];
-            slots.push_slot(build_phase_slot(
+            slots.push_slot(build_phase_slot_mode(
                 k,
                 pad_f + 20.0 * s,
                 pad_f + mid_y * s,
                 10.0,
                 s,
-                true,
+                PhaseColorMode::StdDark,
                 SlotBgSpec::Solid {
                     rgb: ISLAND_SOFT.shell,
                 },
@@ -262,11 +262,13 @@ pub(super) fn draw_collapsed_island_body(
         );
         rx -= 4.0;
     }
+    let layout = compute_collapsed_layout(state, delta_tokens, renderer.icons);
     if let Some(a) = lead {
-        let st_lbl = status_pill_label(a);
+        let st_lbl = layout.pill_label;
         let pv = phase_visual(a.phase, pal);
         let is_approval = a.phase == AgentPhase::WaitingApproval;
-        let pw = (estimate_text_width_dp(st_lbl, 10.0) + 12.0).max(40.0);
+        let is_waiting = matches!(a.phase, AgentPhase::Waiting | AgentPhase::Idle);
+        let pw = layout.pill_w;
         let px = rx - pw;
         let ph = 18.0_f32;
         let py = mid_y - ph * 0.5;
@@ -275,6 +277,12 @@ pub(super) fn draw_collapsed_island_body(
                 rgb_color(ISLAND_DARK.approval_pill, 255),
                 rgb_tuple(ISLAND_DARK.approval_pill_text),
                 TextRole::BodyBold,
+            )
+        } else if is_waiting {
+            (
+                rgb_color(ISLAND_WAITING_SHELL_BG, 255),
+                rgb_tuple(ISLAND_WAITING_FG),
+                TextRole::Body,
             )
         } else {
             (
@@ -321,16 +329,17 @@ pub(super) fn draw_collapsed_island_body(
         );
         rx = px - 6.0;
     }
-    let title_x = 51.0_f32;
-    let title_w = (rx - title_x).max(24.0);
-    let raw_title = lead.map_or("等待中", |a| a.title.as_str());
-    text_items.push((
-        fit_dp(&island_clean_title(raw_title), title_w, 12.0),
-        title_x,
-        mid_y - 8.0,
-        title_w,
-        TextRole::BodyBold,
-        12.0,
-        text_rgb,
-    ));
+    if !layout.display_title.is_empty() {
+        let title_x = 51.0_f32;
+        let title_w = (rx - title_x).max(24.0);
+        text_items.push((
+            fit_dp(&layout.display_title, title_w, 12.0),
+            title_x,
+            mid_y - 8.0,
+            title_w,
+            TextRole::BodyBold,
+            12.0,
+            text_rgb,
+        ));
+    }
 }

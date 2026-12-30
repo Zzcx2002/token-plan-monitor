@@ -81,7 +81,7 @@ fn r11_30_new_scenes_153_total_all_16_groups_and_gate7_alpha() -> Result<(), Str
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 153);
+    assert_eq!(scenes.len(), 167);
     let mut ids = HashSet::new();
     for s in &scenes {
         assert!(ids.insert(s.id.as_str()), "duplicate scene id {}", s.id);
@@ -239,7 +239,7 @@ fn pass2_crossfilter_and_heatmap_tooltips_opaque_255() -> Result<(), String> {
             let (_, lines, ax, ay) = heatmap_hover_tooltip(0, 73);
             let spec = layout_hover_tooltip(&lines, ax, ay, 920.0, 760.0)
                 .ok_or_else(|| "heatmap tooltip layout none".to_string())?;
-            assert_tooltip_opaque_bg(&f, spec.rect, (44, 46, 54));
+            assert_tooltip_opaque_bg(&f, spec.rect, (39, 52, 52));
         } else {
             let cf_dark = theme == "dark";
             let cf_base = crate::state_fixtures::fixture_view_state(cf_dark, false);
@@ -247,7 +247,7 @@ fn pass2_crossfilter_and_heatmap_tooltips_opaque_255() -> Result<(), String> {
             let spec = layout_hover_tooltip(&lines, hx, hy, 920.0, 640.0)
                 .ok_or_else(|| "crossfilter tooltip layout none".to_string())?;
             let rgb = if theme == "dark" {
-                (44, 46, 54)
+                (42, 46, 56)
             } else {
                 (255, 255, 255)
             };

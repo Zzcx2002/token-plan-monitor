@@ -562,19 +562,15 @@ fn wide_overview_emits_non_generic_status_text_keeping_grid_invariant() -> Resul
         0.0,
     );
     let op = OverviewRowCols::compute(ox, cw, false);
-    let os = OverviewRowCols::compute(ox, cw, true);
-    for (s, x0) in [
-        ("等待子任务", op.title_x),
-        ("等待审批 · 命令", os.title_x),
-        ("核验快照", op.title_x),
-    ] {
+    // D-60d: Col 4 emits zero status prose; Col 5 waiting-approval pill carries non-generic tooltip.
+    for s in ["等待子任务", "等待审批 · 命令", "核验快照"] {
         assert!(
-            texts
-                .iter()
-                .any(|t| t.text == s && t.x > x0 && t.x + t.max_w <= op.col4_right_x + 0.5),
-            "{s}"
+            !texts.iter().any(|t| t.text == s),
+            "D-60d must omit Col 4 prose: {s}"
         );
     }
+    assert!(hits.iter().any(|h| (h.x - op.status_x).abs() < 0.5
+        && h.tooltip.as_deref() == Some(&["等待审批 · 命令".to_string()])));
     assert!(!texts
         .iter()
         .any(|t| t.text == "执行中" && t.x < op.status_x - 1.0));

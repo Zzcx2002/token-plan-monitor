@@ -46,6 +46,8 @@ mod r11_commit5_ui_tests;
 mod r11_snapshot_tests;
 #[cfg(test)]
 mod r12a_dashboard_v2_tests;
+#[cfg(all(test, feature = "ui-snapshot"))]
+mod r12a_snapshot_tests;
 pub(crate) mod render_sync;
 pub(crate) mod scroll_anim;
 pub mod settings;

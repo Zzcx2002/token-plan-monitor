@@ -7,6 +7,7 @@ pub const ELAPSED_COL_W_DP: f32 = 42.0;
 pub const ELAPSED_MIN_GAP_DP: f32 = 6.0;
 pub const ISLAND_STATUS_W_DP: f32 = 52.0;
 pub const OVERVIEW_STATUS_W_DP: f32 = 56.0;
+#[allow(dead_code)]
 pub const ISLAND_ACTION_MIN_W_DP: f32 = 96.0;
 pub const OVERVIEW_SUB_PHASE_CX_OFF_DP: f32 = 57.5;
 pub const OVERVIEW_RAIL_END_OFF_DP: f32 = 50.25;

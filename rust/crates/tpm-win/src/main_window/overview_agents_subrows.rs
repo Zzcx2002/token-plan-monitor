@@ -5,10 +5,7 @@
 use tiny_skia::{Color, LineCap, PathBuilder, PixmapMut, Stroke, Transform};
 use tpm_core::presentation::SemanticPalette;
 
-use super::{
-    draw_orca_pill, draw_overview_right_cols, draw_pill, non_duplicate_status_text,
-    push_wide_inline_status, BOT_BADGE_W_DP, ORCA_PILL_W_DP,
-};
+use super::{draw_orca_pill, draw_overview_right_cols, draw_pill, BOT_BADGE_W_DP, ORCA_PILL_W_DP};
 use crate::main_window::controls::{
     estimate_text_width_dp, fit_dp, push_text, push_text_centered, HitRegion, TextBufItem,
 };
@@ -16,7 +13,7 @@ use crate::render::agent_row_grid::{OverviewRowCols, OVERVIEW_RAIL_END_OFF_DP};
 use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::hex_color;
 use crate::render::layout_kit::{
-    display_role_badge_zh, draw_resolved_icon_dp, phase_visual, role_badge_width_dp, IconRef,
+    display_role_badge_zh, draw_resolved_icon_dp, role_badge_width_dp, IconRef,
 };
 use crate::state::{AgentPhase, AgentRowView};
 use crate::win32_sys::dwrite::TextRole;
@@ -105,20 +102,17 @@ pub(in crate::main_window) fn render_orphan_row(
     origin_x: f32,
     ay: f32,
     content_w: f32,
-    _row_h: f32,
-    sub_wrap: bool,
     tick_delta_secs: u64,
     scale: f32,
     is_dark: bool,
     palette: &SemanticPalette,
 ) {
-    let spv = phase_visual(sub.phase, palette);
     let cols = OverviewRowCols::compute(origin_x, content_w, false);
     crate::main_window::overview_phase_timer::draw_and_record_overview_phase(
         pm,
         sub.phase,
         cols.phase_cx * scale,
-        (ay + 15.0) * scale,
+        (ay + 16.0) * scale,
         10.0,
         scale,
         false,
@@ -132,7 +126,7 @@ pub(in crate::main_window) fn render_orphan_row(
         icons,
         IconRef::resolve(&sub.brand_id),
         cols.brand_x,
-        ay + 7.0,
+        ay + 8.0,
         cols.brand_size,
         scale,
         is_dark,
@@ -142,7 +136,7 @@ pub(in crate::main_window) fn render_orphan_row(
     draw_pill(
         pm,
         cols.role_x,
-        ay + 5.0,
+        ay + 6.0,
         rw,
         20.0,
         10.0,
@@ -154,7 +148,7 @@ pub(in crate::main_window) fn render_orphan_row(
         texts,
         &role_txt,
         cols.role_x,
-        ay + 7.5,
+        ay + 8.5,
         rw,
         15.0,
         TextRole::BodyBold,
@@ -164,12 +158,14 @@ pub(in crate::main_window) fn render_orphan_row(
     draw_overview_right_cols(
         pm,
         texts,
+        hits,
         sub,
         sub.phase,
+        &sub.status_text,
         tick_delta_secs,
         cols,
-        ay + 5.0,
-        ay + 7.0,
+        ay + 6.0,
+        ay + 8.0,
         scale,
         palette,
     );
@@ -180,7 +176,7 @@ pub(in crate::main_window) fn render_orphan_row(
         sub,
         icons,
         cols,
-        ay + 7.0,
+        ay + 8.0,
         40.0,
         scale,
         is_dark,
@@ -193,41 +189,13 @@ pub(in crate::main_window) fn render_orphan_row(
         texts,
         shown_title,
         cols.title_x,
-        ay + 7.0,
+        ay + 7.5,
         (fitted_title_w + 2.0).min(avail + 2.0),
         16.0,
         TextRole::BodyBold,
         12.0,
         palette.text,
     );
-    if sub_wrap {
-        if let Some(trimmed) = non_duplicate_status_text(&sub.status_text, sub.phase) {
-            let lw = (content_w - (cols.title_x - origin_x) - 14.0).max(40.0);
-            push_text(
-                texts,
-                fit_dp(trimmed, lw, 10.0),
-                cols.title_x,
-                ay + 23.0,
-                lw,
-                15.0,
-                TextRole::Body,
-                10.0,
-                spv.text_hex,
-            );
-        }
-    } else {
-        push_wide_inline_status(
-            texts,
-            &sub.status_text,
-            sub.phase,
-            cols.title_x,
-            fitted_title_w,
-            rx,
-            ay + 7.5,
-            11.0,
-            palette,
-        );
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,8 +209,6 @@ pub(in crate::main_window) fn render_child_row(
     origin_x: f32,
     ay: f32,
     content_w: f32,
-    sh: f32,
-    sub_wrap: bool,
     is_last: bool,
     tick_delta_secs: u64,
     scale: f32,
@@ -259,23 +225,13 @@ pub(in crate::main_window) fn render_child_row(
         is_last,
         rail_col,
     );
-    if !is_last && sh > 26.0 {
-        let rx_px = (origin_x + 42.0) * scale;
-        crate::render::icons::stroke_line(
-            pm,
-            &[(rx_px, (ay + 26.0) * scale), (rx_px, (ay + sh) * scale)],
-            1.5 * scale,
-            rail_col,
-        );
-    }
-    let spv = phase_visual(sub.phase, palette);
     let cols = OverviewRowCols::compute(origin_x, content_w, true);
     let rail_end_px = ((origin_x + OVERVIEW_RAIL_END_OFF_DP) * scale).ceil();
     let half = 4.25 * scale;
     let phase_cx_px = (cols.phase_cx * scale)
         .max(rail_end_px + half)
         .min(cols.brand_x * scale - half - 1.0);
-    // MainWindow Overview sub-row WaitingApproval strictly uses `W-C` (never `W-A`).
+    // MainWindow Overview sub-row WaitingApproval strictly uses `W-C_B` (never `W-A_B`).
     crate::main_window::overview_phase_timer::draw_and_record_overview_phase(
         pm,
         sub.phase,
@@ -326,8 +282,10 @@ pub(in crate::main_window) fn render_child_row(
     draw_overview_right_cols(
         pm,
         texts,
+        hits,
         sub,
         sub.phase,
+        &sub.status_text,
         tick_delta_secs,
         cols,
         ay + 3.0,
@@ -362,40 +320,17 @@ pub(in crate::main_window) fn render_child_row(
         11.0,
         palette.text_secondary,
     );
-    if sub_wrap {
-        if let Some(trimmed) = non_duplicate_status_text(&sub.status_text, sub.phase) {
-            let lw = (content_w - (cols.title_x - origin_x) - 14.0).max(40.0);
-            push_text(
-                texts,
-                fit_dp(trimmed, lw, 10.0),
-                cols.title_x,
-                ay + 22.0,
-                lw,
-                15.0,
-                TextRole::Body,
-                10.0,
-                spv.text_hex,
-            );
-        }
-    } else {
-        push_wide_inline_status(
-            texts,
-            &sub.status_text,
-            sub.phase,
-            cols.title_x,
-            fitted_title_w,
-            rx,
-            ay + 6.0,
-            10.0,
-            palette,
-        );
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::waiting_approval_tooltip;
     use super::*;
-    use crate::state_m3::AgentGroupView;
+    use crate::main_window::overview_agents::render_agent_panel;
+    use crate::main_window::tab_overview::OverviewTabState;
+    use crate::state::fixture_view_state;
+    use crate::state_m3::{AgentGroupView, M3ViewData};
+    use std::sync::Arc;
     use tpm_core::presentation::DARK_PALETTE;
 
     fn mk_row(phase: AgentPhase, status_text: &str, is_subagent: bool) -> AgentRowView {
@@ -418,172 +353,182 @@ mod tests {
     }
 
     #[test]
-    fn non_duplicate_status_suppresses_empty_and_matching_pill_labels() {
-        assert_eq!(non_duplicate_status_text("", AgentPhase::Running), None);
-        assert_eq!(non_duplicate_status_text("   ", AgentPhase::Waiting), None);
+    fn waiting_approval_tooltip_only_for_non_generic_approval_detail() {
         assert_eq!(
-            non_duplicate_status_text("执行中", AgentPhase::Running),
+            waiting_approval_tooltip(AgentPhase::Running, "思考中"),
             None
         );
         assert_eq!(
-            non_duplicate_status_text("已完成", AgentPhase::Completed),
+            waiting_approval_tooltip(AgentPhase::Waiting, "等待子任务"),
             None
         );
         assert_eq!(
-            non_duplicate_status_text("待审批", AgentPhase::WaitingApproval),
+            waiting_approval_tooltip(AgentPhase::WaitingApproval, ""),
             None
         );
         assert_eq!(
-            non_duplicate_status_text("等待中", AgentPhase::Waiting),
+            waiting_approval_tooltip(AgentPhase::WaitingApproval, "待审批"),
             None
         );
-        for (raw, phase) in [
-            ("等待子任务", AgentPhase::Waiting),
-            ("思考中", AgentPhase::Running),
-            ("等待审批 · Bash", AgentPhase::WaitingApproval),
-            ("执行 cargo test", AgentPhase::Running),
-        ] {
-            assert_eq!(non_duplicate_status_text(raw, phase), Some(raw));
-        }
+        assert_eq!(
+            waiting_approval_tooltip(AgentPhase::WaitingApproval, "等待审批"),
+            None
+        );
+        assert_eq!(
+            waiting_approval_tooltip(AgentPhase::WaitingApproval, "等待审批 · Bash"),
+            Some(vec!["等待审批 · Bash".into()])
+        );
     }
 
     #[test]
-    fn narrow_wrap_rows_suppress_duplicate_line2_and_keep_descriptive_status() -> Result<(), String>
-    {
-        let mut pm = tiny_skia::Pixmap::new(420, 120).ok_or("pixmap")?;
+    fn single_line_rows_omit_col4_prose_and_attach_col5_tooltip() -> Result<(), String> {
+        let mut pm = tiny_skia::Pixmap::new(700, 260).ok_or("pixmap")?;
         let icons = BrandIconPool::global();
-        let (ox, cw, ay) = (16.0_f32, 380.0_f32, 10.0_f32);
-        let os = OverviewRowCols::compute(ox, cw, true);
-        let op = OverviewRowCols::compute(ox, cw, false);
         let (mut texts, mut hits) = (Vec::new(), Vec::new());
 
-        let done_child = mk_row(AgentPhase::Completed, "已完成", true);
-        render_child_row(
-            &mut pm.as_mut(),
-            &mut texts,
-            &mut hits,
-            &done_child,
-            icons,
-            ox,
-            ay,
-            cw,
-            40.0,
-            true,
-            true,
-            0,
-            1.0,
-            true,
-            &DARK_PALETTE,
-        );
-        let done_hits: Vec<_> = texts.iter().filter(|t| t.text == "已完成").collect();
-        assert_eq!(done_hits.len(), 1);
-        assert!((done_hits[0].x - os.status_x).abs() < 0.5);
-        assert!(!texts.iter().any(|t| t.y >= ay + 20.0));
+        for cw in [640.0_f32, 380.0_f32] {
+            texts.clear();
+            hits.clear();
+            let ox = 16.0_f32;
+            let ay = 10.0_f32;
+            let os = OverviewRowCols::compute(ox, cw, true);
+            let op = OverviewRowCols::compute(ox, cw, false);
 
-        texts.clear();
-        let active_child = mk_row(AgentPhase::Running, "执行 cargo test", true);
-        render_child_row(
-            &mut pm.as_mut(),
-            &mut texts,
-            &mut hits,
-            &active_child,
-            icons,
-            ox,
-            ay,
-            cw,
-            40.0,
-            true,
-            true,
-            0,
-            1.0,
-            true,
-            &DARK_PALETTE,
-        );
-        assert!(texts.iter().any(|t| t.text == "执行 cargo test"
-            && (t.x - os.title_x).abs() < 0.5
-            && (t.y - (ay + 22.0)).abs() < 0.5));
+            let child = mk_row(AgentPhase::WaitingApproval, "等待审批 · Bash", true);
+            render_child_row(
+                &mut pm.as_mut(),
+                &mut texts,
+                &mut hits,
+                &child,
+                icons,
+                ox,
+                ay,
+                cw,
+                true,
+                0,
+                1.0,
+                true,
+                &DARK_PALETTE,
+            );
+            assert!(!texts.iter().any(|t| t.text.contains("Bash")));
+            assert!(texts.iter().all(|t| t.y < ay + 20.0));
+            assert!(hits.iter().any(|h| (h.x - os.status_x).abs() < 0.5
+                && h.tooltip.as_deref() == Some(&["等待审批 · Bash".to_string()])));
 
-        texts.clear();
-        let orphan = mk_row(AgentPhase::Running, "执行中", true);
-        render_orphan_row(
-            &mut pm.as_mut(),
-            &mut texts,
-            &mut hits,
-            &orphan,
-            icons,
-            ox,
-            ay,
-            cw,
-            40.0,
-            true,
-            0,
-            1.0,
-            true,
-            &DARK_PALETTE,
-        );
-        assert!(!texts.iter().any(|t| t.y >= ay + 20.0));
+            texts.clear();
+            hits.clear();
+            let orphan = mk_row(AgentPhase::Running, "思考中", true);
+            render_orphan_row(
+                &mut pm.as_mut(),
+                &mut texts,
+                &mut hits,
+                &orphan,
+                icons,
+                ox,
+                ay,
+                cw,
+                0,
+                1.0,
+                true,
+                &DARK_PALETTE,
+            );
+            assert!(!texts.iter().any(|t| t.text.contains("思考中")));
+            assert!(texts.iter().all(|t| t.y < ay + 20.0));
 
-        texts.clear();
-        let dup_parent = AgentGroupView {
-            id: "p1".into(),
-            raw_status: "执行中".into(),
-            parent: mk_row(AgentPhase::Running, "执行中", false),
-            collapsed_phase: AgentPhase::Running,
-            waiting_for_subagents: false,
-            is_orphan: false,
-            subagents: Vec::new(),
-        };
-        super::super::render_parent_row(
-            &mut pm.as_mut(),
-            &mut texts,
-            &mut hits,
-            &dup_parent,
-            icons,
-            ox,
-            ay,
-            cw,
-            ox + 120.0,
-            true,
-            false,
-            0,
-            0,
-            1.0,
-            true,
-            &DARK_PALETTE,
-        );
-        assert!(!texts.iter().any(|t| t.y >= ay + 25.0));
+            texts.clear();
+            hits.clear();
+            let wait_parent = AgentGroupView {
+                id: "p2".into(),
+                raw_status: "等待子任务".into(),
+                parent: mk_row(AgentPhase::Waiting, "等待子任务", false),
+                collapsed_phase: AgentPhase::Waiting,
+                waiting_for_subagents: true,
+                is_orphan: false,
+                subagents: Vec::new(),
+            };
+            super::super::render_parent_row(
+                &mut pm.as_mut(),
+                &mut texts,
+                &mut hits,
+                &wait_parent,
+                icons,
+                ox,
+                ay,
+                cw,
+                ox + 120.0,
+                cw < 430.0,
+                false,
+                0,
+                0,
+                1.0,
+                true,
+                &DARK_PALETTE,
+            );
+            assert!(!texts.iter().any(|t| t.text.contains("等待子任务")));
+            assert!(texts.iter().all(|t| t.y < ay + 20.0));
+            assert!(texts
+                .iter()
+                .any(|t| t.text == "等待中" && (t.x - op.status_x).abs() < 0.5));
+        }
 
-        texts.clear();
-        let wait_parent = AgentGroupView {
-            id: "p2".into(),
-            raw_status: "等待子任务".into(),
-            parent: mk_row(AgentPhase::Waiting, "等待子任务", false),
-            collapsed_phase: AgentPhase::Waiting,
-            waiting_for_subagents: true,
-            is_orphan: false,
-            subagents: Vec::new(),
-        };
-        super::super::render_parent_row(
+        // Uniform 32dp parent/orphan + 26dp child height across wide and narrow viewports.
+        let mut st = (*fixture_view_state(true, false)).clone();
+        st.m3 = Some(Arc::new(M3ViewData {
+            agent_groups: vec![
+                AgentGroupView {
+                    id: "g1".into(),
+                    raw_status: "等待子任务".into(),
+                    parent: mk_row(AgentPhase::Waiting, "等待子任务", false),
+                    collapsed_phase: AgentPhase::Waiting,
+                    waiting_for_subagents: true,
+                    is_orphan: false,
+                    subagents: vec![mk_row(AgentPhase::Running, "思考中", true)],
+                },
+                AgentGroupView {
+                    id: "g2".into(),
+                    raw_status: String::new(),
+                    parent: mk_row(AgentPhase::Completed, "已完成", true),
+                    collapsed_phase: AgentPhase::Completed,
+                    waiting_for_subagents: false,
+                    is_orphan: true,
+                    subagents: vec![mk_row(AgentPhase::Completed, "已完成", true)],
+                },
+            ],
+            ..M3ViewData::default()
+        }));
+        let ov = OverviewTabState::default();
+        let h_wide = render_agent_panel(
             &mut pm.as_mut(),
             &mut texts,
             &mut hits,
-            &wait_parent,
+            &st,
+            &ov,
             icons,
-            ox,
-            ay,
-            cw,
-            ox + 120.0,
-            true,
-            false,
-            0,
-            0,
+            16.0,
+            0.0,
+            640.0,
+            0.0,
+            400.0,
             1.0,
-            true,
             &DARK_PALETTE,
         );
-        assert!(texts.iter().any(|t| t.text == "等待子任务"
-            && (t.x - op.title_x).abs() < 0.5
-            && (t.y - (ay + 27.0)).abs() < 0.5));
+        let h_narrow = render_agent_panel(
+            &mut pm.as_mut(),
+            &mut texts,
+            &mut hits,
+            &st,
+            &ov,
+            icons,
+            16.0,
+            0.0,
+            380.0,
+            0.0,
+            400.0,
+            1.0,
+            &DARK_PALETTE,
+        );
+        assert!((h_wide - (50.0 + 32.0 + 26.0 + 32.0 + 12.0)).abs() < 0.01);
+        assert!((h_wide - h_narrow).abs() < 0.01);
         Ok(())
     }
 }

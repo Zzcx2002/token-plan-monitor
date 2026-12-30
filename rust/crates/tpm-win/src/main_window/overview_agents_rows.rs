@@ -122,12 +122,29 @@ pub(super) fn compute_parent_badge_col_x(
     desired.max(min_x).min(max_allowed_x.max(title_cx + 40.0))
 }
 
+pub(super) fn waiting_approval_tooltip(
+    eff_phase: AgentPhase,
+    raw_status: &str,
+) -> Option<Vec<String>> {
+    if eff_phase != AgentPhase::WaitingApproval {
+        return None;
+    }
+    let trimmed = raw_status.trim();
+    if trimmed.is_empty() || matches!(trimmed, "待审批" | "等待审批") {
+        None
+    } else {
+        Some(vec![trimmed.to_string()])
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_overview_right_cols(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
     row: &AgentRowView,
     eff_phase: AgentPhase,
+    raw_status: &str,
     tick_delta_secs: u64,
     cols: OverviewRowCols,
     pill_y: f32,
@@ -141,6 +158,13 @@ pub(super) fn draw_overview_right_cols(
     } else {
         pv.tint_hex
     };
+    let is_hc = crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc;
+    let st_border = if is_hc && matches!(eff_phase, AgentPhase::Waiting | AgentPhase::Idle) {
+        Some(palette.border)
+    } else {
+        None
+    };
     draw_pill(
         pm,
         cols.status_x,
@@ -149,7 +173,7 @@ pub(super) fn draw_overview_right_cols(
         20.0,
         10.0,
         st_bg,
-        None,
+        st_border,
         scale,
     );
     crate::main_window::controls::push_text_centered(
@@ -167,6 +191,16 @@ pub(super) fn draw_overview_right_cols(
         10.0,
         pv.text_hex,
     );
+    if let Some(tip) = waiting_approval_tooltip(eff_phase, raw_status) {
+        hits.push(HitRegion {
+            x: cols.status_x,
+            y: pill_y,
+            w: OVERVIEW_STATUS_W_DP,
+            h: 20.0,
+            action: HitAction::None,
+            tooltip: Some(tip),
+        });
+    }
     let elapsed_txt = resolve_row_elapsed(row, tick_delta_secs);
     let (disp, col_hex) = if elapsed_txt.is_empty() {
         (ELAPSED_PLACEHOLDER, palette.text_tertiary)
@@ -212,7 +246,6 @@ pub(super) fn render_parent_row(
     } else {
         grp.parent.phase
     };
-    let pv = phase_visual(eff_phase, palette);
     let cols = OverviewRowCols::compute(origin_x, content_w, false);
     if sub_total > 0 {
         let grp_act = HitAction::ToggleGroupCollapse(grp.id.clone());
@@ -292,11 +325,14 @@ pub(super) fn render_parent_row(
         palette.text_secondary,
     );
 
+    let status_txt = grp.display_status();
     draw_overview_right_cols(
         pm,
         texts,
+        hits,
         &grp.parent,
         eff_phase,
+        &status_txt,
         tick_delta_secs,
         cols,
         ay + 6.0,
@@ -307,7 +343,6 @@ pub(super) fn render_parent_row(
 
     let bm = parent_badge_metrics(grp, parent_wrap, sub_total);
     let mut rx = cols.col4_right_x;
-    let status_txt = grp.display_status();
     if grp.parent.is_bot
         && grp.parent.phase != AgentPhase::Idle
         && rx - BOT_BADGE_W_DP >= cols.title_x + 48.0
@@ -390,78 +425,6 @@ pub(super) fn render_parent_row(
         12.0,
         palette.text,
     );
-    if parent_wrap {
-        if let Some(trimmed) = non_duplicate_status_text(&status_txt, eff_phase) {
-            let lw = (content_w - 134.0).max(40.0);
-            push_text(
-                texts,
-                fit_dp(trimmed, lw, 11.0),
-                cols.title_x,
-                ay + 27.0,
-                lw,
-                16.0,
-                TextRole::Body,
-                11.0,
-                pv.text_hex,
-            );
-        }
-    } else {
-        push_wide_inline_status(
-            texts,
-            &status_txt,
-            eff_phase,
-            cols.title_x,
-            fitted_title_w,
-            rx,
-            ay + 8.0,
-            11.0,
-            palette,
-        );
-    }
-}
-
-pub(super) fn non_duplicate_status_text(raw_status: &str, eff_phase: AgentPhase) -> Option<&str> {
-    let trimmed = raw_status.trim();
-    if trimmed.is_empty() || trimmed == phase_short_pill_label(eff_phase) {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_wide_inline_status(
-    texts: &mut Vec<TextBufItem>,
-    raw_status: &str,
-    eff_phase: AgentPhase,
-    title_x: f32,
-    fitted_title_w: f32,
-    rx: f32,
-    y: f32,
-    font_dp: f32,
-    palette: &SemanticPalette,
-) {
-    let Some(trimmed) = non_duplicate_status_text(raw_status, eff_phase) else {
-        return;
-    };
-    let sx = title_x + fitted_title_w + 8.0;
-    let rem = rx - sx;
-    if rem >= 48.0 {
-        let shown = fit_dp(trimmed, rem, font_dp);
-        if !shown.is_empty() {
-            push_text(
-                texts,
-                shown,
-                sx,
-                y,
-                rem,
-                16.0,
-                TextRole::Body,
-                font_dp,
-                palette.muted,
-            );
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

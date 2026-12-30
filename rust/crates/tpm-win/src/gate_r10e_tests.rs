@@ -36,6 +36,10 @@ use crate::surfaces::island_pulse_dirty::{elapsed_bucket_for_secs, island_elapse
 use crate::surfaces::SharedRenderer;
 use crate::win32_sys::dib::DibSurface;
 
+#[cfg(test)]
+#[path = "gate_r10e_d62_tests.rs"]
+mod d62_tests;
+
 fn mk_agent(phase: AgentPhase, is_sub: bool, base: Option<u64>, title: &str) -> AgentRowView {
     AgentRowView {
         title: title.to_string(),
@@ -220,6 +224,21 @@ fn g_r10e_2_vector_geometry_silent_sonar_clamps_and_grayscale_distinction() -> R
             .collect())
     };
     let g_ra = render_gray(&|p| draw_ra(p, 16.0, 16.0, 10.0, 2.0, SNAP_U_RA, true, false))?;
+    let g_wait = render_gray(&|p| {
+        draw_agent_phase_icon(
+            p,
+            AgentPhase::Waiting,
+            16.0,
+            16.0,
+            10.0,
+            2.0,
+            false,
+            false,
+            true,
+            Color::from_rgba8(0x14, 0x16, 0x1B, 255),
+            pal,
+        );
+    })?;
     let g_wa = render_gray(&|p| draw_wa(p, 16.0, 16.0, 10.0, 2.0, SNAP_U_WA, true, false))?;
     let g_wc = render_gray(&|p| draw_wc(p, 16.0, 16.0, 8.5, 2.0, SNAP_U_WC, true, false))?;
     let g_err = render_gray(&|p| draw_error_cross(p, 16.0, 16.0, 10.0, 2.0, true))?;
@@ -251,6 +270,10 @@ fn g_r10e_2_vector_geometry_silent_sonar_clamps_and_grayscale_distinction() -> R
         ("wc_vs_err", &g_wc, &g_err),
         ("done_vs_err", &g_done, &g_err),
         ("ra_vs_done", &g_ra, &g_done),
+        ("ra_vs_wait", &g_ra, &g_wait),
+        ("wait_vs_wa", &g_wait, &g_wa),
+        ("wait_vs_done", &g_wait, &g_done),
+        ("wait_vs_err", &g_wait, &g_err),
     ] {
         assert!(l1(a, b) > 1500, "{name} grayscale L1 too close");
     }

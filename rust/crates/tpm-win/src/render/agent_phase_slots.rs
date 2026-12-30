@@ -8,7 +8,8 @@ use std::cell::Cell;
 use tiny_skia::PixmapMut;
 
 use super::{
-    draw_phase_anim_kind, PhaseAnimKind, MAX_MAIN_PHASE_SLOTS, MICRO_BUF_BYTES, MICRO_BUF_SIDE,
+    draw_phase_anim_kind_mode, resolve_phase_color_mode, PhaseAnimKind, PhaseColorMode,
+    MAX_MAIN_PHASE_SLOTS, MICRO_BUF_BYTES, MICRO_BUF_SIDE,
 };
 use crate::win32_sys::dib::DibSurface;
 
@@ -47,7 +48,7 @@ pub struct PhaseIconSlot {
     pub size_dp_q4: u16,
     pub scale_q8: u16,
     pub kind: PhaseAnimKind,
-    pub is_dark: bool,
+    pub color_mode: PhaseColorMode,
     pub overflow_full_frame: bool,
 }
 
@@ -143,33 +144,30 @@ impl<const N: usize> PhaseSlotList<N> {
 pub fn slot_half_extent_px(kind: PhaseAnimKind, size_dp: f32, scale: f32) -> f32 {
     let s = size_dp * scale;
     match kind {
-        PhaseAnimKind::RunningRa => {
-            let lw = (1.25 * scale).max(0.145 * s);
-            (0.40 * s + 0.5 * lw + 1.5).ceil()
-        }
+        PhaseAnimKind::RunningRa => (0.47 * s + 1.5).ceil(),
         PhaseAnimKind::WaitingWa => {
-            let lw = (1.25 * scale).max(0.11 * s);
-            (0.68 * s + 0.5 * lw + 1.5).ceil()
+            let lw = (1.15 * scale).max(0.10 * s);
+            (0.62 * s + 0.5 * lw + 1.5).ceil()
         }
         PhaseAnimKind::WaitingWc => {
-            let lw = (1.1 * scale).max(0.12 * s);
+            let lw = (1.10 * scale).max(0.11 * s);
             (0.45 * s + 0.5 * lw + 1.5).ceil()
         }
         PhaseAnimKind::ErrorCross => {
-            let lw = (1.1 * scale).max(0.11 * s);
-            (0.44 * s + 0.5 * lw + 1.5).ceil()
+            let lw = (1.65 * scale).max(0.20 * s);
+            (0.33 * s + 0.5 * lw + 1.5).ceil()
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn build_phase_slot(
+pub fn build_phase_slot_mode(
     kind: PhaseAnimKind,
     cx_px: f32,
     cy_px: f32,
     size_dp: f32,
     scale: f32,
-    is_dark: bool,
+    color_mode: PhaseColorMode,
     bg: SlotBgSpec,
     clamp_px: [i32; 4],
     surf_px: [u32; 2],
@@ -203,9 +201,35 @@ pub fn build_phase_slot(
         size_dp_q4: (size_dp * 16.0).round().clamp(1.0, f32::from(u16::MAX)) as u16,
         scale_q8: (scale * 256.0).round().clamp(1.0, f32::from(u16::MAX)) as u16,
         kind,
-        is_dark,
+        color_mode,
         overflow_full_frame: final_overflow,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn build_phase_slot(
+    kind: PhaseAnimKind,
+    cx_px: f32,
+    cy_px: f32,
+    size_dp: f32,
+    scale: f32,
+    is_dark: bool,
+    bg: SlotBgSpec,
+    clamp_px: [i32; 4],
+    surf_px: [u32; 2],
+) -> PhaseIconSlot {
+    build_phase_slot_mode(
+        kind,
+        cx_px,
+        cy_px,
+        size_dp,
+        scale,
+        resolve_phase_color_mode(is_dark, false),
+        bg,
+        clamp_px,
+        surf_px,
+    )
 }
 
 #[inline]
@@ -347,7 +371,7 @@ pub fn render_slot_into_dib(
     };
     fill_slot_bg(slice, slot);
     if let Some(mut pm) = PixmapMut::from_bytes(slice, rw, rh) {
-        draw_phase_anim_kind(
+        draw_phase_anim_kind_mode(
             &mut pm,
             slot.kind,
             slot.cx_px - x0 as f32,
@@ -355,7 +379,7 @@ pub fn render_slot_into_dib(
             slot.size_dp(),
             slot.scale(),
             t_ms,
-            slot.is_dark,
+            slot.color_mode,
             reduced,
             false,
         );

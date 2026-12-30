@@ -10,7 +10,8 @@ use super::card::card_anim::{CardAnimPose, CardControlId, HoverTracker, PressTra
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::agent_phase_anim::{
-    build_phase_slot, draw_agent_phase_icon, phase_anim_kind_for, SlotBgSpec,
+    build_phase_slot_mode, draw_agent_phase_icon, phase_anim_kind_for,
+    phase_color_mode_for_palette, SlotBgSpec,
 };
 use crate::render::canvas::{fill_rounded_rect, rgb_color};
 use crate::render::gradients::{draw_soft_card, fill_diag_grad_rrect, fill_v_grad_rrect};
@@ -381,8 +382,16 @@ pub(super) fn draw_agent_chips_footer(
                     ((cx_dp + 16.5) * cx.s).floor() as i32,
                     (px_y + px_h).floor() as i32,
                 ];
-                record_card_phase_slot(build_phase_slot(
-                    k, icon_cx, icon_cy, 8.0, cx.s, cx.is_dark, bg, clamp, surf_px,
+                record_card_phase_slot(build_phase_slot_mode(
+                    k,
+                    icon_cx,
+                    icon_cy,
+                    8.0,
+                    cx.s,
+                    phase_color_mode_for_palette(cx.pal),
+                    bg,
+                    clamp,
+                    surf_px,
                 ));
             }
         }

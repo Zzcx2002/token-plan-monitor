@@ -14,25 +14,27 @@ use tpm_core::presentation::labels::sanitize_display_label;
 use tpm_core::presentation::{island_max_rows, SemanticPalette, DARK_PALETTE};
 
 use super::island_geom::{
-    approval_bar_rect_dp, draw_island_brand_icon, expanded_row_height_dp, island_clean_title,
-    island_row_gap_dp, layout_model_slots_dp, rgb_color, rgb_tuple, rgba_color, ISLAND_DARK,
-    ISLAND_FOOTER_H_DP, ISLAND_PAD_DP, ISLAND_ROW_GAP_DP, ISLAND_SOFT,
+    approval_bar_rect_dp, draw_island_brand_icon, expanded_row_height_dp, island_row_gap_dp,
+    layout_model_slots_dp, rgb_color, rgb_tuple, rgba_color, ISLAND_DARK, ISLAND_FOOTER_H_DP,
+    ISLAND_PAD_DP, ISLAND_ROW_GAP_DP, ISLAND_SOFT,
 };
 use super::island_render::{
     draw_delta_badge, format_elapsed, push_centered_text, visible_rows_with_groups_keyed,
 };
 use super::island_snap::{format_cache_hit_label as fmt_cache_hit, has_models_row};
+use super::island_title::{
+    island_display_title, island_has_brand_png, IslandTitleSurface, ISLAND_WAITING_FG,
+    ISLAND_WAITING_ROW_BG,
+};
 use super::{hex_rgb, hex_rgba, trailing_text_x, SharedRenderer, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_label_text};
-use crate::render::agent_row_grid::{
-    IslandRowCols, ELAPSED_COL_W_DP, ISLAND_ACTION_MIN_W_DP, ISLAND_STATUS_W_DP,
-};
+use crate::render::agent_row_grid::{IslandRowCols, ELAPSED_COL_W_DP, ISLAND_STATUS_W_DP};
 use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::fill_h_grad_rrect;
 use crate::render::icons::{draw_chevron, stroke_line};
 use crate::render::layout_kit::{
-    display_role_badge_zh, island_subagent_action_suffix, phase_short_pill_label, phase_visual,
-    push_u64_dec, role_badge_width_dp, ELAPSED_PLACEHOLDER, ISLAND_PLACEHOLDER_RGB,
+    display_role_badge_zh, phase_short_pill_label, phase_visual, push_u64_dec, role_badge_width_dp,
+    ELAPSED_PLACEHOLDER, ISLAND_PLACEHOLDER_RGB,
 };
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
@@ -238,6 +240,12 @@ pub(in crate::surfaces) fn render_island_expanded(
                 rgb_tuple(ISLAND_DARK.approval_pill_text),
                 TextRole::BodyBold,
             )
+        } else if matches!(row.phase, AgentPhase::Waiting | AgentPhase::Idle) {
+            (
+                rgb_color(ISLAND_WAITING_ROW_BG, 255),
+                rgb_tuple(ISLAND_WAITING_FG),
+                TextRole::Body,
+            )
         } else {
             (
                 hex_rgba(pv.tint_hex, 255),
@@ -384,31 +392,29 @@ pub(in crate::surfaces) fn render_island_expanded(
         } else {
             (12.0, TextRole::BodyBold, r_mid - 7.5, text_rgb)
         };
-        let mut raw_title = island_clean_title(&row.title);
-        if row.is_subagent && title_max_w >= ISLAND_ACTION_MIN_W_DP {
-            if let Some(action) = island_subagent_action_suffix(&row.status_text) {
-                if !raw_title.contains(action) {
-                    raw_title.push_str(" · ");
-                    raw_title.push_str(action);
-                }
-            }
-        }
-        non_centered.push((
-            fit_island_title(
-                renderer.dwrite.as_ref(),
-                &raw_title,
+        let raw_title = island_display_title(
+            row,
+            IslandTitleSurface::Expanded,
+            island_has_brand_png(&row.brand_id, renderer.icons),
+        );
+        if !raw_title.is_empty() {
+            non_centered.push((
+                fit_island_title(
+                    renderer.dwrite.as_ref(),
+                    &raw_title,
+                    title_max_w,
+                    title_role,
+                    title_sz,
+                    s,
+                ),
+                title_x,
+                title_y,
                 title_max_w,
                 title_role,
                 title_sz,
-                s,
-            ),
-            title_x,
-            title_y,
-            title_max_w,
-            title_role,
-            title_sz,
-            title_rgb,
-        ));
+                title_rgb,
+            ));
+        }
         cy_dp += row_h_dp;
     }
 

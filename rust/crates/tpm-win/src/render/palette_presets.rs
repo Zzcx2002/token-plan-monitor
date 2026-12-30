@@ -12,6 +12,8 @@ use crate::state_dashboard::PaletteId;
 
 #[path = "palette_presets_data.rs"]
 mod data;
+#[path = "palette_presets_data_dark.rs"]
+mod data_dark;
 #[path = "palette_presets_tokens.rs"]
 mod tokens;
 
@@ -63,12 +65,12 @@ const LIGHT_PRESETS: [&SemanticPalette; 6] = [
     &data::HC_LIGHT,
 ];
 const DARK_PRESETS: [&SemanticPalette; 6] = [
-    &data::BLUE_DARK,
-    &data::GRAPHITE_DARK,
-    &data::INDIGO_DARK,
-    &data::TEAL_DARK,
-    &data::WARM_DARK,
-    &data::HC_DARK,
+    &data_dark::BLUE_DARK,
+    &data_dark::GRAPHITE_DARK,
+    &data_dark::INDIGO_DARK,
+    &data_dark::TEAL_DARK,
+    &data_dark::WARM_DARK,
+    &data_dark::HC_DARK,
 ];
 
 pub const fn resolve_palette_preset(is_dark: bool, id: PaletteId) -> &'static SemanticPalette {

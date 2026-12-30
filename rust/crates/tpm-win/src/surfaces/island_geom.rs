@@ -6,11 +6,7 @@
 use std::collections::BTreeSet;
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::labels::sanitize_display_label;
-use tpm_core::presentation::{
-    island_max_rows, ISLAND_COLLAPSED_MAX_WIDTH_DP, ISLAND_COLLAPSED_TOKEN_MAX_WIDTH_DP,
-    ISLAND_EXPANDED_MIN_WIDTH_DP,
-};
+use tpm_core::presentation::{island_max_rows, ISLAND_EXPANDED_MIN_WIDTH_DP};
 
 use super::island_render::visible_rows_with_groups_keyed;
 use super::layered_shadow::{pad_px as shadow_pad_px, ISLAND_SHADOW_PAD_DP};
@@ -21,6 +17,7 @@ use crate::state::{AgentPhase, AgentRowView, ViewState};
 use crate::win32_sys::window_proc_nc::LayeredHitPad;
 
 pub const ISLAND_COLLAPSED_H_V2_DP: f64 = 34.0;
+#[allow(dead_code)]
 pub const ISLAND_COLLAPSED_MIN_W_V2_DP: f64 = 176.0;
 pub const ISLAND_IDLE_COMPACT_W_DP: f64 = 96.0;
 pub const ISLAND_IDLE_COMPACT_H_DP: f64 = 28.0;
@@ -175,17 +172,6 @@ pub(super) fn localized_subagent_role(kind: &str) -> String {
     crate::render::layout_kit::display_role_badge_zh(kind, false)
 }
 
-/// Sanitize display titles inside Dynamic Island to eliminate raw underscores.
-#[inline(never)]
-pub(super) fn island_clean_title(raw: &str) -> String {
-    let cleaned = sanitize_display_label(raw);
-    if cleaned.eq_ignore_ascii_case("waiting rate limit") {
-        "触发限流，等待重试".to_string()
-    } else {
-        cleaned
-    }
-}
-
 /// Compute top-bar summary pill strictly from `state.agents` (`island_rows`) with zero intermediate
 /// `Vec`/`AgentSession`/`Utc::now()` allocations, matching `D-24`/`D-27` and `agent_summary_pill`.
 #[inline(never)]
@@ -328,35 +314,12 @@ pub(super) fn island_target_size_dp(
                 ISLAND_IDLE_COMPACT_H_DP,
             );
         }
-        let max_w = if delta_tokens > 0 {
-            ISLAND_COLLAPSED_TOKEN_MAX_WIDTH_DP as f64
-        } else {
-            ISLAND_COLLAPSED_MAX_WIDTH_DP as f64
-        };
-        let (title_w, pill_w, orca_w, bot_w) = if let Some(lead) = state.agents.first() {
-            let tw = estimate_text_width_dp(&island_clean_title(&lead.title), 12.0) as f64;
-            let pw = (estimate_text_width_dp(status_pill_label(lead), 10.0) + 12.0) as f64;
-            let ow = if lead.is_orca { 14.0 } else { 0.0 };
-            let bw = if lead.is_bot && lead.phase != AgentPhase::Idle {
-                18.0
-            } else {
-                0.0
-            };
-            (tw, pw, ow, bw)
-        } else {
-            (estimate_text_width_dp("等待中", 12.0) as f64, 0.0, 0.0, 0.0)
-        };
-        let delta_w = if delta_tokens > 0 {
-            delta_badge_width_dp(delta_tokens) as f64 + 6.0
-        } else {
-            0.0
-        };
-        // Left arc-safe slot (51dp) + middle title + gaps + non-truncating status pill + right margin (15dp).
-        let raw_w = 51.0 + title_w + 8.0 + pill_w + orca_w + bot_w + delta_w + 15.0;
-        return (
-            raw_w.clamp(ISLAND_COLLAPSED_MIN_W_V2_DP, max_w),
-            ISLAND_COLLAPSED_H_V2_DP,
+        let layout = super::island_title::compute_collapsed_layout(
+            state,
+            delta_tokens,
+            BrandIconPool::global(),
         );
+        return (layout.target_w_dp, ISLAND_COLLAPSED_H_V2_DP);
     }
     let group_keys = state
         .m3
