@@ -26,6 +26,8 @@ pub mod collector_plan_view;
 pub mod collector_proxy;
 pub mod collector_readers;
 pub mod collector_retention;
+#[cfg(test)]
+mod collector_tests;
 pub mod export_helper;
 pub mod proc_platform;
 pub mod state;

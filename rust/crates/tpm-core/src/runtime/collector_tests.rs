@@ -5,12 +5,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
 use crate::http::{HttpError, HttpRequest, HttpResponse, HttpTransport};
 use crate::ledger::MeteredLedger;
 use crate::providers::models::Credentials;
-use crate::schema::config::PlanAccountConfig;
 use crate::runtime::proc_platform::{DataDirWatcher, PlatformProcessSampler};
+use crate::schema::config::PlanAccountConfig;
+use chrono::Utc;
 
 use crate::runtime::alerts::AlertEvaluator;
 use crate::runtime::collector::{
@@ -79,7 +79,7 @@ fn collector_stops_and_joins_cleanly_without_spawning_proxy_when_disabled() {
         r#"{"schema_version":1,"log_reader":{"enabled":false}}"#,
     );
     let mailbox = Arc::new(SharedStateHandle::new());
-    let mut c = BackgroundCollector::start(dir.clone(), 0, Arc::clone(&mailbox), true);
+    let mut c = BackgroundCollector::start(dir.clone(), Arc::clone(&mailbox), true);
     c.trigger_refresh();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut got_snapshot = false;
