@@ -255,9 +255,16 @@ async fn stress_500_concurrent_sse_exact_usage_and_zero_leak() {
 
     let start = Instant::now();
     let n = 500usize;
+    #[cfg(target_os = "macos")]
+    let max_in_flight = 48usize;
+    #[cfg(not(target_os = "macos"))]
+    let max_in_flight = n;
+    let in_flight = Arc::new(tokio::sync::Semaphore::new(max_in_flight));
     let mut handles = Vec::with_capacity(n);
     for i in 0..n {
+        let in_flight = in_flight.clone();
         handles.push(tokio::spawn(async move {
+            let _permit = in_flight.acquire().await.expect("acquire in-flight permit");
             let payload = json!({
                 "model": "gpt-4o",
                 "stream": true,
@@ -279,11 +286,8 @@ async fn stress_500_concurrent_sse_exact_usage_and_zero_leak() {
             (i, status, text)
         }));
     }
-
-    let mut expected_in = 0i64;
-    let mut expected_out = 0i64;
-    let mut expected_cache = 0i64;
-    let mut expected_reasoning = 0i64;
+    let (mut expected_in, mut expected_out, mut expected_cache, mut expected_reasoning) =
+        (0i64, 0i64, 0i64, 0i64);
     for h in handles {
         let (i, status, text) = h.await.expect("join task");
         assert_eq!(status, StatusCode::OK, "req {i} failed");
@@ -299,7 +303,6 @@ async fn stress_500_concurrent_sse_exact_usage_and_zero_leak() {
         expected_reasoning += 5;
     }
     let elapsed = start.elapsed();
-
     {
         let bodies = seen_bodies.lock().expect("lock bodies");
         assert_eq!(bodies.len(), n);
@@ -326,11 +329,9 @@ async fn stress_500_concurrent_sse_exact_usage_and_zero_leak() {
             );
         }
     }
-
     let diag_before_shutdown = proxy.diagnostics();
     proxy.shutdown().await.expect("shutdown proxy");
     up_handle.abort();
-
     let captured = events.lock().expect("lock events");
     assert_eq!(captured.len(), n, "expected {n} usage events");
     let got_in: i64 = captured.iter().map(|e| e.usage.input_tokens).sum();

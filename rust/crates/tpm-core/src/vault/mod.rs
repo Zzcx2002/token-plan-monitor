@@ -233,6 +233,31 @@ pub fn run_self_check_probe() -> CoreResult<()> {
     Ok(())
 }
 
+/// Execute the `--self-check` probe write/read/delete cycle on `TokenPlanMonitor.SelfCheck / probe`
+/// using the macOS Keychain backend (never invoked by `cargo test`).
+#[cfg(target_os = "macos")]
+pub fn run_self_check_probe() -> CoreResult<()> {
+    use crate::sys_mac::keychain::MacKeychainBackend;
+
+    let ring = MacKeychainBackend::with_service(SELF_CHECK_SERVICE);
+    let token = format!("self-check-{}", uuid::Uuid::new_v4().simple());
+    ring.set_password(SELF_CHECK_USERNAME, &token)?;
+    let read_res = ring.get_password(SELF_CHECK_USERNAME);
+    let _ = ring.delete_password(SELF_CHECK_USERNAME);
+    let got = read_res?;
+    if got.as_deref() != Some(token.as_str()) {
+        return Err(CoreError::Vault(
+            "self-check probe readback mismatch".to_string(),
+        ));
+    }
+    if ring.get_password(SELF_CHECK_USERNAME)?.is_some() {
+        return Err(CoreError::Vault(
+            "self-check probe credential was not deleted".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

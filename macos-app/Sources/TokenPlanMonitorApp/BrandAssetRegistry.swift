@@ -1,0 +1,176 @@
+import AppKit
+import SwiftUI
+
+/// Registers all 42 bundled brand PNGs (26 base incl. `zcode` + 16 `DARK_PAIR_IDS`).
+enum BrandAssetRegistry {
+    static let baseIDs: [String] = [
+        "antigravity", "bailian", "claude", "claude_code", "codex", "cursor", "deepseek",
+        "doubao", "gemini", "gemini_cli", "glm", "hermes", "kimi", "kiro", "minimax",
+        "openai", "openclaw", "opencode", "orca", "qoder", "qwen", "trae", "volcengine",
+        "windsurf", "xiaomi_mimo", "zcode"
+    ]
+
+    static let darkPairIDs: Set<String> = [
+        "xiaomi_mimo", "cursor", "opencode", "openai", "kimi", "orca", "hermes",
+        "windsurf", "openclaw", "qoder", "qwen", "trae", "codex", "gemini_cli",
+        "kiro", "zcode"
+    ]
+
+    static var allPNGFileNames: [String] {
+        var names = baseIDs.map { "\($0).png" }
+        names.append(contentsOf: darkPairIDs.sorted().map { "\($0)_dark.png" })
+        return names
+    }
+
+    static var expectedPNGCount: Int { allPNGFileNames.count }
+
+    static var brandIconsDirectory: URL? {
+        let fm = FileManager.default
+        if let env = ProcessInfo.processInfo.environment["TPM_BRAND_ICONS_DIR"],
+           !env.isEmpty
+        {
+            let url = URL(fileURLWithPath: env, isDirectory: true)
+            if fm.fileExists(atPath: url.path) { return url }
+        }
+        if let res = Bundle.main.resourceURL {
+            let direct = res.appendingPathComponent("brand_icons", isDirectory: true)
+            if fm.fileExists(atPath: direct.path) { return direct }
+            let bundled = res.appendingPathComponent(
+                "TokenPlanMonitor_TokenPlanMonitorApp.bundle/Contents/Resources/brand_icons",
+                isDirectory: true
+            )
+            if fm.fileExists(atPath: bundled.path) { return bundled }
+        }
+        let sourceDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/brand_icons", isDirectory: true)
+        if fm.fileExists(atPath: sourceDir.path) { return sourceDir }
+        let macosAppDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let repoAssets = macosAppDir
+            .appendingPathComponent("assets/brand_icons", isDirectory: true)
+        if fm.fileExists(atPath: repoAssets.path) { return repoAssets }
+        return nil
+    }
+
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func image(named fileName: String) -> NSImage? {
+        let key = fileName as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let dir = brandIconsDirectory else { return nil }
+        let url = dir.appendingPathComponent(fileName)
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        image.size = NSSize(width: 32, height: 32)
+        cache.setObject(image, forKey: key)
+        return image
+    }
+
+    /// Dark mode and Island prefer the `*_dark.png` variant when available.
+    static func iconImage(for id: String, dark: Bool, island: Bool = false) -> NSImage? {
+        let preferDark = dark || island
+        if preferDark && darkPairIDs.contains(id) {
+            if let darkImage = image(named: "\(id)_dark.png") {
+                return darkImage
+            }
+        }
+        return image(named: "\(id).png")
+    }
+
+    static func hasDarkVariant(_ id: String) -> Bool {
+        darkPairIDs.contains(id)
+    }
+
+    /// `openclaw` keeps a circular `rgba(255,255,255,0.35)` backing on dark surfaces.
+    static func usesOpenclawDarkBacking(id: String, dark: Bool, island: Bool) -> Bool {
+        id == "openclaw" && (dark || island)
+    }
+
+    /// 18×18pt (`@2x` 36×36px) monochrome template status icon from the D-46 optical outline.
+    static func menuBarTemplateIcon() -> NSImage {
+        let pixels = 36
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixels,
+            pixelsHigh: pixels,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        guard let rep = rep,
+              let context = NSGraphicsContext(bitmapImageRep: rep)?.cgContext
+        else {
+            return NSImage(size: NSSize(width: 18, height: 18))
+        }
+        context.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        context.scaleBy(x: 2, y: 2)
+        context.setStrokeColor(NSColor.black.cgColor)
+        context.setFillColor(NSColor.black.cgColor)
+        context.setLineCap(.round)
+        context.setLineWidth(1.7)
+
+        let center = CGPoint(x: 9, y: 9)
+        let radius: CGFloat = 5.6
+        // Optical 270° gauge outline (D-46).
+        context.addArc(
+            center: center,
+            radius: radius,
+            startAngle: CGFloat.pi * 0.75,
+            endAngle: CGFloat.pi * 2.25,
+            clockwise: false
+        )
+        context.strokePath()
+        // "T" glyph.
+        context.setLineWidth(1.6)
+        context.move(to: CGPoint(x: 6.2, y: 9.4))
+        context.addLine(to: CGPoint(x: 11.8, y: 9.4))
+        context.move(to: CGPoint(x: 9, y: 9.4))
+        context.addLine(to: CGPoint(x: 9, y: 12.8))
+        context.strokePath()
+        // Six-o'clock optical dot.
+        context.fillEllipse(in: CGRect(x: 7.4, y: 2.2, width: 3.2, height: 3.2))
+
+        let image = NSImage(size: NSSize(width: 18, height: 18))
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        return image
+    }
+}
+
+/// Brand icon with optional dark circular backing for `openclaw`.
+struct BrandIconView: View {
+    let id: String
+    let size: CGFloat
+    let theme: ResolvedTheme
+    var island: Bool = false
+
+    var body: some View {
+        let darkSurface = theme.isDark || island
+        ZStack {
+            if BrandAssetRegistry.usesOpenclawDarkBacking(id: id, dark: darkSurface, island: island) {
+                Circle()
+                    .fill(SemanticTokens.openclawDarkBacking.color)
+                    .frame(width: size + 4, height: size + 4)
+            }
+            if let image = BrandAssetRegistry.iconImage(for: id, dark: darkSurface, island: island) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+            } else {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(theme.tokens.rtFill.color)
+                    .frame(width: size, height: size)
+            }
+        }
+        .frame(width: size + 4, height: size + 4)
+    }
+}

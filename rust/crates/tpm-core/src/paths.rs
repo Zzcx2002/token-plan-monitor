@@ -16,20 +16,27 @@ pub const ENV_DATA_DIR: &str = "TOKEN_PLAN_MONITOR_DATA_DIR";
 /// 2. Portable `<exe_dir>/data` if writable
 /// 3. `%LOCALAPPDATA%\TokenPlanMonitor` (Windows) or XDG/HOME fallback
 pub fn data_directory() -> PathBuf {
-    let exe_dir = env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
     let env_override = env::var(ENV_DATA_DIR).ok();
-    let local_app_data = env::var("LOCALAPPDATA").ok();
-    let xdg_data_home = env::var("XDG_DATA_HOME").ok();
     let home = home_directory();
-    data_directory_with_env(
-        env_override.as_deref(),
-        exe_dir.as_deref(),
-        local_app_data.as_deref(),
-        xdg_data_home.as_deref(),
-        home.as_deref(),
-    )
+    #[cfg(target_os = "macos")]
+    {
+        macos_data_directory_with_env(env_override.as_deref(), home.as_deref())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let exe_dir = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let local_app_data = env::var("LOCALAPPDATA").ok();
+        let xdg_data_home = env::var("XDG_DATA_HOME").ok();
+        data_directory_with_env(
+            env_override.as_deref(),
+            exe_dir.as_deref(),
+            local_app_data.as_deref(),
+            xdg_data_home.as_deref(),
+            home.as_deref(),
+        )
+    }
 }
 
 /// Pure, testable variant of [`data_directory`].
@@ -57,18 +64,51 @@ pub fn data_directory_with_env(
 /// 2. `%LOCALAPPDATA%\TokenPlanMonitor\logs`
 /// 3. `%TEMP%\TokenPlanMonitor\logs`
 pub fn log_directory() -> PathBuf {
-    let exe_dir = env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
-    let local_app_data = env::var("LOCALAPPDATA").ok();
-    let xdg_data_home = env::var("XDG_DATA_HOME").ok();
-    let home = home_directory();
-    log_directory_with_env(
-        exe_dir.as_deref(),
-        local_app_data.as_deref(),
-        xdg_data_home.as_deref(),
-        home.as_deref(),
-    )
+    #[cfg(target_os = "macos")]
+    {
+        let home = home_directory();
+        macos_log_directory(home.as_deref())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let exe_dir = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let local_app_data = env::var("LOCALAPPDATA").ok();
+        let xdg_data_home = env::var("XDG_DATA_HOME").ok();
+        let home = home_directory();
+        log_directory_with_env(
+            exe_dir.as_deref(),
+            local_app_data.as_deref(),
+            xdg_data_home.as_deref(),
+            home.as_deref(),
+        )
+    }
+}
+
+/// macOS data directory: `TOKEN_PLAN_MONITOR_DATA_DIR` highest priority, otherwise
+/// `~/Library/Application Support/TokenPlanMonitor` (never inside a read-only `.app`).
+#[cfg(target_os = "macos")]
+pub fn macos_data_directory_with_env(env_override: Option<&str>, home: Option<&Path>) -> PathBuf {
+    if let Some(raw) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return expand_tilde(raw, home);
+    }
+    match home {
+        Some(h) => h
+            .join("Library")
+            .join("Application Support")
+            .join("TokenPlanMonitor"),
+        None => env::temp_dir().join("TokenPlanMonitor"),
+    }
+}
+
+/// macOS log directory: `~/Library/Logs/TokenPlanMonitor` (never inside a read-only `.app`).
+#[cfg(target_os = "macos")]
+pub fn macos_log_directory(home: Option<&Path>) -> PathBuf {
+    match home {
+        Some(h) => h.join("Library").join("Logs").join("TokenPlanMonitor"),
+        None => env::temp_dir().join("TokenPlanMonitor").join("logs"),
+    }
 }
 
 /// Pure, testable variant of [`log_directory`].
@@ -339,5 +379,27 @@ mod tests {
         assert_eq!(chosen, tmp.join("data"));
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_application_support_and_logs_paths() {
+        let home = Path::new("/Users/tester");
+        assert_eq!(
+            macos_data_directory_with_env(None, Some(home)),
+            PathBuf::from("/Users/tester/Library/Application Support/TokenPlanMonitor")
+        );
+        assert_eq!(
+            macos_data_directory_with_env(Some("~/custom-data"), Some(home)),
+            PathBuf::from("/Users/tester/custom-data")
+        );
+        assert_eq!(
+            macos_data_directory_with_env(Some("/tmp/override"), Some(home)),
+            PathBuf::from("/tmp/override")
+        );
+        assert_eq!(
+            macos_log_directory(Some(home)),
+            PathBuf::from("/Users/tester/Library/Logs/TokenPlanMonitor")
+        );
     }
 }

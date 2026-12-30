@@ -75,9 +75,15 @@ pub fn is_unsafe_path(path: &Path) -> bool {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        #[cfg(unix)]
+        Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => return false,
         Err(_) => return true,
     };
     if meta.file_type().is_symlink() {
+        #[cfg(target_os = "macos")]
+        if is_macos_system_root_symlink(path) {
+            return false;
+        }
         return true;
     }
     #[cfg(windows)]
@@ -91,6 +97,19 @@ pub fn is_unsafe_path(path: &Path) -> bool {
         }
     }
     false
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    let expected: &[&str] = match path {
+        p if p == Path::new("/var") => &["private/var", "/private/var"],
+        p if p == Path::new("/tmp") => &["private/tmp", "/private/tmp"],
+        p if p == Path::new("/etc") => &["private/etc", "/private/etc"],
+        _ => return false,
+    };
+    fs::read_link(path)
+        .map(|target| expected.iter().any(|e| target == Path::new(e)))
+        .unwrap_or(false)
 }
 
 /// Reject symlinks, Windows junctions, or uninspectable ancestors on `path`.

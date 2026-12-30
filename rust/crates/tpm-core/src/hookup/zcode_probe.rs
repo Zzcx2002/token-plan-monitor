@@ -15,7 +15,7 @@ use crate::error::{CoreError, CoreResult};
 pub const ZCODE_RUNNING_BLOCK_MSG: &str =
     "检测到 ZCode 正在运行（退出或轮询锁可能覆写 provider_config.json），已阻止写入";
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const ZCODE_CANDIDATE_EXES: &[&str] = &["zcode", "zcode preview", "node", "nodejs", "bun"];
 const ZCODE_INTERPRETERS: &[&str] = &["node", "nodejs", "bun"];
 const ZCODE_SCRIPT_MARKERS: &[&str] = &["zcode.cjs", "@zcode/cli", "apps/zcode-cli"];
@@ -124,7 +124,7 @@ where
 }
 
 #[cfg(windows)]
-fn sample_windows_zcode_candidates() -> CoreResult<Vec<ZCodeProcessEntry>> {
+fn sample_platform_zcode_candidates() -> CoreResult<Vec<ZCodeProcessEntry>> {
     use std::collections::HashSet;
 
     let candidates: HashSet<String> = ZCODE_CANDIDATE_EXES
@@ -143,15 +143,35 @@ fn sample_windows_zcode_candidates() -> CoreResult<Vec<ZCodeProcessEntry>> {
         .collect())
 }
 
-#[cfg(not(windows))]
-fn sample_windows_zcode_candidates() -> CoreResult<Vec<ZCodeProcessEntry>> {
+#[cfg(target_os = "macos")]
+fn sample_platform_zcode_candidates() -> CoreResult<Vec<ZCodeProcessEntry>> {
+    use std::collections::HashSet;
+
+    let candidates: HashSet<String> = ZCODE_CANDIDATE_EXES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let mut sampler = crate::sys_mac::process_mac::MacProcessSampler::new();
+    let rows = sampler.poll(&candidates, Some(std::process::id()))?;
+    Ok(rows
+        .into_iter()
+        .map(|r| ZCodeProcessEntry {
+            pid: r.pid,
+            image_name: r.image_name,
+            args: r.args,
+        })
+        .collect())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn sample_platform_zcode_candidates() -> CoreResult<Vec<ZCodeProcessEntry>> {
     Ok(Vec::new())
 }
 
 /// Live probe checking Windows processes and optional `provider_config.json.lock`.
 #[inline(never)]
 pub fn probe_zcode_running(config_path: Option<&Path>) -> CoreResult<ZCodeProbeResult> {
-    probe_zcode_running_with(config_path, sample_windows_zcode_candidates)
+    probe_zcode_running_with(config_path, sample_platform_zcode_candidates)
 }
 
 /// Fail closed unless the injectable probe confirms neither ZCode nor its `.lock` dir is active.

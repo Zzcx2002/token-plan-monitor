@@ -1,4 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
+// macOS build compatibility: pre-existing Windows-first modules trigger these two lints
+// under the newer local clippy; keeping them scoped to macOS leaves Windows CI unchanged.
+#![cfg_attr(target_os = "macos", allow(unused_imports, clippy::needless_bool))]
 
 //! Shared core library for TokenPlanMonitor (zero UI dependencies).
 //! All business modules enforce `#![forbid(unsafe_code)]`; Win32 FFI is strictly
@@ -19,5 +22,8 @@ pub mod presentation;
 pub mod providers;
 pub mod schema;
 pub mod small_sort;
+#[cfg(target_os = "macos")]
+pub mod sys_mac;
+#[cfg(windows)]
 pub mod sys_win;
 pub mod vault;

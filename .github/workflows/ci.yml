@@ -39,6 +39,7 @@ jobs:
               - '.github/workflows/ci.yml'
             rust:
               - 'rust/**'
+              - 'macos-app/**'
               - 'assets/**'
               - 'scripts/generate_app_icon.py'
               - '.github/workflows/ci.yml'
@@ -204,6 +205,45 @@ jobs:
             Write-Host "::error::VersionInfo.FileVersion is missing or empty"
             exit 1
           }
+
+  rust-macos:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      TPM_TEST_NO_ACTIVATE: "1"
+      TPM_NO_TRAY: "1"
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      TMPDIR: "/private/tmp"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+          components: clippy, rustfmt
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+      - name: Check Rust formatting
+        working-directory: rust
+        run: cargo fmt --all -- --check
+      - name: Run tpm-core/tpm-ffi clippy
+        working-directory: rust
+        run: cargo clippy -p tpm-core -p tpm-ffi --all-targets --locked -- -D warnings
+      - name: Run tpm-core/tpm-ffi tests
+        working-directory: rust
+        run: cargo test -p tpm-core -p tpm-ffi --locked
+      - name: Build aarch64 static libtpm_ffi.a
+        working-directory: rust
+        run: cargo build --release -p tpm-ffi --locked
+      - name: Build macOS SwiftPM app
+        working-directory: macos-app
+        run: swift build -c release
+      - name: Test macOS SwiftPM app
+        working-directory: macos-app
+        run: swift test
 
   site:
     needs: changes
