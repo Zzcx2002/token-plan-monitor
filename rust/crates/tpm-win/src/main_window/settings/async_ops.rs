@@ -5,20 +5,18 @@
 //! - 60s cached async local agent probe (`SpiProcessSampler` + config markers -> `WM_APP_WAKE`
 //!   with monotonic generation guard).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
-use tpm_core::agent::AGENT_CATALOG;
 use tpm_core::hookup::catalog::{
     fetch_hookup_models, load_models_cache, resolve_catalog_endpoint, save_models_cache,
     CatalogFetchOutcome, CatalogFetchRequest,
 };
 use tpm_core::hookup::catalog_parse::ModelListSource;
-use tpm_core::sys_win::process_spi::SpiProcessSampler;
 use tpm_core::sys_win::winhttp::WinHttpTransport;
 use tpm_core::vault::WinVaultKeyring;
 
@@ -146,73 +144,21 @@ pub fn spawn_fetch_models_async(
         });
 }
 
-/// Probe locally running processes & known CLI marker files for all 14 catalog agents.
+/// Probe locally installed/running agents by delegating to `tpm_core::runtime::agent_ops`.
 pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
-    let mut out = HashMap::new();
-    let mut spi = SpiProcessSampler::new();
-    let mut targets = HashSet::new();
-    for entry in AGENT_CATALOG {
-        for &n in entry.process_names {
-            let low = n.to_ascii_lowercase();
-            targets.insert(low.clone());
-            if !low.ends_with(".exe") {
-                targets.insert(format!("{low}.exe"));
-            }
-        }
-    }
-    let running: HashSet<String> = spi
-        .poll(&targets, Some(std::process::id()))
-        .unwrap_or_default()
+    let snap = tpm_core::runtime::agent_ops::run_scan_installed_agents(None, true);
+    snap.agents
         .into_iter()
-        .map(|r| r.image_name.to_ascii_lowercase())
-        .collect();
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
-    let hookup_env = super::hookup_paths::HookupEnv::from_process();
-    for entry in AGENT_CATALOG {
-        let proc_hit = entry.process_names.iter().any(|n| {
-            let low = n.to_ascii_lowercase();
-            running.contains(&low) || running.contains(&format!("{low}.exe"))
-        });
-        let (file_hit, channel) = match (entry.agent_id, home.as_ref()) {
-            ("claude_code", Some(h)) => {
-                let hooked = crate::main_window::settings::security::has_tpm_claude_hook(
-                    &hookup_env.claude_settings_path(h),
-                );
-                (hooked, if hooked { "Hook" } else { "进程" })
-            }
-            ("codex", Some(h)) => (hookup_env.codex_config_path(h).is_file(), "JSONL"),
-            ("antigravity", Some(h)) => {
-                let hooked = super::security::has_tpm_antigravity_hook(
-                    &h.join(".gemini").join("config").join("hooks.json"),
-                );
-                (hooked, if hooked { "Hook" } else { "进程" })
-            }
-            ("opencode", Some(h)) => {
-                let oc_cfg = hookup_env.opencode_config_path(h);
-                let hit = oc_cfg.parent().is_some_and(std::path::Path::exists)
-                    || hookup_env.opencode_db_path(h).exists();
-                (hit, "SQLite")
-            }
-            ("hermes", Some(h)) => {
-                let cfg_path = hookup_env.hermes_config_path(h);
-                let exists = cfg_path.parent().is_some_and(std::path::Path::exists)
-                    || h.join(".hermes").exists();
-                (exists, "SQLite")
-            }
-            ("openclaw", Some(h)) => (hookup_env.is_cli_installed("openclaw", h), "JSONL"),
-            _ => (false, "进程"),
-        };
-        out.insert(
-            entry.agent_id.to_string(),
-            AgentProbeEntry {
-                detected: proc_hit || file_hit,
-                channel: channel.to_string(),
-            },
-        );
-    }
-    out
+        .map(|rec| {
+            (
+                rec.agent_id,
+                AgentProbeEntry {
+                    detected: rec.installed || rec.running,
+                    channel: rec.detected_channel,
+                },
+            )
+        })
+        .collect()
 }
 
 pub fn spawn_agent_probe_async(gen: u64, wake_hwnd_key: usize, mailbox: Arc<SettingsAsyncMailbox>) {

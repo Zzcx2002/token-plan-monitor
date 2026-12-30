@@ -20,6 +20,7 @@ use tpm_core::schema::metered::{MeteredAccountConfig, MeteredPreferences};
 use tpm_core::schema::{read_json_value, write_schema_json};
 use tpm_core::vault::{default_plan_account_id, validate_metered_account_id, CredentialVault};
 
+use crate::dispatch_agents::handle_agent_cmd;
 use crate::dispatch_hookup::handle_hookup_cmd;
 use crate::{TpmRuntime, TPM_EVENT_CONFIG_CHANGED, TPM_EVENT_SNAPSHOT_UPDATED};
 
@@ -393,6 +394,9 @@ pub(crate) fn handle_dispatch_json(rt: &TpmRuntime, raw_json: &str) -> String {
         .cloned()
         .unwrap_or_else(|| obj.clone());
     if let Some(res) = handle_hookup_cmd(rt, cmd, &payload_owned) {
+        return res;
+    }
+    if let Some(res) = handle_agent_cmd(rt, cmd, &payload_owned) {
         return res;
     }
     match cmd {

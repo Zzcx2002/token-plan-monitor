@@ -472,7 +472,7 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
         })
         .unwrap_or_default();
 
-    let payload = json!({
+    let mut payload = json!({
         "abi_version": TPM_FFI_ABI_VERSION,
         "revision": rev,
         "scope_hash": scope,
@@ -526,5 +526,23 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
         "agents_config": agents_file,
         "config_accounts": cfg.settings.accounts,
     });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Ok(guard) = rt.last_agent_scan.lock() {
+            if let Some(ref scan) = *guard {
+                obj.insert(
+                    "installed_agents_scan".to_string(),
+                    crate::dispatch_agents::scan_snapshot_value(scan),
+                );
+            }
+        }
+        if let Ok(guard) = rt.last_agent_updates.lock() {
+            if let Some(ref upd) = *guard {
+                obj.insert(
+                    "agent_updates".to_string(),
+                    crate::dispatch_agents::update_report_value(upd),
+                );
+            }
+        }
+    }
     payload.to_string()
 }

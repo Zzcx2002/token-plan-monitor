@@ -107,9 +107,16 @@ impl HttpTransport for HttpMacTransport {
             })
             .uri(parsed.path_and_query.as_str());
         let mut has_host = false;
+        let mut has_user_agent = false;
         for (name, value) in &req.headers {
+            if req.disable_cookies && name.eq_ignore_ascii_case("cookie") {
+                continue;
+            }
             if name.eq_ignore_ascii_case("host") {
                 has_host = true;
+            }
+            if name.eq_ignore_ascii_case("user-agent") {
+                has_user_agent = true;
             }
             let header_name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|_| HttpError::InvalidHeader(name.clone()))?;
@@ -126,9 +133,11 @@ impl HttpTransport for HttpMacTransport {
             .map_err(|_| HttpError::InvalidHeader("host".to_string()))?;
             builder = builder.header(HOST, host_value);
         }
-        let ua = HeaderValue::from_str(&self.user_agent)
-            .map_err(|_| HttpError::InvalidHeader("user-agent".to_string()))?;
-        builder = builder.header(USER_AGENT, ua);
+        if !has_user_agent {
+            let ua = HeaderValue::from_str(&self.user_agent)
+                .map_err(|_| HttpError::InvalidHeader("user-agent".to_string()))?;
+            builder = builder.header(USER_AGENT, ua);
+        }
         let http_req = builder
             .body(Full::new(Bytes::from(req.body.clone())))
             .map_err(|e| HttpError::Transport(e.to_string()))?;
@@ -368,5 +377,42 @@ mod tests {
             "example.com:8443"
         );
         assert_eq!(format_host_header("::1", 8080, false), "[::1]:8080");
+    }
+
+    #[test]
+    fn disable_cookies_strips_cookie_and_dedups_user_agent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let transport = HttpMacTransport::new();
+        let url = format!("http://127.0.0.1:{}/nocookie", addr.port());
+        let resp = transport.send(
+            &HttpRequest::get(&url)
+                .with_bypass_proxy(true)
+                .with_disable_cookies(true)
+                .with_header("Cookie", "sid=secret")
+                .with_header("User-Agent", "TokenPlanMonitor/0.4"),
+        )?;
+        assert_eq!(resp.status, 200);
+        let req_wire = rx.recv()?;
+        assert!(!req_wire.contains("\ncookie:"));
+        assert_eq!(req_wire.matches("\nuser-agent:").count(), 1);
+        let _ = handle.join();
+        Ok(())
     }
 }

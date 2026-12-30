@@ -7,6 +7,7 @@
 //! - Write-only Vault: plaintext credentials never leave `tpm_runtime_vault_write_json`.
 
 mod dispatch;
+mod dispatch_agents;
 mod dispatch_hookup;
 mod runtime_state;
 mod self_check;
@@ -15,6 +16,8 @@ mod vault_write;
 
 #[cfg(test)]
 mod tests_v2;
+#[cfg(test)]
+mod tests_v2_agents;
 #[cfg(test)]
 mod tests_v2_dto;
 

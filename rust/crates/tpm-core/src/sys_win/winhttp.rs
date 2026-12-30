@@ -37,6 +37,16 @@ const DEFAULT_USER_AGENT: &str = "TokenPlanMonitor/1.0 (WinHTTP)";
 const READ_CHUNK_SIZE: usize = 16 * 1024;
 const MAX_RESPONSE_HEADER_BYTES: usize = 256 * 1024;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+const WINHTTP_DISABLE_COOKIES_FLAG: u32 = 0x0000_0001;
+
+fn resolve_disable_features(req: &HttpRequest) -> u32 {
+    WINHTTP_DISABLE_REDIRECTS
+        | if req.disable_cookies {
+            WINHTTP_DISABLE_COOKIES_FLAG
+        } else {
+            0
+        }
+}
 
 fn resolve_access_type(req: &HttpRequest) -> u32 {
     if req.bypass_proxy || req.allow_localhost_insecure {
@@ -170,24 +180,21 @@ impl HttpTransport for WinHttpTransport {
             "WinHttpOpenRequest",
         )?;
 
-        // Disable automatic redirects so bearer/CSRF headers can never leak across origins.
-        let disable_redirects: u32 = WINHTTP_DISABLE_REDIRECTS;
-        // SAFETY: `request.raw()` is valid and `disable_redirects` is a valid `u32` buffer.
+        // Disable automatic redirects (and opt-in cookies) so headers never leak across origins.
+        let disable_features: u32 = resolve_disable_features(req);
+        // SAFETY: `request.raw()` is valid and `disable_features` is a valid `u32` buffer.
         let redir_ok = unsafe {
             WinHttpSetOption(
                 request.raw(),
                 WINHTTP_OPTION_DISABLE_FEATURE,
-                (&disable_redirects as *const u32).cast::<c_void>(),
+                (&disable_features as *const u32).cast::<c_void>(),
                 std::mem::size_of::<u32>() as u32,
             )
         };
         if redir_ok == 0 {
             // SAFETY: `GetLastError` reads the calling thread's last-error slot.
             let code = unsafe { GetLastError() };
-            return Err(map_winhttp_error(
-                code,
-                "WinHttpSetOption(DISABLE_REDIRECTS)",
-            ));
+            return Err(map_winhttp_error(code, "WinHttpSetOption(DISABLE_FEATURE)"));
         }
 
         // Strict TLS guard: ignore self-signed cert flags ONLY for explicit loopback RPCs.
@@ -219,6 +226,9 @@ impl HttpTransport for WinHttpTransport {
             // WinHTTP supplies its own Host header from WinHttpConnect; skipping duplicate
             // Host avoids invalid-parameter errors on some Windows builds when Host matches.
             if name.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            if req.disable_cookies && name.eq_ignore_ascii_case("cookie") {
                 continue;
             }
             let line = format!("{name}: {value}\r\n");
@@ -444,120 +454,5 @@ fn map_winhttp_error(code: u32, context: &str) -> HttpError {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
-    use super::*;
-
-    #[test]
-    fn winhttp_rejects_insecure_flag_for_non_loopback() {
-        let transport = WinHttpTransport::new();
-        let req = HttpRequest::get("https://open.volcengineapi.com/").with_localhost_insecure(true);
-        let res = transport.send(&req);
-        assert!(matches!(res, Err(HttpError::InsecureNonLoopback(_))));
-    }
-
-    #[test]
-    fn winhttp_roundtrips_local_http_server_and_enforces_size_limit(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let addr = listener.local_addr()?;
-
-        let handle = thread::spawn(move || {
-            for _ in 0..2 {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = [0u8; 1024];
-                    let _ = stream.read(&mut buf);
-                    let body = r#"{"status":"ok","value":42}"#;
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nRetry-After: 7\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-            }
-        });
-
-        let transport = WinHttpTransport::new();
-        let url = format!("http://127.0.0.1:{}/probe", addr.port());
-        let resp = transport.send(
-            &HttpRequest::get(&url)
-                .with_bypass_proxy(true)
-                .with_header("X-Test", "winhttp"),
-        )?;
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.header("retry-after"), Some("7"));
-        assert_eq!(
-            std::str::from_utf8(&resp.body)?,
-            r#"{"status":"ok","value":42}"#
-        );
-
-        let too_large = transport.send(
-            &HttpRequest::get(&url)
-                .with_bypass_proxy(true)
-                .with_max_response_bytes(8),
-        );
-        assert!(matches!(
-            too_large,
-            Err(HttpError::ResponseTooLarge { limit: 8 })
-        ));
-
-        let _ = handle.join();
-        Ok(())
-    }
-
-    #[test]
-    fn winhttp_roundtrips_ipv6_loopback_server() -> Result<(), Box<dyn std::error::Error>> {
-        let listener = TcpListener::bind("[::1]:0")?;
-        let addr = listener.local_addr()?;
-
-        let handle = thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
-                let body = r#"{"ipv6":"ok"}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        });
-
-        let transport = WinHttpTransport::new();
-        let url = format!("http://[::1]:{}/v6", addr.port());
-        let resp = transport.send(&HttpRequest::get(&url).with_bypass_proxy(true))?;
-        assert_eq!(resp.status, 200);
-        assert_eq!(std::str::from_utf8(&resp.body)?, r#"{"ipv6":"ok"}"#);
-
-        let _ = handle.join();
-        Ok(())
-    }
-
-    #[test]
-    fn winhttp_policy_forces_no_proxy_for_insecure_localhost_and_clamps_zero_timeout() {
-        let normal = HttpRequest::get("https://open.volcengineapi.com/");
-        assert_eq!(
-            resolve_access_type(&normal),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-        );
-
-        let insecure_only =
-            HttpRequest::get("https://127.0.0.1:54321/rpc").with_localhost_insecure(true);
-        assert!(!insecure_only.bypass_proxy);
-        assert_eq!(
-            resolve_access_type(&insecure_only),
-            WINHTTP_ACCESS_TYPE_NO_PROXY
-        );
-
-        assert_eq!(clamp_winhttp_timeout_ms(0), 1);
-        assert_eq!(clamp_winhttp_timeout_ms(5000), 5000);
-        assert_eq!(format_connect_host("::1"), "[::1]");
-        assert_eq!(format_connect_host("[::1]"), "[::1]");
-        assert_eq!(format_connect_host("127.0.0.1"), "127.0.0.1");
-    }
-}
+#[path = "winhttp_tests.rs"]
+mod tests;

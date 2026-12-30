@@ -27,6 +27,7 @@ pub mod openclaw_cli;
 pub mod openclaw_io;
 pub mod opencode_cli;
 pub mod presets;
+pub mod probe;
 pub mod qwen_cli;
 pub mod targets;
 pub mod url_util;

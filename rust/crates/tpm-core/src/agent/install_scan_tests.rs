@@ -1,0 +1,422 @@
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use crate::agent::install_scan::{
+    extract_safe_pe_version, scan_installed_agents_with_ctx, CliVersionCache, InstallTrack,
+    PeVersionMeta, ScanContext, ScanProcessInfo, UninstallEntry,
+};
+use crate::agent::install_scan_probes::is_excluded_ms_copilot_entry;
+use crate::agent::version_cmp::{compare_versions, is_newer_version};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct TmpDir(PathBuf);
+impl TmpDir {
+    fn new(tag: &str) -> Result<Self, io::Error> {
+        let p = std::env::temp_dir().join(format!(
+            "tpm-install-scan-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&p)?;
+        Ok(Self(p))
+    }
+}
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn find_agent<'a>(
+    snap: &'a crate::agent::install_scan::InstallScanSnapshot,
+    id: &str,
+) -> Option<&'a crate::agent::install_scan::InstalledAgentRecord> {
+    snap.agents.iter().find(|a| a.agent_id == id)
+}
+
+#[test]
+fn routine_scan_covers_21_agents_with_zero_spawns() -> TestResult {
+    let dir = TmpDir::new("zero-spawn")?;
+    let ctx = ScanContext::empty(dir.0.clone());
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    assert_eq!(snap.agents.len(), 21);
+    assert_eq!(snap.spawn_count, 0);
+    assert!(snap.detected_hookup_clis.is_empty());
+    Ok(())
+}
+
+#[test]
+fn trap1_mimo_bun_pe_rejected_and_uses_cached_cli_fallback() -> TestResult {
+    for desc in ["Bun", "Node.js", "Python", "Deno"] {
+        let meta = PeVersionMeta {
+            file_version: Some("1.3.14".to_string()),
+            product_version: Some("1.3.14".to_string()),
+            file_description: Some(desc.to_string()),
+            product_name: Some(desc.to_string()),
+        };
+        assert_eq!(
+            extract_safe_pe_version(&meta, false),
+            None,
+            "runtime host {desc} must reject PE FileVersion"
+        );
+    }
+
+    let dir = TmpDir::new("trap1")?;
+    let mimo_dir = dir.0.join(".mimocode").join("bin");
+    fs::create_dir_all(&mimo_dir)?;
+    let mimo_exe = mimo_dir.join("mimo.exe");
+    fs::write(&mimo_exe, b"MZ-dummy")?;
+
+    let pe_reader = |p: &std::path::Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| n.eq_ignore_ascii_case("mimo.exe"))
+            .map(|_| PeVersionMeta {
+                file_version: Some("1.3.14".to_string()),
+                product_version: Some("1.3.14".to_string()),
+                file_description: Some("Bun".to_string()),
+                product_name: Some("Bun".to_string()),
+            })
+    };
+    let mut ctx = ScanContext::empty(dir.0.clone());
+    ctx.pe_reader = Some(&pe_reader);
+    ctx.running_processes = vec![ScanProcessInfo {
+        pid: 42,
+        image_name: "mimo.exe".to_string(),
+        args: "mimo.exe".to_string(),
+    }];
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let mimo = find_agent(&snap, "mimo_code").ok_or("missing mimo_code")?;
+    assert!(mimo.installed && mimo.running);
+    assert_eq!(mimo.version, None, "must not report Bun 1.3.14");
+    assert_eq!(snap.spawn_count, 0);
+
+    // Cached --version fallback probes once, caches on identical (path, size, mtime), re-probes on change.
+    let spawns = AtomicUsize::new(0);
+    let mut cache = CliVersionCache::new();
+    let v1 = cache.probe_cached("mimo_code", &mimo_exe, Duration::from_secs(2), |_, _, _| {
+        spawns.fetch_add(1, Ordering::Relaxed);
+        Some("0.1.18\n".to_string())
+    });
+    let v2 = cache.probe_cached("mimo_code", &mimo_exe, Duration::from_secs(2), |_, _, _| {
+        spawns.fetch_add(1, Ordering::Relaxed);
+        Some("9.9.9\n".to_string())
+    });
+    assert_eq!(v1.as_deref(), Some("0.1.18"));
+    assert_eq!(v2.as_deref(), Some("0.1.18"));
+    assert_eq!(spawns.load(Ordering::Relaxed), 1);
+
+    fs::write(&mimo_exe, b"MZ-dummy-updated-size")?;
+    let v3 = cache.probe_cached("mimo_code", &mimo_exe, Duration::from_secs(2), |_, _, _| {
+        spawns.fetch_add(1, Ordering::Relaxed);
+        Some("0.1.19\n".to_string())
+    });
+    assert_eq!(v3.as_deref(), Some("0.1.19"));
+    assert_eq!(spawns.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[test]
+fn trap2_hermes_reads_pyproject_never_spawns_or_walks_uv_cache() -> TestResult {
+    let dir = TmpDir::new("trap2")?;
+    let la = dir.0.join("local");
+    let hermes_repo = la.join("hermes").join("hermes-agent");
+    let uv_decoy = la
+        .join("hermes")
+        .join("cache")
+        .join("uv")
+        .join("winrt_windows_services_store-3.2.1");
+    fs::create_dir_all(&hermes_repo)?;
+    fs::create_dir_all(&uv_decoy)?;
+    fs::write(
+        hermes_repo.join("pyproject.toml"),
+        "[project]\nname = \"hermes-agent\"\nversion = \"1.0.6\"\n",
+    )?;
+    fs::write(uv_decoy.join("METADATA"), "Version: 3.2.1\n")?;
+
+    let mut ctx = ScanContext::empty(dir.0.clone());
+    ctx.local_appdata = Some(la);
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let hermes = find_agent(&snap, "hermes").ok_or("missing hermes")?;
+    assert!(hermes.installed);
+    assert_eq!(hermes.version.as_deref(), Some("1.0.6"));
+    assert_eq!(hermes.version_source.as_deref(), Some("pyproject.toml"));
+    assert_eq!(snap.spawn_count, 0);
+
+    // Hard-refuse spawning hermes --version even in fallback cache.
+    let mut cache = CliVersionCache::new();
+    let called = AtomicUsize::new(0);
+    let res = cache.probe_cached(
+        "hermes",
+        &hermes_repo.join("pyproject.toml"),
+        Duration::from_secs(2),
+        |_, _, _| {
+            called.fetch_add(1, Ordering::Relaxed);
+            Some("9.9.9".to_string())
+        },
+    );
+    assert_eq!(res, None);
+    assert_eq!(called.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
+fn trap3_trae_cn_prefers_display_package_product_over_file_version() -> TestResult {
+    let dir = TmpDir::new("trap3")?;
+    let pdata = dir.0.join("pdata");
+    let app_dir = pdata.join("Trae CN");
+    fs::create_dir_all(app_dir.join("resources").join("app"))?;
+    let exe = app_dir.join("Trae CN.exe");
+    fs::write(&exe, b"MZ-trae")?;
+    let pe_reader = |_: &std::path::Path| {
+        Some(PeVersionMeta {
+            file_version: Some("2.3.27641".to_string()),
+            product_version: Some("3.3.58".to_string()),
+            file_description: Some("Trae CN".to_string()),
+            product_name: Some("Trae CN".to_string()),
+        })
+    };
+
+    // Priority 1: PE ProductVersion beats FileVersion when DisplayVersion & package.json absent.
+    let mut ctx = ScanContext::empty(dir.0.clone());
+    ctx.program_data = Some(pdata.clone());
+    ctx.pe_reader = Some(&pe_reader);
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let trae = find_agent(&snap, "trae").ok_or("missing trae")?;
+    assert_eq!(trae.desktop_version.as_deref(), Some("3.3.58"));
+    assert_eq!(trae.version_source.as_deref(), Some("pe_product_version"));
+
+    // Priority 2: resources/app/package.json overrides PE.
+    fs::write(
+        app_dir.join("resources").join("app").join("package.json"),
+        r#"{"version":"3.3.59"}"#,
+    )?;
+    let snap2 = scan_installed_agents_with_ctx(&ctx);
+    let trae2 = find_agent(&snap2, "trae").ok_or("missing trae")?;
+    assert_eq!(trae2.desktop_version.as_deref(), Some("3.3.59"));
+    assert_eq!(trae2.version_source.as_deref(), Some("app_package_json"));
+
+    // Priority 3: Uninstall DisplayVersion overrides package.json and PE.
+    ctx.uninstall_entries.push(UninstallEntry {
+        key_name: "Trae CN".to_string(),
+        display_name: "Trae CN".to_string(),
+        display_version: "3.3.60".to_string(),
+        install_location: app_dir.display().to_string(),
+        display_icon: exe.display().to_string(),
+        publisher: "ByteDance".to_string(),
+    });
+    let snap3 = scan_installed_agents_with_ctx(&ctx);
+    let trae3 = find_agent(&snap3, "trae").ok_or("missing trae")?;
+    assert_eq!(trae3.desktop_version.as_deref(), Some("3.3.60"));
+    assert_eq!(trae3.version_source.as_deref(), Some("uninstall_reg"));
+    Ok(())
+}
+
+#[test]
+fn trap4_cli_and_desktop_tracks_strictly_isolated() -> TestResult {
+    let dir = TmpDir::new("trap4")?;
+    let la = dir.0.join("local");
+    let ad = dir.0.join("appdata");
+    let pdata = dir.0.join("pdata");
+    let pf = dir.0.join("pf");
+    fs::create_dir_all(la.join("Programs").join("antigravity"))?;
+    fs::create_dir_all(la.join("agy").join("bin"))?;
+    fs::create_dir_all(pdata.join("Trae CN"))?;
+    fs::create_dir_all(la.join("Programs").join("TraeCLI").join("bin"))?;
+    fs::create_dir_all(pf.join("MiniMax Code"))?;
+    fs::create_dir_all(
+        ad.join("npm")
+            .join("node_modules")
+            .join("@minimax-ai")
+            .join("code"),
+    )?;
+    fs::create_dir_all(pf.join("deepseekHarness"))?;
+    fs::create_dir_all(
+        ad.join("npm")
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh"),
+    )?;
+
+    fs::write(
+        la.join("Programs")
+            .join("antigravity")
+            .join("Antigravity.exe"),
+        b"MZ",
+    )?;
+    fs::write(la.join("agy").join("bin").join("agy.exe"), b"MZ")?;
+    fs::write(pdata.join("Trae CN").join("Trae CN.exe"), b"MZ")?;
+    fs::write(
+        la.join("Programs")
+            .join("TraeCLI")
+            .join("bin")
+            .join("traex.exe"),
+        b"MZ",
+    )?;
+    fs::write(pf.join("MiniMax Code").join("MiniMax Code.exe"), b"MZ")?;
+    fs::write(
+        ad.join("npm")
+            .join("node_modules")
+            .join("@minimax-ai")
+            .join("code")
+            .join("package.json"),
+        r#"{"version":"0.2.0"}"#,
+    )?;
+    fs::write(
+        pf.join("deepseekHarness").join("DeepSeek Harness.exe"),
+        b"MZ",
+    )?;
+    fs::write(
+        ad.join("npm")
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh")
+            .join("package.json"),
+        r#"{"version":"0.4.0"}"#,
+    )?;
+
+    let pe_reader = |p: &std::path::Path| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        match name {
+            "Antigravity.exe" => Some(PeVersionMeta {
+                product_version: Some("2.43.1".to_string()),
+                file_version: Some("2.43.1".to_string()),
+                ..Default::default()
+            }),
+            "agy.exe" => Some(PeVersionMeta {
+                file_version: Some("1.6.6".to_string()),
+                ..Default::default()
+            }),
+            "Trae CN.exe" => Some(PeVersionMeta {
+                product_version: Some("3.3.58".to_string()),
+                file_version: Some("2.3.27641".to_string()),
+                ..Default::default()
+            }),
+            "traex.exe" => Some(PeVersionMeta {
+                file_version: Some("0.223.0".to_string()),
+                ..Default::default()
+            }),
+            "MiniMax Code.exe" => Some(PeVersionMeta {
+                product_version: Some("3.1.29".to_string()),
+                ..Default::default()
+            }),
+            "DeepSeek Harness.exe" => Some(PeVersionMeta {
+                product_version: Some("0.3.0-rc.1".to_string()),
+                ..Default::default()
+            }),
+            _ => None,
+        }
+    };
+
+    let mut ctx = ScanContext::empty(dir.0.clone());
+    ctx.local_appdata = Some(la);
+    ctx.appdata = Some(ad);
+    ctx.program_data = Some(pdata);
+    ctx.program_files = Some(pf);
+    ctx.pe_reader = Some(&pe_reader);
+
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let ag = find_agent(&snap, "antigravity").ok_or("missing antigravity")?;
+    assert_eq!(ag.desktop_version.as_deref(), Some("2.43.1"));
+    assert_eq!(ag.cli_version.as_deref(), Some("1.6.6"));
+    assert_eq!(ag.primary_track, InstallTrack::Desktop);
+
+    let tr = find_agent(&snap, "trae").ok_or("missing trae")?;
+    assert_eq!(tr.desktop_version.as_deref(), Some("3.3.58"));
+    assert_eq!(tr.cli_version.as_deref(), Some("0.223.0"));
+
+    let mm = find_agent(&snap, "minimax_code").ok_or("missing minimax_code")?;
+    assert_eq!(mm.desktop_version.as_deref(), Some("3.1.29"));
+    assert_eq!(mm.cli_version.as_deref(), Some("0.2.0"));
+
+    let dsh = find_agent(&snap, "dsh").ok_or("missing dsh")?;
+    assert_eq!(dsh.desktop_version.as_deref(), Some("0.3.0-rc.1"));
+    assert_eq!(dsh.cli_version.as_deref(), Some("0.4.0"));
+    Ok(())
+}
+
+#[test]
+fn trap5_excludes_ms_windows_copilot_and_bare_gh() -> TestResult {
+    let ms_copilot = UninstallEntry {
+        key_name: "Microsoft.Copilot".to_string(),
+        display_name: "Copilot".to_string(),
+        display_version: "159.0.4402.78".to_string(),
+        install_location: r"C:\Program Files (x86)\Microsoft\Copilot\Application".to_string(),
+        display_icon: r"C:\Program Files (x86)\Microsoft\Copilot\Application\copilot.exe"
+            .to_string(),
+        publisher: "Microsoft Corporation".to_string(),
+    };
+    assert!(is_excluded_ms_copilot_entry(&ms_copilot));
+
+    let dir = TmpDir::new("trap5")?;
+    let gh_dir = dir.0.join("ghbin");
+    fs::create_dir_all(&gh_dir)?;
+    fs::write(gh_dir.join("gh.exe"), b"MZ")?;
+
+    let mut ctx = ScanContext::empty(dir.0.clone());
+    ctx.path_dirs = vec![gh_dir];
+    ctx.uninstall_entries = vec![ms_copilot];
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let copilot = find_agent(&snap, "copilot_cli").ok_or("missing copilot_cli")?;
+    assert!(!copilot.installed);
+    assert_eq!(copilot.version, None);
+    Ok(())
+}
+
+#[test]
+fn trap6_four_part_calver_prerelease_and_highest_semver_selection() -> TestResult {
+    assert_eq!(
+        compare_versions("2.1.356.0", "2.1.356"),
+        Some(std::cmp::Ordering::Equal)
+    );
+    assert!(is_newer_version("2026.4.22", "2026.10.1"));
+    assert!(is_newer_version("0.3.0-rc.1", "0.3.0-rc.2"));
+    assert!(is_newer_version("0.3.0-rc.2", "0.3.0"));
+
+    let dir = TmpDir::new("trap6")?;
+    let la = dir.0.join("local");
+    fs::create_dir_all(la.join("kimi-code").join("native").join("2.11.0"))?;
+    fs::create_dir_all(la.join("kimi-code").join("native").join("2.11.1"))?;
+    fs::create_dir_all(
+        dir.0
+            .join(".vscode")
+            .join("extensions")
+            .join("saoudrizwan.claude-dev-3.1.0"),
+    )?;
+    fs::create_dir_all(
+        dir.0
+            .join(".vscode")
+            .join("extensions")
+            .join("saoudrizwan.claude-dev-3.2.5"),
+    )?;
+    fs::create_dir_all(
+        dir.0
+            .join(".vscode")
+            .join("extensions")
+            .join("rooveterinaryinc.roo-cline-3.9.1"),
+    )?;
+
+    let mut ctx = ScanContext::empty(dir.0.clone());
+    ctx.local_appdata = Some(la);
+    ctx.running_processes = vec![ScanProcessInfo {
+        pid: 999,
+        image_name: "Code.exe".to_string(),
+        args: "Code.exe".to_string(),
+    }];
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let kimi = find_agent(&snap, "kimi_code").ok_or("missing kimi_code")?;
+    assert_eq!(kimi.version.as_deref(), Some("2.11.1"));
+
+    let cline = find_agent(&snap, "cline").ok_or("missing cline")?;
+    assert!(cline.installed && !cline.running);
+    assert_eq!(cline.version.as_deref(), Some("3.2.5"));
+    assert_eq!(cline.primary_track, InstallTrack::IdeExtension);
+
+    let roo = find_agent(&snap, "roo_code").ok_or("missing roo_code")?;
+    assert!(roo.installed && !roo.running);
+    assert_eq!(roo.version.as_deref(), Some("3.9.1"));
+    Ok(())
+}

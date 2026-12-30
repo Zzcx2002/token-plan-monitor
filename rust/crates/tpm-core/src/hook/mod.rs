@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
 pub mod compact;
+pub mod install;
+mod install_rollback;
 pub mod parsers;
+
+#[cfg(test)]
+mod install_tests;
 
 use std::fs;
 use std::io::{self, IsTerminal, Write};

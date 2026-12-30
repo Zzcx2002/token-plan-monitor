@@ -14,6 +14,8 @@ mod detector_rules;
 mod detector_tokens;
 pub mod grouping;
 mod grouping_format;
+pub mod install_scan;
+mod install_scan_probes;
 pub mod log_watchers;
 pub mod models;
 pub mod notifications;
@@ -24,11 +26,18 @@ pub mod orca_orchestration;
 pub mod orca_profile;
 pub mod orca_remote;
 pub mod orca_sqlite;
+pub mod version_check;
+pub mod version_cmp;
+mod version_endpoints;
 
+#[cfg(test)]
+mod install_scan_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_r12b;
+#[cfg(test)]
+mod version_check_tests;
 
 pub use activity_fsm::{
     merge_agent_signals, MergeConfig, PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS,
