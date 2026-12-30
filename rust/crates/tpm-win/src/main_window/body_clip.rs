@@ -248,7 +248,7 @@ pub(super) fn handle_on_size(
     mw.width_dp = (w_px as f64 / scale).max(240.0);
     mw.height_dp = (h_px as f64 / scale).max(200.0);
     let edit_focus = mw.edit_host.focused_field_id().is_some();
-    let instant = mw.should_snap_instant();
+    let instant = mw.should_snap_instant() || mw.is_resizing;
     mw.scroll_anim.snap(mw.scroll_y);
     mw.overlay_anim.clear_select_cache();
     if mw
@@ -402,13 +402,18 @@ pub(super) fn draw_settings_subtab_bar(
         .enumerate()
         .map(|(i, s)| (*s, HitAction::SelectSettingsSubtab(i)))
         .collect();
+    let (col_x, col_w) = crate::main_window::sidebar_layout::responsive_column(
+        origin_x,
+        content_w,
+        crate::main_window::sidebar_layout::SETTINGS_MAX_W_DP,
+    );
     crate::main_window::controls::draw_segmented_bar(
         pm,
         texts,
         hits,
-        origin_x,
+        col_x,
         start_y + 8.0,
-        content_w,
+        col_w,
         30.0,
         8.0,
         scale,
@@ -461,7 +466,10 @@ pub(super) fn clip_body_buffers(
     }
 
     crate::main_window::chrome::set_body_clip_bottom(viewport_bottom);
-    texts.retain(|item| {
+    // `TextBufItem` uses `item.x` as the true left edge for both Left (`centered=false`)
+    // and Center (`centered=true`, DWRITE_TEXT_ALIGNMENT_CENTER); right-positioned text
+    // precomputes `left_x = right_edge - col_w`. Clamp `max_w` relative to `left_x`.
+    texts.retain_mut(|item| {
         if item.x < sidebar_w - 0.5 || item.x + item.max_w <= sidebar_w || item.x >= w_dp {
             return false;
         }
@@ -470,6 +478,14 @@ pub(super) fn clip_body_buffers(
         }
         if item.y + item.max_h.min(item.font_dp * 1.35) > viewport_bottom {
             return false;
+        }
+        let left_x = item.x.max(sidebar_w);
+        let avail_w = (w_dp - left_x).max(0.0);
+        if avail_w <= 0.5 {
+            return false;
+        }
+        if item.x + item.max_w > w_dp {
+            item.max_w = item.max_w.min(avail_w);
         }
         true
     });

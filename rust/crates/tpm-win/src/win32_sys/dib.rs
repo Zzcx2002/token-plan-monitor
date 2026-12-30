@@ -141,6 +141,36 @@ impl DibSurface {
         Ok(())
     }
 
+    /// Shrink the backing DIB down to the 64px-bucketed `(width, height)` by swapping a fresh
+    /// bitmap into `self.hdc` before deleting the oversized one (`+0 GDI`, keeps the same DC).
+    pub fn shrink_to(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let (w, h, _) = validate_dib_dimensions(width, height)?;
+        let cw = align_up_64(w);
+        let ch = align_up_64(h);
+        let _ = validate_dib_dimensions(cw, ch)?;
+        if cw >= self.cap_width && ch >= self.cap_height {
+            self.width = w;
+            self.height = h;
+            return Ok(());
+        }
+        let gdi = gdi32().ok_or_else(|| "failed to load gdi32.dll".to_string())?;
+        let (new_bmp, new_bits) = create_dib(self.hdc, cw, ch)?;
+        // SAFETY: Swaps the fresh bitmap into `self.hdc` before deleting the oversized bitmap.
+        unsafe {
+            (gdi.select_object)(self.hdc, new_bmp);
+            if !self.hbitmap.is_null() {
+                (gdi.delete_object)(self.hbitmap);
+            }
+        }
+        self.hbitmap = new_bmp;
+        self.bits = new_bits;
+        self.width = w;
+        self.height = h;
+        self.cap_width = cw;
+        self.cap_height = ch;
+        Ok(())
+    }
+
     pub const fn width(&self) -> u32 {
         self.width
     }

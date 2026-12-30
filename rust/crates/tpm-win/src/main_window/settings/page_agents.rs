@@ -15,7 +15,8 @@ use crate::main_window::controls::{
     draw_action_button, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
+    draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_edit_field_with_label_w,
+    draw_toggle_switch,
 };
 use crate::main_window::settings::page_agents_widgets::{
     draw_active_orca_bots_card, draw_agent_grid_2col, draw_hook_well_block,
@@ -319,7 +320,7 @@ pub fn render_agents_page(
             scale,
             palette,
         ) + 4.0;
-        y += draw_edit_field(
+        y += draw_edit_field_with_label_w(
             pm,
             texts,
             hits,
@@ -331,6 +332,7 @@ pub fn render_agents_page(
             gx,
             y,
             180.0,
+            gw.max(180.0),
             false,
             false,
             st.field_error(EDIT_AGENT_COOLDOWN),

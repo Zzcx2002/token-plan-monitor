@@ -23,7 +23,10 @@ use crate::render::icons::{
     draw_refresh_icon, draw_sidebar_toggle_icon, draw_theme_icon, ThemeIconKind,
 };
 use crate::render::menu_icons::draw_menu_icon;
-use crate::render::surface_tokens::{rgba_color, SidebarSurfaceTokens, SoftMainTokens};
+use crate::render::palette_presets::{
+    active_frame_palette, resolve_sidebar_tokens, resolve_soft_main_tokens,
+};
+use crate::render::surface_tokens::{rgba_color, SidebarSurfaceTokens};
 use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::win32_sys::dwrite::TextRole;
@@ -103,7 +106,7 @@ fn draw_footer_controls(
     pal: &SemanticPalette,
 ) {
     let exp = layout.show_expanded_labels();
-    let soft = SoftMainTokens::resolve(is_dark);
+    let soft = resolve_soft_main_tokens(is_dark, active_frame_palette());
     let div_y = footer_divider_y(layout.win_h, exp);
     crate::render::layout_kit::draw_hairline(
         pm,
@@ -270,8 +273,9 @@ pub(crate) fn draw_sidebar(
     scale: f32,
     pal: &SemanticPalette,
 ) {
-    let tok = SidebarSurfaceTokens::resolve(is_dark);
-    let soft = SoftMainTokens::resolve(is_dark);
+    let pal_id = active_frame_palette();
+    let tok = resolve_sidebar_tokens(is_dark, pal_id);
+    let soft = resolve_soft_main_tokens(is_dark, pal_id);
     let exp = layout.show_expanded_labels();
     let (sw_px, sh_px) = (layout.sidebar_w * scale, layout.win_h * scale);
     fill_px_rect(pm, 0.0, 0.0, sw_px, sh_px, rgba_color(tok.bg));

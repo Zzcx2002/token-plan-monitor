@@ -19,6 +19,9 @@ use crate::main_window::settings::components::{
     vault_edit_extra_h, BadgeTone, VaultEditMeta,
 };
 use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
+#[cfg(test)]
+pub use crate::main_window::settings::hookup_probe::cli_capabilities;
+pub use crate::main_window::settings::hookup_probe::HOOKUP_PROVIDERS;
 use crate::main_window::settings::hookup_probe::{
     hookup_zone1_picker_height, render_hookup_context_pickers_inner,
 };
@@ -39,13 +42,10 @@ use crate::main_window::settings::vault_status::{
 use crate::main_window::settings::{
     SettingsState, EDIT_HOOK_BASE_URL, EDIT_HOOK_KEY, EDIT_HOOK_MODEL,
 };
+use crate::main_window::sidebar_layout::{responsive_column, HOOKUP_MAX_W_DP};
 use crate::render::canvas::{rgb_color, stroke_rounded_rect};
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
-
-#[cfg(test)]
-pub use crate::main_window::settings::hookup_probe::cli_capabilities;
-pub use crate::main_window::settings::hookup_probe::HOOKUP_PROVIDERS;
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -65,7 +65,7 @@ pub fn render_hookup_page(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
-    let content_w = content_w.min(720.0);
+    let (origin_x, content_w) = responsive_column(origin_x, content_w, HOOKUP_MAX_W_DP);
     let mut y = start_y;
 
     // Inline replacement confirmation card (hides all native EDIT controls to avoid bleed).

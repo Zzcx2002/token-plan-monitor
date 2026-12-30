@@ -391,7 +391,7 @@ pub(super) fn draw_token_filter_reset_buttons(
             28.0,
             scale,
             "返回全部",
-            true,
+            false,
             crate::main_window::controls::HitAction::ClearTokenModelFilter,
             palette,
         );

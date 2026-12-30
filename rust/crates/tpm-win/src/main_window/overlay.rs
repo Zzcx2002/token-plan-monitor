@@ -248,6 +248,7 @@ pub(crate) fn layout_overlays(
             vp_bot,
             win_w,
             popup_scroll,
+            shell.sidebar_w,
         );
         out.record_rect(rect, scale);
         out.select_popups.push(LaidOutSelectPopup {
@@ -522,6 +523,7 @@ pub(crate) fn enqueue_or_draw_select_popup(
     }
     let inv = 1.0 / scale.max(0.5);
     let (vh, vw) = (pm.height() as f32 * inv, pm.width() as f32 * inv);
+    let (sidebar_w, _, _) = crate::main_window::body_clip::current_edit_x_bounds();
     let (rect, first_row, visible_rows, max_scroll, scroll_y) = layout_select_popup(
         x,
         anchor_top,
@@ -532,6 +534,7 @@ pub(crate) fn enqueue_or_draw_select_popup(
         vh,
         vw,
         0.0,
+        sidebar_w,
     );
     let laid = LaidOutSelectPopup {
         rect,

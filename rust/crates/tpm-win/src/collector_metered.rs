@@ -15,7 +15,9 @@ use tpm_core::ledger::MeteredLedger;
 use tpm_core::metered::reconciler_dedup::{billing_tz_offset_for_provider, fixed_offset_from_sec};
 use tpm_core::schema::metered::MeteredPreferences;
 
-pub(crate) use crate::collector_metered_agg::{ingest_into_rollup, materialize_agg, TzContext};
+#[cfg(test)]
+pub(crate) use crate::collector_metered_agg::ingest_into_rollup;
+pub(crate) use crate::collector_metered_agg::{ingest_into_rollup_ext, materialize_agg, TzContext};
 pub use crate::collector_metered_balance::fetch_metered_balances;
 use crate::collector_metered_balance::{
     add_currency_amount, compute_prefs_digest, DayKey, GroupAgg, GroupDayAgg, GroupKey,
@@ -37,6 +39,7 @@ pub struct MeteredLedgerAgg {
     pub metered_points_by_account: BTreeMap<String, Vec<MeteredHistoryPoint>>,
     pub metered_account_options: Vec<(String, String)>,
     pub budget_inputs: Vec<MeteredBudgetInput>,
+    pub dashboard: crate::state_dashboard::DashboardViewData,
 }
 
 /// Cache key and compact rollup buckets eliminating repeated full-table scans while
@@ -76,19 +79,57 @@ pub(crate) struct AccWindow {
     pub(crate) today_tokens: u64,
 }
 
-/// Compact O(days + models + accounts) rollup accumulated strictly row-by-row.
+/// Fixed-stack per-hour bucket for Today/Yesterday (`< 4 KB` stack when empty).
 #[derive(Default, Clone)]
+pub(crate) struct HourlyBucket {
+    pub(crate) dims: TokenDims,
+    pub(crate) cost: BTreeMap<String, Decimal>,
+    pub(crate) cache_saved: BTreeMap<String, Decimal>,
+    pub(crate) requests: u64,
+}
+
+/// Compact O(days + models + accounts) rollup accumulated strictly row-by-row.
+#[derive(Clone)]
 pub(crate) struct CompactRollup {
     pub(crate) by_group: BTreeMap<GroupKey, GroupAgg>,
     pub(crate) by_group_day: BTreeMap<(DayKey, GroupKey), GroupDayAgg>,
     pub(crate) by_day_model: BTreeMap<DayKey, BTreeMap<String, u64>>,
     pub(crate) by_acc: HashMap<String, AccWindow>,
     pub(crate) by_day: BTreeMap<DayKey, (BTreeMap<String, Decimal>, TokenDims)>,
+    pub(crate) by_day_cache_saved: BTreeMap<DayKey, BTreeMap<String, Decimal>>,
+    pub(crate) by_day_requests: BTreeMap<DayKey, u64>,
     pub(crate) by_acc_day: BTreeMap<(String, DayKey), (BTreeMap<String, Decimal>, TokenDims)>,
+    pub(crate) by_hour_group: BTreeMap<(u8, String, String), HourlyBucket>,
+    pub(crate) today_hours: [HourlyBucket; 24],
+    pub(crate) yesterday_hours: [HourlyBucket; 24],
     pub(crate) total_today_cost: BTreeMap<String, Decimal>,
+    pub(crate) total_today_cache_saved: BTreeMap<String, Decimal>,
     pub(crate) total_today_tokens: u64,
     pub(crate) total_today_dims: TokenDims,
     pub(crate) total_tokens: u64,
+}
+
+impl Default for CompactRollup {
+    fn default() -> Self {
+        Self {
+            by_group: BTreeMap::new(),
+            by_group_day: BTreeMap::new(),
+            by_day_model: BTreeMap::new(),
+            by_acc: HashMap::new(),
+            by_day: BTreeMap::new(),
+            by_day_cache_saved: BTreeMap::new(),
+            by_day_requests: BTreeMap::new(),
+            by_acc_day: BTreeMap::new(),
+            by_hour_group: BTreeMap::new(),
+            today_hours: std::array::from_fn(|_| HourlyBucket::default()),
+            yesterday_hours: std::array::from_fn(|_| HourlyBucket::default()),
+            total_today_cost: BTreeMap::new(),
+            total_today_cache_saved: BTreeMap::new(),
+            total_today_tokens: 0,
+            total_today_dims: TokenDims::default(),
+            total_tokens: 0,
+        }
+    }
 }
 
 fn billing_days_key(
@@ -249,7 +290,8 @@ fn stream_rollup_from_conn(
             "SELECT model, account_id, provider, source, input_tokens, output_tokens, \
              cache_read_tokens, cache_write_tokens, reasoning_tokens, \
              reasoning_included_in_output, requests, ts_epoch_ms, \
-             COALESCE(estimated_cost_dec, '0'), COALESCE(currency, 'CNY') FROM events",
+             COALESCE(estimated_cost_dec, '0'), COALESCE(currency, 'CNY'), \
+             COALESCE(cache_saved_cost_dec, '0') FROM events",
         )
         .ok()?;
     let mut tz_ctx = TzContext::new(prefs, now, local_tz_offset_sec);
@@ -275,7 +317,9 @@ fn stream_rollup_from_conn(
         let ts_epoch_ms = r.get::<_, i64>(11).unwrap_or(0);
         let cost_s = r.get::<_, String>(12).unwrap_or_default();
         let currency = r.get::<_, String>(13).unwrap_or_else(|_| "CNY".to_string());
+        let saved_s = r.get::<_, String>(14).unwrap_or_default();
         let estimated_cost = cost_s.trim().parse::<Decimal>().unwrap_or(Decimal::ZERO);
+        let cache_saved_cost = saved_s.trim().parse::<Decimal>().unwrap_or(Decimal::ZERO);
 
         let pure_output = compute_pure_output(output_tokens, reasoning_tokens, ri);
         let d = TokenDims {
@@ -285,8 +329,9 @@ fn stream_rollup_from_conn(
             pure_output,
             reasoning: reasoning_tokens,
         };
-        let (ev_day, today_ymd, now_ym) = tz_ctx.classify(&account_id, &provider, ts_epoch_ms);
-        ingest_into_rollup(
+        let (ev_day, ev_hour, today_ymd, yesterday_ymd, now_ym) =
+            tz_ctx.classify_with_hour(&account_id, &provider, ts_epoch_ms);
+        ingest_into_rollup_ext(
             &mut rollup,
             model,
             account_id,
@@ -296,9 +341,12 @@ fn stream_rollup_from_conn(
             requests,
             ts_epoch_ms,
             estimated_cost,
+            cache_saved_cost,
             &currency,
             ev_day,
+            ev_hour,
             today_ymd,
+            yesterday_ymd,
             now_ym,
         );
     }

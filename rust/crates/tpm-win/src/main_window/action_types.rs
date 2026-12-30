@@ -31,6 +31,8 @@ pub enum MainWindowAction {
         kind: String,
         contents: String,
     },
+    SetDashboardDensity(crate::state_dashboard::DashboardDensity),
+    SetColorPalette(crate::state_dashboard::PaletteId),
 }
 
 impl std::fmt::Debug for MainWindowAction {
@@ -67,6 +69,8 @@ impl std::fmt::Debug for MainWindowAction {
             Self::ExportReady { kind, .. } => {
                 f.debug_struct("ExportReady").field("kind", kind).finish()
             }
+            Self::SetDashboardDensity(d) => f.debug_tuple("SetDashboardDensity").field(d).finish(),
+            Self::SetColorPalette(p) => f.debug_tuple("SetColorPalette").field(p).finish(),
         }
     }
 }
@@ -114,6 +118,8 @@ impl PartialEq for MainWindowAction {
                     contents: c2,
                 },
             ) => k1 == k2 && c1 == c2,
+            (A::SetDashboardDensity(a), A::SetDashboardDensity(b)) => a == b,
+            (A::SetColorPalette(a), A::SetColorPalette(b)) => a == b,
             _ => false,
         }
     }

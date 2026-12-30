@@ -199,8 +199,9 @@ fn two_pass_dib_blocks_base_text_bleed_and_preserves_outside_rb() -> Result<(), 
 
 #[test]
 fn select_popup_flips_upward_clamps_224dp_and_scrolls() {
-    let (rect, first, vis, max_s, sc) =
-        layout_select_popup(100.0, 480.0, 508.0, 180.0, 20, 32.0, 520.0, 920.0, 0.0);
+    let (rect, first, vis, max_s, sc) = layout_select_popup(
+        100.0, 480.0, 508.0, 180.0, 20, 32.0, 520.0, 920.0, 0.0, 56.0,
+    );
     assert_eq!(rect[3], SELECT_POPUP_MAX_H_DP);
     assert!(
         rect[1] + rect[3] <= 480.0 - 2.0 + 0.01 && rect[1] >= 36.0,
@@ -210,8 +211,9 @@ fn select_popup_flips_upward_clamps_224dp_and_scrolls() {
     assert_eq!(max_s, 13.0 * SELECT_POPUP_ROW_H_DP);
     assert_eq!(sc, 0.0);
 
-    let (_, first2, _, _, sc2) =
-        layout_select_popup(100.0, 480.0, 508.0, 180.0, 20, 32.0, 520.0, 920.0, 9999.0);
+    let (_, first2, _, _, sc2) = layout_select_popup(
+        100.0, 480.0, 508.0, 180.0, 20, 32.0, 520.0, 920.0, 9999.0, 56.0,
+    );
     assert_eq!(sc2, max_s);
     assert_eq!(first2, 13);
 }

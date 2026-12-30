@@ -108,7 +108,11 @@ pub(crate) fn build_token_dropdown_popup(
                 )
             })
             .collect();
-        return (origin_x, sel_w.max(140.0).min(content_w.max(80.0)), opts);
+        return (
+            origin_x,
+            sel_w.clamp(140.0, 280.0).min(content_w.max(80.0)),
+            opts,
+        );
     }
     let mut opts = vec![(
         "全部模型".to_string(),
@@ -125,7 +129,7 @@ pub(crate) fn build_token_dropdown_popup(
     let pop_x = origin_x + sel_w + 8.0;
     let pop_w = (origin_x + content_w - pop_x)
         .max(96.0)
-        .min(sel_w.max(160.0));
+        .min(sel_w.clamp(220.0, 280.0));
     (pop_x, pop_w, opts)
 }
 

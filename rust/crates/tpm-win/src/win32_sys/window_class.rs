@@ -311,6 +311,22 @@ pub(super) fn create_raw_hwnd(
     }
 }
 
+/// Drain pending Win32 messages with a scoped synchronous modal resize callback (`D-57`).
+///
+/// The hook is removed via RAII `Drop` even if `DispatchMessageW` or the callback unwinds.
+pub fn pump_messages_with_modal_resize<F: FnMut(super::events::ModalResizeEvent)>(
+    mut on_modal: F,
+) -> bool {
+    let cb: &mut (dyn FnMut(super::events::ModalResizeEvent) + '_) = &mut on_modal;
+    // SAFETY: The erased trait-object pointer is only dereferenced synchronously on the current
+    // UI thread during `pump_messages()` below, and `_guard` restores the previous hook on drop.
+    let ptr: *mut (dyn FnMut(super::events::ModalResizeEvent) + 'static) =
+        unsafe { std::mem::transmute(cb as *mut dyn FnMut(super::events::ModalResizeEvent)) };
+    // SAFETY: `ptr` points to `on_modal` on this stack frame, strictly outliving `_guard`.
+    let _guard = unsafe { super::window_proc::install_modal_resize_hook(ptr) };
+    pump_messages()
+}
+
 /// Post `WM_QUIT` with `exit_code` to exit the main event loop cleanly.
 pub fn post_quit_message(exit_code: i32) {
     if let Some(u) = user32_ui() {

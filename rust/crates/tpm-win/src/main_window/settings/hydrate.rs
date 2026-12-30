@@ -415,7 +415,11 @@ pub fn render_settings_tab(
     let mut body_y = vp_top - scroll_y;
     let is_dark = state.effective_is_dark();
     let proxy_err = state.m3.as_ref().and_then(|m| m.proxy_error.as_deref());
-    let form_w = content_w.min(720.0);
+    let (origin_x, form_w) = crate::main_window::sidebar_layout::responsive_column(
+        origin_x,
+        content_w,
+        crate::main_window::sidebar_layout::SETTINGS_MAX_W_DP,
+    );
     let mut banner_h = 0.0;
     if let Some((msg, is_err)) = st.status_feedback.as_ref() {
         let bh = crate::main_window::settings::components::draw_feedback_banner(

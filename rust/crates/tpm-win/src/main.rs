@@ -16,6 +16,8 @@ mod app_drag;
 #[cfg(windows)]
 mod app_events;
 #[cfg(windows)]
+mod app_live_resize;
+#[cfg(windows)]
 mod app_runtime_ops;
 #[cfg(all(windows, feature = "bench-harness"))]
 mod bench;
@@ -44,6 +46,8 @@ mod collector_metered;
 mod collector_metered_agg;
 #[cfg(windows)]
 mod collector_metered_balance;
+#[cfg(windows)]
+mod collector_metered_dashboard;
 #[cfg(windows)]
 mod collector_orca_agents;
 #[cfg(windows)]
@@ -102,6 +106,8 @@ mod review_r1_gate1_tests;
 mod review_r1_gates_tests;
 #[cfg(windows)]
 mod state;
+#[cfg(windows)]
+mod state_dashboard;
 #[cfg(all(windows, any(test, feature = "bench-harness")))]
 mod state_fixtures;
 #[cfg(windows)]
@@ -134,6 +140,10 @@ mod ui_snapshot_scenes_r10b;
 mod ui_snapshot_scenes_r10d;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10e;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_r11;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_r11_hresize;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r8_2;
 #[cfg(all(test, windows))]

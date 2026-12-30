@@ -10,10 +10,7 @@ use std::time::Instant;
 use tiny_skia::{Color, PixmapMut};
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::controls::{
-    draw_action_button, draw_fluent_select, draw_inset_group_card, draw_segmented_bar, push_text,
-    HitAction, HitRegion, TextBufItem,
-};
+use crate::main_window::controls::{draw_inset_group_card, push_text, HitRegion, TextBufItem};
 use crate::main_window::tokens_charts::{
     dim_palette, render_model_share_card, render_sparkline_card,
 };
@@ -22,9 +19,7 @@ use crate::render::brand_icons::BrandIconPool;
 use crate::render::canvas::hex_color;
 use crate::render::surface_tokens::rgba_color;
 use crate::state::ViewState;
-use crate::state_m3::{
-    SparklineMode, TokenDims, TokenModelRow, TokenRange, TokenSort, TOKEN_SOURCES,
-};
+use crate::state_m3::{SparklineMode, TokenDims, TokenModelRow, TokenRange, TokenSort};
 use crate::win32_sys::dwrite::TextRole;
 
 pub struct TokensTabState {
@@ -38,6 +33,7 @@ pub struct TokensTabState {
     pub currency_usd: bool,
     pub copied_until: Option<Instant>,
     pub hover_x_dp: Option<f32>,
+    pub heatmap_expanded: bool,
     pub session_baseline: std::collections::BTreeMap<String, TokenDims>,
 }
 
@@ -54,6 +50,7 @@ impl Default for TokensTabState {
             currency_usd: false,
             copied_until: None,
             hover_x_dp: None,
+            heatmap_expanded: false,
             session_baseline: std::collections::BTreeMap::new(),
         }
     }
@@ -237,6 +234,92 @@ pub(crate) fn render_tokens_tab_with_pulse(
         .as_ref()
         .map(|m| m.token_stats.models.as_slice())
         .unwrap_or(empty_models);
+
+    let density = state
+        .m3
+        .as_ref()
+        .map(|m| m.dashboard.ui_prefs.density)
+        .unwrap_or_default();
+    let toolbar = crate::main_window::tokens_toolbar::render_tokens_toolbar(
+        pm, texts, hits, ts, all_models, icons, is_dark, origin_x, y, content_w, scale, palette,
+        now, density,
+    );
+    y = toolbar.y_after;
+
+    let use_bento = density.effective_bento(content_w);
+    let (origin_x, content_w) = if use_bento {
+        crate::main_window::sidebar_layout::responsive_column(
+            origin_x,
+            content_w,
+            crate::main_window::sidebar_layout::DASHBOARD_MAX_W_DP,
+        )
+    } else {
+        (origin_x, content_w)
+    };
+
+    let next_y = if use_bento {
+        crate::main_window::bento_tokens::render_bento_tokens(
+            pm,
+            texts,
+            hits,
+            state,
+            ts,
+            icons,
+            is_dark,
+            origin_x,
+            y,
+            content_w,
+            start_y,
+            viewport_bottom,
+            scale,
+            palette,
+        )
+    } else {
+        render_tokens_classic_body(
+            pm,
+            texts,
+            hits,
+            state,
+            ts,
+            icons,
+            is_dark,
+            origin_x,
+            y,
+            content_w,
+            start_y,
+            viewport_bottom,
+            scale,
+            palette,
+            refresh_pulse_t,
+        )
+    };
+
+    crate::main_window::tokens_toolbar::enqueue_tokens_dropdown_popup(
+        pm, texts, hits, ts, all_models, icons, is_dark, origin_x, content_w, &toolbar, scale,
+        palette,
+    );
+
+    (next_y + scroll_y) - start_y
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tokens_classic_body(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    state: &ViewState,
+    ts: &TokensTabState,
+    icons: &BrandIconPool,
+    is_dark: bool,
+    origin_x: f32,
+    mut y: f32,
+    content_w: f32,
+    start_y: f32,
+    viewport_bottom: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+    refresh_pulse_t: f32,
+) -> f32 {
     let filtered = state
         .m3
         .as_ref()
@@ -244,199 +327,6 @@ pub(crate) fn render_tokens_tab_with_pulse(
         .unwrap_or_default();
     let sum = subtract_baseline(&filtered, ts);
     let dim_cols = dim_palette(palette);
-
-    // Compact <= 2-row toolbar:
-    // Row 1: Range SegmentedBar + currency / copy / export actions.
-    let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
-    let actions_w = 212.0_f32;
-    let range_w = (content_w - actions_w - 8.0).max(240.0).min(content_w);
-    let range_items: Vec<(&str, HitAction)> = TokenRange::ALL
-        .iter()
-        .map(|r| (r.label(), HitAction::SelectTokenRange(*r)))
-        .collect();
-    let range_idx = TokenRange::ALL
-        .iter()
-        .position(|r| *r == ts.range)
-        .unwrap_or(1);
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        origin_x,
-        y,
-        range_w,
-        tb_h,
-        8.0,
-        scale,
-        &range_items,
-        range_idx,
-        None,
-        None,
-        palette,
-    );
-    let mut bx = origin_x + content_w;
-    bx -= 70.0;
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        bx,
-        y,
-        70.0,
-        tb_h,
-        scale,
-        "导出 CSV",
-        false,
-        HitAction::ExportTokenCsv,
-        palette,
-    );
-    bx -= 78.0;
-    let copied = ts.is_copied(now);
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        bx,
-        y,
-        70.0,
-        tb_h,
-        scale,
-        if copied {
-            "  已复制"
-        } else {
-            "复制摘要"
-        },
-        copied,
-        HitAction::CopyTokenSummary,
-        palette,
-    );
-    if copied {
-        crate::render::icons::draw_checkmark(
-            pm,
-            (bx + 12.0) * scale,
-            (y + tb_h * 0.5) * scale,
-            9.0 * scale,
-            hex_color(palette.button_text, 255),
-        );
-    }
-    bx -= 56.0;
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        bx,
-        y,
-        48.0,
-        tb_h,
-        scale,
-        if ts.currency_usd { "USD" } else { "CNY" },
-        ts.currency_usd,
-        HitAction::ToggleTokenCurrency,
-        palette,
-    );
-    y += tb_h + 6.0;
-
-    // Row 2: Source select (14dp icon) + Model select (14dp icon) + Sort SegmentedBar (+ optional reset).
-    let sel_w = ((content_w - 248.0) * 0.5).clamp(96.0, 146.0);
-    let src_label = TOKEN_SOURCES
-        .iter()
-        .find(|(id, _)| *id == ts.source_id)
-        .map(|(_, l)| *l)
-        .unwrap_or("全部来源");
-    let src_dd_y = y;
-    let src_icon = (ts.source_id != "all").then_some((icons, is_dark, ts.source_id.as_str()));
-    draw_fluent_select(
-        pm,
-        texts,
-        hits,
-        origin_x,
-        y,
-        sel_w,
-        tb_h,
-        scale,
-        src_label,
-        src_icon,
-        ts.source_dropdown_open,
-        false,
-        HitAction::ToggleTokenSourceDropdown,
-        palette,
-    );
-    let selected_model_brand = ts.model_filter.as_deref().and_then(|k| {
-        all_models
-            .iter()
-            .find(|m| m.model_key == k)
-            .map(|m| m.brand_id.as_str())
-    });
-    let model_label = ts
-        .model_filter
-        .as_deref()
-        .map(|k| {
-            let formatted = tpm_core::presentation::brand::format_model_display_name(k);
-            if formatted.is_empty() {
-                k.to_string()
-            } else {
-                formatted
-            }
-        })
-        .unwrap_or_else(|| "全部模型".to_string());
-    let model_icon = selected_model_brand.map(|bid| (icons, is_dark, bid));
-    draw_fluent_select(
-        pm,
-        texts,
-        hits,
-        origin_x + sel_w + 8.0,
-        y,
-        sel_w,
-        tb_h,
-        scale,
-        &model_label,
-        model_icon,
-        ts.model_dropdown_open,
-        false,
-        HitAction::ToggleTokenModelDropdown,
-        palette,
-    );
-    let sort_x = origin_x + sel_w * 2.0 + 16.0;
-    let sort_w = (origin_x + content_w - sort_x).max(120.0);
-    let sort_items: Vec<(&str, HitAction)> = TokenSort::ALL
-        .iter()
-        .map(|s| (s.label(), HitAction::SelectTokenSort(*s)))
-        .collect();
-    let sort_idx = TokenSort::ALL
-        .iter()
-        .position(|s| *s == ts.sort)
-        .unwrap_or(0);
-    draw_segmented_bar(
-        pm,
-        texts,
-        hits,
-        sort_x,
-        y,
-        sort_w,
-        tb_h,
-        8.0,
-        scale,
-        &sort_items,
-        sort_idx,
-        None,
-        None,
-        palette,
-    );
-    y += tb_h + 6.0;
-    if ts.range == TokenRange::Session || ts.model_filter.is_some() || ts.source_id != "all" {
-        y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
-            pm,
-            texts,
-            hits,
-            ts,
-            origin_x,
-            content_w,
-            origin_x + content_w,
-            y,
-            scale,
-            palette,
-        ) + 30.0;
-    }
 
     let delta = state
         .m3
@@ -531,38 +421,5 @@ pub(crate) fn render_tokens_tab_with_pulse(
             content_w, scale, &dim_cols, palette,
         );
     }
-    y = card_flow.y;
-
-    if ts.source_dropdown_open || ts.model_dropdown_open {
-        let (pop_x, pop_w, opts) =
-            chart_axis::build_token_dropdown_popup(ts, all_models, origin_x, content_w, sel_w);
-        let pop_icons: Vec<&str> = if ts.source_dropdown_open {
-            TOKEN_SOURCES
-                .iter()
-                .map(|(id, _)| if *id == "all" { "" } else { *id })
-                .collect()
-        } else {
-            let mut ids = Vec::with_capacity(all_models.len() + 1);
-            ids.push("");
-            for m in all_models {
-                ids.push(m.brand_id.as_str());
-            }
-            ids
-        };
-        crate::main_window::overlay::enqueue_or_draw_select_popup(
-            pm,
-            texts,
-            hits,
-            pop_x,
-            src_dd_y,
-            src_dd_y + tb_h + 2.0,
-            pop_w,
-            scale,
-            &opts,
-            Some((icons, is_dark, &pop_icons)),
-            palette,
-        );
-    }
-
-    (y + scroll_y) - start_y
+    card_flow.y
 }

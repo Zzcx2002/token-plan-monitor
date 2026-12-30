@@ -30,7 +30,7 @@ use crate::win32_sys::events::{drain_window_events, WindowEvent};
 use crate::win32_sys::tray_sys::{
     read_system_apps_use_light_theme, wait_for_messages_or_events, WaitEventsOutcome,
 };
-use crate::win32_sys::window::{post_quit_message, pump_messages, Win32Window};
+use crate::win32_sys::window::{post_quit_message, Win32Window};
 
 const TRAY_CLICK_TIMER_ID: usize = 0x603;
 const TRAY_CLICK_DELAY_MS: u32 = 280;
@@ -124,7 +124,15 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
             WaitEventsOutcome::MessagesReady | WaitEventsOutcome::Timeout => {}
             WaitEventsOutcome::Failed => break,
         }
-        if pump_messages() {
+        if crate::app_live_resize::pump_messages_with_live_resize(
+            &state,
+            &mut main_win,
+            &mut card,
+            &mut island,
+            &mut hover,
+            &mut hover_anchor,
+            &renderer,
+        ) {
             break;
         }
         events.clear();
@@ -150,6 +158,25 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                     &mut persistence,
                     &collector,
                     &data_dir_buf,
+                    &renderer,
+                    now,
+                ) {
+                    return;
+                }
+                if crate::app_live_resize::handle_window_geometry_event(
+                    hwnd_key,
+                    &ev,
+                    &state,
+                    &mut card,
+                    &mut main_win,
+                    &mut island,
+                    &mut hover,
+                    &mut menu,
+                    &mut hover_anchor,
+                    &mut persistence,
+                    &collector,
+                    &mut tray,
+                    &tray_owner,
                     &renderer,
                     now,
                 ) {
@@ -184,33 +211,6 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             &renderer,
                         );
                     }
-                    WindowEvent::PowerResume | WindowEvent::SessionUnlock => {
-                        crate::tray_ctrl::handle_display_change(
-                            &mut card,
-                            &mut main_win,
-                            &mut island,
-                            &state,
-                            &renderer,
-                        );
-                        collector.trigger_refresh();
-                    }
-                    WindowEvent::TaskbarCreated => {
-                        tray.on_taskbar_created(&tray_owner, &state);
-                        island.ensure_topmost_if_visible();
-                        if card.is_visible() && state.top_most {
-                            card.set_topmost(true);
-                        }
-                    }
-                    WindowEvent::DisplayChanged => {
-                        crate::tray_ctrl::handle_display_change(
-                            &mut card,
-                            &mut main_win,
-                            &mut island,
-                            &state,
-                            &renderer,
-                        );
-                        tray.sync_or_retry(&tray_owner, &state, false);
-                    }
                     WindowEvent::Timer { id } => {
                         handle_timer_event(
                             id,
@@ -243,35 +243,6 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             &state,
                         );
                     }
-                    WindowEvent::DpiChanged { dpi, .. } => {
-                        crate::app_drag::handle_dpi_changed(
-                            hwnd_key,
-                            dpi,
-                            &state,
-                            &mut card,
-                            &mut main_win,
-                            &mut island,
-                            &mut hover,
-                            &mut menu,
-                            &renderer,
-                        );
-                        tray.sync_or_retry(&tray_owner, &state, false);
-                    }
-                    WindowEvent::EnterSizeMove if hwnd_key == main_win.hwnd_key() => {
-                        main_win.on_enter_size_move();
-                    }
-                    WindowEvent::EnterSizeMove if hwnd_key == card.hwnd_key() => {
-                        card.on_enter_size_move();
-                        hover.hide_and_restore_island(&island);
-                        hover_anchor = None;
-                        island.set_resizing(true, &state);
-                    }
-                    WindowEvent::ExitSizeMove if hwnd_key == main_win.hwnd_key() => {
-                        main_win.on_user_resize_exit(&state);
-                        let (mw, mh) = main_win.size_dp();
-                        persistence.geometry.insert("main".to_string(), [mw, mh]);
-                        persistence.mark_dirty(now);
-                    }
                     WindowEvent::MouseWheel { delta } if hwnd_key == main_win.hwnd_key() => {
                         main_win.on_mouse_wheel(delta, &state, &renderer);
                     }
@@ -279,23 +250,6 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                         if hwnd_key == card.hwnd_key() && card.can_cycle_plan() =>
                     {
                         cycle_card_plan(delta, &mut state, &mut card, &renderer);
-                    }
-                    WindowEvent::Size { width, height } if hwnd_key == main_win.hwnd_key() => {
-                        main_win.on_size(width, height, &state, &renderer);
-                    }
-                    WindowEvent::Size { width, height } if hwnd_key == card.hwnd_key() => {
-                        card.on_size(width, height, &state, &renderer);
-                    }
-                    WindowEvent::ExitSizeMove if hwnd_key == card.hwnd_key() => {
-                        card.on_exit_size_move();
-                        crate::app_drag::handle_card_exit_size_move(
-                            &mut card,
-                            &mut island,
-                            &mut persistence,
-                            &state,
-                            &renderer,
-                            now,
-                        );
                     }
                     WindowEvent::TrayCallback { msg } => {
                         crate::tray_ctrl::handle_tray_callback(

@@ -60,6 +60,56 @@ pub fn draw_edit_field(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
+    draw_edit_field_with_label_w(
+        pm,
+        texts,
+        hits,
+        edits,
+        id,
+        label,
+        value,
+        placeholder,
+        x,
+        y,
+        w,
+        w,
+        password,
+        revealed,
+        error_msg,
+        shake_dx_dp,
+        viewport_top_dp,
+        viewport_bot_dp,
+        scale,
+        palette,
+    )
+}
+
+/// Variant of `draw_edit_field` allowing an explicit `label_max_w` for single-row narrow numeric
+/// inputs without widening labels on multi-column budget fields.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub fn draw_edit_field_with_label_w(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    edits: &mut Vec<EditFieldSpec>,
+    id: u16,
+    label: &str,
+    value: &str,
+    placeholder: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    label_max_w: f32,
+    password: bool,
+    revealed: bool,
+    error_msg: Option<&str>,
+    shake_dx_dp: f32,
+    viewport_top_dp: f32,
+    viewport_bot_dp: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
     let sx = x + shake_dx_dp;
     if !label.is_empty() {
         push_text(
@@ -67,7 +117,7 @@ pub fn draw_edit_field(
             label,
             sx,
             y,
-            w,
+            label_max_w.max(w),
             16.0,
             TextRole::Body,
             11.0,

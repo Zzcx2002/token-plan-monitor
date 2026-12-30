@@ -27,7 +27,7 @@ use crate::state::ViewState;
 use crate::state_m3::MainTab;
 use crate::ui_snapshot_scenes::SnapshotScene;
 
-fn synthetic_nine_probes() -> Vec<BatchCliProbe> {
+pub(crate) fn synthetic_nine_probes() -> Vec<BatchCliProbe> {
     let rows = [
         (
             "claude",
@@ -106,7 +106,7 @@ fn synthetic_nine_probes() -> Vec<BatchCliProbe> {
         .collect()
 }
 
-fn base_r10b_hookup_settings() -> SettingsState {
+pub(crate) fn base_r10b_hookup_settings() -> SettingsState {
     let mut st = SettingsState {
         prefers_reduced_motion: true,
         plan_accounts: vec![PlanAccountConfig {
@@ -147,7 +147,7 @@ fn base_r10b_hookup_settings() -> SettingsState {
     st
 }
 
-fn base_r10b_account_settings() -> SettingsState {
+pub(crate) fn base_r10b_account_settings() -> SettingsState {
     let mut st = SettingsState {
         prefers_reduced_motion: true,
         active_subtab: 0,

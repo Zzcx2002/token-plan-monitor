@@ -16,4 +16,5 @@ pub mod gradients;
 pub mod icons;
 pub mod layout_kit;
 pub mod menu_icons;
+pub mod palette_presets;
 pub mod surface_tokens;

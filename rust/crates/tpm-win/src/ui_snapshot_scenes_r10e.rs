@@ -54,7 +54,11 @@ fn mk_row(
     }
 }
 
-fn build_r10e_state(base: &ViewState, is_dark: bool, collapsed_approval_lead: bool) -> ViewState {
+pub(crate) fn build_r10e_state(
+    base: &ViewState,
+    is_dark: bool,
+    collapsed_approval_lead: bool,
+) -> ViewState {
     let mut st = base.clone();
     st.theme_pref = if is_dark { "dark" } else { "light" }.to_string();
     st.accounts.clear();

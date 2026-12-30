@@ -191,7 +191,7 @@ pub fn render_account_page(
             sub,
             origin_x + 40.0,
             y + 25.0,
-            180.0,
+            (content_w - 230.0).max(60.0),
             14.0,
             TextRole::Body,
             11.0,

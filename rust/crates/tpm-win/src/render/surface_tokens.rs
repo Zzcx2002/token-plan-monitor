@@ -220,38 +220,58 @@ pub const SOFT_MAIN_LIGHT: SoftMainTokens = SoftMainTokens {
 
 impl SoftMainTokens {
     #[inline]
-    pub const fn resolve(is_dark: bool) -> &'static Self {
-        if is_dark {
-            &SOFT_MAIN_DARK
+    pub fn resolve(is_dark: bool) -> &'static Self {
+        let pid = crate::render::palette_presets::active_frame_palette();
+        if pid == crate::state_dashboard::PaletteId::Blue {
+            if is_dark {
+                &SOFT_MAIN_DARK
+            } else {
+                &SOFT_MAIN_LIGHT
+            }
         } else {
-            &SOFT_MAIN_LIGHT
+            crate::render::palette_presets::resolve_soft_main_tokens(is_dark, pid)
         }
     }
+}
+
+#[cfg(test)]
+fn srgb_to_lin(c: u8) -> f64 {
+    let v = f64::from(c) / 255.0;
+    if v <= 0.03928 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[cfg(test)]
+fn rel_luminance(rgb: (u8, u8, u8)) -> f64 {
+    0.2126 * srgb_to_lin(rgb.0) + 0.7152 * srgb_to_lin(rgb.1) + 0.0722 * srgb_to_lin(rgb.2)
+}
+
+#[cfg(test)]
+fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let (la, lb) = (rel_luminance(a), rel_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+pub(crate) fn wcag_contrast_rgb(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    contrast_ratio(a, b)
+}
+
+#[cfg(test)]
+pub(crate) fn wcag_contrast_hex(fg_hex: &str, bg_hex: &str) -> Option<f64> {
+    let a = tpm_core::presentation::parse_hex_rgb(fg_hex)?;
+    let b = tpm_core::presentation::parse_hex_rgb(bg_hex)?;
+    Some(contrast_ratio(a, b))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tpm_core::presentation::{parse_hex_rgb, DARK_PALETTE, LIGHT_PALETTE};
-
-    fn srgb_to_lin(c: u8) -> f64 {
-        let v = f64::from(c) / 255.0;
-        if v <= 0.03928 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    fn rel_luminance(rgb: (u8, u8, u8)) -> f64 {
-        0.2126 * srgb_to_lin(rgb.0) + 0.7152 * srgb_to_lin(rgb.1) + 0.0722 * srgb_to_lin(rgb.2)
-    }
-
-    fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
-        let (la, lb) = (rel_luminance(a), rel_luminance(b));
-        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
-    }
 
     fn max_channel_delta(a: (u8, u8, u8), b: (u8, u8, u8)) -> u8 {
         a.0.abs_diff(b.0)

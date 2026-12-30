@@ -5,6 +5,15 @@
 pub mod action_types;
 pub mod actions;
 pub mod anim;
+pub(crate) mod anim_keys;
+pub(crate) mod bento_heatmap;
+pub(crate) mod bento_overview;
+pub(crate) mod bento_overview_hero;
+pub(crate) mod bento_tokens;
+pub(crate) mod bento_tokens_kpi;
+pub(crate) mod bento_tokens_share;
+pub(crate) mod bento_tokens_table;
+pub(crate) mod bento_tokens_trend;
 pub(crate) mod body_clip;
 pub(crate) mod chrome;
 pub mod controls;
@@ -12,6 +21,8 @@ mod history_filters;
 mod history_metered;
 mod history_plan;
 mod history_table;
+mod history_toolbar;
+pub mod hit_action;
 pub(crate) mod input;
 pub(crate) mod overlay;
 pub(crate) mod overlay_anim;
@@ -19,7 +30,18 @@ mod overview_agents;
 mod overview_agents_rows;
 mod overview_metered;
 mod overview_phase_timer;
+pub(crate) mod overview_plans_classic;
 pub(crate) mod overview_quota_anim;
+#[cfg(test)]
+mod r11_bento_render_tests;
+#[cfg(test)]
+mod r11_bento_tests;
+#[cfg(test)]
+mod r11_commit5_tests;
+#[cfg(test)]
+mod r11_commit5_ui_tests;
+#[cfg(all(test, feature = "ui-snapshot"))]
+mod r11_snapshot_tests;
 pub(crate) mod render_sync;
 pub(crate) mod scroll_anim;
 pub mod settings;
@@ -35,6 +57,7 @@ mod tokens_charts;
 pub(crate) mod tokens_kpi;
 pub(crate) mod tokens_legends;
 mod tokens_share;
+pub(crate) mod tokens_toolbar;
 pub mod widgets;
 mod window_nav;
 
@@ -86,7 +109,7 @@ pub struct MainWindowSurface {
     min_state: ControlState,
     max_state: ControlState,
     close_state: ControlState,
-    last_chrome_dark: Option<bool>,
+    last_chrome_theme: Option<(bool, crate::state_dashboard::PaletteId)>,
     anim: anim::MainAnimState,
     pub(crate) sidebar: sidebar_anim::SidebarState,
     tooltip_warmup_until: Option<Instant>,
@@ -115,6 +138,8 @@ pub struct MainWindowSurface {
     pub(super) agent_clock_armed: bool,
     pub(super) agent_phase_armed: bool,
     pub(super) is_resizing: bool,
+    #[cfg(feature = "bench-harness")]
+    pub(crate) last_resize_paint_ms: f64,
     pub(super) slow_anim_frames: u8,
     pub(super) anim_backed_off: bool,
     pub(super) last_overlay_rects_px: [[i32; 4]; 8],
@@ -186,7 +211,7 @@ impl MainWindowSurface {
             min_state: ControlState::Normal,
             max_state: ControlState::Normal,
             close_state: ControlState::Normal,
-            last_chrome_dark: Some(is_dark),
+            last_chrome_theme: Some((is_dark, crate::state_dashboard::PaletteId::Blue)),
             anim: anim::MainAnimState::new(reduce_motion),
             sidebar: sidebar_anim::SidebarState::new(false, init_w as f32),
             tooltip_warmup_until: None,
@@ -215,6 +240,8 @@ impl MainWindowSurface {
             agent_clock_armed: false,
             agent_phase_armed: false,
             is_resizing: false,
+            #[cfg(feature = "bench-harness")]
+            last_resize_paint_ms: 0.0,
             slow_anim_frames: 0,
             anim_backed_off: false,
             last_overlay_rects_px: [[0; 4]; 8],
@@ -320,12 +347,13 @@ impl MainWindowSurface {
     }
 
     pub(crate) fn shell_layout(&self) -> sidebar::ShellLayout {
-        sidebar::ShellLayout::compute(
+        sidebar::ShellLayout::compute_with_resize(
             self.width_dp as f32,
             self.height_dp as f32,
             self.sidebar.width_dp(),
             self.sidebar.target_width_dp(),
             self.active_tab,
+            self.is_resizing,
         )
     }
 

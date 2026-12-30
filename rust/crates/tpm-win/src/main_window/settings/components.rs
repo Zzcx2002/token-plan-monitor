@@ -433,5 +433,6 @@ pub fn draw_checkbox(
 #[path = "edit_field.rs"]
 mod edit_field;
 pub use self::edit_field::{
-    draw_edit_field, draw_vault_edit_field, vault_edit_extra_h, VaultEditMeta,
+    draw_edit_field, draw_edit_field_with_label_w, draw_vault_edit_field, vault_edit_extra_h,
+    VaultEditMeta,
 };

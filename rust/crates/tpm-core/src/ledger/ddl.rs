@@ -86,6 +86,7 @@ CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts_epoch_ms);
 CREATE INDEX IF NOT EXISTS idx_events_account_ts ON events(account_id, ts_epoch_ms);
 CREATE INDEX IF NOT EXISTS idx_events_month_account ON events(utc_month, account_id);
 CREATE INDEX IF NOT EXISTS idx_events_request_id ON events(request_id) WHERE request_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_events_model_ts ON events(model, ts_epoch_ms);
 
 CREATE TABLE IF NOT EXISTS daily_model_rollup (
     utc_date TEXT NOT NULL,

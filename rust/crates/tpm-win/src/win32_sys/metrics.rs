@@ -176,7 +176,8 @@ fn self_private_ws_bytes() -> Option<u64> {
 }
 
 /// Returns `(gdi_objects, user_objects)` without loading `user32.dll` if absent.
-fn gui_object_counts() -> (u32, u32) {
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn gui_object_counts() -> (u32, u32) {
     let Some(get_gui) = user32_if_loaded() else {
         return (0, 0);
     };

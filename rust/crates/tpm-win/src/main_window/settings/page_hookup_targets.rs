@@ -122,12 +122,14 @@ pub(crate) fn render_hookup_targets_and_cta(
 ) -> f32 {
     let ix = origin_x + 14.0;
     let iw = (content_w - 28.0).max(180.0);
-    let cols: usize = if content_w >= 580.0 { 2 } else { 1 };
-    let col_w = if cols == 2 {
-        (iw - CARD_GAP_DP) * 0.5
+    let cols: usize = if content_w >= crate::main_window::sidebar_layout::HOOKUP_3COL_MIN_W_DP {
+        3
+    } else if content_w >= 580.0 {
+        2
     } else {
-        iw
+        1
     };
+    let col_w = (iw - CARD_GAP_DP * cols.saturating_sub(1) as f32) / cols as f32;
     let selected_n = effective_batch_selected_count(st);
     let total_n = BATCH_CLI_ORDER.len();
     let soft = SoftMainTokens::resolve(is_dark);
@@ -271,12 +273,10 @@ pub(crate) fn render_hookup_targets_and_cta(
                     Some(rgba_color(soft.warning_border)),
                 )
             } else if checked {
-                let (bg, bd) = if is_dark {
-                    ("#1E2C3F", [64, 156, 255, 115])
-                } else {
-                    ("#EFF5FF", [0, 122, 255, 115])
-                };
-                (hex_color(bg, 255), Some(rgba_color(bd)))
+                (
+                    rgba_color(soft.selected_acc_bg),
+                    Some(rgba_color(soft.selected_acc_border)),
+                )
             } else {
                 (rgba_color(soft.card_well_bg), None)
             };

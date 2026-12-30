@@ -12,7 +12,8 @@ use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
+    draw_collapsible_guide, draw_collapsible_header, draw_edit_field_with_label_w,
+    draw_toggle_switch,
 };
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
 use crate::main_window::settings::{
@@ -187,6 +188,112 @@ pub fn render_prefs_page(
     );
 
     y += card_h + 10.0;
+
+    let ui_prefs = view_state
+        .m3
+        .as_ref()
+        .map(|m| m.dashboard.ui_prefs)
+        .unwrap_or_default();
+    let dash_card_h = 126.0;
+    draw_settings_group_card(
+        pm,
+        origin_x,
+        y,
+        content_w,
+        dash_card_h,
+        false,
+        scale,
+        is_dark,
+        palette,
+    );
+    push_text(
+        texts,
+        "看板布局",
+        ix,
+        y + 16.0,
+        90.0,
+        16.0,
+        TextRole::Body,
+        12.0,
+        palette.text,
+    );
+    let density_items = [
+        (
+            crate::state_dashboard::DashboardDensity::Bento.label(),
+            HitAction::SelectDashboardDensity(crate::state_dashboard::DashboardDensity::Bento),
+        ),
+        (
+            crate::state_dashboard::DashboardDensity::Classic.label(),
+            HitAction::SelectDashboardDensity(crate::state_dashboard::DashboardDensity::Classic),
+        ),
+    ];
+    let d_idx = usize::from(ui_prefs.density == crate::state_dashboard::DashboardDensity::Classic);
+    let d_w = (iw - 104.0).clamp(160.0, 230.0);
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        ix + iw - d_w,
+        y + 11.0,
+        d_w,
+        26.0,
+        13.0,
+        scale,
+        &density_items,
+        d_idx,
+        None,
+        None,
+        palette,
+    );
+    push_text(
+        texts,
+        "配色主题",
+        ix,
+        y + 56.0,
+        70.0,
+        16.0,
+        TextRole::Body,
+        12.0,
+        palette.text,
+    );
+    let chart_cols =
+        crate::render::palette_presets::resolve_chart_colors(is_dark, ui_prefs.palette);
+    let mut sx = ix + 72.0;
+    for hex in chart_cols {
+        crate::render::canvas::fill_rounded_rect(
+            pm,
+            sx * scale,
+            (y + 60.0) * scale,
+            12.0 * scale,
+            8.0 * scale,
+            4.0 * scale,
+            crate::render::canvas::hex_color(hex, 255),
+        );
+        sx += 16.0;
+    }
+    let grid_w = (iw - 104.0).clamp(180.0, 492.0);
+    let gx0 = ix + iw - grid_w;
+    let btn_w = ((grid_w - 16.0) / 3.0).max(56.0);
+    for (i, pid) in crate::state_dashboard::PaletteId::ALL.iter().enumerate() {
+        let col = (i % 3) as f32;
+        let row = (i / 3) as f32;
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            gx0 + col * (btn_w + 8.0),
+            y + 50.0 + row * 34.0,
+            btn_w,
+            28.0,
+            scale,
+            pid.label(),
+            ui_prefs.palette == *pid,
+            HitAction::SelectColorPalette(*pid),
+            palette,
+        );
+    }
+    y += dash_card_h + 10.0;
+
     // Tidy bottom save bar aligned cleanly with card outer edges.
     draw_action_button(
         pm,
@@ -227,7 +334,8 @@ pub fn render_prefs_page(
             crate::main_window::tokens_share::SectionEditDeferGuard::enter("prefs:advanced");
         let guide_top = y;
         let gx = origin_x + 22.0;
-        y += draw_edit_field(
+        let label_w = (content_w - 26.0).max(120.0);
+        y += draw_edit_field_with_label_w(
             pm,
             texts,
             hits,
@@ -239,6 +347,7 @@ pub fn render_prefs_page(
             gx,
             y,
             120.0,
+            label_w,
             false,
             false,
             st.field_error(EDIT_PREFS_REFRESH_MINUTES),
@@ -248,7 +357,7 @@ pub fn render_prefs_page(
             scale,
             palette,
         );
-        y += draw_edit_field(
+        y += draw_edit_field_with_label_w(
             pm,
             texts,
             hits,
@@ -260,6 +369,7 @@ pub fn render_prefs_page(
             gx,
             y,
             120.0,
+            label_w,
             false,
             false,
             st.field_error(EDIT_PREFS_RETENTION),

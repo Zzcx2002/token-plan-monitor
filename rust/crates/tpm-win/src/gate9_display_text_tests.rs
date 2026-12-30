@@ -531,8 +531,8 @@ fn gate9_all_112_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), Strin
     let scenes = build_snapshot_scenes();
     assert_eq!(
         scenes.len(),
-        123,
-        "Gate #9 requires scanning all 123 ui-snapshot scenes, got {}",
+        153,
+        "Gate #9 requires scanning all 153 ui-snapshot scenes, got {}",
         scenes.len()
     );
 

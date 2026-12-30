@@ -389,3 +389,45 @@ fn settings_tab_edit_culling_matches_shell_clip_bounds() -> Result<(), &'static 
     }
     Ok(())
 }
+
+#[test]
+fn clip_body_buffers_clamps_max_w_safely_for_left_right_and_center() -> Result<(), &'static str> {
+    let mut pm = Pixmap::new(320, 120).ok_or("Pixmap::new failed")?;
+    let pal = resolve_palette(true);
+    let mk = |text: &str, x: f32, max_w: f32, centered: bool| TextBufItem {
+        text: text.to_string(),
+        x,
+        y: 48.0,
+        max_w,
+        max_h: 16.0,
+        role: TextRole::Body,
+        font_dp: 12.0,
+        rgb: (255, 255, 255),
+        centered,
+    };
+    let mut texts = vec![
+        mk("left_overflow", 180.0, 200.0, false),
+        mk("right_fits", 244.0, 42.0, false),
+        mk("center_fits", 120.0, 80.0, true),
+        mk("center_overflow", 220.0, 140.0, true),
+    ];
+    let mut hits = Vec::new();
+    clip_body_buffers(
+        &mut pm.as_mut(),
+        &mut texts,
+        &mut hits,
+        56.0,
+        300.0,
+        120.0,
+        32.0,
+        110.0,
+        1.0,
+        pal,
+    );
+    assert_eq!(texts.len(), 4);
+    assert!((texts[0].max_w - 120.0).abs() < 0.01);
+    assert!((texts[1].max_w - 42.0).abs() < 0.01);
+    assert!((texts[2].max_w - 80.0).abs() < 0.01);
+    assert!((texts[3].max_w - 80.0).abs() < 0.01);
+    Ok(())
+}

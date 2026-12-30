@@ -309,6 +309,16 @@ pub(super) fn apply_hit_action(
             mw.tokens.source_id = "all".to_string();
             MainWindowAction::None
         }
+        HitAction::SelectDashboardDensity(d) => MainWindowAction::SetDashboardDensity(d),
+        HitAction::SelectColorPalette(p) => MainWindowAction::SetColorPalette(p),
+        HitAction::ToggleHeatmapExpanded => {
+            mw.tokens.heatmap_expanded = !mw.tokens.heatmap_expanded;
+            MainWindowAction::None
+        }
+        HitAction::ToggleTokenCrossFilter(m) => {
+            toggle_model_cross_filter(&mut mw.tokens.model_filter, m.clone());
+            MainWindowAction::None
+        }
         HitAction::CopyTokenSummary => {
             let text = mw.tokens.summary_text(state);
             if let Err(err) = set_clipboard_text(mw.win.hwnd(), &text) {
@@ -503,5 +513,14 @@ pub(super) fn apply_hit_action(
                 MainWindowAction::None
             }
         }
+    }
+}
+
+/// Volatile in-memory cross-filter toggle; never touches persisted preferences.
+pub(crate) fn toggle_model_cross_filter(current: &mut Option<String>, target: Option<String>) {
+    if current.as_deref() == target.as_deref() {
+        *current = None;
+    } else {
+        *current = target;
     }
 }

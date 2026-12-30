@@ -5,7 +5,10 @@
 
 use crate::main_window::input::FocusZone;
 use crate::main_window::MainWindowSurface;
-use crate::render::surface_tokens::{l0_bottom, rgb_tuple, rgba_color, SoftMainTokens};
+use crate::render::palette_presets::{
+    active_frame_palette, resolve_l0_bottom, resolve_soft_main_tokens,
+};
+use crate::render::surface_tokens::{rgb_tuple, rgba_color};
 use crate::surfaces::hex_rgb;
 
 impl MainWindowSurface {
@@ -66,7 +69,7 @@ impl Drop for MainWindowSurface {
 }
 
 pub(crate) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
-    rgba_color(l0_bottom(is_dark))
+    rgba_color(resolve_l0_bottom(is_dark, active_frame_palette()))
 }
 
 /// D-37 L0 canvas: lock `y < 32dp` strictly to `pal.surface`, fade `y >= 32dp` to L0 bottom.
@@ -82,7 +85,7 @@ pub(crate) fn fill_main_l0_canvas(
     let lock_px = (32.0 * scale).ceil().clamp(1.0, h_px as f32) as u32;
     crate::surfaces::fill_active_rect(pm, w_px, lock_px, top_rgb);
     if h_px > lock_px {
-        let bot_rgb = rgb_tuple(l0_bottom(is_dark));
+        let bot_rgb = rgb_tuple(resolve_l0_bottom(is_dark, active_frame_palette()));
         crate::surfaces::fill_v_grad_rows(pm, w_px, lock_px, h_px, top_rgb, bot_rgb);
     }
 }
@@ -123,7 +126,7 @@ pub(in crate::main_window) fn draw_seg_thumb(
     palette: &tpm_core::presentation::SemanticPalette,
 ) {
     let is_dark = palette.name == "dark";
-    let soft = SoftMainTokens::resolve(is_dark);
+    let soft = resolve_soft_main_tokens(is_dark, active_frame_palette());
     let inset = crate::main_window::anim::press_inset_px(press_t, scale);
     let (tx, ty) = (x * scale + inset, y * scale + inset);
     let (tw, th) = (

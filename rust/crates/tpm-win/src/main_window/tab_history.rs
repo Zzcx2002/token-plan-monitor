@@ -46,23 +46,31 @@ pub fn render_history_tab(
     let mut y = start_y - scroll_y;
     let is_dark = state.effective_is_dark();
 
-    let (metric_dd_x, metric_dd_w) =
-        crate::main_window::history_filters::draw_history_mode_and_range_bars(
-            pm, texts, hits, ht, origin_x, y, content_w, scale, palette,
-        );
-    let metric_dd_y = y;
     let empty_h = crate::state_m3::HistoryViewData::default();
     let raw_history = state.m3.as_ref().map(|m| &m.history).unwrap_or(&empty_h);
     crate::main_window::history_filters::sanitize_history_account_filters(state, raw_history, ht);
     let acc_opts_len =
         crate::main_window::history_filters::history_account_options(state, raw_history, ht.mode)
             .len();
+    let (metric_dd_x, metric_dd_w) =
+        crate::main_window::history_toolbar::draw_history_mode_and_range_bars_with_acc(
+            pm,
+            texts,
+            hits,
+            ht,
+            origin_x,
+            y,
+            content_w,
+            acc_opts_len,
+            scale,
+            palette,
+        );
+    let metric_dd_y = y;
     let scoped_arc = crate::main_window::history_filters::scope_history_cached(raw_history, ht);
     let history: &crate::state_m3::HistoryViewData = scoped_arc.as_deref().unwrap_or(raw_history);
     let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
-    let plans_acc_inline = ht.mode == HistoryMode::Plans
-        && acc_opts_len > 1
-        && (origin_x + content_w) - metric_dd_x >= 112.0;
+    let plans_acc_inline =
+        ht.mode == HistoryMode::Plans && acc_opts_len > 1 && metric_dd_w >= 112.0;
     let plans_acc_row2 = ht.mode == HistoryMode::Plans && acc_opts_len > 1 && !plans_acc_inline;
     if ht.mode == HistoryMode::Metered && metric_dd_w >= 68.0 {
         draw_fluent_select(
@@ -82,7 +90,7 @@ pub fn render_history_tab(
             palette,
         );
     } else if ht.mode == HistoryMode::Plans && plans_acc_inline {
-        let aw = (origin_x + content_w - metric_dd_x).clamp(112.0, 180.0);
+        let aw = metric_dd_w;
         crate::main_window::history_table::draw_history_account_select(
             pm,
             texts,
@@ -123,7 +131,7 @@ pub fn render_history_tab(
             palette,
         );
         if plans_acc_row2 {
-            let aw = (content_w - 176.0).clamp(112.0, 180.0);
+            let aw = (content_w - 176.0).clamp(112.0, 220.0);
             crate::main_window::history_table::draw_history_account_select(
                 pm,
                 texts,
@@ -173,7 +181,7 @@ pub fn render_history_tab(
                 is_dark,
                 origin_x + 92.0,
                 y,
-                156.0,
+                crate::main_window::history_toolbar::compute_history_metered_acc_w(content_w),
                 tb_h,
                 scale,
                 palette,
