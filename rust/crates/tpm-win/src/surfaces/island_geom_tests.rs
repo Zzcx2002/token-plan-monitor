@@ -468,6 +468,7 @@ fn m4_expanded_14_row_orca_bot_token_delta_preserves_all_centered_bits() {
     let mut text_items = Vec::new();
     let mut centered_mask = 0u64;
     let mut row_hits = Vec::new();
+    let mut tooltip_hits = Vec::new();
     let mut pin_hit = (0.0, 0.0, 0.0, 0.0);
     let mut footer_hit = None;
     let surf_px = [view.width(), view.height()];
@@ -476,6 +477,7 @@ fn m4_expanded_14_row_orca_bot_token_delta_preserves_all_centered_bits() {
         &mut text_items,
         &mut centered_mask,
         &mut row_hits,
+        &mut tooltip_hits,
         &mut pin_hit,
         &mut footer_hit,
         &st,

@@ -340,11 +340,26 @@ pub(super) fn render_parent_row(
         palette,
     );
 
+    let mut title_start_x = cols.title_x;
+    if let Some(host) =
+        crate::render::remote_pill::normalized_remote_host(grp.parent.remote_host.as_deref())
+    {
+        title_start_x += crate::render::remote_pill::draw_overview_remote_pill(
+            pm,
+            texts,
+            hits,
+            host,
+            cols.title_x,
+            ay + 8.0,
+            scale,
+            is_dark,
+        );
+    }
     let bm = parent_badge_metrics(grp, parent_wrap, sub_total);
     let mut rx = cols.col4_right_x;
     if grp.parent.is_bot
         && grp.parent.phase != AgentPhase::Idle
-        && rx - BOT_BADGE_W_DP >= cols.title_x + 48.0
+        && rx - BOT_BADGE_W_DP >= title_start_x + 48.0
     {
         rx -= BOT_BADGE_W_DP;
         crate::main_window::overview_agents::draw_bot_pill(
@@ -358,12 +373,12 @@ pub(super) fn render_parent_row(
         );
         rx -= 4.0;
     }
-    if bm.orca_w > 0.0 && rx - ORCA_PILL_W_DP >= cols.title_x + 104.0 {
+    if bm.orca_w > 0.0 && rx - ORCA_PILL_W_DP >= title_start_x + 104.0 {
         rx -= ORCA_PILL_W_DP;
         draw_orca_pill(pm, texts, icons, rx, ay + 8.0, scale, is_dark, palette);
         rx -= 4.0;
     }
-    if bm.branch_w > 0.0 && rx - bm.branch_w >= cols.title_x + 40.0 {
+    if bm.branch_w > 0.0 && rx - bm.branch_w >= title_start_x + 40.0 {
         rx -= bm.branch_w;
         let (bbg, bfg) = if bm.has_waiting_sub {
             (palette.warning_surface, palette.status_warning_text)
@@ -384,7 +399,7 @@ pub(super) fn render_parent_row(
         );
         rx -= 4.0;
     }
-    if !parent_wrap && !bm.src_txt.is_empty() && rx - bm.src_w >= cols.title_x + 120.0 {
+    if !parent_wrap && !bm.src_txt.is_empty() && rx - bm.src_w >= title_start_x + 120.0 {
         rx -= bm.src_w;
         draw_pill(
             pm,
@@ -410,13 +425,13 @@ pub(super) fn render_parent_row(
         );
         rx -= 4.0;
     }
-    let avail = (rx - cols.title_x).max(32.0);
+    let avail = (rx - title_start_x).max(24.0);
     let shown_title = fit_dp(&grp.parent.title, avail, 12.0);
     let fitted_title_w = estimate_text_width_dp(&shown_title, 12.0).min(avail);
     push_text(
         texts,
         shown_title,
-        cols.title_x,
+        title_start_x,
         ay + 7.5,
         (fitted_title_w + 2.0).min(avail + 2.0),
         18.0,

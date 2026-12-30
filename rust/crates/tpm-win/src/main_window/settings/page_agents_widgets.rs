@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn all_agent_catalog_entries_resolve_brand_icon() {
         let pool = crate::render::brand_icons::BrandIconPool::global();
-        for entry in tpm_core::agent::catalog::AGENT_CATALOG {
+        for entry in tpm_core::agent::catalog::all_catalog_entries() {
             assert!(
                 pool.get(entry.agent_id, false).is_some(),
                 "missing light brand icon for AGENT_CATALOG entry '{}'",

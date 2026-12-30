@@ -12,10 +12,11 @@ use std::sync::{Mutex, OnceLock};
 use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 use super::brand_icons_scale::{
-    decode_png_premul, downsample_box_premul, draw_openclaw_shaped_into, EMBEDDED_ICONS,
+    brand_icon_alias_override, decode_png_premul, downsample_box_premul, draw_openclaw_shaped_into,
+    EMBEDDED_ICONS,
 };
 
-/// The 16 brand icon IDs that ship separate light and dark PNG assets.
+/// The 19 brand icon IDs that ship separate light and dark PNG assets.
 pub const DARK_PAIR_IDS: &[&str] = &[
     "xiaomi_mimo",
     "cursor",
@@ -33,6 +34,9 @@ pub const DARK_PAIR_IDS: &[&str] = &[
     "gemini_cli",
     "kiro",
     "zcode",
+    "github_copilot",
+    "cline",
+    "roo_code",
 ];
 
 /// Explicit memory budget for `BrandIconPool::scaled_cache`.
@@ -158,7 +162,9 @@ impl BrandIconPool {
 
     /// Resolve the theme-appropriate `Pixmap` for `brand_id` via `tpm-core::presentation::brand`.
     pub fn get(&self, brand_id: &str, is_dark: bool) -> Option<&Pixmap> {
-        let key = match tpm_core::presentation::brand::canonical_brand_icon_id(brand_id) {
+        let key = match brand_icon_alias_override(brand_id)
+            .or_else(|| tpm_core::presentation::brand::canonical_brand_icon_id(brand_id))
+        {
             Some(c) => c,
             None if brand_id.ends_with("_dark") => brand_id,
             None => return None,
@@ -323,11 +329,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_all_42_brand_icons_with_16_adaptive_pairs() {
+    fn loads_all_48_brand_icons_with_19_adaptive_pairs() {
         let pool = BrandIconPool::global();
         assert!(!pool.is_empty());
-        assert_eq!(pool.len(), 42);
-        assert_eq!(DARK_PAIR_IDS.len(), 16);
+        assert_eq!(pool.len(), 48);
+        assert_eq!(DARK_PAIR_IDS.len(), 19);
         assert!(pool.decoded_bytes() > 0);
         for &id in DARK_PAIR_IDS {
             assert!(pool.get(id, false).is_some(), "missing light icon for {id}");
@@ -336,6 +342,17 @@ mod tests {
         assert!(pool.get("openclaw", true).is_some());
         assert!(pool.get("zcode", false).is_some());
         assert!(pool.get("zcode", true).is_some());
+        assert!(pool.get("copilot_cli", false).is_some());
+        assert!(pool.get("copilot_cli", true).is_some());
+        assert!(pool.get("cline", false).is_some());
+        assert!(pool.get("cline", true).is_some());
+        assert!(pool.get("roo_code", false).is_some());
+        assert!(pool.get("roo_code", true).is_some());
+        let ds_light = pool.get("deepseek", false).map(Pixmap::data);
+        for alias in ["dsh", "deepseek_harness", "local_dsh_log"] {
+            assert_eq!(pool.get(alias, false).map(Pixmap::data), ds_light);
+            assert_eq!(pool.get(alias, true).map(Pixmap::data), ds_light);
+        }
     }
 
     #[test]

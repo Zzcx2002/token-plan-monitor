@@ -30,6 +30,14 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
         png_bytes: include_bytes!("../../../../../assets/brand_icons/claude_code.png"),
     },
     EmbeddedBrandIcon {
+        key: "cline",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/cline.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "cline_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/cline_dark.png"),
+    },
+    EmbeddedBrandIcon {
         key: "codex",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/codex.png"),
     },
@@ -64,6 +72,14 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
     EmbeddedBrandIcon {
         key: "gemini_cli_dark",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/gemini_cli_dark.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "github_copilot",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/github_copilot.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "github_copilot_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/github_copilot_dark.png"),
     },
     EmbeddedBrandIcon {
         key: "glm",
@@ -146,6 +162,14 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
         png_bytes: include_bytes!("../../../../../assets/brand_icons/qwen_dark.png"),
     },
     EmbeddedBrandIcon {
+        key: "roo_code",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/roo_code.png"),
+    },
+    EmbeddedBrandIcon {
+        key: "roo_code_dark",
+        png_bytes: include_bytes!("../../../../../assets/brand_icons/roo_code_dark.png"),
+    },
+    EmbeddedBrandIcon {
         key: "trae",
         png_bytes: include_bytes!("../../../../../assets/brand_icons/trae.png"),
     },
@@ -182,6 +206,14 @@ pub(super) const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
         png_bytes: include_bytes!("../../../../../assets/brand_icons/zcode_dark.png"),
     },
 ];
+
+/// Explicit `tpm-win` alias overrides reusing `deepseek.png` for `dsh`.
+pub(super) fn brand_icon_alias_override(id: &str) -> Option<&'static str> {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "dsh" | "deepseek_harness" | "deepseek-harness" | "local_dsh_log" => Some("deepseek"),
+        _ => None,
+    }
+}
 
 pub(super) fn decode_png_premul(bytes: &[u8]) -> Option<Pixmap> {
     let mut decoder = png::Decoder::new(bytes);

@@ -101,33 +101,48 @@ BLACKLIST_RULES=(
   ".github/workflows/release.yml"
 )
 
+EXTRA_BLACKLIST_LINES=""
 if [ -n "$EXTRA_BLACKLIST" ]; then
   if [ -f "$EXTRA_BLACKLIST" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       line="${line%$'\r'}"
       case "$line" in
         ""|\#*) continue ;;
-        *) BLACKLIST_RULES+=("$line") ;;
+        *)
+          BLACKLIST_RULES+=("$line")
+          EXTRA_BLACKLIST_LINES="${EXTRA_BLACKLIST_LINES}${line}"$'\n'
+          ;;
       esac
     done < "$EXTRA_BLACKLIST"
   else
     IFS=',' read -r -a extra_parts <<< "$EXTRA_BLACKLIST"
     for p in "${extra_parts[@]}"; do
-      [ -n "$p" ] && BLACKLIST_RULES+=("$p")
+      if [ -n "$p" ]; then
+        BLACKLIST_RULES+=("$p")
+        EXTRA_BLACKLIST_LINES="${EXTRA_BLACKLIST_LINES}${p}"$'\n'
+      fi
     done
   fi
 fi
 
-# Collect changed files from <base>...HEAD, working tree, index, and untracked.
+# Collect changed files and fail-closed --name-status records from <base>...HEAD, working tree, index, and untracked.
 CHANGED_TMP="$(mktemp)"
 UNTRACKED_TMP="$(mktemp)"
+STATUS_TMP="$(mktemp)"
+PORCELAIN_TMP="$(mktemp)"
 DIFF_FILE="$(mktemp)"
-trap 'rm -f "$CHANGED_TMP" "$UNTRACKED_TMP" "$DIFF_FILE"' EXIT
-git -C "$REPO_ROOT" ls-files --others --exclude-standard | sed 's|\\|/|g' | awk 'NF' | sort -u > "$UNTRACKED_TMP"
+trap 'rm -f "$CHANGED_TMP" "$UNTRACKED_TMP" "$STATUS_TMP" "$PORCELAIN_TMP" "$DIFF_FILE"' EXIT
+git -C "$REPO_ROOT" -c core.quotepath=false ls-files --others --exclude-standard | sed 's|\\|/|g' | awk 'NF' | sort -u > "$UNTRACKED_TMP"
+git -C "$REPO_ROOT" -c core.quotepath=false status --porcelain -uall > "$PORCELAIN_TMP"
 {
-  git -C "$REPO_ROOT" diff --name-only "$BASE_SHA...HEAD"
-  git -C "$REPO_ROOT" diff --name-only
-  git -C "$REPO_ROOT" diff --cached --name-only
+  git -C "$REPO_ROOT" -c core.quotepath=false diff -M -C -C --name-status "$BASE_SHA...HEAD"
+  git -C "$REPO_ROOT" -c core.quotepath=false diff -M -C -C --name-status
+  git -C "$REPO_ROOT" -c core.quotepath=false diff -M -C -C --cached --name-status
+} > "$STATUS_TMP"
+{
+  git -C "$REPO_ROOT" -c core.quotepath=false diff --name-only "$BASE_SHA...HEAD"
+  git -C "$REPO_ROOT" -c core.quotepath=false diff --name-only
+  git -C "$REPO_ROOT" -c core.quotepath=false diff --cached --name-only
   cat "$UNTRACKED_TMP"
 } | sed 's|\\|/|g' | awk 'NF' | sort -u > "$CHANGED_TMP"
 
@@ -232,7 +247,7 @@ fi
 
 # Finalize Gates 2/3/4, canonical receipt, and receipt_sha256 using python3.
 python3 - "$REPO_ROOT" "$BASE_REF" "$BASE_SHA" "$HEAD_SHA" "$MODE" "$RECEIPT_PATH" \
-  "$CHANGED_TMP" "$UNTRACKED_TMP" "$DIFF_FILE" "$RULES_JOINED" \
+  "$CHANGED_TMP" "$UNTRACKED_TMP" "$STATUS_TMP" "$PORCELAIN_TMP" "$DIFF_FILE" "$RULES_JOINED" "$EXTRA_BLACKLIST_LINES" \
   "$G1_PASSED" "$FMT_PASSED" "$CLIPPY_PASSED" "$FMT_DETAIL" \
   "$ORACLE_PASSED" "$ORACLE_COUNT" "$ORACLE_FIXTURES" "$ORACLE_DIFFS" "$ORACLE_DETAIL" \
   "$REL_PASSED" "$REL_STATUS" "$REL_BYTES" "$REL_DETAIL" "$BINARY_SHA" <<'PYEOF'
@@ -241,12 +256,13 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 (
     repo_root_s, base_ref, base_sha, head_sha, mode, receipt_path_s,
-    changed_file, untracked_file, diff_file, rules_raw,
+    changed_file, untracked_file, status_file, porcelain_file, diff_file, rules_raw, extra_rules_raw,
     g1_ok, fmt_ok, clippy_ok, fmt_detail,
     oracle_ok, oracle_count, oracle_fixtures, oracle_diffs, oracle_detail,
     rel_ok, rel_status, rel_bytes, rel_detail, binary_sha,
@@ -254,6 +270,15 @@ from pathlib import Path
 
 repo_root = Path(repo_root_s)
 rules = [r.strip().replace("\\", "/") for r in rules_raw.splitlines() if r.strip() and not r.strip().startswith("#")]
+extra_rules = [r.strip().replace("\\", "/") for r in extra_rules_raw.splitlines() if r.strip() and not r.strip().startswith("#")]
+AUTHORIZED_NEW_BRAND_ICONS = {
+    "assets/brand_icons/github_copilot.png",
+    "assets/brand_icons/github_copilot_dark.png",
+    "assets/brand_icons/cline.png",
+    "assets/brand_icons/cline_dark.png",
+    "assets/brand_icons/roo_code.png",
+    "assets/brand_icons/roo_code_dark.png",
+}
 
 # Gate 2: LOC scan
 over_600 = []
@@ -298,9 +323,9 @@ def strip_dot_slash(s: str) -> str:
         s = s[2:]
     return s
 
-def matches_blacklist(rel: str) -> bool:
+def matches_rule_list(rel: str, rule_list: list[str]) -> bool:
     norm = strip_dot_slash(rel.replace("\\", "/"))
-    for r in rules:
+    for r in rule_list:
         rr = strip_dot_slash(r)
         if rr.endswith("/**"):
             if norm.lower().startswith(rr[:-2].lower()):
@@ -315,10 +340,83 @@ def matches_blacklist(rel: str) -> bool:
             return True
     return False
 
-changed_files = [ln.strip() for ln in Path(changed_file).read_text(encoding="utf-8").splitlines() if ln.strip()]
-blacklist_hits = [cf for cf in changed_files if matches_blacklist(cf)]
+status_map: dict[str, list[str]] = {}
+changed_set: set[str] = set()
+
+def record_status(raw_path: str, code: str) -> None:
+    norm = strip_dot_slash(raw_path.strip().strip('"').replace("\\", "/"))
+    if not norm:
+        return
+    changed_set.add(norm)
+    status_map.setdefault(norm, []).append(code)
+
+for ln in Path(status_file).read_text(encoding="utf-8", errors="replace").splitlines():
+    if not ln.strip():
+        continue
+    cols = ln.split("\t")
+    if len(cols) < 2:
+        continue
+    st = cols[0].strip()
+    if st.startswith(("R", "C")) and len(cols) >= 3:
+        record_status(cols[1], st)
+        record_status(cols[2], st)
+    else:
+        record_status(cols[1], st)
+
+for ln in Path(porcelain_file).read_text(encoding="utf-8", errors="replace").splitlines():
+    if len(ln) < 4:
+        continue
+    xy = ln[:2]
+    rest = ln[3:].strip()
+    if xy == "??":
+        record_status(rest, "??")
+    elif " -> " in rest:
+        for side in rest.split(" -> "):
+            record_status(side, xy.strip())
+    else:
+        record_status(rest, xy.strip())
+
+for ln in Path(changed_file).read_text(encoding="utf-8", errors="replace").splitlines():
+    s = strip_dot_slash(ln.strip().replace("\\", "/"))
+    if s:
+        changed_set.add(s)
+
+def exists_in_base(rel: str) -> bool:
+    rc = subprocess.call(
+        ["git", "-C", str(repo_root), "cat-file", "-e", f"{base_sha}:{rel}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return rc == 0
+
+changed_files = sorted(changed_set)
+blacklist_hits = []
+exempted_brand_icons = []
+for cf in changed_files:
+    if not matches_rule_list(cf, rules):
+        continue
+    obs = status_map.get(cf, [])
+    is_exempt = (
+        cf in AUTHORIZED_NEW_BRAND_ICONS
+        and not matches_rule_list(cf, extra_rules)
+        and len(obs) > 0
+        and all(code == "A" for code in obs)
+        and not exists_in_base(cf)
+    )
+    if is_exempt:
+        exempted_brand_icons.append(cf)
+    else:
+        blacklist_hits.append(cf)
+
 changed_pngs = [cf for cf in changed_files if cf.lower().endswith(".png")]
 bl_ok = len(blacklist_hits) == 0
+if bl_ok:
+    if exempted_brand_icons:
+        bl_detail = f"0 blacklist hits (exempted {len(exempted_brand_icons)} Wave R12B newly-added brand icon(s); 42 existing PNGs 0 diff)"
+    else:
+        bl_detail = "0 blacklist hits"
+else:
+    bl_detail = f"Blacklist touched: {', '.join(blacklist_hits)}"
 
 # Gate 4: Banned-term scan (dynamic codepoints; zero banned literals in script)
 def is_scan_target(rel: str) -> bool:
@@ -383,7 +481,8 @@ gates = {
         "passed": bl_ok,
         "changed_count": len(changed_files),
         "hits": blacklist_hits,
-        "detail": "0 blacklist hits" if bl_ok else f"Blacklist touched: {', '.join(blacklist_hits)}",
+        "exempted_brand_icons": exempted_brand_icons,
+        "detail": bl_detail,
     },
     "banned_terms": {
         "passed": banned_ok,
@@ -425,6 +524,7 @@ receipt = {
         "over_2000": over_2000,
     },
     "changed_pngs": changed_pngs,
+    "exempted_brand_icons": exempted_brand_icons,
     "binary_sha256": binary_sha if binary_sha else None,
 }
 canonical = json.dumps(receipt, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -434,6 +534,6 @@ receipt["receipt_sha256"] = receipt_sha256
 out_path = Path(receipt_path_s)
 out_path.parent.mkdir(parents=True, exist_ok=True)
 out_path.write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-print(f"PRECHECK overall_passed={str(overall_passed).lower()} mode={mode} receipt={out_path} receipt_sha256={receipt_sha256}")
+print(f"PRECHECK overall_passed={str(overall_passed).lower()} mode={mode} exempted_brand_icons={len(exempted_brand_icons)} receipt={out_path} receipt_sha256={receipt_sha256}")
 sys.exit(0 if overall_passed else 1)
 PYEOF

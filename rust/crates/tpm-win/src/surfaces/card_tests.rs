@@ -338,6 +338,7 @@ fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Resu
         cx,
         [384, 168],
         [384.0, 168.0],
+        None,
     );
     let plus_row = text_items.iter().find(|r| r.0 == "+3");
     assert!(

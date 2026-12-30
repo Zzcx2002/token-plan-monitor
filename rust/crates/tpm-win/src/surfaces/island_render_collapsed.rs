@@ -131,6 +131,7 @@ pub(super) fn draw_collapsed_island_body(
     snapshot_mode: bool,
     phase_slots_out: Option<&mut PhaseSlotList<MAX_ISLAND_PHASE_SLOTS>>,
     surf_px: [u32; 2],
+    tooltip_hits: &mut Vec<([f32; 4], String)>,
 ) {
     let is_dark = true;
     let (text_rgb, muted_rgb) = (hex_rgb(pal.text), hex_rgb(pal.muted));
@@ -161,6 +162,14 @@ pub(super) fn draw_collapsed_island_body(
         return;
     }
     let lead = state.agents.first();
+    if let Some(host) = lead
+        .and_then(|a| crate::render::remote_pill::normalized_remote_host(a.remote_host.as_deref()))
+    {
+        tooltip_hits.push((
+            [0.0, 0.0, wf, ch as f32 / s],
+            crate::render::remote_pill::remote_host_tooltip_line(host),
+        ));
+    }
     let phase = lead.map_or(AgentPhase::Idle, |a| a.phase);
     draw_phase_indicator(
         view,

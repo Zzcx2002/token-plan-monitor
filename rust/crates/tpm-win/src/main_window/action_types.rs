@@ -27,6 +27,11 @@ pub enum MainWindowAction {
     ProbeAgentsAsync {
         gen: u64,
     },
+    CheckAgentUpdatesAsync {
+        gen: u64,
+        installed_versions: std::collections::HashMap<String, String>,
+        force_refresh: bool,
+    },
     ExportReady {
         kind: String,
         contents: String,
@@ -65,6 +70,13 @@ impl std::fmt::Debug for MainWindowAction {
             Self::ProbeAgentsAsync { gen } => f
                 .debug_struct("ProbeAgentsAsync")
                 .field("gen", gen)
+                .finish(),
+            Self::CheckAgentUpdatesAsync {
+                gen, force_refresh, ..
+            } => f
+                .debug_struct("CheckAgentUpdatesAsync")
+                .field("gen", gen)
+                .field("force_refresh", force_refresh)
                 .finish(),
             Self::ExportReady { kind, .. } => {
                 f.debug_struct("ExportReady").field("kind", kind).finish()
@@ -108,6 +120,18 @@ impl PartialEq for MainWindowAction {
                     && r1.base_url == r2.base_url
             }
             (A::ProbeAgentsAsync { gen: g1 }, A::ProbeAgentsAsync { gen: g2 }) => g1 == g2,
+            (
+                A::CheckAgentUpdatesAsync {
+                    gen: g1,
+                    force_refresh: f1,
+                    ..
+                },
+                A::CheckAgentUpdatesAsync {
+                    gen: g2,
+                    force_refresh: f2,
+                    ..
+                },
+            ) => g1 == g2 && f1 == f2,
             (
                 A::ExportReady {
                     kind: k1,

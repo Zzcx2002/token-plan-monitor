@@ -8,7 +8,6 @@
 //!     custom keywords, `"复制 Codex / 通用 Hook 命令"`).
 
 use tiny_skia::PixmapMut;
-use tpm_core::agent::AGENT_CATALOG;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
@@ -18,6 +17,7 @@ use crate::main_window::settings::components::{
     draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_edit_field_with_label_w,
     draw_toggle_switch,
 };
+use crate::main_window::settings::page_agents_installed::draw_installed_agents_header_and_card;
 use crate::main_window::settings::page_agents_widgets::{
     draw_active_orca_bots_card, draw_agent_grid_2col, draw_hook_well_block,
 };
@@ -137,60 +137,10 @@ pub fn render_agents_page(
         ) + 12.0;
     }
 
-    // Static L1/L2 partition (avoids per-frame flickering when async probe completes).
-    let mut l1_agents = Vec::new();
-    let mut l2_agents = Vec::new();
-    for entry in AGENT_CATALOG {
-        if tpm_core::schema::agents::DEFAULT_ENABLED_AGENTS.contains(&entry.agent_id) {
-            l1_agents.push(entry);
-        } else {
-            l2_agents.push(entry);
-        }
-    }
-
-    push_text(
-        texts,
-        "监控的 Agent",
-        origin_x,
-        y + 4.0,
-        content_w * 0.52,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
-    let probe_hint = if st.probe_in_flight {
-        "探测中…"
-    } else {
-        "60s 缓存"
-    };
-    push_text(
-        texts,
-        probe_hint,
-        origin_x + content_w - 178.0,
-        y + 6.0,
-        72.0,
-        14.0,
-        TextRole::Body,
-        11.0,
-        palette.muted,
-    );
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        origin_x + content_w - 98.0,
-        y,
-        98.0,
-        26.0,
-        scale,
-        "保存监控设置",
-        true,
-        HitAction::SettingsSaveAgents,
-        palette,
-    );
-    y += 30.0;
-    y += draw_agent_grid_2col(
+    // R12B: Installed/Detected agents promoted to 1-col Inset Grouped card (`row_h = 36dp`);
+    // Uninstalled / extended agents remain collapsed inside L2 `agents:extended` 2-col grid.
+    let (l1_agents, l2_agents) = st.agents_r12b.partition_catalog(&st.agent_probe_cache);
+    y += draw_installed_agents_header_and_card(
         pm, texts, hits, &l1_agents, st, icons, is_dark, origin_x, y, content_w, scale, palette,
     ) + 12.0;
 

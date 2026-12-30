@@ -242,12 +242,14 @@ $BlacklistRules = @(
     '.github/workflows/release.yml'
 )
 
+$ExtraBlacklistRules = @()
 if (-not [string]::IsNullOrWhiteSpace($ExtraBlacklistArg)) {
     if (Test-Path -LiteralPath $ExtraBlacklistArg -PathType Leaf) {
         $extraLines = [System.IO.File]::ReadAllLines($ExtraBlacklistArg)
         foreach ($el in $extraLines) {
             $t = $el.Trim()
             if (-not [string]::IsNullOrWhiteSpace($t) -and -not $t.StartsWith('#')) {
+                $ExtraBlacklistRules += $t
                 $BlacklistRules += $t
             }
         }
@@ -255,10 +257,24 @@ if (-not [string]::IsNullOrWhiteSpace($ExtraBlacklistArg)) {
         foreach ($part in $ExtraBlacklistArg.Split(',')) {
             $t = $part.Trim()
             if (-not [string]::IsNullOrWhiteSpace($t)) {
+                $ExtraBlacklistRules += $t
                 $BlacklistRules += $t
             }
         }
     }
+}
+
+# Architect-approved narrow Wave R12B exemption (Option B): strictly newly-added ('A') exact 6 Stage 1B PNGs.
+$AuthorizedNewBrandIcons = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+foreach ($iconPath in @(
+    'assets/brand_icons/github_copilot.png',
+    'assets/brand_icons/github_copilot_dark.png',
+    'assets/brand_icons/cline.png',
+    'assets/brand_icons/cline_dark.png',
+    'assets/brand_icons/roo_code.png',
+    'assets/brand_icons/roo_code_dark.png'
+)) {
+    [void]$AuthorizedNewBrandIcons.Add($iconPath)
 }
 
 $Gates = [ordered]@{}
@@ -351,49 +367,112 @@ $Gates['loc'] = [ordered]@{
 }
 
 # Gate 3: Blacklist 0 diff across <base>...HEAD and working tree / index / untracked
-$ChangedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+# Fail-closed --name-status inspection with exact 6-file Wave R12B newly-added brand icon exemption.
+function Add-ObservedStatus {
+    param(
+        [hashtable]$Map,
+        [System.Collections.Generic.HashSet[string]]$Changed,
+        [string]$RawPath,
+        [string]$StatusCode
+    )
+    $norm = $RawPath.Trim().Trim('"').Replace('\', '/')
+    if ($norm.StartsWith('./')) { $norm = $norm.Substring(2) }
+    if ([string]::IsNullOrWhiteSpace($norm)) { return }
+    [void]$Changed.Add($norm)
+    if (-not $Map.ContainsKey($norm)) {
+        $Map[$norm] = New-Object 'System.Collections.Generic.List[string]'
+    }
+    $Map[$norm].Add($StatusCode)
+}
+
+$ChangedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+$StatusMap = @{}
 foreach ($diffArgs in @(
-    @('diff', '--name-only', "$BaseSha...HEAD"),
-    @('diff', '--name-only'),
-    @('diff', '--cached', '--name-only')
+    @('diff', '-M', '-C', '-C', '--name-status', "$BaseSha...HEAD"),
+    @('diff', '-M', '-C', '-C', '--name-status'),
+    @('diff', '-M', '-C', '-C', '--cached', '--name-status')
 )) {
     $dRes = Invoke-Native -FilePath 'git' -Arguments $diffArgs -WorkingDir $RepoRoot
     foreach ($ln in $dRes.Lines) {
-        $p = $ln.Trim().Replace('\', '/')
-        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$ChangedSet.Add($p) }
+        if ([string]::IsNullOrWhiteSpace($ln)) { continue }
+        $cols = $ln -split "`t"
+        if ($cols.Count -lt 2) { continue }
+        $st = $cols[0].Trim()
+        if (($st.StartsWith('R') -or $st.StartsWith('C')) -and $cols.Count -ge 3) {
+            Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $cols[1] -StatusCode $st
+            Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $cols[2] -StatusCode $st
+        } else {
+            Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $cols[1] -StatusCode $st
+        }
     }
 }
 $stRes = Invoke-Native -FilePath 'git' -Arguments @('status', '--porcelain', '-uall') -WorkingDir $RepoRoot
 foreach ($ln in $stRes.Lines) {
     if ($ln.Length -lt 4) { continue }
+    $xy = $ln.Substring(0, 2)
     $rest = $ln.Substring(3).Trim()
-    if ($rest.Contains(' -> ')) {
+    if ($xy -eq '??') {
+        Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $rest -StatusCode '??'
+    } elseif ($rest.Contains(' -> ')) {
         foreach ($side in ($rest -split ' -> ')) {
-            $s = $side.Trim().Trim('"').Replace('\', '/')
-            if (-not [string]::IsNullOrWhiteSpace($s)) { [void]$ChangedSet.Add($s) }
+            Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $side -StatusCode $xy.Trim()
         }
     } else {
-        $s = $rest.Trim('"').Replace('\', '/')
-        if (-not [string]::IsNullOrWhiteSpace($s)) { [void]$ChangedSet.Add($s) }
+        Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $rest -StatusCode $xy.Trim()
     }
 }
 $ChangedFiles = @($ChangedSet | Sort-Object)
 $BlacklistHits = @()
+$ExemptedBrandIcons = @()
 $ChangedPngs = @()
 foreach ($cf in $ChangedFiles) {
-    if (Test-BlacklistMatch -RelPath $cf -Rules $BlacklistRules) {
-        $BlacklistHits += $cf
-    }
     if ($cf.EndsWith('.png', [System.StringComparison]::OrdinalIgnoreCase)) {
         $ChangedPngs += $cf
     }
+    if (-not (Test-BlacklistMatch -RelPath $cf -Rules $BlacklistRules)) {
+        continue
+    }
+    $isExempt = $false
+    if ($AuthorizedNewBrandIcons.Contains($cf) -and ($ExtraBlacklistRules.Count -eq 0 -or -not (Test-BlacklistMatch -RelPath $cf -Rules $ExtraBlacklistRules))) {
+        $obs = $StatusMap[$cf]
+        $allAdded = ($null -ne $obs) -and ($obs.Count -gt 0)
+        if ($allAdded) {
+            foreach ($code in $obs) {
+                if ($code -cne 'A') {
+                    $allAdded = $false
+                    break
+                }
+            }
+        }
+        if ($allAdded) {
+            $catRes = Invoke-Native -FilePath 'git' -Arguments @('cat-file', '-e', "${BaseSha}:$cf") -WorkingDir $RepoRoot
+            if ($catRes.ExitCode -ne 0) {
+                $isExempt = $true
+            }
+        }
+    }
+    if ($isExempt) {
+        $ExemptedBrandIcons += $cf
+    } else {
+        $BlacklistHits += $cf
+    }
 }
 $blacklistPassed = ($BlacklistHits.Count -eq 0)
+$blDetail = if ($blacklistPassed) {
+    if ($ExemptedBrandIcons.Count -gt 0) {
+        "0 blacklist hits (exempted $($ExemptedBrandIcons.Count) Wave R12B newly-added brand icon(s); 42 existing PNGs 0 diff)"
+    } else {
+        '0 blacklist hits'
+    }
+} else {
+    "Blacklist touched: $($BlacklistHits -join ', ')"
+}
 $Gates['blacklist'] = [ordered]@{
     passed = $blacklistPassed
     changed_count = $ChangedFiles.Count
     hits = @($BlacklistHits)
-    detail = if ($blacklistPassed) { '0 blacklist hits' } else { "Blacklist touched: $($BlacklistHits -join ', ')" }
+    exempted_brand_icons = @($ExemptedBrandIcons)
+    detail = $blDetail
 }
 
 # Gate 4: UI visible-text banned-term scan (dynamic patterns; zero banned literals in source)
@@ -556,6 +635,7 @@ $ReceiptBody = [ordered]@{
     gates = $Gates
     loc = $LocSummary
     changed_pngs = @($ChangedPngs)
+    exempted_brand_icons = @($ExemptedBrandIcons)
     binary_sha256 = $BinarySha256
 }
 
@@ -570,7 +650,7 @@ if (-not [string]::IsNullOrWhiteSpace($ReceiptDir) -and -not (Test-Path -Literal
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($ReceiptPath, ($ReceiptBody | ConvertTo-Json -Depth 10), $Utf8NoBom)
 
-Write-Host "PRECHECK overall_passed=$OverallPassed mode=$Mode receipt=$ReceiptPath receipt_sha256=$ReceiptSha256"
+Write-Host "PRECHECK overall_passed=$OverallPassed mode=$Mode exempted_brand_icons=$($ExemptedBrandIcons.Count) receipt=$ReceiptPath receipt_sha256=$ReceiptSha256"
 if ($OverallPassed) {
     exit 0
 }

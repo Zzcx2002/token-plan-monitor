@@ -10,6 +10,7 @@ pub(crate) mod card_chips;
 pub(crate) mod card_chrome;
 pub(crate) mod card_chrome_rings;
 pub(crate) mod card_render;
+pub(crate) mod card_tooltip;
 pub mod hover_preview;
 pub(crate) mod hover_render;
 mod hover_sections;

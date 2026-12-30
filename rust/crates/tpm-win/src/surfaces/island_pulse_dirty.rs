@@ -337,6 +337,7 @@ mod tests {
         let mut backing = SurfaceBacking::new();
         let collapsed = BTreeSet::new();
         let mut hits = Vec::new();
+        let mut tip_hits = Vec::new();
         let mut pin = (0.0, 0.0, 0.0, 0.0);
         let mut footer = None;
         let pad = shadow_pad_px(ISLAND_SHADOW_PAD_DP, 1.0) as usize;
@@ -358,6 +359,8 @@ mod tests {
                     0,
                     &collapsed,
                     &mut hits,
+                    &mut tip_hits,
+                    None,
                     &mut pin,
                     &mut footer,
                     392.0,

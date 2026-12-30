@@ -33,8 +33,7 @@ use crate::render::canvas::{fill_rounded_rect, stroke_rounded_rect};
 use crate::render::gradients::fill_h_grad_rrect;
 use crate::render::icons::{draw_chevron, stroke_line};
 use crate::render::layout_kit::{
-    display_role_badge_zh, phase_short_pill_label, phase_visual, push_u64_dec, role_badge_width_dp,
-    ELAPSED_PLACEHOLDER, ISLAND_PLACEHOLDER_RGB,
+    phase_short_pill_label, phase_visual, push_u64_dec, ELAPSED_PLACEHOLDER, ISLAND_PLACEHOLDER_RGB,
 };
 use crate::state::{AgentPhase, ViewState};
 use crate::win32_sys::dwrite::TextRole;
@@ -70,6 +69,7 @@ pub(in crate::surfaces) fn render_island_expanded(
     text_items: &mut Vec<TextRow>,
     centered_mask: &mut u64,
     row_hits: &mut Vec<(f64, f64, String)>,
+    tooltip_hits: &mut Vec<([f32; 4], String)>,
     pin_hit: &mut (f64, f64, f64, f64),
     footer_hit: &mut Option<(f64, f64)>,
     state: &ViewState,
@@ -353,35 +353,18 @@ pub(in crate::surfaces) fn render_island_expanded(
             pad_dp,
             s,
         );
-        let mut title_x = cols.col3_x;
-        if row.is_subagent {
-            let role_zh = display_role_badge_zh(&row.subagent_kind, row.is_orca);
-            let rw = role_badge_width_dp(&role_zh);
-            fill_rounded_rect(
-                view,
-                pad_f + title_x * s,
-                pad_f + (r_mid - 9.0) * s,
-                rw * s,
-                18.0 * s,
-                5.0 * s,
-                rgb_color(ISLAND_DARK.subagent_tag, 255),
-            );
-            push_centered_text(
-                text_items,
-                centered_mask,
-                (
-                    role_zh,
-                    title_x,
-                    r_mid - 6.5,
-                    rw,
-                    TextRole::Body,
-                    10.0,
-                    rgb_tuple(ISLAND_DARK.subagent_tag_text),
-                ),
-            );
-            title_x += rw + 6.0;
-        }
-        let title_max_w = (rx - title_x).max(28.0);
+        let title_x = island_token_strip::draw_island_col3_leading_badges(
+            view,
+            text_items,
+            centered_mask,
+            tooltip_hits,
+            row,
+            cols.col3_x,
+            r_mid,
+            pad_f,
+            s,
+        );
+        let title_max_w = (rx - title_x).max(24.0);
         let (title_sz, title_role, title_y, title_rgb) = if row.is_subagent {
             (
                 11.0,

@@ -107,6 +107,93 @@ pub(in crate::surfaces) fn draw_token_strip_row1(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(in crate::surfaces) fn draw_island_col3_leading_badges(
+    view: &mut PixmapMut<'_>,
+    text_items: &mut Vec<TextRow>,
+    centered_mask: &mut u64,
+    tooltip_hits: &mut Vec<([f32; 4], String)>,
+    row: &crate::state::AgentRowView,
+    mut title_x: f32,
+    r_mid: f32,
+    pad_f: f32,
+    s: f32,
+) -> f32 {
+    use super::super::island_geom::{rgb_color, rgb_tuple, ISLAND_DARK};
+    use super::super::island_render::push_centered_text;
+    use crate::render::layout_kit::{display_role_badge_zh, role_badge_width_dp};
+    use crate::render::remote_pill::{
+        draw_remote_pill_shape, normalized_remote_host, remote_host_tooltip_line, RemotePillColors,
+        REMOTE_PILL_LABEL, REMOTE_PILL_SURFACE_H_DP, REMOTE_PILL_SURFACE_W_DP,
+    };
+
+    if row.is_subagent {
+        let role_zh = display_role_badge_zh(&row.subagent_kind, row.is_orca);
+        let rw = role_badge_width_dp(&role_zh);
+        frr(
+            view,
+            pad_f + title_x * s,
+            pad_f + (r_mid - 9.0) * s,
+            rw * s,
+            18.0 * s,
+            5.0 * s,
+            rgb_color(ISLAND_DARK.subagent_tag, 255),
+        );
+        push_centered_text(
+            text_items,
+            centered_mask,
+            (
+                role_zh,
+                title_x,
+                r_mid - 6.5,
+                rw,
+                R::Body,
+                10.0,
+                rgb_tuple(ISLAND_DARK.subagent_tag_text),
+            ),
+        );
+        title_x += rw + 6.0;
+    }
+    if let Some(host) = normalized_remote_host(row.remote_host.as_deref()) {
+        let py = r_mid - REMOTE_PILL_SURFACE_H_DP * 0.5;
+        let colors = RemotePillColors::for_island_row_or_card(true, false);
+        draw_remote_pill_shape(
+            view,
+            pad_f / s + title_x,
+            pad_f / s + py,
+            REMOTE_PILL_SURFACE_W_DP,
+            REMOTE_PILL_SURFACE_H_DP,
+            colors,
+            s,
+        );
+        let fg = super::super::hex_rgb(colors.fg_hex);
+        push_centered_text(
+            text_items,
+            centered_mask,
+            (
+                REMOTE_PILL_LABEL.to_string(),
+                title_x,
+                py + 1.0,
+                REMOTE_PILL_SURFACE_W_DP,
+                R::BodyBold,
+                10.0,
+                fg,
+            ),
+        );
+        tooltip_hits.push((
+            [
+                title_x,
+                py,
+                REMOTE_PILL_SURFACE_W_DP,
+                REMOTE_PILL_SURFACE_H_DP,
+            ],
+            remote_host_tooltip_line(host),
+        ));
+        title_x += REMOTE_PILL_SURFACE_W_DP + 4.0;
+    }
+    title_x
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(in crate::surfaces) fn draw_island_inline_badges(
     view: &mut PixmapMut<'_>,
     non_centered: &mut Vec<TextRow>,

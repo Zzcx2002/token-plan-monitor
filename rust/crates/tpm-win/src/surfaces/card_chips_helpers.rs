@@ -202,3 +202,71 @@ pub(in crate::surfaces) fn put_c(
 ) {
     push_centered(items, mask, (txt, xyw[0], xyw[1], xyw[2], role, dp, rgb));
 }
+
+pub(in crate::surfaces) fn blend_card_body_rgb(
+    dib: &mut crate::win32_sys::dib::DibSurface,
+    bg: (u8, u8, u8),
+    y0: u32,
+    y1: u32,
+    alpha: f32,
+) {
+    let w = dib.width() as usize;
+    let hi = y1.min(dib.height()) as usize;
+    let lo = y0.min(dib.height()) as usize;
+    let stride = dib.stride_bytes();
+    let px = dib.pixels_mut();
+    let (br, bgc, bb) = (f32::from(bg.0), f32::from(bg.1), f32::from(bg.2));
+    for y in lo..hi {
+        let row = y * stride;
+        for x in 0..w {
+            let off = row + x * 4;
+            px[off] = (bb + (f32::from(px[off]) - bb) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[off + 1] = (bgc + (f32::from(px[off + 1]) - bgc) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[off + 2] = (br + (f32::from(px[off + 2]) - br) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+pub(crate) fn normalize_reset_label(raw: &str) -> &str {
+    let s = raw.trim();
+    let s = s.strip_prefix("重置").map_or(s, str::trim_start);
+    let s = s.strip_suffix("后重置").map_or(s, str::trim_end);
+    s.trim()
+}
+
+pub(crate) fn short_window_label(label: &str) -> std::borrow::Cow<'_, str> {
+    let s = label.trim();
+    if s.contains('周') || s.contains("7d") || s.contains("7D") {
+        std::borrow::Cow::Borrowed("周")
+    } else if s.contains('月') || s.contains("30d") {
+        std::borrow::Cow::Borrowed("月")
+    } else if let Some(rest) = s.strip_suffix("窗口") {
+        std::borrow::Cow::Borrowed(rest.trim())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+pub(crate) fn display_window_label(label: &str, compact: bool) -> String {
+    if compact {
+        return short_window_label(label).into_owned();
+    }
+    let s = label.trim();
+    if s.contains('周') || s.eq_ignore_ascii_case("7d") {
+        "本周窗口".to_string()
+    } else if s.contains('月') || s.eq_ignore_ascii_case("30d") {
+        "本月窗口".to_string()
+    } else if s.contains("窗口") {
+        s.to_string()
+    } else {
+        let mut out = s.to_string();
+        out.push_str(" 窗口");
+        out
+    }
+}

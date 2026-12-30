@@ -66,6 +66,7 @@ fn draw_sub_trailing_badges(
     sub: &AgentRowView,
     icons: &BrandIconPool,
     cols: OverviewRowCols,
+    title_start_x: f32,
     badge_y: f32,
     min_title_w: f32,
     scale: f32,
@@ -75,7 +76,7 @@ fn draw_sub_trailing_badges(
     let mut rx = cols.col4_right_x;
     if sub.is_bot
         && sub.phase != AgentPhase::Idle
-        && rx - BOT_BADGE_W_DP >= cols.title_x + min_title_w
+        && rx - BOT_BADGE_W_DP >= title_start_x + min_title_w
     {
         rx -= BOT_BADGE_W_DP;
         crate::main_window::overview_agents::draw_bot_pill(
@@ -83,7 +84,7 @@ fn draw_sub_trailing_badges(
         );
         rx -= 4.0;
     }
-    if sub.is_orca && rx - ORCA_PILL_W_DP >= cols.title_x + min_title_w.max(104.0) {
+    if sub.is_orca && rx - ORCA_PILL_W_DP >= title_start_x + min_title_w.max(104.0) {
         rx -= ORCA_PILL_W_DP;
         draw_orca_pill(pm, texts, icons, rx, badge_y, scale, is_dark, palette);
         rx -= 4.0;
@@ -172,6 +173,21 @@ pub(in crate::main_window) fn render_orphan_row(
         scale,
         palette,
     );
+    let mut title_start_x = cols.title_x;
+    if let Some(host) =
+        crate::render::remote_pill::normalized_remote_host(sub.remote_host.as_deref())
+    {
+        title_start_x += crate::render::remote_pill::draw_overview_remote_pill(
+            pm,
+            texts,
+            hits,
+            host,
+            cols.title_x,
+            ay + 8.0,
+            scale,
+            is_dark,
+        );
+    }
     let rx = draw_sub_trailing_badges(
         pm,
         texts,
@@ -179,19 +195,20 @@ pub(in crate::main_window) fn render_orphan_row(
         sub,
         icons,
         cols,
+        title_start_x,
         ay + 8.0,
         40.0,
         scale,
         is_dark,
         palette,
     );
-    let avail = (rx - cols.title_x).max(32.0);
+    let avail = (rx - title_start_x).max(24.0);
     let shown_title = fit_dp(&sub.title, avail, 12.0);
     let fitted_title_w = estimate_text_width_dp(&shown_title, 12.0).min(avail);
     push_text(
         texts,
         shown_title,
-        cols.title_x,
+        title_start_x,
         ay + 7.5,
         (fitted_title_w + 2.0).min(avail + 2.0),
         16.0,
@@ -299,6 +316,21 @@ pub(in crate::main_window) fn render_child_row(
         scale,
         palette,
     );
+    let mut title_start_x = cols.title_x;
+    if let Some(host) =
+        crate::render::remote_pill::normalized_remote_host(sub.remote_host.as_deref())
+    {
+        title_start_x += crate::render::remote_pill::draw_overview_remote_pill(
+            pm,
+            texts,
+            hits,
+            host,
+            cols.title_x,
+            ay + 5.0,
+            scale,
+            is_dark,
+        );
+    }
     let rx = draw_sub_trailing_badges(
         pm,
         texts,
@@ -306,19 +338,20 @@ pub(in crate::main_window) fn render_child_row(
         sub,
         icons,
         cols,
+        title_start_x,
         ay + 5.0,
         36.0,
         scale,
         is_dark,
         palette,
     );
-    let smax = (rx - cols.title_x).max(32.0);
+    let smax = (rx - title_start_x).max(24.0);
     let shown_title = fit_dp(&sub.title, smax, 11.0);
     let fitted_title_w = estimate_text_width_dp(&shown_title, 11.0).min(smax);
     push_text(
         texts,
         shown_title,
-        cols.title_x,
+        title_start_x,
         ay + 5.0,
         (fitted_title_w + 2.0).min(smax + 2.0),
         16.0,

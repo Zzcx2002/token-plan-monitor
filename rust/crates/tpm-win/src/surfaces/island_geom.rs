@@ -413,7 +413,38 @@ impl super::island::IslandSurface {
         }
     }
 
+    pub fn on_mouse_move(
+        &mut self,
+        x_px: i32,
+        y_px: i32,
+        state: &ViewState,
+        renderer: &super::SharedRenderer,
+    ) {
+        let pad =
+            super::layered_shadow::pad_px(super::layered_shadow::ISLAND_SHADOW_PAD_DP, self.scale);
+        let (cx, cy) = super::layered_shadow::content_hit_pt((x_px, y_px), pad);
+        let (hx, hy) = (cx as f32 / self.scale as f32, cy as f32 / self.scale as f32);
+        let prev_tip = self.hover_pos_dp.and_then(|(px, py)| {
+            self.tooltip_hits
+                .iter()
+                .rev()
+                .find(|(r, _)| px >= r[0] && px <= r[0] + r[2] && py >= r[1] && py <= r[1] + r[3])
+                .map(|(_, l)| l.as_str())
+        });
+        let next_tip = self
+            .tooltip_hits
+            .iter()
+            .rev()
+            .find(|(r, _)| hx >= r[0] && hx <= r[0] + r[2] && hy >= r[1] && hy <= r[1] + r[3])
+            .map(|(_, l)| l.as_str());
+        self.hover_pos_dp = Some((hx, hy));
+        if prev_tip != next_tip && self.visible {
+            let _ = self.render(state, renderer);
+        }
+    }
+
     pub fn on_hover_leave(&mut self) {
+        self.hover_pos_dp = None;
         if self.expand_timer_armed {
             self.win.kill_timer(super::island::ISLAND_EXPAND_TIMER_ID);
             self.expand_timer_armed = false;
