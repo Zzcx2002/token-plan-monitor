@@ -3,7 +3,7 @@ import Testing
 @testable import TokenPlanMonitorApp
 
 @MainActor
-@Suite struct HookupTests {
+@Suite(.serialized) struct HookupTests {
     private func enableMockEnvironment() {
         setenv("TPM_TEST_NO_ACTIVATE", "1", 1)
         setenv("TPM_MOCK_VAULT", "1", 1)
@@ -105,38 +105,55 @@ import Testing
             at: zcodeConfig.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        let sentinel = Data("{\"sentinel\":true}\n".utf8)
+        let sentinel = Data("{\"schemaVersion\":1,\"config\":{},\"sentinel\":true}\n".utf8)
         try sentinel.write(to: zcodeConfig)
 
-        // Spawn a real process whose image name is `zcode` (covers running-app detection).
+        // Compile a native host-arch helper whose image name is `zcode`
+        // (covers running-app detection; no symlink or `#!` script so
+        // proc_pidpath resolves to basename `zcode`).
+        let zcodeSource = home.appendingPathComponent("zcode.c")
         let fakeZCode = home.appendingPathComponent("zcode")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: fakeZCode.path)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeZCode.path)
-        let signer = Process()
-        signer.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        signer.arguments = ["--force", "--sign", "-", fakeZCode.path]
-        try signer.run()
-        signer.waitUntilExit()
+        let zcodeSourceText = "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n"
+        try Data(zcodeSourceText.utf8).write(to: zcodeSource)
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        compiler.arguments = [zcodeSource.path, "-o", fakeZCode.path]
+        try compiler.run()
+        compiler.waitUntilExit()
+        #expect(compiler.terminationStatus == 0, "cc failed to compile zcode helper")
         let process = Process()
         process.executableURL = fakeZCode
-        process.arguments = ["30"]
+        process.arguments = []
         try process.run()
+        #expect(process.isRunning, "compiled zcode helper must stay running")
+        // Registered after the top-level cleanup defer: LIFO ordering terminates
+        // and reaps the child before `home` (holding the binary) is removed.
         defer {
             if process.isRunning { process.terminate() }
             process.waitUntilExit()
         }
-        Thread.sleep(forTimeInterval: 0.5)
 
         guard let runtime = FFIBridge.Runtime(dataDir: dataDir.path) else {
             Issue.record("runtime allocation failed")
             return
         }
-        let probe = runtime.dispatchJSON([
-            "cmd": "hookup_probe_targets",
-            "payload": ["zcode_config_path": zcodeConfig.path]
-        ])
+        var probe: [String: Any] = [:]
+        let probeDeadline = Date().addingTimeInterval(2.0)
+        while true {
+            probe = runtime.dispatchJSON([
+                "cmd": "hookup_probe_targets",
+                "payload": ["zcode_config_path": zcodeConfig.path]
+            ])
+            if (probe["zcode_running"] as? Bool) == true { break }
+            if Date() >= probeDeadline { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         #expect((probe["ok"] as? Bool) == true)
-        #expect((probe["zcode_running"] as? Bool) == true, "\(probe)")
+        #expect(
+            (probe["zcode_running"] as? Bool) == true,
+            "zcode_running not detected within 2.0s: isRunning=\(process.isRunning) terminationReason=\(String(describing: process.terminationReason)) terminationStatus=\(process.terminationStatus) probe=\(probe)"
+        )
+        #expect(!((probe["zcode_pids"] as? [Any])?.isEmpty ?? true), "\(probe)")
         #expect((probe["zcode_block_message"] as? String) == HookupNotices.zcodeBlockMessage)
 
         let preview = runtime.dispatchJSON([
@@ -172,6 +189,7 @@ import Testing
             ]
         ])
         #expect((apply["ok"] as? Bool) == false)
+        #expect(((apply["error_zh"] as? String) ?? "").contains(HookupNotices.zcodeBlockMessage))
         let after = try Data(contentsOf: zcodeConfig)
         #expect(after == sentinel, "ZCode running block must write 0 bytes")
 
