@@ -49,7 +49,7 @@ pub fn normalize_orca_provider(raw: &str) -> String {
         "claude" | "claude_code" | "claude-code" => "claude_code".to_string(),
         "codex" => "codex".to_string(),
         "antigravity" | "agy" => "antigravity".to_string(),
-        "mimo-code" | "mimocode" | "mimo_code" => "mimo_code".to_string(),
+        "mimo" | "mimo-code" | "mimocode" | "mimo_code" => "mimo_code".to_string(),
         "opencode" => "opencode".to_string(),
         "gemini" | "gemini-cli" | "gemini_cli" => "gemini_cli".to_string(),
         "hermes" | "hermes-agent" | "hermes-acp" => "hermes".to_string(),
@@ -59,6 +59,13 @@ pub fn normalize_orca_provider(raw: &str) -> String {
         "windsurf" => "windsurf".to_string(),
         "kiro" => "kiro".to_string(),
         "qwen" | "qwen-code" | "qwen_code" => "qwen_code".to_string(),
+        "kimi" | "kimi-code" | "kimi_code" => "kimi_code".to_string(),
+        "zcode" => "zcode".to_string(),
+        "minimax" | "minimax-code" | "minimax_code" | "mcode" => "minimax_code".to_string(),
+        "dsh" | "deepseek-harness" | "deepseek_harness" => "dsh".to_string(),
+        "copilot" | "copilot-cli" | "copilot_cli" | "github-copilot" => "copilot_cli".to_string(),
+        "cline" => "cline".to_string(),
+        "roo" | "roo-code" | "roo_code" => "roo_code".to_string(),
         other => other.to_string(),
     }
 }

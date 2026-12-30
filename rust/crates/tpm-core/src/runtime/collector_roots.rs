@@ -42,6 +42,34 @@ fn dedup_tagged_paths(items: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, bool)> {
     out
 }
 
+/// Resolve candidate `opencode.db` paths including Windows `%LOCALAPPDATA%`/`%APPDATA%` fallbacks.
+pub(crate) fn opencode_db_candidates_from(
+    home: &Path,
+    opencode_env: Option<&Path>,
+    xdg_env: Option<&Path>,
+    local_app: Option<&Path>,
+    roaming_app: Option<&Path>,
+) -> Vec<PathBuf> {
+    let xdg = xdg_env
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".local").join("share"));
+    let primary_dir = opencode_env
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| xdg.join("opencode"));
+    let mut raw = vec![(primary_dir.join("opencode.db"), false)];
+    if let Some(local) = local_app {
+        raw.push((local.join("opencode").join("opencode.db"), false));
+    }
+    if let Some(roaming) = roaming_app {
+        raw.push((roaming.join("opencode").join("opencode.db"), false));
+    }
+    raw.push((xdg.join("opencode").join("opencode.db"), false));
+    dedup_tagged_paths(raw)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
 /// Discover default passive local agent roots sharing `OrcaSqliteCache` with cooperative cancel.
 #[inline(never)]
 pub(crate) fn discover_default_roots_cached_with_cancel(
@@ -71,13 +99,31 @@ pub(crate) fn discover_default_roots_cached_with_cancel(
     roots
         .openclaw_roots
         .push((openclaw_base.join("agents"), false));
-    let xdg = env_path("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share"));
+    let xdg_env = env_path("XDG_DATA_HOME");
+    let xdg = xdg_env
+        .clone()
+        .unwrap_or_else(|| home.join(".local").join("share"));
     let mimo_dir = env_path("MIMOCODE_DATA_DIR").unwrap_or_else(|| xdg.join("mimocode"));
-    let oc_dir = env_path("OPENCODE_DATA_DIR").unwrap_or_else(|| xdg.join("opencode"));
+    let oc_env = env_path("OPENCODE_DATA_DIR");
     roots
         .mimocode_dbs
         .push((mimo_dir.join("mimocode.db"), false));
-    roots.opencode_dbs.push((oc_dir.join("opencode.db"), false));
+    #[cfg(windows)]
+    let (win_local, win_roaming) = (
+        Some(env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"))),
+        Some(env_path("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"))),
+    );
+    #[cfg(not(windows))]
+    let (win_local, win_roaming): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+    for db in opencode_db_candidates_from(
+        &home,
+        oc_env.as_deref(),
+        xdg_env.as_deref(),
+        win_local.as_deref(),
+        win_roaming.as_deref(),
+    ) {
+        roots.opencode_dbs.push((db, false));
+    }
     if let Some(hermes_env) = env_path("HERMES_HOME") {
         roots.hermes_dbs.push((hermes_env.join("state.db"), false));
     }

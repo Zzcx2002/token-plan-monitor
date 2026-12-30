@@ -40,6 +40,7 @@ fn bot_parent(title: &str, phase: AgentPhase, status: &str, elapsed: &str) -> Ag
         is_bot: true,
         source: "orca_session".to_string(),
         workspace: None,
+        remote_host: None,
     }
 }
 
@@ -59,6 +60,7 @@ fn helper_child(phase: AgentPhase, status: &str) -> AgentRowView {
         is_bot: false,
         source: "orca_session".to_string(),
         workspace: None,
+        remote_host: None,
     }
 }
 
@@ -119,6 +121,7 @@ fn configure_r7_bot_state(st: &mut ViewState) {
                 is_bot: false,
                 source: "orca_session".to_string(),
                 workspace: None,
+                remote_host: None,
             },
             collapsed_phase: AgentPhase::WaitingApproval,
             raw_status: "等待审批 · 命令".to_string(),

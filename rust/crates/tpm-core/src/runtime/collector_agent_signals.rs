@@ -5,14 +5,14 @@
 //! Overview/Island view-model projection.
 //! Extracted from `collector_agents.rs` to keep every file strictly `<= 600 LOC`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::agent::{
-    agent_display_label, agent_summary_pill, group_agent_sessions, merge_agent_signals,
-    sanitize_detail, sanitize_id, session_status_text, AgentActivitySnapshot, AgentSession,
-    MergeConfig, ProcessActivityTracker, ACTIVE_PHASES, AGENT_PHASES,
+    agent_display_label, group_agent_sessions, merge_agent_signals, sanitize_detail, sanitize_id,
+    session_status_text, AgentActivitySnapshot, AgentSession, MergeConfig, ProcessActivityTracker,
+    ACTIVE_PHASES, AGENT_PHASES,
 };
 use crate::atomic_io::is_unsafe_path;
 use crate::hook::{HOOK_SCHEMA_VERSION, MAX_STATE_FILE_BYTES};
@@ -42,6 +42,7 @@ pub struct AgentSignalState {
     pub(crate) prev_snapshot: Option<AgentActivitySnapshot>,
     pub(crate) merge_cfg: MergeConfig,
     pub(crate) last_good_hook_by_file: BTreeMap<PathBuf, AgentSession>,
+    pub(crate) log_watchers: crate::agent::log_watchers::LogWatcherState,
 }
 
 impl Default for AgentSignalState {
@@ -60,6 +61,7 @@ impl AgentSignalState {
                 exit_grace_seconds: 2.5,
             },
             last_good_hook_by_file: BTreeMap::new(),
+            log_watchers: crate::agent::log_watchers::LogWatcherState::new(),
         }
     }
 
@@ -411,9 +413,10 @@ fn elapsed_pair(sess: &AgentSession, now: DateTime<Utc>) -> (String, Option<u64>
 }
 
 #[inline(never)]
-fn build_agent_views_keyed(
+pub(crate) fn build_agent_views_keyed(
     snap: &AgentActivitySnapshot,
     include_idle: bool,
+    remote_hosts: &HashMap<String, String>,
     now: DateTime<Utc>,
 ) -> (Vec<AgentRowView>, Vec<String>, Vec<AgentGroupView>) {
     let groups = group_agent_sessions(Some(snap), include_idle);
@@ -478,6 +481,7 @@ fn build_agent_views_keyed(
                     elapsed_base_secs: eb,
                     is_orca: child_orca,
                     is_bot: s.is_bot,
+                    remote_host: remote_hosts.get(&s.session_key).cloned(),
                     source: s.source,
                     workspace: (!s.workspace_label.is_empty()).then_some(s.workspace_label),
                 }
@@ -500,6 +504,7 @@ fn build_agent_views_keyed(
                     elapsed_base_secs: eb,
                     is_orca: is_orca_session(p) || g.host_app.eq_ignore_ascii_case("orca"),
                     is_bot: p.is_bot,
+                    remote_host: remote_hosts.get(&p.session_key).cloned(),
                     source: p.source.clone(),
                     workspace: (!p.workspace_label.is_empty()).then(|| p.workspace_label.clone()),
                 };
@@ -529,6 +534,7 @@ fn build_agent_views_keyed(
                     elapsed_base_secs: None,
                     is_orca: g.host_app.eq_ignore_ascii_case("orca"),
                     is_bot: false,
+                    remote_host: None,
                     source: String::new(),
                     workspace: (!g.workspace_label.is_empty()).then(|| g.workspace_label.clone()),
                 });
@@ -557,11 +563,10 @@ pub(crate) fn build_agent_views_from_snapshot(
     include_idle: bool,
     now: DateTime<Utc>,
 ) -> (Vec<AgentRowView>, Vec<AgentGroupView>) {
-    let (flat, _, groups) = build_agent_views_keyed(snap, include_idle, now);
+    let (flat, _, groups) = build_agent_views_keyed(snap, include_idle, &HashMap::new(), now);
     (flat, groups)
 }
 
-/// Output bundle decoupling Overview (`include_idle=true`) from Island (`island_show_idle`).
 #[derive(Debug, Default)]
 pub struct CollectedAgentBundle {
     pub island_rows: Vec<AgentRowView>,
@@ -578,17 +583,11 @@ pub fn build_agent_bundle(
     island_show_idle: bool,
     now: DateTime<Utc>,
 ) -> CollectedAgentBundle {
-    let ov_snap = filter_idle_sessions(snap, alive_pids, now, true);
-    let isl_snap = filter_idle_sessions(snap, alive_pids, now, island_show_idle);
-    let (_, _, overview_groups) = build_agent_views_keyed(&ov_snap, true, now);
-    let (island_rows, island_group_keys, _) =
-        build_agent_views_keyed(&isl_snap, island_show_idle, now);
-    let (pill_text, pill_tone) = agent_summary_pill(Some(&ov_snap));
-    CollectedAgentBundle {
-        island_rows,
-        island_group_keys,
-        overview_groups,
-        summary_pill_text: pill_text,
-        summary_pill_tone: pill_tone.to_string(),
-    }
+    crate::runtime::collector_orca_remote::build_agent_bundle_with_remotes(
+        snap,
+        alive_pids,
+        island_show_idle,
+        &HashMap::new(),
+        now,
+    )
 }

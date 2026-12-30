@@ -355,6 +355,7 @@ mod tests {
             is_bot: false,
             source: "hook".into(),
             workspace: None,
+            remote_host: None,
         }
     }
 

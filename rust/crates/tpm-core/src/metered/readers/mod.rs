@@ -45,6 +45,15 @@ pub const MIMOCODE_LOG_ACCOUNT_ID: &str = "local_mimocode_log";
 pub const OPENCODE_LOG_ACCOUNT_ID: &str = "local_opencode_log";
 pub const HERMES_LOG_ACCOUNT_ID: &str = "local_hermes_log";
 pub const OPENCLAW_LOG_ACCOUNT_ID: &str = "local_openclaw_log";
+pub const KIMI_LOG_ACCOUNT_ID: &str = "local_kimi_log";
+pub const ZCODE_LOG_ACCOUNT_ID: &str = "local_zcode_log";
+pub const MINIMAX_LOG_ACCOUNT_ID: &str = "local_minimax_log";
+pub const QWEN_LOG_ACCOUNT_ID: &str = "local_qwen_log";
+pub const DSH_LOG_ACCOUNT_ID: &str = "local_dsh_log";
+pub const GEMINI_LOG_ACCOUNT_ID: &str = "local_gemini_log";
+pub const COPILOT_LOG_ACCOUNT_ID: &str = "local_copilot_log";
+pub const CLINE_LOG_ACCOUNT_ID: &str = "local_cline_log";
+pub const ROO_LOG_ACCOUNT_ID: &str = "local_roo_log";
 
 pub const METERED_RETENTION_DAYS: i64 = 90;
 
@@ -123,6 +132,87 @@ pub const LOG_SOURCES: &[LogSourceSpec] = &[
         config_flag: "openclaw_enabled",
         brand_icon: "openclaw",
         reader_kind: "jsonl",
+    },
+    LogSourceSpec {
+        source_key: "kimi_code",
+        account_id: KIMI_LOG_ACCOUNT_ID,
+        label: "Kimi Code",
+        short_source_hint: "wire.jsonl",
+        config_flag: "kimi_enabled",
+        brand_icon: "kimi",
+        reader_kind: "jsonl",
+    },
+    LogSourceSpec {
+        source_key: "zcode",
+        account_id: ZCODE_LOG_ACCOUNT_ID,
+        label: "ZCode",
+        short_source_hint: "db.sqlite",
+        config_flag: "zcode_enabled",
+        brand_icon: "zcode",
+        reader_kind: "sqlite",
+    },
+    LogSourceSpec {
+        source_key: "minimax_code",
+        account_id: MINIMAX_LOG_ACCOUNT_ID,
+        label: "MiniMax Code",
+        short_source_hint: "runtime-state.sqlite",
+        config_flag: "minimax_enabled",
+        brand_icon: "minimax",
+        reader_kind: "sqlite",
+    },
+    LogSourceSpec {
+        source_key: "qwen_code",
+        account_id: QWEN_LOG_ACCOUNT_ID,
+        label: "Qwen Code",
+        short_source_hint: "chats/*.jsonl",
+        config_flag: "qwen_enabled",
+        brand_icon: "qwen",
+        reader_kind: "jsonl",
+    },
+    LogSourceSpec {
+        source_key: "dsh",
+        account_id: DSH_LOG_ACCOUNT_ID,
+        label: "DeepSeek Harness",
+        short_source_hint: "session-*.json",
+        config_flag: "dsh_enabled",
+        brand_icon: "deepseek",
+        reader_kind: "json",
+    },
+    LogSourceSpec {
+        source_key: "gemini_cli",
+        account_id: GEMINI_LOG_ACCOUNT_ID,
+        label: "Gemini CLI",
+        short_source_hint: "chats/*.json",
+        config_flag: "gemini_enabled",
+        brand_icon: "gemini_cli",
+        reader_kind: "jsonl",
+    },
+    LogSourceSpec {
+        source_key: "copilot_cli",
+        account_id: COPILOT_LOG_ACCOUNT_ID,
+        label: "GitHub Copilot CLI",
+        short_source_hint: "events.jsonl",
+        config_flag: "copilot_enabled",
+        brand_icon: "github_copilot",
+        reader_kind: "jsonl",
+    },
+    LogSourceSpec {
+        source_key: "cline",
+        account_id: CLINE_LOG_ACCOUNT_ID,
+        label: "Cline",
+        short_source_hint: "ui_messages.json",
+        config_flag: "cline_enabled",
+        brand_icon: "cline",
+        reader_kind: "json",
+    },
+    LogSourceSpec {
+        source_key: "roo_code",
+        account_id: ROO_LOG_ACCOUNT_ID,
+        label: "Roo Code",
+        short_source_hint: "ui_messages.json",
+        config_flag: "roo_enabled",
+        brand_icon: "roo_code",
+        reader_kind: "json",
     },
 ];
 

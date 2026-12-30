@@ -125,6 +125,8 @@ struct AgentRowDto<'a> {
     is_orca: bool,
     is_bot: bool,
     source: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_host: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -224,6 +226,7 @@ pub(crate) fn agent_row_json(r: &AgentRowView) -> Value {
         is_orca: r.is_orca,
         is_bot: r.is_bot,
         source: &r.source,
+        remote_host: non_empty_opt(r.remote_host.as_deref()),
     };
     serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
 }

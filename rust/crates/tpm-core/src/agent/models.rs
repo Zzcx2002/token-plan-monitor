@@ -29,6 +29,10 @@ pub const AGENT_SOURCES: &[&str] = &[
     "process",
 ];
 
+/// Session-key namespace prefix identifying cross-host remote Orca dispatches
+/// without altering `AgentSession` fields or the 15-element `structural_key()`.
+pub const REMOTE_SESSION_KEY_PREFIX: &str = "orca_remote:";
+
 pub fn phase_priority(phase: &str) -> u8 {
     match phase {
         "waiting_approval" => 0,
@@ -146,6 +150,11 @@ impl AgentSession {
             .rsplit(':')
             .next()
             .unwrap_or(&self.session_key)
+    }
+
+    /// Returns `true` when this session represents a cross-host remote Orca dispatch.
+    pub fn is_remote_session(&self) -> bool {
+        self.session_key.starts_with(REMOTE_SESSION_KEY_PREFIX)
     }
 
     /// Return a clone with normalized fields (used after mutations).

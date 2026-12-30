@@ -422,6 +422,7 @@ mod r9_1b2_tests {
                 is_bot: false,
                 source: source.into(),
                 workspace: None,
+                remote_host: None,
             },
             subagents: Vec::new(),
             collapsed_phase: AgentPhase::Running,

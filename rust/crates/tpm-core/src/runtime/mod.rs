@@ -22,6 +22,7 @@ pub mod collector_metered_agg;
 pub mod collector_metered_balance;
 pub mod collector_metered_dashboard;
 pub mod collector_orca_agents;
+pub mod collector_orca_remote;
 pub mod collector_plan_view;
 pub mod collector_proxy;
 pub mod collector_readers;

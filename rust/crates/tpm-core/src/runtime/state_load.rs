@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::atomic_io::acquire_external_config_lock;
 use crate::presentation::brand::{brand_display_name, canonical_brand_icon_id};
-use crate::schema::agents::AgentsFile;
+use crate::schema::agents::{AgentsFile, AGENT_CATALOG_VERSION_V3, V3_AUTO_ENABLED_AGENTS};
 use crate::schema::config::{AppearancePreferences, ConfigFile, WidgetFile};
 use crate::schema::metered::MeteredPreferences;
 use crate::schema::{read_json_value, write_schema_json};
@@ -21,10 +21,39 @@ use crate::runtime::state::{
     PlanAccountView, ViewState,
 };
 
+/// Merge Wave R12B v3 auto-enabled agents into `af` without overwriting explicit user disables
+/// or touching `custom_agents`. Isolated from `tpm-oracle` v2 catalog fixtures.
+pub fn migrate_agents_v2_to_v3(af: &mut AgentsFile, raw: Option<&serde_json::Value>) -> bool {
+    let stored_ver = raw
+        .and_then(|v| v.get("agents"))
+        .and_then(|a| a.get("catalog_version"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(af.agents.catalog_version);
+    if stored_ver >= AGENT_CATALOG_VERSION_V3 {
+        return false;
+    }
+    let explicit_empty = raw
+        .and_then(|v| v.get("agents"))
+        .and_then(|a| a.get("enabled_agents"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(Vec::is_empty);
+    af.agents.catalog_version = AGENT_CATALOG_VERSION_V3;
+    if !explicit_empty {
+        for &agent_id in V3_AUTO_ENABLED_AGENTS {
+            if !af.agents.enabled_agents.iter().any(|x| x == agent_id) {
+                af.agents.enabled_agents.push(agent_id.to_string());
+            }
+        }
+    }
+    true
+}
+
 /// Platform default for `agents.island_show_idle` (`D-34`: `true` on Windows, `false` on macOS).
 pub fn default_agents_file_with_idle(default_island_show_idle: bool) -> AgentsFile {
     let mut af = AgentsFile::default();
     af.agents.island_show_idle = default_island_show_idle;
+    let _ = migrate_agents_v2_to_v3(&mut af, None);
     af
 }
 
@@ -38,6 +67,7 @@ fn parse_agents_file_with_idle(
     default_island_show_idle: bool,
 ) -> AgentsFile {
     let (mut af, _) = AgentsFile::from_json_with_migration(val);
+    let _ = migrate_agents_v2_to_v3(&mut af, Some(val));
     let explicit_idle = val
         .get("agents")
         .and_then(|a| a.get("island_show_idle"))

@@ -44,6 +44,7 @@ pub(crate) fn agent_row(
         is_bot: false,
         source: source.to_string(),
         workspace: None,
+        remote_host: None,
     }
 }
 
@@ -113,6 +114,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         is_bot: false,
                         source: "orca_session".to_string(),
                         workspace: None,
+                        remote_host: None,
                     },
                     collapsed_phase: AgentPhase::WaitingApproval,
                     raw_status: "等待子任务".to_string(),
@@ -134,6 +136,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             is_bot: false,
                             source: "orca_session".to_string(),
                             workspace: None,
+                            remote_host: None,
                         },
                         AgentRowView {
                             title: "Antigravity".to_string(),
@@ -150,6 +153,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             is_bot: false,
                             source: "orca_session".to_string(),
                             workspace: None,
+                            remote_host: None,
                         },
                     ],
                 },
@@ -170,6 +174,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         is_bot: false,
                         source: "hook".to_string(),
                         workspace: None,
+                        remote_host: None,
                     },
                     collapsed_phase: AgentPhase::WaitingApproval,
                     raw_status: "等待审批 · 命令".to_string(),
@@ -194,6 +199,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         is_bot: false,
                         source: "orca_session".to_string(),
                         workspace: None,
+                        remote_host: None,
                     },
                     collapsed_phase: AgentPhase::Idle,
                     raw_status: "等待中".to_string(),

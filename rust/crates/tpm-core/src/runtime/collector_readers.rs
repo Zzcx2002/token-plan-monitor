@@ -14,7 +14,7 @@
 #[path = "collector_readers_persist.rs"]
 mod collector_readers_persist;
 #[path = "collector_roots.rs"]
-mod collector_roots;
+pub(crate) mod collector_roots;
 #[path = "collector_watchers.rs"]
 pub(crate) mod collector_watchers;
 
@@ -79,6 +79,8 @@ pub struct LocalLogReaderState {
     pricing_overrides: Vec<PriceRule>,
     tier_state: RootScanTierState,
     root_watchers: RootWatcherSet,
+    log_watcher_tokens: crate::agent::log_watchers::LogWatcherState,
+    pending_watcher_events: Vec<MeteredLedgerEvent>,
     #[cfg(test)]
     pub(crate) last_roots_scanned: usize,
 }
@@ -97,6 +99,8 @@ impl LocalLogReaderState {
             pricing_overrides: Vec::new(),
             tier_state: RootScanTierState::new(),
             root_watchers: RootWatcherSet::new(),
+            log_watcher_tokens: crate::agent::log_watchers::LogWatcherState::new(),
+            pending_watcher_events: Vec::new(),
             #[cfg(test)]
             last_roots_scanned: 0,
         }
@@ -221,6 +225,13 @@ impl LocalLogReaderState {
                 ..ReaderPollOutcome::default()
             };
         };
+        let lw_out = self.log_watcher_tokens.poll(
+            &crate::agent::log_watchers::LogWatcherRoots::default_for_host(),
+            &[],
+            None,
+            now,
+        );
+        self.pending_watcher_events = lw_out.token_events;
         self.poll_with_roots_tiered_with_cancel(
             data_dir,
             cfg,
@@ -362,7 +373,7 @@ impl LocalLogReaderState {
         let overrides = &self.pricing_overrides;
         let orca_idx = roots.orca_index.as_ref();
 
-        let mut events: Vec<MeteredLedgerEvent> = Vec::new();
+        let mut events: Vec<MeteredLedgerEvent> = std::mem::take(&mut self.pending_watcher_events);
         let mut dirty = false;
         let mut pending_tiers: Vec<PendingTierUpdate> = Vec::new();
         let mut _scanned_count = 0usize;

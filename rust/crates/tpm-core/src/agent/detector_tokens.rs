@@ -2,7 +2,7 @@
 
 //! Executable/command-line normalization, candidate scoping, and daemon/self filters.
 
-use crate::agent::catalog::{catalog_entry_for, AgentCatalogEntry, AGENT_CATALOG};
+use crate::agent::catalog::{all_catalog_entries, catalog_entry_for, AgentCatalogEntry};
 use crate::schema::agents::AgentPreferences;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -180,10 +180,13 @@ pub fn split_cmdline_tokens(cmdline: &str) -> Vec<String> {
 pub fn candidate_exes_for(prefs: Option<&AgentPreferences>) -> HashSet<String> {
     let mut exes: HashSet<String> = HashSet::new();
     let Some(p) = prefs else {
-        for entry in AGENT_CATALOG {
+        for entry in all_catalog_entries() {
             for &name in entry.process_names {
                 exes.insert(name.to_string());
             }
+            crate::agent::detector_r12b::push_r12b_candidate_exes(entry.agent_id, &mut |s| {
+                exes.insert(s.to_string());
+            });
         }
         for &interp in INTERPRETER_NAMES {
             exes.insert(interp.to_string());
@@ -199,10 +202,13 @@ pub fn candidate_exes_for(prefs: Option<&AgentPreferences>) -> HashSet<String> {
         for &name in entry.process_names {
             exes.insert(name.to_string());
         }
+        crate::agent::detector_r12b::push_r12b_candidate_exes(aid, &mut |s| {
+            exes.insert(s.to_string());
+        });
         if aid == "hermes" {
             exes.insert("cmd".to_string());
         }
-        if !entry.is_ide_host {
+        if !entry.is_ide_host && !entry.process_names.is_empty() {
             needs_interpreters = true;
         }
     }
@@ -238,9 +244,12 @@ pub fn candidate_markers_for(prefs: Option<&AgentPreferences>) -> HashSet<String
                 set.insert(tok.to_lowercase().replace('\\', "/"));
             }
         }
+        crate::agent::detector_r12b::push_r12b_candidate_markers(entry.agent_id, &mut |s| {
+            set.insert(s.to_lowercase().replace('\\', "/"));
+        });
     };
     let Some(p) = prefs else {
-        for entry in AGENT_CATALOG {
+        for entry in all_catalog_entries() {
             add_entry(entry, &mut markers);
         }
         return markers;

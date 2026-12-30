@@ -30,6 +30,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             is_bot: false,
             source: "session_log".to_string(),
             workspace: None,
+            remote_host: None,
         }]
     } else {
         vec![
@@ -48,6 +49,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_bot: false,
                 source: "hook".to_string(),
                 workspace: None,
+                remote_host: None,
             },
             AgentRowView {
                 title: "Codex Reviewer".to_string(),
@@ -64,6 +66,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_bot: false,
                 source: "orca_session".to_string(),
                 workspace: None,
+                remote_host: None,
             },
             AgentRowView {
                 title: "OpenClaw".to_string(),
@@ -80,6 +83,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_bot: false,
                 source: "hook".to_string(),
                 workspace: None,
+                remote_host: None,
             },
             AgentRowView {
                 title: "Antigravity".to_string(),
@@ -96,6 +100,7 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
                 is_bot: false,
                 source: "session_log".to_string(),
                 workspace: None,
+                remote_host: None,
             },
         ]
     };

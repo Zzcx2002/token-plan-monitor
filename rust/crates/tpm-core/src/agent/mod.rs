@@ -9,10 +9,12 @@ mod activity_carry;
 pub mod activity_fsm;
 pub mod catalog;
 pub mod detector;
+mod detector_r12b;
 mod detector_rules;
 mod detector_tokens;
 pub mod grouping;
 mod grouping_format;
+pub mod log_watchers;
 pub mod models;
 pub mod notifications;
 pub mod orca_discovery;
@@ -20,19 +22,22 @@ pub mod orca_discovery_parse;
 pub mod orca_fusion;
 pub mod orca_orchestration;
 pub mod orca_profile;
+pub mod orca_remote;
 pub mod orca_sqlite;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_r12b;
 
 pub use activity_fsm::{
     merge_agent_signals, MergeConfig, PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS,
     POST_HOOK_FLUSH_SKEW_SECONDS,
 };
 pub use catalog::{
-    agent_brand_icon_id, agent_display_label, agent_sf_symbol, catalog_entry_for,
-    format_custom_patterns, parse_custom_patterns, sanitize_detail, sanitize_id, AgentCatalogEntry,
-    AGENT_CATALOG,
+    agent_brand_icon_id, agent_display_label, agent_sf_symbol, all_catalog_entries,
+    catalog_entry_for, format_custom_patterns, parse_custom_patterns, sanitize_detail, sanitize_id,
+    AgentCatalogEntry, AGENT_CATALOG, AGENT_CATALOG_V3_EXTRA,
 };
 pub use detector::{
     candidate_exes_for, candidate_markers_for, match_process, normalize_exe_name,
@@ -45,7 +50,7 @@ pub use grouping::{
 };
 pub use models::{
     phase_priority, AgentActivitySnapshot, AgentNotificationEvent, AgentSession, ACTIVE_PHASES,
-    AGENT_PHASES,
+    AGENT_PHASES, REMOTE_SESSION_KEY_PREFIX,
 };
 pub use notifications::{evaluate_agent_notifications, id_matches};
 pub use orca_discovery::{
@@ -70,6 +75,10 @@ pub use orca_sqlite::{
 };
 
 pub use crate::schema::agents::{
-    AgentPreferences, CustomAgentSpec, AGENT_CATALOG_VERSION, DEFAULT_ENABLED_AGENTS,
-    V2_AUTO_ENABLED_AGENTS,
+    AgentPreferences, CustomAgentSpec, AGENT_CATALOG_VERSION, AGENT_CATALOG_VERSION_V3,
+    DEFAULT_ENABLED_AGENTS, V2_AUTO_ENABLED_AGENTS, V3_AUTO_ENABLED_AGENTS,
+};
+pub use orca_remote::{
+    sanitize_remote_host, try_load_remote_dispatches_on_conn, OrcaRemoteDispatchRecord,
+    ORCA_REMOTE_STALE_SECS,
 };

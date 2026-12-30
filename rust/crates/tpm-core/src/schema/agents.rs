@@ -10,6 +10,9 @@ use crate::schema::config::{sanitize_single_line, SCHEMA_VERSION};
 
 pub const AGENT_CATALOG_VERSION: u32 = 2;
 
+/// Extended v3 catalog version isolated from `tpm-oracle` v2 fixtures.
+pub const AGENT_CATALOG_VERSION_V3: u32 = 3;
+
 pub const BUILTIN_AGENT_IDS: &[&str] = &[
     "claude_code",
     "codex",
@@ -25,6 +28,13 @@ pub const BUILTIN_AGENT_IDS: &[&str] = &[
     "windsurf",
     "kiro",
     "qwen_code",
+    "kimi_code",
+    "zcode",
+    "minimax_code",
+    "dsh",
+    "copilot_cli",
+    "cline",
+    "roo_code",
 ];
 
 pub const DEFAULT_ENABLED_AGENTS: &[&str] = &[
@@ -39,6 +49,10 @@ pub const DEFAULT_ENABLED_AGENTS: &[&str] = &[
 ];
 
 pub const V2_AUTO_ENABLED_AGENTS: &[&str] = &["hermes", "trae", "qoder", "openclaw"];
+
+/// Newly auto-enabled built-in agents applied during `v2 -> v3` migration in `runtime::state_load`.
+pub const V3_AUTO_ENABLED_AGENTS: &[&str] =
+    &["kimi_code", "zcode", "minimax_code", "qwen_code", "dsh"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomAgentSpec {

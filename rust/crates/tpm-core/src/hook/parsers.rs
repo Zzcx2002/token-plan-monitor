@@ -288,6 +288,125 @@ pub fn parse_codex_hook(raw_arg: &str, event_override: Option<&str>) -> ParsedHo
     }
 }
 
+/// Parse Qwen Code hook events (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `PermissionRequest`, `SessionStart`, `Stop`).
+pub fn parse_qwen_hook(raw_stdin: &str, event_override: Option<&str>) -> ParsedHookEvent {
+    parse_claude_hook(raw_stdin, event_override)
+}
+
+/// Parse Gemini CLI hook events (`BeforeModel`, `AfterModel`, `BeforeTool`, `AfterTool`, `AfterAgent`, `Notification`).
+/// Callers invoking `run_hook_cli` MUST always emit valid JSON (`{}\n`) to stdout.
+pub fn parse_gemini_hook(raw_stdin: &str, event_override: Option<&str>) -> ParsedHookEvent {
+    let (obj, had_parse_error) = parse_hook_json_object(raw_stdin);
+    let event = first_str(&[
+        event_override,
+        obj.get("hook_event_name").and_then(Value::as_str),
+        obj.get("hookEventName").and_then(Value::as_str),
+    ]);
+    let raw_sid = first_str(&[
+        obj.get("session_id").and_then(Value::as_str),
+        obj.get("sessionId").and_then(Value::as_str),
+    ]);
+    let clean_sid = sanitize_id(&raw_sid, 64);
+    let session_id_missing = had_parse_error && clean_sid.is_empty();
+    let session_id = if clean_sid.is_empty() {
+        "gemini".to_string()
+    } else {
+        clean_sid
+    };
+    let tool_name = sanitize_detail(
+        &first_str(&[
+            obj.get("tool_name").and_then(Value::as_str),
+            obj.get("toolName").and_then(Value::as_str),
+        ]),
+        28,
+    );
+    let (phase, detail) = match event.as_str() {
+        "BeforeModel" | "AfterModel" | "AfterTool" => ("running", "思考中".to_string()),
+        "BeforeTool" => (
+            "running",
+            if tool_name.is_empty() {
+                "执行工具".to_string()
+            } else {
+                format!("执行 {tool_name}")
+            },
+        ),
+        "Notification" | "PermissionRequest" => ("waiting_approval", "等待审批".to_string()),
+        "AfterAgent" | "Stop" => ("completed", "回合已完成".to_string()),
+        "SessionEnd" => ("remove", String::new()),
+        _ => ("running", "运行中".to_string()),
+    };
+    ParsedHookEvent {
+        phase: phase.to_string(),
+        detail,
+        session_id,
+        is_subagent: false,
+        parent_session_id: None,
+        subagent_id: None,
+        subagent_type: String::new(),
+        session_id_missing,
+    }
+}
+
+/// Parse GitHub Copilot CLI hook events (`userPromptSubmitted`, `preToolUse`, `postToolUse`, `sessionEnd`, permission prompts).
+pub fn parse_copilot_hook(raw_stdin: &str, event_override: Option<&str>) -> ParsedHookEvent {
+    let (obj, had_parse_error) = parse_hook_json_object(raw_stdin);
+    let event = first_str(&[
+        event_override,
+        obj.get("hook_event_name").and_then(Value::as_str),
+        obj.get("hookEventName").and_then(Value::as_str),
+        obj.get("event").and_then(Value::as_str),
+        obj.get("type").and_then(Value::as_str),
+    ]);
+    let raw_sid = first_str(&[
+        obj.get("sessionId").and_then(Value::as_str),
+        obj.get("session_id").and_then(Value::as_str),
+    ]);
+    let clean_sid = sanitize_id(&raw_sid, 64);
+    let session_id_missing = had_parse_error && clean_sid.is_empty();
+    let session_id = if clean_sid.is_empty() {
+        "copilot".to_string()
+    } else {
+        clean_sid
+    };
+    let tool_name = sanitize_detail(
+        &first_str(&[
+            obj.get("toolName").and_then(Value::as_str),
+            obj.get("tool_name").and_then(Value::as_str),
+        ]),
+        28,
+    );
+    let (phase, detail) = match event.as_str() {
+        "preToolUse" | "PreToolUse" | "tool.execution_start" => (
+            "running",
+            if tool_name.is_empty() {
+                "执行工具".to_string()
+            } else {
+                format!("执行 {tool_name}")
+            },
+        ),
+        "postToolUse" | "PostToolUse" | "userPromptSubmitted" | "assistant.turn_start" => {
+            ("running", "思考中".to_string())
+        }
+        "permissionRequest" | "PermissionRequest" | "permission_request" => {
+            ("waiting_approval", "等待审批".to_string())
+        }
+        "sessionEnd" | "Stop" | "session.task_complete" | "session.shutdown" => {
+            ("completed", "回合已完成".to_string())
+        }
+        _ => ("running", "运行中".to_string()),
+    };
+    ParsedHookEvent {
+        phase: phase.to_string(),
+        detail,
+        session_id,
+        is_subagent: false,
+        parent_session_id: None,
+        subagent_id: None,
+        subagent_type: String::new(),
+        session_id_missing,
+    }
+}
+
 pub(crate) fn first_str(candidates: &[Option<&str>]) -> String {
     for c in candidates.iter().flatten() {
         let t = c.trim();

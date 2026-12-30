@@ -252,6 +252,7 @@ fn ag_row(
         is_bot: false,
         source: "hook".to_string(),
         workspace: None,
+        remote_host: None,
     }
 }
 

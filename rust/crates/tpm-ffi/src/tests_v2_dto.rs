@@ -74,6 +74,7 @@ fn snapshot_dto_v2_optional_fields_skip_none_and_serialize_some(
         workspace: Some("demo".into()),
         brand_id: "codex".into(),
         phase: AgentPhase::Running,
+        remote_host: Some("MacBook-Air".into()),
         ..Default::default()
     };
     st.agents = vec![bare_row, named_row.clone()];
@@ -124,14 +125,23 @@ fn snapshot_dto_v2_optional_fields_skip_none_and_serialize_some(
     assert_eq!(w1["time_progress"], json!(0.4));
 
     let ag0 = parsed["agents"][0].as_object().ok_or("missing ag0")?;
-    assert!(!ag0.contains_key("title") && !ag0.contains_key("workspace"));
+    assert!(
+        !ag0.contains_key("title")
+            && !ag0.contains_key("workspace")
+            && !ag0.contains_key("remote_host")
+    );
     assert_eq!(parsed["agents"][1]["title"], "Codex \u{00b7} demo");
     assert_eq!(parsed["agents"][1]["workspace"], "demo");
+    assert_eq!(parsed["agents"][1]["remote_host"], "MacBook-Air");
     assert_eq!(
         parsed["m3"]["agent_groups"][0]["title"],
         "Codex \u{00b7} demo"
     );
     assert_eq!(parsed["m3"]["agent_groups"][0]["workspace"], "demo");
+    assert_eq!(
+        parsed["m3"]["agent_groups"][0]["parent"]["remote_host"],
+        "MacBook-Air"
+    );
 
     // SAFETY: free once.
     unsafe { tpm_runtime_free(rt) };
