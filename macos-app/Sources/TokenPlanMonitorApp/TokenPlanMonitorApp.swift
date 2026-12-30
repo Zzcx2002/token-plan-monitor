@@ -19,6 +19,7 @@ struct TokenPlanMonitorApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var runtimeStore: RuntimeStore?
     private var mainWindowController: MainWindowController?
     private var settingsWindowController: SettingsWindowController?
     private var notchController: NotchWindowController?
@@ -38,9 +39,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let previewIndex = CommandLine.arguments.firstIndex(of: "--export-previews") {
             let outputPath = CommandLine.arguments.count > previewIndex + 1
                 ? CommandLine.arguments[previewIndex + 1]
-                : "/tmp/tpm_m0_preview"
+                : "/tmp/tpm_m1_preview"
+            var fixturePath: String?
+            if let fixtureIndex = CommandLine.arguments.firstIndex(of: "--fixture"),
+               CommandLine.arguments.count > fixtureIndex + 1
+            {
+                fixturePath = CommandLine.arguments[fixtureIndex + 1]
+            }
             do {
-                try PreviewExporter.exportAll(to: URL(fileURLWithPath: outputPath, isDirectory: true))
+                try PreviewExporter.exportAll(
+                    to: URL(fileURLWithPath: outputPath, isDirectory: true),
+                    fixturePath: fixturePath
+                )
                 print("PREVIEW_EXPORT_OK \(outputPath)")
                 exit(0)
             } catch {
@@ -53,10 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
 
         let dataDir = env["TOKEN_PLAN_MONITOR_DATA_DIR"] ?? FFIBridge.defaultDataDirectory()
-        let ffi = try? FFIBridge.exercise(dataDir: dataDir)
-        ffiSnapshot = ffi
-        let abiVersion = ffi?.abiVersion ?? FFIBridge.expectedABIVersion
-        let snapshot = MockDataStore.loadOrSample(abiVersion: abiVersion)
+        ffiSnapshot = try? FFIBridge.exercise(dataDir: dataDir)
+        let store = RuntimeStore(dataDir: dataDir, autoStart: !noActivate)
+        runtimeStore = store
+        let abiVersion = store.abiVersion
+        let snapshot = store.snapshot
 
         if noActivate {
             // Cold-start isolated probe: stay alive without creating visible windows
@@ -64,10 +75,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        settingsWindowController = SettingsWindowController()
+        settingsWindowController = SettingsWindowController(selectedTab: .plan)
         mainWindowController = MainWindowController(
             snapshot: snapshot,
             abiVersion: abiVersion,
+            runtime: store.runtime,
             onOpenSettings: { [weak self] in self?.showSettingsWindow() }
         )
         mainWindowController?.showNonActivating()
@@ -96,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         statusItemController?.remove()
         statusItemController = nil
+        runtimeStore?.shutdown()
     }
 
     private func installSignalHandlers() {
@@ -163,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showSettingsWindow() {
         if settingsWindowController == nil {
-            settingsWindowController = SettingsWindowController()
+            settingsWindowController = SettingsWindowController(selectedTab: .plan)
         }
         settingsWindowController?.showNonActivating()
     }

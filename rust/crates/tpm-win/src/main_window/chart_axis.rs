@@ -10,16 +10,8 @@ use crate::main_window::controls::estimate_text_width_dp;
 pub(crate) const DEFAULT_USD_TO_CNY_STR: &str = "7.25";
 pub(crate) const DEFAULT_MIN_EDGE_GAP_DP: f32 = 12.0;
 
-/// Extract a positive USD->CNY conversion rate from `prefs.fx.rates`.
-pub(crate) fn parse_usd_to_cny_rate(
-    rates: &std::collections::BTreeMap<String, String>,
-) -> Option<Decimal> {
-    rates
-        .get("USD")
-        .or_else(|| rates.get("usd"))
-        .and_then(|s| s.trim().parse::<Decimal>().ok())
-        .filter(|&r| r > Decimal::ZERO)
-}
+#[cfg(test)]
+pub(crate) use tpm_core::runtime::str_kit::parse_usd_to_cny_rate;
 
 /// Convert a monetary `Decimal` between USD (`"$"`) and CNY (`"¥"`) using `rate_override`
 /// (from `prefs.fx.rates`) or `DEFAULT_USD_TO_CNY_STR` (`"7.25"`).

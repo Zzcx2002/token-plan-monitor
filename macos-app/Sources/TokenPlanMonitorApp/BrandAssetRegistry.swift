@@ -69,13 +69,25 @@ enum BrandAssetRegistry {
         return image
     }
 
+    /// Resolve which PNG asset is used for a surface.
+    /// `M0 MEDIUM-1`: `openclaw` on dark / obsidian surfaces is forced to the light
+    /// `openclaw.png` variant inside a `rgba(255,255,255,0.35)` circular backing.
+    static func assetFileName(for id: String, dark: Bool, island: Bool = false) -> String {
+        let preferDark = dark || island
+        if id == "openclaw" && preferDark {
+            return "openclaw.png"
+        }
+        if preferDark && darkPairIDs.contains(id) {
+            return "\(id)_dark.png"
+        }
+        return "\(id).png"
+    }
+
     /// Dark mode and Island prefer the `*_dark.png` variant when available.
     static func iconImage(for id: String, dark: Bool, island: Bool = false) -> NSImage? {
-        let preferDark = dark || island
-        if preferDark && darkPairIDs.contains(id) {
-            if let darkImage = image(named: "\(id)_dark.png") {
-                return darkImage
-            }
+        let fileName = assetFileName(for: id, dark: dark, island: island)
+        if let loaded = image(named: fileName) {
+            return loaded
         }
         return image(named: "\(id).png")
     }
@@ -87,6 +99,14 @@ enum BrandAssetRegistry {
     /// `openclaw` keeps a circular `rgba(255,255,255,0.35)` backing on dark surfaces.
     static func usesOpenclawDarkBacking(id: String, dark: Bool, island: Bool) -> Bool {
         id == "openclaw" && (dark || island)
+    }
+
+    static func openclawBackingDiameter(forIconSize size: CGFloat) -> CGFloat {
+        OpenClawBackingTokens.diameter(for: size)
+    }
+
+    static func openclawIconDiameter(forBackingDiameter diameter: CGFloat) -> CGFloat {
+        OpenClawBackingTokens.iconDiameter(for: diameter)
     }
 
     /// 18×18pt (`@2x` 36×36px) monochrome template status icon from the D-46 optical outline.
@@ -144,7 +164,7 @@ enum BrandAssetRegistry {
     }
 }
 
-/// Brand icon with optional dark circular backing for `openclaw`.
+/// Brand icon with the `M0 MEDIUM-1` dark circular backing for `openclaw`.
 struct BrandIconView: View {
     let id: String
     let size: CGFloat
@@ -153,24 +173,35 @@ struct BrandIconView: View {
 
     var body: some View {
         let darkSurface = theme.isDark || island
+        let usesOpenClawBacking = BrandAssetRegistry.usesOpenclawDarkBacking(
+            id: id,
+            dark: darkSurface,
+            island: island
+        )
+        let backingDiameter = usesOpenClawBacking
+            ? BrandAssetRegistry.openclawBackingDiameter(forIconSize: size)
+            : size
+        let glyphSize = usesOpenClawBacking
+            ? BrandAssetRegistry.openclawIconDiameter(forBackingDiameter: backingDiameter)
+            : size
         ZStack {
-            if BrandAssetRegistry.usesOpenclawDarkBacking(id: id, dark: darkSurface, island: island) {
+            if usesOpenClawBacking {
                 Circle()
-                    .fill(SemanticTokens.openclawDarkBacking.color)
-                    .frame(width: size + 4, height: size + 4)
+                    .fill(OpenClawBackingTokens.backingColor.color)
+                    .frame(width: backingDiameter, height: backingDiameter)
             }
             if let image = BrandAssetRegistry.iconImage(for: id, dark: darkSurface, island: island) {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: size, height: size)
+                    .frame(width: glyphSize, height: glyphSize)
             } else {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(theme.tokens.rtFill.color)
-                    .frame(width: size, height: size)
+                    .frame(width: glyphSize, height: glyphSize)
             }
         }
-        .frame(width: size + 4, height: size + 4)
+        .frame(width: backingDiameter, height: backingDiameter)
     }
 }

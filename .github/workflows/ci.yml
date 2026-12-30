@@ -235,6 +235,9 @@ jobs:
       - name: Run tpm-core/tpm-ffi tests
         working-directory: rust
         run: cargo test -p tpm-core -p tpm-ffi --locked
+      - name: Run tpm-ffi probe tests
+        working-directory: rust
+        run: cargo test -p tpm-ffi --features ffi-test-probes --locked
       - name: Build aarch64 static libtpm_ffi.a
         working-directory: rust
         run: cargo build --release -p tpm-ffi --locked

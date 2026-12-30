@@ -69,7 +69,7 @@ import Testing
 
     @Test func desktopCardContractAndHudSlotContrast() {
         #expect(DesktopCardMetrics.width == 384)
-        #expect(DesktopCardMetrics.height == 168)
+        #expect(DesktopCardMetrics.height == 108)
         #expect(DesktopCardMetrics.outerCornerRadius == 14)
         #expect(DesktopCardMetrics.innerCornerRadius == 10)
         for mode in TPMThemeMode.allCases {

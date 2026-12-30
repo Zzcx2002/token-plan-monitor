@@ -80,16 +80,25 @@ fn format_host_header(host: &str, port: u16, is_https: bool) -> String {
     }
 }
 
+fn is_strict_loopback_tls_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" || trimmed == "::1"
+}
+
 impl HttpTransport for HttpMacTransport {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
         let parsed = parse_and_validate_http_url(&req.url, req.allow_localhost_insecure)?;
         validate_request_headers(&req.headers)?;
-        // Strict TLS certificate verification is mandatory: never disable validation.
-        if parsed.is_https && req.allow_localhost_insecure {
-            return Err(HttpError::Tls(
-                "insecure TLS override is not permitted on macOS transport".to_string(),
-            ));
-        }
+        // Permit skipping TLS certificate validation ONLY for strict local loopback hosts
+        // (`127.0.0.1`, `::1`, `localhost`). All non-loopback HTTPS fails closed.
+        let allow_insecure_loopback = if req.allow_localhost_insecure {
+            if !is_strict_loopback_tls_host(&parsed.host) {
+                return Err(HttpError::InsecureNonLoopback(parsed.host.clone()));
+            }
+            parsed.is_https
+        } else {
+            false
+        };
 
         let mut builder = http::Request::builder()
             .method(match req.method {
@@ -150,7 +159,12 @@ impl HttpTransport for HttpMacTransport {
                 let tcp = connect.map_err(map_io_error)?;
 
                 let mut sender = if is_https {
-                    let native = native_tls::TlsConnector::builder()
+                    let mut tls_builder = native_tls::TlsConnector::builder();
+                    if allow_insecure_loopback {
+                        tls_builder.danger_accept_invalid_certs(true);
+                        tls_builder.danger_accept_invalid_hostnames(true);
+                    }
+                    let native = tls_builder
                         .build()
                         .map_err(|e| HttpError::Tls(e.to_string()))?;
                     let connector = tokio_native_tls::TlsConnector::from(native);
@@ -239,18 +253,49 @@ mod tests {
     #[test]
     fn rejects_insecure_flag_for_non_loopback() {
         let transport = HttpMacTransport::new();
-        let req = HttpRequest::get("https://open.volcengineapi.com/").with_localhost_insecure(true);
-        assert!(matches!(
-            transport.send(&req),
-            Err(HttpError::InsecureNonLoopback(_))
-        ));
+        for url in [
+            "https://open.volcengineapi.com/",
+            "https://127.0.0.2:443/rpc",
+            "https://192.168.1.1/rpc",
+        ] {
+            let req = HttpRequest::get(url).with_localhost_insecure(true);
+            assert!(matches!(
+                transport.send(&req),
+                Err(HttpError::InsecureNonLoopback(_))
+            ));
+        }
     }
 
     #[test]
-    fn rejects_insecure_tls_override_for_loopback() {
+    fn strict_loopback_tls_host_guard_and_loopback_flag() {
+        for host in ["127.0.0.1", "::1", "localhost", "LOCALHOST"] {
+            assert!(is_strict_loopback_tls_host(host));
+        }
+        for host in [
+            "127.0.0.2",
+            "0.0.0.0",
+            "example.com",
+            "127.0.0.1.evil.com",
+            "[127.0.0.1]",
+        ] {
+            assert!(!is_strict_loopback_tls_host(host));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0");
+        let port = match listener {
+            Ok(l) => {
+                let p = l.local_addr().map(|a| a.port()).unwrap_or(1);
+                drop(l);
+                p
+            }
+            Err(_) => 1,
+        };
         let transport = HttpMacTransport::new();
-        let req = HttpRequest::get("https://127.0.0.1:54321/rpc").with_localhost_insecure(true);
-        assert!(matches!(transport.send(&req), Err(HttpError::Tls(_))));
+        let req = HttpRequest::get(format!("https://127.0.0.1:{port}/rpc"))
+            .with_localhost_insecure(true)
+            .with_timeouts(100, 100);
+        let err = transport.send(&req);
+        assert!(err.is_err());
+        assert!(!matches!(err, Err(HttpError::InsecureNonLoopback(_))));
     }
 
     #[test]

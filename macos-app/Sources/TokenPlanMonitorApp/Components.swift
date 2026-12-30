@@ -15,7 +15,7 @@ enum TokenCategory: String, CaseIterable, Identifiable {
         }
     }
 
-    func value(in totals: MockTokenTotals) -> Int {
+    func value(in totals: TokenTotals) -> Int {
         switch self {
         case .input: return totals.input
         case .output: return totals.output
@@ -87,6 +87,8 @@ struct PillLabel: View {
     let tokens: PillTokens
     var fixedWidth: CGFloat?
     var fontSize: CGFloat = 10
+    var height: CGFloat = 20
+    var cornerRadius: CGFloat = 6
 
     var body: some View {
         Text(text)
@@ -94,9 +96,9 @@ struct PillLabel: View {
             .foregroundStyle(tokens.foreground.color)
             .lineLimit(1)
             .padding(.horizontal, fixedWidth == nil ? 8 : 0)
-            .frame(width: fixedWidth, height: 20)
+            .frame(width: fixedWidth, height: height)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(tokens.effectiveBackground.color)
             )
     }
@@ -148,7 +150,7 @@ struct TokenBar: View {
     var island: Bool = false
 
     var body: some View {
-        let track = island ? SemanticTokens.islandWell : theme.tokens.well
+        let track = island ? SemanticTokens.islandWell : theme.tokens.progressTrack
         let label = island ? SemanticTokens.islandSub : theme.tokens.sub
         let valueColor = island ? SemanticTokens.islandText : theme.tokens.text
         VStack(alignment: .leading, spacing: 5) {
@@ -216,7 +218,7 @@ struct QuotaRing: View {
 }
 
 struct HistoryChart: View {
-    let points: [MockHistoryPoint]
+    let points: [HistoryPoint]
     let theme: ResolvedTheme
 
     var body: some View {
@@ -255,5 +257,212 @@ struct HistoryChart: View {
                 context.fill(Path(ellipseIn: dot), with: .color(theme.tokens.link.color))
             }
         }
+    }
+}
+
+/// `R10C` neutral offline-cache pill (`缓存` / `缓存 · HH:MM`).
+struct CacheStatusPill: View {
+    let text: String
+    let theme: ResolvedTheme
+    var height: CGFloat = R10CTokens.mainCachePillHeight
+    var fontSize: CGFloat = 11
+
+    var body: some View {
+        let style = R10CTokens.cachePill(for: theme.mode)
+        Text(text)
+            .font(.system(size: fontSize, weight: .semibold).monospacedDigit())
+            .foregroundStyle(style.foreground.color)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(style.effectiveBackground.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        style.hasBorder ? style.foreground.color.opacity(0.75) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+    }
+}
+
+/// `R10C` soft amber `重置待确认` pill (main 22pt / desktop card 18pt; no double suffix).
+struct ResetPendingPill: View {
+    let theme: ResolvedTheme
+    var height: CGFloat = R10CTokens.mainResetPillHeight
+    var fontSize: CGFloat = 11
+
+    var body: some View {
+        let style = R10CTokens.resetPendingPill(for: theme.mode)
+        Text(R10CTokens.resetPendingLabel)
+            .font(.system(size: fontSize, weight: .semibold))
+            .foregroundStyle(style.foreground.color)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(style.effectiveBackground.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        style.hasBorder ? style.foreground.color.opacity(0.75) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+    }
+}
+
+/// Remaining-capacity bar used by compact details / overview (`M21` geometry source).
+struct QuotaBarView: View {
+    let window: QuotaWindowModel
+    let theme: ResolvedTheme
+    var showResetPending: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(window.label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.tokens.text.color)
+                    .lineLimit(1)
+                if window.resetPending || showResetPending {
+                    ResetPendingPill(theme: theme, height: 18, fontSize: 10)
+                }
+                Spacer(minLength: 4)
+                Text(String(format: "剩余 %.0f%%", max(0, window.remainingPercent)))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(theme.tokens.text.color)
+                    .lineLimit(1)
+            }
+            GeometryReader { geo in
+                let fraction = max(0, min(1, window.remainingPercent / 100.0))
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(theme.tokens.well.color)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(theme.tokens.accentNonText.color)
+                        .frame(width: max(2, geo.size.width * CGFloat(fraction)))
+                }
+            }
+            .frame(height: 6)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+
+/// Text field that falls back to static text under offscreen `ImageRenderer` previews.
+struct TPMPreviewTextField: View {
+    let title: String
+    let text: Binding<String>
+    let theme: ResolvedTheme
+    @Environment(\.tpmPreviewRendering) private var previewRendering
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(theme.tokens.sub.color)
+            if previewRendering {
+                Text(text.wrappedValue)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.tokens.text.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(theme.tokens.well.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(theme.tokens.wellBorder.color, lineWidth: 1)
+                    )
+            } else {
+                TextField("", text: text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.tokens.text.color)
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(theme.tokens.well.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(theme.tokens.wellBorder.color, lineWidth: 1)
+                    )
+            }
+        }
+    }
+}
+
+/// Toggle row that renders a static switch under offscreen previews.
+struct TPMPreviewSafeToggle: View {
+    let title: String
+    let isOn: Binding<Bool>
+    let theme: ResolvedTheme
+    @Environment(\.tpmPreviewRendering) private var previewRendering
+
+    var body: some View {
+        if previewRendering {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(theme.tokens.text.color)
+                Spacer(minLength: 4)
+                ZStack(alignment: isOn.wrappedValue ? .trailing : .leading) {
+                    Capsule()
+                        .fill(
+                            (isOn.wrappedValue
+                                ? theme.tokens.buttonFill
+                                : RGBA(hex: "#C6CCD8")).color
+                        )
+                        .frame(width: 28, height: 16)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 12, height: 12)
+                        .padding(2)
+                }
+            }
+        } else {
+            Toggle(isOn: isOn) {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(theme.tokens.text.color)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+        }
+    }
+}
+
+
+/// Secondary outlined action button (used beside the single primary CTA).
+struct SecondaryButtonStyle: ButtonStyle {
+    let theme: ResolvedTheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(theme.tokens.text.color)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(theme.tokens.card.color.opacity(configuration.isPressed ? 0.75 : 1.0))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.tokens.wellBorder.color.opacity(0.8), lineWidth: 1)
+            )
     }
 }

@@ -1,38 +1,78 @@
+import AppKit
+import Combine
 import SwiftUI
 
 /// Expanded macOS 灵动岛 (`392pt`, 5-column grid) locked to opaque `#14161B`.
 /// The shell stays opaque even when Reduce Transparency is enabled.
 struct IslandView: View {
-    let snapshot: MockSnapshot
+    let snapshot: DashboardSnapshot
+    var forceStaticPhases: Bool = false
     private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
+    @StateObject private var clock = PhaseAnimationClock()
+    @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+
+    private var motionReduced: Bool {
+        forceStaticPhases
+            || reduceMotionMonitor.reduceMotion
+            || MotionMetrics.reduceMotionEnabled(theme: islandTheme)
+    }
 
     private var totalsMax: Int {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
+    }
+
+    private var activeCount: Int {
+        snapshot.effectiveAgentGroups.reduce(0) { partial, group in
+            let parentActive = group.parent?.phase.isActive == true ? 1 : 0
+            let children = group.subagents.filter { $0.phase.isActive }.count
+            return partial + parentActive + children
+        }
     }
 
     var body: some View {
         ZStack {
             NotchShape()
                 .fill(SemanticTokens.islandShell.color)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 header
                 VStack(spacing: 6) {
-                    ForEach(snapshot.agents.prefix(3)) { agent in
-                        IslandAgentRow(agent: agent, theme: islandTheme)
-                    }
+                    AgentGroupRowsView(
+                        groups: Array(snapshot.effectiveAgentGroups.prefix(2)),
+                        mode: .island,
+                        theme: islandTheme,
+                        rowWidth: IslandGridMetrics.expandedWidth,
+                        clock: forceStaticPhases ? nil : clock,
+                        staticReduceMotion: motionReduced,
+                        elapsedTickSeconds: 0
+                    )
                 }
                 Spacer(minLength: 0)
                 tokenSlots
             }
             .padding(.horizontal, IslandGridMetrics.outerPadding)
-            .padding(.top, 14)
-            .padding(.bottom, IslandGridMetrics.outerPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
         }
         .frame(
             width: IslandGridMetrics.expandedWidth,
             height: IslandGridMetrics.expandedHeight
         )
         .accessibilityLabel("macOS 灵动岛")
+        .onAppear { updateClock() }
+        .onDisappear { clock.stop() }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+            )
+        ) { _ in
+            reduceMotionMonitor.refresh()
+            updateClock()
+        }
+    }
+
+    private func updateClock() {
+        let reduced = motionReduced
+        clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
     }
 
     private var header: some View {
@@ -42,10 +82,13 @@ struct IslandView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(SemanticTokens.islandText.color)
             Spacer(minLength: 4)
-            if snapshot.offline {
-                OfflinePill(theme: islandTheme, island: true)
+            if snapshot.resetPending {
+                ResetPendingPill(theme: islandTheme, height: 18, fontSize: 10)
             }
-            Text("v1")
+            if snapshot.isStale || snapshot.offline {
+                CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
+            }
+            Text("版本 0.4.0")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(SemanticTokens.islandSub.color)
         }
@@ -58,7 +101,9 @@ struct IslandView: View {
                     title: category.title,
                     value: category.value(in: snapshot.tokens),
                     maxValue: totalsMax,
-                    barColor: category == .cacheRead ? SemanticTokens.islandLink : SemanticTokens.islandAccent
+                    barColor: category == .cacheRead
+                        ? SemanticTokens.islandLink
+                        : SemanticTokens.islandAccent
                 )
             }
         }
@@ -66,7 +111,7 @@ struct IslandView: View {
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(SemanticTokens.islandWell.color)
+                .fill(R10DTokens.islandTokenWellBackground.color)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -75,66 +120,40 @@ struct IslandView: View {
     }
 }
 
-struct IslandAgentRow: View {
-    let agent: MockAgent
-    let theme: ResolvedTheme
+/// Non-notch fallback: floating obsidian capsule docked under the menu bar.
+struct IslandFloatingCapsuleView: View {
+    let snapshot: DashboardSnapshot
+    private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
 
     var body: some View {
         HStack(spacing: 6) {
-            BrandIconView(id: agent.id, size: 16, theme: theme, island: true)
-                .frame(width: 22, alignment: .center)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(agent.name)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(SemanticTokens.islandText.color)
-                    .lineLimit(1)
-                Text(agent.role)
-                    .font(.system(size: 9, weight: .regular))
+            BrandIconView(id: "orca", size: 14, theme: islandTheme, island: true)
+            Text("Token Plan Monitor")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(SemanticTokens.islandText.color)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if snapshot.resetPending {
+                ResetPendingPill(theme: islandTheme, height: 18, fontSize: 9)
+            } else if snapshot.isStale || snapshot.offline {
+                CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 9)
+            } else {
+                Text("空闲")
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(SemanticTokens.islandSub.color)
-                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Group {
-                if agent.isBot {
-                    BotBadge(theme: theme, island: true, width: IslandGridMetrics.botBadgeWidth)
-                } else {
-                    Color.clear.frame(width: IslandGridMetrics.botBadgeWidth, height: 20)
-                }
-            }
-            .frame(width: IslandGridMetrics.botBadgeWidth)
-            PillLabel(
-                text: agent.statusLabel,
-                tokens: statusPill,
-                fixedWidth: IslandGridMetrics.statusPillWidth,
-                fontSize: 10
-            )
-            .frame(width: IslandGridMetrics.statusPillWidth)
-            Text(agent.elapsedDisplay)
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(
-                    agent.elapsed.isEmpty
-                        ? SemanticTokens.islandSub.color
-                        : SemanticTokens.islandText.color
-                )
-                .frame(width: IslandGridMetrics.elapsedWidth, alignment: .trailing)
         }
-    }
-
-    private var statusPill: PillTokens {
-        switch agent.status {
-        case "running":
-            return PillTokens.solid(
-                foreground: SemanticTokens.islandLink,
-                background: SemanticTokens.islandWell
-            )
-        case "waiting":
-            return SemanticTokens.offlinePillIsland
-        default:
-            return PillTokens.solid(
-                foreground: SemanticTokens.islandSub,
-                background: SemanticTokens.islandWell
-            )
-        }
+        .padding(.horizontal, 10)
+        .frame(width: 220, height: 34)
+        .background(
+            Capsule(style: .continuous)
+                .fill(SemanticTokens.islandShell.color)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(SemanticTokens.islandHairline.color, lineWidth: 1)
+        )
+        .accessibilityLabel("macOS 灵动岛")
     }
 }
 
@@ -148,10 +167,10 @@ struct IslandTokenSlot: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(SemanticTokens.islandSub.color)
+                .foregroundStyle(R10DTokens.islandTokenWellText.color.opacity(0.8))
             Text(TokenFormat.compact(value))
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(SemanticTokens.islandText.color)
+                .foregroundStyle(R10DTokens.islandTokenWellText.color)
             GeometryReader { geo in
                 let fraction = maxValue > 0 ? min(1.0, Double(value) / Double(maxValue)) : 0
                 ZStack(alignment: .leading) {

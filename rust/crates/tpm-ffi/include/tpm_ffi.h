@@ -1,4 +1,4 @@
-/* Generated contract header matching rust/crates/tpm-ffi/src/lib.rs (ABI v1). */
+/* Generated contract header matching rust/crates/tpm-ffi/src/lib.rs (ABI v2). */
 #ifndef TPM_FFI_H
 #define TPM_FFI_H
 
@@ -11,12 +11,15 @@ extern "C" {
 #endif
 
 /** Frozen C-ABI contract version. */
-#define TPM_FFI_ABI_VERSION 1u
+#define TPM_FFI_ABI_VERSION 2u
 
 /** Event kind delivered to `TpmEventCallback`. */
 enum TpmEventKind {
     TPM_EVENT_SNAPSHOT_UPDATED = 1,
     TPM_EVENT_REFRESH_FAILED = 2,
+    TPM_EVENT_CONFIG_CHANGED = 3,
+    TPM_EVENT_ALERT_TRIGGERED = 4,
+    TPM_EVENT_PROXY_STATUS_CHANGED = 5,
 };
 typedef uint32_t TpmEventKind;
 
@@ -29,10 +32,10 @@ typedef struct TpmOwnedStr {
     size_t len;
 } TpmOwnedStr;
 
-/** Callback invoked when runtime state revision changes. */
+/** Callback invoked when runtime state revision or events change. */
 typedef void (*TpmEventCallback)(void *ctx, uint32_t kind, uint64_t revision);
 
-/** Return the compiled C-ABI version (`TPM_FFI_ABI_VERSION = 1`). */
+/** Return the compiled C-ABI version (`TPM_FFI_ABI_VERSION = 2`). */
 uint32_t tpm_ffi_abi_version(void);
 
 /** Allocate a new `TpmRuntime` scoped to `data_dir_utf8` (or default when NULL). */
@@ -50,11 +53,29 @@ TpmOwnedStr tpm_runtime_snapshot_json(const TpmRuntime *runtime);
 /** Register or clear (`callback = NULL`) the event notification callback. */
 int32_t tpm_runtime_register_callback(TpmRuntime *runtime, TpmEventCallback callback, void *ctx);
 
-/** Trigger a synchronous state refresh, bump revision, and notify registered callback. */
+/** Trigger a state refresh (async when running, sync otherwise). */
 int32_t tpm_runtime_refresh(TpmRuntime *runtime);
 
 /** Release a `TpmOwnedStr` returned by `tpm-ffi`. NULL `ptr` is a safe no-op. */
 void tpm_str_free(TpmOwnedStr owned);
+
+/** Idempotently start the background collector and optional lazy metered proxy. */
+int32_t tpm_runtime_start(TpmRuntime *runtime);
+
+/** Idempotently stop the background collector and drain workers (< 5s). */
+int32_t tpm_runtime_stop(TpmRuntime *runtime);
+
+/** Dispatch a flat JSON command against the runtime. Free returned string with `tpm_str_free`. */
+TpmOwnedStr tpm_runtime_dispatch_json(TpmRuntime *runtime, const char *command_json_utf8);
+
+/** Write-only credential vault entrypoint. Zero plaintext ever crosses back out of FFI. */
+TpmOwnedStr tpm_runtime_vault_write_json(TpmRuntime *runtime, const char *payload_json_utf8);
+
+/** Execute the zero-GUI `agent-hook` CLI path (< 15ms). */
+int32_t tpm_runtime_cli_agent_hook(const char *args_json_utf8, const char *stdin_utf8);
+
+/** Execute the core self-check and return JSON diagnostics. Free with `tpm_str_free`. */
+TpmOwnedStr tpm_runtime_self_check_json(const TpmRuntime *runtime, bool skip_vault);
 
 #ifdef TPM_FFI_TEST_PROBES
 /** Deterministic FFI panic-containment probe: returns `0` normally, `-1` if panicked. */

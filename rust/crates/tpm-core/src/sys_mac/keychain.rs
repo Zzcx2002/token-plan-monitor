@@ -56,6 +56,10 @@ extern "C" {
     ) -> *const c_void;
     fn CFGetTypeID(cf: CFTypeRef) -> usize;
     fn CFDataGetTypeID() -> usize;
+    #[cfg(test)]
+    fn CFDictionaryGetCount(dict: CFTypeRef) -> isize;
+    #[cfg(test)]
+    fn CFDictionaryContainsKey(dict: CFTypeRef, key: *const c_void) -> bool;
     static kCFBooleanTrue: CFTypeRef;
     static kCFBooleanFalse: CFTypeRef;
     static kCFTypeDictionaryKeyCallBacks: CFDictionaryKeyCallBacks;
@@ -210,13 +214,44 @@ fn decode_secret_result(result: CfOwned) -> CoreResult<String> {
 }
 
 fn create_query(service_cf: &CfOwned, account_cf: &CfOwned) -> CoreResult<CfOwned> {
-    // SAFETY: static immutable Security.framework CFStringRef constants.
-    let (class_k, service_k, account_k) = unsafe { (kSecClass, kSecAttrService, kSecAttrAccount) };
+    // SAFETY: static immutable Security.framework / CoreFoundation constants.
+    let (class_k, service_k, account_k, sync_k, bool_false) = unsafe {
+        (
+            kSecClass,
+            kSecAttrService,
+            kSecAttrAccount,
+            kSecAttrSynchronizable,
+            kCFBooleanFalse,
+        )
+    };
     // SAFETY: static immutable Security.framework CFStringRef constant.
     let class_v = unsafe { kSecClassGenericPassword };
+    // Query must include kSecAttrSynchronizable=false so only local non-synced items match.
     make_dictionary(
-        &[class_k, service_k, account_k],
-        &[class_v, service_cf.as_ref(), account_cf.as_ref()],
+        &[class_k, service_k, account_k, sync_k],
+        &[
+            class_v,
+            service_cf.as_ref(),
+            account_cf.as_ref(),
+            bool_false,
+        ],
+    )
+}
+
+fn create_update_attributes(data_cf: &CfOwned) -> CoreResult<CfOwned> {
+    // SAFETY: static immutable Security.framework / CoreFoundation constants.
+    let (value_data_k, accessible_k, accessible_v) = unsafe {
+        (
+            kSecValueData,
+            kSecAttrAccessible,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        )
+    };
+    // attributesToUpdate must contain only mutable value/accessibility keys; including
+    // kSecAttrSynchronizable here makes Security.framework return errSecParam (-50).
+    make_dictionary(
+        &[value_data_k, accessible_k],
+        &[data_cf.as_ref(), accessible_v],
     )
 }
 
@@ -268,9 +303,7 @@ fn update_password(service_cf: &CfOwned, account_cf: &CfOwned, data_cf: &CfOwned
     let Ok(query) = create_query(service_cf, account_cf) else {
         return -1;
     };
-    // SAFETY: static immutable Security.framework CFStringRef constant.
-    let value_data_k = unsafe { kSecValueData };
-    let Ok(attrs) = make_dictionary(&[value_data_k], &[data_cf.as_ref()]) else {
+    let Ok(attrs) = create_update_attributes(data_cf) else {
         return -1;
     };
     // SAFETY: Both arguments are live CFDictionaryRef values for the call duration.
@@ -451,7 +484,12 @@ mod tests {
         let backend = MacKeychainBackend::new();
         assert_eq!(backend.service(), "TokenPlanMonitor");
         assert_eq!(MacKeychainBackend::SERVICE, KEYRING_SERVICE);
-        assert!(KEYCHAIN_ACCESSIBILITY.contains("AfterFirstUnlockThisDeviceOnly"));
+        assert_eq!(
+            KEYCHAIN_ACCESSIBILITY,
+            "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"
+        );
+        let default_backend = crate::vault::default_secret_backend();
+        assert_eq!(default_backend.service(), KEYRING_SERVICE);
     }
 
     #[test]
@@ -487,6 +525,38 @@ mod tests {
             .backend()
             .get_password("volcengine_access_key_id")?
             .is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn query_and_update_attributes_have_locked_key_sets() -> CoreResult<()> {
+        let service = cf_string("TokenPlanMonitor")?;
+        let account = cf_string("locked-key-probe")?;
+        let data = cf_data(b"secret-probe")?;
+        let query = create_query(&service, &account)?;
+        let attrs = create_update_attributes(&data)?;
+        // SAFETY: All dictionaries and static Security.framework key constants are valid
+        // CoreFoundation objects for the duration of the assertions; no Keychain call occurs.
+        unsafe {
+            assert_eq!(CFDictionaryGetCount(query.as_ref()), 4);
+            assert!(CFDictionaryContainsKey(query.as_ref(), kSecClass));
+            assert!(CFDictionaryContainsKey(query.as_ref(), kSecAttrService));
+            assert!(CFDictionaryContainsKey(query.as_ref(), kSecAttrAccount));
+            assert!(CFDictionaryContainsKey(
+                query.as_ref(),
+                kSecAttrSynchronizable
+            ));
+            assert!(!CFDictionaryContainsKey(query.as_ref(), kSecValueData));
+
+            assert_eq!(CFDictionaryGetCount(attrs.as_ref()), 2);
+            assert!(CFDictionaryContainsKey(attrs.as_ref(), kSecValueData));
+            assert!(CFDictionaryContainsKey(attrs.as_ref(), kSecAttrAccessible));
+            assert!(!CFDictionaryContainsKey(
+                attrs.as_ref(),
+                kSecAttrSynchronizable
+            ));
+            assert!(!CFDictionaryContainsKey(attrs.as_ref(), kSecAttrService));
+        }
         Ok(())
     }
 

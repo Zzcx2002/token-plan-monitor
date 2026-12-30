@@ -6,6 +6,8 @@ pub mod dir_watch;
 #[cfg(windows)]
 pub mod instance;
 #[cfg(windows)]
+pub mod job_guard;
+#[cfg(windows)]
 pub mod process_spi;
 pub mod tcp_ports;
 #[cfg(windows)]
