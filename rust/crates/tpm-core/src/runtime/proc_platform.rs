@@ -165,7 +165,8 @@ pub fn listening_loopback_ports_for_pid(pid: u32) -> Vec<u16> {
 pub type DataDirWatcher = Option<crate::sys_win::dir_watch::WinDirWatcher>;
 
 #[cfg(not(windows))]
-pub type DataDirWatcher = ();
+#[derive(Debug, Default)]
+pub struct DataDirWatcher;
 
 pub fn watch_data_dir(data_dir: &Path) -> DataDirWatcher {
     #[cfg(windows)]
@@ -180,6 +181,7 @@ pub fn watch_data_dir(data_dir: &Path) -> DataDirWatcher {
     #[cfg(not(windows))]
     {
         let _ = data_dir;
+        DataDirWatcher
     }
 }
 

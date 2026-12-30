@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Recursive `WinDirWatcher` manager for external passive agent log roots on Windows,
-//! with polling fallback (`RootWatcherSet.fallback_dirty` + `RootScanTierState`) on macOS/Unix
+//! with polling fallback via `RootScanTierState` metadata signatures on macOS/Unix
 //! (`0` new crates).
 
 use std::path::{Path, PathBuf};
@@ -111,10 +111,10 @@ impl RootWatcherSet {
         }
         #[cfg(not(windows))]
         {
-            // Polling fallback: mark desired roots dirty so `RootScanTierState` governs re-scans.
-            for (key, _dir) in desired {
-                self.fallback_dirty.push(key);
-            }
+            // Polling fallback: `RootScanTierState` compares each root's metadata signature
+            // every cycle (and scans on cold interval), so unchanged roots stay cold instead
+            // of being force-marked dirty on every poll.
+            drop(desired);
         }
     }
 
