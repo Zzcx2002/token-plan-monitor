@@ -3,15 +3,15 @@ import type { LandingContent } from './types';
 export const en = {
   locale: 'en',
   meta: {
-    title: 'Token Plan Quota Monitor — Know what’s left, at a glance',
+    title: 'Agent real-time monitoring and 1-click 9-CLI hookup · Token Plan',
     description:
-      'Local-first, zero-telemetry quota monitor with macOS Dynamic Island and Windows Floating Pill agent views. Windows v0.4.0 covers multi-account plans, 5 metered types, and 9 CLIs; macOS v0.4.0 covers 2 cloud plans (one account each) and Claude Code hookup.',
-    ogAlt: 'Token Plan Quota Monitor: Know what’s left, at a glance.',
+      'Local agent monitoring and plan hookup in one utility. Track status, approval alerts, and subagent trees in the macOS Dynamic Island or Windows Floating Pill. Windows v0.4.0 supports 14 agents (5 subagent trackers) and 1-click 9-CLI Plan-first hookup with safe rollback; macOS v0.4.0 supports 6 agents (3 trackers) and Claude Code hookup.',
+    ogAlt: 'Token Plan: live agent monitoring and 1-click CLI plan hookup.',
     jsonLdFeatureList: [
-      'Plan quota windows and reset timers: Windows v0.4.0 covers Ark, Model Studio, MiMo, Antigravity, and Codex; macOS v0.4.0 covers Ark and Model Studio (one account each)',
-      'Metered API balance and spend tracking: 5 source types on Windows v0.4.0; single-account 3-column metered card for Ark and Model Studio on macOS v0.4.0',
-      'Local agent activity in macOS Dynamic Island and Windows Floating Pill, plus 3-way token stats (standalone Token Stats window on Windows v0.4.0)',
-      'Opt-in CLI hookup with itemized preview, timestamped backups, and reverse-order rollback: 9 CLIs on Windows v0.4.0, Claude Code on macOS v0.4.0',
+      'Multi-agent live monitoring: Windows v0.4.0 tracks 14 built-in agents with 5 subagent trackers and macOS v0.4.0 tracks 6 built-in agents with 3 subagent trackers, surfaced in macOS Dynamic Island and Windows Floating Pill',
+      'Plan-first CLI hookup and safe rollback: 1-click 9-CLI batch setup on Windows v0.4.0 and Claude Code hookup on macOS v0.4.0 with plan endpoints and models, itemized preview, timestamped backups, and reverse-order rollback',
+      'Multi-plan quota windows and reset timers: Windows v0.4.0 covers Ark, Model Studio, MiMo, Antigravity, and Codex local probes; macOS v0.4.0 covers Ark and Model Studio (one account each)',
+      'Local metered spend and 3-category token stats (input, output, cache read): Windows v0.4.0 supports 5 metered types and a standalone Token Stats window; macOS v0.4.0 offers a single-account 3-column metered card for Ark and Model Studio',
     ],
   },
   brandName: 'Token Plan',
@@ -36,10 +36,10 @@ export const en = {
     },
   },
   hero: {
-    eyebrow: 'Open source · Local first · Zero telemetry',
-    titleLines: ['Know what’s left,', 'at a glance.'],
+    eyebrow: 'Local agent monitor & plan hookup',
+    titleLines: ['Live agent status', '1-click CLI hookup'],
     description:
-      'Local-first tracking for Ark, Model Studio, and more plan quotas and reset timers, with live agent status in the macOS Dynamic Island (the menu’s floating capsule panel) and the Windows Floating Pill.',
+      'Track agent status, approval alerts, and subagent trees in the macOS Dynamic Island and Windows Floating Pill. Plan-first hookup fills in official plan endpoints and models so you skip manual JSON/TOML edits and repeated per-CLI setup. Windows v0.4.0 supports 1-click 9-CLI hookup and macOS v0.4.0 supports Claude Code. Both preview every change, save timestamped backups, and roll back on failure.',
     primaryCta: 'Download',
     secondaryCta: 'View on GitHub',
     requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64-bit) {winVersion}',
@@ -216,23 +216,23 @@ export const en = {
     ],
   },
   features: {
-    title: 'Three things you can check at a glance',
-    description: 'Built around everyday questions: how much quota is left, what metered usage costs, and whether a config change is safe.',
+    title: 'Agent activity, CLI hookup, and plan quotas',
+    description: 'Check which agent is running or waiting on approval, write your plan into supported CLIs, and keep quota and metered spend in view.',
     items: [
       {
+        icon: 'bell',
+        title: 'Multi-agent live monitoring',
+        description: 'Track running states, approval alerts, and subagent trees in macOS Dynamic Island (menu panel) or the Windows Floating Pill. Windows v0.4.0 covers 14 built-in agents (5 subagent trackers); macOS v0.4.0 covers 6 built-in agents (3 trackers).',
+      },
+      {
+        icon: 'code',
+        title: '1-click 9-CLI hookup and rollback',
+        description: 'Plan-first fills in your plan endpoint and model and blocks metered routes on plan hookups. You skip manual JSON/TOML edits and repeated per-CLI setup. Windows v0.4.0 writes 9 CLIs including Hermes and OpenClaw; macOS v0.4.0 writes Claude Code. You confirm an itemized preview and timestamped backup first, and failed batches roll back in reverse order.',
+      },
+      {
         icon: 'gauge',
-        title: 'See remaining quota and reset times',
-        description: 'Compare 5-hour, weekly, and monthly windows side by side with the tightest window highlighted. When offline or rate-limited, keep the last snapshot labeled as cached instead of guessing.',
-      },
-      {
-        icon: 'chart',
-        title: 'Separate plan quotas from metered spend',
-        description: 'Reconcile official balances with local proxy metering and split tokens into input, output, and cache read (reasoning noted under output). Windows v0.4.0 adds a standalone Token Stats window.',
-      },
-      {
-        icon: 'shield',
-        title: 'Preview every write; keep keys in the OS vault',
-        description: 'Keys stay in macOS Keychain or Windows Credential Manager, and local log scans are read-only counts. CLI hookup shows an itemized preview, creates timestamped backups, and rolls back in reverse order on failure.',
+        title: 'Plan quotas and local metered cost',
+        description: 'Compare 5-hour, weekly, and monthly plan windows, reset timers, and metered balances together. Tokens count input, output, and cache read (reasoning noted under output). Windows v0.4.0 covers 5 metered types and a standalone Token Stats window; macOS v0.4.0 offers single-account plan quotas and a 3-column metered card.',
       },
     ],
   },
@@ -338,7 +338,7 @@ export const en = {
     secondary: 'Explore the source on GitHub',
   },
   footer: {
-    tagline: 'A local-first, zero-telemetry utility for plan quotas and metered spend.',
+    tagline: 'Local-first, zero-telemetry agent monitoring and CLI plan hookup.',
     product: 'Product',
     resources: 'Resources',
     userGuide: 'User guide (Chinese)',

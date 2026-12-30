@@ -487,7 +487,7 @@ test('page is complete and readable with JavaScript disabled', async ({ browser 
   });
   const page = await context.newPage();
   await page.goto('');
-  await expect(page.locator('h1')).toContainText('套餐余量');
+  await expect(page.locator('h1')).toContainText('Agent 实时监控');
   await expect(page.locator('.history-figure img')).toBeVisible();
   await expect(page.locator('#hero-panel-bento')).toBeVisible();
   await expect(page.locator('[data-provider-card]:not([hidden])')).toHaveCount(6);
