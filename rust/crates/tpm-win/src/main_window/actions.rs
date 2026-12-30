@@ -319,6 +319,27 @@ pub(super) fn apply_hit_action(
             toggle_model_cross_filter(&mut mw.tokens.model_filter, m.clone());
             MainWindowAction::None
         }
+        HitAction::DrillDownPlanHistory(acc_id) => {
+            mw.history.mode = crate::state_m3::HistoryMode::Plans;
+            mw.history.account_filter = Some(acc_id.clone());
+            mw.history.table_scroll_row = 0;
+            let _ = mw.switch_tab_inner(MainTab::History, state, renderer, false);
+            MainWindowAction::HistoryAccountChanged(Some(acc_id))
+        }
+        HitAction::ToggleTokenShareMode(by_source) => {
+            mw.tokens.share_by_source = by_source;
+            mw.tokens.hover_share_key = None;
+            MainWindowAction::None
+        }
+        HitAction::SortTokenTableCol(col) => {
+            if mw.tokens.table_sort_col == col {
+                mw.tokens.table_sort_asc = !mw.tokens.table_sort_asc;
+            } else {
+                mw.tokens.table_sort_col = col;
+                mw.tokens.table_sort_asc = matches!(col, 0 | 1);
+            }
+            MainWindowAction::None
+        }
         HitAction::CopyTokenSummary => {
             let text = mw.tokens.summary_text(state);
             if let Err(err) = set_clipboard_text(mw.win.hwnd(), &text) {

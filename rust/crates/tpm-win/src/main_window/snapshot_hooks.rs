@@ -9,7 +9,8 @@ use std::time::Instant;
 use crate::main_window::body_clip;
 use crate::main_window::chrome;
 use crate::main_window::controls::{
-    draw_dashed_rounded_rect, draw_fluent_scrollbar, fit_dp, push_text, HitRegion, TextBufItem,
+    draw_dashed_rounded_rect, draw_fluent_scrollbar, fit_dp, push_text, HitAction, HitRegion,
+    TextBufItem,
 };
 use crate::main_window::settings::{render_hookup_page, render_settings_tab, SettingsState};
 use crate::main_window::sidebar;
@@ -46,6 +47,8 @@ pub(crate) struct SidebarSnapshotOpts {
     pub rail_tooltip_item: Option<u8>,
     pub focus_slot: Option<u8>,
     pub hover_tooltip: Option<(Vec<String>, f32, f32)>,
+    pub hover_action: Option<HitAction>,
+    pub hover_tooltip_match: Option<String>,
 }
 
 /// Render a Main Window tab offscreen with real production renderers + dashed `EDIT` placeholders.
@@ -86,6 +89,12 @@ pub(crate) fn render_main_window_snapshot_with_opts(
     let mut settled_anim = crate::main_window::anim::MainAnimState::new(true);
     settled_anim.set_nav_target(nav_idx, true);
     settled_anim.snap_all();
+    if let Some(ref act) = opts.hover_action {
+        let key = crate::main_window::anim_keys::hit_action_key(act);
+        if key != 0 {
+            settled_anim.set_hover(key, true);
+        }
+    }
     let _anim_guard = crate::main_window::anim::AnimFrameGuard::enter(settled_anim);
 
     let mut hits: Vec<HitRegion> = Vec::with_capacity(64);
@@ -201,6 +210,17 @@ pub(crate) fn render_main_window_snapshot_with_opts(
         crate::main_window::overlay::layout_overlays(&overlay_queue, &shell, scale, 0.0);
     if let Some((ref lines, hx, hy)) = opts.hover_tooltip {
         let _ = overlay_layout.push_hover_tooltip(lines, hx, hy, w_dp, h_dp, scale);
+    } else if let Some(ref needle) = opts.hover_tooltip_match {
+        if let Some(hit) = hits.iter().rev().find(|h| {
+            h.tooltip
+                .as_ref()
+                .is_some_and(|ls| ls.iter().any(|l| l == needle))
+        }) {
+            let lines = hit.tooltip.as_deref().unwrap_or(&[]);
+            let ax = hit.x + hit.w * 0.5;
+            let ay = hit.y + hit.h * 0.5;
+            let _ = overlay_layout.push_hover_tooltip(lines, ax, ay, w_dp, h_dp, scale);
+        }
     }
     let is_settings = params.tab == MainTab::Settings;
     let is_edit_tab = matches!(params.tab, MainTab::Settings | MainTab::Hookup);

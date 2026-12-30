@@ -168,6 +168,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
         &mut hits,
         &dash,
         false,
+        None,
+        None,
         72.0,
         100.0,
         832.0,
@@ -188,6 +190,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
         &mut hits,
         &dash,
         true,
+        None,
+        None,
         72.0,
         100.0,
         832.0,
@@ -215,6 +219,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
                 &mut h,
                 &dash,
                 true,
+                None,
+                None,
                 72.0,
                 100.0,
                 832.0,
@@ -238,6 +244,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
                 &mut h,
                 &dash,
                 false,
+                None,
+                None,
                 72.0,
                 100.0,
                 832.0,
@@ -267,9 +275,10 @@ fn button_fill_is_background_and_text_is_foreground_6x2() -> Result<(), String> 
         for pid in PaletteId::ALL {
             let pal = resolve_palette_preset(is_dark, pid);
             assert_eq!(pal.name, if is_dark { "dark" } else { "light" });
-            assert_eq!(pal.success, blue.success, "{pid:?} success changed");
-            assert_eq!(pal.warning, blue.warning, "{pid:?} warning changed");
-            assert_eq!(pal.error, blue.error, "{pid:?} error changed");
+            if !matches!(pid, PaletteId::Warm | PaletteId::Hc) {
+                assert_eq!(pal.warning, blue.warning, "{pid:?} warning changed");
+                assert_eq!(pal.error, blue.error, "{pid:?} error changed");
+            }
 
             let mut pm = Pixmap::new(160, 60).ok_or("pixmap alloc")?;
             let (mut texts, mut hits) = (Vec::new(), Vec::new());
@@ -378,7 +387,7 @@ fn bento_overview_composition_and_narrow_fallback() -> Result<(), String> {
         .iter()
         .any(|h| h.action == HitAction::SelectDashboardDensity(DashboardDensity::Classic)));
 
-    // Narrow `cw = 640 < 700` falls back to Classic without mutating persisted Bento.
+    // Narrow `cw = 552 < 580` falls back to Classic without mutating persisted Bento.
     let mut texts_n = Vec::new();
     let mut hits_n = Vec::new();
     render_overview_tab_with_pulse(
@@ -390,7 +399,7 @@ fn bento_overview_composition_and_narrow_fallback() -> Result<(), String> {
         icons,
         72.0,
         40.0,
-        640.0,
+        552.0,
         1120.0,
         0.0,
         1.0,

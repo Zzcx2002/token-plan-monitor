@@ -7,8 +7,11 @@ pub mod actions;
 pub mod anim;
 pub(crate) mod anim_keys;
 pub(crate) mod bento_heatmap;
+mod bento_heatmap_fast;
 pub(crate) mod bento_overview;
 pub(crate) mod bento_overview_hero;
+pub(crate) mod bento_overview_hero_right;
+pub(crate) mod bento_plan_card;
 pub(crate) mod bento_tokens;
 pub(crate) mod bento_tokens_kpi;
 pub(crate) mod bento_tokens_share;
@@ -42,6 +45,10 @@ mod r11_commit5_tests;
 mod r11_commit5_ui_tests;
 #[cfg(all(test, feature = "ui-snapshot"))]
 mod r11_snapshot_tests;
+#[cfg(test)]
+mod r12a_dashboard_v2_tests;
+#[cfg(all(test, feature = "ui-snapshot"))]
+mod r12a_snapshot_tests;
 pub(crate) mod render_sync;
 pub(crate) mod scroll_anim;
 pub mod settings;
@@ -103,6 +110,7 @@ pub struct MainWindowSurface {
     pub(crate) allow_motion_in_test: bool,
     content_h: f32,
     hover_pos: Option<(f32, f32)>,
+    hover_is_clickable: bool,
     scroll_dragging: bool,
     scroll_drag_anchor_y: f32,
     scroll_drag_start_y: f32,
@@ -205,6 +213,7 @@ impl MainWindowSurface {
             allow_motion_in_test: false,
             content_h: 0.0,
             hover_pos: None,
+            hover_is_clickable: false,
             scroll_dragging: false,
             scroll_drag_anchor_y: 0.0,
             scroll_drag_start_y: 0.0,

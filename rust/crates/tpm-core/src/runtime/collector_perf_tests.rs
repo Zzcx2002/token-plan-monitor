@@ -463,11 +463,9 @@ fn low_11_settings_wire_poll_interval_notify_enabled_and_default_budgets() {
                 risk: String::new(),
                 threshold_percent: 10.0,
                 reset_label: "1h".to_string(),
+                ..Default::default()
             }],
-            last_error: None,
-            is_stale: false,
-            stale_hint: None,
-            updated_hint: None,
+            ..Default::default()
         },
         PlanAccountView {
             id: "a_mid".to_string(),
@@ -481,11 +479,9 @@ fn low_11_settings_wire_poll_interval_notify_enabled_and_default_budgets() {
                 risk: String::new(),
                 threshold_percent: 10.0,
                 reset_label: "1h".to_string(),
+                ..Default::default()
             }],
-            last_error: None,
-            is_stale: false,
-            stale_hint: None,
-            updated_hint: None,
+            ..Default::default()
         },
     ];
     let fired =

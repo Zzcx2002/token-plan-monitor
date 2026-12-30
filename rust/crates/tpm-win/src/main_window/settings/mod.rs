@@ -97,6 +97,7 @@ pub const EDIT_ACC_SK: u16 = 1003;
 pub const EDIT_ACC_BASE_URL: u16 = 1004;
 pub const EDIT_ACC_INTERVAL: u16 = 1005;
 pub const EDIT_ACC_THRESH: u16 = 1006;
+pub const EDIT_ACC_TIER_OVERRIDE: u16 = 1007;
 pub const EDIT_MET_PORT: u16 = 2001;
 pub const EDIT_MET_BUDGET_DAY: u16 = 2002;
 pub const EDIT_MET_BUDGET_MON: u16 = 2003;
@@ -149,6 +150,7 @@ pub struct SettingsState {
     pub acc_base_url: String,
     pub acc_poll_interval: String,
     pub acc_alert_threshold: String,
+    pub acc_tier_override: String,
     pub acc_notify_enabled: bool,
     pub acc_connectivity_gen: u64,
     // Page 2 — Metered
@@ -268,6 +270,7 @@ impl Default for SettingsState {
             acc_base_url: String::new(),
             acc_poll_interval: "60".to_string(),
             acc_alert_threshold: "10".to_string(),
+            acc_tier_override: String::new(),
             acc_notify_enabled: true,
             acc_connectivity_gen: 0,
             metered_accounts: Vec::new(),
@@ -488,6 +491,7 @@ impl SettingsState {
             }
             EDIT_ACC_INTERVAL => self.acc_poll_interval = value,
             EDIT_ACC_THRESH => self.acc_alert_threshold = value,
+            EDIT_ACC_TIER_OVERRIDE => self.acc_tier_override = value,
             EDIT_MET_PORT => self.met_proxy_port = value,
             EDIT_MET_BUDGET_DAY => self.met_daily_budget = value,
             EDIT_MET_BUDGET_MON => self.met_monthly_budget = value,

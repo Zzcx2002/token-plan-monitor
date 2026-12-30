@@ -21,6 +21,7 @@ mod island_render;
 mod island_render_collapsed;
 mod island_render_expanded;
 mod island_snap;
+pub(crate) mod island_title;
 pub mod layered_shadow;
 pub mod menu;
 mod menu_input;
@@ -247,7 +248,12 @@ pub fn dp_to_px(dp: f64, scale: f64) -> i32 {
 const fn is_bold_role(role: TextRole) -> bool {
     matches!(
         role,
-        TextRole::BodyBold | TextRole::NumericBold | TextRole::SubheadLatin
+        TextRole::BodyBold
+            | TextRole::NumericBold
+            | TextRole::SubheadLatin
+            | TextRole::MetricHero
+            | TextRole::MetricKpi
+            | TextRole::TitleSemiBold
     )
 }
 

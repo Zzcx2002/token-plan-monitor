@@ -150,7 +150,14 @@ pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
         | A::SettingsToggleCliModelOverride(s)
         | A::SettingsClearCliOverride(s) => s.hash(&mut h),
         A::SettingsArmClearSecret(k) => k.hash(&mut h),
-        A::SelectTokenModel(o) | A::SelectHistoryAccount(o) => o.hash(&mut h),
+        A::SelectTokenModel(o) | A::SelectHistoryAccount(o) | A::ToggleTokenCrossFilter(o) => {
+            o.hash(&mut h)
+        }
+        A::DrillDownPlanHistory(id) => id.hash(&mut h),
+        A::SelectDashboardDensity(d) => (*d as u8).hash(&mut h),
+        A::SelectColorPalette(p) => (*p as u8).hash(&mut h),
+        A::ToggleTokenShareMode(b) => b.hash(&mut h),
+        A::SortTokenTableCol(col) => col.hash(&mut h),
         A::SelectTokenRange(r) => (*r as u8).hash(&mut h),
         A::SelectTokenSort(st) => (*st as u8).hash(&mut h),
         A::ToggleSparklineMode(m) => (*m as u8).hash(&mut h),
@@ -301,6 +308,13 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsArmClearSecret(_)
             | HitAction::SettingsCancelClearSecret
             | HitAction::SettingsConfirmClearSecret
+            | HitAction::SelectDashboardDensity(_)
+            | HitAction::SelectColorPalette(_)
+            | HitAction::ToggleHeatmapExpanded
+            | HitAction::ToggleTokenCrossFilter(_)
+            | HitAction::DrillDownPlanHistory(_)
+            | HitAction::ToggleTokenShareMode(_)
+            | HitAction::SortTokenTableCol(_)
     )
 }
 

@@ -10,7 +10,8 @@ use super::card::card_anim::{CardAnimPose, CardControlId, HoverTracker, PressTra
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
 use crate::render::agent_phase_anim::{
-    build_phase_slot, draw_agent_phase_icon, phase_anim_kind_for, SlotBgSpec,
+    build_phase_slot_mode, draw_agent_phase_icon, phase_anim_kind_for,
+    phase_color_mode_for_palette, SlotBgSpec,
 };
 use crate::render::canvas::{fill_rounded_rect, rgb_color};
 use crate::render::gradients::{draw_soft_card, fill_diag_grad_rrect, fill_v_grad_rrect};
@@ -352,7 +353,7 @@ pub(super) fn draw_agent_chips_footer(
             (c.blue() * 255.0).round() as u8,
         ]
     };
-    for (i, ag) in visible.iter().take(chip_count).enumerate() {
+    for (i, &(ag, eff_phase)) in visible.iter().take(chip_count).enumerate() {
         let cx_dp = pad_dp + i as f32 * (chip_w + gap);
         draw_chip(v, cx_dp, chip_w);
         let [px_x, px_y, px_w, px_h] = inset_rect_px([cx_dp, fy, chip_w, chip_h], inset, cx.s);
@@ -360,10 +361,10 @@ pub(super) fn draw_agent_chips_footer(
         let icon_cy = (fy + chip_h * 0.5) * cx.s;
         // DesktopCard compact chip upgraded 6.0dp -> 8.0dp using `R-A` / `W-C` / `ErrorCross`.
         draw_agent_phase_icon(
-            v, ag.phase, icon_cx, icon_cy, 8.0, cx.s, true, reduced, snap, top_fill, cx.pal,
+            v, eff_phase, icon_cx, icon_cy, 8.0, cx.s, true, reduced, snap, top_fill, cx.pal,
         );
-        if !reduced && !snap && ag.phase.is_pulsing() {
-            if let Some(k) = phase_anim_kind_for(ag.phase, true) {
+        if !reduced && !snap && eff_phase.is_pulsing() {
+            if let Some(k) = phase_anim_kind_for(eff_phase, true) {
                 let bg = SlotBgSpec::VerticalGrad {
                     top_rgb: c_to_rgb(top_fill),
                     bot_rgb: c_to_rgb(bot_fill),
@@ -381,8 +382,16 @@ pub(super) fn draw_agent_chips_footer(
                     ((cx_dp + 16.5) * cx.s).floor() as i32,
                     (px_y + px_h).floor() as i32,
                 ];
-                record_card_phase_slot(build_phase_slot(
-                    k, icon_cx, icon_cy, 8.0, cx.s, cx.is_dark, bg, clamp, surf_px,
+                record_card_phase_slot(build_phase_slot_mode(
+                    k,
+                    icon_cx,
+                    icon_cy,
+                    8.0,
+                    cx.s,
+                    phase_color_mode_for_palette(cx.pal),
+                    bg,
+                    clamp,
+                    surf_px,
                 ));
             }
         }
@@ -404,8 +413,14 @@ pub(super) fn draw_agent_chips_footer(
             0.0
         };
         let inner_w = (chip_w - 36.5 - tail).max(12.0);
+        let has_png = crate::surfaces::island_title::island_has_brand_png(&ag.brand_id, icons);
+        let chip_title = crate::surfaces::island_title::island_display_title(
+            ag,
+            crate::surfaces::island_title::IslandTitleSurface::Expanded,
+            has_png,
+        );
         items.push((
-            fit_dp(&ag.title, inner_w, meta_dp),
+            fit_dp(&chip_title, inner_w, meta_dp),
             cx_dp + 32.5,
             fy + 3.0,
             inner_w,

@@ -143,8 +143,47 @@ pub(super) fn update_hover_state(
     let chart_dirty = match mw.active_tab {
         MainTab::Tokens => {
             let prev = mw.tokens.hover_x_dp;
+            let prev_kpi = mw.tokens.kpi_hover;
+            let prev_share = mw.tokens.hover_share_key.clone();
+            let prev_hm = mw.tokens.hover_heatmap_idx;
+            mw.tokens.hover_pos_dp = Some((x, y));
             mw.tokens.hover_x_dp = next_tip.as_ref().map(|_| x);
+            mw.tokens.kpi_hover = None;
+            let rects = mw.tokens.kpi_card_rects.get();
+            for (ci, r) in rects.iter().enumerate() {
+                if r[2] > 0.0 && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3] {
+                    let frac = ((x - r[0]) / r[2]).clamp(0.0, 1.0);
+                    mw.tokens.kpi_hover = Some((ci as u8, frac));
+                    break;
+                }
+            }
+            mw.tokens.hover_share_key = next_hit.and_then(|r| match &r.action {
+                crate::main_window::controls::HitAction::ToggleTokenCrossFilter(Some(k)) => {
+                    Some(k.clone())
+                }
+                crate::main_window::controls::HitAction::SelectTokenSource(s) if s != "all" => {
+                    Some(s.clone())
+                }
+                _ => None,
+            });
+            mw.tokens.hover_heatmap_idx =
+                mw.tokens.heatmap_grid_origin.get().and_then(|(gx, gy)| {
+                    let step = crate::main_window::bento_heatmap::HEATMAP_CELL_DP
+                        + crate::main_window::bento_heatmap::HEATMAP_GAP_DP;
+                    let col_f = (x - gx) / step;
+                    let row_f = (y - gy) / step;
+                    if col_f >= 0.0 && row_f >= 0.0 {
+                        let (col, row) = (col_f.floor() as usize, row_f.floor() as usize);
+                        if col < 12 && row < 7 {
+                            return Some(col * 7 + row);
+                        }
+                    }
+                    None
+                });
             prev != mw.tokens.hover_x_dp
+                || prev_kpi != mw.tokens.kpi_hover
+                || prev_share != mw.tokens.hover_share_key
+                || prev_hm != mw.tokens.hover_heatmap_idx
         }
         MainTab::History => {
             let prev = mw.history.hover_x_dp;

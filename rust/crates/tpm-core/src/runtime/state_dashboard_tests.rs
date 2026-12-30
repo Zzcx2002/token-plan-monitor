@@ -66,8 +66,11 @@ fn delta_pct_edge_cases_and_sparkline_safety() {
 fn effective_bento_never_mutates_persisted_pref() {
     let data = DashboardViewData::default();
     assert_eq!(data.ui_prefs.density, DashboardDensity::Bento);
-    assert!(!data.effective_bento(640.0));
+    assert!(!data.effective_bento(552.0));
+    assert!(!data.effective_bento(579.9));
     assert_eq!(data.ui_prefs.density, DashboardDensity::Bento);
+    assert!(data.effective_bento(580.0));
+    assert!(data.effective_bento(612.0));
     assert!(data.effective_bento(700.0));
     assert!(data.effective_bento(920.0));
 }

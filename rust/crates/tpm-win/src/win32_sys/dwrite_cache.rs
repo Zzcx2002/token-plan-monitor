@@ -8,8 +8,8 @@ use super::dwrite::{DWriteEngine, MAX_LAYOUT_CACHE_ENTRIES};
 use super::dwrite_com::{
     quantize_dpi, quantize_layout_dim, ComPtr, DWriteTextRange, TextRole,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, IID_IDWRITE_TEXT_FORMAT1,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP, IID_IDWRITE_TEXT_FORMAT1,
 };
 use super::dwrite_renderer::latin_tnum_ranges;
 use super::dynload::Hresult;
@@ -290,10 +290,13 @@ impl DWriteEngine {
         }
         let (family, weight, use_mono) = match role {
             TextRole::Body | TextRole::Numeric => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
-            TextRole::BodyBold | TextRole::NumericBold => {
+            TextRole::BodyMedium => ("Segoe UI", DWRITE_FONT_WEIGHT_MEDIUM, false),
+            TextRole::BodyBold | TextRole::NumericBold | TextRole::MetricHero => {
                 ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false)
             }
-            TextRole::SubheadLatin => ("Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, false),
+            TextRole::SubheadLatin | TextRole::MetricKpi | TextRole::TitleSemiBold => {
+                ("Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, false)
+            }
             TextRole::Mono => ("Cascadia Mono", DWRITE_FONT_WEIGHT_NORMAL, true),
         };
         let fam_w = to_wide_nul(family);
@@ -513,6 +516,7 @@ impl DWriteEngine {
                     let _ = f(layout.as_ptr(), self.typography_tnum.as_ptr(), range);
                 }
             }
+            super::dwrite_com::apply_character_spacing(&layout, role, font_dip, utf16.len() as u32);
         }
 
         if let Some(cached) = Self::clone_com(&layout) {

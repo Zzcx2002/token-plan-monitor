@@ -208,6 +208,7 @@ fn push_r10b_main(
                 rail_tooltip_item: None,
                 focus_slot: None,
                 hover_tooltip: None,
+                ..SidebarSnapshotOpts::default()
             };
             let frame = render_main_window_snapshot_with_opts(
                 MainSnapshotParams {

@@ -28,3 +28,6 @@ pub mod sys_mac;
 #[cfg(windows)]
 pub mod sys_win;
 pub mod vault;
+
+#[doc(hidden)]
+pub use serde as __serde;

@@ -1,26 +1,29 @@
 #![forbid(unsafe_code)]
 
-//! Wave R11 Overview Bento dashboard (`D-55a`): shared card / density-switcher helpers,
-//! responsive 2-column plan grid with `R10C` borderless pills, and Hero delegation.
+//! Wave R12A Overview Bento dashboard (`D-60b`): shared interactive card helpers,
+//! density switcher, ultrawide 3-column plan grid (`content_w >= 1120dp && plan_count >= 3`,
+//! `card_w <= 460dp`), and delegation to `bento_overview_hero` + `bento_plan_card`.
 
 use tiny_skia::PixmapMut;
-use tpm_core::presentation::{headroom_level, SemanticPalette};
+use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
+use crate::main_window::bento_plan_card::{bento_plan_card_height, render_bento_plan_card};
 use crate::main_window::controls::{
-    draw_action_button, draw_seam, draw_segmented_bar, estimate_text_width_dp, fit_dp, push_text,
-    push_text_centered, HitAction, HitRegion, TextBufItem,
+    draw_segmented_bar, estimate_text_width_dp, push_text, push_text_centered, HitAction,
+    HitRegion, TextBufItem,
 };
 use crate::main_window::tab_overview::{overview_offline, OverviewTabState};
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{
-    draw_card, draw_progress_bar, fill_rounded_rect, hex_color, rgb_color,
-};
+use crate::render::canvas::{draw_card, fill_rounded_rect, hex_color, rgb_color};
 use crate::render::palette_presets::resolve_card_outer_border_rgb;
+use crate::render::surface_tokens::{rgba_color, SoftMainTokens};
 use crate::state::ViewState;
 use crate::state_dashboard::{DashboardDensity, PaletteId};
 use crate::win32_sys::dwrite::TextRole;
 
 pub(crate) const BENTO_GAP_DP: f32 = 12.0;
+pub(crate) const ULTRAWIDE_3COL_MIN_W_DP: f32 = 1120.0;
+pub(crate) const ULTRAWIDE_CARD_MAX_W_DP: f32 = 460.0;
 
 #[inline]
 pub(crate) fn bento_grid_cols(content_w: f32) -> usize {
@@ -28,6 +31,37 @@ pub(crate) fn bento_grid_cols(content_w: f32) -> usize {
         2
     } else {
         1
+    }
+}
+
+/// Ultrawide 3-column plan grid (`>= 1120dp` and `>= 3` plans), 2-col (`700..1119dp`), 1-col (`< 700dp`).
+#[inline]
+pub(crate) fn bento_plan_grid_cols(content_w: f32, plan_count: usize) -> usize {
+    if content_w >= ULTRAWIDE_3COL_MIN_W_DP && plan_count >= 3 {
+        3
+    } else if content_w >= 700.0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Compute `(cols, col_w, grid_origin_x)` enforcing `col_w <= 460dp` in 3-column mode.
+#[inline]
+pub(crate) fn bento_plan_grid_geom(
+    origin_x: f32,
+    content_w: f32,
+    plan_count: usize,
+) -> (usize, f32, f32) {
+    let cols = bento_plan_grid_cols(content_w, plan_count);
+    if cols == 3 {
+        let col_w = ((content_w - 2.0 * BENTO_GAP_DP) / 3.0).min(ULTRAWIDE_CARD_MAX_W_DP);
+        let grid_w = col_w * 3.0 + 2.0 * BENTO_GAP_DP;
+        (3, col_w, origin_x + ((content_w - grid_w) * 0.5).max(0.0))
+    } else if cols == 2 {
+        (2, (content_w - BENTO_GAP_DP) * 0.5, origin_x)
+    } else {
+        (1, content_w, origin_x)
     }
 }
 
@@ -44,26 +78,127 @@ pub(crate) fn draw_bento_card(
     accent_border: bool,
     palette: &SemanticPalette,
 ) {
-    let fill = hex_color(palette.card, 255);
-    let border = if accent_border {
-        hex_color(palette.accent, 255)
+    draw_bento_card_interactive(
+        pm,
+        x,
+        y,
+        w,
+        h,
+        scale,
+        is_dark,
+        palette_id,
+        accent_border,
+        None,
+        palette,
+    );
+}
+
+/// Bento card with restrained hover wash + `1px` bright edge + `card_top_rim` (zero hover shift)
+/// and press micro-inset (`1dp` down, `PRESS_REBOUND` `900/60` spring release).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_bento_card_interactive(
+    pm: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    is_dark: bool,
+    palette_id: PaletteId,
+    accent_border: bool,
+    action: Option<&HitAction>,
+    palette: &SemanticPalette,
+) {
+    let (ht, pt) = action
+        .map(crate::main_window::anim::frame_hover_press)
+        .unwrap_or((0.0, 0.0));
+    let ins_dp = crate::main_window::anim::press_inset_px(pt, scale) / scale.max(0.5);
+    let (dx, dy, dw, dh) = (
+        x + ins_dp,
+        y + ins_dp,
+        (w - ins_dp * 2.0).max(4.0),
+        (h - ins_dp * 2.0).max(4.0),
+    );
+    let card_rgb = parse_hex_rgb(palette.card).unwrap_or((255, 255, 255));
+    let wash_rgb = parse_hex_rgb(palette.hover).unwrap_or(card_rgb);
+    let fill = rgb_color(mix_rgb(card_rgb, wash_rgb, ht), 255);
+    let base_border = if accent_border {
+        parse_hex_rgb(palette.accent).unwrap_or((0, 96, 209))
     } else {
-        let (r, g, b) = resolve_card_outer_border_rgb(is_dark, palette_id);
-        rgb_color((r, g, b), 255)
+        resolve_card_outer_border_rgb(is_dark, palette_id)
+    };
+    let acc_rgb = parse_hex_rgb(palette.accent).unwrap_or(base_border);
+    let border = if !accent_border && ht > 0.01 {
+        rgb_color(mix_rgb(base_border, acc_rgb, ht * 0.65), 255)
+    } else {
+        rgb_color(base_border, 255)
     };
     draw_card(
         pm,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
+        dx * scale,
+        dy * scale,
+        dw * scale,
+        dh * scale,
         12.0 * scale,
         fill,
         border,
     );
+    if ht > 0.01 {
+        let rim = rgba_color(SoftMainTokens::resolve(is_dark).card_top_rim);
+        crate::render::gradients::stroke_top_rim(
+            pm,
+            (dx + 1.0) * scale,
+            (dy + 1.0) * scale,
+            (dw - 2.0).max(2.0) * scale,
+            11.0 * scale,
+            rim,
+        );
+    }
 }
 
 pub(crate) const DENSITY_SWITCH_W_DP: f32 = 184.0;
+pub(crate) const DENSITY_SWITCH_COMPACT_W_DP: f32 = 96.0;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_density_switcher_compact(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    density: DashboardDensity,
+    x: f32,
+    y: f32,
+    h: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) {
+    let items = [
+        (
+            "Bento",
+            HitAction::SelectDashboardDensity(DashboardDensity::Bento),
+        ),
+        (
+            "经典",
+            HitAction::SelectDashboardDensity(DashboardDensity::Classic),
+        ),
+    ];
+    let active = usize::from(density == DashboardDensity::Classic);
+    draw_segmented_bar(
+        pm,
+        texts,
+        hits,
+        x,
+        y,
+        DENSITY_SWITCH_COMPACT_W_DP,
+        h,
+        8.0,
+        scale,
+        &items,
+        active,
+        None,
+        None,
+        palette,
+    );
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_density_switcher(
@@ -107,7 +242,7 @@ pub(crate) fn draw_density_switcher(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_cache_pill(
+pub(super) fn draw_cache_pill(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
@@ -138,7 +273,7 @@ fn draw_cache_pill(
         top_y + 11.0,
         pw,
         16.0,
-        TextRole::BodyBold,
+        TextRole::BodyMedium,
         11.0,
         palette.text_secondary,
     );
@@ -158,7 +293,7 @@ fn draw_cache_pill(
     pw
 }
 
-fn draw_reset_pill_18(
+pub(super) fn draw_reset_pill_18(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     right_x: f32,
@@ -187,179 +322,11 @@ fn draw_reset_pill_18(
         py + 2.0,
         pw,
         14.0,
-        TextRole::BodyBold,
+        TextRole::BodyMedium,
         11.0,
         fg,
     );
     pw
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_bento_plan_card(
-    pm: &mut PixmapMut<'_>,
-    texts: &mut Vec<TextBufItem>,
-    hits: &mut Vec<HitRegion>,
-    state: &ViewState,
-    ov: &OverviewTabState,
-    icons: &BrandIconPool,
-    acc: &crate::state::PlanAccountView,
-    idx: usize,
-    is_dark: bool,
-    pid: PaletteId,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    palette: &SemanticPalette,
-) {
-    draw_bento_card(pm, x, y, w, h, scale, is_dark, pid, false, palette);
-    crate::render::layout_kit::draw_resolved_icon_dp(
-        pm,
-        icons,
-        crate::render::layout_kit::IconRef::resolve(&acc.brand_id),
-        x + 12.0,
-        y + 11.0,
-        16.0,
-        scale,
-        is_dark,
-    );
-    let right_edge = x + w - 12.0;
-    let pill_w = draw_cache_pill(pm, texts, hits, acc, right_edge, y, scale, palette);
-    let title_w = (w - 58.0 - if pill_w > 0.0 { pill_w + 8.0 } else { 0.0 }).max(40.0);
-    push_text(
-        texts,
-        fit_dp(&acc.name, title_w, 13.0),
-        x + 34.0,
-        y + 11.0,
-        title_w,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
-    draw_seam(pm, x + 12.0, y + 38.0, w - 24.0, scale, palette);
-
-    if acc.windows.is_empty() {
-        push_text(
-            texts,
-            "暂无配额窗口数据",
-            x + 12.0,
-            y + 52.0,
-            w - 24.0,
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
-    }
-    for (wi, win) in acc.windows.iter().enumerate() {
-        let wy = y + 40.0 + wi as f32 * 31.0;
-        let rem = (100.0 - win.used_percent).clamp(0.0, 100.0);
-        let rem = crate::main_window::overview_quota_anim::frame_rem_for(
-            idx,
-            wi,
-            &acc.brand_id,
-            &win.label,
-            rem,
-        );
-        let lvl = headroom_level(
-            win.used_percent,
-            &win.tone,
-            &win.risk,
-            win.threshold_percent,
-        );
-        push_text(
-            texts,
-            fit_dp(&win.label, 58.0, 11.0),
-            x + 12.0,
-            wy,
-            58.0,
-            16.0,
-            TextRole::BodyBold,
-            11.0,
-            palette.text_secondary,
-        );
-        if overview_offline::is_window_reset_pending(win) {
-            let pw = draw_reset_pill_18(pm, texts, right_edge, wy, scale, is_dark);
-            let meta = format!("剩余 {:.0}%", rem);
-            let mw = estimate_text_width_dp(&meta, 10.0) * 0.86;
-            push_text(
-                texts,
-                meta,
-                (right_edge - pw - 6.0 - mw).max(x + 72.0),
-                wy + 1.0,
-                mw + 16.0,
-                15.0,
-                TextRole::Numeric,
-                10.0,
-                palette.text_secondary,
-            );
-        } else {
-            let meta = if win.reset_label.trim().is_empty() || win.reset_label.trim() == "—" {
-                format!("剩余 {:.0}%", rem)
-            } else {
-                format!("剩余 {:.0}% · {}", rem, win.reset_label.trim())
-            };
-            let mw = estimate_text_width_dp(&meta, 10.0) * 0.86;
-            push_text(
-                texts,
-                fit_dp(&meta, (right_edge - x - 72.0).max(40.0), 10.0),
-                (right_edge - mw).max(x + 72.0),
-                wy + 1.0,
-                mw + 16.0,
-                15.0,
-                TextRole::Numeric,
-                10.0,
-                palette.text_secondary,
-            );
-        }
-        draw_progress_bar(
-            pm,
-            (x + 12.0) * scale,
-            (wy + 18.0) * scale,
-            (w - 24.0) * scale,
-            6.0 * scale,
-            rem,
-            win.threshold_percent,
-            lvl,
-            palette,
-        );
-    }
-
-    let fy = y + h - 32.0;
-    draw_seam(pm, x + 12.0, fy, w - 24.0, scale, palette);
-    let upd = acc
-        .updated_hint
-        .clone()
-        .unwrap_or_else(|| format!("上次更新 {}", state.updated_label));
-    push_text(
-        texts,
-        fit_dp(&upd, (w - 132.0).max(60.0), 10.0),
-        x + 12.0,
-        fy + 8.0,
-        (w - 132.0).max(60.0),
-        15.0,
-        TextRole::Numeric,
-        10.0,
-        palette.text_tertiary,
-    );
-    if !crate::main_window::settings::page_account::is_keyless_provider(&acc.brand_id) {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            right_edge - 88.0,
-            fy + 4.0,
-            88.0,
-            24.0,
-            scale,
-            "接入 Agent",
-            ov.hookup_menu_for == Some(idx),
-            HitAction::HookupMenu(idx),
-            palette,
-        );
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -401,7 +368,7 @@ pub(crate) fn render_bento_overview(
             content_w - 28.0,
             20.0,
             TextRole::Body,
-            13.0,
+            12.0,
             palette.muted,
         );
         return (y + 76.0, hookup_anchor_y);
@@ -422,20 +389,15 @@ pub(crate) fn render_bento_overview(
     }
     order.retain(|&i| eff_selected.is_none_or(|sel| sel == i));
 
-    let cols = bento_grid_cols(content_w);
-    let col_w = if cols == 2 {
-        (content_w - BENTO_GAP_DP) * 0.5
-    } else {
-        content_w
-    };
-    let card_h_of =
-        |idx: usize| -> f32 { 70.0 + state.accounts[idx].windows.len().max(1) as f32 * 31.0 };
-
+    let (cols, col_w, grid_x) = bento_plan_grid_geom(origin_x, content_w, order.len());
     for chunk in order.chunks(cols) {
-        let row_h = chunk.iter().map(|&i| card_h_of(i)).fold(0.0_f32, f32::max);
+        let row_h = chunk
+            .iter()
+            .map(|&i| bento_plan_card_height(&state.accounts[i]))
+            .fold(0.0_f32, f32::max);
         for (ci, &idx) in chunk.iter().enumerate() {
             let acc = &state.accounts[idx];
-            let cx = origin_x + ci as f32 * (col_w + BENTO_GAP_DP);
+            let cx = grid_x + ci as f32 * (col_w + BENTO_GAP_DP);
             if ov.hookup_menu_for == Some(idx) {
                 hookup_anchor_y = Some(y + 34.0);
             }

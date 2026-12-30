@@ -43,6 +43,7 @@ pub(crate) fn agent_row(
         is_orca,
         is_bot: false,
         source: source.to_string(),
+        workspace: None,
     }
 }
 
@@ -111,6 +112,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         is_orca: true,
                         is_bot: false,
                         source: "orca_session".to_string(),
+                        workspace: None,
                     },
                     collapsed_phase: AgentPhase::WaitingApproval,
                     raw_status: "等待子任务".to_string(),
@@ -131,6 +133,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             is_orca: true,
                             is_bot: false,
                             source: "orca_session".to_string(),
+                            workspace: None,
                         },
                         AgentRowView {
                             title: "Antigravity".to_string(),
@@ -146,6 +149,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                             is_orca: true,
                             is_bot: false,
                             source: "orca_session".to_string(),
+                            workspace: None,
                         },
                     ],
                 },
@@ -165,6 +169,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         is_orca: false,
                         is_bot: false,
                         source: "hook".to_string(),
+                        workspace: None,
                     },
                     collapsed_phase: AgentPhase::WaitingApproval,
                     raw_status: "等待审批 · 命令".to_string(),
@@ -188,6 +193,7 @@ pub(crate) fn push_overview_agents_orca_full(out: &mut Vec<SnapshotScene>, base_
                         is_orca: true,
                         is_bot: false,
                         source: "orca_session".to_string(),
+                        workspace: None,
                     },
                     collapsed_phase: AgentPhase::Idle,
                     raw_status: "等待中".to_string(),
@@ -247,6 +253,7 @@ pub(crate) fn push_r4c3_scenes(
                 risk: "ok".to_string(),
                 threshold_percent: 15.0,
                 reset_label: "2h14m".to_string(),
+                ..Default::default()
             },
             WindowQuotaView {
                 label: "本周窗口".to_string(),
@@ -255,6 +262,7 @@ pub(crate) fn push_r4c3_scenes(
                 risk: "warn".to_string(),
                 threshold_percent: 10.0,
                 reset_label: "3d06h 后重置".to_string(),
+                ..Default::default()
             },
             WindowQuotaView {
                 label: "月度窗口".to_string(),
@@ -263,6 +271,7 @@ pub(crate) fn push_r4c3_scenes(
                 risk: "ok".to_string(),
                 threshold_percent: 10.0,
                 reset_label: "12d".to_string(),
+                ..Default::default()
             },
             WindowQuotaView {
                 label: "备用额度".to_string(),
@@ -271,12 +280,10 @@ pub(crate) fn push_r4c3_scenes(
                 risk: "ok".to_string(),
                 threshold_percent: 10.0,
                 reset_label: "重置 21d".to_string(),
+                ..Default::default()
             },
         ],
-        last_error: None,
-        is_stale: false,
-        stale_hint: None,
-        updated_hint: None,
+        ..Default::default()
     };
 
     // #35: main__overview_rings_banner__dark__100pct.png

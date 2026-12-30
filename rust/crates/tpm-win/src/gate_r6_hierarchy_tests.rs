@@ -357,8 +357,8 @@ fn gate_r6_3_all_91_scenes_alpha_and_obsidian_island() -> Result<(), String> {
     let scenes = build_snapshot_scenes();
     assert_eq!(
         scenes.len(),
-        153,
-        "expected 153 scenes, got {}",
+        167,
+        "expected 167 scenes, got {}",
         scenes.len()
     );
 

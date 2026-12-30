@@ -15,6 +15,8 @@ mod vault_write;
 
 #[cfg(test)]
 mod tests_v2;
+#[cfg(test)]
+mod tests_v2_dto;
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{self, AssertUnwindSafe};

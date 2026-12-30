@@ -29,6 +29,7 @@ pub mod collector_retention;
 #[cfg(test)]
 mod collector_tests;
 pub mod export_helper;
+pub mod plan_projection;
 pub mod proc_platform;
 pub mod state;
 pub mod state_dashboard;

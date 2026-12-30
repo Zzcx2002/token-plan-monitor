@@ -27,6 +27,7 @@ pub(crate) use crate::runtime::collector_history_io::{
 };
 use crate::runtime::collector_local_providers::LocalProviderAccountCache;
 use crate::runtime::collector_plan_view::{cached_json_to_plan_view, snapshot_to_plan_view};
+use crate::runtime::plan_projection::apply_plan_tier_override;
 
 use crate::http::{
     parse_and_validate_http_url, HttpError, HttpRequest, HttpResponse, HttpTransport,
@@ -260,7 +261,11 @@ where
                     "collector",
                     &format!("rejected custom base_url for {}: {msg}", acc.provider),
                 );
-                return error_plan_view(&acc.account_id, &name, &brand_id, msg);
+                return {
+                    let mut v = error_plan_view(&acc.account_id, &name, &brand_id, msg);
+                    apply_plan_tier_override(&mut v, acc);
+                    v
+                };
             }
         },
         None => None,
@@ -296,7 +301,10 @@ where
     match poll_res {
         Ok(snap) => {
             persist_snapshot_and_history(data_dir, acc, account_hash.as_deref(), &snap);
-            snapshot_to_plan_view(&acc.account_id, &name, &brand_id, &snap, threshold_pct, now)
+            let mut view =
+                snapshot_to_plan_view(&acc.account_id, &name, &brand_id, &snap, threshold_pct, now);
+            apply_plan_tier_override(&mut view, acc);
+            view
         }
         Err(Some(err))
             if acc.provider == "codex"
@@ -305,12 +313,14 @@ where
                     ErrorCategory::Authentication | ErrorCategory::NoActivePlan
                 ) =>
         {
-            error_plan_view(
+            let mut view = error_plan_view(
                 &acc.account_id,
                 &name,
                 &brand_id,
                 sanitized_codex_error(&err).to_string(),
-            )
+            );
+            apply_plan_tier_override(&mut view, acc);
+            view
         }
         Err(err_opt) => {
             if let Some(cached) = load_cached_snapshot_at(
@@ -332,17 +342,17 @@ where
                     sanitized_provider_error(&acc.provider, e).to_string(),
                 ),
             };
-            PlanAccountView {
+            let mut view = PlanAccountView {
                 id: acc.account_id.clone(),
                 name,
                 brand_id,
                 tone: tone.to_string(),
                 windows: Vec::new(),
                 last_error: Some(msg),
-                is_stale: false,
-                stale_hint: None,
-                updated_hint: None,
-            }
+                ..Default::default()
+            };
+            apply_plan_tier_override(&mut view, acc);
+            view
         }
     }
 }
@@ -370,11 +380,8 @@ fn error_plan_view(account_id: &str, name: &str, brand_id: &str, msg: String) ->
         name: name.to_string(),
         brand_id: brand_id.to_string(),
         tone: "error".to_string(),
-        windows: Vec::new(),
         last_error: Some(msg),
-        is_stale: false,
-        stale_hint: None,
-        updated_hint: None,
+        ..Default::default()
     }
 }
 
@@ -509,5 +516,8 @@ pub(crate) fn load_cached_snapshot_at(
         now,
         err,
     )
-    .map(|meta| meta.view)
+    .map(|mut meta| {
+        apply_plan_tier_override(&mut meta.view, acc);
+        meta.view
+    })
 }

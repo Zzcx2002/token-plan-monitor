@@ -388,7 +388,13 @@ mod r9_1b2_tests {
                 (&a.text, a.x, a.y, a.max_w, a.max_h, a.role, a.font_dp, a.centered),
                 (&b.text, b.x, b.y, b.max_w, b.max_h, b.role, b.font_dp, b.centered)
             );
-            if matches!(a.role, TextRole::Numeric | TextRole::NumericBold) {
+            if matches!(
+                a.role,
+                TextRole::Numeric
+                    | TextRole::NumericBold
+                    | TextRole::MetricHero
+                    | TextRole::MetricKpi
+            ) {
                 tinted += usize::from(a.rgb != b.rgb);
             } else {
                 assert_eq!(a.rgb, b.rgb);
@@ -415,6 +421,7 @@ mod r9_1b2_tests {
                 is_orca: false,
                 is_bot: false,
                 source: source.into(),
+                workspace: None,
             },
             subagents: Vec::new(),
             collapsed_phase: AgentPhase::Running,
@@ -460,6 +467,7 @@ mod r9_1b2_tests {
                 tone: "ok".into(),
                 risk: "low".into(),
                 threshold_percent: 20.0,
+                ..Default::default()
             })
             .collect();
         for cw in [392.0_f32, 704.0] {
@@ -541,7 +549,13 @@ mod r9_1b2_tests {
                     (a.role, a.font_dp, a.centered),
                     (b.role, b.font_dp, b.centered)
                 );
-                if matches!(a.role, TextRole::Numeric | TextRole::NumericBold) {
+                if matches!(
+                    a.role,
+                    TextRole::Numeric
+                        | TextRole::NumericBold
+                        | TextRole::MetricHero
+                        | TextRole::MetricKpi
+                ) {
                     if a.rgb != b.rgb {
                         tinted += 1;
                     }

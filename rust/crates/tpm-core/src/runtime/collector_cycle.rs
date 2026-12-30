@@ -39,6 +39,7 @@ use crate::runtime::collector_metered::{
 };
 use crate::runtime::collector_plan_view::snapshot_to_plan_view;
 use crate::runtime::collector_proxy::{reconcile_lazy_proxy_with_backend, LazyProxyHandle};
+use crate::runtime::plan_projection::apply_plan_tier_override;
 use crate::runtime::state::SharedStateHandle;
 use crate::runtime::state_load::{
     default_agents_file_with_idle, load_live_view_state_with_agents,
@@ -375,7 +376,7 @@ pub fn run_one_cycle(
                         let hash = quota_account_hash(&acc.provider, None);
                         persist_snapshot_and_history(data_dir, acc, hash.as_deref(), &snap);
                         let (name, brand_id) = resolve_account_display(acc);
-                        let view = snapshot_to_plan_view(
+                        let mut view = snapshot_to_plan_view(
                             &acc.account_id,
                             &name,
                             &brand_id,
@@ -383,6 +384,7 @@ pub fn run_one_cycle(
                             threshold,
                             now,
                         );
+                        apply_plan_tier_override(&mut view, acc);
                         if let Some(slot) = cached.iter_mut().find(|x| x.id == acc.account_id) {
                             *slot = view;
                         } else {

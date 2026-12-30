@@ -27,9 +27,9 @@ pub(super) fn draw_and_record_overview_phase(
     palette: &tpm_core::presentation::SemanticPalette,
 ) {
     use crate::render::agent_phase_anim::{
-        build_phase_slot, draw_agent_phase_icon, main_frame_reduce_motion,
-        main_frame_snapshot_mode, main_panel_grad, phase_anim_kind_for, record_main_phase_slot,
-        SlotBgSpec,
+        build_phase_slot_mode, draw_agent_phase_icon, main_frame_reduce_motion,
+        main_frame_snapshot_mode, main_panel_grad, phase_anim_kind_for,
+        phase_color_mode_for_palette, record_main_phase_slot, SlotBgSpec,
     };
     let (reduced, snap) = (main_frame_reduce_motion(), main_frame_snapshot_mode());
     let bg_card = crate::render::canvas::hex_color(palette.card, 255);
@@ -60,9 +60,18 @@ pub(super) fn draw_and_record_overview_phase(
                 clip_w: 0,
                 clip_rad_q4: 0,
             };
+            let _ = is_dark;
             let clamp = [left_clamp_px, g.vp_top_px, right_clamp_px, g.vp_bot_px];
-            record_main_phase_slot(build_phase_slot(
-                k, cx_px, cy_px, size_dp, scale, is_dark, bg, clamp, g.surf_px,
+            record_main_phase_slot(build_phase_slot_mode(
+                k,
+                cx_px,
+                cy_px,
+                size_dp,
+                scale,
+                phase_color_mode_for_palette(palette),
+                bg,
+                clamp,
+                g.surf_px,
             ));
         }
     }

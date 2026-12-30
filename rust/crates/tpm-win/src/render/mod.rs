@@ -9,6 +9,7 @@ pub mod app_icon;
 pub mod brand_icons;
 mod brand_icons_scale;
 pub mod canvas;
+mod canvas_card_fast;
 pub mod canvas_chrome;
 pub mod gradients;
 // `icons::draw_branch_rail` is still used by `bench_scenes.rs` (`bench-harness`); keep `icons.rs` 0 diff.
@@ -18,3 +19,4 @@ pub mod layout_kit;
 pub mod menu_icons;
 pub mod palette_presets;
 pub mod surface_tokens;
+pub mod tier_badge;

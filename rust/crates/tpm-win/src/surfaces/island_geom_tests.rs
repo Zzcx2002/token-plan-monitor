@@ -19,6 +19,7 @@ fn sample_agent(phase: AgentPhase, title: &str, status_text: &str) -> AgentRowVi
         is_orca: false,
         is_bot: false,
         source: "hook".to_string(),
+        workspace: None,
     }
 }
 

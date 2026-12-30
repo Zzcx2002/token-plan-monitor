@@ -10,9 +10,9 @@ use std::time::Instant;
 use super::apply_hookup;
 use super::{
     guard_mimo_plan_key, security, AgentProbeEntry, SettingsState, EDIT_ACC_BASE_URL,
-    EDIT_ACC_INTERVAL, EDIT_ACC_KEY, EDIT_ACC_SK, EDIT_ACC_THRESH, EDIT_AGENT_COOLDOWN,
-    EDIT_MET_BUDGET_DAY, EDIT_MET_BUDGET_MON, EDIT_MET_LABEL, EDIT_MET_PORT, EDIT_MET_SPIKE,
-    EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
+    EDIT_ACC_INTERVAL, EDIT_ACC_KEY, EDIT_ACC_SK, EDIT_ACC_THRESH, EDIT_ACC_TIER_OVERRIDE,
+    EDIT_AGENT_COOLDOWN, EDIT_MET_BUDGET_DAY, EDIT_MET_BUDGET_MON, EDIT_MET_LABEL, EDIT_MET_PORT,
+    EDIT_MET_SPIKE, EDIT_PREFS_REFRESH_MINUTES, EDIT_PREFS_RETENTION,
 };
 
 impl SettingsState {
@@ -63,6 +63,16 @@ impl SettingsState {
                 self.raise_validation_error(EDIT_ACC_KEY, e.to_string());
                 return false;
             }
+        }
+        if !self.acc_tier_override.trim().is_empty()
+            && tpm_core::providers::models::sanitize_plan_tier_override(&self.acc_tier_override)
+                .is_none()
+        {
+            self.raise_validation_error(
+                EDIT_ACC_TIER_OVERRIDE,
+                "等级仅支持标准档位（如 Free / Pro / Max / Ultra），或留空自动识别",
+            );
+            return false;
         }
         true
     }

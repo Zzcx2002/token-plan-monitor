@@ -4,13 +4,16 @@
 //! and sanitized offline cache metadata helpers (Wave R10C).
 
 use crate::presentation::labels::sanitize_display_label;
-use crate::providers::models::{ErrorCategory, ProviderErrorDetail, UsageSnapshot};
+use crate::providers::models::{
+    extract_plan_tier, ErrorCategory, ProviderErrorDetail, UsageSnapshot,
+};
 #[cfg(test)]
 use chrono::FixedOffset;
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 
 use crate::runtime::collector_history_io::format_reset_countdown;
+use crate::runtime::plan_projection::{project_window_burn_rate, window_time_progress};
 use crate::runtime::state::{PlanAccountView, WindowQuotaView};
 
 pub const RESET_PENDING_LABEL: &str = "重置待确认";
@@ -141,6 +144,10 @@ pub fn snapshot_to_plan_view(
                 &mut worst,
             );
             let (reset_label, risk) = evaluate_window_reset(w.reset_at, now);
+            let proj = project_window_burn_rate(&w.kind, w.used_percent, w.reset_at, now);
+            let time_progress = proj
+                .and_then(|p| p.time_progress)
+                .or_else(|| window_time_progress(&w.kind, w.reset_at, now));
             WindowQuotaView {
                 label: w
                     .label
@@ -151,9 +158,16 @@ pub fn snapshot_to_plan_view(
                 risk,
                 threshold_percent: threshold_pct,
                 reset_label,
+                quota: w.quota.filter(|v| v.is_finite() && *v >= 0.0),
+                used: w.used.filter(|v| v.is_finite() && *v >= 0.0),
+                burn_rate_pct_per_hour: proj.map(|p| p.rate_pct_per_hour),
+                eta_seconds: proj.and_then(|p| p.eta_seconds),
+                time_progress,
             }
         })
         .collect();
+    let plan_tier = extract_plan_tier(snap.plan_name.as_deref(), &snap.plan_type);
+    let plan_tier_source = plan_tier.as_ref().map(|_| "parsed".to_string());
     PlanAccountView {
         id: account_id.into(),
         name: name.into(),
@@ -164,6 +178,9 @@ pub fn snapshot_to_plan_view(
         is_stale: false,
         stale_hint: None,
         updated_hint: None,
+        plan_name: snap.plan_name.clone(),
+        plan_tier,
+        plan_tier_source,
     }
 }
 
@@ -284,21 +301,24 @@ pub(crate) fn cached_json_to_plan_view(
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite())
                 .map_or(0.0, |v| v.clamp(0.0, 100.0));
+            let kind = w.get("kind").and_then(Value::as_str).unwrap_or("window");
             let label = w
                 .get("label")
                 .and_then(Value::as_str)
                 .map(sanitize_display_label)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    default_window_label(w.get("kind").and_then(Value::as_str).unwrap_or("window"))
-                });
+                .unwrap_or_else(|| default_window_label(kind));
             let tone = classify_tone((100.0 - used).clamp(0.0, 100.0), threshold_pct, &mut worst);
-            let (reset_label, risk) = evaluate_window_reset(
-                w.get("reset_at")
-                    .and_then(Value::as_str)
-                    .and_then(parse_rfc3339_utc),
-                now,
-            );
+            let reset_at = w
+                .get("reset_at")
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339_utc);
+            let (reset_label, risk) = evaluate_window_reset(reset_at, now);
+            let ref_now = queried_at.unwrap_or(now);
+            let proj = project_window_burn_rate(kind, used, reset_at, ref_now);
+            let time_progress = proj
+                .and_then(|p| p.time_progress)
+                .or_else(|| window_time_progress(kind, reset_at, ref_now));
             WindowQuotaView {
                 label,
                 used_percent: used,
@@ -306,12 +326,35 @@ pub(crate) fn cached_json_to_plan_view(
                 risk,
                 threshold_percent: threshold_pct,
                 reset_label,
+                quota: w
+                    .get("quota")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.0),
+                used: w
+                    .get("used")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.0),
+                burn_rate_pct_per_hour: proj.map(|p| p.rate_pct_per_hour),
+                eta_seconds: proj.and_then(|p| p.eta_seconds),
+                time_progress,
             }
         })
         .collect();
     let updated_hint = queried_at.map(format_updated_hint);
     let compact_updated_hint = queried_at.map(format_compact_updated_hint);
     let stale_hint = format_stale_hint(provider, err);
+    let plan_name = snap
+        .get("plan_name")
+        .and_then(Value::as_str)
+        .map(sanitize_display_label)
+        .filter(|s| !s.is_empty());
+    let plan_type = snap.get("plan_type").and_then(Value::as_str).unwrap_or("");
+    let plan_tier = if provider == "volcengine" && plan_type == "coding_plan" {
+        None
+    } else {
+        extract_plan_tier(plan_name.as_deref(), plan_type)
+    };
+    let plan_tier_source = plan_tier.as_ref().map(|_| "parsed".to_string());
     let view = PlanAccountView {
         id: account_id.into(),
         name: name.into(),
@@ -322,6 +365,9 @@ pub(crate) fn cached_json_to_plan_view(
         is_stale: true,
         stale_hint: Some(stale_hint.clone()),
         updated_hint: updated_hint.clone(),
+        plan_name,
+        plan_tier,
+        plan_tier_source,
     };
     Some(CachedPlanViewMeta {
         view,

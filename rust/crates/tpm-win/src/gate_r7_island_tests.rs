@@ -56,6 +56,7 @@ fn bot_agent(phase: AgentPhase) -> AgentRowView {
         is_orca: true,
         is_bot: true,
         source: "orca_session".to_string(),
+        workspace: None,
     }
 }
 

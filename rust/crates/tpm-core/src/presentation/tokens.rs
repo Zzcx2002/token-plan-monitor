@@ -194,6 +194,22 @@ pub const TYPE_SCALE_DP: [u16; 7] = [
     FONT_MICRO_DP,
 ];
 
+// Wave R12A Dashboard v2 5-step desktop typography scale (pure integers, >= 10dp)
+pub const FONT_METRIC_HERO_DP: u16 = 28;
+pub const FONT_METRIC_HERO_MAX_DP: u16 = 30;
+pub const FONT_METRIC_KPI_DP: u16 = 22;
+pub const FONT_SECTION_TITLE_DP: u16 = 14;
+pub const FONT_BODY_LABEL_DP: u16 = 12;
+pub const FONT_META_BADGE_DP: u16 = 11;
+pub const TYPE_SCALE_MAX_DP: u16 = FONT_METRIC_HERO_MAX_DP;
+pub const DESKTOP_TYPE_SCALE_DP: [u16; 5] = [
+    FONT_METRIC_HERO_DP,
+    FONT_METRIC_KPI_DP,
+    FONT_SECTION_TITLE_DP,
+    FONT_BODY_LABEL_DP,
+    FONT_META_BADGE_DP,
+];
+
 // Motion durations (ms)
 pub const NAV_THUMB_SPRING_MS: u32 = 180;
 pub const SIDEBAR_TOGGLE_MS: u32 = 140;
@@ -289,6 +305,15 @@ mod tests {
             assert!(pair[0] > pair[1]);
         }
         for &size in &TYPE_SCALE_DP {
+            assert!(size >= 10);
+        }
+
+        assert_eq!(DESKTOP_TYPE_SCALE_DP, [28, 22, 14, 12, 11]);
+        assert_eq!(TYPE_SCALE_MAX_DP, 30);
+        for pair in DESKTOP_TYPE_SCALE_DP.windows(2) {
+            assert!(pair[0] > pair[1]);
+        }
+        for &size in &DESKTOP_TYPE_SCALE_DP {
             assert!(size >= 10);
         }
     }

@@ -13,7 +13,7 @@ use crate::main_window::settings::components::{
     draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_toggle_switch,
 };
 use crate::main_window::settings::{
-    SettingsState, EDIT_ACC_BASE_URL, EDIT_ACC_INTERVAL, EDIT_ACC_THRESH,
+    SettingsState, EDIT_ACC_BASE_URL, EDIT_ACC_INTERVAL, EDIT_ACC_THRESH, EDIT_ACC_TIER_OVERRIDE,
 };
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::edit_host::EditFieldSpec;
@@ -186,6 +186,27 @@ pub(super) fn render_account_advanced_section(
             );
             y += 32.0;
         }
+        y += draw_edit_field(
+            pm,
+            texts,
+            hits,
+            edits,
+            EDIT_ACC_TIER_OVERRIDE,
+            "手动标注套餐等级（可选，留空自动识别）",
+            &st.acc_tier_override,
+            "例如 Pro / Max / Ultra",
+            gx,
+            y,
+            gw,
+            false,
+            false,
+            st.field_error(EDIT_ACC_TIER_OVERRIDE),
+            st.shake_for(EDIT_ACC_TIER_OVERRIDE),
+            viewport_top,
+            viewport_bot,
+            scale,
+            palette,
+        );
         y += draw_toggle_switch(
             pm,
             texts,

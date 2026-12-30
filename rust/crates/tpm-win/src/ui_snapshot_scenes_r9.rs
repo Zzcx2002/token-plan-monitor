@@ -184,6 +184,7 @@ pub(crate) fn push_r9_scenes(
                 rail_tooltip_item: Some(3),
                 focus_slot: None,
                 hover_tooltip: None,
+                ..SidebarSnapshotOpts::default()
             },
             SettingsState::default,
         );
@@ -231,6 +232,7 @@ pub(crate) fn push_r9_scenes(
                 rail_tooltip_item: None,
                 focus_slot: Some(3),
                 hover_tooltip: None,
+                ..SidebarSnapshotOpts::default()
             },
             SettingsState::default,
         );

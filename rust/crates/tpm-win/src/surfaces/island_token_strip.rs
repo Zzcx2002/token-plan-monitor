@@ -223,6 +223,7 @@ mod tests {
             is_orca,
             is_bot,
             source: "orca_session".into(),
+            workspace: None,
         }
     }
 

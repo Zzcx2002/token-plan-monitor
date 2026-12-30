@@ -56,11 +56,9 @@ fn quota_low_edge_trigger_rearms_and_detects_reset() {
             risk: String::new(),
             threshold_percent: 10.0,
             reset_label: "1h".to_string(),
+            ..Default::default()
         }],
-        last_error: None,
-        is_stale: false,
-        stale_hint: None,
-        updated_hint: None,
+        ..Default::default()
     }];
     let first = ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), now);
     assert_eq!(first.len(), 1);
@@ -96,11 +94,9 @@ fn alert_policy_suppresses_disabled_categories() {
             risk: String::new(),
             threshold_percent: 10.0,
             reset_label: "1h".to_string(),
+            ..Default::default()
         }],
-        last_error: None,
-        is_stale: false,
-        stale_hint: None,
-        updated_hint: None,
+        ..Default::default()
     }];
     s.agents = vec![AgentRowView {
         title: "Claude Code".to_string(),
@@ -116,6 +112,7 @@ fn alert_policy_suppresses_disabled_categories() {
         is_orca: false,
         is_bot: false,
         source: "hook".to_string(),
+        workspace: None,
     }];
     let mut policy = AlertPolicy::all_enabled(30);
     policy.notify_on_reset = false;
@@ -156,6 +153,7 @@ fn agent_cooldown_and_budget_suppression_work() {
         is_orca: false,
         is_bot: false,
         source: "hook".to_string(),
+        workspace: None,
     }];
     assert_eq!(
         ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)

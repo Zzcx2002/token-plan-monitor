@@ -247,7 +247,13 @@ fn card_l0_gradient_gate7_top_lock_and_bottom_stops_light_and_dark() -> Result<(
     let renderer = SharedRenderer::new();
     for (is_dark, expected_bot) in [(false, (0xEC, 0xEE, 0xF2)), (true, (0x16, 0x16, 0x18))] {
         let state = fixture_view_state(is_dark, false);
-        let expected_top = hex_rgb(resolve_palette(is_dark).surface);
+        let expected_top = hex_rgb(
+            crate::render::palette_presets::resolve_palette_preset(
+                is_dark,
+                crate::state_dashboard::PaletteId::Blue,
+            )
+            .surface,
+        );
         let mut card = DesktopCardSurface::new(100, 100, 384, 168, is_dark, false)?;
         assert_ne!(card.window().ex_style() & 0x0800_0000, 0);
         card.show(&state, &renderer)?;
@@ -275,6 +281,7 @@ fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Resu
         risk: risk.to_string(),
         threshold_percent: 10.0,
         reset_label: String::new(),
+        ..Default::default()
     };
     assert!(!window_has_real_risk(&mk("ok", "")));
     assert!(!window_has_real_risk(&mk("ok", "ok")));
@@ -299,6 +306,7 @@ fn card_agent_overflow_bot_glyph_d35_d27_and_preserved_geom_invariants() -> Resu
         is_orca: true,
         is_bot: true,
         source: "orca_session".to_string(),
+        workspace: None,
     }];
     assert!(!is_visible_card_agent(&state.agents[0]) && !card_has_agents(&state));
 

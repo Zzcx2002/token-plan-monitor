@@ -71,8 +71,11 @@ pub(super) fn draw_card_account_subheader(
         card_offline::draw_card_stale_badge(items, acc, stale_right, hdr_y, max_stale_w, cx);
     let stale_gap = if stale_w > 0.0 { stale_w + 6.0 } else { 0.0 };
     let nw = (w_dp as f32 - pad_dp * 2.0 - 20.0 - res - stale_gap).max(40.0);
+    let fitted_name = fit_dp(&acc.name, nw, title_dp);
+    let est_nw = estimate_text_width_dp(&fitted_name, title_dp).min(nw);
+    let pid = crate::render::palette_presets::active_frame_palette();
     items.push((
-        fit_dp(&acc.name, nw, title_dp),
+        fitted_name,
         pad_dp + 18.0,
         hdr_y + 1.0,
         nw,
@@ -80,6 +83,21 @@ pub(super) fn draw_card_account_subheader(
         title_dp,
         hex_rgb(cx.pal.text),
     ));
+    let badge_x = pad_dp + 18.0 + est_nw + 6.0;
+    let badge_avail = (stale_right - stale_gap - badge_x).max(0.0);
+    crate::render::tier_badge::draw_tier_badge_card(
+        v,
+        items,
+        mask,
+        acc.plan_tier.as_deref(),
+        badge_x,
+        hdr_y + 1.5,
+        badge_avail,
+        cx.s,
+        cx.is_dark,
+        pid,
+        cx.pal,
+    );
     if extra_win > 0 {
         let ptxt = format_plus_count(extra_win, " 窗口");
         let pw = (estimate_text_width_dp(&ptxt, meta_dp) + 12.0).clamp(40.0, 56.0);

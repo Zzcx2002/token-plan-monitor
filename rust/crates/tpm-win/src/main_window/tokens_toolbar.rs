@@ -86,27 +86,55 @@ pub(crate) fn render_tokens_toolbar(
     let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
     let geom = compute_tokens_toolbar_geometry(origin_x, content_w);
     let mut range_w = geom.range_w;
-    let dens_x = origin_x + content_w
-        - 204.0
-        - 8.0
-        - crate::main_window::bento_overview::DENSITY_SWITCH_W_DP;
-    let show_density = content_w >= 780.0;
+    let use_bento = density.effective_bento(content_w);
+    let has_filter = ts.model_filter.is_some() || ts.source_id != "all";
+    let inline_filter_w = if use_bento && has_filter { 72.0 } else { 0.0 };
+    let inline_reset_w = if use_bento && ts.range == TokenRange::Session {
+        72.0
+    } else {
+        0.0
+    };
+    let show_density = content_w >= crate::state_dashboard::BENTO_MIN_CONTENT_W_DP;
+    let use_full_density = content_w >= 780.0;
+    let dens_w = if use_full_density {
+        crate::main_window::bento_overview::DENSITY_SWITCH_W_DP
+    } else {
+        crate::main_window::bento_overview::DENSITY_SWITCH_COMPACT_W_DP
+    };
+    let (csv_w, copy_w, cur_w, btn_gap) = if use_full_density {
+        (70.0_f32, 70.0_f32, 48.0_f32, 8.0_f32)
+    } else {
+        (62.0_f32, 62.0_f32, 42.0_f32, 4.0_f32)
+    };
+    let right_actions_w = csv_w + btn_gap + copy_w + btn_gap + cur_w;
+    let dens_gap = if use_full_density { 8.0_f32 } else { 6.0_f32 };
+    let dens_x = origin_x + content_w - right_actions_w - dens_gap - dens_w;
     if show_density {
-        range_w = range_w.min((dens_x - 8.0 - origin_x).max(140.0));
+        range_w = range_w
+            .min((dens_x - dens_gap - inline_filter_w - inline_reset_w - origin_x).max(140.0));
+    } else if use_bento && (inline_filter_w > 0.0 || inline_reset_w > 0.0) {
+        range_w = range_w.min(
+            (origin_x + content_w - 212.0 - inline_filter_w - inline_reset_w - origin_x).max(140.0),
+        );
     }
     let range_items = token_range_bar_labels(range_w);
     let range_idx = TokenRange::ALL
         .iter()
         .position(|r| *r == ts.range)
         .unwrap_or(1);
+    let range_h = if show_density && range_w < 312.0 {
+        24.0
+    } else {
+        tb_h
+    };
     draw_segmented_bar(
         pm,
         texts,
         hits,
         origin_x,
-        y,
+        y + (tb_h - range_h) * 0.5,
         range_w,
-        tb_h,
+        range_h,
         8.0,
         scale,
         &range_items,
@@ -115,15 +143,50 @@ pub(crate) fn render_tokens_toolbar(
         None,
         palette,
     );
+    // Merge `返回全部` (and Session reset) inline beside range segmented control in Bento mode (~36dp saved).
+    let mut fx = origin_x + range_w + 6.0;
+    if use_bento && ts.range == TokenRange::Session {
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            fx,
+            y,
+            64.0,
+            tb_h,
+            scale,
+            "重置会话",
+            false,
+            HitAction::ResetTokenSession,
+            palette,
+        );
+        fx += 70.0;
+    }
+    if use_bento && has_filter {
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            fx,
+            y,
+            64.0,
+            tb_h,
+            scale,
+            "返回全部",
+            false,
+            HitAction::ClearTokenModelFilter,
+            palette,
+        );
+    }
     let mut bx = origin_x + content_w;
-    bx -= 70.0;
+    bx -= csv_w;
     draw_action_button(
         pm,
         texts,
         hits,
         bx,
         y,
-        70.0,
+        csv_w,
         tb_h,
         scale,
         "导出 CSV",
@@ -131,7 +194,7 @@ pub(crate) fn render_tokens_toolbar(
         HitAction::ExportTokenCsv,
         palette,
     );
-    bx -= 78.0;
+    bx -= copy_w + btn_gap;
     let copied = ts.is_copied(now);
     draw_action_button(
         pm,
@@ -139,7 +202,7 @@ pub(crate) fn render_tokens_toolbar(
         hits,
         bx,
         y,
-        70.0,
+        copy_w,
         tb_h,
         scale,
         if copied {
@@ -160,14 +223,14 @@ pub(crate) fn render_tokens_toolbar(
             hex_color(palette.button_text, 255),
         );
     }
-    bx -= 56.0;
+    bx -= cur_w + btn_gap;
     draw_action_button(
         pm,
         texts,
         hits,
         bx,
         y,
-        48.0,
+        cur_w,
         tb_h,
         scale,
         if ts.currency_usd { "USD" } else { "CNY" },
@@ -176,17 +239,16 @@ pub(crate) fn render_tokens_toolbar(
         palette,
     );
     if show_density {
-        crate::main_window::bento_overview::draw_density_switcher(
-            pm,
-            texts,
-            hits,
-            density,
-            dens_x,
-            y + (tb_h - 24.0).max(0.0) * 0.5,
-            24.0,
-            scale,
-            palette,
-        );
+        let dy = y + (tb_h - 24.0).max(0.0) * 0.5;
+        if use_full_density {
+            crate::main_window::bento_overview::draw_density_switcher(
+                pm, texts, hits, density, dens_x, dy, 24.0, scale, palette,
+            );
+        } else {
+            crate::main_window::bento_overview::draw_density_switcher_compact(
+                pm, texts, hits, density, dens_x, dy, 24.0, scale, palette,
+            );
+        }
     }
     y += tb_h + 6.0;
 
@@ -277,7 +339,7 @@ pub(crate) fn render_tokens_toolbar(
         palette,
     );
     y += tb_h + 6.0;
-    if ts.range == TokenRange::Session || ts.model_filter.is_some() || ts.source_id != "all" {
+    if !use_bento && (ts.range == TokenRange::Session || has_filter) {
         y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
             pm,
             texts,

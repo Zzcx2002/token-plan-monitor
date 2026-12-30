@@ -292,6 +292,7 @@ fn truth_table_rows_9_to_12_alerts_suppression_early_refresh_and_schedule_gate()
             risk: String::new(),
             threshold_percent: 10.0,
             reset_label: "2h".to_string(),
+            ..Default::default()
         }],
         ..Default::default()
     }];
@@ -415,11 +416,13 @@ fn ui_s54_reset_format_tooltip_page_account_copy_and_contrast() -> TestRes {
             risk: "重置待确认".into(),
             threshold_percent: 10.0,
             reset_label: "重置待确认".into(),
+            ..Default::default()
         }],
         last_error: None,
         is_stale: true,
         stale_hint: Some("客户端未运行或刷新超时，展示最近缓存".into()),
         updated_hint: Some("上次更新 12-28 14:30".into()),
+        ..Default::default()
     };
     assert_eq!(
         compact_updated_hint_from_plan(&stale_acc).as_deref(),

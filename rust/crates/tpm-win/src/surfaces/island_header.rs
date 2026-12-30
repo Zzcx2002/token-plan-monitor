@@ -70,6 +70,11 @@ pub(in crate::surfaces) fn draw_expanded_header(
             rgb_color(ISLAND_DARK.approval_pill, 255),
             rgb_tuple(ISLAND_DARK.approval_pill_text),
         )
+    } else if pill_tone == "waiting" {
+        (
+            rgb_color(crate::surfaces::island_title::ISLAND_WAITING_SHELL_BG, 255),
+            rgb_tuple(crate::surfaces::island_title::ISLAND_WAITING_FG),
+        )
     } else {
         let (bg, fg) = tone_colors(pill_tone, pal);
         (hex_rgba(bg, 255), hex_rgb(fg))

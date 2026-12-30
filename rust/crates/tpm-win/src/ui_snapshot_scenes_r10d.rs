@@ -51,6 +51,7 @@ fn mk_row(
         is_orca,
         is_bot,
         source: source.to_string(),
+        workspace: None,
     }
 }
 

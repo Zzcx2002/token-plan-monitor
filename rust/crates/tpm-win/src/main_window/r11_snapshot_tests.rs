@@ -81,7 +81,7 @@ fn r11_30_new_scenes_153_total_all_16_groups_and_gate7_alpha() -> Result<(), Str
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 153);
+    assert_eq!(scenes.len(), 167);
     let mut ids = HashSet::new();
     for s in &scenes {
         assert!(ids.insert(s.id.as_str()), "duplicate scene id {}", s.id);
@@ -239,7 +239,7 @@ fn pass2_crossfilter_and_heatmap_tooltips_opaque_255() -> Result<(), String> {
             let (_, lines, ax, ay) = heatmap_hover_tooltip(0, 73);
             let spec = layout_hover_tooltip(&lines, ax, ay, 920.0, 760.0)
                 .ok_or_else(|| "heatmap tooltip layout none".to_string())?;
-            assert_tooltip_opaque_bg(&f, spec.rect, (44, 46, 54));
+            assert_tooltip_opaque_bg(&f, spec.rect, (39, 52, 52));
         } else {
             let cf_dark = theme == "dark";
             let cf_base = crate::state_fixtures::fixture_view_state(cf_dark, false);
@@ -247,7 +247,7 @@ fn pass2_crossfilter_and_heatmap_tooltips_opaque_255() -> Result<(), String> {
             let spec = layout_hover_tooltip(&lines, hx, hy, 920.0, 640.0)
                 .ok_or_else(|| "crossfilter tooltip layout none".to_string())?;
             let rgb = if theme == "dark" {
-                (44, 46, 54)
+                (42, 46, 56)
             } else {
                 (255, 255, 255)
             };
@@ -274,7 +274,7 @@ fn crossfilter_tooltip_spec_matches_hovered_bucket_and_print_rects() -> Result<(
         assert_eq!(lines.len(), 3);
         assert!(lines[0].ends_with(" 用量明细"));
         assert!(!lines[1].contains("NaN"));
-        assert_eq!(hy, 468.0);
+        assert_eq!(hy, 416.0);
         let st = r11_rich_state(&base, is_dark, PaletteId::Blue, DashboardDensity::Bento);
         let (lw, _) = split_62_38(832.0);
         let (plot_x, plot_w) = trend_plot_geom(72.0, lw);
@@ -319,6 +319,11 @@ fn crossfilter_tooltip_spec_matches_hovered_bucket_and_print_rects() -> Result<(
     let (lines, hx, hy) = crossfilter_tooltip_spec(&base_d, true);
     let spec_cf = layout_hover_tooltip(&lines, hx, hy, 920.0, 640.0)
         .ok_or_else(|| "cf spec none".to_string())?;
+    assert!(
+        spec_cf.rect[1] + spec_cf.rect[3] <= 430.0,
+        "crossfilter tooltip must stay clear of X-axis ticks: {:?}",
+        spec_cf.rect
+    );
     let (_, hm_lines, hmx, hmy) = heatmap_hover_tooltip(0, 73);
     let spec_hm = layout_hover_tooltip(&hm_lines, hmx, hmy, 920.0, 760.0)
         .ok_or_else(|| "hm spec none".to_string())?;

@@ -20,6 +20,10 @@ use crate::state::{AgentPhase, ViewState};
 use crate::state_m3::{M3ViewData, POPUP_MAX_DEFAULT_GROUPS, POPUP_MAX_DEFAULT_SUBAGENTS};
 use crate::win32_sys::dwrite::TextRole;
 
+const PARENT_ROW_H_DP: f32 = 32.0;
+const ORPHAN_ROW_H_DP: f32 = 32.0;
+const CHILD_ROW_H_DP: f32 = 26.0;
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn render_agent_panel(
@@ -47,18 +51,16 @@ pub(super) fn render_agent_panel(
     } else {
         total_groups.min(POPUP_MAX_DEFAULT_GROUPS)
     };
-    let parent_wrap = content_w < 430.0;
-    let sub_wrap = content_w < 400.0;
+    let narrow_parent = content_w < 430.0;
 
     let mut panel_h = 50.0_f32;
     for grp in m3.agent_groups.iter().take(shown_groups) {
         if grp.is_orphan {
-            let sub_h = if sub_wrap { 40.0 } else { 32.0 };
-            panel_h += grp.subagents.len().max(1) as f32 * sub_h;
+            panel_h += grp.subagents.len().max(1) as f32 * ORPHAN_ROW_H_DP;
             continue;
         }
         let is_collapsed = ov.collapsed_groups.contains(&grp.id);
-        panel_h += if parent_wrap { 48.0 } else { 32.0 };
+        panel_h += PARENT_ROW_H_DP;
         if !is_collapsed {
             let sub_total = grp.subagents.len();
             let sub_shown = if ov.expanded_subagents.contains(&grp.id) {
@@ -66,7 +68,7 @@ pub(super) fn render_agent_panel(
             } else {
                 sub_total.min(POPUP_MAX_DEFAULT_SUBAGENTS)
             };
-            panel_h += sub_shown as f32 * if sub_wrap { 40.0 } else { 26.0 };
+            panel_h += sub_shown as f32 * CHILD_ROW_H_DP;
             if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
                 panel_h += 24.0;
             }
@@ -116,6 +118,9 @@ pub(super) fn render_agent_panel(
     );
     let (pill_txt, pill_tone) = resolve_summary_pill(m3);
     let (pill_bg, pill_fg) = tone_pill_colors(palette, &pill_tone);
+    let is_hc = crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc;
+    let pill_border = is_hc.then_some(palette.border);
     let pill_w = (estimate_text_width_dp(&pill_txt, 11.0) + 16.0).clamp(44.0, 168.0);
     let pill_x = origin_x + 14.0 + header_tw + 8.0;
     if pill_x + pill_w < origin_x + content_w - 68.0 {
@@ -127,7 +132,7 @@ pub(super) fn render_agent_panel(
             22.0,
             11.0,
             pill_bg,
-            None,
+            pill_border,
             scale,
         );
         crate::main_window::controls::push_text_centered(
@@ -189,13 +194,14 @@ pub(super) fn render_agent_panel(
     }
 
     let visible_groups = &m3.agent_groups[..shown_groups];
-    let badge_col_x = compute_parent_badge_col_x(visible_groups, origin_x, content_w, parent_wrap);
+    let badge_col_x =
+        compute_parent_badge_col_x(visible_groups, origin_x, content_w, narrow_parent);
 
     for grp in visible_groups {
         if grp.is_orphan {
-            let orph_h = if sub_wrap { 40.0 } else { 32.0 };
             for sub in &grp.subagents {
-                if ay + orph_h >= body_y - 16.0 && ay + orph_h <= viewport_bottom {
+                if ay + ORPHAN_ROW_H_DP >= body_y - 16.0 && ay + ORPHAN_ROW_H_DP <= viewport_bottom
+                {
                     render_orphan_row(
                         pm,
                         texts,
@@ -205,20 +211,17 @@ pub(super) fn render_agent_panel(
                         origin_x,
                         ay,
                         content_w,
-                        orph_h,
-                        sub_wrap,
                         ov.tick_delta_secs,
                         scale,
                         is_dark,
                         palette,
                     );
                 }
-                ay += orph_h;
+                ay += ORPHAN_ROW_H_DP;
             }
             continue;
         }
         let is_collapsed = ov.collapsed_groups.contains(&grp.id);
-        let row_h = if parent_wrap { 48.0 } else { 32.0 };
         let sub_total = grp.subagents.len();
         let is_sub_exp = ov.expanded_subagents.contains(&grp.id);
         let sub_shown = if is_collapsed {
@@ -228,9 +231,8 @@ pub(super) fn render_agent_panel(
         } else {
             sub_total.min(POPUP_MAX_DEFAULT_SUBAGENTS)
         };
-        let sub_h = if sub_wrap { 40.0 } else { 26.0 };
-        let group_h = row_h
-            + sub_shown as f32 * sub_h
+        let group_h = PARENT_ROW_H_DP
+            + sub_shown as f32 * CHILD_ROW_H_DP
             + if !is_collapsed && sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
                 24.0
             } else {
@@ -240,7 +242,7 @@ pub(super) fn render_agent_panel(
             ay += group_h;
             continue;
         }
-        if ay + row_h >= body_y - 16.0 && ay + row_h <= viewport_bottom {
+        if ay + PARENT_ROW_H_DP >= body_y - 16.0 && ay + PARENT_ROW_H_DP <= viewport_bottom {
             render_parent_row(
                 pm,
                 texts,
@@ -251,7 +253,7 @@ pub(super) fn render_agent_panel(
                 ay,
                 content_w,
                 badge_col_x,
-                parent_wrap,
+                narrow_parent,
                 is_collapsed,
                 sub_total,
                 ov.tick_delta_secs,
@@ -260,12 +262,12 @@ pub(super) fn render_agent_panel(
                 palette,
             );
         }
-        ay += row_h;
+        ay += PARENT_ROW_H_DP;
 
         if !is_collapsed {
             for (si, sub) in grp.subagents.iter().take(sub_shown).enumerate() {
-                if ay + sub_h > viewport_bottom || ay + sub_h < body_y - 16.0 {
-                    ay += sub_h;
+                if ay + CHILD_ROW_H_DP > viewport_bottom || ay + CHILD_ROW_H_DP < body_y - 16.0 {
+                    ay += CHILD_ROW_H_DP;
                     continue;
                 }
                 let is_last = si + 1 == sub_shown && sub_total <= POPUP_MAX_DEFAULT_SUBAGENTS;
@@ -278,15 +280,13 @@ pub(super) fn render_agent_panel(
                     origin_x,
                     ay,
                     content_w,
-                    sub_h,
-                    sub_wrap,
                     is_last,
                     ov.tick_delta_secs,
                     scale,
                     is_dark,
                     palette,
                 );
-                ay += sub_h;
+                ay += CHILD_ROW_H_DP;
             }
             if sub_total > POPUP_MAX_DEFAULT_SUBAGENTS {
                 if ay + 24.0 <= viewport_bottom && ay + 24.0 >= body_y - 16.0 {
@@ -466,7 +466,7 @@ fn tone_pill_colors<'a>(palette: &'a SemanticPalette, tone: &str) -> (&'a str, &
         "info" => (palette.well_inset, palette.status_info_text),
         "subagent" => (palette.subagent_surface, palette.subagent),
         "ok" => (palette.well_inset, palette.status_ok_text),
-        "waiting" => (palette.well_inset, palette.status_waiting_text),
+        "waiting" => (palette.status_waiting_tint, palette.status_waiting_text),
         _ => (palette.well_inset, palette.status_muted_text),
     }
 }

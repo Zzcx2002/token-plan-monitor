@@ -143,9 +143,13 @@ pub(super) fn draw_expanded_phase_and_record(
     >,
     surf_px: [u32; 2],
 ) {
-    use super::island_geom::{rgb_color, ISLAND_SOFT};
-    use crate::render::agent_phase_anim::{build_phase_slot, phase_anim_kind_for, SlotBgSpec};
-    crate::render::agent_phase_anim::draw_agent_phase_icon(
+    use super::island_geom::ISLAND_SOFT;
+    use crate::render::agent_phase_anim::{
+        build_phase_slot_mode, draw_agent_phase_icon_mode, phase_anim_kind_for, PhaseColorMode,
+        SlotBgSpec,
+    };
+    let _ = pal;
+    draw_agent_phase_icon_mode(
         view,
         phase,
         pad_f + cx_dp * s,
@@ -155,8 +159,7 @@ pub(super) fn draw_expanded_phase_and_record(
         false,
         reduced,
         snapshot,
-        rgb_color(row_rgb, 255),
-        pal,
+        PhaseColorMode::StdDark,
     );
     if let (Some(slots), Some(k)) = (slots, phase_anim_kind_for(phase, false)) {
         if phase.is_pulsing() {
@@ -182,13 +185,13 @@ pub(super) fn draw_expanded_phase_and_record(
             } else {
                 SlotBgSpec::Solid { rgb: row_rgb }
             };
-            slots.push_slot(build_phase_slot(
+            slots.push_slot(build_phase_slot_mode(
                 k,
                 pad_f + cx_dp * s,
                 pad_f + cy_dp * s,
                 8.5,
                 s,
-                true,
+                PhaseColorMode::StdDark,
                 bg,
                 clamp,
                 surf_px,
@@ -313,6 +316,7 @@ mod tests {
             is_orca: false,
             is_bot: false,
             source: "hook".to_string(),
+            workspace: None,
         }];
         let win = Win32Window::create(&WindowSpec {
             title: "Crossfade Test",

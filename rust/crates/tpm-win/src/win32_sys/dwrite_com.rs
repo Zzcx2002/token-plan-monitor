@@ -7,6 +7,7 @@ use super::dynload::{Guid, Hdc, Hresult, Rect};
 
 pub const DWRITE_FACTORY_TYPE_SHARED: u32 = 0;
 pub const DWRITE_FONT_WEIGHT_NORMAL: u32 = 400;
+pub const DWRITE_FONT_WEIGHT_MEDIUM: u32 = 500;
 pub const DWRITE_FONT_WEIGHT_SEMI_BOLD: u32 = 600;
 pub const DWRITE_FONT_WEIGHT_BOLD: u32 = 700;
 pub const DWRITE_FONT_STYLE_NORMAL: u32 = 0;
@@ -39,6 +40,14 @@ pub const IID_IDWRITE_TEXT_FORMAT1: Guid = Guid {
     data2: 0x0D8B,
     data3: 0x4CFB,
     data4: [0x8B, 0xCA, 0xF1, 0xCC, 0xE9, 0xD0, 0x6C, 0x67],
+};
+
+/// `IDWriteTextLayout1` (`dwrite_1.h:1802`, `9064D822-80A7-465C-A986-DF65F78B8FEB`).
+pub const IID_IDWRITE_TEXT_LAYOUT1: Guid = Guid {
+    data1: 0x9064_D822,
+    data2: 0x80A7,
+    data3: 0x465C,
+    data4: [0xA9, 0x86, 0xDF, 0x65, 0xF7, 0x8B, 0x8F, 0xEB],
 };
 
 #[repr(C)]
@@ -369,16 +378,55 @@ impl Drop for GdiClipGuard {
     }
 }
 
-/// Semantic text role matching `win32_ui_parity_spec.md` §2.2.
+/// Semantic text role matching `win32_ui_parity_spec.md` §2.2 & Wave R12A 5-step type scale.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextRole {
     Body,
+    BodyMedium,
     BodyBold,
+    TitleSemiBold,
     SubheadLatin,
     Numeric,
     NumericBold,
+    MetricHero,
+    MetricKpi,
     Mono,
+}
+
+/// Apply optical tracking via `IDWriteTextLayout1::SetCharacterSpacing` (slot 69, verified
+/// against Windows SDK 10.0.26100.0 `dwrite.h` + `dwrite_1.h:1844`).
+pub(super) fn apply_character_spacing(
+    layout: &ComPtr,
+    role: TextRole,
+    font_dip: f32,
+    utf16_len: u32,
+) {
+    let tracking_em = match role {
+        TextRole::MetricHero => -0.022_f32,
+        TextRole::MetricKpi => -0.015_f32,
+        TextRole::TitleSemiBold => -0.008_f32,
+        TextRole::BodyMedium if font_dip <= 11.5 => 0.012_f32,
+        _ => 0.0,
+    };
+    if tracking_em == 0.0 || utf16_len == 0 {
+        return;
+    }
+    let Some(layout1) = layout.query_interface(&IID_IDWRITE_TEXT_LAYOUT1) else {
+        return;
+    };
+    let trailing = font_dip * tracking_em;
+    let range = DWriteTextRange {
+        start_position: 0,
+        length: utf16_len,
+    };
+    // SAFETY: Verified vtable layout: `IUnknown(3) + IDWriteTextFormat(25) + IDWriteTextLayout(39)
+    // + SetPairKerning(67) + GetPairKerning(68) + SetCharacterSpacing(69)`.
+    unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, f32, f32, f32, DWriteTextRange) -> Hresult =
+            layout1.method(69);
+        let _ = f(layout1.as_ptr(), 0.0, trailing, 0.0, range);
+    }
 }
 
 #[repr(C)]

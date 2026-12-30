@@ -46,7 +46,7 @@ fn p1_5_p2_4_hero_countdown_cost_fallback_and_empty_state() -> Result<(), String
     assert_eq!(alert_color(None, "", pal), pal.muted);
     assert_eq!(alert_color(Some(10.0), "", pal), pal.error);
     assert_eq!(alert_color(Some(25.0), "", pal), pal.warning);
-    assert_eq!(alert_color(Some(80.0), "normal", pal), pal.success);
+    assert_eq!(alert_color(Some(80.0), "normal", pal), pal.accent_link);
 
     let mut st = (*crate::state::fixture_m3_view_state(true)).clone();
     st.accounts = vec![acc_view(
@@ -187,13 +187,13 @@ fn p1_6_p2_1_plan_card_row_h_meta_alignment_and_hero_label_width() -> Result<(),
         .iter()
         .find(|t| t.text.starts_with("剩余 80%"))
         .ok_or("normal meta")?;
-    let mw_p = estimate_text_width_dp(&tp.text, 10.0) * 0.86;
-    let mw_n = estimate_text_width_dp(&tn.text, 10.0) * 0.86;
+    let mw_p = estimate_text_width_dp(&tp.text, 11.0) * 0.90;
+    let mw_n = estimate_text_width_dp(&tn.text, 11.0) * 0.90;
     let pw = (estimate_text_width_dp(RESET_PENDING_LABEL, 11.0) + 14.0).max(66.0);
     assert!((tp.x + mw_p - (right_edge_a - pw - 6.0)).abs() < 0.05);
     assert!((tn.x + mw_n - right_edge_a).abs() < 0.05);
-    assert_eq!(tp.font_dp, 10.0);
-    assert_eq!(tn.font_dp, 10.0);
+    assert_eq!(tp.font_dp, 11.0);
+    assert_eq!(tn.font_dp, 11.0);
 
     let long_name = "超长企业团队专属配额套餐账号AlphaBetaGamma";
     let mut st2 = st.clone();
@@ -217,12 +217,12 @@ fn p1_6_p2_1_plan_card_row_h_meta_alignment_and_hero_label_width() -> Result<(),
         pal,
     );
     let col_w920 = (920.0 - 12.0) * 0.5;
-    let side_w = col_w920 - 152.0;
+    let side_w = col_w920 - 116.0;
     let title_t = t2
         .iter()
         .find(|t| t.text.contains("Alpha") && (t.max_w - side_w).abs() < 1.0)
-        .ok_or("hero lowest title not truncated at 150dp")?;
-    assert!(estimate_text_width_dp(&title_t.text, 11.0) > 155.0);
+        .ok_or("hero lowest title not truncated")?;
+    assert!(estimate_text_width_dp(&title_t.text, 12.0) > 155.0);
 
     let mut pm3 = Pixmap::new(1000, 500).ok_or("expected Some")?;
     let (mut t3, mut h3) = (Vec::new(), Vec::new());
@@ -239,14 +239,8 @@ fn p1_6_p2_1_plan_card_row_h_meta_alignment_and_hero_label_width() -> Result<(),
         1.0,
         pal,
     );
-    let col_w720 = (720.0_f32 - 12.0) * 0.5;
-    let expect_lw = (col_w720 * 0.36).clamp(108.0, 140.0);
-    assert!(expect_lw > 84.0);
-    let lbl_t = t3
-        .iter()
-        .find(|t| t.y == oy + 86.0 && t.font_dp == 10.0 && t.max_w > 100.0)
-        .ok_or("hero bar label text")?;
-    assert!((lbl_t.max_w - expect_lw).abs() < 0.01);
+    // 3-node timeline renders account label below the track without overlapping.
+    assert!(t3.iter().any(|t| t.text.contains("2h") && t.y > oy + 140.0));
     Ok(())
 }
 
@@ -282,6 +276,8 @@ fn p2_2_p2_6_heatmap_copy_yen_buttons_and_share_consistency() -> Result<(), Stri
             &mut hits,
             &dash,
             true,
+            None,
+            None,
             72.0,
             40.0,
             832.0,
@@ -348,11 +344,11 @@ fn p2_2_p2_6_heatmap_copy_yen_buttons_and_share_consistency() -> Result<(), Stri
         "no duplicate copy summary button inside bento body"
     );
     let sec_rgb = parse_hex_rgb(pal_d.text_secondary).ok_or("expected Some")?;
-    let clear_t = texts
-        .iter()
-        .find(|t| t.text == "清除筛选")
-        .ok_or("clear filter button")?;
-    assert_eq!(clear_t.rgb, sec_rgb, "清除筛选 demoted to secondary");
+    assert_eq!(
+        texts.iter().filter(|t| t.text == "清除筛选").count(),
+        0,
+        "deduplicated: no redundant 清除筛选 button inside bento body"
+    );
 
     let mut pm2 = Pixmap::new(1200, 1400).ok_or("expected Some")?;
     let (mut t2, mut h2) = (Vec::new(), Vec::new());

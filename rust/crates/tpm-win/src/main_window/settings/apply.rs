@@ -111,6 +111,16 @@ fn save_plan_account_dyn(
         "notify_enabled".to_string(),
         serde_json::Value::Bool(st.acc_notify_enabled),
     );
+    if let Some(clean_tier) =
+        tpm_core::providers::models::sanitize_plan_tier_override(&st.acc_tier_override)
+    {
+        extra.insert(
+            "plan_tier_override".to_string(),
+            serde_json::Value::String(clean_tier),
+        );
+    } else {
+        extra.remove("plan_tier_override");
+    }
     let region = if !st.acc_region.trim().is_empty() {
         st.acc_region.trim().to_string()
     } else {

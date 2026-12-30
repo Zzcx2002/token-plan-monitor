@@ -30,6 +30,7 @@ fn mk_win(label: &str, used: f64, reset: &str, tone: &str, risk: &str) -> Window
         tone: tone.to_string(),
         risk: risk.to_string(),
         threshold_percent: 20.0,
+        ..Default::default()
     }
 }
 
@@ -48,6 +49,7 @@ pub(crate) fn r11_accounts() -> Vec<PlanAccountView> {
             last_error: None,
             stale_hint: None,
             updated_hint: Some("上次更新 12-30 14:32".to_string()),
+            ..Default::default()
         },
         PlanAccountView {
             id: "r11-qwen".to_string(),
@@ -59,6 +61,7 @@ pub(crate) fn r11_accounts() -> Vec<PlanAccountView> {
             last_error: None,
             stale_hint: Some("客户端未运行或刷新超时，展示缓存配额".to_string()),
             updated_hint: Some("上次更新 12-28 14:30".to_string()),
+            ..Default::default()
         },
         PlanAccountView {
             id: "r11-ds".to_string(),
@@ -79,6 +82,7 @@ pub(crate) fn r11_accounts() -> Vec<PlanAccountView> {
             last_error: None,
             stale_hint: None,
             updated_hint: Some("上次更新 12-30 14:31".to_string()),
+            ..Default::default()
         },
         PlanAccountView {
             id: "r11-glm".to_string(),
@@ -90,6 +94,7 @@ pub(crate) fn r11_accounts() -> Vec<PlanAccountView> {
             last_error: None,
             stale_hint: None,
             updated_hint: Some("上次更新 12-30 14:32".to_string()),
+            ..Default::default()
         },
     ]
 }

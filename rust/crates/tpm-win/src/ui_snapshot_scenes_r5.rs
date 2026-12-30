@@ -197,6 +197,7 @@ pub(crate) fn push_r5_scenes(
                         risk: "ok".to_string(),
                         threshold_percent: 15.0,
                         reset_label: "3h12m".to_string(),
+                        ..Default::default()
                     },
                     WindowQuotaView {
                         label: "本周窗口".to_string(),
@@ -205,6 +206,7 @@ pub(crate) fn push_r5_scenes(
                         risk: "ok".to_string(),
                         threshold_percent: 10.0,
                         reset_label: "2d08h".to_string(),
+                        ..Default::default()
                     },
                     WindowQuotaView {
                         label: "月度窗口".to_string(),
@@ -213,6 +215,7 @@ pub(crate) fn push_r5_scenes(
                         risk: "warn".to_string(),
                         threshold_percent: 10.0,
                         reset_label: "11d".to_string(),
+                        ..Default::default()
                     },
                     WindowQuotaView {
                         label: "备用额度".to_string(),
@@ -221,12 +224,10 @@ pub(crate) fn push_r5_scenes(
                         risk: "ok".to_string(),
                         threshold_percent: 10.0,
                         reset_label: "19d".to_string(),
+                        ..Default::default()
                     },
                 ],
-                last_error: None,
-                is_stale: false,
-                stale_hint: None,
-                updated_hint: None,
+                ..Default::default()
             }];
             let ov = OverviewTabState::default();
             let tk = TokensTabState::default();

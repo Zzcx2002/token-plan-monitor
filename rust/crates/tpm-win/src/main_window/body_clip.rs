@@ -92,13 +92,18 @@ pub(super) fn handle_mouse_move(
     mw.close_state = next_close;
     mw.max_state = next_max;
     mw.min_state = next_min;
-    let hit_key = mw
-        .hits
-        .iter()
-        .rev()
-        .find(|r| r.contains(x, y))
+    let hit_opt = mw.hits.iter().rev().find(|r| r.contains(x, y));
+    let hit_key = hit_opt
         .filter(|r| crate::main_window::anim::supports_hover_press(&r.action))
         .map_or(0, |r| crate::main_window::anim::hit_action_key(&r.action));
+    let clickable = shell.hit_chrome_button(x, y, scale).is_some()
+        || hit_opt.is_some_and(|r| !matches!(r.action, HitAction::None));
+    if clickable != mw.hover_is_clickable {
+        mw.hover_is_clickable = clickable;
+        mw.win.apply_client_cursor(clickable);
+    } else {
+        mw.win.set_hover_clickable(clickable);
+    }
     let instant = mw.should_snap_instant();
     let has_sb = mw.content_h > mw.viewport_h() + 1.0;
     let anim_dirty = mw.anim.set_hover(hit_key, instant)
@@ -127,9 +132,24 @@ pub(super) fn handle_mouse_leave(
     let h0 = mw.hover_pos.take().is_some();
     let h1 = mw.tokens.hover_x_dp.take().is_some();
     let h2 = mw.history.hover_x_dp.take().is_some();
+    let h3 = mw.tokens.kpi_hover.take().is_some();
+    let h4 = mw.tokens.hover_share_key.take().is_some();
+    let h5 = mw.tokens.hover_heatmap_idx.take().is_some();
+    let h6 = mw.tokens.hover_table_row.take().is_some();
+    mw.tokens.hover_pos_dp = None;
+    if mw.hover_is_clickable {
+        mw.hover_is_clickable = false;
+        mw.win.apply_client_cursor(false);
+    } else {
+        mw.win.set_hover_clickable(false);
+    }
     let had_hover = h0
         || h1
         || h2
+        || h3
+        || h4
+        || h5
+        || h6
         || mw.min_state != ControlState::Normal
         || mw.max_state != ControlState::Normal
         || mw.close_state != ControlState::Normal;
