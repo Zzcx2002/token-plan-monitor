@@ -143,88 +143,94 @@ pub(super) fn draw_installed_agents_header_and_card(
     origin_x: f32,
     start_y: f32,
     content_w: f32,
+    viewport_bot: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
     let mut y = start_y;
     let count = installed_entries.len();
     let pal_id = active_frame_palette();
-    let title = format!("监控的 Agent ({count} 已装)");
-    let title_max_w = (content_w - 266.0).max(80.0);
-    push_text(
-        texts,
-        fit_dp(&title, title_max_w, 13.0),
-        origin_x,
-        y + 4.0,
-        title_max_w,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
-    let save_w = 98.0;
-    let upd_w = 72.0;
-    let scan_w = 72.0;
-    let save_x = origin_x + content_w - save_w;
-    let upd_x = save_x - 6.0 - upd_w;
-    let scan_x = upd_x - 6.0 - scan_w;
-    let scan_lbl = if st.probe_in_flight {
-        "扫描中…"
-    } else {
-        "扫描已装"
-    };
-    let upd_lbl = if st.agents_r12b.update_check_in_flight {
-        "检查中…"
-    } else {
-        "检查更新"
-    };
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        scan_x,
-        y,
-        scan_w,
-        26.0,
-        scale,
-        scan_lbl,
-        false,
-        HitAction::SettingsProbeAgentsNow,
-        palette,
-    );
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        upd_x,
-        y,
-        upd_w,
-        26.0,
-        scale,
-        upd_lbl,
-        false,
-        HitAction::SettingsCheckAgentUpdates,
-        palette,
-    );
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        save_x,
-        y,
-        save_w,
-        26.0,
-        scale,
-        "保存监控设置",
-        true,
-        HitAction::SettingsSaveAgents,
-        palette,
-    );
+    if y + 26.0 <= viewport_bot + 1.0 {
+        let title = format!("监控的 Agent ({count} 已装)");
+        let title_max_w = (content_w - 266.0).max(80.0);
+        push_text(
+            texts,
+            fit_dp(&title, title_max_w, 13.0),
+            origin_x,
+            y + 4.0,
+            title_max_w,
+            18.0,
+            TextRole::BodyBold,
+            13.0,
+            palette.text,
+        );
+        let save_w = 98.0;
+        let upd_w = 72.0;
+        let scan_w = 72.0;
+        let save_x = origin_x + content_w - save_w;
+        let upd_x = save_x - 6.0 - upd_w;
+        let scan_x = upd_x - 6.0 - scan_w;
+        let scan_lbl = if st.probe_in_flight {
+            "扫描中…"
+        } else {
+            "扫描已装"
+        };
+        let upd_lbl = if st.agents_r12b.update_check_in_flight {
+            "检查中…"
+        } else {
+            "检查更新"
+        };
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            scan_x,
+            y,
+            scan_w,
+            26.0,
+            scale,
+            scan_lbl,
+            false,
+            HitAction::SettingsProbeAgentsNow,
+            palette,
+        );
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            upd_x,
+            y,
+            upd_w,
+            26.0,
+            scale,
+            upd_lbl,
+            false,
+            HitAction::SettingsCheckAgentUpdates,
+            palette,
+        );
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            save_x,
+            y,
+            save_w,
+            26.0,
+            scale,
+            "保存监控设置",
+            true,
+            HitAction::SettingsSaveAgents,
+            palette,
+        );
+    }
     y += 32.0;
 
     let body_rows = count.max(1);
     let footer_h = 40.0;
     let card_h = 6.0 + body_rows as f32 * INSTALLED_ROW_H_DP + footer_h;
+    if y >= viewport_bot {
+        return (y + card_h) - start_y;
+    }
     draw_settings_group_card(
         pm, origin_x, y, content_w, card_h, false, scale, is_dark, palette,
     );
@@ -234,20 +240,25 @@ pub(super) fn draw_installed_agents_header_and_card(
     let inner_right = origin_x + content_w - 14.0;
 
     if installed_entries.is_empty() {
-        push_text(
-            texts,
-            "暂未检测到已装 Agent，点击「扫描已装」刷新",
-            inner_left,
-            y + 16.0,
-            (content_w - 28.0).max(80.0),
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.muted,
-        );
+        if y + 6.0 + INSTALLED_ROW_H_DP <= viewport_bot + 1.0 {
+            push_text(
+                texts,
+                "暂未检测到已装 Agent，点击「扫描已装」刷新",
+                inner_left,
+                y + 16.0,
+                (content_w - 28.0).max(80.0),
+                16.0,
+                TextRole::Body,
+                11.0,
+                palette.muted,
+            );
+        }
     } else {
         for (idx, entry) in installed_entries.iter().enumerate() {
             let ry = y + 6.0 + idx as f32 * INSTALLED_ROW_H_DP;
+            if ry + INSTALLED_ROW_H_DP > viewport_bot + 1.0 {
+                continue;
+            }
             if idx > 0 {
                 draw_inset_hairline(pm, origin_x, ry, content_w, 14.0, scale, palette);
             }
@@ -401,57 +412,59 @@ pub(super) fn draw_installed_agents_header_and_card(
 
     // Footer: Step 1 optional L1 Hook install + Step 2 `"一键带入 9-CLI 接入 (N)"` bridge.
     let fy = y + 6.0 + body_rows as f32 * INSTALLED_ROW_H_DP;
-    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
-    let pending_hooks = st.agents_r12b.pending_hook_install_targets();
-    if !pending_hooks.is_empty() {
-        let h_lbl = format!("安装 L1 Hook ({})", pending_hooks.len());
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            inner_left,
-            fy + 7.0,
-            124.0,
-            26.0,
-            scale,
-            &h_lbl,
-            false,
-            HitAction::SettingsOnboardInstallHooks,
-            palette,
-        );
-    }
-    let cli_n = st.agents_r12b.detected_hookup_clis.len();
-    let step2_lbl = format!("一键带入 9-CLI 接入 ({cli_n})");
-    let step2_w = 172.0;
-    let step2_x = inner_right - step2_w;
-    if cli_n > 0 {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            step2_x,
-            fy + 7.0,
-            step2_w,
-            26.0,
-            scale,
-            &step2_lbl,
-            false,
-            HitAction::SettingsBringDetectedToHookup,
-            palette,
-        );
-    } else {
-        draw_slot_pill(
-            pm,
-            texts,
-            step2_x,
-            fy + 9.0,
-            step2_w,
-            22.0,
-            &step2_lbl,
-            TextRole::Body,
-            neutral,
-            scale,
-        );
+    if fy + footer_h <= viewport_bot + 1.0 {
+        draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
+        let pending_hooks = st.agents_r12b.pending_hook_install_targets();
+        if !pending_hooks.is_empty() {
+            let h_lbl = format!("安装 L1 Hook ({})", pending_hooks.len());
+            draw_action_button(
+                pm,
+                texts,
+                hits,
+                inner_left,
+                fy + 7.0,
+                124.0,
+                26.0,
+                scale,
+                &h_lbl,
+                false,
+                HitAction::SettingsOnboardInstallHooks,
+                palette,
+            );
+        }
+        let cli_n = st.agents_r12b.detected_hookup_clis.len();
+        let step2_lbl = format!("一键带入 9-CLI 接入 ({cli_n})");
+        let step2_w = 172.0;
+        let step2_x = inner_right - step2_w;
+        if cli_n > 0 {
+            draw_action_button(
+                pm,
+                texts,
+                hits,
+                step2_x,
+                fy + 7.0,
+                step2_w,
+                26.0,
+                scale,
+                &step2_lbl,
+                false,
+                HitAction::SettingsBringDetectedToHookup,
+                palette,
+            );
+        } else {
+            draw_slot_pill(
+                pm,
+                texts,
+                step2_x,
+                fy + 9.0,
+                step2_w,
+                22.0,
+                &step2_lbl,
+                TextRole::Body,
+                neutral,
+                scale,
+            );
+        }
     }
 
     (y + card_h) - start_y

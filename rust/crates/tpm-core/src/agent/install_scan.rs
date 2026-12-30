@@ -292,7 +292,7 @@ fn detect_hook_status(agent_id: &str, home: &Path, env: &HookupEnv) -> (bool, bo
     if agent_id == "antigravity" {
         let hooked =
             has_tpm_antigravity_hook(&home.join(".gemini").join("config").join("hooks.json"));
-        return (true, hooked);
+        return (false, hooked);
     }
     match HookInstallTarget::from_agent_id(agent_id) {
         Some(target) => (
@@ -397,7 +397,7 @@ pub fn scan_installed_agents_with_ctx(ctx: &ScanContext<'_>) -> InstallScanSnaps
     let mut desk_info_map: HashMap<&str, DesktopProbeInfo> = HashMap::with_capacity(entries.len());
     for entry in &entries {
         if matches!(entry.agent_id, "cline" | "roo_code") {
-            let (found, ver) = detect_vscode_extension_info(entry.agent_id, &ctx.home);
+            let (found, ver) = detect_vscode_extension_info(entry.agent_id, ctx);
             desk_info_map.insert(entry.agent_id, (found, None, ver));
             continue;
         }

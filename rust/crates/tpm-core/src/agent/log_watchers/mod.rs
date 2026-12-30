@@ -143,6 +143,17 @@ impl LogWatcherState {
         }
     }
 
+    pub fn load_dsh_watermarks_map(
+        &mut self,
+        map: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) {
+        self.dsh.load_watermarks_map(map);
+    }
+
+    pub fn dump_dsh_watermarks(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
+        self.dsh.dump_watermarks()
+    }
+
     pub fn poll(
         &mut self,
         roots: &LogWatcherRoots,

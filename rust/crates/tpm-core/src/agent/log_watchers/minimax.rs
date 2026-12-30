@@ -49,6 +49,21 @@ fn sql_i64(v: &SqlValue) -> i64 {
 }
 
 impl MiniMaxWatcherState {
+    fn active_cached(&self, now: DateTime<Utc>) -> Vec<AgentSession> {
+        self.cached_sessions
+            .iter()
+            .filter(|s| {
+                let ttl = if s.phase == "completed" {
+                    WATCHER_COMPLETED_TTL_SECS
+                } else {
+                    WATCHER_ACTIVE_LOOKBACK_SECS
+                };
+                s.phase == "waiting_approval" || is_fresh_within(now, s.updated_at, ttl)
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn poll(
         &mut self,
         minimax_home: &Path,
@@ -60,7 +75,7 @@ impl MiniMaxWatcherState {
             .join("runtime-state.sqlite");
         match self.cursor.open_if_changed(&db_path) {
             SqlitePollOpen::Unchanged | SqlitePollOpen::Busy => {
-                (self.cached_sessions.clone(), Vec::new())
+                (self.active_cached(now), Vec::new())
             }
             SqlitePollOpen::MissingOrUnsafe => {
                 self.cached_sessions.clear();
@@ -69,11 +84,11 @@ impl MiniMaxWatcherState {
             SqlitePollOpen::Opened { conn, sig } => {
                 let events = match Self::read_tokens_only(&conn, &mut self.seen_usage_ids, now) {
                     Ok(evs) => evs,
-                    Err(_) => return (self.cached_sessions.clone(), Vec::new()),
+                    Err(_) => return (self.active_cached(now), Vec::new()),
                 };
                 let sessions = match Self::read_sessions(&conn, now) {
                     Ok(s) => s,
-                    Err(_) => return (self.cached_sessions.clone(), events),
+                    Err(_) => return (self.active_cached(now), events),
                 };
                 self.cursor.commit_sig(&db_path, sig);
                 self.cached_sessions = sessions.clone();

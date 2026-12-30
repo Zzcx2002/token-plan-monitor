@@ -437,3 +437,92 @@ fn stage1b_qwen_gemini_copilot_and_throttled_cline_roo() -> TestResult {
     assert_eq!(ce3.len(), 1);
     Ok(())
 }
+
+#[test]
+fn zcode_and_minimax_expire_cached_sessions_past_ttl_when_db_unchanged_or_busy() -> TestResult {
+    let dir = TmpDir::new("ttl-cache");
+    let now = Utc::now();
+    let ms = now.timestamp_millis();
+
+    let zhome = dir.0.join("zcode");
+    let zdb = zhome.join("cli").join("db").join("db.sqlite");
+    fs::create_dir_all(zdb.parent().ok_or("z parent")?)?;
+    let zconn = Connection::open(&zdb)?;
+    zconn.execute_batch(&format!(
+        "CREATE TABLE session (id TEXT, parent_id TEXT, directory TEXT, time_updated INT, last_outcome TEXT);
+         CREATE TABLE session_runtime_presence (session_id TEXT, process_id INT);
+         INSERT INTO session VALUES ('z-run', NULL, 'C:/ws/a', {ms}, 'working');
+         INSERT INTO session VALUES ('z-done', NULL, 'C:/ws/b', {ms}, 'completed');
+         INSERT INTO session_runtime_presence VALUES ('z-run', 4242);"
+    ))?;
+    drop(zconn);
+
+    let mhome = dir.0.join("minimax");
+    let mdb = mhome.join("v2").join("sqlite").join("runtime-state.sqlite");
+    fs::create_dir_all(mdb.parent().ok_or("m parent")?)?;
+    let mconn = Connection::open(&mdb)?;
+    mconn.execute_batch(&format!(
+        "CREATE TABLE local_runtime_sessions (session_id TEXT, updated_at_ms INT, agent_name TEXT, status TEXT, archived INT, parent_session_id TEXT, workspace_dir TEXT);
+         INSERT INTO local_runtime_sessions VALUES ('m-run', {ms}, 'm', 'running', 0, NULL, 'C:/ws/a');
+         INSERT INTO local_runtime_sessions VALUES ('m-done', {ms}, 'm', 'completed', 0, NULL, 'C:/ws/b');"
+    ))?;
+    drop(mconn);
+
+    let mut zw = ZCodeWatcherState::default();
+    let mut mw = MiniMaxWatcherState::default();
+    assert_eq!(zw.poll(&zhome, now).0.len(), 2);
+    assert_eq!(mw.poll(&mhome, now).0.len(), 2);
+
+    // Unchanged DB past completed TTL (15s) keeps only running session.
+    let (zs1, _) = zw.poll(&zhome, now + Duration::seconds(20));
+    let (ms1, _) = mw.poll(&mhome, now + Duration::seconds(20));
+    assert_eq!(
+        zs1.iter().map(|s| s.phase.as_str()).collect::<Vec<_>>(),
+        vec!["running"]
+    );
+    assert_eq!(
+        ms1.iter().map(|s| s.phase.as_str()).collect::<Vec<_>>(),
+        vec!["running"]
+    );
+
+    // Unchanged DB past active lookback TTL (180s) drops all cached sessions.
+    assert!(zw.poll(&zhome, now + Duration::seconds(200)).0.is_empty());
+    assert!(mw.poll(&mhome, now + Duration::seconds(200)).0.is_empty());
+
+    // Exclusive lock (Busy) also respects TTL expiration.
+    let zlock = Connection::open(&zdb)?;
+    zlock.execute_batch("BEGIN EXCLUSIVE; UPDATE session SET time_updated = time_updated;")?;
+    let mlock = Connection::open(&mdb)?;
+    mlock.execute_batch(
+        "BEGIN EXCLUSIVE; UPDATE local_runtime_sessions SET updated_at_ms = updated_at_ms;",
+    )?;
+    assert!(zw.poll(&zhome, now + Duration::seconds(205)).0.is_empty());
+    assert!(mw.poll(&mhome, now + Duration::seconds(205)).0.is_empty());
+    let _ = zlock.execute_batch("ROLLBACK;");
+    let _ = mlock.execute_batch("ROLLBACK;");
+    Ok(())
+}
+
+#[test]
+fn copilot_store_db_skips_null_unparseable_and_stale_updated_at() -> TestResult {
+    let dir = TmpDir::new("cp-ts");
+    let now = Utc::now();
+    let cp_home = dir.0.join("copilot");
+    fs::create_dir_all(&cp_home)?;
+    let db = cp_home.join("session-store.db");
+    let conn = Connection::open(&db)?;
+    let stale_rfc = (now - Duration::seconds(600)).to_rfc3339();
+    let fresh_rfc = (now - Duration::seconds(10)).to_rfc3339();
+    conn.execute_batch("CREATE TABLE sessions (id TEXT, updated_at);")?;
+    conn.execute("INSERT INTO sessions VALUES ('s-null', NULL)", [])?;
+    conn.execute("INSERT INTO sessions VALUES ('s-bad', 'not-a-ts')", [])?;
+    conn.execute("INSERT INTO sessions VALUES ('s-stale', ?1)", [&stale_rfc])?;
+    conn.execute("INSERT INTO sessions VALUES ('s-fresh', ?1)", [&fresh_rfc])?;
+    drop(conn);
+
+    let mut cp = CopilotWatcherState::default();
+    let (sessions, _) = cp.poll(&cp_home, now);
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_key, "log:copilot_cli:s-fresh");
+    Ok(())
+}

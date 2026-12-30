@@ -184,58 +184,26 @@ fn fixture_installed_settings() -> SettingsState {
 fn settings_r12b_1col_card_badges_min_font_and_idc_hand() -> Result<(), String> {
     assert_eq!(INSTALLED_ROW_H_DP, 36.0);
     // Exact §2.3 badge hexes across all 13 combinations.
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::AmberUpdate, false, PaletteId::Blue).fg_hex,
-        "#9A4600"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::AmberUpdate, false, PaletteId::Warm).fg_hex,
-        "#8F4200"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::AmberUpdate, true, PaletteId::Blue).fg_hex,
-        "#FFC46B"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::AmberUpdate, false, PaletteId::Hc).fg_hex,
-        "#783500"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::AmberUpdate, true, PaletteId::Hc).fg_hex,
-        "#FFE08A"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::Neutral, false, PaletteId::Blue).bg_hex,
-        "#EAEEF5"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::Neutral, true, PaletteId::Blue).bg_hex,
-        "#1A1D24"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::Neutral, false, PaletteId::Hc).bg_hex,
-        "#EDEEF3"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::Neutral, true, PaletteId::Hc).bg_hex,
-        "#15161B"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::HonestFailure, false, PaletteId::Blue).fg_hex,
-        "#B41F2D"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::HonestFailure, true, PaletteId::Blue).fg_hex,
-        "#FF9AA2"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::HonestFailure, false, PaletteId::Hc).fg_hex,
-        "#931422"
-    );
-    assert_eq!(
-        agents_badge_colors(AgentsBadgeKind::HonestFailure, true, PaletteId::Hc).fg_hex,
-        "#FFA8AF"
-    );
+    use AgentsBadgeKind::{AmberUpdate as A, HonestFailure as F, Neutral as N};
+    use PaletteId::{Blue as B, Hc as H, Warm as W};
+    for (k, d, p, bg, exp) in [
+        (A, false, B, false, "#9A4600"),
+        (A, false, W, false, "#8F4200"),
+        (A, true, B, false, "#FFC46B"),
+        (A, false, H, false, "#783500"),
+        (A, true, H, false, "#FFE08A"),
+        (N, false, B, true, "#EAEEF5"),
+        (N, true, B, true, "#1A1D24"),
+        (N, false, H, true, "#EDEEF3"),
+        (N, true, H, true, "#15161B"),
+        (F, false, B, false, "#B41F2D"),
+        (F, true, B, false, "#FF9AA2"),
+        (F, false, H, false, "#931422"),
+        (F, true, H, false, "#FFA8AF"),
+    ] {
+        let c = agents_badge_colors(k, d, p);
+        assert_eq!(if bg { c.bg_hex } else { c.fg_hex }, exp);
+    }
 
     for act in [
         HitAction::SettingsProbeAgentsNow,
@@ -367,7 +335,7 @@ fn settings_r12b_startup_has_zero_updates_step1_confirm_step2_hookup_and_copy() 
     assert!(matches!(
         chk_eff,
         Some(SettingsEffect::CheckAgentUpdatesAsync {
-            force_refresh: true,
+            force_refresh: false,
             ..
         })
     ));
@@ -431,5 +399,177 @@ fn overview_remote_pill_never_clips_and_keeps_hover_tooltip() -> Result<(), Stri
             .as_ref()
             .is_some_and(|ls| ls == &vec!["远程主机：MacBook-Air".to_string()])
     }));
+    Ok(())
+}
+
+fn r12b_hook_scan(agents: Vec<InstalledAgentRecord>) -> InstallScanSnapshot {
+    InstallScanSnapshot {
+        agents,
+        detected_hookup_clis: vec!["claude".to_string()],
+        spawn_count: 0,
+        tier_a_us: 10,
+        tier_b_us: 10,
+        tier_c_us: 10,
+    }
+}
+
+#[test]
+fn step1_skips_antigravity_installs_claude_and_formats_display_names_without_underscores(
+) -> Result<(), String> {
+    use crate::main_window::settings::agents_r12b_state::spec_confirm_batch_l1_hooks;
+
+    let mut st = SettingsState::default();
+    st.agents_r12b.apply_scan_snapshot(r12b_hook_scan(vec![
+        mk_rec(
+            "antigravity",
+            "Antigravity",
+            "Hook",
+            Some("2.43.1"),
+            true,
+            false,
+            None,
+        ),
+        mk_rec(
+            "claude_code",
+            "Claude Code",
+            "JSONL",
+            Some("2.1.12"),
+            true,
+            false,
+            Some("claude"),
+        ),
+        mk_rec(
+            "copilot_cli",
+            "GitHub Copilot CLI",
+            "JSONL",
+            Some("1.0.5"),
+            true,
+            false,
+            None,
+        ),
+    ]));
+    let targets = st.agents_r12b.pending_hook_install_targets();
+    assert_eq!(targets, vec!["claude_code", "copilot_cli"]);
+    let spec = spec_confirm_batch_l1_hooks(&targets);
+    assert!(spec.body.contains("Claude Code、GitHub Copilot CLI"));
+    assert!(!spec.body.contains('_') && !spec.title.contains('_'));
+
+    let dir = std::env::temp_dir().join(format!("tpm-r12b-ag-{}", uuid::Uuid::new_v4().simple()));
+    let home = dir.join("home");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    st.agents_r12b.apply_scan_snapshot(r12b_hook_scan(vec![
+        mk_rec(
+            "antigravity",
+            "Antigravity",
+            "Hook",
+            Some("2.43.1"),
+            true,
+            false,
+            None,
+        ),
+        mk_rec(
+            "claude_code",
+            "Claude Code",
+            "JSONL",
+            Some("2.1.12"),
+            true,
+            false,
+            Some("claude"),
+        ),
+    ]));
+    let ok = confirm_and_install_l1_hooks_with(&mut st, Some(&dir), Some(&home), |s| {
+        s.body.contains("Claude Code") && !s.body.contains('_') && !s.body.contains("Antigravity")
+    });
+    assert!(ok && home.join(".claude").join("settings.json").exists());
+    assert!(!home
+        .join(".gemini")
+        .join("config")
+        .join("hooks.json")
+        .exists());
+    assert!(st.claude_hook_installed);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn settings_agents_atomic_viewport_bottom_clip_prevents_partial_widgets_and_ghost_hits(
+) -> Result<(), String> {
+    let st = fixture_installed_settings();
+    let _g = PaletteFrameGuard::enter(PaletteId::Blue);
+    let pal = resolve_palette(true);
+    let icons = BrandIconPool::global();
+    let mut pm = Pixmap::new(920, 1200).ok_or("pixmap")?;
+    let render_at = |pm: &mut Pixmap, vp_bot: f32| {
+        pm.fill(tiny_skia::Color::TRANSPARENT);
+        let (mut t, mut h, mut e) = (Vec::new(), Vec::new(), Vec::new());
+        let h_tot = render_agents_page(
+            &mut pm.as_mut(),
+            &mut t,
+            &mut h,
+            &mut e,
+            &st,
+            &[],
+            Some(icons),
+            true,
+            14.0,
+            0.0,
+            620.0,
+            0.0,
+            vp_bot,
+            1.0,
+            pal,
+        );
+        (h_tot, h)
+    };
+    let (full_h, hf) = render_at(&mut pm, 1200.0);
+    let ag_y = hf
+        .iter()
+        .find(|r| matches!(r.action, HitAction::SettingsCopyAntigravityHook))
+        .ok_or("no agy")?
+        .y;
+    let ext_y = hf
+        .iter()
+        .find(
+            |r| matches!(&r.action, HitAction::SettingsToggleSection(k) if k == "agents:extended"),
+        )
+        .ok_or("no ext")?
+        .y;
+    let row_y = hf
+        .iter()
+        .find(|r| matches!(&r.action, HitAction::SettingsToggleAgentItem(k) if k == "copilot_cli"))
+        .ok_or("no row")?
+        .y;
+    for (cut_y, forbid) in [
+        (row_y + 10.0, "row"),
+        (ag_y + 6.0, "agy"),
+        (ext_y + 12.0, "ext"),
+    ] {
+        let (cut_h, hc) = render_at(&mut pm, cut_y);
+        assert!(
+            (cut_h - full_h).abs() < 0.01,
+            "{forbid}: {cut_h} vs {full_h}"
+        );
+        assert!(
+            hc.iter().all(|r| r.y + r.h <= cut_y + 1.0),
+            "{forbid}: ghost hit"
+        );
+        match forbid {
+            "row" => assert!(!hc.iter().any(|r| matches!(&r.action, HitAction::SettingsToggleAgentItem(k) if k == "copilot_cli"))),
+            "agy" => assert!(!hc.iter().any(|r| matches!(r.action, HitAction::SettingsCopyAntigravityHook))),
+            _ => assert!(!hc.iter().any(|r| matches!(&r.action, HitAction::SettingsToggleSection(k) if k == "agents:extended"))),
+        }
+        let (y0, y1) = (
+            (cut_y.ceil() as u32).min(1199),
+            ((cut_y + 24.0).ceil() as u32).min(1200),
+        );
+        let leaked = (y0..y1).any(|y| {
+            (14..634u32).any(|x| {
+                pm.pixel(x, y)
+                    .is_some_and(|p| p.alpha() > 0 && p.red() > 45)
+            })
+        });
+        assert!(forbid == "row" || !leaked, "{forbid}: leaked below {cut_y}");
+    }
     Ok(())
 }

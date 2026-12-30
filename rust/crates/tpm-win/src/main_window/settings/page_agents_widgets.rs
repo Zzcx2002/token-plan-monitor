@@ -31,6 +31,7 @@ pub(super) fn draw_agent_grid_2col(
     x: f32,
     start_y: f32,
     w: f32,
+    viewport_bot: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
@@ -41,17 +42,25 @@ pub(super) fn draw_agent_grid_2col(
     let row_h = 34.0;
     let rows = entries.len().div_ceil(2);
     let card_h = pad_y * 2.0 + rows as f32 * row_h;
+    if start_y >= viewport_bot {
+        return card_h;
+    }
     draw_settings_group_card(pm, x, start_y, w, card_h, false, scale, is_dark, palette);
     let col_gap = 16.0;
     let inner_x = x + 14.0;
     let col_w = ((w - 28.0 - col_gap) * 0.5).max(100.0);
     for r in 1..rows {
         let hy = start_y + pad_y + r as f32 * row_h;
-        draw_inset_hairline(pm, x, hy, w, 14.0, scale, palette);
+        if hy + row_h <= viewport_bot + 1.0 {
+            draw_inset_hairline(pm, x, hy, w, 14.0, scale, palette);
+        }
     }
     for (i, entry) in entries.iter().enumerate() {
         let r = i / 2;
         let ry = start_y + pad_y + r as f32 * row_h;
+        if ry + row_h > viewport_bot + 1.0 {
+            continue;
+        }
         let cx = if i % 2 == 0 {
             inner_x
         } else {
@@ -125,6 +134,7 @@ pub(super) fn draw_hook_well_block(
     x: f32,
     y: f32,
     w: f32,
+    viewport_bot: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
@@ -133,6 +143,9 @@ pub(super) fn draw_hook_well_block(
     let avail = (w - 24.0).max(120.0);
     let wrapped = p_w + 8.0 + s_w > avail;
     let h = if wrapped { 112.0 } else { 82.0 };
+    if y + h > viewport_bot + 1.0 {
+        return h;
+    }
     crate::main_window::controls::draw_card_well(pm, x, y, w, h, scale, palette);
     if let Some(pool) = icons {
         crate::render::layout_kit::draw_resolved_icon_dp(
@@ -197,7 +210,7 @@ pub(super) fn draw_hook_well_block(
         24.0,
         scale,
         primary_label,
-        true,
+        false,
         primary_act,
         palette,
     );
@@ -231,26 +244,38 @@ pub(super) fn draw_active_orca_bots_card(
     x: f32,
     y: f32,
     w: f32,
+    viewport_bot: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
     let header_h = 26.0;
     let row_h = 32.0;
     let card_h = header_h + bots.len() as f32 * row_h + 6.0;
+    if y >= viewport_bot {
+        return card_h;
+    }
     draw_settings_group_card(pm, x, y, w, card_h, false, scale, is_dark, palette);
-    push_text(
-        texts,
-        "活跃 Orca 机器人",
-        x + 14.0,
-        y + 8.0,
-        (w - 28.0).max(80.0),
-        16.0,
-        TextRole::BodyBold,
-        12.0,
-        palette.text,
-    );
+    if y + header_h <= viewport_bot + 1.0 {
+        push_text(
+            texts,
+            "活跃 Orca 机器人",
+            x + 14.0,
+            y + 8.0,
+            (w - 28.0).max(80.0),
+            16.0,
+            TextRole::BodyBold,
+            12.0,
+            palette.text,
+        );
+    }
     let mut ry = y + header_h;
     for (idx, bot) in bots.iter().enumerate() {
+        if ry + row_h > viewport_bot + 1.0 {
+            if idx + 1 < bots.len() {
+                ry += row_h;
+            }
+            continue;
+        }
         draw_inset_hairline(pm, x, ry, w, 14.0, scale, palette);
         if let Some(pool) = icons {
             crate::render::layout_kit::draw_resolved_icon_dp(

@@ -466,7 +466,7 @@ pub(crate) fn push_r12b_scenes(
         );
     }
 
-    // Group 2: settings_r12b_agents_narrow_640_dark (640x700) & settings_r12b_agents_hc_{light,dark} (920x640)
+    // Group 2: settings_r12b_agents_narrow_640_dark (640x768) & settings_r12b_agents_hc_{light,dark} (920x640)
     push_r12b_main(
         out,
         "settings_r12b_agents_narrow_640",
@@ -474,8 +474,8 @@ pub(crate) fn push_r12b_scenes(
         r12b_remote_state(&dark_base, true, PaletteId::Blue),
         MainTab::Settings,
         640.0,
-        700.0,
-        R12B_SETTINGS_SCROLL_Y,
+        768.0,
+        132.0,
         SidebarSnapshotOpts {
             user_collapsed: true,
             ..SidebarSnapshotOpts::default()
@@ -592,7 +592,7 @@ pub(crate) fn push_r12b_scenes(
         r12b_remote_state(&dark_base, true, PaletteId::Blue),
         MainTab::Hookup,
         920.0,
-        640.0,
+        860.0,
         0.0,
         SidebarSnapshotOpts::default(),
         r12b_hookup_preselected_settings,

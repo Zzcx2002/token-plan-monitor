@@ -158,6 +158,69 @@ pub struct DshWatcherState {
 }
 
 impl DshWatcherState {
+    pub fn load_watermarks_value(&mut self, val: &serde_json::Value) {
+        let Some(obj) = val.as_object() else {
+            return;
+        };
+        for (uuid, entry) in obj {
+            let Some(m) = entry.as_object() else {
+                continue;
+            };
+            let get = |k: &str| {
+                m.get(k)
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0)
+            };
+            self.watermarks.insert(
+                uuid.clone(),
+                DshWatermark {
+                    uncached_input: get("uncached_input"),
+                    output: get("output"),
+                    cache_read: get("cache_read"),
+                },
+            );
+        }
+    }
+
+    pub fn load_watermarks_map(&mut self, map: &BTreeMap<String, serde_json::Value>) {
+        for (uuid, entry) in map {
+            let Some(m) = entry.as_object() else {
+                continue;
+            };
+            let get = |k: &str| {
+                m.get(k)
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0)
+            };
+            self.watermarks.insert(
+                uuid.clone(),
+                DshWatermark {
+                    uncached_input: get("uncached_input"),
+                    output: get("output"),
+                    cache_read: get("cache_read"),
+                },
+            );
+        }
+    }
+
+    pub fn dump_watermarks(&self) -> BTreeMap<String, serde_json::Value> {
+        self.watermarks
+            .iter()
+            .map(|(uuid, w)| {
+                (
+                    uuid.clone(),
+                    serde_json::json!({
+                        "uncached_input": w.uncached_input,
+                        "output": w.output,
+                        "cache_read": w.cache_read,
+                    }),
+                )
+            })
+            .collect()
+    }
+
     pub fn poll(
         &mut self,
         dsh_home: &Path,

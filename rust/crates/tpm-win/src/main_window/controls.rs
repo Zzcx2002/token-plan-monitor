@@ -356,6 +356,20 @@ pub fn draw_card_well(
         10.0 * scale,
         crate::render::surface_tokens::rgba_color(soft.card_well_bg),
     );
+    if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        crate::render::canvas::stroke_rounded_rect(
+            pm,
+            x * scale,
+            y * scale,
+            w * scale,
+            h * scale,
+            10.0 * scale,
+            1.0,
+            crate::render::canvas::hex_color(palette.border, 255),
+        );
+    }
 }
 
 pub(crate) use crate::main_window::tokens_share::hit_action_key;

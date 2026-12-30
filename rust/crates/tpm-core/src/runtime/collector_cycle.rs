@@ -165,6 +165,8 @@ pub fn run_one_cycle(
                     &proxy_ports,
                     now,
                     &mut cycle_state.orca_cache,
+                    &mut cycle_state.agent_signals.log_watchers,
+                    &agents_file.agents.enabled_agents,
                     force_scan,
                     now_inst,
                     stop_flag,

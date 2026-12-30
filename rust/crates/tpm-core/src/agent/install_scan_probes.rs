@@ -503,14 +503,14 @@ pub(crate) fn detect_desktop_info(
 
 pub(crate) fn detect_vscode_extension_info(
     agent_id: &str,
-    home: &Path,
+    ctx: &ScanContext<'_>,
 ) -> (bool, Option<(String, String)>) {
     let prefix = match agent_id {
         "cline" => "saoudrizwan.claude-dev-",
         "roo_code" => "rooveterinaryinc.roo-cline-",
         _ => return (false, None),
     };
-    let ext_root = home.join(".vscode").join("extensions");
+    let ext_root = ctx.home.join(".vscode").join("extensions");
     let mut best: Option<String> = None;
     if ext_root.is_dir() && !is_unsafe_path(&ext_root) {
         if let Ok(iter) = fs::read_dir(&ext_root) {
@@ -536,11 +536,33 @@ pub(crate) fn detect_vscode_extension_info(
         "roo_code" => "rooveterinaryinc.roo-cline",
         _ => "",
     };
-    let storage_hit = home
-        .join(".vscode")
-        .join("globalStorage")
-        .join(storage_id)
-        .exists();
+    #[cfg(windows)]
+    let global_storage_root = ctx
+        .appdata
+        .as_deref()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| ctx.home.join("AppData").join("Roaming"))
+        .join("Code")
+        .join("User")
+        .join("globalStorage");
+    #[cfg(target_os = "macos")]
+    let global_storage_root = ctx
+        .home
+        .join("Library")
+        .join("Application Support")
+        .join("Code")
+        .join("User")
+        .join("globalStorage");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let global_storage_root = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ctx.home.join(".config"))
+        .join("Code")
+        .join("User")
+        .join("globalStorage");
+    let storage_path = global_storage_root.join(storage_id);
+    let storage_hit = !is_unsafe_path(&storage_path) && storage_path.exists();
     let found = best.is_some() || storage_hit;
     (found, best.map(|v| (v, "vscode_extension".to_string())))
 }

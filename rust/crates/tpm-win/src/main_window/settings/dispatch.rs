@@ -541,7 +541,7 @@ pub fn dispatch_settings_hit(
             SettingsEffect::CheckAgentUpdatesAsync {
                 gen: st.agents_r12b.update_check_gen,
                 installed_versions,
-                force_refresh: true,
+                force_refresh: false,
             }
         }
         HitAction::SettingsAgentUpdateAction(agent_id) => {

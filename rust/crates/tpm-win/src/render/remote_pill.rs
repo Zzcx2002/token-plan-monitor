@@ -65,7 +65,7 @@ impl RemotePillColors {
     pub const fn for_island_row_or_card(is_dark: bool, is_hc: bool) -> Self {
         if is_dark {
             Self {
-                fg_hex: "#C7CEFF",
+                fg_hex: if is_hc { "#D8DEFF" } else { "#C7CEFF" },
                 bg_hex: "#272B4A",
                 border_hex: if is_hc { Some("#8E94A4") } else { None },
             }
@@ -208,9 +208,16 @@ mod tests {
             "#272B4A"
         );
         assert_eq!(
-            remote_host_tooltip_line("MacBook-Air"),
-            "远程主机：MacBook-Air"
+            RemotePillColors::for_island_row_or_card(true, true),
+            RemotePillColors {
+                fg_hex: "#D8DEFF",
+                bg_hex: "#272B4A",
+                border_hex: Some("#8E94A4"),
+            }
         );
+        let tip = remote_host_tooltip_line("MacBook-Air");
+        assert_eq!(tip, "远程主机：MacBook-Air");
+        assert!(tip.contains('\u{FF1A}') && !tip.contains(':'));
         assert_eq!(normalized_remote_host(Some("  ")), None);
     }
 }

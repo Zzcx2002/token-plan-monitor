@@ -446,10 +446,26 @@ impl CopilotWatcherState {
                             let SqlValue::Text(sid) = id_v else {
                                 continue;
                             };
-                            let ts = match ts_v {
-                                SqlValue::Integer(i) => sql_epoch_to_utc(i).unwrap_or(now),
-                                _ => now,
+                            let ts_opt = match ts_v {
+                                SqlValue::Integer(i) => sql_epoch_to_utc(i),
+                                SqlValue::Real(f) => sql_epoch_to_utc(f as i64),
+                                SqlValue::Text(ref s) => {
+                                    let trimmed = s.trim();
+                                    DateTime::parse_from_rfc3339(&trimmed.replace('Z', "+00:00"))
+                                        .map(|dt| dt.with_timezone(&Utc))
+                                        .ok()
+                                        .or_else(|| {
+                                            trimmed.parse::<i64>().ok().and_then(sql_epoch_to_utc)
+                                        })
+                                }
+                                _ => None,
                             };
+                            let Some(ts) = ts_opt else {
+                                continue;
+                            };
+                            if !is_fresh_within(now, ts, WATCHER_ACTIVE_LOOKBACK_SECS) {
+                                continue;
+                            }
                             self.states.entry(sid).or_insert_with(|| {
                                 ("running".to_string(), "运行中".to_string(), ts)
                             });

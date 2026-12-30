@@ -201,9 +201,11 @@ fn ffi_v2_agent_scan_update_and_onboard_routes() -> Result<(), Box<dyn std::erro
         tpm_runtime_dispatch_json(rt, c_closed.as_ptr())
     })?)?;
     assert_eq!(closed_val["ok"], false);
-    assert!(closed_val["error_zh"]
-        .as_str()
-        .is_some_and(|s| s.contains("D-40")));
+    let closed_err = closed_val["error_zh"].as_str().ok_or("missing error_zh")?;
+    assert!(closed_err.contains("禁止自动写入闭源应用配置"));
+    assert!(closed_err.contains("Cursor"));
+    assert!(!closed_err.contains("D-40"));
+    assert!(!closed_err.contains('_'));
 
     // Confirmed Step 1 onboard writes agents.json, backs up + installs Claude hook, returns 9-CLI list.
     let conf = json!({

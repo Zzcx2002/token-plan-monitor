@@ -79,7 +79,10 @@ pub struct LocalLogReaderState {
     pricing_overrides: Vec<PriceRule>,
     tier_state: RootScanTierState,
     root_watchers: RootWatcherSet,
-    log_watcher_tokens: crate::agent::log_watchers::LogWatcherState,
+    dsh_watermarks: std::collections::BTreeMap<String, Value>,
+    dsh_hydrated: bool,
+    pending_dsh_dirty: bool,
+    pending_dsh_watermarks: Option<std::collections::BTreeMap<String, Value>>,
     pending_watcher_events: Vec<MeteredLedgerEvent>,
     #[cfg(test)]
     pub(crate) last_roots_scanned: usize,
@@ -99,7 +102,10 @@ impl LocalLogReaderState {
             pricing_overrides: Vec::new(),
             tier_state: RootScanTierState::new(),
             root_watchers: RootWatcherSet::new(),
-            log_watcher_tokens: crate::agent::log_watchers::LogWatcherState::new(),
+            dsh_watermarks: std::collections::BTreeMap::new(),
+            dsh_hydrated: false,
+            pending_dsh_dirty: false,
+            pending_dsh_watermarks: None,
             pending_watcher_events: Vec::new(),
             #[cfg(test)]
             last_roots_scanned: 0,
@@ -121,6 +127,7 @@ impl LocalLogReaderState {
             &mut self.jsonl,
             &mut self.sqlite,
             &mut self.hermes,
+            &mut self.dsh_watermarks,
             &mut self.extra_top,
         );
     }
@@ -151,31 +158,7 @@ impl LocalLogReaderState {
         now: DateTime<Utc>,
     ) -> ReaderPollOutcome {
         let mut orca_cache = OrcaSqliteCache::new();
-        self.poll_and_persist_cached(
-            data_dir,
-            cfg,
-            ledger,
-            local_proxy_ports,
-            now,
-            &mut orca_cache,
-            true,
-            Instant::now(),
-        )
-    }
-
-    /// Cached, hot/cold-tiered poll sharing `OrcaSqliteCache` with `collector_agents`.
-    #[allow(dead_code, clippy::too_many_arguments)]
-    pub(crate) fn poll_and_persist_cached(
-        &mut self,
-        data_dir: &Path,
-        cfg: &MeteredLogReaderConfig,
-        ledger: &mut MeteredLedger,
-        local_proxy_ports: &[u16],
-        now: DateTime<Utc>,
-        orca_cache: &mut OrcaSqliteCache,
-        force_scan: bool,
-        now_inst: Instant,
-    ) -> ReaderPollOutcome {
+        let mut lw = crate::agent::log_watchers::LogWatcherState::new();
         let never = AtomicBool::new(false);
         self.poll_and_persist_cached_with_cancel(
             data_dir,
@@ -183,11 +166,34 @@ impl LocalLogReaderState {
             ledger,
             local_proxy_ports,
             now,
-            orca_cache,
-            force_scan,
-            now_inst,
+            &mut orca_cache,
+            &mut lw,
+            &[],
+            true,
+            Instant::now(),
             &never,
         )
+    }
+
+    pub(crate) fn poll_log_watchers_into_pending(
+        &mut self,
+        roots: &crate::agent::log_watchers::LogWatcherRoots,
+        log_watchers: &mut crate::agent::log_watchers::LogWatcherState,
+        enabled_agents: &[String],
+        now: DateTime<Utc>,
+    ) {
+        self.ensure_loaded();
+        let (evs, changed, wm) = collector_readers_persist::poll_dsh_and_watchers(
+            &mut self.dsh_hydrated,
+            &self.dsh_watermarks,
+            roots,
+            log_watchers,
+            enabled_agents,
+            now,
+        );
+        self.pending_watcher_events = evs;
+        self.pending_dsh_dirty = changed;
+        self.pending_dsh_watermarks = wm;
     }
 
     /// Cached, hot/cold-tiered poll with cooperative shutdown cancellation.
@@ -200,6 +206,8 @@ impl LocalLogReaderState {
         local_proxy_ports: &[u16],
         now: DateTime<Utc>,
         orca_cache: &mut OrcaSqliteCache,
+        log_watchers: &mut crate::agent::log_watchers::LogWatcherState,
+        enabled_agents: &[String],
         force_scan: bool,
         now_inst: Instant,
         stop_flag: &AtomicBool,
@@ -225,13 +233,8 @@ impl LocalLogReaderState {
                 ..ReaderPollOutcome::default()
             };
         };
-        let lw_out = self.log_watcher_tokens.poll(
-            &crate::agent::log_watchers::LogWatcherRoots::default_for_host(),
-            &[],
-            None,
-            now,
-        );
-        self.pending_watcher_events = lw_out.token_events;
+        let lw_roots = crate::agent::log_watchers::LogWatcherRoots::default_for_host();
+        self.poll_log_watchers_into_pending(&lw_roots, log_watchers, enabled_agents, now);
         self.poll_with_roots_tiered_with_cancel(
             data_dir,
             cfg,
@@ -340,11 +343,12 @@ impl LocalLogReaderState {
         stop_flag: &AtomicBool,
     ) -> ReaderPollOutcome {
         let is_cancelled = || stop_flag.load(Ordering::Acquire);
+        let cancel_out = || ReaderPollOutcome {
+            cancelled: true,
+            ..ReaderPollOutcome::default()
+        };
         if is_cancelled() {
-            return ReaderPollOutcome {
-                cancelled: true,
-                ..ReaderPollOutcome::default()
-            };
+            return cancel_out();
         }
         if !cfg.enabled {
             return ReaderPollOutcome::default();
@@ -352,19 +356,18 @@ impl LocalLogReaderState {
         self.ensure_loaded();
         self.refresh_pricing_overrides();
         if is_cancelled() {
-            return ReaderPollOutcome {
-                cancelled: true,
-                ..ReaderPollOutcome::default()
-            };
+            return cancel_out();
         }
 
         let snap_jsonl = self.jsonl.clone();
         let snap_sqlite = self.sqlite.clone();
         let snap_hermes = self.hermes.clone();
+        let snap_dsh = self.dsh_watermarks.clone();
         let rollback = |this: &mut Self| {
             this.jsonl = snap_jsonl;
             this.sqlite = snap_sqlite;
             this.hermes = snap_hermes;
+            this.dsh_watermarks = snap_dsh;
             ReaderPollOutcome {
                 cancelled: true,
                 ..ReaderPollOutcome::default()
@@ -374,7 +377,10 @@ impl LocalLogReaderState {
         let orca_idx = roots.orca_index.as_ref();
 
         let mut events: Vec<MeteredLedgerEvent> = std::mem::take(&mut self.pending_watcher_events);
-        let mut dirty = false;
+        let mut dirty = std::mem::take(&mut self.pending_dsh_dirty);
+        if let Some(wm) = self.pending_dsh_watermarks.take() {
+            self.dsh_watermarks = wm;
+        }
         let mut pending_tiers: Vec<PendingTierUpdate> = Vec::new();
         let mut _scanned_count = 0usize;
         self.root_watchers.sync_and_poll_roots(roots, cfg);
@@ -570,6 +576,7 @@ impl LocalLogReaderState {
             &self.jsonl,
             &self.sqlite,
             &self.hermes,
+            &self.dsh_watermarks,
         )
     }
 }

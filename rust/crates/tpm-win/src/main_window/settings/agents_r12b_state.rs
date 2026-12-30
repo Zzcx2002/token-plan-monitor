@@ -11,6 +11,7 @@ use tpm_core::agent::install_scan::InstallScanSnapshot;
 use tpm_core::agent::version_check::{
     endpoint_spec_for, AgentUpdateCheckReport, AgentUpdateResult, EndpointClass, UpdateCheckStatus,
 };
+use tpm_core::hook::install::{HookInstallTarget, CLOSED_SOURCE_IDE_AGENTS};
 use tpm_core::hookup::batch::BATCH_CLI_ORDER;
 use tpm_core::runtime::agent_ops::{run_apply_agent_onboard, AgentOnboardRequest};
 
@@ -116,7 +117,13 @@ impl AgentsR12bUiState {
         };
         snap.agents
             .iter()
-            .filter(|r| (r.installed || r.running) && r.hook_supported && !r.hook_installed)
+            .filter(|r| {
+                (r.installed || r.running)
+                    && r.hook_supported
+                    && !r.hook_installed
+                    && !CLOSED_SOURCE_IDE_AGENTS.contains(&r.agent_id.as_str())
+                    && HookInstallTarget::from_agent_id(&r.agent_id).is_some()
+            })
             .map(|r| r.agent_id.clone())
             .collect()
     }
@@ -126,12 +133,27 @@ impl AgentsR12bUiState {
     }
 }
 
+pub fn display_label_for_agent_id(agent_id: &str) -> &str {
+    let bn = tpm_core::presentation::brand::brand_display_name(agent_id);
+    if !bn.is_empty() {
+        return bn;
+    }
+    all_catalog_entries()
+        .find(|e| e.agent_id == agent_id)
+        .map(|e| e.label)
+        .unwrap_or(agent_id)
+}
+
 pub fn spec_confirm_batch_l1_hooks(targets: &[String]) -> ConfirmDialogSpec {
+    let labels: Vec<&str> = targets
+        .iter()
+        .map(|id| display_label_for_agent_id(id))
+        .collect();
     ConfirmDialogSpec {
         title: format!("安装 {} 个 L1 Hook？", targets.len()),
         body: format!(
             "将为以下已检测 Agent 原子写入状态 Hook（自动备份 .bak 并支持失败回滚，不修改模型端点）：\n{}",
-            targets.join("、")
+            labels.join("、")
         ),
         warning: false,
     }
@@ -199,9 +221,26 @@ where
         st.status_feedback = Some((format!("已原子安装 {installed_n} 个 L1 Hook。"), false));
         true
     } else {
-        let msg = outcome
-            .error_zh
-            .unwrap_or_else(|| "安装 L1 Hook 失败，已执行回滚。".to_string());
+        let fallback = "安装 L1 Hook 失败，已执行回滚。".to_string();
+        let msg = match outcome.error_zh {
+            Some(raw)
+                if !raw.contains("D-40")
+                    && !raw.contains('_')
+                    && !raw.contains("os error")
+                    && !raw.contains("Access is denied")
+                    && !raw.contains("PermissionDenied") =>
+            {
+                raw
+            }
+            Some(raw) => {
+                crate::logging::log_warn(
+                    "agents_r12b",
+                    &format!("sanitized agent onboard error_zh: {raw}"),
+                );
+                fallback
+            }
+            None => fallback,
+        };
         st.status_feedback = Some((msg, true));
         false
     }

@@ -420,3 +420,63 @@ fn trap6_four_part_calver_prerelease_and_highest_semver_selection() -> TestResul
     assert_eq!(roo.version.as_deref(), Some("3.9.1"));
     Ok(())
 }
+
+#[test]
+fn antigravity_detected_never_marks_hook_supported_while_preserving_readonly_hook_status(
+) -> TestResult {
+    let dir = TmpDir::new("agy-hook")?;
+    let home = dir.0.join("home");
+    fs::create_dir_all(home.join(".claude"))?;
+    fs::create_dir_all(home.join(".gemini").join("config"))?;
+    let mut ctx = ScanContext::empty(home.clone());
+    let snap1 = scan_installed_agents_with_ctx(&ctx);
+    let ag1 = find_agent(&snap1, "antigravity").ok_or("missing antigravity")?;
+    let cc1 = find_agent(&snap1, "claude_code").ok_or("missing claude_code")?;
+    assert!(!ag1.hook_supported);
+    assert!(!ag1.hook_installed);
+    assert!(cc1.hook_supported);
+
+    fs::write(
+        home.join(".gemini").join("config").join("hooks.json"),
+        r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"TokenPlanMonitor.exe agent-hook --agent antigravity"}]}]}}"#,
+    )?;
+    ctx.home = home;
+    let snap2 = scan_installed_agents_with_ctx(&ctx);
+    let ag2 = find_agent(&snap2, "antigravity").ok_or("missing antigravity")?;
+    assert!(!ag2.hook_supported);
+    assert!(ag2.hook_installed);
+    assert_eq!(ag2.detected_channel, "Hook");
+    Ok(())
+}
+
+#[test]
+fn vscode_extension_detects_os_global_storage_fallback() -> TestResult {
+    let dir = TmpDir::new("vscode-gs")?;
+    let home = dir.0.join("home");
+    let mut ctx = ScanContext::empty(home.clone());
+    #[cfg(windows)]
+    let gs_root = {
+        let appdata = dir.0.join("appdata");
+        ctx.appdata = Some(appdata.clone());
+        appdata.join("Code").join("User").join("globalStorage")
+    };
+    #[cfg(target_os = "macos")]
+    let gs_root = home
+        .join("Library")
+        .join("Application Support")
+        .join("Code")
+        .join("User")
+        .join("globalStorage");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let gs_root = home
+        .join(".config")
+        .join("Code")
+        .join("User")
+        .join("globalStorage");
+    fs::create_dir_all(gs_root.join("saoudrizwan.claude-dev"))?;
+
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let cline = find_agent(&snap, "cline").ok_or("missing cline")?;
+    assert!(cline.installed);
+    Ok(())
+}
