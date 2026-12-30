@@ -8,6 +8,22 @@ enum KeychainPolicy {
     static let accessibilityName = "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"
 }
 
+/// Deterministic layout geometry for `D1` credential input well and reveal slot.
+enum VaultFieldLayout {
+    static let fieldToToggleSpacing: CGFloat = 8
+    static let inputHeight: CGFloat = 32
+    static let badgeAlignmentLeading = true
+
+    static func inputFieldWidth(availableWidth: CGFloat) -> CGFloat {
+        max(0, availableWidth - VaultUXTokens.revealSlotWidth - fieldToToggleSpacing)
+    }
+
+    static func fieldFillRatio(availableWidth: CGFloat) -> CGFloat {
+        guard availableWidth > 0 else { return 0 }
+        return inputFieldWidth(availableWidth: availableWidth) / availableWidth
+    }
+}
+
 /// View model backing `D-51` zero-backfill credential fields.
 @MainActor
 final class VaultKeyFieldModel: ObservableObject {
@@ -311,17 +327,20 @@ struct VaultKeyFieldView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(VaultUXTokens.clearConfirm(for: theme.mode).text.color)
                 }
+            }
+            if model.saved {
                 GeometryReader { geo in
                     SavedBadgeView(
                         theme: theme,
                         maskedSuffix: model.maskedSuffix,
                         availableWidth: geo.size.width
                     )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: VaultUXTokens.savedBadgeHeight)
-                .frame(maxWidth: 280)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 8) {
+            HStack(spacing: VaultFieldLayout.fieldToToggleSpacing) {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         if model.draft.isEmpty {
@@ -360,7 +379,8 @@ struct VaultKeyFieldView: View {
                             }
                         }
                     }
-                    .frame(height: 32)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: VaultFieldLayout.inputHeight)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(theme.tokens.well.color)
@@ -370,7 +390,8 @@ struct VaultKeyFieldView: View {
                             .strokeBorder(theme.tokens.wellBorder.color, lineWidth: 1)
                     )
                 }
-                .frame(height: 32)
+                .frame(maxWidth: .infinity)
+                .frame(height: VaultFieldLayout.inputHeight)
                 DraftRevealToggle(model: model, theme: theme)
             }
             if model.confirmClearVisible {

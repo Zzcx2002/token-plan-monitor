@@ -147,6 +147,24 @@ enum PhaseIconSpec {
     static let errorLight = RGBA(hex: "#DC2626")
     static let errorDark = RGBA(hex: "#FF6961")
 
+    static func wcBracketLineWidth(iconSize: CGFloat) -> CGFloat {
+        max(1.0, iconSize * 0.10)
+    }
+
+    /// W-C bracket arc radius minus half the stroke width so the stroked outer edge
+    /// never exceeds the icon box (`P3-2` zero overflow).
+    static func wcBracketRadius(iconSize: CGFloat, u: CGFloat) -> CGFloat {
+        let breath = 1.0 + 0.08 * CGFloat(sin(2.0 * Double.pi * Double(u)))
+        let lineWidth = wcBracketLineWidth(iconSize: iconSize)
+        let nominal = iconSize * CGFloat(wcBracketRadiusScale) * breath
+        return max(0, nominal - lineWidth * 0.5)
+    }
+
+    static func wcMaxStrokeExtent(iconSize: CGFloat, u: CGFloat) -> CGFloat {
+        wcBracketRadius(iconSize: iconSize, u: u)
+            + wcBracketLineWidth(iconSize: iconSize) * 0.5
+    }
+
     static func snapU(for kind: PhaseIconKind) -> CGFloat {
         switch kind {
         case .runningArc: return CGFloat(raSnapU)
@@ -222,6 +240,39 @@ final class PhaseAnimationClock: ObservableObject {
 
     deinit {
         timer?.invalidate()
+    }
+}
+/// Observes macOS accessibility display option changes (`P3-6`).
+/// Posting `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification` refreshes
+/// `reduceMotion` immediately so active timers can stop or resume without re-appearance.
+@MainActor
+final class ReduceMotionMonitor: ObservableObject {
+    @Published private(set) var reduceMotion: Bool
+    private let provider: () -> Bool
+    private var observer: NSObjectProtocol?
+
+    init(provider: @escaping () -> Bool = { MotionMetrics.reduceMotionEnabled() }) {
+        self.provider = provider
+        self.reduceMotion = provider()
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refresh()
+            }
+        }
+    }
+
+    func refresh() {
+        reduceMotion = provider()
+    }
+
+    deinit {
+        if let observer = observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 }
 

@@ -107,7 +107,6 @@ struct SettingsWindowView: View {
                 case .plan:
                     previewCard("套餐与凭据") {
                         providerSelector
-                        previewRow("服务商", providerDisplayName)
                         previewRow("套餐名称", "Agent Plan")
                         previewRow("套餐额度", "3.42 / 5.00")
                         previewRow("上次更新", "2026-12-30 09:30")
@@ -152,7 +151,6 @@ struct SettingsWindowView: View {
 
     private var previewVaultCard: some View {
         previewCard("凭据（零回填）") {
-            providerSelector
             VaultKeyFieldView(
                 model: planVault,
                 theme: theme,
@@ -256,13 +254,12 @@ struct SettingsWindowView: View {
         case .plan:
             SettingsForm {
                 Section("套餐") {
-                    LabeledContent("服务商", value: providerDisplayName)
+                    providerSelector
                     LabeledContent("套餐名称", value: "Agent Plan")
                     LabeledContent("套餐额度", value: "3.42 / 5.00")
                     LabeledContent("上次更新", value: "2026-12-30 09:30")
                 }
                 Section("凭据（零回填）") {
-                    providerSelector
                     VaultKeyFieldView(
                         model: planVault,
                         theme: theme,

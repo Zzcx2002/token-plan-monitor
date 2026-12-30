@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum DesktopCardMetrics {
@@ -10,6 +11,7 @@ enum DesktopCardMetrics {
     static let cachePillHeight: CGFloat = 18
     static let resetPillHeight: CGFloat = 18
     static let phaseIconSize: CGFloat = 8.0
+    static let footerFontSize: CGFloat = 10.0
 
     static func phaseIconSize(for kind: PhaseIconKind) -> CGFloat {
         kind == .waitingCompact ? 8.0 : 8.0
@@ -27,6 +29,14 @@ struct DesktopCardView: View {
     var forceStaticPhases: Bool = false
     @TPMTheme private var theme
     @StateObject private var clock = PhaseAnimationClock()
+    @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+
+    private var motionReduced: Bool {
+        forceStaticPhases
+            || theme.reduceMotion
+            || reduceMotionMonitor.reduceMotion
+            || MotionMetrics.reduceMotionEnabled(theme: theme)
+    }
 
     private var activeCount: Int {
         snapshot.effectiveAgentGroups.reduce(0) { partial, group in
@@ -46,7 +56,7 @@ struct DesktopCardView: View {
                 rows.append(contentsOf: group.subagents)
             }
         }
-        return Array(rows.prefix(3))
+        return DesktopCardRowSelector.preferredRows(rows, limit: 3)
     }
 
     var body: some View {
@@ -87,10 +97,18 @@ struct DesktopCardView: View {
         .frame(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
         .onAppear { updateClock() }
         .onDisappear { clock.stop() }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+            )
+        ) { _ in
+            reduceMotionMonitor.refresh()
+            updateClock()
+        }
     }
 
     private func updateClock() {
-        let reduced = forceStaticPhases || MotionMetrics.reduceMotionEnabled(theme: theme)
+        let reduced = motionReduced
         clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
     }
 
@@ -128,18 +146,18 @@ struct DesktopCardView: View {
                     PhaseIndicatorView(
                         kind: agent.phase.phaseIconKind,
                         size: DesktopCardMetrics.phaseIconSize(for: agent.phase.phaseIconKind),
-                        u: forceStaticPhases || theme.reduceMotion
+                        u: motionReduced
                             ? PhaseIconSpec.snapU(for: agent.phase.phaseIconKind)
                             : clock.phaseU(for: agent.phase.phaseIconKind),
                         isDark: theme.isDark,
-                        staticOnly: forceStaticPhases || theme.reduceMotion
+                        staticOnly: motionReduced
                     )
                     Text(agent.roleBadge)
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .semibold))
                         .foregroundStyle(theme.tokens.text.color)
                         .lineLimit(1)
                     Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: 0))
-                        .font(.system(size: 9, weight: .medium).monospacedDigit())
+                        .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(
                             agent.phase.isTicking ? theme.tokens.text.color : theme.tokens.sub.color
                         )
@@ -170,6 +188,28 @@ struct DesktopCardView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(theme.tokens.wellBorder.color, lineWidth: 1)
         )
+    }
+}
+
+/// Selects compact footer rows to keep all three active phase states visible.
+enum DesktopCardRowSelector {
+    static let phasePreference: [PhaseIconKind] = [
+        .runningArc, .waitingApprovalSonar, .waitingCompact, .errorCross, .idleStatic
+    ]
+
+    static func preferredRows(_ rows: [AgentModel], limit: Int = 3) -> [AgentModel] {
+        var selected: [AgentModel] = []
+        for kind in phasePreference where selected.count < limit {
+            if let match = rows.first(where: { $0.phase.phaseIconKind == kind }) {
+                selected.append(match)
+            }
+        }
+        for row in rows where selected.count < limit {
+            if !selected.contains(where: { $0.id == row.id }) {
+                selected.append(row)
+            }
+        }
+        return selected
     }
 }
 

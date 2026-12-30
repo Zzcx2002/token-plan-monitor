@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import SwiftUI
 
 struct OverviewPage: View {
@@ -5,6 +7,14 @@ struct OverviewPage: View {
     var forceStaticPhases: Bool = false
     @TPMTheme private var theme
     @StateObject private var clock = PhaseAnimationClock()
+    @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+
+    private var motionReduced: Bool {
+        forceStaticPhases
+            || theme.reduceMotion
+            || reduceMotionMonitor.reduceMotion
+            || MotionMetrics.reduceMotionEnabled(theme: theme)
+    }
 
     private var totalsMax: Int {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
@@ -19,7 +29,7 @@ struct OverviewPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 16) {
                 quotaCard
                     .frame(maxWidth: .infinity)
@@ -37,10 +47,18 @@ struct OverviewPage: View {
         .onDisappear {
             clock.stop()
         }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+            )
+        ) { _ in
+            reduceMotionMonitor.refresh()
+            updateClock()
+        }
     }
 
     private func updateClock() {
-        let reduced = forceStaticPhases || MotionMetrics.reduceMotionEnabled(theme: theme)
+        let reduced = motionReduced
         clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
     }
 
@@ -111,7 +129,7 @@ struct OverviewPage: View {
     }
 
     private var agentCard: some View {
-        CardContainer(theme: theme) {
+        CardContainer(theme: theme, padding: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Text("本地 AI Agent")
@@ -130,7 +148,7 @@ struct OverviewPage: View {
                         theme: theme,
                         rowWidth: rowWidth,
                         clock: forceStaticPhases ? nil : clock,
-                        staticReduceMotion: forceStaticPhases || theme.reduceMotion,
+                        staticReduceMotion: motionReduced,
                         elapsedTickSeconds: 0
                     )
                 }
@@ -146,11 +164,11 @@ struct OverviewPage: View {
             }
             return partial + (group.parent == nil ? group.subagents.count : 1 + group.subagents.count)
         }
-        return max(40, CGFloat(rows) * 34 + CGFloat(max(0, rows - 1)) * 8 + 4)
+        return max(40, CGFloat(rows) * 28 + CGFloat(max(0, rows - 1)) * 8 + 4)
     }
 
     private var modelShareCard: some View {
-        CardContainer(theme: theme) {
+        CardContainer(theme: theme, padding: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("模型占比")
                     .font(.system(size: 13, weight: .semibold))

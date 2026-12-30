@@ -186,8 +186,8 @@ struct PhaseIndicatorView: View {
             s: s,
             radiusScale: CGFloat(PhaseIconSpec.wcExclamationRadiusScale)
         )
-        let breath = 1.0 + 0.08 * CGFloat(sin(2.0 * Double.pi * Double(u)))
-        let bracketRadius = s * CGFloat(PhaseIconSpec.wcBracketRadiusScale) * breath
+        let lineWidth = PhaseIconSpec.wcBracketLineWidth(iconSize: s)
+        let bracketRadius = PhaseIconSpec.wcBracketRadius(iconSize: s, u: u)
         let alpha = 0.55 + 0.35 * CGFloat(cos(2.0 * Double.pi * Double(u)))
         let span: CGFloat = 42
         var left = Path()
@@ -206,7 +206,7 @@ struct PhaseIndicatorView: View {
             endAngle: .degrees(span),
             clockwise: false
         )
-        let style = StrokeStyle(lineWidth: max(1.0, s * 0.10), lineCap: .round)
+        let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
         context.stroke(left, with: .color(color.color.opacity(alpha)), style: style)
         context.stroke(right, with: .color(color.color.opacity(alpha)), style: style)
     }

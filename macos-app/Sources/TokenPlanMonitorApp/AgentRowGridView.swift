@@ -66,6 +66,7 @@ struct AgentRowLayout: Equatable {
     let col3Rect: CGRect
     let phaseIconSize: CGFloat
     let roleBadgeWidth: CGFloat
+    let roleSlotWidth: CGFloat
     let showBotBadge: Bool
     let usesSubWrap: Bool
 
@@ -154,11 +155,13 @@ enum AgentRowGrid {
         let col3Rect = CGRect(x: col3X, y: 0, width: col3Width, height: 28)
         let contentX = col3X + (nested ? IslandGridMetrics.nestedIndent : 0)
         let availableForRoleAndTitle = max(0, col3Rect.maxX - contentX)
-        let roleRect = CGRect(x: contentX, y: 5, width: badgeWidth, height: 18)
+        // Fixed role slot keeps title starts aligned across 2-char / 3-char badges.
+        let roleSlotWidth = R10DTokens.roleBadgeMaxWidth
+        let roleRect = CGRect(x: contentX, y: 5, width: roleSlotWidth, height: 18)
         let botReserve = R10DTokens.botBadgeWidth + IslandGridMetrics.columnGap
         let remainingAfterRole = max(
             0,
-            availableForRoleAndTitle - badgeWidth - IslandGridMetrics.columnGap
+            availableForRoleAndTitle - roleSlotWidth - IslandGridMetrics.columnGap
         )
         let showBot = isBotDirect && remainingAfterRole >= IslandGridMetrics.actionMinWidth
         let botRect = showBot
@@ -171,7 +174,7 @@ enum AgentRowGrid {
             : nil
         let titleWidth = max(
             0,
-            availableForRoleAndTitle - badgeWidth - IslandGridMetrics.columnGap
+            availableForRoleAndTitle - roleSlotWidth - IslandGridMetrics.columnGap
                 - (showBot ? botReserve : 0)
         )
         let titleRect = CGRect(
@@ -209,6 +212,7 @@ enum AgentRowGrid {
             col3Rect: col3Rect,
             phaseIconSize: IslandGridMetrics.phaseIconSize,
             roleBadgeWidth: badgeWidth,
+            roleSlotWidth: roleSlotWidth,
             showBotBadge: showBot,
             usesSubWrap: false
         )
@@ -300,6 +304,7 @@ enum AgentRowGrid {
             col3Rect: col3Rect,
             phaseIconSize: phaseSize,
             roleBadgeWidth: OverviewGridMetrics.roleSlotWidth,
+            roleSlotWidth: OverviewGridMetrics.roleSlotWidth,
             showBotBadge: showBot,
             usesSubWrap: rowWidth < OverviewGridMetrics.subWrapThreshold
         )
@@ -352,7 +357,7 @@ struct AgentRowGridView: View {
         }
         .padding(.horizontal, island ? IslandGridMetrics.outerPadding : OverviewGridMetrics.outerHorizontalPadding)
         .frame(width: rowWidth, alignment: .leading)
-        .frame(minHeight: island ? 32 : 30)
+        .frame(minHeight: 28)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(rowBackgroundColor)
@@ -495,6 +500,7 @@ struct AgentRowGridView: View {
                 .frame(width: IslandGridMetrics.nestedIndent - IslandGridMetrics.nestedRailWidth)
             }
             roleBadgeView(width: layout.roleBadgeWidth, islandStyle: true)
+                .frame(width: layout.roleSlotWidth, alignment: .leading)
             Color.clear.frame(width: IslandGridMetrics.columnGap)
             titleText
             Spacer(minLength: 0)

@@ -98,6 +98,9 @@ enum HookupGridMetrics {
     static let cardHeight: CGFloat = 52
     static let cardCornerRadius: CGFloat = 10
     static let gridSpacing: CGFloat = 12
+    static let subtitleFontSize: CGFloat = 10.0
+    static let badgeFontSize: CGFloat = 10.0
+    static let copyActionFontSize: CGFloat = 10.0
 
     static func columnCount(forWidth width: CGFloat) -> Int {
         width >= twoColumnThreshold ? 2 : 1
@@ -322,6 +325,13 @@ final class HookupStore: ObservableObject {
         if previewMode {
             zcodeRunning = forceZCodeRunning
             probeCompleted = true
+            provider = "xiaomi_mimo"
+            accountId = "default_xiaomi_mimo"
+            planScope = "token_plan"
+            region = "cn"
+            model = "mimo-v2.6-pro"
+            baseUrl = "https://token-plan-cn.xiaomimimo.com/anthropic"
+            saveInferenceKey = true
             if forceZCodeRunning {
                 zcodePids = [4242]
                 zcodeLockPresent = true

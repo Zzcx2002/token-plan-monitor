@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import SwiftUI
 
 /// Expanded macOS 灵动岛 (`392pt`, 5-column grid) locked to opaque `#14161B`.
@@ -7,6 +9,13 @@ struct IslandView: View {
     var forceStaticPhases: Bool = false
     private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
     @StateObject private var clock = PhaseAnimationClock()
+    @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+
+    private var motionReduced: Bool {
+        forceStaticPhases
+            || reduceMotionMonitor.reduceMotion
+            || MotionMetrics.reduceMotionEnabled(theme: islandTheme)
+    }
 
     private var totalsMax: Int {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
@@ -24,7 +33,7 @@ struct IslandView: View {
         ZStack {
             NotchShape()
                 .fill(SemanticTokens.islandShell.color)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 header
                 VStack(spacing: 6) {
                     AgentGroupRowsView(
@@ -33,7 +42,7 @@ struct IslandView: View {
                         theme: islandTheme,
                         rowWidth: IslandGridMetrics.expandedWidth,
                         clock: forceStaticPhases ? nil : clock,
-                        staticReduceMotion: forceStaticPhases,
+                        staticReduceMotion: motionReduced,
                         elapsedTickSeconds: 0
                     )
                 }
@@ -41,8 +50,8 @@ struct IslandView: View {
                 tokenSlots
             }
             .padding(.horizontal, IslandGridMetrics.outerPadding)
-            .padding(.top, 14)
-            .padding(.bottom, IslandGridMetrics.outerPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
         }
         .frame(
             width: IslandGridMetrics.expandedWidth,
@@ -51,10 +60,18 @@ struct IslandView: View {
         .accessibilityLabel("macOS 灵动岛")
         .onAppear { updateClock() }
         .onDisappear { clock.stop() }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+            )
+        ) { _ in
+            reduceMotionMonitor.refresh()
+            updateClock()
+        }
     }
 
     private func updateClock() {
-        let reduced = forceStaticPhases || MotionMetrics.reduceMotionEnabled(theme: islandTheme)
+        let reduced = motionReduced
         clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
     }
 

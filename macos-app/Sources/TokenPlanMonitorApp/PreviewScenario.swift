@@ -54,7 +54,7 @@ enum PreviewScenario {
             tokens: parentTokens,
             isBot: true,
             isBotDirect: true,
-            subagentCount: 1,
+            subagentCount: 2,
             summary: "1 个子代理活跃"
         )
         let exploreChild = AgentModel(
@@ -68,6 +68,18 @@ enum PreviewScenario {
             elapsedLabel: "01:20",
             elapsedBaseSecs: 80,
             tokens: childTokens,
+            isSubagent: true
+        )
+        let errorChild = AgentModel(
+            id: "hookup-error",
+            title: "写入失败",
+            brandId: "opencode",
+            role: "验证",
+            roleBadge: "验证",
+            workspace: "openclaw",
+            phase: .error,
+            elapsedLabel: "",
+            tokens: TokenTotals(input: 4200, output: 900, cacheRead: 12000),
             isSubagent: true
         )
         let orphanOpenClaw = AgentModel(
@@ -97,7 +109,7 @@ enum PreviewScenario {
         let group1 = AgentGroupModel(
             id: "group-hermes",
             parent: hermes,
-            subagents: [exploreChild],
+            subagents: [exploreChild, errorChild],
             collapsedPhase: .running,
             rawStatus: "running",
             displayStatus: "运行中",

@@ -290,7 +290,7 @@ struct HookupPage: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: closedIDEsExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: HookupGridMetrics.copyActionFontSize, weight: .semibold))
                     Text("闭源 IDE 只读复制指引")
                         .font(.system(size: 11, weight: .semibold))
                 }
@@ -361,7 +361,7 @@ struct HookupTargetCard: View {
                         .lineLimit(1)
                     if zcodeRunning {
                         Text("已阻断")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: HookupGridMetrics.copyActionFontSize, weight: .semibold))
                             .foregroundStyle(R10CTokens.resetPendingPill(for: theme.mode).foreground.color)
                             .padding(.horizontal, 4)
                             .frame(height: 14)
@@ -372,7 +372,7 @@ struct HookupTargetCard: View {
                     }
                 }
                 Text(target.subtitle)
-                    .font(.system(size: 9.5, weight: .regular))
+                    .font(.system(size: HookupGridMetrics.subtitleFontSize, weight: .regular))
                     .foregroundStyle(theme.tokens.sub.color)
                     .lineLimit(1)
             }
