@@ -157,16 +157,20 @@ pub fn draw_card(
             Color::from_rgba8(20, 23, 31, 11),
         );
     }
-    let mut paint = Paint::default();
-    paint.set_color(fill);
-    paint.anti_alias = true;
-    pixmap.fill_path(
-        &path,
-        &paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    if !super::canvas_card_fast::try_fill_card_fast(pixmap, x, y, w, h, radius, fill) {
+        paint.set_color(fill);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
     paint.set_color(border);
     let stroke = Stroke {
         width: 1.0,

@@ -7,6 +7,7 @@ pub mod actions;
 pub mod anim;
 pub(crate) mod anim_keys;
 pub(crate) mod bento_heatmap;
+mod bento_heatmap_fast;
 pub(crate) mod bento_overview;
 pub(crate) mod bento_overview_hero;
 pub(crate) mod bento_overview_hero_right;

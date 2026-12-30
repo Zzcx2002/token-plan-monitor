@@ -8,14 +8,18 @@
 
 use std::cell::Cell;
 
-use tiny_skia::{Color, Paint, PixmapMut, Rect, Transform};
+use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
+use crate::main_window::bento_heatmap_fast::{
+    draw_dashed_empty_cell_fast, fill_cached_rrect_exact, format_requests, format_ymd,
+    DashedCellGeom, TinySolid,
+};
 use crate::main_window::bento_overview::draw_bento_card;
 use crate::main_window::controls::{
     draw_action_button, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
 };
-use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
+use crate::render::canvas::{hex_color, stroke_rounded_rect};
 use crate::render::palette_presets::resolve_heatmap_colors;
 use crate::state_dashboard::{DashboardViewData, HeatmapDayCell, HeatmapTier};
 use crate::win32_sys::dwrite::TextRole;
@@ -81,15 +85,9 @@ pub(crate) fn compute_heatmap_stats(cells: &[HeatmapDayCell]) -> HeatmapStats {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn tier_color_hex(tier: HeatmapTier, hm: &[&'static str; 5]) -> Option<&'static str> {
-    match tier {
-        HeatmapTier::BeforeCollection => None,
-        HeatmapTier::Zero => Some(hm[0]),
-        HeatmapTier::Level1 => Some(hm[1]),
-        HeatmapTier::Level2 => Some(hm[2]),
-        HeatmapTier::Level3 => Some(hm[3]),
-        HeatmapTier::Level4 => Some(hm[4]),
-    }
+    tier_index(tier).map(|i| hm[i])
 }
 
 #[inline]
@@ -186,6 +184,21 @@ pub(crate) fn render_bento_heatmap(
     if let Some(cell) = grid_origin_out {
         cell.set(Some((gx, gy)));
     }
+    hits.reserve(total_cells);
+    texts.reserve(12);
+    let hm_colors_full = hm.map(|hex| hex_color(hex, 255));
+    let hm_solids_full = hm_colors_full.map(TinySolid::from_color);
+    let (hm_colors_dim, hm_solids_dim) = if hover_idx.is_some() {
+        let cols = hm.map(|hex| hex_color(hex, 148));
+        (cols, cols.map(TinySolid::from_color))
+    } else {
+        (hm_colors_full, hm_solids_full)
+    };
+    let muted_rest_solid = TinySolid::from_color(hex_color(palette.muted, 140));
+    let muted_hover_solid = TinySolid::from_color(hex_color(palette.muted, 255));
+    let dashed_geom = DashedCellGeom::new(HEATMAP_CELL_DP, scale);
+    let cell_px = HEATMAP_CELL_DP * scale;
+    let radius_px = HEATMAP_RADIUS_DP * scale;
     for (idx, cell) in dash.heatmap.iter().take(total_cells).enumerate() {
         let col = idx / HEATMAP_ROWS;
         let row = idx % HEATMAP_ROWS;
@@ -196,7 +209,15 @@ pub(crate) fn render_bento_heatmap(
             idx,
             hover_idx,
             heatmap_cell_rect(col, row, gx, gy),
-            &hm,
+            &hm_colors_full,
+            &hm_solids_full,
+            &hm_colors_dim,
+            &hm_solids_dim,
+            muted_rest_solid,
+            muted_hover_solid,
+            dashed_geom,
+            cell_px,
+            radius_px,
             scale,
             palette,
         );
@@ -217,16 +238,17 @@ pub(crate) fn render_bento_heatmap(
         11.0,
         palette.muted,
     );
-    for (ti, hex) in hm.iter().enumerate() {
+    for ti in 0..hm.len() {
         let sx = rx + 22.0 + ti as f32 * 15.0;
-        fill_rounded_rect(
+        fill_cached_rrect_exact(
             pm,
             sx * scale,
             (header_bottom + 14.0) * scale,
-            HEATMAP_CELL_DP * scale,
-            HEATMAP_CELL_DP * scale,
-            HEATMAP_RADIUS_DP * scale,
-            hex_color(hex, 255),
+            cell_px,
+            cell_px,
+            radius_px,
+            hm_colors_full[ti],
+            hm_solids_full[ti],
         );
     }
     push_text(
@@ -322,33 +344,15 @@ pub(crate) fn render_bento_heatmap(
     header_bottom + card_h + 12.0
 }
 
-/// Fast non-AA dashed empty cell outline (8 tiny integer-aligned `fill_rect` dashes).
-fn draw_dashed_empty_cell(pm: &mut PixmapMut<'_>, rect: [f32; 4], scale: f32, color: Color) {
-    let x = (rect[0] * scale).round();
-    let y = (rect[1] * scale).round();
-    let w = (rect[2] * scale).round().max(4.0);
-    let h = (rect[3] * scale).round().max(4.0);
-    let t = (1.0 * scale).round().max(1.0);
-    let dash = (w * 0.34).round().max(2.0);
-    let mut paint = Paint {
-        anti_alias: false,
-        ..Paint::default()
-    };
-    paint.set_color(color);
-    let segs = [
-        (x, y, dash, t),
-        (x + w - dash, y, dash, t),
-        (x, y + h - t, dash, t),
-        (x + w - dash, y + h - t, dash, t),
-        (x, y, t, dash),
-        (x, y + h - dash, t, dash),
-        (x + w - t, y, t, dash),
-        (x + w - t, y + h - dash, t, dash),
-    ];
-    for (sx, sy, sw, sh) in segs {
-        if let Some(r) = Rect::from_xywh(sx, sy, sw, sh) {
-            pm.fill_rect(r, &paint, Transform::identity(), None);
-        }
+#[inline]
+fn tier_index(tier: HeatmapTier) -> Option<usize> {
+    match tier {
+        HeatmapTier::BeforeCollection => None,
+        HeatmapTier::Zero => Some(0),
+        HeatmapTier::Level1 => Some(1),
+        HeatmapTier::Level2 => Some(2),
+        HeatmapTier::Level3 => Some(3),
+        HeatmapTier::Level4 => Some(4),
     }
 }
 
@@ -360,30 +364,37 @@ fn draw_heatmap_cell(
     idx: usize,
     hover_idx: Option<usize>,
     rect: [f32; 4],
-    hm: &[&'static str; 5],
+    hm_colors_full: &[tiny_skia::Color; 5],
+    hm_solids_full: &[TinySolid; 5],
+    hm_colors_dim: &[tiny_skia::Color; 5],
+    hm_solids_dim: &[TinySolid; 5],
+    muted_rest_solid: TinySolid,
+    muted_hover_solid: TinySolid,
+    dashed_geom: DashedCellGeom,
+    cell_px: f32,
+    radius_px: f32,
     scale: f32,
     palette: &SemanticPalette,
 ) {
     let (y0, m0, d0) = cell.ymd;
-    let date_lbl = if y0 > 0 {
-        format!("{:04}-{:02}-{:02}", y0, m0, d0)
-    } else {
-        "日期待定".to_string()
-    };
+    let date_lbl = format_ymd(y0, m0, d0);
     let is_hovered = hover_idx == Some(idx);
-    let dim_alpha: u8 = match hover_idx {
-        Some(hi) if hi != idx => 148,
-        _ => 255,
-    };
-    let tooltip = if let Some(hex) = tier_color_hex(cell.tier, hm) {
-        fill_rounded_rect(
+    let dimmed = matches!(hover_idx, Some(hi) if hi != idx);
+    let tooltip = if let Some(ti) = tier_index(cell.tier) {
+        let (color, solid) = if dimmed {
+            (hm_colors_dim[ti], hm_solids_dim[ti])
+        } else {
+            (hm_colors_full[ti], hm_solids_full[ti])
+        };
+        fill_cached_rrect_exact(
             pm,
             rect[0] * scale,
             rect[1] * scale,
-            rect[2] * scale,
-            rect[3] * scale,
-            HEATMAP_RADIUS_DP * scale,
-            hex_color(hex, dim_alpha),
+            cell_px,
+            cell_px,
+            radius_px,
+            color,
+            solid,
         );
         let cost_v = if cell.cost_f64.is_finite() {
             cell.cost_f64
@@ -397,15 +408,20 @@ fn draw_heatmap_cell(
                 format_tokens_compact(cell.total_tokens),
                 cost_v
             ),
-            format!("请求数 {} 次", cell.requests),
+            format_requests(cell.requests),
         ]
     } else {
-        // Fast non-AA dashed outline for `BeforeCollection` cells.
-        draw_dashed_empty_cell(
+        draw_dashed_empty_cell_fast(
             pm,
-            rect,
+            rect[0],
+            rect[1],
             scale,
-            hex_color(palette.muted, if is_hovered { 255 } else { 140 }),
+            dashed_geom,
+            if is_hovered {
+                muted_hover_solid
+            } else {
+                muted_rest_solid
+            },
         );
         vec![date_lbl, "采集开始前暂无记录".to_string()]
     };
@@ -414,9 +430,9 @@ fn draw_heatmap_cell(
             pm,
             rect[0] * scale,
             rect[1] * scale,
-            rect[2] * scale,
-            rect[3] * scale,
-            HEATMAP_RADIUS_DP * scale,
+            cell_px,
+            cell_px,
+            radius_px,
             1.5,
             hex_color(palette.accent, 255),
         );
