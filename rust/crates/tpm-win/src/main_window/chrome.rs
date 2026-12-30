@@ -55,7 +55,12 @@ pub(crate) fn draw_main_texts(
         for item in texts {
             let bold = matches!(
                 item.role,
-                TextRole::BodyBold | TextRole::NumericBold | TextRole::SubheadLatin
+                TextRole::BodyBold
+                    | TextRole::NumericBold
+                    | TextRole::SubheadLatin
+                    | TextRole::MetricHero
+                    | TextRole::MetricKpi
+                    | TextRole::TitleSemiBold
             );
             dib.draw_gdi_fallback_text(
                 &item.text,

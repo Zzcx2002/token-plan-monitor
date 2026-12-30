@@ -221,17 +221,17 @@ const SOFT_LIGHT_PRESETS: [SoftMainTokens; 6] = [
         ..SOFT_MAIN_LIGHT
     },
     SoftMainTokens {
-        field_outline: [0x4A, 0x4E, 0x58, 255],
-        border: [0, 0, 0, 71],
-        sec_btn_border: [0, 0, 0, 71],
-        hairline_section: [0, 0, 0, 46],
-        hairline_card: [0, 0, 0, 46],
-        card_well_bg: [0xF0, 0xF1, 0xF5, 255],
-        selected_acc_bg: [0xE5, 0xED, 0xFC, 255],
-        selected_acc_border: [8, 62, 160, 180],
+        field_outline: [0x5E, 0x62, 0x6E, 255],
+        border: [0x5E, 0x62, 0x6E, 255],
+        sec_btn_border: [0x5E, 0x62, 0x6E, 255],
+        hairline_section: [0x5E, 0x62, 0x6E, 255],
+        hairline_card: [0x5E, 0x62, 0x6E, 255],
+        card_well_bg: [0xED, 0xEE, 0xF3, 255],
+        selected_acc_bg: [0xE3, 0xEC, 0xFC, 255],
+        selected_acc_border: [8, 62, 160, 220],
         focus_ring: [0x08, 0x3E, 0xA0, 255],
-        card_border_top: [0, 0, 0, 56],
-        card_border_bottom: [0, 0, 0, 71],
+        card_border_top: [0x5E, 0x62, 0x6E, 255],
+        card_border_bottom: [0x5E, 0x62, 0x6E, 255],
         ..SOFT_MAIN_LIGHT
     },
 ];
@@ -266,17 +266,17 @@ const SOFT_DARK_PRESETS: [SoftMainTokens; 6] = [
         ..SOFT_MAIN_DARK
     },
     SoftMainTokens {
-        field_outline: [0x8C, 0x93, 0xA3, 255],
-        border: [255, 255, 255, 71],
-        sec_btn_border: [255, 255, 255, 71],
-        hairline_section: [255, 255, 255, 46],
-        hairline_card: [255, 255, 255, 46],
-        card_well_bg: [0x17, 0x18, 0x1D, 255],
-        selected_acc_bg: [0x18, 0x2F, 0x4A, 255],
-        selected_acc_border: [120, 200, 255, 190],
-        focus_ring: [0x78, 0xC8, 0xFF, 255],
-        card_border_top: [255, 255, 255, 64],
-        card_border_bottom: [255, 255, 255, 46],
+        field_outline: [0x8E, 0x94, 0xA4, 255],
+        border: [0x8E, 0x94, 0xA4, 255],
+        sec_btn_border: [0x8E, 0x94, 0xA4, 255],
+        hairline_section: [0x8E, 0x94, 0xA4, 255],
+        hairline_card: [0x8E, 0x94, 0xA4, 255],
+        card_well_bg: [0x15, 0x16, 0x1B, 255],
+        selected_acc_bg: [0x16, 0x2C, 0x47, 255],
+        selected_acc_border: [124, 201, 255, 220],
+        focus_ring: [0x7C, 0xC9, 0xFF, 255],
+        card_border_top: [0x8E, 0x94, 0xA4, 255],
+        card_border_bottom: [0x8E, 0x94, 0xA4, 255],
         ..SOFT_MAIN_DARK
     },
 ];
@@ -303,7 +303,7 @@ const CARD_BORDER_LIGHT: [(u8, u8, u8); 6] = [
     (0xDB, 0xDB, 0xE8),
     (0xD5, 0xE0, 0xDD),
     (0xDF, 0xD8, 0xCC),
-    (0x8C, 0x8F, 0x99),
+    (0x5E, 0x62, 0x6E),
 ];
 const CARD_BORDER_DARK: [(u8, u8, u8); 6] = [
     (0x2B, 0x2D, 0x34),
@@ -311,7 +311,7 @@ const CARD_BORDER_DARK: [(u8, u8, u8); 6] = [
     (0x2C, 0x2E, 0x3C),
     (0x27, 0x33, 0x32),
     (0x33, 0x2F, 0x2A),
-    (0x5B, 0x5D, 0x64),
+    (0x8E, 0x94, 0xA4),
 ];
 const SOFT_TINT_LIGHT: [[u8; 4]; 6] = [
     [0, 122, 255, 28],
@@ -330,20 +330,36 @@ const SOFT_TINT_DARK: [[u8; 4]; 6] = [
     [120, 200, 255, 56],
 ];
 const CHART_LIGHT: [[&str; 5]; 6] = [
-    ["#007AFF", "#34AADC", "#5AC8FA", "#7E92B8", "#B5C4DC"],
-    ["#434A57", "#6E7787", "#94A0B3", "#B4BDCC", "#D2D7E0"],
-    ["#5856D6", "#7B79E8", "#A5A3F5", "#8A8FAF", "#C5C8DC"],
-    ["#0D9488", "#14B8A6", "#5EEAD4", "#6E9893", "#B6D2CF"],
-    ["#2E6F5E", "#508F7D", "#82B5A5", "#A59B8C", "#D2C9BC"],
-    ["#1E6EF4", "#007EAE", "#4A5568", "#6C7484", "#9AA2B1"],
+    ["#0060D1", "#0277B5", "#3B6EA5", "#516B91", "#6C7E99"],
+    ["#3F4756", "#5B667A", "#6E798D", "#525B6C", "#737D8F"],
+    ["#4F46E5", "#6D4AFF", "#6366B8", "#6A5CA8", "#757899"],
+    ["#0B7A70", "#0E7490", "#2B7A5B", "#3D7570", "#5E7D79"],
+    ["#246653", "#686D2E", "#8C5E2A", "#55755B", "#7D7262"],
+    ["#083EA0", "#005B78", "#364156", "#29497A", "#485060"],
 ];
 const CHART_DARK: [[&str; 5]; 6] = [
-    ["#60A5FA", "#38BDF8", "#7DD3FC", "#64748B", "#475569"],
-    ["#C5CBD6", "#9BA3B4", "#757E91", "#586071", "#424856"],
-    ["#818CF8", "#6366F1", "#A5B4FC", "#64698A", "#454965"],
-    ["#2DD4BF", "#14B8A6", "#99F6E4", "#527975", "#3A5452"],
-    ["#58B89C", "#3D947B", "#9BE0CB", "#7E756A", "#554E46"],
-    ["#5CB8FF", "#3BDDEC", "#93C5FD", "#94A3B8", "#64748B"],
+    ["#5AA8FF", "#38BDF8", "#8FB8F6", "#7FA0CE", "#94A3B8"],
+    ["#C2C9D6", "#97A1B5", "#7D8AA1", "#8A93A6", "#737C8F"],
+    ["#8B95FF", "#A78BFA", "#7699E8", "#9E8CE8", "#8C93B8"],
+    ["#2DD4BF", "#38BDF8", "#5EE2A0", "#6EC4BC", "#82ACA7"],
+    ["#5CC4A5", "#B8C468", "#DFAD68", "#8BBF9A", "#B4A592"],
+    ["#7CC9FF", "#5CE1F5", "#A6C4FF", "#90B4F0", "#B8C3D6"],
+];
+const TIER_BADGE_LIGHT: [(&str, &str, Option<&str>); 6] = [
+    ("#E8F1FD", "#004DA8", None),
+    ("#ECEEF3", "#2F3645", None),
+    ("#EDEDFD", "#3F36B8", None),
+    ("#E4F5F2", "#085E56", None),
+    ("#E7F1EC", "#1C5242", None),
+    ("#E3ECFC", "#063282", Some("#5E626E")),
+];
+const TIER_BADGE_DARK: [(&str, &str, Option<&str>); 6] = [
+    ("#1C314D", "#93C5FD", None),
+    ("#2E323D", "#DCE2EE", None),
+    ("#292C4A", "#C7CEFF", None),
+    ("#183634", "#7CF0DF", None),
+    ("#213830", "#8DE2C8", None),
+    ("#162C47", "#A8DCFF", Some("#8E94A4")),
 ];
 const HM_LIGHT: [[&str; 5]; 6] = [
     ["#E8EBF0", "#CFE4FF", "#8CC0FF", "#3D94F7", "#0055C4"],
@@ -412,12 +428,60 @@ pub const fn resolve_heatmap_colors(is_dark: bool, id: PaletteId) -> [&'static s
         HM_LIGHT[i]
     }
 }
-#[allow(dead_code)] // Wired in Wave R11 Stage 2
 pub const fn resolve_soft_tint(is_dark: bool, id: PaletteId) -> [u8; 4] {
     let i = id.index();
     if is_dark {
         SOFT_TINT_DARK[i]
     } else {
         SOFT_TINT_LIGHT[i]
+    }
+}
+
+/// Exact §3.2 `Standard` tonal pill `(badgeBg, badgeFg, optional_hc_border)`.
+pub const fn resolve_tier_badge_colors(
+    is_dark: bool,
+    id: PaletteId,
+) -> (&'static str, &'static str, Option<&'static str>) {
+    let i = id.index();
+    if is_dark {
+        TIER_BADGE_DARK[i]
+    } else {
+        TIER_BADGE_LIGHT[i]
+    }
+}
+
+/// Resolve 3-step monochromatic quota bar color (`Tone-1/2/3` for `5h / 周 / 月`),
+/// with universal amber (`< 30%`) and red (`< 15%`) alerts across all 12 presets.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_quota_window_color(
+    is_dark: bool,
+    id: PaletteId,
+    window_label: &str,
+    window_idx: usize,
+    remaining_pct: f64,
+    tone: &str,
+    risk: &str,
+    palette: &tpm_core::presentation::SemanticPalette,
+) -> &'static str {
+    if tone.eq_ignore_ascii_case("error") || remaining_pct < 15.0 {
+        return palette.headroom_critical;
+    }
+    if tone.eq_ignore_ascii_case("warning") || risk == "重置待确认" || remaining_pct < 30.0 {
+        return palette.headroom_tight;
+    }
+    let c = resolve_chart_colors(is_dark, id);
+    let lbl = window_label.trim();
+    if lbl.contains('月') || lbl.contains("30d") || lbl.contains("month") {
+        c[2]
+    } else if lbl.contains('周') || lbl.contains("7d") || lbl.contains("week") {
+        c[1]
+    } else if lbl.contains("5h")
+        || lbl.contains("5H")
+        || lbl.contains("5小时")
+        || lbl.contains("five")
+    {
+        c[0]
+    } else {
+        c[window_idx.min(2)]
     }
 }

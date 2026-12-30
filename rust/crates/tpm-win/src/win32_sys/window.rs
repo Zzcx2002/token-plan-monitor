@@ -93,6 +93,7 @@ pub(crate) struct WindowState {
     pub(crate) min_w_px: i32,
     pub(crate) min_h_px: i32,
     pub(crate) normal_rect: Cell<Option<(i32, i32, i32, i32)>>,
+    pub(crate) hover_is_clickable: Cell<bool>,
 }
 
 /// Configuration for creating a Win32 host window.
@@ -206,6 +207,7 @@ impl Win32Window {
             min_w_px: 0,
             min_h_px: 0,
             normal_rect: Cell::new(None),
+            hover_is_clickable: Cell::new(false),
         });
         let state_ptr = Box::into_raw(state);
         // SAFETY: Stores owned `WindowState` pointer in `GWLP_USERDATA` (freed in `Drop`).
@@ -264,6 +266,7 @@ impl Win32Window {
             min_w_px: 0,
             min_h_px: 0,
             normal_rect: Cell::new(None),
+            hover_is_clickable: Cell::new(false),
         });
         let state_ptr = Box::into_raw(state);
         // SAFETY: Stores owned `WindowState` pointer cleared in `Drop`.
@@ -334,6 +337,28 @@ impl Win32Window {
 
     pub fn hwnd_key(&self) -> usize {
         self.hwnd as usize
+    }
+
+    pub fn set_hover_clickable(&self, clickable: bool) {
+        if !self.state_ptr.is_null() {
+            // SAFETY: `self.state_ptr` is owned by `self` on the UI thread.
+            unsafe {
+                (*self.state_ptr).hover_is_clickable.set(clickable);
+            }
+        }
+    }
+
+    pub fn apply_client_cursor(&self, clickable: bool) {
+        self.set_hover_clickable(clickable);
+        if let Some(ui) = user32_ui() {
+            let cur = super::window_proc_nc::cached_system_cursor(clickable);
+            if !cur.is_null() {
+                // SAFETY: `cur` is a cached shared system cursor (`+0 GDI`, never destroyed).
+                unsafe {
+                    let _ = (ui.set_cursor)(cur);
+                }
+            }
+        }
     }
 
     #[allow(dead_code)]

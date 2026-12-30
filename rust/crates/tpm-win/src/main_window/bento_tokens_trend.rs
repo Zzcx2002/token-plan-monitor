@@ -14,7 +14,7 @@ use crate::main_window::controls::{
 use crate::main_window::tab_tokens::chart_axis::{format_axis_label, XTick};
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::main_window::tokens_legends::fold_three_dims;
-use crate::render::canvas::{fill_circle, fill_rounded_rect, hex_color};
+use crate::render::canvas::{fill_circle, fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::icons::stroke_line;
 use crate::state_dashboard::{DashboardViewData, PaletteId};
 use crate::state_m3::{TokenRange, TokenStatsViewData};
@@ -328,11 +328,11 @@ pub(crate) fn render_bento_trend(
         texts,
         "Token 用量趋势",
         origin_x + 14.0,
-        y + 10.0,
+        y + 9.0,
         (w * 0.45).max(80.0),
-        18.0,
-        TextRole::BodyBold,
-        12.0,
+        19.0,
+        TextRole::TitleSemiBold,
+        14.0,
         palette.text,
     );
     let c = crate::render::palette_presets::resolve_chart_colors(is_dark, pid);
@@ -343,7 +343,7 @@ pub(crate) fn render_bento_trend(
         fill_circle(
             pm,
             (lx + 4.0) * scale,
-            (y + 19.0) * scale,
+            (y + 18.0) * scale,
             3.0 * scale,
             hex_color(c[li], 255),
         );
@@ -351,19 +351,55 @@ pub(crate) fn render_bento_trend(
             texts,
             *lbl,
             lx + 11.0,
-            y + 11.0,
+            y + 10.0,
             42.0,
             16.0,
-            TextRole::Body,
-            10.0,
+            TextRole::BodyMedium,
+            11.0,
             palette.text_secondary,
         );
         lx += 58.0;
     }
 
     let (plot_x, plot_w) = trend_plot_geom(origin_x, w);
-    let plot_y = y + 36.0;
-    let plot_h = 134.0;
+    // D-28 3-category proportional micro-bar (`输入 / 输出 / 缓存读` ONLY).
+    let (sum_in, sum_out, sum_cr) = buckets.iter().fold((0u64, 0u64, 0u64), |a, b| {
+        (
+            a.0.saturating_add(b.input),
+            a.1.saturating_add(b.output),
+            a.2.saturating_add(b.cache_read),
+        )
+    });
+    let sum_3 = sum_in.saturating_add(sum_out).saturating_add(sum_cr);
+    fill_rounded_rect(
+        pm,
+        plot_x * scale,
+        (y + 30.0) * scale,
+        plot_w * scale,
+        4.0 * scale,
+        2.0 * scale,
+        hex_color(palette.well_inset, 255),
+    );
+    if sum_3 > 0 {
+        let mut mx = plot_x;
+        for (val, hex) in [(sum_in, c[0]), (sum_out, c[1]), (sum_cr, c[2])] {
+            let sw = (val as f64 / sum_3 as f64 * plot_w as f64) as f32;
+            if sw > 0.5 {
+                fill_rounded_rect(
+                    pm,
+                    mx * scale,
+                    (y + 30.0) * scale,
+                    sw * scale,
+                    4.0 * scale,
+                    1.5 * scale,
+                    hex_color(hex, 255),
+                );
+                mx += sw;
+            }
+        }
+    }
+    let plot_y = y + 40.0;
+    let plot_h = 130.0;
     let plot_bottom = plot_y + plot_h;
     fill_rounded_rect(
         pm,
@@ -405,9 +441,14 @@ pub(crate) fn render_bento_trend(
 
     let slot = plot_w / n as f32;
     let bar_w = (slot * 0.68).clamp(2.0, 22.0);
+    let hovered_bi = hover_x_dp.and_then(|hx| trend_hover_bucket_index(hx, plot_x, plot_w, n));
     for (i, b) in buckets.iter().enumerate() {
         let mut cur_bottom = plot_bottom;
         let segs = [(b.input, c[0]), (b.output, c[1]), (b.cache_read, c[2])];
+        let bar_alpha: u8 = match hovered_bi {
+            Some(bi) if bi != i => 148,
+            _ => 255,
+        };
         for (val, hex) in segs {
             let seg_h = (val as f64 / denom * plot_h as f64) as f32;
             if seg_h > 0.05 {
@@ -419,7 +460,7 @@ pub(crate) fn render_bento_trend(
                     bar_w * scale,
                     (cur_bottom - top).max(0.5) * scale,
                     1.0 * scale,
-                    hex_color(hex, 255),
+                    hex_color(hex, bar_alpha),
                 );
                 cur_bottom = top;
             }
@@ -475,6 +516,19 @@ pub(crate) fn render_bento_trend(
             3.0 * scale,
             hex_color(palette.card, 255),
         );
+        let soft_border = crate::render::surface_tokens::rgba_color(
+            crate::render::surface_tokens::SoftMainTokens::resolve(is_dark).border,
+        );
+        stroke_rounded_rect(
+            pm,
+            (plot_x + 4.0) * scale,
+            ly * scale,
+            pill_w * scale,
+            14.0 * scale,
+            3.0 * scale,
+            1.0,
+            soft_border,
+        );
         push_text(
             texts,
             mean_lbl,
@@ -484,7 +538,7 @@ pub(crate) fn render_bento_trend(
             13.0,
             TextRole::Numeric,
             10.0,
-            palette.accent,
+            palette.accent_link,
         );
     }
 
@@ -503,16 +557,16 @@ pub(crate) fn render_bento_trend(
         );
     }
 
-    if let Some((hx, bi)) =
-        hover_x_dp.and_then(|hx| trend_hover_bucket_index(hx, plot_x, plot_w, n).map(|bi| (hx, bi)))
-    {
+    if let Some(bi) = hovered_bi {
+        // Snap crosshair and tracking dot to exact center of hovered bar `bi`.
+        let bar_cx = plot_x + (bi as f32 + 0.5) * slot;
         let b_total = buckets[bi].total() as f64 / denom * plot_h as f64;
         let cy = (plot_bottom - b_total as f32).clamp(plot_y, plot_bottom);
         stroke_line(
             pm,
             &[
-                (hx * scale, plot_y * scale),
-                (hx * scale, plot_bottom * scale),
+                (bar_cx * scale, plot_y * scale),
+                (bar_cx * scale, plot_bottom * scale),
             ],
             1.0 * scale,
             hex_color(palette.text_secondary, 220),
@@ -529,7 +583,7 @@ pub(crate) fn render_bento_trend(
         );
         fill_circle(
             pm,
-            hx * scale,
+            bar_cx * scale,
             cy * scale,
             3.0 * scale,
             hex_color(c[0], 255),

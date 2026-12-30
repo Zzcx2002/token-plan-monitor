@@ -363,8 +363,9 @@ fn gate7_nc_top_zero_caption_color_ncactivate_and_zoom_inset() -> Result<(), Str
 
 #[test]
 fn gate8_g4_top_and_bottom_rows_opaque_alpha_light_and_dark() -> Result<(), String> {
+    use crate::render::palette_presets::resolve_palette_preset;
+    use crate::state_dashboard::PaletteId;
     use crate::surfaces::hex_rgb;
-    use tpm_core::presentation::resolve_palette;
 
     let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
         .lock()
@@ -372,7 +373,7 @@ fn gate8_g4_top_and_bottom_rows_opaque_alpha_light_and_dark() -> Result<(), Stri
     let renderer = SharedRenderer::new();
     for is_dark in [false, true] {
         let state = crate::state::fixture_m3_view_state(is_dark);
-        let expected_top = hex_rgb(resolve_palette(is_dark).surface);
+        let expected_top = hex_rgb(resolve_palette_preset(is_dark, PaletteId::Blue).surface);
         let expected_bot = if is_dark {
             (22, 22, 24)
         } else {

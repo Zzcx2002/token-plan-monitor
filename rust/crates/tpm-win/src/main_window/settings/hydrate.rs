@@ -159,6 +159,7 @@ impl SettingsState {
             self.acc_sk.clear();
             self.acc_base_url.clear();
             self.acc_poll_interval = "60".to_string();
+            self.acc_tier_override.clear();
             self.acc_notify_enabled = true;
             return;
         }
@@ -229,6 +230,12 @@ impl SettingsState {
             .get("notify_enabled")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true);
+        self.acc_tier_override = acc
+            .extra
+            .get("plan_tier_override")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
     }
 
     /// Forward push from Overview `"接入 Agent ▾"` or Page 1 `"应用到 CLI"`.
@@ -380,6 +387,7 @@ pub fn ancestor_section_for(field_id: u16) -> Option<&'static str> {
         EDIT_PREFS_RETENTION | EDIT_PREFS_REFRESH_MINUTES => Some("prefs:advanced"),
         EDIT_AGENT_COOLDOWN => Some("agents:notif"),
         EDIT_AGENT_KEYWORDS => Some("agents:extended"),
+        EDIT_ACC_TIER_OVERRIDE => Some("account:advanced"),
         EDIT_HOOK_ENV_KEY
         | EDIT_HOOK_SUBAGENT_MODEL
         | EDIT_HOOK_AUTO_MODE_MODEL

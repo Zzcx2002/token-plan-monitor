@@ -86,13 +86,26 @@ pub(crate) fn render_tokens_toolbar(
     let tb_h = if content_w < 460.0 { 26.0 } else { 28.0 };
     let geom = compute_tokens_toolbar_geometry(origin_x, content_w);
     let mut range_w = geom.range_w;
+    let use_bento = density.effective_bento(content_w);
+    let has_filter = ts.model_filter.is_some() || ts.source_id != "all";
+    let inline_filter_w = if use_bento && has_filter { 72.0 } else { 0.0 };
+    let inline_reset_w = if use_bento && ts.range == TokenRange::Session {
+        72.0
+    } else {
+        0.0
+    };
     let dens_x = origin_x + content_w
         - 204.0
         - 8.0
         - crate::main_window::bento_overview::DENSITY_SWITCH_W_DP;
     let show_density = content_w >= 780.0;
     if show_density {
-        range_w = range_w.min((dens_x - 8.0 - origin_x).max(140.0));
+        range_w =
+            range_w.min((dens_x - 8.0 - inline_filter_w - inline_reset_w - origin_x).max(140.0));
+    } else if use_bento && (inline_filter_w > 0.0 || inline_reset_w > 0.0) {
+        range_w = range_w.min(
+            (origin_x + content_w - 212.0 - inline_filter_w - inline_reset_w - origin_x).max(140.0),
+        );
     }
     let range_items = token_range_bar_labels(range_w);
     let range_idx = TokenRange::ALL
@@ -115,6 +128,41 @@ pub(crate) fn render_tokens_toolbar(
         None,
         palette,
     );
+    // Merge `返回全部` (and Session reset) inline beside range segmented control in Bento mode (~36dp saved).
+    let mut fx = origin_x + range_w + 6.0;
+    if use_bento && ts.range == TokenRange::Session {
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            fx,
+            y,
+            64.0,
+            tb_h,
+            scale,
+            "重置会话",
+            false,
+            HitAction::ResetTokenSession,
+            palette,
+        );
+        fx += 70.0;
+    }
+    if use_bento && has_filter {
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            fx,
+            y,
+            64.0,
+            tb_h,
+            scale,
+            "返回全部",
+            false,
+            HitAction::ClearTokenModelFilter,
+            palette,
+        );
+    }
     let mut bx = origin_x + content_w;
     bx -= 70.0;
     draw_action_button(
@@ -277,7 +325,7 @@ pub(crate) fn render_tokens_toolbar(
         palette,
     );
     y += tb_h + 6.0;
-    if ts.range == TokenRange::Session || ts.model_filter.is_some() || ts.source_id != "all" {
+    if !use_bento && (ts.range == TokenRange::Session || has_filter) {
         y = crate::main_window::tokens_kpi::draw_token_filter_reset_buttons(
             pm,
             texts,

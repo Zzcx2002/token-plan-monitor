@@ -24,11 +24,15 @@ fn two_pass_dib_blocks_base_text_bleed_and_preserves_outside_rb() -> Result<(), 
     let (w, h, scale) = (320u32, 240u32, 1.0_f32);
     let dwrite = DWriteEngine::try_new().ok();
     let icons = BrandIconPool::global();
-    for (is_dark, expected_interior) in [
-        (false, [0xFFu8, 0xFF, 0xFF, 0xFF]),
-        (true, [0x36u8, 0x2E, 0x2C, 0xFF]),
-    ] {
+    for is_dark in [false, true] {
         let palette = resolve_palette(is_dark);
+        let active_pal = crate::render::palette_presets::resolve_palette_preset(
+            is_dark,
+            crate::render::palette_presets::active_frame_palette(),
+        );
+        let (er, eg, eb) = tpm_core::presentation::parse_hex_rgb(active_pal.card_elevated)
+            .ok_or("card_elevated hex")?;
+        let expected_interior = [eb, eg, er, 0xFF];
         let mut dib = DibSurface::new(w, h)?;
         let (cw, ch) = dib.capacity();
         // Fill with asymmetric color (R=220, G=60, B=20) so any R<->B flip fails loudly.

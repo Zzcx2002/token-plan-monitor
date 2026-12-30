@@ -10,8 +10,8 @@ use super::tray_sys::{register_taskbar_created_msg, WM_APP_TRAY};
 use super::window::{WindowState, GWLP_USERDATA, WM_APP_WAKE};
 use super::window_proc_nc::{
     handle_wm_dpichanged, handle_wm_getminmaxinfo, handle_wm_ncactivate, handle_wm_nccalcsize,
-    handle_wm_nchittest, handle_wm_setcursor, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SETCURSOR,
+    handle_wm_nchittest, handle_wm_setcursor_with_state, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SETCURSOR,
 };
 use super::window_proc_paint::{
     handle_wm_ctlcolor, handle_wm_erasebkgnd, handle_wm_paint, WM_ERASEBKGND, WM_PAINT,
@@ -204,7 +204,9 @@ pub(crate) unsafe extern "system" fn wnd_proc(
         }
         WM_SETCURSOR => {
             // SAFETY: Valid `hwnd`, `wparam`, `lparam` from Win32 `WM_SETCURSOR`.
-            if let Some(res) = unsafe { handle_wm_setcursor(hwnd, wparam, lparam) } {
+            if let Some(res) =
+                unsafe { handle_wm_setcursor_with_state(hwnd, wparam, lparam, state_ptr) }
+            {
                 return res;
             }
         }

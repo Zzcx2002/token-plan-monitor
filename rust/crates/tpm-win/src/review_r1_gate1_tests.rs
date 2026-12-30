@@ -246,6 +246,9 @@ fn classify_hit_action(act: &HitAction) -> &'static str {
         HitAction::SelectColorPalette(_) => "sel_palette",
         HitAction::ToggleHeatmapExpanded => "tog_heatmap",
         HitAction::ToggleTokenCrossFilter(_) => "tog_xfilter",
+        HitAction::DrillDownPlanHistory(_) => "drill_plan_hist",
+        HitAction::ToggleTokenShareMode(_) => "tog_share_mode",
+        HitAction::SortTokenTableCol(_) => "sort_tok_col",
     }
 }
 

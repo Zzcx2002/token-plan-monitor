@@ -202,9 +202,13 @@ pub(crate) fn draw_l3_panel(
     s: f32,
     is_dark: bool,
 ) {
-    let fill = hex_color(if is_dark { "#2C2E36" } else { "#FFFFFF" }, 255);
+    let pid = crate::render::palette_presets::active_frame_palette();
+    let pal = crate::render::palette_presets::resolve_palette_preset(is_dark, pid);
+    let fill = hex_color(pal.card_elevated, 255);
     let bd = border.unwrap_or_else(|| {
-        if is_dark {
+        if pid == crate::state_dashboard::PaletteId::Hc {
+            hex_color(pal.border, 255)
+        } else if is_dark {
             rgb_color((255, 255, 255), 26)
         } else {
             rgb_color((15, 23, 42), 20)

@@ -33,7 +33,17 @@ pub struct TokensTabState {
     pub currency_usd: bool,
     pub copied_until: Option<Instant>,
     pub hover_x_dp: Option<f32>,
+    pub hover_pos_dp: Option<(f32, f32)>,
+    pub kpi_hover: Option<(u8, f32)>,
+    pub hover_share_key: Option<String>,
+    pub hover_heatmap_idx: Option<usize>,
+    pub hover_table_row: Option<usize>,
+    pub share_by_source: bool,
+    pub table_sort_col: u8,
+    pub table_sort_asc: bool,
     pub heatmap_expanded: bool,
+    pub kpi_card_rects: std::cell::Cell<[[f32; 4]; 4]>,
+    pub heatmap_grid_origin: std::cell::Cell<Option<(f32, f32)>>,
     pub session_baseline: std::collections::BTreeMap<String, TokenDims>,
 }
 
@@ -50,7 +60,17 @@ impl Default for TokensTabState {
             currency_usd: false,
             copied_until: None,
             hover_x_dp: None,
+            hover_pos_dp: None,
+            kpi_hover: None,
+            hover_share_key: None,
+            hover_heatmap_idx: None,
+            hover_table_row: None,
+            share_by_source: false,
+            table_sort_col: 8,
+            table_sort_asc: false,
             heatmap_expanded: false,
+            kpi_card_rects: std::cell::Cell::new([[0.0; 4]; 4]),
+            heatmap_grid_origin: std::cell::Cell::new(None),
             session_baseline: std::collections::BTreeMap::new(),
         }
     }
@@ -158,7 +178,10 @@ pub(crate) fn apply_numeric_pulse(items: &mut [TextBufItem], accent_hex: &str, p
     }
     let accent = hex_color(accent_hex, 255);
     for item in items {
-        if !matches!(item.role, TextRole::Numeric | TextRole::NumericBold) {
+        if !matches!(
+            item.role,
+            TextRole::Numeric | TextRole::NumericBold | TextRole::MetricHero | TextRole::MetricKpi
+        ) {
             continue;
         }
         let (r, g, b) = item.rgb;

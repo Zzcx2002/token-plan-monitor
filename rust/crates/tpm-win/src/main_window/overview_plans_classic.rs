@@ -132,16 +132,33 @@ pub(crate) fn render_classic_plan_cards(
             };
             let title_budget =
                 (base_budget - if meta_w > 0.0 { meta_w + 8.0 } else { 0.0 }).max(48.0);
+            let fitted_name = fit_dp(&acc.name, title_budget, 14.0);
+            let name_w = crate::main_window::controls::estimate_text_width_dp(&fitted_name, 14.0)
+                .min(title_budget);
             push_text(
                 texts,
-                fit_dp(&acc.name, title_budget, 14.0),
+                fitted_name,
                 origin_x + 34.0,
                 y + 10.0,
                 title_budget,
                 20.0,
-                TextRole::SubheadLatin,
+                TextRole::TitleSemiBold,
                 14.0,
                 palette.text,
+            );
+            let pid = crate::render::palette_presets::palette_id_for_state(state);
+            let bx = origin_x + 34.0 + name_w + 6.0;
+            crate::render::tier_badge::draw_tier_badge_main(
+                pm,
+                texts,
+                acc.plan_tier.as_deref(),
+                bx,
+                y + 11.0,
+                (origin_x + 34.0 + title_budget - bx).max(0.0),
+                scale,
+                is_dark,
+                pid,
+                palette,
             );
             if show_hookup {
                 draw_action_button(

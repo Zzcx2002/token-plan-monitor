@@ -247,7 +247,12 @@ pub fn dp_to_px(dp: f64, scale: f64) -> i32 {
 const fn is_bold_role(role: TextRole) -> bool {
     matches!(
         role,
-        TextRole::BodyBold | TextRole::NumericBold | TextRole::SubheadLatin
+        TextRole::BodyBold
+            | TextRole::NumericBold
+            | TextRole::SubheadLatin
+            | TextRole::MetricHero
+            | TextRole::MetricKpi
+            | TextRole::TitleSemiBold
     )
 }
 

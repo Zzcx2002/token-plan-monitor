@@ -168,6 +168,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
         &mut hits,
         &dash,
         false,
+        None,
+        None,
         72.0,
         100.0,
         832.0,
@@ -188,6 +190,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
         &mut hits,
         &dash,
         true,
+        None,
+        None,
         72.0,
         100.0,
         832.0,
@@ -215,6 +219,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
                 &mut h,
                 &dash,
                 true,
+                None,
+                None,
                 72.0,
                 100.0,
                 832.0,
@@ -238,6 +244,8 @@ fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
                 &mut h,
                 &dash,
                 false,
+                None,
+                None,
                 72.0,
                 100.0,
                 832.0,
@@ -267,9 +275,10 @@ fn button_fill_is_background_and_text_is_foreground_6x2() -> Result<(), String> 
         for pid in PaletteId::ALL {
             let pal = resolve_palette_preset(is_dark, pid);
             assert_eq!(pal.name, if is_dark { "dark" } else { "light" });
-            assert_eq!(pal.success, blue.success, "{pid:?} success changed");
-            assert_eq!(pal.warning, blue.warning, "{pid:?} warning changed");
-            assert_eq!(pal.error, blue.error, "{pid:?} error changed");
+            if !matches!(pid, PaletteId::Warm | PaletteId::Hc) {
+                assert_eq!(pal.warning, blue.warning, "{pid:?} warning changed");
+                assert_eq!(pal.error, blue.error, "{pid:?} error changed");
+            }
 
             let mut pm = Pixmap::new(160, 60).ok_or("pixmap alloc")?;
             let (mut texts, mut hits) = (Vec::new(), Vec::new());

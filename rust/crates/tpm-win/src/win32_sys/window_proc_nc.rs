@@ -90,8 +90,31 @@ const SM_CYSIZEFRAME: i32 = 33;
 const SM_CXPADDEDBORDER: i32 = 92;
 
 pub const IDC_ARROW: u16 = 32512;
+pub const IDC_HAND: u16 = 32649;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+
+static CACHED_ARROW_CURSOR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+static CACHED_HAND_CURSOR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+pub(crate) fn cached_system_cursor(clickable: bool) -> *mut std::ffi::c_void {
+    let ui = match user32_ui() {
+        Some(u) => u,
+        None => return ptr::null_mut(),
+    };
+    let slot = if clickable {
+        &CACHED_HAND_CURSOR
+    } else {
+        &CACHED_ARROW_CURSOR
+    };
+    let id = if clickable { IDC_HAND } else { IDC_ARROW };
+    // SAFETY: Standard system shared cursor (`LoadCursorW(NULL, MAKEINTRESOURCEW(id))`)
+    // is never destroyed and cached once (`+0 GDI` per frame).
+    let raw = *slot.get_or_init(|| unsafe {
+        (ui.load_cursor_w)(ptr::null_mut(), id as usize as *const u16) as usize
+    });
+    raw as *mut std::ffi::c_void
+}
 
 pub(crate) const HTCLIENT: Lresult = 1;
 const HTLEFT: Lresult = 10;
@@ -219,21 +242,39 @@ pub(crate) unsafe fn handle_wm_ncactivate(hwnd: Hwnd) -> Option<Lresult> {
     }
 }
 
-/// Handle `WM_SETCURSOR`: reset cursor to `IDC_ARROW` when pointer enters `HTCLIENT`.
+/// Handle `WM_SETCURSOR`: select cached `IDC_ARROW` / `IDC_HAND` when pointer enters `HTCLIENT`.
 ///
 /// # Safety
 /// `hwnd` must be a valid Win32 window handle and `wparam`/`lparam` must come from `WM_SETCURSOR`.
+#[cfg(test)]
 pub(crate) unsafe fn handle_wm_setcursor(
     hwnd: Hwnd,
     wparam: Wparam,
     lparam: Lparam,
 ) -> Option<Lresult> {
+    // SAFETY: Delegates with null `state_ptr` (defaults to `IDC_ARROW`).
+    unsafe { handle_wm_setcursor_with_state(hwnd, wparam, lparam, ptr::null_mut()) }
+}
+
+/// Handle `WM_SETCURSOR` using `state_ptr.hover_is_clickable` (`+0 GDI` cached system cursor).
+///
+/// # Safety
+/// `hwnd` must be valid, `wparam`/`lparam` from `WM_SETCURSOR`, and `state_ptr` either null or
+/// pointing to a live `WindowState`.
+pub(crate) unsafe fn handle_wm_setcursor_with_state(
+    hwnd: Hwnd,
+    wparam: Wparam,
+    lparam: Lparam,
+    state_ptr: *mut WindowState,
+) -> Option<Lresult> {
     if (lparam & 0xFFFF) as u32 == HTCLIENT as u32 && wparam == hwnd as usize {
+        // SAFETY: Caller guarantees `state_ptr`, when non-null, is live for this call.
+        let clickable = !state_ptr.is_null() && unsafe { (*state_ptr).hover_is_clickable.get() };
         if let Some(ui) = user32_ui() {
-            // SAFETY: `MAKEINTRESOURCEW(IDC_ARROW)` loads the standard system arrow cursor.
-            unsafe {
-                let cur = (ui.load_cursor_w)(ptr::null_mut(), IDC_ARROW as usize as *const u16);
-                if !cur.is_null() {
+            let cur = cached_system_cursor(clickable);
+            if !cur.is_null() {
+                // SAFETY: `cur` is a valid cached shared system cursor handle.
+                unsafe {
                     let _ = (ui.set_cursor)(cur);
                 }
             }

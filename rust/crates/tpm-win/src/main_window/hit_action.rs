@@ -161,6 +161,9 @@ pub enum HitAction {
     SelectColorPalette(crate::state_dashboard::PaletteId),
     ToggleHeatmapExpanded,
     ToggleTokenCrossFilter(Option<String>),
+    DrillDownPlanHistory(String),
+    ToggleTokenShareMode(bool),
+    SortTokenTableCol(u8),
     // Scrollbar thumb
     ScrollbarTrack,
 }

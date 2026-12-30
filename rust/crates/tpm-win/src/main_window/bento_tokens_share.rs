@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Wave R11 Token Stats Bento right-hand share card: segmented share bar (`c1..c5`)
-//! plus clickable Top N list driving volatile cross-filter.
+//! Wave R12A Token Stats Bento right-hand share card:
+//! - `按模型 / 按来源` toggle (`HitAction::ToggleTokenShareMode`)
+//! - Segmented share bar (`c[0..5]`) + clickable Top 5 list with bidirectional highlight/dimming (`58%`).
 
 use std::collections::BTreeMap;
 
@@ -11,13 +12,13 @@ use tpm_core::presentation::SemanticPalette;
 use crate::main_window::bento_overview::draw_bento_card;
 use crate::main_window::bento_tokens_trend::TREND_CARD_H_DP;
 use crate::main_window::controls::{
-    estimate_text_width_dp, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion,
-    TextBufItem,
+    draw_segmented_bar, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
+    HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::main_window::tokens_legends::compute_share_bar_widths;
 use crate::render::canvas::{fill_circle, fill_rounded_rect, hex_color};
-use crate::render::palette_presets::resolve_chart_colors;
+use crate::render::palette_presets::{resolve_chart_colors, resolve_soft_tint};
 use crate::render::surface_tokens::rgba_color;
 use crate::state::ViewState;
 use crate::state_dashboard::{DashboardViewData, PaletteId};
@@ -113,6 +114,49 @@ pub(crate) fn top_model_shares(
     list
 }
 
+pub(crate) fn top_source_shares(
+    state: &ViewState,
+    ts: &TokensTabState,
+    limit: usize,
+) -> Vec<ModelShareEntry> {
+    let mut agg: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    if let Some(m3) = state.m3.as_ref() {
+        let stats = &m3.token_stats;
+        let slice = if stats.has_windowed_models {
+            match ts.range {
+                TokenRange::Today => &stats.models_by_range[0],
+                TokenRange::Days7 => &stats.models_by_range[1],
+                TokenRange::Days30 => &stats.models_by_range[2],
+                TokenRange::Days90 => &stats.models_by_range[3],
+                TokenRange::Session => &stats.models,
+            }
+        } else {
+            &stats.models
+        };
+        for r in slice {
+            let dims = crate::main_window::bento_tokens::row_dims(r.dims, ts, &r.model_key);
+            let label = if r.source_label.trim().is_empty() {
+                "其他来源".to_string()
+            } else {
+                r.source_label.clone()
+            };
+            let e = agg.entry(r.source_id.clone()).or_insert((label, 0));
+            e.1 = e.1.saturating_add(dims.total());
+        }
+    }
+    let mut list: Vec<ModelShareEntry> = agg
+        .into_iter()
+        .map(|(model_key, (label, tokens))| ModelShareEntry {
+            model_key,
+            label,
+            tokens,
+        })
+        .collect();
+    list.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.label.cmp(&b.label)));
+    list.truncate(limit);
+    list
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_bento_share_card(
     pm: &mut PixmapMut<'_>,
@@ -141,30 +185,54 @@ pub(crate) fn render_bento_share_card(
         false,
         palette,
     );
+    let title = if ts.share_by_source {
+        "来源占比 Top 5"
+    } else {
+        "模型占比 Top 5"
+    };
     push_text(
         texts,
-        "模型占比 Top 5",
+        title,
         origin_x + 14.0,
-        y + 10.0,
-        (w * 0.6).max(80.0),
-        18.0,
-        TextRole::BodyBold,
-        12.0,
+        y + 9.0,
+        (w - 130.0).max(70.0),
+        19.0,
+        TextRole::TitleSemiBold,
+        14.0,
         palette.text,
     );
-    push_text(
+    let tog_w = 104.0_f32.min((w * 0.48).max(76.0));
+    draw_segmented_bar(
+        pm,
         texts,
-        "点击筛选",
-        origin_x + w - 68.0,
-        y + 12.0,
-        54.0,
-        16.0,
-        TextRole::Body,
-        10.0,
-        palette.muted,
+        hits,
+        origin_x + w - tog_w - 10.0,
+        y + 8.0,
+        tog_w,
+        22.0,
+        7.0,
+        scale,
+        &[
+            ("按模型", HitAction::ToggleTokenShareMode(false)),
+            ("按来源", HitAction::ToggleTokenShareMode(true)),
+        ],
+        usize::from(ts.share_by_source),
+        None,
+        None,
+        palette,
     );
 
-    let entries = top_model_shares(state, dash, ts, 5);
+    let entries = if ts.share_by_source {
+        top_source_shares(state, ts, 5)
+    } else {
+        top_model_shares(state, dash, ts, 5)
+    };
+    let focus_key = ts.hover_share_key.as_deref().or(if ts.share_by_source {
+        (ts.source_id != "all" && !ts.source_id.is_empty()).then_some(ts.source_id.as_str())
+    } else {
+        ts.model_filter.as_deref()
+    });
+
     let bar_x = origin_x + 14.0;
     let bar_y = y + 36.0;
     let bar_w = (w - 28.0).max(40.0);
@@ -184,6 +252,18 @@ pub(crate) fn render_bento_share_card(
     let mut sx = bar_x;
     for (i, e) in entries.iter().enumerate() {
         let sw = widths.get(i).copied().unwrap_or(0.0);
+        let is_focused = focus_key.is_none_or(|fk| fk == e.model_key);
+        let seg_alpha: u8 = if is_focused { 255 } else { 148 };
+        let action = if ts.share_by_source {
+            let next = if ts.source_id == e.model_key {
+                "all".to_string()
+            } else {
+                e.model_key.clone()
+            };
+            HitAction::SelectTokenSource(next)
+        } else {
+            HitAction::ToggleTokenCrossFilter(Some(e.model_key.clone()))
+        };
         if sw > 0.0 {
             fill_rounded_rect(
                 pm,
@@ -192,17 +272,17 @@ pub(crate) fn render_bento_share_card(
                 sw * scale,
                 12.0 * scale,
                 2.0 * scale,
-                hex_color(c[i % c.len()], 255),
+                hex_color(c[i % c.len()], seg_alpha),
             );
             hits.push(HitRegion {
                 x: sx,
                 y: bar_y - 3.0,
                 w: sw.max(4.0),
                 h: 18.0,
-                action: HitAction::ToggleTokenCrossFilter(Some(e.model_key.clone())),
+                action,
                 tooltip: Some(vec![
                     format!("{} · {}", e.label, format_tokens_compact(e.tokens)),
-                    "点击交叉筛选此模型".to_string(),
+                    "点击交叉筛选此项".to_string(),
                 ]),
             });
         }
@@ -212,25 +292,29 @@ pub(crate) fn render_bento_share_card(
     if entries.is_empty() {
         push_text(
             texts,
-            "当前范围暂无模型占比数据",
+            "当前范围暂无占比数据",
             origin_x + 14.0,
             y + 96.0,
             (w - 28.0).max(60.0),
             18.0,
             TextRole::Body,
-            11.0,
+            12.0,
             palette.muted,
         );
         return y + TREND_CARD_H_DP;
     }
 
-    let soft_bg = rgba_color(crate::render::palette_presets::resolve_soft_tint(
-        is_dark, pid,
-    ));
+    let soft_bg = rgba_color(resolve_soft_tint(is_dark, pid));
     for (i, e) in entries.iter().enumerate() {
         let ry = y + 56.0 + i as f32 * 33.0;
-        let selected = ts.model_filter.as_deref() == Some(e.model_key.as_str());
-        if selected {
+        let selected = if ts.share_by_source {
+            ts.source_id == e.model_key
+        } else {
+            ts.model_filter.as_deref() == Some(e.model_key.as_str())
+        };
+        let is_focused = focus_key.is_none_or(|fk| fk == e.model_key);
+        let hovered = ts.hover_share_key.as_deref() == Some(e.model_key.as_str());
+        if selected || hovered {
             fill_rounded_rect(
                 pm,
                 (origin_x + 10.0) * scale,
@@ -238,7 +322,11 @@ pub(crate) fn render_bento_share_card(
                 (w - 20.0).max(20.0) * scale,
                 30.0 * scale,
                 7.0 * scale,
-                soft_bg,
+                if selected {
+                    soft_bg
+                } else {
+                    hex_color(palette.hover, 255)
+                },
             );
         }
         fill_circle(
@@ -246,7 +334,7 @@ pub(crate) fn render_bento_share_card(
             (origin_x + 21.0) * scale,
             (ry + 15.0) * scale,
             3.5 * scale,
-            hex_color(c[i % c.len()], 255),
+            hex_color(c[i % c.len()], if is_focused { 255 } else { 148 }),
         );
         let val_str = if sum_all > 0 {
             format!(
@@ -257,44 +345,60 @@ pub(crate) fn render_bento_share_card(
         } else {
             format_tokens_compact(e.tokens)
         };
-        let vw = estimate_text_width_dp(&val_str, 10.0).min(w * 0.45);
+        let vw = estimate_text_width_dp(&val_str, 11.0).min(w * 0.45);
         let label_max_w = ((w - 48.0) - vw - 14.0).max(36.0);
         push_text(
             texts,
-            fit_dp(&e.label, label_max_w, 11.0),
+            fit_dp(&e.label, label_max_w, 12.0),
             origin_x + 30.0,
             ry + 7.0,
             label_max_w,
             17.0,
-            TextRole::Body,
-            11.0,
+            if selected {
+                TextRole::BodyMedium
+            } else {
+                TextRole::Body
+            },
+            12.0,
             if selected {
                 palette.text
-            } else {
+            } else if is_focused {
                 palette.text_secondary
+            } else {
+                palette.muted
             },
         );
         push_text(
             texts,
             val_str,
             (origin_x + w - 16.0 - vw).max(origin_x + 32.0 + label_max_w),
-            ry + 7.5,
+            ry + 7.0,
             vw + 4.0,
             16.0,
             TextRole::Numeric,
-            10.0,
+            11.0,
             if selected {
-                palette.accent
+                palette.accent_link
             } else {
                 palette.muted
             },
         );
+        let action = if ts.share_by_source {
+            let next = if ts.source_id == e.model_key {
+                "all".to_string()
+            } else {
+                e.model_key.clone()
+            };
+            HitAction::SelectTokenSource(next)
+        } else {
+            HitAction::ToggleTokenCrossFilter(Some(e.model_key.clone()))
+        };
         hits.push(HitRegion {
             x: origin_x + 10.0,
             y: ry,
             w: (w - 20.0).max(20.0),
             h: 30.0,
-            action: HitAction::ToggleTokenCrossFilter(Some(e.model_key.clone())),
+            action,
             tooltip: Some(vec![
                 format!("按 {} 交叉筛选", e.label),
                 "再次点击取消筛选".to_string(),

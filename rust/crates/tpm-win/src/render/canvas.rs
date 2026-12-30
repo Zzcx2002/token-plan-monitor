@@ -410,6 +410,94 @@ pub fn draw_progress_bar(
     }
 }
 
+/// Draw a monochromatic-toned capsule progress bar with optional cycle `time_progress` tick.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_progress_bar_toned(
+    pixmap: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    remaining_pct: f64,
+    threshold_pct: f64,
+    bar_hex: &str,
+    time_progress: Option<f64>,
+    palette: &SemanticPalette,
+) {
+    let radius = h * 0.5;
+    let trough_hex = if remaining_pct <= 0.0 {
+        palette.depleted_trough
+    } else {
+        palette.trough
+    };
+    fill_rounded_rect(pixmap, x, y, w, h, radius, hex_color(trough_hex, 255));
+
+    let mut tick_paint = Paint::default();
+    tick_paint.set_color(super::surface_tokens::rgba_color(
+        super::surface_tokens::SoftMainTokens::resolve(palette.name == "dark").headroom_tick,
+    ));
+    let ty = y.round();
+    let th = h.round().max(1.0);
+    for frac in [0.25_f32, 0.50, 0.75] {
+        let tx = (x + w * frac).round();
+        if let Some(rect) = tiny_skia::Rect::from_xywh(tx, ty, 1.0, th) {
+            pixmap.fill_rect(rect, &tick_paint, Transform::identity(), None);
+        }
+    }
+
+    let pct = (remaining_pct.clamp(0.0, 100.0) / 100.0) as f32;
+    let fw = (w * pct).max(0.0);
+    if fw >= 1.5 {
+        let base_rgb = parse_hex_rgb(bar_hex).unwrap_or((0, 96, 209));
+        let start_rgb = mix_rgb(base_rgb, (0, 0, 0), 0.08);
+        super::gradients::fill_h_grad_rrect(
+            pixmap,
+            [x, y, fw, h, radius.min(fw * 0.5)],
+            rgb_color(start_rgb, 255),
+            rgb_color(base_rgb, 255),
+        );
+    }
+
+    if threshold_pct > 0.0 && threshold_pct < 100.0 {
+        let tx = x + w * (threshold_pct as f32 / 100.0);
+        let mut pb = PathBuilder::new();
+        pb.move_to(tx, y - 1.5);
+        pb.line_to(tx, y + h + 1.5);
+        if let Some(line) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(hex_color(
+                headroom_threshold_color(palette, remaining_pct, threshold_pct),
+                255,
+            ));
+            paint.anti_alias = true;
+            let stroke = Stroke {
+                width: 1.3,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(&line, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+
+    if let Some(pace) = time_progress.filter(|v| v.is_finite() && *v > 0.01 && *v < 0.99) {
+        let px = x + w * (pace.clamp(0.0, 1.0) as f32);
+        let mut pb = PathBuilder::new();
+        pb.move_to(px, y - 2.0);
+        pb.line_to(px, y + h + 2.0);
+        if let Some(line) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(hex_color(palette.text, 230));
+            paint.anti_alias = true;
+            let stroke = Stroke {
+                width: 1.5,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(&line, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+}
+
 #[allow(unused_imports)]
 pub use super::canvas_chrome::{draw_theme_button_only, draw_titlebar_controls};
 pub use super::canvas_chrome::{draw_window_caption_buttons, ControlState};

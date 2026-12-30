@@ -226,6 +226,21 @@ pub(crate) fn build_kpi_tiles(
         .map(|w| w.cache_saved_cost)
         .filter(|c| *c > Decimal::ZERO)
         .unwrap_or_else(|| decimal_from_f64(cross.cache_saved_f64));
+    let avg_tok_sub = match total_tokens.checked_div(requests) {
+        Some(avg) => format!("均值 {} / 请求 · {requests} 次", format_tokens_compact(avg)),
+        None => "0 次请求".to_string(),
+    };
+    let peak_hour = dash
+        .today_hourly
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, p)| p.dims.total())
+        .filter(|(_, p)| p.dims.total() > 0)
+        .map(|(h, _)| h);
+    let active_sub = match peak_hour {
+        Some(h) => format!("峰值 {h:02}:00 · 去重统计"),
+        None => "当前范围去重统计".to_string(),
+    };
 
     [
         KpiTileData {
@@ -233,7 +248,7 @@ pub(crate) fn build_kpi_tiles(
             value: format_tokens_compact(total_tokens),
             delta: format_delta_label(d_tok),
             has_delta: d_tok.is_some(),
-            sub: format!("{requests} 次请求"),
+            sub: avg_tok_sub,
             spark: spark_of(win.map(|w| w.spark_tokens), &trend_spark),
         },
         KpiTileData {
@@ -250,7 +265,8 @@ pub(crate) fn build_kpi_tiles(
             delta: format_delta_label(d_hit),
             has_delta: d_hit.is_some(),
             sub: format!(
-                "节省 {}",
+                "缓存读 {} · 节省 {}",
+                format_tokens_compact(dims_for_hit.cache_read),
                 crate::surfaces::format_cost(sym, saved_cost, true)
             ),
             spark: spark_of(win.map(|w| w.spark_cache_hit), &cache_spark_fallback),
@@ -260,7 +276,7 @@ pub(crate) fn build_kpi_tiles(
             value: format!("{active_models} / {active_sources}"),
             delta: format_delta_label(d_mod),
             has_delta: d_mod.is_some(),
-            sub: "当前范围去重统计".to_string(),
+            sub: active_sub,
             spark: spark_of(win.map(|w| w.spark_activity), &trend_spark),
         },
     ]
@@ -300,7 +316,7 @@ pub(crate) fn render_bento_tokens(
     let trend = build_trend_buckets(dash, ts, stats);
     let tiles = build_kpi_tiles(state, ts, dash, &trend);
     y = render_kpi_grid(
-        pm, texts, &tiles, origin_x, y, content_w, scale, is_dark, pid, palette,
+        pm, texts, hits, ts, &tiles, origin_x, y, content_w, scale, is_dark, pid, palette,
     );
 
     let (lw, rw) = split_62_38(content_w);
@@ -366,9 +382,9 @@ pub(crate) fn render_bento_tokens(
             y + 5.0,
             68.0,
             17.0,
-            TextRole::BodyBold,
+            TextRole::BodyMedium,
             11.0,
-            palette.accent,
+            palette.accent_link,
         );
         push_text(
             texts,
@@ -420,6 +436,8 @@ pub(crate) fn render_bento_tokens(
         hits,
         dash,
         ts.heatmap_expanded,
+        ts.hover_heatmap_idx,
+        Some(&ts.heatmap_grid_origin),
         origin_x,
         y,
         content_w,

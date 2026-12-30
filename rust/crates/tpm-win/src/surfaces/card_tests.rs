@@ -247,7 +247,13 @@ fn card_l0_gradient_gate7_top_lock_and_bottom_stops_light_and_dark() -> Result<(
     let renderer = SharedRenderer::new();
     for (is_dark, expected_bot) in [(false, (0xEC, 0xEE, 0xF2)), (true, (0x16, 0x16, 0x18))] {
         let state = fixture_view_state(is_dark, false);
-        let expected_top = hex_rgb(resolve_palette(is_dark).surface);
+        let expected_top = hex_rgb(
+            crate::render::palette_presets::resolve_palette_preset(
+                is_dark,
+                crate::state_dashboard::PaletteId::Blue,
+            )
+            .surface,
+        );
         let mut card = DesktopCardSurface::new(100, 100, 384, 168, is_dark, false)?;
         assert_ne!(card.window().ex_style() & 0x0800_0000, 0);
         card.show(&state, &renderer)?;
