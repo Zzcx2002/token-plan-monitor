@@ -52,9 +52,15 @@ enum OverviewGridMetrics {
     static let statusHeight: CGFloat = 18.0
     static let statusGap: CGFloat = 8.0
     static let elapsedWidth: CGFloat = 42.0
+    static let parentRowHeight: CGFloat = 32.0
+    static let childRowHeight: CGFloat = 26.0
     static let subWrapThreshold: CGFloat = 400.0
     static let minGap: CGFloat = 4.5
     static let botBadgeGap: CGFloat = 4.0
+
+    static func rowHeight(nested: Bool) -> CGFloat {
+        nested ? childRowHeight : parentRowHeight
+    }
 }
 
 enum AgentRowMode: Equatable {

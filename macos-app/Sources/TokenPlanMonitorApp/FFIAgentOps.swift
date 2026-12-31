@@ -136,4 +136,93 @@ extension FFIBridge.Runtime {
         let resp = dispatchJSON(["cmd": "apply_agent_onboard", "payload": payload])
         return FFIAgentOps.parseOnboardResult(resp)
     }
+
+    @discardableResult
+    func saveAppearancePrefs(
+        palette: DashboardPaletteKind? = nil,
+        density: DashboardDensityKind? = nil
+    ) -> Bool {
+        var appearance: [String: Any] = [:]
+        if let palette { appearance["color_palette"] = palette.rawValue }
+        if let density { appearance["dashboard_density"] = density.rawValue }
+        guard !appearance.isEmpty else { return true }
+        let resp = dispatchJSON([
+            "cmd": "save_config",
+            "payload": ["appearance": appearance]
+        ])
+        return (resp["ok"] as? Bool) == true
+    }
+
+    /// Saves or clears `plan_tier_override` inside `config.settings.accounts[].extra`
+    /// while preserving all sibling settings and accounts losslessly.
+    func savePlanTierOverride(
+        accountId: String,
+        rawOverride: String,
+        currentConfig: ConfigSettingsModel?,
+        fallbackProvider: String = "volcengine",
+        fallbackRegion: String = "cn-beijing"
+    ) -> [String: Any] {
+        var settingsDict: [String: Any] = [:]
+        if let data = currentConfig?.rawDictionaryData,
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            settingsDict = parsed
+        }
+        var accounts = (settingsDict["accounts"] as? [[String: Any]]) ?? []
+        let sanitized = PlanTierClassifier.sanitizeOverride(rawOverride)
+        if let idx = accounts.firstIndex(where: { ($0["account_id"] as? String) == accountId }) {
+            if let sanitized {
+                accounts[idx]["plan_tier_override"] = sanitized
+            } else {
+                accounts[idx].removeValue(forKey: "plan_tier_override")
+            }
+        } else {
+            var entry: [String: Any] = [
+                "account_id": accountId,
+                "provider": fallbackProvider,
+                "region": fallbackRegion,
+                "label": "",
+                "enabled": true,
+                "plan_scope": "all"
+            ]
+            if let sanitized {
+                entry["plan_tier_override"] = sanitized
+            }
+            accounts.append(entry)
+        }
+        settingsDict["accounts"] = accounts
+        let configFile: [String: Any] = [
+            "schema_version": 1,
+            "settings": settingsDict
+        ]
+        return dispatchJSON([
+            "cmd": "save_config",
+            "payload": ["config": configFile]
+        ])
+    }
+
+    func saveAgentsMonitoringConfig(
+        enabledAgents: [String],
+        masterEnabled: Bool,
+        showIsland: Bool,
+        showOnCard: Bool,
+        islandShowIdle: Bool
+    ) -> [String: Any] {
+        var agentsMap: [String: Any] = [:]
+        for id in AgentCatalogRegistry.allEntries.map(\.agentId) {
+            agentsMap[id] = enabledAgents.contains(id)
+        }
+        return dispatchJSON([
+            "cmd": "save_config",
+            "payload": [
+                "agents": [
+                    "enabled": masterEnabled,
+                    "show_island": showIsland,
+                    "show_on_card": showOnCard,
+                    "island_show_idle": islandShowIdle,
+                    "agents": agentsMap
+                ]
+            ]
+        ])
+    }
 }

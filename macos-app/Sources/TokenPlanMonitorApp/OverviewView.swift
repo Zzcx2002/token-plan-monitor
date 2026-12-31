@@ -5,9 +5,24 @@ import SwiftUI
 struct OverviewPage: View {
     let snapshot: DashboardSnapshot
     var forceStaticPhases: Bool = false
+    var contentWidth: CGFloat = 920
+    var selectedDensity: DashboardDensityKind = .bento
+    var selectedPalette: DashboardPaletteKind = .blue
+    var onSelectDensity: (DashboardDensityKind) -> Void = { _ in }
+    var onSwitchToTokens: () -> Void = {}
+    var onOpenAgents: () -> Void = {}
     @TPMTheme private var theme
     @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @State private var localDensity: DashboardDensityKind = .bento
+
+    private var palette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: selectedPalette, theme: theme)
+    }
+
+    private var effectiveDensity: DashboardDensityKind {
+        BentoLayoutMetrics.canUseBento(density: localDensity, contentWidth: contentWidth) ? .bento : .classic
+    }
 
     private var motionReduced: Bool {
         forceStaticPhases
@@ -30,19 +45,47 @@ struct OverviewPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 16) {
-                quotaCard
-                    .frame(maxWidth: .infinity)
-                tokenUsageCard
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if contentWidth >= BentoLayoutMetrics.minContentWidth {
+                    BentoDensitySwitcher(
+                        density: $localDensity,
+                        theme: theme,
+                        palette: palette,
+                        onSelect: onSelectDensity
+                    )
+                }
+            }
+
+            if effectiveDensity == .bento {
+                BentoOverviewSection(
+                    snapshot: snapshot,
+                    contentWidth: contentWidth,
+                    theme: theme,
+                    palette: palette,
+                    onSwitchToTokens: onSwitchToTokens,
+                    onOpenAgents: onOpenAgents
+                )
+            } else {
+                HStack(alignment: .top, spacing: 16) {
+                    quotaCard
+                        .frame(maxWidth: .infinity)
+                    tokenUsageCard
+                        .frame(maxWidth: .infinity)
+                }
             }
 
             agentCard
 
             modelShareCard
         }
+        .tpmNoAnimationOnPaletteChange(palette.id)
         .onAppear {
+            localDensity = selectedDensity
             updateClock()
+        }
+        .onChange(of: selectedDensity) { _, next in
+            localDensity = next
         }
         .onDisappear {
             clock.stop()
@@ -72,6 +115,11 @@ struct OverviewPage: View {
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(theme.tokens.text.color)
                             .lineLimit(1)
+                        if let acc = snapshot.primaryAccount,
+                           let tier = PlanTierClassifier.visibleTier(for: acc)
+                        {
+                            PlanTierBadgeView(tier: tier, palette: palette, height: 18, fontSize: 11)
+                        }
                         if snapshot.showsPlanCardCachePill {
                             CacheStatusPill(
                                 text: snapshot.cachePillLabel,
@@ -159,13 +207,22 @@ struct OverviewPage: View {
     }
 
     private var agentGridHeight: CGFloat {
-        let rows = snapshot.effectiveAgentGroups.reduce(0) { partial, group in
+        var totalHeight: CGFloat = 0
+        var rowCount = 0
+        for group in snapshot.effectiveAgentGroups {
             if group.isOrphan {
-                return partial + group.subagents.count
+                totalHeight += CGFloat(group.subagents.count) * OverviewGridMetrics.parentRowHeight
+                rowCount += group.subagents.count
+            } else {
+                if group.parent != nil {
+                    totalHeight += OverviewGridMetrics.parentRowHeight
+                    rowCount += 1
+                }
+                totalHeight += CGFloat(group.subagents.count) * OverviewGridMetrics.childRowHeight
+                rowCount += group.subagents.count
             }
-            return partial + (group.parent == nil ? group.subagents.count : 1 + group.subagents.count)
         }
-        return max(40, CGFloat(rows) * 28 + CGFloat(max(0, rows - 1)) * 8 + 4)
+        return max(40, totalHeight + CGFloat(max(0, rowCount - 1)) * 8 + 4)
     }
 
     private var modelShareCard: some View {

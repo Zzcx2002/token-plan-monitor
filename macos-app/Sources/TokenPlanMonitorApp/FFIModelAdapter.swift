@@ -135,6 +135,23 @@ enum FFIModelAdapter {
         let abi = (obj["abi_version"] as? Int).map { UInt32($0) } ?? FFIBridge.expectedABIVersion
         let appearance = obj["appearance"] as? [String: Any] ?? [:]
         let themePref = (appearance["theme"] as? String) ?? "system"
+        let parsedDashboard = FFIDashboardAdapter.parseDashboard(m3["dashboard"] as? [String: Any])
+        let appearancePalette: DashboardPaletteKind = {
+            if let raw = appearance["color_palette"] as? String, !raw.isEmpty {
+                return DashboardPaletteKind(raw: raw)
+            }
+            return parsedDashboard?.uiPrefs.palette ?? .blue
+        }()
+        let appearanceDensity: DashboardDensityKind = {
+            if let raw = appearance["dashboard_density"] as? String, !raw.isEmpty {
+                return DashboardDensityKind(raw: raw)
+            }
+            return parsedDashboard?.uiPrefs.density ?? .bento
+        }()
+        let tokenStatsDict = m3["token_stats"] as? [String: Any]
+        let tokenModelRows = FFIDashboardAdapter.parseTokenModelRows(tokenStatsDict?["models"])
+        let tokenModelsByRange = (tokenStatsDict?["models_by_range"] as? [Any] ?? [])
+            .map { FFIDashboardAdapter.parseTokenModelRows($0) }
         let anyStale = accounts.contains(where: { $0.isStale })
         let resetPending = accounts.contains { account in
             account.windows.contains(where: { $0.resetPending })
@@ -161,12 +178,16 @@ enum FFIModelAdapter {
             metered: FFIDashboardAdapter.parseMeteredSummary(obj["metered"] as? [String: Any]),
             appearanceTheme: themePref,
             abiVersion: abi,
-            dashboard: FFIDashboardAdapter.parseDashboard(m3["dashboard"] as? [String: Any]),
+            dashboard: parsedDashboard,
             historyDetail: FFIDashboardAdapter.parseHistoryDetail(m3["history"] as? [String: Any]),
             configSettings: FFIDashboardAdapter.parseConfigSettings(obj["config_settings"] as? [String: Any]),
             meteredPrefs: FFIDashboardAdapter.parseMeteredPrefs(obj["metered_prefs"] as? [String: Any]),
             installedAgentsScan: FFIAgentOps.parseScanSnapshot(obj["installed_agents_scan"] as? [String: Any]),
-            agentUpdates: FFIAgentOps.parseUpdateReport(obj["agent_updates"] as? [String: Any])
+            agentUpdates: FFIAgentOps.parseUpdateReport(obj["agent_updates"] as? [String: Any]),
+            appearancePalette: appearancePalette,
+            appearanceDensity: appearanceDensity,
+            tokenModelRows: tokenModelRows,
+            tokenModelsByRange: tokenModelsByRange
         )
     }
 

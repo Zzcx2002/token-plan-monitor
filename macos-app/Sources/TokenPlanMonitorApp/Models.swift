@@ -246,6 +246,10 @@ struct DashboardSnapshot: Decodable, Equatable {
     var meteredPrefs: MeteredPrefsModel?
     var installedAgentsScan: InstallScanSnapshotModel?
     var agentUpdates: AgentUpdateReportModel?
+    var appearancePalette: DashboardPaletteKind
+    var appearanceDensity: DashboardDensityKind
+    var tokenModelRows: [TokenModelRowModel]
+    var tokenModelsByRange: [[TokenModelRowModel]]
 
     enum CodingKeys: String, CodingKey {
         case planName = "plan_name"
@@ -292,6 +296,10 @@ struct DashboardSnapshot: Decodable, Equatable {
         meteredPrefs = nil
         installedAgentsScan = nil
         agentUpdates = nil
+        appearancePalette = .blue
+        appearanceDensity = .bento
+        tokenModelRows = []
+        tokenModelsByRange = []
     }
 
     init(
@@ -317,7 +325,11 @@ struct DashboardSnapshot: Decodable, Equatable {
         configSettings: ConfigSettingsModel? = nil,
         meteredPrefs: MeteredPrefsModel? = nil,
         installedAgentsScan: InstallScanSnapshotModel? = nil,
-        agentUpdates: AgentUpdateReportModel? = nil
+        agentUpdates: AgentUpdateReportModel? = nil,
+        appearancePalette: DashboardPaletteKind = .blue,
+        appearanceDensity: DashboardDensityKind = .bento,
+        tokenModelRows: [TokenModelRowModel] = [],
+        tokenModelsByRange: [[TokenModelRowModel]] = []
     ) {
         self.planName = planName
         self.provider = provider
@@ -342,6 +354,10 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.meteredPrefs = meteredPrefs
         self.installedAgentsScan = installedAgentsScan
         self.agentUpdates = agentUpdates
+        self.appearancePalette = appearancePalette
+        self.appearanceDensity = appearanceDensity
+        self.tokenModelRows = tokenModelRows
+        self.tokenModelsByRange = tokenModelsByRange
     }
 
     var quotaFraction: Double {

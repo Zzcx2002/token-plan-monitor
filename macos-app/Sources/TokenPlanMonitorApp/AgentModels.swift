@@ -37,8 +37,24 @@ enum AgentPhaseKind: String, Codable, CaseIterable {
         }
     }
 
+    var shortPillLabel: String {
+        switch self {
+        case .running: return "运行中"
+        case .waitingApproval: return "待审批"
+        case .waiting: return "等待中"
+        case .completed: return "已完成"
+        case .error: return "错误"
+        case .idle: return "空闲"
+        }
+    }
+
     /// Only running / waiting_approval tick the elapsed clock (`D-53a`).
     var isTicking: Bool {
+        self == .running || self == .waitingApproval
+    }
+
+    /// Only running / waiting_approval mount an active animation timeline.
+    var isPulsing: Bool {
         self == .running || self == .waitingApproval
     }
 
@@ -53,6 +69,18 @@ enum AgentPhaseKind: String, Codable, CaseIterable {
         case .waiting: return .waitingCompact
         case .error: return .errorCross
         case .completed, .idle: return .idleStatic
+        }
+    }
+
+    /// Option B 5-state pure vector icon mapping.
+    func d62IconKind(compact: Bool) -> PhaseIconKind {
+        switch self {
+        case .running: return .runningArc
+        case .waitingApproval: return compact ? .waitingCompact : .waitingApprovalSonar
+        case .waiting: return .waitingDots
+        case .completed: return .completedCheck
+        case .error: return .errorCross
+        case .idle: return .idleStatic
         }
     }
 }

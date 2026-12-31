@@ -56,6 +56,30 @@ enum MainWindowMetrics {
     static let toolbarHeight: CGFloat = 52
 }
 
+/// Shared cross-window UI preferences and Hookup navigation bridge.
+@MainActor
+final class AppNavigationState: ObservableObject {
+    @Published var selectedPage: MainPage
+    @Published var selectedPalette: DashboardPaletteKind
+    @Published var selectedDensity: DashboardDensityKind
+    @Published var preselectedHookupClis: [String]? = nil
+
+    init(
+        selectedPage: MainPage = .overview,
+        selectedPalette: DashboardPaletteKind = .blue,
+        selectedDensity: DashboardDensityKind = .bento
+    ) {
+        self.selectedPage = selectedPage
+        self.selectedPalette = selectedPalette
+        self.selectedDensity = selectedDensity
+    }
+
+    func switchToHookup(preselecting clis: [String]) {
+        preselectedHookupClis = clis
+        selectedPage = .hookup
+    }
+}
+
 struct MainWindowView: View {
     let snapshot: DashboardSnapshot
     let abiVersion: UInt32
@@ -63,12 +87,15 @@ struct MainWindowView: View {
     var initialPage: MainPage = .overview
     var previewSidebarCollapsed: Bool = false
     var runtime: FFIBridge.Runtime? = nil
+    var navState: AppNavigationState? = nil
     var onOpenSettings: () -> Void = {}
 
     @TPMTheme private var theme
     @State private var selectedPage: MainPage
     @State private var sidebarCollapsed: Bool
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var localPalette: DashboardPaletteKind
+    @State private var localDensity: DashboardDensityKind
 
     init(
         snapshot: DashboardSnapshot,
@@ -77,6 +104,7 @@ struct MainWindowView: View {
         initialPage: MainPage = .overview,
         previewSidebarCollapsed: Bool = false,
         runtime: FFIBridge.Runtime? = nil,
+        navState: AppNavigationState? = nil,
         onOpenSettings: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
@@ -85,22 +113,47 @@ struct MainWindowView: View {
         self.initialPage = initialPage
         self.previewSidebarCollapsed = previewSidebarCollapsed
         self.runtime = runtime
+        self.navState = navState
         self.onOpenSettings = onOpenSettings
-        _selectedPage = State(initialValue: initialPage)
+        _selectedPage = State(initialValue: navState?.selectedPage ?? initialPage)
         _sidebarCollapsed = State(initialValue: previewSidebarCollapsed)
+        _localPalette = State(initialValue: navState?.selectedPalette ?? snapshot.appearancePalette)
+        _localDensity = State(initialValue: navState?.selectedDensity ?? snapshot.appearanceDensity)
     }
 
+    private var activePage: MainPage { navState?.selectedPage ?? selectedPage }
+    private var activePalette: DashboardPaletteKind { navState?.selectedPalette ?? localPalette }
+    private var activeDensity: DashboardDensityKind { navState?.selectedDensity ?? localDensity }
+
     private var pageMaxWidth: CGFloat {
-        selectedPage == .hookup ? MainWindowMetrics.hookupMaxWidth : MainWindowMetrics.dashboardMaxWidth
+        activePage == .hookup ? MainWindowMetrics.hookupMaxWidth : MainWindowMetrics.dashboardMaxWidth
+    }
+
+    private func setPage(_ next: MainPage) {
+        selectedPage = next
+        navState?.selectedPage = next
+    }
+
+    private func setDensity(_ next: DashboardDensityKind) {
+        localDensity = next
+        navState?.selectedDensity = next
+        runtime?.saveAppearancePrefs(density: next)
     }
 
     var body: some View {
-        GeometryReader { geometry in
+        let resolvedPalette = SchemeAPalette.resolve(selected: activePalette, theme: theme)
+        let pageBinding = Binding<MainPage>(
+            get: { activePage },
+            set: { setPage($0) }
+        )
+        return GeometryReader { geometry in
+            let railWidth = sidebarCollapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
+            let contentWidth = max(360, geometry.size.width - railWidth - 40)
             Group {
                 if previewMode {
-                    previewLayout(collapsed: sidebarCollapsed)
+                    previewLayout(collapsed: sidebarCollapsed, contentWidth: contentWidth, pageBinding: pageBinding)
                 } else {
-                    nativeLayout(collapsed: sidebarCollapsed)
+                    nativeLayout(collapsed: sidebarCollapsed, contentWidth: contentWidth, pageBinding: pageBinding)
                 }
             }
             .onAppear {
@@ -122,13 +175,15 @@ struct MainWindowView: View {
                 }
             }
         }
-        .background(theme.tokens.page.color)
+        .background(resolvedPalette.surface.color)
+        .environment(\.tpmPaletteId, activePalette)
+        .tpmNoAnimationOnPaletteChange(activePalette)
     }
 
-    private func previewLayout(collapsed: Bool) -> some View {
+    private func previewLayout(collapsed: Bool, contentWidth: CGFloat, pageBinding: Binding<MainPage>) -> some View {
         HStack(alignment: .top, spacing: 0) {
             SidebarView(
-                selectedPage: $selectedPage,
+                selectedPage: pageBinding,
                 collapsed: collapsed,
                 onToggleCollapse: { sidebarCollapsed.toggle() }
             )
@@ -136,22 +191,22 @@ struct MainWindowView: View {
             .frame(maxHeight: .infinity)
             VStack(spacing: 0) {
                 ToolbarStripView(
-                    title: selectedPage.title,
+                    title: activePage.title,
                     snapshot: snapshot,
                     abiVersion: abiVersion,
                     previewChrome: true
                 )
                 .frame(height: MainWindowMetrics.toolbarHeight)
-                detailContent
+                detailContent(contentWidth: contentWidth)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
-    private func nativeLayout(collapsed: Bool) -> some View {
+    private func nativeLayout(collapsed: Bool, contentWidth: CGFloat, pageBinding: Binding<MainPage>) -> some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(
-                selectedPage: $selectedPage,
+                selectedPage: pageBinding,
                 collapsed: collapsed,
                 onToggleCollapse: { sidebarCollapsed.toggle() }
             )
@@ -164,23 +219,23 @@ struct MainWindowView: View {
         } detail: {
             VStack(spacing: 0) {
                 ToolbarStripView(
-                    title: selectedPage.title,
+                    title: activePage.title,
                     snapshot: snapshot,
                     abiVersion: abiVersion,
                     previewChrome: false
                 )
                 .frame(height: MainWindowMetrics.toolbarHeight)
-                detailContent
+                detailContent(contentWidth: contentWidth)
             }
         }
         .navigationSplitViewStyle(.balanced)
     }
 
-    private var detailContent: some View {
+    private func detailContent(contentWidth: CGFloat) -> some View {
         Group {
             if previewMode {
                 VStack(alignment: .leading, spacing: 16) {
-                    pageContent
+                    pageContent(contentWidth: contentWidth)
                 }
                 .padding(20)
                 .frame(maxWidth: pageMaxWidth, alignment: .leading)
@@ -188,30 +243,54 @@ struct MainWindowView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        pageContent
+                        pageContent(contentWidth: contentWidth)
                     }
                     .padding(20)
                     .frame(maxWidth: pageMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .tpmScrollEdgeSoft()
             }
         }
         .background(theme.tokens.page.color)
     }
 
     @ViewBuilder
-    private var pageContent: some View {
-        switch selectedPage {
+    private func pageContent(contentWidth: CGFloat) -> some View {
+        switch activePage {
         case .overview:
-            OverviewPage(snapshot: snapshot)
+            OverviewPage(
+                snapshot: snapshot,
+                contentWidth: contentWidth,
+                selectedDensity: activeDensity,
+                selectedPalette: activePalette,
+                onSelectDensity: { setDensity($0) },
+                onSwitchToTokens: { setPage(.tokens) },
+                onOpenAgents: onOpenSettings
+            )
         case .tokens:
-            TokensPage(snapshot: snapshot)
+            TokensPage(
+                snapshot: snapshot,
+                contentWidth: contentWidth,
+                selectedDensity: activeDensity,
+                selectedPalette: activePalette,
+                onSelectDensity: { setDensity($0) }
+            )
         case .history:
             HistoryPage(snapshot: snapshot)
         case .hookup:
-            HookupPage(snapshot: snapshot, runtime: runtime, previewMode: previewMode)
+            HookupPage(
+                snapshot: snapshot,
+                runtime: runtime,
+                previewMode: previewMode,
+                preselectedTargetIds: navState?.preselectedHookupClis
+            )
+            .frame(maxWidth: SettingsWindowMetrics.contentColumnMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         case .settings:
             SettingsSummaryPage(abiVersion: abiVersion, onOpenSettings: onOpenSettings)
+                .frame(maxWidth: SettingsWindowMetrics.contentColumnMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 }

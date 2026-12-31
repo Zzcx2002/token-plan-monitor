@@ -256,3 +256,71 @@ struct FloatingPanelChrome<Content: View>: View {
             )
     }
 }
+
+/// Liquid Glass chrome wrapper strictly for floating segmented capsules.
+struct GlassCapsuleChrome<Content: View>: View {
+    let theme: ResolvedTheme
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.tpmPreviewRendering) private var previewRendering
+    @ViewBuilder let content: () -> Content
+
+    private var useSolidRT: Bool {
+        theme.reduceTransparency || systemReduceTransparency
+    }
+
+    var body: some View {
+        let borderColor: Color = useSolidRT
+            ? (GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode)?.color ?? theme.tokens.cardBorder.color)
+            : theme.tokens.cardBorder.color
+        if useSolidRT || previewRendering {
+            content()
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(GlassSurfaceHelper.reduceTransparencyFill(for: theme.mode).color)
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 1)
+                )
+        } else {
+            content()
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(GlassSurfaceHelper.reduceTransparencyFill(for: theme.mode).color.opacity(0.65))
+                )
+                .tpmGlassEffect(cornerRadius: 16)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 1)
+                )
+        }
+    }
+}
+
+/// Liquid Glass chrome wrapper strictly for floating bottom action bars.
+struct FloatingActionBarChrome<Content: View>: View {
+    let theme: ResolvedTheme
+    var cornerRadius: CGFloat = 12
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .background(
+                GlassSurfaceBackdrop(kind: .hud, cornerRadius: cornerRadius, theme: theme)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+/// Liquid Glass chrome wrapper strictly for popover shells.
+struct PopoverShellChrome<Content: View>: View {
+    let theme: ResolvedTheme
+    var cornerRadius: CGFloat = 12
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        FloatingPanelChrome(kind: .hud, cornerRadius: cornerRadius, theme: theme) {
+            content()
+        }
+    }
+}

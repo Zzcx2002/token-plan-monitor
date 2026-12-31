@@ -39,6 +39,9 @@ struct SpringSpec: Equatable {
 enum MotionMetrics {
     static let hoverInMs = 90.0
     static let hoverOutMs = 140.0
+    static let pressScale: CGFloat = 0.992
+    static let hoverInAnimation = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.09)
+    static let hoverOutAnimation = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.14)
     static let validationShakeMs = 260.0
     static let validationShakeAmplitude = 5.0
     static let validationShakeDecay = 9.5
@@ -151,6 +154,71 @@ enum PhaseIconSpec {
     static let errorHCDark = RGBA(hex: "#FF8A80")
     static let wcLight = RGBA(hex: "#C2600A")
 
+    static let d62RunningSpokeCount = 6
+    static let d62RunningMinSpokeAlphaStd = 0.30
+    static let d62RunningMinSpokeAlphaHC = 0.78
+    static let d62CompactArcThreshold: CGFloat = 10.5
+    static let d62TimelineInterval: TimeInterval = 1.0 / 32.0
+
+    /// Exact 4-mode HC icon color table matching `agent_phase_colors.rs`.
+    static func d62Color(for phase: AgentPhaseKind, mode: TPMThemeMode) -> RGBA {
+        switch (phase, mode) {
+        case (.running, .standardLight): return RGBA(hex: "#007AFF")
+        case (.running, .standardDark): return RGBA(hex: "#60A5FA")
+        case (.running, .hcLight): return RGBA(hex: "#083EA0")
+        case (.running, .hcDark): return RGBA(hex: "#78C8FF")
+        case (.waiting, .standardLight): return RGBA(hex: "#5E6776")
+        case (.waiting, .standardDark): return RGBA(hex: "#A3ACBC")
+        case (.waiting, .hcLight): return RGBA(hex: "#353840")
+        case (.waiting, .hcDark): return RGBA(hex: "#CBD2DF")
+        case (.waitingApproval, .standardLight): return RGBA(hex: "#C2600A")
+        case (.waitingApproval, .standardDark): return RGBA(hex: "#FBBF24")
+        case (.waitingApproval, .hcLight): return RGBA(hex: "#964600")
+        case (.waitingApproval, .hcDark): return RGBA(hex: "#FCD34D")
+        case (.completed, .standardLight): return RGBA(hex: "#1E7A34")
+        case (.completed, .standardDark): return RGBA(hex: "#34D399")
+        case (.completed, .hcLight): return RGBA(hex: "#116329")
+        case (.completed, .hcDark): return RGBA(hex: "#4ADE80")
+        case (.error, .standardLight): return RGBA(hex: "#DC2626")
+        case (.error, .standardDark): return RGBA(hex: "#F87171")
+        case (.error, .hcLight): return RGBA(hex: "#B91C1C")
+        case (.error, .hcDark): return RGBA(hex: "#FF8A8A")
+        case (.idle, .standardLight): return RGBA(hex: "#646975")
+        case (.idle, .standardDark): return RGBA(hex: "#8E96A6")
+        case (.idle, .hcLight): return RGBA(hex: "#353840")
+        case (.idle, .hcDark): return RGBA(hex: "#CBD2DF")
+        }
+    }
+
+    static func d62CutoutColor(for mode: TPMThemeMode) -> RGBA {
+        switch mode {
+        case .standardLight, .hcLight: return RGBA(hex: "#FFFFFF")
+        case .standardDark: return RGBA(hex: "#14161B")
+        case .hcDark: return RGBA(hex: "#0E1015")
+        }
+    }
+
+    static func d62RunningMinSpokeAlpha(mode: TPMThemeMode) -> Double {
+        (mode == .hcLight || mode == .hcDark) ? d62RunningMinSpokeAlphaHC : d62RunningMinSpokeAlphaStd
+    }
+
+    /// Neutral slate-gray `"等待中"` capsule style matching `palette_presets_data*.rs` & `island_title.rs`.
+    static func waitingCapsuleStyle(for mode: TPMThemeMode, islandSurface: Bool = false) -> PillTokens {
+        if islandSurface {
+            return PillTokens.solid(foreground: RGBA(hex: "#BAC2D0"), background: RGBA(hex: "#252936"))
+        }
+        switch mode {
+        case .standardLight:
+            return PillTokens.solid(foreground: RGBA(hex: "#47505E"), background: RGBA(hex: "#ECEDEF"))
+        case .standardDark:
+            return PillTokens.solid(foreground: RGBA(hex: "#B8C0CE"), background: RGBA(hex: "#393B42"))
+        case .hcLight:
+            return PillTokens(foreground: RGBA(hex: "#2B2E36"), backgroundBase: RGBA(hex: "#E7E7E8"), backgroundTint: .clear, hasBorder: true)
+        case .hcDark:
+            return PillTokens(foreground: RGBA(hex: "#DCE2EE"), backgroundBase: RGBA(hex: "#3D3F46"), backgroundTint: .clear, hasBorder: true)
+        }
+    }
+
     /// Theme-adapted non-island error status/icon color (`UI-E1`).
     static func errorColor(for mode: TPMThemeMode) -> RGBA {
         switch mode {
@@ -184,7 +252,7 @@ enum PhaseIconSpec {
         case .runningArc: return CGFloat(raSnapU)
         case .waitingApprovalSonar: return CGFloat(waSnapU)
         case .waitingCompact: return CGFloat(wcSnapU)
-        case .errorCross, .idleStatic: return 0
+        case .waitingDots, .completedCheck, .errorCross, .idleStatic: return 0
         }
     }
 
@@ -194,7 +262,7 @@ enum PhaseIconSpec {
         case .runningArc: periodMs = raPeriodMs
         case .waitingApprovalSonar: periodMs = waPeriodMs
         case .waitingCompact: periodMs = wcPeriodMs
-        case .errorCross, .idleStatic: return 0
+        case .waitingDots, .completedCheck, .errorCross, .idleStatic: return 0
         }
         let ms = max(0, now * 1000.0)
         return CGFloat((ms.truncatingRemainder(dividingBy: periodMs)) / periodMs)
@@ -315,5 +383,73 @@ struct HoverPreviewView: View {
         .padding(10)
         .frame(width: 240, alignment: .leading)
         .background(theme.tokens.card.color)
+    }
+}
+
+/// Interactive card hover/press feedback honoring asymmetric timing and Reduce Motion.
+private struct BentoCardInteractionModifier: ViewModifier {
+    let hoverFill: Color
+    let cornerRadius: CGFloat
+    let isPressed: Bool
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @TPMTheme private var theme
+
+    private var reduceMotion: Bool {
+        theme.reduceMotion || systemReduceMotion
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(hoverFill.opacity(isHovered ? 0.35 : 0))
+                    .allowsHitTesting(false)
+            )
+            .scaleEffect(isPressed && !reduceMotion ? MotionMetrics.pressScale : 1.0)
+            .animation(
+                reduceMotion ? nil : (isHovered ? MotionMetrics.hoverInAnimation : MotionMetrics.hoverOutAnimation),
+                value: isHovered
+            )
+            .animation(
+                reduceMotion ? nil : MotionMetrics.hoverInAnimation,
+                value: isPressed
+            )
+            .onHover { hovering in
+                isHovered = hovering
+            }
+            .tpmLinkPointer()
+    }
+}
+
+extension View {
+    /// macOS 15+ link pointer wrapped cleanly for `.macOS(.v14)` deployment target.
+    @ViewBuilder
+    func tpmLinkPointer() -> some View {
+        if #available(macOS 15.0, *) {
+            self.pointerStyle(.link)
+        } else {
+            self
+        }
+    }
+
+    /// Suppresses implicit interpolation when palette or theme switches.
+    func tpmNoAnimationOnPaletteChange<T: Hashable>(_ value: T) -> some View {
+        self.transaction { $0.animation = nil }
+            .id(value)
+    }
+
+    func bentoCardInteraction(
+        hoverFill: Color,
+        cornerRadius: CGFloat = 12,
+        isPressed: Bool = false
+    ) -> some View {
+        self.modifier(
+            BentoCardInteractionModifier(
+                hoverFill: hoverFill,
+                cornerRadius: cornerRadius,
+                isPressed: isPressed
+            )
+        )
     }
 }

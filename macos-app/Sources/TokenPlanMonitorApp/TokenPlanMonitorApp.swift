@@ -20,6 +20,7 @@ struct TokenPlanMonitorApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var runtimeStore: RuntimeStore?
+    private var navState: AppNavigationState?
     private var mainWindowController: MainWindowController?
     private var settingsWindowController: SettingsWindowController?
     private var notchController: NotchWindowController?
@@ -75,11 +76,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        settingsWindowController = SettingsWindowController(selectedTab: .plan)
+        let nav = AppNavigationState(
+            selectedPalette: snapshot.appearancePalette,
+            selectedDensity: snapshot.appearanceDensity
+        )
+        navState = nav
+        settingsWindowController = SettingsWindowController(
+            selectedTab: .plan,
+            runtime: store.runtime,
+            snapshot: snapshot,
+            onPaletteChange: { nav.selectedPalette = $0 },
+            onDensityChange: { nav.selectedDensity = $0 },
+            onBringToHookup: { [weak self] clis in
+                nav.switchToHookup(preselecting: clis)
+                self?.mainWindowController?.showNonActivating()
+            }
+        )
         mainWindowController = MainWindowController(
             snapshot: snapshot,
             abiVersion: abiVersion,
             runtime: store.runtime,
+            navState: nav,
             onOpenSettings: { [weak self] in self?.showSettingsWindow() }
         )
         mainWindowController?.showNonActivating()

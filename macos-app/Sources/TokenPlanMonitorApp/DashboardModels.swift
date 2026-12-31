@@ -190,6 +190,24 @@ struct AlertSettingsModel: Equatable {
     let notifyOnReset: Bool
 }
 
+struct TokenModelRowModel: Equatable, Identifiable {
+    let modelKey: String
+    let displayName: String
+    let brandId: String
+    let sourceId: String
+    let sourceLabel: String
+    let requests: Int
+    let dims: DashboardDimsModel
+
+    var id: String { "\(sourceId):\(modelKey)" }
+
+    var cacheHitRatePct: Double {
+        let denom = dims.input + dims.cacheRead
+        guard denom > 0 else { return 0 }
+        return Double(dims.cacheRead) / Double(denom) * 100.0
+    }
+}
+
 struct PlanAccountConfigModel: Equatable {
     let accountId: String
     let provider: String
@@ -197,6 +215,7 @@ struct PlanAccountConfigModel: Equatable {
     let label: String
     let enabled: Bool
     let planScope: String
+    var planTierOverride: String? = nil
 }
 
 struct ConfigSettingsModel: Equatable {

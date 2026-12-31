@@ -21,6 +21,19 @@ struct AgentRowGridView: View {
 
     private var island: Bool { mode == .island }
 
+    private var rowHeight: CGFloat {
+        island ? 28 : OverviewGridMetrics.rowHeight(nested: nested)
+    }
+
+    static func waitingApprovalTooltip(phase: AgentPhaseKind, statusText: String) -> String? {
+        guard phase == .waitingApproval else { return nil }
+        let trimmed = statusText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "待审批" || trimmed == "等待审批" {
+            return nil
+        }
+        return trimmed
+    }
+
     var body: some View {
         let layout = layout
         HStack(spacing: 0) {
@@ -45,8 +58,7 @@ struct AgentRowGridView: View {
             }
         }
         .padding(.horizontal, island ? IslandGridMetrics.outerPadding : OverviewGridMetrics.outerHorizontalPadding)
-        .frame(width: rowWidth, alignment: .leading)
-        .frame(minHeight: 28)
+        .frame(width: rowWidth, height: rowHeight, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(rowBackgroundColor)
@@ -76,18 +88,20 @@ struct AgentRowGridView: View {
                         .frame(width: IslandGridMetrics.approvalGuardWidth, height: 16)
                 }
                 PhaseIndicatorView(
-                    kind: agent.phase.phaseIconKind,
+                    kind: agent.phase.d62IconKind(compact: true),
                     size: iconSize,
                     u: phaseU,
-                    isDark: true
+                    isDark: true,
+                    themeMode: .standardDark
                 )
                 .offset(x: IslandGridMetrics.phaseIconOffsetX)
             } else {
                 PhaseIndicatorView(
-                    kind: agent.phase.phaseIconKind,
+                    kind: agent.phase.d62IconKind(compact: nested),
                     size: iconSize,
                     u: phaseU,
                     isDark: theme.isDark,
+                    themeMode: theme.mode,
                     errorColorOverride: PhaseIconSpec.errorColor(for: theme.mode)
                 )
             }
@@ -100,12 +114,21 @@ struct AgentRowGridView: View {
     }
 
     private func brandColumn(layout: AgentRowLayout) -> some View {
-        BrandIconView(
-            id: agent.brandId,
-            size: island ? IslandGridMetrics.brandIconSize : OverviewGridMetrics.brandSize,
-            theme: theme,
-            island: island
-        )
+        let isCustom = !IslandTitleFormatter.hasBrandIconPNG(brandId: agent.brandId)
+        return Group {
+            if isCustom {
+                Image(systemName: "globe")
+                    .font(.system(size: island ? 13 : 13, weight: .medium))
+                    .foregroundStyle(island ? SemanticTokens.islandSub.color : theme.tokens.sub.color)
+            } else {
+                BrandIconView(
+                    id: agent.brandId,
+                    size: island ? IslandGridMetrics.brandIconSize : OverviewGridMetrics.brandSize,
+                    theme: theme,
+                    island: island
+                )
+            }
+        }
         .frame(
             width: island ? IslandGridMetrics.brandColumnWidth : OverviewGridMetrics.brandSize,
             height: 20,
@@ -145,6 +168,14 @@ struct AgentRowGridView: View {
 
     private func titleColumn(layout: AgentRowLayout) -> some View {
         HStack(spacing: OverviewGridMetrics.botBadgeGap) {
+            if let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
+                RemotePillView(
+                    host: host,
+                    isDark: theme.isDark,
+                    isHighContrast: theme.mode == .hcLight || theme.mode == .hcDark,
+                    compactSurface: false
+                )
+            }
             titleText
             if layout.showBotBadge {
                 BotBadgeView(width: R10DTokens.botBadgeWidth, darkStyle: theme.isDark)
@@ -159,15 +190,21 @@ struct AgentRowGridView: View {
     }
 
     private var titleText: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(agent.title)
+        let displayTitle = island
+            ? IslandTitleFormatter.displayTitle(for: agent, surface: .expanded)
+            : IslandTitleFormatter.cleanTitle(agent.title)
+        let fullTitle = IslandTitleFormatter.fullAccessibleTitle(for: agent)
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(displayTitle)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(island ? SemanticTokens.islandText.color : theme.tokens.text.color)
                 .lineLimit(1)
-            if !subtitle.isEmpty {
+                .help(fullTitle)
+                .accessibilityLabel(fullTitle)
+            if island && !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(island ? SemanticTokens.islandSub.color : theme.tokens.sub.color)
+                    .foregroundStyle(SemanticTokens.islandSub.color)
                     .lineLimit(1)
             }
         }
@@ -198,6 +235,10 @@ struct AgentRowGridView: View {
             roleBadgeView(width: layout.roleBadgeWidth, islandStyle: true)
                 .frame(width: layout.roleSlotWidth, alignment: .leading)
             Color.clear.frame(width: IslandGridMetrics.columnGap)
+            if let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
+                RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
+                Color.clear.frame(width: 4)
+            }
             titleText
             Spacer(minLength: 0)
             if layout.showBotBadge, layout.botRect != nil {
@@ -211,8 +252,9 @@ struct AgentRowGridView: View {
     private func statusColumn(layout: AgentRowLayout) -> some View {
         let width = island ? IslandGridMetrics.statusPillWidth : OverviewGridMetrics.statusWidth
         let height = island ? IslandGridMetrics.statusPillHeight : OverviewGridMetrics.statusHeight
-        return PillLabel(
-            text: agent.phase.statusLabel,
+        let tip = Self.waitingApprovalTooltip(phase: agent.phase, statusText: agent.statusText)
+        let pill = PillLabel(
+            text: agent.phase.shortPillLabel,
             tokens: statusPillTokens,
             fixedWidth: width,
             fontSize: 10,
@@ -220,6 +262,10 @@ struct AgentRowGridView: View {
             cornerRadius: 5
         )
         .frame(width: width, height: height)
+        if let tip {
+            return AnyView(pill.help(tip))
+        }
+        return AnyView(pill)
     }
 
     private var statusPillTokens: PillTokens {
@@ -241,6 +287,8 @@ struct AgentRowGridView: View {
                     backgroundTint: .clear,
                     hasBorder: false
                 )
+            case .waiting:
+                return PhaseIconSpec.waitingCapsuleStyle(for: .standardDark, islandSurface: true)
             default:
                 return PillTokens(
                     foreground: SemanticTokens.islandSub,
@@ -260,6 +308,8 @@ struct AgentRowGridView: View {
             )
         case .waitingApproval:
             return theme.offlinePill
+        case .waiting:
+            return PhaseIconSpec.waitingCapsuleStyle(for: theme.mode, islandSurface: false)
         case .error:
             let backgroundBase: RGBA
             switch theme.mode {
@@ -380,7 +430,8 @@ struct AgentGroupRowsView: View {
                 isOrphan: agent.isOrphan,
                 subagentCount: agent.subagentCount,
                 summary: summaryOverride,
-                source: agent.source
+                source: agent.source,
+                remoteHost: agent.remoteHost
             )
         }
         let kind = model.phase.phaseIconKind

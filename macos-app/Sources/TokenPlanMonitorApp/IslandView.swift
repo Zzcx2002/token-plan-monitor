@@ -126,17 +126,29 @@ struct IslandFloatingCapsuleView: View {
     private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
 
     var body: some View {
-        HStack(spacing: 6) {
-            BrandIconView(id: "orca", size: 14, theme: islandTheme, island: true)
-            Text("Token Plan Monitor")
+        let lead = snapshot.effectiveAgentGroups.compactMap(\.parent).first
+        let compactLabel = lead.map { IslandTitleFormatter.displayTitle(for: $0, surface: .collapsed) } ?? ""
+        let accessibleLabel = lead.map { IslandTitleFormatter.fullAccessibleTitle(for: $0) } ?? "macOS 灵动岛"
+        return HStack(spacing: 6) {
+            if let lead, !IslandTitleFormatter.hasBrandIconPNG(brandId: lead.brandId) {
+                Image(systemName: "globe")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(SemanticTokens.islandSub.color)
+            } else {
+                BrandIconView(id: lead?.brandId ?? "orca", size: 14, theme: islandTheme, island: true)
+            }
+            Text(compactLabel.isEmpty ? "Token Plan Monitor" : compactLabel)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(SemanticTokens.islandText.color)
                 .lineLimit(1)
+            if let host = RemotePillMetrics.normalizedHost(lead?.remoteHost) {
+                RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
+            }
             Spacer(minLength: 4)
             if snapshot.resetPending {
-                ResetPendingPill(theme: islandTheme, height: 18, fontSize: 9)
+                ResetPendingPill(theme: islandTheme, height: 18, fontSize: 10)
             } else if snapshot.isStale || snapshot.offline {
-                CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 9)
+                CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
             } else {
                 Text("空闲")
                     .font(.system(size: 10, weight: .medium))
@@ -153,7 +165,8 @@ struct IslandFloatingCapsuleView: View {
             Capsule(style: .continuous)
                 .strokeBorder(SemanticTokens.islandHairline.color, lineWidth: 1)
         )
-        .accessibilityLabel("macOS 灵动岛")
+        .help(accessibleLabel)
+        .accessibilityLabel(accessibleLabel)
     }
 }
 

@@ -217,7 +217,8 @@ enum FFIDashboardAdapter {
                 region: (a["region"] as? String) ?? "cn-beijing",
                 label: (a["label"] as? String) ?? "",
                 enabled: (a["enabled"] as? Bool) ?? true,
-                planScope: (a["plan_scope"] as? String) ?? "all"
+                planScope: (a["plan_scope"] as? String) ?? "all",
+                planTierOverride: a["plan_tier_override"] as? String
             )
         }
         let rawData = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
@@ -298,6 +299,21 @@ enum FFIDashboardAdapter {
             proxyRespectEnvProxy: (dict["proxy_respect_env_proxy"] as? Bool) ?? true,
             rawDictionaryData: rawData
         )
+    }
+
+    static func parseTokenModelRows(_ raw: Any?) -> [TokenModelRowModel] {
+        guard let rows = raw as? [[String: Any]] else { return [] }
+        return rows.map { row in
+            TokenModelRowModel(
+                modelKey: (row["model_key"] as? String) ?? "",
+                displayName: (row["display_name"] as? String) ?? "模型",
+                brandId: (row["brand_id"] as? String) ?? "orca",
+                sourceId: (row["source_id"] as? String) ?? "",
+                sourceLabel: (row["source_label"] as? String) ?? "本地",
+                requests: (row["requests"] as? Int) ?? 0,
+                dims: parseDims(row["dims"] as? [String: Any])
+            )
+        }
     }
 
     static func parseMeteredSummary(_ dict: [String: Any]?) -> MeteredSummary? {

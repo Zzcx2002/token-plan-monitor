@@ -6,6 +6,7 @@ struct HookupPage: View {
     var runtime: FFIBridge.Runtime? = nil
     var previewMode: Bool = false
     var previewForceZCodeRunning: Bool = true
+    var preselectedTargetIds: [String]? = nil
     @TPMTheme private var theme
     @StateObject private var store: HookupStore
     @State private var closedIDEsExpanded: Bool = false
@@ -15,12 +16,14 @@ struct HookupPage: View {
         snapshot: DashboardSnapshot,
         runtime: FFIBridge.Runtime? = nil,
         previewMode: Bool = false,
-        previewForceZCodeRunning: Bool = true
+        previewForceZCodeRunning: Bool = true,
+        preselectedTargetIds: [String]? = nil
     ) {
         self.snapshot = snapshot
         self.runtime = runtime
         self.previewMode = previewMode
         self.previewForceZCodeRunning = previewForceZCodeRunning
+        self.preselectedTargetIds = preselectedTargetIds
         _store = StateObject(
             wrappedValue: HookupStore(
                 runtime: runtime,
@@ -60,6 +63,14 @@ struct HookupPage: View {
         .onAppear {
             if !previewMode {
                 store.probeTargets()
+            }
+            if let ids = preselectedTargetIds, !ids.isEmpty {
+                store.selectedIds = Set(ids)
+            }
+        }
+        .onChange(of: preselectedTargetIds) { _, next in
+            if let ids = next, !ids.isEmpty {
+                store.selectedIds = Set(ids)
             }
         }
     }

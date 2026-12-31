@@ -49,7 +49,14 @@ final class SettingsWindowController: NSWindowController {
         "设置 - \(tab.title)"
     }
 
-    convenience init(selectedTab: SettingsTab = .plan) {
+    convenience init(
+        selectedTab: SettingsTab = .plan,
+        runtime: FFIBridge.Runtime? = nil,
+        snapshot: DashboardSnapshot? = nil,
+        onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
+        onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
+        onBringToHookup: @escaping ([String]) -> Void = { _ in }
+    ) {
         let window = SettingsWipeWindow(
             contentRect: NSRect(
                 x: 0,
@@ -72,7 +79,14 @@ final class SettingsWindowController: NSWindowController {
         }
         self.init(window: window)
 
-        let root = SettingsWindowView(initialTab: selectedTab) { [weak self] tab in
+        let root = SettingsWindowView(
+            initialTab: selectedTab,
+            runtime: runtime,
+            snapshot: snapshot,
+            onPaletteChange: onPaletteChange,
+            onDensityChange: onDensityChange,
+            onBringToHookup: onBringToHookup
+        ) { [weak self] tab in
             self?.window?.title = Self.windowTitle(for: tab)
         }
         let host = NSHostingView(rootView: root)

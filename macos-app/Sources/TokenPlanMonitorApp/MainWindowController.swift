@@ -7,6 +7,7 @@ final class MainWindowController: NSWindowController {
         snapshot: DashboardSnapshot,
         abiVersion: UInt32,
         runtime: FFIBridge.Runtime? = nil,
+        navState: AppNavigationState? = nil,
         onOpenSettings: @escaping () -> Void
     ) {
         let contentRect = NSRect(
@@ -35,6 +36,7 @@ final class MainWindowController: NSWindowController {
                 abiVersion: abiVersion,
                 previewMode: false,
                 runtime: runtime,
+                navState: navState,
                 onOpenSettings: onOpenSettings
             )
         )

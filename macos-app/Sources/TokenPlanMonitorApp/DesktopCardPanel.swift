@@ -113,12 +113,18 @@ struct DesktopCardView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
+        let palette = SchemeAPalette.resolve(selected: snapshot.appearancePalette, theme: theme)
+        return HStack(spacing: 6) {
             BrandIconView(id: "orca", size: 15, theme: theme)
             Text("Token Plan Monitor")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(theme.tokens.text.color)
                 .lineLimit(1)
+            if let acc = snapshot.primaryAccount,
+               let tier = PlanTierClassifier.visibleTier(for: acc)
+            {
+                PlanTierBadgeView(tier: tier, palette: palette, height: 15, fontSize: 10)
+            }
             Spacer(minLength: 4)
             if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(
@@ -140,19 +146,33 @@ struct DesktopCardView: View {
     }
 
     private var agentFooter: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             ForEach(agentRows.prefix(3)) { agent in
-                HStack(spacing: 4) {
-                    PhaseIndicatorView(
-                        kind: agent.phase.phaseIconKind,
+                let chipTitle = IslandTitleFormatter.displayTitle(for: agent, surface: .collapsed)
+                let fullTitle = IslandTitleFormatter.fullAccessibleTitle(for: agent)
+                HStack(spacing: 3) {
+                    PhaseAnimatedIndicatorView(
+                        phase: agent.phase,
                         size: DesktopCardMetrics.phaseIconSize(for: agent.phase.phaseIconKind),
-                        u: motionReduced
-                            ? PhaseIconSpec.snapU(for: agent.phase.phaseIconKind)
-                            : clock.phaseU(for: agent.phase.phaseIconKind),
-                        isDark: theme.isDark,
-                        staticOnly: motionReduced
+                        mode: theme.mode,
+                        compact: true,
+                        reduceMotion: motionReduced,
+                        forceStatic: forceStaticPhases
                     )
-                    Text(agent.roleBadge)
+                    if !IslandTitleFormatter.hasBrandIconPNG(brandId: agent.brandId) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(theme.tokens.sub.color)
+                    }
+                    if let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
+                        RemotePillView(
+                            host: host,
+                            isDark: theme.isDark,
+                            isHighContrast: theme.mode == .hcLight || theme.mode == .hcDark,
+                            compactSurface: true
+                        )
+                    }
+                    Text(chipTitle.isEmpty ? agent.roleBadge : chipTitle)
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .semibold))
                         .foregroundStyle(theme.tokens.text.color)
                         .lineLimit(1)
@@ -163,6 +183,8 @@ struct DesktopCardView: View {
                         )
                         .lineLimit(1)
                 }
+                .help(fullTitle)
+                .accessibilityLabel(fullTitle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
