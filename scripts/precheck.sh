@@ -3,6 +3,7 @@ set -euo pipefail
 
 BASE_REF="origin/main"
 MODE="fast"
+WAVE_SCOPE="macos-m2"
 EXTRA_BLACKLIST=""
 RECEIPT_PATH=""
 
@@ -24,6 +25,15 @@ while [ "$#" -gt 0 ]; do
       ;;
     --mode=*)
       MODE="$(printf '%s' "${1#*=}" | tr '[:upper:]' '[:lower:]')"
+      shift
+      ;;
+    --wave-scope)
+      [ "$#" -ge 2 ] || { echo "Missing value for --wave-scope" >&2; exit 1; }
+      WAVE_SCOPE="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+      shift 2
+      ;;
+    --wave-scope=*)
+      WAVE_SCOPE="$(printf '%s' "${1#*=}" | tr '[:upper:]' '[:lower:]')"
       shift
       ;;
     --blacklist)
@@ -55,6 +65,13 @@ if [ "$MODE" != "fast" ] && [ "$MODE" != "full" ]; then
   echo "Invalid --mode '$MODE' (expected 'fast' or 'full')" >&2
   exit 1
 fi
+case "$WAVE_SCOPE" in
+  macos-m2|win|strict) ;;
+  *)
+    echo "Invalid --wave-scope '$WAVE_SCOPE' (expected 'macos-m2', 'win', or 'strict')" >&2
+    exit 1
+    ;;
+esac
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 RUST_DIR="$REPO_ROOT/rust"
@@ -89,7 +106,6 @@ BLACKLIST_RULES=(
   "rust/crates/tpm-core/src/presentation/agent_labels.rs"
   "rust/crates/tpm-oracle/**"
   "rust/scripts/verify_release_gates.ps1"
-  "macos-app/**"
   "site/**"
   "README*.md"
   "docs/**"
@@ -100,6 +116,18 @@ BLACKLIST_RULES=(
   ".github/workflows/pages.yml"
   ".github/workflows/release.yml"
 )
+
+case "$WAVE_SCOPE" in
+  macos-m2)
+    BLACKLIST_RULES+=("rust/crates/tpm-win/**")
+    ;;
+  win)
+    BLACKLIST_RULES+=("macos-app/**")
+    ;;
+  strict)
+    BLACKLIST_RULES+=("macos-app/**" "rust/crates/tpm-win/**")
+    ;;
+esac
 
 EXTRA_BLACKLIST_LINES=""
 if [ -n "$EXTRA_BLACKLIST" ]; then
@@ -246,7 +274,7 @@ if [ "$MODE" = "full" ]; then
 fi
 
 # Finalize Gates 2/3/4, canonical receipt, and receipt_sha256 using python3.
-python3 - "$REPO_ROOT" "$BASE_REF" "$BASE_SHA" "$HEAD_SHA" "$MODE" "$RECEIPT_PATH" \
+python3 - "$REPO_ROOT" "$BASE_REF" "$BASE_SHA" "$HEAD_SHA" "$MODE" "$WAVE_SCOPE" "$RECEIPT_PATH" \
   "$CHANGED_TMP" "$UNTRACKED_TMP" "$STATUS_TMP" "$PORCELAIN_TMP" "$DIFF_FILE" "$RULES_JOINED" "$EXTRA_BLACKLIST_LINES" \
   "$G1_PASSED" "$FMT_PASSED" "$CLIPPY_PASSED" "$FMT_DETAIL" \
   "$ORACLE_PASSED" "$ORACLE_COUNT" "$ORACLE_FIXTURES" "$ORACLE_DIFFS" "$ORACLE_DETAIL" \
@@ -261,7 +289,7 @@ import sys
 from pathlib import Path
 
 (
-    repo_root_s, base_ref, base_sha, head_sha, mode, receipt_path_s,
+    repo_root_s, base_ref, base_sha, head_sha, mode, wave_scope, receipt_path_s,
     changed_file, untracked_file, status_file, porcelain_file, diff_file, rules_raw, extra_rules_raw,
     g1_ok, fmt_ok, clippy_ok, fmt_detail,
     oracle_ok, oracle_count, oracle_fixtures, oracle_diffs, oracle_detail,
@@ -271,14 +299,6 @@ from pathlib import Path
 repo_root = Path(repo_root_s)
 rules = [r.strip().replace("\\", "/") for r in rules_raw.splitlines() if r.strip() and not r.strip().startswith("#")]
 extra_rules = [r.strip().replace("\\", "/") for r in extra_rules_raw.splitlines() if r.strip() and not r.strip().startswith("#")]
-AUTHORIZED_NEW_BRAND_ICONS = {
-    "assets/brand_icons/github_copilot.png",
-    "assets/brand_icons/github_copilot_dark.png",
-    "assets/brand_icons/cline.png",
-    "assets/brand_icons/cline_dark.png",
-    "assets/brand_icons/roo_code.png",
-    "assets/brand_icons/roo_code_dark.png",
-}
 
 # Gate 2: LOC scan
 over_600 = []
@@ -357,8 +377,10 @@ for ln in Path(status_file).read_text(encoding="utf-8", errors="replace").splitl
     if len(cols) < 2:
         continue
     st = cols[0].strip()
-    if st.startswith(("R", "C")) and len(cols) >= 3:
+    if st.startswith("R") and len(cols) >= 3:
         record_status(cols[1], st)
+        record_status(cols[2], st)
+    elif st.startswith("C") and len(cols) >= 3:
         record_status(cols[2], st)
     else:
         record_status(cols[1], st)
@@ -395,26 +417,12 @@ exempted_brand_icons = []
 for cf in changed_files:
     if not matches_rule_list(cf, rules):
         continue
-    obs = status_map.get(cf, [])
-    is_exempt = (
-        cf in AUTHORIZED_NEW_BRAND_ICONS
-        and not matches_rule_list(cf, extra_rules)
-        and len(obs) > 0
-        and all(code == "A" for code in obs)
-        and not exists_in_base(cf)
-    )
-    if is_exempt:
-        exempted_brand_icons.append(cf)
-    else:
-        blacklist_hits.append(cf)
+    blacklist_hits.append(cf)
 
 changed_pngs = [cf for cf in changed_files if cf.lower().endswith(".png")]
 bl_ok = len(blacklist_hits) == 0
 if bl_ok:
-    if exempted_brand_icons:
-        bl_detail = f"0 blacklist hits (exempted {len(exempted_brand_icons)} Wave R12B newly-added brand icon(s); 42 existing PNGs 0 diff)"
-    else:
-        bl_detail = "0 blacklist hits"
+    bl_detail = f"0 blacklist hits (wave_scope={wave_scope})"
 else:
     bl_detail = f"Blacklist touched: {', '.join(blacklist_hits)}"
 
@@ -479,6 +487,7 @@ gates = {
     },
     "blacklist": {
         "passed": bl_ok,
+        "wave_scope": wave_scope,
         "changed_count": len(changed_files),
         "hits": blacklist_hits,
         "exempted_brand_icons": exempted_brand_icons,
@@ -511,6 +520,7 @@ receipt = {
     "base_sha": base_sha,
     "head_sha": head_sha,
     "mode": mode,
+    "wave_scope": wave_scope,
     "overall_passed": overall_passed,
     "gates": gates,
     "loc": {
@@ -534,6 +544,6 @@ receipt["receipt_sha256"] = receipt_sha256
 out_path = Path(receipt_path_s)
 out_path.parent.mkdir(parents=True, exist_ok=True)
 out_path.write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-print(f"PRECHECK overall_passed={str(overall_passed).lower()} mode={mode} exempted_brand_icons={len(exempted_brand_icons)} receipt={out_path} receipt_sha256={receipt_sha256}")
+print(f"PRECHECK overall_passed={str(overall_passed).lower()} mode={mode} wave_scope={wave_scope} exempted_brand_icons={len(exempted_brand_icons)} receipt={out_path} receipt_sha256={receipt_sha256}")
 sys.exit(0 if overall_passed else 1)
 PYEOF

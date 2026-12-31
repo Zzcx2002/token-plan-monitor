@@ -144,16 +144,21 @@ import Testing
                 "cmd": "hookup_probe_targets",
                 "payload": ["zcode_config_path": zcodeConfig.path]
             ])
-            if (probe["zcode_running"] as? Bool) == true { break }
+            let pids = probe["zcode_pids"] as? [Int] ?? []
+            if (probe["zcode_running"] as? Bool) == true && !pids.isEmpty { break }
             if Date() >= probeDeadline { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
         #expect((probe["ok"] as? Bool) == true)
+        #expect((probe["zcode_probe_error"] as? Bool) != true, "unexpected probe error fallback: \(probe)")
+        #expect((probe["zcode_lock_present"] as? Bool) == false, "process test should not trigger via .lock: \(probe)")
+        let matchedPids = probe["zcode_pids"] as? [Int] ?? []
         #expect(
             (probe["zcode_running"] as? Bool) == true,
             "zcode_running not detected within 2.0s: isRunning=\(process.isRunning) terminationReason=\(String(describing: process.terminationReason)) terminationStatus=\(process.terminationStatus) probe=\(probe)"
         )
-        #expect(!((probe["zcode_pids"] as? [Any])?.isEmpty ?? true), "\(probe)")
+        #expect(!matchedPids.isEmpty, "\(probe)")
+        #expect(matchedPids.contains(Int(process.processIdentifier)), "expected fake zcode pid \(process.processIdentifier) in \(matchedPids)")
         #expect((probe["zcode_block_message"] as? String) == HookupNotices.zcodeBlockMessage)
 
         let preview = runtime.dispatchJSON([
@@ -199,6 +204,37 @@ import Testing
         store.selectedIds = ["zcode"]
         #expect(store.applyBatch() == false)
         #expect(store.lastError == HookupNotices.zcodeBlockMessage)
+        #expect(try Data(contentsOf: zcodeConfig) == sentinel)
+        runtime.freeHandle()
+    }
+
+    @Test func zcodeLockDirBlocksWriteWithoutLiveProcess() throws {
+        enableMockEnvironment()
+        let dataDir = makeTempDir("zcode-lock-data")
+        let home = makeTempDir("zcode-lock-home")
+        defer {
+            try? FileManager.default.removeItem(at: dataDir)
+            try? FileManager.default.removeItem(at: home)
+        }
+        let zcodeConfig = home.appendingPathComponent(".zcode/v2/provider_config.json")
+        let lockDir = home.appendingPathComponent(".zcode/v2/provider_config.json.lock")
+        try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+        let sentinel = Data("{\"schemaVersion\":1,\"lockTest\":true}\n".utf8)
+        try sentinel.write(to: zcodeConfig)
+
+        guard let runtime = FFIBridge.Runtime(dataDir: dataDir.path) else {
+            Issue.record("runtime allocation failed")
+            return
+        }
+        let probe = runtime.dispatchJSON([
+            "cmd": "hookup_probe_targets",
+            "payload": ["zcode_config_path": zcodeConfig.path]
+        ])
+        #expect((probe["ok"] as? Bool) == true)
+        #expect((probe["zcode_probe_error"] as? Bool) != true, "\(probe)")
+        #expect((probe["zcode_running"] as? Bool) == true)
+        #expect((probe["zcode_lock_present"] as? Bool) == true)
+        #expect((probe["zcode_block_message"] as? String) == HookupNotices.zcodeBlockMessage)
         #expect(try Data(contentsOf: zcodeConfig) == sentinel)
         runtime.freeHandle()
     }

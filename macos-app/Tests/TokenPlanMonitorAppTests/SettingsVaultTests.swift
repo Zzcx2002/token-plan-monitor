@@ -84,10 +84,12 @@ import Testing
         model.setDraft("sk-timeout-draft")
         model.toggleReveal()
         #expect(model.revealed)
-        try await Task.sleep(nanoseconds: 180_000_000)
+        let deadline = Date().addingTimeInterval(2.0)
+        while model.revealed && Date() < deadline {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
         #expect(!model.revealed)
-        model.handleTimeout()
-        #expect(!model.revealed)
+        #expect(model.draft == "sk-timeout-draft")
     }
 
     @Test func d51TwoStepInlineClearKeepsStateUntilConfirmed() {

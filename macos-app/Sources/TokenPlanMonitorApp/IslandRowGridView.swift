@@ -1,10 +1,19 @@
 import SwiftUI
 
 enum IslandGridMetrics {
-    static let expandedWidth: CGFloat = 392
-    static let expandedHeight: CGFloat = 242
+    static let expandedWidth: CGFloat = 368
+    static let expandedHeight: CGFloat = 228
     static let collapsedHeight: CGFloat = 34
-    static let outerPadding: CGFloat = 12
+    static let outerPadding: CGFloat = 10
+    static let rowPadding: CGFloat = 6
+    static let parentRowHeight: CGFloat = 34
+    static let childRowHeight: CGFloat = 26
+    static let rowGap: CGFloat = 4
+    static let expandedRowWidth: CGFloat = expandedWidth - outerPadding * 2
+
+    static func expandedOuterWidth(rowWidth: CGFloat = expandedRowWidth) -> CGFloat {
+        rowWidth + outerPadding * 2
+    }
     static let statusPillWidth: CGFloat = 52
     static let statusPillHeight: CGFloat = 18
     static let elapsedWidth: CGFloat = 42
@@ -52,9 +61,15 @@ enum OverviewGridMetrics {
     static let statusHeight: CGFloat = 18.0
     static let statusGap: CGFloat = 8.0
     static let elapsedWidth: CGFloat = 42.0
+    static let parentRowHeight: CGFloat = 32.0
+    static let childRowHeight: CGFloat = 26.0
     static let subWrapThreshold: CGFloat = 400.0
     static let minGap: CGFloat = 4.5
     static let botBadgeGap: CGFloat = 4.0
+
+    static func rowHeight(nested: Bool) -> CGFloat {
+        nested ? childRowHeight : parentRowHeight
+    }
 }
 
 enum AgentRowMode: Equatable {
@@ -142,7 +157,7 @@ enum AgentRowGrid {
         isBotDirect: Bool,
         badgeWidth: CGFloat
     ) -> AgentRowLayout {
-        let origin = IslandGridMetrics.outerPadding
+        let origin = IslandGridMetrics.rowPadding
         let innerWidth = max(0, rowWidth - origin * 2)
         let phaseX = origin
         let phaseRect = CGRect(

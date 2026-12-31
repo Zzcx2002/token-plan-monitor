@@ -24,7 +24,12 @@ enum FFIModelAdapter {
                     resetPending: resetLabel.contains("待确认"),
                     tone: (w["tone"] as? String) ?? "ok",
                     risk: (w["risk"] as? String) ?? "ok",
-                    thresholdPercent: (w["threshold_percent"] as? Double) ?? 10
+                    thresholdPercent: (w["threshold_percent"] as? Double) ?? 10,
+                    quota: FFIDashboardAdapter.finiteDouble(w["quota"]),
+                    used: FFIDashboardAdapter.finiteDouble(w["used"]),
+                    burnRatePctPerHour: FFIDashboardAdapter.finiteDouble(w["burn_rate_pct_per_hour"]),
+                    etaSeconds: (w["eta_seconds"] as? NSNumber)?.uint64Value,
+                    timeProgress: FFIDashboardAdapter.finiteDouble(w["time_progress"])
                 )
             }
             let staleHint = item["stale_hint"] as? String
@@ -45,7 +50,10 @@ enum FFIModelAdapter {
                 updatedHint: updatedHint,
                 vaultSaved: vaultSaved,
                 vaultMaskedSuffix: suffix,
-                vaultAkMaskedSuffix: akSuffix
+                vaultAkMaskedSuffix: akSuffix,
+                planName: item["plan_name"] as? String,
+                planTier: item["plan_tier"] as? String,
+                planTierSource: item["plan_tier_source"] as? String
             )
         }
 
@@ -88,7 +96,8 @@ enum FFIModelAdapter {
                     label: (bucket["label"] as? String) ?? "\(index + 1)",
                     input: (dims["input"] as? Int) ?? 0,
                     output: (dims["output"] as? Int) ?? 0,
-                    cacheRead: (dims["cache_read"] as? Int) ?? 0
+                    cacheRead: (dims["cache_read"] as? Int) ?? 0,
+                    byModel: FFIDashboardAdapter.parseByModel(bucket["by_model"])
                 )
             }
         }
@@ -125,7 +134,31 @@ enum FFIModelAdapter {
         let updatedLabel = (obj["updated_label"] as? String) ?? ""
         let abi = (obj["abi_version"] as? Int).map { UInt32($0) } ?? FFIBridge.expectedABIVersion
         let appearance = obj["appearance"] as? [String: Any] ?? [:]
-        let themePref = (appearance["theme"] as? String) ?? "system"
+        let themePref = (appearance["theme"] as? String) ?? (obj["theme_pref"] as? String) ?? "system"
+        let revision = (obj["revision"] as? NSNumber)?.uint64Value ?? 0
+        let widgetRoot = obj["widget"] as? [String: Any]
+        let widgetInner = (widgetRoot?["widget"] as? [String: Any]) ?? widgetRoot
+        let widgetVisible = (widgetInner?["visible"] as? Bool) ?? true
+        let widgetRawData = widgetRoot.flatMap {
+            try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
+        }
+        let parsedDashboard = FFIDashboardAdapter.parseDashboard(m3["dashboard"] as? [String: Any])
+        let appearancePalette: DashboardPaletteKind = {
+            if let raw = appearance["color_palette"] as? String, !raw.isEmpty {
+                return DashboardPaletteKind(raw: raw)
+            }
+            return parsedDashboard?.uiPrefs.palette ?? .blue
+        }()
+        let appearanceDensity: DashboardDensityKind = {
+            if let raw = appearance["dashboard_density"] as? String, !raw.isEmpty {
+                return DashboardDensityKind(raw: raw)
+            }
+            return parsedDashboard?.uiPrefs.density ?? .bento
+        }()
+        let tokenStatsDict = m3["token_stats"] as? [String: Any]
+        let tokenModelRows = FFIDashboardAdapter.parseTokenModelRows(tokenStatsDict?["models"])
+        let tokenModelsByRange = (tokenStatsDict?["models_by_range"] as? [Any] ?? [])
+            .map { FFIDashboardAdapter.parseTokenModelRows($0) }
         let anyStale = accounts.contains(where: { $0.isStale })
         let resetPending = accounts.contains { account in
             account.windows.contains(where: { $0.resetPending })
@@ -149,9 +182,23 @@ enum FFIModelAdapter {
             agentGroups: agentGroups,
             staleHint: staleHint,
             resetPending: resetPending,
-            metered: nil,
+            metered: FFIDashboardAdapter.parseMeteredSummary(obj["metered"] as? [String: Any]),
             appearanceTheme: themePref,
-            abiVersion: abi
+            abiVersion: abi,
+            dashboard: parsedDashboard,
+            historyDetail: FFIDashboardAdapter.parseHistoryDetail(m3["history"] as? [String: Any]),
+            configSettings: FFIDashboardAdapter.parseConfigSettings(obj["config_settings"] as? [String: Any]),
+            meteredPrefs: FFIDashboardAdapter.parseMeteredPrefs(obj["metered_prefs"] as? [String: Any]),
+            installedAgentsScan: FFIAgentOps.parseScanSnapshot(obj["installed_agents_scan"] as? [String: Any]),
+            agentUpdates: FFIAgentOps.parseUpdateReport(obj["agent_updates"] as? [String: Any]),
+            agentsConfig: FFIAgentOps.parseAgentsConfig(obj["agents_config"] as? [String: Any]),
+            appearancePalette: appearancePalette,
+            appearanceDensity: appearanceDensity,
+            tokenModelRows: tokenModelRows,
+            tokenModelsByRange: tokenModelsByRange,
+            widgetVisible: widgetVisible,
+            widgetRawData: widgetRawData,
+            revision: revision
         )
     }
 
@@ -209,7 +256,7 @@ enum FFIModelAdapter {
             brandId: brandId,
             role: roleSource,
             roleBadge: roleBadge,
-            workspace: (dict["source"] as? String) ?? "",
+            workspace: (dict["workspace"] as? String) ?? "",
             statusText: statusText,
             phase: phase,
             elapsedLabel: elapsedLabel,
@@ -222,7 +269,8 @@ enum FFIModelAdapter {
             isOrphan: false,
             subagentCount: subagentCount,
             summary: summary,
-            source: (dict["source"] as? String) ?? ""
+            source: (dict["source"] as? String) ?? "",
+            remoteHost: dict["remote_host"] as? String
         )
     }
 }

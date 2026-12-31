@@ -11,6 +11,7 @@ mod dispatch_agents;
 mod dispatch_hookup;
 mod runtime_state;
 mod self_check;
+mod snapshot_dashboard_dto;
 mod snapshot_dto;
 mod vault_write;
 
@@ -20,6 +21,8 @@ mod tests_v2;
 mod tests_v2_agents;
 #[cfg(test)]
 mod tests_v2_dto;
+#[cfg(test)]
+mod tests_v2_m2;
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{self, AssertUnwindSafe};

@@ -168,6 +168,19 @@ fn ffi_v2_agent_scan_update_and_onboard_routes() -> Result<(), Box<dyn std::erro
     let mock_ok_val: Value = serde_json::from_str(&mock_ok_raw)?;
     assert_eq!(mock_ok_val["results"][0]["status"], "update_available");
 
+    // Snapshot now includes optional scan/update payloads before onboard invalidation.
+    // SAFETY: `rt` is live.
+    let pre_onboard_snap: Value =
+        serde_json::from_str(&read_and_free(unsafe { tpm_runtime_snapshot_json(rt) })?)?;
+    assert!(pre_onboard_snap
+        .as_object()
+        .ok_or("not obj")?
+        .contains_key("installed_agents_scan"));
+    assert!(pre_onboard_snap
+        .as_object()
+        .ok_or("not obj")?
+        .contains_key("agent_updates"));
+
     // 3. apply_agent_onboard: unconfirmed hook rejected fail-closed.
     let unconf = json!({
         "cmd": "apply_agent_onboard",
@@ -236,11 +249,11 @@ fn ffi_v2_agent_scan_update_and_onboard_routes() -> Result<(), Box<dyn std::erro
         .any(|e| e.file_name().to_string_lossy().contains(".bak."));
     assert!(has_bak, "expected .bak.<ts> backup created during onboard");
 
-    // Snapshot now includes optional scan/update payloads.
+    // Onboard invalidates `last_agent_scan` while preserving `agent_updates`.
     // SAFETY: `rt` is live.
     let after_snap: Value =
         serde_json::from_str(&read_and_free(unsafe { tpm_runtime_snapshot_json(rt) })?)?;
-    assert!(after_snap
+    assert!(!after_snap
         .as_object()
         .ok_or("not obj")?
         .contains_key("installed_agents_scan"));
@@ -248,6 +261,29 @@ fn ffi_v2_agent_scan_update_and_onboard_routes() -> Result<(), Box<dyn std::erro
         .as_object()
         .ok_or("not obj")?
         .contains_key("agent_updates"));
+
+    // Re-scanning repopulates the snapshot with updated `hook_installed == true`.
+    let rescan_cmd = json!({
+        "cmd": "scan_installed_agents",
+        "payload": {
+            "home_override": home.to_string_lossy(),
+            "include_processes": false
+        }
+    });
+    let c_rescan = CString::new(rescan_cmd.to_string())?;
+    // SAFETY: valid live pointers.
+    let _ = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_rescan.as_ptr()) })?;
+    // SAFETY: `rt` is live.
+    let rescan_snap: Value =
+        serde_json::from_str(&read_and_free(unsafe { tpm_runtime_snapshot_json(rt) })?)?;
+    let rescan_agents = rescan_snap["installed_agents_scan"]["agents"]
+        .as_array()
+        .ok_or("missing rescan agents")?;
+    let cc_after = rescan_agents
+        .iter()
+        .find(|a| a["agent_id"] == "claude_code")
+        .ok_or("missing claude_code after rescan")?;
+    assert_eq!(cc_after["hook_installed"], true);
 
     // SAFETY: free once.
     unsafe { tpm_runtime_free(rt) };

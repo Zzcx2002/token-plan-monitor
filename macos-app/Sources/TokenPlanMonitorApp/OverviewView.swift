@@ -5,9 +5,24 @@ import SwiftUI
 struct OverviewPage: View {
     let snapshot: DashboardSnapshot
     var forceStaticPhases: Bool = false
+    var contentWidth: CGFloat = 920
+    var selectedDensity: DashboardDensityKind = .bento
+    var selectedPalette: DashboardPaletteKind = .blue
+    var onSelectDensity: (DashboardDensityKind) -> Void = { _ in }
+    var onSwitchToTokens: () -> Void = {}
+    var onOpenAgents: () -> Void = {}
     @TPMTheme private var theme
     @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @State private var localDensity: DashboardDensityKind = .bento
+
+    private var palette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: selectedPalette, theme: theme)
+    }
+
+    private var effectiveDensity: DashboardDensityKind {
+        BentoLayoutMetrics.canUseBento(density: localDensity, contentWidth: contentWidth) ? .bento : .classic
+    }
 
     private var motionReduced: Bool {
         forceStaticPhases
@@ -20,29 +35,53 @@ struct OverviewPage: View {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
     }
 
-    private var activeCount: Int {
-        snapshot.effectiveAgentGroups.reduce(0) { partial, group in
-            let parentActive = group.parent?.phase.isActive == true ? 1 : 0
-            let children = group.subagents.filter { $0.phase.isActive }.count
-            return partial + parentActive + children
-        }
+    private var pulsingCount: Int {
+        PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 16) {
-                quotaCard
-                    .frame(maxWidth: .infinity)
-                tokenUsageCard
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if contentWidth >= BentoLayoutMetrics.minContentWidth {
+                    BentoDensitySwitcher(
+                        density: $localDensity,
+                        theme: theme,
+                        palette: palette,
+                        onSelect: onSelectDensity
+                    )
+                }
+            }
+
+            if effectiveDensity == .bento {
+                BentoOverviewSection(
+                    snapshot: snapshot,
+                    contentWidth: contentWidth,
+                    theme: theme,
+                    palette: palette,
+                    onSwitchToTokens: onSwitchToTokens,
+                    onOpenAgents: onOpenAgents
+                )
+            } else {
+                HStack(alignment: .top, spacing: 16) {
+                    quotaCard
+                        .frame(maxWidth: .infinity)
+                    tokenUsageCard
+                        .frame(maxWidth: .infinity)
+                }
             }
 
             agentCard
 
             modelShareCard
         }
+        .tpmNoAnimationOnPaletteChange(palette.id)
         .onAppear {
+            localDensity = selectedDensity
             updateClock()
+        }
+        .onChange(of: selectedDensity) { _, next in
+            localDensity = next
         }
         .onDisappear {
             clock.stop()
@@ -59,7 +98,7 @@ struct OverviewPage: View {
 
     private func updateClock() {
         let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
+        clock.update(activeAgentCount: reduced ? 0 : pulsingCount, reduceMotion: reduced)
     }
 
     private var quotaCard: some View {
@@ -72,13 +111,19 @@ struct OverviewPage: View {
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(theme.tokens.text.color)
                             .lineLimit(1)
-                        if snapshot.isStale || snapshot.offline {
+                        if let acc = snapshot.primaryAccount,
+                           let tier = PlanTierClassifier.visibleTier(for: acc)
+                        {
+                            PlanTierBadgeView(tier: tier, palette: palette, height: 18, fontSize: 11)
+                        }
+                        if snapshot.showsPlanCardCachePill {
                             CacheStatusPill(
                                 text: snapshot.cachePillLabel,
                                 theme: theme,
-                                height: 22,
+                                height: R10CTokens.mainCachePillHeight,
                                 fontSize: 11
                             )
+                            .help(snapshot.staleDetail)
                         }
                     }
                     Text("服务商 \(ProviderDisplay.localizedName(snapshot.provider))")
@@ -129,21 +174,32 @@ struct OverviewPage: View {
     }
 
     private var agentCard: some View {
-        CardContainer(theme: theme, padding: 10) {
+        let groups = snapshot.effectiveAgentGroups
+        let hasRemote = groups.contains { group in
+            let pRemote = group.parent.flatMap { RemotePillMetrics.normalizedHost($0.remoteHost) } != nil
+            let cRemote = group.subagents.contains { RemotePillMetrics.normalizedHost($0.remoteHost) != nil }
+            return pRemote || cRemote
+        }
+        let totalRows = groups.reduce(0) { partial, group in
+            partial + (group.isOrphan ? group.subagents.count : (group.parent != nil ? 1 : 0) + group.subagents.count)
+        }
+        let sectionTitle = hasRemote ? "AI Agent（含远程）" : "本地 AI Agent"
+        let countLabel = totalRows > groups.count ? "\(groups.count) 组 · \(totalRows) 项" : "\(groups.count) 组"
+        return SchemeACard(palette: palette, padding: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("本地 AI Agent")
+                    Text(sectionTitle)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(palette.text.color)
                     Spacer(minLength: 4)
-                    Text("\(snapshot.effectiveAgentGroups.count) 组")
+                    Text(countLabel)
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .foregroundStyle(palette.muted.color)
                 }
                 GeometryReader { geo in
                     let rowWidth = max(380, geo.size.width)
                     AgentGroupRowsView(
-                        groups: snapshot.effectiveAgentGroups,
+                        groups: groups,
                         mode: .overview,
                         theme: theme,
                         rowWidth: rowWidth,
@@ -158,21 +214,30 @@ struct OverviewPage: View {
     }
 
     private var agentGridHeight: CGFloat {
-        let rows = snapshot.effectiveAgentGroups.reduce(0) { partial, group in
+        var totalHeight: CGFloat = 0
+        var rowCount = 0
+        for group in snapshot.effectiveAgentGroups {
             if group.isOrphan {
-                return partial + group.subagents.count
+                totalHeight += CGFloat(group.subagents.count) * OverviewGridMetrics.parentRowHeight
+                rowCount += group.subagents.count
+            } else {
+                if group.parent != nil {
+                    totalHeight += OverviewGridMetrics.parentRowHeight
+                    rowCount += 1
+                }
+                totalHeight += CGFloat(group.subagents.count) * OverviewGridMetrics.childRowHeight
+                rowCount += group.subagents.count
             }
-            return partial + (group.parent == nil ? group.subagents.count : 1 + group.subagents.count)
         }
-        return max(40, CGFloat(rows) * 28 + CGFloat(max(0, rows - 1)) * 8 + 4)
+        return max(40, totalHeight + CGFloat(max(0, rowCount - 1)) * 8 + 4)
     }
 
     private var modelShareCard: some View {
-        CardContainer(theme: theme, padding: 10) {
+        SchemeACard(palette: palette, padding: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("模型占比")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(theme.tokens.text.color)
+                    .foregroundStyle(palette.text.color)
                 ForEach(snapshot.models) { model in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
@@ -183,18 +248,18 @@ struct OverviewPage: View {
                             )
                             Text(model.name)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(theme.tokens.text.color)
+                                .foregroundStyle(palette.text.color)
                             Spacer()
                             Text("\(Int((model.share * 100).rounded()))%")
                                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(theme.tokens.sub.color)
+                                .foregroundStyle(palette.muted.color)
                         }
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 RoundedRectangle(cornerRadius: 3)
-                                    .fill(theme.tokens.progressTrack.color)
+                                    .fill(palette.wellInset.color)
                                 RoundedRectangle(cornerRadius: 3)
-                                    .fill(theme.tokens.accentNonText.color)
+                                    .fill(palette.accent.color)
                                     .frame(width: max(2, geo.size.width * CGFloat(model.share)))
                             }
                         }

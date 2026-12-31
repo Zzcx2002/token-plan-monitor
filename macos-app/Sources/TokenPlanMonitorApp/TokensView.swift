@@ -2,7 +2,20 @@ import SwiftUI
 
 struct TokensPage: View {
     let snapshot: DashboardSnapshot
+    var contentWidth: CGFloat = 920
+    var selectedDensity: DashboardDensityKind = .bento
+    var selectedPalette: DashboardPaletteKind = .blue
+    var onSelectDensity: (DashboardDensityKind) -> Void = { _ in }
     @TPMTheme private var theme
+    @State private var localDensity: DashboardDensityKind = .bento
+
+    private var palette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: selectedPalette, theme: theme)
+    }
+
+    private var effectiveDensity: DashboardDensityKind {
+        BentoLayoutMetrics.canUseBento(density: localDensity, contentWidth: contentWidth) ? .bento : .classic
+    }
 
     private var totalsMax: Int {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
@@ -13,6 +26,35 @@ struct TokensPage: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if contentWidth >= BentoLayoutMetrics.minContentWidth {
+                    BentoDensitySwitcher(
+                        density: $localDensity,
+                        theme: theme,
+                        palette: palette,
+                        onSelect: onSelectDensity
+                    )
+                }
+            }
+            if effectiveDensity == .bento {
+                BentoTokensSection(
+                    snapshot: snapshot,
+                    contentWidth: contentWidth,
+                    theme: theme,
+                    palette: palette
+                )
+            } else {
+                classicBody
+            }
+        }
+        .tpmNoAnimationOnPaletteChange(palette.id)
+        .onAppear { localDensity = selectedDensity }
+        .onChange(of: selectedDensity) { _, next in localDensity = next }
+    }
+
+    private var classicBody: some View {
         VStack(alignment: .leading, spacing: 16) {
             threeSegmentCard
             HStack(spacing: 16) {

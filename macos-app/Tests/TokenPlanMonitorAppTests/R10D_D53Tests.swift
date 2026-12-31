@@ -6,8 +6,11 @@ import Testing
 
 @Suite struct R10D_D53Tests {
     @Test func islandFiveColumnFixedGridGeometry() {
-        #expect(IslandGridMetrics.expandedWidth == 392)
-        #expect(IslandGridMetrics.expandedHeight == 242)
+        #expect(IslandGridMetrics.expandedWidth == 368)
+        #expect(IslandGridMetrics.outerPadding == 10)
+        #expect(IslandGridMetrics.rowPadding == 6)
+        #expect(IslandGridMetrics.expandedRowWidth == 348)
+        #expect(IslandGridMetrics.expandedHeight == 228)
         #expect(IslandGridMetrics.columnCount == 5)
         #expect(IslandGridMetrics.phaseSlotWidth == 16.0)
         #expect(IslandGridMetrics.phaseIconSize == 8.5)
@@ -27,13 +30,13 @@ import Testing
         #expect(R10DTokens.roleBadgeHeight == 18)
 
         let parent = AgentRowGrid.islandLayout(
-            rowWidth: 392,
+            rowWidth: IslandGridMetrics.expandedRowWidth,
             nested: false,
             isBotDirect: true,
             badgeWidth: 42
         )
         let nested = AgentRowGrid.islandLayout(
-            rowWidth: 392,
+            rowWidth: IslandGridMetrics.expandedRowWidth,
             nested: true,
             isBotDirect: true,
             badgeWidth: 42
@@ -52,11 +55,11 @@ import Testing
         #expect(parent.showBotBadge)
         #expect(parent.botRect?.width == 34)
         #expect(parent.phaseRightClearance >= 4.22)
-        #expect(parent.elapsedRect.maxX <= 392 - IslandGridMetrics.outerPadding)
+        #expect(parent.elapsedRect.maxX <= IslandGridMetrics.expandedRowWidth - IslandGridMetrics.rowPadding)
         #expect(parent.statusRect.maxX <= parent.elapsedRect.minX)
 
         let noBot = AgentRowGrid.islandLayout(
-            rowWidth: 392,
+            rowWidth: IslandGridMetrics.expandedRowWidth,
             nested: false,
             isBotDirect: false,
             badgeWidth: 42
@@ -230,14 +233,20 @@ import Testing
         #expect(behavior.contains(.canJoinAllSpaces))
         #expect(behavior.contains(.fullScreenAuxiliary))
         #expect(behavior.contains(.ignoresCycle))
-        #expect(NotchWindowController.expandedSize.width == 392)
+        #expect(NotchWindowController.expandedSize.width == 368)
+        #expect(NotchWindowController.expandedSize.height == 162)
+        #expect(NotchWindowController.windowLevel.rawValue == NSWindow.Level.statusBar.rawValue + 3)
+        #expect(IslandExpandedMetrics.topContentInset(hasNotch: true, notchHeight: 32) == 38)
+        #expect(IslandExpandedMetrics.topContentInset(hasNotch: false, notchHeight: 0) == 12)
+        #expect(IslandExpandedMetrics.totalHeight(for: .empty, hasNotch: true, notchHeight: 32) == 162)
+        #expect(IslandExpandedMetrics.totalHeight(for: .empty, hasNotch: false, notchHeight: 0) == 136)
         #expect(NotchWindowController.floatingCapsuleSize == CGSize(width: 220, height: 34))
         let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let origin = NotchWindowController.contentOrigin(
             forScreenFrame: frame,
-            size: CGSize(width: 392, height: 242)
+            size: CGSize(width: 368, height: 162)
         )
-        #expect(origin.x == 524)
-        #expect(origin.y == 658)
+        #expect(origin.x == 536)
+        #expect(origin.y == 738)
     }
 }

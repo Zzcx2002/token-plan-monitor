@@ -108,22 +108,70 @@ enum FFIBridge {
         return flag("TPM_TEST_NO_ACTIVATE") || flag("TPM_MOCK_VAULT")
     }
 
-    final class CallbackBox {
-        private(set) var kinds: [UInt32] = []
-        private(set) var revisions: [UInt64] = []
+    final class CallbackBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _kinds: [UInt32] = []
+        private var _revisions: [UInt64] = []
+        private weak var _store: RuntimeStore?
+        private var _onEvent: ((UInt32, UInt64) -> Void)?
+
+        var kinds: [UInt32] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _kinds
+        }
+
+        var revisions: [UInt64] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _revisions
+        }
+
+        var store: RuntimeStore? {
+            lock.lock()
+            defer { lock.unlock() }
+            return _store
+        }
+
+        func setStore(_ store: RuntimeStore?) {
+            lock.lock()
+            _store = store
+            lock.unlock()
+        }
+
+        func setHandler(_ handler: ((UInt32, UInt64) -> Void)?) {
+            lock.lock()
+            _onEvent = handler
+            lock.unlock()
+        }
+
+        func clearTarget() {
+            lock.lock()
+            _store = nil
+            _onEvent = nil
+            lock.unlock()
+        }
 
         func record(kind: UInt32, revision: UInt64) {
-            kinds.append(kind)
-            revisions.append(revision)
+            lock.lock()
+            _kinds.append(kind)
+            _revisions.append(revision)
+            let targetStore = _store
+            let handler = _onEvent
+            lock.unlock()
+            targetStore?.enqueueCoalescedReload(kind: kind, revision: revision)
+            handler?(kind, revision)
         }
 
         var hits: Int {
-            kinds.filter { $0 == TpmEventKind.snapshotUpdated.rawValue }.count
+            lock.lock()
+            defer { lock.unlock() }
+            return _kinds.filter { $0 == TpmEventKind.snapshotUpdated.rawValue }.count
         }
     }
 
     /// Owned `TpmRuntime` handle wrapper with deterministic release.
-    final class Runtime {
+    final class Runtime: @unchecked Sendable {
         private static let allocationLock = NSRecursiveLock()
         private var raw: OpaquePointer?
         private var retainedCallbackBox: CallbackBox?
@@ -148,10 +196,7 @@ enum FFIBridge {
         }
 
         deinit {
-            if let handle = raw {
-                raw = nil
-                tpm_runtime_free(handle)
-            }
+            teardownRawHandle()
             if holdsAllocationLock {
                 holdsAllocationLock = false
                 Self.allocationLock.unlock()
@@ -160,12 +205,35 @@ enum FFIBridge {
 
         var isAlive: Bool { raw != nil }
 
+        /// Strict teardown step 1+2: unregister C callback while box is still alive, then stop collector.
+        func unregisterAndStop() {
+            guard let handle = raw else { return }
+            _ = tpm_runtime_register_callback(handle, nil, nil)
+            _ = tpm_runtime_stop(handle)
+        }
+
+        /// Strict teardown step 3: release callback box references after C callback & collector stopped.
+        func releaseCallbackBox() {
+            retainedCallbackBox?.clearTarget()
+            retainedCallbackBox = nil
+        }
+
+        private func teardownRawHandle() {
+            guard let handle = raw else {
+                releaseCallbackBox()
+                return
+            }
+            _ = tpm_runtime_register_callback(handle, nil, nil)
+            _ = tpm_runtime_stop(handle)
+            releaseCallbackBox()
+            raw = nil
+            tpm_runtime_free(handle)
+        }
+
         @discardableResult
         func freeHandle() -> Bool {
-            guard let handle = raw else { return false }
-            raw = nil
-            retainedCallbackBox = nil
-            tpm_runtime_free(handle)
+            guard raw != nil else { return false }
+            teardownRawHandle()
             if holdsAllocationLock {
                 holdsAllocationLock = false
                 Self.allocationLock.unlock()
@@ -176,11 +244,7 @@ enum FFIBridge {
         /// Free the runtime handle while keeping the allocation lock held to sample the
         /// global probe deterministically even when test suites run in parallel.
         func withReleasedRuntime<T>(_ body: () -> T) -> T {
-            if let handle = raw {
-                raw = nil
-                retainedCallbackBox = nil
-                tpm_runtime_free(handle)
-            }
+            teardownRawHandle()
             let result = body()
             if holdsAllocationLock {
                 holdsAllocationLock = false
@@ -236,9 +300,13 @@ enum FFIBridge {
 
         @discardableResult
         func clearCallback() -> Int32 {
-            guard let handle = raw else { return -1 }
-            retainedCallbackBox = nil
-            return tpm_runtime_register_callback(handle, nil, nil)
+            guard let handle = raw else {
+                releaseCallbackBox()
+                return -1
+            }
+            let status = tpm_runtime_register_callback(handle, nil, nil)
+            releaseCallbackBox()
+            return status
         }
 
         @discardableResult

@@ -2,14 +2,25 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Expanded macOS 灵动岛 (`392pt`, 5-column grid) locked to opaque `#14161B`.
+/// State 3 expanded macOS 灵动岛 (`368 pt` wide, dynamic height, opaque `#14161B`).
 /// The shell stays opaque even when Reduce Transparency is enabled.
 struct IslandView: View {
     let snapshot: DashboardSnapshot
+    var hasNotch: Bool = true
+    var notchHeight: CGFloat = 32.0
     var forceStaticPhases: Bool = false
+    var drawShadowInView: Bool = false
+    var onOpenMainWindow: () -> Void = {}
+
     private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
     @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
 
     private var motionReduced: Bool {
         forceStaticPhases
@@ -17,49 +28,87 @@ struct IslandView: View {
             || MotionMetrics.reduceMotionEnabled(theme: islandTheme)
     }
 
-    private var totalsMax: Int {
-        max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
+    private var rows: [IslandExpandedRowItem] {
+        IslandExpandedMetrics.flattenedRows(from: snapshot)
     }
 
-    private var activeCount: Int {
-        snapshot.effectiveAgentGroups.reduce(0) { partial, group in
-            let parentActive = group.parent?.phase.isActive == true ? 1 : 0
-            let children = group.subagents.filter { $0.phase.isActive }.count
-            return partial + parentActive + children
+    private var visibleRows: [IslandExpandedRowItem] {
+        Array(rows.prefix(IslandExpandedMetrics.maxVisibleRows))
+    }
+
+    private var overflowCount: Int {
+        max(0, rows.count - IslandExpandedMetrics.maxVisibleRows)
+    }
+
+    private var topInset: CGFloat {
+        IslandExpandedMetrics.topContentInset(hasNotch: hasNotch, notchHeight: notchHeight)
+    }
+
+    private var panelHeight: CGFloat {
+        IslandExpandedMetrics.totalHeight(
+            for: snapshot,
+            hasNotch: hasNotch,
+            notchHeight: notchHeight
+        )
+    }
+
+    private var borderStrokeColor: Color {
+        increaseContrast
+            ? RGBA(hex: "#8E94A4").color
+            : Color.white.opacity(0.12)
+    }
+
+    private var borderLineWidth: CGFloat {
+        increaseContrast ? 1.0 : 0.5
+    }
+
+    private var pulsingCount: Int {
+        PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups)
+    }
+
+    @ViewBuilder
+    private var shellBackground: some View {
+        if hasNotch {
+            let shape = UnevenRoundedRectangle(
+                topLeadingRadius: 0,
+                bottomLeadingRadius: IslandExpandedMetrics.notchedBottomRadius,
+                bottomTrailingRadius: IslandExpandedMetrics.notchedBottomRadius,
+                topTrailingRadius: 0,
+                style: .continuous
+            )
+            shape
+                .fill(SemanticTokens.islandShell.color)
+                .overlay(shape.strokeBorder(borderStrokeColor, lineWidth: borderLineWidth))
+        } else {
+            let shape = RoundedRectangle(
+                cornerRadius: IslandExpandedMetrics.nonNotchedCornerRadius,
+                style: .continuous
+            )
+            shape
+                .fill(SemanticTokens.islandShell.color)
+                .overlay(shape.strokeBorder(borderStrokeColor, lineWidth: borderLineWidth))
         }
     }
 
     var body: some View {
-        ZStack {
-            NotchShape()
-                .fill(SemanticTokens.islandShell.color)
-            VStack(alignment: .leading, spacing: 6) {
-                header
-                VStack(spacing: 6) {
-                    AgentGroupRowsView(
-                        groups: Array(snapshot.effectiveAgentGroups.prefix(2)),
-                        mode: .island,
-                        theme: islandTheme,
-                        rowWidth: IslandGridMetrics.expandedWidth,
-                        clock: forceStaticPhases ? nil : clock,
-                        staticReduceMotion: motionReduced,
-                        elapsedTickSeconds: 0
-                    )
-                }
-                Spacer(minLength: 0)
-                tokenSlots
-            }
-            .padding(.horizontal, IslandGridMetrics.outerPadding)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
+        let base = VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: topInset)
+            header
+                .frame(height: IslandExpandedMetrics.headerHeight)
+            Spacer().frame(height: IslandExpandedMetrics.sectionGap)
+            bodySection
+            Spacer().frame(height: IslandExpandedMetrics.sectionGap)
+            footerWell
+                .frame(height: IslandExpandedMetrics.footerHeight)
+            Color.clear.frame(height: IslandExpandedMetrics.bottomPadding)
         }
-        .frame(
-            width: IslandGridMetrics.expandedWidth,
-            height: IslandGridMetrics.expandedHeight
-        )
+        .padding(.horizontal, IslandExpandedMetrics.outerPadH)
+        .frame(width: IslandExpandedMetrics.width, height: panelHeight, alignment: .top)
+        .background(shellBackground)
         .accessibilityLabel("macOS 灵动岛")
         .onAppear { updateClock() }
         .onDisappear { clock.stop() }
+        .onChange(of: snapshot) { _, _ in updateClock() }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
@@ -68,121 +117,278 @@ struct IslandView: View {
             reduceMotionMonitor.refresh()
             updateClock()
         }
+
+        if drawShadowInView {
+            base.shadow(color: Color.black.opacity(0.32), radius: 12, x: 0, y: 8)
+        } else {
+            base
+        }
     }
 
     private func updateClock() {
         let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
+        clock.update(activeAgentCount: reduced ? 0 : pulsingCount, reduceMotion: reduced)
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            BrandIconView(id: "orca", size: 16, theme: islandTheme, island: true)
+        HStack(spacing: 6) {
+            BrandIconView(id: "orca", size: 15, theme: islandTheme, island: true)
             Text("Token Plan Monitor")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(SemanticTokens.islandText.color)
-            Spacer(minLength: 4)
+                .foregroundStyle(RGBA(hex: "#F1F5F9").color)
+                .lineLimit(1)
             if snapshot.resetPending {
                 ResetPendingPill(theme: islandTheme, height: 18, fontSize: 10)
-            }
-            if snapshot.isStale || snapshot.offline {
+            } else if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
+            } else if !rows.isEmpty {
+                let active = rows.filter { $0.agent.phase.isActive }.count
+                Text(active > 0 ? "\(active) 活跃" : "待命")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(RGBA(hex: "#CBD5E1").color)
+                    .padding(.horizontal, 6)
+                    .frame(height: 17)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
             }
-            Text("版本 0.4.0")
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(SemanticTokens.islandSub.color)
+            Spacer(minLength: 4)
+            Button(action: onOpenMainWindow) {
+                Text("打开主窗")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(RGBA(hex: "#93C5FD").color)
+            }
+            .buttonStyle(.plain)
+            .tpmLinkPointer()
         }
     }
 
-    private var tokenSlots: some View {
-        HStack(spacing: 8) {
-            ForEach(TokenCategory.allCases) { category in
-                IslandTokenSlot(
-                    title: category.title,
-                    value: category.value(in: snapshot.tokens),
-                    maxValue: totalsMax,
-                    barColor: category == .cacheRead
-                        ? SemanticTokens.islandLink
-                        : SemanticTokens.islandAccent
-                )
+    @ViewBuilder
+    private var bodySection: some View {
+        if rows.isEmpty {
+            VStack(spacing: 2) {
+                Text("当前无活跃代理")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(RGBA(hex: "#CBD5E1").color)
+                Text("有任务启动时自动浮现")
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(RGBA(hex: increaseContrast ? "#B4BAC6" : "#9AA3B5").color)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: IslandExpandedMetrics.emptyBodyHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(RGBA(hex: "#1D2028").color)
+            )
+        } else {
+            VStack(spacing: IslandExpandedMetrics.rowGap) {
+                ForEach(visibleRows) { item in
+                    let agent = item.summaryOverride.flatMap { summary -> AgentModel? in
+                        guard !summary.isEmpty, item.agent.subagentCount > 0 else { return nil }
+                        return AgentModel(
+                            id: item.agent.id,
+                            title: item.agent.title,
+                            brandId: item.agent.brandId,
+                            role: item.agent.role,
+                            roleBadge: item.agent.roleBadge,
+                            workspace: item.agent.workspace,
+                            statusText: item.agent.statusText,
+                            phase: item.agent.phase,
+                            elapsedLabel: item.agent.elapsedLabel,
+                            elapsedBaseSecs: item.agent.elapsedBaseSecs,
+                            tokens: item.agent.tokens,
+                            isBot: item.agent.isBot,
+                            isBotDirect: item.agent.isBotDirect,
+                            isSubagent: item.agent.isSubagent,
+                            isOrca: item.agent.isOrca,
+                            isOrphan: item.agent.isOrphan,
+                            subagentCount: item.agent.subagentCount,
+                            summary: summary,
+                            source: item.agent.source,
+                            remoteHost: item.agent.remoteHost
+                        )
+                    } ?? item.agent
+                    let kind = AgentGroupRowsView.resolvedIconKind(
+                        phase: agent.phase,
+                        nested: item.nested,
+                        mode: .island
+                    )
+                    let u = motionReduced ? PhaseIconSpec.snapU(for: kind) : clock.phaseU(for: kind)
+                    AgentRowGridView(
+                        agent: agent,
+                        mode: .island,
+                        theme: islandTheme,
+                        rowWidth: IslandGridMetrics.expandedRowWidth,
+                        nested: item.nested,
+                        phaseU: u,
+                        elapsedTickSeconds: 0
+                    )
+                }
+                if overflowCount > 0 {
+                    Button(action: onOpenMainWindow) {
+                        Text("+\(overflowCount) 个更多任务 · 查看主窗")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(RGBA(hex: "#93C5FD").color)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: IslandExpandedMetrics.overflowStripHeight)
+                    }
+                    .buttonStyle(.plain)
+                    .tpmLinkPointer()
+                }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+    }
+
+    private var footerWell: some View {
+        Group {
+            if snapshot.tokens.total > 0 {
+                HStack(spacing: 10) {
+                    ForEach(TokenCategory.allCases) { category in
+                        HStack(spacing: 4) {
+                            Text(category.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(RGBA(hex: "#9AA3B5").color)
+                            Text(TokenFormat.compact(category.value(in: snapshot.tokens)))
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(R10DTokens.islandTokenWellText.color)
+                        }
+                        if category != TokenCategory.allCases.last {
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+            } else {
+                Button(action: onOpenMainWindow) {
+                    Text("点击打开主窗查看套餐与用量")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(RGBA(hex: "#9AA3B5").color)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .buttonStyle(.plain)
+                .tpmLinkPointer()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(R10DTokens.islandTokenWellBackground.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(SemanticTokens.islandHairline.color, lineWidth: 1)
         )
     }
 }
 
-/// Non-notch fallback: floating obsidian capsule docked under the menu bar.
+struct IslandCollapsedPresentation: Equatable {
+    let lead: AgentModel?
+    let titleText: String?
+    let accessibleLabel: String
+    let statusPhase: AgentPhaseKind
+    let statusLabel: String
+}
+
+/// Non-notch fallback: floating obsidian capsule docked 8pt under the screen top.
 struct IslandFloatingCapsuleView: View {
     let snapshot: DashboardSnapshot
     private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
+    static func resolve(snapshot: DashboardSnapshot) -> IslandCollapsedPresentation {
+        let groups = snapshot.effectiveAgentGroups
+        let parents = groups.compactMap(\.parent)
+        let subagents = groups.flatMap(\.subagents)
+        let allRows = parents + subagents
+        let lead = parents.first(where: { $0.phase.isActive })
+            ?? subagents.first(where: { $0.phase.isActive })
+            ?? parents.first
+            ?? subagents.first
+        let titleText: String?
+        if let lead {
+            let compact = IslandTitleFormatter.displayTitle(for: lead, surface: .collapsed)
+            titleText = compact.isEmpty ? nil : compact
+        } else {
+            titleText = "Token Plan Monitor"
+        }
+        let accessibleLabel = lead.map { IslandTitleFormatter.fullAccessibleTitle(for: $0) } ?? "macOS 灵动岛"
+        if let activeLead = (lead?.phase.isActive == true ? lead : allRows.first(where: { $0.phase.isActive })) {
+            return IslandCollapsedPresentation(
+                lead: lead,
+                titleText: titleText,
+                accessibleLabel: accessibleLabel,
+                statusPhase: activeLead.phase,
+                statusLabel: activeLead.phase.shortPillLabel
+            )
+        }
+        return IslandCollapsedPresentation(
+            lead: lead,
+            titleText: titleText,
+            accessibleLabel: accessibleLabel,
+            statusPhase: .idle,
+            statusLabel: "空闲"
+        )
+    }
+
+    private func statusColor(for phase: AgentPhaseKind) -> Color {
+        switch phase {
+        case .running: return SemanticTokens.islandLink.color
+        case .waitingApproval: return SemanticTokens.offlinePillIsland.foreground.color
+        case .waiting: return PhaseIconSpec.waitingCapsuleStyle(for: .standardDark, islandSurface: true).foreground.color
+        default: return SemanticTokens.islandSub.color
+        }
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            BrandIconView(id: "orca", size: 14, theme: islandTheme, island: true)
-            Text("Token Plan Monitor")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(SemanticTokens.islandText.color)
-                .lineLimit(1)
+        let state = Self.resolve(snapshot: snapshot)
+        let size = IslandCompactMetrics.nonNotchedCapsuleSize
+        let borderColor = increaseContrast
+            ? RGBA(hex: "#8E94A4").color
+            : Color.white.opacity(0.09)
+        let borderWidth: CGFloat = increaseContrast ? 1.0 : 0.5
+        return HStack(spacing: 6) {
+            if let lead = state.lead, !IslandTitleFormatter.hasBrandIconPNG(brandId: lead.brandId) {
+                Image(systemName: "globe")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(SemanticTokens.islandSub.color)
+            } else {
+                BrandIconView(id: state.lead?.brandId ?? "orca", size: 14, theme: islandTheme, island: true)
+            }
+            if let title = state.titleText {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(SemanticTokens.islandText.color)
+                    .lineLimit(1)
+            }
+            if let host = RemotePillMetrics.normalizedHost(state.lead?.remoteHost) {
+                RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
+            }
             Spacer(minLength: 4)
             if snapshot.resetPending {
-                ResetPendingPill(theme: islandTheme, height: 18, fontSize: 9)
+                ResetPendingPill(theme: islandTheme, height: 18, fontSize: 10)
             } else if snapshot.isStale || snapshot.offline {
-                CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 9)
+                CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
             } else {
-                Text("空闲")
+                Text(state.statusLabel)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(SemanticTokens.islandSub.color)
+                    .foregroundStyle(statusColor(for: state.statusPhase))
+                    .lineLimit(1)
             }
         }
         .padding(.horizontal, 10)
-        .frame(width: 220, height: 34)
+        .frame(width: size.width, height: size.height)
         .background(
             Capsule(style: .continuous)
                 .fill(SemanticTokens.islandShell.color)
         )
         .overlay(
             Capsule(style: .continuous)
-                .strokeBorder(SemanticTokens.islandHairline.color, lineWidth: 1)
+                .strokeBorder(borderColor, lineWidth: borderWidth)
         )
-        .accessibilityLabel("macOS 灵动岛")
-    }
-}
-
-struct IslandTokenSlot: View {
-    let title: String
-    let value: Int
-    let maxValue: Int
-    let barColor: RGBA
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(R10DTokens.islandTokenWellText.color.opacity(0.8))
-            Text(TokenFormat.compact(value))
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(R10DTokens.islandTokenWellText.color)
-            GeometryReader { geo in
-                let fraction = maxValue > 0 ? min(1.0, Double(value) / Double(maxValue)) : 0
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(SemanticTokens.islandShell.color)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(barColor.color)
-                        .frame(width: max(2, geo.size.width * CGFloat(fraction)))
-                }
-            }
-            .frame(height: 4)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(state.accessibleLabel)
+        .accessibilityLabel(state.accessibleLabel)
     }
 }

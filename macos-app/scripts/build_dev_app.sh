@@ -117,14 +117,14 @@ cp "$MASTER_PNG" "$ICONSET/icon_512x512@2x.png"
 iconutil -c icns "$ICONSET" -o "$APP_OUT/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$ICONSET")"
 
-# 5) Bundle all 42 brand PNGs (read-only copy), mock JSON, and notices.
+# 5) Bundle all 48 brand PNGs (read-only copy), mock JSON, and notices.
 BRAND_COUNT=0
 for png in "$REPO_ROOT"/assets/brand_icons/*.png; do
   cp "$png" "$APP_OUT/Contents/Resources/brand_icons/"
   BRAND_COUNT=$((BRAND_COUNT + 1))
 done
-if [ "$BRAND_COUNT" -ne 42 ]; then
-  echo "Expected 42 brand PNGs, bundled $BRAND_COUNT" >&2
+if [ "$BRAND_COUNT" -ne 48 ]; then
+  echo "Expected 48 brand PNGs, bundled $BRAND_COUNT" >&2
   exit 1
 fi
 cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$APP_OUT/Contents/Resources/THIRD_PARTY_NOTICES.md"

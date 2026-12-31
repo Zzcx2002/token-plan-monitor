@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 enum MenuBarStatusMetrics {
     static let iconPointSize: CGFloat = 18
@@ -16,12 +17,92 @@ enum MenuBarStatusColor {
 }
 
 @MainActor
-final class MenuBarStatusItemController {
+final class MenuBarStatusItemController: NSObject {
     static let animationFPS: Int = 0
     private var statusItem: NSStatusItem?
+    private weak var statusDotLayer: CALayer?
+    private weak var desktopCardItem: NSMenuItem?
+    private var cancellables: Set<AnyCancellable> = []
+
+    private let onOpenMainWindow: () -> Void
+    private let onToggleDesktopCard: () -> Void
+    private let onOpenSettings: () -> Void
+    private let onQuit: () -> Void
+
+    init(
+        store: RuntimeStore,
+        noTray: Bool,
+        onOpenMainWindow: @escaping () -> Void,
+        onToggleDesktopCard: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void,
+        onQuit: @escaping () -> Void
+    ) {
+        self.onOpenMainWindow = onOpenMainWindow
+        self.onToggleDesktopCard = onToggleDesktopCard
+        self.onOpenSettings = onOpenSettings
+        self.onQuit = onQuit
+        super.init()
+        guard !noTray else { return }
+        installStatusItem(snapshot: store.snapshot)
+        store.$snapshot
+            .sink { [weak self] next in
+                self?.applySnapshot(next)
+            }
+            .store(in: &cancellables)
+    }
 
     init(snapshot: DashboardSnapshot, noTray: Bool) {
+        self.onOpenMainWindow = {}
+        self.onToggleDesktopCard = {}
+        self.onOpenSettings = {}
+        self.onQuit = { NSApp.terminate(nil) }
+        super.init()
         guard !noTray else { return }
+        installStatusItem(snapshot: snapshot)
+    }
+
+    func buildMenu() -> NSMenu {
+        let menu = NSMenu(title: "Token Plan Monitor")
+
+        let openItem = NSMenuItem(
+            title: "打开主窗口",
+            action: #selector(handleOpenMainWindow),
+            keyEquivalent: ""
+        )
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let cardItem = NSMenuItem(
+            title: "切换桌面悬浮卡",
+            action: #selector(handleToggleDesktopCard),
+            keyEquivalent: ""
+        )
+        cardItem.target = self
+        desktopCardItem = cardItem
+        menu.addItem(cardItem)
+
+        let settingsItem = NSMenuItem(
+            title: "设置...",
+            action: #selector(handleOpenSettings),
+            keyEquivalent: ""
+        )
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: "退出 Token Plan Monitor",
+            action: #selector(handleQuit),
+            keyEquivalent: ""
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        return menu
+    }
+
+    private func installStatusItem(snapshot: DashboardSnapshot) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             let icon = BrandAssetRegistry.menuBarTemplateIcon()
@@ -34,15 +115,44 @@ final class MenuBarStatusItemController {
             button.toolTip = "Token Plan Monitor"
             button.wantsLayer = true
             let dot = CALayer()
-            dot.backgroundColor = MenuBarStatusColor.ok.cgColor
+            dot.backgroundColor = Self.dotColor(for: snapshot).cgColor
             dot.cornerRadius = MenuBarStatusMetrics.dotPointSize / 2
             dot.frame = CGRect(x: 12.5, y: 1.5, width: 4, height: 4)
             button.layer?.addSublayer(dot)
+            statusDotLayer = dot
         }
+        item.menu = buildMenu()
         statusItem = item
+        applySnapshot(snapshot)
     }
 
+    func applySnapshot(_ snapshot: DashboardSnapshot) {
+        statusDotLayer?.backgroundColor = Self.dotColor(for: snapshot).cgColor
+        desktopCardItem?.state = snapshot.widgetVisible ? .on : .off
+    }
+
+    static func dotColor(for snapshot: DashboardSnapshot) -> NSColor {
+        let groups = snapshot.effectiveAgentGroups
+        let allAgents = groups.flatMap { group -> [AgentModel] in
+            var out: [AgentModel] = []
+            if let parent = group.parent { out.append(parent) }
+            out.append(contentsOf: group.subagents)
+            return out
+        }
+        if allAgents.contains(where: { $0.phase == .error }) { return MenuBarStatusColor.error }
+        if allAgents.contains(where: { $0.phase == .waitingApproval }) { return MenuBarStatusColor.warning }
+        if allAgents.contains(where: { $0.phase == .running }) { return MenuBarStatusColor.active }
+        if snapshot.offline || snapshot.isStale { return MenuBarStatusColor.muted }
+        return MenuBarStatusColor.ok
+    }
+
+    @objc private func handleOpenMainWindow() { onOpenMainWindow() }
+    @objc private func handleToggleDesktopCard() { onToggleDesktopCard() }
+    @objc private func handleOpenSettings() { onOpenSettings() }
+    @objc private func handleQuit() { onQuit() }
+
     func remove() {
+        cancellables.removeAll()
         if let statusItem = statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
@@ -95,7 +205,6 @@ enum MenuBarStatusPreview {
         context.addLine(to: CGPoint(x: 9, y: 12.8))
         context.strokePath()
         context.fillEllipse(in: CGRect(x: 7.4, y: 2.2, width: 3.2, height: 3.2))
-        // Colored status dot.
         context.setFillColor(MenuBarStatusColor.ok.cgColor)
         context.fillEllipse(in: CGRect(x: 12.5, y: 1.5, width: 4, height: 4))
         let image = NSImage(size: NSSize(width: 18, height: 18))

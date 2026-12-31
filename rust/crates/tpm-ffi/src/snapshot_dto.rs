@@ -14,13 +14,14 @@ use tpm_core::runtime::state::{
     MeteredAccountView, PlanAccountView, ViewState, WindowQuotaView,
 };
 use tpm_core::runtime::state_load::load_live_view_state_with_default_idle;
-use tpm_core::runtime::state_m3::{AgentGroupView, M3ViewData};
+use tpm_core::runtime::state_m3::AgentGroupView;
 use tpm_core::schema::agents::AgentsFile;
 use tpm_core::schema::config::{AppearancePreferences, ConfigFile, WidgetFile};
 use tpm_core::schema::metered::MeteredPreferences;
 use tpm_core::schema::read_json_value;
 use tpm_core::vault::{CredentialVault, SecretBackend};
 
+use crate::snapshot_dashboard_dto::{finite_opt_f64, m3_json, settings_overlay_json};
 use crate::{TpmRuntime, TPM_FFI_ABI_VERSION};
 
 fn phase_slug(phase: AgentPhase) -> &'static str {
@@ -146,11 +147,7 @@ struct AgentGroupDto<'a> {
     is_orphan: bool,
 }
 
-fn finite_opt(v: Option<f64>) -> Option<f64> {
-    v.filter(|x| x.is_finite())
-}
-
-fn non_empty_opt(s: Option<&str>) -> Option<&str> {
+pub(crate) fn non_empty_opt(s: Option<&str>) -> Option<&str> {
     s.filter(|x| !x.is_empty())
 }
 
@@ -162,11 +159,11 @@ pub(crate) fn window_json(w: &WindowQuotaView) -> Value {
         risk: &w.risk,
         threshold_percent: w.threshold_percent,
         reset_label: &w.reset_label,
-        quota: finite_opt(w.quota),
-        used: finite_opt(w.used),
-        burn_rate_pct_per_hour: finite_opt(w.burn_rate_pct_per_hour),
+        quota: finite_opt_f64(w.quota),
+        used: finite_opt_f64(w.used),
+        burn_rate_pct_per_hour: finite_opt_f64(w.burn_rate_pct_per_hour),
         eta_seconds: w.eta_seconds,
-        time_progress: finite_opt(w.time_progress),
+        time_progress: finite_opt_f64(w.time_progress),
     };
     serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
 }
@@ -245,110 +242,6 @@ pub(crate) fn agent_group_json(g: &AgentGroupView) -> Value {
         is_orphan: g.is_orphan,
     };
     serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
-}
-
-fn m3_json(m3: &M3ViewData) -> Value {
-    let ts = &m3.token_stats;
-    // Strict D-28 3-category display fields only: input, output, cache_read.
-    let models: Vec<Value> = m3
-        .metered_models
-        .iter()
-        .map(|m| {
-            json!({
-                "model_key": m.model_key,
-                "display_name": m.display_name,
-                "brand_id": m.brand_id,
-                "cost": m.cost.to_string(),
-                "tokens": m.tokens,
-                "share_pct": m.share_pct,
-            })
-        })
-        .collect();
-    let history_points: Vec<Value> = m3
-        .history
-        .metered_points
-        .iter()
-        .map(|p| {
-            json!({
-                "bucket": p.bucket,
-                "is_official": p.is_official,
-                "cost": p.cost_dec.to_string(),
-                "tokens": p.dims.total(),
-                "cache_rate_pct": p.cache_rate_pct,
-                "dims": {
-                    "input": p.dims.input,
-                    "output": p.dims.total_output(),
-                    "cache_read": p.dims.cache_read,
-                },
-            })
-        })
-        .collect();
-    let plan_cycles: Vec<Value> = m3
-        .history
-        .cycles
-        .iter()
-        .map(|c| {
-            json!({
-                "account_id": c.account_id,
-                "samples": c.samples.iter().map(|s| json!({
-                    "timestamp_label": s.timestamp_label,
-                    "x_norm": s.x_norm,
-                    "remaining_pct": s.remaining_pct,
-                    "used_pct": s.used_pct,
-                    "absolute_label": s.absolute_label,
-                })).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
-    let model_row_json = |m: &tpm_core::runtime::state_m3::TokenModelRow| {
-        json!({
-            "model_key": m.model_key,
-            "display_name": m.display_name,
-            "brand_id": m.brand_id,
-            "source_id": m.source_id,
-            "source_label": m.source_label,
-            "requests": m.requests,
-            "recent_epoch": m.recent_epoch,
-            "active_live": m.active_live,
-            "dims": {
-                "input": m.dims.input,
-                "output": m.dims.total_output(),
-                "cache_read": m.dims.cache_read,
-                "total": m.dims.total(),
-            },
-        })
-    };
-    json!({
-        "agent_groups": m3.agent_groups.iter().map(agent_group_json).collect::<Vec<_>>(),
-        "island_group_keys": m3.island_group_keys,
-        "agent_summary_text": m3.agent_summary_text,
-        "agent_summary_tone": m3.agent_summary_tone,
-        "metered_models": models,
-        "token_stats": {
-            "models": ts.models.iter().map(model_row_json).collect::<Vec<_>>(),
-            "models_by_range": ts.models_by_range.iter().map(|list| list.iter().map(model_row_json).collect::<Vec<_>>()).collect::<Vec<_>>(),
-            "has_windowed_models": ts.has_windowed_models,
-            "delta_tokens": ts.delta_tokens,
-            "buckets": ts.buckets.iter().map(|b| json!({
-                "label": b.label,
-                "dims": {
-                    "input": b.dims.input,
-                    "output": b.dims.total_output(),
-                    "cache_read": b.dims.cache_read,
-                },
-            })).collect::<Vec<_>>(),
-        },
-        "history": {
-            "currency_symbol": m3.history.currency_symbol,
-            "cycles": plan_cycles,
-            "reset_marks_x": m3.history.reset_marks_x,
-            "threshold_pct": m3.history.threshold_pct,
-            "metered_points": history_points,
-            "metered_account_options": m3.history.metered_account_options,
-            "daily_budget": m3.history.daily_budget,
-        },
-        "proxy_error": m3.proxy_error,
-    })
 }
 
 fn plan_vault_presence(
@@ -527,6 +420,9 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
         "config_accounts": cfg.settings.accounts,
     });
     if let Some(obj) = payload.as_object_mut() {
+        if let Value::Object(overlay) = settings_overlay_json(&cfg.settings, &metered_prefs) {
+            obj.extend(overlay);
+        }
         if let Ok(guard) = rt.last_agent_scan.lock() {
             if let Some(ref scan) = *guard {
                 obj.insert(

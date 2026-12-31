@@ -21,7 +21,8 @@ use tpm_core::runtime::agent_ops::{
     AgentOnboardRequest,
 };
 
-use crate::{TpmRuntime, TPM_EVENT_CONFIG_CHANGED};
+use crate::dispatch::refresh_state_after_config_change;
+use crate::{TpmRuntime, TPM_EVENT_CONFIG_CHANGED, TPM_EVENT_SNAPSHOT_UPDATED};
 
 #[derive(Serialize)]
 #[serde(crate = "tpm_core::__serde")]
@@ -251,6 +252,7 @@ pub(crate) fn handle_check_agent_updates_with_transport(
     if let Ok(mut guard) = rt.last_agent_updates.lock() {
         *guard = Some(rep);
     }
+    let _ = rt.bump_and_notify(TPM_EVENT_SNAPSHOT_UPDATED);
     out
 }
 
@@ -276,6 +278,7 @@ pub(crate) fn handle_agent_cmd(
             if let Ok(mut guard) = rt.last_agent_scan.lock() {
                 *guard = Some(snap);
             }
+            let _ = rt.bump_and_notify(TPM_EVENT_SNAPSHOT_UPDATED);
             Some(out)
         }
         "check_agent_updates" => {
@@ -309,7 +312,20 @@ pub(crate) fn handle_agent_cmd(
                     .map(PathBuf::from),
             };
             let outcome = run_apply_agent_onboard(&rt.data_dir, &req);
-            let revision = if outcome.ok && !outcome.enabled_agents.is_empty() {
+            let hooks_installed = outcome
+                .hook_report
+                .as_ref()
+                .is_some_and(|r| r.succeeded && !r.installed_agents.is_empty());
+            if outcome.ok {
+                if let Ok(mut guard) = rt.last_agent_scan.lock() {
+                    *guard = None;
+                }
+                if !outcome.enabled_agents.is_empty() {
+                    refresh_state_after_config_change(rt);
+                }
+            }
+            let revision = if outcome.ok && (!outcome.enabled_agents.is_empty() || hooks_installed)
+            {
                 Some(rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED))
             } else {
                 None

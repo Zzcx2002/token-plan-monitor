@@ -6,6 +6,8 @@ struct HookupPage: View {
     var runtime: FFIBridge.Runtime? = nil
     var previewMode: Bool = false
     var previewForceZCodeRunning: Bool = true
+    var preselectedTargetIds: [String]? = nil
+    var preselectionRevision: Int = 0
     @TPMTheme private var theme
     @StateObject private var store: HookupStore
     @State private var closedIDEsExpanded: Bool = false
@@ -15,19 +17,23 @@ struct HookupPage: View {
         snapshot: DashboardSnapshot,
         runtime: FFIBridge.Runtime? = nil,
         previewMode: Bool = false,
-        previewForceZCodeRunning: Bool = true
+        previewForceZCodeRunning: Bool = true,
+        preselectedTargetIds: [String]? = nil,
+        preselectionRevision: Int = 0
     ) {
         self.snapshot = snapshot
         self.runtime = runtime
         self.previewMode = previewMode
         self.previewForceZCodeRunning = previewForceZCodeRunning
-        _store = StateObject(
-            wrappedValue: HookupStore(
-                runtime: runtime,
-                previewMode: previewMode,
-                forceZCodeRunning: previewMode && previewForceZCodeRunning
-            )
+        self.preselectedTargetIds = preselectedTargetIds
+        self.preselectionRevision = preselectionRevision
+        let initialStore = HookupStore(
+            runtime: runtime,
+            previewMode: previewMode,
+            forceZCodeRunning: previewMode && previewForceZCodeRunning
         )
+        initialStore.applyPreselection(preselectedTargetIds)
+        _store = StateObject(wrappedValue: initialStore)
     }
 
     var body: some View {
@@ -61,6 +67,13 @@ struct HookupPage: View {
             if !previewMode {
                 store.probeTargets()
             }
+            store.applyPreselection(preselectedTargetIds)
+        }
+        .onChange(of: preselectedTargetIds) { _, next in
+            store.applyPreselection(next)
+        }
+        .onChange(of: preselectionRevision) { _, _ in
+            store.applyPreselection(preselectedTargetIds)
         }
     }
 
@@ -268,13 +281,24 @@ struct HookupPage: View {
         }
     }
 
-    private func resultBanner(_ text: String) -> some View {
-        let color: RGBA
-        switch store.resultBannerTone {
-        case "ok": color = RGBA(hex: "#166534")
-        case "rolled_back", "blocked": color = R10CTokens.resetPendingPill(for: theme.mode).foreground
-        default: color = VaultUXTokens.clearConfirm(for: theme.mode).text
+    static func resultBannerForeground(tone: String, mode: TPMThemeMode) -> RGBA {
+        switch tone {
+        case "ok":
+            switch mode {
+            case .standardLight: return RGBA(hex: "#0E5422")
+            case .hcLight: return RGBA(hex: "#0D4F26")
+            case .standardDark: return RGBA(hex: "#6EE79C")
+            case .hcDark: return RGBA(hex: "#86EFAC")
+            }
+        case "rolled_back", "blocked":
+            return ResolvedTheme.fixed(mode).waitingApprovalPill.foreground
+        default:
+            return VaultUXTokens.clearConfirm(for: mode).text
         }
+    }
+
+    private func resultBanner(_ text: String) -> some View {
+        let color = Self.resultBannerForeground(tone: store.resultBannerTone, mode: theme.mode)
         return HStack(spacing: 6) {
             Text(text)
                 .font(.system(size: 11, weight: .semibold))
@@ -286,6 +310,13 @@ struct HookupPage: View {
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(theme.tokens.well.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    theme.isHighContrast ? (theme.hcBorderColor ?? color).color : Color.clear,
+                    lineWidth: 1
+                )
         )
     }
 
@@ -350,43 +381,65 @@ struct HookupTargetCard: View {
     let onToggleDrawer: () -> Void
 
     var body: some View {
+        let blockedStyle = ZCodeBlockedCardTokens.style(for: theme.mode)
+        let visualSelected = zcodeRunning ? false : selected
+        let primaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.text.color
+        let secondaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.sub.color
+        let fillColor = zcodeRunning ? blockedStyle.background.color : theme.tokens.card.color
+        let borderColor: Color = zcodeRunning
+            ? blockedStyle.border.color
+            : (visualSelected ? theme.tokens.accentNonText.color.opacity(0.75) : theme.tokens.cardBorder.color)
+
         HStack(spacing: 8) {
             Button(action: onToggleSelect) {
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                Image(systemName: visualSelected ? "checkmark.square.fill" : "square")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(selected ? theme.tokens.accentNonText.color : theme.tokens.sub.color)
+                    .foregroundStyle(
+                        zcodeRunning
+                            ? blockedStyle.text.color
+                            : (visualSelected ? theme.tokens.accentNonText.color : theme.tokens.sub.color)
+                    )
             }
             .buttonStyle(.plain)
+            .disabled(zcodeRunning)
             .accessibilityLabel(target.displayName)
             BrandIconView(id: target.brandIcon, size: 20, theme: theme)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(target.displayName)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(primaryText)
                         .lineLimit(1)
                     if zcodeRunning {
-                        Text("已阻断")
+                        let zcodePill = R10CTokens.resetPendingPill(for: theme.mode)
+                        Text(ZCodeBlockedCardTokens.pillLabel)
                             .font(.system(size: HookupGridMetrics.copyActionFontSize, weight: .semibold))
-                            .foregroundStyle(R10CTokens.resetPendingPill(for: theme.mode).foreground.color)
-                            .padding(.horizontal, 4)
+                            .foregroundStyle(zcodePill.foreground.color)
+                            .padding(.horizontal, 5)
                             .frame(height: 14)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(R10CTokens.resetPendingPill(for: theme.mode).effectiveBackground.color)
+                                    .fill(zcodePill.effectiveBackground.color)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(
+                                        zcodePill.hasBorder ? zcodePill.foreground.color : Color.clear,
+                                        lineWidth: 1
+                                    )
                             )
                     }
                 }
                 Text(target.subtitle)
                     .font(.system(size: HookupGridMetrics.subtitleFontSize, weight: .regular))
-                    .foregroundStyle(theme.tokens.sub.color)
+                    .foregroundStyle(secondaryText)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             Button(action: onToggleDrawer) {
                 Image(systemName: drawerOpen ? "chevron.up" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.tokens.sub.color)
+                    .foregroundStyle(secondaryText)
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
@@ -397,14 +450,11 @@ struct HookupTargetCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
-                .fill(theme.tokens.card.color)
+                .fill(fillColor)
         )
         .overlay(
             RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
-                .strokeBorder(
-                    selected ? theme.tokens.accentNonText.color.opacity(0.75) : theme.tokens.cardBorder.color,
-                    lineWidth: 1
-                )
+                .strokeBorder(borderColor, lineWidth: 1)
         )
     }
 }

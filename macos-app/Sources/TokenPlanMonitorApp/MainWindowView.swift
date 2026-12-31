@@ -56,6 +56,41 @@ enum MainWindowMetrics {
     static let toolbarHeight: CGFloat = 52
 }
 
+private struct DetailPaneWidthPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+/// Shared cross-window UI preferences and Hookup navigation bridge.
+@MainActor
+final class AppNavigationState: ObservableObject {
+    @Published var selectedPage: MainPage
+    @Published var selectedPalette: DashboardPaletteKind
+    @Published var selectedDensity: DashboardDensityKind
+    @Published var preselectedHookupClis: [String]? = nil
+    @Published var preselectionRevision: Int = 0
+    @Published var windowWidth: CGFloat = MainWindowMetrics.defaultWidth
+
+    init(
+        selectedPage: MainPage = .overview,
+        selectedPalette: DashboardPaletteKind = .blue,
+        selectedDensity: DashboardDensityKind = .bento
+    ) {
+        self.selectedPage = selectedPage
+        self.selectedPalette = selectedPalette
+        self.selectedDensity = selectedDensity
+    }
+
+    func switchToHookup(preselecting clis: [String]) {
+        preselectedHookupClis = clis
+        preselectionRevision &+= 1
+        selectedPage = .hookup
+    }
+}
+
 struct MainWindowView: View {
     let snapshot: DashboardSnapshot
     let abiVersion: UInt32
@@ -63,11 +98,12 @@ struct MainWindowView: View {
     var initialPage: MainPage = .overview
     var previewSidebarCollapsed: Bool = false
     var runtime: FFIBridge.Runtime? = nil
+    @ObservedObject var navState: AppNavigationState
     var onOpenSettings: () -> Void = {}
 
     @TPMTheme private var theme
-    @State private var selectedPage: MainPage
     @State private var sidebarCollapsed: Bool
+    @State private var detailPaneWidth: CGFloat = MainWindowMetrics.defaultWidth - SidebarWidthPolicy.expandedWidth
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     init(
@@ -77,6 +113,7 @@ struct MainWindowView: View {
         initialPage: MainPage = .overview,
         previewSidebarCollapsed: Bool = false,
         runtime: FFIBridge.Runtime? = nil,
+        navState: AppNavigationState? = nil,
         onOpenSettings: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
@@ -86,101 +123,136 @@ struct MainWindowView: View {
         self.previewSidebarCollapsed = previewSidebarCollapsed
         self.runtime = runtime
         self.onOpenSettings = onOpenSettings
-        _selectedPage = State(initialValue: initialPage)
+        let resolvedNav = navState ?? AppNavigationState(
+            selectedPage: initialPage,
+            selectedPalette: snapshot.appearancePalette,
+            selectedDensity: snapshot.appearanceDensity
+        )
+        _navState = ObservedObject(wrappedValue: resolvedNav)
         _sidebarCollapsed = State(initialValue: previewSidebarCollapsed)
     }
 
+    private var activePage: MainPage { navState.selectedPage }
+    private var activePalette: DashboardPaletteKind { navState.selectedPalette }
+    private var activeDensity: DashboardDensityKind { navState.selectedDensity }
+
     private var pageMaxWidth: CGFloat {
-        selectedPage == .hookup ? MainWindowMetrics.hookupMaxWidth : MainWindowMetrics.dashboardMaxWidth
+        activePage == .hookup ? MainWindowMetrics.hookupMaxWidth : MainWindowMetrics.dashboardMaxWidth
+    }
+
+    private func setPage(_ next: MainPage) {
+        navState.selectedPage = next
+    }
+
+    private func setDensity(_ next: DashboardDensityKind) {
+        navState.selectedDensity = next
+        runtime?.saveAppearancePrefs(density: next)
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            Group {
-                if previewMode {
-                    previewLayout(collapsed: sidebarCollapsed)
-                } else {
-                    nativeLayout(collapsed: sidebarCollapsed)
+        let resolvedPalette = SchemeAPalette.resolve(selected: activePalette, theme: theme)
+        let pageBinding = Binding<MainPage>(
+            get: { activePage },
+            set: { setPage($0) }
+        )
+        Group {
+            if previewMode {
+                GeometryReader { geometry in
+                    let railWidth = sidebarCollapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
+                    let contentWidth = max(360, geometry.size.width - railWidth - 40)
+                    previewLayout(collapsed: sidebarCollapsed, contentWidth: contentWidth, pageBinding: pageBinding)
                 }
-            }
-            .onAppear {
-                if !previewMode {
-                    sidebarCollapsed = SidebarWidthPolicy.resolve(
-                        windowWidth: geometry.size.width,
+            } else {
+                nativeLayout(
+                    collapsed: sidebarCollapsed,
+                    contentWidth: max(360, detailPaneWidth - 40),
+                    pageBinding: pageBinding
+                )
+                .onChange(of: navState.windowWidth) { _, newWidth in
+                    let next = SidebarWidthPolicy.resolve(
+                        windowWidth: newWidth,
                         currentlyCollapsed: sidebarCollapsed
                     )
-                }
-            }
-            .onChange(of: geometry.size.width) { _, newWidth in
-                guard !previewMode else { return }
-                let next = SidebarWidthPolicy.resolve(
-                    windowWidth: newWidth,
-                    currentlyCollapsed: sidebarCollapsed
-                )
-                if next != sidebarCollapsed {
-                    sidebarCollapsed = next
+                    if next != sidebarCollapsed {
+                        sidebarCollapsed = next
+                    }
                 }
             }
         }
-        .background(theme.tokens.page.color)
+        .background(resolvedPalette.surface.color)
+        .environment(\.tpmPaletteId, activePalette)
+        .tpmNoAnimationOnPaletteChange(activePalette)
     }
 
-    private func previewLayout(collapsed: Bool) -> some View {
+    private func previewLayout(collapsed: Bool, contentWidth: CGFloat, pageBinding: Binding<MainPage>) -> some View {
         HStack(alignment: .top, spacing: 0) {
             SidebarView(
-                selectedPage: $selectedPage,
+                selectedPage: pageBinding,
                 collapsed: collapsed,
+                previewChrome: true,
                 onToggleCollapse: { sidebarCollapsed.toggle() }
             )
             .frame(width: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth)
             .frame(maxHeight: .infinity)
             VStack(spacing: 0) {
                 ToolbarStripView(
-                    title: selectedPage.title,
+                    title: activePage.title,
                     snapshot: snapshot,
                     abiVersion: abiVersion,
                     previewChrome: true
                 )
                 .frame(height: MainWindowMetrics.toolbarHeight)
-                detailContent
+                detailContent(contentWidth: contentWidth)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
-    private func nativeLayout(collapsed: Bool) -> some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+    private func nativeLayout(collapsed: Bool, contentWidth: CGFloat, pageBinding: Binding<MainPage>) -> some View {
+        let targetRailWidth = collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
+        return NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(
-                selectedPage: $selectedPage,
+                selectedPage: pageBinding,
                 collapsed: collapsed,
+                previewChrome: false,
                 onToggleCollapse: { sidebarCollapsed.toggle() }
             )
             .frame(maxHeight: .infinity)
-            .navigationSplitViewColumnWidth(
-                min: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth,
-                ideal: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth,
-                max: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
-            )
+            .navigationSplitViewColumnWidth(ideal: targetRailWidth)
         } detail: {
             VStack(spacing: 0) {
                 ToolbarStripView(
-                    title: selectedPage.title,
+                    title: activePage.title,
                     snapshot: snapshot,
                     abiVersion: abiVersion,
                     previewChrome: false
                 )
                 .frame(height: MainWindowMetrics.toolbarHeight)
-                detailContent
+                detailContent(contentWidth: contentWidth)
+            }
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .preference(key: DetailPaneWidthPreferenceKey.self, value: proxy.size.width)
+                }
+            )
+            .onPreferenceChange(DetailPaneWidthPreferenceKey.self) { newWidth in
+                guard newWidth > 0, abs(newWidth - detailPaneWidth) >= 1.0 else { return }
+                DispatchQueue.main.async {
+                    if abs(newWidth - detailPaneWidth) >= 1.0 {
+                        detailPaneWidth = newWidth
+                    }
+                }
             }
         }
         .navigationSplitViewStyle(.balanced)
     }
 
-    private var detailContent: some View {
+    private func detailContent(contentWidth: CGFloat) -> some View {
         Group {
             if previewMode {
                 VStack(alignment: .leading, spacing: 16) {
-                    pageContent
+                    pageContent(contentWidth: contentWidth)
                 }
                 .padding(20)
                 .frame(maxWidth: pageMaxWidth, alignment: .leading)
@@ -188,30 +260,56 @@ struct MainWindowView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        pageContent
+                        pageContent(contentWidth: contentWidth)
                     }
                     .padding(20)
                     .frame(maxWidth: pageMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .tpmScrollEdgeSoft()
             }
         }
-        .background(theme.tokens.page.color)
+        .background(SchemeAPalette.resolve(selected: activePalette, theme: theme).surface.color)
     }
 
     @ViewBuilder
-    private var pageContent: some View {
-        switch selectedPage {
+    private func pageContent(contentWidth: CGFloat) -> some View {
+        switch activePage {
         case .overview:
-            OverviewPage(snapshot: snapshot)
+            OverviewPage(
+                snapshot: snapshot,
+                forceStaticPhases: previewMode,
+                contentWidth: contentWidth,
+                selectedDensity: activeDensity,
+                selectedPalette: activePalette,
+                onSelectDensity: { setDensity($0) },
+                onSwitchToTokens: { setPage(.tokens) },
+                onOpenAgents: onOpenSettings
+            )
         case .tokens:
-            TokensPage(snapshot: snapshot)
+            TokensPage(
+                snapshot: snapshot,
+                contentWidth: contentWidth,
+                selectedDensity: activeDensity,
+                selectedPalette: activePalette,
+                onSelectDensity: { setDensity($0) }
+            )
         case .history:
             HistoryPage(snapshot: snapshot)
         case .hookup:
-            HookupPage(snapshot: snapshot, runtime: runtime, previewMode: previewMode)
+            HookupPage(
+                snapshot: snapshot,
+                runtime: runtime,
+                previewMode: previewMode,
+                preselectedTargetIds: navState.preselectedHookupClis,
+                preselectionRevision: navState.preselectionRevision
+            )
+            .frame(maxWidth: SettingsWindowMetrics.contentColumnMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         case .settings:
             SettingsSummaryPage(abiVersion: abiVersion, onOpenSettings: onOpenSettings)
+                .frame(maxWidth: SettingsWindowMetrics.contentColumnMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 }
@@ -219,8 +317,19 @@ struct MainWindowView: View {
 struct SidebarView: View {
     @Binding var selectedPage: MainPage
     let collapsed: Bool
+    var previewChrome: Bool = false
     let onToggleCollapse: () -> Void
     @TPMTheme private var theme
+    @Environment(\.tpmPaletteId) private var paletteId
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var palette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: paletteId, theme: theme)
+    }
+
+    private var useSolidRT: Bool {
+        theme.reduceTransparency || systemReduceTransparency
+    }
 
     var body: some View {
         VStack(alignment: collapsed ? .center : .leading, spacing: 6) {
@@ -230,10 +339,10 @@ struct SidebarView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Token Plan")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(theme.tokens.text.color)
+                            .foregroundStyle(palette.text.color)
                         Text("Monitor")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(theme.tokens.sub.color)
+                            .foregroundStyle(palette.muted.color)
                     }
                 }
                 Spacer(minLength: 0)
@@ -249,7 +358,7 @@ struct SidebarView: View {
             Button(action: onToggleCollapse) {
                 Image(systemName: collapsed ? "chevron.right" : "chevron.left")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.tokens.sub.color)
+                    .foregroundStyle(palette.muted.color)
                     .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
@@ -258,9 +367,25 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: collapsed ? .top : .topLeading)
-        .background(
+        .background(sidebarChrome)
+    }
+
+    @ViewBuilder
+    private var sidebarChrome: some View {
+        if useSolidRT {
+            ZStack {
+                GlassSurfaceHelper.reduceTransparencyFill(for: theme.mode).color
+                if let border = GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode) {
+                    Rectangle().strokeBorder(border.color, lineWidth: 1)
+                }
+            }
+        } else if previewChrome {
             GlassSurfaceBackdrop(kind: .sidebar, cornerRadius: 0, theme: theme)
-        )
+        } else if GlassSurfaceHelper.liquidGlassRuntimeAvailable {
+            Color.clear
+        } else {
+            GlassSurfaceBackdrop(kind: .sidebar, cornerRadius: 0, theme: theme)
+        }
     }
 
     private func sidebarButton(_ page: MainPage) -> some View {
@@ -271,7 +396,7 @@ struct SidebarView: View {
             HStack(spacing: 8) {
                 if selected {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(theme.tokens.accentNonText.color)
+                        .fill(palette.accent.color)
                         .frame(width: 3, height: 16)
                 } else if !collapsed {
                     Color.clear.frame(width: 3, height: 16)
@@ -279,12 +404,12 @@ struct SidebarView: View {
                 Image(systemName: page.symbolName)
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 18, height: 18)
-                    .foregroundStyle(selected ? theme.tokens.text.color : theme.tokens.sub.color)
+                    .foregroundStyle(selected ? palette.text.color : palette.muted.color)
                 if !collapsed {
                     Text(page.title)
                         .font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .foregroundStyle(
-                            selected ? theme.tokens.text.color : theme.tokens.text.color.opacity(0.82)
+                            selected ? palette.text.color : palette.textSecondary.color
                         )
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -294,12 +419,12 @@ struct SidebarView: View {
             .frame(width: collapsed ? 40 : nil, height: 34, alignment: collapsed ? .center : .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? theme.tokens.card.color : Color.clear)
+                    .fill(selected ? palette.card.color : Color.clear)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        selected ? theme.tokens.cardBorder.color : Color.clear,
+                        selected ? palette.cardOuterBorder.color : Color.clear,
                         lineWidth: 1
                     )
             )
@@ -316,6 +441,11 @@ struct ToolbarStripView: View {
     let abiVersion: UInt32
     var previewChrome: Bool = false
     @TPMTheme private var theme
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var useSolidRT: Bool {
+        theme.reduceTransparency || systemReduceTransparency
+    }
 
     var body: some View {
         let content = HStack(spacing: 10) {
@@ -331,7 +461,7 @@ struct ToolbarStripView: View {
             if snapshot.resetPending {
                 ResetPendingPill(theme: theme, height: R10CTokens.mainResetPillHeight, fontSize: 11)
             }
-            if snapshot.isStale || snapshot.offline {
+            if snapshot.showsToolbarOfflineSummary {
                 CacheStatusPill(
                     text: snapshot.cachePillLabel,
                     theme: theme,
@@ -340,11 +470,6 @@ struct ToolbarStripView: View {
                 )
                 .help(snapshot.staleDetail)
             }
-            Text(snapshot.updatedLineLabel)
-                .font(.system(size: R10CTokens.updatedLabelFontSize, weight: .medium).monospacedDigit())
-                .foregroundStyle(theme.tokens.sub.color)
-                .lineLimit(1)
-                .help(snapshot.isStale ? snapshot.staleDetail : "")
             Text("版本 0.4.0")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(theme.tokens.sub.color)
@@ -358,6 +483,22 @@ struct ToolbarStripView: View {
                     GlassSurfaceBackdrop(kind: .toolbar, cornerRadius: 10, theme: theme)
                         .padding(6)
                 )
+        } else if useSolidRT {
+            content
+                .background(GlassSurfaceHelper.reduceTransparencyFill(for: theme.mode).color)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill((GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode) ?? theme.tokens.cardBorder).color)
+                        .frame(height: 1)
+                }
+        } else if GlassSurfaceHelper.liquidGlassRuntimeAvailable {
+            content
+                .background(Color.clear)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(theme.tokens.cardBorder.color.opacity(0.6))
+                        .frame(height: 1)
+                }
         } else {
             content
                 .background(

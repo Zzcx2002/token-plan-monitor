@@ -4,11 +4,20 @@ struct SettingsWindowView: View {
     @State private var selectedTab: SettingsTab
     let onTabChange: (SettingsTab) -> Void
     var previewMode: Bool = false
+    var runtime: FFIBridge.Runtime? = nil
+    var snapshot: DashboardSnapshot? = nil
+    var onPaletteChange: (DashboardPaletteKind) -> Void = { _ in }
+    var onDensityChange: (DashboardDensityKind) -> Void = { _ in }
+    var onBringToHookup: ([String]) -> Void = { _ in }
     @TPMTheme private var theme
     @StateObject private var planVault: VaultKeyFieldModel
     @StateObject private var inferenceVault: VaultKeyFieldModel
+    @StateObject private var agentsStore: SettingsAgentsStore
     @State private var provider: String = "volcengine"
-    @State private var adaptiveMonitoring = true
+    @State private var planTierOverrideInput: String = ""
+    @State private var tierFeedback: String? = nil
+    @State private var selectedPalette: DashboardPaletteKind
+    @State private var selectedDensity: DashboardDensityKind
     @State private var reduceMotionInApp = false
     @State private var showOfflineBadge = true
     @State private var proxyAutoStart = false
@@ -17,11 +26,21 @@ struct SettingsWindowView: View {
     init(
         initialTab: SettingsTab = .plan,
         previewMode: Bool = false,
+        runtime: FFIBridge.Runtime? = nil,
+        snapshot: DashboardSnapshot? = nil,
+        onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
+        onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
+        onBringToHookup: @escaping ([String]) -> Void = { _ in },
         onTabChange: @escaping (SettingsTab) -> Void = { _ in }
     ) {
         _selectedTab = State(initialValue: initialTab)
         self.onTabChange = onTabChange
         self.previewMode = previewMode
+        self.runtime = runtime
+        self.snapshot = snapshot
+        self.onPaletteChange = onPaletteChange
+        self.onDensityChange = onDensityChange
+        self.onBringToHookup = onBringToHookup
         let plan = VaultKeyFieldModel()
         let inference = VaultKeyFieldModel()
         if previewMode {
@@ -33,6 +52,20 @@ struct SettingsWindowView: View {
         }
         _planVault = StateObject(wrappedValue: plan)
         _inferenceVault = StateObject(wrappedValue: inference)
+        _agentsStore = StateObject(
+            wrappedValue: SettingsAgentsStore(
+                runtime: runtime,
+                initialScan: snapshot?.installedAgentsScan,
+                initialUpdates: snapshot?.agentUpdates,
+                initialConfig: snapshot?.agentsConfig
+            )
+        )
+        _selectedPalette = State(initialValue: snapshot?.appearancePalette ?? .blue)
+        _selectedDensity = State(initialValue: snapshot?.appearanceDensity ?? .bento)
+    }
+
+    private var activePalette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: selectedPalette, theme: theme)
     }
 
     var body: some View {
@@ -131,13 +164,12 @@ struct SettingsWindowView: View {
                             .foregroundStyle(theme.tokens.sub.color)
                     }
                 case .agentMonitor:
-                    previewCard("Agent 监控") {
-                        previewAgentRow("hermes", "Hermes")
-                        previewAgentRow("openclaw", "OpenClaw")
-                        previewAgentRow("claude_code", "Claude Code")
-                        previewAgentRow("codex", "Codex")
-                        previewRow("启用自适应轮询", adaptiveMonitoring ? "开" : "关")
-                    }
+                    SettingsAgentsInstalledView(
+                        store: agentsStore,
+                        theme: theme,
+                        palette: activePalette,
+                        onBringToHookup: onBringToHookup
+                    )
                 }
             }
             .padding(.horizontal, 20)
@@ -255,9 +287,10 @@ struct SettingsWindowView: View {
             SettingsForm {
                 Section("套餐") {
                     providerSelector
-                    LabeledContent("套餐名称", value: "Agent Plan")
+                    LabeledContent("套餐名称", value: snapshot?.planName ?? "Agent Plan")
                     LabeledContent("套餐额度", value: "3.42 / 5.00")
-                    LabeledContent("上次更新", value: "2026-12-30 09:30")
+                    LabeledContent("上次更新", value: snapshot?.updatedAt ?? "2026-12-30 09:30")
+                    planTierOverrideRow
                 }
                 Section("凭据（零回填）") {
                     VaultKeyFieldView(
@@ -295,6 +328,8 @@ struct SettingsWindowView: View {
             SettingsForm {
                 Section("偏好") {
                     LabeledContent("外观", value: "跟随系统")
+                    paletteSelectorRow
+                    densitySelectorRow
                     Toggle("减弱界面动效", isOn: $reduceMotionInApp)
                     Toggle("降低透明度时使用实色表面", isOn: .constant(true))
                         .disabled(true)
@@ -306,14 +341,101 @@ struct SettingsWindowView: View {
                 }
             }
         case .agentMonitor:
-            SettingsForm {
-                Section("Agent 监控") {
-                    agentRow("hermes", "Hermes")
-                    agentRow("openclaw", "OpenClaw")
-                    agentRow("claude_code", "Claude Code")
-                    agentRow("codex", "Codex")
-                    Toggle("启用自适应轮询", isOn: $adaptiveMonitoring)
+            ScrollView {
+                SettingsAgentsInstalledView(
+                    store: agentsStore,
+                    theme: theme,
+                    palette: activePalette,
+                    onBringToHookup: onBringToHookup
+                )
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: SettingsWindowMetrics.contentColumnMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .background(theme.tokens.page.color)
+        }
+    }
+
+    private var planTierOverrideRow: some View {
+        HStack(spacing: 8) {
+            Text("手动档位覆写（可选）")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.tokens.text.color)
+            Spacer(minLength: 4)
+            TextField("例如 Pro / Max", text: $planTierOverrideInput)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 140)
+            Button("保存档位") {
+                let accountId = snapshot?.primaryAccount?.id ?? "default_\(provider)"
+                if let runtime {
+                    let resp = runtime.savePlanTierOverride(
+                        accountId: accountId,
+                        rawOverride: planTierOverrideInput,
+                        currentConfig: snapshot?.configSettings,
+                        fallbackProvider: provider
+                    )
+                    tierFeedback = (resp["ok"] as? Bool) == true ? "已保存档位覆写。" : "保存档位覆写失败。"
+                } else {
+                    tierFeedback = "隔离模式，未写入配置。"
                 }
+            }
+            .buttonStyle(SecondaryButtonStyle(theme: theme))
+            if let tierFeedback {
+                Text(tierFeedback)
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.tokens.sub.color)
+            }
+        }
+    }
+
+    private var paletteSelectorRow: some View {
+        HStack(spacing: 6) {
+            Text("配色预设")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.tokens.text.color)
+            Spacer(minLength: 4)
+            ForEach(DashboardPaletteKind.allCases, id: \.self) { kind in
+                Button(kind.displayName) {
+                    selectedPalette = kind
+                    onPaletteChange(kind)
+                    runtime?.saveAppearancePrefs(palette: kind)
+                }
+                .font(.system(size: 10, weight: selectedPalette == kind ? .semibold : .regular))
+                .buttonStyle(.plain)
+                .foregroundStyle(selectedPalette == kind ? theme.tokens.buttonText.color : theme.tokens.text.color)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(selectedPalette == kind ? theme.tokens.buttonFill.color : theme.tokens.well.color)
+                )
+            }
+        }
+    }
+
+    private var densitySelectorRow: some View {
+        HStack(spacing: 8) {
+            Text("仪表盘密度")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.tokens.text.color)
+            Spacer(minLength: 4)
+            ForEach([DashboardDensityKind.bento, .classic], id: \.self) { kind in
+                let label = kind == .bento ? "Bento" : "经典"
+                Button(label) {
+                    selectedDensity = kind
+                    onDensityChange(kind)
+                    runtime?.saveAppearancePrefs(density: kind)
+                }
+                .font(.system(size: 11, weight: selectedDensity == kind ? .semibold : .regular))
+                .buttonStyle(.plain)
+                .foregroundStyle(selectedDensity == kind ? theme.tokens.buttonText.color : theme.tokens.text.color)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(selectedDensity == kind ? theme.tokens.buttonFill.color : theme.tokens.well.color)
+                )
             }
         }
     }

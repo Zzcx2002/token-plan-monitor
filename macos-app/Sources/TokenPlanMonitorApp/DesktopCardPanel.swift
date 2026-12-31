@@ -28,7 +28,6 @@ struct DesktopCardView: View {
     let snapshot: DashboardSnapshot
     var forceStaticPhases: Bool = false
     @TPMTheme private var theme
-    @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
 
     private var motionReduced: Bool {
@@ -38,12 +37,12 @@ struct DesktopCardView: View {
             || MotionMetrics.reduceMotionEnabled(theme: theme)
     }
 
-    private var activeCount: Int {
-        snapshot.effectiveAgentGroups.reduce(0) { partial, group in
-            let parentActive = group.parent?.phase.isActive == true ? 1 : 0
-            let children = group.subagents.filter { $0.phase.isActive }.count
-            return partial + parentActive + children
-        }
+    static func usesBrandPNG(for agent: AgentModel) -> Bool {
+        IslandTitleFormatter.hasBrandIconPNG(brandId: agent.brandId)
+    }
+
+    static func chipDisplayTitle(for agent: AgentModel) -> String {
+        IslandTitleFormatter.displayTitle(for: agent, surface: .expanded)
     }
 
     private var agentRows: [AgentModel] {
@@ -95,30 +94,28 @@ struct DesktopCardView: View {
             .padding(DesktopCardMetrics.outerInset)
         }
         .frame(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
-        .onAppear { updateClock() }
-        .onDisappear { clock.stop() }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
             )
         ) { _ in
             reduceMotionMonitor.refresh()
-            updateClock()
         }
     }
 
-    private func updateClock() {
-        let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
-    }
-
     private var header: some View {
-        HStack(spacing: 6) {
+        let palette = SchemeAPalette.resolve(selected: snapshot.appearancePalette, theme: theme)
+        return HStack(spacing: 6) {
             BrandIconView(id: "orca", size: 15, theme: theme)
             Text("Token Plan Monitor")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(theme.tokens.text.color)
                 .lineLimit(1)
+            if let acc = snapshot.primaryAccount,
+               let tier = PlanTierClassifier.visibleTier(for: acc)
+            {
+                PlanTierBadgeView(tier: tier, palette: palette, height: 15, fontSize: 10)
+            }
             Spacer(minLength: 4)
             if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(
@@ -142,29 +139,50 @@ struct DesktopCardView: View {
     private var agentFooter: some View {
         HStack(spacing: 8) {
             ForEach(agentRows.prefix(3)) { agent in
-                HStack(spacing: 4) {
-                    PhaseIndicatorView(
-                        kind: agent.phase.phaseIconKind,
+                let chipTitle = Self.chipDisplayTitle(for: agent)
+                let fullTitle = IslandTitleFormatter.fullAccessibleTitle(for: agent)
+                HStack(spacing: 3) {
+                    PhaseAnimatedIndicatorView(
+                        phase: agent.phase,
                         size: DesktopCardMetrics.phaseIconSize(for: agent.phase.phaseIconKind),
-                        u: motionReduced
-                            ? PhaseIconSpec.snapU(for: agent.phase.phaseIconKind)
-                            : clock.phaseU(for: agent.phase.phaseIconKind),
-                        isDark: theme.isDark,
-                        staticOnly: motionReduced
+                        mode: theme.mode,
+                        compact: true,
+                        reduceMotion: motionReduced,
+                        forceStatic: forceStaticPhases
                     )
-                    Text(agent.roleBadge)
+                    if Self.usesBrandPNG(for: agent) {
+                        BrandIconView(id: agent.brandId, size: 12, theme: theme)
+                    } else {
+                        Image(systemName: "globe")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(theme.tokens.sub.color)
+                    }
+                    if let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
+                        RemotePillView(
+                            host: host,
+                            isDark: theme.isDark,
+                            isHighContrast: theme.isHighContrast,
+                            compactSurface: true
+                        )
+                    }
+                    Text(chipTitle.isEmpty ? agent.roleBadge : chipTitle)
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .semibold))
                         .foregroundStyle(theme.tokens.text.color)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: 0))
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(
                             agent.phase.isTicking ? theme.tokens.text.color : theme.tokens.sub.color
                         )
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(fullTitle)
+                .accessibilityLabel(fullTitle)
             }
+            Spacer(minLength: 0)
         }
     }
 
@@ -214,7 +232,51 @@ enum DesktopCardRowSelector {
 }
 
 @MainActor
+private struct LiveDesktopCardRootView: View {
+    @ObservedObject var store: RuntimeStore
+
+    var body: some View {
+        DesktopCardView(snapshot: store.snapshot)
+    }
+}
+
+@MainActor
 final class DesktopCardController: NSWindowController {
+    private var cancellables: Set<AnyCancellable> = []
+
+    var isCardVisible: Bool { window?.isVisible == true }
+
+    init(store: RuntimeStore) {
+        let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
+        let frame = CGRect(origin: CGPoint(x: 120, y: 120), size: size)
+        let panel = DesktopCardPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [
+            .stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle
+        ]
+        let host = NSHostingView(rootView: LiveDesktopCardRootView(store: store))
+        host.frame = CGRect(origin: .zero, size: size)
+        panel.contentView = host
+        super.init(window: panel)
+
+        store.$snapshot
+            .sink { [weak self] next in
+                self?.syncVisibility(visible: next.widgetVisible)
+            }
+            .store(in: &cancellables)
+    }
+
     init(snapshot: DashboardSnapshot) {
         let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
         let frame = CGRect(origin: CGPoint(x: 120, y: 120), size: size)
@@ -264,6 +326,15 @@ final class DesktopCardController: NSWindowController {
         guard let window = window else { return }
         if !window.isVisible {
             window.orderFront(nil)
+        }
+    }
+
+    func syncVisibility(visible: Bool) {
+        guard let window = window else { return }
+        if visible {
+            showNonActivating()
+        } else if window.isVisible {
+            window.orderOut(nil)
         }
     }
 }

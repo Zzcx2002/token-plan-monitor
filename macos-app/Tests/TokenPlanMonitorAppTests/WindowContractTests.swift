@@ -37,7 +37,7 @@ import Testing
     }
 
     @Test func islandGridAndPanelContract() {
-        #expect(IslandGridMetrics.expandedWidth == 392)
+        #expect(IslandGridMetrics.expandedWidth == 368)
         #expect(IslandGridMetrics.statusPillWidth == 52)
         #expect(IslandGridMetrics.elapsedWidth == 42)
         #expect(IslandGridMetrics.botBadgeWidth == 34)
@@ -51,10 +51,10 @@ import Testing
         #expect(behavior.contains(.fullScreenAuxiliary))
         #expect(behavior.contains(.ignoresCycle))
         let shape = NotchShape()
-        let path = shape.path(in: CGRect(x: 0, y: 0, width: 392, height: 242))
+        let path = shape.path(in: CGRect(x: 0, y: 0, width: 368, height: 228))
         #expect(!path.isEmpty)
-        #expect(abs(path.boundingRect.width - 392) < 0.5)
-        #expect(abs(path.boundingRect.height - 242) < 0.5)
+        #expect(abs(path.boundingRect.width - 368) < 0.5)
+        #expect(abs(path.boundingRect.height - 228) < 0.5)
     }
 
     @Test func notchOriginUsesFullScreenFrame() {

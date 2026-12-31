@@ -1,20 +1,32 @@
 import AppKit
 import SwiftUI
 
-/// Registers all 42 bundled brand PNGs (26 base incl. `zcode` + 16 `DARK_PAIR_IDS`).
+/// Registers all 48 bundled brand PNGs (29 base incl. `zcode`, `cline`,
+/// `github_copilot`, `roo_code` + 19 `DARK_PAIR_IDS`).
 enum BrandAssetRegistry {
     static let baseIDs: [String] = [
-        "antigravity", "bailian", "claude", "claude_code", "codex", "cursor", "deepseek",
-        "doubao", "gemini", "gemini_cli", "glm", "hermes", "kimi", "kiro", "minimax",
-        "openai", "openclaw", "opencode", "orca", "qoder", "qwen", "trae", "volcengine",
-        "windsurf", "xiaomi_mimo", "zcode"
+        "antigravity", "bailian", "claude", "claude_code", "cline", "codex", "cursor",
+        "deepseek", "doubao", "gemini", "gemini_cli", "github_copilot", "glm", "hermes",
+        "kimi", "kiro", "minimax", "openai", "openclaw", "opencode", "orca", "qoder",
+        "qwen", "roo_code", "trae", "volcengine", "windsurf", "xiaomi_mimo", "zcode"
     ]
 
     static let darkPairIDs: Set<String> = [
-        "xiaomi_mimo", "cursor", "opencode", "openai", "kimi", "orca", "hermes",
-        "windsurf", "openclaw", "qoder", "qwen", "trae", "codex", "gemini_cli",
-        "kiro", "zcode"
+        "cline", "codex", "cursor", "gemini_cli", "github_copilot", "hermes", "kimi",
+        "kiro", "openai", "openclaw", "opencode", "orca", "qoder", "qwen", "roo_code",
+        "trae", "windsurf", "xiaomi_mimo", "zcode"
     ]
+
+    static let brandAliases: [String: String] = [
+        "dsh": "deepseek",
+        "deepseek_harness": "deepseek",
+        "local_dsh_log": "deepseek"
+    ]
+
+    static func canonicalID(_ rawID: String) -> String {
+        let key = rawID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return brandAliases[key] ?? key
+    }
 
     static var allPNGFileNames: [String] {
         var names = baseIDs.map { "\($0).png" }
@@ -56,7 +68,20 @@ enum BrandAssetRegistry {
         return nil
     }
 
-    private static let cache = NSCache<NSString, NSImage>()
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        c.totalCostLimit = 4 * 1024 * 1024
+        return c
+    }()
+
+    static func resetCache() {
+        cache.removeAllObjects()
+    }
+
+    static func isCached(fileName: String) -> Bool {
+        cache.object(forKey: fileName as NSString) != nil
+    }
 
     static func image(named fileName: String) -> NSImage? {
         let key = fileName as NSString
@@ -65,14 +90,15 @@ enum BrandAssetRegistry {
         let url = dir.appendingPathComponent(fileName)
         guard let image = NSImage(contentsOf: url) else { return nil }
         image.size = NSSize(width: 32, height: 32)
-        cache.setObject(image, forKey: key)
+        cache.setObject(image, forKey: key, cost: 16_384)
         return image
     }
 
     /// Resolve which PNG asset is used for a surface.
     /// `M0 MEDIUM-1`: `openclaw` on dark / obsidian surfaces is forced to the light
     /// `openclaw.png` variant inside a `rgba(255,255,255,0.35)` circular backing.
-    static func assetFileName(for id: String, dark: Bool, island: Bool = false) -> String {
+    static func assetFileName(for rawID: String, dark: Bool, island: Bool = false) -> String {
+        let id = canonicalID(rawID)
         let preferDark = dark || island
         if id == "openclaw" && preferDark {
             return "openclaw.png"
@@ -84,7 +110,8 @@ enum BrandAssetRegistry {
     }
 
     /// Dark mode and Island prefer the `*_dark.png` variant when available.
-    static func iconImage(for id: String, dark: Bool, island: Bool = false) -> NSImage? {
+    static func iconImage(for rawID: String, dark: Bool, island: Bool = false) -> NSImage? {
+        let id = canonicalID(rawID)
         let fileName = assetFileName(for: id, dark: dark, island: island)
         if let loaded = image(named: fileName) {
             return loaded
@@ -92,13 +119,13 @@ enum BrandAssetRegistry {
         return image(named: "\(id).png")
     }
 
-    static func hasDarkVariant(_ id: String) -> Bool {
-        darkPairIDs.contains(id)
+    static func hasDarkVariant(_ rawID: String) -> Bool {
+        darkPairIDs.contains(canonicalID(rawID))
     }
 
     /// `openclaw` keeps a circular `rgba(255,255,255,0.35)` backing on dark surfaces.
-    static func usesOpenclawDarkBacking(id: String, dark: Bool, island: Bool) -> Bool {
-        id == "openclaw" && (dark || island)
+    static func usesOpenclawDarkBacking(id rawID: String, dark: Bool, island: Bool) -> Bool {
+        canonicalID(rawID) == "openclaw" && (dark || island)
     }
 
     static func openclawBackingDiameter(forIconSize size: CGFloat) -> CGFloat {
