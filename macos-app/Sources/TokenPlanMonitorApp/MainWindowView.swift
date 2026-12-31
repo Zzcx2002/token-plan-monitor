@@ -331,7 +331,7 @@ struct ToolbarStripView: View {
             if snapshot.resetPending {
                 ResetPendingPill(theme: theme, height: R10CTokens.mainResetPillHeight, fontSize: 11)
             }
-            if snapshot.isStale || snapshot.offline {
+            if snapshot.showsToolbarOfflineSummary {
                 CacheStatusPill(
                     text: snapshot.cachePillLabel,
                     theme: theme,
@@ -340,11 +340,6 @@ struct ToolbarStripView: View {
                 )
                 .help(snapshot.staleDetail)
             }
-            Text(snapshot.updatedLineLabel)
-                .font(.system(size: R10CTokens.updatedLabelFontSize, weight: .medium).monospacedDigit())
-                .foregroundStyle(theme.tokens.sub.color)
-                .lineLimit(1)
-                .help(snapshot.isStale ? snapshot.staleDetail : "")
             Text("版本 0.4.0")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(theme.tokens.sub.color)

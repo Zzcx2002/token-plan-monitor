@@ -319,9 +319,9 @@ pub(crate) fn handle_hookup_cmd(
         "hookup_probe_targets" => {
             let zcode_path = opt_str(payload, "zcode_config_path").map(PathBuf::from);
             let zcode_probe = probe_zcode_running(zcode_path.as_deref());
-            let (zcode_running, zcode_lock, zcode_pids) = match zcode_probe {
-                Ok(r) => (r.running, r.lock_dir_present, r.matched_pids),
-                Err(_) => (true, false, Vec::new()),
+            let (zcode_running, zcode_lock, zcode_pids, zcode_probe_error) = match zcode_probe {
+                Ok(r) => (r.running, r.lock_dir_present, r.matched_pids, false),
+                Err(_) => (true, false, Vec::new(), true),
             };
             let targets: Vec<Value> = HOOKUP_TARGETS
                 .iter()
@@ -339,17 +339,20 @@ pub(crate) fn handle_hookup_cmd(
                     })
                 })
                 .collect();
-            Some(
-                json!({
-                    "ok": true,
-                    "targets": targets,
-                    "zcode_running": zcode_running,
-                    "zcode_lock_present": zcode_lock,
-                    "zcode_pids": zcode_pids,
-                    "zcode_block_message": if zcode_running { Some(ZCODE_RUNNING_BLOCK_MSG) } else { None },
-                })
-                .to_string(),
-            )
+            let mut body = json!({
+                "ok": true,
+                "targets": targets,
+                "zcode_running": zcode_running,
+                "zcode_lock_present": zcode_lock,
+                "zcode_pids": zcode_pids,
+                "zcode_block_message": if zcode_running { Some(ZCODE_RUNNING_BLOCK_MSG) } else { None },
+            });
+            if zcode_probe_error {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("zcode_probe_error".to_string(), Value::Bool(true));
+                }
+            }
+            Some(body.to_string())
         }
         "hookup_preview_batch" => {
             let mut secrets = Vec::new();

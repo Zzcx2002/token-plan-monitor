@@ -37,6 +37,25 @@ fn err_json(msg: &str) -> String {
     json!({"ok": false, "error_zh": msg}).to_string()
 }
 
+/// Reload `rt.current_state` without holding any mutex across disk I/O or collector wake.
+pub(crate) fn refresh_state_after_config_change(rt: &TpmRuntime) {
+    let prev_is_dark = rt
+        .current_state
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.system_is_dark))
+        .unwrap_or(false);
+    let next_state = load_live_view_state_with_default_idle(&rt.data_dir, prev_is_dark, false);
+    if let Ok(mut g) = rt.current_state.lock() {
+        *g = Some(next_state);
+    }
+    if let Ok(g) = rt.collector.lock() {
+        if let Some(ref c) = *g {
+            c.trigger_refresh();
+        }
+    }
+}
+
 fn merge_appearance_rmw(
     rt: &TpmRuntime,
     incoming: &serde_json::Map<String, Value>,
@@ -163,6 +182,7 @@ fn handle_save_config(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>)
     if touched.is_empty() {
         return err_json("save_config 未提供有效配置段");
     }
+    refresh_state_after_config_change(rt);
     let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
     ok_json(json!({"saved": touched, "revision": rev}))
 }
@@ -205,6 +225,7 @@ fn handle_delete_plan_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
     if let Err(e) = cv.delete_plan_inference_keys(&target.provider, &target.account_id) {
         return err_json(&format!("账号已移除，但清理推理密钥失败：{e}"));
     }
+    refresh_state_after_config_change(rt);
     let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
     ok_json(json!({"deleted_account_id": account_id, "revision": rev}))
 }
@@ -235,6 +256,7 @@ fn handle_set_metered_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
         }
         let cv = CredentialVault::new(rt.vault.as_ref());
         let _ = cv.delete_metered_secrets(id);
+        refresh_state_after_config_change(rt);
         let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
         return ok_json(json!({"deleted_account_id": id, "revision": rev}));
     }
@@ -264,6 +286,7 @@ fn handle_set_metered_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
     if let Err(e) = write_schema_json(&path, &prefs, true) {
         return err_json(&format!("保存按量配置失败：{e}"));
     }
+    refresh_state_after_config_change(rt);
     let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
     ok_json(json!({"account_id": acc.account_id, "revision": rev}))
 }

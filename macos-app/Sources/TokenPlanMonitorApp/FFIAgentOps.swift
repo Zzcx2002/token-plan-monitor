@@ -1,0 +1,139 @@
+import Foundation
+
+/// Pure JSON parsers and `FFIBridge.Runtime` dispatch wrappers for agent scan,
+/// update check, and onboarding routed through `tpm_runtime_dispatch_json`.
+enum FFIAgentOps {
+    static func parseScanSnapshot(_ dict: [String: Any]?) -> InstallScanSnapshotModel? {
+        guard let dict = dict else { return nil }
+        let agents = (dict["agents"] as? [[String: Any]] ?? []).compactMap { a -> InstalledAgentRecordModel? in
+            guard let agentId = a["agent_id"] as? String else { return nil }
+            return InstalledAgentRecordModel(
+                agentId: agentId,
+                displayName: (a["display_name"] as? String) ?? agentId,
+                installed: (a["installed"] as? Bool) ?? false,
+                running: (a["running"] as? Bool) ?? false,
+                detectedChannel: (a["detected_channel"] as? String) ?? "",
+                primaryTrack: (a["primary_track"] as? String) ?? "",
+                version: a["version"] as? String,
+                versionSource: a["version_source"] as? String,
+                cliVersion: a["cli_version"] as? String,
+                desktopVersion: a["desktop_version"] as? String,
+                binaryPath: a["binary_path"] as? String,
+                hookInstalled: (a["hook_installed"] as? Bool) ?? false,
+                hookSupported: (a["hook_supported"] as? Bool) ?? false,
+                hookupCliId: a["hookup_cli_id"] as? String
+            )
+        }
+        return InstallScanSnapshotModel(
+            ok: (dict["ok"] as? Bool) ?? false,
+            agents: agents,
+            detectedHookupClis: (dict["detected_hookup_clis"] as? [String]) ?? [],
+            spawnCount: (dict["spawn_count"] as? Int) ?? 0,
+            tierAUs: (dict["tier_a_us"] as? Int) ?? 0,
+            tierBUs: (dict["tier_b_us"] as? Int) ?? 0,
+            tierCUs: (dict["tier_c_us"] as? Int) ?? 0
+        )
+    }
+
+    static func parseUpdateReport(_ dict: [String: Any]?) -> AgentUpdateReportModel? {
+        guard let dict = dict else { return nil }
+        let results = (dict["results"] as? [[String: Any]] ?? []).compactMap { r -> AgentUpdateResultModel? in
+            guard let agentId = r["agent_id"] as? String else { return nil }
+            return AgentUpdateResultModel(
+                agentId: agentId,
+                status: (r["status"] as? String) ?? "unknown",
+                installedVersion: r["installed_version"] as? String,
+                latestVersion: r["latest_version"] as? String,
+                updateCommand: r["update_command"] as? String,
+                releaseUrl: r["release_url"] as? String,
+                fromCache: (r["from_cache"] as? Bool) ?? false,
+                httpStatus: r["http_status"] as? Int,
+                errorReason: r["error_reason"] as? String,
+                checkedAtSecs: FFIDashboardAdapter.finiteDouble(r["checked_at_secs"])
+            )
+        }
+        return AgentUpdateReportModel(
+            ok: (dict["ok"] as? Bool) ?? false,
+            checkedAtSecs: FFIDashboardAdapter.finiteDouble(dict["checked_at_secs"]) ?? 0,
+            httpRequestsSent: (dict["http_requests_sent"] as? Int) ?? 0,
+            results: results
+        )
+    }
+
+    static func parseOnboardResult(_ dict: [String: Any]?) -> AgentOnboardResultModel? {
+        guard let dict = dict else { return nil }
+        let hookReport = (dict["hook_report"] as? [String: Any]).map { hr in
+            HookInstallReportModel(
+                succeeded: (hr["succeeded"] as? Bool) ?? false,
+                installedAgents: (hr["installed_agents"] as? [String]) ?? [],
+                failedAgent: hr["failed_agent"] as? String,
+                errorZh: hr["error_zh"] as? String,
+                rolledBack: (hr["rolled_back"] as? Bool) ?? false,
+                rollbackErrors: (hr["rollback_errors"] as? [String]) ?? []
+            )
+        }
+        let rev = (dict["revision"] as? NSNumber)?.uint64Value
+        return AgentOnboardResultModel(
+            ok: (dict["ok"] as? Bool) ?? false,
+            enabledAgents: (dict["enabled_agents"] as? [String]) ?? [],
+            hookReport: hookReport,
+            detectedHookupClis: (dict["detected_hookup_clis"] as? [String]) ?? [],
+            zcodeRunning: (dict["zcode_running"] as? Bool) ?? false,
+            zcodeBlockMessage: dict["zcode_block_message"] as? String,
+            revision: rev,
+            errorZh: dict["error_zh"] as? String
+        )
+    }
+}
+
+extension FFIBridge.Runtime {
+    func scanInstalledAgents(
+        homeOverride: String? = nil,
+        includeProcesses: Bool = true
+    ) -> InstallScanSnapshotModel? {
+        var payload: [String: Any] = ["include_processes": includeProcesses]
+        if let homeOverride, !homeOverride.isEmpty {
+            payload["home_override"] = homeOverride
+        }
+        let resp = dispatchJSON(["cmd": "scan_installed_agents", "payload": payload])
+        return FFIAgentOps.parseScanSnapshot(resp)
+    }
+
+    func checkAgentUpdates(
+        installedVersions: [String: String]? = nil,
+        agentIds: [String]? = nil,
+        forceRefresh: Bool = false
+    ) -> AgentUpdateReportModel? {
+        var payload: [String: Any] = ["force_refresh": forceRefresh]
+        if let installedVersions {
+            payload["installed_versions"] = installedVersions
+        }
+        if let agentIds, !agentIds.isEmpty {
+            payload["agent_ids"] = agentIds
+        }
+        let resp = dispatchJSON(["cmd": "check_agent_updates", "payload": payload])
+        return FFIAgentOps.parseUpdateReport(resp)
+    }
+
+    func applyAgentOnboard(
+        enableAgentIds: [String],
+        installHookAgentIds: [String],
+        confirmedHookInstall: Bool,
+        exePath: String? = nil,
+        homeOverride: String? = nil
+    ) -> AgentOnboardResultModel? {
+        var payload: [String: Any] = [
+            "enable_agent_ids": enableAgentIds,
+            "install_hook_agent_ids": installHookAgentIds,
+            "confirmed_hook_install": confirmedHookInstall
+        ]
+        if let exePath, !exePath.isEmpty {
+            payload["exe_path"] = exePath
+        }
+        if let homeOverride, !homeOverride.isEmpty {
+            payload["home_override"] = homeOverride
+        }
+        let resp = dispatchJSON(["cmd": "apply_agent_onboard", "payload": payload])
+        return FFIAgentOps.parseOnboardResult(resp)
+    }
+}

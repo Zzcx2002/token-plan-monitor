@@ -72,13 +72,14 @@ struct OverviewPage: View {
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(theme.tokens.text.color)
                             .lineLimit(1)
-                        if snapshot.isStale || snapshot.offline {
+                        if snapshot.showsPlanCardCachePill {
                             CacheStatusPill(
                                 text: snapshot.cachePillLabel,
                                 theme: theme,
-                                height: 22,
+                                height: R10CTokens.mainCachePillHeight,
                                 fontSize: 11
                             )
+                            .help(snapshot.staleDetail)
                         }
                     }
                     Text("服务商 \(ProviderDisplay.localizedName(snapshot.provider))")

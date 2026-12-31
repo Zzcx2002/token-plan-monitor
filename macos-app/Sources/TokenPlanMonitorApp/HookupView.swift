@@ -350,26 +350,40 @@ struct HookupTargetCard: View {
     let onToggleDrawer: () -> Void
 
     var body: some View {
+        let blockedStyle = ZCodeBlockedCardTokens.style(for: theme.mode)
+        let visualSelected = zcodeRunning ? false : selected
+        let primaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.text.color
+        let secondaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.sub.color
+        let fillColor = zcodeRunning ? blockedStyle.background.color : theme.tokens.card.color
+        let borderColor: Color = zcodeRunning
+            ? blockedStyle.border.color
+            : (visualSelected ? theme.tokens.accentNonText.color.opacity(0.75) : theme.tokens.cardBorder.color)
+
         HStack(spacing: 8) {
             Button(action: onToggleSelect) {
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                Image(systemName: visualSelected ? "checkmark.square.fill" : "square")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(selected ? theme.tokens.accentNonText.color : theme.tokens.sub.color)
+                    .foregroundStyle(
+                        zcodeRunning
+                            ? blockedStyle.text.color
+                            : (visualSelected ? theme.tokens.accentNonText.color : theme.tokens.sub.color)
+                    )
             }
             .buttonStyle(.plain)
+            .disabled(zcodeRunning)
             .accessibilityLabel(target.displayName)
             BrandIconView(id: target.brandIcon, size: 20, theme: theme)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(target.displayName)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(primaryText)
                         .lineLimit(1)
                     if zcodeRunning {
-                        Text("已阻断")
+                        Text(ZCodeBlockedCardTokens.pillLabel)
                             .font(.system(size: HookupGridMetrics.copyActionFontSize, weight: .semibold))
                             .foregroundStyle(R10CTokens.resetPendingPill(for: theme.mode).foreground.color)
-                            .padding(.horizontal, 4)
+                            .padding(.horizontal, 5)
                             .frame(height: 14)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -379,14 +393,14 @@ struct HookupTargetCard: View {
                 }
                 Text(target.subtitle)
                     .font(.system(size: HookupGridMetrics.subtitleFontSize, weight: .regular))
-                    .foregroundStyle(theme.tokens.sub.color)
+                    .foregroundStyle(secondaryText)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             Button(action: onToggleDrawer) {
                 Image(systemName: drawerOpen ? "chevron.up" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.tokens.sub.color)
+                    .foregroundStyle(secondaryText)
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
@@ -397,14 +411,11 @@ struct HookupTargetCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
-                .fill(theme.tokens.card.color)
+                .fill(fillColor)
         )
         .overlay(
             RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
-                .strokeBorder(
-                    selected ? theme.tokens.accentNonText.color.opacity(0.75) : theme.tokens.cardBorder.color,
-                    lineWidth: 1
-                )
+                .strokeBorder(borderColor, lineWidth: 1)
         )
     }
 }

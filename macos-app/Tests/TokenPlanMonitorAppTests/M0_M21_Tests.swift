@@ -26,8 +26,8 @@ import Testing
             #expect(ratio >= 3.0, "M0 MEDIUM-1 contrast on \(surface): \(ratio)")
         }
         #expect(OpenClawBackingTokens.backingColor.alpha == 0.35)
-        #expect(BrandAssetRegistry.baseIDs.count == 26)
-        #expect(BrandAssetRegistry.darkPairIDs.count == 16)
+        #expect(BrandAssetRegistry.baseIDs.count == 29)
+        #expect(BrandAssetRegistry.darkPairIDs.count == 19)
     }
 
     @Test func m21CompactViewportContainsAllThreeQuotaBars() {

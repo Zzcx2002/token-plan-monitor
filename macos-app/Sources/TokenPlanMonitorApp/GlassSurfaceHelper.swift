@@ -31,6 +31,25 @@ enum GlassSurfaceHelper {
         return false
         #endif
     }
+
+    /// Exact solid fills used on floating chrome when Reduce Transparency is active.
+    static func reduceTransparencyFill(for mode: TPMThemeMode) -> RGBA {
+        switch mode {
+        case .standardLight: return RGBA(hex: "#ECEEF2")
+        case .standardDark: return RGBA(hex: "#18191D")
+        case .hcLight: return RGBA(hex: "#EAEAF0")
+        case .hcDark: return RGBA(hex: "#121316")
+        }
+    }
+
+    /// Optional 1pt border for high-contrast Reduce Transparency chrome.
+    static func reduceTransparencyBorder(for mode: TPMThemeMode) -> RGBA? {
+        switch mode {
+        case .standardLight, .standardDark: return nil
+        case .hcLight: return RGBA(hex: "#5E626E")
+        case .hcDark: return RGBA(hex: "#8E94A4")
+        }
+    }
 }
 
 #if compiler(>=6.2)
@@ -72,16 +91,17 @@ private struct LiquidGlassScrollEdgeModifier: ViewModifier {
     }
 }
 
-@available(macOS 26.0, *)
 extension View {
     /// SwiftUI `.glassEffect` entry point for floating chrome only.
     @ViewBuilder
     func tpmGlassEffect(cornerRadius: CGFloat) -> some View {
-        modifier(LiquidGlassEffectModifier(cornerRadius: cornerRadius))
+        if #available(macOS 26.0, *) {
+            modifier(LiquidGlassEffectModifier(cornerRadius: cornerRadius))
+        } else {
+            self
+        }
     }
-}
 
-extension View {
     /// Guarded `.scrollEdgeEffectStyle(.soft, for: .all)` for macOS 26+ SDKs only.
     @ViewBuilder
     func tpmScrollEdgeSoft() -> some View {
@@ -90,6 +110,20 @@ extension View {
         } else {
             self
         }
+    }
+}
+#else
+extension View {
+    /// Swift 6.0 SDK compatibility shim: no-op when macOS 26 Liquid Glass APIs are absent.
+    @ViewBuilder
+    func tpmGlassEffect(cornerRadius: CGFloat) -> some View {
+        self
+    }
+
+    /// Swift 6.0 SDK compatibility shim: no-op when macOS 26 scroll-edge APIs are absent.
+    @ViewBuilder
+    func tpmScrollEdgeSoft() -> some View {
+        self
     }
 }
 #endif
@@ -123,6 +157,7 @@ struct GlassSurfaceBackdrop: View {
     let kind: GlassSurfaceKind
     let cornerRadius: CGFloat
     let theme: ResolvedTheme
+    var drawBorder: Bool = true
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.tpmPreviewRendering) private var previewRendering
 
@@ -133,8 +168,14 @@ struct GlassSurfaceBackdrop: View {
     @ViewBuilder
     var body: some View {
         if useSolidRT {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(theme.tokens.rtFill.color)
+            ZStack {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(GlassSurfaceHelper.reduceTransparencyFill(for: theme.mode).color)
+                if drawBorder, let hcBorder = GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode) {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(hcBorder.color, lineWidth: 1)
+                }
+            }
         } else if previewRendering {
             ZStack {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -148,8 +189,10 @@ struct GlassSurfaceBackdrop: View {
                             endPoint: .bottom
                         )
                     )
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                if drawBorder {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                }
             }
         } else {
             ZStack {
@@ -170,29 +213,46 @@ struct GlassSurfaceBackdrop: View {
                 #endif
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(theme.tokens.card.color.opacity(0.42))
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                if drawBorder {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                }
             }
         }
     }
 }
 
-/// Outer chrome for `DesktopCard` / hover preview panels.
+/// Outer chrome for `DesktopCard` / hover preview panels (single 1pt border only).
 struct FloatingPanelChrome<Content: View>: View {
     let kind: GlassSurfaceKind
     let cornerRadius: CGFloat
     let theme: ResolvedTheme
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @ViewBuilder let content: () -> Content
+
+    private var borderColor: Color {
+        if theme.reduceTransparency || systemReduceTransparency,
+           let hcBorder = GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode)
+        {
+            return hcBorder.color
+        }
+        return theme.tokens.cardBorder.color
+    }
 
     var body: some View {
         content()
             .background(
-                GlassSurfaceBackdrop(kind: kind, cornerRadius: cornerRadius, theme: theme)
+                GlassSurfaceBackdrop(
+                    kind: kind,
+                    cornerRadius: cornerRadius,
+                    theme: theme,
+                    drawBorder: false
+                )
             )
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                    .strokeBorder(borderColor, lineWidth: 1)
             )
     }
 }

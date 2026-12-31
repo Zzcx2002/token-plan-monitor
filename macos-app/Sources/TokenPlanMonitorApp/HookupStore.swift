@@ -89,9 +89,16 @@ final class HookupStore: ObservableObject {
 
     var mimoProviderSelected: Bool { provider == "xiaomi_mimo" }
 
-    func isSelected(_ id: String) -> Bool { selectedIds.contains(id) }
+    func isBlocked(_ id: String) -> Bool {
+        zcodeRunning && id == "zcode"
+    }
+
+    func isSelected(_ id: String) -> Bool {
+        selectedIds.contains(id) && !isBlocked(id)
+    }
 
     func toggleSelection(_ id: String) {
+        guard !isBlocked(id) else { return }
         if selectedIds.contains(id) {
             selectedIds.remove(id)
         } else {

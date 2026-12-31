@@ -10,18 +10,18 @@ import Testing
             .appendingPathComponent("Fixtures/mock_snapshot.json")
     }
 
-    @Test func all42BrandPNGsAreRegisteredAndLoadable() throws {
-        #expect(BrandAssetRegistry.baseIDs.count == 26)
-        #expect(BrandAssetRegistry.darkPairIDs.count == 16)
-        #expect(BrandAssetRegistry.allPNGFileNames.count == 42)
-        #expect(BrandAssetRegistry.expectedPNGCount == 42)
+    @Test func all48BrandPNGsAreRegisteredAndLoadable() throws {
+        #expect(BrandAssetRegistry.baseIDs.count == 29)
+        #expect(BrandAssetRegistry.darkPairIDs.count == 19)
+        #expect(BrandAssetRegistry.allPNGFileNames.count == 48)
+        #expect(BrandAssetRegistry.expectedPNGCount == 48)
         #expect(BrandAssetRegistry.baseIDs.contains("zcode"))
         #expect(BrandAssetRegistry.darkPairIDs.contains("zcode"))
         #expect(
             BrandAssetRegistry.darkPairIDs.sorted() == [
-                "codex", "cursor", "gemini_cli", "hermes", "kimi", "kiro", "openai",
-                "openclaw", "opencode", "orca", "qoder", "qwen", "trae", "windsurf",
-                "xiaomi_mimo", "zcode"
+                "cline", "codex", "cursor", "gemini_cli", "github_copilot", "hermes", "kimi",
+                "kiro", "openai", "openclaw", "opencode", "orca", "qoder", "qwen", "roo_code",
+                "trae", "windsurf", "xiaomi_mimo", "zcode"
             ]
         )
         let directory = BrandAssetRegistry.brandIconsDirectory
@@ -34,9 +34,20 @@ import Testing
                 loaded += 1
             }
         }
-        #expect(loaded == 42)
+        #expect(loaded == 48)
         let files = try FileManager.default.contentsOfDirectory(atPath: directory?.path ?? "")
-        #expect(files.filter { $0.hasSuffix(".png") }.count == 42)
+        #expect(files.filter { $0.hasSuffix(".png") }.count == 48)
+
+        for alias in ["dsh", "deepseek_harness", "local_dsh_log"] {
+            #expect(BrandAssetRegistry.canonicalID(alias) == "deepseek")
+            #expect(BrandAssetRegistry.assetFileName(for: alias, dark: false) == "deepseek.png")
+            #expect(BrandAssetRegistry.iconImage(for: alias, dark: false) != nil)
+        }
+        for pair in ["cline", "github_copilot", "roo_code"] {
+            #expect(BrandAssetRegistry.hasDarkVariant(pair))
+            #expect(BrandAssetRegistry.assetFileName(for: pair, dark: true) == "\(pair)_dark.png")
+            #expect(BrandAssetRegistry.iconImage(for: pair, dark: true) != nil)
+        }
     }
 
     @Test func darkVariantSelectionAndOpenclawBacking() {

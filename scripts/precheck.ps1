@@ -1,14 +1,15 @@
 # Unified deterministic precheck gate for TokenPlanMonitor (Windows PowerShell 5.1 compatible).
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/precheck.ps1 `
-#     [--base <ref>] [--mode <fast|full>] [--blacklist <file|csv>] [--receipt <path>]
+#     [-WaveScope <macos-m2|win|strict>] [--base <ref>] [--mode <fast|full>] [--blacklist <file|csv>] [--receipt <path>]
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
 
-# Parse CLI flags supporting `--flag value` and `--flag=value`.
+# Parse CLI flags supporting `-Flag value`, `--flag value`, and `=` forms.
 $BaseRef = 'origin/main'
 $Mode = 'fast'
+$WaveScope = 'macos-m2'
 $ExtraBlacklistArg = ''
 $ReceiptPath = ''
 
@@ -17,7 +18,7 @@ while ($i -lt $args.Count) {
     $tok = [string]$args[$i]
     $val = $null
     $key = $tok
-    if ($tok -match '^(--[a-z-]+)=(.*)$') {
+    if ($tok -match '^(--[a-z-]+|-[A-Za-z][A-Za-z0-9-]*)=(.*)$') {
         $key = $Matches[1]
         $val = $Matches[2]
     }
@@ -37,6 +38,14 @@ while ($i -lt $args.Count) {
                 $val = [string]$args[$i]
             }
             $Mode = $val.ToLowerInvariant()
+        }
+        { $_ -eq '-WaveScope' -or $_ -eq '--wave-scope' } {
+            if ($null -eq $val) {
+                $i++
+                if ($i -ge $args.Count) { [Console]::Error.WriteLine("Missing value for $key"); exit 1 }
+                $val = [string]$args[$i]
+            }
+            $WaveScope = $val.ToLowerInvariant()
         }
         '--blacklist' {
             if ($null -eq $val) {
@@ -64,6 +73,10 @@ while ($i -lt $args.Count) {
 
 if ($Mode -ne 'fast' -and $Mode -ne 'full') {
     [Console]::Error.WriteLine("Invalid --mode '$Mode' (expected 'fast' or 'full')")
+    exit 1
+}
+if ($WaveScope -ne 'macos-m2' -and $WaveScope -ne 'win' -and $WaveScope -ne 'strict') {
+    [Console]::Error.WriteLine("Invalid -WaveScope '$WaveScope' (expected 'macos-m2', 'win', or 'strict')")
     exit 1
 }
 
@@ -230,7 +243,6 @@ $BlacklistRules = @(
     'rust/crates/tpm-core/src/presentation/agent_labels.rs',
     'rust/crates/tpm-oracle/**',
     'rust/scripts/verify_release_gates.ps1',
-    'macos-app/**',
     'site/**',
     'README*.md',
     'docs/**',
@@ -241,6 +253,19 @@ $BlacklistRules = @(
     '.github/workflows/pages.yml',
     '.github/workflows/release.yml'
 )
+
+switch ($WaveScope) {
+    'macos-m2' {
+        $BlacklistRules += 'rust/crates/tpm-win/**'
+    }
+    'win' {
+        $BlacklistRules += 'macos-app/**'
+    }
+    'strict' {
+        $BlacklistRules += 'macos-app/**'
+        $BlacklistRules += 'rust/crates/tpm-win/**'
+    }
+}
 
 $ExtraBlacklistRules = @()
 if (-not [string]::IsNullOrWhiteSpace($ExtraBlacklistArg)) {
@@ -262,19 +287,6 @@ if (-not [string]::IsNullOrWhiteSpace($ExtraBlacklistArg)) {
             }
         }
     }
-}
-
-# Architect-approved narrow Wave R12B exemption (Option B): strictly newly-added ('A') exact 6 Stage 1B PNGs.
-$AuthorizedNewBrandIcons = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-foreach ($iconPath in @(
-    'assets/brand_icons/github_copilot.png',
-    'assets/brand_icons/github_copilot_dark.png',
-    'assets/brand_icons/cline.png',
-    'assets/brand_icons/cline_dark.png',
-    'assets/brand_icons/roo_code.png',
-    'assets/brand_icons/roo_code_dark.png'
-)) {
-    [void]$AuthorizedNewBrandIcons.Add($iconPath)
 }
 
 $Gates = [ordered]@{}
@@ -366,8 +378,8 @@ $Gates['loc'] = [ordered]@{
     detail = if ($locPassed) { "total_over_600=$TotalOver600 (<=3), over_2000=0" } else { "LOC gate failed: total_over_600=$TotalOver600, over_2000=$($Over2000.Count)" }
 }
 
-# Gate 3: Blacklist 0 diff across <base>...HEAD and working tree / index / untracked
-# Fail-closed --name-status inspection with exact 6-file Wave R12B newly-added brand icon exemption.
+# Gate 3: Blacklist 0 diff across <base>...HEAD and working tree / index / untracked.
+# Fail-closed --name-status inspection; ALL assets/brand_icons/** changes are strictly blocked.
 function Add-ObservedStatus {
     param(
         [hashtable]$Map,
@@ -432,43 +444,17 @@ foreach ($cf in $ChangedFiles) {
     if (-not (Test-BlacklistMatch -RelPath $cf -Rules $BlacklistRules)) {
         continue
     }
-    $isExempt = $false
-    if ($AuthorizedNewBrandIcons.Contains($cf) -and ($ExtraBlacklistRules.Count -eq 0 -or -not (Test-BlacklistMatch -RelPath $cf -Rules $ExtraBlacklistRules))) {
-        $obs = $StatusMap[$cf]
-        $allAdded = ($null -ne $obs) -and ($obs.Count -gt 0)
-        if ($allAdded) {
-            foreach ($code in $obs) {
-                if ($code -cne 'A') {
-                    $allAdded = $false
-                    break
-                }
-            }
-        }
-        if ($allAdded) {
-            $catRes = Invoke-Native -FilePath 'git' -Arguments @('cat-file', '-e', "${BaseSha}:$cf") -WorkingDir $RepoRoot
-            if ($catRes.ExitCode -ne 0) {
-                $isExempt = $true
-            }
-        }
-    }
-    if ($isExempt) {
-        $ExemptedBrandIcons += $cf
-    } else {
-        $BlacklistHits += $cf
-    }
+    $BlacklistHits += $cf
 }
 $blacklistPassed = ($BlacklistHits.Count -eq 0)
 $blDetail = if ($blacklistPassed) {
-    if ($ExemptedBrandIcons.Count -gt 0) {
-        "0 blacklist hits (exempted $($ExemptedBrandIcons.Count) Wave R12B newly-added brand icon(s); 42 existing PNGs 0 diff)"
-    } else {
-        '0 blacklist hits'
-    }
+    "0 blacklist hits (wave_scope=$WaveScope)"
 } else {
     "Blacklist touched: $($BlacklistHits -join ', ')"
 }
 $Gates['blacklist'] = [ordered]@{
     passed = $blacklistPassed
+    wave_scope = $WaveScope
     changed_count = $ChangedFiles.Count
     hits = @($BlacklistHits)
     exempted_brand_icons = @($ExemptedBrandIcons)
@@ -631,6 +617,7 @@ $ReceiptBody = [ordered]@{
     base_sha = $BaseSha
     head_sha = $HeadSha
     mode = $Mode
+    wave_scope = $WaveScope
     overall_passed = $OverallPassed
     gates = $Gates
     loc = $LocSummary
@@ -650,7 +637,7 @@ if (-not [string]::IsNullOrWhiteSpace($ReceiptDir) -and -not (Test-Path -Literal
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($ReceiptPath, ($ReceiptBody | ConvertTo-Json -Depth 10), $Utf8NoBom)
 
-Write-Host "PRECHECK overall_passed=$OverallPassed mode=$Mode exempted_brand_icons=$($ExemptedBrandIcons.Count) receipt=$ReceiptPath receipt_sha256=$ReceiptSha256"
+Write-Host "PRECHECK overall_passed=$OverallPassed mode=$Mode wave_scope=$WaveScope exempted_brand_icons=$($ExemptedBrandIcons.Count) receipt=$ReceiptPath receipt_sha256=$ReceiptSha256"
 if ($OverallPassed) {
     exit 0
 }
