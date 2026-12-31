@@ -27,7 +27,9 @@ struct AgentRowGridView: View {
     private var island: Bool { mode == .island }
 
     private var rowHeight: CGFloat {
-        island ? 28 : OverviewGridMetrics.rowHeight(nested: nested)
+        island
+            ? (nested ? IslandGridMetrics.childRowHeight : IslandGridMetrics.parentRowHeight)
+            : OverviewGridMetrics.rowHeight(nested: nested)
     }
 
     static func waitingApprovalTooltip(phase: AgentPhaseKind, statusText: String) -> String? {
@@ -62,7 +64,7 @@ struct AgentRowGridView: View {
                 elapsedColumn(layout: layout)
             }
         }
-        .padding(.horizontal, island ? IslandGridMetrics.outerPadding : OverviewGridMetrics.outerHorizontalPadding)
+        .padding(.horizontal, island ? IslandGridMetrics.rowPadding : OverviewGridMetrics.outerHorizontalPadding)
         .frame(width: rowWidth, height: rowHeight, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -216,13 +218,18 @@ struct AgentRowGridView: View {
             : IslandTitleFormatter.cleanTitle(agent.title)
         let fullTitle = IslandTitleFormatter.fullAccessibleTitle(for: agent)
         return VStack(alignment: .leading, spacing: 1) {
-            Text(displayTitle)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(island ? SemanticTokens.islandText.color : theme.tokens.text.color)
-                .lineLimit(1)
-                .help(fullTitle)
-                .accessibilityLabel(fullTitle)
-            if island && !subtitle.isEmpty {
+            HStack(spacing: 4) {
+                if island, let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
+                    RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
+                }
+                Text(displayTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(island ? SemanticTokens.islandText.color : theme.tokens.text.color)
+                    .lineLimit(1)
+                    .help(fullTitle)
+                    .accessibilityLabel(fullTitle)
+            }
+            if island && !nested && !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 10, weight: .regular))
                     .foregroundStyle(SemanticTokens.islandSub.color)
@@ -257,10 +264,6 @@ struct AgentRowGridView: View {
             roleBadgeView(width: layout.roleBadgeWidth, islandStyle: true)
                 .frame(width: layout.roleSlotWidth, alignment: .leading)
             Color.clear.frame(width: IslandGridMetrics.columnGap)
-            if let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
-                RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
-                Color.clear.frame(width: 4)
-            }
             titleText
             Spacer(minLength: 0)
             if layout.showBotBadge, layout.botRect != nil {
@@ -426,7 +429,7 @@ struct AgentGroupRowsView: View {
     var elapsedTickSeconds: Int = 0
 
     var body: some View {
-        VStack(spacing: mode == .island ? 6 : 8) {
+        VStack(spacing: mode == .island ? IslandGridMetrics.rowGap : 8) {
             ForEach(groups) { group in
                 groupRows(group)
             }

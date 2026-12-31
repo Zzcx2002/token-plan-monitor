@@ -175,6 +175,27 @@ extension FFIBridge.Runtime {
         return (resp["ok"] as? Bool) == true
     }
 
+    @discardableResult
+    func saveWidgetVisible(_ visible: Bool, currentRawData: Data? = nil) -> Bool {
+        var root: [String: Any] = ["schema_version": 1]
+        if let currentRawData,
+           let parsed = try? JSONSerialization.jsonObject(with: currentRawData) as? [String: Any]
+        {
+            root = parsed
+            if root["schema_version"] == nil {
+                root["schema_version"] = 1
+            }
+        }
+        var widgetDict = (root["widget"] as? [String: Any]) ?? [:]
+        widgetDict["visible"] = visible
+        root["widget"] = widgetDict
+        let resp = dispatchJSON([
+            "cmd": "save_config",
+            "payload": ["widget": root]
+        ])
+        return (resp["ok"] as? Bool) == true
+    }
+
     /// Saves or clears `plan_tier_override` inside `config.settings.accounts[].extra`
     /// while preserving all sibling settings and accounts losslessly.
     func savePlanTierOverride(

@@ -251,6 +251,9 @@ struct DashboardSnapshot: Decodable, Equatable {
     var appearanceDensity: DashboardDensityKind
     var tokenModelRows: [TokenModelRowModel]
     var tokenModelsByRange: [[TokenModelRowModel]]
+    var widgetVisible: Bool
+    var widgetRawData: Data?
+    var revision: UInt64
 
     enum CodingKeys: String, CodingKey {
         case planName = "plan_name"
@@ -302,6 +305,9 @@ struct DashboardSnapshot: Decodable, Equatable {
         appearanceDensity = .bento
         tokenModelRows = []
         tokenModelsByRange = []
+        widgetVisible = true
+        widgetRawData = nil
+        revision = 0
     }
 
     init(
@@ -332,7 +338,10 @@ struct DashboardSnapshot: Decodable, Equatable {
         appearancePalette: DashboardPaletteKind = .blue,
         appearanceDensity: DashboardDensityKind = .bento,
         tokenModelRows: [TokenModelRowModel] = [],
-        tokenModelsByRange: [[TokenModelRowModel]] = []
+        tokenModelsByRange: [[TokenModelRowModel]] = [],
+        widgetVisible: Bool = true,
+        widgetRawData: Data? = nil,
+        revision: UInt64 = 0
     ) {
         self.planName = planName
         self.provider = provider
@@ -362,6 +371,9 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.appearanceDensity = appearanceDensity
         self.tokenModelRows = tokenModelRows
         self.tokenModelsByRange = tokenModelsByRange
+        self.widgetVisible = widgetVisible
+        self.widgetRawData = widgetRawData
+        self.revision = revision
     }
 
     var quotaFraction: Double {

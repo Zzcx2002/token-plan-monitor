@@ -200,9 +200,9 @@ import Testing
         #expect(fixtureCol.statusLabel == "运行中")
     }
 
-    @Test func uiP11ExpandedIslandOuterWidthStrictly392() {
-        #expect(IslandGridMetrics.expandedRowWidth == 368)
-        #expect(IslandGridMetrics.expandedOuterWidth() == 392)
+    @Test func uiP11ExpandedIslandOuterWidthStrictly368() {
+        #expect(IslandGridMetrics.expandedRowWidth == 348)
+        #expect(IslandGridMetrics.expandedOuterWidth() == 368)
         let layout = AgentRowGrid.islandLayout(
             rowWidth: IslandGridMetrics.expandedRowWidth,
             nested: false,
@@ -210,7 +210,7 @@ import Testing
             badgeWidth: 48
         )
         #expect(layout.showBotBadge)
-        #expect(layout.elapsedRect.maxX <= IslandGridMetrics.expandedRowWidth - IslandGridMetrics.outerPadding)
+        #expect(layout.elapsedRect.maxX <= IslandGridMetrics.expandedRowWidth - IslandGridMetrics.rowPadding)
     }
 
     @Test func uiP12QaMed3QaLow1HcWaitingApprovalContrastAndBorders() throws {

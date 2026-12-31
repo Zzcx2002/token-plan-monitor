@@ -56,6 +56,14 @@ enum MainWindowMetrics {
     static let toolbarHeight: CGFloat = 52
 }
 
+private struct DetailPaneWidthPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
 /// Shared cross-window UI preferences and Hookup navigation bridge.
 @MainActor
 final class AppNavigationState: ObservableObject {
@@ -64,6 +72,7 @@ final class AppNavigationState: ObservableObject {
     @Published var selectedDensity: DashboardDensityKind
     @Published var preselectedHookupClis: [String]? = nil
     @Published var preselectionRevision: Int = 0
+    @Published var windowWidth: CGFloat = MainWindowMetrics.defaultWidth
 
     init(
         selectedPage: MainPage = .overview,
@@ -94,6 +103,7 @@ struct MainWindowView: View {
 
     @TPMTheme private var theme
     @State private var sidebarCollapsed: Bool
+    @State private var detailPaneWidth: CGFloat = MainWindowMetrics.defaultWidth - SidebarWidthPolicy.expandedWidth
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     init(
@@ -145,32 +155,27 @@ struct MainWindowView: View {
             get: { activePage },
             set: { setPage($0) }
         )
-        return GeometryReader { geometry in
-            let railWidth = sidebarCollapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
-            let contentWidth = max(360, geometry.size.width - railWidth - 40)
-            Group {
-                if previewMode {
+        Group {
+            if previewMode {
+                GeometryReader { geometry in
+                    let railWidth = sidebarCollapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
+                    let contentWidth = max(360, geometry.size.width - railWidth - 40)
                     previewLayout(collapsed: sidebarCollapsed, contentWidth: contentWidth, pageBinding: pageBinding)
-                } else {
-                    nativeLayout(collapsed: sidebarCollapsed, contentWidth: contentWidth, pageBinding: pageBinding)
                 }
-            }
-            .onAppear {
-                if !previewMode {
-                    sidebarCollapsed = SidebarWidthPolicy.resolve(
-                        windowWidth: geometry.size.width,
+            } else {
+                nativeLayout(
+                    collapsed: sidebarCollapsed,
+                    contentWidth: max(360, detailPaneWidth - 40),
+                    pageBinding: pageBinding
+                )
+                .onChange(of: navState.windowWidth) { _, newWidth in
+                    let next = SidebarWidthPolicy.resolve(
+                        windowWidth: newWidth,
                         currentlyCollapsed: sidebarCollapsed
                     )
-                }
-            }
-            .onChange(of: geometry.size.width) { _, newWidth in
-                guard !previewMode else { return }
-                let next = SidebarWidthPolicy.resolve(
-                    windowWidth: newWidth,
-                    currentlyCollapsed: sidebarCollapsed
-                )
-                if next != sidebarCollapsed {
-                    sidebarCollapsed = next
+                    if next != sidebarCollapsed {
+                        sidebarCollapsed = next
+                    }
                 }
             }
         }
@@ -184,6 +189,7 @@ struct MainWindowView: View {
             SidebarView(
                 selectedPage: pageBinding,
                 collapsed: collapsed,
+                previewChrome: true,
                 onToggleCollapse: { sidebarCollapsed.toggle() }
             )
             .frame(width: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth)
@@ -203,18 +209,16 @@ struct MainWindowView: View {
     }
 
     private func nativeLayout(collapsed: Bool, contentWidth: CGFloat, pageBinding: Binding<MainPage>) -> some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        let targetRailWidth = collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
+        return NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(
                 selectedPage: pageBinding,
                 collapsed: collapsed,
+                previewChrome: false,
                 onToggleCollapse: { sidebarCollapsed.toggle() }
             )
             .frame(maxHeight: .infinity)
-            .navigationSplitViewColumnWidth(
-                min: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth,
-                ideal: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth,
-                max: collapsed ? SidebarWidthPolicy.collapsedWidth : SidebarWidthPolicy.expandedWidth
-            )
+            .navigationSplitViewColumnWidth(ideal: targetRailWidth)
         } detail: {
             VStack(spacing: 0) {
                 ToolbarStripView(
@@ -225,6 +229,20 @@ struct MainWindowView: View {
                 )
                 .frame(height: MainWindowMetrics.toolbarHeight)
                 detailContent(contentWidth: contentWidth)
+            }
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .preference(key: DetailPaneWidthPreferenceKey.self, value: proxy.size.width)
+                }
+            )
+            .onPreferenceChange(DetailPaneWidthPreferenceKey.self) { newWidth in
+                guard newWidth > 0, abs(newWidth - detailPaneWidth) >= 1.0 else { return }
+                DispatchQueue.main.async {
+                    if abs(newWidth - detailPaneWidth) >= 1.0 {
+                        detailPaneWidth = newWidth
+                    }
+                }
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -299,12 +317,18 @@ struct MainWindowView: View {
 struct SidebarView: View {
     @Binding var selectedPage: MainPage
     let collapsed: Bool
+    var previewChrome: Bool = false
     let onToggleCollapse: () -> Void
     @TPMTheme private var theme
     @Environment(\.tpmPaletteId) private var paletteId
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     private var palette: SchemeAPalette {
         SchemeAPalette.resolve(selected: paletteId, theme: theme)
+    }
+
+    private var useSolidRT: Bool {
+        theme.reduceTransparency || systemReduceTransparency
     }
 
     var body: some View {
@@ -343,9 +367,25 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: collapsed ? .top : .topLeading)
-        .background(
+        .background(sidebarChrome)
+    }
+
+    @ViewBuilder
+    private var sidebarChrome: some View {
+        if useSolidRT {
+            ZStack {
+                GlassSurfaceHelper.reduceTransparencyFill(for: theme.mode).color
+                if let border = GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode) {
+                    Rectangle().strokeBorder(border.color, lineWidth: 1)
+                }
+            }
+        } else if previewChrome {
             GlassSurfaceBackdrop(kind: .sidebar, cornerRadius: 0, theme: theme)
-        )
+        } else if GlassSurfaceHelper.liquidGlassRuntimeAvailable {
+            Color.clear
+        } else {
+            GlassSurfaceBackdrop(kind: .sidebar, cornerRadius: 0, theme: theme)
+        }
     }
 
     private func sidebarButton(_ page: MainPage) -> some View {
@@ -401,6 +441,11 @@ struct ToolbarStripView: View {
     let abiVersion: UInt32
     var previewChrome: Bool = false
     @TPMTheme private var theme
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var useSolidRT: Bool {
+        theme.reduceTransparency || systemReduceTransparency
+    }
 
     var body: some View {
         let content = HStack(spacing: 10) {
@@ -438,6 +483,22 @@ struct ToolbarStripView: View {
                     GlassSurfaceBackdrop(kind: .toolbar, cornerRadius: 10, theme: theme)
                         .padding(6)
                 )
+        } else if useSolidRT {
+            content
+                .background(GlassSurfaceHelper.reduceTransparencyFill(for: theme.mode).color)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill((GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode) ?? theme.tokens.cardBorder).color)
+                        .frame(height: 1)
+                }
+        } else if GlassSurfaceHelper.liquidGlassRuntimeAvailable {
+            content
+                .background(Color.clear)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(theme.tokens.cardBorder.color.opacity(0.6))
+                        .frame(height: 1)
+                }
         } else {
             content
                 .background(

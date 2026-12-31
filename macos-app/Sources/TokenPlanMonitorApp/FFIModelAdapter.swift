@@ -134,7 +134,14 @@ enum FFIModelAdapter {
         let updatedLabel = (obj["updated_label"] as? String) ?? ""
         let abi = (obj["abi_version"] as? Int).map { UInt32($0) } ?? FFIBridge.expectedABIVersion
         let appearance = obj["appearance"] as? [String: Any] ?? [:]
-        let themePref = (appearance["theme"] as? String) ?? "system"
+        let themePref = (appearance["theme"] as? String) ?? (obj["theme_pref"] as? String) ?? "system"
+        let revision = (obj["revision"] as? NSNumber)?.uint64Value ?? 0
+        let widgetRoot = obj["widget"] as? [String: Any]
+        let widgetInner = (widgetRoot?["widget"] as? [String: Any]) ?? widgetRoot
+        let widgetVisible = (widgetInner?["visible"] as? Bool) ?? true
+        let widgetRawData = widgetRoot.flatMap {
+            try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
+        }
         let parsedDashboard = FFIDashboardAdapter.parseDashboard(m3["dashboard"] as? [String: Any])
         let appearancePalette: DashboardPaletteKind = {
             if let raw = appearance["color_palette"] as? String, !raw.isEmpty {
@@ -188,7 +195,10 @@ enum FFIModelAdapter {
             appearancePalette: appearancePalette,
             appearanceDensity: appearanceDensity,
             tokenModelRows: tokenModelRows,
-            tokenModelsByRange: tokenModelsByRange
+            tokenModelsByRange: tokenModelsByRange,
+            widgetVisible: widgetVisible,
+            widgetRawData: widgetRawData,
+            revision: revision
         )
     }
 

@@ -54,25 +54,6 @@ enum GlassSurfaceHelper {
 
 #if compiler(>=6.2)
 @available(macOS 26.0, *)
-private struct LiquidGlassBackdropView: NSViewRepresentable {
-    let kind: GlassSurfaceKind
-    let cornerRadius: CGFloat
-
-    func makeNSView(context: Context) -> NSGlassEffectView {
-        let view = NSGlassEffectView()
-        view.style = .regular
-        view.cornerRadius = cornerRadius
-        view.tintColor = nil
-        return view
-    }
-
-    func updateNSView(_ nsView: NSGlassEffectView, context: Context) {
-        nsView.style = .regular
-        nsView.cornerRadius = cornerRadius
-    }
-}
-
-@available(macOS 26.0, *)
 private struct LiquidGlassEffectModifier: ViewModifier {
     let cornerRadius: CGFloat
 
@@ -195,22 +176,43 @@ struct GlassSurfaceBackdrop: View {
                 }
             }
         } else {
-            ZStack {
-                #if compiler(>=6.2)
-                if #available(macOS 26.0, *) {
-                    LiquidGlassBackdropView(kind: kind, cornerRadius: cornerRadius)
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                // Native NavigationSplitView sidebar/toolbar already provide single-layer
+                // Liquid Glass; avoid double-nested empty glass wrappers.
+                if kind == .sidebar || kind == .toolbar {
+                    Color.clear
                 } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(theme.tokens.card.color.opacity(0.42))
+                            .tpmGlassEffect(cornerRadius: cornerRadius)
+                        if drawBorder {
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                        }
+                    }
+                }
+            } else {
+                ZStack {
                     VisualEffectBackdropView(
                         material: kind.visualEffectMaterial,
                         cornerRadius: cornerRadius
                     )
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(theme.tokens.card.color.opacity(0.42))
+                    if drawBorder {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                    }
                 }
-                #else
+            }
+            #else
+            ZStack {
                 VisualEffectBackdropView(
                     material: kind.visualEffectMaterial,
                     cornerRadius: cornerRadius
                 )
-                #endif
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(theme.tokens.card.color.opacity(0.42))
                 if drawBorder {
@@ -218,6 +220,7 @@ struct GlassSurfaceBackdrop: View {
                         .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
                 }
             }
+            #endif
         }
     }
 }

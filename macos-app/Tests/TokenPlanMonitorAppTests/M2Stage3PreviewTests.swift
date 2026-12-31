@@ -3,15 +3,20 @@ import Testing
 @testable import TokenPlanMonitorApp
 
 @Suite struct M2Stage3PreviewTests {
-    @Test func previewManifestLists21UniqueM2FilesAndPreserves10M1Files() {
+    @Test func previewManifestLists24UniqueM2FilesAndPreserves10M1Files() {
         #expect(PreviewExporter.expectedFileNames.count == 10)
-        #expect(PreviewExporterM2.expectedFileNames.count == 21)
-        #expect(Set(PreviewExporterM2.expectedFileNames).count == 21)
+        #expect(PreviewExporterM2.expectedFileNames.count == 24)
+        #expect(Set(PreviewExporterM2.expectedFileNames).count == 24)
+        #expect(PreviewExporterM2.commit5ChangedFileNames.count == 9)
+        #expect(Set(PreviewExporterM2.commit5ChangedFileNames).count == 9)
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_overview_ultrawide_1440_dark.png"))
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_tokens_narrow_700_dark.png"))
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_overview_remote_and_d62_dark.png"))
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_island_collapsed_r12_dark.png"))
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_island_expanded_r12_dark.png"))
+        #expect(PreviewExporterM2.expectedFileNames.contains("m2_island_notch_dormant_dark.png"))
+        #expect(PreviewExporterM2.expectedFileNames.contains("m2_island_notch_compact_r12_dark.png"))
+        #expect(PreviewExporterM2.expectedFileNames.contains("m2_island_notch_expanded_empty_dark.png"))
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_desktop_card_r12_dark.png"))
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_settings_agents_hc_dark.png"))
         #expect(PreviewExporterM2.expectedFileNames.contains("m2_hookup_zcode_blocked_dark.png"))

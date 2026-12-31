@@ -232,7 +232,51 @@ enum DesktopCardRowSelector {
 }
 
 @MainActor
+private struct LiveDesktopCardRootView: View {
+    @ObservedObject var store: RuntimeStore
+
+    var body: some View {
+        DesktopCardView(snapshot: store.snapshot)
+    }
+}
+
+@MainActor
 final class DesktopCardController: NSWindowController {
+    private var cancellables: Set<AnyCancellable> = []
+
+    var isCardVisible: Bool { window?.isVisible == true }
+
+    init(store: RuntimeStore) {
+        let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
+        let frame = CGRect(origin: CGPoint(x: 120, y: 120), size: size)
+        let panel = DesktopCardPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [
+            .stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle
+        ]
+        let host = NSHostingView(rootView: LiveDesktopCardRootView(store: store))
+        host.frame = CGRect(origin: .zero, size: size)
+        panel.contentView = host
+        super.init(window: panel)
+
+        store.$snapshot
+            .sink { [weak self] next in
+                self?.syncVisibility(visible: next.widgetVisible)
+            }
+            .store(in: &cancellables)
+    }
+
     init(snapshot: DashboardSnapshot) {
         let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
         let frame = CGRect(origin: CGPoint(x: 120, y: 120), size: size)
@@ -282,6 +326,15 @@ final class DesktopCardController: NSWindowController {
         guard let window = window else { return }
         if !window.isVisible {
             window.orderFront(nil)
+        }
+    }
+
+    func syncVisibility(visible: Bool) {
+        guard let window = window else { return }
+        if visible {
+            showNonActivating()
+        } else if window.isVisible {
+            window.orderOut(nil)
         }
     }
 }

@@ -40,13 +40,87 @@ final class SettingsWipeWindow: NSWindow {
     }
 }
 
+@MainActor
+private struct LiveSettingsWindowRootView: View {
+    @ObservedObject var store: RuntimeStore
+    let initialTab: SettingsTab
+    let onPaletteChange: (DashboardPaletteKind) -> Void
+    let onDensityChange: (DashboardDensityKind) -> Void
+    let onBringToHookup: ([String]) -> Void
+    let onTabChange: (SettingsTab) -> Void
+
+    var body: some View {
+        SettingsWindowView(
+            initialTab: initialTab,
+            runtime: store.runtime,
+            snapshot: store.snapshot,
+            onPaletteChange: onPaletteChange,
+            onDensityChange: onDensityChange,
+            onBringToHookup: onBringToHookup,
+            onTabChange: onTabChange
+        )
+    }
+}
+
 /// Independent `⌘,` settings window implemented as a programmatic `NSWindowController`
 /// with `.fullSizeContentView` (never a SwiftUI `Settings`/`Window` scene).
-/// Never activates the app or steals key focus; uses `orderFront(nil)` non-activating show.
+/// Non-activating helper preserves zero focus steals; interactive helper honors `TPM_TEST_NO_ACTIVATE`.
 @MainActor
 final class SettingsWindowController: NSWindowController {
     static func windowTitle(for tab: SettingsTab) -> String {
         "设置 - \(tab.title)"
+    }
+
+    convenience init(
+        selectedTab: SettingsTab = .plan,
+        store: RuntimeStore,
+        onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
+        onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
+        onBringToHookup: @escaping ([String]) -> Void = { _ in }
+    ) {
+        let window = Self.makeWindow(selectedTab: selectedTab)
+        self.init(window: window)
+        let root = LiveSettingsWindowRootView(
+            store: store,
+            initialTab: selectedTab,
+            onPaletteChange: onPaletteChange,
+            onDensityChange: onDensityChange,
+            onBringToHookup: onBringToHookup
+        ) { [weak self] tab in
+            self?.window?.title = Self.windowTitle(for: tab)
+        }
+        let host = NSHostingView(rootView: root)
+        host.frame = CGRect(
+            x: 0,
+            y: 0,
+            width: SettingsWindowMetrics.defaultWidth,
+            height: SettingsWindowMetrics.defaultHeight
+        )
+        window.contentView = host
+    }
+
+    private static func makeWindow(selectedTab: SettingsTab) -> SettingsWipeWindow {
+        let window = SettingsWipeWindow(
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: SettingsWindowMetrics.defaultWidth,
+                height: SettingsWindowMetrics.defaultHeight
+            ),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = windowTitle(for: selectedTab)
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
+        window.onHide = {
+            VaultDraftCenter.shared.lockAndClearAll()
+        }
+        return window
     }
 
     convenience init(
@@ -109,6 +183,12 @@ final class SettingsWindowController: NSWindowController {
 
     func showWindowNonActivating() {
         showNonActivating()
+    }
+
+    @discardableResult
+    func showInteractive(noActivate: Bool) -> Bool {
+        guard let window = window else { return false }
+        return AppActivationPolicy.presentInteractive(window, noActivate: noActivate)
     }
 
     func hideNonActivating() {

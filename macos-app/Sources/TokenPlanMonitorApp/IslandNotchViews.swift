@@ -1,0 +1,217 @@
+import AppKit
+import SwiftUI
+
+/// State 1 (`.dormant`): opaque notch-flush obsidian silhouette (`shadow = 0`, `rim = 0`, `0.00%` CPU).
+struct IslandNotchDormantView: View {
+    let notchWidth: CGFloat
+    let notchHeight: CGFloat
+    var includeHitSlop: Bool = false
+
+    var body: some View {
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: IslandCompactMetrics.dormantBottomRadius,
+            bottomTrailingRadius: IslandCompactMetrics.dormantBottomRadius,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
+        VStack(spacing: 0) {
+            shape
+                .fill(SemanticTokens.islandShell.color)
+                .frame(width: notchWidth, height: notchHeight)
+            if includeHitSlop {
+                Color.clear
+                    .frame(width: notchWidth, height: IslandCompactMetrics.dormantHitSlopBottom)
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityLabel("macOS 灵动岛待命")
+    }
+}
+
+/// State 2 (`.compact`): symmetric left/right wings flanking the hardware notch (`48..68 pt`).
+struct IslandNotchCompactView: View {
+    let snapshot: DashboardSnapshot
+    let notch: ScreenNotchMetrics
+    var forceStaticPhases: Bool = false
+
+    private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
+    @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
+    private var motionReduced: Bool {
+        forceStaticPhases
+            || reduceMotionMonitor.reduceMotion
+            || MotionMetrics.reduceMotionEnabled(theme: islandTheme)
+    }
+
+    var body: some View {
+        let pres = IslandCompactMetrics.resolve(snapshot: snapshot)
+        let wingW = max(IslandCompactMetrics.minWingWidth, pres.wingWidth)
+        let totalSize = IslandCompactMetrics.compactSize(notch: notch, wingWidth: wingW)
+        let borderColor = increaseContrast
+            ? RGBA(hex: "#8E94A4").color
+            : Color.white.opacity(0.09)
+        let borderWidth: CGFloat = increaseContrast ? 1.0 : 0.5
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: IslandCompactMetrics.compactBottomRadius,
+            bottomTrailingRadius: IslandCompactMetrics.compactBottomRadius,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
+        let labelColor: Color = {
+            if pres.waitingApprovalCount > 0 { return RGBA(hex: "#FBBF24").color }
+            if pres.isWaitingOnly { return RGBA(hex: "#BAC2D0").color }
+            return RGBA(hex: "#E6EAF2").color
+        }()
+
+        HStack(spacing: 0) {
+            leftWing(pres: pres, width: wingW, height: totalSize.height)
+            Color.clear.frame(width: notch.notchWidth, height: totalSize.height)
+            rightWing(pres: pres, labelColor: labelColor, width: wingW, height: totalSize.height)
+        }
+        .frame(width: totalSize.width, height: totalSize.height)
+        .background(
+            shape
+                .fill(SemanticTokens.islandShell.color)
+                .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+        )
+        .contentShape(Rectangle())
+        .accessibilityLabel("macOS 灵动岛紧凑状态 \(pres.rightLabel)")
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+            )
+        ) { _ in
+            reduceMotionMonitor.refresh()
+        }
+    }
+
+    private func leftWing(
+        pres: IslandCompactMetrics.Presentation,
+        width: CGFloat,
+        height: CGFloat
+    ) -> some View {
+        let staticPhase = forceStaticPhases || pres.isWaitingOnly || motionReduced
+        return HStack(spacing: 5) {
+            PhaseAnimatedIndicatorView(
+                phase: pres.phase,
+                size: 9.5,
+                mode: .standardDark,
+                compact: true,
+                reduceMotion: staticPhase,
+                forceStatic: staticPhase
+            )
+            if let lead = pres.leadAgent,
+               !IslandTitleFormatter.hasBrandIconPNG(brandId: lead.brandId)
+            {
+                Image(systemName: "globe")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(RGBA(hex: "#9AA3B5").color)
+            } else {
+                BrandIconView(
+                    id: pres.leadAgent?.brandId ?? "orca",
+                    size: 16,
+                    theme: islandTheme,
+                    island: true
+                )
+            }
+            if pres.extraCount > 0 && width >= 64 {
+                Text("+\(pres.extraCount)")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(RGBA(hex: "#CBD5E1").color)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(.leading, IslandCompactMetrics.padLeading)
+        .padding(.trailing, IslandCompactMetrics.notchGap)
+        .frame(width: width, height: height, alignment: .leading)
+    }
+
+    private func rightWing(
+        pres: IslandCompactMetrics.Presentation,
+        labelColor: Color,
+        width: CGFloat,
+        height: CGFloat
+    ) -> some View {
+        HStack(spacing: 4) {
+            if pres.isWaitingOnly {
+                PhaseIndicatorView(
+                    kind: .waitingDots,
+                    size: 9.0,
+                    u: 0,
+                    isDark: true,
+                    themeMode: .standardDark,
+                    staticOnly: true
+                )
+            }
+            Text(pres.rightLabel)
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(labelColor)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.leading, IslandCompactMetrics.notchGap)
+        .padding(.trailing, IslandCompactMetrics.padTrailing)
+        .frame(width: width, height: height, alignment: .trailing)
+    }
+}
+
+/// Live `@ObservedObject RuntimeStore` root view switching across the 3 island states.
+struct LiveNotchIslandRootView: View {
+    @ObservedObject var store: RuntimeStore
+    @ObservedObject var stateMachine: IslandStateMachine
+    let onOpenMainWindow: () -> Void
+
+    var body: some View {
+        let notch = stateMachine.notchMetrics
+        let snapshot = store.snapshot
+        Group {
+            if notch.hasNotch {
+                switch stateMachine.visualState {
+                case .dormant:
+                    IslandNotchDormantView(
+                        notchWidth: notch.notchWidth,
+                        notchHeight: notch.notchHeight,
+                        includeHitSlop: true
+                    )
+                    .onTapGesture { stateMachine.handleClickToggle() }
+                case .compact:
+                    IslandNotchCompactView(
+                        snapshot: snapshot,
+                        notch: notch
+                    )
+                    .onTapGesture { stateMachine.handleClickToggle() }
+                case .expanded:
+                    IslandView(
+                        snapshot: snapshot,
+                        hasNotch: true,
+                        notchHeight: notch.notchHeight,
+                        onOpenMainWindow: onOpenMainWindow
+                    )
+                }
+            } else {
+                switch stateMachine.visualState {
+                case .dormant, .compact:
+                    IslandFloatingCapsuleView(snapshot: snapshot)
+                        .onTapGesture { stateMachine.handleClickToggle() }
+                case .expanded:
+                    IslandView(
+                        snapshot: snapshot,
+                        hasNotch: false,
+                        notchHeight: 0,
+                        onOpenMainWindow: onOpenMainWindow
+                    )
+                }
+            }
+        }
+        .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: .standardDark))
+    }
+}

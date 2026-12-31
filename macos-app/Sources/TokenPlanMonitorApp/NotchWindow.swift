@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SwiftUI
 
@@ -57,9 +58,43 @@ struct NotchShape: Shape {
 }
 
 /// Borderless, transparent, non-activating panel hosting the macOS 灵动岛.
+/// Overrides `constrainFrameRect` so macOS never pushes the panel down below the menu bar.
 final class NotchWindow: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+final class NotchTrackingHostingView<Content: View>: NSHostingView<Content> {
+    var onMouseEntered: (() -> Void)?
+    var onMouseExited: (() -> Void)?
+    private var trackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onMouseEntered?()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onMouseExited?()
+    }
 }
 
 enum IslandPresentationMode: Equatable {
@@ -76,36 +111,80 @@ final class NotchWindowController: NSWindowController {
         .ignoresCycle
     ]
 
-    static let floatingCapsuleSize = CGSize(width: 220, height: 34)
+    static let windowLevel = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 3)
+    static let floatingCapsuleSize = IslandCompactMetrics.nonNotchedCapsuleSize
     static let expandedSize = CGSize(
-        width: IslandGridMetrics.expandedWidth,
-        height: IslandGridMetrics.expandedHeight
+        width: IslandExpandedMetrics.width,
+        height: IslandExpandedMetrics.totalHeight(for: .empty, hasNotch: true, notchHeight: 32)
     )
 
     let presentationMode: IslandPresentationMode
-    private var expanded: Bool = true
+    let stateMachine: IslandStateMachine
+    private var cancellables: Set<AnyCancellable> = []
+    private var lastVisualState: IslandVisualState
+    private weak var screenOverride: NSScreen?
 
-    init(snapshot: DashboardSnapshot) {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let mode: IslandPresentationMode = screen.map { Self.presentation(for: $0) } ?? .floatingCapsule
-        presentationMode = mode
-        let size: CGSize
-        let origin: CGPoint
-        let frame = screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        switch mode {
-        case .notch:
-            size = Self.expandedSize
-            origin = Self.contentOrigin(forScreenFrame: frame, size: size)
-        case .floatingCapsule:
-            size = Self.floatingCapsuleSize
-            let screenFrame = screen?.frame ?? frame
-            origin = CGPoint(
-                x: screenFrame.midX - size.width / 2,
-                y: screenFrame.maxY - size.height - 12
+    var notchMetrics: ScreenNotchMetrics { stateMachine.notchMetrics }
+    var visualState: IslandVisualState { stateMachine.visualState }
+    var isExpanded: Bool { stateMachine.visualState == .expanded }
+    var panelLevelRaw: Int { window?.level.rawValue ?? 0 }
+
+    var visibleShellSize: CGSize {
+        let notch = stateMachine.notchMetrics
+        let snap = stateMachine.snapshot
+        if notch.hasNotch {
+            switch stateMachine.visualState {
+            case .dormant:
+                return CGSize(width: notch.notchWidth, height: notch.notchHeight)
+            case .compact:
+                let pres = IslandCompactMetrics.resolve(snapshot: snap)
+                return IslandCompactMetrics.compactSize(notch: notch, wingWidth: pres.wingWidth)
+            case .expanded:
+                return CGSize(
+                    width: IslandExpandedMetrics.width,
+                    height: IslandExpandedMetrics.totalHeight(
+                        for: snap,
+                        hasNotch: true,
+                        notchHeight: notch.notchHeight
+                    )
+                )
+            }
+        }
+        switch stateMachine.visualState {
+        case .dormant, .compact:
+            return Self.floatingCapsuleSize
+        case .expanded:
+            return CGSize(
+                width: IslandExpandedMetrics.width,
+                height: IslandExpandedMetrics.totalHeight(
+                    for: snap,
+                    hasNotch: false,
+                    notchHeight: 0
+                )
             )
         }
+    }
+
+    init(
+        store: RuntimeStore,
+        screen: NSScreen? = nil,
+        onOpenMainWindow: @escaping () -> Void = {}
+    ) {
+        self.screenOverride = screen
+        let resolvedScreen = screen ?? NSScreen.main ?? NSScreen.screens.first
+        let metrics = ScreenNotchMetrics.detect(for: resolvedScreen)
+        presentationMode = metrics.hasNotch ? .notch : .floatingCapsule
+        let machine = IslandStateMachine(snapshot: store.snapshot, notchMetrics: metrics)
+        stateMachine = machine
+        lastVisualState = machine.visualState
+
+        let initialFrame = Self.panelFrame(
+            state: machine.visualState,
+            snapshot: store.snapshot,
+            notch: metrics
+        )
         let panel = NotchWindow(
-            contentRect: CGRect(origin: origin, size: size),
+            contentRect: initialFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -113,39 +192,104 @@ final class NotchWindowController: NSWindowController {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .statusBar
+        // Critical ordering: set isFloatingPanel BEFORE level so macOS does not overwrite level 28.
         panel.isFloatingPanel = true
+        panel.level = Self.windowLevel
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = false
         panel.collectionBehavior = Self.collectionBehavior
-        panel.setFrameOrigin(origin)
 
-        let content: AnyView
-        switch mode {
-        case .notch:
-            content = AnyView(
-                IslandView(snapshot: snapshot)
-                    .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: .standardDark))
-            )
-        case .floatingCapsule:
-            content = AnyView(
-                IslandFloatingCapsuleView(snapshot: snapshot)
-                    .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: .standardDark))
-            )
+        let root = LiveNotchIslandRootView(
+            store: store,
+            stateMachine: machine,
+            onOpenMainWindow: onOpenMainWindow
+        )
+        let host = NotchTrackingHostingView(rootView: root)
+        host.frame = CGRect(origin: .zero, size: initialFrame.size)
+        host.onMouseEntered = { [weak machine] in
+            Task { @MainActor in machine?.handleMouseEntered() }
         }
-        let host = NSHostingView(rootView: content)
-        host.frame = CGRect(origin: .zero, size: size)
+        host.onMouseExited = { [weak machine] in
+            Task { @MainActor in machine?.handleMouseExited() }
+        }
         panel.contentView = host
         super.init(window: panel)
         panel.contentView?.wantsLayer = true
+        panel.setFrame(initialFrame, display: false, animate: false)
+        bindObservers(store: store)
+    }
+
+    convenience init(snapshot: DashboardSnapshot, screen: NSScreen? = nil) {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tpm-notch-preview-\(UUID().uuidString)", isDirectory: true)
+        let store = RuntimeStore(dataDir: tempDir.path, autoStart: false)
+        store.applyParsedSnapshot(snapshot, revision: max(1, snapshot.revision + 1), allowEqualRevision: true)
+        self.init(store: store, screen: screen, onOpenMainWindow: {})
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
     }
 
-    /// `hasNotch` detection: safe area top inset > 0 (camera housing / notch).
+    private func bindObservers(store: RuntimeStore) {
+        store.$snapshot
+            .sink { [weak self] next in
+                guard let self else { return }
+                self.stateMachine.updateSnapshot(next)
+                self.syncPanelGeometryAndVisibility(snapshot: next)
+            }
+            .store(in: &cancellables)
+
+        stateMachine.$visualState
+            .sink { [weak self] nextState in
+                guard let self else { return }
+                let prev = self.lastVisualState
+                self.lastVisualState = nextState
+                self.syncPanelGeometryAndVisibility(snapshot: self.stateMachine.snapshot)
+                if prev != nextState && (prev == .expanded || nextState == .expanded) {
+                    self.applyIslandTransition(expanding: nextState == .expanded)
+                }
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let screen = self.screenOverride ?? NSScreen.main ?? NSScreen.screens.first
+                self.stateMachine.updateNotchMetrics(ScreenNotchMetrics.detect(for: screen))
+                self.syncPanelGeometryAndVisibility(snapshot: self.stateMachine.snapshot)
+            }
+            .store(in: &cancellables)
+    }
+
+    private func syncPanelGeometryAndVisibility(snapshot: DashboardSnapshot) {
+        guard let panel = window else { return }
+        let notch = stateMachine.notchMetrics
+        let showIsland = snapshot.agentsConfig?.showFloatingIsland ?? true
+        let showIdle = snapshot.agentsConfig?.islandShowIdle ?? true
+        let hasTasks = IslandCompactMetrics.resolve(snapshot: snapshot).hasActiveOrWaiting
+        let shouldHide = !showIsland || (!notch.hasNotch && !hasTasks && !showIdle)
+        if shouldHide {
+            if panel.isVisible { panel.orderOut(nil) }
+            return
+        }
+        let targetFrame = Self.panelFrame(
+            state: stateMachine.visualState,
+            snapshot: snapshot,
+            notch: notch
+        )
+        panel.hasShadow = (stateMachine.visualState == .expanded)
+        panel.setFrame(targetFrame, display: true, animate: false)
+        panel.contentView?.frame = CGRect(origin: .zero, size: targetFrame.size)
+        if stateMachine.visualState == .expanded {
+            panel.invalidateShadow()
+        }
+        if !panel.isVisible {
+            panel.orderFront(nil)
+        }
+    }
+
     static func hasNotch(on screen: NSScreen) -> Bool {
         screen.safeAreaInsets.top > 0
     }
@@ -154,7 +298,6 @@ final class NotchWindowController: NSWindowController {
         hasNotch(on: screen) ? .notch : .floatingCapsule
     }
 
-    /// Position using the full screen frame.
     static func contentOrigin(for screen: NSScreen, size: CGSize) -> CGPoint {
         contentOrigin(forScreenFrame: screen.frame, size: size)
     }
@@ -163,10 +306,72 @@ final class NotchWindowController: NSWindowController {
         CGPoint(x: frame.midX - size.width / 2, y: frame.maxY - size.height)
     }
 
-    /// Asymmetric Core Animation spring + content fade (`D-54`).
+    static func panelFrame(
+        state: IslandVisualState,
+        snapshot: DashboardSnapshot,
+        notch: ScreenNotchMetrics
+    ) -> CGRect {
+        let frame = notch.screenFrame
+        let size: CGSize
+        let topMargin: CGFloat
+        if notch.hasNotch {
+            topMargin = 0
+            switch state {
+            case .dormant:
+                size = CGSize(
+                    width: notch.notchWidth,
+                    height: notch.notchHeight + IslandCompactMetrics.dormantHitSlopBottom
+                )
+            case .compact:
+                let pres = IslandCompactMetrics.resolve(snapshot: snapshot)
+                size = IslandCompactMetrics.compactSize(notch: notch, wingWidth: pres.wingWidth)
+            case .expanded:
+                size = CGSize(
+                    width: IslandExpandedMetrics.width,
+                    height: IslandExpandedMetrics.totalHeight(
+                        for: snapshot,
+                        hasNotch: true,
+                        notchHeight: notch.notchHeight
+                    )
+                )
+            }
+        } else {
+            topMargin = IslandCompactMetrics.nonNotchedTopMargin
+            switch state {
+            case .dormant, .compact:
+                size = floatingCapsuleSize
+            case .expanded:
+                size = CGSize(
+                    width: IslandExpandedMetrics.width,
+                    height: IslandExpandedMetrics.totalHeight(
+                        for: snapshot,
+                        hasNotch: false,
+                        notchHeight: 0
+                    )
+                )
+            }
+        }
+        return CGRect(
+            x: frame.midX - size.width / 2,
+            y: frame.maxY - size.height - topMargin,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    /// Asymmetric Core Animation spring + content fade (`D-54`), instant under Reduce Motion.
     func applyIslandTransition(expanding: Bool) {
-        self.expanded = expanding
         guard let layer = window?.contentView?.layer else { return }
+        if MotionMetrics.reduceMotionEnabled() {
+            layer.removeAnimation(forKey: "island.spring")
+            layer.removeAnimation(forKey: "island.contentFade")
+            return
+        }
+        layer.anchorPoint = CGPoint(x: 0.5, y: 1.0)
+        layer.position = CGPoint(
+            x: layer.bounds.midX,
+            y: layer.bounds.maxY
+        )
         let spec = expanding ? SpringSpec.islandExpand : SpringSpec.islandCollapse
         let spring = spec.makeAnimation(keyPath: "transform.scale")
         spring.fromValue = expanding ? 0.92 : 1.0
@@ -176,12 +381,7 @@ final class NotchWindowController: NSWindowController {
         layer.add(fade, forKey: "island.contentFade")
     }
 
-    var isExpanded: Bool { expanded }
-
     func showNonActivating() {
-        guard let window = window else { return }
-        if !window.isVisible {
-            window.orderFront(nil)
-        }
+        syncPanelGeometryAndVisibility(snapshot: stateMachine.snapshot)
     }
 }

@@ -55,7 +55,7 @@ import Testing
         let glass = try String(contentsOf: glassURL, encoding: .utf8)
         #expect(glass.contains("#if compiler(>=6.2)"))
         #expect(glass.contains("if #available(macOS 26.0, *)"))
-        #expect(glass.contains("NSGlassEffectView"))
+        #expect(!glass.contains("NSGlassEffectView"))
         #expect(glass.contains(".glassEffect("))
         #expect(glass.contains(".scrollEdgeEffectStyle(.soft, for: .all)"))
         #expect(glass.contains("NSVisualEffectView"))
@@ -67,15 +67,13 @@ import Testing
             ("mock_snapshot\\.json", "mock_snapshot.json"),
             ("MockData", "MockData"),
             ("activateIgnoringOtherApps", "activateIgnoringOtherApps"),
-            ("makeKeyAndOrderFront", "makeKeyAndOrderFront"),
             ("\\bOC\\b", "standalone OC"),
             ("缓存写", "fourth token category label"),
             ("→", "U+2192 arrow"),
             ("RadialGradient", "RadialGradient"),
             ("auth\\.json", "auth.json reference"),
             ("accounts\\.google\\.com", "Google OAuth account endpoint"),
-            ("oauth2\\.googleapis\\.com", "Google OAuth token endpoint"),
-            ("NSApp\\.activate\\(", "NSApp.activate call")
+            ("oauth2\\.googleapis\\.com", "Google OAuth token endpoint")
         ]
         let files = sourceFiles()
         #expect(files.count >= 20)
@@ -86,6 +84,10 @@ import Testing
                 #expect(!text.contains("NSVisualEffectView"), "\(file.lastPathComponent)")
                 #expect(!text.contains(".glassEffect"), "\(file.lastPathComponent)")
                 #expect(!text.contains(".scrollEdgeEffectStyle"), "\(file.lastPathComponent)")
+            }
+            if file.lastPathComponent != "TokenPlanMonitorApp.swift" {
+                #expect(!text.contains("makeKeyAndOrderFront"), "\(file.lastPathComponent) must not call makeKeyAndOrderFront directly")
+                #expect(!text.contains("NSApp.activate("), "\(file.lastPathComponent) must not call NSApp.activate directly")
             }
             for (pattern, label) in forbiddenPatterns {
                 let regex = try NSRegularExpression(pattern: pattern)
@@ -173,7 +175,8 @@ import Testing
         let app = try sourceText("Sources/TokenPlanMonitorApp/TokenPlanMonitorApp.swift")
         #expect(app.contains("NSApp.appearance = nil"))
         #expect(!app.contains("WindowGroup"))
-        #expect(!app.contains("NSApp.activate"))
+        #expect(app.contains("static func presentInteractive"))
+        #expect(app.contains("if noActivate {"))
         #expect(app.contains("--export-previews"))
         #expect(app.contains("TPM_TEST_NO_ACTIVATE"))
         #expect(app.contains("TPM_NO_TRAY"))
@@ -201,7 +204,8 @@ import Testing
     @Test func settingsShellUsesProgrammaticWindowAndZeroPlaintextBackfill() throws {
         let app = try sourceText("Sources/TokenPlanMonitorApp/TokenPlanMonitorApp.swift")
         #expect(!app.contains("Settings {"))
-        #expect(!app.contains("activate(ignoringOtherApps"))
+        #expect(app.contains("if noActivate {"))
+        #expect(app.contains("return false"))
         let vault = try sourceText("Sources/TokenPlanMonitorApp/SettingsVaultComponents.swift")
         #expect(vault.contains("SecureField"))
         #expect(vault.contains("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"))
