@@ -138,7 +138,11 @@ enum PreviewM2Fixtures {
         ]
     }
 
-    static func bentoDashboard(palette: DashboardPaletteKind) -> DashboardViewModel {
+    static func bentoDashboard(palette: DashboardPaletteKind, groups: [AgentGroupModel] = []) -> DashboardViewModel {
+        let flat = flattenAgents(groups)
+        let activeCount = groups.isEmpty ? 3 : flat.filter { $0.phase == .running }.count
+        let subCount = groups.isEmpty ? 2 : groups.flatMap(\.subagents).filter(\.phase.isActive).count
+        let totalCount = groups.isEmpty ? 5 : flat.count
         let hero = HeroDashboardSummaryModel(
             effectiveDailyBudget: "20.00",
             todayCost: "6.42",
@@ -149,9 +153,9 @@ enum PreviewM2Fixtures {
             lowestWindowLabel: "每月",
             lowestTone: "ok",
             nearestResetLabel: "2h15m后重置",
-            activeAgentCount: 3,
-            activeSubagentCount: 2,
-            totalAgentCount: 5
+            activeAgentCount: activeCount,
+            activeSubagentCount: subCount,
+            totalAgentCount: totalCount
         )
         let sparkTok: [Double] = [72, 94, 88, 126, 114, 152, 138, 169]
         let sparkCost: [Double] = [3.1, 4.4, 3.8, 5.2, 4.9, 6.8, 5.9, 6.4]
@@ -279,9 +283,13 @@ enum PreviewM2Fixtures {
                 planName: "百炼 Coding", planTier: "Max", planTierSource: "parsed"
             )
         ]
-        let parent = AgentModel(id: "claude-main", title: "Claude Code · 主任务", brandId: "claude_code", role: "主代理", roleBadge: "主代理", workspace: "token-plan-monitor", phase: .running, elapsedLabel: "02:14", elapsedBaseSecs: 134, isBot: true, isBotDirect: true, subagentCount: 1, summary: "1 个子代理活跃")
+        let parent = AgentModel(id: "claude-main", title: "Claude Code · 主任务", brandId: "claude_code", role: "主代理", roleBadge: "主代理", workspace: "token-plan-monitor", phase: .running, elapsedLabel: "02:14", elapsedBaseSecs: 134, isBot: true, isBotDirect: true, subagentCount: palette == .hc ? 2 : 1, summary: palette == .hc ? "2 个子代理活跃" : "1 个子代理活跃")
         let child = AgentModel(id: "codex-check", title: "Codex · 检查", brandId: "codex", role: "审查", roleBadge: "审查", workspace: "token-plan-monitor", phase: .waitingApproval, elapsedLabel: "00:45", elapsedBaseSecs: 45, isSubagent: true)
-        let groups = [makeGroup(parent: parent, children: [child], id: "g-bento")]
+        var children = [child]
+        if palette == .hc {
+            children.append(AgentModel(id: "opencode-wait", title: "OpenCode · 排队等待", brandId: "opencode", role: "验证", roleBadge: "验证", workspace: "token-plan-monitor", phase: .waiting, isSubagent: true))
+        }
+        let groups = [makeGroup(parent: parent, children: children, id: "g-bento")]
         return DashboardSnapshot(
             planName: "Agent Plan", provider: "volcengine", offline: false, updatedAt: "2026-12-30 09:30",
             quotaUsed: 3.42, quotaTotal: 5.0,
@@ -291,7 +299,7 @@ enum PreviewM2Fixtures {
             models: base?.models ?? defaultModels,
             accounts: accounts, agentGroups: groups, metered: meteredSummary(),
             abiVersion: FFIBridge.expectedABIVersion,
-            dashboard: bentoDashboard(palette: palette),
+            dashboard: bentoDashboard(palette: palette, groups: groups),
             appearancePalette: palette, appearanceDensity: .bento,
             tokenModelRows: tokenModelRows()
         )
@@ -329,7 +337,7 @@ enum PreviewM2Fixtures {
             AccountSnapshot(
                 id: "volc_coding_hidden", name: "Coding Plan", brandId: "volcengine", provider: "volcengine",
                 windows: [
-                    QuotaWindowModel(id: "5h", label: "5 小时", remainingPercent: 71, usedPercent: 29, resetLabel: "2h45m后重置", resetPending: false, tone: "ok", risk: "ok", thresholdPercent: 10, timeProgress: 0.45),
+                    QuotaWindowModel(id: "5h", label: "5 小时", remainingPercent: 12, usedPercent: 88, resetLabel: "2h45m后重置", resetPending: false, tone: "error", risk: "error", thresholdPercent: 10, timeProgress: 0.45),
                     QuotaWindowModel(id: "7d", label: "每周", remainingPercent: 49, usedPercent: 51, resetLabel: "3d4h后重置", resetPending: false, tone: "ok", risk: "ok", thresholdPercent: 10, timeProgress: 0.54)
                 ],
                 isStale: false, updatedHint: "上次更新 12-30 09:30",
@@ -339,7 +347,11 @@ enum PreviewM2Fixtures {
         let hermes = AgentModel(id: "hermes-uw", title: "Hermes · 编排主会话", brandId: "hermes", role: "主代理", roleBadge: "主代理", workspace: "phase-m2", phase: .running, elapsedLabel: "03:42", elapsedBaseSecs: 222, isBot: true, isBotDirect: true, subagentCount: 2, summary: "2 个子代理活跃")
         let codex = AgentModel(id: "codex-uw", title: "Codex · 编译校验", brandId: "codex", role: "执行", roleBadge: "执行", workspace: "phase-m2", phase: .waitingApproval, elapsedLabel: "00:54", elapsedBaseSecs: 54, isSubagent: true)
         let opencode = AgentModel(id: "opencode-uw", title: "OpenCode · 测试检查", brandId: "opencode", role: "验证", roleBadge: "验证", workspace: "phase-m2", phase: .waiting, isSubagent: true)
-        let groups = [makeGroup(parent: hermes, children: [codex, opencode], id: "g-uw")]
+        let customBot = AgentModel(id: "custom-uw", title: "MyBot · nightly", brandId: "custom:mybot", role: "执行", roleBadge: "执行", workspace: "phase-m2", phase: .waiting)
+        let groups = [
+            makeGroup(parent: hermes, children: [codex, opencode], id: "g-uw"),
+            makeGroup(parent: customBot, children: [], id: "g-uw-custom")
+        ]
         return DashboardSnapshot(
             planName: "Agent Plan", provider: "volcengine", offline: true, updatedAt: "2026-12-30 09:30",
             quotaUsed: 3.42, quotaTotal: 5.0,
@@ -347,7 +359,7 @@ enum PreviewM2Fixtures {
             history: defaultHistory, agents: flattenAgents(groups), models: defaultModels,
             accounts: accounts, agentGroups: groups, metered: meteredSummary(),
             abiVersion: FFIBridge.expectedABIVersion,
-            dashboard: bentoDashboard(palette: .blue),
+            dashboard: bentoDashboard(palette: .blue, groups: groups),
             appearancePalette: .blue, appearanceDensity: .bento,
             tokenModelRows: tokenModelRows()
         )
@@ -382,6 +394,12 @@ enum PreviewM2Fixtures {
                 windows: [QuotaWindowModel(id: "5h", label: "5 小时", remainingPercent: 48, usedPercent: 52, resetLabel: "1h50m后重置", resetPending: false, tone: "ok", risk: "ok", thresholdPercent: 10, timeProgress: 0.63)],
                 isStale: false, updatedHint: "上次更新 12-30 09:30",
                 planName: "百炼 Coding", planTier: "Max", planTierSource: "parsed"
+            ),
+            AccountSnapshot(
+                id: "agy_headless", name: "Antigravity", brandId: "antigravity", provider: "antigravity",
+                windows: [QuotaWindowModel(id: "5h", label: "5 小时", remainingPercent: 12, usedPercent: 88, resetLabel: "45m后重置", resetPending: false, tone: "error", risk: "error", thresholdPercent: 10, timeProgress: 0.85)],
+                isStale: false, updatedHint: "上次更新 12-30 09:30",
+                planName: "Antigravity", planTier: "Pro", planTierSource: nil
             )
         ]
         let dshRemote = AgentModel(id: "dsh-remote", title: "DeepSeek Harness · 远程推理", brandId: "dsh", role: "执行", roleBadge: "执行", workspace: "remote-gpu", phase: .running, elapsedLabel: "04:18", elapsedBaseSecs: 258, isBot: true, isBotDirect: true, subagentCount: 2, summary: "2 个子代理活跃", remoteHost: remoteHostSample)
@@ -401,7 +419,7 @@ enum PreviewM2Fixtures {
             history: defaultHistory, agents: flattenAgents(groups), models: defaultModels,
             accounts: accounts, agentGroups: groups, metered: meteredSummary(),
             abiVersion: FFIBridge.expectedABIVersion,
-            dashboard: bentoDashboard(palette: .blue),
+            dashboard: bentoDashboard(palette: .blue, groups: groups),
             appearancePalette: .blue, appearanceDensity: .bento,
             tokenModelRows: tokenModelRows()
         )

@@ -30,6 +30,18 @@ enum PreviewExporterM2 {
 
     static func exportAll(to directory: URL, fixturePath: String? = nil) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        var previousHashes: [String: String] = [:]
+        if let prevData = try? Data(contentsOf: manifestURL),
+           let prevObj = try? JSONSerialization.jsonObject(with: prevData) as? [String: Any],
+           let prevPreviews = prevObj["previews"] as? [[String: Any]]
+        {
+            for item in prevPreviews {
+                if let file = item["file"] as? String, let sha = item["sha256"] as? String {
+                    previousHashes[file] = sha
+                }
+            }
+        }
         var entries: [[String: Any]] = []
 
         try exportOverviewGroup(to: directory, fixturePath: fixturePath, into: &entries)
@@ -39,19 +51,29 @@ enum PreviewExporterM2 {
         try exportSettingsAgentsGroup(to: directory, into: &entries)
         try exportHookupBlockedGroup(to: directory, into: &entries)
 
+        let changedPngs: [String]
+        if previousHashes.isEmpty {
+            changedPngs = expectedFileNames
+        } else {
+            changedPngs = entries.compactMap { entry in
+                guard let file = entry["file"] as? String, let sha = entry["sha256"] as? String else { return nil }
+                return previousHashes[file] == sha ? nil : file
+            }
+        }
+
         let manifest: [String: Any] = [
-            "phase": "Phase M2 Stage 3",
+            "phase": "Phase M2 Commit 4",
             "abi_version": FFIBridge.expectedABIVersion,
             "generated_at": ISO8601DateFormatter().string(from: Date()),
             "preview_count": entries.count,
-            "changed_pngs": expectedFileNames,
+            "changed_pngs": changedPngs,
             "previews": entries
         ]
         let data = try JSONSerialization.data(
             withJSONObject: manifest,
             options: [.prettyPrinted, .sortedKeys]
         )
-        try data.write(to: directory.appendingPathComponent("manifest.json"))
+        try data.write(to: manifestURL)
     }
 
     private static func exportOverviewGroup(
@@ -69,7 +91,7 @@ enum PreviewExporterM2 {
                 .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: .standardLight))
                 .environment(\.colorScheme, .light)
                 .environment(\.tpmPreviewRendering, true),
-            size: CGSize(width: 960, height: 680), scale: 2, opaque: true, mode: "standardLight", into: &entries
+            size: CGSize(width: 960, height: 860), scale: 2, opaque: true, mode: "standardLight", into: &entries
         )
         try append(
             directory: directory, fileName: "m2_overview_bento_dark.png",
@@ -77,7 +99,7 @@ enum PreviewExporterM2 {
                 .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: .standardDark))
                 .environment(\.colorScheme, .dark)
                 .environment(\.tpmPreviewRendering, true),
-            size: CGSize(width: 960, height: 680), scale: 2, opaque: true, mode: "standardDark", into: &entries
+            size: CGSize(width: 960, height: 860), scale: 2, opaque: true, mode: "standardDark", into: &entries
         )
         try append(
             directory: directory, fileName: "m2_overview_ultrawide_1440_dark.png",
@@ -85,7 +107,7 @@ enum PreviewExporterM2 {
                 .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: .standardDark))
                 .environment(\.colorScheme, .dark)
                 .environment(\.tpmPreviewRendering, true),
-            size: CGSize(width: 1440, height: 820), scale: 2, opaque: true, mode: "standardDark", into: &entries
+            size: CGSize(width: 1440, height: 1080), scale: 2, opaque: true, mode: "standardDark", into: &entries
         )
     }
 
@@ -134,13 +156,14 @@ enum PreviewExporterM2 {
         ]
         for (fileName, palette, mode, scheme) in paletteSpecs {
             let snap = PreviewM2Fixtures.overviewBentoSnapshot(palette: palette, fixturePath: fixturePath)
+            let height: CGFloat = palette == .hc ? 900 : 860
             try append(
                 directory: directory, fileName: fileName,
                 view: MainWindowView(snapshot: snap, abiVersion: FFIBridge.expectedABIVersion, previewMode: true, initialPage: .overview)
                     .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: mode))
                     .environment(\.colorScheme, scheme)
                     .environment(\.tpmPreviewRendering, true),
-                size: CGSize(width: 960, height: 680), scale: 2, opaque: true, mode: mode.displayName, into: &entries
+                size: CGSize(width: 960, height: height), scale: 2, opaque: true, mode: mode.displayName, into: &entries
             )
         }
 
@@ -156,7 +179,7 @@ enum PreviewExporterM2 {
                     .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: mode, reduceTransparency: true))
                     .environment(\.colorScheme, scheme)
                     .environment(\.tpmPreviewRendering, true),
-                size: CGSize(width: 960, height: 680), scale: 2, opaque: true, mode: "\(mode.displayName)-RT", into: &entries
+                size: CGSize(width: 960, height: 860), scale: 2, opaque: true, mode: "\(mode.displayName)-RT", into: &entries
             )
         }
     }
@@ -173,7 +196,7 @@ enum PreviewExporterM2 {
                 .environment(\.colorScheme, .dark)
                 .environment(\.tpmPreviewRendering, true)
                 .environment(\.tpmPreviewTooltipHost, PreviewM2Fixtures.remoteHostSample),
-            size: CGSize(width: 960, height: 760), scale: 2, opaque: true, mode: "standardDark", into: &entries
+            size: CGSize(width: 960, height: 1140), scale: 2, opaque: true, mode: "standardDark", into: &entries
         )
 
         let colSnap = PreviewM2Fixtures.islandCollapsedSnapshot()

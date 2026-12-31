@@ -7,6 +7,7 @@ struct HookupPage: View {
     var previewMode: Bool = false
     var previewForceZCodeRunning: Bool = true
     var preselectedTargetIds: [String]? = nil
+    var preselectionRevision: Int = 0
     @TPMTheme private var theme
     @StateObject private var store: HookupStore
     @State private var closedIDEsExpanded: Bool = false
@@ -17,21 +18,21 @@ struct HookupPage: View {
         runtime: FFIBridge.Runtime? = nil,
         previewMode: Bool = false,
         previewForceZCodeRunning: Bool = true,
-        preselectedTargetIds: [String]? = nil
+        preselectedTargetIds: [String]? = nil,
+        preselectionRevision: Int = 0
     ) {
         self.snapshot = snapshot
         self.runtime = runtime
         self.previewMode = previewMode
         self.previewForceZCodeRunning = previewForceZCodeRunning
         self.preselectedTargetIds = preselectedTargetIds
+        self.preselectionRevision = preselectionRevision
         let initialStore = HookupStore(
             runtime: runtime,
             previewMode: previewMode,
             forceZCodeRunning: previewMode && previewForceZCodeRunning
         )
-        if let ids = preselectedTargetIds, !ids.isEmpty {
-            initialStore.selectedIds = Set(ids)
-        }
+        initialStore.applyPreselection(preselectedTargetIds)
         _store = StateObject(wrappedValue: initialStore)
     }
 
@@ -66,14 +67,13 @@ struct HookupPage: View {
             if !previewMode {
                 store.probeTargets()
             }
-            if let ids = preselectedTargetIds, !ids.isEmpty {
-                store.selectedIds = Set(ids)
-            }
+            store.applyPreselection(preselectedTargetIds)
         }
         .onChange(of: preselectedTargetIds) { _, next in
-            if let ids = next, !ids.isEmpty {
-                store.selectedIds = Set(ids)
-            }
+            store.applyPreselection(next)
+        }
+        .onChange(of: preselectionRevision) { _, _ in
+            store.applyPreselection(preselectedTargetIds)
         }
     }
 
@@ -281,13 +281,24 @@ struct HookupPage: View {
         }
     }
 
-    private func resultBanner(_ text: String) -> some View {
-        let color: RGBA
-        switch store.resultBannerTone {
-        case "ok": color = RGBA(hex: "#166534")
-        case "rolled_back", "blocked": color = R10CTokens.resetPendingPill(for: theme.mode).foreground
-        default: color = VaultUXTokens.clearConfirm(for: theme.mode).text
+    static func resultBannerForeground(tone: String, mode: TPMThemeMode) -> RGBA {
+        switch tone {
+        case "ok":
+            switch mode {
+            case .standardLight: return RGBA(hex: "#0E5422")
+            case .hcLight: return RGBA(hex: "#0D4F26")
+            case .standardDark: return RGBA(hex: "#6EE79C")
+            case .hcDark: return RGBA(hex: "#86EFAC")
+            }
+        case "rolled_back", "blocked":
+            return ResolvedTheme.fixed(mode).waitingApprovalPill.foreground
+        default:
+            return VaultUXTokens.clearConfirm(for: mode).text
         }
+    }
+
+    private func resultBanner(_ text: String) -> some View {
+        let color = Self.resultBannerForeground(tone: store.resultBannerTone, mode: theme.mode)
         return HStack(spacing: 6) {
             Text(text)
                 .font(.system(size: 11, weight: .semibold))
@@ -299,6 +310,13 @@ struct HookupPage: View {
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(theme.tokens.well.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    theme.isHighContrast ? (theme.hcBorderColor ?? color).color : Color.clear,
+                    lineWidth: 1
+                )
         )
     }
 
@@ -393,14 +411,22 @@ struct HookupTargetCard: View {
                         .foregroundStyle(primaryText)
                         .lineLimit(1)
                     if zcodeRunning {
+                        let zcodePill = R10CTokens.resetPendingPill(for: theme.mode)
                         Text(ZCodeBlockedCardTokens.pillLabel)
                             .font(.system(size: HookupGridMetrics.copyActionFontSize, weight: .semibold))
-                            .foregroundStyle(R10CTokens.resetPendingPill(for: theme.mode).foreground.color)
+                            .foregroundStyle(zcodePill.foreground.color)
                             .padding(.horizontal, 5)
                             .frame(height: 14)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(R10CTokens.resetPendingPill(for: theme.mode).effectiveBackground.color)
+                                    .fill(zcodePill.effectiveBackground.color)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(
+                                        zcodePill.hasBorder ? zcodePill.foreground.color : Color.clear,
+                                        lineWidth: 1
+                                    )
                             )
                     }
                 }

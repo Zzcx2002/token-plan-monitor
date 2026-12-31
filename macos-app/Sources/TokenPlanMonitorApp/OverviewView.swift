@@ -35,12 +35,8 @@ struct OverviewPage: View {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
     }
 
-    private var activeCount: Int {
-        snapshot.effectiveAgentGroups.reduce(0) { partial, group in
-            let parentActive = group.parent?.phase.isActive == true ? 1 : 0
-            let children = group.subagents.filter { $0.phase.isActive }.count
-            return partial + parentActive + children
-        }
+    private var pulsingCount: Int {
+        PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups)
     }
 
     var body: some View {
@@ -102,7 +98,7 @@ struct OverviewPage: View {
 
     private func updateClock() {
         let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
+        clock.update(activeAgentCount: reduced ? 0 : pulsingCount, reduceMotion: reduced)
     }
 
     private var quotaCard: some View {
@@ -178,21 +174,32 @@ struct OverviewPage: View {
     }
 
     private var agentCard: some View {
-        CardContainer(theme: theme, padding: 10) {
+        let groups = snapshot.effectiveAgentGroups
+        let hasRemote = groups.contains { group in
+            let pRemote = group.parent.flatMap { RemotePillMetrics.normalizedHost($0.remoteHost) } != nil
+            let cRemote = group.subagents.contains { RemotePillMetrics.normalizedHost($0.remoteHost) != nil }
+            return pRemote || cRemote
+        }
+        let totalRows = groups.reduce(0) { partial, group in
+            partial + (group.isOrphan ? group.subagents.count : (group.parent != nil ? 1 : 0) + group.subagents.count)
+        }
+        let sectionTitle = hasRemote ? "AI Agent（含远程）" : "本地 AI Agent"
+        let countLabel = totalRows > groups.count ? "\(groups.count) 组 · \(totalRows) 项" : "\(groups.count) 组"
+        return SchemeACard(palette: palette, padding: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("本地 AI Agent")
+                    Text(sectionTitle)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(palette.text.color)
                     Spacer(minLength: 4)
-                    Text("\(snapshot.effectiveAgentGroups.count) 组")
+                    Text(countLabel)
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .foregroundStyle(palette.muted.color)
                 }
                 GeometryReader { geo in
                     let rowWidth = max(380, geo.size.width)
                     AgentGroupRowsView(
-                        groups: snapshot.effectiveAgentGroups,
+                        groups: groups,
                         mode: .overview,
                         theme: theme,
                         rowWidth: rowWidth,
@@ -226,11 +233,11 @@ struct OverviewPage: View {
     }
 
     private var modelShareCard: some View {
-        CardContainer(theme: theme, padding: 10) {
+        SchemeACard(palette: palette, padding: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("模型占比")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(theme.tokens.text.color)
+                    .foregroundStyle(palette.text.color)
                 ForEach(snapshot.models) { model in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
@@ -241,18 +248,18 @@ struct OverviewPage: View {
                             )
                             Text(model.name)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(theme.tokens.text.color)
+                                .foregroundStyle(palette.text.color)
                             Spacer()
                             Text("\(Int((model.share * 100).rounded()))%")
                                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(theme.tokens.sub.color)
+                                .foregroundStyle(palette.muted.color)
                         }
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 RoundedRectangle(cornerRadius: 3)
-                                    .fill(theme.tokens.progressTrack.color)
+                                    .fill(palette.wellInset.color)
                                 RoundedRectangle(cornerRadius: 3)
-                                    .fill(theme.tokens.accentNonText.color)
+                                    .fill(palette.accent.color)
                                     .frame(width: max(2, geo.size.width * CGFloat(model.share)))
                             }
                         }

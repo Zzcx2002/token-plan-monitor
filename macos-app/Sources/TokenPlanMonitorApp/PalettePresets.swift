@@ -309,8 +309,8 @@ struct SchemeAPalette: Equatable {
     static let hcLight = SchemeAPalette(
         id: .hc, isDark: false,
         surface: RGBA(hex: "#EAEAF0"), card: RGBA(hex: "#FFFFFF"),
-        cardElevated: RGBA(hex: "#FFFFFF"), wellInset: RGBA(hex: "#EDEEF3"),
-        field: RGBA(hex: "#EDEEF3"), hudSlotActive: RGBA(hex: "#E3ECFC"),
+        cardElevated: RGBA(hex: "#FFFFFF"), wellInset: RGBA(hex: "#E2E4EB"),
+        field: RGBA(hex: "#E2E4EB"), hudSlotActive: RGBA(hex: "#E3ECFC"),
         hover: RGBA(hex: "#E4ECFA"), border: RGBA(hex: "#5E626E"),
         seam: RGBA(hex: "#5E626E"), cardOuterBorder: RGBA(hex: "#5E626E"),
         softTint: RGBA(r255: 8, g255: 62, b255: 160, alpha: 36.0 / 255.0),

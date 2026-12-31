@@ -35,6 +35,28 @@ enum FFIAgentOps {
         )
     }
 
+    static func parseAgentsConfig(_ dict: [String: Any]?) -> AgentsConfigModel? {
+        guard let dict else { return nil }
+        let inner = (dict["agents"] as? [String: Any]) ?? dict
+        let customRaw = (inner["custom_agents"] as? [[String: Any]]) ?? []
+        let customAgents: [CustomAgentConfigModel] = customRaw.compactMap { item in
+            guard let id = item["agent_id"] as? String,
+                  let label = item["label"] as? String,
+                  let pattern = item["pattern"] as? String
+            else { return nil }
+            return CustomAgentConfigModel(agentId: id, label: label, pattern: pattern)
+        }
+        return AgentsConfigModel(
+            enabled: (inner["enabled"] as? Bool) ?? true,
+            showFloatingIsland: (inner["show_floating_island"] as? Bool) ?? true,
+            showOnCard: (inner["show_on_card"] as? Bool) ?? true,
+            islandShowIdle: (inner["island_show_idle"] as? Bool) ?? true,
+            monitorOrcaSessions: (inner["monitor_orca_sessions"] as? Bool) ?? true,
+            enabledAgents: (inner["enabled_agents"] as? [String]) ?? [],
+            customAgents: customAgents
+        )
+    }
+
     static func parseUpdateReport(_ dict: [String: Any]?) -> AgentUpdateReportModel? {
         guard let dict = dict else { return nil }
         let results = (dict["results"] as? [[String: Any]] ?? []).compactMap { r -> AgentUpdateResultModel? in
@@ -206,21 +228,36 @@ extension FFIBridge.Runtime {
         masterEnabled: Bool,
         showIsland: Bool,
         showOnCard: Bool,
-        islandShowIdle: Bool
+        islandShowIdle: Bool,
+        monitorOrca: Bool = true,
+        customKeywords: String = ""
     ) -> [String: Any] {
-        var agentsMap: [String: Any] = [:]
-        for id in AgentCatalogRegistry.allEntries.map(\.agentId) {
-            agentsMap[id] = enabledAgents.contains(id)
-        }
+        let separators = CharacterSet(charactersIn: ",，")
+        let customSpecs: [[String: Any]] = customKeywords
+            .components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .enumerated()
+            .map { idx, pat in
+                [
+                    "agent_id": "custom_\(idx)",
+                    "label": pat,
+                    "pattern": pat
+                ]
+            }
         return dispatchJSON([
             "cmd": "save_config",
             "payload": [
                 "agents": [
-                    "enabled": masterEnabled,
-                    "show_island": showIsland,
-                    "show_on_card": showOnCard,
-                    "island_show_idle": islandShowIdle,
-                    "agents": agentsMap
+                    "agents": [
+                        "enabled": masterEnabled,
+                        "show_floating_island": showIsland,
+                        "show_on_card": showOnCard,
+                        "island_show_idle": islandShowIdle,
+                        "monitor_orca_sessions": monitorOrca,
+                        "enabled_agents": Array(Set(enabledAgents)).sorted(),
+                        "custom_agents": customSpecs
+                    ]
                 ]
             ]
         ])

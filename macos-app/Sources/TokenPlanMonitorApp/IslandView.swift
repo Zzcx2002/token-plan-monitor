@@ -21,12 +21,8 @@ struct IslandView: View {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
     }
 
-    private var activeCount: Int {
-        snapshot.effectiveAgentGroups.reduce(0) { partial, group in
-            let parentActive = group.parent?.phase.isActive == true ? 1 : 0
-            let children = group.subagents.filter { $0.phase.isActive }.count
-            return partial + parentActive + children
-        }
+    private var pulsingCount: Int {
+        PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups)
     }
 
     var body: some View {
@@ -40,7 +36,7 @@ struct IslandView: View {
                         groups: Array(snapshot.effectiveAgentGroups.prefix(2)),
                         mode: .island,
                         theme: islandTheme,
-                        rowWidth: IslandGridMetrics.expandedWidth,
+                        rowWidth: IslandGridMetrics.expandedRowWidth,
                         clock: forceStaticPhases ? nil : clock,
                         staticReduceMotion: motionReduced,
                         elapsedTickSeconds: 0
@@ -72,7 +68,7 @@ struct IslandView: View {
 
     private func updateClock() {
         let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
+        clock.update(activeAgentCount: reduced ? 0 : pulsingCount, reduceMotion: reduced)
     }
 
     private var header: some View {
@@ -120,28 +116,80 @@ struct IslandView: View {
     }
 }
 
+struct IslandCollapsedPresentation: Equatable {
+    let lead: AgentModel?
+    let titleText: String?
+    let accessibleLabel: String
+    let statusPhase: AgentPhaseKind
+    let statusLabel: String
+}
+
 /// Non-notch fallback: floating obsidian capsule docked under the menu bar.
 struct IslandFloatingCapsuleView: View {
     let snapshot: DashboardSnapshot
     private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
 
-    var body: some View {
-        let lead = snapshot.effectiveAgentGroups.compactMap(\.parent).first
-        let compactLabel = lead.map { IslandTitleFormatter.displayTitle(for: $0, surface: .collapsed) } ?? ""
+    static func resolve(snapshot: DashboardSnapshot) -> IslandCollapsedPresentation {
+        let groups = snapshot.effectiveAgentGroups
+        let parents = groups.compactMap(\.parent)
+        let subagents = groups.flatMap(\.subagents)
+        let allRows = parents + subagents
+        let lead = parents.first(where: { $0.phase.isActive })
+            ?? subagents.first(where: { $0.phase.isActive })
+            ?? parents.first
+            ?? subagents.first
+        let titleText: String?
+        if let lead {
+            let compact = IslandTitleFormatter.displayTitle(for: lead, surface: .collapsed)
+            titleText = compact.isEmpty ? nil : compact
+        } else {
+            titleText = "Token Plan Monitor"
+        }
         let accessibleLabel = lead.map { IslandTitleFormatter.fullAccessibleTitle(for: $0) } ?? "macOS 灵动岛"
+        if let activeLead = (lead?.phase.isActive == true ? lead : allRows.first(where: { $0.phase.isActive })) {
+            return IslandCollapsedPresentation(
+                lead: lead,
+                titleText: titleText,
+                accessibleLabel: accessibleLabel,
+                statusPhase: activeLead.phase,
+                statusLabel: activeLead.phase.shortPillLabel
+            )
+        }
+        return IslandCollapsedPresentation(
+            lead: lead,
+            titleText: titleText,
+            accessibleLabel: accessibleLabel,
+            statusPhase: .idle,
+            statusLabel: "空闲"
+        )
+    }
+
+    private func statusColor(for phase: AgentPhaseKind) -> Color {
+        switch phase {
+        case .running: return SemanticTokens.islandLink.color
+        case .waitingApproval: return SemanticTokens.offlinePillIsland.foreground.color
+        case .waiting: return PhaseIconSpec.waitingCapsuleStyle(for: .standardDark, islandSurface: true).foreground.color
+        default: return SemanticTokens.islandSub.color
+        }
+    }
+
+    var body: some View {
+        let state = Self.resolve(snapshot: snapshot)
         return HStack(spacing: 6) {
-            if let lead, !IslandTitleFormatter.hasBrandIconPNG(brandId: lead.brandId) {
+            if let lead = state.lead, !IslandTitleFormatter.hasBrandIconPNG(brandId: lead.brandId) {
                 Image(systemName: "globe")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(SemanticTokens.islandSub.color)
             } else {
-                BrandIconView(id: lead?.brandId ?? "orca", size: 14, theme: islandTheme, island: true)
+                BrandIconView(id: state.lead?.brandId ?? "orca", size: 14, theme: islandTheme, island: true)
             }
-            Text(compactLabel.isEmpty ? "Token Plan Monitor" : compactLabel)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(SemanticTokens.islandText.color)
-                .lineLimit(1)
-            if let host = RemotePillMetrics.normalizedHost(lead?.remoteHost) {
+            if let title = state.titleText {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(SemanticTokens.islandText.color)
+                    .lineLimit(1)
+            }
+            if let host = RemotePillMetrics.normalizedHost(state.lead?.remoteHost) {
                 RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
             }
             Spacer(minLength: 4)
@@ -150,9 +198,10 @@ struct IslandFloatingCapsuleView: View {
             } else if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
             } else {
-                Text("空闲")
+                Text(state.statusLabel)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(SemanticTokens.islandSub.color)
+                    .foregroundStyle(statusColor(for: state.statusPhase))
+                    .lineLimit(1)
             }
         }
         .padding(.horizontal, 10)
@@ -165,8 +214,8 @@ struct IslandFloatingCapsuleView: View {
             Capsule(style: .continuous)
                 .strokeBorder(SemanticTokens.islandHairline.color, lineWidth: 1)
         )
-        .help(accessibleLabel)
-        .accessibilityLabel(accessibleLabel)
+        .help(state.accessibleLabel)
+        .accessibilityLabel(state.accessibleLabel)
     }
 }
 

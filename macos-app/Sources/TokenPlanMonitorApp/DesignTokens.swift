@@ -246,6 +246,19 @@ enum SemanticTokens {
         hasBorder: false
     )
 
+    static let waitingApprovalPillHCLight = PillTokens(
+        foreground: RGBA(hex: "#783500"),
+        backgroundBase: RGBA(hex: "#FEF1DC"),
+        backgroundTint: .clear,
+        hasBorder: true
+    )
+    static let waitingApprovalPillHCDark = PillTokens(
+        foreground: RGBA(hex: "#FFE08A"),
+        backgroundBase: RGBA(hex: "#3A2910"),
+        backgroundTint: .clear,
+        hasBorder: true
+    )
+
     /// `openclaw` dark circular backing: rgba(255,255,255,0.35), borderless.
     static let openclawDarkBacking = RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.35)
 }
@@ -299,9 +312,25 @@ struct ResolvedTheme: Equatable {
     }
 
     var isDark: Bool { mode.isDark }
+    var isHighContrast: Bool { mode == .hcLight || mode == .hcDark }
+    var hcBorderColor: RGBA? {
+        switch mode {
+        case .hcLight: return RGBA(hex: "#5E626E")
+        case .hcDark: return RGBA(hex: "#8E94A4")
+        default: return nil
+        }
+    }
 
     var botBadge: PillTokens { isDark ? SemanticTokens.botBadgeDark : SemanticTokens.botBadgeLight }
     var offlinePill: PillTokens { isDark ? SemanticTokens.offlinePillDark : SemanticTokens.offlinePillLight }
+    var waitingApprovalPill: PillTokens {
+        switch mode {
+        case .hcLight: return SemanticTokens.waitingApprovalPillHCLight
+        case .hcDark: return SemanticTokens.waitingApprovalPillHCDark
+        case .standardLight: return SemanticTokens.offlinePillLight
+        case .standardDark: return SemanticTokens.offlinePillDark
+        }
+    }
 
     static func resolve(
         colorScheme: ColorScheme,

@@ -270,7 +270,7 @@ struct ClearConfirmBar: View {
     }
 }
 
-/// 30pt trailing `显示`/`隐藏` draft toggle; disabled and grayed when the draft is empty.
+/// 30pt trailing `显示`/`隐藏` draft toggle; keeps AA/AAA border legibility when empty.
 struct DraftRevealToggle: View {
     @ObservedObject var model: VaultKeyFieldModel
     let theme: ResolvedTheme
@@ -278,20 +278,29 @@ struct DraftRevealToggle: View {
     var body: some View {
         let tokens = VaultUXTokens.revealToggle(for: theme.mode)
         Button {
+            guard model.canReveal else { return }
             model.toggleReveal()
         } label: {
             Text(model.revealed ? VaultUXTokens.hideLabel : VaultUXTokens.revealLabel)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle((model.canReveal ? tokens.text : tokens.disabledText).color)
                 .lineLimit(1)
-                .frame(width: VaultUXTokens.revealSlotWidth, height: 28)
+                .padding(.horizontal, 6)
+                .frame(minWidth: VaultUXTokens.revealSlotWidth, minHeight: 28, maxHeight: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(tokens.background.color)
                 )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            theme.tokens.wellBorder.color.opacity(model.canReveal ? 0.9 : 0.65),
+                            lineWidth: 1
+                        )
+                )
         }
         .buttonStyle(.plain)
-        .disabled(!model.canReveal)
+        .allowsHitTesting(model.canReveal)
         .accessibilityLabel(model.revealed ? VaultUXTokens.hideLabel : VaultUXTokens.revealLabel)
     }
 }

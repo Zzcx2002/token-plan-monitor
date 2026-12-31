@@ -56,7 +56,8 @@ struct SettingsWindowView: View {
             wrappedValue: SettingsAgentsStore(
                 runtime: runtime,
                 initialScan: snapshot?.installedAgentsScan,
-                initialUpdates: snapshot?.agentUpdates
+                initialUpdates: snapshot?.agentUpdates,
+                initialConfig: snapshot?.agentsConfig
             )
         )
         _selectedPalette = State(initialValue: snapshot?.appearancePalette ?? .blue)

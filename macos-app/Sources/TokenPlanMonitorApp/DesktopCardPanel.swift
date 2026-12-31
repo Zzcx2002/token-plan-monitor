@@ -28,7 +28,6 @@ struct DesktopCardView: View {
     let snapshot: DashboardSnapshot
     var forceStaticPhases: Bool = false
     @TPMTheme private var theme
-    @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
 
     private var motionReduced: Bool {
@@ -38,12 +37,12 @@ struct DesktopCardView: View {
             || MotionMetrics.reduceMotionEnabled(theme: theme)
     }
 
-    private var activeCount: Int {
-        snapshot.effectiveAgentGroups.reduce(0) { partial, group in
-            let parentActive = group.parent?.phase.isActive == true ? 1 : 0
-            let children = group.subagents.filter { $0.phase.isActive }.count
-            return partial + parentActive + children
-        }
+    static func usesBrandPNG(for agent: AgentModel) -> Bool {
+        IslandTitleFormatter.hasBrandIconPNG(brandId: agent.brandId)
+    }
+
+    static func chipDisplayTitle(for agent: AgentModel) -> String {
+        IslandTitleFormatter.displayTitle(for: agent, surface: .expanded)
     }
 
     private var agentRows: [AgentModel] {
@@ -95,21 +94,13 @@ struct DesktopCardView: View {
             .padding(DesktopCardMetrics.outerInset)
         }
         .frame(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
-        .onAppear { updateClock() }
-        .onDisappear { clock.stop() }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
             )
         ) { _ in
             reduceMotionMonitor.refresh()
-            updateClock()
         }
-    }
-
-    private func updateClock() {
-        let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : activeCount, reduceMotion: reduced)
     }
 
     private var header: some View {
@@ -146,9 +137,9 @@ struct DesktopCardView: View {
     }
 
     private var agentFooter: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             ForEach(agentRows.prefix(3)) { agent in
-                let chipTitle = IslandTitleFormatter.displayTitle(for: agent, surface: .collapsed)
+                let chipTitle = Self.chipDisplayTitle(for: agent)
                 let fullTitle = IslandTitleFormatter.fullAccessibleTitle(for: agent)
                 HStack(spacing: 3) {
                     PhaseAnimatedIndicatorView(
@@ -159,7 +150,9 @@ struct DesktopCardView: View {
                         reduceMotion: motionReduced,
                         forceStatic: forceStaticPhases
                     )
-                    if !IslandTitleFormatter.hasBrandIconPNG(brandId: agent.brandId) {
+                    if Self.usesBrandPNG(for: agent) {
+                        BrandIconView(id: agent.brandId, size: 12, theme: theme)
+                    } else {
                         Image(systemName: "globe")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(theme.tokens.sub.color)
@@ -168,7 +161,7 @@ struct DesktopCardView: View {
                         RemotePillView(
                             host: host,
                             isDark: theme.isDark,
-                            isHighContrast: theme.mode == .hcLight || theme.mode == .hcDark,
+                            isHighContrast: theme.isHighContrast,
                             compactSurface: true
                         )
                     }
@@ -176,17 +169,20 @@ struct DesktopCardView: View {
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .semibold))
                         .foregroundStyle(theme.tokens.text.color)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: 0))
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(
                             agent.phase.isTicking ? theme.tokens.text.color : theme.tokens.sub.color
                         )
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
                 .help(fullTitle)
                 .accessibilityLabel(fullTitle)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            Spacer(minLength: 0)
         }
     }
 

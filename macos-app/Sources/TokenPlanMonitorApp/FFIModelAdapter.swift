@@ -184,6 +184,7 @@ enum FFIModelAdapter {
             meteredPrefs: FFIDashboardAdapter.parseMeteredPrefs(obj["metered_prefs"] as? [String: Any]),
             installedAgentsScan: FFIAgentOps.parseScanSnapshot(obj["installed_agents_scan"] as? [String: Any]),
             agentUpdates: FFIAgentOps.parseUpdateReport(obj["agent_updates"] as? [String: Any]),
+            agentsConfig: FFIAgentOps.parseAgentsConfig(obj["agents_config"] as? [String: Any]),
             appearancePalette: appearancePalette,
             appearanceDensity: appearanceDensity,
             tokenModelRows: tokenModelRows,

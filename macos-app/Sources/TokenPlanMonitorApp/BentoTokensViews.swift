@@ -226,12 +226,44 @@ struct BentoTokensSection: View {
         }
     }
 
+    static func columnWidth(colId: Int, colCount: Int) -> CGFloat? {
+        if colId == 0 { return nil }
+        if colCount == 9 {
+            switch colId {
+            case 1: return 68
+            case 2: return 56
+            case 3: return 68
+            case 4: return 64
+            case 5: return 72
+            case 6: return 60
+            case 7: return 72
+            case 8: return 104
+            default: return 64
+            }
+        }
+        switch colId {
+        case 1: return 64
+        case 3: return 60
+        case 4: return 56
+        case 5: return 64
+        case 8: return 68
+        default: return 60
+        }
+    }
+
+    static func fixedTrailingWidth(colCount: Int) -> CGFloat {
+        let ids = colCount == 9 ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 3, 4, 5, 8]
+        return ids.compactMap { columnWidth(colId: $0, colCount: colCount) }.reduce(0, +)
+            + CGFloat(ids.count) * 4
+    }
+
     private func tableHeader(colCount: Int) -> some View {
         let cols: [(Int, String)] = colCount == 9
             ? [(0, "模型"), (1, "来源"), (2, "请求数"), (3, "输入"), (4, "输出"), (5, "缓存读"), (6, "命中率"), (7, "估算花费"), (8, "占比与合计")]
             : [(0, "模型"), (1, "来源"), (3, "输入"), (4, "输出"), (5, "缓存读"), (8, "合计")]
         return HStack(spacing: 4) {
             ForEach(cols, id: \.0) { cid, title in
+                let fixedW = Self.columnWidth(colId: cid, colCount: colCount)
                 Button {
                     if sortColumn == cid { sortAscending.toggle() }
                     else { sortColumn = cid; sortAscending = false }
@@ -247,7 +279,11 @@ struct BentoTokensSection: View {
                                 .foregroundStyle(palette.accentLink.color)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: cid <= 1 ? .leading : .trailing)
+                    .frame(
+                        minWidth: fixedW == nil ? (colCount == 9 ? 170 : 150) : nil,
+                        maxWidth: fixedW == nil ? .infinity : fixedW,
+                        alignment: cid <= 1 ? .leading : .trailing
+                    )
                 }
                 .buttonStyle(.plain)
                 .tpmLinkPointer()
@@ -263,33 +299,33 @@ struct BentoTokensSection: View {
             }
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(palette.text.color)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: colCount == 9 ? 170 : 150, maxWidth: .infinity, alignment: .leading)
             Text(row.sourceLabel)
                 .font(.system(size: 11))
                 .foregroundStyle(palette.textSecondary.color)
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: Self.columnWidth(colId: 1, colCount: colCount), alignment: .leading)
             if colCount == 9 {
-                numCell("\(row.requests)")
+                numCell("\(row.requests)", width: Self.columnWidth(colId: 2, colCount: colCount))
             }
-            numCell(TokenFormat.compact(row.dims.input))
-            numCell(TokenFormat.compact(row.dims.output))
-            numCell(TokenFormat.compact(row.dims.cacheRead))
+            numCell(TokenFormat.compact(row.dims.input), width: Self.columnWidth(colId: 3, colCount: colCount))
+            numCell(TokenFormat.compact(row.dims.output), width: Self.columnWidth(colId: 4, colCount: colCount))
+            numCell(TokenFormat.compact(row.dims.cacheRead), width: Self.columnWidth(colId: 5, colCount: colCount))
             if colCount == 9 {
-                numCell(String(format: "%.1f%%", row.cacheHitRatePct))
-                numCell(cost > 0 ? String(format: "%@%.2f", symbol, cost) : "—")
-                numCell(String(format: "%.0f%% · %@", share, TokenFormat.compact(row.dims.total)))
+                numCell(String(format: "%.1f%%", row.cacheHitRatePct), width: Self.columnWidth(colId: 6, colCount: colCount))
+                numCell(cost > 0 ? String(format: "%@%.2f", symbol, cost) : "—", width: Self.columnWidth(colId: 7, colCount: colCount))
+                numCell(String(format: "%.0f%% · %@", share, TokenFormat.compact(row.dims.total)), width: Self.columnWidth(colId: 8, colCount: colCount))
             } else {
-                numCell(TokenFormat.compact(row.dims.total))
+                numCell(TokenFormat.compact(row.dims.total), width: Self.columnWidth(colId: 8, colCount: colCount))
             }
         }
     }
 
-    private func numCell(_ text: String) -> some View {
+    private func numCell(_ text: String, width: CGFloat?) -> some View {
         Text(text)
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(palette.textSecondary.color)
             .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(width: width, alignment: .trailing)
     }
 }

@@ -66,18 +66,20 @@ struct WellContainer<Content: View>: View {
     var cornerRadius: CGFloat = 8
     var padding: CGFloat = 10
     @ViewBuilder let content: () -> Content
+    @Environment(\.tpmPaletteId) private var paletteId
 
     var body: some View {
+        let palette = SchemeAPalette.resolve(selected: paletteId, theme: theme)
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(theme.tokens.well.color)
+                    .fill(palette.wellInset.color)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(theme.tokens.wellBorder.color, lineWidth: 1)
+                    .strokeBorder((palette.hcBorder ?? theme.tokens.wellBorder).color, lineWidth: 1)
             )
     }
 }
@@ -89,6 +91,7 @@ struct PillLabel: View {
     var fontSize: CGFloat = 10
     var height: CGFloat = 20
     var cornerRadius: CGFloat = 6
+    var borderColor: RGBA? = nil
 
     var body: some View {
         Text(text)
@@ -100,6 +103,13 @@ struct PillLabel: View {
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(tokens.effectiveBackground.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        tokens.hasBorder ? (borderColor ?? tokens.foreground).color : Color.clear,
+                        lineWidth: 1
+                    )
             )
     }
 }

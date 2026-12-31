@@ -110,6 +110,11 @@ final class HookupStore: ObservableObject {
         expandedDrawerId = expandedDrawerId == id ? nil : id
     }
 
+    func applyPreselection(_ ids: [String]?) {
+        guard let ids, !ids.isEmpty else { return }
+        selectedIds = Set(ids)
+    }
+
     func probeTargets() {
         guard let runtime = runtime else {
             probeCompleted = true

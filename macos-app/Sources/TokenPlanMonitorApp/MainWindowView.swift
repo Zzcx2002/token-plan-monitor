@@ -63,6 +63,7 @@ final class AppNavigationState: ObservableObject {
     @Published var selectedPalette: DashboardPaletteKind
     @Published var selectedDensity: DashboardDensityKind
     @Published var preselectedHookupClis: [String]? = nil
+    @Published var preselectionRevision: Int = 0
 
     init(
         selectedPage: MainPage = .overview,
@@ -76,6 +77,7 @@ final class AppNavigationState: ObservableObject {
 
     func switchToHookup(preselecting clis: [String]) {
         preselectedHookupClis = clis
+        preselectionRevision &+= 1
         selectedPage = .hookup
     }
 }
@@ -87,15 +89,12 @@ struct MainWindowView: View {
     var initialPage: MainPage = .overview
     var previewSidebarCollapsed: Bool = false
     var runtime: FFIBridge.Runtime? = nil
-    var navState: AppNavigationState? = nil
+    @ObservedObject var navState: AppNavigationState
     var onOpenSettings: () -> Void = {}
 
     @TPMTheme private var theme
-    @State private var selectedPage: MainPage
     @State private var sidebarCollapsed: Bool
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var localPalette: DashboardPaletteKind
-    @State private var localDensity: DashboardDensityKind
 
     init(
         snapshot: DashboardSnapshot,
@@ -113,30 +112,30 @@ struct MainWindowView: View {
         self.initialPage = initialPage
         self.previewSidebarCollapsed = previewSidebarCollapsed
         self.runtime = runtime
-        self.navState = navState
         self.onOpenSettings = onOpenSettings
-        _selectedPage = State(initialValue: navState?.selectedPage ?? initialPage)
+        let resolvedNav = navState ?? AppNavigationState(
+            selectedPage: initialPage,
+            selectedPalette: snapshot.appearancePalette,
+            selectedDensity: snapshot.appearanceDensity
+        )
+        _navState = ObservedObject(wrappedValue: resolvedNav)
         _sidebarCollapsed = State(initialValue: previewSidebarCollapsed)
-        _localPalette = State(initialValue: navState?.selectedPalette ?? snapshot.appearancePalette)
-        _localDensity = State(initialValue: navState?.selectedDensity ?? snapshot.appearanceDensity)
     }
 
-    private var activePage: MainPage { navState?.selectedPage ?? selectedPage }
-    private var activePalette: DashboardPaletteKind { navState?.selectedPalette ?? localPalette }
-    private var activeDensity: DashboardDensityKind { navState?.selectedDensity ?? localDensity }
+    private var activePage: MainPage { navState.selectedPage }
+    private var activePalette: DashboardPaletteKind { navState.selectedPalette }
+    private var activeDensity: DashboardDensityKind { navState.selectedDensity }
 
     private var pageMaxWidth: CGFloat {
         activePage == .hookup ? MainWindowMetrics.hookupMaxWidth : MainWindowMetrics.dashboardMaxWidth
     }
 
     private func setPage(_ next: MainPage) {
-        selectedPage = next
-        navState?.selectedPage = next
+        navState.selectedPage = next
     }
 
     private func setDensity(_ next: DashboardDensityKind) {
-        localDensity = next
-        navState?.selectedDensity = next
+        navState.selectedDensity = next
         runtime?.saveAppearancePrefs(density: next)
     }
 
@@ -252,7 +251,7 @@ struct MainWindowView: View {
                 .tpmScrollEdgeSoft()
             }
         }
-        .background(theme.tokens.page.color)
+        .background(SchemeAPalette.resolve(selected: activePalette, theme: theme).surface.color)
     }
 
     @ViewBuilder
@@ -284,7 +283,8 @@ struct MainWindowView: View {
                 snapshot: snapshot,
                 runtime: runtime,
                 previewMode: previewMode,
-                preselectedTargetIds: navState?.preselectedHookupClis
+                preselectedTargetIds: navState.preselectedHookupClis,
+                preselectionRevision: navState.preselectionRevision
             )
             .frame(maxWidth: SettingsWindowMetrics.contentColumnMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -301,6 +301,11 @@ struct SidebarView: View {
     let collapsed: Bool
     let onToggleCollapse: () -> Void
     @TPMTheme private var theme
+    @Environment(\.tpmPaletteId) private var paletteId
+
+    private var palette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: paletteId, theme: theme)
+    }
 
     var body: some View {
         VStack(alignment: collapsed ? .center : .leading, spacing: 6) {
@@ -310,10 +315,10 @@ struct SidebarView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Token Plan")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(theme.tokens.text.color)
+                            .foregroundStyle(palette.text.color)
                         Text("Monitor")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(theme.tokens.sub.color)
+                            .foregroundStyle(palette.muted.color)
                     }
                 }
                 Spacer(minLength: 0)
@@ -329,7 +334,7 @@ struct SidebarView: View {
             Button(action: onToggleCollapse) {
                 Image(systemName: collapsed ? "chevron.right" : "chevron.left")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.tokens.sub.color)
+                    .foregroundStyle(palette.muted.color)
                     .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
@@ -351,7 +356,7 @@ struct SidebarView: View {
             HStack(spacing: 8) {
                 if selected {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(theme.tokens.accentNonText.color)
+                        .fill(palette.accent.color)
                         .frame(width: 3, height: 16)
                 } else if !collapsed {
                     Color.clear.frame(width: 3, height: 16)
@@ -359,12 +364,12 @@ struct SidebarView: View {
                 Image(systemName: page.symbolName)
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 18, height: 18)
-                    .foregroundStyle(selected ? theme.tokens.text.color : theme.tokens.sub.color)
+                    .foregroundStyle(selected ? palette.text.color : palette.muted.color)
                 if !collapsed {
                     Text(page.title)
                         .font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .foregroundStyle(
-                            selected ? theme.tokens.text.color : theme.tokens.text.color.opacity(0.82)
+                            selected ? palette.text.color : palette.textSecondary.color
                         )
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -374,12 +379,12 @@ struct SidebarView: View {
             .frame(width: collapsed ? 40 : nil, height: 34, alignment: collapsed ? .center : .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? theme.tokens.card.color : Color.clear)
+                    .fill(selected ? palette.card.color : Color.clear)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        selected ? theme.tokens.cardBorder.color : Color.clear,
+                        selected ? palette.cardOuterBorder.color : Color.clear,
                         lineWidth: 1
                     )
             )

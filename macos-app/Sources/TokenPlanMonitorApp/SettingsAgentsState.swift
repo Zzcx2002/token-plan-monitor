@@ -142,12 +142,28 @@ final class SettingsAgentsStore: ObservableObject {
     init(
         runtime: FFIBridge.Runtime? = nil,
         initialScan: InstallScanSnapshotModel? = nil,
-        initialUpdates: AgentUpdateReportModel? = nil
+        initialUpdates: AgentUpdateReportModel? = nil,
+        initialConfig: AgentsConfigModel? = nil
     ) {
         self.runtime = runtime
         self.scanSnapshot = initialScan
         // Strictly nil on startup when caller passes no cached report -> 0 startup HTTP requests.
         self.updateReport = initialUpdates
+        if let initialConfig {
+            applyConfig(initialConfig)
+        }
+    }
+
+    func applyConfig(_ config: AgentsConfigModel) {
+        masterEnabled = config.enabled
+        showIsland = config.showFloatingIsland
+        showOnCard = config.showOnCard
+        islandShowIdle = config.islandShowIdle
+        monitorOrca = config.monitorOrcaSessions
+        customKeywords = config.customKeywordsCSV
+        if !config.enabledAgents.isEmpty {
+            enabledAgents = Set(config.enabledAgents)
+        }
     }
 
     func scanRecord(for agentId: String) -> InstalledAgentRecordModel? {
@@ -299,18 +315,20 @@ final class SettingsAgentsStore: ObservableObject {
         return false
     }
 
-    func sanitizeErrorZh(_ raw: String?) -> String {
-        let fallback = "安装 L1 Hook 失败，已执行回滚。"
+    func sanitizeErrorZh(_ raw: String?, fallback: String = "安装 L1 Hook 失败，已执行回滚。") -> String {
         guard let raw, !raw.isEmpty else { return fallback }
-        if raw.contains("D-40")
-            || raw.contains("_")
-            || raw.contains("os error")
-            || raw.contains("Access is denied")
-            || raw.contains("PermissionDenied")
-        {
+        let lower = raw.lowercased()
+        let rawMarkers = [
+            "d-40", "d-62", "_", "os error", "access is denied", "permissiondenied",
+            "httperror", "http error", "timed out", "timeout", "connection refused",
+            "connectionrefused", "dns", "tls", "ssl", "reqwest", "hyper", "ureq",
+            "io::error", "broken pipe", "eof", "no such file"
+        ]
+        if rawMarkers.contains(where: { lower.contains($0) }) {
             return fallback
         }
-        return raw
+        let hasCJK = raw.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        return hasCJK ? raw : fallback
     }
 
     func resolveStatusBadge(for agentId: String) -> AgentStatusBadgeModel? {
@@ -333,10 +351,10 @@ final class SettingsAgentsStore: ObservableObject {
             case "deferred":
                 return AgentStatusBadgeModel(label: "暂缓", kind: .neutral, tooltip: "公开更新源待核实，暂不联网请求", clickable: false)
             case "offline":
-                let reason = res.errorReason ?? "网络不可达或超时"
+                let reason = sanitizeErrorZh(res.errorReason, fallback: "网络不可达或超时")
                 return AgentStatusBadgeModel(label: "离线", kind: .honestFailure, tooltip: "原因：\(reason)", clickable: false)
             case "check_failed":
-                let reason = res.errorReason ?? "远端返回异常响应"
+                let reason = sanitizeErrorZh(res.errorReason, fallback: "远端返回异常响应")
                 return AgentStatusBadgeModel(label: "检查失败", kind: .honestFailure, tooltip: "原因：\(reason)", clickable: false)
             default:
                 break
@@ -406,7 +424,9 @@ final class SettingsAgentsStore: ObservableObject {
             masterEnabled: masterEnabled,
             showIsland: showIsland,
             showOnCard: showOnCard,
-            islandShowIdle: islandShowIdle
+            islandShowIdle: islandShowIdle,
+            monitorOrca: monitorOrca,
+            customKeywords: customKeywords
         )
         if (resp["ok"] as? Bool) == true {
             statusFeedback = "已保存监控设置。"

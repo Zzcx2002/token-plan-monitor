@@ -68,7 +68,20 @@ enum BrandAssetRegistry {
         return nil
     }
 
-    private static let cache = NSCache<NSString, NSImage>()
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        c.totalCostLimit = 4 * 1024 * 1024
+        return c
+    }()
+
+    static func resetCache() {
+        cache.removeAllObjects()
+    }
+
+    static func isCached(fileName: String) -> Bool {
+        cache.object(forKey: fileName as NSString) != nil
+    }
 
     static func image(named fileName: String) -> NSImage? {
         let key = fileName as NSString
@@ -77,7 +90,7 @@ enum BrandAssetRegistry {
         let url = dir.appendingPathComponent(fileName)
         guard let image = NSImage(contentsOf: url) else { return nil }
         image.size = NSSize(width: 32, height: 32)
-        cache.setObject(image, forKey: key)
+        cache.setObject(image, forKey: key, cost: 16_384)
         return image
     }
 

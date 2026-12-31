@@ -263,16 +263,23 @@ struct BentoHeroRightCard: View {
     private var cacheSaved: String { snapshot.dashboard?.hero.todayCacheSaved ?? "0" }
     private var budgetPct: Double? { snapshot.dashboard?.hero.dailyBudgetPct }
     private var activeAgents: Int {
-        if let h = snapshot.dashboard?.hero, h.totalAgentCount > 0 { return h.activeAgentCount }
-        return snapshot.effectiveAgentGroups.compactMap(\.parent).filter(\.phase.isPulsing).count
+        let groups = snapshot.effectiveAgentGroups
+        if !groups.isEmpty {
+            return groups.flatMap { ($0.parent.map { [$0] } ?? []) + $0.subagents }
+                .filter { $0.phase == .running }.count
+        }
+        return snapshot.dashboard?.hero.activeAgentCount ?? 0
     }
     private var approvalAgents: Int {
         snapshot.effectiveAgentGroups.flatMap { ($0.parent.map { [$0] } ?? []) + $0.subagents }
             .filter { $0.phase == .waitingApproval }.count
     }
     private var activeSubagents: Int {
-        if let h = snapshot.dashboard?.hero, h.totalAgentCount > 0 { return h.activeSubagentCount }
-        return snapshot.effectiveAgentGroups.flatMap(\.subagents).filter(\.phase.isPulsing).count
+        let groups = snapshot.effectiveAgentGroups
+        if !groups.isEmpty {
+            return groups.flatMap(\.subagents).filter(\.phase.isActive).count
+        }
+        return snapshot.dashboard?.hero.activeSubagentCount ?? 0
     }
 
     var body: some View {
@@ -416,7 +423,7 @@ struct BentoPlanCardsGrid: View {
         let accounts = snapshot.accounts
         let cols = BentoLayoutMetrics.planGridColumns(contentWidth: contentWidth, planCount: accounts.count)
         let cardW = BentoLayoutMetrics.planCardWidth(contentWidth: contentWidth, planCount: accounts.count)
-        let gridItems = Array(repeating: GridItem(.fixed(cardW), spacing: BentoLayoutMetrics.gridGap, alignment: .top), count: cols)
+        let rowCount = accounts.isEmpty ? 0 : (accounts.count + cols - 1) / cols
         if accounts.isEmpty {
             SchemeACard(palette: palette) {
                 Text("尚未配置套餐账号，可在“设置”中添加")
@@ -424,10 +431,26 @@ struct BentoPlanCardsGrid: View {
                     .foregroundStyle(palette.muted.color)
             }
         } else {
-            LazyVGrid(columns: gridItems, alignment: .center, spacing: BentoLayoutMetrics.gridGap) {
-                ForEach(accounts) { account in
-                    BentoPlanCardView(account: account, snapshot: snapshot, theme: theme, palette: palette)
-                        .frame(maxWidth: cols == 3 ? BentoLayoutMetrics.ultrawideCardMaxWidth : .infinity)
+            VStack(spacing: BentoLayoutMetrics.gridGap) {
+                ForEach(0..<rowCount, id: \.self) { rowIdx in
+                    let start = rowIdx * cols
+                    let end = min(accounts.count, start + cols)
+                    let rowAccounts = Array(accounts[start..<end])
+                    HStack(alignment: .top, spacing: BentoLayoutMetrics.gridGap) {
+                        ForEach(rowAccounts) { account in
+                            BentoPlanCardView(account: account, snapshot: snapshot, theme: theme, palette: palette)
+                                .frame(
+                                    width: cardW,
+                                    alignment: .top
+                                )
+                                .frame(maxHeight: .infinity, alignment: .top)
+                        }
+                        if rowAccounts.count < cols {
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .center)
@@ -464,7 +487,8 @@ struct BentoPlanCardView: View {
                     windowRow(win, index: idx)
                 }
                 if account.windows.count == 1, let only = account.windows.first {
-                    let note = TinyProjectionFormatter.projectionNote(for: only) ?? "周期重置 \(only.resetLabel)"
+                    let resetNote = only.resetLabel.contains("重置") ? only.resetLabel : "周期重置 \(only.resetLabel)"
+                    let note = TinyProjectionFormatter.projectionNote(for: only) ?? resetNote
                     Text("单窗口摘要 · \(note)")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(palette.muted.color)
@@ -473,12 +497,14 @@ struct BentoPlanCardView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 6).fill(palette.wellInset.color))
                 }
+                Spacer(minLength: 0)
                 Rectangle().fill(palette.seam.color).frame(height: 1)
                 Text(account.updatedHint ?? snapshot.updatedLineLabel)
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(palette.muted.color)
                     .lineLimit(1)
             }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
         }
         .bentoCardInteraction(hoverFill: palette.hover.color)
     }

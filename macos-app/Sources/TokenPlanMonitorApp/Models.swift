@@ -246,6 +246,7 @@ struct DashboardSnapshot: Decodable, Equatable {
     var meteredPrefs: MeteredPrefsModel?
     var installedAgentsScan: InstallScanSnapshotModel?
     var agentUpdates: AgentUpdateReportModel?
+    var agentsConfig: AgentsConfigModel?
     var appearancePalette: DashboardPaletteKind
     var appearanceDensity: DashboardDensityKind
     var tokenModelRows: [TokenModelRowModel]
@@ -296,6 +297,7 @@ struct DashboardSnapshot: Decodable, Equatable {
         meteredPrefs = nil
         installedAgentsScan = nil
         agentUpdates = nil
+        agentsConfig = nil
         appearancePalette = .blue
         appearanceDensity = .bento
         tokenModelRows = []
@@ -326,6 +328,7 @@ struct DashboardSnapshot: Decodable, Equatable {
         meteredPrefs: MeteredPrefsModel? = nil,
         installedAgentsScan: InstallScanSnapshotModel? = nil,
         agentUpdates: AgentUpdateReportModel? = nil,
+        agentsConfig: AgentsConfigModel? = nil,
         appearancePalette: DashboardPaletteKind = .blue,
         appearanceDensity: DashboardDensityKind = .bento,
         tokenModelRows: [TokenModelRowModel] = [],
@@ -354,6 +357,7 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.meteredPrefs = meteredPrefs
         self.installedAgentsScan = installedAgentsScan
         self.agentUpdates = agentUpdates
+        self.agentsConfig = agentsConfig
         self.appearancePalette = appearancePalette
         self.appearanceDensity = appearanceDensity
         self.tokenModelRows = tokenModelRows

@@ -5,6 +5,11 @@ enum IslandGridMetrics {
     static let expandedHeight: CGFloat = 242
     static let collapsedHeight: CGFloat = 34
     static let outerPadding: CGFloat = 12
+    static let expandedRowWidth: CGFloat = expandedWidth - outerPadding * 2
+
+    static func expandedOuterWidth(rowWidth: CGFloat = expandedRowWidth) -> CGFloat {
+        rowWidth + outerPadding * 2
+    }
     static let statusPillWidth: CGFloat = 52
     static let statusPillHeight: CGFloat = 18
     static let elapsedWidth: CGFloat = 42

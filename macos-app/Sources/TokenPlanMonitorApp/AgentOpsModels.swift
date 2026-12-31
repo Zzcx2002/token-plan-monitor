@@ -70,3 +70,23 @@ struct AgentOnboardResultModel: Equatable {
     let revision: UInt64?
     let errorZh: String?
 }
+
+struct CustomAgentConfigModel: Equatable {
+    let agentId: String
+    let label: String
+    let pattern: String
+}
+
+struct AgentsConfigModel: Equatable {
+    let enabled: Bool
+    let showFloatingIsland: Bool
+    let showOnCard: Bool
+    let islandShowIdle: Bool
+    let monitorOrcaSessions: Bool
+    let enabledAgents: [String]
+    let customAgents: [CustomAgentConfigModel]
+
+    var customKeywordsCSV: String {
+        customAgents.map(\.pattern).filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}

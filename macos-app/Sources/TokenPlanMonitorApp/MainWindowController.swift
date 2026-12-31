@@ -3,6 +3,8 @@ import SwiftUI
 
 @MainActor
 final class MainWindowController: NSWindowController {
+    let navState: AppNavigationState
+
     init(
         snapshot: DashboardSnapshot,
         abiVersion: UInt32,
@@ -10,6 +12,11 @@ final class MainWindowController: NSWindowController {
         navState: AppNavigationState? = nil,
         onOpenSettings: @escaping () -> Void
     ) {
+        let resolvedNav = navState ?? AppNavigationState(
+            selectedPalette: snapshot.appearancePalette,
+            selectedDensity: snapshot.appearanceDensity
+        )
+        self.navState = resolvedNav
         let contentRect = NSRect(
             x: 0,
             y: 0,
@@ -36,7 +43,7 @@ final class MainWindowController: NSWindowController {
                 abiVersion: abiVersion,
                 previewMode: false,
                 runtime: runtime,
-                navState: navState,
+                navState: resolvedNav,
                 onOpenSettings: onOpenSettings
             )
         )

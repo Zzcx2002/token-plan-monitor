@@ -8,6 +8,11 @@ struct AgentRowGridView: View {
     let nested: Bool
     let phaseU: CGFloat
     let elapsedTickSeconds: Int
+    @Environment(\.tpmPaletteId) private var paletteId
+
+    private var palette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: paletteId, theme: theme)
+    }
 
     private var layout: AgentRowLayout {
         AgentRowGrid.layout(
@@ -69,7 +74,7 @@ struct AgentRowGridView: View {
         if island {
             return (nested ? R10DTokens.nestedRowBackground : R10DTokens.parentRowBackground).color
         }
-        return theme.tokens.well.color
+        return palette.wellInset.color
     }
 
     private func phaseColumn(layout: AgentRowLayout) -> some View {
@@ -139,15 +144,23 @@ struct AgentRowGridView: View {
     private func roleBadgeView(width: CGFloat, islandStyle: Bool) -> some View {
         let fg: RGBA
         let bg: RGBA
+        let border: RGBA?
         if islandStyle {
             fg = R10DTokens.islandRoleBadgeForeground
             bg = R10DTokens.islandRoleBadgeBackground
+            border = nil
+        } else if theme.isHighContrast {
+            fg = palette.text
+            bg = palette.card
+            border = theme.hcBorderColor ?? theme.tokens.wellBorder
         } else if theme.isDark {
             fg = R10DTokens.overviewRoleBadgeDarkForeground
             bg = R10DTokens.overviewRoleBadgeDarkBackground
+            border = nil
         } else {
             fg = R10DTokens.overviewRoleBadgeLightForeground
             bg = R10DTokens.overviewRoleBadgeLightBackground
+            border = nil
         }
         return Text(agent.roleBadge)
             .font(.system(size: islandStyle ? 10 : 10.5, weight: .semibold))
@@ -158,6 +171,10 @@ struct AgentRowGridView: View {
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(bg.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(border?.color ?? Color.clear, lineWidth: 1)
             )
     }
 
@@ -178,7 +195,11 @@ struct AgentRowGridView: View {
             }
             titleText
             if layout.showBotBadge {
-                BotBadgeView(width: R10DTokens.botBadgeWidth, darkStyle: theme.isDark)
+                BotBadgeView(
+                    width: R10DTokens.botBadgeWidth,
+                    darkStyle: theme.isDark,
+                    highContrast: theme.isHighContrast
+                )
             }
             Spacer(minLength: 0)
         }
@@ -225,12 +246,13 @@ struct AgentRowGridView: View {
         return HStack(spacing: 0) {
             if nested {
                 HStack(spacing: 0) {
+                    Color.clear.frame(width: 2)
                     RoundedRectangle(cornerRadius: 1, style: .continuous)
                         .fill(R10DTokens.islandHairline.color)
-                        .frame(width: IslandGridMetrics.nestedRailWidth, height: 22)
+                        .frame(width: IslandGridMetrics.nestedRailWidth, height: R10DTokens.roleBadgeHeight)
                     Spacer(minLength: 0)
                 }
-                .frame(width: IslandGridMetrics.nestedIndent - IslandGridMetrics.nestedRailWidth)
+                .frame(width: IslandGridMetrics.nestedIndent)
             }
             roleBadgeView(width: layout.roleBadgeWidth, islandStyle: true)
                 .frame(width: layout.roleSlotWidth, alignment: .leading)
@@ -253,13 +275,15 @@ struct AgentRowGridView: View {
         let width = island ? IslandGridMetrics.statusPillWidth : OverviewGridMetrics.statusWidth
         let height = island ? IslandGridMetrics.statusPillHeight : OverviewGridMetrics.statusHeight
         let tip = Self.waitingApprovalTooltip(phase: agent.phase, statusText: agent.statusText)
+        let pillTokens = statusPillTokens
         let pill = PillLabel(
             text: agent.phase.shortPillLabel,
-            tokens: statusPillTokens,
+            tokens: pillTokens,
             fixedWidth: width,
             fontSize: 10,
             height: height,
-            cornerRadius: 5
+            cornerRadius: 5,
+            borderColor: (!island && theme.isHighContrast) ? (theme.hcBorderColor ?? pillTokens.foreground) : nil
         )
         .frame(width: width, height: height)
         if let tip {
@@ -302,14 +326,21 @@ struct AgentRowGridView: View {
         case .running:
             return PillTokens(
                 foreground: theme.tokens.link,
-                backgroundBase: theme.tokens.well,
+                backgroundBase: palette.tierBadgeBg,
                 backgroundTint: .clear,
-                hasBorder: false
+                hasBorder: theme.isHighContrast
             )
         case .waitingApproval:
-            return theme.offlinePill
+            return theme.waitingApprovalPill
         case .waiting:
             return PhaseIconSpec.waitingCapsuleStyle(for: theme.mode, islandSurface: false)
+        case .completed:
+            return PillTokens(
+                foreground: palette.statusOkText,
+                backgroundBase: palette.statusOkTint,
+                backgroundTint: .clear,
+                hasBorder: theme.isHighContrast
+            )
         case .error:
             let backgroundBase: RGBA
             switch theme.mode {
@@ -322,14 +353,14 @@ struct AgentRowGridView: View {
                 foreground: PhaseIconSpec.errorColor(for: theme.mode),
                 backgroundBase: backgroundBase,
                 backgroundTint: .clear,
-                hasBorder: false
+                hasBorder: theme.isHighContrast
             )
         default:
             return PillTokens(
                 foreground: theme.tokens.sub,
-                backgroundBase: theme.tokens.well,
+                backgroundBase: theme.tokens.card,
                 backgroundTint: .clear,
-                hasBorder: false
+                hasBorder: theme.isHighContrast
             )
         }
     }
@@ -351,21 +382,35 @@ struct AgentRowGridView: View {
     }
 }
 
-/// Borderless cyan `Bot` badge (34pt, `is_bot_direct == true` only).
+/// Borderless cyan `Bot` badge (34pt, `is_bot_direct == true` only); adds 1pt border in HC.
 struct BotBadgeView: View {
     let width: CGFloat
     let darkStyle: Bool
+    var highContrast: Bool = false
 
     var body: some View {
-        let tokens = darkStyle ? SemanticTokens.botBadgeDark : SemanticTokens.botBadgeLight
+        let base = darkStyle ? SemanticTokens.botBadgeDark : SemanticTokens.botBadgeLight
+        let fg: RGBA = highContrast
+            ? (darkStyle ? RGBA(hex: "#7CEFF9") : RGBA(hex: "#084D47"))
+            : base.foreground
+        let bg: RGBA = highContrast
+            ? (darkStyle ? RGBA(hex: "#102B30") : RGBA(hex: "#E0F2F1"))
+            : base.effectiveBackground
+        let border: RGBA? = highContrast
+            ? RGBA(hex: darkStyle ? "#8E94A4" : "#5E626E")
+            : nil
         Text("Bot")
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(tokens.foreground.color)
+            .foregroundStyle(fg.color)
             .lineLimit(1)
             .frame(width: width, height: 18)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(tokens.effectiveBackground.color)
+                    .fill(bg.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(border?.color ?? Color.clear, lineWidth: 1)
             )
     }
 }
@@ -408,6 +453,10 @@ struct AgentGroupRowsView: View {
         }
     }
 
+    static func resolvedIconKind(phase: AgentPhaseKind, nested: Bool, mode: AgentRowMode) -> PhaseIconKind {
+        phase.d62IconKind(compact: nested || mode == .island)
+    }
+
     private func row(_ agent: AgentModel, nested: Bool, summaryOverride: String? = nil) -> some View {
         var model = agent
         if let summaryOverride = summaryOverride, !summaryOverride.isEmpty, agent.subagentCount > 0 {
@@ -434,7 +483,7 @@ struct AgentGroupRowsView: View {
                 remoteHost: agent.remoteHost
             )
         }
-        let kind = model.phase.phaseIconKind
+        let kind = Self.resolvedIconKind(phase: model.phase, nested: nested, mode: mode)
         let u: CGFloat
         if staticReduceMotion {
             u = PhaseIconSpec.snapU(for: kind)

@@ -280,6 +280,14 @@ final class PhaseAnimationClock: ObservableObject {
 
     var isRunning: Bool { timer != nil }
 
+    static func pulsingAgentCount(in groups: [AgentGroupModel]) -> Int {
+        groups.reduce(0) { partial, group in
+            let parentPulsing = group.parent?.phase.isPulsing == true ? 1 : 0
+            let childPulsing = group.subagents.filter { $0.phase.isPulsing }.count
+            return partial + parentPulsing + childPulsing
+        }
+    }
+
     func update(activeAgentCount: Int, reduceMotion: Bool) {
         self.activeAgentCount = max(0, activeAgentCount)
         self.reduceMotion = reduceMotion

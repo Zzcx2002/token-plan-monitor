@@ -221,24 +221,56 @@ struct SettingsAgentsInstalledView: View {
         .frame(height: 40)
     }
 
+    static let claudeHookSecondaryLabel = "重新检测"
+    static let antigravityHookSecondaryLabel = "重新检测"
+
     private var hookBlocksSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Hook 精确状态接入")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.text.color)
-            hookWell("claude_code", "Claude Code", "~/.claude/settings.json", "安装 Hook", "移除 Hook") {
-                store.pendingConfirmSpec = store.makeHookConfirmSpec()
-            }
-            hookWell("antigravity", "Antigravity", "agent-hook --agent antigravity", "复制 Hook 命令", "检查状态") {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString("agent-hook --agent antigravity", forType: .string)
-                store.statusFeedback = "已复制 Antigravity Hook 命令。"
-            }
+            hookWell(
+                "claude_code",
+                "Claude Code",
+                "~/.claude/settings.json",
+                "安装 Hook",
+                Self.claudeHookSecondaryLabel,
+                primaryAction: {
+                    if let spec = store.makeHookConfirmSpec() {
+                        store.pendingConfirmSpec = spec
+                    } else {
+                        store.statusFeedback = "已安装或暂无待安装的 L1 Hook，请先扫描。"
+                        store.statusFeedbackIsError = false
+                    }
+                },
+                secondaryAction: { store.scanInstalled() }
+            )
+            hookWell(
+                "antigravity",
+                "Antigravity",
+                "agent-hook --agent antigravity",
+                "复制 Hook 命令",
+                Self.antigravityHookSecondaryLabel,
+                primaryAction: {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString("agent-hook --agent antigravity", forType: .string)
+                    store.statusFeedback = "已复制 Antigravity Hook 命令。"
+                },
+                secondaryAction: { store.scanInstalled() }
+            )
         }
     }
 
-    private func hookWell(_ icon: String, _ name: String, _ detail: String, _ btn1: String, _ btn2: String, primaryAction: @escaping () -> Void) -> some View {
+    private func hookWell(
+        _ icon: String,
+        _ name: String,
+        _ detail: String,
+        _ btn1: String,
+        _ btn2: String,
+        primaryAction: @escaping () -> Void,
+        secondaryAction: @escaping () -> Void
+    ) -> some View {
         WellContainer(theme: theme, cornerRadius: 8, padding: 10) {
             HStack(spacing: 8) {
                 BrandIconView(id: icon, size: 16, theme: theme)
@@ -248,7 +280,7 @@ struct SettingsAgentsInstalledView: View {
                 }
                 Spacer(minLength: 8)
                 Button(btn1, action: primaryAction).buttonStyle(SecondaryButtonStyle(theme: theme))
-                Button(btn2) { store.scanInstalled() }.buttonStyle(SecondaryButtonStyle(theme: theme))
+                Button(btn2, action: secondaryAction).buttonStyle(SecondaryButtonStyle(theme: theme))
             }
         }
     }
