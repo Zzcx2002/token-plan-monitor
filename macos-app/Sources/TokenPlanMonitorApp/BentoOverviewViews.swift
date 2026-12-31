@@ -83,7 +83,9 @@ struct BentoHeroLeftCard: View {
     let snapshot: DashboardSnapshot
     let palette: SchemeAPalette
 
-    private var lowestTuple: (rem: Double?, title: String, barColor: RGBA, tone: String) {
+    private typealias LowestQuotaInfo = (rem: Double?, title: String, barColor: RGBA, tone: String)
+
+    private var lowestTuple: LowestQuotaInfo {
         var best: (rem: Double, title: String, barColor: RGBA, tone: String)?
         for acc in snapshot.accounts {
             if let lw = SchemeAPalette.lowestRemainingWindow(for: acc) {
@@ -141,73 +143,93 @@ struct BentoHeroLeftCard: View {
             fallback: snapshot.dashboard?.hero.nearestResetLabel ?? ""
         )
         return SchemeACard(palette: palette, padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("配额健康脉冲")
-                    .tpmTextStyle(.t3)
-                    .foregroundStyle(palette.text.color)
-                HStack(spacing: 14) {
-                    ZStack {
-                        Canvas { ctx, size in
-                            let sw: CGFloat = 7
-                            let r = max(8, (min(size.width, size.height) - sw) * 0.5)
-                            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                            let track = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-                            ctx.stroke(track, with: .color(palette.wellInset.color), lineWidth: sw)
-                            if let rem = info.rem {
-                                let clamped = max(0, min(100, rem))
-                                if clamped > 0.2 {
-                                    var arc = Path()
-                                    arc.addArc(
-                                        center: center, radius: r,
-                                        startAngle: .degrees(-90),
-                                        endAngle: .degrees(-90 + clamped * 3.6),
-                                        clockwise: false
-                                    )
-                                    ctx.stroke(arc, with: .color(info.barColor.color), style: StrokeStyle(lineWidth: sw, lineCap: .butt))
-                                }
-                                let rad = (-90.0 + 30.0 * 3.6) * Double.pi / 180.0
-                                var tick = Path()
-                                tick.move(to: CGPoint(x: center.x + (r - sw * 0.55) * cos(rad), y: center.y + (r - sw * 0.55) * sin(rad)))
-                                tick.addLine(to: CGPoint(x: center.x + (r + sw * 0.55) * cos(rad), y: center.y + (r + sw * 0.55) * sin(rad)))
-                                ctx.stroke(tick, with: .color(palette.headroomThreshold.color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                            }
-                        }
-                        .frame(width: 74, height: 74)
-                        VStack(spacing: 1) {
-                            Text(info.rem.map { String(format: "%.0f%%", $0) } ?? "—")
-                                .tpmTextStyle(.t2)
-                                .foregroundStyle(alertColor.color)
-                            Text("最低余量")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.muted.color)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(healthSummary)
-                            .tpmTextStyle(.t5)
-                            .foregroundStyle(palette.tierBadgeFg.color)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .frame(height: 20)
-                            .background(Capsule(style: .continuous).fill(palette.tierBadgeBg.color))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(palette.tierBadgeBorder?.color ?? Color.clear, lineWidth: 1)
-                            )
-                        Text(info.title)
-                            .tpmTextStyle(.t4)
-                            .foregroundStyle(palette.textSecondary.color)
-                            .lineLimit(1)
-                        Text(shortest.isEmpty ? "最近重置 · —" : "最近重置 · \(shortest)")
-                            .tpmTextStyle(.t5)
-                            .foregroundStyle(palette.muted.color)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-                resetTimeline
+            heroContent(info: info, alertColor: alertColor, shortest: shortest)
+        }
+    }
+
+    @ViewBuilder
+    private func heroContent(info: LowestQuotaInfo, alertColor: RGBA, shortest: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("配额健康脉冲")
+                .tpmTextStyle(.t3)
+                .foregroundStyle(palette.text.color)
+            HStack(spacing: 14) {
+                radialGauge(info: info, alertColor: alertColor)
+                healthMetaColumn(info: info, shortest: shortest)
+                Spacer(minLength: 0)
             }
-            .frame(minHeight: BentoLayoutMetrics.heroCardHeight - 28, alignment: .topLeading)
+            resetTimeline
+        }
+        .frame(minHeight: BentoLayoutMetrics.heroCardHeight - 28, alignment: .topLeading)
+    }
+
+    private func radialGauge(info: LowestQuotaInfo, alertColor: RGBA) -> some View {
+        ZStack {
+            Canvas { ctx, size in
+                drawRadialGauge(ctx: &ctx, size: size, rem: info.rem, barColor: info.barColor)
+            }
+            .frame(width: 74, height: 74)
+            VStack(spacing: 1) {
+                Text(info.rem.map { String(format: "%.0f%%", $0) } ?? "—")
+                    .tpmTextStyle(.t2)
+                    .foregroundStyle(alertColor.color)
+                Text("最低余量")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.muted.color)
+            }
+        }
+    }
+
+    private func drawRadialGauge(ctx: inout GraphicsContext, size: CGSize, rem: Double?, barColor: RGBA) {
+        let sw: CGFloat = 7
+        let r = max(8, (min(size.width, size.height) - sw) * 0.5)
+        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+        let track = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+        ctx.stroke(track, with: .color(palette.wellInset.color), lineWidth: sw)
+        guard let rem else { return }
+        let clamped = max(0, min(100, rem))
+        if clamped > 0.2 {
+            var arc = Path()
+            arc.addArc(
+                center: center, radius: r,
+                startAngle: .degrees(-90),
+                endAngle: .degrees(-90 + clamped * 3.6),
+                clockwise: false
+            )
+            ctx.stroke(arc, with: .color(barColor.color), style: StrokeStyle(lineWidth: sw, lineCap: .butt))
+        }
+        let rad: Double = (-90.0 + 30.0 * 3.6) * Double.pi / 180.0
+        let cosR = CGFloat(cos(rad))
+        let sinR = CGFloat(sin(rad))
+        let innerR: CGFloat = r - sw * 0.55
+        let outerR: CGFloat = r + sw * 0.55
+        var tick = Path()
+        tick.move(to: CGPoint(x: center.x + innerR * cosR, y: center.y + innerR * sinR))
+        tick.addLine(to: CGPoint(x: center.x + outerR * cosR, y: center.y + outerR * sinR))
+        ctx.stroke(tick, with: .color(palette.headroomThreshold.color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+    }
+
+    private func healthMetaColumn(info: LowestQuotaInfo, shortest: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(healthSummary)
+                .tpmTextStyle(.t5)
+                .foregroundStyle(palette.tierBadgeFg.color)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(Capsule(style: .continuous).fill(palette.tierBadgeBg.color))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(palette.tierBadgeBorder?.color ?? Color.clear, lineWidth: 1)
+                )
+            Text(info.title)
+                .tpmTextStyle(.t4)
+                .foregroundStyle(palette.textSecondary.color)
+                .lineLimit(1)
+            Text(shortest.isEmpty ? "最近重置 · —" : "最近重置 · \(shortest)")
+                .tpmTextStyle(.t5)
+                .foregroundStyle(palette.muted.color)
+                .lineLimit(1)
         }
     }
 
@@ -262,17 +284,24 @@ struct BentoHeroRightCard: View {
     }
     private var cacheSaved: String { snapshot.dashboard?.hero.todayCacheSaved ?? "0" }
     private var budgetPct: Double? { snapshot.dashboard?.hero.dailyBudgetPct }
-    private var activeAgents: Int {
-        let groups = snapshot.effectiveAgentGroups
-        if !groups.isEmpty {
-            return groups.flatMap { ($0.parent.map { [$0] } ?? []) + $0.subagents }
-                .filter { $0.phase == .running }.count
+    private var flattenedGroupAgents: [AgentModel] {
+        var result: [AgentModel] = []
+        for group in snapshot.effectiveAgentGroups {
+            if let parent = group.parent {
+                result.append(parent)
+            }
+            result.append(contentsOf: group.subagents)
         }
-        return snapshot.dashboard?.hero.activeAgentCount ?? 0
+        return result
+    }
+    private var activeAgents: Int {
+        guard !snapshot.effectiveAgentGroups.isEmpty else {
+            return snapshot.dashboard?.hero.activeAgentCount ?? 0
+        }
+        return flattenedGroupAgents.filter { $0.phase == .running }.count
     }
     private var approvalAgents: Int {
-        snapshot.effectiveAgentGroups.flatMap { ($0.parent.map { [$0] } ?? []) + $0.subagents }
-            .filter { $0.phase == .waitingApproval }.count
+        flattenedGroupAgents.filter { $0.phase == .waitingApproval }.count
     }
     private var activeSubagents: Int {
         let groups = snapshot.effectiveAgentGroups
