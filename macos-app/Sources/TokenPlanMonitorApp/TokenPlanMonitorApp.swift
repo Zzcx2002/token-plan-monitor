@@ -60,6 +60,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        if let previewM2Index = CommandLine.arguments.firstIndex(of: "--export-previews-m2") {
+            let outputPath = CommandLine.arguments.count > previewM2Index + 1
+                ? CommandLine.arguments[previewM2Index + 1]
+                : "/tmp/tpm_m2_preview"
+            var fixturePath: String?
+            if let fixtureIndex = CommandLine.arguments.firstIndex(of: "--fixture"),
+               CommandLine.arguments.count > fixtureIndex + 1
+            {
+                fixturePath = CommandLine.arguments[fixtureIndex + 1]
+            }
+            do {
+                try PreviewExporterM2.exportAll(
+                    to: URL(fileURLWithPath: outputPath, isDirectory: true),
+                    fixturePath: fixturePath
+                )
+                print("PREVIEW_M2_EXPORT_OK \(outputPath)")
+                exit(0)
+            } catch {
+                fputs("PREVIEW_M2_EXPORT_FAILED \(error)\n", stderr)
+                exit(1)
+            }
+        }
+
         installSignalHandlers()
         installMainMenu()
 

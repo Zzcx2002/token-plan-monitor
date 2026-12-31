@@ -261,6 +261,7 @@ struct MainWindowView: View {
         case .overview:
             OverviewPage(
                 snapshot: snapshot,
+                forceStaticPhases: previewMode,
                 contentWidth: contentWidth,
                 selectedDensity: activeDensity,
                 selectedPalette: activePalette,

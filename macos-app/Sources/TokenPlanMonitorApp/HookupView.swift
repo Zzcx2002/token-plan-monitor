@@ -24,13 +24,15 @@ struct HookupPage: View {
         self.previewMode = previewMode
         self.previewForceZCodeRunning = previewForceZCodeRunning
         self.preselectedTargetIds = preselectedTargetIds
-        _store = StateObject(
-            wrappedValue: HookupStore(
-                runtime: runtime,
-                previewMode: previewMode,
-                forceZCodeRunning: previewMode && previewForceZCodeRunning
-            )
+        let initialStore = HookupStore(
+            runtime: runtime,
+            previewMode: previewMode,
+            forceZCodeRunning: previewMode && previewForceZCodeRunning
         )
+        if let ids = preselectedTargetIds, !ids.isEmpty {
+            initialStore.selectedIds = Set(ids)
+        }
+        _store = StateObject(wrappedValue: initialStore)
     }
 
     var body: some View {

@@ -377,8 +377,10 @@ for ln in Path(status_file).read_text(encoding="utf-8", errors="replace").splitl
     if len(cols) < 2:
         continue
     st = cols[0].strip()
-    if st.startswith(("R", "C")) and len(cols) >= 3:
+    if st.startswith("R") and len(cols) >= 3:
         record_status(cols[1], st)
+        record_status(cols[2], st)
+    elif st.startswith("C") and len(cols) >= 3:
         record_status(cols[2], st)
     else:
         record_status(cols[1], st)

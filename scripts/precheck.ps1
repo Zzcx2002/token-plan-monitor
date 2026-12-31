@@ -410,8 +410,10 @@ foreach ($diffArgs in @(
         $cols = $ln -split "`t"
         if ($cols.Count -lt 2) { continue }
         $st = $cols[0].Trim()
-        if (($st.StartsWith('R') -or $st.StartsWith('C')) -and $cols.Count -ge 3) {
+        if ($st.StartsWith('R') -and $cols.Count -ge 3) {
             Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $cols[1] -StatusCode $st
+            Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $cols[2] -StatusCode $st
+        } elseif ($st.StartsWith('C') -and $cols.Count -ge 3) {
             Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $cols[2] -StatusCode $st
         } else {
             Add-ObservedStatus -Map $StatusMap -Changed $ChangedSet -RawPath $cols[1] -StatusCode $st

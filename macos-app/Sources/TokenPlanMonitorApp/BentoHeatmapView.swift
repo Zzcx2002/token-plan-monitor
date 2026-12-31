@@ -61,6 +61,11 @@ struct BentoHeatmapView: View {
     let palette: SchemeAPalette
     @State private var expanded: Bool = false
     @State private var hoveredIndex: Int? = nil
+    @Environment(\.tpmPreviewExpandHeatmap) private var previewExpandHeatmap
+
+    private var isExpanded: Bool {
+        expanded || previewExpandHeatmap
+    }
 
     private var stats: BentoHeatmapStats {
         BentoHeatmapStats.compute(from: cells)
@@ -76,14 +81,14 @@ struct BentoHeatmapView: View {
                 Button {
                     expanded.toggle()
                 } label: {
-                    Text(expanded ? "收起热力图" : "展开热力图")
+                    Text(isExpanded ? "收起热力图" : "展开热力图")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(expanded ? palette.accentLink.color : palette.text.color)
+                        .foregroundStyle(isExpanded ? palette.accentLink.color : palette.text.color)
                         .padding(.horizontal, 10)
                         .frame(height: 26)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(expanded ? palette.softTint.color : palette.wellInset.color)
+                                .fill(isExpanded ? palette.softTint.color : palette.wellInset.color)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -97,7 +102,7 @@ struct BentoHeatmapView: View {
                 .tpmLinkPointer()
             }
 
-            if expanded {
+            if isExpanded {
                 SchemeACard(palette: palette, padding: 14) {
                     HStack(alignment: .top, spacing: 24) {
                         heatmapGrid

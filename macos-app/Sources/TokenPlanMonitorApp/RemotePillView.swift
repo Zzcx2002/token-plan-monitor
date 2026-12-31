@@ -61,6 +61,7 @@ struct RemotePillView: View {
     let isDark: Bool
     let isHighContrast: Bool
     var compactSurface: Bool = false
+    @Environment(\.tpmPreviewTooltipHost) private var previewTooltipHost
 
     var body: some View {
         let colors = compactSurface
@@ -82,6 +83,27 @@ struct RemotePillView: View {
                 Capsule(style: .continuous)
                     .strokeBorder(colors.border?.color ?? Color.clear, lineWidth: 1)
             )
+            .overlay(alignment: .topLeading) {
+                if previewTooltipHost == host {
+                    Text(tip)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(RGBA(hex: "#F2F4F8").color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(RGBA(hex: "#1D1F26").color)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(RGBA(hex: "#4A4E5C").color, lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.32), radius: 4, x: 0, y: 2)
+                        .fixedSize()
+                        .offset(x: 12, y: -26)
+                }
+            }
+            .zIndex(previewTooltipHost == host ? 20 : 0)
             .help(tip)
             .accessibilityLabel(tip)
     }
